@@ -10,6 +10,7 @@ import (
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/list"
 	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/charmbracelet/x/ansi"
 )
 
 // pickerDoubleClickThreshold is how soon a second click on a row has to
@@ -227,4 +228,57 @@ func lightRow(s string, n int, st lipgloss.Style) string {
 	row := strings.ReplaceAll(s[start:end], "\x1b[0m", "\x1b[0m"+on)
 	row = strings.ReplaceAll(row, "\x1b[m", "\x1b[m"+on)
 	return s[:start] + on + row + "\x1b[0m" + s[end:]
+}
+
+// viewBar is the scrollbar beside a view a dialog scrolls itself, and the
+// pointer on it.
+type viewBar struct {
+	common.ScrollBar
+	// area is the bar on the screen as last drawn; empty while the view
+	// fits and shows none.
+	area image.Rectangle
+}
+
+// on reports whether x, y is on the bar.
+func (b *viewBar) on(x, y int) bool { return image.Pt(x, y).In(b.area) }
+
+// hover follows the pointer moving to x, y with no button down, and
+// reports whether that changed how the bar is drawn.
+func (b *viewBar) hover(x, y int) bool { return b.Hover(b.on(x, y)) }
+
+// update follows a press, drag or release of the pointer for a view total
+// rows tall shown from row top, and returns the top to show and whether
+// the bar took msg.
+func (b *viewBar) update(msg tea.Msg, top, total int) (int, bool) {
+	height := b.area.Dy()
+	switch msg := msg.(type) {
+	case tea.MouseClickMsg:
+		if msg.Button == tea.MouseLeft && b.on(msg.X, msg.Y) {
+			return b.Press(msg.Y-b.area.Min.Y, top, total, height), true
+		}
+	case tea.MouseMotionMsg:
+		if b.Dragging() {
+			b.Place(top, total, height)
+			return b.Drag(msg.Y - b.area.Min.Y), true
+		}
+	case tea.MouseReleaseMsg:
+		return top, b.Release(b.on(msg.X, msg.Y))
+	}
+	return top, false
+}
+
+// spotsIn returns where each of views shows in block, relative to its top
+// left, as laid out by joining and aligning them; one wrapped over lines,
+// as on a narrow screen, gets none.
+func spotsIn(block string, views []string) []image.Rectangle {
+	spots := make([]image.Rectangle, len(views))
+	for y, line := range strings.Split(block, "\n") {
+		for i, v := range views {
+			if at := strings.Index(line, v); at >= 0 && v != "" {
+				x := ansi.StringWidth(line[:at])
+				spots[i] = image.Rect(x, y, x+ansi.StringWidth(v), y+1)
+			}
+		}
+	}
+	return spots
 }

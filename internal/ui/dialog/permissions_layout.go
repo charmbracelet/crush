@@ -280,12 +280,12 @@ func prettyName(name string) string {
 	return stringext.Capitalize(name)
 }
 
-// renderButtonGroup renders the permission buttons joined by spacing,
-// with the given horizontal button padding (zero keeps the default). On a
-// flagged request the approving buttons are painted in the negative style,
-// because approving is the destructive choice here and it should not wear
-// the same inviting highlight it does on an ordinary prompt.
-func (p *Permissions) renderButtonGroup(spacing string, padding int) string {
+// buttonViews renders the permission buttons with the given horizontal
+// padding (zero keeps the default). On a flagged request the approving
+// buttons are painted in the negative style, because approving is the
+// destructive choice here and it should not wear the same inviting
+// highlight it does on an ordinary prompt.
+func (p *Permissions) buttonViews(padding int) []string {
 	t := p.com.Styles
 	approveStyles := t
 	if p.permission.Danger != "" {
@@ -308,11 +308,11 @@ func (p *Permissions) renderButtonGroup(spacing string, padding int) string {
 			Text:           text,
 			UnderlineIndex: underline,
 			Selected:       p.selectedOption == i,
+			Hovered:        p.hovered == i+1,
 			Padding:        padding,
 		})
 	}
-
-	return strings.Join(parts, spacing)
+	return parts
 }
 
 // sessionButtonLabel returns the "allow for session" button's text and
@@ -328,8 +328,11 @@ func (p *Permissions) sessionButtonLabel(o permissionOption) (string, int) {
 	return prefix + "Session", ansi.StringWidth(prefix)
 }
 
-func (p *Permissions) renderButtons(contentWidth int, fullscreen bool) string {
-	content := p.renderButtonGroup("  ", 0)
+// renderButtons lays the buttons out contentWidth cells wide, and returns
+// them laid out and each on its own.
+func (p *Permissions) renderButtons(contentWidth int, fullscreen bool) (string, []string) {
+	views := p.buttonViews(0)
+	content := strings.Join(views, "  ")
 
 	// Center when stacked or when the dialog fills the screen; otherwise
 	// hug the right edge next to the content. Right-aligning across a
@@ -339,12 +342,12 @@ func (p *Permissions) renderButtons(contentWidth int, fullscreen bool) string {
 		align = lipgloss.Center
 	}
 	if lipgloss.Width(content) > contentWidth {
-		content = p.renderButtonGroup("\n", 0)
+		content = strings.Join(views, "\n")
 		align = lipgloss.Center
 	}
 
 	return lipgloss.NewStyle().
 		Width(contentWidth).
 		Align(align).
-		Render(content)
+		Render(content), views
 }

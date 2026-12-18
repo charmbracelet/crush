@@ -43,6 +43,20 @@ func TestOverlay_GracePeriodSwallowsKeys(t *testing.T) {
 	require.Empty(t, d.received, "no keys should reach the dialog during grace period")
 }
 
+// TestOverlay_GracePeriodSwallowsClicks verifies that a click within the
+// grace period is absorbed like a key, so one meant for the view beneath
+// cannot answer a dialog that just opened on its own.
+func TestOverlay_GracePeriodSwallowsClicks(t *testing.T) {
+	t.Parallel()
+
+	d := &stubDialog{id: "test"}
+	o := NewOverlay()
+	o.OpenDialogWithGrace(d)
+
+	o.Update(click(1, 1, tea.MouseLeft))
+	require.Empty(t, d.received, "no click should reach the dialog during grace period")
+}
+
 // TestOverlay_GracePeriodArmsAfterQuiet verifies that once input has been
 // quiet for graceQuietPeriod, subsequent keys are forwarded normally.
 func TestOverlay_GracePeriodArmsAfterQuiet(t *testing.T) {
@@ -137,8 +151,9 @@ func TestOverlay_CloseReleasesDialog(t *testing.T) {
 	}
 }
 
-// TestOverlay_NonKeyMessagesPassDuringGrace verifies that non-keypress
-// messages (e.g. mouse, tick) are forwarded even during the grace period.
+// TestOverlay_NonKeyMessagesPassDuringGrace verifies that messages other
+// than keys and clicks (e.g. the wheel, ticks) are forwarded even during
+// the grace period.
 func TestOverlay_NonKeyMessagesPassDuringGrace(t *testing.T) {
 	t.Parallel()
 

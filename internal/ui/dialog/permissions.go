@@ -1,6 +1,9 @@
 package dialog
 
 import (
+	"image"
+	"strings"
+
 	"charm.land/bubbles/v2/help"
 	"charm.land/bubbles/v2/key"
 	"charm.land/bubbles/v2/viewport"
@@ -47,6 +50,13 @@ type Permissions struct {
 	diffXOffset          int   // horizontal scroll offset for diff view
 	unifiedDiffContent   string
 	splitDiffContent     string
+
+	// bar is the content's scrollbar, buttons where each button was last
+	// drawn on the screen, and hovered the one under the pointer, counted
+	// from 1; 0 for none.
+	bar     viewBar
+	buttons []image.Rectangle
+	hovered int
 
 	help   help.Model
 	keyMap permissionsKeyMap
@@ -319,6 +329,15 @@ func (p *Permissions) HandleMsg(msg tea.Msg) Action {
 		} else {
 			p.viewport, _ = p.viewport.Update(tea.MouseWheelMsg(msg.Mouse))
 		}
+	case tea.MouseClickMsg, tea.MouseMotionMsg, tea.MouseReleaseMsg:
+		// A click on a button chooses it, as its key does.
+		if top, ok := p.bar.update(msg, p.viewport.YOffset(), p.viewport.TotalLineCount()); ok {
+			p.viewport.SetYOffset(top)
+		} else if click, ok := msg.(tea.MouseClickMsg); ok && click.Button == tea.MouseLeft {
+			if i := p.buttonAt(click.X, click.Y); i >= 0 {
+				return p.respond(permissionOptions[i].action)
+			}
+		}
 	default:
 		// Pass unhandled keys to viewport for non-diff content scrolling.
 		if !p.hasDiffView() {
@@ -328,6 +347,24 @@ func (p *Permissions) HandleMsg(msg tea.Msg) Action {
 	}
 
 	return nil
+}
+
+// Hover implements [HoverDialog].
+func (p *Permissions) Hover(x, y int) bool {
+	hovered := p.buttonAt(x, y) + 1
+	changed := hovered != p.hovered
+	p.hovered = hovered
+	return p.bar.hover(x, y) || changed
+}
+
+// buttonAt returns the index of the button at x, y, or -1.
+func (p *Permissions) buttonAt(x, y int) int {
+	for i, r := range p.buttons {
+		if image.Pt(x, y).In(r) {
+			return i
+		}
+	}
+	return -1
 }
 
 func (p *Permissions) selectCurrentOption() tea.Msg {
@@ -384,7 +421,7 @@ func (p *Permissions) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 
 	contentWidth := p.calculateContentWidth(width)
 	header := p.renderHeader(contentWidth)
-	buttons := p.renderButtons(contentWidth, fullscreen)
+	buttons, buttonViews := p.renderButtons(contentWidth, fullscreen)
 	// Pack the hints to the content width so they truncate cleanly instead
 	// of overflowing. The dialog frame supplies the padding, so this renders
 	// the hint line without the extra help view inset that renderDialogHelp
@@ -406,7 +443,8 @@ func (p *Permissions) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	// The compact row replaces stacked buttons in a short window, when it
 	// fits the content width.
 	var compact string
-	if row := p.renderButtonGroup(" ", 1); lipgloss.Width(row) <= contentWidth {
+	compactViews := p.buttonViews(1)
+	if row := strings.Join(compactViews, " "); lipgloss.Width(row) <= contentWidth {
 		compact = lipgloss.NewStyle().Width(contentWidth).Align(lipgloss.Center).Render(row)
 	}
 	// Simple content asks for its full height; diffs only for the minimum,
@@ -447,11 +485,40 @@ func (p *Permissions) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	}
 	content = p.viewport.View()
 	if needsScrollbar {
-		content = joinScrollbar(t, nil, content, availableHeight, p.viewport.TotalLineCount(), p.viewport.YOffset())
+		content = joinScrollbar(t, &p.bar.ScrollBar, content, availableHeight, p.viewport.TotalLineCount(), p.viewport.YOffset())
 	}
 
 	innerContent := lipgloss.JoinVertical(lipgloss.Left, chrome.parts(content)...)
-	DrawCenterCursor(scr, area, dialogStyle.Render(innerContent), nil)
+	view := dialogStyle.Render(innerContent)
+	DrawCenterCursor(scr, area, view, nil)
+
+	// Record where the scrollbar and the buttons were drawn. The style's
+	// width is the view's, so only its height needs measuring.
+	h := strings.Count(view, "\n") + 1
+	box := common.CenterRect(area, min(width, area.Dx()), min(h, area.Dy()))
+	x := box.Min.X + dialogStyle.GetMarginLeft() + dialogStyle.GetBorderLeftSize() + dialogStyle.GetPaddingLeft()
+	y := box.Min.Y + dialogStyle.GetMarginTop() + dialogStyle.GetBorderTopSize() + dialogStyle.GetPaddingTop() +
+		lipgloss.Height(chrome.header)
+	p.bar.area = image.Rectangle{}
+	if content != "" {
+		if chrome.gapAbove {
+			y++
+		}
+		if needsScrollbar && p.viewport.TotalLineCount() > availableHeight {
+			p.bar.area = image.Rect(x+viewportWidth, y, x+viewportWidth+1, y+availableHeight).Intersect(box)
+		}
+		y += lipgloss.Height(content)
+		if chrome.gapBelow {
+			y++
+		}
+	}
+	if chrome.buttons != buttons {
+		buttonViews = compactViews
+	}
+	p.buttons = spotsIn(chrome.buttons, buttonViews)
+	for i, r := range p.buttons {
+		p.buttons[i] = r.Add(image.Pt(x, y)).Intersect(box)
+	}
 	return nil
 }
 

@@ -807,6 +807,7 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Header.HypercreditIcon = base.Foreground(o.secondary)
 	s.Header.Keystroke = muted
 	s.Header.KeystrokeTip = subtle
+	s.Header.KeystrokeHover = base.Foreground(o.fgBase).Background(o.bgLessVisible)
 	s.Header.WorkingDir = muted
 	s.Header.GitBranch = muted
 	s.Header.Separator = subtle

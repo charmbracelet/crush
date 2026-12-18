@@ -33,6 +33,33 @@ func TestChatScrollbar_HoverLightsThumb(t *testing.T) {
 	require.NotContains(t, u.View().Content, styles.ScrollbarLit, "leaving the bar puts it out")
 }
 
+func TestChatScrollbar_BlurPutsOutHover(t *testing.T) {
+	t.Parallel()
+	u := newFrameTestUI(t)
+	u.Update(tea.MouseMotionMsg{X: chatBarX(u), Y: u.layout.main.Min.Y + 1})
+	require.Contains(t, u.View().Content, styles.ScrollbarLit)
+
+	u.Update(tea.BlurMsg{})
+	require.NotContains(t, u.View().Content, styles.ScrollbarLit, "the pointer went with the focus")
+}
+
+// TestChatScrollbar_ReleaseTakesHeldMotion checks that a drag let go right
+// after its last motion, which the input filter then holds back and hands
+// over with the release, ends where the pointer was let go.
+func TestChatScrollbar_ReleaseTakesHeldMotion(t *testing.T) {
+	t.Parallel()
+	u := newFrameTestUI(t)
+	u.View()
+	bottom := u.chat.list.Offset()
+	u.Update(tea.MouseClickMsg{X: chatBarX(u), Y: u.layout.main.Min.Y, Button: tea.MouseLeft})
+	require.Zero(t, u.chat.list.Offset())
+
+	end := tea.Mouse{X: chatBarX(u), Y: u.height, Button: tea.MouseLeft}
+	u.Update(heldMotionMsg{motion: tea.MouseMotionMsg(end), then: tea.MouseReleaseMsg(end)})
+	require.Equal(t, bottom, u.chat.list.Offset())
+	require.False(t, u.chat.bar.Dragging())
+}
+
 func TestChatScrollbar_DragScrolls(t *testing.T) {
 	t.Parallel()
 	u := newFrameTestUI(t)

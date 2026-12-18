@@ -1118,6 +1118,11 @@ func (m *UI) loadMCPrompts() tea.Msg {
 
 // Update handles updates to the UI model.
 func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if held, ok := msg.(heldMotionMsg); ok {
+		_, motion := m.Update(held.motion)
+		_, then := m.Update(held.then)
+		return m, tea.Batch(motion, then)
+	}
 	var cmds []tea.Cmd
 	m.beginFrameUpdate()
 	// Update terminal capabilities
@@ -1210,6 +1215,14 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case tea.BlurMsg:
 		m.notifyWindowFocused = false
+		// Terminals report no pointer leaving their window, but focus going
+		// elsewhere mostly means it did: put out what it lit.
+		m.hover(-1, -1)
+		m.dialog.Hover(-1, -1)
+		if clickable, ok := m.activeInline.(dialog.MouseClickableEditor); ok {
+			m.hoverX, m.hoverY = -1, -1
+			clickable.SetHover(-1, -1)
+		}
 	case dialog.CollapseInlineMsg:
 		m.focusActiveInline(uiFocusMain)
 	case pubsub.Event[notify.Notification]:

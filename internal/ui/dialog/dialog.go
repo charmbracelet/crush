@@ -272,9 +272,13 @@ func (d *Overlay) Update(msg tea.Msg) tea.Msg {
 		return nil
 	}
 
-	// Absorb keystrokes during the grace period for async dialogs.
-	if _, ok := msg.(tea.KeyPressMsg); ok && d.grace.absorb(d.clock()) {
-		return nil
+	// Absorb keystrokes and clicks during the grace period for async
+	// dialogs, so one meant for the view beneath cannot answer them.
+	switch msg.(type) {
+	case tea.KeyPressMsg, tea.MouseClickMsg:
+		if d.grace.absorb(d.clock()) {
+			return nil
+		}
 	}
 
 	idx := len(d.dialogs) - 1 // active dialog is the last one

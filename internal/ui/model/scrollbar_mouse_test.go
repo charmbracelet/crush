@@ -8,8 +8,11 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/question"
 	"github.com/charmbracelet/crush/internal/session"
+	"github.com/charmbracelet/crush/internal/ui/attachments"
+	"github.com/charmbracelet/crush/internal/ui/chat"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/dialog"
 	"github.com/charmbracelet/crush/internal/ui/styles"
@@ -236,39 +239,92 @@ func TestChatHover_LightsTheMessageAndLinkUnderThePointer(t *testing.T) {
 	frame := u.View().Content
 	x, y := u.layout.main.Min.X, rowOf(t, frame, "see link")
 	other := rowOf(t, frame, "another")
+	away := tea.MouseMotionMsg{X: x + 5, Y: u.height - 1}
+	// bar is the left column of the message on row, a row tall.
+	bar := func(row int) image.Rectangle { return image.Rect(x, row, x+1, row+1) }
 
+	// These messages draw text where a bar goes, which lights as rows do.
+	plain := drawnScreen(u)
 	u.Update(tea.MouseMotionMsg{X: x + 12, Y: y})
-	lit := u.View().Content
-	require.Equal(t, "▌", cellAt(lit, x, y), "the message under the pointer lights its bar")
-	require.NotEqual(t, "▌", cellAt(lit, x, other))
+	requireHoverPainted(t, u, plain, drawnScreen(u), bar(y), "the message under the pointer lights its left column")
 	u.Update(tea.MouseMotionMsg{X: x + 13, Y: y})
 	require.True(t, u.pointerStill, "moving within it changes nothing")
 
+	// plain now shows the message lit, as the pointer left it.
 	u.Update(tea.MouseMotionMsg{X: x + 5, Y: y})
-	link := u.View().Content
-	require.NotEqual(t, lit, link, "the link under the pointer lights")
-	require.Equal(t, ansi.Strip(lit), ansi.Strip(link), "and keeps its text")
+	requireHoverPainted(t, u, plain, drawnScreen(u), image.Rect(x+4, y, x+8, y+1), "the link under the pointer lights too")
 
-	u.Update(tea.MouseMotionMsg{X: x + 5, Y: other})
-	moved := u.View().Content
-	require.NotEqual(t, "▌", cellAt(moved, x, y))
-	require.Equal(t, "▌", cellAt(moved, x, other), "the bar follows the pointer")
-
-	// The focused message shows its own bar.
-	u.chat.Focus()
-	u.chat.SetSelected(1)
-	focused := u.View().Content
-	u.Update(tea.MouseMotionMsg{X: x + 5, Y: u.height - 1})
-	u.Update(tea.MouseMotionMsg{X: x + 5, Y: other})
-	require.Equal(t, focused, u.View().Content)
-
-	u.Update(tea.MouseMotionMsg{X: x + 5, Y: u.height - 1})
-	u.chat.Blur()
+	u.Update(away)
 	require.Equal(t, frame, u.View().Content, "leaving the messages puts it all out")
+	plain = drawnScreen(u)
+	u.Update(tea.MouseMotionMsg{X: x + 5, Y: other})
+	requireHoverPainted(t, u, plain, drawnScreen(u), bar(other), "the column follows the pointer")
 }
 
-// The link under the pointer lights as rows do, but never over a text
-// selection or while a button is down.
+// The bar left of the message under the pointer steps up a weight in its
+// own colour, and a message without a bar gets a thin muted one. A message
+// shown selected keeps its bar, while one selected in a blurred chat, which
+// shows no selection, lights like any other.
+func TestChatHover_ThickensTheMessageBar(t *testing.T) {
+	t.Parallel()
+	u := newFrameTestUI(t)
+	sty := u.com.Styles
+	text := func(s string) []message.ContentPart {
+		return []message.ContentPart{message.TextContent{Text: s}, message.Finish{Reason: message.FinishReasonEndTurn}}
+	}
+	setChatMessages(t, u.chat,
+		chat.NewUserMessageItem(sty, &message.Message{ID: "q", Role: message.User, Parts: text("a question")}, attachments.NewRenderer(sty.Attachments)),
+		chat.NewAssistantMessageItem(sty, &message.Message{ID: "a", Role: message.Assistant, Parts: text("an answer")}),
+	)
+	u.chat.Blur()
+	x, frame := u.layout.main.Min.X, u.View().Content
+	rows := []int{rowOf(t, frame, "a question"), rowOf(t, frame, "an answer")}
+	heavy := func(c uv.Cell) uv.Cell {
+		c.Content = "┃"
+		return c
+	}
+	muted := func(c uv.Cell) uv.Cell {
+		c.Content, c.Style.Fg = "│", sty.Messages.ToolCallBlurred.GetForeground()
+		return c
+	}
+	kept := func(c uv.Cell) uv.Cell { return c }
+	for _, tc := range []struct {
+		name     string
+		item     int                   // the message under the pointer
+		selected int                   // the selected message
+		focused  bool                  // whether the chat shows its selection
+		bar      string                // the bar without the pointer
+		lit      func(uv.Cell) uv.Cell // the bar under the pointer
+	}{
+		{"user", 0, 1, true, "│", heavy},
+		{"assistant", 1, 0, true, " ", muted},
+		{"selected user", 0, 0, true, "▌", kept},
+		{"selected assistant", 1, 1, true, "▌", kept},
+		{"user selected in a blurred chat", 0, 0, false, "│", heavy},
+	} {
+		u.Update(tea.MouseMotionMsg{X: x + 5, Y: u.height - 1})
+		u.chat.SetSelected(tc.selected)
+		if tc.focused {
+			u.chat.Focus()
+		} else {
+			u.chat.Blur()
+		}
+		plain := drawnScreen(u)
+		row := rows[tc.item]
+		u.Update(tea.MouseMotionMsg{X: x + 5, Y: row})
+		lit := drawnScreen(u)
+		for y := row; y < row+u.chat.list.ItemHeight(tc.item); y++ {
+			c := *plain.CellAt(x, y)
+			require.Equal(t, tc.bar, c.Content, "%s: the bar on row %d", tc.name, y)
+			c = tc.lit(c)
+			plain.SetCell(x, y, &c)
+		}
+		requireHoverPainted(t, u, plain, lit, image.Rectangle{}, tc.name)
+	}
+}
+
+// The link under the pointer lights as rows do, and nothing lights over a
+// text selection or while a button is down.
 func TestChatHover_StaysOutOfTheWay(t *testing.T) {
 	t.Parallel()
 	// open shows a message with a link, and returns a point on the link
@@ -312,7 +368,7 @@ func TestChatHover_StaysOutOfTheWay(t *testing.T) {
 		require.True(t, u.chat.HasHighlight())
 		selected := drawnScreen(u)
 		u.Update(tea.MouseMotionMsg{X: link.X, Y: link.Y})
-		requireSpot(t, u, selected, drawnScreen(u), spot, false, "the link stays dark over a selection")
+		requireHoverPainted(t, u, selected, drawnScreen(u), image.Rectangle{}, "nothing lights over a selection")
 	})
 
 	t.Run("held button", func(t *testing.T) {
@@ -333,12 +389,18 @@ func TestChatHover_FollowsScrolling(t *testing.T) {
 	u.chat.Blur()
 	frame := u.View().Content
 	x, y := u.layout.main.Min.X, rowOf(t, frame, "line 190")
+	plain := drawnScreen(u)
+	scrollOnlyUpdate(u, -1)
+	plainUp := drawnScreen(u)
+	scrollOnlyUpdate(u, 1)
 
 	u.Update(tea.MouseMotionMsg{X: x + 3, Y: y})
-	require.Equal(t, "▌", cellAt(u.View().Content, x, y))
-	// Scrolled a row, the gap between two messages is under the pointer.
-	require.NotEqual(t, "▌", cellAt(scrollOnlyUpdate(u, -1).Content, x, y))
-	require.Equal(t, "▌", cellAt(scrollOnlyUpdate(u, 1).Content, x, y))
+	lit := drawnScreen(u)
+	requireHoverPainted(t, u, plain, lit, image.Rect(x, y, x+1, y+1), "the message under the pointer lights")
+	scrollOnlyUpdate(u, -1)
+	require.Equal(t, plainUp.Render(), drawnScreen(u).Render(), "scrolled a row, the gap between two messages is under the pointer")
+	scrollOnlyUpdate(u, 1)
+	require.Equal(t, lit.Render(), drawnScreen(u).Render(), "scrolled back, the message lights again")
 }
 
 // A frame served from the cache skips drawing the chat, yet what the chat

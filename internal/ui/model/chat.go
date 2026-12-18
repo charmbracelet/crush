@@ -705,10 +705,10 @@ func (m *Chat) Hover(x, y int) bool {
 
 // litAt returns what the pointer at p lights: the message under it, which a
 // click selects, and the link or attachment under it, which a click opens.
-// The spot stays dark while a button is down or text is selected, so it
-// never hides the selection.
+// Nothing lights while a button is down or text is selected, so hover never
+// hides the selection.
 func (m *Chat) litAt(p image.Point) chatLit {
-	if p.X < 0 || p.X >= m.list.Width() {
+	if p.X < 0 || p.X >= m.list.Width() || m.mouseDown || m.HasHighlight() {
 		return chatLit{item: -1}
 	}
 	idx, itemY := m.list.ItemIndexAtPosition(p.X, p.Y)
@@ -716,9 +716,6 @@ func (m *Chat) litAt(p image.Point) chatLit {
 		return chatLit{item: -1}
 	}
 	lit := chatLit{item: idx, top: p.Y - itemY}
-	if m.mouseDown || m.HasHighlight() {
-		return lit
-	}
 	if item, ok := m.list.ItemAt(idx).(chat.Pointable); ok {
 		if start, end, ok := item.Spot(p.X, itemY); ok {
 			lit.row, lit.start, lit.end = p.Y, start, end
@@ -727,30 +724,50 @@ func (m *Chat) litAt(p image.Point) chatLit {
 	return lit
 }
 
-// drawLit paints what the pointer lights over the drawn messages: the left
-// bar of the message under it, unless it shows its own as the focused one,
-// and the link or attachment under it, lit as rows are.
+// drawLit paints what the pointer lights over the drawn messages: the bar
+// left of the message under it, and the link or attachment under it, lit
+// as rows are. A message shown selected keeps its bar, since the selection
+// follows scrolling and so often sits under the pointer.
 func (m *Chat) drawLit(scr uv.Screen, area uv.Rectangle) {
 	lit := m.litAt(m.pointer)
 	if lit.item < 0 {
 		return
 	}
-	sty := m.com.Styles.Messages
 	if !m.Focused() || lit.item != m.Selected() {
-		fg := sty.HoverBar.GetForeground()
-		glyph := sty.HoverBar.Value()
 		bottom := min(lit.top+m.list.ItemHeight(lit.item), area.Dy())
-		for y := area.Min.Y + max(lit.top, 0); y < area.Min.Y+bottom; y++ {
-			cell := uv.Cell{Content: glyph, Width: 1, Style: uv.Style{Fg: fg}}
-			if c := scr.CellAt(area.Min.X, y); c != nil {
-				cell.Style.Bg = c.Style.Bg
-			}
-			scr.SetCell(area.Min.X, y, &cell)
-		}
+		m.drawLitBar(scr, image.Rect(area.Min.X, area.Min.Y+max(lit.top, 0), area.Min.X+1, area.Min.Y+bottom))
 	}
 	y := area.Min.Y + lit.row
 	spot := image.Rect(area.Min.X+lit.start, y, area.Min.X+lit.end, y+1)
 	common.PaintHover(scr, m.com.Styles, spot.Intersect(area))
+}
+
+// drawLitBar marks the message whose bar is in column rect as hovered. A
+// message has no background to shade, so its bar steps up instead: a thin
+// bar turns heavy in its own colour, and a message without a bar gets a
+// thin one in the muted text colour. Anything else there lights as rows do.
+func (m *Chat) drawLitBar(scr uv.Screen, rect image.Rectangle) {
+	t := m.com.Styles
+	thin := t.Messages.UserBlurred.GetBorderStyle().Left
+	heavy := lipgloss.ThickBorder().Left
+	muted := t.Messages.ToolCallBlurred.GetForeground()
+	for y := rect.Min.Y; y < rect.Max.Y; y++ {
+		c := scr.CellAt(rect.Min.X, y)
+		if c == nil {
+			continue
+		}
+		lit := *c
+		switch c.Content {
+		case " ":
+			lit.Content, lit.Style.Fg = thin, muted
+		case thin:
+			lit.Content = heavy
+		default:
+			common.PaintHover(scr, t, image.Rect(rect.Min.X, y, rect.Min.X+1, y+1))
+			continue
+		}
+		scr.SetCell(rect.Min.X, y, &lit)
+	}
 }
 
 // HoverScrollbar lights the scrollbar while the pointer at x, y, relative

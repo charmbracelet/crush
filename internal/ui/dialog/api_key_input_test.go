@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	tea "charm.land/bubbletea/v2"
 	"charm.land/catwalk/v3/pkg/catwalk"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/ui/common"
@@ -49,6 +50,24 @@ func TestAPIKeyInputLongValueStaysOnOneLine(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestAPIKeyInputOnboardingShowsLongKeyWhenItFits(t *testing.T) {
+	t.Parallel()
+
+	m := newTestAPIKeyInput()
+	m.isOnboarding = true
+	apiKey := "test-prefix-" + strings.Repeat("a", 145) + "-test-suffix"
+	m.HandleMsg(tea.PasteMsg{Content: apiKey})
+
+	narrow := uv.NewScreenBuffer(40, 15)
+	m.Draw(narrow, narrow.Bounds())
+	require.NotContains(t, narrow.String(), apiKey)
+
+	wide := uv.NewScreenBuffer(200, 15)
+	cursor := m.Draw(wide, wide.Bounds())
+	require.NotNil(t, cursor)
+	require.Contains(t, strings.Split(wide.String(), "\n")[cursor.Y], apiKey)
 }
 
 // TestAPIKeyInputConfigPathWraps verifies the config path note wraps

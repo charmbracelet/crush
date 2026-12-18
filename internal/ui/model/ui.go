@@ -481,6 +481,11 @@ type UI struct {
 	// onboarding state
 	onboarding struct {
 		yesInitializeSelected bool
+		// buttons is where the last frame drew the initialize prompt's
+		// buttons; hovered is 1 + the index of the one under the pointer,
+		// or 0.
+		buttons *lipgloss.Compositor
+		hovered int
 	}
 
 	// lspStates / lspDiagnostics memoize the workspace LSP state and
@@ -1795,6 +1800,15 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 		switch m.state {
+		case uiInitialize:
+			switch m.initButtonAt(msg.X, msg.Y) {
+			case 0:
+				m.lastActivation = activatedBy(msg)
+				cmds = append(cmds, m.initializeProject())
+			case 1:
+				m.lastActivation = activatedBy(msg)
+				cmds = append(cmds, m.skipInitializeProject())
+			}
 		case uiChat:
 			left := msg.Button == tea.MouseLeft
 			if left && m.pressSidebarScrollbar(msg.X, msg.Y) {
@@ -2763,6 +2777,10 @@ func (m *UI) hover(x, y int) bool {
 		changed = true
 	}
 	changed = m.status.HoverModeBadge(x, y) || changed
+	if hovered := m.initButtonAt(x, y) + 1; hovered != m.onboarding.hovered {
+		m.onboarding.hovered = hovered
+		changed = true
+	}
 	if pill := m.pillAt(x, y); pill != m.pillHover {
 		m.pillHover = pill
 		changed = true

@@ -1736,9 +1736,10 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 		// Route clicks to inline editors that support mouse interaction.
+		// Only the left button selects text or grabs a scrollbar.
 		if m.activeInline != nil {
 			if selectable, ok := m.activeInline.(dialog.MouseSelectableEditor); ok &&
-				selectable.HandleMouseDown(msg.X, msg.Y) {
+				msg.Button == tea.MouseLeft && selectable.HandleMouseDown(msg.X, msg.Y) {
 				return m, tea.Batch(cmds...)
 			}
 			if clickable, ok := m.activeInline.(dialog.MouseClickableEditor); ok {
@@ -1851,8 +1852,10 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		// Track hover position for inline editors.
 		if m.activeInline != nil {
+			// Only a held button drags; moving without one goes on to the
+			// hover, which ends a drag whose release was lost.
 			if selectable, ok := m.activeInline.(dialog.MouseSelectableEditor); ok &&
-				selectable.HandleMouseDrag(msg.X, msg.Y) {
+				msg.Button != tea.MouseNone && selectable.HandleMouseDrag(msg.X, msg.Y) {
 				return m, tea.Batch(cmds...)
 			}
 			if m.hoverX != msg.X || m.hoverY != msg.Y {

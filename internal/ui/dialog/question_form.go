@@ -78,7 +78,20 @@ type QuestionForm struct {
 	OnCancel func()
 }
 
-var _ CollapsibleInlineEditor = (*QuestionForm)(nil)
+var (
+	_ CollapsibleInlineEditor = (*QuestionForm)(nil)
+	_ MouseSelectableEditor   = (*QuestionForm)(nil)
+)
+
+// barScroller is a question whose content scrolls beside a scrollbar.
+type barScroller interface {
+	// scrollBar returns the bar, and the top and the total rows of what
+	// it scrolls.
+	scrollBar() (bar *viewBar, top, total int)
+	// scrollTo shows the content from row top, until a key brings back
+	// what the question keeps in view.
+	scrollTo(top int)
+}
 
 // NewQuestionForm creates a tabbed multi-question form from a
 // batch request. Each question is wrapped in its existing
@@ -843,11 +856,58 @@ func (f *QuestionForm) SetFocused(focused bool) {
 	}
 }
 
+// activeBar returns the active question's scrollbar, if it has one.
+func (f *QuestionForm) activeBar() (barScroller, bool) {
+	if f.isConfirmTab() {
+		return f.confirmComp, f.confirmComp != nil
+	}
+	if f.activeIdx >= len(f.questions) {
+		return nil, false
+	}
+	s, ok := f.questions[f.activeIdx].(barScroller)
+	return s, ok
+}
+
+// pointBar follows a press, drag or release of the pointer on the active
+// question's scrollbar, and reports whether the bar took it.
+func (f *QuestionForm) pointBar(msg tea.Msg) bool {
+	s, ok := f.activeBar()
+	if !ok {
+		return false
+	}
+	bar, top, total := s.scrollBar()
+	top, ok = bar.update(msg, top, total)
+	if ok {
+		s.scrollTo(top)
+	}
+	return ok
+}
+
+// HandleMouseDown implements [MouseSelectableEditor]: a press on the
+// scrollbar starts dragging it.
+func (f *QuestionForm) HandleMouseDown(x, y int) bool {
+	return f.pointBar(tea.MouseClickMsg{X: x, Y: y, Button: tea.MouseLeft})
+}
+
+// HandleMouseDrag implements [MouseSelectableEditor].
+func (f *QuestionForm) HandleMouseDrag(x, y int) bool {
+	return f.pointBar(tea.MouseMotionMsg{X: x, Y: y, Button: tea.MouseLeft})
+}
+
+// HandleMouseRelease implements [MouseSelectableEditor].
+func (f *QuestionForm) HandleMouseRelease(x, y int) (bool, tea.Cmd) {
+	return f.pointBar(tea.MouseReleaseMsg{X: x, Y: y, Button: tea.MouseLeft}), nil
+}
+
 // SetHover implements MouseClickableEditor. Stores the hover
 // position and propagates it to the active component.
 func (f *QuestionForm) SetHover(x, y int) {
 	f.hoverX = x
 	f.hoverY = y
+	if s, ok := f.activeBar(); ok {
+		bar, _, _ := s.scrollBar()
+		bar.hover(x, y)
+	}
 	if f.isConfirmTab() && f.confirmComp != nil {
 		f.confirmComp.SetHover(x, y)
 	} else if f.activeIdx < len(f.questions) {

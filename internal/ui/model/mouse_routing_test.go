@@ -2,6 +2,7 @@ package model
 
 import (
 	"image"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -9,6 +10,7 @@ import (
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/question"
 	"github.com/charmbracelet/crush/internal/ui/dialog"
+	"github.com/charmbracelet/crush/internal/ui/styles"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/require"
 )
@@ -137,4 +139,44 @@ func TestDialogEndsConversationDragBeneathIt(t *testing.T) {
 	u.dialog.CloseFrontDialog()
 	u.Update(tea.MouseMotionMsg{X: 20, Y: 6})
 	require.False(t, u.chat.HasHighlight(), "the dialog ended the drag that began beneath it")
+}
+
+// The scrollbar of an inline question drags with the left button only.
+func TestInlineQuestionScrollbarDragsWithLeftButton(t *testing.T) {
+	t.Parallel()
+	var choices []question.Choice
+	for i := range 30 {
+		id := strconv.Itoa(i)
+		choices = append(choices, question.Choice{ID: id, Label: "Choice " + id})
+	}
+	for _, button := range []tea.MouseButton{tea.MouseLeft, tea.MouseRight} {
+		t.Run(button.String(), func(t *testing.T) {
+			t.Parallel()
+			u := newFrameTestUI(t)
+			u.activeInline = dialog.NewQuestionForm(u.com.Styles, question.Request{Questions: []question.Question{{
+				ID: "pick", Type: question.TypeSingleChoice, Text: "Pick", Choices: choices,
+			}}})
+			u.focusActiveInline(uiFocusEditor)
+			u.updateLayoutAndSize()
+
+			// The bar is the rightmost column of bar glyphs in the editor.
+			lines := strings.Split(ansi.Strip(u.View().Content), "\n")
+			bar := image.Pt(-1, -1)
+			for y := u.layout.editor.Min.Y; y < u.layout.editor.Max.Y; y++ {
+				for x, r := range []rune(lines[y]) {
+					if (string(r) == styles.ScrollbarThumb || string(r) == styles.ScrollbarTrack) && x >= bar.X {
+						bar = image.Pt(x, y)
+					}
+				}
+			}
+			require.GreaterOrEqual(t, bar.X, 0, "the question overflows")
+			require.NotContains(t, lines[bar.Y], "Choice 29")
+
+			u.Update(tea.MouseClickMsg{X: bar.X, Y: bar.Y, Button: button})
+			u.Update(tea.MouseMotionMsg{X: bar.X, Y: bar.Y, Button: button})
+			u.Update(tea.MouseReleaseMsg{X: bar.X, Y: bar.Y, Button: button})
+			require.Equal(t, button == tea.MouseLeft, strings.Contains(u.View().Content, "Choice 29"),
+				"a press at the end of the track scrolls to the end")
+		})
+	}
 }

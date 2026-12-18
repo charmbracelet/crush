@@ -169,23 +169,7 @@ func (c *coordinator) agenticFetchTool(_ context.Context, client *http.Client, a
 				return fantasy.ToolResponse{}, errors.New("small model provider not configured")
 			}
 
-			// Subagent tools run without hook interception. The top-level
-			// `agentic_fetch` call itself is already wrapped from the coder's
-			// side; firing hooks again for every inner tool call would run
-			// the user's hooks N times per delegated turn.
-
-			agent := NewSessionAgent(SessionAgentOptions{
-				Models:                 c.smallOnlyModels,
-				SystemPrompt:           systemPrompt,
-				Cfg:                    c.cfg,
-				Prompts:                c.promptTexts,
-				DisableAutoSummarize:   c.cfg.Config().Options.DisableAutoSummarize,
-				AutoSummarizeThreshold: c.cfg.Config().Options.GetAutoSummarizeThreshold(),
-				Sessions:               c.sessions,
-				Messages:               c.messages,
-				Tools:                  fetchTools,
-				titles:                 &c.titles,
-			})
+			agent := c.fetchSubAgent(systemPrompt, fetchTools)
 
 			return c.runSubAgentMaybeBackground(ctx, tools.AgenticFetchToolName, accessRead, subAgentParams{
 				Agent:          agent,
@@ -204,6 +188,31 @@ func (c *coordinator) agenticFetchTool(_ context.Context, client *http.Client, a
 func onlyAllowedTools(all []fantasy.AgentTool, allowed []string) []fantasy.AgentTool {
 	return slices.DeleteFunc(all, func(t fantasy.AgentTool) bool {
 		return !slices.Contains(allowed, t.Info().Name)
+	})
+}
+
+// fetchSubAgent builds the agent that runs one agentic_fetch delegation.
+// It carries the coordinator's MCP manager: a turn reads the server states
+// to filter channel tools and append server instructions, so an agent
+// without one crashes the run.
+//
+// Subagent tools run without hook interception. The top-level
+// `agentic_fetch` call itself is already wrapped from the coder's side;
+// firing hooks again for every inner tool call would run the user's hooks
+// N times per delegated turn.
+func (c *coordinator) fetchSubAgent(systemPrompt string, fetchTools []fantasy.AgentTool) SessionAgent {
+	return NewSessionAgent(SessionAgentOptions{
+		Models:                 c.smallOnlyModels,
+		SystemPrompt:           systemPrompt,
+		Cfg:                    c.cfg,
+		MCP:                    c.mcp,
+		Prompts:                c.promptTexts,
+		DisableAutoSummarize:   c.cfg.Config().Options.DisableAutoSummarize,
+		AutoSummarizeThreshold: c.cfg.Config().Options.GetAutoSummarizeThreshold(),
+		Sessions:               c.sessions,
+		Messages:               c.messages,
+		Tools:                  fetchTools,
+		titles:                 &c.titles,
 	})
 }
 

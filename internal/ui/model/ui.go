@@ -1199,7 +1199,11 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.dialog.Update(msg)
 			return m, nil
 		case common.CoalescedWheelMsg:
-			m.dialog.Update(msg)
+			// A wheel only scrolls, but what it scrolls to may need
+			// loading, such as the preview of a file.
+			if action, ok := m.dialog.Update(msg).(dialog.ActionCmd); ok {
+				return m, action.Cmd
+			}
 			return m, nil
 		case tea.PasteMsg:
 			return m, m.handleDialogMsg(msg)

@@ -43,9 +43,9 @@ func TestChatScrollbar_BlurPutsOutHover(t *testing.T) {
 	require.NotContains(t, u.View().Content, styles.ScrollbarLit, "the pointer went with the focus")
 }
 
-// TestChatScrollbar_ReleaseTakesHeldMotion checks that a drag let go right
-// after its last motion, which the input filter then holds back and hands
-// over with the release, ends where the pointer was let go.
+// TestChatScrollbar_ReleaseTakesHeldMotion checks that a drag still ends
+// where the pointer was let go when the input filter held back its last
+// motion and delivers it with the release.
 func TestChatScrollbar_ReleaseTakesHeldMotion(t *testing.T) {
 	t.Parallel()
 	u := newFrameTestUI(t)

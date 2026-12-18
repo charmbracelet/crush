@@ -195,24 +195,22 @@ func TestFilter_DeliversTrailingMotion(t *testing.T) {
 
 func TestFilter_PressAndReleaseBringHeldMotion(t *testing.T) {
 	t.Parallel()
-	for _, msg := range []tea.Msg{
-		tea.MouseClickMsg(tea.Mouse{X: 3, Y: 1, Button: tea.MouseLeft}),
-		tea.MouseReleaseMsg(tea.Mouse{X: 3, Y: 1, Button: tea.MouseLeft}),
-	} {
+	at := tea.Mouse{X: 3, Y: 1, Button: tea.MouseLeft}
+	for _, button := range []tea.Msg{tea.MouseClickMsg(at), tea.MouseReleaseMsg(at)} {
 		f, now := newTestFilter(t)
 		flushes := make(chan tea.Msg, 4)
 		f.SetSend(func(msg tea.Msg) { flushes <- msg })
 
 		require.NotNil(t, f.Filter(nil, tea.MouseMotionMsg(tea.Mouse{X: 1, Y: 1, Button: tea.MouseLeft})))
 		*now = now.Add(5 * time.Millisecond)
-		held := tea.MouseMotionMsg(tea.Mouse{X: 3, Y: 1, Button: tea.MouseLeft})
+		held := tea.MouseMotionMsg(at)
 		require.Nil(t, f.Filter(nil, held))
 
-		require.Equal(t, heldMotionMsg{motion: held, then: msg}, f.Filter(nil, msg),
-			"the held motion comes along, ahead of the %T", msg)
+		require.Equal(t, heldMotionMsg{motion: held, then: button}, f.Filter(nil, button),
+			"the held motion comes along, ahead of the %T", button)
 		*now = now.Add(inputFilterInterval)
-		require.Nil(t, f.Filter(nil, flushed(t, flushes)), "nothing arrives after the %T", msg)
-		require.Equal(t, msg, f.Filter(nil, msg), "with nothing held, the %T passes alone", msg)
+		require.Nil(t, f.Filter(nil, flushed(t, flushes)), "nothing arrives after the %T", button)
+		require.Equal(t, button, f.Filter(nil, button), "with nothing held, the %T passes alone", button)
 	}
 }
 

@@ -16,6 +16,7 @@ import (
 	"github.com/charmbracelet/crush/internal/ui/completions"
 	"github.com/charmbracelet/crush/internal/ui/dialog"
 	"github.com/charmbracelet/crush/internal/ui/styles"
+	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/require"
 )
@@ -192,9 +193,10 @@ func TestInlineQuestionScrollbarDragsWithLeftButton(t *testing.T) {
 	}
 }
 
-func TestCompletionPopupTakesThePointer(t *testing.T) {
-	t.Parallel()
-	u := newFrameTestUI(t)
+// openTestCompletions opens the completions popup for an @ typed in the
+// editor, listing thirty files, and returns where it is drawn.
+func openTestCompletions(t *testing.T, u *UI) image.Rectangle {
+	t.Helper()
 	u.com.Workspace = &testWorkspace{cfg: &config.Config{Options: &config.Options{TUI: &config.TUIOptions{}}}}
 	u.focus = uiFocusEditor
 	u.completions = completions.New(u.com.Styles.Completions.Normal, u.com.Styles.Completions.Focused, u.com.Styles.Completions.Match)
@@ -207,9 +209,16 @@ func TestCompletionPopupTakesThePointer(t *testing.T) {
 	u.textarea.MoveToEnd()
 	u.completionsOpen, u.completionsStartIndex = true, 0
 	u.completionsPositionStart = image.Pt(5, 15)
-	row := func(y int) string { return strings.Split(ansi.Strip(u.View().Content), "\n")[y] }
 	rect, ok := u.completionsRect()
 	require.True(t, ok)
+	return rect
+}
+
+func TestCompletionPopupTakesThePointer(t *testing.T) {
+	t.Parallel()
+	u := newFrameTestUI(t)
+	rect := openTestCompletions(t, u)
+	row := func(y int) string { return strings.Split(ansi.Strip(u.View().Content), "\n")[y] }
 	require.Contains(t, row(rect.Max.Y-1), "file00.go", "the best match is at the bottom")
 	require.Contains(t, row(rect.Min.Y), "file09.go")
 
@@ -262,6 +271,42 @@ func TestQuickClickAfterSlidingOffAButtonActs(t *testing.T) {
 	u.Update(press)
 	u.Update(tea.MouseReleaseMsg(press))
 	require.Equal(t, 1, answers, "a click right after answers")
+}
+
+// drawnScreen draws the UI beneath its dialogs onto a fresh screen.
+func drawnScreen(u *UI) *uv.ScreenBuffer {
+	scr := uv.NewScreenBuffer(u.width, u.height)
+	u.drawBackdrop(scr, scr.Bounds())
+	return &scr
+}
+
+// requireHoverPainted asserts that lit is plain with only rect painted as
+// the pointer lights it.
+func requireHoverPainted(t *testing.T, u *UI, plain, lit *uv.ScreenBuffer, rect image.Rectangle, msg string) {
+	t.Helper()
+	common.PaintHover(plain, u.com.Styles, rect)
+	for y := range plain.Height() {
+		for x := range plain.Width() {
+			require.Equal(t, plain.CellAt(x, y), lit.CellAt(x, y), "%s: cell %d,%d", msg, x, y)
+		}
+	}
+}
+
+func TestCompletionPointerLeavesTheSelection(t *testing.T) {
+	t.Parallel()
+	u := newFrameTestUI(t)
+	rect := openTestCompletions(t, u)
+	plain := drawnScreen(u)
+
+	u.Update(tea.MouseMotionMsg{X: rect.Min.X + 1, Y: rect.Min.Y})
+	top := image.Rect(rect.Min.X, rect.Min.Y, rect.Max.X-1, rect.Min.Y+1)
+	requireHoverPainted(t, u, plain, drawnScreen(u), top,
+		"hover lights the top row and leaves the selection at the bottom")
+
+	u.Update(common.CoalescedWheelMsg{Mouse: tea.Mouse{X: rect.Min.X + 1, Y: rect.Min.Y}, DeltaY: -3})
+	u.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	require.Equal(t, "file00.go", strings.TrimSpace(u.textarea.Value()),
+		"enter picks what the keys selected, not what the pointer touched")
 }
 
 func TestPillsTakeThePointer(t *testing.T) {

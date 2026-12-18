@@ -1473,6 +1473,7 @@ func allToolNames() []string {
 		"lsp_call_hierarchy",
 		"lsp_rename",
 		"lsp_replace_symbol",
+		"lsp_execute_command",
 		"fetch",
 		"agentic_fetch",
 		"glob",

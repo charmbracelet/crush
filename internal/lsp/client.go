@@ -83,6 +83,11 @@ type Client struct {
 	// Files are currently opened by the LSP
 	openFiles *csync.Map[string, *OpenFileInfo]
 
+	// Files changed by server-initiated workspace/applyEdit requests since
+	// the last drain. Used to report the effects of workspace/executeCommand.
+	serverEditsMu     sync.Mutex
+	serverEditedFiles map[string]struct{}
+
 	// Server state
 	serverState atomic.Value
 
@@ -183,6 +188,72 @@ func (c *Client) GetOffsetEncoding() powernap.OffsetEncoding {
 	return c.client.GetOffsetEncoding()
 }
 
+// GetExecuteCommandOptions returns the server's executeCommandProvider
+// capability, or nil if the server does not support workspace/executeCommand.
+func (c *Client) GetExecuteCommandOptions() *protocol.ExecuteCommandOptions {
+	if c == nil || c.client == nil {
+		return nil
+	}
+	return c.client.GetCapabilities().ExecuteCommandProvider
+}
+
+// recordServerEditedFiles records files changed by a server-initiated
+// workspace/applyEdit request.
+func (c *Client) recordServerEditedFiles(paths []string) {
+	if len(paths) == 0 {
+		return
+	}
+	c.serverEditsMu.Lock()
+	defer c.serverEditsMu.Unlock()
+	if c.serverEditedFiles == nil {
+		c.serverEditedFiles = make(map[string]struct{})
+	}
+	for _, path := range paths {
+		c.serverEditedFiles[path] = struct{}{}
+	}
+}
+
+// drainServerEditedFiles returns and clears the set of files changed by
+// server-initiated workspace/applyEdit requests.
+func (c *Client) drainServerEditedFiles() []string {
+	c.serverEditsMu.Lock()
+	defer c.serverEditsMu.Unlock()
+	files := make([]string, 0, len(c.serverEditedFiles))
+	for path := range c.serverEditedFiles {
+		files = append(files, path)
+	}
+	clear(c.serverEditedFiles)
+	return files
+}
+
+// ExecuteCommand asks the server to execute a workspace/executeCommand
+// command. It returns the raw result (nil for a null result) and the list of
+// files the server changed through workspace/applyEdit while handling the
+// command. Servers are expected to apply their edits before responding to
+// the request, so the changed files are drained once the call returns.
+func (c *Client) ExecuteCommand(ctx context.Context, command string, args []json.RawMessage) (json.RawMessage, []string, error) {
+	if c == nil {
+		return nil, nil, fmt.Errorf("lsp client is nil")
+	}
+
+	// Drop any files recorded by unrelated edits so the report only
+	// reflects this command.
+	c.drainServerEditedFiles()
+
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+
+	result, err := c.client.ExecuteCommand(ctx, protocol.ExecuteCommandParams{
+		Command:   command,
+		Arguments: args,
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+
+	return result, c.drainServerEditedFiles(), nil
+}
+
 // Close closes all open files in the client, then shuts down gracefully.
 // If that takes longer than closeTimeout, it falls back to Kill().
 func (c *Client) Close(ctx context.Context) error {
@@ -260,7 +331,7 @@ func (c *Client) createPowernapClient() error {
 
 // registerHandlers registers the standard LSP notification and request handlers.
 func (c *Client) registerHandlers() {
-	c.RegisterServerRequestHandler("workspace/applyEdit", HandleApplyEdit)
+	c.RegisterServerRequestHandler("workspace/applyEdit", HandleApplyEdit(c, c.client.GetOffsetEncoding()))
 	c.RegisterServerRequestHandler("workspace/configuration", HandleWorkspaceConfiguration)
 	c.RegisterServerRequestHandler("client/registerCapability", HandleRegisterCapability)
 	c.RegisterServerRequestHandler("window/workDoneProgress/create", HandleWorkDoneProgressCreate)

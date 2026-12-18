@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"log/slog"
 
+	"github.com/charmbracelet/crush/internal/lsp/util"
+	powernap "github.com/charmbracelet/x/powernap/pkg/lsp"
 	"github.com/charmbracelet/x/powernap/pkg/lsp/protocol"
 )
 
@@ -52,16 +54,25 @@ func HandleRegisterCapability(_ context.Context, _ string, params json.RawMessag
 	return nil, nil
 }
 
-const applyEditDeclinedReason = "crush does not apply server-initiated workspace edits"
+// HandleApplyEdit handles workspace edit requests. The applied files are
+// recorded on the client so callers (e.g. workspace/executeCommand) can
+// report which files the server changed.
+func HandleApplyEdit(client *Client, encoding powernap.OffsetEncoding) func(_ context.Context, _ string, params json.RawMessage) (any, error) {
+	return func(_ context.Context, _ string, params json.RawMessage) (any, error) {
+		var edit protocol.ApplyWorkspaceEditParams
+		if err := json.Unmarshal(params, &edit); err != nil {
+			return nil, err
+		}
 
-// HandleApplyEdit returns a not-applied result for every workspace/applyEdit
-// request, since Crush never asks a server to edit on its behalf. powernap
-// still advertises applyEdit in its client capabilities, so it must reply.
-func HandleApplyEdit(_ context.Context, _ string, params json.RawMessage) (any, error) {
-	var req struct{ Label string }
-	_ = json.Unmarshal(params, &req)
-	slog.Debug("Declined server-initiated workspace edit", "label", req.Label)
-	return protocol.ApplyWorkspaceEditResult{FailureReason: applyEditDeclinedReason}, nil
+		err := util.ApplyWorkspaceEdit(edit.Edit, encoding)
+		if err != nil {
+			slog.Error("Error applying workspace edit", "error", err)
+			return protocol.ApplyWorkspaceEditResult{Applied: false, FailureReason: err.Error()}, nil
+		}
+		client.recordServerEditedFiles(util.AffectedFiles(edit.Edit))
+
+		return protocol.ApplyWorkspaceEditResult{Applied: true}, nil
+	}
 }
 
 // FileWatchRegistrationHandler is a function that will be called when file watch registrations are received

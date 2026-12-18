@@ -355,8 +355,7 @@ type Styles struct {
 		ToolCallCompact  lipgloss.Style
 		ToolCallBlurred  lipgloss.Style
 
-		HoverBar  lipgloss.Style // Left bar of the message under the pointer.
-		HoverSpot lipgloss.Style // Link or attachment under the pointer.
+		HoverBar lipgloss.Style // Left bar of the message under the pointer.
 
 		// Shell (bang mode) item styles.
 		ShellBarFocused    lipgloss.Style // Left vertical bar when focused.

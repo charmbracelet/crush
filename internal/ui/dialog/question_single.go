@@ -36,12 +36,7 @@ func NewSingleChoice(sty *styles.Styles, req question.Question) *SingleChoice {
 func (d *SingleChoice) HandleKey(msg tea.KeyPressMsg) (done, handled bool, cmd tea.Cmd) {
 	// Note editor takes priority when active.
 	if d.activeNoteKey != "" && d.noteEditor.Focused() {
-		cmd, handled := d.handleNoteKey(msg, d.keyClose, func() {
-			// Leaving the note editor drops hover mode so arrow keys
-			// move relative to the noted item, not a hovered choice.
-			d.mouseActive = false
-			d.closeNote()
-		})
+		cmd, handled := d.handleNoteKey(msg, d.keyClose, d.closeNote)
 		if handled {
 			return false, true, cmd
 		}
@@ -49,7 +44,6 @@ func (d *SingleChoice) HandleKey(msg tea.KeyPressMsg) (done, handled bool, cmd t
 
 	if !d.fillIn.Focused() && d.activeNoteKey == "" {
 		if idx := d.numberKeyIndex(msg); idx >= 0 {
-			d.mouseActive = false
 			d.cursorIdx = idx
 			return false, true, nil
 		}
@@ -76,10 +70,6 @@ func (d *SingleChoice) HandleKey(msg tea.KeyPressMsg) (done, handled bool, cmd t
 
 	switch {
 	case key.Matches(msg, d.keyEnter):
-		// In hover mode, act on the item under the mouse.
-		if d.mouseActive {
-			d.adoptHover()
-		}
 		// Enter on the highlighted fill-in activates text entry.
 		// While editing, enter accepts the input (handled by
 		// handleFillInFocused above).
@@ -89,7 +79,6 @@ func (d *SingleChoice) HandleKey(msg tea.KeyPressMsg) (done, handled bool, cmd t
 		d.answer(d.respond())
 		return true, true, nil
 	case key.Matches(msg, d.keyNote) && !d.fillIn.Focused():
-		d.adoptHover()
 		return false, true, d.openNote(d.noteKey())
 	}
 	return false, d.handleNavKey(msg), nil
@@ -185,17 +174,8 @@ func (d *SingleChoice) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 // renderItem renders a choice's label for both drawing and height
 // measurement, so the two always agree on how labels wrap.
 func (d *SingleChoice) renderItem(i int, ch question.Choice, active bool, innerWidth int) string {
-	isSelected := false
-	if len(d.lastResponse.SelectedIDs) > 0 {
-		isSelected = d.lastResponse.SelectedIDs[0] == ch.ID
-	}
 	style := d.Styles.Editor.QuestionUnselected
-	// In hover mode the committed choice stays pink so the user
-	// can see their selection while the bar tracks the mouse.
-	// While the fill-in is focused, though, the fill-in is the
-	// active answer, so suppress the choice pink to avoid the
-	// selection appearing to jump onto a choice mid-edit.
-	if active || (isSelected && d.mouseActive && !d.fillIn.Focused()) {
+	if active {
 		style = d.Styles.Editor.QuestionSelected
 	}
 	barWidth := 2 // "┃ " or "  ", applied by buildLines

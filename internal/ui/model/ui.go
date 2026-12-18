@@ -680,8 +680,14 @@ type UI struct {
 	hoverX         int
 	hoverY         int
 	// coveredPress is the button of a press that nothing beneath the
-	// dialogs saw, until its release. See coveredGesture.
+	// dialogs saw, until its release, and pressDropped is set when the
+	// dialogs didn't see it either. See coveredGesture.
 	coveredPress tea.MouseButton
+	pressDropped bool
+	// windowFocus ignores the clicks that focus the terminal's window, and
+	// focusReports counts the times it got its focus back.
+	windowFocus  windowFocus
+	focusReports int
 
 	// subAgentsRunning is how many subagents were still working as of the
 	// last update. Counting them walks the whole transcript, and the header
@@ -1157,6 +1163,12 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		paste.Content = strings.ReplaceAll(paste.Content, "\r\n", "\n")
 		msg = paste
 	}
+	switch msg.(type) {
+	case tea.KeyPressMsg, tea.PasteMsg:
+		// Typing means the window has focus, even if the report of it went
+		// astray, as while another program had the terminal.
+		m.windowFocus = windowFocused
+	}
 	if click, ok := msg.(tea.MouseClickMsg); ok {
 		// We only use the left button for now, and the right one in the
 		// mode menu, where it sets the default mode.
@@ -1168,6 +1180,13 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// second press on the same cell stops it from acting on whatever is
 		// now under the pointer, while a quick click elsewhere still acts.
 		if m.lastActivation.repeatedBy(click) {
+			m.dropPress(click.Button)
+			return m, nil
+		}
+		// The click that focuses the window isn't meant for what it lands
+		// on.
+		if m.windowFocus != windowFocused {
+			m.dropPress(click.Button)
 			return m, nil
 		}
 	}
@@ -1240,8 +1259,23 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.gitBranchPollGen++
 			cmds = append(cmds, m.fetchGitBranch(), m.gitBranchTicker())
 		}
+		if m.windowFocus == windowBlurred {
+			m.windowFocus = windowRefocused
+			m.focusReports++
+			report := m.focusReports
+			cmds = append(cmds, tea.Tick(focusedDrawDelay, func(time.Time) tea.Msg {
+				return focusedDrawMsg{report: report}
+			}))
+		}
+	case focusedDrawMsg:
+		// A frame drawn since an earlier focus report says nothing about
+		// the click that focuses the window this time.
+		if m.windowFocus == windowRefocused && msg.report == m.focusReports {
+			m.windowFocus = windowFocused
+		}
 	case tea.BlurMsg:
 		m.notifyWindowFocused = false
+		m.windowFocus = windowBlurred
 		// Terminals report no pointer leaving their window, but focus going
 		// elsewhere mostly means it did: put out what it lit.
 		m.hover(-1, -1)
@@ -2822,15 +2856,47 @@ func (a clickActivation) repeatedBy(msg tea.MouseClickMsg) bool {
 	return image.Pt(msg.X, msg.Y) == a.cell && time.Since(a.at) < doubleClickThreshold
 }
 
+// windowFocus is how clicks stand with the focus of the terminal's window.
+type windowFocus uint8
+
+const (
+	// windowFocused takes clicks, as do terminals that never report focus.
+	windowFocused windowFocus = iota
+	// windowBlurred ignores them: the next one most likely focuses the
+	// window.
+	windowBlurred
+	// windowRefocused still ignores them until a frame has been drawn with
+	// focus, because the click that focused the window arrives right behind
+	// the focus report.
+	windowRefocused
+)
+
+// focusedDrawDelay is long enough for Bubble Tea, which draws up to 60
+// frames a second, to have drawn a frame since the window got its focus
+// back. View runs after every update, so it can't tell by itself.
+const focusedDrawDelay = 2 * time.Second / 60
+
+// focusedDrawMsg arrives once a frame has been drawn since focus report
+// number report.
+type focusedDrawMsg struct{ report int }
+
+// dropPress drops a press of button that nothing is to see, and with it its
+// gesture.
+func (m *UI) dropPress(button tea.MouseButton) {
+	m.coveredPress, m.pressDropped = button, true
+}
+
 // coveredGesture follows the gesture of a press the dialogs take, and
 // reports whether msg belongs to it after they closed. Such a press owns its
 // gesture even if it closed them: what they covered never sees its motion
-// or release. The gesture ends with its button's release, or with motion
-// holding no button, which means the release went astray.
+// or release. Nothing at all sees the gesture of a press the UI dropped,
+// so its release can't act on a button an earlier press left held. The
+// gesture ends with its button's release, or with motion holding no
+// button, which means the release went astray.
 func (m *UI) coveredGesture(msg tea.Msg) bool {
 	switch msg := msg.(type) {
 	case tea.MouseClickMsg:
-		m.coveredPress = tea.MouseNone
+		m.coveredPress, m.pressDropped = tea.MouseNone, false
 		if m.dialog.HasDialogs() {
 			m.coveredPress = msg.Button
 		}
@@ -2838,14 +2904,14 @@ func (m *UI) coveredGesture(msg tea.Msg) bool {
 		if msg.Button == tea.MouseNone {
 			m.coveredPress = tea.MouseNone
 		}
-		return m.coveredPress != tea.MouseNone && !m.dialog.HasDialogs()
+		return m.coveredPress != tea.MouseNone && (m.pressDropped || !m.dialog.HasDialogs())
 	case tea.MouseReleaseMsg:
 		held := m.coveredPress
 		// Some terminals don't say which button they released.
 		if msg.Button == held || msg.Button == tea.MouseNone {
 			m.coveredPress = tea.MouseNone
 		}
-		return held != tea.MouseNone && !m.dialog.HasDialogs()
+		return held != tea.MouseNone && (m.pressDropped || !m.dialog.HasDialogs())
 	}
 	return false
 }

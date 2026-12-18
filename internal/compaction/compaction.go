@@ -159,6 +159,24 @@ func CheckpointOutputBudget(contextWindow, promptTokens, modelDefaultMaxTokens i
 	return max(budget, MinCheckpointTokens), tight
 }
 
+// ReasoningOutputBudget returns the max_tokens a summarization request to a
+// model that reasons should ask for, given the checkpoint's own budget from
+// CheckpointOutputBudget and the max_tokens the model's turns are sent with.
+//
+// Reasoning is billed against max_tokens alongside the text, and some models
+// reason whatever the request says: Claude 5 models think by default and
+// several refuse to stop. A cap sized for the checkpoint alone is then spent
+// before the checkpoint is written, so the request gets the model's whole
+// output allowance within the room the window has left, and never less than
+// the checkpoint itself.
+func ReasoningOutputBudget(contextWindow, promptTokens, modelMaxTokens, checkpointTokens int64) int64 {
+	budget := modelMaxTokens
+	if contextWindow > 0 {
+		budget = min(budget, contextWindow-promptTokens)
+	}
+	return max(budget, checkpointTokens)
+}
+
 // RegionWindowRatio is the share of a context window the text being summarized
 // may claim. The rest has to hold the system prompt, the tool definitions, and
 // the checkpoint the request is writing.

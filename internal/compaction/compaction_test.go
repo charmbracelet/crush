@@ -251,6 +251,23 @@ func TestCheckpointOutputBudget(t *testing.T) {
 	require.False(t, tight)
 }
 
+func TestReasoningOutputBudget(t *testing.T) {
+	t.Parallel()
+
+	// Reasoning gets the model's own allowance on top of the checkpoint.
+	require.Equal(t, int64(128_000), ReasoningOutputBudget(1_000_000, 100_000, 128_000, MaxCheckpointTokens))
+
+	// It never asks for more than the window has left.
+	require.Equal(t, int64(50_000), ReasoningOutputBudget(200_000, 150_000, 128_000, MaxCheckpointTokens))
+
+	// Nor for less than the checkpoint already had.
+	require.Equal(t, int64(MinCheckpointTokens), ReasoningOutputBudget(200_000, 199_900, 128_000, MinCheckpointTokens))
+	require.Equal(t, int64(MaxCheckpointTokens), ReasoningOutputBudget(200_000, 10_000, 0, MaxCheckpointTokens))
+
+	// An unknown window cannot constrain anything.
+	require.Equal(t, int64(64_000), ReasoningOutputBudget(0, 10_000, 64_000, MaxCheckpointTokens))
+}
+
 func TestEstimate(t *testing.T) {
 	t.Parallel()
 

@@ -74,6 +74,16 @@ func TestAttachmentPreviewScrollsText(t *testing.T) {
 	}
 	scr = drawScreen(p, area)
 	require.Contains(t, screenText(scr), "line 199")
+
+	// The scrollbar drags the text back to the top.
+	bar := p.bar.area
+	require.Equal(t, styles.ScrollbarThumb, scr.CellAt(bar.Min.X, bar.Max.Y-1).Content, "the bar is drawn where the pointer grabs it")
+	require.True(t, p.Hover(bar.Min.X, bar.Max.Y-1), "the bar lights up under the pointer")
+	require.Nil(t, p.HandleMsg(click(bar.Min.X, bar.Max.Y-1, tea.MouseLeft)))
+	require.Nil(t, p.HandleMsg(tea.MouseMotionMsg{X: bar.Min.X, Y: bar.Min.Y, Button: tea.MouseLeft}))
+	require.Nil(t, p.HandleMsg(tea.MouseReleaseMsg{X: bar.Min.X + 5, Y: bar.Min.Y, Button: tea.MouseLeft}))
+	require.True(t, p.viewport.AtTop(), "dragging the thumb to the top scrolls to the top")
+	require.Contains(t, screenText(drawScreen(p, area)), "line 0")
 }
 
 func TestAttachmentPreviewWrapsText(t *testing.T) {

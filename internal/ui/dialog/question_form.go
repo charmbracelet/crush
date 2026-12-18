@@ -698,6 +698,7 @@ func (f *QuestionForm) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 				textStyle = f.Styles.Tab.ActiveStyle
 			}
 			if isHovered {
+				border = f.Styles.Tab.HoveredBorder
 				hovered := textStyle
 				hovered.Attrs |= uv.AttrBold
 				textStyle = hovered

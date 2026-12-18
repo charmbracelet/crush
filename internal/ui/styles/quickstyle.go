@@ -977,6 +977,9 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Radio.Off = lipgloss.NewStyle().Foreground(o.fgSubtle).SetString(RadioOff)
 	s.Radio.Label = lipgloss.NewStyle().Foreground(o.fgSubtle)
 
+	// What the pointer is on lights in this color.
+	lit := lipgloss.Blend1D(3, o.secondary, o.fgBase)[1]
+
 	// Tabs for batch question forms. All borders use charple
 	// (primary). Active tab has an open bottom that merges with
 	// the content area; inactive tabs have a closed bottom. First
@@ -1003,6 +1006,12 @@ func quickStyle(o quickStyleOpts) Styles {
 	activeBorderBlurred.BottomRight = uv.Side{Content: "└", Style: blurredBorderColor}
 	s.Tab.ActiveBorderBlurred = activeBorderBlurred
 	s.Tab.InactiveBorderBlurred = inactiveBorderBlurred
+
+	litBorderColor := uv.Style{Fg: lit}
+	hoveredBorder := uv.RoundedBorder().Style(litBorderColor)
+	hoveredBorder.BottomLeft = uv.Side{Content: "┴", Style: litBorderColor}
+	hoveredBorder.BottomRight = uv.Side{Content: "┴", Style: litBorderColor}
+	s.Tab.HoveredBorder = hoveredBorder
 
 	s.Tab.ActiveStyle = uv.Style{Fg: o.fgBase}
 	s.Tab.InactiveStyle = uv.Style{Fg: o.fgMoreSubtle}
@@ -1088,9 +1097,6 @@ func quickStyle(o quickStyleOpts) Styles {
 	messageFocussedBorder := lipgloss.Border{
 		Left: "▌",
 	}
-	// What the pointer is on lights in this color.
-	lit := lipgloss.Blend1D(3, o.secondary, o.fgBase)[1]
-
 	s.Messages.NoContent = lipgloss.NewStyle().Foreground(o.fgBase)
 	s.Messages.UserBlurred = s.Messages.NoContent.PaddingLeft(1).BorderLeft(true).
 		BorderForeground(o.primary).BorderStyle(lipgloss.NormalBorder())

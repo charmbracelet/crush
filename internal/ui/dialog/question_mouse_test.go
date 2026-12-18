@@ -2,6 +2,7 @@ package dialog
 
 import (
 	"image"
+	"image/color"
 	"strconv"
 	"testing"
 
@@ -127,6 +128,32 @@ func TestQuestionTabSnapshotsActiveNote(t *testing.T) {
 		require.True(t, done, tabs)
 		require.Equal(t, "Keep this draft", answers[0].Notes[question.QuestionNoteKey], tabs)
 	}
+}
+
+// An inactive tab lights its frame under the pointer, and the active tab
+// keeps its own.
+func TestQuestionTabLightsUnderPointer(t *testing.T) {
+	t.Parallel()
+	sty := styles.CharmtonePantera()
+	f := NewQuestionForm(&sty, question.Request{Questions: []question.Question{
+		{ID: "a", Label: "Alpha", Type: question.TypeYesNo, Text: "First?"},
+		{ID: "b", Label: "Beta", Type: question.TypeYesNo, Text: "Second?"},
+	}})
+	f.SetFocused(true)
+	area := image.Rect(5, 3, 65, 25)
+	alpha := paintedTextPoint(t, drawScreen(f, area), "Alpha")
+	beta := paintedTextPoint(t, drawScreen(f, area), "Beta")
+	frame := func(label image.Point) color.Color {
+		return drawScreen(f, area).CellAt(label.X, label.Y-1).Style.Fg
+	}
+	lit := sty.Tab.HoveredBorder.Top.Fg
+
+	require.Equal(t, sty.Tab.InactiveBorder.Top.Fg, frame(beta))
+	f.SetHover(beta.X, beta.Y)
+	require.Equal(t, lit, frame(beta), "the tab under the pointer lights up")
+	f.SetHover(alpha.X, alpha.Y)
+	require.NotEqual(t, lit, frame(beta), "leaving the tab puts it out")
+	require.NotEqual(t, lit, frame(alpha), "the active tab keeps its frame")
 }
 
 // The scrollbar of a question that overflows lights up under the pointer

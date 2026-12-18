@@ -230,6 +230,91 @@ func lightRow(s string, n int, st lipgloss.Style) string {
 	return s[:start] + on + row + "\x1b[0m" + s[end:]
 }
 
+// titleRadios are the radio options a dialog's title line ends with: the
+// pointer lights the one under it, unless it is the one picked, and a
+// click picks it.
+type titleRadios struct {
+	// cols are each option's columns in the radios as last rendered, width
+	// columns in all, and spans each option on the screen as last drawn.
+	cols  [][2]int
+	width int
+	spans []image.Rectangle
+	x, y  int // where the pointer last was
+}
+
+// render joins the options' views with sep, the one under the pointer lit
+// in st unless it is picked.
+func (r *titleRadios) render(views []string, picked int, sep string, st lipgloss.Style) string {
+	r.cols = r.cols[:0]
+	lit := r.lit(picked)
+	var b strings.Builder
+	x := 0
+	for i, v := range views {
+		if i > 0 {
+			b.WriteString(sep)
+			x += lipgloss.Width(sep)
+		}
+		if i == lit {
+			v = lightRow(v, 0, st)
+		}
+		b.WriteString(v)
+		r.cols = append(r.cols, [2]int{x, x + lipgloss.Width(v)})
+		x += lipgloss.Width(v)
+	}
+	r.width = x
+	return b.String()
+}
+
+// place records where the radios were drawn, ending the title line of rc
+// drawn in box. Radios that would do nothing are left alone: live is
+// false.
+func (r *titleRadios) place(rc *RenderContext, box image.Rectangle, live bool) {
+	r.spans = r.spans[:0]
+	end, ok := rc.titleInfoEnd(box)
+	if !ok || !live {
+		return
+	}
+	for _, c := range r.cols {
+		x := end.X - r.width
+		r.spans = append(r.spans, image.Rect(x+c[0], end.Y, x+c[1], end.Y+1).Intersect(box))
+	}
+}
+
+// at returns the option at x, y, or -1.
+func (r *titleRadios) at(x, y int) int {
+	p := image.Pt(x, y)
+	for i, s := range r.spans {
+		if p.In(s) {
+			return i
+		}
+	}
+	return -1
+}
+
+// lit returns the option under the pointer unless it is picked, or -1.
+func (r *titleRadios) lit(picked int) int {
+	if i := r.at(r.x, r.y); i != picked {
+		return i
+	}
+	return -1
+}
+
+// hover follows the pointer to x, y and reports whether that lights an
+// option or puts one out.
+func (r *titleRadios) hover(x, y, picked int) bool {
+	was := r.lit(picked)
+	r.x, r.y = x, y
+	return r.lit(picked) != was
+}
+
+// clicked returns the option msg is a left click on, or -1.
+func (r *titleRadios) clicked(msg tea.Msg) int {
+	if c, ok := msg.(tea.MouseClickMsg); ok && c.Button == tea.MouseLeft {
+		return r.at(c.X, c.Y)
+	}
+	return -1
+}
+
 // viewBar is the scrollbar beside a view a dialog scrolls itself, and the
 // pointer on it.
 type viewBar struct {

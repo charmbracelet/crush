@@ -40,13 +40,11 @@ type toggleDialog struct {
 	// rows are the rows as last drawn, for the pointer.
 	rows    rowWindow
 	pointer pickerPointer
-	// radios are the scope radios on the screen, by scope, radioWidths
-	// their widths as last drawn, and radioLit the one the pointer lights,
-	// counted from 1; 0 for none.
-	radios      [2]image.Rectangle
-	radioWidths [2]int
-	radioLit    int
-	keyMap      struct {
+	// radios are the scope radios ending the title line, by scope, and rc
+	// how the dialog was last rendered, for where they are.
+	radios titleRadios
+	rc     *RenderContext
+	keyMap struct {
 		UpDown key.Binding
 		Up     key.Binding
 		Down   key.Binding
@@ -106,11 +104,9 @@ func (d *toggleDialog) Scope() MCPToggleScope {
 func (d *toggleDialog) HandleMsg(msg tea.Msg) Action {
 	switch msg := msg.(type) {
 	case tea.MouseClickMsg, tea.MouseMotionMsg, tea.MouseReleaseMsg, common.CoalescedWheelMsg:
-		if click, ok := msg.(tea.MouseClickMsg); ok && click.Button == tea.MouseLeft {
-			if scope, ok := d.radioAt(click.X, click.Y); ok {
-				d.scope = scope
-				return nil
-			}
+		if scope := d.radios.clicked(msg); scope >= 0 {
+			d.scope = MCPToggleScope(scope)
+			return nil
 		}
 		if k, ok := d.pointer.update(d.rows, msg); ok {
 			return d.HandleMsg(k)
@@ -146,26 +142,8 @@ func (d *toggleDialog) HandleMsg(msg tea.Msg) Action {
 
 // Hover implements [HoverDialog].
 func (d *toggleDialog) Hover(x, y int) bool {
-	lit := 0
-	if scope, ok := d.radioAt(x, y); ok && scope != d.scope {
-		lit = int(scope) + 1
-	}
-	changed := lit != d.radioLit
-	d.radioLit = lit
-	return d.pointer.hover(d.rows, x, y) || changed
-}
-
-// radioAt returns the scope of the radio at x, y, while the scope can be
-// switched.
-func (d *toggleDialog) radioAt(x, y int) (MCPToggleScope, bool) {
-	if d.keyMap.Scope.Enabled() {
-		for i, r := range d.radios {
-			if image.Pt(x, y).In(r) {
-				return MCPToggleScope(i), true
-			}
-		}
-	}
-	return 0, false
+	radio := d.radios.hover(x, y, int(d.scope))
+	return d.pointer.hover(d.rows, x, y) || radio
 }
 
 // Draw implements Dialog.
@@ -180,7 +158,7 @@ func (d *toggleDialog) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 }
 
 // place records where view, drawn centered in area, put the rows and the
-// scope radios.
+// scope radios, which switch the scope while it can be switched.
 func (d *toggleDialog) place(area uv.Rectangle, view string) {
 	t := d.com.Styles
 	v, ts := t.Dialog.View, t.Dialog.Title
@@ -192,21 +170,7 @@ func (d *toggleDialog) place(area uv.Rectangle, view string) {
 	top := y + ts.GetVerticalFrameSize() + titleContentHeight + 1
 	d.pointer.box = box
 	d.pointer.rows = image.Rect(x, top, x+d.rows.width+1, top+d.rows.height).Intersect(box)
-
-	// The radios end the title line when they fit on it; see
-	// [RenderContext.Render].
-	d.radios = [2]image.Rectangle{}
-	contentWidth := d.width - v.GetHorizontalFrameSize() - ts.GetHorizontalFrameSize()
-	local, global := d.radioWidths[MCPToggleScopeLocal], d.radioWidths[MCPToggleScopeGlobal]
-	infoWidth := 1 + local + 1 + global
-	if lipgloss.Width(d.title)+1+infoWidth > contentWidth {
-		return
-	}
-	x += ts.GetMarginLeft() + ts.GetBorderLeftSize() + ts.GetPaddingLeft() + contentWidth - infoWidth + 1
-	y += ts.GetMarginTop() + ts.GetBorderTopSize() + ts.GetPaddingTop()
-	d.radios[MCPToggleScopeLocal] = image.Rect(x, y, x+local, y+1).Intersect(box)
-	x += local + 1
-	d.radios[MCPToggleScopeGlobal] = image.Rect(x, y, x+global, y+1).Intersect(box)
+	d.radios.place(d.rc, box, d.keyMap.Scope.Enabled())
 }
 
 // requiredWidth fits the widest row (mark, name, a space and status) on one line, plus row padding and the frame.
@@ -229,28 +193,22 @@ func (d *toggleDialog) dialogContent(rows []toggleRow) string {
 	rc.TitleInfo = d.scopeRadioView(t)
 	rc.AddPart(d.innerContent(rows))
 	rc.Help = renderDialogHelp(t, &d.help, d, d.width-t.Dialog.View.GetHorizontalFrameSize())
+	d.rc = rc
 	return rc.Render()
 }
 
 // scopeRadioView renders the Local/Global radio selector for the title line.
 func (d *toggleDialog) scopeRadioView(t *styles.Styles) string {
-	local, global := d.radioView(t, MCPToggleScopeLocal), d.radioView(t, MCPToggleScopeGlobal)
-	d.radioWidths = [2]int{lipgloss.Width(local), lipgloss.Width(global)}
-	return " " + local + " " + global
-}
-
-// radioView renders the radio of scope s, lit while the pointer is on it
-// and a click would switch to it.
-func (d *toggleDialog) radioView(t *styles.Styles, s MCPToggleScope) string {
-	bullet := t.Radio.Off
-	if s == d.scope {
-		bullet = t.Radio.On
+	views := make([]string, 2)
+	for i := range views {
+		s := MCPToggleScope(i)
+		bullet := t.Radio.Off
+		if s == d.scope {
+			bullet = t.Radio.On
+		}
+		views[i] = bullet.Render() + t.Radio.Label.Padding(0, 1).Render(s.String())
 	}
-	view := bullet.Render() + t.Radio.Label.Padding(0, 1).Render(s.String())
-	if s != d.scope && d.radioLit == int(s)+1 {
-		view = lightRow(view, 0, t.Dialog.HoverItem)
-	}
-	return view
+	return " " + d.radios.render(views, int(d.scope), " ", t.Dialog.HoverItem)
 }
 
 // innerContent renders the visible window of rows with a scrollbar, or the empty message.

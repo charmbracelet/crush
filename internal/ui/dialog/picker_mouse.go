@@ -10,7 +10,6 @@ import (
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/list"
 	uv "github.com/charmbracelet/ultraviolet"
-	"github.com/charmbracelet/x/ansi"
 )
 
 // pickerDoubleClickThreshold is how soon a second click on a row has to
@@ -357,20 +356,4 @@ func (b *viewBar) update(msg tea.Msg, top, total int) (int, bool) {
 		return top, b.Release(msg.Button, b.on(msg.X, msg.Y))
 	}
 	return top, false
-}
-
-// spotsIn returns where each of views shows in block, relative to its top
-// left, as laid out by joining and aligning them; one wrapped over lines,
-// as on a narrow screen, gets none.
-func spotsIn(block string, views []string) []image.Rectangle {
-	spots := make([]image.Rectangle, len(views))
-	for y, line := range strings.Split(block, "\n") {
-		for i, v := range views {
-			if at := strings.Index(line, v); at >= 0 && v != "" {
-				x := ansi.StringWidth(line[:at])
-				spots[i] = image.Rect(x, y, x+ansi.StringWidth(v), y+1)
-			}
-		}
-	}
-	return spots
 }

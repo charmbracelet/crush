@@ -425,7 +425,7 @@ func (p *Permissions) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 
 	contentWidth := p.calculateContentWidth(width)
 	header := p.renderHeader(contentWidth)
-	buttons, buttonViews := p.renderButtons(contentWidth, fullscreen)
+	buttons := p.renderButtons(contentWidth, fullscreen)
 	// Pack the hints to the content width so they truncate cleanly instead
 	// of overflowing. The dialog frame supplies the padding, so this renders
 	// the hint line without the extra help view inset that renderDialogHelp
@@ -446,10 +446,10 @@ func (p *Permissions) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	}
 	// The compact row replaces stacked buttons in a short window, when it
 	// fits the content width.
-	var compact string
+	var compact buttonBlock
 	compactViews := p.buttonViews(1)
 	if row := strings.Join(compactViews, " "); lipgloss.Width(row) <= contentWidth {
-		compact = lipgloss.NewStyle().Width(contentWidth).Align(lipgloss.Center).Render(row)
+		compact = layoutButtons(compactViews, " ", contentWidth, lipgloss.Center)
 	}
 	// Simple content asks for its full height; diffs only for the minimum,
 	// since they fill whatever is left anyway.
@@ -458,7 +458,7 @@ func (p *Permissions) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		wantContent = minContent
 	}
 	chrome := fitChrome(maxHeight-dialogStyle.GetVerticalFrameSize(), wantContent, minContent,
-		permChrome{header: header, buttons: buttons, help: helpView, gapAbove: true, gapBelow: true, helpGap: true}, compact)
+		permChrome{header: header, buttons: buttons.view, help: helpView, gapAbove: true, gapBelow: true, helpGap: true}, compact.view)
 	fixedHeight := chrome.height() + dialogStyle.GetVerticalFrameSize()
 	availableHeight := p.contentViewportHeight(maxHeight, fixedHeight, contentHeight)
 
@@ -516,10 +516,10 @@ func (p *Permissions) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 			y++
 		}
 	}
-	if chrome.buttons != buttons {
-		buttonViews = compactViews
+	p.buttons = buttons.spots
+	if chrome.buttons != buttons.view {
+		p.buttons = compact.spots
 	}
-	p.buttons = spotsIn(chrome.buttons, buttonViews)
 	for i, r := range p.buttons {
 		p.buttons[i] = r.Add(image.Pt(x, y)).Intersect(box)
 	}

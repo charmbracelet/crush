@@ -2,6 +2,7 @@ package dialog
 
 import (
 	"fmt"
+	"image"
 	"slices"
 	"strings"
 
@@ -328,12 +329,8 @@ func (p *Permissions) sessionButtonLabel(o permissionOption) (string, int) {
 	return prefix + "Session", ansi.StringWidth(prefix)
 }
 
-// renderButtons lays the buttons out contentWidth cells wide, and returns
-// them laid out and each on its own.
-func (p *Permissions) renderButtons(contentWidth int, fullscreen bool) (string, []string) {
-	views := p.buttonViews(0)
-	content := strings.Join(views, "  ")
-
+// renderButtons lays the buttons out contentWidth cells wide.
+func (p *Permissions) renderButtons(contentWidth int, fullscreen bool) buttonBlock {
 	// Center when stacked or when the dialog fills the screen; otherwise
 	// hug the right edge next to the content. Right-aligning across a
 	// full-screen width leaves the buttons stranded in the corner.
@@ -341,13 +338,41 @@ func (p *Permissions) renderButtons(contentWidth int, fullscreen bool) (string, 
 	if fullscreen {
 		align = lipgloss.Center
 	}
-	if lipgloss.Width(content) > contentWidth {
-		content = strings.Join(views, "\n")
-		align = lipgloss.Center
-	}
+	return layoutButtons(p.buttonViews(0), "  ", contentWidth, align)
+}
 
-	return lipgloss.NewStyle().
-		Width(contentWidth).
-		Align(align).
-		Render(content), views
+// buttonBlock is a block of buttons, and where each shows in it relative
+// to its top left.
+type buttonBlock struct {
+	view  string
+	spots []image.Rectangle
+}
+
+// layoutButtons lays views out width cells wide: in a row joined by sep
+// and placed by align, or one per line and centered when the row does not
+// fit. Each line is cut to width rather than wrapped, so every button
+// keeps one row where the pointer finds it.
+func layoutButtons(views []string, sep string, width int, align lipgloss.Position) buttonBlock {
+	width = max(width, 1)
+	rows := [][]string{views}
+	if lipgloss.Width(strings.Join(views, sep)) > width {
+		rows, align = nil, lipgloss.Center
+		for _, v := range views {
+			rows = append(rows, []string{v})
+		}
+	}
+	b := buttonBlock{spots: make([]image.Rectangle, 0, len(views))}
+	lines := make([]string, len(rows))
+	for y, row := range rows {
+		line := ansi.Truncate(strings.Join(row, sep), width, "")
+		x := int(float64(width-lipgloss.Width(line)) * float64(align))
+		lines[y] = strings.Repeat(" ", x) + line
+		end := x + lipgloss.Width(line)
+		for _, v := range row {
+			b.spots = append(b.spots, image.Rect(x, y, min(x+lipgloss.Width(v), end), y+1))
+			x += lipgloss.Width(v) + lipgloss.Width(sep)
+		}
+	}
+	b.view = lipgloss.NewStyle().Width(width).Render(strings.Join(lines, "\n"))
+	return b
 }

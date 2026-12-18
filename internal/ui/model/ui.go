@@ -1173,6 +1173,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// Typing means the window has focus, even if the report of it went
 		// astray, as while another program had the terminal.
 		m.windowFocus = windowFocused
+		m.putOutHover()
 	}
 	if click, ok := msg.(tea.MouseClickMsg); ok {
 		// We only use the left button for now, and the right one in the
@@ -1197,6 +1198,9 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 	if m.coveredGesture(msg) {
 		m.pointerStill = true
+		if motion, ok := msg.(tea.MouseMotionMsg); ok && motion.Button != tea.MouseNone {
+			m.pointerStill = !m.putOutHover()
+		}
 		return m, nil
 	}
 	// An open dialog is modal: it takes pointer input and pastes, and
@@ -1283,12 +1287,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.windowFocus = windowBlurred
 		// Terminals report no pointer leaving their window, but focus going
 		// elsewhere mostly means it did: put out what it lit.
-		m.hover(-1, -1)
-		m.dialog.Hover(-1, -1)
-		if clickable, ok := m.activeInline.(dialog.MouseClickableEditor); ok {
-			m.hoverX, m.hoverY = -1, -1
-			clickable.SetHover(-1, -1)
-		}
+		m.putOutHover()
 		m.letGoOfButtons()
 	case dialog.CollapseInlineMsg:
 		m.focusActiveInline(uiFocusMain)
@@ -1763,10 +1762,10 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			cmds = append(cmds, m.loadSession(m.session.ID))
 		}
 	case tea.WindowSizeMsg:
-		m.width, m.height = msg.Width, msg.Height
-		// The dialogs move, so the pointer's cell no longer shows what it
+		// Everything moves, so the pointer's cell no longer shows what it
 		// lit: put that out until the pointer moves again.
-		m.dialog.Hover(-1, -1)
+		m.putOutHover()
+		m.width, m.height = msg.Width, msg.Height
 		// Suppress the chat's full-height scan during the resize so a drag
 		// only reflows visible items; it settles (and recomputes) shortly
 		// after the last resize event.
@@ -1928,7 +1927,15 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.markScrollOnly()
 			break
 		}
-		if msg.Button != tea.MouseNone && (m.dragSidebarScrollbar(msg.Y) || m.dragCompletionsScrollbar(msg.Y)) {
+		if msg.Button != tea.MouseNone && m.dragSidebarScrollbar(msg.Y) {
+			break
+		}
+		if msg.Button != tea.MouseNone && m.dragCompletionsScrollbar(msg.Y) {
+			// A press held on an item, unlike a dragged thumb, puts out
+			// what the pointer lit, as any held button does.
+			if m.completions.PressingItem() {
+				m.putOutHover()
+			}
 			break
 		}
 		// Moving with no button down lights what is under the pointer; over
@@ -1967,13 +1974,18 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				msg.Button != tea.MouseNone && selectable.HandleMouseDrag(msg.X, msg.Y) {
 				return m, tea.Batch(cmds...)
 			}
-			if m.hoverX != msg.X || m.hoverY != msg.Y {
+			if msg.Button == tea.MouseNone && (m.hoverX != msg.X || m.hoverY != msg.Y) {
 				m.hoverX = msg.X
 				m.hoverY = msg.Y
 				if clickable, ok := m.activeInline.(dialog.MouseClickableEditor); ok {
 					clickable.SetHover(msg.X, msg.Y)
 				}
 			}
+		}
+		// Past the scrollbars, which keep the pointer while they drag, a
+		// held button puts out what the pointer lit.
+		if msg.Button != tea.MouseNone {
+			m.putOutHover()
 		}
 
 		// While a mouse selection is in progress in the textarea, forward
@@ -3066,6 +3078,29 @@ func (m *UI) closeDoneInline() tea.Cmd {
 		return cod.PendingCmd()
 	}
 	return nil
+}
+
+// putOutHover puts out what the pointer lit, beneath the dialogs and in
+// them, as keys, pastes, blur, a resize and a held button do, until the
+// pointer next moves with no button down. It reports whether that changed
+// what is drawn.
+func (m *UI) putOutHover() bool {
+	changed, chatOnly := m.hover(-1, -1)
+	// Memoized frames are keyed by what the chat lights, and by nothing
+	// else the pointer lights.
+	if changed && !chatOnly {
+		m.invalidateFrames()
+	}
+	if m.dialog.Hover(-1, -1) {
+		changed = true
+	}
+	if clickable, ok := m.activeInline.(dialog.MouseClickableEditor); ok && (m.hoverX >= 0 || m.hoverY >= 0) {
+		m.hoverX, m.hoverY = -1, -1
+		clickable.SetHover(-1, -1)
+		m.invalidateFrames()
+		changed = true
+	}
+	return changed
 }
 
 // focusActiveInline moves focus between an inline editor and the chat while

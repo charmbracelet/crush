@@ -1,6 +1,7 @@
 package dialog
 
 import (
+	"image"
 	"testing"
 	"time"
 
@@ -221,4 +222,21 @@ func TestOverlay_ReopenAfterWindowExpiresKeepsGrace(t *testing.T) {
 
 	o.Update(keyMsg('a'))
 	require.Empty(t, d2.received, "reopened dialog after window expires should have grace")
+}
+
+// Only the front dialog follows the pointer, so a dialog opened over another
+// puts out what the pointer lit in it.
+func TestOverlayPutsOutCoveredHover(t *testing.T) {
+	t.Parallel()
+	d := newSessionMouseDialog(t, testSessions(5), "s00")
+	area := image.Rect(0, 0, 80, 30)
+	scr := uv.NewScreenBuffer(80, 30)
+	d.Draw(scr, area)
+	rows := d.pointer.rows
+
+	o := NewOverlay(d)
+	require.True(t, o.Hover(rows.Min.X+2, rows.Min.Y+1))
+	o.OpenDialog(&stubDialog{id: "top"})
+	d.Draw(scr, area)
+	require.Zero(t, d.pointer.lit, "the dialog opened over it puts out its hover")
 }

@@ -326,6 +326,7 @@ func (s *Session) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	view := f.Render()
 	s.pointer.place(f, area, view)
 	DrawCenterCursor(scr, area, view, cur)
+	s.pointer.paint(scr, t, s.list)
 	return cur
 }
 

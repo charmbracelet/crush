@@ -162,6 +162,13 @@ func (d *Overlay) Hover(x, y int) bool {
 	return false
 }
 
+// coverFront puts out the hover of the front dialog, which another dialog
+// is about to cover. Only the front dialog follows the pointer, so what it
+// lit would otherwise stay lit beneath.
+func (d *Overlay) coverFront() {
+	d.Hover(-1, -1)
+}
+
 // ContainsDialog checks if a dialog with the specified ID exists.
 func (d *Overlay) ContainsDialog(dialogID string) bool {
 	for _, dialog := range d.dialogs {
@@ -174,6 +181,7 @@ func (d *Overlay) ContainsDialog(dialogID string) bool {
 
 // OpenDialog opens a new dialog to the stack.
 func (d *Overlay) OpenDialog(dialog Dialog) {
+	d.coverFront()
 	d.dialogs = append(d.dialogs, dialog)
 	d.grace.stop()
 }
@@ -190,6 +198,7 @@ func (d *Overlay) OpenDialog(dialog Dialog) {
 // dialog type and rapid successive prompts should not eat keystrokes.
 func (d *Overlay) OpenDialogWithGrace(dialog Dialog) {
 	now := d.clock()
+	d.coverFront()
 	d.dialogs = append(d.dialogs, dialog)
 
 	// Skip grace when reopening the same dialog type immediately.
@@ -257,7 +266,8 @@ func (d *Overlay) DialogLast() Dialog {
 // BringToFront brings the dialog with the specified ID to the front.
 func (d *Overlay) BringToFront(dialogID string) {
 	for i, dialog := range d.dialogs {
-		if dialog.ID() == dialogID {
+		if dialog.ID() == dialogID && i < len(d.dialogs)-1 {
+			d.coverFront()
 			// Move the dialog to the end of the slice
 			d.dialogs = append(d.dialogs[:i], d.dialogs[i+1:]...)
 			d.dialogs = append(d.dialogs, dialog)

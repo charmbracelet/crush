@@ -506,6 +506,7 @@ func (th *Theme) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	th.pointer.place(f, area, view)
 
 	DrawCenterCursor(scr, area, view, cur)
+	th.pointer.paint(scr, t, th.list)
 	return cur
 }
 

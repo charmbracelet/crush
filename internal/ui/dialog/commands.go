@@ -296,7 +296,7 @@ func (c *Commands) radioView(sty *styles.Styles) string {
 		}
 		views[i] = bullet.Padding(0, 1).Render() + sty.Radio.Label.Render(t.String())
 	}
-	return c.radios.render(views, slices.Index(c.radioTypes, c.selected), " ", sty.Dialog.HoverItem)
+	return c.radios.render(views, " ")
 }
 
 // Draw implements [Dialog].
@@ -324,6 +324,8 @@ func (c *Commands) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 
 	cur := c.Cursor()
 	DrawCenterCursor(scr, area, view, cur)
+	c.pointer.paint(scr, t, c.list)
+	c.radios.paint(scr, t, slices.Index(c.radioTypes, c.selected))
 	return cur
 }
 

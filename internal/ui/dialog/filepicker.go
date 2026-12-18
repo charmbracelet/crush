@@ -336,11 +336,7 @@ func (f *FilePicker) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	blank := styles.Cursor.Render(" ") + " "
 	rows, picked := shownFiles(strings.TrimRight(f.fp.View(), " \n"), innerWidth, blank, f.fp.HighlightedPath() != "")
 	f.shown, f.picked = len(rows), picked
-	files := strings.Join(rows, "\n")
-	if f.pointer.lit = f.pointer.litRow(f.rows()); f.pointer.lit > 0 {
-		files = lightRow(files, f.pointer.lit-1, t.Dialog.HoverItem)
-	}
-	rc.AddPart(files)
+	rc.AddPart(strings.Join(rows, "\n"))
 
 	view := rc.Render()
 
@@ -357,6 +353,7 @@ func (f *FilePicker) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	left := box.Min.X + vs.GetMarginLeft() + vs.GetBorderLeftSize() + vs.GetPaddingLeft()
 	f.pointer.box = box
 	f.pointer.rows = image.Rect(left, bottom-f.shown, left+innerWidth, bottom).Intersect(box)
+	f.pointer.paint(scr, t, f.rows())
 	return nil
 }
 

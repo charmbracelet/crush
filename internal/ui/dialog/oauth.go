@@ -288,7 +288,7 @@ func (m *OAuth) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	help := renderDialogHelp(t, &m.help, m, innerWidth)
 	view, cur := authFrame(t, width, area.Dy(), title, m.body(innerWidth), help, m.isOnboarding)
 	box := authDraw(scr, area, view, cur, m.isOnboarding)
-	m.link.draw(scr, box, t.Dialog.HoverItem, m.State == OAuthStateDisplay)
+	m.link.draw(scr, t, box, m.State == OAuthStateDisplay)
 	return cur
 }
 

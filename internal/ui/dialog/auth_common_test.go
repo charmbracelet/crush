@@ -8,6 +8,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/styles"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
@@ -66,9 +67,11 @@ func TestAuthLinkClicks(t *testing.T) {
 			}
 			require.GreaterOrEqual(t, link.X, 0, "no link drawn")
 
+			sty := styles.CharmtonePantera()
+			common.PaintHover(&scr, &sty, image.Rect(link.X, link.Y, link.X+1, link.Y+1))
+			hovered := *scr.CellAt(link.X, link.Y)
 			lit := func() bool {
-				bg := drawScreen(d, area).CellAt(link.X, link.Y).Style.Bg
-				return bg != nil && rgba(bg) == rgba(styles.CharmtonePantera().Dialog.HoverItem.GetBackground())
+				return drawScreen(d, area).CellAt(link.X, link.Y).Equal(&hovered)
 			}
 			require.Equal(t, tc.live, d.Hover(link.X, link.Y), "pointing at the link")
 			require.Equal(t, tc.live, lit(), "lit")

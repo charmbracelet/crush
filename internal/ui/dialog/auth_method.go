@@ -286,6 +286,12 @@ func (m *AuthMethod) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	m.updateCardAreas(origin.Add(cardsAt).Add(image.Pt(authMethodCardMargin, 0)), layout)
 
 	authDraw(scr, area, view, nil, m.isOnboarding)
+	switch m.hovered {
+	case 0:
+		common.PaintHover(scr, t, m.oauthCardArea)
+	case 1:
+		common.PaintHover(scr, t, m.apiKeyCardArea)
+	}
 	return nil
 }
 
@@ -302,16 +308,12 @@ func (m *AuthMethod) updateCardAreas(at image.Point, l cardLayout) {
 }
 
 // renderCard renders the given card as a bordered box with its label
-// centered both ways. The selected card gets the focused frame, and the
-// other a lit one under the pointer.
+// centered both ways. The selected card gets the focused frame.
 func (m *AuthMethod) renderCard(label string, card, width, height int) string {
 	t := m.com.Styles
 	style := t.Dialog.AuthMethod.CardBlurred
-	switch card {
-	case m.selected:
+	if card == m.selected {
 		style = t.Dialog.AuthMethod.CardFocused
-	case m.hovered:
-		style = t.Dialog.AuthMethod.CardHovered
 	}
 	return style.
 		Width(width).

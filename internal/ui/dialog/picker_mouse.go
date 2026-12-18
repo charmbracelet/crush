@@ -8,6 +8,7 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/list"
+	"github.com/charmbracelet/crush/internal/ui/styles"
 	uv "github.com/charmbracelet/ultraviolet"
 )
 
@@ -20,10 +21,8 @@ type pointerList interface {
 	ScrollBy(lines int)
 	ItemIndexAtPosition(x, y int) (itemIdx int, itemY int)
 	ItemAt(index int) list.Item
-	Selected() int
 	SetSelected(index int)
 	Focus()
-	Focused() bool
 }
 
 // rowWindow is a list for the pointer over a dialog that draws its rows
@@ -41,10 +40,8 @@ func (w rowWindow) Height() int      { return w.height }
 func (w rowWindow) ScrollBy(lines int) {
 	*w.top = min(max(w.Offset()+lines, 0), max(0, w.count-w.height))
 }
-func (w rowWindow) Selected() int          { return *w.selected }
 func (w rowWindow) SetSelected(i int)      { *w.selected = i }
 func (w rowWindow) Focus()                 {}
-func (w rowWindow) Focused() bool          { return true }
 func (w rowWindow) ItemAt(i int) list.Item { return windowRow(i) }
 
 func (w rowWindow) ItemIndexAtPosition(_, y int) (int, int) {
@@ -82,6 +79,9 @@ type pickerPointer struct {
 	// off, when set, reports whether the list ignores the pointer, as while
 	// the picker asks to confirm something about its selection.
 	off func() bool
+	// input, when set, reports whether row i holds a text input being
+	// edited, which the pointer leaves unlit.
+	input func(i int) bool
 }
 
 // place records where f drew view into area.
@@ -189,37 +189,35 @@ func (p *pickerPointer) itemAt(l pointerList) int {
 }
 
 // litRow returns the row of l to draw lit, counted from 1, or 0: the row
-// under the pointer, unless it is drawn selected or the thumb is dragged.
+// under the pointer, unless it holds a text input being edited or the
+// thumb is dragged.
 func (p *pickerPointer) litRow(l pointerList) int {
 	idx := p.itemAt(l)
-	if idx < 0 || p.bar.Dragging() || l.Focused() && idx == l.Selected() {
+	if idx < 0 || p.bar.Dragging() || p.input != nil && p.input(idx) {
 		return 0
 	}
 	return p.y - p.rows.Min.Y + 1
 }
 
-// lightRow lays the background of st under row n of s, counted from 0, again
-// after every reset in it so that its styled spans keep it.
-func lightRow(s string, n int, st lipgloss.Style) string {
-	on, _, ok := strings.Cut(st.Render("x"), "x")
-	if !ok || on == "" {
-		return s
+// paint lights the row of l under the pointer on scr, where the picker is
+// already drawn, every line of it, and records which row it lit.
+func (p *pickerPointer) paint(scr uv.Screen, t *styles.Styles, l pointerList) {
+	if p.lit = p.litRow(l); p.lit == 0 {
+		return
 	}
-	start := 0
-	for range n {
-		i := strings.IndexByte(s[start:], '\n')
-		if i < 0 {
-			return s
-		}
-		start += i + 1
+	idx := p.itemAt(l)
+	at := func(y int) int {
+		i, _ := l.ItemIndexAtPosition(0, y-p.rows.Min.Y)
+		return i
 	}
-	end := len(s)
-	if i := strings.IndexByte(s[start:], '\n'); i >= 0 {
-		end = start + i
+	top, bottom := p.y, p.y+1
+	for top > p.rows.Min.Y && at(top-1) == idx {
+		top--
 	}
-	row := strings.ReplaceAll(s[start:end], "\x1b[0m", "\x1b[0m"+on)
-	row = strings.ReplaceAll(row, "\x1b[m", "\x1b[m"+on)
-	return s[:start] + on + row + "\x1b[0m" + s[end:]
+	for bottom < p.rows.Max.Y && at(bottom) == idx {
+		bottom++
+	}
+	common.PaintHover(scr, t, image.Rect(p.rows.Min.X, top, p.rows.Min.X+l.Width(), bottom))
 }
 
 // titleRadios are the radio options a dialog's title line ends with: the
@@ -235,20 +233,15 @@ type titleRadios struct {
 	pressed common.ButtonPress
 }
 
-// render joins the options' views with sep, the one under the pointer lit
-// in st unless it is picked.
-func (r *titleRadios) render(views []string, picked int, sep string, st lipgloss.Style) string {
+// render joins the options' views with sep.
+func (r *titleRadios) render(views []string, sep string) string {
 	r.cols = r.cols[:0]
-	lit := r.lit(picked)
 	var b strings.Builder
 	x := 0
 	for i, v := range views {
 		if i > 0 {
 			b.WriteString(sep)
 			x += lipgloss.Width(sep)
-		}
-		if i == lit {
-			v = lightRow(v, 0, st)
 		}
 		b.WriteString(v)
 		r.cols = append(r.cols, [2]int{x, x + lipgloss.Width(v)})
@@ -270,6 +263,14 @@ func (r *titleRadios) place(rc *RenderContext, box image.Rectangle, live bool) {
 	for _, c := range r.cols {
 		x := end.X - r.width
 		r.spans = append(r.spans, image.Rect(x+c[0], end.Y, x+c[1], end.Y+1).Intersect(box))
+	}
+}
+
+// paint lights the option under the pointer on scr, where the radios are
+// already drawn, unless it is picked.
+func (r *titleRadios) paint(scr uv.Screen, t *styles.Styles, picked int) {
+	if i := r.lit(picked); i >= 0 {
+		common.PaintHover(scr, t, r.spans[i])
 	}
 }
 

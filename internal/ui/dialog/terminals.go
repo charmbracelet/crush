@@ -210,6 +210,7 @@ func (d *Terminals) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	view := f.Render()
 	d.pointer.place(f, area, view)
 	DrawCenterCursor(scr, area, view, cur)
+	d.pointer.paint(scr, d.com.Styles, d.list)
 	return cur
 }
 

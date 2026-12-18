@@ -402,7 +402,7 @@ func (a *Arguments) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	a.viewport.SetContent(renderedFields)
 	a.keepInputVisible(viewportHeight)
 
-	content := joinScrollbar(s, a.viewport.View(), viewportHeight, a.viewport.TotalLineCount(), a.viewport.YOffset())
+	content := joinScrollbar(s, nil, a.viewport.View(), viewportHeight, a.viewport.TotalLineCount(), a.viewport.YOffset())
 	var contentParts []string
 	if description != "" {
 		contentParts = append(contentParts, description)

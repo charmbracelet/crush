@@ -4,7 +4,6 @@ import (
 	"context"
 	"image"
 	"strings"
-	"time"
 
 	"charm.land/bubbles/v2/help"
 	"charm.land/bubbles/v2/key"
@@ -23,8 +22,6 @@ const SessionsID = "session"
 
 // sessionInfoMaxPercent is the most of a row a timestamp may take before timestamps are hidden.
 const sessionInfoMaxPercent = 35
-
-const sessionDoubleClickThreshold = 400 * time.Millisecond
 
 type sessionsMode uint8
 
@@ -45,10 +42,8 @@ type Session struct {
 	loading  bool
 
 	sessionsMode        sessionsMode
-	bodyArea            image.Rectangle
+	pointer             pickerPointer
 	scrolledToSelection bool
-	lastClickTime       time.Time
-	lastClickID         string
 
 	keyMap struct {
 		Select        key.Binding
@@ -81,6 +76,7 @@ func NewSessionsLoading(com *common.Common) *Session {
 	s.help = help
 	s.list = list.NewFilterableList()
 	s.list.Focus()
+	s.pointer.off = func() bool { return s.sessionsMode != sessionsModeNormal }
 
 	s.input = textinput.New()
 	s.input.SetVirtualCursor(false)
@@ -244,12 +240,10 @@ func (s *Session) HandleMsg(msg tea.Msg) Action {
 				return ActionCmd{cmd}
 			}
 		}
-	case common.CoalescedWheelMsg:
-		if image.Pt(msg.Mouse.X, msg.Mouse.Y).In(s.sessionListArea()) {
-			s.list.ScrollBy(int(msg.DeltaY))
+	case tea.MouseClickMsg, tea.MouseMotionMsg, tea.MouseReleaseMsg, common.CoalescedWheelMsg:
+		if k, ok := s.pointer.update(s.list, msg); ok {
+			return s.HandleMsg(k)
 		}
-	case tea.MouseClickMsg:
-		return s.handleMouseClick(msg)
 	case tea.PasteMsg:
 		// Pasting only lands in the rename input; outside rename mode the
 		// paste is not this dialog's to handle.
@@ -267,38 +261,9 @@ func (s *Session) HandleMsg(msg tea.Msg) Action {
 	return nil
 }
 
-func (s *Session) handleMouseClick(msg tea.MouseClickMsg) Action {
-	if msg.Button != tea.MouseLeft || s.sessionsMode != sessionsModeNormal {
-		s.resetMouseClick()
-		return nil
-	}
-	area := s.sessionListArea()
-	area.Max.X = min(area.Max.X, area.Min.X+s.list.Width())
-	point := image.Pt(msg.X, msg.Y)
-	if !point.In(area) {
-		s.resetMouseClick()
-		return nil
-	}
-	index, _ := s.list.ItemIndexAtPosition(point.X-area.Min.X, point.Y-area.Min.Y)
-	if index < 0 {
-		s.resetMouseClick()
-		return nil
-	}
-	sessionItem := s.list.ItemAt(index).(*SessionItem)
-	now := time.Now()
-	if s.lastClickID == sessionItem.ID() && now.Sub(s.lastClickTime) <= sessionDoubleClickThreshold {
-		s.resetMouseClick()
-		return ActionSelectSession{sessionItem.Session}
-	}
-	s.lastClickTime = now
-	s.lastClickID = sessionItem.ID()
-	s.list.SetSelected(index)
-	return nil
-}
-
-func (s *Session) resetMouseClick() {
-	s.lastClickTime = time.Time{}
-	s.lastClickID = ""
+// Hover implements [HoverDialog].
+func (s *Session) Hover(x, y int) bool {
+	return s.pointer.hover(s.list, x, y)
 }
 
 // Cursor returns the cursor position relative to the dialog.
@@ -330,7 +295,7 @@ func (s *Session) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		f.AddPart(message)
 		renaming = s.selectedSessionItem()
 		if renaming == nil {
-			s.bodyArea = image.Rectangle{}
+			s.pointer.box, s.pointer.rows = image.Rectangle{}, image.Rectangle{}
 			return nil
 		}
 		cur = renaming.Cursor()
@@ -346,7 +311,7 @@ func (s *Session) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	case len(s.sessions) == 0:
 		msg = "No sessions yet."
 	}
-	f.addList(s.list, len(s.list.FilteredItems()) == 0, msg, func(listWidth int) {
+	f.addList(s.list, &s.pointer, len(s.list.FilteredItems()) == 0, msg, func(listWidth int) {
 		applyInfoColumnVisibility(s.list.FilteredItems(), listWidth, sessionInfoMaxPercent)
 		if !s.scrolledToSelection {
 			s.scrolledToSelection = true
@@ -359,13 +324,9 @@ func (s *Session) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	})
 
 	view := f.Render()
-	s.bodyArea = f.listArea(area, view)
+	s.pointer.place(f, area, view)
 	DrawCenterCursor(scr, area, view, cur)
 	return cur
-}
-
-func (s *Session) sessionListArea() image.Rectangle {
-	return s.bodyArea
 }
 
 func (s *Session) selectedSessionItem() *SessionItem {

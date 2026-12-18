@@ -33,10 +33,11 @@ const (
 // Theme is the theme management dialog. It lists all available themes
 // with shortcuts to switch, rename, and create new themes.
 type Theme struct {
-	com   *common.Common
-	help  help.Model
-	list  *list.FilterableList
-	input textinput.Model
+	com     *common.Common
+	help    help.Model
+	list    *list.FilterableList
+	input   textinput.Model
+	pointer pickerPointer
 
 	mode          themesMode
 	selectedIndex int
@@ -165,6 +166,7 @@ func NewTheme(com *common.Common) *Theme {
 	th.keyMap.CancelRename = cancelKey
 	th.keyMap.Close = CloseKey
 
+	th.pointer.off = func() bool { return th.mode != themesModeNormal }
 	th.setThemeItems()
 	return th
 }
@@ -376,8 +378,21 @@ func (th *Theme) HandleMsg(msg tea.Msg) Action {
 				return ActionCmd{cmd}
 			}
 		}
+	case tea.MouseClickMsg, tea.MouseMotionMsg, tea.MouseReleaseMsg, common.CoalescedWheelMsg:
+		selected := th.list.Selected()
+		if k, ok := th.pointer.update(th.list, msg); ok {
+			return th.HandleMsg(k)
+		}
+		if th.list.Selected() != selected {
+			return th.previewAction()
+		}
 	}
 	return nil
+}
+
+// Hover implements [HoverDialog].
+func (th *Theme) Hover(x, y int) bool {
+	return th.pointer.hover(th.list, x, y)
 }
 
 func (th *Theme) confirmDelete() Action {
@@ -480,18 +495,19 @@ func (th *Theme) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	}
 
 	visibleCount := len(th.list.FilteredItems())
-	f.addList(th.list, !th.hasSelectableTheme(), emptyNoMatches, func(int) {
+	f.addList(th.list, &th.pointer, !th.hasSelectableTheme(), emptyNoMatches, func(int) {
 		if renaming != nil {
 			start, end := th.list.VisibleItemIndices()
 			cur = renameCursorOffset(t, cur, messageHeight, start, end, th.list.Selected())
 		}
 		if th.list.Height() >= visibleCount {
 			th.list.ScrollToTop()
-		} else {
+		} else if !th.pointer.scrolled {
 			th.list.ScrollToSelected()
 		}
 	})
 	view := f.Render()
+	th.pointer.place(f, area, view)
 
 	DrawCenterCursor(scr, area, view, cur)
 	return cur

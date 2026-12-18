@@ -152,7 +152,7 @@ func (p *AttachmentPreview) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		p.viewport.SetWidth(width - 2*previewGap - scrollbar)
 		p.viewport.SetHeight(height)
 		view := lipgloss.NewStyle().Padding(0, previewGap).Render(p.viewport.View())
-		body = strings.Repeat("\n", previewGap) + joinScrollbar(t, view, height, total, p.viewport.YOffset())
+		body = strings.Repeat("\n", previewGap) + joinScrollbar(t, nil, view, height, total, p.viewport.YOffset())
 	default:
 		body = t.Dialog.SecondaryText.Render("No preview for this file.")
 	}

@@ -3,10 +3,8 @@ package dialog
 import (
 	"cmp"
 	"fmt"
-	"image"
 	"log/slog"
 	"slices"
-	"time"
 
 	"charm.land/bubbles/v2/help"
 	"charm.land/bubbles/v2/key"
@@ -109,13 +107,10 @@ type Models struct {
 		Previous key.Binding
 		Close    key.Binding
 	}
-	list     *ModelsList
-	input    textinput.Model
-	help     help.Model
-	listArea image.Rectangle
-
-	lastClickTime time.Time
-	lastClickID   string
+	list    *ModelsList
+	input   textinput.Model
+	help    help.Model
+	pointer pickerPointer
 }
 
 var _ Dialog = (*Models)(nil)
@@ -261,62 +256,17 @@ func (m *Models) HandleMsg(msg tea.Msg) Action {
 			}
 			return ActionCmd{cmd}
 		}
-	case common.CoalescedWheelMsg:
-		if image.Pt(msg.Mouse.X, msg.Mouse.Y).In(m.listArea) {
-			m.list.ScrollBy(int(msg.DeltaY))
+	case tea.MouseClickMsg, tea.MouseMotionMsg, tea.MouseReleaseMsg, common.CoalescedWheelMsg:
+		if k, ok := m.pointer.update(m.list, msg); ok {
+			return m.HandleMsg(k)
 		}
-	case tea.MouseClickMsg:
-		return m.handleMouseClick(msg)
 	}
 	return nil
 }
 
-// handleMouseClick selects a model item under the pointer and selects it
-// for use on a quick second click, matching the sessions dialog
-// behavior. Clicks on group headers, spacers, and the scrollbar column
-// neither select nor reset the double-click state.
-func (m *Models) handleMouseClick(msg tea.MouseClickMsg) Action {
-	if msg.Button != tea.MouseLeft {
-		m.resetMouseClick()
-		return nil
-	}
-	area := m.listArea
-	area.Max.X = min(area.Max.X, area.Min.X+m.list.Width())
-	point := image.Pt(msg.X, msg.Y)
-	if !point.In(area) {
-		m.resetMouseClick()
-		return nil
-	}
-	index, _ := m.list.ItemIndexAtPosition(point.X-area.Min.X, point.Y-area.Min.Y)
-	if index < 0 {
-		m.resetMouseClick()
-		return nil
-	}
-	modelItem, ok := m.list.ItemAt(index).(*ModelItem)
-	if !ok {
-		m.resetMouseClick()
-		return nil
-	}
-	m.list.Focus()
-	m.list.List.SetSelected(index)
-	m.list.ScrollToSelected()
-	now := time.Now()
-	if m.lastClickID == modelItem.ID() && now.Sub(m.lastClickTime) <= sessionDoubleClickThreshold {
-		m.resetMouseClick()
-		return ActionSelectModel{
-			Provider:  modelItem.prov,
-			Model:     modelItem.SelectedModel(),
-			ModelType: modelItem.SelectedModelType(),
-		}
-	}
-	m.lastClickTime = now
-	m.lastClickID = modelItem.ID()
-	return nil
-}
-
-func (m *Models) resetMouseClick() {
-	m.lastClickTime = time.Time{}
-	m.lastClickID = ""
+// Hover implements [HoverDialog].
+func (m *Models) Hover(x, y int) bool {
+	return m.pointer.hover(m.list, x, y)
 }
 
 // Cursor returns the cursor for the dialog.
@@ -386,11 +336,11 @@ func (m *Models) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	if !m.list.HasModels() {
 		msg = "No models available."
 	}
-	f.addList(m.list, m.list.VisibleCount() == 0, msg, nil)
+	f.addList(m.list, &m.pointer, m.list.VisibleCount() == 0, msg, nil)
 
 	cur := m.Cursor()
 	view := f.Render()
-	m.listArea = f.listArea(area, view)
+	m.pointer.place(f, area, view)
 
 	if m.isOnboarding {
 		cur = adjustOnboardingInputCursor(t, cur)

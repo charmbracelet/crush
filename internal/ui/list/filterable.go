@@ -126,6 +126,13 @@ func (f *FilterableList) FilteredItems() []Item {
 
 // Render renders the filterable list.
 func (f *FilterableList) Render() string {
+	idx, line := f.ScrollPosition()
+	top := f.ItemAt(idx)
 	f.List.SetItems(f.FilteredItems()...)
+	// Setting the items drops the lines scrolled past in the first one
+	// shown; while it stays first, the view stays where it was scrolled.
+	if line > 0 && top != nil && f.ItemAt(idx) == top {
+		f.offsetLine = line
+	}
 	return f.List.Render()
 }

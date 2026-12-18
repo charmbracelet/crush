@@ -542,7 +542,10 @@ type Styles struct {
 
 		NormalItem   lipgloss.Style
 		SelectedItem lipgloss.Style
-		InputPrompt  lipgloss.Style
+		// HoverItem is the background laid under a row the pointer is
+		// over and a click would select.
+		HoverItem   lipgloss.Style
+		InputPrompt lipgloss.Style
 
 		// PromptMessage is the friendly description of what an
 		// integrated credential prompt (GPG pinentry) is asking for.

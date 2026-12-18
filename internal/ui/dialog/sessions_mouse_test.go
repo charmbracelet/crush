@@ -25,7 +25,7 @@ func (w *sessionMouseWorkspace) AgentIsReady() bool {
 	return false
 }
 
-func newSessionMouseDialog(t *testing.T, sessions []session.Session, selectedSessionID string) *Session {
+func newSessionMouseDialog(t testing.TB, sessions []session.Session, selectedSessionID string) *Session {
 	t.Helper()
 
 	sty := styles.CharmtonePantera()
@@ -64,7 +64,7 @@ func TestSessionMouseWheelScrollsListUnderPointer(t *testing.T) {
 	dialog.Draw(scr, image.Rect(0, 0, 80, 30))
 	require.Equal(t, 3, dialog.list.Offset())
 
-	// Wheel movement outside the rendered list has no effect.
+	// Wheel movement outside the dialog has no effect.
 	dialog.HandleMsg(common.CoalescedWheelMsg{
 		Mouse:  tea.Mouse{X: 0, Y: 0},
 		DeltaY: 3,
@@ -82,7 +82,7 @@ func TestSessionMouseClickHighlightsEntry(t *testing.T) {
 	}, "s1")
 	scr := uv.NewScreenBuffer(80, 30)
 	dialog.Draw(scr, image.Rect(0, 0, 80, 30))
-	listArea := dialog.sessionListArea()
+	listArea := dialog.pointer.rows
 	require.False(t, listArea.Empty())
 
 	action := dialog.HandleMsg(tea.MouseClickMsg(tea.Mouse{
@@ -104,7 +104,7 @@ func TestSessionMouseDoubleClickOpensEntryLikeEnter(t *testing.T) {
 	}, "s1")
 	scr := uv.NewScreenBuffer(80, 30)
 	dialog.Draw(scr, image.Rect(0, 0, 80, 30))
-	listArea := dialog.sessionListArea()
+	listArea := dialog.pointer.rows
 	click := tea.MouseClickMsg(tea.Mouse{
 		X:      listArea.Min.X,
 		Y:      listArea.Min.Y + 1,
@@ -130,7 +130,7 @@ func TestSessionMouseDoubleClickExpires(t *testing.T) {
 	}, "s1")
 	scr := uv.NewScreenBuffer(80, 30)
 	dialog.Draw(scr, image.Rect(0, 0, 80, 30))
-	listArea := dialog.sessionListArea()
+	listArea := dialog.pointer.rows
 	click := tea.MouseClickMsg(tea.Mouse{
 		X:      listArea.Min.X,
 		Y:      listArea.Min.Y + 1,
@@ -138,7 +138,7 @@ func TestSessionMouseDoubleClickExpires(t *testing.T) {
 	})
 
 	require.Nil(t, dialog.HandleMsg(click))
-	dialog.lastClickTime = time.Now().Add(-sessionDoubleClickThreshold - time.Millisecond)
+	dialog.pointer.clickedAt = time.Now().Add(-pickerDoubleClickThreshold - time.Millisecond)
 	require.Nil(t, dialog.HandleMsg(click))
 	require.Equal(t, "s2", dialog.selectedSessionItem().ID())
 }
@@ -156,7 +156,7 @@ func TestSessionMouseClickSelectsFirstVisibleEntryAfterScroll(t *testing.T) {
 	dialog := newSessionMouseDialog(t, sessions, "s00")
 	scr := uv.NewScreenBuffer(80, 30)
 	dialog.Draw(scr, image.Rect(0, 0, 80, 30))
-	listArea := dialog.sessionListArea()
+	listArea := dialog.pointer.rows
 	dialog.HandleMsg(common.CoalescedWheelMsg{
 		Mouse:  tea.Mouse{X: listArea.Min.X, Y: listArea.Min.Y},
 		DeltaY: 3,
@@ -184,7 +184,7 @@ func TestSessionMouseClickIgnoresUnsupportedClicks(t *testing.T) {
 	}{
 		{
 			name:   "outside list",
-			point:  func(image.Rectangle) image.Point { return image.Pt(0, 0) },
+			point:  func(area image.Rectangle) image.Point { return image.Pt(area.Min.X, area.Min.Y-1) },
 			button: tea.MouseLeft,
 			mode:   sessionsModeNormal,
 		},
@@ -212,7 +212,7 @@ func TestSessionMouseClickIgnoresUnsupportedClicks(t *testing.T) {
 			scr := uv.NewScreenBuffer(80, 30)
 			dialog.Draw(scr, image.Rect(0, 0, 80, 30))
 			dialog.sessionsMode = tt.mode
-			point := tt.point(dialog.sessionListArea())
+			point := tt.point(dialog.pointer.rows)
 
 			action := dialog.HandleMsg(tea.MouseClickMsg(tea.Mouse{
 				X:      point.X,

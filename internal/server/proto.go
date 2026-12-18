@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"strings"
 	"sync"
 	"time"
 
@@ -503,8 +502,8 @@ func (c *controllerV1) handlePutWorkspaceSession(w http.ResponseWriter, r *http.
 	if !ok {
 		return
 	}
-	if strings.TrimSpace(req.Title) == "" {
-		jsonError(w, http.StatusBadRequest, "title is required")
+	if err := session.ValidateTitle(req.Title); err != nil {
+		jsonError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 

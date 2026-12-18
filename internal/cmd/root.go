@@ -343,9 +343,7 @@ func Execute() {
 	)
 	code := signalExitCode(ctx)
 	stop()
-	if cleanDir != "" {
-		_ = os.RemoveAll(cleanDir)
-	}
+	removeCleanDir()
 	switch {
 	case code != 0:
 		// A signal is not a failure worth printing; exit like a shell would.

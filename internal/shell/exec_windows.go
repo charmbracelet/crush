@@ -48,7 +48,7 @@ func processGroupExecHandler(killTimeout time.Duration) interp.ExecHandlerFunc {
 // Windows has no process groups to signal, so only the process itself is
 // killed; WaitDelay keeps a descendant holding a pipe from blocking Wait.
 func runProcessGroup(ctx context.Context, cmd *exec.Cmd, killTimeout time.Duration) error {
-	cmd.WaitDelay = killTimeout + time.Second
+	cmd.WaitDelay = waitDelay(killTimeout)
 	if err := cmd.Start(); err != nil {
 		return err
 	}

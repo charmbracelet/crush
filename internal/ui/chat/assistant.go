@@ -283,24 +283,13 @@ func NewAssistantMessageItem(sty *styles.Styles, message *message.Message) Messa
 		sty:                      sty,
 	}
 
-	// Summary messages are generated outside a regular turn, so the turn
-	// timer is not active while they stream; give them their own elapsed
-	// timer anchored at item creation instead.
+	// A summary streams outside a turn, so it times itself from creation.
+	timer := a.turnTimer.text
 	if message.IsSummaryMessage {
 		startedAt := time.Now()
-		a.anim = anim.New(anim.Settings{
-			ID:          a.ID(),
-			Size:        15,
-			GradColorA:  sty.WorkingGradFromColor,
-			GradColorB:  sty.WorkingGradToColor,
-			LabelColor:  sty.WorkingLabelColor,
-			CycleColors: true,
-			Suffix:      func() string { return common.FormatDuration(common.ElapsedSince(startedAt, time.Now())) },
-			SuffixColor: sty.WorkingTimerColor,
-		})
-	} else {
-		a.anim = newTurnAnim(sty, a.ID(), a.turnTimer.text)
+		timer = func() string { return common.FormatDuration(common.ElapsedSince(startedAt, time.Now())) }
 	}
+	a.anim = newTurnAnim(sty, a.ID(), timer)
 	return a
 }
 
@@ -321,14 +310,7 @@ func (a *AssistantMessageItem) SetTurnTimer(sessionID string) {
 }
 
 // restyleAnim implements [animRestyler].
-func (a *AssistantMessageItem) restyleAnim() {
-	a.anim.SetColors(
-		a.sty.ThinkingLabelColor,
-		a.sty.WorkingGradFromColor,
-		a.sty.WorkingGradToColor,
-		a.sty.WorkingTimerColor,
-	)
-}
+func (a *AssistantMessageItem) restyleAnim() { restyleWorkingAnim(a.anim, a.sty) }
 
 // Advance implements [Animatable].
 func (a *AssistantMessageItem) Advance() bool {

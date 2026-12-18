@@ -1,10 +1,12 @@
 package common
 
 import (
+	"image/color"
 	"strings"
 	"testing"
 
 	"github.com/charmbracelet/crush/internal/ui/styles"
+	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/require"
 )
@@ -95,12 +97,19 @@ func TestScrollBarView(t *testing.T) {
 	var b ScrollBar
 	require.Empty(t, b.View(&s, 20, 20, 0), "no bar when the content fits")
 	require.Equal(t, track(4)+"┃┃"+track(14), column(&b))
+	thumb := func(b *ScrollBar) uv.Cell {
+		scr := uv.NewScreenBuffer(1, 20)
+		uv.NewStyledString(b.View(&s, 20, 200, 40)).Draw(scr, scr.Bounds())
+		return *scr.CellAt(0, 4)
+	}
 	b.Hover(true)
 	require.Equal(t, track(4)+"██"+track(14), column(&b), "the thumb widens under the pointer")
 	require.Contains(t, b.View(&s, 20, 200, 40), s.Dialog.ScrollbarHover.Render(styles.ScrollbarLit))
+	hovered := thumb(&b)
+	require.Equal(t, color.RGBAModel.Convert(s.Dialog.ScrollbarHover.GetForeground()), hovered.Style.Fg)
 	b.Press(4, 40, 200, 20)
 	require.Equal(t, track(4)+"██"+track(14), column(&b))
-	require.Contains(t, b.View(&s, 20, 200, 40), s.Dialog.ScrollbarDrag.Render(styles.ScrollbarLit), "a dragged thumb takes the accent")
+	require.Equal(t, hovered, thumb(&b), "a dragged thumb is drawn as under the pointer, not in the accent")
 	b.Release(false)
 	require.Equal(t, track(4)+"┃┃"+track(14), column(&b), "let go off the bar")
 }

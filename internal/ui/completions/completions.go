@@ -237,6 +237,8 @@ func (c *Completions) applyNamePriorityFilter(query string) {
 	if query == "" {
 		c.filtered = append([]list.FilterableItem(nil), c.allItems...)
 		c.list.SetItems(c.filtered...)
+		// Clears the last query's highlights.
+		c.list.SetFilter("")
 		return
 	}
 

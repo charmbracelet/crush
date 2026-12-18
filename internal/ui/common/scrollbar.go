@@ -1,6 +1,7 @@
 package common
 
 import (
+	"image/color"
 	"strings"
 
 	"github.com/charmbracelet/crush/internal/ui/styles"
@@ -52,18 +53,28 @@ func Scrollbar(s *styles.Styles, height, total, top int) string {
 // View draws the bar height rows tall, one glyph a row, for content total
 // rows tall shown from row top, or "" when the content fits.
 func (b *ScrollBar) View(s *styles.Styles, height, total, top int) string {
+	return b.ViewOn(s, nil, height, total, top)
+}
+
+// ViewOn draws the bar like [ScrollBar.View], on background bg, or on none
+// when bg is nil.
+func (b *ScrollBar) ViewOn(s *styles.Styles, bg color.Color, height, total, top int) string {
 	if height <= 0 || total <= height {
 		return ""
 	}
 	pos, size := ScrollThumb(top, total, height)
-	thumb := s.Dialog.ScrollbarThumb.Render(styles.ScrollbarThumb)
+	thumbStyle, glyph := s.Dialog.ScrollbarThumb, styles.ScrollbarThumb
 	switch {
 	case b.drag:
-		thumb = s.Dialog.ScrollbarDrag.Render(styles.ScrollbarLit)
+		thumbStyle, glyph = s.Dialog.ScrollbarDrag, styles.ScrollbarLit
 	case b.hover:
-		thumb = s.Dialog.ScrollbarHover.Render(styles.ScrollbarLit)
+		thumbStyle, glyph = s.Dialog.ScrollbarHover, styles.ScrollbarLit
 	}
-	track := s.Dialog.ScrollbarTrack.Render(styles.ScrollbarTrack)
+	trackStyle := s.Dialog.ScrollbarTrack
+	if bg != nil {
+		thumbStyle, trackStyle = thumbStyle.Background(bg), trackStyle.Background(bg)
+	}
+	thumb, track := thumbStyle.Render(glyph), trackStyle.Render(styles.ScrollbarTrack)
 	var sb strings.Builder
 	for i := range height {
 		if i > 0 {

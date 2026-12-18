@@ -1680,6 +1680,14 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, tea.Batch(cmds...)
 		}
+		// The completions popup takes the clicks on it: the left button
+		// picks the item under it, as enter does, or grabs its scrollbar.
+		if rect, ok := m.completionsRect(); ok && image.Pt(msg.X, msg.Y).In(rect) {
+			if msg.Button == tea.MouseLeft {
+				cmds = append(cmds, m.completionsDone(m.completions.Press(msg.X-rect.Min.X, msg.Y-rect.Min.Y)))
+			}
+			return m, tea.Batch(cmds...)
+		}
 		// Clicks in the textarea move the cursor, which re-checks its @word.
 		if m.completionsOpen && !image.Pt(msg.X, msg.Y).In(m.textareaArea()) {
 			m.closeCompletions()
@@ -1784,7 +1792,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.markScrollOnly()
 			break
 		}
-		if msg.Button != tea.MouseNone && m.dragSidebarScrollbar(msg.Y) {
+		if msg.Button != tea.MouseNone && (m.dragSidebarScrollbar(msg.Y) || m.dragCompletionsScrollbar(msg.Y)) {
 			break
 		}
 		// Moving with no button down lights what is under the pointer; over
@@ -1864,7 +1872,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case tea.MouseReleaseMsg:
 		if m.chat.ReleaseScrollbar(msg.X-m.layout.main.Min.X, msg.Y-m.layout.main.Min.Y) ||
-			m.releaseSidebarScrollbar(msg.X, msg.Y) {
+			m.releaseSidebarScrollbar(msg.X, msg.Y) || m.releaseCompletionsScrollbar(msg.X, msg.Y) {
 			break
 		}
 		// Pass mouse events to the docked terminal when they land in its
@@ -1924,6 +1932,11 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// chat behind it.
 		if m.terminalTakesMouse(image.Pt(msg.Mouse.X, msg.Mouse.Y), false) {
 			return m, tea.Batch(append(cmds, m.handleTerminalMsg(msg))...)
+		}
+
+		if rect, ok := m.completionsRect(); ok && image.Pt(msg.Mouse.X, msg.Mouse.Y).In(rect) {
+			m.completions.Scroll(m.scaledWheelLines(msg.DeltaY))
+			return m, tea.Batch(cmds...)
 		}
 
 		// Otherwise handle mouse wheel for chat. The coalesced delta is
@@ -2707,6 +2720,9 @@ func (m *UI) hover(x, y int) bool {
 	}
 	changed := m.chat.HoverScrollbar(chatX, chatY)
 	changed = m.hoverSidebarScrollbar(x, y) || changed
+	if m.completionsOpen {
+		changed = m.completions.Hover(m.completionsPoint(x, y)) || changed
+	}
 	// An inline editor stands where the attachments are.
 	onRow := m.activeInline == nil && y == m.layout.editor.Min.Y
 	if m.attachments.SetHover(x-m.layout.editor.Min.X, onRow) {
@@ -4078,20 +4094,7 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 			// Handle completions if open.
 			if m.completionsOpen {
 				if msg, ok := m.completions.Update(msg); ok {
-					switch msg := msg.(type) {
-					case completions.SelectionMsg[completions.FileCompletionValue]:
-						cmds = append(cmds, m.insertFileCompletion(msg.Value.Path))
-						if !msg.KeepOpen {
-							m.closeCompletions()
-						}
-					case completions.SelectionMsg[completions.ResourceCompletionValue]:
-						cmds = append(cmds, m.insertMCPResourceCompletion(msg.Value))
-						if !msg.KeepOpen {
-							m.closeCompletions()
-						}
-					case completions.ClosedMsg:
-						m.completionsOpen = false
-					}
+					cmds = append(cmds, m.completionsDone(msg))
 					return tea.Batch(cmds...)
 				}
 			}
@@ -4642,6 +4645,9 @@ func (m *UI) drawBackdrop(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	// Draw completions popup if open
 	if rect, ok := m.completionsRect(); ok {
 		uv.NewStyledString(m.completions.Render()).Draw(scr, rect)
+		if bar := m.completions.Scrollbar(m.com.Styles); bar != "" {
+			uv.NewStyledString(bar).Draw(scr, image.Rect(rect.Max.X-1, rect.Min.Y, rect.Max.X, rect.Max.Y))
+		}
 	}
 
 	// Debugging rendering (visually see when the tui rerenders)
@@ -6130,6 +6136,49 @@ func (m *UI) closeCompletions() {
 	m.completionsQuery = ""
 	m.completionsStartIndex = 0
 	m.completions.Close()
+}
+
+// completionsDone acts on what the completions popup returned for a key or
+// a click: a pick is inserted, closing the popup unless it stays open.
+func (m *UI) completionsDone(msg tea.Msg) tea.Cmd {
+	var cmd tea.Cmd
+	switch msg := msg.(type) {
+	case completions.SelectionMsg[completions.FileCompletionValue]:
+		cmd = m.insertFileCompletion(msg.Value.Path)
+		if !msg.KeepOpen {
+			m.closeCompletions()
+		}
+	case completions.SelectionMsg[completions.ResourceCompletionValue]:
+		cmd = m.insertMCPResourceCompletion(msg.Value)
+		if !msg.KeepOpen {
+			m.closeCompletions()
+		}
+	case completions.ClosedMsg:
+		m.completionsOpen = false
+	}
+	return cmd
+}
+
+// dragCompletionsScrollbar scrolls the completions popup while its thumb is
+// dragged, the pointer at row y, and reports whether it is.
+func (m *UI) dragCompletionsScrollbar(y int) bool {
+	rect, ok := m.completionsRect()
+	return ok && m.completions.Drag(y-rect.Min.Y)
+}
+
+// releaseCompletionsScrollbar ends a drag of the completions popup's thumb
+// with the pointer at x, y, and reports whether one was going on.
+func (m *UI) releaseCompletionsScrollbar(x, y int) bool {
+	return m.completionsOpen && m.completions.Release(m.completionsPoint(x, y))
+}
+
+// completionsPoint returns x, y relative to the completions popup, or -1, -1
+// while it is not shown.
+func (m *UI) completionsPoint(x, y int) (int, int) {
+	if rect, ok := m.completionsRect(); ok {
+		return x - rect.Min.X, y - rect.Min.Y
+	}
+	return -1, -1
 }
 
 // insertCompletionText replaces the @word that opened the popup with text

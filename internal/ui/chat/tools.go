@@ -250,16 +250,7 @@ func newBaseToolMessageItem(
 		status:                   status,
 		hasCappedWidth:           hasCappedWidth,
 	}
-	t.anim = anim.New(anim.Settings{
-		ID:          toolCall.ID,
-		Size:        15,
-		GradColorA:  sty.WorkingGradFromColor,
-		GradColorB:  sty.WorkingGradToColor,
-		LabelColor:  sty.WorkingLabelColor,
-		CycleColors: true,
-		Suffix:      t.turnTimer.text,
-		SuffixColor: sty.WorkingTimerColor,
-	})
+	t.anim = newTurnAnim(sty, toolCall.ID, t.turnTimer.text)
 
 	return t
 }
@@ -388,7 +379,7 @@ func (t *baseToolMessageItem) Spinning() bool {
 
 // restyleAnim implements [animRestyler].
 func (t *baseToolMessageItem) restyleAnim() {
-	t.anim.SetColors(t.sty.WorkingLabelColor, t.sty.WorkingGradFromColor, t.sty.WorkingGradToColor, nil)
+	restyleWorkingAnim(t.anim, t.sty)
 }
 
 // Advance implements [Animatable].

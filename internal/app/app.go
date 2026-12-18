@@ -45,7 +45,6 @@ import (
 	"github.com/charmbracelet/crush/internal/skills"
 	"github.com/charmbracelet/crush/internal/sshaskpass"
 	"github.com/charmbracelet/crush/internal/terminal"
-	"github.com/charmbracelet/crush/internal/ui/anim"
 	"github.com/charmbracelet/crush/internal/ui/styles"
 	"github.com/charmbracelet/crush/internal/update"
 	"github.com/charmbracelet/crush/internal/version"
@@ -392,14 +391,7 @@ func (app *App) RunNonInteractive(ctx context.Context, output io.Writer, prompt,
 			activeTheme = cfg.Options.TUI.ActiveTheme
 		}
 		t := styles.ThemeFromConfig(activeTheme)
-
-		spinner = format.NewSpinner(ctx, cancel, anim.Settings{
-			Size:        10,
-			Label:       "Generating",
-			GradColorA:  t.WorkingGradFromColor,
-			GradColorB:  t.WorkingGradToColor,
-			CycleColors: true,
-		})
+		spinner = format.NewSpinner(ctx, cancel, &t)
 		spinner.Start()
 	}
 

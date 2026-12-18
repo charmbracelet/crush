@@ -27,7 +27,8 @@ const (
 // Quit represents a confirmation dialog for quitting the application.
 type Quit struct {
 	com        *common.Common
-	selectedNo bool // true if "No" button is selected
+	selectedNo bool               // true if "No" button is selected
+	pressed    common.ButtonPress // the button a held press began on
 	compositor *lipgloss.Compositor
 	hoverX     int
 	hoverY     int
@@ -93,7 +94,11 @@ func (q *Quit) HandleMsg(msg tea.Msg) Action {
 	case tea.MouseMotionMsg:
 		q.hoverX, q.hoverY = msg.X, msg.Y
 	case tea.MouseClickMsg:
-		return q.handleMouseClick(msg)
+		if msg.Button == tea.MouseLeft {
+			q.pressed.Press(common.HitButtonIndex(q.compositor, msg.X, msg.Y))
+		}
+	case tea.MouseReleaseMsg:
+		return q.handleMouseRelease(msg)
 	case tea.KeyPressMsg:
 		switch {
 		case key.Matches(msg, q.keyMap.Quit):
@@ -117,24 +122,13 @@ func (q *Quit) HandleMsg(msg tea.Msg) Action {
 	return nil
 }
 
-// handleMouseClick selects the clicked button. Clicking the already
-// selected button activates it.
-func (q *Quit) handleMouseClick(msg tea.MouseClickMsg) Action {
-	if msg.Button != tea.MouseLeft {
-		return nil
-	}
-	switch common.HitButtonIndex(q.compositor, msg.X, msg.Y) {
+// handleMouseRelease activates the button a left press on it is released
+// over.
+func (q *Quit) handleMouseRelease(msg tea.MouseReleaseMsg) Action {
+	switch q.pressed.Release(msg.Button, common.HitButtonIndex(q.compositor, msg.X, msg.Y)) {
 	case 0: // "Yep!"
-		if q.selectedNo {
-			q.selectedNo = false
-			return nil
-		}
 		return ActionQuit{}
 	case 1: // "Nope"
-		if !q.selectedNo {
-			q.selectedNo = true
-			return nil
-		}
 		return ActionClose{}
 	}
 	return nil

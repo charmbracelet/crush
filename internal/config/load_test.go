@@ -78,6 +78,24 @@ func TestLoadDataDirEnv(t *testing.T) {
 	})
 }
 
+func TestLoad_ProjectCrushrcCountsAsConfigured(t *testing.T) {
+	t.Setenv("CRUSH_GLOBAL_CONFIG", t.TempDir())
+	t.Setenv("CRUSH_GLOBAL_DATA", t.TempDir())
+	t.Setenv("CRUSH_DISABLE_PROVIDER_AUTO_UPDATE", "1")
+	t.Setenv("OPENAI_API_KEY", "test-key")
+
+	workDir := t.TempDir()
+	require.NoError(t, os.WriteFile(
+		filepath.Join(workDir, "crushrc"),
+		[]byte(`provider add openai --api-key "$OPENAI_API_KEY"`+"\n"),
+		0o644,
+	))
+
+	store, err := Load(t.Context(), workDir, "", false)
+	require.NoError(t, err)
+	require.False(t, store.ShouldOnboard(), "an explicit project crushrc must count as setup")
+}
+
 func TestLookupConfigs_BoundedByProject(t *testing.T) {
 	// Force GlobalConfig and GlobalConfigData to point at locations we
 	// control so they can be present in the result without polluting
@@ -304,6 +322,7 @@ func TestConfig_setDefaults(t *testing.T) {
 		require.Empty(t, cfg.Options.TUI.DiffMode)
 		require.Equal(t, ScrollbarDefault, cfg.Options.TUI.Scrollbar)
 		require.Equal(t, ExitBannerDefault, cfg.Options.TUI.ExitBanner)
+		require.Equal(t, TimestampFormat24Hour, cfg.Options.TUI.Timestamps)
 		for _, path := range defaultContextPaths {
 			require.Contains(t, cfg.Options.ContextPaths, path)
 		}
@@ -322,11 +341,13 @@ func TestConfig_setDefaults(t *testing.T) {
 		cfg.Options.TUI.DiffMode = DiffModeSplit
 		cfg.Options.TUI.Scrollbar = ScrollbarNever
 		cfg.Options.TUI.ExitBanner = ExitBannerCompact
+		cfg.Options.TUI.Timestamps = TimestampFormatOff
 		cfg.setDefaults(workingDir, "")
 
 		require.Equal(t, DiffModeSplit, cfg.Options.TUI.DiffMode)
 		require.Equal(t, ScrollbarNever, cfg.Options.TUI.Scrollbar)
 		require.Equal(t, ExitBannerCompact, cfg.Options.TUI.ExitBanner)
+		require.Equal(t, TimestampFormatOff, cfg.Options.TUI.Timestamps)
 	})
 
 	t.Run("prunes orphaned OAuth token MCP entries but keeps real ones", func(t *testing.T) {
@@ -658,6 +679,27 @@ func TestConfig_configureProvidersBedrockWithCredentials(t *testing.T) {
 	require.Equal(t, "anthropic.claude-sonnet-4-20250514-v1:0", bedrockProvider.Models[0].ID)
 }
 
+// TestConfig_configureProvidersBedrockAliasedToken covers a bearer token
+// given to Crush alone as CRUSH_AWS_BEARER_TOKEN_BEDROCK: it must reach the
+// provider as its key, not only keep the provider configured.
+func TestConfig_configureProvidersBedrockAliasedToken(t *testing.T) {
+	unsetEnv(t, "AWS_BEARER_TOKEN_BEDROCK")
+	t.Setenv("CRUSH_AWS_BEARER_TOKEN_BEDROCK", "crush-token")
+	knownProviders := []catwalk.Provider{{
+		ID:     catwalk.InferenceProviderBedrock,
+		Models: []catwalk.Model{{ID: "anthropic.claude-sonnet-4-20250514-v1:0"}},
+	}}
+
+	cfg := &Config{}
+	cfg.setDefaults("/tmp", "")
+	_, _, providerEnv, providerResolver := cfg.resolveEnvironment(t.TempDir())
+	require.NoError(t, cfg.configureProviders(t.Context(), testStore(cfg), providerEnv, providerResolver, knownProviders))
+
+	bedrockProvider, ok := cfg.Providers.Get("bedrock")
+	require.True(t, ok, "Bedrock provider should be present")
+	require.Equal(t, "crush-token", bedrockProvider.APIKey)
+}
+
 func TestConfig_configureProvidersBedrockWithoutCredentials(t *testing.T) {
 	knownProviders := []catwalk.Provider{
 		{
@@ -920,7 +962,7 @@ func TestConfig_setupAgentsWithDisabledTools(t *testing.T) {
 	coderAgent, ok := cfg.Agents[AgentCoder]
 	require.True(t, ok)
 
-	assert.Equal(t, []string{"agent", "agent_dispatch", "agent_send", "agent_status", "agent_stop", "bash", "crush_info", "crush_logs", "job_output", "job_kill", "multiedit", "lsp_diagnostics", "lsp_references", "lsp_restart", "lsp_symbols", "lsp_definition", "lsp_call_hierarchy", "lsp_rename", "lsp_replace_symbol", "fetch", "agentic_fetch", "glob", "ls", "question", "sourcegraph", "todos", "view", "write", "list_mcp_resources", "read_mcp_resource"}, coderAgent.AllowedTools)
+	assert.Equal(t, []string{"agent", "agent_dispatch", "agent_send", "agent_status", "agent_stop", "bash", "crush_info", "crush_logs", "job_output", "job_kill", "job_list", "terminal", "multiedit", "lsp_diagnostics", "lsp_references", "lsp_restart", "lsp_symbols", "lsp_definition", "lsp_call_hierarchy", "lsp_rename", "lsp_replace_symbol", "fetch", "agentic_fetch", "glob", "ls", "question", "sourcegraph", "todos", "view", "write", "list_mcp_resources", "read_mcp_resource"}, coderAgent.AllowedTools)
 
 	taskAgent, ok := cfg.Agents[AgentTask]
 	require.True(t, ok)
@@ -929,6 +971,25 @@ func TestConfig_setupAgentsWithDisabledTools(t *testing.T) {
 	planAgent, ok := cfg.Agents[AgentPlan]
 	require.True(t, ok)
 	assert.Equal(t, []string{"agent", "agent_dispatch", "agent_send", "agent_status", "agent_stop", "lsp_symbols", "lsp_definition", "lsp_call_hierarchy", "glob", "ls", "question", "sourcegraph", "view"}, planAgent.AllowedTools)
+}
+
+func TestConfig_setupAgentsWithSubagentsDisabled(t *testing.T) {
+	cfg := &Config{
+		Options: &Options{
+			DisableSubagents: true,
+			DisabledTools:    []string{"edit"},
+		},
+	}
+
+	cfg.SetupAgents()
+	coderAgent, ok := cfg.Agents[AgentCoder]
+	require.True(t, ok)
+	assert.Equal(t, []string{"bash", "crush_info", "crush_logs", "job_output", "job_kill", "job_list", "terminal", "download", "multiedit", "lsp_diagnostics", "lsp_references", "lsp_restart", "lsp_symbols", "lsp_definition", "lsp_call_hierarchy", "lsp_rename", "lsp_replace_symbol", "fetch", "glob", "grep", "ls", "question", "sourcegraph", "todos", "view", "write", "list_mcp_resources", "read_mcp_resource"}, coderAgent.AllowedTools)
+	assert.Equal(t, []string{"edit"}, cfg.Options.DisabledTools)
+
+	planAgent, ok := cfg.Agents[AgentPlan]
+	require.True(t, ok)
+	assert.Equal(t, []string{"lsp_symbols", "lsp_definition", "lsp_call_hierarchy", "glob", "grep", "ls", "question", "sourcegraph", "view"}, planAgent.AllowedTools)
 }
 
 func TestConfig_setupAgentsWithEveryReadOnlyToolDisabled(t *testing.T) {
@@ -952,7 +1013,7 @@ func TestConfig_setupAgentsWithEveryReadOnlyToolDisabled(t *testing.T) {
 	cfg.SetupAgents()
 	coderAgent, ok := cfg.Agents[AgentCoder]
 	require.True(t, ok)
-	assert.Equal(t, []string{"agent_dispatch", "agent_send", "agent_status", "agent_stop", "crush_info", "crush_logs", "job_output", "job_kill", "download", "edit", "multiedit", "lsp_diagnostics", "lsp_references", "lsp_restart", "lsp_rename", "lsp_replace_symbol", "fetch", "agentic_fetch", "question", "todos", "write", "list_mcp_resources", "read_mcp_resource"}, coderAgent.AllowedTools)
+	assert.Equal(t, []string{"agent_dispatch", "agent_send", "agent_status", "agent_stop", "crush_info", "crush_logs", "job_output", "job_kill", "job_list", "terminal", "download", "edit", "multiedit", "lsp_diagnostics", "lsp_references", "lsp_restart", "lsp_rename", "lsp_replace_symbol", "fetch", "agentic_fetch", "question", "todos", "write", "list_mcp_resources", "read_mcp_resource"}, coderAgent.AllowedTools)
 
 	taskAgent, ok := cfg.Agents[AgentTask]
 	require.True(t, ok)

@@ -10,6 +10,7 @@ import (
 
 	"charm.land/catwalk/v3/pkg/catwalk"
 	"github.com/charmbracelet/crush/internal/agent"
+	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/permission"
@@ -21,8 +22,8 @@ import (
 // run path (including UpdateModels) is the actual code under test.
 //
 // It installs a minimal config with a single openai-compatible provider
-// whose model resolves offline. run rebuilds the model on every call, so
-// the provider must construct without network I/O; the cancel-on-entry
+// whose model resolves offline. The model is built on first use, so the
+// provider must construct without network I/O; the cancel-on-entry
 // path this helper is built to exercise returns before any model call,
 // so no request is ever issued. The coder agent's allowed-tools list is
 // cleared to keep tool construction cheap and free of subagent wiring.
@@ -68,5 +69,6 @@ func NewCoordinator(
 		Sessions:    sessions,
 		Messages:    messages,
 		Permissions: permission.NewPermissionService(workingDir, nil, nil),
+		MCP:         mcp.NewManager(cfg),
 	})
 }

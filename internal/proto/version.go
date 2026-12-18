@@ -1,5 +1,8 @@
 package proto
 
+// ProtocolVersion is bumped only for changes that break existing clients.
+const ProtocolVersion = 1
+
 // VersionInfo represents version information about the server.
 type VersionInfo struct {
 	Version   string `json:"version"`
@@ -7,4 +10,6 @@ type VersionInfo struct {
 	BuildID   string `json:"build_id"`
 	GoVersion string `json:"go_version"`
 	Platform  string `json:"platform"`
+	// ProtocolVersion is the server's [ProtocolVersion]; older servers omit it.
+	ProtocolVersion int `json:"protocol_version,omitempty"`
 }

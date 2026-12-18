@@ -33,6 +33,8 @@ type Message struct {
 	Provider                string        `json:"provider"`
 	PrismModelID            string        `json:"prism_model_id,omitempty"`
 	PrismModelName          string        `json:"prism_model_name,omitempty"`
+	PrismModelEffortID      string        `json:"prism_model_effort_id,omitempty"`
+	PrismModelEffortName    string        `json:"prism_model_effort_name,omitempty"`
 	PrismHypercreditSavings *float64      `json:"prism_hypercredit_savings,omitempty"`
 	PrismDollarSavings      *float64      `json:"prism_dollar_savings,omitempty"`
 	CreatedAt               int64         `json:"created_at"`
@@ -171,6 +173,7 @@ type ToolResult struct {
 	MIMEType   string `json:"mime_type,omitempty"`
 	Metadata   string `json:"metadata"`
 	IsError    bool   `json:"is_error"`
+	Outcome    string `json:"outcome,omitempty"`
 	// FinishedAtMs is when this reply was recorded, in Unix milliseconds.
 	FinishedAtMs int64 `json:"finished_at_ms,omitempty"`
 }
@@ -203,6 +206,8 @@ type SubAgentReport struct {
 	Failed bool   `json:"failed,omitempty"`
 	// Model is provider/model, for display.
 	Model string `json:"model,omitempty"`
+	// Job is the background shell ID when a finished job sent the report.
+	Job string `json:"job,omitempty"`
 }
 
 func (SubAgentReport) isPart() {}
@@ -234,7 +239,7 @@ func (m *Message) UnmarshalJSON(data []byte) error {
 		Alias: (*Alias)(m),
 	}
 
-	if err := json.Unmarshal(data, &aux); err != nil {
+	if err := json.Unmarshal(data, aux); err != nil {
 		return err
 	}
 
@@ -339,11 +344,6 @@ func (m *Message) FinishReason() FinishReason {
 		}
 	}
 	return ""
-}
-
-// IsThinking returns true if the message is currently in a thinking state.
-func (m *Message) IsThinking() bool {
-	return m.ReasoningContent().Thinking != "" && m.Content().Text == "" && !m.IsFinished()
 }
 
 // AppendContent appends text to the text content part.
@@ -721,7 +721,7 @@ func (a *Attachment) UnmarshalJSON(data []byte) error {
 	}{
 		Alias: (*Alias)(a),
 	}
-	if err := json.Unmarshal(data, &aux); err != nil {
+	if err := json.Unmarshal(data, aux); err != nil {
 		return err
 	}
 	content, err := base64.StdEncoding.DecodeString(aux.Content)

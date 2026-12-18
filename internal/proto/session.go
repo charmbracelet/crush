@@ -20,6 +20,7 @@ type Session struct {
 	MessageCount     int64   `json:"message_count"`
 	PromptTokens     int64   `json:"prompt_tokens"`
 	CompletionTokens int64   `json:"completion_tokens"`
+	EstimatedUsage   bool    `json:"estimated_usage,omitempty"`
 	SummaryMessageID string  `json:"summary_message_id"`
 	Cost             float64 `json:"cost"`
 	Todos            []Todo  `json:"todos,omitempty"`
@@ -28,6 +29,11 @@ type Session struct {
 	UpdatedAt        int64   `json:"updated_at"`
 	IsBusy           bool    `json:"is_busy"`
 	AttachedClients  int     `json:"attached_clients"`
+}
+
+// SessionRename is the body of PUT /workspaces/{id}/sessions/{sid}.
+type SessionRename struct {
+	Title string `json:"title"`
 }
 
 // Todo represents a single todo entry on a session in the proto layer.

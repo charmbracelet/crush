@@ -4,9 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"sort"
-	"sync"
 
-	mcptools "github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/session"
 )
@@ -20,60 +18,30 @@ type channelSessionStore interface {
 	List(ctx context.Context) ([]session.Session, error)
 }
 
-// startChannelRouter subscribes to MCP events for the backend's lifetime
-// and injects each channel push into exactly one session per opted-in
-// workspace. In client/server mode the server owns channel routing:
-// frontends do not inject (see workspace.ClientWorkspace.RoutesChannelEvents),
-// so a push is processed once no matter how many clients are attached —
-// including zero, which keeps the "a pushed event is never dropped"
-// contract for a headless `crush serve`.
-//
-// Events are drained sequentially from the subscription, so pushes keep
-// their arrival order. Delivery to multiple workspaces within one event
-// is dispatched concurrently so a slow agent init on one workspace does
-// not block the others.
-func (b *Backend) startChannelRouter() {
-	events := mcptools.SubscribeChannelEvents(b.ctx)
+// startChannelRouter injects ws's channel pushes, in order, into one of its sessions; the server routes so each push lands once.
+func (b *Backend) startChannelRouter(ws *Workspace) {
+	events := ws.ChannelEvents(ws.ctx)
 	go func() {
 		for ev := range events {
 			if ev.Payload.ChannelMessage == "" {
 				continue
 			}
-			b.routeChannelMessage(ev.Payload)
+			b.injectChannelMessage(ws, ev.Payload.Name, ev.Payload.ChannelMessage)
 		}
 	}()
-}
-
-// routeChannelMessage delivers one channel push to every hosted workspace
-// that both declares the originating MCP server in its config and opted it
-// in via --channels or channel_enabled. The MCP event broker is process-global, so the
-// config check is what scopes a push to the workspace(s) that actually
-// enabled the channel. Delivery to each workspace is dispatched on its
-// own goroutine so a slow agent init on one does not block the rest.
-func (b *Backend) routeChannelMessage(ev mcptools.Event) {
-	var wg sync.WaitGroup
-	for _, ws := range b.workspaces.Seq2() {
-		mcpCfg, declared := ws.Cfg.Config().MCP[ev.Name]
-		if !declared {
-			continue
-		}
-		if !mcptools.ChannelOptIn(mcpCfg, ws.Cfg.Overrides().EnabledChannels, ev.Name) {
-			continue
-		}
-		wg.Go(func() {
-			b.injectChannelMessage(ws, ev.Name, ev.ChannelMessage)
-		})
-	}
-	wg.Wait()
 }
 
 // injectChannelMessage runs one rendered <channel> element as an agent
 // turn in ws. The coder agent is initialized on demand so a headless
 // server (where no client has called InitCoderAgent yet) can still
-// process pushes. Failures are logged and the push is dropped for this
-// workspace; there is no caller to return an error to.
+// process pushes; the non-interactive variant is used because there is
+// nobody attached to answer the question tool. The channel binding is
+// carried through dispatchRun's internal argument, not the wire
+// message, so no client can claim it for its own turns. Failures are
+// logged and the push is dropped for this workspace; there is no
+// caller to return an error to.
 func (b *Backend) injectChannelMessage(ws *Workspace, serverName, content string) {
-	if _, err := ws.initAgent(ws.ctx, true); err != nil {
+	if _, err := ws.initAgent(ws.ctx, b, false); err != nil {
 		slog.Warn("Channel message dropped: coder agent init failed",
 			"workspace", ws.ID, "server", serverName, "error", err)
 		return
@@ -84,11 +52,10 @@ func (b *Backend) injectChannelMessage(ws *Workspace, serverName, content string
 			"workspace", ws.ID, "server", serverName, "error", err)
 		return
 	}
-	if err := b.SendMessage(ws.ID, proto.AgentMessage{
+	if err := b.dispatchRun(ws, proto.AgentMessage{
 		SessionID: sessionID,
-		Channel:   serverName,
 		Prompt:    content,
-	}); err != nil {
+	}, serverName); err != nil {
 		slog.Warn("Channel message dropped: dispatch failed",
 			"workspace", ws.ID, "server", serverName, "session", sessionID, "error", err)
 	}

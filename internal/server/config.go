@@ -1,20 +1,69 @@
 package server
 
 import (
-	"encoding/json"
+	"fmt"
 	"net/http"
+	"slices"
 
+	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/proto"
 )
+
+// settableConfigKeys are the TUI preferences config/set accepts; anything else could route a credential or run code on the server.
+var settableConfigKeys = []string{
+	"options.default_mode",
+	"options.notifications",
+	"options.tui.active_theme",
+	"options.tui.mouse",
+	"options.tui.transparent",
+}
+
+// removableProviderFields are the provider fields config/remove also accepts, which is how logging out works.
+var removableProviderFields = []string{
+	"api_key",
+	"chatgpt_models",
+	"grok_models",
+	"oauth",
+}
+
+// settableKey reports whether config/set may write key.
+func settableKey(key string) bool {
+	return slices.Contains(settableConfigKeys, key)
+}
+
+// removableKey reports whether config/remove may delete key.
+func removableKey(key string) bool {
+	if settableKey(key) {
+		return true
+	}
+	_, field, ok := config.ParseProviderPath(key)
+	return ok && slices.Contains(removableProviderFields, field)
+}
+
+// forbidKey answers 403 for a config key the API may not change.
+func forbidKey(w http.ResponseWriter, key string) {
+	jsonError(w, http.StatusForbidden, fmt.Sprintf("config key %q cannot be changed through the API", key))
+}
+
+// checkProviderID answers 400 for an empty provider ID and reports whether it is usable; config paths escape the rest.
+func checkProviderID(w http.ResponseWriter, id string) bool {
+	if id != "" {
+		return true
+	}
+	jsonError(w, http.StatusBadRequest, "provider ID is required")
+	return false
+}
 
 // handlePostWorkspaceConfigSet sets a configuration field.
 func (c *controllerV1) handlePostWorkspaceConfigSet(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 
-	var req proto.ConfigSetRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		c.server.logError(r, "Failed to decode request", "error", err)
-		jsonError(w, http.StatusBadRequest, "failed to decode request")
+	req, ok := decodeJSON[proto.ConfigSetRequest](c, w, r)
+	if !ok {
+		return
+	}
+	if !settableKey(req.Key) {
+		forbidKey(w, req.Key)
 		return
 	}
 
@@ -29,10 +78,12 @@ func (c *controllerV1) handlePostWorkspaceConfigSet(w http.ResponseWriter, r *ht
 func (c *controllerV1) handlePostWorkspaceConfigRemove(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 
-	var req proto.ConfigRemoveRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		c.server.logError(r, "Failed to decode request", "error", err)
-		jsonError(w, http.StatusBadRequest, "failed to decode request")
+	req, ok := decodeJSON[proto.ConfigRemoveRequest](c, w, r)
+	if !ok {
+		return
+	}
+	if !removableKey(req.Key) {
+		forbidKey(w, req.Key)
 		return
 	}
 
@@ -47,10 +98,8 @@ func (c *controllerV1) handlePostWorkspaceConfigRemove(w http.ResponseWriter, r 
 func (c *controllerV1) handlePostWorkspaceConfigModel(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 
-	var req proto.ConfigModelRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		c.server.logError(r, "Failed to decode request", "error", err)
-		jsonError(w, http.StatusBadRequest, "failed to decode request")
+	req, ok := decodeJSON[proto.ConfigModelRequest](c, w, r)
+	if !ok {
 		return
 	}
 
@@ -65,10 +114,8 @@ func (c *controllerV1) handlePostWorkspaceConfigModel(w http.ResponseWriter, r *
 func (c *controllerV1) handlePostWorkspaceConfigCompact(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 
-	var req proto.ConfigCompactRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		c.server.logError(r, "Failed to decode request", "error", err)
-		jsonError(w, http.StatusBadRequest, "failed to decode request")
+	req, ok := decodeJSON[proto.ConfigCompactRequest](c, w, r)
+	if !ok {
 		return
 	}
 
@@ -83,10 +130,11 @@ func (c *controllerV1) handlePostWorkspaceConfigCompact(w http.ResponseWriter, r
 func (c *controllerV1) handlePostWorkspaceConfigProviderKey(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 
-	var req proto.ConfigProviderKeyRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		c.server.logError(r, "Failed to decode request", "error", err)
-		jsonError(w, http.StatusBadRequest, "failed to decode request")
+	req, ok := decodeJSON[proto.ConfigProviderKeyRequest](c, w, r)
+	if !ok {
+		return
+	}
+	if !checkProviderID(w, req.ProviderID) {
 		return
 	}
 
@@ -107,22 +155,23 @@ func (c *controllerV1) handlePostWorkspaceConfigProviderKey(w http.ResponseWrite
 // handlePostWorkspaceConfigImportCopilot imports Copilot credentials.
 func (c *controllerV1) handlePostWorkspaceConfigImportCopilot(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	token, ok, err := c.backend.ImportCopilot(id)
+	ok, err := c.backend.ImportCopilot(id)
 	if err != nil {
 		c.handleError(w, r, err)
 		return
 	}
-	jsonEncode(w, proto.ImportCopilotResponse{Token: token, Success: ok})
+	jsonEncode(w, proto.ImportCopilotResponse{Success: ok})
 }
 
 // handlePostWorkspaceConfigRefreshOAuth refreshes an OAuth token for a provider.
 func (c *controllerV1) handlePostWorkspaceConfigRefreshOAuth(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 
-	var req proto.ConfigRefreshOAuthRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		c.server.logError(r, "Failed to decode request", "error", err)
-		jsonError(w, http.StatusBadRequest, "failed to decode request")
+	req, ok := decodeJSON[proto.ConfigRefreshOAuthRequest](c, w, r)
+	if !ok {
+		return
+	}
+	if !checkProviderID(w, req.ProviderID) {
 		return
 	}
 
@@ -180,10 +229,8 @@ func (c *controllerV1) handleGetWorkspaceSkills(w http.ResponseWriter, r *http.R
 func (c *controllerV1) handlePostWorkspaceSkillRead(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 
-	var req proto.ReadSkillRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		c.server.logError(r, "Failed to decode request", "error", err)
-		jsonError(w, http.StatusBadRequest, "failed to decode request")
+	req, ok := decodeJSON[proto.ReadSkillRequest](c, w, r)
+	if !ok {
 		return
 	}
 
@@ -251,10 +298,8 @@ func (c *controllerV1) handleGetWorkspaceMCPServersDisabled(w http.ResponseWrite
 func (c *controllerV1) handlePostWorkspaceMCPSetServerDisabled(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 
-	var req proto.MCPSetServerDisabledRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		c.server.logError(r, "Failed to decode request", "error", err)
-		jsonError(w, http.StatusBadRequest, "failed to decode request")
+	req, ok := decodeJSON[proto.MCPSetServerDisabledRequest](c, w, r)
+	if !ok {
 		return
 	}
 	if req.Name == "" {
@@ -284,10 +329,8 @@ func (c *controllerV1) handlePostWorkspaceMCPSetServerDisabled(w http.ResponseWr
 func (c *controllerV1) handlePostWorkspaceMCPSetServerConfigDisabled(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 
-	var req proto.MCPSetServerDisabledRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		c.server.logError(r, "Failed to decode request", "error", err)
-		jsonError(w, http.StatusBadRequest, "failed to decode request")
+	req, ok := decodeJSON[proto.MCPSetServerDisabledRequest](c, w, r)
+	if !ok {
 		return
 	}
 	if req.Name == "" {
@@ -337,10 +380,8 @@ func (c *controllerV1) handleGetWorkspaceMCPServersEnabled(w http.ResponseWriter
 func (c *controllerV1) handlePostWorkspaceMCPStartServer(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 
-	var req proto.MCPNameRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		c.server.logError(r, "Failed to decode request", "error", err)
-		jsonError(w, http.StatusBadRequest, "failed to decode request")
+	req, ok := decodeJSON[proto.MCPNameRequest](c, w, r)
+	if !ok {
 		return
 	}
 	if req.Name == "" {
@@ -358,10 +399,8 @@ func (c *controllerV1) handlePostWorkspaceMCPStartServer(w http.ResponseWriter, 
 func (c *controllerV1) handlePostWorkspaceMCPRefreshTools(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 
-	var req proto.MCPNameRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		c.server.logError(r, "Failed to decode request", "error", err)
-		jsonError(w, http.StatusBadRequest, "failed to decode request")
+	req, ok := decodeJSON[proto.MCPNameRequest](c, w, r)
+	if !ok {
 		return
 	}
 
@@ -376,10 +415,8 @@ func (c *controllerV1) handlePostWorkspaceMCPRefreshTools(w http.ResponseWriter,
 func (c *controllerV1) handlePostWorkspaceMCPReadResource(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 
-	var req proto.MCPReadResourceRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		c.server.logError(r, "Failed to decode request", "error", err)
-		jsonError(w, http.StatusBadRequest, "failed to decode request")
+	req, ok := decodeJSON[proto.MCPReadResourceRequest](c, w, r)
+	if !ok {
 		return
 	}
 
@@ -405,10 +442,8 @@ func (c *controllerV1) handleGetWorkspaceMCPPrompts(w http.ResponseWriter, r *ht
 func (c *controllerV1) handlePostWorkspaceMCPGetPrompt(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 
-	var req proto.MCPGetPromptRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		c.server.logError(r, "Failed to decode request", "error", err)
-		jsonError(w, http.StatusBadRequest, "failed to decode request")
+	req, ok := decodeJSON[proto.MCPGetPromptRequest](c, w, r)
+	if !ok {
 		return
 	}
 
@@ -423,18 +458,24 @@ func (c *controllerV1) handlePostWorkspaceMCPGetPrompt(w http.ResponseWriter, r 
 // handleGetWorkspaceMCPStates returns the state of all MCP clients.
 func (c *controllerV1) handleGetWorkspaceMCPStates(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	states := c.backend.MCPGetStates(id)
+	states, err := c.backend.MCPGetStates(id)
+	if err != nil {
+		c.handleError(w, r, err)
+		return
+	}
 	result := make(map[string]proto.MCPClientInfo, len(states))
 	for k, v := range states {
 		result[k] = proto.MCPClientInfo{
-			Name:          v.Name,
-			State:         proto.MCPState(v.State),
-			Error:         v.Error,
-			ToolCount:     v.Counts.Tools,
-			PromptCount:   v.Counts.Prompts,
-			ResourceCount: v.Counts.Resources,
-			ConnectedAt:   v.ConnectedAt,
-			Channel:       v.Channel,
+			Name:           v.Name,
+			State:          proto.MCPState(v.State),
+			Error:          v.Error,
+			ToolCount:      v.Counts.Tools,
+			PromptCount:    v.Counts.Prompts,
+			ResourceCount:  v.Counts.Resources,
+			ConnectedAt:    v.ConnectedAt,
+			Channel:        v.Channel,
+			ChannelOptIn:   v.ChannelOptIn,
+			ChannelCapable: v.ChannelCapable,
 		}
 	}
 	jsonEncode(w, result)
@@ -459,12 +500,18 @@ func (c *controllerV1) handleGetWorkspaceMCPPendingAuth(w http.ResponseWriter, r
 // handleGetWorkspaceMCPAuthURL returns the current OAuth authorization URL
 // for a named MCP server, if a flow is in progress.
 func (c *controllerV1) handleGetWorkspaceMCPAuthURL(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
 	name := r.URL.Query().Get("name")
 	if name == "" {
 		jsonError(w, http.StatusBadRequest, "name is required")
 		return
 	}
-	jsonEncode(w, proto.MCPAuthResponse{AuthURL: c.backend.MCPAuthURL(name)})
+	authURL, err := c.backend.MCPAuthURL(id, name)
+	if err != nil {
+		c.handleError(w, r, err)
+		return
+	}
+	jsonEncode(w, proto.MCPAuthResponse{AuthURL: authURL})
 }
 
 // handlePostWorkspaceMCPAuth runs the OAuth flow for a named MCP server.
@@ -475,10 +522,8 @@ func (c *controllerV1) handleGetWorkspaceMCPAuthURL(w http.ResponseWriter, r *ht
 func (c *controllerV1) handlePostWorkspaceMCPAuth(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 
-	var req proto.MCPNameRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		c.server.logError(r, "Failed to decode request", "error", err)
-		jsonError(w, http.StatusBadRequest, "failed to decode request")
+	req, ok := decodeJSON[proto.MCPNameRequest](c, w, r)
+	if !ok {
 		return
 	}
 
@@ -499,14 +544,15 @@ func (c *controllerV1) handlePostWorkspaceMCPAuth(w http.ResponseWriter, r *http
 func (c *controllerV1) handlePostWorkspaceMCPRefreshPrompts(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 
-	var req proto.MCPNameRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		c.server.logError(r, "Failed to decode request", "error", err)
-		jsonError(w, http.StatusBadRequest, "failed to decode request")
+	req, ok := decodeJSON[proto.MCPNameRequest](c, w, r)
+	if !ok {
 		return
 	}
 
-	c.backend.MCPRefreshPrompts(r.Context(), id, req.Name)
+	if err := c.backend.MCPRefreshPrompts(r.Context(), id, req.Name); err != nil {
+		c.handleError(w, r, err)
+		return
+	}
 	w.WriteHeader(http.StatusOK)
 }
 
@@ -514,14 +560,15 @@ func (c *controllerV1) handlePostWorkspaceMCPRefreshPrompts(w http.ResponseWrite
 func (c *controllerV1) handlePostWorkspaceMCPRefreshResources(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 
-	var req proto.MCPNameRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		c.server.logError(r, "Failed to decode request", "error", err)
-		jsonError(w, http.StatusBadRequest, "failed to decode request")
+	req, ok := decodeJSON[proto.MCPNameRequest](c, w, r)
+	if !ok {
 		return
 	}
 
-	c.backend.MCPRefreshResources(r.Context(), id, req.Name)
+	if err := c.backend.MCPRefreshResources(r.Context(), id, req.Name); err != nil {
+		c.handleError(w, r, err)
+		return
+	}
 	w.WriteHeader(http.StatusOK)
 }
 
@@ -561,10 +608,8 @@ func (c *controllerV1) handleGetWorkspaceSkillsDisabled(w http.ResponseWriter, r
 func (c *controllerV1) handlePostWorkspaceSetSkillDisabled(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 
-	var req proto.SkillSetDisabledRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		c.server.logError(r, "Failed to decode request", "error", err)
-		jsonError(w, http.StatusBadRequest, "failed to decode request")
+	req, ok := decodeJSON[proto.SkillSetDisabledRequest](c, w, r)
+	if !ok {
 		return
 	}
 	if req.Name == "" {
@@ -614,10 +659,8 @@ func (c *controllerV1) handleGetWorkspaceSkillsEnabled(w http.ResponseWriter, r 
 func (c *controllerV1) handlePostWorkspaceSetSkillConfigDisabled(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 
-	var req proto.SkillSetDisabledRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		c.server.logError(r, "Failed to decode request", "error", err)
-		jsonError(w, http.StatusBadRequest, "failed to decode request")
+	req, ok := decodeJSON[proto.SkillSetDisabledRequest](c, w, r)
+	if !ok {
 		return
 	}
 	if req.Name == "" {

@@ -7,7 +7,6 @@ import (
 	"charm.land/bubbles/v2/key"
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
-	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/styles"
 	uv "github.com/charmbracelet/ultraviolet"
@@ -58,7 +57,8 @@ func NewThemeNew(com *common.Common, base string) *ThemeNew {
 		key.WithKeys("enter", "ctrl+y"),
 		key.WithHelp("enter", "create"),
 	)
-	d.keyMap.Close = CloseKey
+	// Esc abandons creating the theme and the typed name.
+	d.keyMap.Close = cancelKey
 
 	return d
 }
@@ -96,25 +96,20 @@ func (d *ThemeNew) Cursor() *tea.Cursor {
 
 func (d *ThemeNew) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	t := d.com.Styles
-	width := max(0, min(themeNewDialogMaxWidth, area.Dx()))
+	width := max(0, min(themeNewDialogMaxWidth, area.Dx()-t.Dialog.View.GetHorizontalBorderSize()))
 	innerWidth := width - t.Dialog.View.GetHorizontalFrameSize()
 
-	d.input.SetWidth(innerWidth - t.Dialog.InputPrompt.GetHorizontalFrameSize() - 1)
+	sizeDialogInput(t, &d.input, innerWidth)
 	d.help.SetWidth(innerWidth)
 
 	rc := NewRenderContext(t, width)
 	rc.Title = "New Theme"
 	rc.AddPart(t.Dialog.InputPrompt.Render(d.input.View()))
-	// Reserve space for the validation error so the dialog keeps the same
-	// height when an error appears. The reserve is sized to the longest
-	// message the validator can produce, wrapped at the error width.
-	errWidth := innerWidth - 2 // account for left and right margins
-	errStyle := t.Dialog.TitleError.Margin(0, 1).MarginBottom(1).Width(errWidth)
-	reservedErrHeight := lipgloss.Height(errStyle.Render(styles.ThemeNameFormatHint))
+	// Show the validation error only when there is one, wrapped to fit
+	// and followed by a blank line before the help.
 	if d.err != "" {
-		rc.AddPart(errStyle.Height(reservedErrHeight).Render(d.err))
-	} else {
-		rc.AddPart(errStyle.Height(reservedErrHeight).Render(""))
+		errStyle := t.Dialog.TitleError.Margin(0, 1).MarginBottom(1)
+		rc.AddPart(errStyle.Width(innerWidth).Render(d.err))
 	}
 	rc.Help = renderDialogHelp(t, &d.help, d, innerWidth)
 

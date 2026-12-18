@@ -77,6 +77,10 @@ type AgentDispatchResponseMetadata struct {
 	Reasoning string `json:"reasoning,omitempty"`
 	// RunModel is provider/model for display; rehydration ignores it.
 	RunModel string `json:"run_model,omitempty"`
+	// ReadOnly records a subagent started from plan mode, so a restart
+	// rebuilds it without bash, and only such a subagent can be resumed
+	// from plan mode.
+	ReadOnly bool `json:"read_only,omitempty"`
 }
 
 type AgentSendParams struct {
@@ -148,6 +152,9 @@ type dispatchedAgent struct {
 	SessionID       string
 	ParentSessionID string
 	Access          string
+	// readOnly marks a subagent built for a read-only parent: no editing
+	// tools and no bash. Only these may be messaged from plan mode.
+	readOnly bool
 	// agent is the SessionAgent instance actually running this subagent.
 	// Busy state and the message queue live on that instance, not on the
 	// coordinator's main agent, so a message meant for a subagent has to
@@ -378,7 +385,7 @@ func dispatchKey(parentSessionID, label string) string {
 // agentDispatchTool launches a subagent that runs detached from this tool
 // call. The tool returns as soon as the subagent starts; the result is
 // delivered later as a message into the parent session.
-func (c *coordinator) agentDispatchTool(ctx context.Context, parentAgentID string, parentModel func() Model) (fantasy.AgentTool, error) {
+func (c *coordinator) agentDispatchTool(ctx context.Context, parentAgentID string) (fantasy.AgentTool, error) {
 	readOnly := readOnlyParent(parentAgentID)
 	agents, err := c.taskAgents(ctx, readOnly)
 	if err != nil {
@@ -387,7 +394,7 @@ func (c *coordinator) agentDispatchTool(ctx context.Context, parentAgentID strin
 
 	return fantasy.NewParallelAgentTool(
 		AgentDispatchToolName,
-		strings.TrimSpace(agentDispatchToolDescription)+dispatchModelCatalog(c.cfg.Config(), parentModel()),
+		strings.TrimSpace(agentDispatchToolDescription)+dispatchModelCatalog(c.cfg.Config()),
 		func(ctx context.Context, params AgentDispatchParams, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
 			if params.Prompt == "" {
 				return fantasy.NewTextErrorResponse("prompt is required"), nil
@@ -405,22 +412,21 @@ func (c *coordinator) agentDispatchTool(ctx context.Context, parentAgentID strin
 				return fantasy.ToolResponse{}, errors.New("agent message id missing from context")
 			}
 
-			// A model override swaps the shared subagent for a dedicated
-			// one running on the requested model. It is resolved before the
-			// label is taken, so a refused override leaves the label free
-			// and the call can be retried immediately.
+			parentSessionID := tools.GetSessionFromContext(ctx)
+			if parentSessionID == "" {
+				return fantasy.ToolResponse{}, errors.New("session id missing from context")
+			}
+
+			// A subagent off the shared one's model gets a dedicated agent.
+			// It is resolved before the label is taken, so a refused
+			// override leaves the label free for an immediate retry.
 			access := accessOrRead(params.Access)
-			overrideAgent, sel, hasOverride, refusal := c.overrideDispatchAgent(ctx, access, params, parentModel())
+			overrideAgent, sel, hasOverride, refusal := c.overrideDispatchAgent(ctx, access, readOnly, params, parentSessionID)
 			if refusal != "" {
 				return fantasy.NewTextErrorResponse(refusal), nil
 			}
 			if overrideAgent != nil {
 				agent = overrideAgent
-			}
-
-			parentSessionID := tools.GetSessionFromContext(ctx)
-			if parentSessionID == "" {
-				return fantasy.ToolResponse{}, errors.New("session id missing from context")
 			}
 
 			// The sub-session ID derives from the bare tool call ID so the
@@ -446,6 +452,7 @@ func (c *coordinator) agentDispatchTool(ctx context.Context, parentAgentID strin
 				parentSessionID,
 				agent,
 			)
+			entry.readOnly = readOnly
 			runCtx, gen, _ := entry.claim()
 			c.dispatched.Set(key, entry)
 			c.dispatchMu.Unlock()
@@ -465,6 +472,7 @@ func (c *coordinator) agentDispatchTool(ctx context.Context, parentAgentID strin
 			meta := AgentDispatchResponseMetadata{
 				Label:    label,
 				RunModel: modelDisplayName(agent.Model()),
+				ReadOnly: readOnly,
 			}
 			if hasOverride {
 				meta.Model, meta.Provider, meta.Reasoning = overrideRecord(params, sel)
@@ -504,7 +512,7 @@ func (c *coordinator) runDispatched(ctx context.Context, entry *dispatchedAgent,
 			// A stopped subagent has nothing to report and its parent
 			// already knows it was stopped, so record the outcome
 			// without starting a turn over it.
-			c.recordDispatchReport(entry.ParentSessionID, message.SubAgentReport{
+			c.recordReport(entry.ParentSessionID, message.SubAgentReport{
 				Label:  entry.Label,
 				Output: "Stopped: " + stopReason + ".",
 				Failed: true,
@@ -549,7 +557,7 @@ func (c *coordinator) reopen(entry *dispatchedAgent, prompt string, agent Sessio
 	if !swap {
 		agent = entry.runner()
 	}
-	agentCall, _, err := c.subAgentCall(agent, entry.SessionID, prompt)
+	agentCall, err := c.subAgentCall(agent, entry.SessionID, prompt)
 	if err != nil {
 		c.dispatchMu.Unlock()
 		return false
@@ -624,16 +632,24 @@ func (c *coordinator) reportDispatchResult(entry *dispatchedAgent, resp fantasy.
 		Failed: failed,
 		Model:  modelDisplayName(entry.runner().Model()),
 	}
+	c.deliverReport(entry.ParentSessionID, report)
+}
+
+// deliverReport folds report into sessionID's turn in progress or starts
+// one. If waking the session fails, the report is recorded anyway so it is
+// never lost.
+func (c *coordinator) deliverReport(sessionID string, report message.SubAgentReport) {
 	ctx := context.Background()
-	if _, err := c.runReport(ctx, entry.ParentSessionID, report); err != nil {
+	if _, err := c.runReport(ctx, sessionID, report); err != nil {
 		slog.Error(
-			"Failed to wake the parent with a subagent report",
-			"label", entry.Label,
-			"parent_session", entry.ParentSessionID,
+			"Failed to wake the session with a report",
+			"label", report.Label,
+			"job", report.Job,
+			"session", sessionID,
 			"error", err,
 		)
-		if !c.reportRecorded(ctx, entry.ParentSessionID, report) {
-			c.recordDispatchReport(entry.ParentSessionID, report)
+		if !c.reportRecorded(ctx, sessionID, report) {
+			c.recordReport(sessionID, report)
 		}
 	}
 }
@@ -646,24 +662,24 @@ func (c *coordinator) reportRecorded(ctx context.Context, parentSessionID string
 		return false
 	}
 	for _, msg := range slices.Backward(msgs) {
-		if slices.Contains(msg.SubAgentReports(), report) {
+		if slices.ContainsFunc(msg.SubAgentReports(), report.SameReport) {
 			return true
 		}
 	}
 	return false
 }
 
-// recordDispatchReport stores a report in the parent session without starting
+// recordReport stores a report in the parent session without starting
 // a turn. The model reads it with the rest of the history on its next turn,
 // and the UI settles the subagent's item when it lands.
-func (c *coordinator) recordDispatchReport(parentSessionID string, report message.SubAgentReport) (message.Message, bool) {
+func (c *coordinator) recordReport(parentSessionID string, report message.SubAgentReport) (message.Message, bool) {
 	msg, err := c.messages.Create(context.Background(), parentSessionID, message.CreateMessageParams{
 		Role:  message.User,
 		Parts: []message.ContentPart{report},
 	})
 	if err != nil {
 		slog.Error(
-			"Failed to record subagent report",
+			"Failed to record report",
 			"label", report.Label,
 			"parent_session", parentSessionID,
 			"error", err,
@@ -676,7 +692,8 @@ func (c *coordinator) recordDispatchReport(parentSessionID string, report messag
 // agentSendTool delivers a message to a running detached subagent. The
 // message is queued on the subagent's session, where sessionAgent folds it
 // into the subagent's turn at its next step.
-func (c *coordinator) agentSendTool(parentModel func() Model) fantasy.AgentTool {
+func (c *coordinator) agentSendTool(parentAgentID string) fantasy.AgentTool {
+	readOnly := readOnlyParent(parentAgentID)
 	return fantasy.NewParallelAgentTool(
 		AgentSendToolName,
 		agentSendToolDescription,
@@ -709,9 +726,15 @@ func (c *coordinator) agentSendTool(parentModel func() Model) fantasy.AgentTool 
 				}
 				entry = rebuilt
 			}
+			if readOnly && !entry.readOnly {
+				return fantasy.NewTextErrorResponse(fmt.Sprintf(
+					"subagent %q was started outside plan mode and can edit files or run commands; plan mode cannot message it",
+					label,
+				)), nil
+			}
 
 			if params.switchesModel() {
-				return c.sendOnNewModel(ctx, entry, params, parentModel()), nil
+				return c.sendOnNewModel(ctx, entry, params, parentSessionID), nil
 			}
 
 			// Each pass either folds the message into a running turn or
@@ -726,7 +749,7 @@ func (c *coordinator) agentSendTool(parentModel func() Model) fantasy.AgentTool 
 				}
 				if entry.awaitDeliverable(ctx) {
 					agent := entry.runner()
-					agentCall, _, err := c.subAgentCall(agent, entry.SessionID, params.Message)
+					agentCall, err := c.subAgentCall(agent, entry.SessionID, params.Message)
 					if err != nil {
 						return fantasy.NewTextErrorResponse("Failed to deliver message: " + err.Error()), nil
 					}
@@ -878,10 +901,10 @@ func (c *coordinator) rehydrateDispatch(ctx context.Context, parentSessionID, la
 		return nil, fmt.Errorf("subagent %q was a search and cannot be resumed", label)
 	}
 
-	// Rehydration replays the access level recorded in the transcript, so
-	// both variants have to be available to look it up. A read-only parent
-	// could never have recorded a write dispatch in the first place.
-	agents, err := c.taskAgents(ctx, false)
+	// Rehydration replays the access level and tool set recorded in the
+	// transcript. A plan mode dispatch is recorded read-only: it only ever
+	// had the read variant, and comes back without bash.
+	agents, err := c.taskAgents(ctx, record.ReadOnly)
 	if err != nil {
 		return nil, err
 	}
@@ -892,25 +915,21 @@ func (c *coordinator) rehydrateDispatch(ctx context.Context, parentSessionID, la
 
 	// An override resumes as it was asked for, re-resolved against the live
 	// config; if it no longer serves, the subagent is not quietly moved to
-	// the session default.
-	if record.Model != "" || record.Reasoning != "" {
-		params := AgentDispatchParams{Model: record.Model, Provider: record.Provider, Reasoning: record.Reasoning}
-		parent := Model{}
-		if params.Model != "" && params.Provider == "" {
-			// The result never landed: use the provider it ran on, else the session's.
-			provider, err := c.dispatchRunProvider(ctx, c.sessions.CreateAgentToolSessionID(record.MessageID, record.CallID))
-			if err != nil {
-				return nil, fmt.Errorf("subagent %q cannot be resumed: reading its transcript failed: %w", label, err)
-			}
-			params.Provider = provider
-			if provider == "" {
-				parent = c.mainModel()
-			}
+	// the session default. One without an override follows its session.
+	params := AgentDispatchParams{Model: record.Model, Provider: record.Provider, Reasoning: record.Reasoning}
+	if params.Model != "" && params.Provider == "" {
+		// The result never landed: use the provider it ran on, else the session's.
+		provider, err := c.dispatchRunProvider(ctx, c.sessions.CreateAgentToolSessionID(record.MessageID, record.CallID))
+		if err != nil {
+			return nil, fmt.Errorf("subagent %q cannot be resumed: reading its transcript failed: %w", label, err)
 		}
-		overrideAgent, _, _, refusal := c.overrideDispatchAgent(ctx, record.Access, params, parent)
-		if refusal != "" {
-			return nil, fmt.Errorf("subagent %q cannot be resumed on its model override: %s", label, refusal)
-		}
+		params.Provider = provider
+	}
+	overrideAgent, _, _, refusal := c.overrideDispatchAgent(ctx, record.Access, record.ReadOnly, params, parentSessionID)
+	if refusal != "" {
+		return nil, fmt.Errorf("subagent %q cannot be resumed on its model override: %s", label, refusal)
+	}
+	if overrideAgent != nil {
 		agent = overrideAgent
 	}
 
@@ -923,6 +942,7 @@ func (c *coordinator) rehydrateDispatch(ctx context.Context, parentSessionID, la
 	}
 
 	entry := newDispatchedAgent(label, record.Access, sessionID, parentSessionID, agent)
+	entry.readOnly = record.ReadOnly
 	// Seed the roll-up with what the child has already cost. The parent was
 	// billed for all of it during the original run, so starting from zero
 	// would bill the whole total a second time.

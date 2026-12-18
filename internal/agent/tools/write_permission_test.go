@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"charm.land/fantasy"
+	"github.com/charmbracelet/crush/internal/fsext"
 	"github.com/stretchr/testify/require"
 )
 
@@ -57,5 +58,6 @@ func deniedEditContext(t *testing.T, workingDir string) editContext {
 		files:       &mockHistoryService{},
 		filetracker: &mockEditFileTracker{},
 		workingDir:  workingDir,
+		root:        fsext.NewRoot(workingDir),
 	}
 }

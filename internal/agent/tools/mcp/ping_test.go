@@ -42,24 +42,24 @@ func TestGetOrRenewClient_KeepsSessionWhenPingUnsupported(t *testing.T) {
 	const name = "test-no-ping"
 
 	sess := noPingSession(t)
-	sessions.Set(name, sess)
+	cfg := config.NewTestStore(&config.Config{MCP: config.MCPs{name: {Type: config.MCPStdio}}})
+	mgr := NewManager(cfg)
+
+	mgr.sessions.Set(name, sess)
 	t.Cleanup(func() {
-		if s, ok := sessions.Take(name); ok {
+		if s, ok := mgr.sessions.Take(name); ok {
 			_ = s.Close()
 		}
-		states.Del(name)
+		mgr.states.Del(name)
 	})
 
-	origNewSession := newSession
-	newSession = func(context.Context, *config.ConfigStore, string, config.MCPConfig, config.VariableResolver, bool) (*ClientSession, error) {
+	mgr.newSession = func(context.Context, string, config.MCPConfig, config.VariableResolver, bool) (*ClientSession, error) {
 		t.Fatal("a server that answers ping with MethodNotFound must not be rebuilt")
 		return nil, nil
 	}
-	t.Cleanup(func() { newSession = origNewSession })
 
-	cfg := config.NewTestStore(&config.Config{MCP: config.MCPs{name: {Type: config.MCPStdio}}})
 	for range 3 {
-		got, err := getOrRenewClient(context.Background(), cfg, name)
+		got, err := mgr.getOrRenewClient(context.Background(), name)
 		require.NoError(t, err)
 		require.Same(t, sess, got)
 	}

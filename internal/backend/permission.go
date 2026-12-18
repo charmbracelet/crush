@@ -1,6 +1,8 @@
 package backend
 
 import (
+	"context"
+
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/proto"
 )
@@ -39,12 +41,14 @@ func (b *Backend) GrantPermission(workspaceID string, req proto.PermissionGrant)
 	}
 }
 
-// AutoApproveSession grants every permission request the session raises
-// from now on without prompting, as a non-interactive run does for its own
-// session. Other sessions keep prompting.
-func (b *Backend) AutoApproveSession(workspaceID, sessionID string) error {
+// AutoApproveSession grants every future permission request of an existing session.
+func (b *Backend) AutoApproveSession(ctx context.Context, workspaceID, sessionID string) error {
 	ws, err := b.GetWorkspace(workspaceID)
 	if err != nil {
+		return err
+	}
+
+	if _, err := ws.Sessions.Get(ctx, sessionID); err != nil {
 		return err
 	}
 
@@ -56,11 +60,10 @@ func (b *Backend) AutoApproveSession(workspaceID, sessionID string) error {
 //
 // Only the permission service is updated; the config override is left
 // holding the startup flag on purpose. The override is a seed that
-// app.New reads once at construction, and config.Overrides() hands
-// back a bare pointer with no locking, so writing it here would race
-// the readers on the CreateWorkspace path for no benefit. Leaving the
-// service as the single writable source of truth is what keeps the
-// enforced mode and the mode reported to clients from drifting apart.
+// app.New reads once at construction, so writing it here would have no
+// effect. Leaving the service as the single writable source of truth is
+// what keeps the enforced mode and the mode reported to clients from
+// drifting apart.
 func (b *Backend) SetPermissionMode(workspaceID string, mode permission.PermissionMode) error {
 	ws, err := b.GetWorkspace(workspaceID)
 	if err != nil {

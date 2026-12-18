@@ -5,14 +5,15 @@ import (
 	"encoding/json"
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/charmbracelet/crush/internal/client"
+	"github.com/charmbracelet/crush/internal/client/clienttest"
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/version"
 	"github.com/spf13/cobra"
@@ -51,7 +52,7 @@ func (l *controlLog) all() []string {
 func newControlServer(t *testing.T, opts controlServerOpts) (*url.URL, *controlLog) {
 	t.Helper()
 	log := &controlLog{}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := clienttest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/v1/version":
 			require.NoError(t, json.NewEncoder(w).Encode(opts.vi))
@@ -209,6 +210,33 @@ func TestRestartIfStale_GivesUpOnUnresponsiveServer(t *testing.T) {
 	require.NoError(t, ctx.Err(), "restartIfStale waited for the caller's deadline")
 }
 
+// TestSayGoodbye_GivesUpOnUnresponsiveServer guards a command hanging on
+// exit, deaf to Ctrl+C, when the server accepts its goodbye but never
+// answers.
+func TestSayGoodbye_GivesUpOnUnresponsiveServer(t *testing.T) {
+	// Not parallel: it swaps a package var.
+	orig := goodbyeTimeout
+	goodbyeTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { goodbyeTimeout = orig })
+
+	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ln.Close() })
+	c, err := client.NewClient(t.TempDir(), "tcp", ln.Addr().String())
+	require.NoError(t, err)
+
+	done := make(chan struct{})
+	go func() {
+		sayGoodbye(c, "ws-1")
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the goodbye did not give up on a server that never answers")
+	}
+}
+
 // TestCreateWorkspaceOnLiveServer_RetriesPastExitingServer covers the
 // startup race left over from making the shutdown decision final: a client
 // can reach a server in the instant between its committing to an idle
@@ -220,7 +248,7 @@ func TestCreateWorkspaceOnLiveServer_RetriesPastExitingServer(t *testing.T) {
 	var mu sync.Mutex
 	replaced := 0
 	creates := 0
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := clienttest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		require.Equal(t, "/v1/workspaces", r.URL.Path)
 		mu.Lock()
 		creates++
@@ -266,7 +294,7 @@ func TestCreateWorkspaceOnLiveServer_RetryReachesReplacement(t *testing.T) {
 	// Each connection remembers how many replacements preceded it.
 	type generationKey struct{}
 	var replaced atomic.Int32
-	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := clienttest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Context().Value(generationKey{}) == int32(0) {
 			http.Error(w, "server is shutting down", http.StatusServiceUnavailable)
 			return
@@ -296,7 +324,7 @@ func TestCreateWorkspaceOnLiveServer_RetryReachesReplacement(t *testing.T) {
 func TestCreateWorkspaceOnLiveServer_GivesUpOnOtherFailures(t *testing.T) {
 	t.Parallel()
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := clienttest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, "nope", http.StatusInternalServerError)
 	}))
 	t.Cleanup(srv.Close)
@@ -312,4 +340,6 @@ func TestCreateWorkspaceOnLiveServer_GivesUpOnOtherFailures(t *testing.T) {
 			return nil
 		})
 	require.Error(t, err)
+	require.Equal(t, 1, strings.Count(err.Error(), "failed to create workspace"),
+		"the error must say what failed only once: %v", err)
 }

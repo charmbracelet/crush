@@ -97,5 +97,7 @@ func TestRefusalRetryModel_AgentStopsAfterOneRetry(t *testing.T) {
 
 func TestTurnEndReason_Refused(t *testing.T) {
 	t.Parallel()
-	require.Equal(t, refusedToolCallResult, turnEndReason(&message.Message{}, refusedError(false)))
+	reason, outcome := turnEndReason(&message.Message{}, refusedError(false))
+	require.Equal(t, refusedToolCallResult, reason)
+	require.Empty(t, outcome)
 }

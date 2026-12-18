@@ -285,6 +285,9 @@ func NewBashTool(permissions permission.Service, workingDir, spillDir string, at
 			if params.Command == "" {
 				return fantasy.NewTextErrorResponse("missing command"), nil
 			}
+			if !params.RunInBackground && shell.StartsUnwaitedJobs(params.Command) {
+				return fantasy.NewTextErrorResponse(backgroundRefusal), nil
+			}
 
 			// Determine working directory
 			execWorkingDir := cmp.Or(params.WorkingDir, workingDir)
@@ -367,6 +370,10 @@ func NewBashTool(permissions permission.Service, workingDir, spillDir string, at
 		},
 	)
 }
+
+// backgroundRefusal is the tool error for a command that starts & jobs it
+// never waits for.
+const backgroundRefusal = "`&` jobs are stopped when the command returns; set run_in_background=true for one long-lived command, or `wait` for them in the shell that started them."
 
 // autoApproved reports whether command may run without a prompt: it is
 // read-only, the block list doesn't name it, and any git it runs sees only

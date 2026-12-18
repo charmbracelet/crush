@@ -264,3 +264,36 @@ func TestPillsTakeThePointer(t *testing.T) {
 	click("ctrl+t", 1)
 	require.False(t, u.pillsExpanded, "and closes it")
 }
+
+func TestDetailsHintAndPanelTakeThePointer(t *testing.T) {
+	t.Parallel()
+	u := newFrameTestUI(t)
+	u.com.Workspace = &testWorkspace{cfg: &config.Config{Options: &config.Options{TUI: &config.TUIOptions{}}}}
+	u.header = newHeader(u.com)
+	u.forceCompactMode = true
+	u.session = &session.Session{ID: "s1", Title: "Mouse"}
+	u.updateLayoutAndSize()
+
+	frame := u.View().Content
+	hint := findPainted(t, frame, "ctrl+d open")
+	u.Update(tea.MouseMotionMsg{X: hint.X, Y: hint.Y})
+	require.True(t, u.detailsHintLit)
+	require.NotEqual(t, frame, u.View().Content, "the hint lights under the pointer")
+
+	u.Update(tea.MouseClickMsg{X: hint.X, Y: hint.Y, Button: tea.MouseLeft})
+	require.True(t, u.detailsOpen, "the hint opens the details")
+	require.Equal(t, hint, findPainted(t, u.View().Content, "ctrl+d close"))
+	panel := u.detailsPanel
+	require.False(t, panel.Empty())
+
+	u.focus = uiFocusEditor
+	u.Update(tea.MouseClickMsg{X: panel.Min.X + 2, Y: panel.Max.Y - 1, Button: tea.MouseLeft})
+	require.True(t, u.detailsOpen, "a click on the panel keeps it open")
+	require.Equal(t, uiFocusEditor, u.focus, "and reaches nothing beneath")
+	offset := u.chat.list.Offset()
+	u.Update(common.CoalescedWheelMsg{Mouse: tea.Mouse{X: panel.Min.X + 2, Y: panel.Min.Y + 1}, DeltaY: -3})
+	require.Equal(t, offset, u.chat.list.Offset(), "nor does the wheel")
+
+	u.Update(tea.MouseClickMsg{X: panel.Min.X + 2, Y: panel.Max.Y + 1, Button: tea.MouseLeft})
+	require.False(t, u.detailsOpen, "a click elsewhere closes it")
+}

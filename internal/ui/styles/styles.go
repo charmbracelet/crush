@@ -115,6 +115,7 @@ type Styles struct {
 		HypercreditIcon   lipgloss.Style // Style for Hypercredit count (◆ N)
 		Keystroke         lipgloss.Style // Style for keystroke hints (e.g., "ctrl+d")
 		KeystrokeTip      lipgloss.Style // Style for keystroke action text (e.g., "open", "close")
+		KeystrokeHover    lipgloss.Style // Keystroke hint and its action under the pointer
 		WorkingDir        lipgloss.Style // Style for current working directory
 		GitBranch         lipgloss.Style // Style for the current git branch name
 		Separator         lipgloss.Style // Style for separator dots (•)

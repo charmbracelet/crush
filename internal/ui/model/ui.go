@@ -580,6 +580,11 @@ type UI struct {
 
 	// detailsOpen tracks whether the details panel is open (in compact mode)
 	detailsOpen bool
+	// detailsHintLit lights the header hint that opens and closes the
+	// details panel, which is under the pointer.
+	detailsHintLit bool
+	// detailsPanel is where the last frame drew the open details panel.
+	detailsPanel image.Rectangle
 
 	// pills state
 	pillsExpanded      bool
@@ -1740,6 +1745,23 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.closeCompletions()
 		}
 
+		// The header hint opens and closes the details panel, which stands
+		// over the chat: a click on it goes no further, and one anywhere
+		// else closes it.
+		if msg.Button == tea.MouseLeft && m.detailsHintAt(msg.X, msg.Y) {
+			m.lastActivation = activatedBy(msg)
+			m.detailsOpen = !m.detailsOpen
+			m.updateLayoutAndSize()
+			return m, tea.Batch(cmds...)
+		}
+		if m.detailsPanelAt(msg.X, msg.Y) {
+			return m, tea.Batch(cmds...)
+		}
+		if m.state == uiChat && m.isCompact && m.detailsOpen {
+			m.detailsOpen = false
+			m.updateLayoutAndSize()
+		}
+
 		// The mode badge opens the mode menu. The press is kept so that
 		// dragging onto a mode and releasing picks it.
 		if msg.Button == tea.MouseLeft && m.status.ModeBadgeContains(msg.X, msg.Y) {
@@ -2001,6 +2023,9 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// the prompt when they overflow, the chat otherwise.
 			pt := image.Pt(msg.Mouse.X, msg.Mouse.Y)
 			lines := m.scaledWheelLines(msg.DeltaY)
+			if m.detailsPanelAt(pt.X, pt.Y) {
+				break
+			}
 			if m.sidebarScrollable && pt.In(m.layout.sidebar) {
 				if lines != 0 {
 					m.sidebarOffset = max(0, min(m.sidebarOffset+lines, m.sidebarMaxOffsetVal))
@@ -2766,12 +2791,20 @@ func (m *UI) releasePointerBeneathDialog() bool {
 // hover lights what is under the pointer moving to x, y with no button
 // down, and puts out what it left, reporting whether the screen changed.
 func (m *UI) hover(x, y int) bool {
+	// The details panel covers what is beneath it.
+	if m.detailsPanelAt(x, y) {
+		x, y = -1, -1
+	}
 	chatX, chatY := -1, -1
 	if m.state == uiChat {
 		chatX, chatY = x-m.layout.main.Min.X, y-m.layout.main.Min.Y
 	}
 	changed := m.chat.HoverScrollbar(chatX, chatY)
 	changed = m.hoverSidebarScrollbar(x, y) || changed
+	if lit := m.detailsHintAt(x, y); lit != m.detailsHintLit {
+		m.detailsHintLit = lit
+		changed = true
+	}
 	if pill := m.pillAt(x, y); pill != m.pillHover {
 		m.pillHover = pill
 		changed = true
@@ -4549,6 +4582,7 @@ func (m *UI) drawHeaderWith(scr uv.Screen, area uv.Rectangle, compact, detailsTo
 		compact,
 		m.detailsOpen,
 		detailsToggle,
+		m.detailsHintLit,
 		area.Dx(),
 		m.lspErrorCount(),
 		m.hyperCredits,
@@ -8499,7 +8533,20 @@ func (m *UI) pasteIdx() int {
 }
 
 // drawSessionDetails draws the session details in compact mode.
+// detailsHintAt reports whether x, y lies on the compact header's hint
+// that opens and closes the details panel.
+func (m *UI) detailsHintAt(x, y int) bool {
+	return m.state == uiChat && m.isCompact && image.Pt(x, y).In(m.header.hintArea)
+}
+
+// detailsPanelAt reports whether x, y lies on the details panel open over
+// the chat.
+func (m *UI) detailsPanelAt(x, y int) bool {
+	return m.state == uiChat && m.isCompact && m.detailsOpen && image.Pt(x, y).In(m.detailsPanel)
+}
+
 func (m *UI) drawSessionDetails(scr uv.Screen, area uv.Rectangle) {
+	m.detailsPanel = image.Rectangle{}
 	if m.session == nil {
 		return
 	}
@@ -8552,11 +8599,11 @@ func (m *UI) drawSessionDetails(scr uv.Screen, area uv.Rectangle) {
 	if sections != "" {
 		body = []string{detailsHeader, sections, version}
 	}
-	uv.NewStyledString(
-		s.CompactDetails.View.
-			Width(area.Dx()).
-			Render(lipgloss.JoinVertical(lipgloss.Left, body...)),
-	).Draw(scr, area)
+	panel := s.CompactDetails.View.
+		Width(area.Dx()).
+		Render(lipgloss.JoinVertical(lipgloss.Left, body...))
+	m.detailsPanel = image.Rect(area.Min.X, area.Min.Y, area.Max.X, area.Min.Y+lipgloss.Height(panel)).Intersect(area)
+	uv.NewStyledString(panel).Draw(scr, area)
 }
 
 func (m *UI) runMCPPrompt(clientID, promptID string, arguments map[string]string) tea.Cmd {

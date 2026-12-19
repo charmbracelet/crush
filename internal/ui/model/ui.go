@@ -1931,11 +1931,16 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				msg.Button != tea.MouseNone && selectable.HandleMouseDrag(msg.X, msg.Y) {
 				return m, tea.Batch(cmds...)
 			}
-			if msg.Button == tea.MouseNone && (m.hoverX != msg.X || m.hoverY != msg.Y) {
-				m.hoverX = msg.X
-				m.hoverY = msg.Y
+			// The details panel covers what is beneath it.
+			x, y := msg.X, msg.Y
+			if m.detailsPanelAt(x, y) {
+				x, y = -1, -1
+			}
+			if msg.Button == tea.MouseNone && (m.hoverX != x || m.hoverY != y) {
+				m.hoverX = x
+				m.hoverY = y
 				if clickable, ok := m.activeInline.(dialog.MouseClickableEditor); ok {
-					clickable.SetHover(msg.X, msg.Y)
+					clickable.SetHover(x, y)
 				}
 			}
 		}
@@ -2092,8 +2097,10 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case common.CoalescedWheelMsg:
 		// Route wheel events to active inline editor only when the
 		// mouse is over the editor area, so scrolling over the chat
-		// still scrolls the chat.
-		if m.activeInline != nil && image.Pt(msg.Mouse.X, msg.Mouse.Y).In(m.layout.editor) {
+		// still scrolls the chat. The details panel covers the editor's
+		// top in a short window.
+		if m.activeInline != nil && image.Pt(msg.Mouse.X, msg.Mouse.Y).In(m.layout.editor) &&
+			!m.detailsPanelAt(msg.Mouse.X, msg.Mouse.Y) {
 			if we, ok := m.activeInline.(common.WheelScrollable); ok {
 				we.HandleWheel(msg)
 				return m, tea.Batch(cmds...)

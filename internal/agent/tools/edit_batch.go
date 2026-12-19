@@ -88,7 +88,7 @@ func createFile(edit editContext, filePath string, edits []MultiEditOperation, c
 	patch, additions, removals := diff.GenerateDiff("", content, strings.TrimPrefix(filePath, edit.workingDir))
 	meta := EditResponseMetadata{Diff: patch, Additions: additions, Removals: removals, EditsApplied: batchCount(edits)}
 
-	shown, scope, _ := edit.root.Scope(filePath)
+	shown, scope, inside := edit.root.Scope(filePath)
 	description := "Create file " + shown
 	if len(edits) > 1 {
 		description = fmt.Sprintf("Create file %s with %d edits", shown, len(edits))
@@ -107,6 +107,12 @@ func createFile(edit editContext, filePath string, edits []MultiEditOperation, c
 	}
 	if !granted {
 		return NewPermissionDeniedResponse(meta), nil
+	}
+
+	// Re-check the path after approval: a directory swapped for a symlink
+	// while the prompt was open must not redirect the write.
+	if err := revalidateWritePath(edit.root, filePath, scope, inside); err != nil {
+		return fantasy.NewTextErrorResponse(err.Error()), nil
 	}
 
 	if err := writeFileWithParents(filePath, []byte(content)); err != nil {
@@ -159,7 +165,7 @@ func editFile(edit editContext, filePath string, edits []MultiEditOperation, cal
 	patch, additions, removals := diff.GenerateDiff(oldContent, newContent, strings.TrimPrefix(filePath, edit.workingDir))
 	meta := EditResponseMetadata{Diff: patch, Additions: additions, Removals: removals, EditsApplied: batchCount(edits)}
 
-	shown, scope, _ := edit.root.Scope(filePath)
+	shown, scope, inside := edit.root.Scope(filePath)
 	description, message := fmt.Sprintf("Apply %d edits to file %s", len(edits), shown), fmt.Sprintf("Applied %d edits to file: %s", len(edits), filePath)
 	if len(edits) == 1 {
 		description, message = "Replace content in file "+shown, "Content replaced in file: "+filePath
@@ -184,6 +190,13 @@ func editFile(edit editContext, filePath string, edits []MultiEditOperation, cal
 	}
 
 	writeContent := restoreLineEndings(rawContent, oldContent, newContent)
+
+	// Re-check the path after approval: a directory swapped for a symlink
+	// while the prompt was open must not redirect the write.
+	if err := revalidateWritePath(edit.root, filePath, scope, inside); err != nil {
+		return fantasy.NewTextErrorResponse(err.Error()), nil
+	}
+
 	if err := commitFileChange(edit, sessionID, filePath, rawContent, writeContent); err != nil {
 		return fantasy.NewTextErrorResponse(fmt.Sprintf("Failed to write file: %s", err)), nil
 	}

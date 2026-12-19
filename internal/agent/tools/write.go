@@ -106,7 +106,7 @@ func NewWriteTool(
 				strings.TrimPrefix(filePath, workingDir),
 			)
 
-			shown, scope, _ := root.Scope(filePath)
+			shown, scope, inside := root.Scope(filePath)
 			p, err := permissions.Request(
 				ctx,
 				permission.CreatePermissionRequest{
@@ -132,6 +132,13 @@ func NewWriteTool(
 					Additions: additions,
 					Removals:  removals,
 				}), nil
+			}
+
+			// Re-check the path now that the user has approved it: a directory
+			// swapped for a symlink while the prompt was open must not redirect
+			// the write somewhere else.
+			if err := revalidateWritePath(root, filePath, scope, inside); err != nil {
+				return fantasy.NewTextErrorResponse(err.Error()), nil
 			}
 
 			if err = writeFileWithParents(filePath, []byte(params.Content)); err != nil {
@@ -183,6 +190,23 @@ func NewWriteTool(
 func ensureParentDir(path string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return fmt.Errorf("failed to create parent directories: %w", err)
+	}
+	return nil
+}
+
+// revalidateWritePath re-resolves path after the user approved it and fails if
+// it no longer points where the user approved it. A directory swapped for a
+// symlink while the prompt was open must not redirect the write elsewhere.
+func revalidateWritePath(root fsext.Root, path, scope string, inside bool) error {
+	resolved, stillInside := root.Resolve(path)
+	if inside {
+		if !stillInside {
+			return fmt.Errorf("%q now resolves outside the working directory (%s); refusing to write", path, resolved)
+		}
+		return nil
+	}
+	if resolved != scope {
+		return fmt.Errorf("%q now resolves to %s, which differs from the path you approved; refusing to write", path, resolved)
 	}
 	return nil
 }

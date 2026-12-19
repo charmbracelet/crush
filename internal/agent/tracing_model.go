@@ -28,7 +28,8 @@ func newTracingModel(m fantasy.LanguageModel, id string) fantasy.LanguageModel {
 
 // Stream implements [fantasy.LanguageModel].
 func (m tracingModel) Stream(ctx context.Context, call fantasy.Call) (fantasy.StreamResponse, error) {
-	if !tracing.Enabled() {
+	// Not in a run, as when a session is titled: nothing to be a step of.
+	if !tracing.Enabled() || !tracing.InRun(ctx) {
 		return m.LanguageModel.Stream(ctx, call)
 	}
 	ctx, step := tracing.StartStep(ctx, m.id)

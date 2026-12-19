@@ -245,6 +245,25 @@ func TestToolIsError(t *testing.T) {
 	require.Equal(t, "Error", sp.Status().Code.String())
 }
 
+// Every span of a run names the run's session. LiteLLM Lens gives a trace id
+// by session, so a step or a tool call that names none is filed apart from
+// its run.
+func TestRunSpansNameTheSession(t *testing.T) {
+	rec := testSpans(t)
+	ctx := t.Context()
+
+	ctx, run := StartRun(ctx, "session-7", "Go")
+	_, step := StartStep(ctx, "qwen")
+	step.End(ctx, "ok", nil)
+	_, tool := StartTool(ctx, "bash", "ls")
+	tool.End(ctx, "", nil, false)
+	run.End(ctx, "ok", nil, false)
+
+	for _, name := range []string{"crush.run", "qwen", "bash"} {
+		require.Equal(t, "session-7", spanAttrs(findSpan(t, rec.Ended(), name))["session.id"], name)
+	}
+}
+
 // A step or a tool call cut off by a cancelled run is marked cancelled, not
 // failed: the user stopped it, and nothing broke.
 func TestStepAndToolCancelled(t *testing.T) {

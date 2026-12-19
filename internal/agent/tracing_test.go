@@ -167,7 +167,9 @@ func TestTracingModelError(t *testing.T) {
 		{Type: fantasy.StreamPartTypeTextDelta, Delta: "partial"},
 		{Type: fantasy.StreamPartTypeError, Error: boom},
 	}}
-	parts := streamAll(t, t.Context(), newTracingModel(inner, "claude-test"), fantasy.Call{})
+	ctx, run := tracing.StartRun(t.Context(), "session-1", "Say hello")
+	parts := streamAll(t, ctx, newTracingModel(inner, "claude-test"), fantasy.Call{})
+	run.End(t.Context(), "", boom, false)
 	require.Len(t, parts, 2)
 	span := spanByName(t, rec.Ended(), "claude-test")
 	require.Equal(t, "Error", span.Status().Code.String())
@@ -175,11 +177,13 @@ func TestTracingModelError(t *testing.T) {
 
 	// A request that fails before it streams ends the span the same way.
 	inner = &recordedModel{err: boom}
-	_, err := newTracingModel(inner, "claude-test").Stream(t.Context(), fantasy.Call{})
+	ctx, run = tracing.StartRun(t.Context(), "session-1", "Say hello")
+	_, err := newTracingModel(inner, "claude-test").Stream(ctx, fantasy.Call{})
+	run.End(t.Context(), "", boom, false)
 	require.ErrorIs(t, err, boom)
 	spans := rec.Ended()
-	require.Len(t, spans, 2)
-	require.Equal(t, "Error", spans[1].Status().Code.String())
+	require.Len(t, spans, 4, "two runs, each with its step")
+	require.Equal(t, "Error", spans[2].Status().Code.String())
 }
 
 // The consumer may stop reading a stream early; the span is still ended.
@@ -190,9 +194,11 @@ func TestTracingModelStopsEarly(t *testing.T) {
 		{Type: fantasy.StreamPartTypeTextDelta, Delta: "two"},
 	}}
 
-	stream, err := newTracingModel(inner, "claude-test").Stream(t.Context(), fantasy.Call{})
+	ctx, run := tracing.StartRun(t.Context(), "session-1", "Say hello")
+	stream, err := newTracingModel(inner, "claude-test").Stream(ctx, fantasy.Call{})
 	require.NoError(t, err)
 	stream(func(fantasy.StreamPart) bool { return false })
+	run.End(t.Context(), "one", nil, false)
 
 	span := spanByName(t, rec.Ended(), "claude-test")
 	require.Equal(t, "one", spanAttr(t, span, "output.value"))
@@ -202,7 +208,8 @@ func TestTracingTool(t *testing.T) {
 	rec := testTracing(t)
 	inner := &recordedTool{resp: fantasy.ToolResponse{Content: "file.go"}}
 
-	resp, err := traceTools([]fantasy.AgentTool{inner})[0].Run(t.Context(), fantasy.ToolCall{
+	ctx, run := tracing.StartRun(t.Context(), "session-1", "Show file.go")
+	resp, err := traceTools([]fantasy.AgentTool{inner})[0].Run(ctx, fantasy.ToolCall{
 		ID: "call-1", Name: "view", Input: "file.go",
 	})
 	require.NoError(t, err)
@@ -218,14 +225,31 @@ func TestTracingTool(t *testing.T) {
 
 	// A failure the tool reports, and a Go error, both make an error span.
 	failed := &recordedTool{resp: fantasy.ToolResponse{Content: "exit status 1", IsError: true}}
-	_, _ = traceTools([]fantasy.AgentTool{failed})[0].Run(t.Context(), fantasy.ToolCall{Name: "bash"})
+	_, _ = traceTools([]fantasy.AgentTool{failed})[0].Run(ctx, fantasy.ToolCall{Name: "bash"})
 	broken := &recordedTool{resp: fantasy.ToolResponse{Content: "no such file"}, err: errors.New("open failed")}
-	_, _ = traceTools([]fantasy.AgentTool{broken})[0].Run(t.Context(), fantasy.ToolCall{Name: "bash"})
+	_, _ = traceTools([]fantasy.AgentTool{broken})[0].Run(ctx, fantasy.ToolCall{Name: "bash"})
 	spans := rec.Ended()
 	require.Len(t, spans, 3)
 	for _, s := range spans[1:] {
 		require.Equal(t, "Error", s.Status().Code.String())
 	}
+	run.End(t.Context(), "file.go", nil, false)
+}
+
+// A model request or a tool call outside any run is not traced. The request
+// that titles a session is one: recorded, it would be a trace of its own
+// that belongs to no agent.
+func TestTracingSkipsOutsideARun(t *testing.T) {
+	rec := testTracing(t)
+	inner := &recordedModel{parts: []fantasy.StreamPart{
+		{Type: fantasy.StreamPartTypeTextDelta, Delta: "A title"},
+	}}
+
+	streamAll(t, t.Context(), newTracingModel(inner, "small"), fantasy.Call{})
+	_, _ = traceTools([]fantasy.AgentTool{&recordedTool{}})[0].Run(t.Context(), fantasy.ToolCall{Name: "view"})
+
+	require.Empty(t, rec.Ended())
+	require.NotContains(t, inner.call.Headers, "traceparent", "an untraced request is left as it was")
 }
 
 func TestTraceToolsEmpty(t *testing.T) {

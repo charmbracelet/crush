@@ -16,7 +16,7 @@ type tracingTool struct {
 
 // Run implements [fantasy.AgentTool].
 func (t tracingTool) Run(ctx context.Context, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
-	if !tracing.Enabled() {
+	if !tracing.Enabled() || !tracing.InRun(ctx) {
 		return t.AgentTool.Run(ctx, call)
 	}
 	ctx, span := tracing.StartTool(ctx, call.Name, call.Input)

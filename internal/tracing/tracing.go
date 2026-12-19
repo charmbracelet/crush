@@ -166,6 +166,19 @@ func isFalse(v string) bool {
 // off; its methods do nothing.
 type Run struct {
 	span trace.Span
+	// session is the session of the run, put on every span beneath it.
+	session string
+}
+
+// runKey holds the run a context is inside.
+type runKey struct{}
+
+// InRun reports whether ctx is inside a run's span. A model request or a
+// tool call made outside one, such as the request that titles a session,
+// is not part of any trace: recorded, it would show up as a trace of its
+// own that belongs to no agent.
+func InRun(ctx context.Context) bool {
+	return ctx.Value(runKey{}) != nil
 }
 
 // StartRun starts the span for a turn and returns the context to run the
@@ -184,7 +197,20 @@ func StartRun(ctx context.Context, sessionID, prompt string) (context.Context, *
 		attrs = append(attrs, attribute.String("input.value", redact.Hide(ctx, prompt)))
 	}
 	ctx, span := currentTracer().Start(ctx, "crush.run", trace.WithAttributes(attrs...))
-	return ctx, &Run{span: span}
+	run := &Run{span: span, session: sessionID}
+	return context.WithValue(ctx, runKey{}, run), run
+}
+
+// sessionAttr is the session of the run ctx is in, for a span beneath it. A
+// tracing back end may file a trace by it: LiteLLM Lens gives every span
+// that names a session one trace id and leaves the rest in another, so a
+// run's steps and tool calls must name the session too or they come apart
+// from the run.
+func sessionAttr(ctx context.Context) attribute.KeyValue {
+	if run, ok := ctx.Value(runKey{}).(*Run); ok && run != nil {
+		return attribute.String("session.id", run.session)
+	}
+	return attribute.String("session.id", "")
 }
 
 // End closes the run's span with the reply the session showed and the error
@@ -214,11 +240,15 @@ func StartStep(ctx context.Context, model string) (context.Context, *Step) {
 	if !Enabled() {
 		return ctx, nil
 	}
-	ctx, span := currentTracer().Start(ctx, model, trace.WithAttributes(
+	attrs := []attribute.KeyValue{
 		attribute.String("openinference.span.kind", "LLM"),
 		attribute.String("gen_ai.request.model", model),
 		attribute.String("output.mime_type", "text/plain"),
-	))
+	}
+	if InRun(ctx) {
+		attrs = append(attrs, sessionAttr(ctx))
+	}
+	ctx, span := currentTracer().Start(ctx, model, trace.WithAttributes(attrs...))
 	return ctx, &Step{span: span}
 }
 
@@ -290,6 +320,9 @@ func StartTool(ctx context.Context, name, input string) (context.Context, *Tool)
 		attribute.String("openinference.span.kind", "TOOL"),
 		attribute.String("tool.name", name),
 		attribute.String("input.mime_type", "text/plain"),
+	}
+	if InRun(ctx) {
+		attrs = append(attrs, sessionAttr(ctx))
 	}
 	if capturesText() {
 		attrs = append(attrs, attribute.String("input.value", redact.Hide(ctx, input)))

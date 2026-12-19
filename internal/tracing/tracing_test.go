@@ -245,6 +245,25 @@ func TestToolIsError(t *testing.T) {
 	require.Equal(t, "Error", sp.Status().Code.String())
 }
 
+// A step or a tool call cut off by a cancelled run is marked cancelled, not
+// failed: the user stopped it, and nothing broke.
+func TestStepAndToolCancelled(t *testing.T) {
+	rec := testSpans(t)
+	ctx, cancel := context.WithCancel(t.Context())
+
+	_, step := StartStep(ctx, "qwen")
+	_, tool := StartTool(ctx, "bash", "sleep 100")
+	cancel()
+	step.End(ctx, "", context.Canceled)
+	tool.End(ctx, "", nil, false)
+
+	for _, name := range []string{"qwen", "bash"} {
+		sp := findSpan(t, rec.Ended(), name)
+		require.Equal(t, "Unset", sp.Status().Code.String(), name)
+		require.Equal(t, "true", spanAttrs(sp)["crush.cancelled"], name)
+	}
+}
+
 // Secrets are hidden in whatever a span carries.
 func TestRedactsText(t *testing.T) {
 	rec := testSpans(t)

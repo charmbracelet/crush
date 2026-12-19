@@ -238,7 +238,8 @@ func (s *Step) SetUsage(usage Usage) {
 }
 
 // End closes the step's span with the text the model replied and the error
-// that ended the stream, if one did.
+// that ended the stream, if one did. A step cut off by a cancelled run is not
+// an error.
 func (s *Step) End(ctx context.Context, output string, err error) {
 	if s == nil {
 		return
@@ -246,7 +247,7 @@ func (s *Step) End(ctx context.Context, output string, err error) {
 	if output := redact.Hide(ctx, output); capturesText() && output != "" {
 		s.span.SetAttributes(attribute.String("output.value", output))
 	}
-	end(s.span, err, false)
+	end(s.span, err, cancelled(ctx, err))
 }
 
 // Usage is the token count of a model step.
@@ -298,7 +299,8 @@ func StartTool(ctx context.Context, name, input string) (context.Context, *Tool)
 }
 
 // End closes the tool's span with what the tool returned. isError marks a
-// result the tool reported as a failure without returning a Go error.
+// result the tool reported as a failure without returning a Go error. A call
+// cut off by a cancelled run is not an error.
 func (t *Tool) End(ctx context.Context, output string, err error, isError bool) {
 	if t == nil {
 		return
@@ -312,7 +314,7 @@ func (t *Tool) End(ctx context.Context, output string, err error, isError bool) 
 	if isError && err == nil {
 		err = errTool
 	}
-	end(t.span, err, false)
+	end(t.span, err, cancelled(ctx, err))
 }
 
 func currentTracer() trace.Tracer {
@@ -327,12 +329,18 @@ func capturesText() bool {
 	return captureText
 }
 
+// cancelled reports whether a step or a tool call ended because its run was
+// cancelled, which is how the user stopped it and not a failure of its own.
+func cancelled(ctx context.Context, err error) bool {
+	return errors.Is(err, context.Canceled) || ctx.Err() != nil
+}
+
 func end(span trace.Span, err error, cancelled bool) {
 	switch {
-	case err == nil:
-		span.SetStatus(codes.Ok, "")
 	case cancelled:
 		span.SetAttributes(attribute.Bool("crush.cancelled", true))
+	case err == nil:
+		span.SetStatus(codes.Ok, "")
 	default:
 		span.SetStatus(codes.Error, err.Error())
 		span.RecordError(err)

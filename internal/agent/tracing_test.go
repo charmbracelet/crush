@@ -86,7 +86,7 @@ func spanAttr(t *testing.T, span sdktrace.ReadOnlySpan, key string) string {
 
 	for _, kv := range span.Attributes() {
 		if string(kv.Key) == key {
-			return kv.Value.Emit()
+			return kv.Value.String()
 		}
 	}
 	require.FailNow(t, "span "+span.Name()+" has no attribute "+key)

@@ -142,7 +142,7 @@ func findSpan(t *testing.T, spans []sdktrace.ReadOnlySpan, name string) sdktrace
 func spanAttrs(s sdktrace.ReadOnlySpan) map[string]string {
 	attrs := map[string]string{}
 	for _, kv := range s.Attributes() {
-		attrs[string(kv.Key)] = kv.Value.Emit()
+		attrs[string(kv.Key)] = kv.Value.String()
 	}
 	return attrs
 }

@@ -228,6 +228,12 @@ type (
 	mcpPromptsLoadedMsg struct {
 		Prompts []commands.MCPPrompt
 	}
+	// sessionsLoadedMsg carries the sessions listed for picker.
+	sessionsLoadedMsg struct {
+		picker   *dialog.Session
+		sessions []session.Session
+		err      error
+	}
 	// mcpStateChangedMsg is sent when there is a change in MCP client states.
 	mcpStateChangedMsg struct {
 		states map[string]mcp.ClientInfo
@@ -1406,6 +1412,17 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case closeDialogMsg:
 		m.dialog.CloseFrontDialog()
 
+	case sessionsLoadedMsg:
+		if open, ok := m.dialog.Dialog(dialog.SessionsID).(*dialog.Session); !ok || open != msg.picker {
+			// A picker opened since the request waits for its own list.
+			break
+		}
+		if msg.err != nil {
+			m.dialog.CloseDialog(dialog.SessionsID)
+			cmds = append(cmds, util.ReportError(msg.err))
+			break
+		}
+		msg.picker.Load(msg.sessions, m.currentSessionID())
 	case pubsub.Event[session.Session]:
 		if msg.Type == pubsub.DeletedEvent {
 			if m.session != nil && m.session.ID == msg.Payload.ID {
@@ -6970,27 +6987,29 @@ func (m *UI) openChannelsDialog() {
 }
 
 // openSessionsDialog opens the sessions dialog. If the dialog is already open,
-// it brings it to the front. Otherwise, it will list all the sessions and open
-// the dialog.
+// it brings it to the front. Otherwise, it opens the dialog and lists the
+// sessions in a command, because client/server mode lists them over HTTP.
 func (m *UI) openSessionsDialog() tea.Cmd {
 	if m.dialog.ContainsDialog(dialog.SessionsID) {
 		// Bring to front
 		m.dialog.BringToFront(dialog.SessionsID)
 		return nil
 	}
+	picker := dialog.NewSessionsLoading(m.com)
+	m.dialog.OpenDialog(picker)
+	return m.listSessionsCmd(picker)
+}
 
-	selectedSessionID := ""
-	if m.session != nil {
-		selectedSessionID = m.session.ID
+// listSessionsCmd lists the sessions for picker. The timeout keeps a server
+// that never answers from leaving the picker loading.
+func (m *UI) listSessionsCmd(picker *dialog.Session) tea.Cmd {
+	ws := m.com.Workspace
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		sessions, err := ws.ListSessions(ctx)
+		return sessionsLoadedMsg{picker: picker, sessions: sessions, err: err}
 	}
-
-	dialog, err := dialog.NewSessions(m.com, selectedSessionID)
-	if err != nil {
-		return util.ReportError(err)
-	}
-
-	m.dialog.OpenDialog(dialog)
-	return nil
 }
 
 // openFilesDialog opens the file picker dialog.

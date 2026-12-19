@@ -164,7 +164,7 @@ func TestRunStepTool(t *testing.T) {
 
 	spans := rec.Ended()
 	require.Len(t, spans, 3)
-	r, s, tl := findSpan(t, spans, "crush.run"), findSpan(t, spans, "claude-test"), findSpan(t, spans, "bash")
+	r, s, tl := findSpan(t, spans, "crush"), findSpan(t, spans, "claude-test"), findSpan(t, spans, "bash")
 
 	require.Equal(t, r.SpanContext().SpanID(), s.Parent().SpanID(), "the step is a child of the run")
 	require.Equal(t, s.SpanContext().SpanID(), tl.Parent().SpanID(), "the tool is a child of the step")
@@ -212,7 +212,7 @@ func TestRunEndsWithError(t *testing.T) {
 	run.End(ctx, "", errors.New("provider exploded"), false)
 	run.End(ctx, "", nil, errors.Is(nil, context.Canceled))
 
-	sp := findSpan(t, rec.Ended(), "crush.run")
+	sp := findSpan(t, rec.Ended(), "crush")
 	require.Equal(t, "Error", sp.Status().Code.String())
 	require.Len(t, sp.Events(), 1, "the error is recorded as an event")
 	_, ok := spanAttrs(sp)["output.value"]
@@ -227,7 +227,7 @@ func TestRunCancelled(t *testing.T) {
 	_, run := StartRun(ctx, "session-1", "Go")
 	run.End(ctx, "", context.Canceled, true)
 
-	sp := findSpan(t, rec.Ended(), "crush.run")
+	sp := findSpan(t, rec.Ended(), "crush")
 	attrs := spanAttrs(sp)
 	require.Equal(t, "true", attrs["crush.cancelled"])
 	require.Equal(t, "Unset", sp.Status().Code.String())
@@ -259,7 +259,7 @@ func TestRunSpansNameTheSession(t *testing.T) {
 	tool.End(ctx, "", nil, false)
 	run.End(ctx, "ok", nil, false)
 
-	for _, name := range []string{"crush.run", "qwen", "bash"} {
+	for _, name := range []string{"crush", "qwen", "bash"} {
 		require.Equal(t, "session-7", spanAttrs(findSpan(t, rec.Ended(), name))["session.id"], name)
 	}
 }
@@ -320,7 +320,7 @@ func TestCaptureContentOff(t *testing.T) {
 		require.NotContains(t, attrs, "input.value", sp.Name())
 		require.NotContains(t, attrs, "output.value", sp.Name())
 	}
-	attrs := spanAttrs(findSpan(t, rec.Ended(), "crush.run"))
+	attrs := spanAttrs(findSpan(t, rec.Ended(), "crush"))
 	require.Equal(t, "AGENT", attrs["openinference.span.kind"], "the structure is kept")
 	attrs = spanAttrs(findSpan(t, rec.Ended(), "claude-test"))
 	require.Equal(t, "claude-test", attrs["gen_ai.request.model"])

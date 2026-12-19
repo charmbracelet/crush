@@ -196,7 +196,11 @@ func StartRun(ctx context.Context, sessionID, prompt string) (context.Context, *
 	if capturesText() {
 		attrs = append(attrs, attribute.String("input.value", redact.Hide(ctx, prompt)))
 	}
-	ctx, span := currentTracer().Start(ctx, "crush.run", trace.WithAttributes(attrs...))
+	// The span is named for the agent, as the service names it. Tracing back
+	// ends list a run by its root span's name: LiteLLM Lens does, whatever
+	// gen_ai.agent.name says, so a fixed name here would list every agent
+	// as the same one.
+	ctx, span := currentTracer().Start(ctx, agentName, trace.WithAttributes(attrs...))
 	run := &Run{span: span, session: sessionID}
 	return context.WithValue(ctx, runKey{}, run), run
 }

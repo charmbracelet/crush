@@ -214,6 +214,37 @@ func TestPlanHandoffMouseRequestChanges(t *testing.T) {
 	require.True(t, p.editor.Focused())
 }
 
+// The pointer lights the handoff button under it, and only while there.
+func TestHandoffButtonsLightUnderThePointer(t *testing.T) {
+	t.Parallel()
+	plan, checkpoint := newTestPlanHandoff(), newTestCheckpointHandoff()
+	for name, tc := range map[string]struct {
+		editor interface {
+			InlineEditor
+			SetHover(x, y int)
+		}
+		button func(*testing.T) (int, int)
+	}{
+		"plan":       {plan, func(t *testing.T) (int, int) { return planHandoffButtonPoint(t, plan, 0) }},
+		"checkpoint": {checkpoint, func(t *testing.T) (int, int) { return checkpointButtonPoint(t, checkpoint, 0) }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			tc.editor.SetFocused(true)
+			draw := func() string {
+				scr := uv.NewScreenBuffer(80, 10)
+				tc.editor.Draw(scr, image.Rect(0, 0, 80, 10))
+				return scr.Render()
+			}
+			plain := draw()
+			tc.editor.SetHover(tc.button(t))
+			require.NotEqual(t, plain, draw(), "the button under the pointer lights")
+			tc.editor.SetHover(-1, -1)
+			require.Equal(t, plain, draw(), "it goes out once the pointer leaves")
+		})
+	}
+}
+
 func TestPlanHandoffAdaptiveChoiceLayout(t *testing.T) {
 	t.Parallel()
 

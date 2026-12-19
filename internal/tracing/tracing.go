@@ -3,23 +3,30 @@
 // OpenInference's conventions, so tracing back ends such as LiteLLM Lens can
 // group them by agent and match model steps to a gateway's spend records.
 //
-// Tracing is off unless the environment asks for it: OTEL_EXPORTER_OTLP_
-// ENDPOINT (or the traces-specific one) names where spans go, and
-// OTEL_EXPORTER_OTLP_HEADERS carries the credential. OTEL_TRACES_EXPORTER=
-// none turns it off whatever else is set. The exporter reads the rest of the
-// usual variables (protocol, certificate, compression, timeout) and the
-// resource reads OTEL_SERVICE_NAME and OTEL_RESOURCE_ATTRIBUTES. The service
-// name is also the agent name.
+// Tracing is off until the configuration or the environment says where traces
+// go: the tracing options name an endpoint, or OTEL_EXPORTER_OTLP_ENDPOINT
+// (or the traces-specific one) does, with OTEL_EXPORTER_OTLP_HEADERS carrying
+// the credential. OTEL_TRACES_EXPORTER=none turns it off whatever else is
+// set. The exporter reads the rest of the usual variables (protocol,
+// certificate, compression, timeout) and the resource reads OTEL_SERVICE_NAME
+// and OTEL_RESOURCE_ATTRIBUTES. The service name is also the agent name.
+//
+// A Tracer belongs to the workspace that built it. Each workspace's runs are
+// traced by its own Tracer and no other's, so one project's configuration
+// never decides what another project sends.
 //
 // Spans carry what the model and the tools read and wrote, which can hold
-// source code and secrets. CRUSH_OTEL_CAPTURE_CONTENT=false keeps the
-// structure, timing and token counts and drops that text.
+// source code and secrets. capture_content false (CRUSH_OTEL_CAPTURE_CONTENT
+// in the environment) keeps the structure, timing and token counts and drops
+// that text.
 package tracing
 
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
+	"net/http"
 	"net/url"
 	"os"
 	"strings"
@@ -33,6 +40,7 @@ import (
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/trace"
 	"go.opentelemetry.io/otel/trace/noop"
+	"golang.org/x/net/http/httpguts"
 
 	"github.com/charmbracelet/crush/internal/redact"
 	"github.com/charmbracelet/crush/internal/version"
@@ -42,97 +50,19 @@ const (
 	instrumentationName = "github.com/charmbracelet/crush"
 
 	// defaultServiceName is the service name, and so the agent name, when
-	// OTEL_SERVICE_NAME does not set one.
+	// neither the configuration nor OTEL_SERVICE_NAME sets one.
 	defaultServiceName = "crush"
 
 	// captureContentEnv turns off the input and output text of every span.
 	captureContentEnv = "CRUSH_OTEL_CAPTURE_CONTENT"
-)
 
-// The tracer, the provider behind it and what the environment decided. They
-// are read under mu and written once, by ensure.
-var (
-	mu          sync.Mutex
-	tr          trace.Tracer = noop.NewTracerProvider().Tracer(instrumentationName)
-	provider    *sdktrace.TracerProvider
-	agentName   = defaultServiceName
-	captureText = true
-	initialized bool
+	// protocolProtobuf and protocolJSON are the encodings a configured
+	// endpoint can be sent in.
+	protocolProtobuf = "http/protobuf"
+	protocolJSON     = "json"
 )
 
 var errTool = errors.New("the tool reported an error")
-
-// Enabled reports whether spans are being exported.
-func Enabled() bool {
-	ensure(context.Background())
-	mu.Lock()
-	defer mu.Unlock()
-	return provider != nil
-}
-
-// Init builds the exporter from the environment. Call it once at startup so
-// a misconfigured endpoint is reported at once rather than at the first
-// span. It is safe to call again and from many goroutines. A tracing problem
-// is logged and leaves tracing off: it never stops the agent.
-// Init builds the exporter from opts and the environment. Call it once at
-// startup so a misconfigured endpoint is reported at once rather than at the
-// first span. It is safe to call again and from many goroutines; the first
-// call's options are the ones used. A tracing problem is logged and leaves
-// tracing off: it never stops the agent.
-func Init(ctx context.Context, opts Options) {
-	mu.Lock()
-	settings = opts
-	mu.Unlock()
-	ensure(ctx)
-}
-
-// Shutdown flushes buffered spans. Call it before the process exits, with a
-// deadline, or the last few seconds of spans are lost.
-func Shutdown(ctx context.Context) {
-	mu.Lock()
-	tp := provider
-	provider = nil
-	tr = noop.NewTracerProvider().Tracer(instrumentationName)
-	mu.Unlock()
-	if tp != nil {
-		if err := tp.Shutdown(ctx); err != nil {
-			slog.Error("Failed to shut down tracing", "error", err)
-		}
-	}
-}
-
-func ensure(ctx context.Context) {
-	mu.Lock()
-	defer mu.Unlock()
-	if initialized {
-		return
-	}
-	initialized = true
-	env := os.Environ()
-	captureText = capturesContent(env, settings)
-	if exporterDisabled(env) || settings.Endpoint == "" && !configured(env) {
-		return
-	}
-	exp, err := otlptracehttp.New(ctx, exporterOptions(settings, env)...)
-	if err != nil {
-		slog.Error("Tracing is off: could not build the OpenTelemetry exporter", "error", err)
-		return
-	}
-	res, err := buildResource(ctx, settings)
-	if err != nil {
-		slog.Error("Tracing is off: could not build the OpenTelemetry resource", "error", err)
-		return
-	}
-	provider = sdktrace.NewTracerProvider(
-		sdktrace.WithBatcher(exp),
-		sdktrace.WithResource(res),
-	)
-	tr = provider.Tracer(instrumentationName)
-	if name, ok := res.Set().Value("service.name"); ok {
-		agentName = name.AsString()
-	}
-	slog.Debug("Tracing is on", "agent", agentName, "capture_content", captureText)
-}
 
 // Options is where traces go, as the configuration names it. Whatever it
 // leaves unset comes from the standard OTEL_* variables, which also win over
@@ -141,7 +71,7 @@ type Options struct {
 	// Endpoint is the OTLP/HTTP address traces are sent to. A base URL takes
 	// the usual /v1/traces path; a URL with a path is used as it is.
 	Endpoint string
-	// Protocol is "http/protobuf" or "json".
+	// Protocol is "http/protobuf" (the default) or "json".
 	Protocol string
 	// Headers are sent with every export.
 	Headers map[string]string
@@ -149,35 +79,136 @@ type Options struct {
 	ServiceName string
 	// CaptureContent keeps the text the model and the tools read and wrote.
 	CaptureContent *bool
+
+	// Processor receives the finished spans instead of an exporter. It is
+	// for tests.
+	Processor sdktrace.SpanProcessor
 }
 
-// settings is what Init was given.
-var settings Options
+// Tracer exports the traces of one workspace's runs. A Tracer whose
+// configuration did not work, and a nil Tracer, export nothing: their methods
+// start no spans.
+type Tracer struct {
+	mu          sync.Mutex
+	tr          trace.Tracer
+	provider    *sdktrace.TracerProvider
+	agentName   string
+	captureText bool
+	on          bool
+}
 
-// exporterOptions turns the configuration into exporter options. What the
-// configuration names is set explicitly; the rest the exporter reads from the
-// environment itself. Headers are the one place both can speak, so they are
-// merged, with the environment's winning.
-func exporterOptions(opts Options, env []string) []otlptracehttp.Option {
+// New builds a workspace's Tracer from opts and the environment, reading the
+// environment now so a misconfigured endpoint is reported at once rather than
+// at the first span. A tracing problem is logged and leaves the Tracer off: it
+// never stops the agent.
+func New(ctx context.Context, opts Options) *Tracer {
+	t := &Tracer{
+		tr:          noop.NewTracerProvider().Tracer(instrumentationName),
+		agentName:   defaultServiceName,
+		captureText: capturesContent(os.Environ(), opts),
+	}
+	if opts.Processor != nil {
+		t.install(ctx, opts, opts.Processor)
+		return t
+	}
+	env := os.Environ()
+	if exporterDisabled(env) || opts.Endpoint == "" && !configured(env) {
+		return t
+	}
+	exp, err := exporter(ctx, opts, env)
+	if err != nil {
+		slog.Error("Tracing is off: could not build the OpenTelemetry exporter", "error", err)
+		return t
+	}
+	t.install(ctx, opts, sdktrace.NewBatchSpanProcessor(exp))
+	return t
+}
+
+// install builds the Tracer's provider around processor and the resource,
+// and takes the agent name from the resource. A resource that cannot be built
+// leaves the Tracer off.
+func (t *Tracer) install(ctx context.Context, opts Options, processor sdktrace.SpanProcessor) {
+	res, err := buildResource(ctx, opts)
+	if err != nil {
+		slog.Error("Tracing is off: could not build the OpenTelemetry resource", "error", err)
+		_ = processor.Shutdown(ctx)
+		return
+	}
+	tp := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(processor), sdktrace.WithResource(res))
+	name := defaultServiceName
+	if v, ok := res.Set().Value("service.name"); ok {
+		name = v.AsString()
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.provider = tp
+	t.tr = tp.Tracer(instrumentationName)
+	t.agentName = name
+	t.on = true
+	if t.on {
+		slog.Debug("Tracing is on", "agent", name, "capture_content", t.captureText)
+	}
+}
+
+// Enabled reports whether the Tracer exports spans.
+func (t *Tracer) Enabled() bool {
+	if t == nil {
+		return false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.on
+}
+
+// Shutdown flushes buffered spans. Call it before the workspace closes, with a
+// deadline, or the last few seconds of spans are lost. Runs that are still
+// going end their spans unexported.
+func (t *Tracer) Shutdown(ctx context.Context) {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	tp := t.provider
+	t.provider = nil
+	t.tr = noop.NewTracerProvider().Tracer(instrumentationName)
+	t.on = false
+	t.mu.Unlock()
+	if tp != nil {
+		if err := tp.Shutdown(ctx); err != nil {
+			slog.Error("Failed to shut down tracing", "error", err)
+		}
+	}
+}
+
+// exporter builds the OTLP/HTTP exporter. What the environment names is left
+// to the exporter, which reads it itself, so it wins over the configuration;
+// the configuration fills the rest. Headers are the one place both can speak,
+// so they are merged, with the environment's winning.
+func exporter(ctx context.Context, opts Options, env []string) (sdktrace.SpanExporter, error) {
+	if err := ValidateEndpoint(opts.Endpoint); err != nil {
+		return nil, fmt.Errorf("tracing endpoint %q: %w", opts.Endpoint, err)
+	}
 	var out []otlptracehttp.Option
-	if opts.Endpoint != "" {
+	vars := envVars(env)
+	if opts.Endpoint != "" && !namesEndpoint(vars) {
 		out = append(out, otlptracehttp.WithEndpointURL(endpointURL(opts.Endpoint)))
 	}
 	// http/protobuf is the exporter's default, so only json has to be said.
-	if opts.Protocol == "json" {
-		out = append(out, otlptracehttp.WithEncoding(otlptracehttp.EncodingJSON))
+	if opts.Protocol != "" && !namesProtocol(vars) && opts.Protocol != protocolProtobuf {
+		encoding, err := encoding(opts.Protocol)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, otlptracehttp.WithEncoding(encoding))
 	}
-	headers := map[string]string{}
-	for k, v := range opts.Headers {
-		headers[k] = v
-	}
-	for k, v := range envHeaders(env) {
-		headers[k] = v
+	headers, err := mergedHeaders(opts, env)
+	if err != nil {
+		return nil, err
 	}
 	if len(headers) > 0 {
 		out = append(out, otlptracehttp.WithHeaders(headers))
 	}
-	return out
+	return otlptracehttp.New(ctx, out...)
 }
 
 // endpointURL is the address the exporter posts to for the configured
@@ -193,34 +224,118 @@ func endpointURL(endpoint string) string {
 	return u.String()
 }
 
-// envHeaders reads OTEL_EXPORTER_OTLP_TRACES_HEADERS, or else
-// OTEL_EXPORTER_OTLP_HEADERS, in their wire form: "name=value" pairs joined
-// by commas, with URL-encoded values.
-func envHeaders(env []string) map[string]string {
-	var raw string
+// ValidateEndpoint reports whether endpoint is an OTLP/HTTP address: an http
+// or https URL with a host. An empty endpoint is fine: the environment names
+// one instead. The exporter's own option accepts anything, and
+// quietly falls back to its default host for what it cannot parse, so a
+// mistyped endpoint would send spans somewhere nobody asked for.
+func ValidateEndpoint(endpoint string) error {
+	if endpoint == "" {
+		return nil
+	}
+	u, err := url.Parse(endpoint)
+	if err != nil {
+		return fmt.Errorf("not a URL: %w", err)
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return fmt.Errorf("the scheme must be http or https, got %q", u.Scheme)
+	}
+	if u.Host == "" {
+		return errors.New("the URL has no host")
+	}
+	return nil
+}
+
+// ValidateProtocol reports whether protocol names an encoding a configured
+// endpoint can be sent in: http/protobuf (the default) or json.
+func ValidateProtocol(protocol string) error {
+	_, err := encoding(protocol)
+	return err
+}
+
+// encoding is the exporter's encoding for a configured protocol. Empty is the
+// default, http/protobuf. http/json is accepted too, since that is what the
+// OTEL_EXPORTER_OTLP_PROTOCOL variable calls it.
+func encoding(protocol string) (otlptracehttp.Encoding, error) {
+	switch strings.ToLower(strings.TrimSpace(protocol)) {
+	case "", protocolProtobuf:
+		return otlptracehttp.EncodingProtobuf, nil
+	case protocolJSON, "http/" + protocolJSON:
+		return otlptracehttp.EncodingJSON, nil
+	}
+	return 0, fmt.Errorf("unknown tracing protocol %q: want %s or %s", protocol, protocolProtobuf, protocolJSON)
+}
+
+// namesEndpoint reports whether env sets an OTLP endpoint, which the exporter
+// reads itself and so wins over the configured one.
+func namesEndpoint(vars map[string]string) bool {
+	return vars["OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"] != "" || vars["OTEL_EXPORTER_OTLP_ENDPOINT"] != ""
+}
+
+// namesProtocol reports whether env sets an OTLP protocol, which the exporter
+// reads itself and so wins over the configured one.
+func namesProtocol(vars map[string]string) bool {
+	return vars["OTEL_EXPORTER_OTLP_TRACES_PROTOCOL"] != "" || vars["OTEL_EXPORTER_OTLP_PROTOCOL"] != ""
+}
+
+// mergedHeaders are the configured headers with the environment's over them,
+// matched without regard to case as HTTP matches names. A configured header
+// with a name HTTP cannot carry leaves tracing off; one from the environment
+// is dropped, as the exporter drops it.
+func mergedHeaders(opts Options, env []string) (map[string]string, error) {
+	headers := map[string]string{}
+	for k, v := range opts.Headers {
+		if !validHeaderName(k) {
+			return nil, fmt.Errorf("tracing header %q is not a valid header name", k)
+		}
+		headers[http.CanonicalHeaderKey(k)] = v
+	}
+	for k, v := range envHeaders(env) {
+		headers[k] = v
+	}
+	return headers, nil
+}
+
+// envVars is env as a map, of the first value of each variable.
+func envVars(env []string) map[string]string {
+	vars := make(map[string]string, len(env))
 	for _, kv := range env {
 		k, v, _ := strings.Cut(kv, "=")
-		switch k {
-		case "OTEL_EXPORTER_OTLP_TRACES_HEADERS":
-			raw = v
-		case "OTEL_EXPORTER_OTLP_HEADERS":
-			if raw == "" {
-				raw = v
-			}
+		if _, seen := vars[k]; !seen {
+			vars[k] = v
 		}
+	}
+	return vars
+}
+
+// envHeaders reads OTEL_EXPORTER_OTLP_TRACES_HEADERS, or else
+// OTEL_EXPORTER_OTLP_HEADERS, the way the exporter does: "name=value" pairs
+// joined by commas, with URL-encoded values.
+func envHeaders(env []string) map[string]string {
+	vars := envVars(env)
+	raw := vars["OTEL_EXPORTER_OTLP_TRACES_HEADERS"]
+	if raw == "" {
+		raw = vars["OTEL_EXPORTER_OTLP_HEADERS"]
 	}
 	out := map[string]string{}
 	for _, pair := range strings.Split(raw, ",") {
-		name, value, ok := strings.Cut(strings.TrimSpace(pair), "=")
-		if !ok {
+		name, value, ok := strings.Cut(pair, "=")
+		name = strings.TrimSpace(name)
+		if !ok || !validHeaderName(name) {
 			continue
 		}
-		if decoded, err := url.QueryUnescape(value); err == nil {
+		if decoded, err := url.PathUnescape(strings.TrimSpace(value)); err == nil {
 			value = decoded
 		}
-		out[name] = value
+		out[http.CanonicalHeaderKey(name)] = value
 	}
 	return out
+}
+
+// validHeaderName is the test the exporter applies to a header name read from
+// OTEL_EXPORTER_OTLP_HEADERS.
+func validHeaderName(name string) bool {
+	return httpguts.ValidHeaderFieldName(name)
 }
 
 // capturesContent says whether spans carry text: the environment's word
@@ -259,26 +374,17 @@ func buildResource(ctx context.Context, opts Options) (*resource.Resource, error
 // specification intends, OTEL_TRACES_EXPORTER=none wins over everything: the
 // other variables, and the configuration.
 func exporterDisabled(env []string) bool {
-	for _, kv := range env {
-		if k, v, _ := strings.Cut(kv, "="); k == "OTEL_TRACES_EXPORTER" {
-			return strings.EqualFold(strings.TrimSpace(v), "none")
-		}
-	}
-	return false
+	return strings.EqualFold(strings.TrimSpace(envVars(env)["OTEL_TRACES_EXPORTER"]), "none")
 }
 
 // configured reports whether env asks for traces: an endpoint named, or the
 // exporter switched on by name.
 func configured(env []string) bool {
-	vars := make(map[string]string, len(env))
-	for _, kv := range env {
-		k, v, _ := strings.Cut(kv, "=")
-		vars[k] = v
-	}
+	vars := envVars(env)
 	if strings.EqualFold(strings.TrimSpace(vars["OTEL_TRACES_EXPORTER"]), "none") {
 		return false
 	}
-	if vars["OTEL_EXPORTER_OTLP_ENDPOINT"] != "" || vars["OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"] != "" {
+	if namesEndpoint(vars) {
 		return true
 	}
 	return strings.EqualFold(strings.TrimSpace(vars["OTEL_TRACES_EXPORTER"]), "otlp")
@@ -296,43 +402,66 @@ func isFalse(v string) bool {
 // steps and tool calls of the turn beneath it. A nil Run means tracing is
 // off; its methods do nothing.
 type Run struct {
-	span trace.Span
+	tracer *Tracer
+	span   trace.Span
 	// session is the session of the run, put on every span beneath it.
 	session string
+
+	// mu guards step, the span context of the run's latest model step, which
+	// the tool calls it requested hang from.
+	mu   sync.Mutex
+	step *trace.SpanContext
 }
 
 // runKey holds the run a context is inside.
 type runKey struct{}
 
 // InRun reports whether ctx is inside a run's span. A model request or a
-// tool call made outside one, such as the request that titles a session,
-// is not part of any trace: recorded, it would show up as a trace of its
-// own that belongs to no agent.
+// tool call made outside one, such as the request that titles a session, is
+// not part of any trace: recorded, it would show up as a trace of its own
+// that belongs to no agent.
 func InRun(ctx context.Context) bool {
-	return ctx.Value(runKey{}) != nil
+	return runFrom(ctx) != nil
+}
+
+func runFrom(ctx context.Context) *Run {
+	run, _ := ctx.Value(runKey{}).(*Run)
+	return run
+}
+
+// FromRun is the Tracer of the run ctx is inside, or nil outside any run. A
+// nil Tracer is off, so a caller needs nothing more to skip tracing.
+func FromRun(ctx context.Context) *Tracer {
+	if run := runFrom(ctx); run != nil {
+		return run.tracer
+	}
+	return nil
 }
 
 // StartRun starts the span for a turn and returns the context to run the
 // turn in, so that its steps and tool calls become its children.
-func StartRun(ctx context.Context, sessionID, prompt string) (context.Context, *Run) {
-	if !Enabled() {
+func (t *Tracer) StartRun(ctx context.Context, sessionID, prompt string) (context.Context, *Run) {
+	if !t.Enabled() {
 		return ctx, nil
 	}
+	t.mu.Lock()
 	attrs := []attribute.KeyValue{
 		attribute.String("openinference.span.kind", "AGENT"),
-		attribute.String("gen_ai.agent.name", agentName),
+		attribute.String("gen_ai.agent.name", t.agentName),
 		attribute.String("session.id", sessionID),
 		attribute.String("input.mime_type", "text/plain"),
 	}
-	if capturesText() {
+	if t.captureText {
 		attrs = append(attrs, attribute.String("input.value", redact.Hide(ctx, prompt)))
 	}
+	name, tr := t.agentName, t.tr
+	t.mu.Unlock()
 	// The span is named for the agent, as the service names it. Tracing back
 	// ends list a run by its root span's name: LiteLLM Lens does, whatever
 	// gen_ai.agent.name says, so a fixed name here would list every agent
 	// as the same one.
-	ctx, span := currentTracer().Start(ctx, agentName, trace.WithAttributes(attrs...))
-	run := &Run{span: span, session: sessionID}
+	ctx, span := tr.Start(ctx, name, trace.WithAttributes(attrs...))
+	run := &Run{tracer: t, span: span, session: sessionID}
 	return context.WithValue(ctx, runKey{}, run), run
 }
 
@@ -341,11 +470,22 @@ func StartRun(ctx context.Context, sessionID, prompt string) (context.Context, *
 // that names a session one trace id and leaves the rest in another, so a
 // run's steps and tool calls must name the session too or they come apart
 // from the run.
-func sessionAttr(ctx context.Context) attribute.KeyValue {
-	if run, ok := ctx.Value(runKey{}).(*Run); ok && run != nil {
-		return attribute.String("session.id", run.session)
+func (r *Run) sessionAttr() attribute.KeyValue {
+	return attribute.String("session.id", r.session)
+}
+
+// stepParent is ctx with the run's latest model step as the span to parent a
+// child to. An agent runs its tools on the run's context, not on the one the
+// step's span is in, so without this a tool call would be a sibling of the
+// step that asked for it rather than its child. With no step yet, the run
+// is the parent.
+func (r *Run) stepParent(ctx context.Context) context.Context {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.step == nil || !r.step.IsValid() {
+		return ctx
 	}
-	return attribute.String("session.id", "")
+	return trace.ContextWithSpanContext(ctx, *r.step)
 }
 
 // End closes the run's span with the reply the session showed and the error
@@ -355,24 +495,26 @@ func (r *Run) End(ctx context.Context, output string, err error, cancelled bool)
 	if r == nil {
 		return
 	}
-	if output := redact.Hide(ctx, output); capturesText() && output != "" {
+	if output := redact.Hide(ctx, output); r.tracer.capturesText() && output != "" {
 		r.span.SetAttributes(
 			attribute.String("output.mime_type", "text/plain"),
 			attribute.String("output.value", output),
 		)
 	}
-	end(r.span, err, cancelled)
+	end(ctx, r.span, err, cancelled)
 }
 
 // Step is one request to a model. A nil Step means tracing is off.
 type Step struct {
-	span trace.Span
+	span   trace.Span
+	tracer *Tracer
 }
 
 // StartStep starts the span for a model request and returns the context to
-// make the request in.
-func StartStep(ctx context.Context, model string) (context.Context, *Step) {
-	if !Enabled() {
+// make the request in. It is a child of the run, and the tool calls the
+// request goes on to make are its children.
+func (t *Tracer) StartStep(ctx context.Context, model string) (context.Context, *Step) {
+	if !t.Enabled() {
 		return ctx, nil
 	}
 	attrs := []attribute.KeyValue{
@@ -380,11 +522,18 @@ func StartStep(ctx context.Context, model string) (context.Context, *Step) {
 		attribute.String("gen_ai.request.model", model),
 		attribute.String("output.mime_type", "text/plain"),
 	}
-	if InRun(ctx) {
-		attrs = append(attrs, sessionAttr(ctx))
+	if run := runFrom(ctx); run != nil {
+		attrs = append(attrs, run.sessionAttr())
 	}
-	ctx, span := currentTracer().Start(ctx, model, trace.WithAttributes(attrs...))
-	return ctx, &Step{span: span}
+	ctx, span := t.tracer().Start(ctx, model, trace.WithAttributes(attrs...))
+	step := &Step{span: span, tracer: t}
+	if run := runFrom(ctx); run != nil {
+		sc := span.SpanContext()
+		run.mu.Lock()
+		run.step = &sc
+		run.mu.Unlock()
+	}
+	return ctx, step
 }
 
 // SetUsage records the tokens the model reported for the step.
@@ -409,10 +558,10 @@ func (s *Step) End(ctx context.Context, output string, err error) {
 	if s == nil {
 		return
 	}
-	if output := redact.Hide(ctx, output); capturesText() && output != "" {
+	if output := redact.Hide(ctx, output); s.tracer.capturesText() && output != "" {
 		s.span.SetAttributes(attribute.String("output.value", output))
 	}
-	end(s.span, err, cancelled(ctx, err))
+	end(ctx, s.span, err, cancelled(ctx, err))
 }
 
 // Usage is the token count of a model step.
@@ -427,9 +576,10 @@ type Usage struct {
 
 // Inject adds the trace context of ctx to headers as traceparent and
 // tracestate, so a gateway receiving the request can tie what it spent on it
-// to this step. It never writes to the map it is given.
+// to this step. It never writes to the map it is given, and does nothing
+// outside a run.
 func Inject(ctx context.Context, headers map[string]string) map[string]string {
-	if !Enabled() {
+	if !InRun(ctx) {
 		return headers
 	}
 	out := make(map[string]string, len(headers)+2)
@@ -442,13 +592,15 @@ func Inject(ctx context.Context, headers map[string]string) map[string]string {
 
 // Tool is one call to a tool. A nil Tool means tracing is off.
 type Tool struct {
-	span trace.Span
+	span   trace.Span
+	tracer *Tracer
 }
 
 // StartTool starts the span for a tool call and returns the context to run
-// the tool in.
-func StartTool(ctx context.Context, name, input string) (context.Context, *Tool) {
-	if !Enabled() {
+// the tool in. The span is a child of the model step that requested the call
+// when there is one, and of the run otherwise.
+func (t *Tracer) StartTool(ctx context.Context, name, input string) (context.Context, *Tool) {
+	if !t.Enabled() {
 		return ctx, nil
 	}
 	attrs := []attribute.KeyValue{
@@ -456,14 +608,15 @@ func StartTool(ctx context.Context, name, input string) (context.Context, *Tool)
 		attribute.String("tool.name", name),
 		attribute.String("input.mime_type", "text/plain"),
 	}
-	if InRun(ctx) {
-		attrs = append(attrs, sessionAttr(ctx))
+	if run := runFrom(ctx); run != nil {
+		attrs = append(attrs, run.sessionAttr())
+		ctx = run.stepParent(ctx)
 	}
-	if capturesText() {
+	if t.capturesText() {
 		attrs = append(attrs, attribute.String("input.value", redact.Hide(ctx, input)))
 	}
-	ctx, span := currentTracer().Start(ctx, name, trace.WithAttributes(attrs...))
-	return ctx, &Tool{span: span}
+	ctx, span := t.tracer().Start(ctx, name, trace.WithAttributes(attrs...))
+	return ctx, &Tool{span: span, tracer: t}
 }
 
 // End closes the tool's span with what the tool returned. isError marks a
@@ -473,7 +626,7 @@ func (t *Tool) End(ctx context.Context, output string, err error, isError bool) 
 	if t == nil {
 		return
 	}
-	if output := redact.Hide(ctx, output); capturesText() && output != "" {
+	if output := redact.Hide(ctx, output); t.tracer.capturesText() && output != "" {
 		t.span.SetAttributes(
 			attribute.String("output.mime_type", "text/plain"),
 			attribute.String("output.value", output),
@@ -482,36 +635,44 @@ func (t *Tool) End(ctx context.Context, output string, err error, isError bool) 
 	if isError && err == nil {
 		err = errTool
 	}
-	end(t.span, err, cancelled(ctx, err))
+	end(ctx, t.span, err, cancelled(ctx, err))
 }
 
-func currentTracer() trace.Tracer {
-	mu.Lock()
-	defer mu.Unlock()
-	return tr
+func (t *Tracer) tracer() trace.Tracer {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.tr
 }
 
-func capturesText() bool {
-	mu.Lock()
-	defer mu.Unlock()
-	return captureText
+func (t *Tracer) capturesText() bool {
+	if t == nil {
+		return false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.captureText
 }
 
 // cancelled reports whether a step or a tool call ended because its run was
 // cancelled, which is how the user stopped it and not a failure of its own.
+// A deadline is not a cancellation: it is a failure, and the span says so.
 func cancelled(ctx context.Context, err error) bool {
-	return errors.Is(err, context.Canceled) || ctx.Err() != nil
+	return errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled)
 }
 
-func end(span trace.Span, err error, cancelled bool) {
+// end closes a span as ok, cancelled or failed. An error's text goes through
+// redact as the output does: a provider's or a tool's error can quote a prompt
+// or a URL with a credential in it, whether or not text is being captured.
+func end(ctx context.Context, span trace.Span, err error, cancelled bool) {
 	switch {
 	case cancelled:
 		span.SetAttributes(attribute.Bool("crush.cancelled", true))
 	case err == nil:
 		span.SetStatus(codes.Ok, "")
 	default:
-		span.SetStatus(codes.Error, err.Error())
-		span.RecordError(err)
+		msg := redact.Hide(ctx, err.Error())
+		span.SetStatus(codes.Error, msg)
+		span.RecordError(errors.New(msg))
 	}
 	span.End()
 }

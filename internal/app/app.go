@@ -124,6 +124,8 @@ type App struct {
 
 	// shellEnv tags every command the app runs with its prompt scope.
 	shellEnv []string
+	// tracer exports this workspace's traces, by this workspace's options.
+	tracer *tracing.Tracer
 
 	// currentSessionID is the session the user is working in, reported
 	// by the TUI and the non-interactive runner, for SessionEnd.
@@ -150,12 +152,11 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 	sessions := session.NewService(q, conn)
 	messages := message.NewService(q)
 	files := history.NewService(q, conn)
-	// Read the tracing configuration once, so a bad endpoint is reported
-	// at startup rather than at the first span.
 	cfg := store.Config()
-	// Read the tracing configuration once, so a bad endpoint is reported
-	// at startup rather than at the first span.
-	tracing.Init(ctx, tracingOptions(cfg.Options.Tracing))
+	// Build the tracer now, so a bad endpoint is reported at startup rather
+	// than at the first span. It is this workspace's own: another workspace
+	// in the same process, with its own configuration, is traced by its own.
+	tracer := tracing.New(ctx, tracingOptions(cfg.Options.Tracing))
 	var allowedTools []string
 	if cfg.Permissions != nil && cfg.Permissions.AllowedTools != nil {
 		servers := append(slices.Collect(maps.Keys(cfg.MCP)), config.DockerMCPName)
@@ -177,6 +178,7 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 	}
 
 	app := &App{
+		tracer:      tracer,
 		Sessions:    sessions,
 		Messages:    messages,
 		Ledger:      ledger.NewService(q),
@@ -921,6 +923,7 @@ func (app *App) initCoderAgent(ctx context.Context, interactive bool) error {
 		Ledger:       app.Ledger,
 		SessionRoots: app.SessionRoots,
 		ShellEnv:     app.shellEnv,
+		Tracer:       app.tracer,
 	})
 	if err != nil {
 		slog.Error("Failed to create coder agent", "err", err)
@@ -1077,8 +1080,8 @@ func (app *App) Shutdown() {
 	}
 	wg.Wait()
 
-	// Flush any traced runs now that the agents have stopped.
-	tracing.Shutdown(shutdownCtx)
+	// Flush this workspace's traced runs now that its agents have stopped.
+	app.tracer.Shutdown(shutdownCtx)
 }
 
 // checkForUpdates checks for available updates.

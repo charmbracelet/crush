@@ -3,7 +3,12 @@ package tracing
 import (
 	"context"
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/charmbracelet/crush/internal/redact"
 	"github.com/stretchr/testify/require"
@@ -86,19 +91,83 @@ func TestBuildResource_AttributesFromEnv(t *testing.T) {
 	require.Equal(t, "ci", v.AsString())
 }
 
-func TestInitWithoutEnvStaysOff(t *testing.T) {
+// clearExporterEnv leaves the environment saying nothing about tracing.
+func clearExporterEnv(t *testing.T) {
+	t.Helper()
+
 	for _, k := range []string{
 		"OTEL_EXPORTER_OTLP_ENDPOINT",
 		"OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
+		"OTEL_EXPORTER_OTLP_PROTOCOL",
+		"OTEL_EXPORTER_OTLP_TRACES_PROTOCOL",
+		"OTEL_EXPORTER_OTLP_HEADERS",
+		"OTEL_EXPORTER_OTLP_TRACES_HEADERS",
 		"OTEL_TRACES_EXPORTER",
+		"OTEL_SERVICE_NAME",
+		"OTEL_RESOURCE_ATTRIBUTES",
 	} {
 		t.Setenv(k, "")
 	}
+}
 
-	Init(t.Context(), Options{})
-	require.False(t, Enabled())
-	// Shutting down what was never started is not an error.
-	Shutdown(t.Context())
+func TestNewWithoutConfigurationStaysOff(t *testing.T) {
+	clearExporterEnv(t)
+
+	var nilTracer *Tracer
+	tracer := New(t.Context(), Options{})
+	for _, off := range []*Tracer{tracer, nilTracer} {
+		require.False(t, off.Enabled())
+		// Shutting down what was never started is not an error.
+		off.Shutdown(t.Context())
+		// Starting a run, a step or a tool makes no span.
+		ctx, run := off.StartRun(t.Context(), "session-1", "Go")
+		require.Nil(t, run)
+		require.False(t, InRun(ctx))
+		_, step := off.StartStep(ctx, "qwen")
+		_, tool := off.StartTool(ctx, "bash", "ls")
+		run.End(ctx, "", nil, false)
+		step.End(ctx, "", nil)
+		tool.End(ctx, "", nil, false)
+	}
+}
+
+// A configured endpoint that is not a URL leaves tracing off, as promised,
+// rather than silently sending spans to the exporter's default host.
+func TestNewRejectsBadEndpoint(t *testing.T) {
+	clearExporterEnv(t)
+
+	for _, endpoint := range []string{"://bad", "not-a-url", "http://%zz", "https://", "ftp://collector.example"} {
+		require.False(t, New(t.Context(), Options{Endpoint: endpoint}).Enabled(), endpoint)
+		require.Error(t, ValidateEndpoint(endpoint), endpoint)
+	}
+	for _, endpoint := range []string{"", "http://localhost:4318", "https://collector.example/otlp/v1/traces"} {
+		require.NoError(t, ValidateEndpoint(endpoint), endpoint)
+	}
+	require.Error(t, ValidateProtocol("grpc"))
+	require.NoError(t, ValidateProtocol("json"))
+	require.NoError(t, ValidateProtocol("http/protobuf"))
+	require.False(t, New(t.Context(), Options{Endpoint: "http://localhost:4318", Protocol: "grpc"}).Enabled(),
+		"an unknown protocol leaves tracing off")
+}
+
+// Each Tracer is its own: shutting one down leaves another exporting, and a
+// workspace whose configuration differs sends to where it says.
+func TestTracersAreIndependent(t *testing.T) {
+	recA, recB := &tracetest.SpanRecorder{}, &tracetest.SpanRecorder{}
+	a := New(t.Context(), Options{Processor: recA})
+	b := New(t.Context(), Options{Processor: recB})
+
+	a.Shutdown(t.Context())
+	require.False(t, a.Enabled(), "a shut down Tracer exports nothing more")
+	require.True(t, b.Enabled(), "another workspace's Tracer is not touched")
+
+	ctx, run := a.StartRun(t.Context(), "session-a", "Go")
+	require.Nil(t, run, "a shut down Tracer starts no run")
+	ctx, run = b.StartRun(t.Context(), "session-b", "Go")
+	run.End(ctx, "", nil, false)
+	require.Empty(t, recA.Ended())
+	require.Len(t, recB.Ended(), 1)
+	b.Shutdown(t.Context())
 }
 
 // A nil Run, Step or Tool means tracing is off and does nothing.
@@ -116,15 +185,16 @@ func TestNilSpansAreNoOps(t *testing.T) {
 	tool.End(t.Context(), "out", nil, false)
 }
 
-// A running test provider spans the tests that need one; they cannot be
-// parallel with each other.
-func testSpans(t *testing.T) *tracetest.SpanRecorder {
+// testSpans returns a Tracer recording to memory and the recorder. A Tracer
+// is one test's own, so tests that use one can run in parallel.
+func testSpans(t *testing.T) (*Tracer, *tracetest.SpanRecorder) {
 	t.Helper()
 
-	rec, stop := StartTesting(t.Context())
-	t.Cleanup(stop)
-	require.True(t, Enabled())
-	return rec
+	rec := &tracetest.SpanRecorder{}
+	tracer := New(t.Context(), Options{Processor: rec})
+	t.Cleanup(func() { tracer.Shutdown(context.WithoutCancel(t.Context())) })
+	require.True(t, tracer.Enabled())
+	return tracer, rec
 }
 
 func findSpan(t *testing.T, spans []sdktrace.ReadOnlySpan, name string) sdktrace.ReadOnlySpan {
@@ -150,13 +220,13 @@ func spanAttrs(s sdktrace.ReadOnlySpan) map[string]string {
 // A run, a step beneath it and a tool beneath the step export as three
 // linked spans with their own attributes.
 func TestRunStepTool(t *testing.T) {
-	rec := testSpans(t)
+	tracer, rec := testSpans(t)
 	ctx := t.Context()
 
-	ctx, run := StartRun(ctx, "session-1", "Fix the bug")
+	ctx, run := tracer.StartRun(ctx, "session-1", "Fix the bug")
 	require.NotNil(t, run)
-	stepCtx, step := StartStep(ctx, "claude-test")
-	stepCtx, tool := StartTool(stepCtx, "bash", "ls -la")
+	stepCtx, step := tracer.StartStep(ctx, "claude-test")
+	stepCtx, tool := tracer.StartTool(stepCtx, "bash", "ls -la")
 	tool.End(stepCtx, "file.go", nil, false)
 	step.SetUsage(Usage{InputTokens: 10, OutputTokens: 5, TotalTokens: 15, CacheReadTokens: 3})
 	step.End(ctx, "Done", nil)
@@ -205,12 +275,12 @@ func TestRunStepTool(t *testing.T) {
 }
 
 func TestRunEndsWithError(t *testing.T) {
-	rec := testSpans(t)
+	tracer, rec := testSpans(t)
 	ctx := t.Context()
 
-	ctx, run := StartRun(ctx, "session-1", "Go")
+	ctx, run := tracer.StartRun(ctx, "session-1", "Go")
 	run.End(ctx, "", errors.New("provider exploded"), false)
-	run.End(ctx, "", nil, errors.Is(nil, context.Canceled))
+	run.End(ctx, "", nil, false)
 
 	sp := findSpan(t, rec.Ended(), "crush")
 	require.Equal(t, "Error", sp.Status().Code.String())
@@ -221,10 +291,10 @@ func TestRunEndsWithError(t *testing.T) {
 
 // A cancelled run is marked as such and is not an error.
 func TestRunCancelled(t *testing.T) {
-	rec := testSpans(t)
+	tracer, rec := testSpans(t)
 	ctx := t.Context()
 
-	_, run := StartRun(ctx, "session-1", "Go")
+	_, run := tracer.StartRun(ctx, "session-1", "Go")
 	run.End(ctx, "", context.Canceled, true)
 
 	sp := findSpan(t, rec.Ended(), "crush")
@@ -235,10 +305,10 @@ func TestRunCancelled(t *testing.T) {
 
 // A tool that reports a failure without a Go error is an error span.
 func TestToolIsError(t *testing.T) {
-	rec := testSpans(t)
+	tracer, rec := testSpans(t)
 	ctx := t.Context()
 
-	_, tool := StartTool(ctx, "bash", "false")
+	_, tool := tracer.StartTool(ctx, "bash", "false")
 	tool.End(ctx, "exit status 1", nil, true)
 
 	sp := findSpan(t, rec.Ended(), "bash")
@@ -249,13 +319,13 @@ func TestToolIsError(t *testing.T) {
 // by session, so a step or a tool call that names none is filed apart from
 // its run.
 func TestRunSpansNameTheSession(t *testing.T) {
-	rec := testSpans(t)
+	tracer, rec := testSpans(t)
 	ctx := t.Context()
 
-	ctx, run := StartRun(ctx, "session-7", "Go")
-	_, step := StartStep(ctx, "qwen")
+	ctx, run := tracer.StartRun(ctx, "session-7", "Go")
+	_, step := tracer.StartStep(ctx, "qwen")
 	step.End(ctx, "ok", nil)
-	_, tool := StartTool(ctx, "bash", "ls")
+	_, tool := tracer.StartTool(ctx, "bash", "ls")
 	tool.End(ctx, "", nil, false)
 	run.End(ctx, "ok", nil, false)
 
@@ -267,11 +337,11 @@ func TestRunSpansNameTheSession(t *testing.T) {
 // A step or a tool call cut off by a cancelled run is marked cancelled, not
 // failed: the user stopped it, and nothing broke.
 func TestStepAndToolCancelled(t *testing.T) {
-	rec := testSpans(t)
+	tracer, rec := testSpans(t)
 	ctx, cancel := context.WithCancel(t.Context())
 
-	_, step := StartStep(ctx, "qwen")
-	_, tool := StartTool(ctx, "bash", "sleep 100")
+	_, step := tracer.StartStep(ctx, "qwen")
+	_, tool := tracer.StartTool(ctx, "bash", "sleep 100")
 	cancel()
 	step.End(ctx, "", context.Canceled)
 	tool.End(ctx, "", nil, false)
@@ -283,35 +353,100 @@ func TestStepAndToolCancelled(t *testing.T) {
 	}
 }
 
+// A deadline is not the user cancelling: the span is an error, as any other
+// failure is.
+func TestDeadlineIsNotCancellation(t *testing.T) {
+	tracer, rec := testSpans(t)
+	ctx, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+	defer cancel()
+	require.ErrorIs(t, ctx.Err(), context.DeadlineExceeded)
+
+	_, step := tracer.StartStep(ctx, "qwen")
+	step.End(ctx, "", context.DeadlineExceeded)
+	_, tool := tracer.StartTool(ctx, "bash", "sleep 100")
+	tool.End(ctx, "", nil, false)
+
+	sp := findSpan(t, rec.Ended(), "qwen")
+	require.Equal(t, "Error", sp.Status().Code.String())
+	require.NotContains(t, spanAttrs(sp), "crush.cancelled")
+
+	sp = findSpan(t, rec.Ended(), "bash")
+	require.NotContains(t, spanAttrs(sp), "crush.cancelled", "a tool that ran past the deadline is not a cancellation")
+	require.Equal(t, "Ok", sp.Status().Code.String(), "and it did not fail either")
+}
+
+// A tool call made on the run's context, which is how an agent runs its
+// tools, is a child of the latest model step, not a sibling of it. Before any
+// step, and with the tracing off, the run is the parent.
+func TestToolIsChildOfLatestStep(t *testing.T) {
+	tracer, rec := testSpans(t)
+	ctx := t.Context()
+
+	ctx, run := tracer.StartRun(ctx, "session-1", "Go")
+	stepCtx, step := tracer.StartStep(ctx, "claude-test")
+	step.End(stepCtx, "calling a tool", nil)
+	toolCtx, tool := tracer.StartTool(ctx, "bash", "ls")
+	tool.End(toolCtx, "file.go", nil, false)
+	_, step = tracer.StartStep(ctx, "qwen")
+	step.End(ctx, "done", nil)
+	toolCtx, tool = tracer.StartTool(ctx, "view", "file.go")
+	tool.End(toolCtx, "", nil, false)
+	run.End(ctx, "ok", nil, false)
+
+	spans := rec.Ended()
+	for toolName, stepName := range map[string]string{"bash": "claude-test", "view": "qwen"} {
+		toolSpan := findSpan(t, spans, toolName)
+		require.Equal(t, findSpan(t, spans, stepName).SpanContext().SpanID(), toolSpan.Parent().SpanID(), toolName)
+		require.Equal(t, "session-1", spanAttrs(toolSpan)["session.id"], toolName)
+	}
+
+	// The tool still runs in a context that carries the run's values.
+	ctx, run = tracer.StartRun(ctx, "session-2", "Go")
+	toolCtx, tool = tracer.StartTool(ctx, "ls", "-a")
+	require.True(t, InRun(toolCtx), "the tool's context is still inside the run")
+	tool.End(toolCtx, "", nil, false)
+	run.End(ctx, "", nil, false)
+	require.Equal(t, run.span.SpanContext().SpanID(), findSpan(t, rec.Ended(), "ls").Parent().SpanID(),
+		"a tool before any step is a child of the run")
+}
+
 // Secrets are hidden in whatever a span carries.
+// Secrets are hidden in whatever a span carries, the text of an error
+// included, and whether or not text is being captured.
 func TestRedactsText(t *testing.T) {
-	rec := testSpans(t)
+	tracer, rec := testSpans(t)
 	ctx := redact.WithEnabled(t.Context(), true)
 
-	_, tool := StartTool(ctx, "bash", "export API_KEY=sk-hunter2hunter2hunter2")
+	_, tool := tracer.StartTool(ctx, "bash", "export API_KEY=sk-hunter2hunter2hunter2")
 	tool.End(ctx, "API_KEY=<-> Bearer sk-hunter2hunter2hunter2", nil, false)
 
 	attrs := spanAttrs(findSpan(t, rec.Ended(), "bash"))
 	require.NotContains(t, attrs["input.value"], "hunter2hunter2hunter2")
 	require.NotContains(t, attrs["output.value"], "hunter2hunter2hunter2")
 	require.Contains(t, attrs["input.value"], "API_KEY")
+
+	boom := errors.New("request failed: Bearer sk-hunter2hunter2hunter2")
+	_, tool = tracer.StartTool(ctx, "bash", "true")
+	tool.End(ctx, "", boom, false)
+	sp := rec.Ended()[len(rec.Ended())-1]
+	require.Equal(t, "bash", sp.Name())
+	require.NotContains(t, sp.Status().Description, "hunter2hunter2hunter2")
+	require.Len(t, sp.Events(), 1)
+	for _, kv := range sp.Events()[0].Attributes {
+		require.NotContains(t, kv.Value.AsString(), "hunter2hunter2hunter2", kv.Key)
+	}
 }
 
 // CRUSH_OTEL_CAPTURE_CONTENT=false keeps the structure and drops the text.
 func TestCaptureContentOff(t *testing.T) {
-	rec := testSpans(t)
-	mu.Lock()
-	captureText = false
-	mu.Unlock()
-	t.Cleanup(func() {
-		mu.Lock()
-		captureText = true
-		mu.Unlock()
-	})
+	rec := &tracetest.SpanRecorder{}
+	no := false
+	tracer := New(t.Context(), Options{Processor: rec, CaptureContent: &no})
+	t.Cleanup(func() { tracer.Shutdown(context.WithoutCancel(t.Context())) })
 	ctx := t.Context()
 
-	ctx, run := StartRun(ctx, "session-1", "secret prompt")
-	_, step := StartStep(ctx, "claude-test")
+	ctx, run := tracer.StartRun(ctx, "session-1", "secret prompt")
+	_, step := tracer.StartStep(ctx, "claude-test")
 	step.End(ctx, "secret reply", nil)
 	run.End(ctx, "secret output", nil, false)
 
@@ -327,18 +462,16 @@ func TestCaptureContentOff(t *testing.T) {
 }
 
 func TestInject(t *testing.T) {
-	t.Run("Off", func(t *testing.T) {
-		// This runs first, before the parallel subtest turns tracing on.
-		require.False(t, Enabled())
+	t.Run("Outside a run", func(t *testing.T) {
 		provided := map[string]string{"x": "y"}
 		require.Equal(t, provided, Inject(t.Context(), provided))
 		require.Equal(t, map[string]string{"x": "y"}, provided, "the map is returned untouched")
 	})
 
-	t.Run("On", func(t *testing.T) {
-		testSpans(t)
+	t.Run("In a run", func(t *testing.T) {
+		tracer, _ := testSpans(t)
 
-		ctx, run := StartRun(t.Context(), "session-1", "Go")
+		ctx, run := tracer.StartRun(t.Context(), "session-1", "Go")
 		defer run.End(ctx, "", nil, false)
 
 		original := map[string]string{"authorization": "Bearer token"}
@@ -358,26 +491,129 @@ func TestInject(t *testing.T) {
 	})
 }
 
-// The configuration names an exporter where the environment does not, and
-// loses to the environment where both do.
-func TestExporterOptions(t *testing.T) {
-	t.Parallel()
-
-	nothing := exporterOptions(Options{}, nil)
-	require.Empty(t, nothing, "with nothing set the exporter reads the environment")
-
-	got := exporterOptions(Options{
-		Endpoint: "https://collector.example/v1/traces",
-		Protocol: "json",
-		Headers:  map[string]string{"Authorization": "Bearer from-config", "X-From": "config"},
-	}, []string{"OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer from-env"})
-	require.Len(t, got, 3)
-
-	byEnv := exporterOptions(Options{Protocol: "http/protobuf"}, nil)
-	require.Empty(t, byEnv, "http/protobuf is the default and needs no option")
+// A collector for a test, counting what each content type it was sent.
+type collector struct {
+	srv      *httptest.Server
+	mu       sync.Mutex
+	requests []string // the content type of each request
 }
 
-func TestEnvHeaders(t *testing.T) {
+func newCollector(t *testing.T) *collector {
+	t.Helper()
+
+	c := &collector{}
+	c.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		// An endpoint from the environment with no path is posted to the
+		// root, as the exporter's own reader of it does.
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		ct := r.Header.Get("Content-Type")
+		if len(body) < 2 {
+			ct = "empty"
+		}
+		c.requests = append(c.requests, ct)
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(c.srv.Close)
+	return c
+}
+
+func (c *collector) count() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.requests)
+}
+
+// export sends one span through a Tracer built from opts and the environment,
+// and returns how many requests each collector had by then.
+func export(t *testing.T, opts Options) func(*collector) int {
+	t.Helper()
+
+	tracer := New(t.Context(), opts)
+	require.True(t, tracer.Enabled(), "tracing is on")
+	ctx, run := tracer.StartRun(t.Context(), "session-1", "Go")
+	run.End(ctx, "", nil, false)
+	require.NoError(t, tracer.provider.ForceFlush(t.Context()))
+	tracer.Shutdown(t.Context())
+	return (*collector).count
+}
+
+// Where both the configuration and the environment name an endpoint or a
+// protocol, the environment wins, as the OpenTelemetry convention says.
+func TestEnvironmentWinsOverOptions(t *testing.T) {
+	clearExporterEnv(t)
+
+	configured, fromEnv := newCollector(t), newCollector(t)
+	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", fromEnv.srv.URL)
+	count := export(t, Options{Endpoint: configured.srv.URL + "/v1/traces"})
+	require.Equal(t, 1, count(fromEnv), "the environment's endpoint receives the spans")
+	require.Equal(t, 0, count(configured), "the configured endpoint receives none")
+
+	configured, fromEnv = newCollector(t), newCollector(t)
+	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "")
+	t.Setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", fromEnv.srv.URL)
+	count = export(t, Options{Endpoint: configured.srv.URL})
+	require.Equal(t, 1, count(fromEnv))
+	require.Equal(t, 0, count(configured))
+}
+
+func TestProtocolPrecedence(t *testing.T) {
+	clearExporterEnv(t)
+
+	// The configuration's protocol, with nothing in the environment.
+	c := newCollector(t)
+	export(t, Options{Endpoint: c.srv.URL, Protocol: "json"})
+	require.Equal(t, []string{"application/json"}, c.requests)
+
+	c = newCollector(t)
+	export(t, Options{Endpoint: c.srv.URL})
+	require.Equal(t, []string{"application/x-protobuf"}, c.requests, "http/protobuf is the default")
+
+	// The environment's protocol, with both naming one.
+	c = newCollector(t)
+	t.Setenv("OTEL_EXPORTER_OTLP_TRACES_PROTOCOL", "http/protobuf")
+	export(t, Options{Endpoint: c.srv.URL, Protocol: "json"})
+	require.Equal(t, []string{"application/x-protobuf"}, c.requests)
+
+	c = newCollector(t)
+	t.Setenv("OTEL_EXPORTER_OTLP_TRACES_PROTOCOL", "")
+	t.Setenv("OTEL_EXPORTER_OTLP_PROTOCOL", "http/json")
+	export(t, Options{Endpoint: c.srv.URL, Protocol: "http/protobuf"})
+	require.Equal(t, []string{"application/json"}, c.requests)
+}
+
+// Configured headers are sent, under the environment's where both name one.
+func TestHeadersAreSent(t *testing.T) {
+	clearExporterEnv(t)
+
+	var mu sync.Mutex
+	var got http.Header
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		got = r.Header.Clone()
+		mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("OTEL_EXPORTER_OTLP_HEADERS", "authorization=Bearer%20from-env,x-shared=env")
+	export(t, Options{
+		Endpoint: srv.URL,
+		Headers:  map[string]string{"Authorization": "Bearer from-config", "X-Shared": "config", "X-Only-Config": "1"},
+	})
+	mu.Lock()
+	defer mu.Unlock()
+	require.Equal(t, "Bearer from-env", got.Get("Authorization"), "the environment's header wins")
+	require.Equal(t, "env", got.Get("X-Shared"))
+	require.Equal(t, "1", got.Get("X-Only-Config"), "the configuration fills what the environment leaves")
+
+	require.False(t, New(t.Context(), Options{
+		Endpoint: srv.URL,
+		Headers:  map[string]string{"bad name": "1"},
+	}).Enabled(), "a header HTTP cannot carry leaves tracing off")
+}
+
+func TestEnvironmentHeaders(t *testing.T) {
 	t.Parallel()
 
 	require.Equal(t, map[string]string{"Authorization": "Bearer a b"}, envHeaders([]string{
@@ -388,7 +624,14 @@ func TestEnvHeaders(t *testing.T) {
 		"OTEL_EXPORTER_OTLP_TRACES_HEADERS=A=1,B=2%3Dx",
 		"OTEL_EXPORTER_OTLP_HEADERS=C=3",
 	}), "the traces-specific headers win over the generic ones")
+	require.Equal(t, map[string]string{"Authorization": "Bearer abc+def"}, envHeaders([]string{
+		"OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer abc+def",
+	}), "a plus is a plus, as in the exporter's own reader, not a space")
+	require.Equal(t, map[string]string{"X-A": " 1 "}, envHeaders([]string{
+		"OTEL_EXPORTER_OTLP_HEADERS= X-A = %201%20 ",
+	}), "surrounding whitespace is trimmed, and encoded whitespace kept")
 	require.Empty(t, envHeaders([]string{"OTEL_EXPORTER_OTLP_HEADERS=oops"}))
+	require.Empty(t, envHeaders([]string{"OTEL_EXPORTER_OTLP_HEADERS=bad name=1"}), "an invalid name is dropped")
 }
 
 // Text is captured unless told not to be, and the environment's word wins.

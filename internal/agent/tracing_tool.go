@@ -16,10 +16,12 @@ type tracingTool struct {
 
 // Run implements [fantasy.AgentTool].
 func (t tracingTool) Run(ctx context.Context, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
-	if !tracing.Enabled() || !tracing.InRun(ctx) {
+	// Not in a run, or the workspace's tracing is off: nothing to be a step of.
+	tracer := tracing.FromRun(ctx)
+	if !tracer.Enabled() {
 		return t.AgentTool.Run(ctx, call)
 	}
-	ctx, span := tracing.StartTool(ctx, call.Name, call.Input)
+	ctx, span := tracer.StartTool(ctx, call.Name, call.Input)
 	resp, err := t.AgentTool.Run(ctx, call)
 	span.End(ctx, resp.Content, err, resp.IsError)
 	return resp, err

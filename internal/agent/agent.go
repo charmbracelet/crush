@@ -272,6 +272,8 @@ type sessionAgent struct {
 	hooks       *hooks.Runner
 	// shellEnv is applied per run, as dispatched runs start from a fresh context.
 	shellEnv []string
+	// tracer exports the workspace's traces; nil leaves the agent untraced.
+	tracer *tracing.Tracer
 	// ledger is the session memory store; nil when observation is off.
 	ledger        ledger.Service
 	observeMemory bool
@@ -360,6 +362,8 @@ type SessionAgentOptions struct {
 	Hooks *hooks.Runner
 	// ShellEnv overrides the environment of every command the agent's tools run.
 	ShellEnv []string
+	// Tracer exports traces of the agent's runs. Nil leaves them untraced.
+	Tracer *tracing.Tracer
 	// titles is shared by a coordinator's agents so one drain covers all.
 	titles *titleTracker
 }
@@ -384,6 +388,7 @@ func NewSessionAgent(
 		runComplete:            opts.RunComplete,
 		hooks:                  opts.Hooks,
 		shellEnv:               opts.ShellEnv,
+		tracer:                 opts.Tracer,
 		ledger:                 opts.Ledger,
 		observeMemory:          opts.ObserveMemory,
 		messageQueue:           csync.NewMap[string, []SessionAgentCall](),
@@ -925,7 +930,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	runCtx = withRefusalRetries(runCtx, refusalRetriesPerTurn)
 	runCtx = shell.WithEnv(runCtx, a.shellEnv...)
 	genCtx, cancel = context.WithCancel(runCtx)
-	genCtx, traceRun := tracing.StartRun(genCtx, call.SessionID, call.Prompt)
+	genCtx, traceRun := a.tracer.StartRun(genCtx, call.SessionID, call.Prompt)
 	ac := &activeCancel{cancel: cancel}
 	a.activeRequests.Set(call.SessionID, ac)
 	if call.Accepted != nil {

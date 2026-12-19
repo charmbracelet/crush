@@ -496,8 +496,21 @@ option tracing capture-content false
 		"X-Scope":       "crush",
 	}, tracing["headers"])
 
+	// http/json is the protocol's name in the environment, and is taken too.
+	httpJSON, err := LoadShellConfig(t.Context(), path, []byte("option tracing protocol http/json"), nil)
+	require.NoError(t, err)
+	var opts struct {
+		Options struct {
+			Tracing map[string]any `json:"tracing"`
+		} `json:"options"`
+	}
+	require.NoError(t, json.Unmarshal(httpJSON, &opts))
+	require.Equal(t, "http/json", opts.Options.Tracing["protocol"])
+
 	for script, want := range map[string]string{
-		"option tracing endpoint collector.example": "expects a URL",
+		"option tracing endpoint collector.example": "expects an http or https URL",
+		"option tracing endpoint ://bad":            "not a URL",
+		"option tracing endpoint https://":          "no host",
 		"option tracing protocol grpc":              "expects http/protobuf or json",
 		"option tracing header token":               "expects Name=value",
 		"option tracing capture-content maybe":      "expects true/false",

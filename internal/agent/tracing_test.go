@@ -8,9 +8,10 @@ import (
 	"charm.land/fantasy"
 	"github.com/stretchr/testify/require"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
-	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	oteltest "go.opentelemetry.io/otel/sdk/trace/tracetest"
 
 	"github.com/charmbracelet/crush/internal/tracing"
+	"github.com/charmbracelet/crush/internal/tracing/tracetest"
 )
 
 // recordedModel is a [fantasy.LanguageModel] that notes the call it was
@@ -54,19 +55,19 @@ func (t *recordedTool) Run(ctx context.Context, call fantasy.ToolCall) (fantasy.
 	return t.resp, t.err
 }
 
-// testTracing turns tracing on for one test. Tracing is configured once per
-// process, so the tests that use it cannot be parallel with each other.
-func testTracing(t *testing.T) *tracetest.SpanRecorder {
+// testTracing returns a Tracer recording to memory and the recorder. A
+// Tracer is one workspace's own, so nothing here depends on process state.
+func testTracing(t *testing.T) (*tracing.Tracer, *oteltest.SpanRecorder) {
 	t.Helper()
 
-	rec, stop := tracing.StartTesting(t.Context())
-	t.Cleanup(stop)
+	tracer, rec := tracetest.Start(t.Context())
+	t.Cleanup(func() { tracer.Shutdown(context.WithoutCancel(t.Context())) })
 	t.Cleanup(func() {
 		for _, span := range rec.Ended() {
 			require.False(t, span.EndTime().IsZero(), "span %s was not ended", span.Name())
 		}
 	})
-	return rec
+	return tracer, rec
 }
 
 func spanByName(t *testing.T, spans []sdktrace.ReadOnlySpan, name string) sdktrace.ReadOnlySpan {
@@ -108,23 +109,30 @@ func streamAll(t *testing.T, ctx context.Context, m fantasy.LanguageModel, call 
 }
 
 // With tracing off the model is called exactly as it would be without the
-// wrapper: no span, and the headers as they were. This test runs first,
-// before the others turn tracing on.
+// wrapper: no span, and the headers as they were. Off is a workspace whose
+// tracer is disabled, and a request that is not inside a run.
 func TestTracingModelOff(t *testing.T) {
-	require.False(t, tracing.Enabled())
+	_, rec := testTracing(t)
+	off, offRec := tracetest.Start(t.Context())
+	t.Cleanup(func() { off.Shutdown(context.WithoutCancel(t.Context())) })
+	off.Shutdown(t.Context())
+	require.False(t, tracing.FromRun(t.Context()).Enabled())
 	inner := &recordedModel{parts: []fantasy.StreamPart{{Type: fantasy.StreamPartTypeTextDelta, Delta: "hi"}}}
 	call := fantasy.Call{Headers: map[string]string{"x": "y"}}
 
-	parts := streamAll(t, t.Context(), newTracingModel(inner, "claude-test"), call)
-
-	require.Len(t, parts, 1)
-	require.Equal(t, "hi", parts[0].Delta)
+	for _, ctx := range []context.Context{t.Context(), mustRun(t, off)} {
+		parts := streamAll(t, ctx, newTracingModel(inner, "claude-test"), call)
+		require.Len(t, parts, 1)
+		require.Equal(t, "hi", parts[0].Delta)
+	}
 	require.Equal(t, map[string]string{"x": "y"}, inner.call.Headers)
+	require.Empty(t, rec.Ended(), "a step makes no span of its own without a run")
+	require.Empty(t, offRec.Ended())
 	require.Nil(t, newTracingModel(nil, "claude-test"))
 }
 
 func TestTracingModelCapturesStep(t *testing.T) {
-	rec := testTracing(t)
+	tracer, rec := testTracing(t)
 	inner := &recordedModel{parts: []fantasy.StreamPart{
 		{Type: fantasy.StreamPartTypeTextStart},
 		{Type: fantasy.StreamPartTypeTextDelta, Delta: "Hello"},
@@ -135,7 +143,7 @@ func TestTracingModelCapturesStep(t *testing.T) {
 	}}
 
 	// A run span is the parent the step hangs from.
-	ctx, run := tracing.StartRun(t.Context(), "session-1", "Say hello")
+	ctx, run := tracer.StartRun(t.Context(), "session-1", "Say hello")
 	parts := streamAll(t, ctx, newTracingModel(inner, "claude-test"), fantasy.Call{
 		Headers: map[string]string{"authorization": "Bearer token"},
 	})
@@ -158,7 +166,7 @@ func TestTracingModelCapturesStep(t *testing.T) {
 }
 
 func TestTracingModelError(t *testing.T) {
-	rec := testTracing(t)
+	tracer, rec := testTracing(t)
 	boom := errors.New("the stream broke")
 
 	// An error part ends the span as an error while the part still
@@ -167,7 +175,7 @@ func TestTracingModelError(t *testing.T) {
 		{Type: fantasy.StreamPartTypeTextDelta, Delta: "partial"},
 		{Type: fantasy.StreamPartTypeError, Error: boom},
 	}}
-	ctx, run := tracing.StartRun(t.Context(), "session-1", "Say hello")
+	ctx, run := tracer.StartRun(t.Context(), "session-1", "Say hello")
 	parts := streamAll(t, ctx, newTracingModel(inner, "claude-test"), fantasy.Call{})
 	run.End(t.Context(), "", boom, false)
 	require.Len(t, parts, 2)
@@ -177,7 +185,7 @@ func TestTracingModelError(t *testing.T) {
 
 	// A request that fails before it streams ends the span the same way.
 	inner = &recordedModel{err: boom}
-	ctx, run = tracing.StartRun(t.Context(), "session-1", "Say hello")
+	ctx, run = tracer.StartRun(t.Context(), "session-1", "Say hello")
 	_, err := newTracingModel(inner, "claude-test").Stream(ctx, fantasy.Call{})
 	run.End(t.Context(), "", boom, false)
 	require.ErrorIs(t, err, boom)
@@ -188,13 +196,13 @@ func TestTracingModelError(t *testing.T) {
 
 // The consumer may stop reading a stream early; the span is still ended.
 func TestTracingModelStopsEarly(t *testing.T) {
-	rec := testTracing(t)
+	tracer, rec := testTracing(t)
 	inner := &recordedModel{parts: []fantasy.StreamPart{
 		{Type: fantasy.StreamPartTypeTextDelta, Delta: "one"},
 		{Type: fantasy.StreamPartTypeTextDelta, Delta: "two"},
 	}}
 
-	ctx, run := tracing.StartRun(t.Context(), "session-1", "Say hello")
+	ctx, run := tracer.StartRun(t.Context(), "session-1", "Say hello")
 	stream, err := newTracingModel(inner, "claude-test").Stream(ctx, fantasy.Call{})
 	require.NoError(t, err)
 	stream(func(fantasy.StreamPart) bool { return false })
@@ -205,10 +213,10 @@ func TestTracingModelStopsEarly(t *testing.T) {
 }
 
 func TestTracingTool(t *testing.T) {
-	rec := testTracing(t)
+	tracer, rec := testTracing(t)
 	inner := &recordedTool{resp: fantasy.ToolResponse{Content: "file.go"}}
 
-	ctx, run := tracing.StartRun(t.Context(), "session-1", "Show file.go")
+	ctx, run := tracer.StartRun(t.Context(), "session-1", "Show file.go")
 	resp, err := traceTools([]fantasy.AgentTool{inner})[0].Run(ctx, fantasy.ToolCall{
 		ID: "call-1", Name: "view", Input: "file.go",
 	})
@@ -240,13 +248,15 @@ func TestTracingTool(t *testing.T) {
 // that titles a session is one: recorded, it would be a trace of its own
 // that belongs to no agent.
 func TestTracingSkipsOutsideARun(t *testing.T) {
-	rec := testTracing(t)
+	_, rec := testTracing(t)
 	inner := &recordedModel{parts: []fantasy.StreamPart{
 		{Type: fantasy.StreamPartTypeTextDelta, Delta: "A title"},
 	}}
 
 	streamAll(t, t.Context(), newTracingModel(inner, "small"), fantasy.Call{})
 	_, _ = traceTools([]fantasy.AgentTool{&recordedTool{}})[0].Run(t.Context(), fantasy.ToolCall{Name: "view"})
+	var nilTracer *tracing.Tracer
+	_, _ = traceTools([]fantasy.AgentTool{&recordedTool{}})[0].Run(mustRun(t, nilTracer), fantasy.ToolCall{Name: "view"})
 
 	require.Empty(t, rec.Ended())
 	require.NotContains(t, inner.call.Headers, "traceparent", "an untraced request is left as it was")
@@ -256,4 +266,62 @@ func TestTraceToolsEmpty(t *testing.T) {
 	t.Parallel()
 
 	require.Empty(t, traceTools(nil))
+}
+
+// mustRun starts a run of tracer and ends it when the test does.
+func mustRun(t *testing.T, tracer *tracing.Tracer) context.Context {
+	t.Helper()
+
+	ctx, run := tracer.StartRun(t.Context(), "session-1", "Go")
+	t.Cleanup(func() { run.End(context.WithoutCancel(ctx), "", nil, false) })
+	return ctx
+}
+
+// Through a real agent the tools run on the run's context, not the step's.
+// A tool call still has to be a child of the model step that asked for it.
+func TestTracingToolUnderItsStepThroughAnAgent(t *testing.T) {
+	tracer, rec := testTracing(t)
+	var calls int
+	inner := &recordedModel{stream: func(yield func(fantasy.StreamPart) bool) {
+		calls++
+		if calls == 1 {
+			yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeToolCall, ID: "call-1", ToolCallName: "view", ToolCallInput: "{}"})
+			yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeFinish, FinishReason: fantasy.FinishReasonToolCalls})
+			return
+		}
+		yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeTextDelta, Delta: "file.go"})
+		yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeFinish})
+	}}
+	toolCalls := 0
+	tool := fantasy.NewAgentTool("view", "shows a file", func(context.Context, struct{}, fantasy.ToolCall) (fantasy.ToolResponse, error) {
+		toolCalls++
+		return fantasy.NewTextResponse("package main"), nil
+	})
+	traced := traceTools([]fantasy.AgentTool{tool})
+	ag := fantasy.NewAgent(newTracingModel(inner, "claude-test"), fantasy.WithTools(traced...))
+
+	ctx, run := tracer.StartRun(t.Context(), "session-1", "Show file.go")
+	_, err := ag.Stream(ctx, fantasy.AgentStreamCall{Prompt: "Show file.go"})
+	require.NoError(t, err)
+	run.End(ctx, "file.go", nil, false)
+
+	require.Equal(t, 1, toolCalls, "the tool ran once")
+	spans := rec.Ended()
+	names := make([]string, len(spans))
+	for i, span := range spans {
+		names[i] = span.Name()
+	}
+	require.ElementsMatch(t, []string{"crush", "claude-test", "claude-test", "view"}, names)
+
+	// The view span's parent is one of the step spans, and not the run's.
+	view := spanByName(t, spans, "view")
+	var underAStep bool
+	for _, span := range spans {
+		if span.Name() == "claude-test" && span.SpanContext().SpanID() == view.Parent().SpanID() {
+			underAStep = true
+		}
+	}
+	require.True(t, underAStep, "the tool is a child of the step that requested it")
+	require.NotEqual(t, spanByName(t, spans, "crush").SpanContext().SpanID(), view.Parent().SpanID())
+	require.Equal(t, "session-1", spanAttr(t, view, "session.id"))
 }

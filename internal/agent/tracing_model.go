@@ -13,6 +13,9 @@ import (
 // replied, the tokens it used and the error that ended it. The request also
 // carries the span's trace context, so a gateway in front of the model can
 // tie what it spent to the step. It does nothing while tracing is off.
+//
+// Only Stream is traced. A Generate call, such as the one the cache warmer
+// makes, is not wrapped: it is a warm-up rather than a step of the run.
 type tracingModel struct {
 	fantasy.LanguageModel
 	// id is the model the provider was asked for, as the user names it.
@@ -29,10 +32,11 @@ func newTracingModel(m fantasy.LanguageModel, id string) fantasy.LanguageModel {
 // Stream implements [fantasy.LanguageModel].
 func (m tracingModel) Stream(ctx context.Context, call fantasy.Call) (fantasy.StreamResponse, error) {
 	// Not in a run, as when a session is titled: nothing to be a step of.
-	if !tracing.Enabled() || !tracing.InRun(ctx) {
+	tracer := tracing.FromRun(ctx)
+	if !tracer.Enabled() {
 		return m.LanguageModel.Stream(ctx, call)
 	}
-	ctx, step := tracing.StartStep(ctx, m.id)
+	ctx, step := tracer.StartStep(ctx, m.id)
 	call.Headers = tracing.Inject(ctx, call.Headers)
 	inner, err := m.LanguageModel.Stream(ctx, call)
 	if err != nil {

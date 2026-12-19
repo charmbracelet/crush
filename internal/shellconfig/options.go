@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/charmbracelet/crush/internal/shell"
+	oteltrace "github.com/charmbracelet/crush/internal/tracing"
 )
 
 // handleOption implements the `option` builtin.
@@ -427,12 +428,12 @@ func optionTracing(options map[string]any, args []string, stderr io.Writer) erro
 
 	switch key {
 	case "endpoint":
-		if !strings.Contains(value, "://") {
-			return usage(stderr, fmt.Sprintf("option tracing endpoint expects a URL, got %q", value))
+		if err := oteltrace.ValidateEndpoint(value); err != nil {
+			return usage(stderr, fmt.Sprintf("option tracing endpoint expects an http or https URL, got %q: %v", value, err))
 		}
 		tracing["endpoint"] = value
 	case "protocol":
-		if value != "http/protobuf" && value != "json" {
+		if err := oteltrace.ValidateProtocol(value); err != nil {
 			return usage(stderr, fmt.Sprintf("option tracing protocol expects http/protobuf or json, got %q", value))
 		}
 		tracing["protocol"] = value

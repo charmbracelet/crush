@@ -50,6 +50,7 @@ import (
 	"github.com/charmbracelet/crush/internal/session"
 	"github.com/charmbracelet/crush/internal/skills"
 	"github.com/charmbracelet/crush/internal/terminal"
+	"github.com/charmbracelet/crush/internal/tracing"
 	"golang.org/x/sync/errgroup"
 	"golang.org/x/sync/singleflight"
 
@@ -184,6 +185,7 @@ type coordinator struct {
 	interactive  bool
 	shellOwner   any
 	shellEnv     []string
+	tracer       *tracing.Tracer
 	roots        *session.Roots
 	ledger       ledger.Service
 
@@ -304,6 +306,8 @@ type CoordinatorOptions struct {
 	Ledger ledger.Service
 	// ShellEnv overrides the environment of every command the agents' tools run.
 	ShellEnv []string
+	// Tracer exports traces of the agents' runs. Nil leaves them untraced.
+	Tracer *tracing.Tracer
 }
 
 func NewCoordinator(ctx context.Context, opts CoordinatorOptions) (Coordinator, error) {
@@ -338,6 +342,7 @@ func NewCoordinator(ctx context.Context, opts CoordinatorOptions) (Coordinator, 
 		hookRunner:      opts.HookRunner,
 		shellOwner:      opts.ShellOwner,
 		shellEnv:        opts.ShellEnv,
+		tracer:          opts.Tracer,
 		roots:           cmp.Or(opts.SessionRoots, new(session.Roots)),
 		dispatched:      csync.NewMap[string, *dispatchedAgent](),
 		backgroundAfter: subAgentBackgroundAfter,
@@ -1123,6 +1128,7 @@ func (c *coordinator) buildAgentWithModels(ctx context.Context, ready *errgroup.
 		RunComplete:            c.completionPublisher(agent.ID),
 		Hooks:                  c.hookRunner,
 		ShellEnv:               c.shellEnv,
+		Tracer:                 c.tracer,
 		titles:                 &c.titles,
 		Ledger:                 c.ledger,
 		ObserveMemory:          c.observesMemory(isSubAgent),

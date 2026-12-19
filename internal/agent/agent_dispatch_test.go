@@ -443,3 +443,38 @@ func TestReopenRestoresPrunedEntry(t *testing.T) {
 	close(release)
 	require.True(t, entry.awaitSettled(5*time.Second))
 }
+
+// A reopened subagent that hits its step limit gets the same wrap-up turn
+// as a fresh run.
+func TestReopenWrapsUpStepLimitedSubagent(t *testing.T) {
+	t.Parallel()
+	c, env := newOverrideTestCoordinator(t)
+	parent, err := env.sessions.Create(t.Context(), "parent")
+	require.NoError(t, err)
+
+	wrapCall := make(chan SessionAgentCall, 1)
+	agent := newMockAgent("mock", 4096, func(ctx context.Context, call SessionAgentCall) (*fantasy.AgentResult, error) {
+		if call.Prompt == subAgentWrapUpPrompt {
+			wrapCall <- call
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		return hitStepLimit(call, stepLimitedResult()), nil
+	})
+	entry := newDispatchedAgent("betty-wrap", accessRead, "child", parent.ID, agent)
+
+	require.True(t, c.reopen(entry, "keep going", nil))
+	var got SessionAgentCall
+	select {
+	case got = <-wrapCall:
+	case <-time.After(2 * time.Second):
+		t.Fatal("reopen did not run a wrap-up turn")
+	}
+	require.True(t, got.DisableTools)
+	require.Equal(t, subAgentWrapUpSteps, got.MaxSteps)
+
+	// Stopping during the wrap-up keeps the report from starting a parent turn.
+	require.True(t, entry.stop("test done"))
+	require.True(t, entry.awaitSettled(5*time.Second))
+	require.Equal(t, dispatchStopped, entry.snapshot().State)
+}

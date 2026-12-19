@@ -110,6 +110,10 @@ type SessionAgentCall struct {
 	// MaxSteps ends the run once it has taken this many model steps. Zero
 	// means no limit.
 	MaxSteps int
+	// DisableTools sends the request without any tools, so the model can
+	// only reply. Used for a wrap-up step after a subagent exhausts its
+	// step budget.
+	DisableTools bool
 
 	// HostContext is what the host application had in view when the
 	// prompt was sent. The model sees it with this prompt only; it is
@@ -142,6 +146,9 @@ type SessionAgentCall struct {
 	// fantasy retries the stream transparently. Returning an error
 	// surfaces the original auth error without retry.
 	OnAuthRefresh func(ctx context.Context, err *fantasy.ProviderError) error
+	// stepLimit, when non-nil, is set once the turn has used its MaxSteps
+	// budget. It is a pointer so it survives continuations of the call.
+	stepLimit *atomic.Bool
 	// continuation is set when Crush queued this call again on its own.
 	continuation continuation
 }
@@ -993,6 +1000,8 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCal
 	var stepMessages []fantasy.Message
 	var foldedPromptInsertions []foldedPromptInsertion
 	var shouldSummarize bool
+	// stepsSeen counts this stream's completed steps against MaxSteps.
+	var stepsSeen int
 	// compactedOnFirstStep and tooSmall describe why the stream stopped
 	// for lack of room.
 	var compactedOnFirstStep bool
@@ -1050,6 +1059,9 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCal
 				withoutMCPServers(filterToolsForChannel(a.tools.Copy(), call.Channel, a.mcp.GetStates()), foreignMCP),
 			), startToolCall)
 			prepared.Tools = markLastToolForCache(capToolResults(prepared.Tools, spillDir, resultLimit), a.getCacheControlOptions())
+			if call.DisableTools {
+				prepared.DisableAllTools = true
+			}
 
 			// Drain queued follow-up prompts for this step. Calls covered
 			// by a cancel recorded while they sat in the queue are dropped:
@@ -1235,6 +1247,7 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCal
 			return createMsgErr
 		},
 		OnStepFinish: func(stepResult fantasy.StepResult) error {
+			stepsSeen++
 			for _, w := range stepResult.Warnings {
 				slog.Warn("Provider warning", "type", w.Type, "message", w.Message)
 			}
@@ -1328,10 +1341,7 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCal
 		}
 	}
 
-	stepsTaken := call.continuation.stepsTaken
-	if result != nil {
-		stepsTaken += len(result.Steps)
-	}
+	call.continuation.stepsTaken += stepsSeen
 	// next is this call queued again, when Crush has to go on by itself.
 	var next *SessionAgentCall
 
@@ -1341,7 +1351,7 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCal
 		!a.disableAutoSummarize && isContextOverflow(err)
 	// A turn that already used its step budget ends here instead of
 	// compacting into a continuation that would exceed it.
-	outOfSteps := call.MaxSteps > 0 && stepsTaken >= call.MaxSteps
+	outOfSteps := call.MaxSteps > 0 && call.continuation.stepsTaken >= call.MaxSteps
 	if overflowed {
 		slog.Warn("Provider rejected the request as too large, compacting",
 			"session_id", call.SessionID, "error", err)
@@ -1365,7 +1375,6 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCal
 		case compactErr != nil:
 			return turnOutcome{err: compactErr, assistant: currentAssistant}
 		case len(currentAssistant.ToolCalls()) > 0:
-			call.continuation.stepsTaken = stepsTaken
 			next = new(call.resumeAfterCompaction(compactedOnFirstStep))
 		}
 	}
@@ -1385,6 +1394,9 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCal
 
 	// A continued turn replies and fires TurnEnd when it actually finishes.
 	if currentAssistant != nil && next == nil {
+		if call.stepLimit != nil && outOfSteps {
+			call.stepLimit.Store(true)
+		}
 		// Reply on the channel while the session is still busy, so a push
 		// queued behind this turn cannot overtake it. The text carries a
 		// closing note when the response stopped short, because a channel

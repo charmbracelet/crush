@@ -37,6 +37,14 @@ func (c *Config) Redacted() *Config {
 		}
 	}
 	nc.Env = redactMap(c.Env)
+	// Tracing headers are where a collector's credential goes.
+	if c.Options != nil && c.Options.Tracing != nil && c.Options.Tracing.Headers != nil {
+		options := *c.Options
+		tracing := *options.Tracing
+		tracing.Headers = redactMap(tracing.Headers)
+		options.Tracing = &tracing
+		nc.Options = &options
+	}
 	return &nc
 }
 

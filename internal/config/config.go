@@ -565,6 +565,30 @@ func (Attribution) JSONSchemaExtend(schema *jsonschema.Schema) {
 	}
 }
 
+// TracingOptions says where Crush sends the OpenTelemetry traces of its runs:
+// one span per run, with one per model step and one per tool call beneath it.
+// Tracing is off unless an endpoint is set here or in the environment. The
+// standard OTEL_* variables fill in whatever this leaves unset, and win over
+// it where they name the same thing.
+type TracingOptions struct {
+	// Endpoint is the OTLP/HTTP address traces are sent to. A base URL takes
+	// the usual /v1/traces path; a URL with a path is used as it is.
+	Endpoint string `json:"endpoint,omitempty" jsonschema:"description=OTLP/HTTP address traces are exported to. Tracing is off unless this is set (or OTEL_EXPORTER_OTLP_ENDPOINT is)"`
+	// Protocol is how the spans are encoded on the wire: "http/protobuf",
+	// which is the default, or "json".
+	Protocol string `json:"protocol,omitempty" jsonschema:"description=Wire encoding for traces: http/protobuf (default) or json,enum=http/protobuf,enum=json"`
+	// Headers are sent with every export, and are how a collector that wants
+	// a credential gets it.
+	Headers map[string]string `json:"headers,omitempty" jsonschema:"description=Headers sent with every export, such as an Authorization bearer"`
+	// ServiceName names the service in the traces' resource, and is also the
+	// agent name each run is listed under.
+	ServiceName string `json:"service_name,omitempty" jsonschema:"description=Service name of the traces' resource, and the agent name runs are listed under"`
+	// CaptureContent keeps the prompts, replies and tool arguments and output
+	// in the spans. On unless set to false; secrets are hidden wherever
+	// redact_secrets hides them.
+	CaptureContent *bool `json:"capture_content,omitempty" jsonschema:"description=Keep what the model and the tools read and wrote in the spans. On by default"`
+}
+
 type Options struct {
 	ContextPaths         []string    `json:"context_paths,omitempty" jsonschema:"description=Paths to files containing context information for the AI,example=.cursorrules,example=CRUSH.md"`
 	GlobalContextPaths   []string    `json:"global_context_paths,omitempty" jsonschema:"description=Paths to files containing global context information for the AI,default=~/.config/crush/CRUSH.md,default=~/.config/AGENTS.md"`
@@ -579,6 +603,7 @@ type Options struct {
 	// keeps the built-in thresholds.
 	AutoSummarizeThreshold *int               `json:"auto_summarize_threshold,omitempty" jsonschema:"description=Percentage of the model's context window that may fill before the conversation is automatically summarized. Unset keeps the default: 20k tokens left for windows over 200k tokens\\, otherwise 80% used.,minimum=1,maximum=99,example=70,example=90"`
 	Compaction             *CompactionOptions `json:"compaction,omitempty" jsonschema:"description=Context compaction options"`
+	Tracing                *TracingOptions    `json:"tracing,omitempty" jsonschema:"description=OpenTelemetry trace export options"`
 	// DataDirectory is where Crush keeps per-project state such as
 	// the SQLite database and workspace overrides. Relative paths are
 	// resolved against the working directory; absolute paths are used

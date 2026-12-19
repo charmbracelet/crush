@@ -1426,6 +1426,9 @@ func (c *coordinator) buildModelFromSelection(ctx context.Context, modelCfg conf
 	if modelCfg.Provider == hyper.Name {
 		languageModel = newHyperCreditsModel(languageModel, c.hyperAPIKey)
 	}
+	// Tracing goes outermost, so a step's span covers the retries that
+	// the wrappers beneath it make.
+	languageModel = newTracingModel(languageModel, modelID)
 
 	return Model{
 		Model:        languageModel,

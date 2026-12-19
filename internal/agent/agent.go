@@ -51,6 +51,7 @@ import (
 	"github.com/charmbracelet/crush/internal/session"
 	"github.com/charmbracelet/crush/internal/shell"
 	"github.com/charmbracelet/crush/internal/stringext"
+	"github.com/charmbracelet/crush/internal/tracing"
 	"github.com/charmbracelet/crush/internal/version"
 	"github.com/charmbracelet/x/ansi"
 )
@@ -924,6 +925,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	runCtx = withRefusalRetries(runCtx, refusalRetriesPerTurn)
 	runCtx = shell.WithEnv(runCtx, a.shellEnv...)
 	genCtx, cancel = context.WithCancel(runCtx)
+	genCtx, traceRun := tracing.StartRun(genCtx, call.SessionID, call.Prompt)
 	ac := &activeCancel{cancel: cancel}
 	a.activeRequests.Set(call.SessionID, ac)
 	if call.Accepted != nil {
@@ -971,6 +973,14 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 		// closed. A short timeout bounds the flush.
 		flushCtx, flushCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer flushCancel()
+		// The run's span closes here, above the early return below, with
+		// the reply the session showed. A cancelled run is not a failure.
+		traceOut := ""
+		if currentAssistant != nil {
+			traceOut = currentAssistant.Content().String()
+		}
+		traceCancelled := errors.Is(retErr, context.Canceled) || (retErr == nil && ctx.Err() != nil)
+		traceRun.End(flushCtx, traceOut, retErr, traceCancelled)
 		if flushErr := a.messages.FlushAll(flushCtx); flushErr != nil {
 			slog.Error("Failed to flush pending message updates after run", "error", flushErr)
 		}
@@ -1141,6 +1151,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 				filterToolsForChannel(a.tools.Copy(), call.Channel, a.mcp.GetStates()),
 			), startToolCall)
 			prepared.Tools = markLastToolForCache(capToolResults(prepared.Tools, spillDir, resultLimit), a.getCacheControlOptions())
+			prepared.Tools = traceTools(prepared.Tools)
 
 			// Drain queued follow-up prompts for this step. Calls covered
 			// by a cancel recorded while they sat in the queue are dropped:

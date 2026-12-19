@@ -3019,3 +3019,45 @@ func TestConfig_setupAgentsWithEnabledTools(t *testing.T) {
 	cfg.SetupAgents()
 	assert.NotContains(t, cfg.Agents[AgentCoder].AllowedTools, "lsp_rename")
 }
+
+// Tracing is configured the same from crush.json and from a crushrc.
+func TestLoad_TracingOptions(t *testing.T) {
+	t.Parallel()
+
+	t.Run("crush.json", func(t *testing.T) {
+		t.Parallel()
+		path := filepath.Join(t.TempDir(), "crush.json")
+		require.NoError(t, os.WriteFile(path, []byte(`{"options":{"tracing":{
+			"endpoint":"https://collector.example",
+			"protocol":"json",
+			"headers":{"Authorization":"Bearer token"},
+			"service_name":"my-agent",
+			"capture_content":false}}}`), 0o644))
+
+		cfg, _, err := loadFromConfigPaths(context.Background(), []string{path})
+		require.NoError(t, err)
+		require.NotNil(t, cfg.Options.Tracing)
+		got := cfg.Options.Tracing
+		require.Equal(t, "https://collector.example", got.Endpoint)
+		require.Equal(t, "json", got.Protocol)
+		require.Equal(t, map[string]string{"Authorization": "Bearer token"}, got.Headers)
+		require.Equal(t, "my-agent", got.ServiceName)
+		require.False(t, *got.CaptureContent)
+	})
+
+	t.Run("crushrc", func(t *testing.T) {
+		t.Parallel()
+		path := filepath.Join(t.TempDir(), "crushrc")
+		require.NoError(t, os.WriteFile(path, []byte(`
+option tracing endpoint https://collector.example
+option tracing service-name my-agent
+`), 0o644))
+
+		cfg, _, err := loadFromConfigPaths(context.Background(), []string{path})
+		require.NoError(t, err)
+		require.NotNil(t, cfg.Options.Tracing)
+		require.Equal(t, "https://collector.example", cfg.Options.Tracing.Endpoint)
+		require.Equal(t, "my-agent", cfg.Options.Tracing.ServiceName)
+		require.Nil(t, cfg.Options.Tracing.CaptureContent)
+	})
+}

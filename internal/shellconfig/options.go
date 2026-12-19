@@ -44,6 +44,10 @@ import (
 //	option compact-prompt true
 //	option auto-summarize-threshold 90
 //	option compaction tail-tokens 40000
+//	option tracing endpoint https://collector.example
+//	option tracing header 'Authorization=Bearer token'
+//	option tracing service-name my-agent
+//	option tracing capture-content false
 //	option experimental client-server true
 //	option cache-warming true
 //	option cache-warming-interval 240
@@ -69,6 +73,9 @@ func handleOption(ctx context.Context, args []string, stdin io.Reader, stdout, s
 	}
 	if key == "compaction" {
 		return optionCompaction(o, args, stderr)
+	}
+	if key == "tracing" {
+		return optionTracing(o, args, stderr)
 	}
 
 	if key == "prompt" {
@@ -403,6 +410,56 @@ func optionCompaction(options map[string]any, args []string, stderr io.Writer) e
 	}
 
 	slog.Info("Compaction option set in shell config", "key", key, "value", value)
+	return nil
+}
+
+// optionTracing implements "option tracing <key> <value>" for where runs are
+// traced to. A header is one "Name=value" pair per call, and each call adds
+// to the headers set so far.
+func optionTracing(options map[string]any, args []string, stderr io.Writer) error {
+	if len(args) != 4 {
+		return usage(stderr, "usage: option tracing <endpoint|protocol|header|service-name|capture-content> <value>")
+	}
+
+	key := args[2]
+	value := args[3]
+	tracing := childMap(options, "tracing")
+
+	switch key {
+	case "endpoint":
+		if !strings.Contains(value, "://") {
+			return usage(stderr, fmt.Sprintf("option tracing endpoint expects a URL, got %q", value))
+		}
+		tracing["endpoint"] = value
+	case "protocol":
+		if value != "http/protobuf" && value != "json" {
+			return usage(stderr, fmt.Sprintf("option tracing protocol expects http/protobuf or json, got %q", value))
+		}
+		tracing["protocol"] = value
+	case "service-name":
+		tracing["service_name"] = value
+	case "header":
+		name, headerValue, ok := strings.Cut(value, "=")
+		if !ok || name == "" {
+			return usage(stderr, fmt.Sprintf("option tracing header expects Name=value, got %q", value))
+		}
+		headers, _ := tracing["headers"].(map[string]any)
+		if headers == nil {
+			headers = make(map[string]any)
+			tracing["headers"] = headers
+		}
+		headers[name] = headerValue
+	case "capture-content":
+		parsed, err := parseBool(value)
+		if err != nil {
+			return usage(stderr, fmt.Sprintf("option tracing capture-content expects true/false, got %q", value))
+		}
+		tracing["capture_content"] = parsed
+	default:
+		return usage(stderr, fmt.Sprintf("option tracing: unknown key %q", key))
+	}
+
+	slog.Info("Tracing option set in shell config", "key", key)
 	return nil
 }
 

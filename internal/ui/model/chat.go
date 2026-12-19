@@ -117,6 +117,9 @@ type Chat struct {
 	// bar is the scrollbar under the pointer: lit while the pointer is on
 	// it, and dragged to scroll.
 	bar common.ScrollBar
+	// scrollbarNear is whether the pointer is near enough the scrollbar to
+	// show it, and to keep it shown.
+	scrollbarNear bool
 	// pointer is where the pointer is, relative to the chat, or -1, -1
 	// while it is elsewhere.
 	pointer image.Point
@@ -679,13 +682,13 @@ func (m *Chat) EnsureScrollbarHide() tea.Cmd {
 }
 
 // HideScrollbar hides the scrollbar if the sequence matches, unless the
-// pointer is on it; leaving it restarts the timeout.
+// pointer is on or near it; moving away restarts the timeout.
 func (m *Chat) HideScrollbar(seq int) {
 	// Only hide scrollbar for "default" mode
 	if m.scrollbarMode != config.ScrollbarDefault {
 		return
 	}
-	if seq == m.scrollbarHideSeq && !m.bar.Hovered() {
+	if seq == m.scrollbarHideSeq && !m.bar.Hovered() && !m.scrollbarNear {
 		m.scrollbarVisible = false
 		m.scrollbarHideArmed = 0
 	}
@@ -695,6 +698,12 @@ func (m *Chat) HideScrollbar(seq int) {
 // scrollbar of content that overflows, its grip included.
 func (m *Chat) onScrollbar(x, y int) bool {
 	return m.hasScrollbar(y) && m.bar.Reaches(x-m.list.Width(), y)
+}
+
+// nearScrollbar reports whether x, y, relative to the chat, is on the
+// scrollbar or within the two columns left of it, near enough to show it.
+func (m *Chat) nearScrollbar(x, y int) bool {
+	return m.hasScrollbar(y) && x >= m.list.Width()-2 && x <= m.list.Width()
 }
 
 // hasScrollbar reports whether the chat's content overflows, so it has a
@@ -779,15 +788,21 @@ func (m *Chat) drawLitBar(scr uv.Screen, rect image.Rectangle) {
 	}
 }
 
-// HoverScrollbar lights the scrollbar while the pointer at x, y, relative
-// to the chat, is on it, and reports whether that changed what is drawn.
+// HoverScrollbar shows the scrollbar while the pointer at x, y, relative
+// to the chat, is near it and lights it while the pointer is on it, and
+// reports whether that changed what is drawn.
 func (m *Chat) HoverScrollbar(x, y int) bool {
-	on := m.onScrollbar(x, y)
-	if !m.bar.Hover(on) {
-		return false
+	shown := m.scrollbarVisible
+	if near := m.nearScrollbar(x, y); near != m.scrollbarNear || near && !shown {
+		// Coming near shows the bar, and going away restarts its timeout.
+		m.scrollbarNear = near
+		m.showScrollbar()
 	}
-	m.showScrollbar()
-	return true
+	if m.bar.Hover(m.onScrollbar(x, y)) {
+		m.showScrollbar()
+		return true
+	}
+	return m.scrollbarVisible != shown
 }
 
 // PressScrollbar starts dragging the scrollbar when x, y, relative to the

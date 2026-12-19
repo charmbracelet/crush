@@ -295,16 +295,23 @@ func (m *UI) ensureSidebarScrollbarHide() tea.Cmd {
 	return sidebarScrollbarHideCmd(m.sidebarScrollbarSeq)
 }
 
-// hoverSidebarScrollbar lights the sidebar's scrollbar, and shows it, while
-// the pointer at x, y is on it, and reports whether that changed what is
-// drawn.
+// hoverSidebarScrollbar shows the sidebar's scrollbar while the pointer at
+// x, y is on it or within the two columns left of it, and lights it while
+// the pointer is on it. It reports whether that changed what is drawn.
 func (m *UI) hoverSidebarScrollbar(x, y int) bool {
-	_, on := m.sidebarBarRow(x, y)
-	if !m.sidebarBar.Hover(on) {
-		return false
+	shown := m.sidebarScrollbarVisible
+	row, dx, ok := m.sidebarBarAt(x, y)
+	near := ok && dx >= -2 && dx <= 0
+	if near != m.sidebarScrollbarNear || near && !shown {
+		// Coming near shows the bar, and going away restarts its timeout.
+		m.sidebarScrollbarNear = near
+		m.showSidebarScrollbar()
 	}
-	m.showSidebarScrollbar()
-	return true
+	if m.sidebarBar.Hover(ok && m.sidebarBar.Reaches(dx, row)) {
+		m.showSidebarScrollbar()
+		return true
+	}
+	return m.sidebarScrollbarVisible != shown
 }
 
 // pressSidebarScrollbar starts dragging the sidebar's scrollbar when x, y

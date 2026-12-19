@@ -363,6 +363,20 @@ func TestPillsTakeThePointer(t *testing.T) {
 	require.False(t, u.pillsExpanded, "and closes it")
 }
 
+// lostReleases send the release of a gesture held at at elsewhere: to
+// another window, or to a dialog that opens over it.
+var lostReleases = []struct {
+	name      string
+	interrupt func(u *UI, at image.Point)
+}{
+	{"blur", func(u *UI, _ image.Point) { u.Update(tea.BlurMsg{}) }},
+	{"dialog", func(u *UI, at image.Point) {
+		u.dialog.OpenDialog(dialog.NewPermissions(u.com, permission.PermissionRequest{ToolName: "custom"}))
+		u.Update(tea.MouseMotionMsg{X: at.X, Y: at.Y, Button: tea.MouseLeft})
+		u.dialog.CloseFrontDialog()
+	}},
+}
+
 // A press beneath the dialogs lets go of what it held once the window loses
 // focus or a dialog takes the pointer, because its release may never come.
 // No later release acts on the button it began on.
@@ -404,19 +418,8 @@ func TestLostReleaseLetsGoOfButtons(t *testing.T) {
 			return findPainted(t, u.View().Content, "Yes"), func() bool { return answered }
 		}},
 	}
-	interruptions := []struct {
-		name      string
-		interrupt func(u *UI, at image.Point)
-	}{
-		{"blur", func(u *UI, _ image.Point) { u.Update(tea.BlurMsg{}) }},
-		{"dialog", func(u *UI, at image.Point) {
-			u.dialog.OpenDialog(dialog.NewPermissions(u.com, permission.PermissionRequest{ToolName: "custom"}))
-			u.Update(tea.MouseMotionMsg{X: at.X, Y: at.Y, Button: tea.MouseLeft})
-			u.dialog.CloseFrontDialog()
-		}},
-	}
 	for _, holder := range holders {
-		for _, interruption := range interruptions {
+		for _, interruption := range lostReleases {
 			t.Run(holder.name+"/"+interruption.name, func(t *testing.T) {
 				t.Parallel()
 				u := newFrameTestUI(t)
@@ -432,6 +435,67 @@ func TestLostReleaseLetsGoOfButtons(t *testing.T) {
 				u.Update(press)
 				u.Update(tea.MouseReleaseMsg(press))
 				require.True(t, acted(), "a click on it afterwards acts")
+			})
+		}
+	}
+}
+
+// A selection drag beneath the dialogs ends once the window loses focus or
+// a dialog takes the pointer, because its release may never come. Later
+// motion neither extends the selection nor scrolls the chat at its edge.
+func TestLostReleaseEndsSelectionDrags(t *testing.T) {
+	t.Parallel()
+	drags := []struct {
+		name string
+		// setup returns a UI, where the drag begins and first moves to,
+		// and what it selects.
+		setup func(t *testing.T) (u *UI, from, to image.Point, selected func() string)
+	}{
+		{"chat", func(t *testing.T) (*UI, image.Point, image.Point, func() string) {
+			u := newFrameTestUI(t)
+			u.chat.ScrollToTop()
+			u.chat.ScrollBy(20)
+			from := findPainted(t, u.View().Content, "line 25")
+			// The test items have no text to copy, so their range stands in.
+			selected := func() string {
+				if !u.chat.HasHighlight() {
+					return ""
+				}
+				return fmt.Sprint(u.chat.getHighlightRange())
+			}
+			return u, from, from.Add(image.Pt(3, 0)), selected
+		}},
+		{"textarea", func(t *testing.T) (*UI, image.Point, image.Point, func() string) {
+			u := newSelectionTestUI()
+			for _, r := range "hello world" {
+				u.textarea.InsertRune(r)
+			}
+			u.textarea.CursorStart()
+			// The text starts past the 2-cell prompt, a row below the
+			// attachments.
+			from := image.Pt(u.layout.editor.Min.X+2, u.layout.editor.Min.Y+1)
+			return u, from, from.Add(image.Pt(2, 0)), func() string { return u.textarea.SelectedText() }
+		}},
+	}
+	for _, drag := range drags {
+		for _, lost := range lostReleases {
+			t.Run(drag.name+"/"+lost.name, func(t *testing.T) {
+				t.Parallel()
+				u, from, to, selected := drag.setup(t)
+				u.Update(tea.MouseClickMsg{X: from.X, Y: from.Y, Button: tea.MouseLeft})
+				u.Update(tea.MouseMotionMsg{X: to.X, Y: to.Y, Button: tea.MouseLeft})
+				require.NotEmpty(t, selected(), "the drag selects")
+				lost.interrupt(u, to)
+				kept := selected()
+				offset := u.chat.list.Offset()
+
+				further := to.Add(image.Pt(3, 0))
+				u.Update(tea.MouseMotionMsg{X: further.X, Y: further.Y})
+				require.Equal(t, kept, selected(), "moving the pointer leaves the selection as it was")
+				edge := image.Pt(further.X, u.layout.main.Max.Y-1)
+				u.Update(tea.MouseMotionMsg{X: edge.X, Y: edge.Y, Button: tea.MouseLeft})
+				require.Equal(t, kept, selected(), "nor does a press held elsewhere")
+				require.Equal(t, offset, u.chat.list.Offset(), "which scrolls nothing at the chat's edge")
 			})
 		}
 	}

@@ -564,8 +564,9 @@ type UI struct {
 	sidebarOffset           int  // current scroll offset in lines
 	sidebarScrollable       bool // true when sidebar content exceeds available height
 	sidebarScrollbarVisible bool
-	sidebarScrollbarSeq     int // sequence number for auto-hide timer
-	sidebarScrollbarArmed   int // the sequence number whose timer is running
+	sidebarScrollbarNear    bool // the pointer is near enough the bar to keep it shown
+	sidebarScrollbarSeq     int  // sequence number for auto-hide timer
+	sidebarScrollbarArmed   int  // the sequence number whose timer is running
 	sidebarBar              common.ScrollBar
 	sidebarMaxOffsetVal     int    // max scroll offset, computed in updateSidebarScrollState
 	sidebarContent          string // cached rendered sidebar content
@@ -2228,7 +2229,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.markScrollOnly()
 		}
 	case sidebarScrollbarHideMsg:
-		if msg.seq == m.sidebarScrollbarSeq && m.focus != uiFocusSidebar && !m.sidebarBar.Hovered() {
+		if msg.seq == m.sidebarScrollbarSeq && m.focus != uiFocusSidebar && !m.sidebarBar.Hovered() && !m.sidebarScrollbarNear {
 			m.sidebarScrollbarVisible = false
 		}
 	case spinner.TickMsg:

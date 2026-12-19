@@ -175,17 +175,32 @@ func TestChatScrollbar_HoverKeepsAutoHiddenBarShown(t *testing.T) {
 	u.chat.scrollbarMode = config.ScrollbarDefault
 	u.View()
 	require.False(t, u.chat.scrollbarVisible)
+	row := u.layout.main.Min.Y + 1
 
-	u.Update(tea.MouseMotionMsg{X: chatBarX(u), Y: u.layout.main.Min.Y + 1})
-	require.True(t, u.chat.scrollbarVisible, "the pointer on the bar shows it")
+	u.Update(tea.MouseMotionMsg{X: chatBarX(u) - 3, Y: row})
+	require.False(t, u.chat.scrollbarVisible, "three columns off the bar is too far to show it")
+	u.Update(tea.MouseMotionMsg{X: chatBarX(u) - 2, Y: row})
+	require.True(t, u.chat.scrollbarVisible, "the pointer near the bar shows it")
+	require.NotContains(t, u.View().Content, styles.ScrollbarLit, "only the pointer on it lights it")
+	u.Update(scrollbarHideMsg{seq: u.chat.scrollbarHideSeq})
+	require.True(t, u.chat.scrollbarVisible, "the bar stays while the pointer is near it")
 
+	u.Update(tea.MouseMotionMsg{X: chatBarX(u), Y: row})
 	u.Update(scrollbarHideMsg{seq: u.chat.scrollbarHideSeq})
 	require.True(t, u.chat.scrollbarVisible, "the bar stays while the pointer is on it")
 
-	u.Update(tea.MouseMotionMsg{X: chatBarX(u) - 1, Y: u.layout.main.Min.Y + 1})
-	require.Equal(t, u.chat.scrollbarHideSeq, u.chat.scrollbarHideArmed, "leaving the bar arms its timeout")
+	u.Update(tea.MouseMotionMsg{X: chatBarX(u) - 3, Y: row})
+	require.Equal(t, u.chat.scrollbarHideSeq, u.chat.scrollbarHideArmed, "going away arms its timeout")
 	u.Update(scrollbarHideMsg{seq: u.chat.scrollbarHideSeq})
 	require.False(t, u.chat.scrollbarVisible)
+
+	u.Update(tea.MouseMotionMsg{X: chatBarX(u) - 1, Y: row})
+	require.True(t, u.chat.scrollbarVisible, "coming back near shows it again")
+
+	setChatMessages(t, u.chat, frameTestItems("fresh")...)
+	require.False(t, u.chat.scrollbarVisible, "a new session starts with the bar hidden")
+	u.Update(tea.MouseMotionMsg{X: chatBarX(u) - 2, Y: row})
+	require.True(t, u.chat.scrollbarVisible, "the pointer still near shows it once it moves")
 }
 
 // TestChatScrollbar_GripTakesTheLitThumb checks that the lit thumb widens
@@ -545,8 +560,15 @@ func TestSidebarScrollbar_HoverShowsAndLightsIt(t *testing.T) {
 	x, top := sidebarBar(u)
 	require.False(t, u.sidebarScrollbarVisible)
 
+	u.Update(tea.MouseMotionMsg{X: x - 3, Y: top})
+	require.False(t, u.sidebarScrollbarVisible, "three columns off the bar is too far to show it")
+	u.Update(tea.MouseMotionMsg{X: x - 2, Y: top})
+	require.True(t, u.sidebarScrollbarVisible, "the pointer near the bar shows it")
+	require.Equal(t, styles.ScrollbarThumb, cellAt(u.View().Content, x, top), "only the pointer on it lights it")
+	u.Update(sidebarScrollbarHideMsg{seq: u.sidebarScrollbarSeq})
+	require.True(t, u.sidebarScrollbarVisible, "the bar stays while the pointer is near it")
+
 	u.Update(tea.MouseMotionMsg{X: x, Y: top})
-	require.True(t, u.sidebarScrollbarVisible, "the pointer on the bar shows it")
 	require.Equal(t, styles.ScrollbarLit, cellAt(u.View().Content, x, top))
 
 	u.Update(sidebarScrollbarHideMsg{seq: u.sidebarScrollbarSeq})

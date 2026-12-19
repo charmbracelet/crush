@@ -45,6 +45,7 @@ import (
 	"github.com/charmbracelet/crush/internal/skills"
 	"github.com/charmbracelet/crush/internal/sshaskpass"
 	"github.com/charmbracelet/crush/internal/terminal"
+	"github.com/charmbracelet/crush/internal/tracing"
 	"github.com/charmbracelet/crush/internal/ui/styles"
 	"github.com/charmbracelet/crush/internal/update"
 	"github.com/charmbracelet/crush/internal/version"
@@ -149,6 +150,9 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 	sessions := session.NewService(q, conn)
 	messages := message.NewService(q)
 	files := history.NewService(q, conn)
+	// Read the tracing configuration once, so a bad endpoint is reported
+	// at startup rather than at the first span.
+	tracing.Init(ctx)
 	cfg := store.Config()
 	var allowedTools []string
 	if cfg.Permissions != nil && cfg.Permissions.AllowedTools != nil {
@@ -1070,6 +1074,9 @@ func (app *App) Shutdown() {
 		}
 	}
 	wg.Wait()
+
+	// Flush any traced runs now that the agents have stopped.
+	tracing.Shutdown(shutdownCtx)
 }
 
 // checkForUpdates checks for available updates.

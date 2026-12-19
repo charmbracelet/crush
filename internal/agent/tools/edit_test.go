@@ -89,3 +89,27 @@ func TestDeleteContentRejectsMultipleMatchesWithoutReplaceAll(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "alpha\nbeta\nalpha\n", string(content))
 }
+
+func TestLoadExistingFileTellsModelToReRead(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	filePath := filepath.Join(dir, "test.txt")
+	require.NoError(t, os.WriteFile(filePath, []byte("alpha\nbeta\n"), 0o644))
+
+	tracker := &mockEditFileTracker{lastRead: time.Now().Add(-time.Hour)}
+	edit := editContext{
+		ctx:         context.WithValue(t.Context(), SessionIDContextKey, "session"),
+		permissions: &mockPermissionService{},
+		files:       &mockHistoryService{},
+		filetracker: tracker,
+		workingDir:  dir,
+		root:        fsext.NewRoot(dir),
+	}
+
+	_, _, _, resp, err := loadExistingFile(edit, filePath, "session ID is required for editing a file")
+	require.NoError(t, err)
+	require.NotNil(t, resp)
+	require.True(t, resp.IsError)
+	require.Contains(t, resp.Content, "Re-read it with the View tool before retrying")
+}

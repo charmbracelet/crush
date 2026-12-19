@@ -230,7 +230,7 @@ func loadExistingFile(edit editContext, filePath, sessionError string) (sessionI
 	if modTime.After(lastRead) {
 		return "", "", "", fantasy.NewTextErrorResponse(
 			fmt.Sprintf(
-				"file %s has been modified since it was last read (mod time: %s, last read: %s)",
+				"file %s has been modified since it was last read (mod time: %s, last read: %s). Re-read it with the View tool before retrying",
 				filePath, modTime.Format(time.RFC3339), lastRead.Format(time.RFC3339),
 			),
 		), nil

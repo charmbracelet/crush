@@ -699,6 +699,68 @@ func TestDetailsHintAndPanelTakeThePointer(t *testing.T) {
 	require.Equal(t, offset, u.chat.list.Offset(), "nor does a drag from the click that closed it")
 }
 
+// Only a selection drag begun on the chat scrolls it at its edges. A press
+// held on a control above or below the chat scrolls nothing, wherever the
+// pointer goes.
+func TestOnlyChatDragsEdgeScroll(t *testing.T) {
+	t.Parallel()
+	pills := func(t *testing.T) (*UI, image.Point) {
+		u := newFrameTestUI(t)
+		u.com.Workspace = &testWorkspace{cfg: &config.Config{Options: &config.Options{TUI: &config.TUIOptions{}}}}
+		u.session = &session.Session{ID: "s1", Todos: []session.Todo{{Content: "Refactor", Status: session.TodoStatusPending}}}
+		u.updateLayoutAndSize()
+		return u, findPainted(t, u.View().Content, "To-Do")
+	}
+	hint := func(t *testing.T) (*UI, image.Point) {
+		u := newFrameTestUI(t)
+		u.com.Workspace = &testWorkspace{cfg: &config.Config{Options: &config.Options{TUI: &config.TUIOptions{}}}}
+		u.header = newHeader(u.com)
+		u.forceCompactMode = true
+		u.session = &session.Session{ID: "s1", Title: "Mouse"}
+		u.updateLayoutAndSize()
+		return u, findPainted(t, u.View().Content, "ctrl+d open")
+	}
+	chat := func(t *testing.T) (*UI, image.Point) {
+		u := newFrameTestUI(t)
+		u.chat.ScrollToTop()
+		u.chat.ScrollBy(20)
+		return u, findPainted(t, u.View().Content, "line 25")
+	}
+	for _, tc := range []struct {
+		name   string
+		open   func(*testing.T) (*UI, image.Point)
+		top    bool // drag to the chat's top edge rather than its bottom
+		scroll bool
+	}{
+		{"pill", pills, false, false},
+		{"details hint", hint, true, false},
+		{"chat selection down", chat, false, true},
+		{"chat selection up", chat, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			u, at := tc.open(t)
+			u.chat.ScrollToTop()
+			u.chat.ScrollBy(20)
+			u.View()
+			offset := u.chat.list.Offset()
+			u.Update(tea.MouseClickMsg{X: at.X, Y: at.Y, Button: tea.MouseLeft})
+			edge := image.Pt(at.X, u.layout.main.Max.Y-1)
+			if tc.top {
+				edge.Y = 0
+			}
+			for range 3 {
+				u.Update(tea.MouseMotionMsg{X: edge.X, Y: edge.Y, Button: tea.MouseLeft})
+			}
+			if tc.scroll {
+				require.NotEqual(t, offset, u.chat.list.Offset(), "a drag from the chat scrolls it at its edge")
+			} else {
+				require.Equal(t, offset, u.chat.list.Offset(), "a press held off the chat scrolls nothing")
+			}
+		})
+	}
+}
+
 // The wheel scrolls an inline question's summary by as far as it turned,
 // and only while the pointer is over the summary or its scrollbar.
 func TestInlineQuestionWheelScrollsTheSummary(t *testing.T) {

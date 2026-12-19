@@ -65,8 +65,12 @@ func (b *ScrollBar) ViewOn(s *styles.Styles, bg color.Color, height, total, top 
 	}
 	pos, size := ScrollThumb(top, total, height)
 	thumbStyle, glyph := s.Dialog.ScrollbarThumb, styles.ScrollbarThumb
-	// A drag keeps the hover look, since the pointer never takes the accent.
-	if b.hover || b.drag {
+	// The pointer never takes the accent. A drag is a held press, so it
+	// lights the thumb a step past hover.
+	switch {
+	case b.drag:
+		thumbStyle, glyph = s.Dialog.ScrollbarPress, styles.ScrollbarLit
+	case b.hover:
 		thumbStyle, glyph = s.Dialog.ScrollbarHover, styles.ScrollbarLit
 	}
 	trackStyle := s.Dialog.ScrollbarTrack

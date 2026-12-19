@@ -282,10 +282,11 @@ func (d *Overlay) Update(msg tea.Msg) tea.Msg {
 		return nil
 	}
 
-	// Keys and pastes leave the pointer where it was, but what it lit no
-	// longer matters: put it out until the pointer moves again.
+	// Keys, pastes and presses leave the pointer where it was, but what it
+	// lit no longer matters: put it out until the pointer moves again. A
+	// held press shows its own look instead.
 	switch msg.(type) {
-	case tea.KeyPressMsg, tea.PasteMsg:
+	case tea.KeyPressMsg, tea.PasteMsg, tea.MouseClickMsg:
 		d.Hover(-1, -1)
 	}
 

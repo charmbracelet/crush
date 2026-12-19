@@ -68,6 +68,7 @@ type PlanHandoffInline struct {
 
 var (
 	_ InlineEditor          = (*PlanHandoffInline)(nil)
+	_ MouseClickableEditor  = (*PlanHandoffInline)(nil)
 	_ ResizableInlineEditor = (*PlanHandoffInline)(nil)
 )
 
@@ -256,6 +257,7 @@ func (p *PlanHandoffInline) choiceLayout(width int) planHandoffChoiceLayout {
 			Text:           "Start coding",
 			Selected:       selectedChoice == choiceStartCoding,
 			Hovered:        hoveredBtn == choiceStartCoding,
+			Pressed:        p.pressed.Lit() == choiceStartCoding,
 			Inactive:       inactive,
 			Padding:        3,
 			UnderlineIndex: 6,
@@ -264,6 +266,7 @@ func (p *PlanHandoffInline) choiceLayout(width int) planHandoffChoiceLayout {
 			Text:           "Code with YOLO",
 			Selected:       selectedChoice == choiceCodeYOLO,
 			Hovered:        hoveredBtn == choiceCodeYOLO,
+			Pressed:        p.pressed.Lit() == choiceCodeYOLO,
 			Inactive:       inactive,
 			Padding:        3,
 			UnderlineIndex: 10,
@@ -272,6 +275,7 @@ func (p *PlanHandoffInline) choiceLayout(width int) planHandoffChoiceLayout {
 			Text:           "Revise plan",
 			Selected:       selectedChoice == choiceRevisePlan,
 			Hovered:        hoveredBtn == choiceRevisePlan,
+			Pressed:        p.pressed.Lit() == choiceRevisePlan,
 			Inactive:       inactive,
 			Padding:        3,
 			UnderlineIndex: 10,
@@ -466,6 +470,11 @@ func (p *PlanHandoffInline) HandleMouseClick(x, y int) PressResult {
 		return PressMissed
 	}
 	return pressButton(&p.pressed, p.hitButton(x, y))
+}
+
+// PointPress implements MouseClickableEditor.
+func (p *PlanHandoffInline) PointPress(x, y int) bool {
+	return p.pressed.Point(p.hitButton(x, y))
 }
 
 // HandleButtonRelease implements MouseClickableEditor. Releasing "Start

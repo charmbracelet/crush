@@ -328,6 +328,8 @@ func (p *Permissions) HandleMsg(msg tea.Msg) Action {
 			p.viewport.SetYOffset(top)
 		} else if click, ok := msg.(tea.MouseClickMsg); ok && click.Button == tea.MouseLeft {
 			p.pressed.Press(p.buttonAt(click.X, click.Y))
+		} else if motion, ok := msg.(tea.MouseMotionMsg); ok {
+			p.pressed.Point(p.buttonAt(motion.X, motion.Y))
 		} else if release, ok := msg.(tea.MouseReleaseMsg); ok {
 			if i := p.pressed.Release(release.Button, p.buttonAt(release.X, release.Y)); i >= 0 {
 				return p.respond(permissionOptions[i].action)

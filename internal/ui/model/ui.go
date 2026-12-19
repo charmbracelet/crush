@@ -1892,6 +1892,9 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// what the pointer lit, as any held button does.
 			if m.completions.PressingItem() {
 				m.putOutHover()
+				if m.pointPresses(msg.X, msg.Y) {
+					m.invalidateFrames()
+				}
 			}
 			break
 		}
@@ -1945,9 +1948,13 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 		// Past the scrollbars, which keep the pointer while they drag, a
-		// held button puts out what the pointer lit.
+		// held button puts out what the pointer lit, and shows whether
+		// letting go there acts.
 		if msg.Button != tea.MouseNone {
 			m.putOutHover()
+			if m.pointPresses(msg.X, msg.Y) {
+				m.invalidateFrames()
+			}
 		}
 
 		// While a mouse selection is in progress in the textarea, forward
@@ -2947,6 +2954,24 @@ func (m *UI) releasePointerBeneathDialog() bool {
 	dragged := m.letGo()
 	beneath, _ := m.hover(-1, -1)
 	return dragged || beneath
+}
+
+// pointPresses follows the pointer moving to x, y over each press held
+// beneath the dialogs, the ones letGo lets go of, and reports whether that
+// changes one drawn pressed.
+func (m *UI) pointPresses(x, y int) bool {
+	changed := m.chromePress.Point(m.chromeButtonAt(x, y))
+	changed = m.onboarding.pressed.Point(m.initButtonAt(x, y)) || changed
+	if m.completionsOpen {
+		changed = m.completions.Point(m.completionsPoint(x, y)) || changed
+	}
+	// An inline editor stands where the attachments are.
+	onRow := m.activeInline == nil && y == m.layout.editor.Min.Y
+	changed = m.attachments.Point(x-m.layout.editor.Min.X, onRow) || changed
+	if clickable, ok := m.activeInline.(dialog.MouseClickableEditor); ok {
+		changed = clickable.PointPress(x, y) || changed
+	}
+	return changed
 }
 
 // letGo ends the selection drags and button presses held beneath the
@@ -4842,9 +4867,14 @@ func (m *UI) drawHeaderWith(scr uv.Screen, area uv.Rectangle, compact, detailsTo
 		m.backgroundJobs,
 		m.currentContextWindow(),
 	)
+	var hovered, pressed image.Rectangle
 	if m.detailsHintLit {
-		common.PaintHover(scr, m.com.Styles, m.header.hintArea)
+		hovered = m.header.hintArea
 	}
+	if m.chromePress.Lit() == chromeDetailsHint {
+		pressed = m.header.hintArea
+	}
+	common.PaintPointer(scr, m.com.Styles, hovered, pressed)
 }
 
 // drawBackdropKeepCursor draws the backdrop and keeps its cursor, which
@@ -4937,8 +4967,7 @@ func (m *UI) drawBackdrop(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 				m.inlineCursor = m.activeInline.Draw(scr, layout.editor)
 			}
 		} else {
-			editor := uv.NewStyledString(m.renderEditorView(scr.Bounds().Dx()))
-			editor.Draw(scr, layout.editor)
+			m.drawEditor(scr, layout.editor, scr.Bounds().Dx())
 			m.inlineCursor = nil
 		}
 
@@ -4952,7 +4981,11 @@ func (m *UI) drawBackdrop(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		m.chat.Draw(scr, layout.main)
 		if layout.pills.Dy() > 0 && m.pillsView != "" {
 			uv.NewStyledString(m.pillsView).Draw(scr, layout.pills)
-			common.PaintHover(scr, m.com.Styles, m.pillAreas[m.pillHover].Add(layout.pills.Min))
+			var pressed image.Rectangle
+			if b := m.chromePress.Lit(); b > chromeDetailsHint {
+				pressed = m.pillAreas[pillTarget(b-chromeDetailsHint)].Add(layout.pills.Min)
+			}
+			common.PaintPointer(scr, m.com.Styles, m.pillAreas[m.pillHover].Add(layout.pills.Min), pressed)
 		}
 
 		switch {
@@ -4969,8 +5002,7 @@ func (m *UI) drawBackdrop(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 			if !m.isCompact {
 				editorWidth -= layout.sidebar.Dx()
 			}
-			editor := uv.NewStyledString(m.renderEditorView(editorWidth))
-			editor.Draw(scr, layout.editor)
+			m.drawEditor(scr, layout.editor, editorWidth)
 			m.inlineCursor = nil
 		}
 
@@ -4994,7 +5026,7 @@ func (m *UI) drawBackdrop(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		if bar := m.completions.Scrollbar(m.com.Styles); bar != "" {
 			uv.NewStyledString(bar).Draw(scr, image.Rect(rect.Max.X-1, rect.Min.Y, rect.Max.X, rect.Max.Y))
 		}
-		common.PaintHover(scr, m.com.Styles, m.completions.HoverRect().Add(rect.Min))
+		common.PaintPointer(scr, m.com.Styles, m.completions.HoverRect().Add(rect.Min), m.completions.PressRect().Add(rect.Min))
 	}
 
 	// Debugging rendering (visually see when the tui rerenders)
@@ -6810,6 +6842,17 @@ var workingPlaceholders = [...]string{
 func (m *UI) randomizePlaceholders() {
 	m.workingPlaceholder = workingPlaceholders[rand.Intn(len(workingPlaceholders))]
 	m.readyPlaceholder = readyPlaceholders[rand.Intn(len(readyPlaceholders))]
+}
+
+// drawEditor draws the editor view, width columns wide, in area.
+func (m *UI) drawEditor(scr uv.Screen, area uv.Rectangle, width int) {
+	uv.NewStyledString(m.renderEditorView(width)).Draw(scr, area)
+	// A held chip, drawn in its hover look on the first row, lights one
+	// step further, as a held button does.
+	if start, end, ok := m.attachments.PressSpan(); ok {
+		y := area.Min.Y
+		common.PaintHover(scr, m.com.Styles, image.Rect(area.Min.X+start, y, area.Min.X+end, y+1))
+	}
 }
 
 // renderEditorView renders the editor view with attachments if any.

@@ -112,6 +112,9 @@ func (m *AuthMethod) HandleMsg(msg tea.Msg) Action {
 			m.pressed.Press(m.cardAt(msg.X, msg.Y))
 		}
 		return nil
+	case tea.MouseMotionMsg:
+		m.pressed.Point(m.cardAt(msg.X, msg.Y))
+		return nil
 	case tea.MouseReleaseMsg:
 		return m.handleMouseRelease(msg)
 	}
@@ -163,11 +166,10 @@ func (m *AuthMethod) Hover(x, y int) bool {
 
 // cardAt returns the card at x, y on screen, or -1.
 func (m *AuthMethod) cardAt(x, y int) int {
-	switch p := image.Pt(x, y); {
-	case p.In(m.oauthCardArea):
-		return 0
-	case p.In(m.apiKeyCardArea):
-		return 1
+	for i := range 2 {
+		if image.Pt(x, y).In(m.cardArea(i)) {
+			return i
+		}
 	}
 	return -1
 }
@@ -286,13 +288,20 @@ func (m *AuthMethod) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	m.updateCardAreas(origin.Add(cardsAt).Add(image.Pt(authMethodCardMargin, 0)), layout)
 
 	authDraw(scr, area, view, nil, m.isOnboarding)
-	switch m.hovered {
-	case 0:
-		common.PaintHover(scr, t, m.oauthCardArea)
-	case 1:
-		common.PaintHover(scr, t, m.apiKeyCardArea)
-	}
+	common.PaintPointer(scr, t, m.cardArea(m.hovered), m.cardArea(m.pressed.Lit()))
 	return nil
+}
+
+// cardArea returns where card i lands on screen, or an empty rectangle
+// for none.
+func (m *AuthMethod) cardArea(i int) image.Rectangle {
+	switch i {
+	case 0:
+		return m.oauthCardArea
+	case 1:
+		return m.apiKeyCardArea
+	}
+	return image.Rectangle{}
 }
 
 // updateCardAreas records where each card lands on screen, with the first

@@ -102,7 +102,7 @@ func (m *MCPAuth) HandleMsg(msg tea.Msg) Action {
 			return m.tickSpinner(msg)
 		}
 
-	case tea.MouseClickMsg, tea.MouseReleaseMsg:
+	case tea.MouseClickMsg, tea.MouseMotionMsg, tea.MouseReleaseMsg:
 		// Only the authorization link is live: the server's own address,
 		// shown before, is not a page to visit.
 		if m.link.clicked(msg) {

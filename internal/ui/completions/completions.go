@@ -557,6 +557,28 @@ func (c *Completions) HoverRect() image.Rectangle {
 	return image.Rect(0, c.hoverRow, c.width, c.hoverRow+1)
 }
 
+// Point follows the pointer moving to x, y of the popup while a press is
+// held on an item, and reports whether that changes the item drawn pressed.
+func (c *Completions) Point(x, y int) bool {
+	return c.pressed.Point(c.itemAt(x, y))
+}
+
+// PressRect returns the row of the item a held press began on while the
+// pointer is still over it, in popup coordinates, for the caller to paint
+// pressed, or an empty rectangle.
+func (c *Completions) PressRect() image.Rectangle {
+	i := c.pressed.Lit()
+	if !c.open || i < 0 {
+		return image.Rectangle{}
+	}
+	first, _ := c.list.ScrollPosition()
+	y := first + c.rows() - 1 - i
+	if y < 0 || y >= c.rows() {
+		return image.Rectangle{}
+	}
+	return image.Rect(0, y, c.width, y+1)
+}
+
 // Scroll scrolls the items by lines, down when positive. The selection
 // stays where the keys left it, even out of view, so enter picks what was
 // last selected.

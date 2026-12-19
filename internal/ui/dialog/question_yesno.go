@@ -234,6 +234,8 @@ func (d *YesNo) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	hoveredBtn := common.HitButtonIndex(d.compositor, d.hoverX, d.hoverY)
 	buttonOptsList[0].Hovered = hoveredBtn == 0
 	buttonOptsList[1].Hovered = hoveredBtn == 1
+	buttonOptsList[0].Pressed = d.pressed.Lit() == 0
+	buttonOptsList[1].Pressed = d.pressed.Lit() == 1
 	buttons := common.ButtonGroup(d.Styles, buttonOptsList, " ")
 	y += drawStyledText(scr, image.Rect(area.Min.X, y, area.Max.X, y+1), buttons)
 
@@ -268,6 +270,12 @@ func (d *YesNo) HandlePaste(msg tea.PasteMsg) tea.Cmd { return d.handlePaste(msg
 // released there.
 func (d *YesNo) HandleMouseClick(x, y int) PressResult {
 	return pressButton(&d.pressed, d.buttonAt(x, y))
+}
+
+// PointPress follows the pointer moving to x, y while a press is held,
+// and reports whether that changes the button drawn pressed.
+func (d *YesNo) PointPress(x, y int) bool {
+	return d.pressed.Point(d.buttonAt(x, y))
 }
 
 // HandleButtonRelease answers with the button a press on it is released

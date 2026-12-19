@@ -94,6 +94,11 @@ type MouseClickableEditor interface {
 	// completed (answer submitted or dismissed), and handled=true if
 	// the release acted (even if not done).
 	HandleButtonRelease(x, y int) (done bool, handled bool)
+	// PointPress follows the pointer moving to the given screen
+	// coordinates while a left press is held, and reports whether
+	// that changes the button or choice drawn pressed: the one the
+	// press began on, while the pointer is still over it.
+	PointPress(x, y int) bool
 	// SetHover updates the current mouse position for hover
 	// highlighting. Called on every MouseMotionMsg while the
 	// editor is active.

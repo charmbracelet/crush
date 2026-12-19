@@ -80,6 +80,7 @@ type QuestionForm struct {
 
 var (
 	_ CollapsibleInlineEditor = (*QuestionForm)(nil)
+	_ MouseClickableEditor    = (*QuestionForm)(nil)
 	_ MouseSelectableEditor   = (*QuestionForm)(nil)
 )
 
@@ -953,10 +954,26 @@ func (f *QuestionForm) HandleMouseClick(x, y int) PressResult {
 	return PressMissed
 }
 
-// buttonReleaser is a question with buttons or choices, which act on the
-// release of a press on them.
-type buttonReleaser interface {
+// pressHolder is a question with buttons or choices, which hold a press
+// on them and act on its release.
+type pressHolder interface {
+	PointPress(x, y int) bool
 	HandleButtonRelease(x, y int) (done, handled bool)
+}
+
+// PointPress implements [MouseClickableEditor]: the active question's
+// button or choice a press on it began on shows pressed while the pointer
+// is still on it.
+func (f *QuestionForm) PointPress(x, y int) bool {
+	if f.isConfirmTab() && f.confirmComp != nil {
+		return f.confirmComp.PointPress(x, y)
+	}
+	if f.activeIdx < len(f.questions) {
+		if b, ok := f.questions[f.activeIdx].(pressHolder); ok {
+			return b.PointPress(x, y)
+		}
+	}
+	return false
 }
 
 // HandleButtonRelease implements [MouseClickableEditor]: the active
@@ -966,7 +983,7 @@ func (f *QuestionForm) HandleButtonRelease(x, y int) (bool, bool) {
 		return f.confirmComp.HandleButtonRelease(x, y)
 	}
 	if f.activeIdx < len(f.questions) {
-		if b, ok := f.questions[f.activeIdx].(buttonReleaser); ok {
+		if b, ok := f.questions[f.activeIdx].(pressHolder); ok {
 			if done, handled := b.HandleButtonRelease(x, y); handled {
 				return f.answered(done), true
 			}

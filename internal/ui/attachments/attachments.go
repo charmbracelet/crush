@@ -168,7 +168,30 @@ func (m *Attachments) Update(msg tea.Msg) bool {
 // whether it landed on a chip, which acts once the press is released over
 // the same part of it.
 func (m *Attachments) Press(x int) bool {
-	return m.pressed.Press(m.buttonAt(x))
+	return m.pressed.Press(m.buttonAt(x, true))
+}
+
+// Point follows the pointer moving to x within the attachment row, or off
+// the row when onRow is false, while a press is held, and reports whether
+// that changes the chip or remove button drawn pressed.
+func (m *Attachments) Point(x int, onRow bool) bool {
+	return m.pressed.Point(m.buttonAt(x, onRow))
+}
+
+// PressSpan returns the columns of the chip or remove button a held press
+// began on while the pointer is still over it, from start to before end,
+// or ok false for none. [Attachments.Render] draws it in its hover look,
+// for the caller to light one step further, as a held button is.
+func (m *Attachments) PressSpan() (start, end int, ok bool) {
+	b := m.pressed.Lit()
+	if b < 0 || b/2 >= len(m.renderer.bounds) {
+		return 0, 0, false
+	}
+	c := m.renderer.bounds[b/2]
+	if b%2 == 1 {
+		return c.removeStart, c.endX, true
+	}
+	return c.startX, c.removeStart, true
 }
 
 // Release ends a press on a release of button at x within the attachment
@@ -177,11 +200,7 @@ func (m *Attachments) Press(x int) bool {
 // began on, it returns a command to preview it. It reports whether the
 // release acted.
 func (m *Attachments) Release(button tea.MouseButton, x int, onRow bool) (bool, tea.Cmd) {
-	at := -1
-	if onRow {
-		at = m.buttonAt(x)
-	}
-	b := m.pressed.Release(button, at)
+	b := m.pressed.Release(button, m.buttonAt(x, onRow))
 	if b < 0 {
 		return false, nil
 	}
@@ -194,9 +213,10 @@ func (m *Attachments) Release(button tea.MouseButton, x int, onRow bool) (bool, 
 }
 
 // buttonAt returns what a click at x within the attachment row lands on,
-// or -1: 2i for the chip of attachment i, and 2i+1 for its remove button.
-func (m *Attachments) buttonAt(x int) int {
-	if m.deleting {
+// or -1, as off the row when onRow is false: 2i for the chip of attachment
+// i, and 2i+1 for its remove button.
+func (m *Attachments) buttonAt(x int, onRow bool) int {
+	if !onRow || m.deleting {
 		return -1
 	}
 	idx, onRemove := m.renderer.HitTest(x)
@@ -224,12 +244,12 @@ func (m *Attachments) SetHover(x int, onRow bool) bool {
 }
 
 func (m *Attachments) Render(width int) string {
+	hl := highlight{selected: m.selected, hover: m.hover, hoverRemove: m.hoverRemove}
+	if b := m.pressed.Lit(); b >= 0 {
+		hl.hover, hl.hoverRemove = b/2, b%2 == 1
+	}
 	// The editor is interactive, so the remove button is shown.
-	return m.renderer.render(m.list, m.deleting, true, width, highlight{
-		selected:    m.selected,
-		hover:       m.hover,
-		hoverRemove: m.hoverRemove,
-	})
+	return m.renderer.render(m.list, m.deleting, true, width, hl)
 }
 
 // Preview returns a command that asks to show att in the preview dialog.

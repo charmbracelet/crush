@@ -146,7 +146,7 @@ func (m *OAuth) HandleMsg(msg tea.Msg) Action {
 			return m.tickSpinner(msg)
 		}
 
-	case tea.MouseClickMsg, tea.MouseReleaseMsg:
+	case tea.MouseClickMsg, tea.MouseMotionMsg, tea.MouseReleaseMsg:
 		// A click on the link does what enter does.
 		if m.link.clicked(msg) {
 			return ActionCmd{m.copyCodeAndOpenURL()}

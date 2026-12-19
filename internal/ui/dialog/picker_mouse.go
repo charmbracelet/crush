@@ -118,6 +118,7 @@ func (p *pickerPointer) update(l pointerList, msg tea.Msg) (tea.KeyPressMsg, boo
 		if p.bar.Dragging() {
 			p.scrollTo(l, p.bar.Drag(p.y-p.rows.Min.Y))
 		}
+		p.pressed.Point(p.itemAt(l))
 	case tea.MouseReleaseMsg:
 		p.x, p.y = msg.X, msg.Y
 		if p.bar.Release(msg.Button, p.onBar(l)) {
@@ -208,12 +209,16 @@ func (p *pickerPointer) litRow(l pointerList) int {
 }
 
 // paint lights the row of l under the pointer on scr, where the picker is
-// already drawn, every line of it, and records which row it lit.
+// already drawn, every line of it, and records which row it lit. The row
+// a held press began on shows pressed while the pointer is still on it,
+// unless it holds a text input being edited.
 func (p *pickerPointer) paint(scr uv.Screen, t *styles.Styles, l pointerList) {
-	if p.lit = p.litRow(l); p.lit == 0 {
+	p.lit = p.litRow(l)
+	idx := p.itemAt(l)
+	pressed := idx >= 0 && idx == p.pressed.Lit() && (p.input == nil || !p.input(idx))
+	if p.lit == 0 && !pressed {
 		return
 	}
-	idx := p.itemAt(l)
 	at := func(y int) int {
 		i, _ := l.ItemIndexAtPosition(0, y-p.rows.Min.Y)
 		return i
@@ -225,7 +230,12 @@ func (p *pickerPointer) paint(scr uv.Screen, t *styles.Styles, l pointerList) {
 	for bottom < p.rows.Max.Y && at(bottom) == idx {
 		bottom++
 	}
-	common.PaintHover(scr, t, image.Rect(p.rows.Min.X, top, p.rows.Min.X+l.Width(), bottom))
+	row := image.Rect(p.rows.Min.X, top, p.rows.Min.X+l.Width(), bottom)
+	if pressed {
+		common.PaintPress(scr, t, row)
+		return
+	}
+	common.PaintHover(scr, t, row)
 }
 
 // titleRadios are the radio options a dialog's title line ends with: the
@@ -275,11 +285,17 @@ func (r *titleRadios) place(rc *RenderContext, box image.Rectangle, live bool) {
 }
 
 // paint lights the option under the pointer on scr, where the radios are
-// already drawn, unless it is picked.
+// already drawn, and the one a held press began on while the pointer is
+// still on it, unless it is picked.
 func (r *titleRadios) paint(scr uv.Screen, t *styles.Styles, picked int) {
+	var hovered, pressed image.Rectangle
 	if i := r.lit(picked); i >= 0 {
-		common.PaintHover(scr, t, r.spans[i])
+		hovered = r.spans[i]
 	}
+	if i := r.pressed.Lit(); i >= 0 && i != picked && i < len(r.spans) {
+		pressed = r.spans[i]
+	}
+	common.PaintPointer(scr, t, hovered, pressed)
 }
 
 // at returns the option at x, y, or -1.
@@ -309,14 +325,17 @@ func (r *titleRadios) hover(x, y, picked int) bool {
 	return r.lit(picked) != was
 }
 
-// clicked follows a press or release of the pointer, and returns the
-// option msg picks, or -1: one a left press on it is released over.
+// clicked follows a press, held motion or release of the pointer, and
+// returns the option msg picks, or -1: one a left press on it is released
+// over.
 func (r *titleRadios) clicked(msg tea.Msg) int {
 	switch msg := msg.(type) {
 	case tea.MouseClickMsg:
 		if msg.Button == tea.MouseLeft {
 			r.pressed.Press(r.at(msg.X, msg.Y))
 		}
+	case tea.MouseMotionMsg:
+		r.pressed.Point(r.at(msg.X, msg.Y))
 	case tea.MouseReleaseMsg:
 		return r.pressed.Release(msg.Button, r.at(msg.X, msg.Y))
 	}

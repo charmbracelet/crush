@@ -111,6 +111,12 @@ func (c *choiceList) HandleMouseClick(x, y int) PressResult {
 	return pressButton(&c.pressed, idx)
 }
 
+// PointPress follows the pointer moving to x, y while a press is held,
+// and reports whether that changes the choice drawn pressed.
+func (c *choiceList) PointPress(x, y int) bool {
+	return c.pressed.Point(c.choiceAt(x, y))
+}
+
 // releaseItem ends a left press at x, y, and returns the choice it picks:
 // the one pressed, when released over it, or -1.
 func (c *choiceList) releaseItem(x, y int) int {
@@ -438,12 +444,13 @@ func (c *choiceList) setHover(x, y int) {
 	c.hoverY = y
 }
 
-// paintHover lights the visible rows of the choice under the pointer.
-// Blank separators stay dark, and so does a fill-in or note being
-// edited, whose own colours show the caret and any selection.
-func (c *choiceList) paintHover(scr uv.Screen, lines []contentLine, area uv.Rectangle, contentWidth int) {
-	hovered := c.choiceAt(c.hoverX, c.hoverY)
-	if hovered < 0 {
+// paintPointer lights the visible rows of the choice under the pointer,
+// and of the one a held press began on while the pointer is still on it.
+// Blank separators stay dark, and so does a fill-in or note being edited,
+// whose own colours show the caret and any selection.
+func (c *choiceList) paintPointer(scr uv.Screen, lines []contentLine, area uv.Rectangle, contentWidth int) {
+	hovered, pressed := c.choiceAt(c.hoverX, c.hoverY), c.pressed.Lit()
+	if hovered < 0 && pressed < 0 {
 		return
 	}
 	for row := range area.Dy() {
@@ -451,9 +458,17 @@ func (c *choiceList) paintHover(scr uv.Screen, lines []contentLine, area uv.Rect
 		if idx >= len(lines) {
 			break
 		}
-		if ln := lines[idx]; ln.choiceIdx == hovered && ln.text != "" && !ln.textarea {
-			y := area.Min.Y + row
-			common.PaintHover(scr, c.Styles, image.Rect(area.Min.X, y, area.Min.X+contentWidth, y+1))
+		ln := lines[idx]
+		if ln.choiceIdx < 0 || ln.text == "" || ln.textarea {
+			continue
+		}
+		y := area.Min.Y + row
+		rect := image.Rect(area.Min.X, y, area.Min.X+contentWidth, y+1)
+		switch ln.choiceIdx {
+		case pressed:
+			common.PaintPress(scr, c.Styles, rect)
+		case hovered:
+			common.PaintHover(scr, c.Styles, rect)
 		}
 	}
 }
@@ -573,7 +588,7 @@ func (c *choiceList) drawContent(scr uv.Screen, area uv.Rectangle, fillInPrefix 
 
 	// Build hit layers for choice rows.
 	c.buildChoiceCompositor(region, regionArea, contentWidth)
-	c.paintHover(scr, region, regionArea, contentWidth)
+	c.paintPointer(scr, region, regionArea, contentWidth)
 
 	return cur
 }

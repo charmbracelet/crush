@@ -92,7 +92,7 @@ func (*Quit) ID() string {
 func (q *Quit) HandleMsg(msg tea.Msg) Action {
 	switch msg := msg.(type) {
 	case tea.MouseMotionMsg:
-		q.hoverX, q.hoverY = msg.X, msg.Y
+		q.pressed.Point(common.HitButtonIndex(q.compositor, msg.X, msg.Y))
 	case tea.MouseClickMsg:
 		if msg.Button == tea.MouseLeft {
 			q.pressed.Press(common.HitButtonIndex(q.compositor, msg.X, msg.Y))
@@ -147,6 +147,9 @@ func (q *Quit) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	}
 	if hovered := common.HitButtonIndex(q.compositor, q.hoverX, q.hoverY); hovered >= 0 {
 		buttonOpts[hovered].Hovered = true
+	}
+	if pressed := q.pressed.Lit(); pressed >= 0 {
+		buttonOpts[pressed].Pressed = true
 	}
 	buttonViews := make([]string, len(buttonOpts))
 	for i, o := range buttonOpts {

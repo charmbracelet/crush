@@ -180,6 +180,12 @@ func (s *Styles) HoverColor(c color.Color) color.Color {
 	return lipgloss.Lighten(c, hoverStep)
 }
 
+// PressColor returns background c as it looks while a press is held on it:
+// one hover step past its hover, so a held press stands out from a hover.
+func (s *Styles) PressColor(c color.Color) color.Color {
+	return s.HoverColor(s.HoverColor(c))
+}
+
 // minBadgeInkContrast is the WCAG contrast below which [badgeInk] looks for
 // a more legible ink: the 3:1 floor for bold and large text.
 const minBadgeInkContrast = 3.0
@@ -1263,6 +1269,7 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Dialog.ScrollbarThumb = base.Foreground(o.secondary)
 	s.Dialog.ScrollbarTrack = base.Foreground(o.separator)
 	s.Dialog.ScrollbarHover = base.Foreground(lit)
+	s.Dialog.ScrollbarPress = base.Foreground(o.fgBase)
 
 	s.Dialog.ImagePreview = lipgloss.NewStyle().Padding(0, 1).Foreground(o.fgMostSubtle)
 

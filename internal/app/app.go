@@ -152,8 +152,10 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 	files := history.NewService(q, conn)
 	// Read the tracing configuration once, so a bad endpoint is reported
 	// at startup rather than at the first span.
-	tracing.Init(ctx)
 	cfg := store.Config()
+	// Read the tracing configuration once, so a bad endpoint is reported
+	// at startup rather than at the first span.
+	tracing.Init(ctx, tracingOptions(cfg.Options.Tracing))
 	var allowedTools []string
 	if cfg.Permissions != nil && cfg.Permissions.AllowedTools != nil {
 		servers := append(slices.Collect(maps.Keys(cfg.MCP)), config.DockerMCPName)
@@ -1093,4 +1095,19 @@ func (app *App) checkForUpdates(ctx context.Context) {
 		LatestVersion:  info.Latest,
 		IsDevelopment:  info.IsDevelopment(),
 	})
+}
+
+// tracingOptions copies the configured tracing options into the tracing
+// package's own type, which it keeps so it does not import the config.
+func tracingOptions(opts *config.TracingOptions) tracing.Options {
+	if opts == nil {
+		return tracing.Options{}
+	}
+	return tracing.Options{
+		Endpoint:       opts.Endpoint,
+		Protocol:       opts.Protocol,
+		Headers:        opts.Headers,
+		ServiceName:    opts.ServiceName,
+		CaptureContent: opts.CaptureContent,
+	}
 }

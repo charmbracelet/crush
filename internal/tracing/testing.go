@@ -15,7 +15,7 @@ import (
 // with each other. The returned function turns tracing back off.
 func StartTesting(ctx context.Context) (*tracetest.SpanRecorder, func()) {
 	ensure(ctx)
-	res, err := buildResource(ctx)
+	res, err := buildResource(ctx, Options{})
 	if err != nil {
 		slog.Error("Test tracing has no resource", "error", err)
 	}

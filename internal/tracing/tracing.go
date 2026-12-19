@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -73,7 +74,15 @@ func Enabled() bool {
 // a misconfigured endpoint is reported at once rather than at the first
 // span. It is safe to call again and from many goroutines. A tracing problem
 // is logged and leaves tracing off: it never stops the agent.
-func Init(ctx context.Context) {
+// Init builds the exporter from opts and the environment. Call it once at
+// startup so a misconfigured endpoint is reported at once rather than at the
+// first span. It is safe to call again and from many goroutines; the first
+// call's options are the ones used. A tracing problem is logged and leaves
+// tracing off: it never stops the agent.
+func Init(ctx context.Context, opts Options) {
+	mu.Lock()
+	settings = opts
+	mu.Unlock()
 	ensure(ctx)
 }
 
@@ -99,16 +108,17 @@ func ensure(ctx context.Context) {
 		return
 	}
 	initialized = true
-	captureText = !isFalse(os.Getenv(captureContentEnv))
-	if !configured(os.Environ()) {
+	env := os.Environ()
+	captureText = capturesContent(env, settings)
+	if exporterDisabled(env) || settings.Endpoint == "" && !configured(env) {
 		return
 	}
-	exp, err := otlptracehttp.New(ctx)
+	exp, err := otlptracehttp.New(ctx, exporterOptions(settings, env)...)
 	if err != nil {
 		slog.Error("Tracing is off: could not build the OpenTelemetry exporter", "error", err)
 		return
 	}
-	res, err := buildResource(ctx)
+	res, err := buildResource(ctx, settings)
 	if err != nil {
 		slog.Error("Tracing is off: could not build the OpenTelemetry resource", "error", err)
 		return
@@ -124,20 +134,141 @@ func ensure(ctx context.Context) {
 	slog.Debug("Tracing is on", "agent", agentName, "capture_content", captureText)
 }
 
+// Options is where traces go, as the configuration names it. Whatever it
+// leaves unset comes from the standard OTEL_* variables, which also win over
+// it where both name the same thing.
+type Options struct {
+	// Endpoint is the OTLP/HTTP address traces are sent to. A base URL takes
+	// the usual /v1/traces path; a URL with a path is used as it is.
+	Endpoint string
+	// Protocol is "http/protobuf" or "json".
+	Protocol string
+	// Headers are sent with every export.
+	Headers map[string]string
+	// ServiceName names the service in the resource, and is the agent name.
+	ServiceName string
+	// CaptureContent keeps the text the model and the tools read and wrote.
+	CaptureContent *bool
+}
+
+// settings is what Init was given.
+var settings Options
+
+// exporterOptions turns the configuration into exporter options. What the
+// configuration names is set explicitly; the rest the exporter reads from the
+// environment itself. Headers are the one place both can speak, so they are
+// merged, with the environment's winning.
+func exporterOptions(opts Options, env []string) []otlptracehttp.Option {
+	var out []otlptracehttp.Option
+	if opts.Endpoint != "" {
+		out = append(out, otlptracehttp.WithEndpointURL(endpointURL(opts.Endpoint)))
+	}
+	// http/protobuf is the exporter's default, so only json has to be said.
+	if opts.Protocol == "json" {
+		out = append(out, otlptracehttp.WithEncoding(otlptracehttp.EncodingJSON))
+	}
+	headers := make(map[string]string, len(opts.Headers)+len(envHeaders(env)))
+	for k, v := range opts.Headers {
+		headers[k] = v
+	}
+	for k, v := range envHeaders(env) {
+		headers[k] = v
+	}
+	if len(headers) > 0 {
+		out = append(out, otlptracehttp.WithHeaders(headers))
+	}
+	return out
+}
+
+// endpointURL is the address the exporter posts to for the configured
+// endpoint: a base URL takes the usual /v1/traces path, and a URL that
+// already has one is used as it is. The exporter's own option does neither,
+// and would post a base URL to its root.
+func endpointURL(endpoint string) string {
+	u, err := url.Parse(endpoint)
+	if err != nil || u.Path != "" && u.Path != "/" {
+		return endpoint
+	}
+	u.Path = "/v1/traces"
+	return u.String()
+}
+
+// envHeaders reads OTEL_EXPORTER_OTLP_TRACES_HEADERS, or else
+// OTEL_EXPORTER_OTLP_HEADERS, in their wire form: "name=value" pairs joined
+// by commas, with URL-encoded values.
+func envHeaders(env []string) map[string]string {
+	var raw string
+	for _, kv := range env {
+		k, v, _ := strings.Cut(kv, "=")
+		switch k {
+		case "OTEL_EXPORTER_OTLP_TRACES_HEADERS":
+			raw = v
+		case "OTEL_EXPORTER_OTLP_HEADERS":
+			if raw == "" {
+				raw = v
+			}
+		}
+	}
+	out := map[string]string{}
+	for _, pair := range strings.Split(raw, ",") {
+		name, value, ok := strings.Cut(strings.TrimSpace(pair), "=")
+		if !ok {
+			continue
+		}
+		if decoded, err := url.QueryUnescape(value); err == nil {
+			value = decoded
+		}
+		out[name] = value
+	}
+	return out
+}
+
+// capturesContent says whether spans carry text: the environment's word
+// first, then the configuration's, then yes.
+func capturesContent(env []string, opts Options) bool {
+	for _, kv := range env {
+		if k, v, _ := strings.Cut(kv, "="); k == captureContentEnv && v != "" {
+			return !isFalse(v)
+		}
+	}
+	if opts.CaptureContent != nil {
+		return *opts.CaptureContent
+	}
+	return true
+}
+
 // buildResource describes the process the spans come from. The environment
 // comes last so OTEL_SERVICE_NAME and OTEL_RESOURCE_ATTRIBUTES win over the
 // defaults.
-func buildResource(ctx context.Context) (*resource.Resource, error) {
+func buildResource(ctx context.Context, opts Options) (*resource.Resource, error) {
+	name := opts.ServiceName
+	if name == "" {
+		name = defaultServiceName
+	}
 	return resource.New(ctx,
 		resource.WithTelemetrySDK(),
 		resource.WithAttributes(
-			attribute.String("service.name", defaultServiceName),
+			attribute.String("service.name", name),
 			attribute.String("service.version", version.Version),
 		),
 		resource.WithFromEnv(),
 	)
 }
 
+// exporterDisabled reports whether env turns traces off outright. As the
+// specification intends, OTEL_TRACES_EXPORTER=none wins over everything: the
+// other variables, and the configuration.
+func exporterDisabled(env []string) bool {
+	for _, kv := range env {
+		if k, v, _ := strings.Cut(kv, "="); k == "OTEL_TRACES_EXPORTER" {
+			return strings.EqualFold(strings.TrimSpace(v), "none")
+		}
+	}
+	return false
+}
+
+// configured reports whether env asks for traces: an endpoint named, or the
+// exporter switched on by name.
 func configured(env []string) bool {
 	vars := make(map[string]string, len(env))
 	for _, kv := range env {

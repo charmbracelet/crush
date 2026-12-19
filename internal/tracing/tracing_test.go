@@ -64,7 +64,7 @@ func TestBuildResource_ServiceName(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Setenv("OTEL_SERVICE_NAME", tt.env)
 
-			res, err := buildResource(t.Context())
+			res, err := buildResource(t.Context(), Options{})
 			require.NoError(t, err)
 			name, ok := res.Set().Value("service.name")
 			require.True(t, ok)
@@ -79,7 +79,7 @@ func TestBuildResource_AttributesFromEnv(t *testing.T) {
 	t.Setenv("OTEL_SERVICE_NAME", "")
 	t.Setenv("OTEL_RESOURCE_ATTRIBUTES", "deployment.environment.name=ci")
 
-	res, err := buildResource(t.Context())
+	res, err := buildResource(t.Context(), Options{})
 	require.NoError(t, err)
 	v, ok := res.Set().Value("deployment.environment.name")
 	require.True(t, ok)
@@ -95,7 +95,7 @@ func TestInitWithoutEnvStaysOff(t *testing.T) {
 		t.Setenv(k, "")
 	}
 
-	Init(t.Context())
+	Init(t.Context(), Options{})
 	require.False(t, Enabled())
 	// Shutting down what was never started is not an error.
 	Shutdown(t.Context())
@@ -356,4 +356,96 @@ func TestInject(t *testing.T) {
 		out = Inject(ctx, nil)
 		require.Contains(t, out, "traceparent")
 	})
+}
+
+// The configuration names an exporter where the environment does not, and
+// loses to the environment where both do.
+func TestExporterOptions(t *testing.T) {
+	t.Parallel()
+
+	nothing := exporterOptions(Options{}, nil)
+	require.Empty(t, nothing, "with nothing set the exporter reads the environment")
+
+	got := exporterOptions(Options{
+		Endpoint: "https://collector.example/v1/traces",
+		Protocol: "json",
+		Headers:  map[string]string{"Authorization": "Bearer from-config", "X-From": "config"},
+	}, []string{"OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer from-env"})
+	require.Len(t, got, 3)
+
+	byEnv := exporterOptions(Options{Protocol: "http/protobuf"}, nil)
+	require.Empty(t, byEnv, "http/protobuf is the default and needs no option")
+}
+
+func TestEnvHeaders(t *testing.T) {
+	t.Parallel()
+
+	require.Equal(t, map[string]string{"Authorization": "Bearer a b"}, envHeaders([]string{
+		"OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20a%20b",
+		"OTEL_EXPORTER_OTLP_TRACES_HEADERS=Authorization=Bearer%20a%20b",
+	}))
+	require.Equal(t, map[string]string{"A": "1", "B": "2=x"}, envHeaders([]string{
+		"OTEL_EXPORTER_OTLP_TRACES_HEADERS=A=1,B=2%3Dx",
+		"OTEL_EXPORTER_OTLP_HEADERS=C=3",
+	}), "the traces-specific headers win over the generic ones")
+	require.Empty(t, envHeaders([]string{"OTEL_EXPORTER_OTLP_HEADERS=oops"}))
+}
+
+// Text is captured unless told not to be, and the environment's word wins.
+func TestCapturesContent(t *testing.T) {
+	t.Parallel()
+
+	yes, no := true, false
+	require.True(t, capturesContent(nil, Options{}))
+	require.False(t, capturesContent(nil, Options{CaptureContent: &no}))
+	require.True(t, capturesContent(nil, Options{CaptureContent: &yes}))
+	require.False(t, capturesContent([]string{"CRUSH_OTEL_CAPTURE_CONTENT=false"}, Options{CaptureContent: &yes}),
+		"the environment wins over the configuration")
+	require.False(t, capturesContent([]string{"CRUSH_OTEL_CAPTURE_CONTENT=off"}, Options{}))
+}
+
+// A service name in the configuration is the agent name, unless the
+// environment names one.
+func TestBuildResource_ServiceNameFromOptions(t *testing.T) {
+	t.Setenv("OTEL_SERVICE_NAME", "")
+	t.Setenv("OTEL_RESOURCE_ATTRIBUTES", "")
+
+	for _, tt := range [...]struct {
+		name string
+		opts Options
+		want string
+	}{
+		{"from the options", Options{ServiceName: "my-agent"}, "my-agent"},
+		{"the default", Options{}, "crush"},
+	} {
+		res, err := buildResource(t.Context(), tt.opts)
+		require.NoError(t, err)
+		name, ok := res.Set().Value("service.name")
+		require.True(t, ok)
+		require.Equal(t, tt.want, name.AsString(), tt.name)
+	}
+}
+
+// OTEL_TRACES_EXPORTER=none turns tracing off whatever else is set.
+func TestExporterDisabled(t *testing.T) {
+	t.Parallel()
+
+	require.True(t, exporterDisabled([]string{"OTEL_TRACES_EXPORTER=none"}))
+	require.True(t, exporterDisabled([]string{"OTEL_TRACES_EXPORTER=None", "OTEL_EXPORTER_OTLP_ENDPOINT=http://x"}))
+	require.False(t, exporterDisabled([]string{"OTEL_TRACES_EXPORTER=otlp"}))
+	require.False(t, exporterDisabled(nil))
+}
+
+// A base endpoint takes the usual traces path; one with a path is kept.
+func TestEndpointURL(t *testing.T) {
+	t.Parallel()
+
+	for in, want := range map[string]string{
+		"https://collector.example":                "https://collector.example/v1/traces",
+		"https://collector.example/":               "https://collector.example/v1/traces",
+		"http://localhost:4318":                    "http://localhost:4318/v1/traces",
+		"https://collector.example/otlp/v1/traces": "https://collector.example/otlp/v1/traces",
+	} {
+		require.Equal(t, want, endpointURL(in), in)
+	}
 }

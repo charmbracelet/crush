@@ -123,7 +123,7 @@ func TestNewWithoutConfigurationStaysOff(t *testing.T) {
 		ctx, run := off.StartRun(t.Context(), "session-1", "Go")
 		require.Nil(t, run)
 		require.False(t, InRun(ctx))
-		_, step := off.StartStep(ctx, "qwen")
+		_, step := off.StartStep(ctx, "qwen", "")
 		_, tool := off.StartTool(ctx, "bash", "ls")
 		run.End(ctx, "", nil, false)
 		step.End(ctx, "", nil)
@@ -225,10 +225,13 @@ func TestRunStepTool(t *testing.T) {
 
 	ctx, run := tracer.StartRun(ctx, "session-1", "Fix the bug")
 	require.NotNil(t, run)
-	stepCtx, step := tracer.StartStep(ctx, "claude-test")
+	stepCtx, step := tracer.StartStep(ctx, "claude-test", `[{"role":"user","content":"Fix the bug"}]`,
+		attribute.String("llm.input_messages.0.message.role", "user"),
+		attribute.String("llm.input_messages.0.message.content", "Fix the bug"))
 	stepCtx, tool := tracer.StartTool(stepCtx, "bash", "ls -la")
 	tool.End(stepCtx, "file.go", nil, false)
 	step.SetUsage(Usage{InputTokens: 10, OutputTokens: 5, TotalTokens: 15, CacheReadTokens: 3})
+	step.SetResponseID("resp-123")
 	step.End(ctx, "Done", nil)
 	run.End(ctx, "All fixed", nil, false)
 
@@ -252,6 +255,11 @@ func TestRunStepTool(t *testing.T) {
 	sa := spanAttrs(s)
 	require.Equal(t, "LLM", sa["openinference.span.kind"])
 	require.Equal(t, "claude-test", sa["gen_ai.request.model"])
+	require.Equal(t, "text/plain", sa["input.mime_type"])
+	require.Equal(t, `[{"role":"user","content":"Fix the bug"}]`, sa["input.value"])
+	require.Equal(t, "user", sa["llm.input_messages.0.message.role"])
+	require.Equal(t, "Fix the bug", sa["llm.input_messages.0.message.content"])
+	require.Equal(t, "resp-123", sa["gen_ai.response.id"])
 	require.Equal(t, "Done", sa["output.value"])
 	require.Equal(t, "10", sa["gen_ai.usage.input_tokens"])
 	require.Equal(t, "5", sa["gen_ai.usage.output_tokens"])
@@ -323,7 +331,7 @@ func TestRunSpansNameTheSession(t *testing.T) {
 	ctx := t.Context()
 
 	ctx, run := tracer.StartRun(ctx, "session-7", "Go")
-	_, step := tracer.StartStep(ctx, "qwen")
+	_, step := tracer.StartStep(ctx, "qwen", "")
 	step.End(ctx, "ok", nil)
 	_, tool := tracer.StartTool(ctx, "bash", "ls")
 	tool.End(ctx, "", nil, false)
@@ -340,7 +348,7 @@ func TestStepAndToolCancelled(t *testing.T) {
 	tracer, rec := testSpans(t)
 	ctx, cancel := context.WithCancel(t.Context())
 
-	_, step := tracer.StartStep(ctx, "qwen")
+	_, step := tracer.StartStep(ctx, "qwen", "")
 	_, tool := tracer.StartTool(ctx, "bash", "sleep 100")
 	cancel()
 	step.End(ctx, "", context.Canceled)
@@ -361,7 +369,7 @@ func TestDeadlineIsNotCancellation(t *testing.T) {
 	defer cancel()
 	require.ErrorIs(t, ctx.Err(), context.DeadlineExceeded)
 
-	_, step := tracer.StartStep(ctx, "qwen")
+	_, step := tracer.StartStep(ctx, "qwen", "")
 	step.End(ctx, "", context.DeadlineExceeded)
 	_, tool := tracer.StartTool(ctx, "bash", "sleep 100")
 	tool.End(ctx, "", nil, false)
@@ -383,11 +391,11 @@ func TestToolIsChildOfLatestStep(t *testing.T) {
 	ctx := t.Context()
 
 	ctx, run := tracer.StartRun(ctx, "session-1", "Go")
-	stepCtx, step := tracer.StartStep(ctx, "claude-test")
+	stepCtx, step := tracer.StartStep(ctx, "claude-test", "")
 	step.End(stepCtx, "calling a tool", nil)
 	toolCtx, tool := tracer.StartTool(ctx, "bash", "ls")
 	tool.End(toolCtx, "file.go", nil, false)
-	_, step = tracer.StartStep(ctx, "qwen")
+	_, step = tracer.StartStep(ctx, "qwen", "")
 	step.End(ctx, "done", nil)
 	toolCtx, tool = tracer.StartTool(ctx, "view", "file.go")
 	tool.End(toolCtx, "", nil, false)
@@ -446,7 +454,7 @@ func TestCaptureContentOff(t *testing.T) {
 	ctx := t.Context()
 
 	ctx, run := tracer.StartRun(ctx, "session-1", "secret prompt")
-	_, step := tracer.StartStep(ctx, "claude-test")
+	_, step := tracer.StartStep(ctx, "claude-test", "")
 	step.End(ctx, "secret reply", nil)
 	run.End(ctx, "secret output", nil, false)
 

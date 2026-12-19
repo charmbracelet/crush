@@ -512,19 +512,26 @@ type Step struct {
 
 // StartStep starts the span for a model request and returns the context to
 // make the request in. It is a child of the run, and the tool calls the
-// request goes on to make are its children.
-func (t *Tracer) StartStep(ctx context.Context, model string) (context.Context, *Step) {
+// request goes on to make are its children. input is the prompt sent to the
+// model, recorded as input.value when text is captured; extra carries further
+// step attributes, such as the flattened OpenInference input messages.
+func (t *Tracer) StartStep(ctx context.Context, model, input string, extra ...attribute.KeyValue) (context.Context, *Step) {
 	if !t.Enabled() {
 		return ctx, nil
 	}
 	attrs := []attribute.KeyValue{
 		attribute.String("openinference.span.kind", "LLM"),
 		attribute.String("gen_ai.request.model", model),
+		attribute.String("input.mime_type", "text/plain"),
 		attribute.String("output.mime_type", "text/plain"),
 	}
 	if run := runFrom(ctx); run != nil {
 		attrs = append(attrs, run.sessionAttr())
 	}
+	if t.capturesText() && input != "" {
+		attrs = append(attrs, attribute.String("input.value", redact.Hide(ctx, input)))
+	}
+	attrs = append(attrs, extra...)
 	ctx, span := t.tracer().Start(ctx, model, trace.WithAttributes(attrs...))
 	step := &Step{span: span, tracer: t}
 	if run := runFrom(ctx); run != nil {
@@ -549,6 +556,15 @@ func (s *Step) SetUsage(usage Usage) {
 		attribute.Int64("gen_ai.usage.cache_read_input_tokens", usage.CacheReadTokens),
 		attribute.Int64("gen_ai.usage.cache_creation_input_tokens", usage.CacheCreationTokens),
 	)
+}
+
+// SetResponseID records the provider's response id for the step, so a tracing
+// back end can tie the step to the gateway's spend record for the call.
+func (s *Step) SetResponseID(id string) {
+	if s == nil || id == "" {
+		return
+	}
+	s.span.SetAttributes(attribute.String("gen_ai.response.id", id))
 }
 
 // End closes the step's span with the text the model replied and the error

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"image"
+	"image/color"
 	"strings"
 	"testing"
 
@@ -234,5 +235,63 @@ func TestSessionFitsShortTerminal(t *testing.T) {
 		dialog := newSessionMouseDialog(t, testSessions(5), "")
 		lines := drawFits(t, dialog, 40, h)
 		require.Contains(t, strings.Join(lines, "\n"), "esc exit", "help visible at 40x%d", h)
+	}
+}
+
+// TestSessionsMarkTheOpenSession checks that the open session keeps the
+// accent while the cursor moves off it, and that the cursor elsewhere then
+// shows apart from it and from plain rows. With no open session listed,
+// the cursor takes the accent, and while a row is asked about, only it
+// stands out.
+func TestSessionsMarkTheOpenSession(t *testing.T) {
+	t.Parallel()
+	area := image.Rect(0, 0, 80, 30)
+	sty := styles.CharmtonePantera()
+	accent := color.RGBAModel.Convert(sty.Dialog.SelectedItem.GetBackground())
+	// bg is the background the dialog draws title's row on, inside the
+	// row, or nil for none.
+	bg := func(d *Session, title string) color.Color {
+		scr := uv.NewScreenBuffer(area.Dx(), area.Dy())
+		d.Draw(scr, area)
+		rows := d.pointer.rows
+		for y := rows.Min.Y; y < rows.Max.Y; y++ {
+			var line strings.Builder
+			for x := rows.Min.X; x < rows.Max.X; x++ {
+				if c := scr.CellAt(x, y); c != nil {
+					line.WriteString(c.Content)
+				}
+			}
+			if strings.Contains(line.String(), title) {
+				if c := scr.CellAt(rows.Min.X+1, y).Style.Bg; c != nil {
+					return color.RGBAModel.Convert(c)
+				}
+				return nil
+			}
+		}
+		t.Fatalf("no row shows %q", title)
+		return nil
+	}
+	down := tea.KeyPressMsg{Code: tea.KeyDown}
+
+	d := newSessionMouseDialog(t, testSessions(8), "s02")
+	require.Equal(t, accent, bg(d, "Session 02"), "the open session, under the cursor, takes the accent")
+	plain := bg(d, "Session 05")
+	require.NotEqual(t, accent, plain)
+
+	d.HandleMsg(down)
+	require.Equal(t, "s03", d.selectedSessionItem().ID())
+	require.Equal(t, accent, bg(d, "Session 02"), "the open session keeps the accent")
+	cursor := bg(d, "Session 03")
+	require.NotEqual(t, accent, cursor, "the cursor elsewhere is not taken for the open session")
+	require.NotEqual(t, plain, cursor, "nor for a plain row")
+
+	d.HandleMsg(tea.KeyPressMsg{Code: 'x', Mod: tea.ModCtrl})
+	require.Equal(t, sessionsModeDeleting, d.sessionsMode)
+	require.NotEqual(t, accent, bg(d, "Session 02"), "asking about another row, the open one steps back")
+
+	for _, open := range []string{"", "gone"} {
+		d := newSessionMouseDialog(t, testSessions(8), open)
+		d.HandleMsg(down)
+		require.Equal(t, accent, bg(d, "Session 01"), "with no open session listed (%q), the cursor takes the accent", open)
 	}
 }

@@ -46,6 +46,9 @@ type SessionItem struct {
 	sessionsMode     sessionsMode
 	updateTitleInput textinput.Model
 	hideInfo         bool
+	// open is whether this is the session open in the chat, and anyOpen
+	// whether the list holds that session.
+	open, anyOpen bool
 }
 
 var _ ListItem = &SessionItem{}
@@ -120,17 +123,34 @@ func (s *SessionItem) Render(width int) string {
 			s.updateTitleInput.Placeholder = ansi.Truncate(s.Title, width, "…")
 			return styles.ItemFocused.Render(s.updateTitleInput.View())
 		}
+	case sessionsModeNormal:
+		// The open session keeps the accent wherever the cursor is, so
+		// elsewhere the cursor turns neutral. The cursor is bold, so it
+		// shows on the open session too.
+		switch {
+		case s.open:
+			styles.ItemBlurred = s.t.Dialog.SelectedItem
+			styles.ItemFocused = s.t.Dialog.SelectedItem.Bold(true)
+			styles.InfoTextBlurred = s.t.Dialog.Sessions.InfoFocused
+		case s.anyOpen:
+			styles.ItemFocused = s.t.Dialog.NeutralItem.Bold(true)
+			styles.InfoTextFocused = s.t.Dialog.Sessions.InfoFocused.Foreground(s.t.Dialog.NeutralItem.GetForeground())
+		}
 	}
 
 	return s.render(styles, s.Title, info, width)
 }
 
 // sessionItems takes a slice of [session.Session]s and convert them to a slice
-// of [ListItem]s.
-func sessionItems(t *styles.Styles, mode sessionsMode, sessions ...session.Session) []list.FilterableItem {
+// of [ListItem]s, marking the session openID names as open.
+func sessionItems(t *styles.Styles, mode sessionsMode, openID string, sessions ...session.Session) []list.FilterableItem {
 	items := make([]list.FilterableItem, len(sessions))
+	anyOpen := openID != "" && slices.ContainsFunc(sessions, func(s session.Session) bool { return s.ID == openID })
 	for i, s := range sessions {
-		item := &SessionItem{pickerRow: newPickerRow(), Session: s, t: t, sessionsMode: mode}
+		item := &SessionItem{
+			pickerRow: newPickerRow(), Session: s, t: t, sessionsMode: mode,
+			open: anyOpen && s.ID == openID, anyOpen: anyOpen,
+		}
 		if mode == sessionsModeUpdating {
 			item.updateTitleInput = textinput.New()
 			item.updateTitleInput.SetVirtualCursor(false)

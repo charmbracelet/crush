@@ -545,6 +545,7 @@ type Styles struct {
 
 		NormalItem   lipgloss.Style
 		SelectedItem lipgloss.Style
+		NeutralItem  lipgloss.Style // The cursor while an active entry takes SelectedItem.
 		InputPrompt  lipgloss.Style
 
 		// PromptMessage is the friendly description of what an

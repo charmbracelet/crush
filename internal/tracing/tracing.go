@@ -167,7 +167,7 @@ func exporterOptions(opts Options, env []string) []otlptracehttp.Option {
 	if opts.Protocol == "json" {
 		out = append(out, otlptracehttp.WithEncoding(otlptracehttp.EncodingJSON))
 	}
-	headers := make(map[string]string, len(opts.Headers)+len(envHeaders(env)))
+	headers := map[string]string{}
 	for k, v := range opts.Headers {
 		headers[k] = v
 	}

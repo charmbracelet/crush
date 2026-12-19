@@ -16,6 +16,7 @@ import (
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/pubsub"
+	"github.com/charmbracelet/crush/internal/question"
 	"github.com/charmbracelet/crush/internal/session"
 	"github.com/charmbracelet/crush/internal/shell"
 	"github.com/charmbracelet/crush/internal/terminal"
@@ -1003,6 +1004,36 @@ func TestDockedTerminalKeepsChatDrag(t *testing.T) {
 	require.True(t, u.chat.mouseDown)
 }
 
+func TestReleaseOverTerminalEndsChatDrag(t *testing.T) {
+	u, session := newEchoTerminalUI(t)
+	u.attachments = attachments.New(nil, attachments.Keymap{})
+	u.chat.SetMessages(frameTestItems("line")...)
+	u.chat.ScrollToTop()
+	main, in := u.layout.main, u.layout.terminal.Min.Add(image.Pt(3, 3))
+	require.Greater(t, main.Dy(), 8, "the chat needs rows away from its edges")
+	selection := func() [6]int {
+		startItem, startLine, startCol, endItem, endLine, endCol := u.chat.getHighlightRange()
+		return [6]int{startItem, startLine, startCol, endItem, endLine, endCol}
+	}
+
+	_, _ = u.Update(tea.MouseClickMsg{X: main.Min.X + 2, Y: main.Min.Y + 2, Button: tea.MouseLeft})
+	_, _ = u.Update(tea.MouseMotionMsg{X: main.Min.X + 6, Y: main.Min.Y + 4, Button: tea.MouseLeft})
+	require.True(t, u.chat.HasHighlight(), "dragging over the chat selects")
+	selected := selection()
+	_, _ = u.Update(tea.MouseMotionMsg{X: in.X, Y: in.Y, Button: tea.MouseLeft})
+
+	_, cmd := u.Update(tea.MouseReleaseMsg{X: in.X, Y: in.Y, Button: tea.MouseLeft})
+	release := regexp.MustCompile(`\[<0;\d+;\d+m`)
+	require.Eventually(t, func() bool {
+		return release.MatchString(session.ScreenText())
+	}, 15*time.Second, 20*time.Millisecond, "the release still reaches the terminal")
+	require.Contains(t, runCmdSync(cmd), tea.Msg(copyChatHighlightMsg{}), "the release copies the selection")
+	require.Equal(t, selected, selection(), "the release keeps the selection it copies")
+
+	_, _ = u.Update(tea.MouseMotionMsg{X: main.Min.X + 4, Y: main.Min.Y + 6})
+	require.Equal(t, selected, selection(), "moving the bare pointer over the chat leaves the selection alone")
+}
+
 // newEchoTerminalUI returns a chat UI with a focused user terminal whose
 // child asks for mouse reports and lets the tty echo whatever reaches it.
 func newEchoTerminalUI(t *testing.T) (*UI, *shell.InteractiveSession) {
@@ -1070,4 +1101,54 @@ func TestTerminalForwardsPointerToChild(t *testing.T) {
 	})
 	requireScreenCount(t, session, "[<65;", 5, "vertical samples stay vertical")
 	requireScreenCount(t, session, "[<67;", 1, "horizontal samples stay horizontal")
+}
+
+func TestFullscreenTerminalTakesWheelOverInlineEditor(t *testing.T) {
+	u, session := newEchoTerminalUI(t)
+	u.activeInline = dialog.NewQuestionForm(u.com.Styles, question.Request{Questions: []question.Question{{
+		ID: "answer", Type: question.TypeFreeText, Text: "Answer",
+		Description: strings.Repeat("Question context.  \n", 40),
+	}}})
+	u.header = newHeader(u.com)
+	u.setTerminalFullscreen(true)
+	u.updateLayoutAndSize()
+	u.drawTerminal(uv.NewScreenBuffer(u.width, u.height))
+	at := u.layout.editor.Min.Add(image.Pt(1, 1))
+	require.True(t, at.In(u.layout.editor), "the inline form must have an editor area")
+
+	_, _ = u.Update(common.CoalescedWheelMsg{
+		Mouse:  tea.Mouse{X: at.X, Y: at.Y, Button: tea.MouseWheelDown},
+		DeltaY: 1,
+	})
+	requireScreenCount(t, session, "[<65;", 1, "the wheel reaches the terminal over the hidden form")
+}
+
+func TestShortWindowTerminalTakesPointerOverHiddenViews(t *testing.T) {
+	u, session := newEchoTerminalUI(t)
+	u.activeInline = dialog.NewQuestionForm(u.com.Styles, question.Request{Questions: []question.Question{{
+		ID: "answer", Type: question.TypeFreeText, Text: "Answer",
+	}}})
+	u.header = newHeader(u.com)
+	u.height = 16
+	u.updateLayoutAndSize()
+	require.False(t, u.activeTerminal.fullscreen)
+	require.True(t, u.layout.terminal.Empty(), "the window must be too short to dock the terminal")
+	u.drawTerminal(uv.NewScreenBuffer(u.width, u.height))
+
+	hidden := []struct {
+		name string
+		area image.Rectangle
+	}{{"chat", u.layout.main}, {"form", u.layout.editor}}
+	for i, view := range hidden {
+		at := view.area.Min.Add(image.Pt(1, 1))
+		require.True(t, at.In(view.area), "the %s must have an area", view.name)
+
+		_, _ = u.Update(tea.MouseClickMsg{X: at.X, Y: at.Y, Button: tea.MouseLeft})
+		requireScreenCount(t, session, "[<0;", i+1, "a click over the hidden "+view.name+" reaches the terminal")
+		_, _ = u.Update(common.CoalescedWheelMsg{
+			Mouse:  tea.Mouse{X: at.X, Y: at.Y, Button: tea.MouseWheelDown},
+			DeltaY: 1,
+		})
+		requireScreenCount(t, session, "[<65;", i+1, "the wheel over the hidden "+view.name+" reaches the terminal")
+	}
 }

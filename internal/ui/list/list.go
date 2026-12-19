@@ -490,11 +490,9 @@ func (l *List) ScrollBy(lines int) {
 		// Scroll down
 		l.offsetLine += lines
 		currentHeight := l.itemHeight(l.offsetIdx)
-		for l.offsetLine >= currentHeight {
-			l.offsetLine -= currentHeight
-			if l.gap > 0 {
-				l.offsetLine = max(0, l.offsetLine-l.gap)
-			}
+		gap := max(l.gap, 0)
+		for l.offsetLine >= currentHeight+gap {
+			l.offsetLine -= currentHeight + gap
 
 			// Move to next item
 			l.offsetIdx++
@@ -706,7 +704,7 @@ func (l *List) PrependItems(items ...Item) {
 func (l *List) SetItems(items ...Item) {
 	l.items = items
 	l.selectedIdx = min(l.selectedIdx, len(l.items)-1)
-	l.offsetIdx = min(l.offsetIdx, len(l.items)-1)
+	l.offsetIdx = max(0, min(l.offsetIdx, len(l.items)-1))
 	l.offsetLine = 0
 	l.retainCacheFor(items)
 	l.totalHeightValid = false

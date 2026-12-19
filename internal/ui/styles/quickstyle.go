@@ -1255,6 +1255,7 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Dialog.Help.FullSeparator = base.Foreground(o.separator)
 	s.Dialog.NormalItem = base.Padding(0, 1).Foreground(o.fgBase)
 	s.Dialog.SelectedItem = base.Padding(0, 1).Background(o.primary).Foreground(o.onPrimary)
+	s.Dialog.NeutralItem = s.Dialog.NormalItem.Background(o.bgLessVisible)
 	s.Dialog.InputPrompt = base.Margin(1, 1)
 	s.Dialog.PromptMessage = base.Foreground(o.fgSubtle).Padding(0, 1)
 	s.Dialog.PromptKey = base.Foreground(o.fgSubtle).Padding(0, 1)

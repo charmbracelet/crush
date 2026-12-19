@@ -763,6 +763,62 @@ func TestDetailsHintAndPanelTakeThePointer(t *testing.T) {
 	require.Equal(t, offset, u.chat.list.Offset(), "nor does a drag from the click that closed it")
 }
 
+// In a short window the details panel covers an inline form, which neither
+// lights nor scrolls under the pointer there.
+func TestDetailsPanelCoversInlineForms(t *testing.T) {
+	t.Parallel()
+	u := newFrameTestUI(t)
+	u.com.Config().Options = &config.Options{}
+	u.session = &session.Session{ID: "details"}
+	u.header = newHeader(u.com)
+	u.width, u.height = 100, 18
+	u.updateLayoutAndSize()
+	u.chat.SetMessages(frameTestItems("message")...)
+	require.True(t, u.isCompact)
+	u.Update(tea.KeyPressMsg{Code: 'd', Mod: tea.ModCtrl})
+	require.Contains(t, ansi.Strip(u.View().Content), "Modified Files", "the panel must open")
+
+	buttons := dialog.NewQuestionForm(u.com.Styles, question.Request{Questions: []question.Question{{
+		ID: "proceed", Type: question.TypeYesNo, Text: "Proceed?",
+	}}})
+	u.activeInline = buttons
+	drawButtons := func() string {
+		scr := uv.NewScreenBuffer(u.width, u.height)
+		buttons.Draw(scr, u.layout.editor)
+		return scr.Render()
+	}
+	unlit := drawButtons()
+	yes := findPainted(t, unlit, "Yes")
+	require.True(t, yes.In(u.detailsPanel), "the panel must cover the buttons")
+	u.Update(tea.MouseMotionMsg{X: yes.X, Y: yes.Y})
+	require.Equal(t, unlit, drawButtons(), "a button beneath the panel stays unlit")
+	u.detailsOpen = false
+	u.Update(tea.MouseMotionMsg{X: yes.X, Y: yes.Y})
+	require.NotEqual(t, unlit, drawButtons(), "the button lights once the panel is gone")
+	u.detailsOpen = true
+
+	form := dialog.NewQuestionForm(u.com.Styles, question.Request{Questions: []question.Question{{
+		ID: "answer", Type: question.TypeFreeText, Text: "Answer",
+		Description: strings.Repeat("Question context.  \n", 40),
+	}}})
+	u.activeInline = form
+	drawForm := func() string {
+		scr := uv.NewScreenBuffer(u.width, u.height)
+		form.Draw(scr, u.layout.editor)
+		return scr.Render()
+	}
+	top := u.layout.editor.Min
+	require.True(t, top.In(u.detailsPanel), "the panel must cover the form's top")
+	before := drawForm()
+	u.Update(common.CoalescedWheelMsg{Mouse: tea.Mouse{X: top.X, Y: top.Y}, DeltaY: 6})
+	require.Equal(t, before, drawForm(), "the wheel leaves the form beneath the panel")
+
+	below := image.Pt(top.X, u.detailsPanel.Max.Y)
+	require.True(t, below.In(u.layout.editor), "the form must show below the panel")
+	u.Update(common.CoalescedWheelMsg{Mouse: tea.Mouse{X: below.X, Y: below.Y}, DeltaY: 6})
+	require.NotEqual(t, before, drawForm(), "the wheel scrolls the form below the panel")
+}
+
 // Only a selection drag begun on the chat scrolls it at its edges. A press
 // held on a control above or below the chat scrolls nothing, wherever the
 // pointer goes.

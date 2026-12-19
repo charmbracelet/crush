@@ -51,12 +51,14 @@ func (m tracingModel) Stream(ctx context.Context, call fantasy.Call) (fantasy.St
 		var usage fantasy.Usage
 		var streamErr error
 		var responseID string
+		var finishMeta fantasy.ProviderMetadata
 		inner(func(part fantasy.StreamPart) bool {
 			switch part.Type {
 			case fantasy.StreamPartTypeTextDelta:
 				text.WriteString(part.Delta)
 			case fantasy.StreamPartTypeFinish:
 				usage = part.Usage
+				finishMeta = part.ProviderMetadata
 			case fantasy.StreamPartTypeError:
 				streamErr = part.Error
 			}
@@ -66,6 +68,12 @@ func (m tracingModel) Stream(ctx context.Context, call fantasy.Call) (fantasy.St
 			}
 			return yield(part)
 		})
+		// The metadata the finish part carries wins: the stream usage
+		// function records the completion id there on every chat completions
+		// response.
+		if id := responseIDFromMetadata(finishMeta); id != "" {
+			responseID = id
+		}
 		step.SetResponseID(responseID)
 		step.SetUsage(tracing.Usage{
 			InputTokens:         usage.InputTokens,

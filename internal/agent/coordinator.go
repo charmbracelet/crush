@@ -1651,6 +1651,14 @@ func (c *coordinator) buildOpenaiCompatProvider(baseURL, apiKey string, headers 
 			),
 		)
 	}
+
+	// Record the provider's response id on the stream's metadata, so the
+	// traced step carries gen_ai.response.id and a gateway's spend record
+	// for the call can be matched to it.
+	opts = append(opts, openaicompat.WithLanguageModelOptions(
+		openai.WithLanguageModelStreamUsageFunc(responseIDStreamFunc),
+	))
+
 	if httpClient == nil && c.cfg.Config().Options.Debug {
 		httpClient = log.NewHTTPClient()
 	}

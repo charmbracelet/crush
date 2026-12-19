@@ -2,10 +2,12 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 
 	"charm.land/fantasy"
+	"github.com/charmbracelet/openai-go"
 	"github.com/stretchr/testify/require"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	oteltest "go.opentelemetry.io/otel/sdk/trace/tracetest"
@@ -139,6 +141,8 @@ func TestTracingModelCapturesStep(t *testing.T) {
 		{Type: fantasy.StreamPartTypeTextDelta, Delta: ", world"},
 		{Type: fantasy.StreamPartTypeFinish, Usage: fantasy.Usage{
 			InputTokens: 12, OutputTokens: 3, TotalTokens: 15, CacheReadTokens: 7,
+		}, ProviderMetadata: fantasy.ProviderMetadata{
+			responseIDMetadataKey: &responseIDMeta{ResponseID: "chatcmpl-test"},
 		}},
 	}}
 
@@ -159,10 +163,43 @@ func TestTracingModelCapturesStep(t *testing.T) {
 	require.Equal(t, "claude-test", spanAttr(t, span, "gen_ai.request.model"))
 	require.Equal(t, "Hello, world", spanAttr(t, span, "output.value"))
 	require.Equal(t, "12", spanAttr(t, span, "gen_ai.usage.input_tokens"))
+	require.Equal(t, "chatcmpl-test", spanAttr(t, span, "gen_ai.response.id"),
+		"the provider response id from the finish part's metadata")
 	require.Equal(t, "3", spanAttr(t, span, "gen_ai.usage.output_tokens"))
 	require.Equal(t, "15", spanAttr(t, span, "gen_ai.usage.total_tokens"))
 	require.Equal(t, "7", spanAttr(t, span, "gen_ai.usage.cache_read_input_tokens"))
 	require.Equal(t, "Ok", span.Status().Code.String(), "a successful call is an ok span")
+}
+
+// The stream usage function records the completion id every chunk carries,
+// and the metadata round-trips through JSON like provider metadata does.
+func TestResponseIDStreamFunc(t *testing.T) {
+	t.Parallel()
+
+	chunk := openai.ChatCompletionChunk{
+		ID: "chatcmpl-abc",
+		Usage: openai.CompletionUsage{
+			PromptTokens:     14,
+			CompletionTokens: 5,
+			TotalTokens:      19,
+		},
+	}
+	usage, metadata := responseIDStreamFunc(chunk, nil, nil)
+	require.EqualValues(t, 14, usage.InputTokens, "usage passes through")
+	require.EqualValues(t, 19, usage.TotalTokens)
+	require.Equal(t, "chatcmpl-abc", responseIDFromMetadata(metadata))
+
+	data, err := json.Marshal(metadata)
+	require.NoError(t, err)
+	var raw map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(data, &raw))
+	back, err := fantasy.UnmarshalProviderMetadata(raw)
+	require.NoError(t, err)
+	require.Equal(t, "chatcmpl-abc", responseIDFromMetadata(back))
+
+	// A chunk without an id records nothing.
+	_, metadata = responseIDStreamFunc(openai.ChatCompletionChunk{}, nil, nil)
+	require.Empty(t, responseIDFromMetadata(metadata))
 }
 
 func TestTracingModelError(t *testing.T) {

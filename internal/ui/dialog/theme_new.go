@@ -7,6 +7,7 @@ import (
 	"charm.land/bubbles/v2/key"
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/styles"
 	uv "github.com/charmbracelet/ultraviolet"
@@ -21,11 +22,12 @@ const (
 
 // ThemeNew prompts for a name and base when creating a new theme.
 type ThemeNew struct {
-	com   *common.Common
-	help  help.Model
-	input textinput.Model
-	base  string
-	err   string
+	com     *common.Common
+	help    help.Model
+	input   textinput.Model
+	base    string
+	err     string
+	buttons dialogActionButtons
 
 	keyMap struct {
 		Confirm key.Binding
@@ -68,6 +70,12 @@ func (d *ThemeNew) ID() string {
 }
 
 func (d *ThemeNew) HandleMsg(msg tea.Msg) Action {
+	if press, handled := d.buttons.handle(msg); handled {
+		if press == nil {
+			return nil
+		}
+		msg = *press
+	}
 	switch msg := msg.(type) {
 	case tea.KeyPressMsg:
 		switch {
@@ -111,13 +119,20 @@ func (d *ThemeNew) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		errStyle := t.Dialog.TitleError.Margin(0, 1).MarginBottom(1)
 		rc.AddPart(errStyle.Width(innerWidth).Render(d.err))
 	}
-	rc.Help = renderDialogHelp(t, &d.help, d, innerWidth)
+	whole := func(help string) int {
+		rc.Help = help
+		return lipgloss.Height(rc.Render())
+	}
+	rc.Help = d.buttons.footer(t, max(0, innerWidth), area.Dy(), whole, &d.help, d, submitCancelButtons("Create", true)...)
 
 	view := rc.Render()
 	cur := d.Cursor()
-	DrawCenterCursor(scr, area, view, cur)
+	d.buttons.place(t, DrawCenterCursor(scr, area, view, cur), view, false)
 	return cur
 }
+
+// Hover implements [HoverDialog]: the button under the pointer lights up.
+func (d *ThemeNew) Hover(x, y int) bool { return d.buttons.hover(x, y) }
 
 func (d *ThemeNew) ShortHelp() []key.Binding {
 	return []key.Binding{d.keyMap.Confirm, d.keyMap.Close}

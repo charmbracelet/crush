@@ -2,6 +2,7 @@ package dialog
 
 import (
 	"image"
+	"math"
 	"slices"
 	"strings"
 
@@ -26,10 +27,15 @@ type authBase struct {
 	spinner spinner.Model
 	help    help.Model
 	link    authLink
+	buttons dialogActionButtons
 }
 
-// Hover implements [HoverDialog]: the link lights up under the pointer.
-func (b *authBase) Hover(x, y int) bool { return b.link.hover(x, y) }
+// Hover implements [HoverDialog]: the link or the button under the pointer
+// lights up.
+func (b *authBase) Hover(x, y int) bool {
+	link := b.link.hover(x, y)
+	return b.buttons.hover(x, y) || link
+}
 
 // newAuthBase sets up the shared sign-in state with its spinner drawn in
 // spinnerStyle.
@@ -88,6 +94,15 @@ func authFrame(t *styles.Styles, width, height int, title string, parts []authPa
 	}
 	rc.AddPart(body)
 	return rc.Render(), cur
+}
+
+// authWholeHeight returns how tall authFrame draws a dialog with a given
+// help when nothing has to give way.
+func authWholeHeight(t *styles.Styles, width int, title string, parts []authPart, onboarding bool) func(help string) int {
+	return func(help string) int {
+		view, _ := authFrame(t, width, math.MaxInt32, title, parts, help, onboarding)
+		return lipgloss.Height(view)
+	}
 }
 
 // authPartKind says how a sign-in body part gives way on a short screen.

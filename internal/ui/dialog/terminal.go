@@ -367,11 +367,16 @@ func (t *TerminalPanel) paintEmulator(scr uv.Screen) {
 	// Top-left aligned: programs draw from the top-left corner, so the
 	// first rows and columns of the logical screen fill the panel. Rows
 	// beyond the logical screen height paint as blanks.
-	for y := range area.Dy() {
-		for x := range area.Dx() {
-			cell := t.panelCell(emu, fg, bg, x, y)
-			scr.SetCell(area.Min.X+x, area.Min.Y+y, cell)
+	cols, rows := area.Dx(), area.Dy()
+	cells := make([]*uv.Cell, 0, cols*rows)
+	for y := range rows {
+		for x := range cols {
+			cells = append(cells, t.panelCell(emu, fg, bg, x, y))
 		}
+	}
+	linkifyCells(cells, cols, emu.Width() == cols)
+	for i, c := range cells {
+		scr.SetCell(area.Min.X+i%cols, area.Min.Y+i/cols, c)
 	}
 }
 

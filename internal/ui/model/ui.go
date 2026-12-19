@@ -1268,7 +1268,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// Terminals report no pointer leaving their window, but focus going
 		// elsewhere mostly means it did: put out what it lit.
 		m.putOutHover()
-		m.letGoOfButtons()
+		m.letGo()
 	case dialog.CollapseInlineMsg:
 		m.focusActiveInline(uiFocusMain)
 	case pubsub.Event[notify.Notification]:
@@ -2937,25 +2937,26 @@ func (m *UI) coveredGesture(msg tea.Msg) bool {
 // out what the pointer lit there, because the dialog now receives the
 // pointer. It reports whether that changed what is drawn beneath.
 func (m *UI) releasePointerBeneathDialog() bool {
-	changed := m.chat.mouseDown || m.textareaMouseSelecting
+	dragged := m.letGo()
+	beneath, _ := m.hover(-1, -1)
+	return dragged || beneath
+}
+
+// letGo ends the selection drags and button presses held beneath the
+// dialogs, as a release over none of them does. Their release may never
+// come, as when it goes to another window or a dialog, and later motion
+// must not extend a drag, nor a later release act on a press, that it
+// didn't end. It reports whether it ended a drag, which changes what is
+// drawn.
+func (m *UI) letGo() bool {
+	dragged := m.chat.mouseDown || m.textareaMouseSelecting
 	if m.chat.mouseDown {
 		m.chat.ClearMouse()
 	}
-	beneath, _ := m.hover(-1, -1)
-	changed = beneath || changed
 	if m.textareaMouseSelecting {
 		m.textareaMouseSelecting = false
 		m.textarea.EndSelection()
 	}
-	m.letGoOfButtons()
-	return changed
-}
-
-// letGoOfButtons ends the presses held on buttons beneath the dialogs, as a
-// release over none of them does. Their release may never come, as when it
-// goes to another window or a dialog, and a later release must not act on
-// a press it didn't end.
-func (m *UI) letGoOfButtons() {
 	m.chromePress.Release(tea.MouseLeft, -1)
 	m.onboarding.pressed.Release(tea.MouseLeft, -1)
 	m.releaseCompletions(tea.MouseLeft, -1, -1)
@@ -2963,6 +2964,7 @@ func (m *UI) letGoOfButtons() {
 	if clickable, ok := m.activeInline.(dialog.MouseClickableEditor); ok {
 		clickable.HandleButtonRelease(-1, -1)
 	}
+	return dragged
 }
 
 // hover lights what is under the pointer moving to x, y with no button

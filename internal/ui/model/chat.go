@@ -155,6 +155,8 @@ func NewChat(com *common.Common, scrollbarMode string) *Chat {
 		com:           com,
 		idInxMap:      make(map[string]int),
 		scrollbarMode: scrollbarMode,
+		// The layout keeps a blank column right of the chat.
+		bar: common.ScrollBar{GripsRight: true},
 	}
 	l := list.NewList()
 	l.SetGap(1)
@@ -256,6 +258,7 @@ func (m *Chat) Draw(scr uv.Screen, area uv.Rectangle) {
 				Max: image.Point{X: area.Max.X, Y: area.Max.Y},
 			}
 			uv.NewStyledString(scrollbar).Draw(scr, scrollbarArea)
+			m.bar.PaintGrip(scr, m.com.Styles, scrollbarArea.Min)
 		}
 	}
 }
@@ -697,9 +700,15 @@ func (m *Chat) HideScrollbar(seq int) {
 }
 
 // onScrollbar reports whether x, y, relative to the chat, is on the
-// scrollbar of content that overflows.
+// scrollbar of content that overflows, its grip included.
 func (m *Chat) onScrollbar(x, y int) bool {
-	return m.scrollbarCols() > 0 && x == m.list.Width() && y >= 0 && y < m.list.Height()-1 &&
+	return m.hasScrollbar(y) && m.bar.Reaches(x-m.list.Width(), y)
+}
+
+// hasScrollbar reports whether the chat's content overflows, so it has a
+// scrollbar, and row y is beside it.
+func (m *Chat) hasScrollbar(y int) bool {
+	return m.scrollbarCols() > 0 && y >= 0 && y < m.list.Height()-1 &&
 		!m.warmer.warming && m.list.Overflows(m.list.Height())
 }
 
@@ -716,7 +725,7 @@ func (m *Chat) Hover(x, y int) bool {
 // Nothing lights while a button is down or text is selected, so hover never
 // hides the selection.
 func (m *Chat) litAt(p image.Point) chatLit {
-	if p.X < 0 || p.X >= m.list.Width() || m.mouseDown || m.HasHighlight() {
+	if p.X < 0 || p.X >= m.list.Width() || m.mouseDown || m.HasHighlight() || m.onScrollbar(p.X, p.Y) {
 		return chatLit{item: -1}
 	}
 	idx, itemY := m.list.ItemIndexAtPosition(p.X, p.Y)

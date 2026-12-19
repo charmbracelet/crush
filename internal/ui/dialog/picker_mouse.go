@@ -173,10 +173,12 @@ func (p *pickerPointer) isOff() bool {
 	return p.off != nil && p.off()
 }
 
-// onBar reports whether the pointer is on the scrollbar of l.
+// onBar reports whether the pointer is on the scrollbar of l, its grip
+// included.
 func (p *pickerPointer) onBar(l pointerList) bool {
-	return !p.isOff() && l.TotalHeight() > l.Height() && p.x == p.rows.Min.X+l.Width() &&
-		p.y >= p.rows.Min.Y && p.y < p.rows.Max.Y
+	return !p.isOff() && p.y >= p.rows.Min.Y && p.y < p.rows.Max.Y &&
+		p.bar.Reaches(p.x-(p.rows.Min.X+l.Width()), p.y-p.rows.Min.Y) &&
+		l.TotalHeight() > l.Height()
 }
 
 // itemAt returns the index of the row of l under the pointer that a click
@@ -199,10 +201,10 @@ func (p *pickerPointer) itemAt(l pointerList) int {
 
 // litRow returns the row of l to draw lit, counted from 1, or 0: the row
 // under the pointer, unless it holds a text input being edited, a button
-// is held or the thumb is dragged.
+// is held, the thumb is dragged or the pointer is on its grip.
 func (p *pickerPointer) litRow(l pointerList) int {
 	idx := p.itemAt(l)
-	if idx < 0 || !p.shown || p.bar.Dragging() || p.input != nil && p.input(idx) {
+	if idx < 0 || !p.shown || p.bar.Dragging() || p.input != nil && p.input(idx) || p.onBar(l) {
 		return 0
 	}
 	return p.y - p.rows.Min.Y + 1
@@ -211,8 +213,16 @@ func (p *pickerPointer) litRow(l pointerList) int {
 // paint lights the row of l under the pointer on scr, where the picker is
 // already drawn, every line of it, and records which row it lit. The row
 // a held press began on shows pressed while the pointer is still on it,
-// unless it holds a text input being edited.
+// unless it holds a text input being edited. A lit scrollbar thumb widens
+// into its grip.
 func (p *pickerPointer) paint(scr uv.Screen, t *styles.Styles, l pointerList) {
+	p.paintRow(scr, t, l)
+	p.bar.PaintGrip(scr, t, image.Pt(p.rows.Min.X+l.Width(), p.rows.Min.Y))
+}
+
+// paintRow lights the row of l under the pointer, or the one pressed, for
+// paint.
+func (p *pickerPointer) paintRow(scr uv.Screen, t *styles.Styles, l pointerList) {
 	p.lit = p.litRow(l)
 	idx := p.itemAt(l)
 	pressed := idx >= 0 && idx == p.pressed.Lit() && (p.input == nil || !p.input(idx))
@@ -353,8 +363,18 @@ type viewBar struct {
 	view image.Rectangle
 }
 
-// on reports whether x, y is on the bar.
-func (b *viewBar) on(x, y int) bool { return image.Pt(x, y).In(b.area) }
+// on reports whether x, y is on the bar, its grip included.
+func (b *viewBar) on(x, y int) bool {
+	return !b.area.Empty() && y >= b.area.Min.Y && y < b.area.Max.Y &&
+		b.Reaches(x-b.area.Min.X, y-b.area.Min.Y)
+}
+
+// paintGrip widens the bar's lit thumb on scr into its grip.
+func (b *viewBar) paintGrip(scr uv.Screen, t *styles.Styles) {
+	if !b.area.Empty() {
+		b.PaintGrip(scr, t, b.area.Min)
+	}
+}
 
 // wheelOver reports whether a wheel turned at x, y scrolls the view: it
 // does over the view and over its bar.

@@ -273,6 +273,7 @@ func (d *FreeText) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 			x := area.Max.X - 1
 			d.scrollbar.area = image.Rect(x, area.Min.Y, x+1, area.Min.Y+viewport)
 			uv.NewStyledString(sb).Draw(scr, d.scrollbar.area)
+			d.scrollbar.paintGrip(scr, d.Styles)
 		}
 	}
 

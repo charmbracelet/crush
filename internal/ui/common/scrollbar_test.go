@@ -1,6 +1,7 @@
 package common
 
 import (
+	"image"
 	"image/color"
 	"strings"
 	"testing"
@@ -115,4 +116,57 @@ func TestScrollBarView(t *testing.T) {
 	require.NotEqual(t, color.RGBAModel.Convert(s.Dialog.ScrollbarThumb.GetForeground()), dragged.Style.Fg, "nor in the accent")
 	b.Release(tea.MouseLeft, false)
 	require.Equal(t, track(4)+"┃┃"+track(14), column(&b), "let go off the bar")
+}
+
+// TestScrollBarGrip checks that a lit thumb widens into a grip one column
+// to its left, and to its right when the bar asks for it, drawn in the
+// thumb's colour over what is there, and that the pointer reaches the bar
+// on its grip and nowhere else beside it.
+func TestScrollBarGrip(t *testing.T) {
+	t.Parallel()
+	s := styles.CharmtonePantera()
+	// A bar 20 rows tall showing 200 rows from row 40 draws its thumb on
+	// rows 4 and 5, as TestScrollBarView shows.
+	thumb := func(y int) bool { return y == 4 || y == 5 }
+	bg := color.RGBA{R: 0x12, G: 0x34, B: 0x56, A: 0xff}
+	rgba := func(c color.Color) color.Color { return color.RGBAModel.Convert(c) }
+	for _, right := range []bool{false, true} {
+		for _, state := range []string{"unlit", "hovered", "dragged"} {
+			b := ScrollBar{GripsRight: right}
+			switch state {
+			case "hovered":
+				b.Hover(true)
+			case "dragged":
+				b.Press(4, 40, 200, 20)
+			}
+			lit := state != "unlit"
+			scr := uv.NewScreenBuffer(5, 20)
+			for y := range 20 {
+				for x := range 5 {
+					scr.SetCell(x, y, &uv.Cell{Content: " ", Width: 1, Style: uv.Style{Bg: bg}})
+				}
+			}
+			uv.NewStyledString(b.View(&s, 20, 200, 40)).Draw(scr, image.Rect(2, 0, 3, 20))
+			b.PaintGrip(scr, &s, image.Pt(2, 0))
+			for y := range 20 {
+				for dx := -2; dx <= 2; dx++ {
+					want := dx == 0 || lit && thumb(y) && (dx == -1 || dx == 1 && right)
+					require.Equal(t, want, b.Reaches(dx, y), "grips right %v, %s, %d columns right, row %d", right, state, dx, y)
+				}
+				gripped := lit && thumb(y)
+				for x, glyph := range map[int]string{1: styles.ScrollbarGripLeft, 3: styles.ScrollbarGripRight} {
+					cell := scr.CellAt(x, y)
+					if !gripped || x == 3 && !right {
+						require.Equal(t, " ", cell.Content, "grips right %v, %s, column %d, row %d", right, state, x, y)
+						continue
+					}
+					require.Equal(t, glyph, cell.Content, "grips right %v, %s, column %d, row %d", right, state, x, y)
+					require.Equal(t, rgba(scr.CellAt(2, y).Style.Fg), rgba(cell.Style.Fg), "the grip takes the thumb's colour")
+					require.Equal(t, bg, cell.Style.Bg, "over what was drawn there")
+				}
+				require.Equal(t, " ", scr.CellAt(0, y).Content)
+				require.Equal(t, " ", scr.CellAt(4, y).Content)
+			}
+		}
+	}
 }

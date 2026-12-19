@@ -1908,10 +1908,12 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// Adjust for chat area position
 			x -= m.layout.main.Min.X
 			y -= m.layout.main.Min.Y
+			// The scrollbar's grip reaches into the blank column right of
+			// the chat.
+			if left && m.chat.PressScrollbar(x, y) {
+				break
+			}
 			if image.Pt(msg.X, msg.Y).In(m.layout.main) {
-				if left && m.chat.PressScrollbar(x, y) {
-					break
-				}
 				if handled, cmd := m.chat.HandleMouseDown(x, y); handled {
 					m.lastClickTime = time.Now()
 					if cmd != nil {
@@ -5068,10 +5070,14 @@ func (m *UI) drawBackdrop(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	// Draw completions popup if open
 	if rect, ok := m.completionsRect(); ok {
 		uv.NewStyledString(m.completions.Render()).Draw(scr, rect)
-		if bar := m.completions.Scrollbar(m.com.Styles); bar != "" {
+		bar := m.completions.Scrollbar(m.com.Styles)
+		if bar != "" {
 			uv.NewStyledString(bar).Draw(scr, image.Rect(rect.Max.X-1, rect.Min.Y, rect.Max.X, rect.Max.Y))
 		}
 		common.PaintPointer(scr, m.com.Styles, m.completions.HoverRect().Add(rect.Min), m.completions.PressRect().Add(rect.Min))
+		if bar != "" {
+			m.completions.PaintGrip(scr, m.com.Styles, image.Pt(rect.Max.X-1, rect.Min.Y))
+		}
 	}
 
 	// Debugging rendering (visually see when the tui rerenders)

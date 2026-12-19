@@ -513,6 +513,7 @@ func (p *Permissions) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		p.bar.view = image.Rect(x, y, x+viewportWidth, y+availableHeight).Intersect(box)
 		if needsScrollbar && p.viewport.TotalLineCount() > availableHeight {
 			p.bar.area = image.Rect(x+viewportWidth, y, x+viewportWidth+1, y+availableHeight).Intersect(box)
+			p.bar.paintGrip(scr, t)
 		}
 		y += lipgloss.Height(content)
 		if chrome.gapBelow {

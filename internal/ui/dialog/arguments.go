@@ -488,6 +488,7 @@ func (a *Arguments) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	if a.viewport.TotalLineCount() > viewportHeight {
 		a.bar.area = image.Rect(x+width, y, x+width+1, y+viewportHeight).Intersect(box)
 	}
+	a.bar.paintGrip(scr, s)
 	return cur
 }
 

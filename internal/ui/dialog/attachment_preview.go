@@ -195,6 +195,7 @@ func (p *AttachmentPreview) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		p.bar.area = image.Rect(x, bodyBottom-barRows, x+1, bodyBottom).Intersect(p.bounds)
 	}
 	DrawCenter(scr, area, view)
+	p.bar.paintGrip(scr, t)
 	return nil
 }
 

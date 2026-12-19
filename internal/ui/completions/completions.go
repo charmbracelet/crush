@@ -17,6 +17,7 @@ import (
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/list"
 	"github.com/charmbracelet/crush/internal/ui/styles"
+	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/charmbracelet/x/exp/ordered"
 	"github.com/sahilm/fuzzy"
@@ -536,9 +537,10 @@ func (c *Completions) Release(button tea.MouseButton, x, y int) (tea.Msg, bool) 
 // stays with the keys. It reports whether that changed how the popup is
 // drawn.
 func (c *Completions) Hover(x, y int) bool {
-	changed := c.bar.Hover(c.onBar(x, y))
+	onBar := c.onBar(x, y)
+	changed := c.bar.Hover(onBar)
 	row := -1
-	if c.itemAt(x, y) >= 0 {
+	if !onBar && c.itemAt(x, y) >= 0 {
 		row = y
 	}
 	if row != c.hoverRow {
@@ -603,9 +605,16 @@ func (c *Completions) scrollTo(top int) {
 	c.list.ScrollToIndex(len(c.filtered) - c.height - top)
 }
 
-// onBar reports whether x, y of the popup is on its scrollbar.
+// onBar reports whether x, y of the popup is on its scrollbar, its grip
+// included.
 func (c *Completions) onBar(x, y int) bool {
-	return c.open && c.scrolls() && x == c.width && y >= 0 && y < c.height
+	return c.open && c.scrolls() && y >= 0 && y < c.height && c.bar.Reaches(x-c.width, y)
+}
+
+// PaintGrip widens the popup's lit scrollbar thumb, drawn with its top row
+// at at on scr, into its grip.
+func (c *Completions) PaintGrip(scr uv.Screen, s *styles.Styles, at image.Point) {
+	c.bar.PaintGrip(scr, s, at)
 }
 
 // itemAt returns the index of the item at x, y of the popup, or -1.

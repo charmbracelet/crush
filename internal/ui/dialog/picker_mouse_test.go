@@ -243,8 +243,11 @@ func TestPickerScrollbarDrags(t *testing.T) {
 	require.True(t, d.Hover(barX, rows.Min.Y), "the bar lights up under the pointer")
 	d.Draw(scr, area)
 	require.Equal(t, styles.ScrollbarLit, scr.CellAt(barX, rows.Min.Y).Content)
+	require.Equal(t, styles.ScrollbarGripLeft, scr.CellAt(barX-1, rows.Min.Y).Content, "the lit thumb widens into a grip")
+	require.False(t, d.Hover(barX-1, rows.Min.Y), "the grip keeps the bar lit and lights no row")
 
-	require.Nil(t, d.HandleMsg(click(barX, rows.Min.Y, tea.MouseLeft)))
+	require.Nil(t, d.HandleMsg(click(barX-1, rows.Min.Y, tea.MouseLeft)))
+	require.True(t, d.pointer.bar.Dragging(), "a press on the grip grabs the thumb")
 	require.Zero(t, d.list.Offset(), "grabbing the thumb does not move it")
 	d.HandleMsg(tea.MouseMotionMsg{X: barX + 9, Y: rows.Max.Y - 1, Button: tea.MouseLeft})
 	require.Equal(t, maxTop, d.list.Offset(), "dragging the thumb down the track, even off the bar, scrolls")

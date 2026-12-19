@@ -1,11 +1,13 @@
 package common
 
 import (
+	"image"
 	"image/color"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/crush/internal/ui/styles"
+	uv "github.com/charmbracelet/ultraviolet"
 )
 
 // ScrollThumb is the row and the size of the thumb of a scrollbar height
@@ -32,15 +34,22 @@ func ScrollThumb(top, total, height int) (pos, size int) {
 }
 
 // ScrollBar is a vertical scrollbar and the pointer on it. The thumb lights
-// up while the pointer is over the bar; a press on the thumb grabs it, one
-// on the track brings the thumb's middle there, and a drag moves the view
-// as much as the thumb. Rows are counted from the top of the bar; the tops
-// it gives are the first row of the content shown, between 0 and
-// total-height.
+// up while the pointer is over the bar, and widens into a grip one column
+// to its left, and to its right when GripsRight is set, so it reads as a
+// handle and the pointer can stray off it without losing it. A press on
+// the thumb grabs it, one on the track brings the thumb's middle there,
+// and a drag moves the view as much as the thumb. Rows are counted from
+// the top of the bar; the tops it gives are the first row of the content
+// shown, between 0 and total-height.
 type ScrollBar struct {
+	// GripsRight is whether the grip also widens into the column right of
+	// the bar, which must be blank, as beside the chat. Elsewhere a frame
+	// or the screen's edge sits there.
+	GripsRight bool
+
 	hover, drag        bool
 	top, total, height int
-	pos, size          int
+	pos, size          int // The thumb, as last drawn or pressed.
 	grab               int // The row of the thumb the drag holds it by.
 	from, fromY        int // The view's top, and the pointer's row, as the drag began.
 }
@@ -58,12 +67,14 @@ func (b *ScrollBar) View(s *styles.Styles, height, total, top int) string {
 }
 
 // ViewOn draws the bar like [ScrollBar.View], on background bg, or on none
-// when bg is nil.
+// when bg is nil. It records where it drew the thumb, for the grip.
 func (b *ScrollBar) ViewOn(s *styles.Styles, bg color.Color, height, total, top int) string {
 	if height <= 0 || total <= height {
+		b.pos, b.size = 0, 0
 		return ""
 	}
-	pos, size := ScrollThumb(top, total, height)
+	b.Place(top, total, height)
+	pos, size := b.pos, b.size
 	thumbStyle, glyph := s.Dialog.ScrollbarThumb, styles.ScrollbarThumb
 	// The pointer never takes the accent. A drag is a held press, so it
 	// lights the thumb a step past hover.
@@ -90,6 +101,49 @@ func (b *ScrollBar) ViewOn(s *styles.Styles, bg color.Color, height, total, top 
 		}
 	}
 	return sb.String()
+}
+
+// PaintGrip widens the lit thumb of the bar, drawn with its top row at at
+// on scr, into a grip: the cells beside it show the edge of a thumb, over
+// their own background, in the thumb's colour.
+func (b *ScrollBar) PaintGrip(scr uv.Screen, s *styles.Styles, at image.Point) {
+	if !b.hover && !b.drag {
+		return
+	}
+	fg := s.Dialog.ScrollbarHover.GetForeground()
+	if b.drag {
+		fg = s.Dialog.ScrollbarPress.GetForeground()
+	}
+	for y := at.Y + b.pos; y < at.Y+b.pos+b.size; y++ {
+		paintGripCell(scr, at.X-1, y, styles.ScrollbarGripLeft, fg)
+		if b.GripsRight {
+			paintGripCell(scr, at.X+1, y, styles.ScrollbarGripRight, fg)
+		}
+	}
+}
+
+// paintGripCell draws glyph in fg at x, y of scr over the background there.
+func paintGripCell(scr uv.Screen, x, y int, glyph string, fg color.Color) {
+	if !image.Pt(x, y).In(scr.Bounds()) {
+		return
+	}
+	style := uv.Style{Fg: fg}
+	if cell := scr.CellAt(x, y); cell != nil {
+		style.Bg = cell.Style.Bg
+	}
+	scr.SetCell(x, y, &uv.Cell{Content: glyph, Width: 1, Style: style})
+}
+
+// Reaches reports whether the pointer dx columns right of the bar, at row
+// y of it, is on it: anywhere in the bar's own column, and beside the
+// thumb where its grip widens it while lit. The caller checks that y is
+// within the bar.
+func (b *ScrollBar) Reaches(dx, y int) bool {
+	if dx == 0 {
+		return true
+	}
+	beside := dx == -1 || dx == 1 && b.GripsRight
+	return beside && (b.hover || b.drag) && y >= b.pos && y < b.pos+b.size
 }
 
 // Hover follows the pointer moving with no button down: the bar lights up

@@ -255,18 +255,27 @@ func (m *UI) drawSidebar(scr uv.Screen, area uv.Rectangle) {
 				Max: image.Point{X: area.Max.X, Y: area.Max.Y},
 			}
 			uv.NewStyledString(scrollbar).Draw(scr, scrollbarArea)
+			m.sidebarBar.PaintGrip(scr, m.com.Styles, scrollbarArea.Min)
 		}
 	}
 }
 
 // sidebarBarRow is the row of the sidebar's scrollbar at x, y on the
-// screen, and whether x, y is on it.
+// screen, and whether x, y is on it, its grip included.
 func (m *UI) sidebarBarRow(x, y int) (int, bool) {
+	row, dx, ok := m.sidebarBarAt(x, y)
+	return row, ok && m.sidebarBar.Reaches(dx, row)
+}
+
+// sidebarBarAt is the row of the sidebar's scrollbar at x, y on the
+// screen, how many columns right of the bar x is, and whether the sidebar
+// has a scrollbar beside row y.
+func (m *UI) sidebarBarAt(x, y int) (row, dx int, ok bool) {
 	area := m.layout.sidebar
 	top := area.Max.Y - m.sidebarContentHeight
-	on := m.state == uiChat && !m.isCompact && m.session != nil && m.sidebarScrollable &&
-		x == area.Max.X-1 && y >= top && y < area.Max.Y
-	return y - top, on
+	ok = m.state == uiChat && !m.isCompact && m.session != nil && m.sidebarScrollable &&
+		y >= top && y < area.Max.Y
+	return y - top, x - (area.Max.X - 1), ok
 }
 
 // showSidebarScrollbar reveals the sidebar's scrollbar and restarts its

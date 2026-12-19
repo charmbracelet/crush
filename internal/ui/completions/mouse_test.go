@@ -55,6 +55,19 @@ func TestScrollbarLightsAndDrags(t *testing.T) {
 	require.Equal(t, 20, c.top(), "the first item shows, at the bottom")
 	require.NotContains(t, c.Scrollbar(&s), styles.ScrollbarLit)
 
+	// The thumb is at the bottom, beside the first items.
+	require.True(t, c.Hover(bar-1, h-1))
+	require.NotEmpty(t, c.HoverRect(), "beside a thumb the pointer is not on, the item lights")
+	require.True(t, c.Hover(bar, h-1))
+	require.False(t, c.Hover(bar-1, h-1), "the lit thumb's grip keeps it lit and lights no item")
+	require.Empty(t, c.HoverRect())
+	c.Press(bar-1, h-1)
+	require.True(t, c.Drag(h-1), "a press on the grip grabs the thumb")
+	_, held := c.Release(tea.MouseLeft, bar-1, h-1)
+	require.True(t, held)
+	require.Equal(t, 20, c.top(), "grabbing the thumb does not move it")
+	require.True(t, c.Hover(-1, -1), "leaving the bar puts it out")
+
 	require.True(t, c.Hover(bar, 0))
 	require.Contains(t, c.Scrollbar(&s), styles.ScrollbarLit, "the thumb lights while the pointer is on the bar")
 	require.Equal(t, 0, c.list.Selected(), "the scrollbar selects nothing")
@@ -64,7 +77,7 @@ func TestScrollbarLightsAndDrags(t *testing.T) {
 	require.Equal(t, 29, c.itemAt(0, 0))
 	require.True(t, c.Drag(h-1))
 	require.Equal(t, 20, c.top(), "dragging the thumb to the end shows the end")
-	_, held := c.Release(tea.MouseLeft, bar, h-1)
+	_, held = c.Release(tea.MouseLeft, bar, h-1)
 	require.True(t, held)
 	require.False(t, c.Drag(0), "the release ends the drag")
 

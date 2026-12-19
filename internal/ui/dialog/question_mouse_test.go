@@ -327,17 +327,25 @@ func TestQuestionScrollbarsDrag(t *testing.T) {
 			bar, _, total := s.scrollBar()
 			at := bar.area
 			require.False(t, at.Empty(), "the question overflows")
-			thumb := 0
+			thumb := -1
 			for y := at.Min.Y; y < at.Max.Y; y++ {
 				if scr.CellAt(at.Min.X, y).Content == styles.ScrollbarThumb {
-					thumb++
+					thumb = y
 				}
 			}
 			require.Positive(t, thumb, "the bar is drawn where the pointer grabs it")
 
 			f.SetHover(at.Min.X, at.Min.Y)
 			require.True(t, bar.Hovered(), "the bar lights up under the pointer")
-			require.False(t, f.HandleMouseDown(at.Min.X-1, at.Min.Y), "a press beside the bar leaves it")
+			scr = drawScreen(f, area)
+			require.Equal(t, styles.ScrollbarGripLeft, scr.CellAt(at.Min.X-1, thumb).Content, "the lit thumb widens into a grip")
+			f.SetHover(at.Min.X-1, thumb)
+			onGrip := drawScreen(f, area)
+			require.Equal(t, scr.Render(), onGrip.Render(), "the grip keeps the bar lit and lights nothing beneath it")
+			require.False(t, f.HandleMouseDown(at.Min.X-2, thumb), "a press past the grip leaves it")
+			require.True(t, f.HandleMouseDown(at.Min.X-1, thumb), "a press on the grip grabs the thumb")
+			released, _ := f.HandleMouseRelease(at.Min.X-1, thumb)
+			require.True(t, released)
 
 			require.True(t, f.HandleMouseDown(at.Min.X, at.Max.Y-1))
 			handled, _ := f.HandleMouseRelease(at.Min.X, at.Max.Y-1)

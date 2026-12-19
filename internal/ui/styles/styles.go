@@ -77,6 +77,9 @@ const (
 	ScrollbarThumb string = "┃"
 	ScrollbarTrack string = "│"
 	ScrollbarLit   string = "█" // The thumb under the pointer, or dragged.
+	// The cells either side of a lit thumb, which widen it into a grip.
+	ScrollbarGripLeft  string = "▕"
+	ScrollbarGripRight string = "▏"
 
 	ChannelIcon string = "↳"
 

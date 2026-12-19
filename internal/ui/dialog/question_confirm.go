@@ -307,6 +307,7 @@ func (c *ConfirmComponent) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 			x := area.Max.X - 1
 			c.scrollbar.area = image.Rect(x, regionTop, x+1, regionTop+fit.region)
 			uv.NewStyledString(sb).Draw(scr, c.scrollbar.area)
+			c.scrollbar.paintGrip(scr, c.Styles)
 		}
 	}
 	if fit.footerSpace {

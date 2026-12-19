@@ -445,11 +445,15 @@ func (c *choiceList) setHover(x, y int) {
 }
 
 // paintPointer lights the visible rows of the choice under the pointer,
-// and of the one a held press began on while the pointer is still on it.
-// Blank separators stay dark, and so does a fill-in or note being edited,
-// whose own colours show the caret and any selection.
+// unless it is on the scrollbar's grip, and of the one a held press began
+// on while the pointer is still on it. Blank separators stay dark, and so
+// does a fill-in or note being edited, whose own colours show the caret
+// and any selection.
 func (c *choiceList) paintPointer(scr uv.Screen, lines []contentLine, area uv.Rectangle, contentWidth int) {
 	hovered, pressed := c.choiceAt(c.hoverX, c.hoverY), c.pressed.Lit()
+	if c.scrollbar.on(c.hoverX, c.hoverY) {
+		hovered = -1
+	}
 	if hovered < 0 && pressed < 0 {
 		return
 	}
@@ -589,6 +593,7 @@ func (c *choiceList) drawContent(scr uv.Screen, area uv.Rectangle, fillInPrefix 
 	// Build hit layers for choice rows.
 	c.buildChoiceCompositor(region, regionArea, contentWidth)
 	c.paintPointer(scr, region, regionArea, contentWidth)
+	c.scrollbar.paintGrip(scr, c.Styles)
 
 	return cur
 }

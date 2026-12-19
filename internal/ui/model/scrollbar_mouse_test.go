@@ -188,6 +188,47 @@ func TestChatScrollbar_HoverKeepsAutoHiddenBarShown(t *testing.T) {
 	require.False(t, u.chat.scrollbarVisible)
 }
 
+// TestChatScrollbar_GripTakesTheLitThumb checks that the lit thumb widens
+// into a grip on both sides, which a press grabs and which lights no
+// message, and that beside a thumb the pointer is not on, a press goes to
+// the messages.
+func TestChatScrollbar_GripTakesTheLitThumb(t *testing.T) {
+	t.Parallel()
+	u := newFrameTestUI(t)
+	x := chatBarX(u)
+	// A row of the thumb beside a message, which the pointer could light.
+	thumb := -1
+	rows := strings.Split(u.View().Content, "\n")
+	for y := u.layout.main.Min.Y; y < u.layout.main.Max.Y; y++ {
+		if ansi.Strip(ansi.Cut(rows[y], x, x+1)) == styles.ScrollbarThumb && strings.Contains(ansi.Strip(rows[y]), "line ") {
+			thumb = y
+		}
+	}
+	require.Positive(t, thumb, "the chat overflows")
+	bottom := u.chat.list.Offset()
+
+	u.Update(tea.MouseClickMsg{X: x - 1, Y: thumb, Button: tea.MouseLeft})
+	require.False(t, u.chat.bar.Dragging(), "an unlit thumb has no grip")
+	u.Update(tea.MouseReleaseMsg{X: x - 1, Y: thumb, Button: tea.MouseLeft})
+
+	u.Update(tea.MouseMotionMsg{X: x, Y: thumb})
+	u.invalidateFrames()
+	onBar := u.View().Content
+	require.Equal(t, styles.ScrollbarGripLeft, cellAt(onBar, x-1, thumb))
+	require.Equal(t, styles.ScrollbarGripRight, cellAt(onBar, x+1, thumb), "the chat's grip reaches into the blank column right of it")
+	u.Update(tea.MouseMotionMsg{X: x - 1, Y: thumb})
+	u.invalidateFrames()
+	require.Equal(t, onBar, u.View().Content, "the grip keeps the bar lit and lights no message")
+
+	u.Update(tea.MouseClickMsg{X: x + 1, Y: thumb, Button: tea.MouseLeft})
+	require.True(t, u.chat.bar.Dragging(), "a press on the grip grabs the thumb")
+	require.False(t, u.chat.mouseDown, "and selects no text")
+	u.Update(tea.MouseMotionMsg{X: x + 1, Y: u.layout.main.Min.Y, Button: tea.MouseLeft})
+	require.Less(t, u.chat.list.Offset(), bottom, "dragging the grip scrolls")
+	u.Update(tea.MouseReleaseMsg{X: x + 1, Y: u.layout.main.Min.Y, Button: tea.MouseLeft})
+	require.False(t, u.chat.bar.Dragging())
+}
+
 // TestPointerMotion_OverNothingServesLastFrame checks that the pointer
 // moving over nothing that reacts to it costs no render, so that the
 // terminal reporting every motion does not slow the UI down.
@@ -473,7 +514,7 @@ func TestWheel_ScrollsWhatIsUnderThePointer(t *testing.T) {
 func TestSidebarScrollbar_DragScrolls(t *testing.T) {
 	t.Parallel()
 	u := newSidebarTestUI(t)
-	x, _ := sidebarBar(u)
+	x, top := sidebarBar(u)
 
 	u.Update(tea.MouseClickMsg{X: x, Y: u.layout.sidebar.Max.Y - 1, Button: tea.MouseLeft})
 	require.Equal(t, u.sidebarMaxOffsetVal, u.sidebarOffset, "a press at the end of the track shows the end")
@@ -486,6 +527,13 @@ func TestSidebarScrollbar_DragScrolls(t *testing.T) {
 	u.Update(tea.MouseReleaseMsg{X: 0, Y: 0, Button: tea.MouseLeft})
 	require.False(t, u.sidebarBar.Dragging())
 	require.False(t, u.sidebarBar.Hovered())
+
+	u.Update(tea.MouseMotionMsg{X: x, Y: top})
+	require.Equal(t, styles.ScrollbarGripLeft, cellAt(u.View().Content, x-1, top), "the lit thumb widens into a grip")
+	u.Update(tea.MouseClickMsg{X: x - 1, Y: top, Button: tea.MouseLeft})
+	require.True(t, u.sidebarBar.Dragging(), "a press on the grip grabs the thumb")
+	u.Update(tea.MouseReleaseMsg{X: x - 1, Y: top, Button: tea.MouseLeft})
+	require.Zero(t, u.sidebarOffset, "grabbing the thumb does not move it")
 
 	u.Update(tea.MouseClickMsg{X: x, Y: u.layout.sidebar.Max.Y - 1, Button: tea.MouseRight})
 	require.Zero(t, u.sidebarOffset, "only the left button takes the bar")

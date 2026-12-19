@@ -296,13 +296,15 @@ func (p *PlanHandoffInline) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	if p.editing {
 		return p.drawEditor(scr, area)
 	}
+	// The layout finds the button under the pointer where the last frame
+	// drew them, so it comes before this frame forgets that.
+	layout := p.choiceLayout(area.Dx())
 	p.compositor = nil
 	p.buttonsArea = image.Rectangle{}
 	if area.Dy() <= 0 || area.Dx() <= 0 {
 		return nil
 	}
 
-	layout := p.choiceLayout(area.Dx())
 	buttons := strings.Split(common.ButtonGroup(p.com.Styles, layout.buttons, layout.spacing), "\n")
 	question := strings.Split(layout.question, "\n")
 

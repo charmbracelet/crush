@@ -333,12 +333,14 @@ func (c *CheckpointHandoffInline) choiceLayout(width int) checkpointChoiceLayout
 
 // Draw renders the prompt within the given area.
 func (c *CheckpointHandoffInline) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
-	c.compositor = nil
-	c.buttonsArea = image.Rectangle{}
 	if c.editing {
+		c.compositor = nil
+		c.buttonsArea = image.Rectangle{}
 		return c.drawEditor(scr, area)
 	}
 
+	// The layout finds the button under the pointer where the last frame
+	// drew them, so it comes before this frame replaces that.
 	y := area.Min.Y
 	layout := c.choiceLayout(area.Dx())
 	y += drawStyledText(scr, image.Rect(area.Min.X+checkpointHandoffIndent, y, area.Max.X, area.Max.Y), layout.question)

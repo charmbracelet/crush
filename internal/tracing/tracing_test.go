@@ -161,9 +161,9 @@ func TestTracersAreIndependent(t *testing.T) {
 	require.False(t, a.Enabled(), "a shut down Tracer exports nothing more")
 	require.True(t, b.Enabled(), "another workspace's Tracer is not touched")
 
-	ctx, run := a.StartRun(t.Context(), "session-a", "Go")
+	_, run := a.StartRun(t.Context(), "session-a", "Go")
 	require.Nil(t, run, "a shut down Tracer starts no run")
-	ctx, run = b.StartRun(t.Context(), "session-b", "Go")
+	ctx, run := b.StartRun(t.Context(), "session-b", "Go")
 	run.End(ctx, "", nil, false)
 	require.Empty(t, recA.Ended())
 	require.Len(t, recB.Ended(), 1)

@@ -92,8 +92,8 @@ func (m *UI) initializeView() string {
 	prompt := s.Content.Render("Would you like to initialize now?")
 
 	opts := []common.ButtonOpts{
-		{Text: "Yep!", Selected: m.onboarding.yesInitializeSelected, Hovered: m.onboarding.hovered == 1},
-		{Text: "Nope", Selected: !m.onboarding.yesInitializeSelected, Hovered: m.onboarding.hovered == 2},
+		{Text: "Yep!", Selected: m.onboarding.yesInitializeSelected, Hovered: m.onboarding.hovered == 1, Pressed: m.onboarding.pressed.Lit() == 0},
+		{Text: "Nope", Selected: !m.onboarding.yesInitializeSelected, Hovered: m.onboarding.hovered == 2, Pressed: m.onboarding.pressed.Lit() == 1},
 	}
 	buttons := common.ButtonGroup(m.com.Styles, opts, " ")
 

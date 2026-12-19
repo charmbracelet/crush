@@ -310,6 +310,7 @@ func (p *Permissions) buttonViews(padding int) []string {
 			UnderlineIndex: underline,
 			Selected:       p.selectedOption == i,
 			Hovered:        p.hovered == i+1,
+			Pressed:        p.pressed.Lit() == i,
 			Padding:        padding,
 		})
 	}

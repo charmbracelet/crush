@@ -110,7 +110,9 @@ func TestScrollBarView(t *testing.T) {
 	require.Equal(t, color.RGBAModel.Convert(s.Dialog.ScrollbarHover.GetForeground()), hovered.Style.Fg)
 	b.Press(4, 40, 200, 20)
 	require.Equal(t, track(4)+"██"+track(14), column(&b))
-	require.Equal(t, hovered, thumb(&b), "a dragged thumb is drawn as under the pointer, not in the accent")
+	dragged := thumb(&b)
+	require.NotEqual(t, hovered.Style.Fg, dragged.Style.Fg, "a dragged thumb is drawn apart from one under the pointer")
+	require.NotEqual(t, color.RGBAModel.Convert(s.Dialog.ScrollbarThumb.GetForeground()), dragged.Style.Fg, "nor in the accent")
 	b.Release(tea.MouseLeft, false)
 	require.Equal(t, track(4)+"┃┃"+track(14), column(&b), "let go off the bar")
 }

@@ -567,10 +567,12 @@ type Styles struct {
 		ContentPanelBg color.Color // Background color for ContentPanel syntax highlighting.
 
 		// Scrollbar styles for scrollable content: the thumb lights up
-		// while the pointer is over the bar or drags it.
+		// while the pointer is over the bar, and a step further while it
+		// drags the thumb.
 		ScrollbarThumb lipgloss.Style
 		ScrollbarTrack lipgloss.Style
 		ScrollbarHover lipgloss.Style
+		ScrollbarPress lipgloss.Style
 
 		// Arguments
 		Arguments struct {

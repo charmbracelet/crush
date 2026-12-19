@@ -19,6 +19,9 @@ type ButtonOpts struct {
 	Selected bool
 	// Hovered indicates whether the mouse is hovering over the button
 	Hovered bool
+	// Pressed marks the button a held press began on while the pointer is
+	// still over it, drawn one hover step past its hover look.
+	Pressed bool
 	// Inactive marks a button inside a prompt that is not in the active
 	// pane. It renders lighter than the plain blurred style so the
 	// choices stay legible while the chat has focus.
@@ -29,16 +32,21 @@ type ButtonOpts struct {
 
 // Button creates a button with an underlined character and selection state
 func Button(t *styles.Styles, opts ButtonOpts) string {
-	// Select style based on selection/hover state.
+	// Select style based on selection/hover state. A pressed button starts
+	// from its hover look.
+	hovered := opts.Hovered || opts.Pressed
 	style := t.Button.Blurred
-	if opts.Selected && opts.Hovered {
+	if opts.Selected && hovered {
 		style = t.Button.Focused.Bold(true)
-	} else if opts.Hovered {
+	} else if hovered {
 		style = t.Button.Hovered.Bold(true)
 	} else if opts.Selected {
 		style = t.Button.Focused
 	} else if opts.Inactive {
 		style = t.Button.Inactive
+	}
+	if opts.Pressed {
+		style = style.Background(t.HoverColor(style.GetBackground()))
 	}
 
 	text := opts.Text
@@ -117,18 +125,42 @@ func ButtonHitCompositor(sty *styles.Styles, opts []ButtonOpts, spacing string, 
 // acts only when the press that began on it is released over it too, so
 // sliding off before letting go cancels it.
 type ButtonPress struct {
-	held int // The button pressed, counted from 1; 0 for none.
+	held int  // The button pressed, counted from 1; 0 for none.
+	off  bool // Whether the pointer has slid off the button pressed.
 }
 
 // Press starts a press on button i, or on none when i is negative, and
 // reports whether it landed on a button.
 func (p *ButtonPress) Press(i int) bool {
-	p.held = max(i, -1) + 1
+	p.held, p.off = max(i, -1)+1, false
 	return p.held > 0
 }
 
 // Held reports whether a press is held on a button.
 func (p *ButtonPress) Held() bool { return p.held > 0 }
+
+// Point follows the pointer moving over button i, or over none when i is
+// negative, while the press is held, and reports whether that changes the
+// button drawn pressed.
+func (p *ButtonPress) Point(i int) bool {
+	if p.held == 0 {
+		return false
+	}
+	off := i != p.held-1
+	changed := off != p.off
+	p.off = off
+	return changed
+}
+
+// Lit returns the button drawn pressed: the one a held press began on while
+// the pointer is over it, since only there does letting go act. It returns
+// -1 for none.
+func (p *ButtonPress) Lit() int {
+	if p.held == 0 || p.off {
+		return -1
+	}
+	return p.held - 1
+}
 
 // Release ends the press on a release of button over button i, or over
 // none when i is negative, and returns the button that acts: the one
@@ -140,7 +172,7 @@ func (p *ButtonPress) Release(button tea.MouseButton, i int) int {
 		return -1
 	}
 	held := p.held - 1
-	p.held = 0
+	p.held, p.off = 0, false
 	if i < 0 || i != held {
 		return -1
 	}

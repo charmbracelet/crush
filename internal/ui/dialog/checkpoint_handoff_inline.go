@@ -236,6 +236,11 @@ func (c *CheckpointHandoffInline) HandleMouseClick(x, y int) PressResult {
 	return pressButton(&c.pressed, c.hitButton(x, y))
 }
 
+// PointPress implements MouseClickableEditor.
+func (c *CheckpointHandoffInline) PointPress(x, y int) bool {
+	return c.pressed.Point(c.hitButton(x, y))
+}
+
 // HandleButtonRelease implements MouseClickableEditor. Keep and discard
 // answer the prompt; redo opens the notes editor, as its key does.
 func (c *CheckpointHandoffInline) HandleButtonRelease(x, y int) (bool, bool) {
@@ -296,6 +301,7 @@ func (c *CheckpointHandoffInline) choiceLayout(width int) checkpointChoiceLayout
 			Text:           "Keep",
 			Selected:       selectedChoice == choiceKeep,
 			Hovered:        hoveredBtn == choiceKeep,
+			Pressed:        c.pressed.Lit() == choiceKeep,
 			Inactive:       inactive,
 			Padding:        3,
 			UnderlineIndex: 1,
@@ -304,6 +310,7 @@ func (c *CheckpointHandoffInline) choiceLayout(width int) checkpointChoiceLayout
 			Text:           "Discard",
 			Selected:       selectedChoice == choiceDiscard,
 			Hovered:        hoveredBtn == choiceDiscard,
+			Pressed:        c.pressed.Lit() == choiceDiscard,
 			Inactive:       inactive,
 			Padding:        3,
 			UnderlineIndex: 2,
@@ -312,6 +319,7 @@ func (c *CheckpointHandoffInline) choiceLayout(width int) checkpointChoiceLayout
 			Text:           "Redo with notes",
 			Selected:       selectedChoice == choiceRedo,
 			Hovered:        hoveredBtn == choiceRedo,
+			Pressed:        c.pressed.Lit() == choiceRedo,
 			Inactive:       inactive,
 			Padding:        3,
 			UnderlineIndex: 5,

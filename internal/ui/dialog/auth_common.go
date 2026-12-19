@@ -303,8 +303,8 @@ type authLink struct {
 }
 
 // draw finds the linked cells in box on scr and lights them as the pointer
-// lights anything while it is on them. A link that would do nothing is
-// left alone: live is false.
+// lights anything while it is on them, or while a press held on them is
+// still there. A link that would do nothing is left alone: live is false.
 func (l *authLink) draw(scr uv.Screen, t *styles.Styles, box image.Rectangle, live bool) {
 	l.spans = l.spans[:0]
 	if !live {
@@ -322,11 +322,14 @@ func (l *authLink) draw(scr uv.Screen, t *styles.Styles, box image.Rectangle, li
 			}
 		}
 	}
-	if !l.on(l.x, l.y) {
-		return
-	}
+	hovered, pressed := l.on(l.x, l.y), l.pressed.Lit() == 0
 	for _, r := range l.spans {
-		common.PaintHover(scr, t, r)
+		switch {
+		case pressed:
+			common.PaintPress(scr, t, r)
+		case hovered:
+			common.PaintHover(scr, t, r)
+		}
 	}
 }
 
@@ -349,14 +352,17 @@ func (l *authLink) hover(x, y int) bool {
 	return l.on(x, y) != was
 }
 
-// clicked follows a press or release of the pointer, and reports whether
-// msg opens the link: a release on it that ends a left press on it.
+// clicked follows a press, held motion or release of the pointer, and
+// reports whether msg opens the link: a release on it that ends a left
+// press on it.
 func (l *authLink) clicked(msg tea.Msg) bool {
 	switch msg := msg.(type) {
 	case tea.MouseClickMsg:
 		if msg.Button == tea.MouseLeft {
 			l.pressed.Press(l.button(msg.X, msg.Y))
 		}
+	case tea.MouseMotionMsg:
+		l.pressed.Point(l.button(msg.X, msg.Y))
 	case tea.MouseReleaseMsg:
 		return l.pressed.Release(msg.Button, l.button(msg.X, msg.Y)) >= 0
 	}

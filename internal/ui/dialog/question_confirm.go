@@ -329,6 +329,8 @@ func (c *ConfirmComponent) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		hoveredBtn := common.HitButtonIndex(c.compositor, c.hoverX, c.hoverY)
 		confirmButtonOpts[0].Hovered = hoveredBtn == 0
 		confirmButtonOpts[1].Hovered = hoveredBtn == 1
+		confirmButtonOpts[0].Pressed = c.pressed.Lit() == 0
+		confirmButtonOpts[1].Pressed = c.pressed.Lit() == 1
 		drawRow(common.ButtonGroup(c.Styles, confirmButtonOpts, " "), area.Dx())
 	}
 
@@ -351,6 +353,12 @@ func (c *ConfirmComponent) SetHover(x, y int) { c.hoverX = x; c.hoverY = y }
 // released there.
 func (c *ConfirmComponent) HandleMouseClick(x, y int) PressResult {
 	return pressButton(&c.pressed, c.buttonAt(x, y))
+}
+
+// PointPress follows the pointer moving to x, y while a press is held,
+// and reports whether that changes the button drawn pressed.
+func (c *ConfirmComponent) PointPress(x, y int) bool {
+	return c.pressed.Point(c.buttonAt(x, y))
 }
 
 // HandleButtonRelease acts on the button a press on it is released over.

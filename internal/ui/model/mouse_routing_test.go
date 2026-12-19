@@ -9,6 +9,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/question"
 	"github.com/charmbracelet/crush/internal/session"
@@ -645,38 +646,76 @@ func TestHeldButtonPutsOutHoverAfterADroppedPress(t *testing.T) {
 	}
 }
 
-// A press held on a control puts out what the pointer lit once the pointer
-// moves, as any held button does.
-func TestHeldPressPutsOutHover(t *testing.T) {
+// A press held on a control puts out what the pointer lit and shows, apart
+// from hover, whether letting go would act: pressed while the pointer is
+// on the control it began on, and plain once it slides off, even onto
+// another control.
+func TestHeldPressShowsWhereReleaseActs(t *testing.T) {
 	t.Parallel()
-	// Each control returns the UI showing it and the cells it lights.
-	for name, open := range map[string]func(*testing.T) (*UI, image.Rectangle){
-		"pill": func(t *testing.T) (*UI, image.Rectangle) {
+	// Each control returns the UI showing it, a point on it, and a point
+	// on nothing a release there would act on.
+	for name, open := range map[string]func(*testing.T) (u *UI, on, off image.Point){
+		"pill": func(t *testing.T) (*UI, image.Point, image.Point) {
 			u := newFrameTestUI(t)
 			u.com.Workspace = &testWorkspace{cfg: &config.Config{Options: &config.Options{TUI: &config.TUIOptions{}}}}
 			u.session = &session.Session{ID: "s1", Todos: []session.Todo{{Content: "Refactor", Status: session.TodoStatusPending}}}
 			u.updateLayoutAndSize()
-			u.View()
-			return u, u.pillAreas[pillTodos].Add(u.layout.pills.Min)
+			pill := u.pillAreas[pillTodos].Add(u.layout.pills.Min)
+			on := image.Pt(pill.Min.X+2, (pill.Min.Y+pill.Max.Y-1)/2)
+			return u, on, image.Pt(on.X, u.layout.main.Min.Y+1)
 		},
-		"completion": func(t *testing.T) (*UI, image.Rectangle) {
+		"completion onto the next": func(t *testing.T) (*UI, image.Point, image.Point) {
 			u := newFrameTestUI(t)
 			rect := openTestCompletions(t, u)
-			return u, image.Rect(rect.Min.X, rect.Min.Y, rect.Max.X-1, rect.Min.Y+1)
+			on := image.Pt(rect.Min.X+2, rect.Min.Y)
+			return u, on, on.Add(image.Pt(0, 1))
+		},
+		"attachment": func(t *testing.T) (*UI, image.Point, image.Point) {
+			u := newAttachmentPreviewTestUI(t, message.Attachment{FileName: "a.txt", MimeType: "text/plain", Content: []byte("hi")})
+			on := findPainted(t, fullFrame(u), "a.txt")
+			return u, on, on.Add(image.Pt(20, 0))
+		},
+		"question button onto the other": func(t *testing.T) (*UI, image.Point, image.Point) {
+			u := newFrameTestUI(t)
+			u.activeInline = dialog.NewQuestionForm(u.com.Styles, question.Request{Questions: []question.Question{{
+				ID: "confirm", Type: question.TypeYesNo, Text: "Proceed?",
+			}}})
+			u.focusActiveInline(uiFocusEditor)
+			u.updateLayoutAndSize()
+			frame := fullFrame(u)
+			return u, findPainted(t, frame, "Yes"), findPainted(t, frame, "No")
+		},
+		"permission button onto the other": func(t *testing.T) (*UI, image.Point, image.Point) {
+			u := newFrameTestUI(t)
+			u.dialog.OpenDialog(dialog.NewPermissions(u.com, permission.PermissionRequest{ToolName: "custom"}))
+			frame := fullFrame(u)
+			return u, findPainted(t, frame, "Deny"), findPainted(t, frame, "Allow")
+		},
+		"picker row onto the next": func(t *testing.T) (*UI, image.Point, image.Point) {
+			u := newFrameTestUI(t)
+			u.dialog.OpenDialog(dialog.NewNotifications(u.com))
+			frame := fullFrame(u)
+			return u, findPainted(t, frame, "OSC"), findPainted(t, frame, "Bell")
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			u, rect := open(t)
-			at := image.Pt(rect.Min.X+2, (rect.Min.Y+rect.Max.Y-1)/2)
-			plain := drawnScreen(u)
-			lit := drawnScreen(u)
-			common.PaintHover(lit, u.com.Styles, rect)
-			u.Update(tea.MouseMotionMsg{X: at.X, Y: at.Y})
-			requireCells(t, lit, drawnScreen(u), rect, "the pointer lights it")
-			u.Update(tea.MouseClickMsg{X: at.X, Y: at.Y, Button: tea.MouseLeft})
-			u.Update(tea.MouseMotionMsg{X: at.X + 1, Y: at.Y, Button: tea.MouseLeft})
-			requireCells(t, plain, drawnScreen(u), rect, "the held press puts it out")
+			u, on, off := open(t)
+			plain := fullFrame(u)
+			u.Update(tea.MouseMotionMsg{X: on.X, Y: on.Y})
+			hovered := fullFrame(u)
+			require.NotEqual(t, plain, hovered, "the pointer lights it")
+
+			u.Update(tea.MouseClickMsg{X: on.X, Y: on.Y, Button: tea.MouseLeft})
+			u.Update(tea.MouseMotionMsg{X: on.X + 1, Y: on.Y, Button: tea.MouseLeft})
+			pressed := fullFrame(u)
+			require.NotEqual(t, hovered, pressed, "a held press looks apart from hover")
+			require.NotEqual(t, plain, pressed, "a held press shows")
+
+			u.Update(tea.MouseMotionMsg{X: off.X, Y: off.Y, Button: tea.MouseLeft})
+			require.Equal(t, plain, fullFrame(u), "sliding off shows that letting go does nothing")
+			u.Update(tea.MouseMotionMsg{X: on.X, Y: on.Y, Button: tea.MouseLeft})
+			require.Equal(t, pressed, fullFrame(u), "sliding back shows the press again")
 		})
 	}
 }

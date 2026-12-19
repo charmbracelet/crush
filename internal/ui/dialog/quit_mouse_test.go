@@ -186,7 +186,7 @@ func TestQuitMouseHoverHighlightsButton(t *testing.T) {
 	drawQuit(t, q)
 
 	x, y := quitButtonPoint(t, q, 0)
-	require.Nil(t, q.HandleMsg(tea.MouseMotionMsg(tea.Mouse{X: x, Y: y})))
+	require.True(t, q.Hover(x, y))
 	drawQuit(t, q)
 
 	layer := q.compositor.GetLayer("btn_0")
@@ -194,7 +194,7 @@ func TestQuitMouseHoverHighlightsButton(t *testing.T) {
 	require.Equal(t, hovered, layer.GetContent())
 
 	// Moving away clears the highlight.
-	require.Nil(t, q.HandleMsg(tea.MouseMotionMsg(tea.Mouse{X: 0, Y: 0})))
+	require.True(t, q.Hover(0, 0))
 	drawQuit(t, q)
 	layer = q.compositor.GetLayer("btn_0")
 	plain := common.Button(q.com.Styles, common.ButtonOpts{Text: "Yep!", Padding: 3})

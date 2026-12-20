@@ -3,13 +3,14 @@ package agent
 import (
 	"context"
 	"fmt"
+	"iter"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"charm.land/catwalk/v3/pkg/catwalk"
-	"charm.land/fantasy"
+	"charm.land/fantasy/v2"
 	"github.com/charmbracelet/crush/internal/agent/notify"
 	"github.com/charmbracelet/crush/internal/compaction"
 	"github.com/charmbracelet/crush/internal/message"
@@ -37,7 +38,7 @@ func TestEmptyMemoryAddsNothingToTheCheckpoint(t *testing.T) {
 	require.NoError(t, err)
 	seedSizedTurns(t, env, sess.ID, 4, 3_000)
 
-	require.NoError(t, sa.Summarize(ctx, sess.ID, sa.Model(), "", fantasy.ProviderOptions{}, nil))
+	require.NoError(t, sa.Summarize(ctx, sess.ID, sa.Model(), "", ProviderOptions{}, nil))
 	require.NotEmpty(t, model.calls, "the summary is always written by the model")
 
 	updated, err := env.sessions.Get(ctx, sess.ID)
@@ -73,7 +74,7 @@ func TestEveryMemoryRetiredFallsBackToo(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	require.NoError(t, sa.Summarize(ctx, sess.ID, sa.Model(), "", fantasy.ProviderOptions{}, nil))
+	require.NoError(t, sa.Summarize(ctx, sess.ID, sa.Model(), "", ProviderOptions{}, nil))
 	require.NotEmpty(t, model.calls, "the summary is still written")
 
 	updated, err := env.sessions.Get(ctx, sess.ID)
@@ -188,7 +189,7 @@ func TestAppendixAccompaniesTheSummary(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	require.NoError(t, sa.Summarize(ctx, sess.ID, sa.Model(), "", fantasy.ProviderOptions{}, nil))
+	require.NoError(t, sa.Summarize(ctx, sess.ID, sa.Model(), "", ProviderOptions{}, nil))
 
 	require.NotEmpty(t, model.calls, "the default keeps the summarizing model")
 	require.Contains(t, model.calls[0], "<recorded_memory>",
@@ -283,12 +284,12 @@ type blockingObserverModel struct {
 	once    sync.Once
 }
 
-func (m *blockingObserverModel) Stream(ctx context.Context, call fantasy.Call) (fantasy.StreamResponse, error) {
+func (m *blockingObserverModel) Stream(ctx context.Context, req *fantasy.Request) iter.Seq2[fantasy.Event, error] {
 	m.once.Do(func() {
 		close(m.entered)
 		<-m.release
 	})
-	return m.recordingModel.Stream(ctx, call)
+	return m.recordingModel.Stream(ctx, req)
 }
 
 type countingMessages struct {

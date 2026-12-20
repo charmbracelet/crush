@@ -10,7 +10,8 @@ import (
 	"text/template"
 	"time"
 
-	"charm.land/fantasy"
+	"charm.land/fantasy/v2"
+	fantasyagent "charm.land/fantasy/v2/agent"
 )
 
 //go:embed web_fetch.md.tpl
@@ -40,22 +41,22 @@ func webFetchDescription(readers []string) string {
 // NewWebFetchTool creates a simple web fetch tool for subagents (no permissions needed).
 // readers names the tools the subagent can read a saved page with; without
 // any, large pages are truncated inline instead of saved to a file.
-func NewWebFetchTool(workingDir string, client *http.Client, readers []string) fantasy.AgentTool {
+func NewWebFetchTool(workingDir string, client *http.Client, readers []string) fantasyagent.Tool {
 	if client == nil {
 		client = DefaultHTTPClient(30 * time.Second)
 	}
 
-	return fantasy.NewParallelAgentTool(
+	return NewParallelTool(
 		WebFetchToolName,
 		webFetchDescription(readers),
-		func(ctx context.Context, params WebFetchParams, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
+		func(ctx context.Context, params WebFetchParams, call fantasy.ToolCall) (fantasyagent.Result, error) {
 			if params.URL == "" {
-				return fantasy.NewTextErrorResponse("url is required"), nil
+				return ErrorResult("url is required")
 			}
 
 			content, err := FetchURLAndConvert(ctx, client, params.URL)
 			if err != nil {
-				return fantasy.NewTextErrorResponse(fmt.Sprintf("Failed to fetch URL: %s", err)), nil
+				return ErrorResult(fmt.Sprintf("Failed to fetch URL: %s", err))
 			}
 
 			var result strings.Builder
@@ -72,16 +73,16 @@ func NewWebFetchTool(workingDir string, client *http.Client, readers []string) f
 			default:
 				tempFile, err := os.CreateTemp(workingDir, "page-*.md")
 				if err != nil {
-					return fantasy.NewTextErrorResponse(fmt.Sprintf("Failed to create temporary file: %s", err)), nil
+					return ErrorResult(fmt.Sprintf("Failed to create temporary file: %s", err))
 				}
 				tempFilePath := tempFile.Name()
 
 				if _, err := tempFile.WriteString(content); err != nil {
 					_ = tempFile.Close() // Best effort close
-					return fantasy.NewTextErrorResponse(fmt.Sprintf("Failed to write content to file: %s", err)), nil
+					return ErrorResult(fmt.Sprintf("Failed to write content to file: %s", err))
 				}
 				if err := tempFile.Close(); err != nil {
-					return fantasy.NewTextErrorResponse(fmt.Sprintf("Failed to close temporary file: %s", err)), nil
+					return ErrorResult(fmt.Sprintf("Failed to close temporary file: %s", err))
 				}
 
 				fmt.Fprintf(&result, "Fetched content from %s (large page)\n\n", params.URL)
@@ -93,7 +94,7 @@ func NewWebFetchTool(workingDir string, client *http.Client, readers []string) f
 				fmt.Fprintf(&result, "Use the %s %s to analyze this file.", strings.Join(readers, " and "), noun)
 			}
 
-			return fantasy.NewTextResponse(result.String()), nil
+			return TextResult(result.String()), nil
 		},
 	)
 }

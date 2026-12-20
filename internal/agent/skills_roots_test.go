@@ -9,7 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"charm.land/fantasy"
+	"charm.land/fantasy/v2"
+	fantasyagent "charm.land/fantasy/v2/agent"
 	"github.com/charmbracelet/crush/internal/agent/tools"
 	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/config"
@@ -28,7 +29,7 @@ func (noopFileTracker) ListReadFiles(context.Context, string) ([]string, error) 
 
 // viewThroughCoordinator builds the view tool the way the coordinator does on
 // every turn, from a skills manager holding roots, and reads filePath with it.
-func viewThroughCoordinator(t *testing.T, workingDir string, roots []string, filePath string) (fantasy.ToolResponse, int) {
+func viewThroughCoordinator(t *testing.T, workingDir string, roots []string, filePath string) (fantasyagent.Result, int) {
 	t.Helper()
 	cfg, err := config.Init(t.Context(), workingDir, "", false)
 	require.NoError(t, err)
@@ -44,8 +45,7 @@ func viewThroughCoordinator(t *testing.T, workingDir string, roots []string, fil
 	input, err := json.Marshal(tools.ViewParams{FilePath: filePath})
 	require.NoError(t, err)
 	ctx := context.WithValue(t.Context(), tools.SessionIDContextKey, "session")
-	resp, err := built[0].Run(ctx, fantasy.ToolCall{ID: "call", Name: tools.ViewToolName, Input: string(input)})
-	require.NoError(t, err)
+	resp, _ := built[0].Run(ctx, fantasy.ToolCall{ID: "call", Name: tools.ViewToolName, Input: input})
 	return resp, len(perms.Requests())
 }
 
@@ -78,7 +78,7 @@ func TestViewProjectSkillsRootPlantedMidSessionAsks(t *testing.T) {
 
 	for _, filePath := range []string{secret, filepath.Join(projectRoot, "id_rsa")} {
 		resp, prompts := viewThroughCoordinator(t, ws, roots, filePath)
-		require.NotContains(t, resp.Content, "PRIVATE KEY")
+		require.NotContains(t, resultText(resp), "PRIVATE KEY")
 		require.Equal(t, 1, prompts, filePath)
 	}
 }
@@ -102,7 +102,7 @@ func TestViewSymlinkedGlobalSkillsRootReadsWithoutPrompt(t *testing.T) {
 
 	for _, filePath := range []string{skillFile, filepath.Join(globalRoot, "my-skill", skills.SkillFileName)} {
 		resp, prompts := viewThroughCoordinator(t, ws, roots, filePath)
-		require.Contains(t, resp.Content, "skill body")
+		require.Contains(t, resultText(resp), "skill body")
 		require.Zero(t, prompts, filePath)
 	}
 }
@@ -132,6 +132,6 @@ func TestViewRepoRootSkillsSymlinkFromSubdirectoryAsks(t *testing.T) {
 	require.NotContains(t, roots, outside)
 
 	resp, prompts := viewThroughCoordinator(t, sub, roots, secret)
-	require.NotContains(t, resp.Content, "PRIVATE KEY")
+	require.NotContains(t, resultText(resp), "PRIVATE KEY")
 	require.Equal(t, 1, prompts)
 }

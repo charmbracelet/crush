@@ -8,11 +8,12 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
-	"sync"
 	"testing"
 
 	"charm.land/catwalk/v3/pkg/catwalk"
-	"charm.land/fantasy"
+	"charm.land/fantasy/v2"
+	fantasyagent "charm.land/fantasy/v2/agent"
+	"charm.land/fantasy/v2/fantasytest"
 	"github.com/charmbracelet/crush/internal/agent/tools"
 	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/config"
@@ -22,43 +23,11 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// secretsProbeModel asks for the view and bash tools on its first step and
-// records every request it receives, so the test can see exactly what the
-// tool results looked like on the way to the model.
-type secretsProbeModel struct {
-	finishStreamModel
-	viewInput, bashInput string
-
-	mu    sync.Mutex
-	calls []fantasy.Call
-}
-
-func (m *secretsProbeModel) Stream(ctx context.Context, call fantasy.Call) (fantasy.StreamResponse, error) {
-	m.mu.Lock()
-	m.calls = append(m.calls, call)
-	first := len(m.calls) == 1
-	m.mu.Unlock()
-	if !first {
-		return m.finishStreamModel.Stream(ctx, call)
-	}
-	return func(yield func(fantasy.StreamPart) bool) {
-		for _, tc := range []struct{ id, name, input string }{
-			{"call-view", tools.ViewToolName, m.viewInput},
-			{"call-bash", tools.BashToolName, m.bashInput},
-		} {
-			if !yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeToolCall, ID: tc.id, ToolCallName: tc.name, ToolCallInput: tc.input}) {
-				return
-			}
-		}
-		yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeFinish, FinishReason: fantasy.FinishReasonToolCalls})
-	}, nil
-}
-
 // secretsRun is what one run of the e2e scenario saw: every request the
 // model received and the stored transcript.
 type secretsRun struct {
 	secrets []string
-	calls   []fantasy.Call
+	calls   []fantasy.Request
 	stored  []message.Message
 }
 
@@ -87,14 +56,22 @@ func runSecretsScenario(t *testing.T, redactSecrets bool) secretsRun {
 	require.NoError(t, err)
 	bashInput, err := json.Marshal(map[string]string{"command": "cat .env", "description": "Print env"})
 	require.NoError(t, err)
-	large := &secretsProbeModel{finishStreamModel: finishStreamModel{text: "done"}, viewInput: string(viewInput), bashInput: string(bashInput)}
+	large := &fantasytest.Fake{Reply: func(_ context.Context, n int, _ *fantasy.Request) fantasytest.Turn {
+		if n == 0 {
+			return fantasytest.Turn{Parts: []fantasy.Part{
+				fantasy.ToolCallPart(fantasy.ToolCall{ID: "call-view", Name: tools.ViewToolName, Input: viewInput}),
+				fantasy.ToolCallPart(fantasy.ToolCall{ID: "call-bash", Name: tools.BashToolName, Input: bashInput}),
+			}}
+		}
+		return textTurn("done")
+	}}
 
 	cfg := config.NewTestStore(&config.Config{
 		Options:   &config.Options{RedactSecrets: new(redactSecrets)},
 		Providers: csync.NewMap[string, config.ProviderConfig](),
 	})
 	model := Model{Model: large, CatwalkCfg: catwalk.Model{ContextWindow: 200000, DefaultMaxTokens: 10000}}
-	small := Model{Model: &finishStreamModel{text: "title"}, CatwalkCfg: catwalk.Model{ContextWindow: 200000, DefaultMaxTokens: 10000}}
+	small := Model{Model: textModel("title"), CatwalkCfg: catwalk.Model{ContextWindow: 200000, DefaultMaxTokens: 10000}}
 	agent := NewSessionAgent(SessionAgentOptions{
 		MCP:          mcp.NewManager(nil),
 		Models:       fixedModels(model, small),
@@ -102,7 +79,7 @@ func runSecretsScenario(t *testing.T, redactSecrets bool) secretsRun {
 		Sessions:     env.sessions,
 		Messages:     env.messages,
 		Cfg:          cfg,
-		Tools: []fantasy.AgentTool{
+		Tools: []fantasyagent.Tool{
 			tools.NewViewTool(nil, env.permissions, *env.filetracker, nil, env.workingDir, 0),
 			tools.NewBashTool(env.permissions, env.workingDir, t.TempDir(), &config.Attribution{}, "fake-model", 1, shell.CoreutilsMode(""), nil, tools.BackgroundJobs{}, nil, os.Environ, nil, false),
 		},
@@ -119,20 +96,19 @@ func runSecretsScenario(t *testing.T, redactSecrets bool) secretsRun {
 
 	stored, err := env.messages.List(t.Context(), sess.ID)
 	require.NoError(t, err)
-	large.mu.Lock()
-	defer large.mu.Unlock()
-	require.Len(t, large.calls, 2, "the model should be called again with the tool results")
+	calls := large.Requests()
+	require.Len(t, calls, 2, "the model should be called again with the tool results")
 	return secretsRun{
 		secrets: []string{githubToken, openaiKey, dbPassword, letterPassword, attachedKey},
-		calls:   large.calls,
+		calls:   calls,
 		stored:  stored,
 	}
 }
 
 // requestText flattens everything a request carries to the model.
-func requestText(t *testing.T, call fantasy.Call) string {
+func requestText(t *testing.T, req *fantasy.Request) string {
 	t.Helper()
-	data, err := json.Marshal(call.Prompt)
+	data, err := json.Marshal(req.Messages)
 	require.NoError(t, err)
 	return string(data)
 }
@@ -141,15 +117,12 @@ func TestE2E_ToolResultsReachModelWithoutSecrets(t *testing.T) {
 	run := runSecretsScenario(t, true)
 
 	results := map[string]string{}
-	for _, msg := range run.calls[1].Prompt {
-		for _, part := range msg.Content {
-			tr, ok := part.(fantasy.ToolResultPart)
-			if !ok {
+	for _, msg := range run.calls[1].Messages {
+		for _, part := range msg.Parts {
+			if part.Kind != fantasy.PartToolResult || part.ToolResult == nil {
 				continue
 			}
-			text, ok := tr.Output.(fantasy.ToolResultOutputContentText)
-			require.True(t, ok, "tool %s returned %T", tr.ToolCallID, tr.Output)
-			results[tr.ToolCallID] = text.Text
+			results[part.ToolResult.CallID] = toolResultText(*part.ToolResult)
 		}
 	}
 	require.Len(t, results, 2)
@@ -161,7 +134,7 @@ func TestE2E_ToolResultsReachModelWithoutSecrets(t *testing.T) {
 		require.Contains(t, noIDs(text), "LOG_LEVEL=debug", id)
 		require.Contains(t, noIDs(text), "Crush hid", id)
 	}
-	require.Contains(t, noIDs(requestText(t, run.calls[0])), "GOOGLE_KEY=[REDACTED:google-api-key]")
+	require.Contains(t, noIDs(requestText(t, &run.calls[0])), "GOOGLE_KEY=[REDACTED:google-api-key]")
 
 	// Nothing the model received, and nothing stored, holds a secret: not
 	// the attachment, not the tool results, and not their metadata, which
@@ -169,8 +142,8 @@ func TestE2E_ToolResultsReachModelWithoutSecrets(t *testing.T) {
 	stored, err := json.Marshal(run.stored)
 	require.NoError(t, err)
 	for _, secret := range run.secrets {
-		for i, call := range run.calls {
-			require.NotContains(t, requestText(t, call), secret, "request %d leaked a secret", i)
+		for i := range run.calls {
+			require.NotContains(t, requestText(t, &run.calls[i]), secret, "request %d leaked a secret", i)
 		}
 		require.NotContains(t, string(stored), secret, "the transcript kept a secret")
 	}
@@ -179,7 +152,7 @@ func TestE2E_ToolResultsReachModelWithoutSecrets(t *testing.T) {
 func TestE2E_RedactSecretsOffPassesSecretsThrough(t *testing.T) {
 	run := runSecretsScenario(t, false)
 
-	prompt := requestText(t, run.calls[1])
+	prompt := requestText(t, &run.calls[1])
 	for _, secret := range run.secrets {
 		require.Contains(t, prompt, secret)
 	}
@@ -198,58 +171,13 @@ func fake(prefix string, n int) string {
 	return prefix + strings.Repeat("a1B2", n/4+1)[:n]
 }
 
-// editThroughPlaceholderModel views a file, then edits the line holding its
-// secret by copying that line, placeholder and all, from the view result,
-// as a model would.
-type editThroughPlaceholderModel struct {
-	finishStreamModel
-	path string
-
-	mu    sync.Mutex
-	calls []fantasy.Call
-}
-
-func (m *editThroughPlaceholderModel) Stream(ctx context.Context, call fantasy.Call) (fantasy.StreamResponse, error) {
-	m.mu.Lock()
-	m.calls = append(m.calls, call)
-	step := len(m.calls)
-	m.mu.Unlock()
-
-	var name, input string
-	switch step {
-	case 1:
-		data, _ := json.Marshal(map[string]string{"file_path": m.path})
-		name, input = tools.ViewToolName, string(data)
-	case 2:
-		var seen string
-		for _, line := range strings.Split(lastToolResult(call), "\n") {
-			if _, rest, ok := strings.Cut(line, "|"); ok && strings.HasPrefix(rest, "GITHUB_TOKEN=") {
-				seen = rest
-			}
-		}
-		data, _ := json.Marshal(map[string]string{"file_path": m.path, "old_string": seen, "new_string": "export " + seen})
-		name, input = tools.EditToolName, string(data)
-	default:
-		return m.finishStreamModel.Stream(ctx, call)
-	}
-	return func(yield func(fantasy.StreamPart) bool) {
-		if yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeToolCall, ID: fmt.Sprintf("call-%d", step), ToolCallName: name, ToolCallInput: input}) {
-			yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeFinish, FinishReason: fantasy.FinishReasonToolCalls})
-		}
-	}, nil
-}
-
 // lastToolResult returns the text of the last tool result in call.
-func lastToolResult(call fantasy.Call) string {
+func lastToolResult(req *fantasy.Request) string {
 	var text string
-	for _, msg := range call.Prompt {
-		for _, part := range msg.Content {
-			if tr, ok := part.(fantasy.ToolResultPart); ok {
-				if out, ok := tr.Output.(fantasy.ToolResultOutputContentText); ok {
-					text = out.Text
-				} else if out, ok := tr.Output.(fantasy.ToolResultOutputContentError); ok {
-					text = out.Error.Error()
-				}
+	for _, msg := range req.Messages {
+		for _, part := range msg.Parts {
+			if part.Kind == fantasy.PartToolResult && part.ToolResult != nil {
+				text = toolResultText(*part.ToolResult)
 			}
 		}
 	}
@@ -262,8 +190,32 @@ func TestE2E_EditThroughAHiddenSecretKeepsIt(t *testing.T) {
 	envFile := filepath.Join(env.workingDir, ".env")
 	require.NoError(t, os.WriteFile(envFile, []byte("GITHUB_TOKEN="+token+"\nLOG_LEVEL=debug\n"), 0o600))
 
-	large := &editThroughPlaceholderModel{finishStreamModel: finishStreamModel{text: "done"}, path: envFile}
-	agent := testSessionAgent(env, large, &finishStreamModel{text: "title"}, "system",
+	large := &fantasytest.Fake{}
+	large.Reply = func(_ context.Context, n int, req *fantasy.Request) fantasytest.Turn {
+		var name, input string
+		switch n {
+		case 0:
+			data, _ := json.Marshal(map[string]string{"file_path": envFile})
+			name, input = tools.ViewToolName, string(data)
+		case 1:
+			var seen string
+			for _, line := range strings.Split(lastToolResult(req), "\n") {
+				if _, rest, ok := strings.Cut(line, "|"); ok && strings.HasPrefix(rest, "GITHUB_TOKEN=") {
+					seen = rest
+				}
+			}
+			data, _ := json.Marshal(map[string]string{"file_path": envFile, "old_string": seen, "new_string": "export " + seen})
+			name, input = tools.EditToolName, string(data)
+		default:
+			return textTurn("done")
+		}
+		return fantasytest.Turn{Parts: []fantasy.Part{fantasy.ToolCallPart(fantasy.ToolCall{
+			ID:    fmt.Sprintf("call-%d", n+1),
+			Name:  name,
+			Input: []byte(input),
+		})}}
+	}
+	agent := testSessionAgent(env, large, textModel("title"), "system",
 		tools.NewViewTool(nil, env.permissions, *env.filetracker, nil, env.workingDir, 0),
 		tools.NewEditTool(nil, env.permissions, env.history, *env.filetracker, env.workingDir),
 	)
@@ -272,13 +224,12 @@ func TestE2E_EditThroughAHiddenSecretKeepsIt(t *testing.T) {
 	_, err = agent.Run(t.Context(), SessionAgentCall{SessionID: sess.ID, Prompt: "Export the token."})
 	require.NoError(t, err)
 
-	large.mu.Lock()
-	defer large.mu.Unlock()
-	require.Len(t, large.calls, 3)
-	require.NotContains(t, requestText(t, large.calls[1]), token, "the view result leaked the secret")
-	edited := lastToolResult(large.calls[2])
+	calls := large.Requests()
+	require.Len(t, calls, 3)
+	require.NotContains(t, requestText(t, &calls[1]), token, "the view result leaked the secret")
+	edited := lastToolResult(&calls[2])
 	require.NotContains(t, edited, "not found", "the edit could not find the line it saw")
-	require.NotContains(t, requestText(t, large.calls[2]), token, "the edit result leaked the secret")
+	require.NotContains(t, requestText(t, &calls[2]), token, "the edit result leaked the secret")
 
 	got, err := os.ReadFile(envFile)
 	require.NoError(t, err)

@@ -7,7 +7,7 @@ import (
 	"slices"
 	"testing"
 
-	"charm.land/fantasy"
+	"charm.land/fantasy/v2"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/stretchr/testify/require"
 )
@@ -45,9 +45,9 @@ func TestSettleTurn(t *testing.T) {
 
 	// Whatever the model managed to write stays in the transcript; the send
 	// path is where it becomes something a provider will accept.
-	for _, part := range assistant.ToAIMessage()[0].Content {
-		if tc, ok := fantasy.AsMessagePart[fantasy.ToolCallPart](part); ok {
-			require.True(t, json.Valid([]byte(tc.Input)), "%s should reach the provider parseable", tc.ToolCallID)
+	for _, part := range assistant.ToAIMessage()[0].Parts {
+		if part.Kind == fantasy.PartToolCall && part.ToolCall != nil {
+			require.True(t, json.Valid(part.ToolCall.Input), "%s should reach the provider parseable", part.ToolCall.ID)
 		}
 	}
 

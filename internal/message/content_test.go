@@ -2,14 +2,13 @@ package message
 
 import (
 	"encoding/base64"
+	"encoding/json"
+	"encoding/json/jsontext"
 	"fmt"
 	"strings"
 	"testing"
 
-	"charm.land/fantasy"
-	"charm.land/fantasy/providers/anthropic"
-	"charm.land/fantasy/providers/google"
-	"charm.land/fantasy/providers/openai"
+	"charm.land/fantasy/v2"
 	"github.com/stretchr/testify/require"
 )
 
@@ -44,22 +43,24 @@ func TestToAIMessage_CorruptedMediaData(t *testing.T) {
 
 	messages := msg.ToAIMessage()
 	require.Len(t, messages, 1)
-	require.Len(t, messages[0].Content, 1)
+	require.Len(t, messages[0].Parts, 1)
 
-	part, ok := messages[0].Content[0].(fantasy.ToolResultPart)
-	require.True(t, ok)
+	part := messages[0].Parts[0]
+	require.Equal(t, fantasy.PartToolResult, part.Kind)
+	require.NotNil(t, part.ToolResult)
+	require.Equal(t, "call_123", part.ToolResult.CallID)
+	require.Len(t, part.ToolResult.Parts, 1)
 
-	require.Equal(t, "call_123", part.ToolCallID)
-
-	textContent, ok := part.Output.(fantasy.ToolResultOutputContentText)
-	require.True(t, ok, "corrupted media should be downgraded to text")
-	require.Equal(t, mediaLoadFailedPlaceholder, textContent.Text)
+	textPart := part.ToolResult.Parts[0]
+	require.Equal(t, fantasy.PartText, textPart.Kind)
+	require.Equal(t, mediaLoadFailedPlaceholder, textPart.Text, "corrupted media should be downgraded to text")
 }
 
 func TestToAIMessage_ValidMediaData(t *testing.T) {
 	t.Parallel()
 
-	validBase64 := base64.StdEncoding.EncodeToString([]byte{0x89, 0x50, 0x4E, 0x47})
+	raw := []byte{0x89, 0x50, 0x4E, 0x47}
+	validBase64 := base64.StdEncoding.EncodeToString(raw)
 
 	msg := &Message{
 		Role: Tool,
@@ -76,17 +77,19 @@ func TestToAIMessage_ValidMediaData(t *testing.T) {
 
 	messages := msg.ToAIMessage()
 	require.Len(t, messages, 1)
-	require.Len(t, messages[0].Content, 1)
+	require.Len(t, messages[0].Parts, 1)
 
-	part, ok := messages[0].Content[0].(fantasy.ToolResultPart)
-	require.True(t, ok)
+	part := messages[0].Parts[0]
+	require.Equal(t, fantasy.PartToolResult, part.Kind)
+	require.NotNil(t, part.ToolResult)
+	require.Equal(t, "call_456", part.ToolResult.CallID)
+	require.Len(t, part.ToolResult.Parts, 1)
 
-	require.Equal(t, "call_456", part.ToolCallID)
-
-	mediaContent, ok := part.Output.(fantasy.ToolResultOutputContentMedia)
-	require.True(t, ok, "valid media should remain as media")
-	require.Equal(t, validBase64, mediaContent.Data)
-	require.Equal(t, "image/png", mediaContent.MediaType)
+	filePart := part.ToolResult.Parts[0]
+	require.Equal(t, fantasy.PartFile, filePart.Kind, "valid media should remain as media")
+	require.NotNil(t, filePart.File)
+	require.Equal(t, "image/png", filePart.File.MediaType)
+	require.Equal(t, raw, filePart.File.Data)
 }
 
 func TestToAIMessage_ASCIIButInvalidBase64(t *testing.T) {
@@ -107,16 +110,17 @@ func TestToAIMessage_ASCIIButInvalidBase64(t *testing.T) {
 
 	messages := msg.ToAIMessage()
 	require.Len(t, messages, 1)
-	require.Len(t, messages[0].Content, 1)
+	require.Len(t, messages[0].Parts, 1)
 
-	part, ok := messages[0].Content[0].(fantasy.ToolResultPart)
-	require.True(t, ok)
+	part := messages[0].Parts[0]
+	require.Equal(t, fantasy.PartToolResult, part.Kind)
+	require.NotNil(t, part.ToolResult)
+	require.Equal(t, "call_789", part.ToolResult.CallID)
+	require.Len(t, part.ToolResult.Parts, 1)
 
-	require.Equal(t, "call_789", part.ToolCallID)
-
-	textContent, ok := part.Output.(fantasy.ToolResultOutputContentText)
-	require.True(t, ok, "ASCII but invalid base64 should be downgraded to text")
-	require.Equal(t, mediaLoadFailedPlaceholder, textContent.Text)
+	textPart := part.ToolResult.Parts[0]
+	require.Equal(t, fantasy.PartText, textPart.Kind, "ASCII but invalid base64 should be downgraded to text")
+	require.Equal(t, mediaLoadFailedPlaceholder, textPart.Text)
 }
 
 func BenchmarkPromptWithTextAttachments(b *testing.B) {
@@ -226,18 +230,20 @@ func TestToAIMessage_SignedReasoningReplayed(t *testing.T) {
 
 	messages := msg.ToAIMessage()
 	require.Len(t, messages, 1)
-	require.Len(t, messages[0].Content, 2)
+	require.Len(t, messages[0].Parts, 2)
 
-	reasoning, ok := messages[0].Content[0].(fantasy.ReasoningPart)
-	require.True(t, ok)
-	require.Empty(t, reasoning.Text)
-	require.NotNil(t, reasoning.ProviderOptions)
+	reasoningPart := messages[0].Parts[0]
+	require.Equal(t, fantasy.PartReasoning, reasoningPart.Kind)
+	require.NotNil(t, reasoningPart.Reasoning)
+	require.Empty(t, reasoningPart.Reasoning.Text)
+	require.Equal(t, []byte("sig"), reasoningPart.Reasoning.Signature)
+	require.True(t, reasoningPart.Reasoning.From("messages", ""))
 
 	// Anthropic rejects blank text blocks; signed reasoning must survive.
 	msg.Parts[1] = TextContent{Text: " \t\n\u2003"}
 	replayed := msg.ToAIMessage()
 	require.Len(t, replayed, 1)
-	require.Equal(t, messages[0].Content[:1], replayed[0].Content)
+	require.Equal(t, messages[0].Parts[:1], replayed[0].Parts)
 }
 
 func TestToAIMessage_RedactedReasoningReplayed(t *testing.T) {
@@ -256,16 +262,18 @@ func TestToAIMessage_RedactedReasoningReplayed(t *testing.T) {
 
 	messages := msg.ToAIMessage()
 	require.Len(t, messages, 1)
-	require.Len(t, messages[0].Content, 1)
-	part, ok := messages[0].Content[0].(fantasy.ReasoningPart)
-	require.True(t, ok)
-	require.Equal(t, &anthropic.ReasoningOptionMetadata{RedactedData: "opaque"}, part.ProviderOptions[anthropic.Name])
+	require.Len(t, messages[0].Parts, 1)
+	part := messages[0].Parts[0]
+	require.Equal(t, fantasy.PartReasoning, part.Kind)
+	require.NotNil(t, part.Reasoning)
+	require.Equal(t, []byte("opaque"), part.Reasoning.Encrypted)
+	require.True(t, part.Reasoning.From("messages", ""))
 }
 
 func TestToAIMessage_RedactedBlocksStayApart(t *testing.T) {
 	t.Parallel()
 
-	reasoningOptions := func(t *testing.T, msg *Message) []fantasy.ReasoningPart {
+	reasoningOptions := func(t *testing.T, msg *Message) []fantasy.Part {
 		t.Helper()
 		encoded, err := marshalParts(msg.Parts)
 		require.NoError(t, err)
@@ -273,10 +281,10 @@ func TestToAIMessage_RedactedBlocksStayApart(t *testing.T) {
 		require.NoError(t, err)
 		msg.Parts = parts
 
-		var out []fantasy.ReasoningPart
-		for _, part := range msg.ToAIMessage()[0].Content {
-			if reasoning, ok := part.(fantasy.ReasoningPart); ok {
-				out = append(out, reasoning)
+		var out []fantasy.Part
+		for _, part := range msg.ToAIMessage()[0].Parts {
+			if part.Kind == fantasy.PartReasoning {
+				out = append(out, part)
 			}
 		}
 		return out
@@ -294,8 +302,8 @@ func TestToAIMessage_RedactedBlocksStayApart(t *testing.T) {
 
 		parts := reasoningOptions(t, msg)
 		require.Len(t, parts, 2)
-		require.Equal(t, &anthropic.ReasoningOptionMetadata{RedactedData: "first"}, parts[0].ProviderOptions[anthropic.Name])
-		require.Equal(t, &anthropic.ReasoningOptionMetadata{RedactedData: "second"}, parts[1].ProviderOptions[anthropic.Name])
+		require.Equal(t, []byte("first"), parts[0].Reasoning.Encrypted)
+		require.Equal(t, []byte("second"), parts[1].Reasoning.Encrypted)
 	})
 
 	t.Run("thinking then redacted", func(t *testing.T) {
@@ -310,9 +318,9 @@ func TestToAIMessage_RedactedBlocksStayApart(t *testing.T) {
 
 		parts := reasoningOptions(t, msg)
 		require.Len(t, parts, 2)
-		require.Equal(t, "hmm", parts[0].Text)
-		require.Equal(t, &anthropic.ReasoningOptionMetadata{Signature: "sig"}, parts[0].ProviderOptions[anthropic.Name])
-		require.Equal(t, &anthropic.ReasoningOptionMetadata{RedactedData: "opaque"}, parts[1].ProviderOptions[anthropic.Name])
+		require.Equal(t, "hmm", parts[0].Reasoning.Text)
+		require.Equal(t, []byte("sig"), parts[0].Reasoning.Signature)
+		require.Equal(t, []byte("opaque"), parts[1].Reasoning.Encrypted)
 	})
 
 	t.Run("redacted then thinking", func(t *testing.T) {
@@ -327,8 +335,9 @@ func TestToAIMessage_RedactedBlocksStayApart(t *testing.T) {
 
 		parts := reasoningOptions(t, msg)
 		require.Len(t, parts, 2)
-		require.Equal(t, &anthropic.ReasoningOptionMetadata{RedactedData: "opaque"}, parts[0].ProviderOptions[anthropic.Name])
-		require.Equal(t, "hmm", parts[1].Text)
+		require.Equal(t, []byte("opaque"), parts[0].Reasoning.Encrypted)
+		require.Equal(t, "hmm", parts[1].Reasoning.Text)
+		require.Equal(t, []byte("sig"), parts[1].Reasoning.Signature)
 		require.Equal(t, "hmm", msg.ReasoningContent().Thinking, "redacted blocks do not hide visible thinking")
 	})
 }
@@ -336,7 +345,7 @@ func TestToAIMessage_RedactedBlocksStayApart(t *testing.T) {
 func TestReasoningMutatorsPreserveReplayData(t *testing.T) {
 	t.Parallel()
 
-	data := &openai.ResponsesReasoningMetadata{ItemID: "item"}
+	data := &ResponsesReasoningData{ItemID: "item"}
 	msg := &Message{Role: Assistant}
 	msg.AppendReasoningContent("think")
 	msg.AppendReasoningSignature("sig")
@@ -353,11 +362,177 @@ func TestReasoningMutatorsPreserveReplayData(t *testing.T) {
 	require.Same(t, data, reasoning.ResponsesData)
 	require.NotZero(t, reasoning.FinishedAt)
 
+	// The stored Responses data wins the producer inference: the part
+	// replays as a Responses reasoning item.
 	messages := msg.ToAIMessage()
 	require.Len(t, messages, 1)
-	part, ok := messages[0].Content[0].(fantasy.ReasoningPart)
+	part := messages[0].Parts[0]
+	require.Equal(t, fantasy.PartReasoning, part.Kind)
+	require.NotNil(t, part.Reasoning)
+	require.Equal(t, "item", part.Reasoning.ID)
+	require.Equal(t, fantasy.ProducerOf("responses", ""), part.Reasoning.Producer)
+	require.True(t, part.Reasoning.From("responses", ""))
+}
+
+func TestToAIMessage_ThoughtSignatureDecoded(t *testing.T) {
+	t.Parallel()
+
+	raw := []byte{0x01, 0x02, 0xfe, 0xff}
+	msg := &Message{
+		Role: Assistant,
+		Parts: []ContentPart{
+			ReasoningContent{ThoughtSignature: base64.StdEncoding.EncodeToString(raw), ToolID: "call_1"},
+			ToolCall{ID: "call_1", Name: "bash", Input: "{}"},
+		},
+	}
+
+	parts := msg.ToAIMessage()[0].Parts
+	require.Len(t, parts, 2)
+	require.Equal(t, fantasy.PartReasoning, parts[0].Kind)
+	require.Equal(t, raw, parts[0].Reasoning.Signature)
+	require.Equal(t, fantasy.ProducerOf("generatecontent", ""), parts[0].Reasoning.Producer)
+	require.True(t, parts[0].Reasoning.From("generatecontent", ""))
+
+	// A damaged signature is dropped rather than sent as bytes the API
+	// would reject.
+	msg.Parts[0] = ReasoningContent{ThoughtSignature: "not-base64!!!"}
+	parts = msg.ToAIMessage()[0].Parts
+	require.Nil(t, parts[0].Reasoning.Signature)
+}
+
+func TestToAIMessage_ResponsesReasoningReplayed(t *testing.T) {
+	t.Parallel()
+
+	encrypted := "gAAAAABopaque"
+	msg := &Message{
+		Role:  Assistant,
+		Model: "gpt-5",
+		Parts: []ContentPart{
+			ReasoningContent{
+				ResponsesData: &ResponsesReasoningData{
+					ItemID:           "rs_1",
+					EncryptedContent: &encrypted,
+					Summary:          []string{"first paragraph", "second paragraph"},
+				},
+			},
+		},
+	}
+
+	parts := msg.ToAIMessage()[0].Parts
+	require.Len(t, parts, 1)
+	require.Equal(t, fantasy.PartReasoning, parts[0].Kind)
+	r := parts[0].Reasoning
+	require.Equal(t, "rs_1", r.ID)
+	require.Equal(t, []byte(encrypted), r.Encrypted)
+	require.Equal(t, "first paragraph\n\nsecond paragraph", r.Text)
+	require.Equal(t, fantasy.ProducerOf("responses", "gpt-5"), r.Producer)
+	require.True(t, r.From("responses", "gpt-5"))
+	require.False(t, r.From("responses", "other-model"))
+}
+
+func TestToAIMessage_PersistedProducerWins(t *testing.T) {
+	t.Parallel()
+
+	msg := &Message{
+		Role: Assistant,
+		Parts: []ContentPart{
+			ReasoningContent{Signature: "sig", Producer: "messages:claude-sonnet-4-5#account"},
+		},
+	}
+
+	parts := msg.ToAIMessage()[0].Parts
+	require.Len(t, parts, 1)
+	require.Equal(t, "messages:claude-sonnet-4-5#account", parts[0].Reasoning.Producer)
+	require.Equal(t, []byte("sig"), parts[0].Reasoning.Signature)
+	require.True(t, parts[0].Reasoning.From("messages", "claude-sonnet-4-5"))
+}
+
+func TestSetReasoningProducer(t *testing.T) {
+	t.Parallel()
+
+	msg := &Message{Role: Assistant}
+	msg.AppendReasoningContent("hmm")
+	msg.AppendRedactedReasoning("opaque")
+	msg.SetReasoningProducer("messages:claude")
+	for _, part := range msg.Parts {
+		require.Equal(t, "messages:claude", part.(ReasoningContent).Producer)
+	}
+}
+
+func TestToAIMessage_ToolCallInputs(t *testing.T) {
+	t.Parallel()
+
+	msg := &Message{
+		Role: Assistant,
+		Parts: []ContentPart{
+			ToolCall{ID: "valid", Name: "bash", Input: `{"cmd":"ls"}`},
+			ToolCall{ID: "empty", Name: "bash", Input: ""},
+			ToolCall{ID: "broken", Name: "bash", Input: `{"cmd":`},
+		},
+	}
+
+	parts := msg.ToAIMessage()[0].Parts
+	require.Len(t, parts, 3)
+
+	valid := parts[0].ToolCall
+	require.Equal(t, "valid", valid.ID)
+	require.Equal(t, jsontext.Value(`{"cmd":"ls"}`), valid.Input)
+	require.False(t, valid.Invalid)
+
+	empty := parts[1].ToolCall
+	require.Equal(t, jsontext.Value(`{}`), empty.Input)
+	require.False(t, empty.Invalid)
+
+	broken := parts[2].ToolCall
+	require.True(t, broken.Invalid)
+	require.Equal(t, jsontext.Value(`"{\"cmd\":"`), broken.Input)
+}
+
+func TestToAIMessage_ProviderExecutedCallsSkipped(t *testing.T) {
+	t.Parallel()
+
+	msg := &Message{
+		Role: Assistant,
+		Parts: []ContentPart{
+			ToolCall{ID: "ws_1", Name: "web_search", ProviderExecuted: true},
+			ToolCall{ID: "local", Name: "bash", Input: "{}"},
+		},
+	}
+
+	parts := msg.ToAIMessage()[0].Parts
+	require.Len(t, parts, 1)
+	require.Equal(t, "local", parts[0].ToolCall.ID)
+}
+
+func TestResponsesReasoningDataLegacyEnvelope(t *testing.T) {
+	t.Parallel()
+
+	// v1 persisted the SDK type through its provider-options wrapper:
+	// {"type":"openai.responses.reasoning_metadata","data":{...}}.
+	legacy := `[{"type":"reasoning","data":{"thinking":"hmm","responses_data":{"type":"openai.responses.reasoning_metadata","data":{"item_id":"rs_1","encrypted_content":"secret","summary":["a"]}}}}]`
+	parts, err := unmarshalParts([]byte(legacy))
+	require.NoError(t, err)
+	require.Len(t, parts, 1)
+	rc, ok := parts[0].(ReasoningContent)
 	require.True(t, ok)
-	require.Equal(t, &google.ReasoningMetadata{Signature: "thought", ToolID: "tool-1"}, part.ProviderOptions[google.Name])
+	require.NotNil(t, rc.ResponsesData)
+	require.Equal(t, "rs_1", rc.ResponsesData.ItemID)
+	require.NotNil(t, rc.ResponsesData.EncryptedContent)
+	require.Equal(t, "secret", *rc.ResponsesData.EncryptedContent)
+	require.Equal(t, []string{"a"}, rc.ResponsesData.Summary)
+
+	// The plain shape this package writes decodes too, and round-trips.
+	plain := ReasoningContent{ResponsesData: &ResponsesReasoningData{ItemID: "rs_2"}}
+	encoded, err := marshalParts([]ContentPart{plain})
+	require.NoError(t, err)
+	decoded, err := unmarshalParts(encoded)
+	require.NoError(t, err)
+	require.Equal(t, []ContentPart{plain}, decoded)
+
+	// A null responses_data stays nil.
+	var nullRC ReasoningContent
+	require.NoError(t, json.Unmarshal([]byte(`{"responses_data":null}`), &nullRC))
+	require.Nil(t, nullRC.ResponsesData)
 }
 
 func TestToAIMessage_UserContextReplayed(t *testing.T) {
@@ -372,8 +547,8 @@ func TestToAIMessage_UserContextReplayed(t *testing.T) {
 
 	messages := msg.ToAIMessage()
 	require.Len(t, messages, 1)
-	part, ok := messages[0].Content[0].(fantasy.TextPart)
-	require.True(t, ok)
+	part := messages[0].Parts[0]
+	require.Equal(t, fantasy.PartText, part.Kind)
 	require.Equal(t, "<host_context>x</host_context>\n\n  continue  ", part.Text)
 
 	// Omit blank replay text only after composing the stored context.
@@ -381,13 +556,13 @@ func TestToAIMessage_UserContextReplayed(t *testing.T) {
 	msg.Parts[0] = content
 	messages = msg.ToAIMessage()
 	require.Len(t, messages, 1)
-	require.Equal(t, []fantasy.MessagePart{fantasy.TextPart{Text: content.Context + content.Text}}, messages[0].Content)
+	require.Equal(t, []fantasy.Part{fantasy.TextPart(content.Context + content.Text)}, messages[0].Parts)
 	require.Equal(t, content, msg.Content())
 
 	msg.Parts[0] = TextContent{Text: content.Text}
 	messages = msg.ToAIMessage()
 	require.Len(t, messages, 1)
-	require.Empty(t, messages[0].Content)
+	require.Empty(t, messages[0].Parts)
 }
 
 func TestAppendContentKeepsContext(t *testing.T) {

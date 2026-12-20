@@ -8,7 +8,8 @@ import (
 	"os"
 	"strings"
 
-	"charm.land/fantasy"
+	"charm.land/fantasy/v2"
+	fantasyagent "charm.land/fantasy/v2/agent"
 	"github.com/charmbracelet/crush/internal/fsext"
 	"github.com/charmbracelet/crush/internal/lsp"
 	"github.com/charmbracelet/x/powernap/pkg/lsp/protocol"
@@ -31,37 +32,37 @@ type DefinitionResponseMetadata struct {
 	Content  string `json:"content"`
 }
 
-func NewDefinitionTool(lspManager *lsp.Manager, workingDir string) fantasy.AgentTool {
+func NewDefinitionTool(lspManager *lsp.Manager, workingDir string) fantasyagent.Tool {
 	root := fsext.NewRoot(workingDir)
-	return fantasy.NewAgentTool(
+	return NewTool(
 		DefinitionToolName,
 		definitionDescription,
-		func(ctx context.Context, params DefinitionParams, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
+		func(ctx context.Context, params DefinitionParams, call fantasy.ToolCall) (fantasyagent.Result, error) {
 			if params.Symbol == "" {
-				return fantasy.NewTextErrorResponse("symbol is required"), nil
+				return ErrorResult("symbol is required")
 			}
 			resolved, err := resolveSymbol(ctx, lspManager, root, params.Symbol, params.Path)
 			if err != nil {
-				return fantasy.NewTextErrorResponse(fmt.Sprintf("Symbol '%s' not found", params.Symbol)), nil
+				return ErrorResult(fmt.Sprintf("Symbol '%s' not found", params.Symbol))
 			}
 
 			locations, err := resolved.client.Definition(ctx, resolved.path, resolved.line, resolved.char)
 			if err != nil {
 				if isNoIdentifierError(err) {
-					return fantasy.NewTextResponse(fmt.Sprintf("No definition found for symbol '%s'", params.Symbol)), nil
+					return TextResult(fmt.Sprintf("No definition found for symbol '%s'", params.Symbol)), nil
 				}
 				slog.Error("Failed to find definition", "error", err, "symbol", params.Symbol)
-				return fantasy.NewTextErrorResponse(fmt.Sprintf("definition lookup failed: %s", err)), nil
+				return ErrorResult(fmt.Sprintf("definition lookup failed: %s", err))
 			}
 
 			if len(locations) == 0 {
-				return fantasy.NewTextErrorResponse(fmt.Sprintf("No definition found for symbol '%s'", params.Symbol)), nil
+				return ErrorResult(fmt.Sprintf("No definition found for symbol '%s'", params.Symbol))
 			}
 
 			text, meta := formatDefinitions(locations)
-			resp := fantasy.NewTextResponse(text)
+			resp := TextResult(text)
 			if meta != nil {
-				resp = fantasy.WithResponseMetadata(resp, meta)
+				resp = WithMetadata(resp, meta)
 			}
 			return resp, nil
 		},

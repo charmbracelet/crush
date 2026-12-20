@@ -1,11 +1,10 @@
 package agent
 
 import (
-	"errors"
 	"testing"
 
 	"charm.land/catwalk/v3/pkg/catwalk"
-	"charm.land/fantasy"
+	"charm.land/fantasy/v2"
 	"github.com/charmbracelet/crush/internal/session"
 	"github.com/stretchr/testify/require"
 )
@@ -16,9 +15,8 @@ func TestUsageIsZero(t *testing.T) {
 	require.True(t, usageIsZero(fantasy.Usage{}))
 	require.False(t, usageIsZero(fantasy.Usage{InputTokens: 1}))
 	require.False(t, usageIsZero(fantasy.Usage{OutputTokens: 1}))
-	require.False(t, usageIsZero(fantasy.Usage{TotalTokens: 1}))
 	require.False(t, usageIsZero(fantasy.Usage{ReasoningTokens: 1}))
-	require.False(t, usageIsZero(fantasy.Usage{CacheCreationTokens: 1}))
+	require.False(t, usageIsZero(fantasy.Usage{CacheWriteTokens: 1}))
 	require.False(t, usageIsZero(fantasy.Usage{CacheReadTokens: 1}))
 }
 
@@ -28,9 +26,8 @@ func TestFallbackStepUsageKeepsProviderUsage(t *testing.T) {
 	usage := fantasy.Usage{
 		InputTokens:  10,
 		OutputTokens: 5,
-		TotalTokens:  15,
 	}
-	step := fantasy.StepResult{
+	step := StepResult{
 		Response: fantasy.Response{Usage: usage},
 	}
 
@@ -43,13 +40,11 @@ func TestFallbackStepUsageEstimatesPromptAndAssistantText(t *testing.T) {
 	t.Parallel()
 
 	messages := []fantasy.Message{
-		fantasy.NewUserMessage("please explain the implementation details"),
+		fantasy.User("please explain the implementation details"),
 	}
-	step := fantasy.StepResult{
+	step := StepResult{
 		Response: fantasy.Response{
-			Content: fantasy.ResponseContent{
-				fantasy.TextContent{Text: "the implementation stores state safely"},
-			},
+			Message: fantasy.Assistant("the implementation stores state safely"),
 		},
 	}
 
@@ -57,7 +52,6 @@ func TestFallbackStepUsageEstimatesPromptAndAssistantText(t *testing.T) {
 	require.True(t, estimated)
 	require.Positive(t, usage.InputTokens)
 	require.Positive(t, usage.OutputTokens)
-	require.Equal(t, usage.InputTokens+usage.OutputTokens, usage.TotalTokens)
 }
 
 func TestFallbackStepUsageEstimatesReasoning(t *testing.T) {
@@ -65,17 +59,15 @@ func TestFallbackStepUsageEstimatesReasoning(t *testing.T) {
 
 	messages := []fantasy.Message{
 		{
-			Role: fantasy.MessageRoleAssistant,
-			Content: []fantasy.MessagePart{
-				fantasy.ReasoningPart{Text: "first reason about the request"},
-			},
+			Role:  fantasy.RoleAssistant,
+			Parts: []fantasy.Part{{Kind: fantasy.PartReasoning, Reasoning: &fantasy.Reasoning{Text: "first reason about the request"}}},
 		},
 	}
-	step := fantasy.StepResult{
+	step := StepResult{
 		Response: fantasy.Response{
-			Content: fantasy.ResponseContent{
-				fantasy.ReasoningContent{Text: "second reason about the answer"},
-			},
+			Message: fantasy.Message{Role: fantasy.RoleAssistant, Parts: []fantasy.Part{
+				{Kind: fantasy.PartReasoning, Reasoning: &fantasy.Reasoning{Text: "second reason about the answer"}},
+			}},
 		},
 	}
 
@@ -88,23 +80,20 @@ func TestFallbackStepUsageEstimatesReasoning(t *testing.T) {
 func TestFallbackStepUsageEstimatesToolCalls(t *testing.T) {
 	t.Parallel()
 
-	step := fantasy.StepResult{
+	call := fantasy.ToolCall{ID: "tool-call-1", Name: "view", Input: []byte(`{"file_path":"/tmp/example.go"}`)}
+	step := StepResult{
 		Response: fantasy.Response{
-			Content: fantasy.ResponseContent{
-				fantasy.ToolCallContent{
-					ToolCallID: "tool-call-1",
-					ToolName:   "view",
-					Input:      `{"file_path":"/tmp/example.go"}`,
-				},
-			},
+			Message: fantasy.Message{Role: fantasy.RoleAssistant, Parts: []fantasy.Part{
+				fantasy.ToolCallPart(call),
+			}},
 		},
+		ToolCalls: []fantasy.ToolCall{call},
 	}
 
 	usage, estimated := fallbackStepUsage(nil, step)
 	require.True(t, estimated)
 	require.Zero(t, usage.InputTokens)
 	require.Positive(t, usage.OutputTokens)
-	require.Equal(t, usage.OutputTokens, usage.TotalTokens)
 }
 
 func TestFallbackStepUsageEstimatesToolResults(t *testing.T) {
@@ -112,88 +101,63 @@ func TestFallbackStepUsageEstimatesToolResults(t *testing.T) {
 
 	messages := []fantasy.Message{
 		{
-			Role: fantasy.MessageRoleTool,
-			Content: []fantasy.MessagePart{
-				fantasy.ToolResultPart{
-					ToolCallID: "tool-call-1",
-					Output: fantasy.ToolResultOutputContentText{
-						Text: "file contents returned by the tool",
+			Role: fantasy.RoleTool,
+			Parts: []fantasy.Part{
+				fantasy.ToolResultPart(fantasy.ToolResult{
+					CallID: "tool-call-1",
+					Parts:  []fantasy.Part{fantasy.TextPart("file contents returned by the tool")},
+				}),
+				fantasy.ToolResultPart(fantasy.ToolResult{
+					CallID:  "tool-call-2",
+					Parts:   []fantasy.Part{fantasy.TextPart("permission denied")},
+					IsError: true,
+				}),
+				fantasy.ToolResultPart(fantasy.ToolResult{
+					CallID: "tool-call-3",
+					Parts: []fantasy.Part{
+						fantasy.TextPart("screenshot"),
+						fantasy.FilePart("image/png", []byte("abc123")),
 					},
-				},
-				fantasy.ToolResultPart{
-					ToolCallID: "tool-call-2",
-					Output: fantasy.ToolResultOutputContentError{
-						Error: errors.New("permission denied"),
-					},
-				},
-				fantasy.ToolResultPart{
-					ToolCallID: "tool-call-3",
-					Output: fantasy.ToolResultOutputContentMedia{
-						MediaType: "image/png",
-						Text:      "screenshot",
-						Data:      "abc123",
-					},
-				},
+				}),
 			},
 		},
 	}
 
-	usage, estimated := fallbackStepUsage(messages, fantasy.StepResult{})
+	usage, estimated := fallbackStepUsage(messages, StepResult{})
 	require.True(t, estimated)
 	require.Positive(t, usage.InputTokens)
 	require.Zero(t, usage.OutputTokens)
-	require.Equal(t, usage.InputTokens, usage.TotalTokens)
 }
 
-func TestFallbackStepUsageSkipsClientToolResultsAsOutput(t *testing.T) {
+// Provider-executed tool results arrive as provider parts on the assistant
+// message and count as model output.
+func TestFallbackStepUsageCountsProviderPartsAsOutput(t *testing.T) {
 	t.Parallel()
 
-	step := fantasy.StepResult{
+	step := StepResult{
 		Response: fantasy.Response{
-			Content: fantasy.ResponseContent{
-				fantasy.ToolResultContent{
-					ToolCallID: "tool-call-1",
-					ToolName:   "bash",
-					Result: fantasy.ToolResultOutputContentText{
-						Text: "large client-executed payload that should not count as model output tokens",
+			Message: fantasy.Message{Role: fantasy.RoleAssistant, Parts: []fantasy.Part{
+				{
+					Kind: fantasy.PartProvider,
+					Provider: &fantasy.ProviderBlock{
+						Producer: "fake",
+						Type:     "web_search_call",
+						Data:     []byte(`{"type":"web_search_call","result":"provider-executed result"}`),
 					},
 				},
-			},
-		},
-	}
-
-	usage, estimated := fallbackStepUsage(nil, step)
-	require.False(t, estimated)
-	require.Zero(t, usage.OutputTokens)
-}
-
-func TestFallbackStepUsageCountsProviderToolResultsAsOutput(t *testing.T) {
-	t.Parallel()
-
-	step := fantasy.StepResult{
-		Response: fantasy.Response{
-			Content: fantasy.ResponseContent{
-				fantasy.ToolResultContent{
-					ToolCallID:       "tool-call-1",
-					ToolName:         "web_search",
-					ProviderExecuted: true,
-					ClientMetadata:   "provider metadata",
-					Result:           fantasy.ToolResultOutputContentText{Text: "provider-executed result"},
-				},
-			},
+			}},
 		},
 	}
 
 	usage, estimated := fallbackStepUsage(nil, step)
 	require.True(t, estimated)
 	require.Positive(t, usage.OutputTokens)
-	require.Equal(t, usage.OutputTokens, usage.TotalTokens)
 }
 
 func TestFallbackStepUsageReturnsZeroWithoutContent(t *testing.T) {
 	t.Parallel()
 
-	usage, estimated := fallbackStepUsage(nil, fantasy.StepResult{})
+	usage, estimated := fallbackStepUsage(nil, StepResult{})
 	require.False(t, estimated)
 	require.True(t, usageIsZero(usage))
 }
@@ -220,14 +184,14 @@ func TestUpdateSessionUsageCountsCacheTokensAsContext(t *testing.T) {
 	agent := &sessionAgent{}
 	model := Model{CatwalkCfg: catwalk.Model{Pricing: catwalk.Pricing{Input: 10, Output: 20}}}
 
-	// Steady state: most of the prompt is served from cache and the newly
-	// appended tail is written to it. All three buckets are context.
+	// v2's InputTokens includes the cached tokens: the cache buckets are
+	// already part of it, so the reported input count is the context.
 	currentSession := &session.Session{ID: "session-id"}
 	agent.updateSessionUsage(model, currentSession, fantasy.Usage{
-		InputTokens:         100,
-		CacheReadTokens:     40_000,
-		CacheCreationTokens: 5_000,
-		OutputTokens:        10,
+		InputTokens:      45_100,
+		CacheReadTokens:  40_000,
+		CacheWriteTokens: 5_000,
+		OutputTokens:     10,
 	}, nil, false)
 	require.Equal(t, int64(45_100), currentSession.PromptTokens)
 
@@ -235,9 +199,9 @@ func TestUpdateSessionUsageCountsCacheTokensAsContext(t *testing.T) {
 	// the whole prompt is re-created. The context is just as large.
 	currentSession = &session.Session{ID: "session-id"}
 	agent.updateSessionUsage(model, currentSession, fantasy.Usage{
-		InputTokens:         200,
-		CacheCreationTokens: 45_000,
-		OutputTokens:        10,
+		InputTokens:      45_200,
+		CacheWriteTokens: 45_000,
+		OutputTokens:     10,
 	}, nil, false)
 	require.Equal(t, int64(45_200), currentSession.PromptTokens)
 }
@@ -279,7 +243,7 @@ func TestUpdateSessionUsagePreservesOmittedCountersForPartialUsage(t *testing.T)
 	require.Equal(t, int64(456), currentSession.CompletionTokens)
 }
 
-func TestUpdateSessionUsagePreservesCountersForTotalOnlyUsage(t *testing.T) {
+func TestUpdateSessionUsagePreservesCountersForCacheOnlyUsage(t *testing.T) {
 	t.Parallel()
 
 	agent := &sessionAgent{}
@@ -289,7 +253,7 @@ func TestUpdateSessionUsagePreservesCountersForTotalOnlyUsage(t *testing.T) {
 		CompletionTokens: 456,
 	}
 	model := Model{CatwalkCfg: catwalk.Model{Pricing: catwalk.Pricing{Input: 10, Output: 20}}}
-	usage := fantasy.Usage{TotalTokens: 100}
+	usage := fantasy.Usage{CacheReadTokens: 100}
 
 	agent.updateSessionUsage(model, currentSession, usage, nil, false)
 
@@ -318,13 +282,13 @@ func TestUpdateSessionUsagePreservesPromptForOutputOnlyUsage(t *testing.T) {
 func TestUpdateSessionUsageKeepsCountersForEstimatedZeroUsage(t *testing.T) {
 	t.Parallel()
 
-	agent := &sessionAgent{}
 	currentSession := &session.Session{
 		ID:               "session-id",
 		PromptTokens:     123,
 		CompletionTokens: 456,
 		Cost:             1.25,
 	}
+	agent := &sessionAgent{}
 	model := Model{CatwalkCfg: catwalk.Model{Pricing: catwalk.Pricing{Input: 10, Output: 20}}}
 
 	agent.updateSessionUsage(model, currentSession, fantasy.Usage{}, nil, true)

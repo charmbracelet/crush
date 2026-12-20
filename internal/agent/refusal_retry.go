@@ -3,10 +3,11 @@ package agent
 import (
 	"context"
 	"errors"
+	"iter"
 	"log/slog"
 	"sync/atomic"
 
-	"charm.land/fantasy"
+	"charm.land/fantasy/v2"
 )
 
 // refusalMessage is what the model and the user see once a refusal is final.
@@ -35,43 +36,52 @@ func takeRefusalRetry(ctx context.Context) bool {
 // errRefused marks a response the provider's safety classifier stopped.
 var errRefused = errors.New("response refused by the provider's safety classifier")
 
-// refusalRetryModel turns a refused response into an error, retryable while
-// the turn's refusal budget lasts, so fantasy re-requests the step and resets
-// what the refused attempt streamed.
-type refusalRetryModel struct {
-	fantasy.LanguageModel
+// refusedError turns a refused response into a retryable error while the
+// turn's refusal budget lasts, so the step is re-requested and what the
+// refused attempt streamed is reset.
+type refusedError struct {
+	retryable bool
 }
 
-func newRefusalRetryModel(m fantasy.LanguageModel) fantasy.LanguageModel {
+func (e *refusedError) Error() string        { return refusalMessage }
+func (e *refusedError) Is(target error) bool { return target == errRefused }
+
+// IsRetryable implements the retry check: a refusal is retried while the
+// turn's refusal budget lasts.
+func (e *refusedError) IsRetryable() bool { return e.retryable }
+
+// refusalRetryModel turns a refused response into an error while the turn's
+// refusal budget lasts.
+type refusalRetryModel struct {
+	next fantasy.Model
+}
+
+func newRefusalRetryModel(m fantasy.Model) fantasy.Model {
 	if m == nil {
 		return nil
 	}
-	return refusalRetryModel{LanguageModel: m}
+	return refusalRetryModel{next: m}
 }
 
-// Stream implements [fantasy.LanguageModel].
-func (m refusalRetryModel) Stream(ctx context.Context, call fantasy.Call) (fantasy.StreamResponse, error) {
-	inner, err := m.LanguageModel.Stream(ctx, call)
-	if err != nil {
-		return nil, err
-	}
-	return func(yield func(fantasy.StreamPart) bool) {
-		inner(func(part fantasy.StreamPart) bool {
-			if part.Type == fantasy.StreamPartTypeFinish && part.FinishReason == fantasy.FinishReasonContentFilter {
+func (m refusalRetryModel) Unwrap() fantasy.Model { return m.next }
+
+// Stream implements [fantasy.Model].
+func (m refusalRetryModel) Stream(ctx context.Context, req *fantasy.Request) iter.Seq2[fantasy.Event, error] {
+	return func(yield func(fantasy.Event, error) bool) {
+		for ev, err := range m.next.Stream(ctx, req) {
+			if err != nil {
+				yield(ev, err)
+				return
+			}
+			if ev.Kind == fantasy.EventFinish && ev.Finish == fantasy.FinishContentFilter {
 				retry := takeRefusalRetry(ctx)
 				slog.Warn("Provider safety classifier refused the response", "retrying", retry)
-				return yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeError, Error: refusedError(retry)})
+				yield(fantasy.Event{}, &refusedError{retryable: retry})
+				return
 			}
-			return yield(part)
-		})
-	}, nil
-}
-
-func refusedError(retryable bool) *fantasy.ProviderError {
-	return &fantasy.ProviderError{
-		Title:          "Refused",
-		Message:        refusalMessage,
-		Cause:          errRefused,
-		TransientError: retryable,
+			if !yield(ev, nil) {
+				return
+			}
+		}
 	}
 }

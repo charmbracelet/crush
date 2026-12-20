@@ -8,7 +8,8 @@ import (
 	"sort"
 	"strings"
 
-	"charm.land/fantasy"
+	"charm.land/fantasy/v2"
+	fantasyagent "charm.land/fantasy/v2/agent"
 	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/filepathext"
 	"github.com/charmbracelet/crush/internal/permission"
@@ -27,19 +28,19 @@ const ListMCPResourcesToolName = "list_mcp_resources"
 //go:embed list_mcp_resources.md
 var listMCPResourcesDescription string
 
-func NewListMCPResourcesTool(mgr *mcp.Manager, permissions permission.Service, workingDir string) fantasy.AgentTool {
-	return fantasy.NewParallelAgentTool(
+func NewListMCPResourcesTool(mgr *mcp.Manager, permissions permission.Service, workingDir string) fantasyagent.Tool {
+	return NewParallelTool(
 		ListMCPResourcesToolName,
 		listMCPResourcesDescription,
-		func(ctx context.Context, params ListMCPResourcesParams, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
+		func(ctx context.Context, params ListMCPResourcesParams, call fantasy.ToolCall) (fantasyagent.Result, error) {
 			params.MCPName = strings.TrimSpace(params.MCPName)
 			if params.MCPName == "" {
-				return fantasy.NewTextErrorResponse("mcp_name parameter is required"), nil
+				return ErrorResult("mcp_name parameter is required")
 			}
 
 			sessionID := GetSessionFromContext(ctx)
 			if sessionID == "" {
-				return fantasy.ToolResponse{}, fmt.Errorf("session ID is required for listing MCP resources")
+				return fantasyagent.Result{}, fmt.Errorf("session ID is required for listing MCP resources")
 			}
 
 			relPath := filepathext.SmartJoin(workingDir, params.MCPName)
@@ -56,18 +57,18 @@ func NewListMCPResourcesTool(mgr *mcp.Manager, permissions permission.Service, w
 				},
 			)
 			if err != nil {
-				return fantasy.ToolResponse{}, err
+				return fantasyagent.Result{}, err
 			}
 			if !p {
-				return NewPermissionDeniedResponse(), nil
+				return NewPermissionDeniedResponse()
 			}
 
 			resources, err := mgr.ListResources(ctx, params.MCPName)
 			if err != nil {
-				return fantasy.NewTextErrorResponse(err.Error()), nil
+				return ErrorResult(err.Error())
 			}
 			if len(resources) == 0 {
-				return fantasy.NewTextResponse("No resources found"), nil
+				return TextResult("No resources found"), nil
 			}
 
 			lines := make([]string, 0, len(resources))
@@ -93,7 +94,7 @@ func NewListMCPResourcesTool(mgr *mcp.Manager, permissions permission.Service, w
 			}
 
 			sort.Strings(lines)
-			return fantasy.NewTextResponse(strings.Join(lines, "\n")), nil
+			return TextResult(strings.Join(lines, "\n")), nil
 		},
 	)
 }

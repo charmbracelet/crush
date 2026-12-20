@@ -4,11 +4,14 @@ import (
 	"context"
 	_ "embed"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"strings"
 
-	"charm.land/fantasy"
+	"charm.land/fantasy/v2"
+	fantasyagent "charm.land/fantasy/v2/agent"
+	"charm.land/fantasy/v2/schema"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/question"
 )
@@ -55,6 +58,18 @@ func (p *QuestionParams) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// questionParamsSchema mirrors QuestionParams without its custom
+// UnmarshalJSON method. v2 schema generation treats a type that unmarshals
+// itself as accepting any JSON, so the Schemer methods below keep a typed
+// schema for the model.
+type questionParamsSchema struct {
+	Questions          []QuestionItem `json:"questions" description:"Questions to ask, 1 to 5"`
+	ConfirmTitle       string         `json:"confirm_title,omitempty" description:"Confirmation tab title, for batches"`
+	ConfirmDescription string         `json:"confirm_description,omitempty" description:"Confirmation tab summary, for batches"`
+}
+
+func (*QuestionParams) JSONSchema() jsontext.Value { return schema.For[questionParamsSchema]() }
+
 // QuestionItem is a single question from the tool input.
 type QuestionItem struct {
 	Label       string           `json:"label,omitempty" description:"Tab header, 3 words max"`
@@ -81,6 +96,18 @@ func (q *QuestionItem) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
+// questionItemSchema mirrors QuestionItem without its custom
+// UnmarshalJSON method, so its choices are described in the schema.
+type questionItemSchema struct {
+	Label       string           `json:"label,omitempty" description:"Tab header, 3 words max"`
+	Type        string           `json:"type" description:"yes_no, single_choice, multi_choice, or free_text"`
+	Question    string           `json:"question" description:"One-line question"`
+	Description string           `json:"description,omitempty" description:"Optional markdown context shown below the question"`
+	Choices     []QuestionChoice `json:"choices,omitempty" description:"2 to 5 choices, for choice types"`
+}
+
+func (*QuestionItem) JSONSchema() jsontext.Value { return schema.For[questionItemSchema]() }
+
 // GetChoices returns choices, preferring the Choices field over Options.
 func (q QuestionItem) GetChoices() []QuestionChoice {
 	if len(q.Choices) > 0 {
@@ -104,18 +131,18 @@ type QuestionResponseMetadata struct {
 }
 
 // NewQuestionTool creates a new question tool.
-func NewQuestionTool(svc question.Service) fantasy.AgentTool {
-	return fantasy.NewAgentTool(
+func NewQuestionTool(svc question.Service) fantasyagent.Tool {
+	return NewTool(
 		QuestionToolName,
 		questionDescription,
-		func(ctx context.Context, params QuestionParams, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
+		func(ctx context.Context, params QuestionParams, call fantasy.ToolCall) (fantasyagent.Result, error) {
 			sessionID := GetSessionFromContext(ctx)
 
 			if len(params.Questions) == 0 {
-				return fantasy.NewTextErrorResponse("at least one question is required"), nil
+				return ErrorResult("at least one question is required")
 			}
 			if len(params.Questions) > question.MaxQuestions {
-				return fantasy.NewTextErrorResponse(fmt.Sprintf("exceeds maximum of %d questions per batch (got %d). Split into multiple batches and tell the user there will be follow-up questions", question.MaxQuestions, len(params.Questions))), nil
+				return ErrorResult(fmt.Sprintf("exceeds maximum of %d questions per batch (got %d). Split into multiple batches and tell the user there will be follow-up questions", question.MaxQuestions, len(params.Questions)))
 			}
 
 			questions := make([]question.Question, len(params.Questions))
@@ -141,11 +168,11 @@ func NewQuestionTool(svc question.Service) fantasy.AgentTool {
 			if err != nil {
 				// The turn ending while the question is open cancels it too.
 				if errors.Is(err, question.ErrCancelled) || errors.Is(err, context.Canceled) {
-					resp := fantasy.NewTextErrorResponse("User cancelled this question")
-					resp.StopTurn = true
-					return withToolOutcome(resp, message.ToolResultOutcomeCancelled), nil
+					res := withToolOutcome(TextResult("User cancelled this question"), message.ToolResultOutcomeCancelled)
+					res.Halt = true
+					return res, nil
 				}
-				return fantasy.NewTextErrorResponse(err.Error()), nil
+				return ErrorResult(err.Error())
 			}
 
 			return formatAnswers(answers, questions)
@@ -162,7 +189,7 @@ func convertChoices(in []QuestionChoice) []question.Choice {
 }
 
 // formatAnswers converts answers into a tool response string for the LLM.
-func formatAnswers(answers []question.Answer, questions []question.Question) (fantasy.ToolResponse, error) {
+func formatAnswers(answers []question.Answer, questions []question.Question) (fantasyagent.Result, error) {
 	var b strings.Builder
 	for i, answer := range answers {
 		if i > 0 {
@@ -172,14 +199,14 @@ func formatAnswers(answers []question.Answer, questions []question.Question) (fa
 			fmt.Fprintf(&b, "Q%d: %s\n", i+1, questions[i].Text)
 		}
 		formatted, _ := formatAnswer(&answer, question.Type(""))
-		b.WriteString(formatted.Content)
+		b.WriteString(resultText(formatted))
 	}
 	meta := QuestionResponseMetadata{Questions: questions, Answers: answers}
-	return fantasy.WithResponseMetadata(fantasy.NewTextResponse(b.String()), meta), nil
+	return WithMetadata(TextResult(b.String()), meta), nil
 }
 
 // formatAnswer formats a single answer for the LLM.
-func formatAnswer(answer *question.Answer, _ question.Type) (fantasy.ToolResponse, error) {
+func formatAnswer(answer *question.Answer, _ question.Type) (fantasyagent.Result, error) {
 	var b strings.Builder
 
 	switch {
@@ -216,5 +243,5 @@ func formatAnswer(answer *question.Answer, _ question.Type) (fantasy.ToolRespons
 		}
 	}
 
-	return fantasy.NewTextResponse(b.String()), nil
+	return TextResult(b.String()), nil
 }

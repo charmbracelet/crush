@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -12,7 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"charm.land/fantasy"
+	"charm.land/fantasy/v2"
+	fantasyagent "charm.land/fantasy/v2/agent"
 	"github.com/charmbracelet/crush/internal/agent/prompt"
 	"github.com/charmbracelet/crush/internal/agent/tools"
 	"github.com/charmbracelet/crush/internal/config"
@@ -22,18 +24,18 @@ import (
 func TestOnlyAllowedToolsHidesFetchSubagentTools(t *testing.T) {
 	t.Parallel()
 
-	stub := func(name string) fantasy.AgentTool {
-		return fantasy.NewAgentTool(name, "stub", func(context.Context, struct{}, fantasy.ToolCall) (fantasy.ToolResponse, error) {
-			return fantasy.NewTextResponse(""), nil
+	stub := func(name string) fantasyagent.Tool {
+		return fantasyagent.NewTool(name, "stub", func(context.Context, struct{}) (string, error) {
+			return "", nil
 		})
 	}
-	all := []fantasy.AgentTool{stub("glob"), stub("grep"), stub("view"), stub("sourcegraph")}
+	all := []fantasyagent.Tool{stub("glob"), stub("grep"), stub("view"), stub("sourcegraph")}
 
 	got := onlyAllowedTools(all, []string{"bash", "grep", "edit"})
 
 	var names []string
 	for _, tool := range got {
-		names = append(names, tool.Info().Name)
+		names = append(names, tool.Name)
 	}
 	require.Equal(t, []string{"grep"}, names)
 }
@@ -82,26 +84,27 @@ func TestFetchSubagentWebFetchFollowsAllowedReaders(t *testing.T) {
 	// fetch builds the subagent's tools the way agentic_fetch does and runs
 	// its web_fetch on a large page, returning the result and whether a
 	// copy was saved.
-	fetch := func(t *testing.T, allowed ...string) (fantasy.AgentTool, string, bool) {
+	fetch := func(t *testing.T, allowed ...string) (fantasyagent.Tool, string, bool) {
 		t.Helper()
 		tmpDir := t.TempDir()
-		var webFetch fantasy.AgentTool
-		for _, tool := range coord.fetchSubagentTools(tmpDir, server.Client(), allowed, Model{}) {
-			if tool.Info().Name == tools.WebFetchToolName {
-				webFetch = tool
+		var webFetch *fantasyagent.Tool
+		all := coord.fetchSubagentTools(tmpDir, server.Client(), allowed, Model{})
+		for i := range all {
+			if all[i].Name == tools.WebFetchToolName {
+				webFetch = &all[i]
 			}
 		}
 		require.NotNil(t, webFetch)
 
 		input, err := json.Marshal(tools.WebFetchParams{URL: server.URL})
 		require.NoError(t, err)
-		resp, err := webFetch.Run(t.Context(), fantasy.ToolCall{ID: "call-1", Name: tools.WebFetchToolName, Input: string(input)})
+		resp, err := webFetch.Run(t.Context(), fantasy.ToolCall{ID: "call-1", Name: tools.WebFetchToolName, Input: input})
 		require.NoError(t, err)
-		require.False(t, resp.IsError, resp.Content)
+		require.NoError(t, err, resultText(resp))
 
 		entries, err := os.ReadDir(tmpDir)
 		require.NoError(t, err)
-		return webFetch, resp.Content, len(entries) > 0
+		return *webFetch, resultText(resp), len(entries) > 0
 	}
 
 	t.Run("grep only inlines", func(t *testing.T) {
@@ -111,7 +114,7 @@ func TestFetchSubagentWebFetchFollowsAllowedReaders(t *testing.T) {
 		require.False(t, saved, "grep alone cannot read a saved page, so none should be written")
 		require.NotContains(t, content, "saved to")
 		require.Contains(t, content, "truncated to its first 50000 of 50100 bytes")
-		require.Contains(t, webFetch.Info().Description, "truncated to their first 50KB.")
+		require.Contains(t, webFetch.Description, "truncated to their first 50KB.")
 	})
 
 	t.Run("view and grep save to a file", func(t *testing.T) {
@@ -120,7 +123,7 @@ func TestFetchSubagentWebFetchFollowsAllowedReaders(t *testing.T) {
 		webFetch, content, saved := fetch(t, tools.ViewToolName, tools.GrepToolName, tools.AgenticFetchToolName)
 		require.True(t, saved)
 		require.Contains(t, content, "Use the view and grep tools to analyze this file.")
-		require.Contains(t, webFetch.Info().Description, "saved to a temp file for view and grep.")
+		require.Contains(t, webFetch.Description, "saved to a temp file for view and grep.")
 	})
 }
 
@@ -168,9 +171,9 @@ func TestAgenticFetchKeepsDirectoryWhileInBackground(t *testing.T) {
 	require.NoError(t, err)
 	ctx := context.WithValue(t.Context(), tools.SessionIDContextKey, parent.ID)
 	ctx = context.WithValue(ctx, tools.MessageIDContextKey, "msg-1")
-	resp, err := tool.Run(ctx, fantasy.ToolCall{ID: "call-1", Name: tools.AgenticFetchToolName, Input: `{"prompt":"look it up"}`})
+	resp, err := tool.Run(ctx, fantasy.ToolCall{ID: "call-1", Name: tools.AgenticFetchToolName, Input: jsontext.Value(`{"prompt":"look it up"}`)})
 	require.NoError(t, err)
-	require.Contains(t, resp.Content, "moved to the background")
+	require.Contains(t, resultText(resp), "moved to the background")
 	receive(t, requested, "the subagent's request")
 
 	dirs := func() []string {

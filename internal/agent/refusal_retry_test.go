@@ -2,53 +2,42 @@ package agent
 
 import (
 	"context"
-	"errors"
 	"testing"
+	"testing/synctest"
 	"time"
 
-	"charm.land/fantasy"
+	"charm.land/fantasy/v2"
+	"charm.land/fantasy/v2/fantasytest"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/stretchr/testify/require"
 )
 
-// refusingModel refuses its first `refusals` streams, then answers.
-type refusingModel struct {
-	fakeLanguageModel
-	refusals int
-	calls    int
-}
-
-func (m *refusingModel) Stream(context.Context, fantasy.Call) (fantasy.StreamResponse, error) {
-	m.calls++
-	reason := fantasy.FinishReasonStop
-	if m.calls <= m.refusals {
-		reason = fantasy.FinishReasonContentFilter
-	}
-	return func(yield func(fantasy.StreamPart) bool) {
-		_ = yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeTextStart, ID: "t"}) &&
-			yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeTextDelta, ID: "t", Delta: "answer"}) &&
-			yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeTextEnd, ID: "t"}) &&
-			yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeFinish, FinishReason: reason})
-	}, nil
+// newRefusingModel refuses its first refusals streams with a content filter
+// finish, then answers.
+func newRefusingModel(refusals int) *fantasytest.Fake {
+	return &fantasytest.Fake{Reply: func(_ context.Context, n int, _ *fantasy.Request) fantasytest.Turn {
+		if n < refusals {
+			return fantasytest.Turn{
+				Parts:  []fantasy.Part{fantasy.TextPart("answer")},
+				Finish: fantasy.FinishContentFilter,
+			}
+		}
+		return textTurn("answer")
+	}}
 }
 
 // A refusal is retryable only while the turn has retries left.
 func TestRefusalRetryModel_SpendsTheTurnsBudget(t *testing.T) {
 	t.Parallel()
 	ctx := withRefusalRetries(t.Context(), 1)
-	model := newRefusalRetryModel(&refusingModel{refusals: 3})
+	model := newRefusalRetryModel(newRefusingModel(3))
 	retryable := func(ctx context.Context) bool {
-		stream, err := model.Stream(ctx, fantasy.Call{})
-		require.NoError(t, err)
-		var last fantasy.StreamPart
-		for part := range stream {
-			last = part
-		}
-		require.Equal(t, fantasy.StreamPartTypeError, last.Type)
-		require.ErrorIs(t, last.Error, errRefused)
-		var providerErr *fantasy.ProviderError
-		require.True(t, errors.As(last.Error, &providerErr))
-		return providerErr.IsRetryable()
+		_, err := fantasy.Collect(model.Stream(ctx, &fantasy.Request{}))
+		require.Error(t, err)
+		require.ErrorIs(t, err, errRefused)
+		var refused *refusedError
+		require.ErrorAs(t, err, &refused)
+		return refused.IsRetryable()
 	}
 	require.True(t, retryable(ctx), "the first refusal is retried")
 	require.False(t, retryable(ctx), "the budget is spent")
@@ -56,48 +45,49 @@ func TestRefusalRetryModel_SpendsTheTurnsBudget(t *testing.T) {
 }
 
 func TestRefusalRetryModel_PassesOtherFinishesThrough(t *testing.T) {
-	t.Parallel()
-	stream, err := newRefusalRetryModel(&refusingModel{}).Stream(t.Context(), fantasy.Call{})
+	resp, err := fantasy.Collect(newRefusalRetryModel(newRefusingModel(0)).Stream(t.Context(), &fantasy.Request{}))
 	require.NoError(t, err)
-
-	var last fantasy.StreamPart
-	for part := range stream {
-		last = part
-	}
-	require.Equal(t, fantasy.StreamPartTypeFinish, last.Type)
-	require.Equal(t, fantasy.FinishReasonStop, last.FinishReason)
+	require.Equal(t, fantasy.FinishStop, resp.Finish)
+	require.Equal(t, "answer", resp.Message.Text())
 }
 
-// TestRefusalRetryModel_AgentRetriesRefusal runs the real agent loop, so it
-// waits out one retry backoff.
-func TestRefusalRetryModel_AgentRetriesRefusal(t *testing.T) {
+// refusalStep runs one guarded step through the production retry loop.
+func refusalStep(ctx context.Context, model fantasy.Model, onRetry func(*fantasy.Error, time.Duration)) (*fantasy.Response, error) {
+	m := withRetryModel(ctx, Model{Model: newRefusalRetryModel(model)}, withRetryNotice(onRetry))
+	return fantasy.Generate(ctx, m, &fantasy.Request{})
+}
+
+// TestRefusalRetryModel_RetriesRefusal runs the production retry loop, so it
+// waits out one retry backoff; the bubble fakes that clock.
+func TestRefusalRetryModel_RetriesRefusal(t *testing.T) {
 	t.Parallel()
-	model := &refusingModel{refusals: 1}
-	retries := 0
-	ctx := withRefusalRetries(t.Context(), refusalRetriesPerTurn)
-	result, err := fantasy.NewAgent(newRefusalRetryModel(model)).Stream(ctx, fantasy.AgentStreamCall{
-		Prompt:  "hi",
-		OnRetry: func(*fantasy.ProviderError, time.Duration) { retries++ },
+	synctest.Test(t, func(t *testing.T) {
+		model := newRefusingModel(1)
+		retries := 0
+		ctx := withRefusalRetries(t.Context(), refusalRetriesPerTurn)
+		result, err := refusalStep(ctx, model, func(*fantasy.Error, time.Duration) { retries++ })
+		require.NoError(t, err)
+		require.Equal(t, 1, retries)
+		require.Len(t, model.Requests(), 2)
+		require.Equal(t, "answer", result.Message.Text())
 	})
-	require.NoError(t, err)
-	require.Equal(t, 1, retries)
-	require.Equal(t, 2, model.calls)
-	require.Equal(t, "answer", result.Response.Content.Text())
 }
 
 // A second refusal in the turn is shown rather than retried again.
-func TestRefusalRetryModel_AgentStopsAfterOneRetry(t *testing.T) {
+func TestRefusalRetryModel_StopsAfterOneRetry(t *testing.T) {
 	t.Parallel()
-	model := &refusingModel{refusals: 5}
-	ctx := withRefusalRetries(t.Context(), refusalRetriesPerTurn)
-	_, err := fantasy.NewAgent(newRefusalRetryModel(model)).Stream(ctx, fantasy.AgentStreamCall{Prompt: "hi"})
-	require.ErrorIs(t, err, errRefused)
-	require.Equal(t, 2, model.calls)
+	synctest.Test(t, func(t *testing.T) {
+		model := newRefusingModel(5)
+		ctx := withRefusalRetries(t.Context(), refusalRetriesPerTurn)
+		_, err := refusalStep(ctx, model, nil)
+		require.ErrorIs(t, err, errRefused)
+		require.Len(t, model.Requests(), 2)
+	})
 }
 
 func TestTurnEndReason_Refused(t *testing.T) {
 	t.Parallel()
-	reason, outcome := turnEndReason(&message.Message{}, refusedError(false))
+	reason, outcome := turnEndReason(&message.Message{}, &refusedError{})
 	require.Equal(t, refusedToolCallResult, reason)
 	require.Empty(t, outcome)
 }

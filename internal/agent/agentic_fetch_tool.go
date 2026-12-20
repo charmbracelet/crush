@@ -11,7 +11,8 @@ import (
 	"strings"
 	"time"
 
-	"charm.land/fantasy"
+	"charm.land/fantasy/v2"
+	fantasyagent "charm.land/fantasy/v2/agent"
 
 	"github.com/charmbracelet/crush/internal/agent/prompt"
 	"github.com/charmbracelet/crush/internal/agent/tools"
@@ -54,18 +55,18 @@ var agenticFetchPromptTmpl []byte
 
 // agenticFetchTool builds the fetch subagent tool. allowed is the calling
 // agent's effective tool list; the subagent only gets the read tools in it.
-func (c *coordinator) agenticFetchTool(_ context.Context, client *http.Client, allowed []string) (fantasy.AgentTool, error) {
+func (c *coordinator) agenticFetchTool(_ context.Context, client *http.Client, allowed []string) (fantasyagent.Tool, error) {
 	if client == nil {
 		client = tools.DefaultHTTPClient(30 * time.Second)
 	}
 
-	return fantasy.NewParallelAgentTool(
+	return newParallelTool(
 		tools.AgenticFetchToolName,
 		agenticFetchToolDescription,
-		func(ctx context.Context, params tools.AgenticFetchParams, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
+		func(ctx context.Context, params tools.AgenticFetchParams, call fantasy.ToolCall) (fantasyagent.Result, error) {
 			validationResult, err := validateAgenticFetchParams(ctx, params)
 			if err != nil {
-				return fantasy.NewTextErrorResponse(err.Error()), nil
+				return textErrorResult(err.Error())
 			}
 
 			// Determine description based on mode.
@@ -90,15 +91,15 @@ func (c *coordinator) agenticFetchTool(_ context.Context, client *http.Client, a
 				},
 			)
 			if err != nil {
-				return fantasy.ToolResponse{}, err
+				return fantasyagent.Result{}, err
 			}
 			if !p {
-				return tools.NewPermissionDeniedResponse(), nil
+				return tools.NewPermissionDeniedResponse()
 			}
 
 			tmpDir, err := os.MkdirTemp(c.cfg.Config().Options.DataDirectory, "crush-fetch-*")
 			if err != nil {
-				return fantasy.NewTextErrorResponse(fmt.Sprintf("Failed to create temporary directory: %s", err)), nil
+				return textErrorResult(fmt.Sprintf("Failed to create temporary directory: %s", err))
 			}
 			cleanup := func() { os.RemoveAll(tmpDir) }
 			started := false
@@ -113,7 +114,7 @@ func (c *coordinator) agenticFetchTool(_ context.Context, client *http.Client, a
 			fetchTools := c.fetchSubagentTools(tmpDir, client, allowed, small)
 			toolNames := make([]string, 0, len(fetchTools))
 			for _, tool := range fetchTools {
-				toolNames = append(toolNames, tool.Info().Name)
+				toolNames = append(toolNames, tool.Name)
 			}
 
 			var fullPrompt string
@@ -122,7 +123,7 @@ func (c *coordinator) agenticFetchTool(_ context.Context, client *http.Client, a
 				// URL mode: fetch the URL content first.
 				content, err := tools.FetchURLAndConvert(ctx, client, params.URL)
 				if err != nil {
-					return fantasy.NewTextErrorResponse(fmt.Sprintf("Failed to fetch URL: %s", err)), nil
+					return textErrorResult(fmt.Sprintf("Failed to fetch URL: %s", err))
 				}
 
 				switch {
@@ -135,13 +136,13 @@ func (c *coordinator) agenticFetchTool(_ context.Context, client *http.Client, a
 				default:
 					tempFile, err := os.CreateTemp(tmpDir, "page-*.md")
 					if err != nil {
-						return fantasy.NewTextErrorResponse(fmt.Sprintf("Failed to create temporary file: %s", err)), nil
+						return textErrorResult(fmt.Sprintf("Failed to create temporary file: %s", err))
 					}
 					tempFilePath := tempFile.Name()
 
 					if _, err := tempFile.WriteString(content); err != nil {
 						tempFile.Close()
-						return fantasy.NewTextErrorResponse(fmt.Sprintf("Failed to write content to file: %s", err)), nil
+						return textErrorResult(fmt.Sprintf("Failed to write content to file: %s", err))
 					}
 					tempFile.Close()
 
@@ -163,16 +164,16 @@ func (c *coordinator) agenticFetchTool(_ context.Context, client *http.Client, a
 
 			promptTemplate, err := prompt.NewPrompt("agentic_fetch", string(agenticFetchPromptTmpl), promptOpts...)
 			if err != nil {
-				return fantasy.ToolResponse{}, fmt.Errorf("error creating prompt: %s", err)
+				return fantasyagent.Result{}, fmt.Errorf("error creating prompt: %s", err)
 			}
 
-			systemPrompt, err := promptTemplate.Build(ctx, small.Model.Provider(), small.Model.Model(), c.cfg)
+			systemPrompt, err := promptTemplate.Build(ctx, small.ModelCfg.Provider, small.ModelCfg.Model, c.cfg)
 			if err != nil {
-				return fantasy.ToolResponse{}, fmt.Errorf("error building system prompt: %s", err)
+				return fantasyagent.Result{}, fmt.Errorf("error building system prompt: %s", err)
 			}
 
 			if _, ok := c.cfg.Config().Providers.Get(small.ModelCfg.Provider); !ok {
-				return fantasy.ToolResponse{}, errors.New("small model provider not configured")
+				return fantasyagent.Result{}, errors.New("small model provider not configured")
 			}
 
 			agent := c.fetchSubAgent(validationResult.SessionID, systemPrompt, fetchTools)
@@ -195,9 +196,9 @@ func (c *coordinator) agenticFetchTool(_ context.Context, client *http.Client, a
 
 // onlyAllowedTools keeps the tools named in allowed, so delegating to the
 // fetch subagent cannot reach a tool the calling agent was not given.
-func onlyAllowedTools(all []fantasy.AgentTool, allowed []string) []fantasy.AgentTool {
-	return slices.DeleteFunc(all, func(t fantasy.AgentTool) bool {
-		return !slices.Contains(allowed, t.Info().Name)
+func onlyAllowedTools(all []fantasyagent.Tool, allowed []string) []fantasyagent.Tool {
+	return slices.DeleteFunc(all, func(t fantasyagent.Tool) bool {
+		return !slices.Contains(allowed, t.Name)
 	})
 }
 
@@ -210,7 +211,7 @@ func onlyAllowedTools(all []fantasy.AgentTool, allowed []string) []fantasy.Agent
 // `agentic_fetch` call itself is already wrapped from the coder's side;
 // firing hooks again for every inner tool call would run the user's hooks
 // N times per delegated turn.
-func (c *coordinator) fetchSubAgent(parentID, systemPrompt string, fetchTools []fantasy.AgentTool) SessionAgent {
+func (c *coordinator) fetchSubAgent(parentID, systemPrompt string, fetchTools []fantasyagent.Tool) SessionAgent {
 	return NewSessionAgent(SessionAgentOptions{
 		Models:                 func() ModelSet { return c.smallOnlyModels(parentID) },
 		SystemPrompt:           systemPrompt,
@@ -229,11 +230,12 @@ func (c *coordinator) fetchSubAgent(parentID, systemPrompt string, fetchTools []
 // fetchSubagentTools returns the fetch subagent's tools: its own web tools
 // plus whichever read tools the calling agent was allowed. Its web_fetch is
 // told which of those can read a large page it saves.
-func (c *coordinator) fetchSubagentTools(tmpDir string, client *http.Client, allowed []string, small Model) []fantasy.AgentTool {
-	return wrapToolsWithHooks(append([]fantasy.AgentTool{
+func (c *coordinator) fetchSubagentTools(tmpDir string, client *http.Client, allowed []string, small Model) []fantasyagent.Tool {
+	list := append([]fantasyagent.Tool{
 		tools.NewWebFetchTool(tmpDir, client, pageReaders(allowed)),
 		tools.NewWebSearchTool(client),
-	}, onlyAllowedTools(append(c.readTools(tmpDir, false, small), tools.NewSourcegraphTool(client)), allowed)...), c.hookRunner)
+	}, onlyAllowedTools(append(c.readTools(tmpDir, false, small), tools.NewSourcegraphTool(client)), allowed)...)
+	return wrapToolsWithHooks(list, c.hookRunner)
 }
 
 // pageReaders returns the allowed tools that can read a large page saved to

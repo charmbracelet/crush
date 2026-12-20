@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"charm.land/fantasy"
+	"charm.land/fantasy/v2"
 	"github.com/charmbracelet/crush/internal/diff"
 	"github.com/charmbracelet/crush/internal/fsext"
 	"github.com/stretchr/testify/require"
@@ -95,7 +95,7 @@ func TestEditToolsPreserveLineEndings(t *testing.T) {
 
 		for _, e := range edits {
 			want := e.want(f.endings, f.majority)
-			check := func(t *testing.T, filePath string, resp fantasy.ToolResponse, metaDiff string) {
+			check := func(t *testing.T, filePath string, resp testResponse, metaDiff string) {
 				t.Helper()
 				require.False(t, resp.IsError, resp.Content)
 
@@ -111,8 +111,7 @@ func TestEditToolsPreserveLineEndings(t *testing.T) {
 			t.Run("edit/"+name, func(t *testing.T) {
 				t.Parallel()
 				edit, filePath := setup(t, initial)
-				resp, err := editFile(edit, filePath, []MultiEditOperation{{OldString: e.old, NewString: e.new}}, call)
-				require.NoError(t, err)
+				resp := asTestResponse(editFile(edit, filePath, []MultiEditOperation{{OldString: e.old, NewString: e.new}}, call))
 				var meta EditResponseMetadata
 				require.NoError(t, json.Unmarshal([]byte(resp.Metadata), &meta))
 				check(t, filePath, resp, meta.Diff)
@@ -124,8 +123,7 @@ func TestEditToolsPreserveLineEndings(t *testing.T) {
 			t.Run("delete/"+name, func(t *testing.T) {
 				t.Parallel()
 				edit, filePath := setup(t, initial)
-				resp, err := editFile(edit, filePath, []MultiEditOperation{{OldString: e.old}}, call)
-				require.NoError(t, err)
+				resp := asTestResponse(editFile(edit, filePath, []MultiEditOperation{{OldString: e.old}}, call))
 				var meta EditResponseMetadata
 				require.NoError(t, json.Unmarshal([]byte(resp.Metadata), &meta))
 				check(t, filePath, resp, meta.Diff)

@@ -9,7 +9,8 @@ import (
 	"math"
 	"strings"
 
-	"charm.land/fantasy"
+	"charm.land/fantasy/v2"
+	fantasyagent "charm.land/fantasy/v2/agent"
 	"github.com/charmbracelet/crush/internal/diff"
 	"github.com/charmbracelet/crush/internal/filepathext"
 	"github.com/charmbracelet/crush/internal/filetracker"
@@ -57,17 +58,17 @@ func NewReplaceSymbolTool(
 	files history.Service,
 	filetracker filetracker.Service,
 	workingDir string,
-) fantasy.AgentTool {
+) fantasyagent.Tool {
 	root := fsext.NewRoot(workingDir)
-	return fantasy.NewAgentTool(
+	return NewTool(
 		ReplaceSymbolToolName,
 		replaceSymbolDescription,
-		func(ctx context.Context, params ReplaceSymbolParams, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
+		func(ctx context.Context, params ReplaceSymbolParams, call fantasy.ToolCall) (fantasyagent.Result, error) {
 			if params.Symbol == "" {
-				return fantasy.NewTextErrorResponse("symbol is required"), nil
+				return ErrorResult("symbol is required")
 			}
 			if params.FilePath == "" {
-				return fantasy.NewTextErrorResponse("file_path is required"), nil
+				return ErrorResult("file_path is required")
 			}
 
 			action := params.Action
@@ -77,40 +78,40 @@ func NewReplaceSymbolTool(
 			switch action {
 			case "replace", "add_before", "add_after", "delete":
 			default:
-				return fantasy.NewTextErrorResponse(fmt.Sprintf("invalid action %q: must be replace, add_before, add_after, or delete", action)), nil
+				return ErrorResult(fmt.Sprintf("invalid action %q: must be replace, add_before, add_after, or delete", action))
 			}
 			if (action == "replace" || action == "add_before" || action == "add_after") && params.Replacement == "" {
-				return fantasy.NewTextErrorResponse(fmt.Sprintf("replacement is required for action %q", action)), nil
+				return ErrorResult(fmt.Sprintf("replacement is required for action %q", action))
 			}
 
 			sessionID := GetSessionFromContext(ctx)
 			if sessionID == "" {
-				return fantasy.ToolResponse{}, errors.New("session ID is required for replacing symbols")
+				return fantasyagent.Result{}, errors.New("session ID is required for replacing symbols")
 			}
 			if permissions == nil {
-				return fantasy.ToolResponse{}, errors.New("permission service is required for replacing symbols")
+				return fantasyagent.Result{}, errors.New("permission service is required for replacing symbols")
 			}
 
 			filePath := filepathext.SmartJoin(workingDir, params.FilePath)
 			// Refuse before asking the server: opening the file sends it the contents.
 			if _, inside := root.Resolve(filePath); !inside {
-				return fantasy.NewTextErrorResponse(fmt.Sprintf("refusing to edit %s: it is outside the working directory", params.FilePath)), nil
+				return ErrorResult(fmt.Sprintf("refusing to edit %s: it is outside the working directory", params.FilePath))
 			}
 			lspManager.Start(ctx, filePath)
 
 			client := findLSPClient(lspManager, filePath)
 			if client == nil {
-				return fantasy.NewTextErrorResponse(fmt.Sprintf("no LSP client handles file: %s", params.FilePath)), nil
+				return ErrorResult(fmt.Sprintf("no LSP client handles file: %s", params.FilePath))
 			}
 
 			symbols, err := client.DocumentSymbols(ctx, filePath)
 			if err != nil {
-				return fantasy.NewTextErrorResponse(fmt.Sprintf("failed to get document symbols: %s", err)), nil
+				return ErrorResult(fmt.Sprintf("failed to get document symbols: %s", err))
 			}
 
 			target := findSymbolByName(symbols, params.Symbol)
 			if target == nil {
-				return fantasy.NewTextErrorResponse(fmt.Sprintf("symbol '%s' not found in %s", params.Symbol, params.FilePath)), nil
+				return ErrorResult(fmt.Sprintf("symbol '%s' not found in %s", params.Symbol, params.FilePath))
 			}
 
 			rng := target.GetRange()
@@ -122,7 +123,7 @@ func NewReplaceSymbolTool(
 			// The plan's root confines reads and writes, so a symlink cannot lead them outside the project.
 			plan, err := client.PlanEdit(edit)
 			if err != nil {
-				return fantasy.NewTextErrorResponse(fmt.Sprintf("refusing to edit %s: %s", params.FilePath, err)), nil
+				return ErrorResult(fmt.Sprintf("refusing to edit %s: %s", params.FilePath, err))
 			}
 			defer plan.Close()
 			name := plan.Files()[0]
@@ -132,11 +133,11 @@ func NewReplaceSymbolTool(
 			// diff and Apply writes exactly that diff.
 			newContent, err := plan.Content(name)
 			if err != nil {
-				return fantasy.NewTextErrorResponse(fmt.Sprintf("Failed to edit symbol: %s", err)), nil
+				return ErrorResult(fmt.Sprintf("Failed to edit symbol: %s", err))
 			}
 			oldContent, err := plan.Read(name)
 			if err != nil {
-				return fantasy.NewTextErrorResponse(fmt.Sprintf("Failed to read file: %s", err)), nil
+				return ErrorResult(fmt.Sprintf("Failed to read file: %s", err))
 			}
 
 			granted, err := permissions.Request(ctx, permission.CreatePermissionRequest{
@@ -155,10 +156,10 @@ func NewReplaceSymbolTool(
 				},
 			})
 			if err != nil {
-				return fantasy.ToolResponse{}, fmt.Errorf("permission request failed: %w", err)
+				return fantasyagent.Result{}, fmt.Errorf("permission request failed: %w", err)
 			}
 			if !granted {
-				return NewPermissionDeniedResponse(), nil
+				return NewPermissionDeniedResponse()
 			}
 
 			if files != nil {
@@ -169,9 +170,9 @@ func NewReplaceSymbolTool(
 
 			if err := plan.Apply(); err != nil {
 				if errors.Is(err, lsp.ErrFileChanged) {
-					return fantasy.NewTextErrorResponse(fmt.Sprintf("File %s no longer matches what was approved (%s), so the change was not applied. Nothing was written. Run %s again to recompute the change against the current file.", path, err, ReplaceSymbolToolName)), nil
+					return ErrorResult(fmt.Sprintf("File %s no longer matches what was approved (%s), so the change was not applied. Nothing was written. Run %s again to recompute the change against the current file.", path, err, ReplaceSymbolToolName))
 				}
-				return fantasy.NewTextErrorResponse(fmt.Sprintf("Failed to write file %s, which may now be partly written: %s", path, err)), nil
+				return ErrorResult(fmt.Sprintf("Failed to write file %s, which may now be partly written: %s", path, err))
 			}
 
 			if filetracker != nil {
@@ -193,8 +194,8 @@ func NewReplaceSymbolTool(
 			}
 
 			patch, _, _ := diff.GenerateDiff(string(oldContent), string(newContent), strings.TrimPrefix(path, workingDir))
-			resp := fantasy.NewTextResponse(summary + "\n" + getDiagnostics(path, lspManager) + pending)
-			resp = fantasy.WithResponseMetadata(resp, ReplaceSymbolResponseMetadata{
+			resp := TextResult(summary + "\n" + getDiagnostics(path, lspManager) + pending)
+			resp = WithMetadata(resp, ReplaceSymbolResponseMetadata{
 				FilePath: path,
 				Diff:     patch,
 				Action:   action,

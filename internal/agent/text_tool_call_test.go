@@ -6,7 +6,9 @@ import (
 	"testing"
 	"time"
 
-	"charm.land/fantasy"
+	"charm.land/fantasy/v2"
+	fantasyagent "charm.land/fantasy/v2/agent"
+	"charm.land/fantasy/v2/fantasytest"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/stretchr/testify/require"
 )
@@ -39,29 +41,13 @@ func TestTextToolCall(t *testing.T) {
 	}
 }
 
-// scriptedTextModel replies with each text in turn, repeating the last.
-type scriptedTextModel struct {
-	finishStreamModel
-	replies []string
-	calls   int
-}
-
-func (m *scriptedTextModel) Stream(ctx context.Context, call fantasy.Call) (fantasy.StreamResponse, error) {
-	if len(call.Tools) == 0 {
-		return (&finishStreamModel{text: "title"}).Stream(ctx, call)
-	}
-	m.text = m.replies[min(m.calls, len(m.replies)-1)]
-	m.calls++
-	return m.finishStreamModel.Stream(ctx, call)
-}
-
 // TestTextToolCallNudgesOnce verifies a reply that is only a tool call
 // written as text gets one follow-up asking for the real call, and that a
 // model which keeps doing it is not nudged forever.
 func TestTextToolCallNudgesOnce(t *testing.T) {
 	t.Parallel()
-	view := fantasy.NewAgentTool("view", "Read a file.", func(_ context.Context, _ struct{}, _ fantasy.ToolCall) (fantasy.ToolResponse, error) {
-		return fantasy.NewTextResponse("ok"), nil
+	view := fantasyagent.NewTool("view", "Read a file.", func(_ context.Context, _ struct{}) (string, error) {
+		return "contents", nil
 	})
 	for _, tt := range []struct {
 		replies []string
@@ -72,14 +58,24 @@ func TestTextToolCallNudgesOnce(t *testing.T) {
 		{[]string{"Done"}, 1},
 	} {
 		env := testEnv(t)
-		large := &scriptedTextModel{replies: tt.replies}
-		agent := testSessionAgent(env, large, &finishStreamModel{text: "title"}, "system", view)
+		// The fake answers every tool-bearing request with the next reply,
+		// repeating the last one; requests without tools are titles.
+		calls := 0
+		large := &fantasytest.Fake{Reply: func(_ context.Context, _ int, req *fantasy.Request) fantasytest.Turn {
+			if len(req.Tools) == 0 {
+				return textTurn("title")
+			}
+			reply := tt.replies[min(calls, len(tt.replies)-1)]
+			calls++
+			return textTurn(reply)
+		}}
+		agent := testSessionAgent(env, large, textModel("title"), "system", view)
 		sess, err := env.sessions.Create(t.Context(), "session")
 		require.NoError(t, err)
 		_, err = agent.Run(t.Context(), SessionAgentCall{SessionID: sess.ID, Prompt: "Read x.py."})
 		require.NoError(t, err)
 		require.Eventually(t, func() bool { return !agent.IsBusy() && agent.QueuedPrompts(sess.ID) == 0 }, 5*time.Second, 10*time.Millisecond)
-		require.Equal(t, tt.calls, large.calls, "replies %q", tt.replies)
+		require.Equal(t, tt.calls, calls, "replies %q", tt.replies)
 	}
 }
 

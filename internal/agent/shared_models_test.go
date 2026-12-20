@@ -99,8 +99,8 @@ func TestSubAgentRetriesWithRenewedCredential(t *testing.T) {
 		SessionTitle:   "sub",
 	})
 	require.NoError(t, err)
-	require.False(t, resp.IsError, resp.Content)
-	require.Equal(t, "done", strings.TrimSpace(resp.Content))
+	require.NoError(t, err, resultText(resp))
+	require.Equal(t, "done", strings.TrimSpace(resultText(resp)))
 
 	mu.Lock()
 	defer mu.Unlock()
@@ -118,5 +118,5 @@ func TestTurnKeepsItsModelAcrossARebuild(t *testing.T) {
 
 	retry := started.latest()
 	require.NotEqual(t, buildID(started.Model), buildID(retry), "a refreshed build of the same model is used")
-	require.Equal(t, "mock-reasoner", retry.Model())
+	require.Equal(t, "mock-reasoner", started.ModelCfg.Model)
 }

@@ -8,9 +8,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 
-	"charm.land/fantasy"
+	"charm.land/fantasy/v2"
+	fantasyagent "charm.land/fantasy/v2/agent"
 	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/mcpname"
 	"github.com/charmbracelet/crush/internal/permission"
@@ -22,37 +22,41 @@ func GetMCPTools(mgr *mcp.Manager, permissions permission.Service, wd string) []
 	var result []*Tool
 	for mcpName, tools := range mgr.Tools() {
 		for _, tool := range tools {
-			result = append(result, &Tool{
-				mcpName:     mcpName,
-				tool:        tool,
-				mgr:         mgr,
-				permissions: permissions,
-				workingDir:  wd,
-			})
+			result = append(result, newMCPTool(mcpName, tool, mgr, permissions, wd))
 		}
 	}
 	return result
 }
 
-// Tool is a tool from a MCP.
+// Tool is a tool from an MCP server. It embeds its v2 agent tool, and
+// carries the MCP server and tool names so callers can filter or group MCP
+// tools.
 type Tool struct {
-	mcpName         string
-	tool            *mcp.Tool
-	mgr             *mcp.Manager
-	permissions     permission.Service
-	workingDir      string
-	providerOptions fantasy.ProviderOptions
-
-	infoOnce sync.Once
-	info     fantasy.ToolInfo
+	fantasyagent.Tool
+	mcpName     string
+	tool        *mcp.Tool
+	mgr         *mcp.Manager
+	permissions permission.Service
+	workingDir  string
 }
 
-func (m *Tool) SetProviderOptions(opts fantasy.ProviderOptions) {
-	m.providerOptions = opts
-}
-
-func (m *Tool) ProviderOptions() fantasy.ProviderOptions {
-	return m.providerOptions
+func newMCPTool(mcpName string, tool *mcp.Tool, mgr *mcp.Manager, permissions permission.Service, wd string) *Tool {
+	m := &Tool{
+		mcpName:     mcpName,
+		tool:        tool,
+		mgr:         mgr,
+		permissions: permissions,
+		workingDir:  wd,
+	}
+	parameters, required := m.buildInfo()
+	m.Tool = fantasyagent.Tool{
+		Name:        mcpname.Tool(mcpName, tool.Name),
+		Description: tool.Description,
+		Schema:      objectSchema(parameters, required),
+		Run:         m.run,
+		Meta:        mcpName,
+	}
+	return m
 }
 
 func (m *Tool) Name() string {
@@ -67,14 +71,9 @@ func (m *Tool) MCPToolName() string {
 	return m.tool.Name
 }
 
-// Info returns the tool's info, computed once because inlining $refs can be
-// expensive and Info is called repeatedly.
-func (m *Tool) Info() fantasy.ToolInfo {
-	m.infoOnce.Do(func() { m.info = m.buildInfo() })
-	return m.info
-}
-
-func (m *Tool) buildInfo() fantasy.ToolInfo {
+// buildInfo returns the tool's parameters and required names, computed once
+// when the tool is made because inlining $refs can be expensive.
+func (m *Tool) buildInfo() (map[string]any, []string) {
 	parameters := make(map[string]any)
 	required := make([]string, 0)
 
@@ -97,12 +96,7 @@ func (m *Tool) buildInfo() fantasy.ToolInfo {
 		}
 	}
 
-	return fantasy.ToolInfo{
-		Name:        m.Name(),
-		Description: m.tool.Description,
-		Parameters:  parameters,
-		Required:    required,
-	}
+	return parameters, required
 }
 
 // maxInlineNodes caps how many schema nodes inlineRefs visits, so shared
@@ -191,67 +185,66 @@ func resolveLocalRef(root any, ref string) (any, bool) {
 	return node, true
 }
 
-func (m *Tool) Run(ctx context.Context, params fantasy.ToolCall) (fantasy.ToolResponse, error) {
+func (m *Tool) run(ctx context.Context, call fantasy.ToolCall) (fantasyagent.Result, error) {
 	sessionID := GetSessionFromContext(ctx)
 	if sessionID == "" {
-		return fantasy.ToolResponse{}, fmt.Errorf("session ID is required for creating a new file")
+		return fantasyagent.Result{}, fmt.Errorf("session ID is required for creating a new file")
 	}
 	// A channel-scoped tool is callable from a local turn (channel ==
 	// "", so the TUI user can ask the agent to send via Signal) and from
 	// turns originating on its own channel, but not from other channels.
 	ch := GetChannelFromContext(ctx)
 	if state, ok := m.mgr.GetState(m.mcpName); ok && state.Channel && ch != "" && ch != m.mcpName {
-		return fantasy.NewTextErrorResponse("This channel tool is only available for messages from its originating channel."), nil
+		return ErrorResult("This channel tool is only available for messages from its originating channel.")
 	}
 
 	p, err := m.permissions.Request(
 		ctx,
 		permission.CreatePermissionRequest{
 			SessionID:   sessionID,
-			ToolCallID:  params.ID,
+			ToolCallID:  call.ID,
 			Path:        m.workingDir,
 			ToolName:    m.Name(),
 			Action:      "execute",
 			Description: fmt.Sprintf("execute %s with the following parameters:", m.Name()),
-			Params:      params.Input,
+			Params:      string(call.Input),
 		},
 	)
 	if err != nil {
-		return fantasy.ToolResponse{}, err
+		return fantasyagent.Result{}, err
 	}
 	if !p {
-		return NewPermissionDeniedResponse(), nil
+		return NewPermissionDeniedResponse()
 	}
 
-	result, err := m.mgr.RunTool(ctx, m.mcpName, m.tool.Name, params.Input)
+	result, err := m.mgr.RunTool(ctx, m.mcpName, m.tool.Name, string(call.Input))
 	if err != nil {
-		return fantasy.NewTextErrorResponse(err.Error()), nil
+		return ErrorResult(err.Error())
 	}
 
 	if result.IsError {
-		return fantasy.NewTextErrorResponse(result.Content), nil
+		return ErrorResult(result.Content)
 	}
 
-	return mcpToolResponse(ctx, result), nil
+	return mcpToolResponse(ctx, result)
 }
 
 // mcpToolResponse hands a successful result to the model. One that cannot
 // see images still gets the text that came with them.
-func mcpToolResponse(ctx context.Context, result mcp.ToolResult) fantasy.ToolResponse {
+func mcpToolResponse(ctx context.Context, result mcp.ToolResult) (fantasyagent.Result, error) {
 	if result.Type == "text" {
-		return fantasy.NewTextResponse(result.Content)
+		return TextResult(result.Content), nil
 	}
 	if !GetSupportsImagesFromContext(ctx) {
-		unsupported := UnsupportedMediaResponse(GetModelNameFromContext(ctx))
+		unsupported, err := UnsupportedMediaResponse(GetModelNameFromContext(ctx))
 		if result.Content == "" {
-			return unsupported
+			return unsupported, err
 		}
-		return fantasy.NewTextResponse(result.Content + "\n\n" + unsupported.Content)
+		return TextResult(result.Content + "\n\n" + resultText(unsupported)), nil
 	}
-	response := fantasy.NewMediaResponse(result.Data, result.MediaType)
-	if result.Type == "image" {
-		response = fantasy.NewImageResponse(result.Data, result.MediaType)
+	response := MediaResult(result.MediaType, result.Data)
+	if result.Content != "" {
+		response.Parts = append([]fantasy.Part{fantasy.TextPart(result.Content)}, response.Parts...)
 	}
-	response.Content = result.Content
-	return response
+	return response, nil
 }

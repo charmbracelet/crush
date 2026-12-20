@@ -1,0 +1,388 @@
+package agent
+
+import (
+	"cmp"
+	"context"
+	"net/http"
+	"strings"
+
+	"charm.land/catwalk/v3/pkg/catwalk"
+	"charm.land/fantasy/v2"
+	"charm.land/fantasy/v2/adapters/azure"
+	"charm.land/fantasy/v2/adapters/bedrock"
+	"charm.land/fantasy/v2/adapters/bedrock/awsauth"
+	"charm.land/fantasy/v2/adapters/codex"
+	fantasyhyper "charm.land/fantasy/v2/adapters/hyper"
+	"charm.land/fantasy/v2/adapters/openrouter"
+	"charm.land/fantasy/v2/adapters/vercel"
+	"charm.land/fantasy/v2/adapters/vertex"
+	"charm.land/fantasy/v2/adapters/vertex/googleauth"
+	"charm.land/fantasy/v2/api/chatcompletions"
+	"charm.land/fantasy/v2/api/generatecontent"
+	"charm.land/fantasy/v2/api/messages"
+	"charm.land/fantasy/v2/api/responses"
+	"charm.land/fantasy/v2/transport"
+	"charm.land/fantasy/v2/transport/brotli"
+	"github.com/charmbracelet/crush/internal/agent/hyper"
+	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/event"
+	"github.com/charmbracelet/crush/internal/gateway"
+	"github.com/charmbracelet/crush/internal/httpx"
+	"github.com/charmbracelet/crush/internal/log"
+	"github.com/charmbracelet/crush/internal/oauth"
+	"github.com/charmbracelet/crush/internal/oauth/copilot"
+	openaioauth "github.com/charmbracelet/crush/internal/oauth/openai"
+)
+
+// headerFor installs configured headers and the default user agent.
+func headerFor(headers map[string]string) http.Header {
+	h := make(http.Header, len(headers)+1)
+	for k, v := range headers {
+		h.Set(k, v)
+	}
+	if h.Get("User-Agent") == "" {
+		h.Set("User-Agent", userAgent)
+	}
+	return h
+}
+
+// transportFor builds the HTTP transport shared by every v2 client: base URL,
+// auth, default headers (the user agent included) and HTTP client.
+func transportFor(baseURL string, auth transport.Authorizer, headers map[string]string, hc *http.Client) transport.Client {
+	return transport.Client{BaseURL: baseURL, Auth: auth, Header: headerFor(headers), HTTP: hc}
+}
+
+// debugHTTPClient returns the logging HTTP client when debug logging is on.
+func (c *coordinator) debugHTTPClient() *http.Client {
+	if c.cfg.Config().Options.Debug {
+		return log.NewHTTPClient()
+	}
+	return nil
+}
+
+func (c *coordinator) buildAnthropicModel(ctx context.Context, baseURL, apiKey string, headers map[string]string, providerID string, isSubAgent bool, token *oauth.Token, gw *oauth.GatewaySpec) (fantasy.Model, error) {
+	var (
+		hc     *http.Client
+		bearer string
+	)
+	switch {
+	case providerID == string(catwalk.InferenceProviderCopilot):
+		// Copilot's Messages endpoint authenticates with a bearer token and
+		// derives billing from the X-Initiator header, which the Copilot
+		// client sets.
+		bearer = "Bearer " + apiKey
+		hc = copilot.NewClient(isSubAgent, c.cfg.Config().Options.Debug)
+	case token != nil:
+		// A subscription login: the OAuth access token is the credential,
+		// carried as a bearer header, with no API key at all. Sending
+		// x-api-key too would make the API answer 401.
+		bearer = "Bearer " + token.AccessToken
+	case strings.HasPrefix(apiKey, "Bearer "):
+		bearer = apiKey
+	case providerID == string(catwalk.InferenceProviderMiniMax) || providerID == string(catwalk.InferenceProviderMiniMaxChina):
+		bearer = "Bearer " + apiKey
+	}
+	if hc == nil {
+		hc = c.debugHTTPClient()
+	}
+	if gw != nil {
+		gatewayToken := apiKey
+		if token != nil {
+			gatewayToken = token.AccessToken
+		}
+		adapter, err := gatewayTransport(gw, gatewayToken, c.cfg.Config().Options.Debug)
+		if err != nil {
+			return nil, err
+		}
+		hc = &http.Client{Transport: adapter}
+	}
+	var auth transport.Authorizer
+	switch {
+	case bearer != "":
+		auth = transport.Header("Authorization", bearer)
+	case apiKey != "":
+		auth = transport.Header("x-api-key", apiKey)
+	}
+	tr := transportFor(baseURL, auth, headers, hc)
+	if baseURL == "" {
+		tr.BaseURL = messages.DefaultBaseURL
+	}
+	return &messages.Client{Transport: tr}, nil
+}
+
+func (c *coordinator) buildOpenAIModel(baseURL, apiKey string, headers map[string]string, token *oauth.Token, wireType catwalk.Type) (fantasy.Model, error) {
+	hc := c.debugHTTPClient()
+	if token != nil {
+		// ChatGPT OAuth: requests go through the Codex backend.
+		h := make(map[string]string, len(headers)+2)
+		for k, v := range headers {
+			h[k] = v
+		}
+		h["originator"] = "crush"
+		if token.AccountID != "" {
+			h["chatgpt-account-id"] = token.AccountID
+		}
+		tr := transportFor(openaioauth.CodexBaseURL, transport.Bearer(token.AccessToken), h, hc)
+		return &responses.Client{Transport: tr, Adapter: codex.Adapter()}, nil
+	}
+	if wireType == catwalk.TypeResponses {
+		return c.buildResponsesModel(baseURL, apiKey, headers, hc)
+	}
+	tr := transportFor(cmp.Or(baseURL, "https://api.openai.com/v1"), transport.Bearer(apiKey), headers, hc)
+	return &chatcompletions.Client{Transport: tr}, nil
+}
+
+// buildResponsesModel builds a Responses API client on baseURL.
+func (c *coordinator) buildResponsesModel(baseURL, apiKey string, headers map[string]string, hc *http.Client) (fantasy.Model, error) {
+	tr := transportFor(cmp.Or(baseURL, responses.DefaultBaseURL), transport.Bearer(apiKey), headers, hc)
+	return &responses.Client{Transport: tr}, nil
+}
+
+// buildGatewayModel builds a chat-completions client that runs through an
+// OpenRouter-style gateway adapter.
+func (c *coordinator) buildGatewayModel(baseURL, apiKey string, headers map[string]string, adapter chatcompletions.Adapter) (fantasy.Model, error) {
+	tr := transportFor(baseURL, transport.Bearer(apiKey), headers, c.debugHTTPClient())
+	return &chatcompletions.Client{Transport: tr, Adapter: adapter}, nil
+}
+
+// openrouterHeaders adds the attribution headers OpenRouter asks for.
+func openrouterHeaders(headers map[string]string) map[string]string {
+	if headers == nil {
+		headers = map[string]string{}
+	}
+	if _, ok := headers["HTTP-Referer"]; !ok {
+		headers["HTTP-Referer"] = "https://charm.land/crush"
+	}
+	if _, ok := headers["X-Title"]; !ok {
+		headers["X-Title"] = "Crush"
+	}
+	return headers
+}
+
+func (c *coordinator) buildOpenaiCompatModel(baseURL, apiKey string, headers map[string]string, providerID string, isSubAgent bool, wireType catwalk.Type) (fantasy.Model, error) {
+	var hc *http.Client
+	switch providerID {
+	case string(catwalk.InferenceProviderCopilot):
+		hc = copilot.NewClient(isSubAgent, c.cfg.Config().Options.Debug)
+	}
+	if hc == nil {
+		hc = c.debugHTTPClient()
+	}
+	if wireType == catwalk.TypeResponses {
+		return c.buildResponsesModel(baseURL, apiKey, headers, hc)
+	}
+	tr := transportFor(baseURL, transport.Bearer(apiKey), headers, hc)
+	var adapter chatcompletions.Adapter
+	if providerID == hyper.Name {
+		// Hyper may route requests through a Prism model; the adapter
+		// renames the path under /v1, maps effort levels and its thinking
+		// switch. Compressed requests use brotli.
+		adapter = fantasyhyper.Adapter()
+		tr.Compress = transport.Chain(brotli.Compressor{}, &transport.Gzip{})
+	}
+	return &chatcompletions.Client{Transport: tr, Adapter: adapter}, nil
+}
+
+func (c *coordinator) buildAzureModel(baseURL, apiKey string, headers map[string]string, modelID string) (fantasy.Model, error) {
+	if isAzureResponsesModel(modelID) {
+		client := azure.NewResponses(baseURL, azure.APIKey(apiKey))
+		c.configureClient(&client.Transport, headers)
+		return client, nil
+	}
+	client := azure.NewChatCompletions(baseURL, azure.APIKey(apiKey))
+	c.configureClient(&client.Transport, headers)
+	return client, nil
+}
+
+func (c *coordinator) buildBedrockModel(_ context.Context, apiKey string, headers map[string]string, providerID string) (fantasy.Model, error) {
+	region := "us-east-1"
+	if providerID == string(catwalk.InferenceProviderBedrockEurope) {
+		region = "eu-west-1"
+	}
+	auth := awsauth.Lazy(awsauth.Config{Region: region, APIKey: apiKey})
+	client := bedrock.NewMessages(region, auth)
+	c.configureClient(&client.Transport, headers)
+	return client, nil
+}
+
+func (c *coordinator) buildGoogleModel(baseURL, apiKey string, headers map[string]string, providerCfg config.ProviderConfig) (fantasy.Model, error) {
+	client := generatecontent.New(apiKey)
+	if baseURL != "" {
+		client.Transport.BaseURL = baseURL
+	}
+	hc := c.debugHTTPClient()
+	if providerCfg.Gateway != nil {
+		token := apiKey
+		if providerCfg.OAuthToken != nil {
+			token = providerCfg.OAuthToken.AccessToken
+		}
+		adapter, err := gatewayTransport(providerCfg.Gateway, token, c.cfg.Config().Options.Debug)
+		if err != nil {
+			return nil, err
+		}
+		hc = &http.Client{Transport: adapter}
+	}
+	if hc != nil {
+		client.Transport.HTTP = hc
+	}
+	client.Transport.Header = headerFor(headers)
+	return client, nil
+}
+
+func (c *coordinator) buildGoogleVertexModel(ctx context.Context, headers map[string]string, options map[string]string, modelID string) (fantasy.Model, error) {
+	auth := googleauth.Lazy(ctx)
+	project := options["project"]
+	if project == "" {
+		var err error
+		project, err = auth.Project(ctx)
+		if err != nil {
+			return nil, err
+		}
+	}
+	location := options["location"]
+	if isClaudeModelID(modelID) {
+		client := vertex.NewMessages(project, location, auth)
+		c.configureClient(&client.Transport, headers)
+		return client, nil
+	}
+	client := vertex.NewGenerateContent(project, location, auth)
+	c.configureClient(&client.Transport, headers)
+	return client, nil
+}
+
+// isClaudeModelID reports whether a Vertex model id names a Claude model,
+// which speaks the Messages API rather than generateContent.
+func isClaudeModelID(id string) bool {
+	lower := strings.ToLower(id)
+	return strings.Contains(lower, "claude") || strings.Contains(lower, "anthropic")
+}
+
+// configureClient installs headers and the debug HTTP client on a client
+// built by an adapter constructor.
+func (c *coordinator) configureClient(tr *transport.Client, headers map[string]string) {
+	if hc := c.debugHTTPClient(); hc != nil {
+		tr.HTTP = hc
+	}
+	tr.Header = headerFor(headers)
+}
+
+// gatewayTransport puts the adapter under the HTTP client so it sees the
+// requests the SDK built, on an HTTP/1.1 base when the gateway pins it.
+func gatewayTransport(gw *oauth.GatewaySpec, token string, debug bool) (*gateway.Adapter, error) {
+	base := http.DefaultTransport
+	if gw.HTTP1 {
+		base = httpx.HTTP1Transport()
+	}
+	if debug {
+		base = &log.HTTPRoundTripLogger{Transport: base}
+	}
+	return gateway.New(gw, token, base)
+}
+
+func (c *coordinator) isAnthropicThinking(model config.SelectedModel) bool {
+	if model.Think {
+		return true
+	}
+	if model.ProviderOptions != nil {
+		if v, ok := model.ProviderOptions["thinking"]; ok && v != nil {
+			return true
+		}
+		if v, ok := model.ProviderOptions["effort"]; ok && v != nil {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *coordinator) buildProvider(ctx context.Context, providerCfg config.ProviderConfig, model config.SelectedModel, isSubAgent bool, wireType catwalk.Type) (fantasy.Model, error) {
+	wireType = config.NormalizeProviderType(wireType)
+	headers := make(map[string]string, len(providerCfg.ExtraHeaders)+2)
+	for k, v := range providerCfg.ExtraHeaders {
+		headers[k] = v
+	}
+
+	// handle special headers for anthropic
+	if wireType == catwalk.TypeMessages && c.isAnthropicThinking(model) {
+		headers["anthropic-beta"] = strings.TrimPrefix(headers["anthropic-beta"]+",", ",") + "interleaved-thinking-2025-05-14"
+	}
+
+	apiKey, _ := c.cfg.Resolve(providerCfg.APIKey)
+	baseURL, _ := c.cfg.Resolve(providerCfg.BaseURL)
+	modelID := model.Model
+
+	// OpenAI is the one provider whose client is chosen by ID regardless of
+	// the model's wire type; everything else routes through servingProvider.
+	if providerCfg.ID == string(catwalk.InferenceProviderOpenAI) {
+		return c.buildOpenAIModel(baseURL, apiKey, headers, providerCfg.OAuthToken, wireType)
+	}
+
+	switch servingProvider(providerCfg, catwalk.Model{ID: modelID, Type: wireType}) {
+	case apiBedrock:
+		return c.buildBedrockModel(ctx, apiKey, headers, providerCfg.ID)
+	case apiAzure:
+		return c.buildAzureModel(baseURL, apiKey, headers, modelID)
+	case apiGoogle:
+		if providerCfg.ID == string(catwalk.InferenceProviderVertexAI) {
+			return c.buildGoogleVertexModel(ctx, headers, providerCfg.ExtraParams, modelID)
+		}
+		return c.buildGoogleModel(baseURL, apiKey, headers, providerCfg)
+	case apiOpenRouter:
+		return c.buildGatewayModel(openrouter.DefaultBaseURL, apiKey, openrouterHeaders(headers), openrouter.Adapter(nil))
+	case apiVercel:
+		return c.buildGatewayModel(vercel.DefaultBaseURL, apiKey, headers, vercel.Adapter(nil))
+	case apiAnthropic:
+		var token *oauth.Token
+		if isGatewayProvider(providerCfg.ID) {
+			// Messages models on the OpenCode gateways are served at the
+			// endpoint root, without the /v1 prefix the other APIs use.
+			baseURL = strings.TrimSuffix(baseURL, "/v1")
+		} else if providerCfg.UsesOAuth() {
+			// A provider that declares its own OAuth flow authenticates with
+			// the login's bearer token rather than an API key.
+			token = providerCfg.OAuthToken
+		}
+		return c.buildAnthropicModel(ctx, baseURL, apiKey, headers, providerCfg.ID, isSubAgent, token, providerCfg.Gateway)
+	case apiOpenAI:
+		if isGatewayProvider(providerCfg.ID) {
+			return c.buildOpenaiCompatModel(baseURL, apiKey, headers, providerCfg.ID, isSubAgent, wireType)
+		}
+		return c.buildOpenAIModel(baseURL, apiKey, headers, providerCfg.OAuthToken, wireType)
+	case apiHyper:
+		switch wireType {
+		case catwalk.TypeMessages:
+			var token *oauth.Token
+			if providerCfg.UsesOAuth() {
+				token = providerCfg.OAuthToken
+			}
+			return c.buildAnthropicModel(ctx, baseURL, apiKey, headers, providerCfg.ID, isSubAgent, token, providerCfg.Gateway)
+		case catwalk.TypeResponses:
+			return c.buildOpenAIModel(baseURL, apiKey, headers, providerCfg.OAuthToken, wireType)
+		}
+		// Hyper speaks chat completions; its adapter maps paths and settings.
+		headers["x-crush-id"] = event.GetID()
+		return c.buildOpenaiCompatModel(hyper.BaseURL()+"/v1", apiKey, headers, providerCfg.ID, isSubAgent, wireType)
+	default:
+		// Known custom providers (litellm, llamacpp, lmstudio, ollama, omlx)
+		// are openai-compat under the hood.
+		if providerCfg.ID == string(catwalk.InferenceProviderZAI) &&
+			(wireType == catwalk.TypeCompletions || wireType == catwalk.Type(hyper.Name)) {
+			if providerCfg.ExtraBody == nil {
+				providerCfg.ExtraBody = map[string]any{}
+			}
+			providerCfg.ExtraBody["tool_stream"] = true
+		}
+		return c.buildOpenaiCompatModel(baseURL, apiKey, headers, providerCfg.ID, isSubAgent, wireType)
+	}
+}
+
+// isGatewayProvider reports whether id is a gateway whose completions and
+// responses endpoints live under /v1 but whose Messages endpoint does not.
+func isGatewayProvider(id string) bool {
+	switch id {
+	case string(catwalk.InferenceProviderCopilot),
+		string(catwalk.InferenceProviderOpenCodeGo),
+		string(catwalk.InferenceProviderOpenCodeZen):
+		return true
+	}
+	return false
+}

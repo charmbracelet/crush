@@ -2,10 +2,12 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 
-	"charm.land/fantasy"
-	"charm.land/fantasy/jsonrepair"
+	"charm.land/fantasy/v2"
+	fantasyagent "charm.land/fantasy/v2/agent"
+	"charm.land/fantasy/v2/jsonrepair"
 )
 
 // toolNameAliases maps names models borrow from other agents, mostly
@@ -31,21 +33,33 @@ var toolNameAliases = map[string]string{
 // repairs malformed JSON input as fantasy does by default. fantasy
 // validates the result again, so a call that is still wrong fails as it
 // would have.
-func repairToolCall(_ context.Context, opts fantasy.ToolCallRepairOptions) (*fantasy.ToolCallContent, error) {
-	call := opts.OriginalToolCall
-	if name, ok := resolveToolName(call.ToolName, opts.AvailableTools); ok {
-		call.ToolName = name
+func repairToolCall(_ context.Context, call fantasy.ToolCall, _ error, available []fantasyagent.Tool) (fantasy.ToolCall, bool) {
+	changed := false
+	if name, ok := resolveToolName(call.Name, available); ok && name != call.Name {
+		call.Name = name
+		changed = true
 	}
-	if repaired, err := jsonrepair.RepairJSON(call.Input); err == nil {
-		call.Input = repaired
+	input := string(call.Input)
+	if call.Invalid {
+		var raw string
+		if json.Unmarshal(call.Input, &raw) == nil {
+			input = raw
+		}
 	}
-	return &call, nil
+	if repaired, ok := jsonrepair.Repair([]byte(input)); ok && string(repaired) != input {
+		if json.Valid(repaired) {
+			call.Input = repaired
+			call.Invalid = false
+			changed = true
+		}
+	}
+	return call, changed
 }
 
 // resolveToolName returns the available tool a wrong name meant: the name
 // with chat-template markup cut off, ignoring case, else through
 // toolNameAliases.
-func resolveToolName(name string, tools []fantasy.AgentTool) (string, bool) {
+func resolveToolName(name string, tools []fantasyagent.Tool) (string, bool) {
 	// Harmony-format models can leak markup into the name, as in
 	// "view<|channel|>commentary".
 	if i := strings.Index(name, "<|"); i > 0 {
@@ -53,8 +67,7 @@ func resolveToolName(name string, tools []fantasy.AgentTool) (string, bool) {
 	}
 	byLower := make(map[string]string, len(tools))
 	for _, t := range tools {
-		n := t.Info().Name
-		byLower[strings.ToLower(n)] = n
+		byLower[strings.ToLower(t.Name)] = t.Name
 	}
 	lower := strings.ToLower(strings.TrimSpace(name))
 	if n, ok := byLower[lower]; ok {

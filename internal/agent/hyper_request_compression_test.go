@@ -16,7 +16,7 @@ import (
 	"testing"
 
 	"charm.land/catwalk/v3/pkg/catwalk"
-	"charm.land/fantasy"
+	"charm.land/fantasy/v2"
 	"github.com/charmbracelet/crush/internal/agent/hyper"
 	"github.com/charmbracelet/crush/internal/config"
 	brrr "github.com/molecule-man/go-brrr"
@@ -32,7 +32,7 @@ type encodingRecorder struct {
 	server    *httptest.Server
 }
 
-// When rejectBrotli is set, the recorder answers 400 to a brotli body, the
+// When rejectBrotli is set, the recorder answers 415 to a brotli body, the
 // way a Hyper with gzip-only support refuses one.
 func newEncodingRecorder(t *testing.T, rejectBrotli bool) *encodingRecorder {
 	t.Helper()
@@ -65,7 +65,9 @@ func newEncodingRecorder(t *testing.T, rejectBrotli bool) *encodingRecorder {
 		rec.mu.Unlock()
 
 		if rejectBrotli && encoding == "br" {
-			w.WriteHeader(http.StatusBadRequest)
+			// RFC 7694: a server that cannot read an encoding answers 415
+			// before doing any work, which lets the transport fall back.
+			w.WriteHeader(http.StatusUnsupportedMediaType)
 			_, _ = w.Write([]byte(`{"error":{"message":"no","type":"invalid_request_error"}}`))
 			return
 		}
@@ -85,16 +87,10 @@ func (r *encodingRecorder) received() ([]string, []string) {
 
 // longPrompt clears the compression floor, which is what any session with
 // history in it does.
-func longPrompt() fantasy.Prompt {
-	return fantasy.Prompt{
-		{
-			Role:    fantasy.MessageRoleSystem,
-			Content: []fantasy.MessagePart{fantasy.TextPart{Text: strings.Repeat("You are Crush. ", 200)}},
-		},
-		{
-			Role:    fantasy.MessageRoleUser,
-			Content: []fantasy.MessagePart{fantasy.TextPart{Text: "hello"}},
-		},
+func longPrompt() []fantasy.Message {
+	return []fantasy.Message{
+		{Role: fantasy.RoleUser, Parts: []fantasy.Part{fantasy.TextPart(strings.Repeat("You are Crush. ", 200))}},
+		{Role: fantasy.RoleUser, Parts: []fantasy.Part{fantasy.TextPart("hello")}},
 	}
 }
 
@@ -105,13 +101,11 @@ func testCoordinator(t *testing.T) *coordinator {
 	return &coordinator{cfg: cfg}
 }
 
-func generateAgainst(t *testing.T, coord *coordinator, baseURL, providerID string, prompt fantasy.Prompt) error {
+func generateAgainst(t *testing.T, coord *coordinator, baseURL, providerID string, prompt []fantasy.Message) error {
 	t.Helper()
-	provider, err := coord.buildOpenaiCompatProvider(baseURL, "test-key", nil, nil, providerID, false, catwalk.TypeCompletions)
+	model, err := coord.buildOpenaiCompatModel(baseURL, "test-key", nil, providerID, false, catwalk.TypeCompletions)
 	require.NoError(t, err)
-	lm, err := provider.LanguageModel(t.Context(), "test-model")
-	require.NoError(t, err)
-	_, err = lm.Generate(t.Context(), fantasy.Call{Prompt: prompt})
+	_, err = fantasy.Generate(t.Context(), model, &fantasy.Request{Model: "test-model", Messages: prompt})
 	return err
 }
 
@@ -159,9 +153,7 @@ func TestHyperProviderCompressesRequests(t *testing.T) {
 		t.Parallel()
 		rec := newEncodingRecorder(t, false)
 
-		prompt := fantasy.Prompt{
-			{Role: fantasy.MessageRoleUser, Content: []fantasy.MessagePart{fantasy.TextPart{Text: "hi"}}},
-		}
+		prompt := []fantasy.Message{{Role: fantasy.RoleUser, Parts: []fantasy.Part{fantasy.TextPart("hi")}}}
 		require.NoError(t, generateAgainst(t, testCoordinator(t), rec.server.URL+"/v1", hyper.Name, prompt))
 
 		encodings, _ := rec.received()

@@ -4,7 +4,6 @@ import (
 	"context"
 	"testing"
 
-	"charm.land/fantasy"
 	"github.com/charmbracelet/crush/internal/agent"
 	"github.com/charmbracelet/crush/internal/compaction"
 	"github.com/charmbracelet/crush/internal/config"
@@ -24,11 +23,11 @@ type initFakeCoordinator struct {
 func (c *initFakeCoordinator) SetMainAgent(string) error { return nil }
 func (c *initFakeCoordinator) MainAgent() string         { return "" }
 func (c *initFakeCoordinator) SetInteractive()           { c.interactive = true }
-func (c *initFakeCoordinator) Run(context.Context, string, string, ...message.Attachment) (*fantasy.AgentResult, error) {
+func (c *initFakeCoordinator) Run(context.Context, string, string, ...message.Attachment) (*agent.RunResult, error) {
 	return nil, nil
 }
 
-func (c *initFakeCoordinator) RunAccepted(context.Context, *agent.AcceptedRun, string, string, ...message.Attachment) (*fantasy.AgentResult, error) {
+func (c *initFakeCoordinator) RunAccepted(context.Context, *agent.AcceptedRun, string, string, ...message.Attachment) (*agent.RunResult, error) {
 	return nil, nil
 }
 func (c *initFakeCoordinator) BeginAccepted(string) *agent.AcceptedRun { return nil }

@@ -9,7 +9,8 @@ import (
 	"strings"
 	"sync"
 
-	"charm.land/fantasy"
+	"charm.land/fantasy/v2"
+	fantasyagent "charm.land/fantasy/v2/agent"
 	"github.com/charmbracelet/crush/internal/lsp"
 )
 
@@ -24,11 +25,11 @@ type LSPRestartParams struct {
 	Name string `json:"name,omitempty"`
 }
 
-func NewLSPRestartTool(lspManager *lsp.Manager) fantasy.AgentTool {
-	return fantasy.NewAgentTool(
+func NewLSPRestartTool(lspManager *lsp.Manager) fantasyagent.Tool {
+	return NewTool(
 		LSPRestartToolName,
 		lspRestartDescription,
-		func(ctx context.Context, params LSPRestartParams, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
+		func(ctx context.Context, params LSPRestartParams, call fantasy.ToolCall) (fantasyagent.Result, error) {
 			// Servers that failed to start have no client, so restarting
 			// them means letting them be tried again on their next use.
 			lspManager.ResetUnavailable(params.Name)
@@ -39,13 +40,13 @@ func NewLSPRestartTool(lspManager *lsp.Manager) fantasy.AgentTool {
 			} else {
 				client, exists := lspManager.Clients().Get(params.Name)
 				if !exists {
-					return fantasy.NewTextResponse(fmt.Sprintf("LSP client '%s' is not running. It will be started again the next time a file it handles is used.", params.Name)), nil
+					return TextResult(fmt.Sprintf("LSP client '%s' is not running. It will be started again the next time a file it handles is used.", params.Name)), nil
 				}
 				clientsToRestart[params.Name] = client
 			}
 
 			if len(clientsToRestart) == 0 {
-				return fantasy.NewTextResponse("No LSP clients to restart. Servers that failed to start will be tried again on next use."), nil
+				return TextResult("No LSP clients to restart. Servers that failed to start will be tried again on next use."), nil
 			}
 
 			var restarted []string
@@ -75,10 +76,10 @@ func NewLSPRestartTool(lspManager *lsp.Manager) fantasy.AgentTool {
 			}
 			if len(failed) > 0 {
 				output += fmt.Sprintf("Failed to restart %d LSP client(s): %s\n", len(failed), strings.Join(failed, ", "))
-				return fantasy.NewTextErrorResponse(output), nil
+				return ErrorResult(output)
 			}
 
-			return fantasy.NewTextResponse(output), nil
+			return TextResult(output), nil
 		},
 	)
 }

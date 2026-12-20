@@ -3,27 +3,26 @@ package agent
 import (
 	"testing"
 
-	"charm.land/fantasy"
-	"charm.land/fantasy/providers/google"
+	"charm.land/fantasy/v2"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/stretchr/testify/require"
 )
 
 func fantasyCalls(ids ...string) fantasy.Message {
-	msg := fantasy.Message{Role: fantasy.MessageRoleAssistant}
+	msg := fantasy.Message{Role: fantasy.RoleAssistant}
 	for _, id := range ids {
-		msg.Content = append(msg.Content, fantasy.ToolCallPart{ToolCallID: id, ToolName: "bash"})
+		msg.Parts = append(msg.Parts, fantasy.ToolCallPart(fantasy.ToolCall{ID: id, Name: "bash", Input: []byte("{}")}))
 	}
 	return msg
 }
 
 func fantasyResults(idsAndTexts ...string) fantasy.Message {
-	msg := fantasy.Message{Role: fantasy.MessageRoleTool}
+	msg := fantasy.Message{Role: fantasy.RoleTool}
 	for i := 0; i < len(idsAndTexts); i += 2 {
-		msg.Content = append(msg.Content, fantasy.ToolResultPart{
-			ToolCallID: idsAndTexts[i],
-			Output:     fantasy.ToolResultOutputContentText{Text: idsAndTexts[i+1]},
-		})
+		msg.Parts = append(msg.Parts, fantasy.ToolResultPart(fantasy.ToolResult{
+			CallID: idsAndTexts[i],
+			Parts:  []fantasy.Part{fantasy.TextPart(idsAndTexts[i+1])},
+		}))
 	}
 	return msg
 }
@@ -32,13 +31,18 @@ func fantasyResults(idsAndTexts ...string) fantasy.Message {
 func toolIDs(msgs []fantasy.Message) (calls []string, results map[string]string) {
 	results = make(map[string]string)
 	for _, m := range msgs {
-		for _, part := range m.Content {
-			if tc, ok := fantasy.AsMessagePart[fantasy.ToolCallPart](part); ok {
-				calls = append(calls, tc.ToolCallID)
+		for _, part := range m.Parts {
+			if part.Kind == fantasy.PartToolCall && part.ToolCall != nil {
+				calls = append(calls, part.ToolCall.ID)
 			}
-			if tr, ok := fantasy.AsMessagePart[fantasy.ToolResultPart](part); ok {
-				text, _ := fantasy.AsToolResultOutputType[fantasy.ToolResultOutputContentText](tr.Output)
-				results[tr.ToolCallID] = text.Text
+			if part.Kind == fantasy.PartToolResult && part.ToolResult != nil {
+				var text string
+				for _, rp := range part.ToolResult.Parts {
+					if rp.Kind == fantasy.PartText {
+						text += rp.Text
+					}
+				}
+				results[part.ToolResult.CallID] = text
 			}
 		}
 	}
@@ -146,13 +150,14 @@ func TestUniqueMessageToolCallIDs_StableAsTranscriptGrows(t *testing.T) {
 func TestUniqueMessageToolCallIDs_RenamesReasoningToolID(t *testing.T) {
 	t.Parallel()
 
-	reasoning := func(toolID string) fantasy.ReasoningPart {
-		return fantasy.ReasoningPart{ProviderOptions: fantasy.ProviderOptions{
-			google.Name: &google.ReasoningMetadata{Signature: "sig", ToolID: toolID},
+	reasoning := func(toolID string) fantasy.Part {
+		return fantasy.Part{Kind: fantasy.PartReasoning, Reasoning: &fantasy.Reasoning{
+			Signature: []byte("sig"),
+			ID:        toolID,
 		}}
 	}
 	second := fantasyCalls("call_1")
-	second.Content = append([]fantasy.MessagePart{reasoning("call_1")}, second.Content...)
+	second.Parts = append([]fantasy.Part{reasoning("call_1")}, second.Parts...)
 	in := []fantasy.Message{
 		fantasyCalls("call_1"),
 		fantasyResults("call_1", "first"),
@@ -162,14 +167,14 @@ func TestUniqueMessageToolCallIDs_RenamesReasoningToolID(t *testing.T) {
 	out := uniqueMessageToolCallIDs(in)
 
 	calls, _ := toolIDs(out)
-	r, ok := fantasy.AsMessagePart[fantasy.ReasoningPart](out[2].Content[0])
-	require.True(t, ok)
-	meta := r.ProviderOptions[google.Name].(*google.ReasoningMetadata)
-	require.Equal(t, calls[1], meta.ToolID)
-	require.Equal(t, "sig", meta.Signature)
+	r := out[2].Parts[0]
+	require.Equal(t, fantasy.PartReasoning, r.Kind)
+	require.NotNil(t, r.Reasoning)
+	require.Equal(t, calls[1], r.Reasoning.ID)
+	require.Equal(t, "sig", string(r.Reasoning.Signature))
 
-	original := in[2].Content[0].(fantasy.ReasoningPart).ProviderOptions[google.Name].(*google.ReasoningMetadata)
-	require.Equal(t, "call_1", original.ToolID, "input must not be mutated")
+	original := in[2].Parts[0].Reasoning
+	require.Equal(t, "call_1", original.ID, "input must not be mutated")
 }
 
 func TestUniqueToolCallIDs_RenamesReasoningToolID(t *testing.T) {

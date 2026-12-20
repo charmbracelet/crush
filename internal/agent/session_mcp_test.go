@@ -3,8 +3,9 @@ package agent
 import (
 	"testing"
 
-	"charm.land/fantasy"
+	fantasyagent "charm.land/fantasy/v2/agent"
 	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/hooks"
 	"github.com/stretchr/testify/require"
 )
 
@@ -20,18 +21,19 @@ func TestSessionMCPToolsStayInTheirSession(t *testing.T) {
 	cfg.AddSessionMCP("ours", "session-1", config.MCPConfig{Type: config.MCPStdio, Command: "c"})
 	cfg.AddSessionMCP("ours", "session-2", config.MCPConfig{Type: config.MCPStdio, Command: "c"})
 	a := &sessionAgent{cfg: cfg}
+	dir := t.TempDir()
 
-	toolList := []fantasy.AgentTool{
-		&fakeTool{name: "view"},
-		&channelTestTool{name: "mine_tool", mcpName: "mine"},
-		&channelTestTool{name: "theirs_tool", mcpName: "theirs"},
-		newHookedTool(&channelTestTool{name: "theirs_hooked", mcpName: "theirs"}, nil),
-		&channelTestTool{name: "ours_tool", mcpName: "ours"},
-		&channelTestTool{name: "shared_tool", mcpName: "shared"},
+	toolList := []fantasyagent.Tool{
+		textTool("view", "ok"),
+		channelTestTool("mine_tool", "mine"),
+		channelTestTool("theirs_tool", "theirs"),
+		wrapToolsWithHooks([]fantasyagent.Tool{channelTestTool("theirs_hooked", "theirs")}, hooks.NewRunner(hooks.Static(nil), dir, dir))[0],
+		channelTestTool("ours_tool", "ours"),
+		channelTestTool("shared_tool", "shared"),
 	}
 	var names []string
 	for _, tool := range withoutMCPServers(toolList, a.foreignMCPServers("session-1")) {
-		names = append(names, tool.Info().Name)
+		names = append(names, tool.Name)
 	}
 	require.Equal(t, []string{"view", "mine_tool", "ours_tool", "shared_tool"}, names)
 

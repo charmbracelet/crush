@@ -10,12 +10,16 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func mcpToolForSchema(input map[string]any) *Tool {
+	return newMCPTool("mcp", &mcp.Tool{Name: "t", InputSchema: input}, nil, nil, "")
+}
+
 func infoForSchema(t *testing.T, schema string) (map[string]any, []string) {
 	t.Helper()
 	var input map[string]any
 	require.NoError(t, json.Unmarshal([]byte(schema), &input))
-	info := (&Tool{tool: &mcp.Tool{Name: "t", InputSchema: input}}).Info()
-	return info.Parameters, info.Required
+	tool := mcpToolForSchema(input)
+	return toolSchemaParams(t, tool.Tool)
 }
 
 func TestToolInfoInlinesRefs(t *testing.T) {
@@ -126,21 +130,21 @@ func TestToolInfoInlinesRefs(t *testing.T) {
 			"$defs":      defs,
 		}
 		start := time.Now()
-		info := (&Tool{tool: &mcp.Tool{Name: "t", InputSchema: input}}).Info()
+		tool := mcpToolForSchema(input)
 		require.Less(t, time.Since(start), 2*time.Second)
-		out, err := json.Marshal(info.Parameters)
+		out, err := json.Marshal(tool.Schema)
 		require.NoError(t, err)
 		require.Less(t, len(out), 5<<20)
 	})
 
 	t.Run("info is cached", func(t *testing.T) {
 		t.Parallel()
-		tool := &Tool{tool: &mcp.Tool{Name: "t", InputSchema: map[string]any{
+		tool := mcpToolForSchema(map[string]any{
 			"properties": map[string]any{"q": map[string]any{"type": "string"}},
-		}}}
-		first := tool.Info()
+		})
+		first := string(tool.Schema)
 		tool.tool.InputSchema = map[string]any{}
-		require.Equal(t, first, tool.Info())
+		require.Equal(t, first, string(tool.Schema))
 	})
 
 	t.Run("does not mutate the source schema", func(t *testing.T) {
@@ -149,8 +153,8 @@ func TestToolInfoInlinesRefs(t *testing.T) {
 			"properties": map[string]any{"a": map[string]any{"$ref": "#/$defs/A"}},
 			"$defs":      map[string]any{"A": map[string]any{"type": "string"}},
 		}
-		tool := &Tool{tool: &mcp.Tool{Name: "t", InputSchema: input}}
-		tool.Info()
+		tool := mcpToolForSchema(input)
+		toolSchemaParams(t, tool.Tool)
 		require.Equal(t, map[string]any{"$ref": "#/$defs/A"}, input["properties"].(map[string]any)["a"])
 	})
 

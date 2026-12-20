@@ -7,7 +7,7 @@ import (
 	"strings"
 	"unicode"
 
-	"charm.land/fantasy"
+	fantasyagent "charm.land/fantasy/v2/agent"
 )
 
 // maxTextToolCallReply bounds the replies checked for a tool call written as
@@ -60,10 +60,10 @@ func textToolCall(reply string, toolNames []string) bool {
 	return true
 }
 
-func toolNames(agentTools []fantasy.AgentTool) []string {
+func toolNames(agentTools []fantasyagent.Tool) []string {
 	names := make([]string, 0, len(agentTools))
 	for _, t := range agentTools {
-		names = append(names, t.Info().Name)
+		names = append(names, t.Name)
 	}
 	return names
 }

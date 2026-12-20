@@ -10,7 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"charm.land/fantasy"
+	"charm.land/fantasy/v2"
+	fantasyagent "charm.land/fantasy/v2/agent"
 	"github.com/aymanbagabas/go-udiff"
 	"github.com/charmbracelet/crush/internal/filepathext"
 	"github.com/charmbracelet/crush/internal/filetracker"
@@ -73,14 +74,14 @@ func NewEditTool(
 	files history.Service,
 	filetracker filetracker.Service,
 	workingDir string,
-) fantasy.AgentTool {
+) fantasyagent.Tool {
 	root := fsext.NewRoot(workingDir)
-	return fantasy.NewAgentTool(
+	return NewTool(
 		EditToolName,
 		editDescription,
-		func(ctx context.Context, params EditParams, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
+		func(ctx context.Context, params EditParams, call fantasy.ToolCall) (fantasyagent.Result, error) {
 			if params.FilePath == "" {
-				return fantasy.NewTextErrorResponse("file_path is required"), nil
+				return ErrorResult("file_path is required")
 			}
 
 			params.FilePath = filepathext.SmartJoin(workingDir, params.FilePath)
@@ -88,17 +89,17 @@ func NewEditTool(
 			edits := params.Edits
 			if len(edits) > 0 {
 				if params.OldString != "" || params.NewString != "" || params.ReplaceAll {
-					return fantasy.NewTextErrorResponse("use either old_string/new_string/replace_all or edits, not both"), nil
+					return ErrorResult("use either old_string/new_string/replace_all or edits, not both")
 				}
 				if err := validateEdits(edits); err != nil {
-					return fantasy.NewTextErrorResponse(err.Error()), nil
+					return ErrorResult(err.Error())
 				}
 			} else {
 				edits = []MultiEditOperation{{OldString: params.OldString, NewString: params.NewString, ReplaceAll: params.ReplaceAll}}
 			}
 
 			editCtx := editContext{ctx, permissions, files, filetracker, workingDir, root}
-			var response fantasy.ToolResponse
+			var response fantasyagent.Result
 			var err error
 			if edits[0].OldString == "" {
 				response, err = createFile(editCtx, params.FilePath, edits, call)
@@ -107,19 +108,16 @@ func NewEditTool(
 			}
 
 			if err != nil {
+				// Return early if there was an error during content replacement.
+				// This prevents unnecessary LSP diagnostics processing.
 				return response, err
-			}
-			if response.IsError {
-				// Return early if there was an error during content replacement
-				// This prevents unnecessary LSP diagnostics processing
-				return response, nil
 			}
 
 			pending := notifyLSPs(ctx, lspManager, params.FilePath)
 
-			text := fmt.Sprintf("<result>\n%s\n</result>\n", response.Content)
+			text := fmt.Sprintf("<result>\n%s\n</result>\n", resultText(response))
 			text += getDiagnostics(params.FilePath, lspManager) + pending
-			response.Content = text
+			response.Parts = []fantasy.Part{fantasy.TextPart(text)}
 			return response, nil
 		},
 	)
@@ -203,47 +201,45 @@ func commitFileChange(edit editContext, sessionID string, target writeTarget, ol
 	return nil
 }
 
-func loadExistingFile(edit editContext, filePath, sessionError string) (sessionID, rawContent, oldContent string, resp fantasy.ToolResponse, err error) {
+func loadExistingFile(edit editContext, filePath, sessionError string) (sessionID, rawContent, oldContent string, err error) {
 	fileInfo, err := os.Stat(filePath)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return "", "", "", fantasy.NewTextErrorResponse(fmt.Sprintf("file not found: %s", filePath)), nil
+			return "", "", "", fmt.Errorf("file not found: %s", filePath)
 		}
-		return "", "", "", fantasy.NewTextErrorResponse(fmt.Sprintf("Failed to access file: %s", err)), nil
+		return "", "", "", fmt.Errorf("failed to access file: %s", err)
 	}
 
 	if fileInfo.IsDir() {
-		return "", "", "", fantasy.NewTextErrorResponse(fmt.Sprintf("path is a directory, not a file: %s", filePath)), nil
+		return "", "", "", fmt.Errorf("path is a directory, not a file: %s", filePath)
 	}
 
 	sessionID = GetSessionFromContext(edit.ctx)
 	if sessionID == "" {
-		return "", "", "", fantasy.ToolResponse{}, fmt.Errorf("%s", sessionError)
+		return "", "", "", fmt.Errorf("%s", sessionError)
 	}
 
 	lastRead := edit.filetracker.LastReadTime(edit.ctx, sessionID, filePath)
 	if lastRead.IsZero() {
-		return "", "", "", fantasy.NewTextErrorResponse("you must read the file before editing it. Use the View tool first"), nil
+		return "", "", "", errors.New("you must read the file before editing it. Use the View tool first")
 	}
 
 	modTime := fileInfo.ModTime().Truncate(time.Second)
 	if modTime.After(lastRead) {
-		return "", "", "", fantasy.NewTextErrorResponse(
-			fmt.Sprintf(
-				"file %s has been modified since it was last read (mod time: %s, last read: %s)",
-				filePath, modTime.Format(time.RFC3339), lastRead.Format(time.RFC3339),
-			),
-		), nil
+		return "", "", "", fmt.Errorf(
+			"file %s has been modified since it was last read (mod time: %s, last read: %s)",
+			filePath, modTime.Format(time.RFC3339), lastRead.Format(time.RFC3339),
+		)
 	}
 
 	content, err := readFile(edit.ctx, filePath)
 	if err != nil {
-		return "", "", "", fantasy.NewTextErrorResponse(fmt.Sprintf("Failed to read file: %s", err)), nil
+		return "", "", "", fmt.Errorf("failed to read file: %s", err)
 	}
 
 	rawContent = string(content)
 	oldContent, _ = fsext.ToUnixLineEndings(rawContent)
-	return sessionID, rawContent, oldContent, fantasy.ToolResponse{}, nil
+	return sessionID, rawContent, oldContent, nil
 }
 
 // restoreLineEndings returns newContent, an edit of oldContent (the LF

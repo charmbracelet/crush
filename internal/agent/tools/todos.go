@@ -9,7 +9,8 @@ import (
 	"strconv"
 	"strings"
 
-	"charm.land/fantasy"
+	"charm.land/fantasy/v2"
+	fantasyagent "charm.land/fantasy/v2/agent"
 	"github.com/charmbracelet/crush/internal/session"
 )
 
@@ -62,35 +63,32 @@ type TodosResponseMetadata struct {
 	Total         int            `json:"total"`
 }
 
-func NewTodosTool(sessions session.Service) fantasy.AgentTool {
-	return fantasy.NewAgentTool(
+func NewTodosTool(sessions session.Service) fantasyagent.Tool {
+	return NewTool(
 		TodosToolName,
 		todosDescription,
-		func(ctx context.Context, params TodosParams, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
+		func(ctx context.Context, params TodosParams, call fantasy.ToolCall) (fantasyagent.Result, error) {
 			sessionID := GetSessionFromContext(ctx)
 			if sessionID == "" {
-				return fantasy.ToolResponse{}, fmt.Errorf("session ID is required for managing todos")
+				return fantasyagent.Result{}, fmt.Errorf("session ID is required for managing todos")
 			}
 
 			currentSession, err := sessions.Get(ctx, sessionID)
 			if err != nil {
-				return fantasy.ToolResponse{}, fmt.Errorf("failed to get session: %w", err)
+				return fantasyagent.Result{}, fmt.Errorf("failed to get session: %w", err)
 			}
 
 			old := currentSession.Todos
 			todos, problem := updateTodos(old, params)
 			if problem != "" {
-				return fantasy.NewTextErrorResponse(problem), nil
+				return ErrorResult(problem)
 			}
 
 			if _, err = sessions.SetTodos(ctx, sessionID, todos); err != nil {
-				return fantasy.ToolResponse{}, fmt.Errorf("failed to save todos: %w", err)
+				return fantasyagent.Result{}, fmt.Errorf("failed to save todos: %w", err)
 			}
 
-			return fantasy.WithResponseMetadata(
-				fantasy.NewTextResponse(todosResult(todos)),
-				todosMetadata(old, todos),
-			), nil
+			return WithMetadata(TextResult(todosResult(todos)), todosMetadata(old, todos)), nil
 		},
 	)
 }

@@ -10,7 +10,7 @@ import (
 	"sync"
 	"time"
 
-	"charm.land/fantasy"
+	"charm.land/fantasy/v2"
 	"github.com/charmbracelet/crush/internal/agent/tools"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/session"
@@ -163,7 +163,7 @@ func (t *todoTurn) join(ctx context.Context, queued SessionAgentCall) {
 }
 
 // finishStep reports whether the turn may end with step.
-func (t *todoTurn) finishStep(ctx context.Context, step fantasy.StepResult) bool {
+func (t *todoTurn) finishStep(ctx context.Context, step StepResult) bool {
 	t.steps++
 	t.tickedOff = t.steps == 1 && !t.joined && t.call.continuation.kind == continuationFollowUp &&
 		t.a.onlyFinishedTodos(ctx, t.call.SessionID, step)
@@ -223,9 +223,9 @@ func (t *todoTurn) followUp(ctx context.Context) string {
 }
 
 // onlyFinishedTodos reports whether a step did nothing but complete the list.
-func (a *sessionAgent) onlyFinishedTodos(ctx context.Context, sessionID string, step fantasy.StepResult) bool {
-	calls := step.Content.ToolCalls()
-	if len(calls) == 0 || slices.ContainsFunc(calls, func(c fantasy.ToolCallContent) bool { return c.ToolName != tools.TodosToolName }) {
+func (a *sessionAgent) onlyFinishedTodos(ctx context.Context, sessionID string, step StepResult) bool {
+	calls := step.ToolCalls
+	if len(calls) == 0 || slices.ContainsFunc(calls, func(c fantasy.ToolCall) bool { return c.Name != tools.TodosToolName }) {
 		return false
 	}
 	sess, err := a.sessions.Get(ctx, sessionID)

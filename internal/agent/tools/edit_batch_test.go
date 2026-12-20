@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"charm.land/fantasy"
+	"charm.land/fantasy/v2"
 	"github.com/charmbracelet/crush/internal/fsext"
 	"github.com/charmbracelet/crush/internal/history"
 	"github.com/charmbracelet/crush/internal/permission"
@@ -283,8 +283,7 @@ func TestProcessMultiEditExistingFilePartialFailure(t *testing.T) {
 		{OldString: "missing", NewString: "MISSING"},
 	}
 
-	resp, err := editFile(edit, filePath, edits, fantasy.ToolCall{ID: "call"})
-	require.NoError(t, err)
+	resp := asTestResponse(editFile(edit, filePath, edits, fantasy.ToolCall{ID: "call"}))
 	require.True(t, resp.IsError)
 	require.Contains(t, resp.Content, "1 of 2 edits did not apply, so none were written")
 	require.Contains(t, resp.Content, "edit 2:")
@@ -322,13 +321,12 @@ func TestProcessMultiEditWithCreationPartialFailure(t *testing.T) {
 		{OldString: "missing", NewString: "MISSING"},
 	}
 
-	resp, err := createFile(edit, filePath, edits, fantasy.ToolCall{ID: "call"})
-	require.NoError(t, err)
+	resp := asTestResponse(createFile(edit, filePath, edits, fantasy.ToolCall{ID: "call"}))
 	require.True(t, resp.IsError)
 	require.Contains(t, resp.Content, "1 of 3 edits did not apply")
 	require.Contains(t, resp.Content, "edit 3:")
 
-	_, err = os.Stat(filePath)
+	_, err := os.Stat(filePath)
 	require.True(t, os.IsNotExist(err), "no file is created")
 
 	var meta MultiEditResponseMetadata
@@ -349,7 +347,7 @@ func TestEditToolBatchesEdits(t *testing.T) {
 	tool := NewEditTool(nil, &mockPermissionService{}, &mockHistoryService{},
 		&mockEditFileTracker{lastRead: time.Now().Add(time.Hour)}, dir)
 
-	run := func(params EditParams) fantasy.ToolResponse {
+	run := func(params EditParams) testResponse {
 		resp := runToolForTest(t, tool, EditToolName, params)
 		return resp
 	}
@@ -379,6 +377,7 @@ func TestEditToolBatchesEdits(t *testing.T) {
 // schema validation: old_string and new_string must not be required.
 func TestEditSchemaAllowsEditsOnly(t *testing.T) {
 	t.Parallel()
-	info := NewEditTool(nil, &mockPermissionService{}, &mockHistoryService{}, &mockEditFileTracker{}, t.TempDir()).Info()
-	require.Equal(t, []string{"file_path"}, info.Required)
+	info := NewEditTool(nil, &mockPermissionService{}, &mockHistoryService{}, &mockEditFileTracker{}, t.TempDir())
+	_, required := toolSchemaParams(t, info)
+	require.Equal(t, []string{"file_path"}, required)
 }

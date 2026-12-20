@@ -1146,11 +1146,12 @@
           "type": "string",
           "enum": [
             "normal",
+            "auto",
             "yolo",
             "sysadmin",
             "plan"
           ],
-          "description": "Mode Crush starts in. yolo and sysadmin skip permission prompts (sysadmin also allows dangerous commands), plan starts the planning agent. The -y and -yy flags, --sysadmin, and --normal take precedence over yolo and sysadmin. crush run ignores this setting.",
+          "description": "Mode Crush starts in. auto lets the small model approve requests that look safe and asks about the rest. yolo and sysadmin skip permission prompts (sysadmin also allows dangerous commands), plan starts the planning agent. The -y and -yy flags, --auto, --sysadmin, and --normal take precedence over auto, yolo and sysadmin. crush run ignores this setting.",
           "default": "normal"
         }
       },

@@ -51,6 +51,8 @@ func (m *mockPermissionService) SkipRequests() bool {
 
 func (m *mockPermissionService) SetPermissionMode(mode permission.PermissionMode) {}
 
+func (m *mockPermissionService) SetReviewer(reviewer permission.Reviewer) {}
+
 func (m *mockPermissionService) PermissionMode() permission.PermissionMode {
 	return permission.PermissionModeNormal
 }

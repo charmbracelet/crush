@@ -433,6 +433,11 @@ func NewCoordinator(ctx context.Context, opts CoordinatorOptions) (Coordinator, 
 
 	c.mainAgent = agent
 	c.mainAgentName = config.AgentCoder
+	// The coordinator holds the small model auto mode reviews with, so a
+	// new coordinator takes over reviewing from the one it replaces.
+	if opts.Permissions != nil {
+		opts.Permissions.SetReviewer(c)
+	}
 	return c, nil
 }
 

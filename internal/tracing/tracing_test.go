@@ -124,7 +124,7 @@ func TestNewWithoutConfigurationStaysOff(t *testing.T) {
 		require.Nil(t, run)
 		require.False(t, InRun(ctx))
 		_, step := off.StartStep(ctx, "qwen", "")
-		_, tool := off.StartTool(ctx, "bash", "ls")
+		_, tool := off.StartTool(ctx, "bash", "ls", "")
 		run.End(ctx, "", nil, false)
 		step.End(ctx, "", nil)
 		tool.End(ctx, "", nil, false)
@@ -228,7 +228,7 @@ func TestRunStepTool(t *testing.T) {
 	stepCtx, step := tracer.StartStep(ctx, "claude-test", `[{"role":"user","content":"Fix the bug"}]`,
 		attribute.String("llm.input_messages.0.message.role", "user"),
 		attribute.String("llm.input_messages.0.message.content", "Fix the bug"))
-	stepCtx, tool := tracer.StartTool(stepCtx, "bash", "ls -la")
+	stepCtx, tool := tracer.StartTool(stepCtx, "bash", "ls -la", "call-1")
 	tool.End(stepCtx, "file.go", nil, false)
 	step.SetUsage(Usage{InputTokens: 10, OutputTokens: 5, TotalTokens: 15, CacheReadTokens: 3})
 	step.SetResponseID("resp-123")
@@ -237,7 +237,7 @@ func TestRunStepTool(t *testing.T) {
 
 	spans := rec.Ended()
 	require.Len(t, spans, 3)
-	r, s, tl := findSpan(t, spans, "Turn 1: Fix the bug"), findSpan(t, spans, "llm_request"), findSpan(t, spans, "bash")
+	r, s, tl := findSpan(t, spans, "Turn 1: Fix the bug"), findSpan(t, spans, "crush.llm_request"), findSpan(t, spans, "Bash")
 
 	require.Equal(t, r.SpanContext().SpanID(), s.Parent().SpanID(), "the step is a child of the run")
 	require.Equal(t, s.SpanContext().SpanID(), tl.Parent().SpanID(), "the tool is a child of the step")
@@ -272,6 +272,10 @@ func TestRunStepTool(t *testing.T) {
 	ta := spanAttrs(tl)
 	require.Equal(t, "TOOL", ta["openinference.span.kind"])
 	require.Equal(t, "bash", ta["tool.name"])
+	require.Equal(t, "execute_tool", ta["gen_ai.operation.name"])
+	require.Equal(t, "bash", ta["gen_ai.tool.name"])
+	require.Equal(t, "call-1", ta["tool.id"])
+	require.Equal(t, "call-1", ta["gen_ai.tool.call.id"])
 	require.Equal(t, "ls -la", ta["input.value"])
 	require.Equal(t, "file.go", ta["output.value"])
 
@@ -281,7 +285,7 @@ func TestRunStepTool(t *testing.T) {
 		resAttrs[string(kv.Key)] = kv.Value
 	}
 	require.Equal(t, "crush", resAttrs["service.name"].AsString())
-	require.Equal(t, "github.com/charmbracelet/crush", spans[0].InstrumentationScope().Name)
+	require.Equal(t, "openinference.instrumentation.crush", spans[0].InstrumentationScope().Name)
 }
 
 func TestRunEndsWithError(t *testing.T) {
@@ -318,10 +322,10 @@ func TestToolIsError(t *testing.T) {
 	tracer, rec := testSpans(t)
 	ctx := t.Context()
 
-	_, tool := tracer.StartTool(ctx, "bash", "false")
+	_, tool := tracer.StartTool(ctx, "bash", "false", "call-false")
 	tool.End(ctx, "exit status 1", nil, true)
 
-	sp := findSpan(t, rec.Ended(), "bash")
+	sp := findSpan(t, rec.Ended(), "Bash")
 	require.Equal(t, "Error", sp.Status().Code.String())
 }
 
@@ -335,11 +339,11 @@ func TestRunSpansNameTheSession(t *testing.T) {
 	ctx, run := tracer.StartRun(ctx, "session-7", "Go")
 	_, step := tracer.StartStep(ctx, "qwen", "")
 	step.End(ctx, "ok", nil)
-	_, tool := tracer.StartTool(ctx, "bash", "ls")
+	_, tool := tracer.StartTool(ctx, "bash", "ls", "call-bash")
 	tool.End(ctx, "", nil, false)
 	run.End(ctx, "ok", nil, false)
 
-	for _, name := range []string{"Turn 1: Go", "llm_request", "bash"} {
+	for _, name := range []string{"Turn 1: Go", "crush.llm_request", "Bash"} {
 		require.Equal(t, "session-7", spanAttrs(findSpan(t, rec.Ended(), name))["session.id"], name)
 	}
 }
@@ -351,12 +355,12 @@ func TestStepAndToolCancelled(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 
 	_, step := tracer.StartStep(ctx, "qwen", "")
-	_, tool := tracer.StartTool(ctx, "bash", "sleep 100")
+	_, tool := tracer.StartTool(ctx, "bash", "sleep 100", "call-sleep")
 	cancel()
 	step.End(ctx, "", context.Canceled)
 	tool.End(ctx, "", nil, false)
 
-	for _, name := range []string{"llm_request", "bash"} {
+	for _, name := range []string{"crush.llm_request", "Bash"} {
 		sp := findSpan(t, rec.Ended(), name)
 		require.Equal(t, "Unset", sp.Status().Code.String(), name)
 		require.Equal(t, "true", spanAttrs(sp)["crush.cancelled"], name)
@@ -373,14 +377,14 @@ func TestDeadlineIsNotCancellation(t *testing.T) {
 
 	_, step := tracer.StartStep(ctx, "qwen", "")
 	step.End(ctx, "", context.DeadlineExceeded)
-	_, tool := tracer.StartTool(ctx, "bash", "sleep 100")
+	_, tool := tracer.StartTool(ctx, "bash", "sleep 100", "call-sleep")
 	tool.End(ctx, "", nil, false)
 
-	sp := findSpan(t, rec.Ended(), "llm_request")
+	sp := findSpan(t, rec.Ended(), "crush.llm_request")
 	require.Equal(t, "Error", sp.Status().Code.String())
 	require.NotContains(t, spanAttrs(sp), "crush.cancelled")
 
-	sp = findSpan(t, rec.Ended(), "bash")
+	sp = findSpan(t, rec.Ended(), "Bash")
 	require.NotContains(t, spanAttrs(sp), "crush.cancelled", "a tool that ran past the deadline is not a cancellation")
 	require.Equal(t, "Ok", sp.Status().Code.String(), "and it did not fail either")
 }
@@ -395,23 +399,23 @@ func TestToolIsChildOfLatestStep(t *testing.T) {
 	ctx, run := tracer.StartRun(ctx, "session-1", "Go")
 	stepCtx, step := tracer.StartStep(ctx, "claude-test", "")
 	step.End(stepCtx, "calling a tool", nil)
-	toolCtx, tool := tracer.StartTool(ctx, "bash", "ls")
+	toolCtx, tool := tracer.StartTool(ctx, "bash", "ls", "call-bash")
 	tool.End(toolCtx, "file.go", nil, false)
 	_, step = tracer.StartStep(ctx, "qwen", "")
 	step.End(ctx, "done", nil)
-	toolCtx, tool = tracer.StartTool(ctx, "view", "file.go")
+	toolCtx, tool = tracer.StartTool(ctx, "view", "file.go", "call-view")
 	tool.End(toolCtx, "", nil, false)
 	run.End(ctx, "ok", nil, false)
 
 	spans := rec.Ended()
-	// Both steps are named llm_request; tell them apart by their model.
+	// Both steps are named crush.llm_request; tell them apart by their model.
 	stepsByModel := map[string]sdktrace.ReadOnlySpan{}
 	for _, sp := range spans {
-		if sp.Name() == "llm_request" {
+		if sp.Name() == "crush.llm_request" {
 			stepsByModel[spanAttrs(sp)["gen_ai.request.model"]] = sp
 		}
 	}
-	for toolName, model := range map[string]string{"bash": "claude-test", "view": "qwen"} {
+	for toolName, model := range map[string]string{"Bash": "claude-test", "view": "qwen"} {
 		toolSpan := findSpan(t, spans, toolName)
 		require.Equal(t, stepsByModel[model].SpanContext().SpanID(), toolSpan.Parent().SpanID(), toolName)
 		require.Equal(t, "session-1", spanAttrs(toolSpan)["session.id"], toolName)
@@ -419,7 +423,7 @@ func TestToolIsChildOfLatestStep(t *testing.T) {
 
 	// The tool still runs in a context that carries the run's values.
 	ctx, run = tracer.StartRun(ctx, "session-2", "Go")
-	toolCtx, tool = tracer.StartTool(ctx, "ls", "-a")
+	toolCtx, tool = tracer.StartTool(ctx, "ls", "-a", "call-ls2")
 	require.True(t, InRun(toolCtx), "the tool's context is still inside the run")
 	tool.End(toolCtx, "", nil, false)
 	run.End(ctx, "", nil, false)
@@ -434,19 +438,19 @@ func TestRedactsText(t *testing.T) {
 	tracer, rec := testSpans(t)
 	ctx := redact.WithEnabled(t.Context(), true)
 
-	_, tool := tracer.StartTool(ctx, "bash", "export API_KEY=sk-hunter2hunter2hunter2")
+	_, tool := tracer.StartTool(ctx, "bash", "export API_KEY=sk-hunter2hunter2hunter2", "call-export")
 	tool.End(ctx, "API_KEY=<-> Bearer sk-hunter2hunter2hunter2", nil, false)
 
-	attrs := spanAttrs(findSpan(t, rec.Ended(), "bash"))
+	attrs := spanAttrs(findSpan(t, rec.Ended(), "Bash"))
 	require.NotContains(t, attrs["input.value"], "hunter2hunter2hunter2")
 	require.NotContains(t, attrs["output.value"], "hunter2hunter2hunter2")
 	require.Contains(t, attrs["input.value"], "API_KEY")
 
 	boom := errors.New("request failed: Bearer sk-hunter2hunter2hunter2")
-	_, tool = tracer.StartTool(ctx, "bash", "true")
+	_, tool = tracer.StartTool(ctx, "bash", "true", "call-true")
 	tool.End(ctx, "", boom, false)
 	sp := rec.Ended()[len(rec.Ended())-1]
-	require.Equal(t, "bash", sp.Name())
+	require.Equal(t, "Bash", sp.Name())
 	require.NotContains(t, sp.Status().Description, "hunter2hunter2hunter2")
 	require.Len(t, sp.Events(), 1)
 	for _, kv := range sp.Events()[0].Attributes {
@@ -474,7 +478,7 @@ func TestCaptureContentOff(t *testing.T) {
 	}
 	attrs := spanAttrs(findSpan(t, rec.Ended(), "Turn 1: secret prompt"))
 	require.Equal(t, "AGENT", attrs["openinference.span.kind"], "the structure is kept")
-	attrs = spanAttrs(findSpan(t, rec.Ended(), "llm_request"))
+	attrs = spanAttrs(findSpan(t, rec.Ended(), "crush.llm_request"))
 	require.Equal(t, "claude-test", attrs["gen_ai.request.model"])
 }
 

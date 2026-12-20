@@ -21,7 +21,7 @@ func (t tracingTool) Run(ctx context.Context, call fantasy.ToolCall) (fantasy.To
 	if !tracer.Enabled() {
 		return t.AgentTool.Run(ctx, call)
 	}
-	ctx, span := tracer.StartTool(ctx, call.Name, call.Input)
+	ctx, span := tracer.StartTool(ctx, call.Name, call.Input, call.ID)
 	resp, err := t.AgentTool.Run(ctx, call)
 	span.End(ctx, resp.Content, err, resp.IsError)
 	return resp, err

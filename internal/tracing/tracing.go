@@ -47,7 +47,10 @@ import (
 )
 
 const (
-	instrumentationName = "github.com/charmbracelet/crush"
+	// instrumentationName is the OTel instrumentation scope. The
+	// openinference.instrumentation. prefix is what LiteLLM Lens matches to
+	// recognise the framework, so it populates the Framework column.
+	instrumentationName = "openinference.instrumentation.crush"
 
 	// defaultServiceName is the service name, and so the agent name, when
 	// neither the configuration nor OTEL_SERVICE_NAME sets one.
@@ -555,7 +558,7 @@ func (t *Tracer) StartStep(ctx context.Context, model, input string, extra ...at
 		attrs = append(attrs, attribute.String("input.value", redact.Hide(ctx, input)))
 	}
 	attrs = append(attrs, extra...)
-	ctx, span := t.tracer().Start(ctx, "llm_request", trace.WithAttributes(attrs...))
+	ctx, span := t.tracer().Start(ctx, "crush.llm_request", trace.WithAttributes(attrs...))
 	step := &Step{span: span, tracer: t}
 	if run := runFrom(ctx); run != nil {
 		sc := span.SpanContext()
@@ -637,15 +640,27 @@ type Tool struct {
 
 // StartTool starts the span for a tool call and returns the context to run
 // the tool in. The span is a child of the model step that requested the call
-// when there is one, and of the run otherwise.
-func (t *Tracer) StartTool(ctx context.Context, name, input string) (context.Context, *Tool) {
+// when there is one, and of the run otherwise. id is the tool call's id, set
+// as tool.id and gen_ai.tool.call.id so a back end can match the call to its
+// result. The span is named with the tool's canonical name (see
+// canonicalToolName) so LiteLLM Lens sorts the call into a task type; the
+// real tool name stays in tool.name.
+func (t *Tracer) StartTool(ctx context.Context, name, input, id string) (context.Context, *Tool) {
 	if !t.Enabled() {
 		return ctx, nil
 	}
 	attrs := []attribute.KeyValue{
 		attribute.String("openinference.span.kind", "TOOL"),
 		attribute.String("tool.name", name),
+		attribute.String("gen_ai.operation.name", "execute_tool"),
+		attribute.String("gen_ai.tool.name", name),
 		attribute.String("input.mime_type", "text/plain"),
+	}
+	if id != "" {
+		attrs = append(attrs,
+			attribute.String("tool.id", id),
+			attribute.String("gen_ai.tool.call.id", id),
+		)
 	}
 	if run := runFrom(ctx); run != nil {
 		attrs = append(attrs, run.sessionAttr())
@@ -657,8 +672,35 @@ func (t *Tracer) StartTool(ctx context.Context, name, input string) (context.Con
 	if t.capturesText() {
 		attrs = append(attrs, attribute.String("input.value", redact.Hide(ctx, input)))
 	}
-	ctx, span := t.tracer().Start(ctx, name, trace.WithAttributes(attrs...))
+	ctx, span := t.tracer().Start(ctx, canonicalToolName(name), trace.WithAttributes(attrs...))
 	return ctx, &Tool{span: span, tracer: t}
+}
+
+// canonicalToolName maps Crush's lowercase tool names onto the bare names
+// LiteLLM Lens's task classifier recognises, so a run's tool calls sort into
+// task types the way Claude Code's do. Tools it does not name pass through
+// unchanged and simply contribute no task kind.
+func canonicalToolName(name string) string {
+	switch name {
+	case "bash":
+		return "Bash"
+	case "edit":
+		return "Edit"
+	case "multiedit":
+		return "MultiEdit"
+	case "write":
+		return "Write"
+	case "grep":
+		return "Grep"
+	case "glob":
+		return "Glob"
+	case "web_search":
+		return "WebSearch"
+	case "todos":
+		return "TodoWrite"
+	default:
+		return name
+	}
 }
 
 // End closes the tool's span with what the tool returned. isError marks a

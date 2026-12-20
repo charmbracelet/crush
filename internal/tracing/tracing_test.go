@@ -120,7 +120,7 @@ func TestNewWithoutConfigurationStaysOff(t *testing.T) {
 		// Shutting down what was never started is not an error.
 		off.Shutdown(t.Context())
 		// Starting a run, a step or a tool makes no span.
-		ctx, run := off.StartRun(t.Context(), "session-1", "Go")
+		ctx, run := off.StartRun(t.Context(), "session-1", "", "Go")
 		require.Nil(t, run)
 		require.False(t, InRun(ctx))
 		_, step := off.StartStep(ctx, "qwen", "")
@@ -161,9 +161,9 @@ func TestTracersAreIndependent(t *testing.T) {
 	require.False(t, a.Enabled(), "a shut down Tracer exports nothing more")
 	require.True(t, b.Enabled(), "another workspace's Tracer is not touched")
 
-	_, run := a.StartRun(t.Context(), "session-a", "Go")
+	_, run := a.StartRun(t.Context(), "session-a", "", "Go")
 	require.Nil(t, run, "a shut down Tracer starts no run")
-	ctx, run := b.StartRun(t.Context(), "session-b", "Go")
+	ctx, run := b.StartRun(t.Context(), "session-b", "", "Go")
 	run.End(ctx, "", nil, false)
 	require.Empty(t, recA.Ended())
 	require.Len(t, recB.Ended(), 1)
@@ -223,7 +223,7 @@ func TestRunStepTool(t *testing.T) {
 	tracer, rec := testSpans(t)
 	ctx := t.Context()
 
-	ctx, run := tracer.StartRun(ctx, "session-1", "Fix the bug")
+	ctx, run := tracer.StartRun(ctx, "session-1", "", "Fix the bug")
 	require.NotNil(t, run)
 	stepCtx, step := tracer.StartStep(ctx, "claude-test", `[{"role":"user","content":"Fix the bug"}]`,
 		attribute.String("llm.input_messages.0.message.role", "user"),
@@ -288,11 +288,39 @@ func TestRunStepTool(t *testing.T) {
 	require.Equal(t, "openinference.instrumentation.crush", spans[0].InstrumentationScope().Name)
 }
 
+// A run traces under the conversation id it is given, and the steps and tool
+// calls beneath it carry the same id, so a back end files a subagent with
+// the run that dispatched it as one conversation. An empty conversation id
+// falls back to the session.
+func TestRunCarriesConversationID(t *testing.T) {
+	tracer, rec := testSpans(t)
+
+	ctx, run := tracer.StartRun(t.Context(), "session-1", "conv-1", "With conversation")
+	require.Equal(t, "conv-1", ConversationID(ctx))
+	_, step := tracer.StartStep(ctx, "qwen", "")
+	_, tool := tracer.StartTool(ctx, "bash", "ls", "call-1")
+	tool.End(ctx, "", nil, false)
+	step.End(ctx, "", nil)
+	run.End(ctx, "", nil, false)
+
+	for _, name := range []string{"Turn 1: With conversation", "crush.llm_request", "Bash"} {
+		require.Equal(t, "conv-1",
+			spanAttrs(findSpan(t, rec.Ended(), name))["gen_ai.conversation.id"], name)
+	}
+
+	// Without a conversation id the run names its session.
+	ctx2, fallback := tracer.StartRun(t.Context(), "session-2", "", "Without")
+	require.Equal(t, "session-2", ConversationID(ctx2))
+	fallback.End(ctx2, "", nil, false)
+	require.Equal(t, "session-2",
+		spanAttrs(findSpan(t, rec.Ended(), "Turn 1: Without"))["gen_ai.conversation.id"])
+}
+
 func TestRunEndsWithError(t *testing.T) {
 	tracer, rec := testSpans(t)
 	ctx := t.Context()
 
-	ctx, run := tracer.StartRun(ctx, "session-1", "Go")
+	ctx, run := tracer.StartRun(ctx, "session-1", "", "Go")
 	run.End(ctx, "", errors.New("provider exploded"), false)
 	run.End(ctx, "", nil, false)
 
@@ -308,7 +336,7 @@ func TestRunCancelled(t *testing.T) {
 	tracer, rec := testSpans(t)
 	ctx := t.Context()
 
-	_, run := tracer.StartRun(ctx, "session-1", "Go")
+	_, run := tracer.StartRun(ctx, "session-1", "", "Go")
 	run.End(ctx, "", context.Canceled, true)
 
 	sp := findSpan(t, rec.Ended(), "Turn 1: Go")
@@ -336,7 +364,7 @@ func TestRunSpansNameTheSession(t *testing.T) {
 	tracer, rec := testSpans(t)
 	ctx := t.Context()
 
-	ctx, run := tracer.StartRun(ctx, "session-7", "Go")
+	ctx, run := tracer.StartRun(ctx, "session-7", "", "Go")
 	_, step := tracer.StartStep(ctx, "qwen", "")
 	step.End(ctx, "ok", nil)
 	_, tool := tracer.StartTool(ctx, "bash", "ls", "call-bash")
@@ -396,7 +424,7 @@ func TestToolIsChildOfLatestStep(t *testing.T) {
 	tracer, rec := testSpans(t)
 	ctx := t.Context()
 
-	ctx, run := tracer.StartRun(ctx, "session-1", "Go")
+	ctx, run := tracer.StartRun(ctx, "session-1", "", "Go")
 	stepCtx, step := tracer.StartStep(ctx, "claude-test", "")
 	step.End(stepCtx, "calling a tool", nil)
 	toolCtx, tool := tracer.StartTool(ctx, "bash", "ls", "call-bash")
@@ -422,7 +450,7 @@ func TestToolIsChildOfLatestStep(t *testing.T) {
 	}
 
 	// The tool still runs in a context that carries the run's values.
-	ctx, run = tracer.StartRun(ctx, "session-2", "Go")
+	ctx, run = tracer.StartRun(ctx, "session-2", "", "Go")
 	toolCtx, tool = tracer.StartTool(ctx, "ls", "-a", "call-ls2")
 	require.True(t, InRun(toolCtx), "the tool's context is still inside the run")
 	tool.End(toolCtx, "", nil, false)
@@ -466,7 +494,7 @@ func TestCaptureContentOff(t *testing.T) {
 	t.Cleanup(func() { tracer.Shutdown(context.WithoutCancel(t.Context())) })
 	ctx := t.Context()
 
-	ctx, run := tracer.StartRun(ctx, "session-1", "secret prompt")
+	ctx, run := tracer.StartRun(ctx, "session-1", "", "secret prompt")
 	_, step := tracer.StartStep(ctx, "claude-test", "")
 	step.End(ctx, "secret reply", nil)
 	run.End(ctx, "secret output", nil, false)
@@ -492,7 +520,7 @@ func TestInject(t *testing.T) {
 	t.Run("In a run", func(t *testing.T) {
 		tracer, _ := testSpans(t)
 
-		ctx, run := tracer.StartRun(t.Context(), "session-1", "Go")
+		ctx, run := tracer.StartRun(t.Context(), "session-1", "", "Go")
 		defer run.End(ctx, "", nil, false)
 
 		original := map[string]string{"authorization": "Bearer token"}
@@ -553,7 +581,7 @@ func export(t *testing.T, opts Options) func(*collector) int {
 
 	tracer := New(t.Context(), opts)
 	require.True(t, tracer.Enabled(), "tracing is on")
-	ctx, run := tracer.StartRun(t.Context(), "session-1", "Go")
+	ctx, run := tracer.StartRun(t.Context(), "session-1", "", "Go")
 	run.End(ctx, "", nil, false)
 	require.NoError(t, tracer.provider.ForceFlush(t.Context()))
 	tracer.Shutdown(t.Context())

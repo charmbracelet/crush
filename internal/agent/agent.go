@@ -82,6 +82,10 @@ var (
 
 type SessionAgentCall struct {
 	SessionID string
+	// ConversationID groups this run with the runs that spawned it under one
+	// gen_ai.conversation.id, so a tracing back end files a subagent with its
+	// caller as a single conversation. Empty falls back to SessionID.
+	ConversationID string
 	// RunID, when non-empty, is the caller-supplied correlator that
 	// gets echoed back on the notify.RunComplete event emitted for
 	// this turn. It is preserved when the call is enqueued behind a
@@ -930,7 +934,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	runCtx = withRefusalRetries(runCtx, refusalRetriesPerTurn)
 	runCtx = shell.WithEnv(runCtx, a.shellEnv...)
 	genCtx, cancel = context.WithCancel(runCtx)
-	genCtx, traceRun := a.tracer.StartRun(genCtx, call.SessionID, call.Prompt)
+	genCtx, traceRun := a.tracer.StartRun(genCtx, call.SessionID, call.ConversationID, call.Prompt)
 	ac := &activeCancel{cancel: cancel}
 	a.activeRequests.Set(call.SessionID, ac)
 	if call.Accepted != nil {

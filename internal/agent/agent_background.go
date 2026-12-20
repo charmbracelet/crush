@@ -7,8 +7,10 @@ import (
 	"time"
 
 	"charm.land/fantasy"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/charmbracelet/crush/internal/agent/tools"
+	"github.com/charmbracelet/crush/internal/tracing"
 )
 
 // subAgentBackgroundAfter is how long a blocking subagent tool call runs in
@@ -65,10 +67,21 @@ func (c *coordinator) runSubAgentMaybeBackground(
 	label := c.names.name(backgroundLabel(toolName, params.ToolCallID))
 	childSessionID := c.sessions.CreateAgentToolSessionID(params.AgentMessageID, params.ToolCallID)
 	entry := newDispatchedAgent(label, access, childSessionID, params.SessionID, params.Agent)
+	// The subagent's runs trace under the caller's conversation and nest
+	// beneath the dispatching span, so a tracing back end files them with
+	// the run that asked for them.
+	entry.conversation = tracing.ConversationID(ctx)
+	if entry.conversation == "" {
+		entry.conversation = params.SessionID
+	}
+	if sc := trace.SpanContextFromContext(ctx); sc.IsValid() {
+		entry.parentSpan = &sc
+	}
 
 	// The background goroutine rolls the child's cost up itself, as a
 	// dispatched subagent does, so the synchronous rollup is turned off.
 	params.SkipCostRollup = true
+	params.ConversationID = entry.conversation
 
 	key := dispatchKey(params.SessionID, label)
 	c.dispatchMu.Lock()

@@ -2395,6 +2395,10 @@ type subAgentParams struct {
 	ToolCallID     string
 	Prompt         string
 	SessionTitle   string
+	// ConversationID is the gen_ai.conversation.id the subagent's runs trace
+	// under, shared with the run that dispatched it. Empty falls back to the
+	// conversation of the ctx the subagent runs in, then to SessionID.
+	ConversationID string
 	// SkipCostRollup leaves billing the parent to the caller. Detached
 	// subagents roll their cost up themselves after every run, including
 	// runs that fail or are stopped part-way.
@@ -2416,7 +2420,9 @@ func callTopK(providerCfg config.ProviderConfig, topK *int64) *int64 {
 // settings for the subagent's own model, not the parent's. Both the initial
 // task and any message sent to a running subagent go through it, so a
 // mid-flight message cannot start a turn with an unconfigured model.
-func (c *coordinator) subAgentCall(agent SessionAgent, sessionID, prompt string) (SessionAgentCall, error) {
+// conversationID is the tracing conversation id the run shares with the
+// agent that dispatched it; empty falls back to sessionID.
+func (c *coordinator) subAgentCall(agent SessionAgent, sessionID, conversationID, prompt string) (SessionAgentCall, error) {
 	model := agent.Model()
 	maxTokens := model.CatwalkCfg.DefaultMaxTokens
 	if model.ModelCfg.MaxTokens != 0 {
@@ -2431,8 +2437,12 @@ func (c *coordinator) subAgentCall(agent SessionAgent, sessionID, prompt string)
 	opts := getProviderOptions(model, providerCfg)
 	injectOpenrouterSessionID(opts, sessionID)
 
+	if conversationID == "" {
+		conversationID = sessionID
+	}
 	return SessionAgentCall{
 		SessionID:        sessionID,
+		ConversationID:   conversationID,
 		Prompt:           prompt,
 		Model:            model,
 		MaxOutputTokens:  maxTokens,
@@ -2464,7 +2474,11 @@ func (c *coordinator) runSubAgent(ctx context.Context, params subAgentParams) (f
 	// nobody would be there to answer the subagent's prompts otherwise.
 	c.permissions.InheritAutoApproval(params.SessionID, session.ID)
 
-	call, err := c.subAgentCall(params.Agent, session.ID, params.Prompt)
+	conversation := params.ConversationID
+	if conversation == "" {
+		conversation = tracing.ConversationID(ctx)
+	}
+	call, err := c.subAgentCall(params.Agent, session.ID, conversation, params.Prompt)
 	if err != nil {
 		return fantasy.ToolResponse{}, err
 	}

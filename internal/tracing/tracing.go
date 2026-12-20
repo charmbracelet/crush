@@ -413,6 +413,9 @@ type Run struct {
 	span   trace.Span
 	// session is the session of the run, put on every span beneath it.
 	session string
+	// conversation is the conversation id shared by a run and the subagents it
+	// spawns, so a back end files a subagent with its caller as one conversation.
+	conversation string
 
 	// mu guards step, the span context of the run's latest model step, which
 	// the tool calls it requested hang from.
@@ -445,17 +448,31 @@ func FromRun(ctx context.Context) *Tracer {
 	return nil
 }
 
+// ConversationID reports the conversation id of the run ctx is inside, or the
+// empty string outside one. A subagent dispatch reads it to carry the same
+// conversation id down to the subagent it spawns.
+func ConversationID(ctx context.Context) string {
+	if run := runFrom(ctx); run != nil {
+		return run.conversation
+	}
+	return ""
+}
+
 // StartRun starts the span for a turn and returns the context to run the
 // turn in, so that its steps and tool calls become its children.
-func (t *Tracer) StartRun(ctx context.Context, sessionID, prompt string) (context.Context, *Run) {
+func (t *Tracer) StartRun(ctx context.Context, sessionID, conversationID, prompt string) (context.Context, *Run) {
 	if !t.Enabled() {
 		return ctx, nil
+	}
+	if conversationID == "" {
+		conversationID = sessionID
 	}
 	t.mu.Lock()
 	attrs := []attribute.KeyValue{
 		attribute.String("openinference.span.kind", "AGENT"),
 		attribute.String("gen_ai.agent.name", t.agentName),
 		attribute.String("session.id", sessionID),
+		attribute.String("gen_ai.conversation.id", conversationID),
 		attribute.String("input.mime_type", "text/plain"),
 	}
 	if t.captureText {
@@ -470,7 +487,7 @@ func (t *Tracer) StartRun(ctx context.Context, sessionID, prompt string) (contex
 	// fixed name here would list every turn of a session the same way, and
 	// nothing would group the steps under their turn by number.
 	ctx, span := tr.Start(ctx, name, trace.WithAttributes(attrs...))
-	run := &Run{tracer: t, span: span, session: sessionID}
+	run := &Run{tracer: t, span: span, session: sessionID, conversation: conversationID}
 	return context.WithValue(ctx, runKey{}, run), run
 }
 
@@ -481,6 +498,13 @@ func (t *Tracer) StartRun(ctx context.Context, sessionID, prompt string) (contex
 // from the run.
 func (r *Run) sessionAttr() attribute.KeyValue {
 	return attribute.String("session.id", r.session)
+}
+
+// conversationAttr is the conversation id of the run ctx is in, for a span
+// beneath it. A subagent and the run that spawned it share one conversation id,
+// so a back end files them together.
+func (r *Run) conversationAttr() attribute.KeyValue {
+	return attribute.String("gen_ai.conversation.id", r.conversation)
 }
 
 // stepParent is ctx with the run's latest model step as the span to parent a
@@ -552,7 +576,7 @@ func (t *Tracer) StartStep(ctx context.Context, model, input string, extra ...at
 	}
 	t.mu.Unlock()
 	if run := runFrom(ctx); run != nil {
-		attrs = append(attrs, run.sessionAttr())
+		attrs = append(attrs, run.sessionAttr(), run.conversationAttr())
 	}
 	if t.capturesText() && input != "" {
 		attrs = append(attrs, attribute.String("input.value", redact.Hide(ctx, input)))
@@ -663,7 +687,7 @@ func (t *Tracer) StartTool(ctx context.Context, name, input, id string) (context
 		)
 	}
 	if run := runFrom(ctx); run != nil {
-		attrs = append(attrs, run.sessionAttr())
+		attrs = append(attrs, run.sessionAttr(), run.conversationAttr())
 		ctx = run.stepParent(ctx)
 	}
 	t.mu.Lock()

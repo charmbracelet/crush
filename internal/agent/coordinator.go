@@ -1,26 +1,24 @@
 package agent
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"database/sql"
-	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
-	"maps"
 	"net/http"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"charm.land/catwalk/v3/pkg/catwalk"
-	"charm.land/fantasy"
+	fantasyagent "charm.land/fantasy/v2/agent"
 	"github.com/charmbracelet/crush/internal/agent/hyper"
 	"github.com/charmbracelet/crush/internal/agent/notify"
 	"github.com/charmbracelet/crush/internal/agent/prompt"
@@ -29,20 +27,13 @@ import (
 	"github.com/charmbracelet/crush/internal/compaction"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/csync"
-	"github.com/charmbracelet/crush/internal/discover"
-	"github.com/charmbracelet/crush/internal/event"
 	"github.com/charmbracelet/crush/internal/filetracker"
-	"github.com/charmbracelet/crush/internal/gateway"
 	"github.com/charmbracelet/crush/internal/history"
 	"github.com/charmbracelet/crush/internal/hooks"
-	"github.com/charmbracelet/crush/internal/httpx"
 	"github.com/charmbracelet/crush/internal/ledger"
-	"github.com/charmbracelet/crush/internal/log"
 	"github.com/charmbracelet/crush/internal/lsp"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/oauth"
-	"github.com/charmbracelet/crush/internal/oauth/copilot"
-	openaioauth "github.com/charmbracelet/crush/internal/oauth/openai"
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/pubsub"
@@ -53,16 +44,9 @@ import (
 	"golang.org/x/sync/errgroup"
 	"golang.org/x/sync/singleflight"
 
-	"charm.land/fantasy/providers/anthropic"
-	"charm.land/fantasy/providers/azure"
-	"charm.land/fantasy/providers/bedrock"
-	"charm.land/fantasy/providers/google"
-	"charm.land/fantasy/providers/openai"
-	"charm.land/fantasy/providers/openaicompat"
-	"charm.land/fantasy/providers/openrouter"
-	"charm.land/fantasy/providers/vercel"
-	openaisdk "github.com/charmbracelet/openai-go/option"
-	"github.com/qjebbs/go-jsons"
+	"charm.land/fantasy/v2"
+	"charm.land/fantasy/v2/adapters/openrouter"
+	"charm.land/fantasy/v2/modelcatalog"
 )
 
 // Coordinator errors.
@@ -96,26 +80,26 @@ const backgroundRefreshShutdownWait = config.TokenExchangeTimeout + 5*time.Secon
 func servingProvider(providerCfg config.ProviderConfig, model catwalk.Model) string {
 	switch providerCfg.ID {
 	case string(catwalk.InferenceProviderBedrock), string(catwalk.InferenceProviderBedrockEurope):
-		return bedrock.Name
+		return apiBedrock
 	case string(catwalk.InferenceProviderAzure):
-		return azure.Name
+		return apiAzure
 	case string(catwalk.InferenceProviderGemini), string(catwalk.InferenceProviderVertexAI):
-		return google.Name
+		return apiGoogle
 	case string(catwalk.InferenceProviderOpenRouter):
-		return openrouter.Name
+		return apiOpenRouter
 	case string(catwalk.InferenceProviderVercel):
-		return vercel.Name
+		return apiVercel
 	case hyper.Name:
-		return hyper.Name
+		return apiHyper
 	}
 
 	switch model.EffectiveType(providerCfg.Type) {
 	case catwalk.TypeResponses:
-		return openai.Name
+		return apiOpenAI
 	case catwalk.TypeMessages:
-		return anthropic.Name
+		return apiAnthropic
 	case catwalk.TypeCompletions:
-		return openaicompat.Name
+		return apiOpenAICompat
 	default:
 		// Custom provider types (litellm, ollama, lmstudio, ...) are
 		// handled by the caller through IsKnownCustomProvider.
@@ -132,7 +116,7 @@ type Coordinator interface {
 	// tools it has, so while one is, this waits for a prompt that finds the
 	// agent idle.
 	SetInteractive()
-	Run(ctx context.Context, sessionID, prompt string, attachments ...message.Attachment) (*fantasy.AgentResult, error)
+	Run(ctx context.Context, sessionID, prompt string, attachments ...message.Attachment) (*RunResult, error)
 	// RunAccepted runs a call that was already accepted via
 	// BeginAccepted on the fire-and-forget dispatch path. The handle is
 	// the only carrier of accept-state across the backend.runAgent /
@@ -140,7 +124,7 @@ type Coordinator interface {
 	// sessionAgent.Run as SessionAgentCall.Accepted, where it is
 	// consumed under dispatchMu once the accepted -> (cancel-on-entry |
 	// queued | active) transition is chosen.
-	RunAccepted(ctx context.Context, accept *AcceptedRun, sessionID, prompt string, attachments ...message.Attachment) (*fantasy.AgentResult, error)
+	RunAccepted(ctx context.Context, accept *AcceptedRun, sessionID, prompt string, attachments ...message.Attachment) (*RunResult, error)
 	BeginAccepted(sessionID string) *AcceptedRun
 	Cancel(sessionID string)
 	// CancelClient cancels only what one client, named with WithClientID,
@@ -506,12 +490,12 @@ func (c *coordinator) upgradeIfIdle() {
 }
 
 // Run implements Coordinator.
-func (c *coordinator) Run(ctx context.Context, sessionID string, prompt string, attachments ...message.Attachment) (*fantasy.AgentResult, error) {
+func (c *coordinator) Run(ctx context.Context, sessionID string, prompt string, attachments ...message.Attachment) (*RunResult, error) {
 	return c.run(ctx, nil, nil, sessionID, prompt, attachments...)
 }
 
 // RunAccepted implements Coordinator.
-func (c *coordinator) RunAccepted(ctx context.Context, accept *AcceptedRun, sessionID string, prompt string, attachments ...message.Attachment) (*fantasy.AgentResult, error) {
+func (c *coordinator) RunAccepted(ctx context.Context, accept *AcceptedRun, sessionID string, prompt string, attachments ...message.Attachment) (*RunResult, error) {
 	return c.run(ctx, accept, nil, sessionID, prompt, attachments...)
 }
 
@@ -522,11 +506,11 @@ func (c *coordinator) RunAccepted(ctx context.Context, accept *AcceptedRun, sess
 // applies.
 // runReport delivers a subagent or job report: it folds into a turn in progress, or
 // starts one.
-func (c *coordinator) runReport(ctx context.Context, sessionID string, report message.SubAgentReport) (*fantasy.AgentResult, error) {
+func (c *coordinator) runReport(ctx context.Context, sessionID string, report message.SubAgentReport) (*RunResult, error) {
 	return c.run(ctx, nil, &report, sessionID, report.PromptText())
 }
 
-func (c *coordinator) run(ctx context.Context, accept *AcceptedRun, report *message.SubAgentReport, sessionID string, prompt string, attachments ...message.Attachment) (*fantasy.AgentResult, error) {
+func (c *coordinator) run(ctx context.Context, accept *AcceptedRun, report *message.SubAgentReport, sessionID string, prompt string, attachments ...message.Attachment) (*RunResult, error) {
 	if err := c.readyWg.Wait(); err != nil {
 		return nil, err
 	}
@@ -580,7 +564,7 @@ func (c *coordinator) run(ctx context.Context, accept *AcceptedRun, report *mess
 	mergedOptions, temp, topP, topK, freqPenalty, presPenalty := mergeCallOptions(model, providerCfg)
 
 	// Inject session_id for OpenRouter sticky routing (no-op for other providers).
-	injectOpenrouterSessionID(mergedOptions, sessionID)
+	injectOpenrouterSessionID(&mergedOptions, sessionID)
 
 	if err := c.refreshTokenIfExpired(ctx, providerCfg); err != nil {
 		// NOTE(@andreynering): We don't return here because the event handling to ask the user to reauthenticate
@@ -609,7 +593,7 @@ func (c *coordinator) run(ctx context.Context, accept *AcceptedRun, report *mess
 	runID := RunIDFromContext(ctx)
 	channel := ChannelFromContext(ctx)
 	c.syncSessionChannel(ctx, sessionID, channel)
-	run := func() (*fantasy.AgentResult, error) {
+	run := func() (*RunResult, error) {
 		return agent.Run(ctx, SessionAgentCall{
 			SessionID:         sessionID,
 			RunID:             runID,
@@ -673,377 +657,47 @@ func (c *coordinator) syncSessionChannel(ctx context.Context, sessionID, channel
 	}
 }
 
-// effectiveReasoningEffort returns the reasoning effort to apply for provider calls.
-// It prefers the user-selected effort when valid, otherwise the model default when
-// valid, and finally falls back to the first configured reasoning level.
-func effectiveReasoningEffort(model Model) string {
-	if !model.CatwalkCfg.CanReason() {
-		return ""
+// effectiveReasoningEffort returns the reasoning effort to apply for provider
+// calls: the user's selection when the model lists it, otherwise the model's
+// catalog default.
+func effectiveReasoningEffort(model Model) (fantasy.Effort, bool) {
+	if model.CatwalkCfg.CanReason() {
+		if effort := model.ModelCfg.ReasoningEffort; effort != "" &&
+			slices.Contains(model.CatwalkCfg.ReasoningEffortLevels(), effort) {
+			if e, ok := parseEffort(effort); ok {
+				return e, true
+			}
+		}
 	}
-
-	levels := model.CatwalkCfg.ReasoningEffortLevels()
-	if effort := model.ModelCfg.ReasoningEffort; effort != "" && slices.Contains(levels, effort) {
-		return effort
-	}
-	if effort := model.CatwalkCfg.Reasoning.DefaultEffortLevel; effort != "" && slices.Contains(levels, effort) {
-		return effort
-	}
-	if len(levels) > 0 {
-		return levels[0]
-	}
-	return ""
+	return modelcatalog.DefaultEffort(model.CatwalkCfg)
 }
 
-func getProviderOptions(model Model, providerCfg config.ProviderConfig) fantasy.ProviderOptions {
+func getProviderOptions(model Model, providerCfg config.ProviderConfig) ProviderOptions {
 	return buildProviderOptions(model, providerCfg, true)
 }
 
 // userProviderOptions returns only the provider_options the user configured
 // on the model and its provider, without catwalk's provider_options or any
 // reasoning settings derived from the model.
-func userProviderOptions(model Model, providerCfg config.ProviderConfig) fantasy.ProviderOptions {
+func userProviderOptions(model Model, providerCfg config.ProviderConfig) ProviderOptions {
 	return buildProviderOptions(model, providerCfg, false)
-}
-
-func buildProviderOptions(model Model, providerCfg config.ProviderConfig, withDefaults bool) fantasy.ProviderOptions {
-	options := fantasy.ProviderOptions{}
-
-	cfgOpts := []byte("{}")
-	providerCfgOpts := []byte("{}")
-	catwalkOpts := []byte("{}")
-
-	if model.ModelCfg.ProviderOptions != nil {
-		data, err := json.Marshal(model.ModelCfg.ProviderOptions)
-		if err == nil {
-			cfgOpts = data
-		}
-	}
-
-	if providerCfg.ProviderOptions != nil {
-		data, err := json.Marshal(providerCfg.ProviderOptions)
-		if err == nil {
-			providerCfgOpts = data
-		}
-	}
-
-	if withDefaults && model.CatwalkCfg.Options.ProviderOptions != nil {
-		data, err := json.Marshal(model.CatwalkCfg.Options.ProviderOptions)
-		if err == nil {
-			catwalkOpts = data
-		}
-	}
-
-	readers := []io.Reader{
-		bytes.NewReader(catwalkOpts),
-		bytes.NewReader(providerCfgOpts),
-		bytes.NewReader(cfgOpts),
-	}
-
-	got, err := jsons.Merge(readers)
-	if err != nil {
-		slog.Error("Could not merge call config", "err", err)
-		return options
-	}
-
-	mergedOptions := make(map[string]any)
-
-	err = json.Unmarshal([]byte(got), &mergedOptions)
-	if err != nil {
-		slog.Error("Could not create config for call", "err", err)
-		return options
-	}
-
-	reasoningEffort := effectiveReasoningEffort(model)
-	levels := model.CatwalkCfg.ReasoningEffortLevels()
-	shouldSetEffort := withDefaults && model.CatwalkCfg.CanReason() &&
-		reasoningEffort != "" &&
-		slices.Contains(levels, reasoningEffort)
-
-	switch servingProvider(providerCfg, model.CatwalkCfg) {
-	case openai.Name:
-		_, hasReasoningEffort := mergedOptions["reasoning_effort"]
-		if !hasReasoningEffort && shouldSetEffort {
-			mergedOptions["reasoning_effort"] = reasoningEffort
-		}
-		if model.CatwalkCfg.EffectiveType(providerCfg.Type) == catwalk.TypeResponses {
-			if withDefaults && openai.IsResponsesReasoningModel(model.CatwalkCfg.ID) {
-				mergedOptions["reasoning_summary"] = "auto"
-				mergedOptions["include"] = []openai.IncludeType{openai.IncludeReasoningEncryptedContent}
-			}
-			parsed, err := openai.ParseResponsesOptions(mergedOptions)
-			if err == nil {
-				options[openai.Name] = parsed
-			}
-		} else {
-			parsed, err := openai.ParseOptions(mergedOptions)
-			if err == nil {
-				options[openai.Name] = parsed
-			}
-		}
-
-	case azure.Name:
-		// The Azure SDK picks the responses API per model with its own
-		// heuristic, so options parsing follows the same heuristic to stay
-		// in sync with the requests it sends.
-		_, hasReasoningEffort := mergedOptions["reasoning_effort"]
-		if !hasReasoningEffort && shouldSetEffort {
-			mergedOptions["reasoning_effort"] = reasoningEffort
-		}
-		if openai.IsResponsesModel(model.CatwalkCfg.ID) {
-			if withDefaults && openai.IsResponsesReasoningModel(model.CatwalkCfg.ID) {
-				mergedOptions["reasoning_summary"] = "auto"
-				mergedOptions["include"] = []openai.IncludeType{openai.IncludeReasoningEncryptedContent}
-			}
-			parsed, err := openai.ParseResponsesOptions(mergedOptions)
-			if err == nil {
-				options[azure.Name] = parsed
-			}
-		} else {
-			parsed, err := openai.ParseOptions(mergedOptions)
-			if err == nil {
-				options[azure.Name] = parsed
-			}
-		}
-
-	case anthropic.Name, bedrock.Name:
-		var (
-			_, hasEffort = mergedOptions["effort"]
-			_, hasThink  = mergedOptions["thinking"]
-			extraBody    = make(map[string]any)
-		)
-
-		switch {
-		case !withDefaults:
-		case providerCfg.ID == string(catwalk.InferenceProviderAlibabaSingapore),
-			providerCfg.ID == string(catwalk.InferenceProviderAlibabaUS):
-			switch {
-			case !hasEffort && shouldSetEffort:
-				extraBody["reasoning_effort"] = reasoningEffort
-			case !hasThink && model.CatwalkCfg.CanReason():
-				if model.ModelCfg.Think {
-					extraBody["thinking"] = map[string]any{"type": "enabled"}
-				} else {
-					extraBody["thinking"] = map[string]any{"type": "disabled"}
-				}
-			}
-			mergedOptions["extra_body"] = extraBody
-
-		default:
-			switch {
-			case !hasEffort && shouldSetEffort:
-				mergedOptions["effort"] = reasoningEffort
-			case !hasThink && model.ModelCfg.Think:
-				mergedOptions["thinking"] = map[string]any{"budget_tokens": 2000}
-			}
-		}
-
-		parsed, err := anthropic.ParseOptions(mergedOptions)
-		if err == nil {
-			options[anthropic.Name] = parsed
-		}
-
-	case openrouter.Name:
-		_, hasReasoning := mergedOptions["reasoning"]
-		if !hasReasoning && shouldSetEffort {
-			mergedOptions["reasoning"] = map[string]any{
-				"enabled": true,
-				"effort":  reasoningEffort,
-			}
-		}
-		parsed, err := openrouter.ParseOptions(mergedOptions)
-		if err == nil {
-			options[openrouter.Name] = parsed
-		}
-
-	case vercel.Name:
-		_, hasReasoning := mergedOptions["reasoning"]
-		if !hasReasoning && shouldSetEffort {
-			mergedOptions["reasoning"] = map[string]any{
-				"enabled": true,
-				"effort":  reasoningEffort,
-			}
-		}
-		parsed, err := vercel.ParseOptions(mergedOptions)
-		if err == nil {
-			options[vercel.Name] = parsed
-		}
-
-	case google.Name:
-		_, hasReasoning := mergedOptions["thinking_config"]
-		if withDefaults && !hasReasoning {
-			if strings.HasPrefix(model.CatwalkCfg.ID, "gemini-2") {
-				mergedOptions["thinking_config"] = map[string]any{
-					"thinking_budget":  2000,
-					"include_thoughts": true,
-				}
-			} else {
-				mergedOptions["thinking_config"] = map[string]any{
-					"thinking_level":   reasoningEffort,
-					"include_thoughts": true,
-				}
-			}
-		}
-		parsed, err := google.ParseOptions(mergedOptions)
-		if err == nil {
-			options[google.Name] = parsed
-		}
-
-	case openaicompat.Name, hyper.Name:
-		extraBody := make(map[string]any)
-
-		_, hasReasoningEffort := mergedOptions["reasoning_effort"]
-		if !hasReasoningEffort && shouldSetEffort {
-			switch providerCfg.ID {
-			case string(catwalk.InferenceProviderIoNet):
-				extraBody["reasoning"] = map[string]string{"effort": reasoningEffort}
-			case string(catwalk.InferenceProviderOpenCodeGo), string(catwalk.InferenceProviderOpenCodeZen):
-				// MiniMax models use the "thinking" parameter instead of
-				// "reasoning_effort". Other models on these providers still
-				// use the standard field.
-				if !strings.HasPrefix(strings.ToLower(model.CatwalkCfg.ID), "minimax") {
-					mergedOptions["reasoning_effort"] = reasoningEffort
-				}
-			default:
-				mergedOptions["reasoning_effort"] = reasoningEffort
-			}
-		}
-
-		// "reasoning effort" is a standard OpenAI field, but "thinking" is not.
-		// Setting it in the right way for each provider.
-		// TODO: Abstract this in Fantasy somehow?
-		// TODO: Allow custom providers to specify how to set this?
-		switch providerCfg.ID {
-		case hyper.Name:
-			extraBody["thinking"] = model.ModelCfg.Think
-		case string(catwalk.InferenceProviderIoNet):
-			if _, ok := extraBody["reasoning"]; !ok && model.CatwalkCfg.CanReason() {
-				if model.ModelCfg.Think {
-					extraBody["reasoning"] = map[string]string{"effort": "medium"}
-				} else {
-					extraBody["reasoning"] = map[string]string{"effort": "none"}
-				}
-			}
-
-		case string(catwalk.InferenceProviderZAI), string(catwalk.InferenceProviderDeepSeek), string(catwalk.InferenceProviderXiaomiMimo):
-			if model.ModelCfg.Think || reasoningEffort != "" {
-				extraBody["thinking"] = map[string]any{"type": "enabled"}
-			} else {
-				extraBody["thinking"] = map[string]any{"type": "disabled"}
-			}
-
-		case string(catwalk.InferenceProviderFireworks):
-			// NOTE: Fireworks break if we set both `reasoning_effort` and `thinking`.
-			if reasoningEffort == "" {
-				if model.ModelCfg.Think {
-					extraBody["thinking"] = map[string]any{"type": "enabled"}
-				} else {
-					extraBody["thinking"] = map[string]any{"type": "disabled"}
-				}
-			}
-
-		case string(catwalk.InferenceProviderBaseten):
-			extraBody["chat_template_args"] = map[string]any{
-				"enable_thinking": model.ModelCfg.Think || reasoningEffort != "" && reasoningEffort != "none",
-			}
-
-		case string(catwalk.InferenceProviderOpenCodeGo), string(catwalk.InferenceProviderOpenCodeZen):
-			// MiniMax M3 uses the "thinking" parameter to control reasoning.
-			// "reasoning_split" must be true so thinking content is returned
-			// in the "reasoning_content" field instead of inline in "content".
-			if strings.HasPrefix(strings.ToLower(model.CatwalkCfg.ID), "minimax") {
-				if model.CatwalkCfg.CanReason() && (model.ModelCfg.Think || reasoningEffort != "") {
-					extraBody["thinking"] = map[string]any{"type": "adaptive"}
-					extraBody["reasoning_split"] = true
-				} else {
-					extraBody["thinking"] = map[string]any{"type": "disabled"}
-				}
-			}
-
-		case string(catwalk.InferenceProviderAlibabaSingapore), string(catwalk.InferenceProviderAlibabaUS):
-			if model.CatwalkCfg.CanReason() && !shouldSetEffort {
-				extraBody["enable_thinking"] = model.ModelCfg.Think
-			}
-		}
-
-		// Without defaults the user's own extra_body is sent as is.
-		if withDefaults {
-			mergedOptions["extra_body"] = extraBody
-		}
-
-		parsed, err := openaicompat.ParseOptions(mergedOptions)
-		if err == nil {
-			options[openaicompat.Name] = parsed
-		}
-
-	default:
-		// Known custom providers (litellm, llamacpp, lmstudio, ollama,
-		// omlx) are openai-compat under the hood.
-		if discover.IsKnownCustomProvider(string(providerCfg.Type)) {
-			// Set "top_k" under "extra_body", as it is not part of the OpenAI protocol
-			// and will be explicitly omitted by Fantasy downstream.
-			topK := cmp.Or(model.ModelCfg.TopK, model.CatwalkCfg.Options.TopK)
-			if topK != nil {
-				extraBody, hasExtraBody := mergedOptions["extra_body"].(map[string]any)
-				if !hasExtraBody {
-					extraBody = make(map[string]any)
-					mergedOptions["extra_body"] = extraBody
-				}
-				if _, hasTopK := extraBody["top_k"]; !hasTopK {
-					extraBody["top_k"] = *topK
-				}
-			}
-
-			_, hasReasoningEffort := mergedOptions["reasoning_effort"]
-			if !hasReasoningEffort && shouldSetEffort {
-				mergedOptions["reasoning_effort"] = reasoningEffort
-			}
-
-			parsed, err := openaicompat.ParseOptions(mergedOptions)
-			if err == nil {
-				options[openaicompat.Name] = parsed
-			} else {
-				if topK != nil {
-					slog.Warn(
-						"Failed to parse provider_options, falling back to top_k only",
-						"provider", providerCfg.ID,
-						"error", err,
-					)
-
-					fallbackMergeOptions := map[string]any{
-						"extra_body": map[string]any{"top_k": *topK},
-					}
-					parsed, err := openaicompat.ParseOptions(fallbackMergeOptions)
-					if err == nil {
-						options[openaicompat.Name] = parsed
-					} else {
-						slog.Warn(
-							"Failed to parse fallback provider options, this should never happen",
-							"provider", providerCfg.ID,
-							"error", err,
-						)
-					}
-				}
-			}
-		}
-	}
-
-	return options
 }
 
 // injectOpenrouterSessionID adds session_id to OpenRouter ProviderOptions
 // ExtraBody for sticky routing and upstream session grouping.
-func injectOpenrouterSessionID(opts fantasy.ProviderOptions, sessionID string) {
-	if o, ok := opts[openrouter.Name].(*openrouter.ProviderOptions); ok {
-		if o.ExtraBody == nil {
-			o.ExtraBody = make(map[string]any)
-		}
-		if _, exists := o.ExtraBody["session_id"]; !exists {
-			o.ExtraBody["session_id"] = session.HashID(sessionID)
-		}
+func injectOpenrouterSessionID(opts *ProviderOptions, sessionID string) {
+	if opts == nil {
+		return
+	}
+	if opts.Extra == nil {
+		opts.Extra = map[string]jsontext.Value{}
+	}
+	if _, exists := opts.Extra["session_id"]; !exists {
+		opts.Extra["session_id"] = jsontext.Value(strconv.Quote(session.HashID(sessionID)))
 	}
 }
 
-func mergeCallOptions(model Model, cfg config.ProviderConfig) (fantasy.ProviderOptions, *float64, *float64, *int64, *float64, *float64) {
+func mergeCallOptions(model Model, cfg config.ProviderConfig) (ProviderOptions, *float64, *float64, *int64, *float64, *float64) {
 	modelOptions := getProviderOptions(model, cfg)
 	temp := cmp.Or(model.ModelCfg.Temperature, model.CatwalkCfg.Options.Temperature)
 	topP := cmp.Or(model.ModelCfg.TopP, model.CatwalkCfg.Options.TopP)
@@ -1119,7 +773,7 @@ func (c *coordinator) refreshSkillPrompt(ctx context.Context, agent SessionAgent
 		return nil
 	}
 	model := agent.Model()
-	systemPrompt, err := p.Build(ctx, model.Model.Provider(), model.Model.Model(), c.cfg, c.omittedTools(model)...)
+	systemPrompt, err := p.Build(ctx, model.ModelCfg.Provider, model.ModelCfg.Model, c.cfg, c.omittedTools(model)...)
 	if err != nil {
 		return err
 	}
@@ -1211,7 +865,7 @@ func (c *coordinator) buildAgentWithModels(ctx context.Context, ready *errgroup.
 	initCtx := context.WithoutCancel(ctx)
 
 	ready.Go(func() error {
-		systemPrompt, err := prompt.Build(initCtx, large.Model.Provider(), large.Model.Model(), c.cfg, c.omittedTools(large)...)
+		systemPrompt, err := prompt.Build(initCtx, large.ModelCfg.Provider, large.ModelCfg.Model, c.cfg, c.omittedTools(large)...)
 		if err != nil {
 			return err
 		}
@@ -1265,11 +919,11 @@ func (c *coordinator) lspEnabled() bool {
 
 // buildTools builds an agent's tools. The bash tool's attribution trailer
 // names the supplied model, the one the agent runs on.
-func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubAgent bool, model Model) ([]fantasy.AgentTool, error) {
+func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubAgent bool, model Model) ([]fantasyagent.Tool, error) {
 	allowed := c.effectiveToolNames(agent, isSubAgent)
 	omitted := c.omittedTools(model)
 
-	var allTools []fantasy.AgentTool
+	var allTools []fantasyagent.Tool
 	if slices.Contains(allowed, AgentToolName) {
 		agentTool, err := c.agentTool(ctx, agent.ID)
 		if err != nil {
@@ -1372,9 +1026,9 @@ func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubA
 
 	allTools = append(allTools, tools.GetCustomTools(c.permissions, c.cfg, c.cfg.WorkingDir(), c.cfg.Config().Options.DataDirectory)...)
 
-	var filteredTools []fantasy.AgentTool
+	var filteredTools []fantasyagent.Tool
 	for _, tool := range allTools {
-		name := tool.Info().Name
+		name := tool.Name
 		if slices.Contains(omitted, name) {
 			continue
 		}
@@ -1384,9 +1038,10 @@ func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubA
 	}
 
 	for _, tool := range tools.GetMCPTools(c.mcp, c.permissions, c.cfg.WorkingDir()) {
+		wrapped := tool.Tool
 		if agent.AllowedMCP == nil {
 			// No MCP restrictions
-			filteredTools = append(filteredTools, tool)
+			filteredTools = append(filteredTools, wrapped)
 			continue
 		}
 		if len(agent.AllowedMCP) == 0 {
@@ -1395,19 +1050,19 @@ func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubA
 			break
 		}
 
-		for mcp, tools := range agent.AllowedMCP {
+		for mcp, allowedTools := range agent.AllowedMCP {
 			if mcp != tool.MCP() {
 				continue
 			}
-			if len(tools) == 0 || slices.Contains(tools, tool.MCPToolName()) {
-				filteredTools = append(filteredTools, tool)
+			if len(allowedTools) == 0 || slices.Contains(allowedTools, tool.MCPToolName()) {
+				filteredTools = append(filteredTools, wrapped)
 				break
 			}
 			slog.Debug("MCP not allowed", "tool", tool.Name(), "agent", agent.Name)
 		}
 	}
-	slices.SortFunc(filteredTools, func(a, b fantasy.AgentTool) int {
-		return strings.Compare(a.Info().Name, b.Info().Name)
+	slices.SortFunc(filteredTools, func(a, b fantasyagent.Tool) int {
+		return strings.Compare(a.Name, b.Name)
 	})
 
 	// Wrap tools with hook interception for every agent, subagents
@@ -1420,12 +1075,12 @@ func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubA
 // readTools returns the glob, grep and view tools rooted at workingDir.
 // withSkills lets view read the configured skills too.
 // The view tool's default read is sized to model's context window.
-func (c *coordinator) readTools(workingDir string, withSkills bool, model Model) []fantasy.AgentTool {
+func (c *coordinator) readTools(workingDir string, withSkills bool, model Model) []fantasyagent.Tool {
 	tracker, skillsPaths := (*skills.Tracker)(nil), []string(nil)
 	if withSkills {
 		tracker, skillsPaths = c.skillTracker, c.skillsMgr.ResolvedPaths()
 	}
-	return []fantasy.AgentTool{
+	return []fantasyagent.Tool{
 		tools.NewGlobTool(c.permissions, workingDir, c.cfg.Config().Tools.Glob),
 		tools.NewGrepTool(c.permissions, workingDir, c.cfg.Config().Tools.Grep),
 		tools.NewViewTool(c.lspManager, c.permissions, c.filetracker, tracker, workingDir, viewReadLimit(model), skillsPaths...),
@@ -1465,17 +1120,14 @@ func (c *coordinator) buildModelFromSelection(ctx context.Context, modelCfg conf
 		return Model{}, fmt.Errorf("%s %w", modelCfg.Model, errModelNotFound)
 	}
 
-	provider, err := c.buildProvider(providerCfg, modelCfg, isSubAgent, catwalkModel.EffectiveType(providerCfg.Type))
-	if err != nil {
-		return Model{}, err
-	}
-
 	modelID := modelCfg.Model
 	if modelCfg.Provider == openrouter.Name && isExactoSupported(modelID) {
 		modelID += ":exacto"
 	}
+	selForBuild := modelCfg
+	selForBuild.Model = modelID
 
-	languageModel, err := provider.LanguageModel(ctx, modelID)
+	languageModel, err := c.buildProvider(ctx, providerCfg, selForBuild, isSubAgent, catwalkModel.EffectiveType(providerCfg.Type))
 	if err != nil {
 		return Model{}, err
 	}
@@ -1486,7 +1138,6 @@ func (c *coordinator) buildModelFromSelection(ctx context.Context, modelCfg conf
 	languageModel = newRequestGuardModel(languageModel, c.cfg.Config().Options.GetRequestTimeout())
 	languageModel = newRefusalRetryModel(languageModel)
 	languageModel = newThinkingReplayModel(languageModel)
-	languageModel = newToolCallFinishModel(languageModel)
 
 	// Hyper completions no longer report the hypercredit balance, so wrap
 	// the Hyper models to fetch it from /v1/credits on every request.
@@ -1495,12 +1146,13 @@ func (c *coordinator) buildModelFromSelection(ctx context.Context, modelCfg conf
 	}
 
 	return Model{
-		Model:        languageModel,
-		CatwalkCfg:   *catwalkModel,
-		ModelCfg:     modelCfg,
-		FlatRate:     providerCfg.FlatRate,
-		OAuth:        providerCfg.OAuthToken != nil,
-		ProviderName: providerCfg.Name,
+		Model:          languageModel,
+		RequestModelID: modelID,
+		CatwalkCfg:     *catwalkModel,
+		ModelCfg:       modelCfg,
+		FlatRate:       providerCfg.FlatRate,
+		OAuth:          providerCfg.OAuthToken != nil,
+		ProviderName:   providerCfg.Name,
 
 		SystemPromptPrefix:    providerCfg.SystemPromptPrefix,
 		SessionAffinityHeader: providerCfg.SessionAffinityHeader,
@@ -1512,429 +1164,6 @@ func (c *coordinator) buildModelFromSelection(ctx context.Context, modelCfg conf
 // next credits fetch.
 func (c *coordinator) hyperAPIKey() string {
 	return config.ResolveHyperAPIKey(c.cfg.Config())
-}
-
-func (c *coordinator) buildAnthropicProvider(baseURL, apiKey string, headers map[string]string, providerID string, isSubAgent bool, token *oauth.Token, gw *oauth.GatewaySpec) (fantasy.Provider, error) {
-	var opts []anthropic.Option
-	var httpClient *http.Client
-	var bearer string
-
-	switch {
-	case providerID == string(catwalk.InferenceProviderCopilot):
-		// Copilot's Messages endpoint authenticates with a bearer token and
-		// derives billing from the X-Initiator header, which the Copilot
-		// client sets.
-		bearer = "Bearer " + apiKey
-		httpClient = copilot.NewClient(isSubAgent, c.cfg.Config().Options.Debug)
-	case token != nil:
-		// A subscription login: the OAuth access token is the credential,
-		// carried as a bearer header, with no API key at all. Sending
-		// x-api-key too would make the API answer 401.
-		bearer = "Bearer " + token.AccessToken
-	case strings.HasPrefix(apiKey, "Bearer "):
-		bearer = apiKey
-	case providerID == string(catwalk.InferenceProviderMiniMax) || providerID == string(catwalk.InferenceProviderMiniMaxChina):
-		bearer = "Bearer " + apiKey
-	case apiKey != "":
-		// X-Api-Key header
-		opts = append(opts, anthropic.WithAPIKey(apiKey))
-	}
-	if bearer != "" {
-		headers["Authorization"] = bearer
-	}
-
-	if len(headers) > 0 {
-		opts = append(opts, anthropic.WithHeaders(headers))
-	}
-
-	if baseURL != "" {
-		opts = append(opts, anthropic.WithBaseURL(baseURL))
-	}
-
-	if httpClient == nil && c.cfg.Config().Options.Debug {
-		httpClient = log.NewHTTPClient()
-	}
-	if gw != nil {
-		gatewayToken := apiKey
-		if token != nil {
-			gatewayToken = token.AccessToken
-		}
-		adapter, err := gatewayTransport(gw, gatewayToken, c.cfg.Config().Options.Debug)
-		if err != nil {
-			return nil, fmt.Errorf("gateway adapter for provider %s: %w", providerID, err)
-		}
-		httpClient = &http.Client{Transport: adapter}
-	}
-	// The SDK reads ANTHROPIC_API_KEY from env; strip x-api-key per client for bearer auth.
-	if bearer != "" {
-		if httpClient == nil {
-			httpClient = &http.Client{}
-		}
-		httpClient.Transport = stripAPIKeyTransport{base: httpClient.Transport}
-	}
-	if httpClient != nil {
-		opts = append(opts, anthropic.WithHTTPClient(httpClient))
-	}
-	return anthropic.New(opts...)
-}
-
-type stripAPIKeyTransport struct {
-	base http.RoundTripper
-}
-
-func (t stripAPIKeyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	clone := req.Clone(req.Context())
-	clone.Header.Del("X-Api-Key")
-	base := t.base
-	if base == nil {
-		base = http.DefaultTransport
-	}
-	return base.RoundTrip(clone)
-}
-
-func (c *coordinator) buildOpenaiProvider(baseURL, apiKey string, headers map[string]string, token *oauth.Token, wireType catwalk.Type) (fantasy.Provider, error) {
-	opts := []openai.Option{
-		openai.WithAPIKey(apiKey),
-		openai.WithUseResponsesAPI(),
-		// Whether a model speaks the Responses API comes from catwalk's
-		// model type, not from a model ID heuristic.
-		openai.WithResponsesAPIFunc(func(string) bool {
-			return wireType == catwalk.TypeResponses
-		}),
-	}
-	var httpClient *http.Client
-	if c.cfg.Config().Options.Debug {
-		httpClient = log.NewHTTPClient()
-	}
-	if token != nil {
-		// ChatGPT OAuth: requests go through the Codex backend, which
-		// expects account headers and rejects some request fields, so
-		// they pass through the Codex transport.
-		if httpClient == nil {
-			httpClient = &http.Client{}
-		}
-		httpClient.Transport = &openaioauth.Transport{
-			Base:  httpClient.Transport,
-			Token: token,
-		}
-	}
-	if httpClient != nil {
-		opts = append(opts, openai.WithHTTPClient(httpClient))
-	}
-	if len(headers) > 0 {
-		opts = append(opts, openai.WithHeaders(headers))
-	}
-	if baseURL != "" {
-		opts = append(opts, openai.WithBaseURL(baseURL))
-	}
-	return openai.New(opts...)
-}
-
-func (c *coordinator) buildOpenrouterProvider(_, apiKey string, headers map[string]string) (fantasy.Provider, error) {
-	if headers == nil {
-		headers = make(map[string]string)
-	}
-	if _, ok := headers["HTTP-Referer"]; !ok {
-		headers["HTTP-Referer"] = "https://charm.land/crush"
-	}
-	if _, ok := headers["X-Title"]; !ok {
-		headers["X-Title"] = "Crush"
-	}
-	opts := []openrouter.Option{
-		openrouter.WithAPIKey(apiKey),
-	}
-	if c.cfg.Config().Options.Debug {
-		httpClient := log.NewHTTPClient()
-		opts = append(opts, openrouter.WithHTTPClient(httpClient))
-	}
-	if len(headers) > 0 {
-		opts = append(opts, openrouter.WithHeaders(headers))
-	}
-	return openrouter.New(opts...)
-}
-
-func (c *coordinator) buildVercelProvider(_, apiKey string, headers map[string]string) (fantasy.Provider, error) {
-	opts := []vercel.Option{
-		vercel.WithAPIKey(apiKey),
-	}
-	if c.cfg.Config().Options.Debug {
-		httpClient := log.NewHTTPClient()
-		opts = append(opts, vercel.WithHTTPClient(httpClient))
-	}
-	if len(headers) > 0 {
-		opts = append(opts, vercel.WithHeaders(headers))
-	}
-	return vercel.New(opts...)
-}
-
-func (c *coordinator) buildOpenaiCompatProvider(baseURL, apiKey string, headers map[string]string, extraBody map[string]any, providerID string, isSubAgent bool, wireType catwalk.Type) (fantasy.Provider, error) {
-	opts := []openaicompat.Option{
-		openaicompat.WithBaseURL(baseURL),
-		openaicompat.WithAPIKey(apiKey),
-	}
-
-	// Set HTTP client based on provider and debug mode.
-	var httpClient *http.Client
-	// Gateway providers route per model between chat completions and the
-	// responses API based on the model's catwalk type.
-	responsesFunc := func(string) bool { return wireType == catwalk.TypeResponses }
-	switch providerID {
-	case string(catwalk.InferenceProviderCopilot):
-		opts = append(
-			opts,
-			openaicompat.WithUseResponsesAPI(),
-			openaicompat.WithResponsesAPIFunc(responsesFunc),
-		)
-		httpClient = copilot.NewClient(isSubAgent, c.cfg.Config().Options.Debug)
-
-	case string(catwalk.InferenceProviderOpenCodeGo), string(catwalk.InferenceProviderOpenCodeZen):
-		opts = append(
-			opts,
-			openaicompat.WithUseResponsesAPI(),
-			openaicompat.WithResponsesAPIFunc(responsesFunc),
-		)
-
-	case hyper.Name:
-		// Hyper may route requests through a Prism model; capture the
-		// router headers so the UI can show which model answered.
-		opts = append(
-			opts,
-			openaicompat.WithLanguageModelOptions(
-				openai.WithLanguageModelHeaderFunc(hyper.HeaderFunc),
-			),
-			// Hyper supports both Brotli and GZip for compressed requests.
-			openaicompat.WithRequestCompression(
-				openaicompat.EncodingBrotli,
-				openaicompat.EncodingGzip,
-			),
-		)
-	}
-	if httpClient == nil && c.cfg.Config().Options.Debug {
-		httpClient = log.NewHTTPClient()
-	}
-	if httpClient != nil {
-		opts = append(opts, openaicompat.WithHTTPClient(httpClient))
-	}
-
-	if len(headers) > 0 {
-		opts = append(opts, openaicompat.WithHeaders(headers))
-	}
-
-	for extraKey, extraValue := range extraBody {
-		opts = append(opts, openaicompat.WithSDKOptions(openaisdk.WithJSONSet(extraKey, extraValue)))
-	}
-
-	return openaicompat.New(opts...)
-}
-
-func (c *coordinator) buildAzureProvider(baseURL, apiKey string, headers map[string]string, options map[string]string) (fantasy.Provider, error) {
-	opts := []azure.Option{
-		azure.WithBaseURL(baseURL),
-		azure.WithAPIKey(apiKey),
-		azure.WithUseResponsesAPI(),
-	}
-	if c.cfg.Config().Options.Debug {
-		httpClient := log.NewHTTPClient()
-		opts = append(opts, azure.WithHTTPClient(httpClient))
-	}
-	if options == nil {
-		options = make(map[string]string)
-	}
-	if apiVersion, ok := options["apiVersion"]; ok {
-		opts = append(opts, azure.WithAPIVersion(apiVersion))
-	}
-	if len(headers) > 0 {
-		opts = append(opts, azure.WithHeaders(headers))
-	}
-
-	return azure.New(opts...)
-}
-
-func (c *coordinator) buildBedrockProvider(apiKey string, headers map[string]string, providerID string) (fantasy.Provider, error) {
-	var opts []bedrock.Option
-	if c.cfg.Config().Options.Debug {
-		httpClient := log.NewHTTPClient()
-		opts = append(opts, bedrock.WithHTTPClient(httpClient))
-	}
-	if len(headers) > 0 {
-		opts = append(opts, bedrock.WithHeaders(headers))
-	}
-
-	// Without a key, which configureProviders fills from
-	// AWS_BEARER_TOKEN_BEDROCK, the SDK authenticates.
-	if apiKey != "" {
-		opts = append(opts, bedrock.WithAPIKey(apiKey))
-	}
-
-	switch providerID {
-	case string(catwalk.InferenceProviderBedrockEurope):
-		opts = append(opts, bedrock.WithRegion("eu-west-1"))
-	default:
-		opts = append(opts, bedrock.WithRegion("us-east-1"))
-	}
-
-	return bedrock.New(opts...)
-}
-
-func (c *coordinator) buildGoogleProvider(baseURL, apiKey string, headers map[string]string, providerCfg config.ProviderConfig) (fantasy.Provider, error) {
-	opts := []google.Option{
-		google.WithBaseURL(baseURL),
-		google.WithGeminiAPIKey(apiKey),
-	}
-	var httpClient *http.Client
-	if c.cfg.Config().Options.Debug {
-		httpClient = log.NewHTTPClient()
-	}
-	if providerCfg.Gateway != nil {
-		token := apiKey
-		if providerCfg.OAuthToken != nil {
-			token = providerCfg.OAuthToken.AccessToken
-		}
-		adapter, err := gatewayTransport(providerCfg.Gateway, token, c.cfg.Config().Options.Debug)
-		if err != nil {
-			return nil, fmt.Errorf("gateway adapter for provider %s: %w", providerCfg.ID, err)
-		}
-		httpClient = &http.Client{Transport: adapter}
-	}
-	if httpClient != nil {
-		opts = append(opts, google.WithHTTPClient(httpClient))
-	}
-	if len(headers) > 0 {
-		opts = append(opts, google.WithHeaders(headers))
-	}
-	return google.New(opts...)
-}
-
-func (c *coordinator) buildGoogleVertexProvider(headers map[string]string, options map[string]string) (fantasy.Provider, error) {
-	opts := []google.Option{}
-	if c.cfg.Config().Options.Debug {
-		httpClient := log.NewHTTPClient()
-		opts = append(opts, google.WithHTTPClient(httpClient))
-	}
-	if len(headers) > 0 {
-		opts = append(opts, google.WithHeaders(headers))
-	}
-
-	project := options["project"]
-	location := options["location"]
-
-	opts = append(opts, google.WithVertex(project, location))
-
-	return google.New(opts...)
-}
-
-// gatewayTransport puts the adapter under the SDK client so it sees the
-// requests the SDK built, on an HTTP/1.1 base when the gateway pins it.
-func gatewayTransport(gw *oauth.GatewaySpec, token string, debug bool) (*gateway.Adapter, error) {
-	base := http.DefaultTransport
-	if gw.HTTP1 {
-		base = httpx.HTTP1Transport()
-	}
-	if debug {
-		base = &log.HTTPRoundTripLogger{Transport: base}
-	}
-	return gateway.New(gw, token, base)
-}
-
-func (c *coordinator) isAnthropicThinking(model config.SelectedModel) bool {
-	if model.Think {
-		return true
-	}
-	opts, err := anthropic.ParseOptions(model.ProviderOptions)
-	return err == nil && opts.Thinking != nil
-}
-
-func (c *coordinator) buildProvider(providerCfg config.ProviderConfig, model config.SelectedModel, isSubAgent bool, wireType catwalk.Type) (fantasy.Provider, error) {
-	wireType = config.NormalizeProviderType(wireType)
-	headers := maps.Clone(providerCfg.ExtraHeaders)
-	if headers == nil {
-		headers = make(map[string]string)
-	}
-
-	// handle special headers for anthropic
-	if wireType == catwalk.TypeMessages && c.isAnthropicThinking(model) {
-		if v, ok := headers["anthropic-beta"]; ok {
-			headers["anthropic-beta"] = v + ",interleaved-thinking-2025-05-14"
-		} else {
-			headers["anthropic-beta"] = "interleaved-thinking-2025-05-14"
-		}
-	}
-
-	apiKey, _ := c.cfg.Resolve(providerCfg.APIKey)
-	baseURL, _ := c.cfg.Resolve(providerCfg.BaseURL)
-
-	switch providerCfg.ID {
-	case string(catwalk.InferenceProviderBedrock), string(catwalk.InferenceProviderBedrockEurope):
-		return c.buildBedrockProvider(apiKey, headers, providerCfg.ID)
-	case string(catwalk.InferenceProviderAzure):
-		return c.buildAzureProvider(baseURL, apiKey, headers, providerCfg.ExtraParams)
-	case string(catwalk.InferenceProviderVertexAI):
-		return c.buildGoogleVertexProvider(headers, providerCfg.ExtraParams)
-	case string(catwalk.InferenceProviderGemini):
-		return c.buildGoogleProvider(baseURL, apiKey, headers, providerCfg)
-	case string(catwalk.InferenceProviderOpenRouter):
-		return c.buildOpenrouterProvider(baseURL, apiKey, headers)
-	case string(catwalk.InferenceProviderVercel):
-		return c.buildVercelProvider(baseURL, apiKey, headers)
-	case string(catwalk.InferenceProviderCopilot),
-		string(catwalk.InferenceProviderOpenCodeGo), string(catwalk.InferenceProviderOpenCodeZen):
-		// Messages models on the OpenCode gateways are served by the
-		// Anthropic Messages API at the endpoint root, without the /v1
-		// prefix the chat completions and responses endpoints use.
-		if wireType == catwalk.TypeMessages {
-			baseURL = strings.TrimSuffix(baseURL, "/v1")
-			return c.buildAnthropicProvider(baseURL, apiKey, headers, providerCfg.ID, isSubAgent, nil, providerCfg.Gateway)
-		}
-		return c.buildOpenaiCompatProvider(baseURL, apiKey, headers, providerCfg.ExtraBody, providerCfg.ID, isSubAgent, wireType)
-	case string(catwalk.InferenceProviderOpenAI):
-		// A ChatGPT login is the provider's single credential: every
-		// request goes through the Codex backend with the OAuth token.
-		token := providerCfg.OAuthToken
-		if token != nil {
-			baseURL = openaioauth.CodexBaseURL
-			apiKey = token.AccessToken
-			headers["originator"] = "crush"
-			if token.AccountID != "" {
-				headers["chatgpt-account-id"] = token.AccountID
-			}
-		}
-		return c.buildOpenaiProvider(baseURL, apiKey, headers, token, wireType)
-	}
-
-	switch wireType {
-	case catwalk.TypeMessages:
-		// A provider that declares its own OAuth flow authenticates with the
-		// login's bearer token rather than an API key; Claude Pro and Max
-		// subscriptions work this way.
-		var token *oauth.Token
-		if providerCfg.UsesOAuth() {
-			token = providerCfg.OAuthToken
-		}
-		return c.buildAnthropicProvider(baseURL, apiKey, headers, providerCfg.ID, isSubAgent, token, providerCfg.Gateway)
-	case catwalk.TypeResponses:
-		return c.buildOpenaiProvider(baseURL, apiKey, headers, providerCfg.OAuthToken, wireType)
-	case catwalk.TypeCompletions, catwalk.Type(hyper.Name):
-		// Hyper's provider advertises its own type rather than a wire
-		// type; it speaks chat completions.
-		switch providerCfg.ID {
-		case hyper.Name:
-			baseURL = hyper.BaseURL() + "/v1"
-			headers["x-crush-id"] = event.GetID()
-		case string(catwalk.InferenceProviderZAI):
-			if providerCfg.ExtraBody == nil {
-				providerCfg.ExtraBody = map[string]any{}
-			}
-			providerCfg.ExtraBody["tool_stream"] = true
-		}
-		return c.buildOpenaiCompatProvider(baseURL, apiKey, headers, providerCfg.ExtraBody, providerCfg.ID, isSubAgent, wireType)
-	default:
-		// Known custom providers (litellm, llamacpp, lmstudio, ollama,
-		// omlx) are openai-compat under the hood.
-		if discover.IsKnownCustomProvider(string(providerCfg.Type)) {
-			return c.buildOpenaiCompatProvider(baseURL, apiKey, headers, providerCfg.ExtraBody, providerCfg.ID, isSubAgent, wireType)
-		}
-		return nil, fmt.Errorf("provider type not supported: %q", providerCfg.Type)
-	}
 }
 
 func isExactoSupported(modelID string) bool {
@@ -2105,7 +1334,7 @@ func (c *coordinator) Summarize(ctx context.Context, sessionID, instructions str
 	// Auth failures during summarize flow through fantasy's OnAuthRefresh,
 	// the same path used by regular turns.
 	opts := getProviderOptions(model, providerCfg)
-	injectOpenrouterSessionID(opts, sessionID)
+	injectOpenrouterSessionID(&opts, sessionID)
 	err = agent.Summarize(ctx, sessionID, model, instructions, opts, c.makeAuthRefreshCallback(providerCfg))
 	c.askToSignInAgain(err, model)
 	return err
@@ -2127,7 +1356,7 @@ func (c *coordinator) SummarizePreview(ctx context.Context, sessionID, instructi
 		slog.Error("Failed to refresh OAuth2 token before summarize preview. Proceeding with existing token.", "error", err)
 	}
 	opts := getProviderOptions(model, providerCfg)
-	injectOpenrouterSessionID(opts, sessionID)
+	injectOpenrouterSessionID(&opts, sessionID)
 	preview, err := agent.SummarizePreview(ctx, sessionID, model, instructions, opts, c.makeAuthRefreshCallback(providerCfg))
 	c.askToSignInAgain(err, model)
 	return preview, err
@@ -2395,14 +1624,14 @@ func (c *coordinator) waitForInteractiveReauth(ctx context.Context, providerID s
 
 // isUnauthorized reports whether err is an HTTP 401 from a provider.
 func isUnauthorized(err error) bool {
-	var providerErr *fantasy.ProviderError
-	return errors.As(err, &providerErr) && providerErr.StatusCode == http.StatusUnauthorized
+	var providerErr *fantasy.Error
+	return errors.As(err, &providerErr) && providerErr.Status == http.StatusUnauthorized
 }
 
 // makeAuthRefreshCallback returns an OnAuthRefresh callback for fantasy that
 // delegates to the coordinator's existing credential refresh logic. Returns
 // nil if no refresh mechanism is configured for the provider.
-func (c *coordinator) makeAuthRefreshCallback(providerCfg config.ProviderConfig) func(context.Context, *fantasy.ProviderError) error {
+func (c *coordinator) makeAuthRefreshCallback(providerCfg config.ProviderConfig) func(context.Context, *fantasy.Error) error {
 	if providerCfg.OAuthToken == nil &&
 		!strings.Contains(providerCfg.APIKeyTemplate, "$") &&
 		providerCfg.AWSAuthRefresh == "" {
@@ -2415,7 +1644,7 @@ func (c *coordinator) makeAuthRefreshCallback(providerCfg config.ProviderConfig)
 	if live, ok := c.cfg.Config().Providers.Get(providerCfg.ID); ok {
 		rejected = live.OAuthToken
 	}
-	return func(ctx context.Context, _ *fantasy.ProviderError) error {
+	return func(ctx context.Context, _ *fantasy.Error) error {
 		return c.retryAfterUnauthorized(ctx, providerCfg, rejected)
 	}
 }

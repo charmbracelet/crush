@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -10,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"charm.land/fantasy"
+	"charm.land/fantasy/v2"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/csync"
 	"github.com/charmbracelet/crush/internal/env"
@@ -95,8 +96,7 @@ func runEdit(t *testing.T, mgr *lsp.Manager, root, path, oldString, newString st
 	input, err := json.Marshal(EditParams{FilePath: path, OldString: oldString, NewString: newString})
 	require.NoError(t, err)
 	ctx := context.WithValue(t.Context(), SessionIDContextKey, "session")
-	resp, err := edit.Run(ctx, fantasy.ToolCall{ID: "call", Name: EditToolName, Input: string(input)})
-	require.NoError(t, err)
+	resp := asTestResponse(edit.Run(ctx, fantasy.ToolCall{ID: "call", Name: EditToolName, Input: jsontext.Value(input)}))
 	require.False(t, resp.IsError, resp.Content)
 	return resp.Content
 }
@@ -285,8 +285,7 @@ func TestDiagnosticsToolDoesNotLoop(t *testing.T) {
 	tool := NewDiagnosticsTool(fakeLSPManager(t, root))
 	input, err := json.Marshal(DiagnosticsParams{FilePath: path})
 	require.NoError(t, err)
-	resp, err := tool.Run(t.Context(), fantasy.ToolCall{ID: "call", Name: DiagnosticsToolName, Input: string(input)})
-	require.NoError(t, err)
+	resp := asTestResponse(tool.Run(t.Context(), fantasy.ToolCall{ID: "call", Name: DiagnosticsToolName, Input: jsontext.Value(input)}))
 	require.Contains(t, resp.Content, "<diagnostics_pending>")
 	require.NotContains(t, resp.Content, DiagnosticsToolName)
 }

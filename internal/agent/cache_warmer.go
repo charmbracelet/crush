@@ -4,12 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"net/http"
 	"sync"
 	"time"
 
-	"charm.land/fantasy"
-	"charm.land/fantasy/providers/anthropic"
-	"charm.land/fantasy/schema"
+	"charm.land/fantasy/v2"
+	fantasyagent "charm.land/fantasy/v2/agent"
 )
 
 const (
@@ -37,13 +37,14 @@ const (
 )
 
 type cacheWarmer struct {
-	model           fantasy.LanguageModel
+	model           fantasy.Model
+	modelID         string
+	system          []fantasy.Part
 	messages        []fantasy.Message
-	tools           []fantasy.Tool
-	providerOptions fantasy.ProviderOptions
-	userAgent       string
-	headers         map[string]string
-	maxOutputTokens int64
+	tools           []fantasy.ToolSpec
+	header          http.Header
+	options         ProviderOptions
+	maxOutputTokens int
 	warmEvery       time.Duration
 	maxPerRun       int
 
@@ -53,11 +54,10 @@ type cacheWarmer struct {
 
 // newCacheWarmer returns nil when warmEvery is zero, which means cache
 // warming is off.
-func newCacheWarmer(model Model, messages []fantasy.Message, tools []fantasy.AgentTool, providerOptions fantasy.ProviderOptions, headers map[string]string, warmEvery time.Duration) *cacheWarmer {
+func newCacheWarmer(model Model, system, promptPrefix string, messages []fantasy.Message, tools []fantasyagent.Tool, providerOptions ProviderOptions, headers map[string]string, warmEvery time.Duration) *cacheWarmer {
 	if warmEvery <= 0 || len(messages) == 0 {
 		return nil
 	}
-	warmTools := cacheWarmTools(tools)
 
 	// The thinking config is part of the cached prefix, so the warm call
 	// must send the exact same provider options as the real request. In
@@ -65,20 +65,46 @@ func newCacheWarmer(model Model, messages []fantasy.Message, tools []fantasy.Age
 	// call may produce up to budget+1 output tokens; only warm when the
 	// prefix is large enough for that to pay off. Adaptive/effort-only
 	// setups have no budget rule and keep the minimal warm.
-	maxOutputTokens := cacheWarmMaxOutputTokens
+	maxOutputTokens := int(cacheWarmMaxOutputTokens)
 	if budget := thinkingBudget(providerOptions); budget > 0 {
-		maxOutputTokens = budget + 1
-		if estimatePromptTokens(messages, warmTools) < cacheWarmThinkingBreakEven*maxOutputTokens {
+		maxOutputTokens = int(budget) + 1
+		if estimatePromptTokens(messages, tools) < cacheWarmThinkingBreakEven*int64(maxOutputTokens) {
 			return nil
 		}
 	}
+	req := &fantasy.Request{
+		Model:     model.modelID(),
+		MaxTokens: maxOutputTokens,
+		Header:    headerMap(headers),
+	}
+	if promptPrefix != "" {
+		req.System = append(req.System, fantasy.TextPart(promptPrefix))
+	}
+	if system != "" {
+		req.System = append(req.System, fantasy.TextPart(system))
+	}
+	providerOptions.apply(req)
+	systemParts := req.System
+	warmTools := make([]fantasy.ToolSpec, 0, len(tools))
+	for _, t := range tools {
+		spec := t.Spec()
+		if spec.Cache != nil {
+			h := *spec.Cache
+			spec.Cache = &h
+		}
+		warmTools = append(warmTools, spec)
+	}
+	if cacheHintsEnabled() && len(warmTools) > 0 {
+		warmTools[len(warmTools)-1].Cache = &fantasy.CacheHint{}
+	}
 	return &cacheWarmer{
-		model:           model.Model,
+		model:           model.latest(),
+		modelID:         model.modelID(),
+		system:          systemParts,
 		messages:        cloneFantasyMessages(messages),
 		tools:           warmTools,
-		providerOptions: providerOptions,
-		userAgent:       userAgent,
-		headers:         headers,
+		header:          req.Header,
+		options:         providerOptions,
 		maxOutputTokens: maxOutputTokens,
 		warmEvery:       warmEvery,
 		maxPerRun:       cacheWarmMaxPerRun,
@@ -87,77 +113,47 @@ func newCacheWarmer(model Model, messages []fantasy.Message, tools []fantasy.Age
 
 // estimatePromptTokens approximates the cached prefix size of a request
 // using a chars/4 heuristic over the serialized messages and tools.
-func estimatePromptTokens(messages []fantasy.Message, tools []fantasy.Tool) int64 {
+func estimatePromptTokens(messages []fantasy.Message, tools []fantasyagent.Tool) int64 {
 	var chars int
 	if data, err := json.Marshal(messages); err == nil {
 		chars += len(data)
 	}
-	if data, err := json.Marshal(tools); err == nil {
-		chars += len(data)
+	if len(tools) > 0 {
+		specs := make([]fantasy.ToolSpec, len(tools))
+		for i, t := range tools {
+			specs[i] = t.Spec()
+		}
+		if data, err := json.Marshal(specs); err == nil {
+			chars += len(data)
+		}
 	}
 	return int64(chars / cacheWarmCharsPerToken)
 }
 
-// thinkingBudget returns the Anthropic manual extended-thinking budget set
-// on the call, or 0 when thinking is off or adaptive/effort-based.
-func thinkingBudget(opts fantasy.ProviderOptions) int64 {
-	o, ok := opts[anthropic.Name].(*anthropic.ProviderOptions)
-	if !ok || o == nil || o.Thinking == nil {
+// thinkingBudget returns the manual extended-thinking budget set on the
+// request, or 0 when thinking is off or adaptive/effort-based.
+func thinkingBudget(opts ProviderOptions) int64 {
+	if opts.Reasoning == nil {
 		return 0
 	}
-	return o.Thinking.BudgetTokens
+	return int64(opts.Reasoning.Budget)
 }
 
-// cacheWarmTools mirrors how fantasy converts AgentTools into request
-// tools. The provider cache prefix is hashed over tools, then system, then
-// messages, so the warm request must carry an identical tool list or it
-// writes a separate cache entry instead of refreshing the live one.
-func cacheWarmTools(tools []fantasy.AgentTool) []fantasy.Tool {
-	if len(tools) == 0 {
-		return nil
-	}
-	prepared := make([]fantasy.Tool, 0, len(tools))
-	for _, tool := range tools {
-		info := tool.Info()
-		inputSchema := map[string]any{
-			"type":       "object",
-			"properties": info.Parameters,
-			"required":   info.Required,
-		}
-		schema.Normalize(inputSchema)
-		prepared = append(prepared, fantasy.FunctionTool{
-			Name:            info.Name,
-			Description:     info.Description,
-			InputSchema:     inputSchema,
-			ProviderOptions: tool.ProviderOptions(),
-		})
-	}
-	return prepared
-}
-
-func wrapToolsWithCacheWarmer(tools []fantasy.AgentTool, warmer *cacheWarmer) []fantasy.AgentTool {
+func wrapToolsWithCacheWarmer(tools []fantasyagent.Tool, warmer *cacheWarmer) []fantasyagent.Tool {
 	if warmer == nil || len(tools) == 0 {
 		return tools
 	}
-	wrapped := make([]fantasy.AgentTool, len(tools))
+	wrapped := make([]fantasyagent.Tool, len(tools))
 	for i, tool := range tools {
-		wrapped[i] = &cacheWarmingTool{
-			AgentTool: tool,
-			warmer:    warmer,
-		}
+		wrapped[i] = tool.With(func(next fantasyagent.RunFunc) fantasyagent.RunFunc {
+			return func(ctx context.Context, call fantasy.ToolCall) (fantasyagent.Result, error) {
+				stop := warmer.start(ctx)
+				defer stop()
+				return next(ctx, call)
+			}
+		})
 	}
 	return wrapped
-}
-
-type cacheWarmingTool struct {
-	fantasy.AgentTool
-	warmer *cacheWarmer
-}
-
-func (t *cacheWarmingTool) Run(ctx context.Context, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
-	stop := t.warmer.start(ctx)
-	defer stop()
-	return t.AgentTool.Run(ctx, call)
 }
 
 func (w *cacheWarmer) start(ctx context.Context) func() {
@@ -189,20 +185,32 @@ func (w *cacheWarmer) warm(ctx context.Context) bool {
 	}
 	maxOutputTokens := w.maxOutputTokens
 	if maxOutputTokens <= 0 {
-		maxOutputTokens = cacheWarmMaxOutputTokens
+		maxOutputTokens = int(cacheWarmMaxOutputTokens)
 	}
+	req := &fantasy.Request{
+		Model:     w.modelID,
+		System:    w.system,
+		Messages:  w.messages,
+		Tools:     w.tools,
+		MaxTokens: maxOutputTokens,
+		Header:    w.header.Clone(),
+	}
+	if req.Header == nil {
+		req.Header = make(http.Header)
+	}
+	if w.header.Get("User-Agent") == "" {
+		req.Header.Set("User-Agent", userAgent)
+	}
+	// The thinking config is part of the cached prefix, so the warm call
+	// must carry the same provider options as the real request.
+	w.options.apply(req)
 	// Temperature is intentionally omitted: a fixed value is rejected by
 	// Bedrock/Anthropic when thinking or adaptive reasoning is enabled.
-	_, err := w.model.Generate(ctx, fantasy.Call{
-		Prompt:          append(fantasy.Prompt{}, w.messages...),
-		Tools:           w.tools,
-		MaxOutputTokens: &maxOutputTokens,
-		UserAgent:       w.userAgent,
-		Headers:         w.headers,
-		ProviderOptions: w.providerOptions,
-	})
-	if err != nil {
-		slog.Debug("Failed to warm provider cache", "error", err)
+	for _, err := range w.model.Stream(ctx, req) {
+		if err != nil {
+			slog.Debug("Failed to warm provider cache", "error", err)
+			break
+		}
 	}
 	return true
 }

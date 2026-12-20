@@ -3,10 +3,11 @@ package agent
 import (
 	"context"
 	"errors"
+	"iter"
 	"testing"
 	"time"
 
-	"charm.land/fantasy"
+	"charm.land/fantasy/v2"
 	"github.com/charmbracelet/crush/internal/agent/notify"
 	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/pubsub"
@@ -373,14 +374,14 @@ func TestRun_ReportsEachFailureUnderItsRunID(t *testing.T) {
 	t.Parallel()
 	entered, release := make(chan struct{}, 1), make(chan struct{})
 	first := true
-	model := &scriptedModel{turn: func(context.Context) (fantasy.StreamResponse, error) {
+	model := &scriptedModel{turn: func(context.Context) iter.Seq2[fantasy.Event, error] {
 		if first {
 			first = false
 			entered <- struct{}{}
 			<-release
-			return nil, nil
+			return nil
 		}
-		return nil, errors.New("the provider fell over")
+		return errStream(errors.New("the provider fell over"))
 	}}
 	sa, _, sid, _ := newLeaseTestAgent(t, model)
 	var reported []string

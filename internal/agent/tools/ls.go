@@ -10,7 +10,8 @@ import (
 	"strings"
 	"text/template"
 
-	"charm.land/fantasy"
+	"charm.land/fantasy/v2"
+	fantasyagent "charm.land/fantasy/v2/agent"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/filepathext"
 	"github.com/charmbracelet/crush/internal/fsext"
@@ -71,15 +72,15 @@ func lsDescription() string {
 	})
 }
 
-func NewLsTool(permissions permission.Service, workingDir string, lsConfig config.ToolLs) fantasy.AgentTool {
+func NewLsTool(permissions permission.Service, workingDir string, lsConfig config.ToolLs) fantasyagent.Tool {
 	root := fsext.NewRoot(workingDir)
-	return fantasy.NewAgentTool(
+	return NewTool(
 		LSToolName,
 		lsDescription(),
-		func(ctx context.Context, params LSParams, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
+		func(ctx context.Context, params LSParams, call fantasy.ToolCall) (fantasyagent.Result, error) {
 			searchPath, err := fsext.Expand(cmp.Or(params.Path, workingDir))
 			if err != nil {
-				return fantasy.NewTextErrorResponse(fmt.Sprintf("error expanding path: %v", err)), nil
+				return ErrorResult(fmt.Sprintf("error expanding path: %v", err))
 			}
 
 			searchPath = filepathext.SmartJoin(workingDir, searchPath)
@@ -101,20 +102,20 @@ func NewLsTool(permissions permission.Service, workingDir string, lsConfig confi
 					},
 				})
 				if err != nil {
-					return fantasy.ToolResponse{}, err
+					return fantasyagent.Result{}, err
 				}
 				if !granted {
-					return NewPermissionDeniedResponse(), nil
+					return NewPermissionDeniedResponse()
 				}
 			}
 
 			output, metadata, err := ListDirectoryTree(realPath, searchPath, params, lsConfig)
 			if err != nil {
-				return fantasy.NewTextErrorResponse(err.Error()), nil
+				return ErrorResult(err.Error())
 			}
 
-			return fantasy.WithResponseMetadata(
-				fantasy.NewTextResponse(output),
+			return WithMetadata(
+				TextResult(output),
 				metadata,
 			), nil
 		},

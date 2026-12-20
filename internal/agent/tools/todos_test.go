@@ -3,9 +3,10 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"testing"
 
-	"charm.land/fantasy"
+	"charm.land/fantasy/v2"
 	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/charmbracelet/crush/internal/session"
 	"github.com/stretchr/testify/require"
@@ -132,12 +133,11 @@ func TestTodosToolReportsInvalidStatusAsToolError(t *testing.T) {
 	}})
 	require.NoError(t, err)
 
-	resp, err := tool.Run(ctx, fantasy.ToolCall{
+	resp := asTestResponse(tool.Run(ctx, fantasy.ToolCall{
 		ID:    "todos-call",
 		Name:  TodosToolName,
-		Input: string(input),
-	})
-	require.NoError(t, err)
+		Input: jsontext.Value(input),
+	}))
 	require.True(t, resp.IsError)
 	require.Contains(t, resp.Content, `Invalid status "in-progress"`)
 }

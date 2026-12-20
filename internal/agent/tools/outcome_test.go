@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"testing"
 
+	fantasyagent "charm.land/fantasy/v2/agent"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/stretchr/testify/require"
 )
@@ -11,11 +12,15 @@ import (
 func TestPermissionDeniedResponse_OutcomePreservesMetadata(t *testing.T) {
 	t.Parallel()
 
-	resp := NewPermissionDeniedResponse(struct {
+	res, err := NewPermissionDeniedResponse(struct {
 		Diff  string `json:"diff"`
 		Count int    `json:"count"`
 	}{Diff: "unchanged", Count: 3})
+	require.Error(t, err)
+	require.ErrorIs(t, err, fantasyagent.ErrDenied)
+	require.ErrorIs(t, err, fantasyagent.ErrHalt)
 
+	resp := asTestResponse(res, err)
 	var got struct {
 		Outcome message.ToolResultOutcome `json:"outcome"`
 		Diff    string                    `json:"diff"`

@@ -19,7 +19,7 @@ func newGatedTitleAgent(t *testing.T) (*sessionAgent, fakeEnv, *gatedStreamModel
 		gate:    make(chan struct{}),
 		entered: make(chan struct{}),
 	}
-	sa := testSessionAgent(env, fastModel{}, small, "system").(*sessionAgent)
+	sa := testSessionAgent(env, textModel("title"), small, "system").(*sessionAgent)
 	var once sync.Once
 	release := func() { once.Do(func() { close(small.gate) }) }
 	t.Cleanup(func() {

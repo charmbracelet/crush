@@ -1,10 +1,14 @@
 package agent
 
 import (
-	"encoding/base64"
-	"errors"
+	"bytes"
+	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -12,11 +16,10 @@ import (
 	"testing"
 	"time"
 
-	"charm.land/catwalk/v3/pkg/catwalk"
-	"charm.land/fantasy"
-	"charm.land/x/vcr"
+	"charm.land/fantasy/v2"
+	fantasyagent "charm.land/fantasy/v2/agent"
+	"charm.land/fantasy/v2/fantasytest"
 	"github.com/charmbracelet/crush/internal/agent/tools"
-	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/session"
 	"github.com/stretchr/testify/assert"
@@ -31,26 +34,44 @@ func TestMain(m *testing.M) {
 }
 
 var modelPairs = []modelPair{
-	{"prism-flash", hyperBuilder("prism-flash"), hyperBuilder("prism-flash")},
+	{name: "prism-flash"},
 }
 
-func getModels(t *testing.T, r *vcr.Recorder, pair modelPair) (fantasy.LanguageModel, fantasy.LanguageModel) {
-	large, err := pair.largeModel(t, r)
-	require.NoError(t, err)
-	small, err := pair.smallModel(t, r)
-	require.NoError(t, err)
-	return large, small
+// toolCallPart scripts a tool call. The Fake fills in a unique call ID.
+func toolCallPart(name, input string) fantasy.Part {
+	return fantasy.ToolCallPart(fantasy.ToolCall{Name: name, Input: []byte(input)})
 }
 
-func setupAgent(t *testing.T, pair modelPair) (SessionAgent, fakeEnv) {
-	r := vcr.NewRecorder(t)
-	large, small := getModels(t, r, pair)
+// toolCallTurn scripts one model turn that calls a single tool.
+func toolCallTurn(name, input string) fantasytest.Turn {
+	return fantasytest.Turn{Parts: []fantasy.Part{toolCallPart(name, input)}}
+}
+
+// textTurn scripts one model turn that answers with text.
+func textTurn(text string) fantasytest.Turn {
+	return fantasytest.Turn{Parts: []fantasy.Part{fantasy.TextPart(text)}}
+}
+
+func setupAgent(t *testing.T, pair modelPair, turns []fantasytest.Turn, client *http.Client) (SessionAgent, fakeEnv) {
+	t.Helper()
+	large := &fantasytest.Fake{Turns: turns}
+	// Titles run on the small model in the background. A scripted model
+	// there would race the turn for the Fake's turns, so the title model
+	// is a separate in-process fake.
+	small := textModel("title")
 	env := testEnv(t)
 
 	createSimpleGoProject(t, env.workingDir)
-	agent, err := coderAgent(r, env, large, small)
+	agent, err := coderAgent(env, large, small, "hyper", pair.name, client)
 	require.NoError(t, err)
 	return agent, env
+}
+
+// roundTripFunc adapts a function to an http.RoundTripper.
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
 }
 
 func TestCoderAgent(t *testing.T) {
@@ -61,7 +82,9 @@ func TestCoderAgent(t *testing.T) {
 	for _, pair := range modelPairs {
 		t.Run(pair.name, func(t *testing.T) {
 			t.Run("simple test", func(t *testing.T) {
-				agent, env := setupAgent(t, pair)
+				agent, env := setupAgent(t, pair, []fantasytest.Turn{
+					textTurn("Hello! How can I help?"),
+				}, nil)
 
 				session, err := env.sessions.Create(t.Context(), "New Session")
 				require.NoError(t, err)
@@ -80,7 +103,11 @@ func TestCoderAgent(t *testing.T) {
 				assert.Equal(t, len(msgs), 2)
 			})
 			t.Run("read a file", func(t *testing.T) {
-				agent, env := setupAgent(t, pair)
+				agent, env := setupAgent(t, pair, []fantasytest.Turn{
+					toolCallTurn(tools.GlobToolName, `{"pattern":"**/go.mod"}`),
+					toolCallTurn(tools.ViewToolName, `{"file_path":"go.mod"}`),
+					textTurn("go.mod declares module example.com/testproject."),
+				}, nil)
 
 				session, err := env.sessions.Create(t.Context(), "New Session")
 				require.NoError(t, err)
@@ -120,7 +147,11 @@ func TestCoderAgent(t *testing.T) {
 				require.True(t, foundFile)
 			})
 			t.Run("update a file", func(t *testing.T) {
-				agent, env := setupAgent(t, pair)
+				agent, env := setupAgent(t, pair, []fantasytest.Turn{
+					toolCallTurn(tools.ViewToolName, `{"file_path":"main.go"}`),
+					toolCallTurn(tools.EditToolName, `{"file_path":"main.go","old_string":"\tfmt.Println(\"Hello, World!\")","new_string":"\tfmt.Println(\"hello from crush\")"}`),
+					textTurn("Updated main.go to print hello from crush."),
+				}, nil)
 
 				session, err := env.sessions.Create(t.Context(), "New Session")
 				require.NoError(t, err)
@@ -171,8 +202,59 @@ func TestCoderAgent(t *testing.T) {
 				require.NoError(t, err)
 				require.Contains(t, strings.ToLower(string(content)), "hello from crush")
 			})
+			t.Run("multiedit tool", func(t *testing.T) {
+				agent, env := setupAgent(t, pair, []fantasytest.Turn{
+					toolCallTurn(tools.ViewToolName, `{"file_path":"main.go"}`),
+					toolCallTurn(tools.EditToolName, `{"file_path":"main.go","edits":[{"old_string":"\tfmt.Println(\"Hello, World!\")","new_string":"\tfmt.Println(\"Hello, Crush!\")"},{"old_string":"\tfmt.Println(\"Hello, Crush!\")","new_string":"\t// Greeting\n\tfmt.Println(\"Hello, Crush!\")"}]}`),
+					textTurn("Applied both edits to main.go."),
+				}, nil)
+
+				session, err := env.sessions.Create(t.Context(), "New Session")
+				require.NoError(t, err)
+
+				res, err := agent.Run(t.Context(), SessionAgentCall{
+					Prompt:          "use multiedit to change the greeting to Hello, Crush! and add a comment above it",
+					SessionID:       session.ID,
+					MaxOutputTokens: 10000,
+				})
+				require.NoError(t, err)
+				assert.NotNil(t, res)
+
+				msgs, err := env.messages.List(t.Context(), session.ID)
+				require.NoError(t, err)
+
+				foundEdit := false
+				var editTCID string
+				for _, msg := range msgs {
+					if msg.Role == message.Assistant {
+						for _, tc := range msg.ToolCalls() {
+							if tc.Name == tools.EditToolName {
+								editTCID = tc.ID
+							}
+						}
+					}
+					if msg.Role == message.Tool {
+						for _, tr := range msg.ToolResults() {
+							if tr.ToolCallID == editTCID {
+								foundEdit = true
+								require.False(t, tr.IsError, "Expected multiedit to succeed: %s", tr.Content)
+							}
+						}
+					}
+				}
+				require.True(t, foundEdit, "Expected to find an edit operation")
+
+				mainGoPath := filepath.Join(env.workingDir, "main.go")
+				content, err := os.ReadFile(mainGoPath)
+				require.NoError(t, err)
+				require.Contains(t, string(content), "// Greeting")
+				require.Contains(t, string(content), `fmt.Println("Hello, Crush!")`)
+			})
 			t.Run("bash tool", func(t *testing.T) {
-				agent, env := setupAgent(t, pair)
+				agent, env := setupAgent(t, pair, []fantasytest.Turn{
+					toolCallTurn(tools.BashToolName, `{"command":"printf 'hello bash' > test.txt","description":"Create test.txt with hello bash"}`),
+					textTurn("Created test.txt with hello bash."),
+				}, nil)
 
 				session, err := env.sessions.Create(t.Context(), "New Session")
 				require.NoError(t, err)
@@ -216,13 +298,22 @@ func TestCoderAgent(t *testing.T) {
 				require.Contains(t, string(content), "hello bash")
 			})
 			t.Run("fetch tool", func(t *testing.T) {
-				agent, env := setupAgent(t, pair)
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Content-Type", "text/html; charset=utf-8")
+					_, _ = io.WriteString(w, `<html><body><h1>Example</h1><p>Hello John Doe</p></body></html>`)
+				}))
+				defer srv.Close()
+
+				agent, env := setupAgent(t, pair, []fantasytest.Turn{
+					toolCallTurn(tools.FetchToolName, fmt.Sprintf(`{"url":%q,"format":"text"}`, srv.URL)),
+					textTurn("Yes, the page contains John Doe."),
+				}, nil)
 
 				session, err := env.sessions.Create(t.Context(), "New Session")
 				require.NoError(t, err)
 
 				res, err := agent.Run(t.Context(), SessionAgentCall{
-					Prompt:          "fetch the content from https://example-files.online-convert.com/website/html/example.html and tell me if it contains the word 'John Doe'",
+					Prompt:          fmt.Sprintf("fetch the content from %s and tell me if it contains the word 'John Doe'", srv.URL),
 					SessionID:       session.ID,
 					MaxOutputTokens: 10000,
 				})
@@ -247,6 +338,8 @@ func TestCoderAgent(t *testing.T) {
 						for _, tr := range msg.ToolResults() {
 							if tr.ToolCallID == fetchTCID {
 								foundFetch = true
+								require.False(t, tr.IsError, "Expected fetch to succeed: %s", tr.Content)
+								require.Contains(t, tr.Content, "John Doe")
 							}
 						}
 					}
@@ -255,7 +348,10 @@ func TestCoderAgent(t *testing.T) {
 				require.True(t, foundFetch, "Expected to find a fetch operation")
 			})
 			t.Run("glob tool", func(t *testing.T) {
-				agent, env := setupAgent(t, pair)
+				agent, env := setupAgent(t, pair, []fantasytest.Turn{
+					toolCallTurn(tools.GlobToolName, `{"pattern":"**/*.go"}`),
+					textTurn("main.go is the only Go file."),
+				}, nil)
 
 				session, err := env.sessions.Create(t.Context(), "New Session")
 				require.NoError(t, err)
@@ -295,7 +391,10 @@ func TestCoderAgent(t *testing.T) {
 				require.True(t, foundGlob, "Expected to find a glob operation")
 			})
 			t.Run("grep tool", func(t *testing.T) {
-				agent, env := setupAgent(t, pair)
+				agent, env := setupAgent(t, pair, []fantasytest.Turn{
+					toolCallTurn(tools.GrepToolName, `{"pattern":"package","include":"*.go","literal_text":true}`),
+					textTurn("main.go declares package main."),
+				}, nil)
 
 				session, err := env.sessions.Create(t.Context(), "New Session")
 				require.NoError(t, err)
@@ -335,7 +434,10 @@ func TestCoderAgent(t *testing.T) {
 				require.True(t, foundGrep, "Expected to find a grep operation")
 			})
 			t.Run("ls tool", func(t *testing.T) {
-				agent, env := setupAgent(t, pair)
+				agent, env := setupAgent(t, pair, []fantasytest.Turn{
+					toolCallTurn(tools.LSToolName, `{}`),
+					textTurn("The directory contains go.mod and main.go."),
+				}, nil)
 
 				session, err := env.sessions.Create(t.Context(), "New Session")
 				require.NoError(t, err)
@@ -376,7 +478,27 @@ func TestCoderAgent(t *testing.T) {
 				require.True(t, foundLS, "Expected to find an ls operation")
 			})
 			t.Run("sourcegraph tool", func(t *testing.T) {
-				agent, env := setupAgent(t, pair)
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = io.WriteString(w, `{"data":{"search":{"results":{"matchCount":1,"resultCount":1,"limitHit":false,"results":[{"__typename":"FileMatch","repository":{"name":"github.com/example/demo"},"file":{"path":"main.go","url":"https://sourcegraph.com/github.com/example/demo/-/blob/main.go","content":"package main\n\nfunc main() {}\n"},"lineMatches":[{"preview":"func main() {}","lineNumber":3,"offsetAndLengths":[[0,9]]}]}]}}}}`)
+				}))
+				defer srv.Close()
+				srvURL, err := url.Parse(srv.URL)
+				require.NoError(t, err)
+				// The sourcegraph tool targets sourcegraph.com; point its
+				// client at the local test server instead of the network.
+				client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					clone := r.Clone(r.Context())
+					clone.URL.Scheme = srvURL.Scheme
+					clone.URL.Host = srvURL.Host
+					clone.Host = srvURL.Host
+					return http.DefaultTransport.RoundTrip(clone)
+				})}
+
+				agent, env := setupAgent(t, pair, []fantasytest.Turn{
+					toolCallTurn(tools.SourcegraphToolName, `{"query":"lang:go ^func main","count":10}`),
+					textTurn("Found func main in Go repositories."),
+				}, client)
 
 				session, err := env.sessions.Create(t.Context(), "New Session")
 				require.NoError(t, err)
@@ -407,6 +529,8 @@ func TestCoderAgent(t *testing.T) {
 						for _, tr := range msg.ToolResults() {
 							if tr.ToolCallID == sourcegraphTCID {
 								foundSourcegraph = true
+								require.False(t, tr.IsError, "Expected sourcegraph to succeed: %s", tr.Content)
+								require.Contains(t, tr.Content, "func main")
 							}
 						}
 					}
@@ -415,7 +539,10 @@ func TestCoderAgent(t *testing.T) {
 				require.True(t, foundSourcegraph, "Expected to find a sourcegraph operation")
 			})
 			t.Run("write tool", func(t *testing.T) {
-				agent, env := setupAgent(t, pair)
+				agent, env := setupAgent(t, pair, []fantasytest.Turn{
+					toolCallTurn(tools.WriteToolName, `{"file_path":"config.json","content":"{\"name\": \"test\", \"version\": \"1.0.0\"}"}`),
+					textTurn("Created config.json."),
+				}, nil)
 
 				session, err := env.sessions.Create(t.Context(), "New Session")
 				require.NoError(t, err)
@@ -460,7 +587,13 @@ func TestCoderAgent(t *testing.T) {
 				require.Contains(t, string(content), "1.0.0", "Expected config.json to contain '1.0.0'")
 			})
 			t.Run("parallel tool calls", func(t *testing.T) {
-				agent, env := setupAgent(t, pair)
+				agent, env := setupAgent(t, pair, []fantasytest.Turn{
+					{Parts: []fantasy.Part{
+						toolCallPart(tools.GlobToolName, `{"pattern":"**/*.go"}`),
+						toolCallPart(tools.LSToolName, `{}`),
+					}},
+					textTurn("Here are the Go files and the directory listing."),
+				}, nil)
 
 				session, err := env.sessions.Create(t.Context(), "New Session")
 				require.NoError(t, err)
@@ -607,9 +740,9 @@ func TestPreparePrompt_FiltersImageAttachments(t *testing.T) {
 	// from history AND from the files list.
 	history, files := agent.preparePrompt(msgs, false, false, imageAtt)
 	require.Len(t, history, 1)
-	require.Len(t, history[0].Content, 1)
-	text, ok := fantasy.AsMessagePart[fantasy.TextPart](history[0].Content[0])
-	require.True(t, ok)
+	require.Len(t, history[0].Parts, 1)
+	text := history[0].Parts[0]
+	require.Equal(t, fantasy.PartText, text.Kind)
 	require.Contains(t, text.Text, "hello world")
 	require.Contains(t, text.Text, "important notes")
 	require.Empty(t, files, "image files should be excluded when model does not support images")
@@ -618,15 +751,16 @@ func TestPreparePrompt_FiltersImageAttachments(t *testing.T) {
 	// history and be included in the files list.
 	history, files = agent.preparePrompt(msgs, true, false, imageAtt)
 	require.Len(t, history, 1)
-	require.Len(t, history[0].Content, 2)
-	text, ok = fantasy.AsMessagePart[fantasy.TextPart](history[0].Content[0])
-	require.True(t, ok)
+	require.Len(t, history[0].Parts, 2)
+	text = history[0].Parts[0]
+	require.Equal(t, fantasy.PartText, text.Kind)
 	require.Contains(t, text.Text, "hello world")
-	file, ok := fantasy.AsMessagePart[fantasy.FilePart](history[0].Content[1])
-	require.True(t, ok)
-	require.Equal(t, "image.png", file.Filename)
+	file := history[0].Parts[1]
+	require.Equal(t, fantasy.PartFile, file.Kind)
+	require.NotNil(t, file.File)
+	require.Equal(t, "image.png", file.File.Name)
 	require.Len(t, files, 1, "new-turn image attachment should be included when model supports images")
-	require.Equal(t, "screenshot.png", files[0].Filename)
+	require.Equal(t, "screenshot.png", files[0].File.Name)
 }
 
 func TestPreparePrompt_FiltersAudioAttachments(t *testing.T) {
@@ -659,7 +793,7 @@ func TestPreparePrompt_FiltersAudioAttachments(t *testing.T) {
 	// When supportsAudio is true, audio attachments are included.
 	_, files = agent.preparePrompt(msgs, false, true, audioAtt)
 	require.Len(t, files, 1, "audio attachment should be included when model supports audio")
-	require.Equal(t, "voice-note.mp3", files[0].Filename)
+	require.Equal(t, "voice-note.mp3", files[0].File.Name)
 }
 
 func TestCreateUserMessage_RetainsAllAttachments(t *testing.T) {
@@ -751,15 +885,15 @@ func TestPreparePrompt_OrphanedToolUse(t *testing.T) {
 	// The history must contain a synthetic tool result for the orphaned call.
 	found := false
 	for _, msg := range history {
-		if msg.Role != fantasy.MessageRoleTool {
+		if msg.Role != fantasy.RoleTool {
 			continue
 		}
-		for _, part := range msg.Content {
-			if tr, ok := fantasy.AsMessagePart[fantasy.ToolResultPart](part); ok {
-				if tr.ToolCallID == "call_orphaned_1" {
+		for _, part := range msg.Parts {
+			if part.Kind == fantasy.PartToolResult && part.ToolResult != nil {
+				tr := part.ToolResult
+				if tr.CallID == "call_orphaned_1" {
 					found = true
-					_, isError := tr.Output.(fantasy.ToolResultOutputContentError)
-					require.True(t, isError, "orphaned tool result should be an error")
+					require.True(t, tr.IsError, "orphaned tool result should be an error")
 				}
 			}
 		}
@@ -825,12 +959,12 @@ func TestPreparePrompt_OrphanedToolUseMixed(t *testing.T) {
 	// Should have a synthetic result only for the orphaned call.
 	var syntheticCount int
 	for _, msg := range history {
-		if msg.Role != fantasy.MessageRoleTool {
+		if msg.Role != fantasy.RoleTool {
 			continue
 		}
-		for _, part := range msg.Content {
-			if tr, ok := fantasy.AsMessagePart[fantasy.ToolResultPart](part); ok {
-				if tr.ToolCallID == "call_orphaned" {
+		for _, part := range msg.Parts {
+			if part.Kind == fantasy.PartToolResult && part.ToolResult != nil {
+				if part.ToolResult.CallID == "call_orphaned" {
 					syntheticCount++
 				}
 			}
@@ -846,13 +980,13 @@ func TestPreparePrompt_OrphanedToolUseMixed(t *testing.T) {
 func requireToolCallAdjacency(t *testing.T, history []fantasy.Message) {
 	t.Helper()
 	for i, msg := range history {
-		if msg.Role != fantasy.MessageRoleAssistant {
+		if msg.Role != fantasy.RoleAssistant {
 			continue
 		}
 		var callIDs []string
-		for _, part := range msg.Content {
-			if tc, ok := fantasy.AsMessagePart[fantasy.ToolCallPart](part); ok {
-				callIDs = append(callIDs, tc.ToolCallID)
+		for _, part := range msg.Parts {
+			if part.Kind == fantasy.PartToolCall && part.ToolCall != nil {
+				callIDs = append(callIDs, part.ToolCall.ID)
 			}
 		}
 		if len(callIDs) == 0 {
@@ -860,12 +994,12 @@ func requireToolCallAdjacency(t *testing.T, history []fantasy.Message) {
 		}
 		require.Less(t, i+1, len(history), "assistant with tool calls must be followed by a tool message")
 		next := history[i+1]
-		require.Equal(t, fantasy.MessageRoleTool, next.Role,
+		require.Equal(t, fantasy.RoleTool, next.Role,
 			"assistant with tool calls %v must be immediately followed by a tool message, got %q", callIDs, next.Role)
 		responded := make(map[string]bool, len(callIDs))
-		for _, part := range next.Content {
-			if tr, ok := fantasy.AsMessagePart[fantasy.ToolResultPart](part); ok {
-				responded[tr.ToolCallID] = true
+		for _, part := range next.Parts {
+			if part.Kind == fantasy.PartToolResult && part.ToolResult != nil {
+				responded[part.ToolResult.CallID] = true
 			}
 		}
 		for _, id := range callIDs {
@@ -960,11 +1094,11 @@ func TestPreparePrompt_NonAdjacentToolResults(t *testing.T) {
 	// The interleaved user message must still be present, after the results.
 	var foundInterleaved bool
 	for _, msg := range history {
-		if msg.Role != fantasy.MessageRoleUser {
+		if msg.Role != fantasy.RoleUser {
 			continue
 		}
-		for _, part := range msg.Content {
-			if text, ok := fantasy.AsMessagePart[fantasy.TextPart](part); ok && text.Text == "are we done?" {
+		for _, part := range msg.Parts {
+			if part.Kind == fantasy.PartText && part.Text == "are we done?" {
 				foundInterleaved = true
 			}
 		}
@@ -1009,11 +1143,11 @@ func TestPreparePrompt_ResultBeforeAssistant(t *testing.T) {
 
 	resultCount := 0
 	for _, msg := range history {
-		if msg.Role != fantasy.MessageRoleTool {
+		if msg.Role != fantasy.RoleTool {
 			continue
 		}
-		for _, part := range msg.Content {
-			if tr, ok := fantasy.AsMessagePart[fantasy.ToolResultPart](part); ok && tr.ToolCallID == "call_X" {
+		for _, part := range msg.Parts {
+			if part.Kind == fantasy.PartToolResult && part.ToolResult != nil && part.ToolResult.CallID == "call_X" {
 				resultCount++
 			}
 		}
@@ -1031,12 +1165,13 @@ func TestPreparePrompt_DuplicateResultsKeepTheRealOne(t *testing.T) {
 	output := message.ToolResult{ToolCallID: "call_X", Name: "bash", Content: "real output"}
 	failure := message.ToolResult{ToolCallID: "call_X", Name: "bash", Content: "exit status 1", IsError: true}
 	for name, tc := range map[string]struct {
-		stored []message.ToolResult
-		want   fantasy.ToolResultOutputContent
+		stored  []message.ToolResult
+		want    string
+		isError bool
 	}{
-		"stale then output":  {[]message.ToolResult{stale, output}, fantasy.ToolResultOutputContentText{Text: "real output"}},
-		"output then stale":  {[]message.ToolResult{output, stale}, fantasy.ToolResultOutputContentText{Text: "real output"}},
-		"stale then failure": {[]message.ToolResult{stale, failure}, fantasy.ToolResultOutputContentError{Error: errors.New("exit status 1")}},
+		"stale then output":  {[]message.ToolResult{stale, output}, "real output", false},
+		"output then stale":  {[]message.ToolResult{output, stale}, "real output", false},
+		"stale then failure": {[]message.ToolResult{stale, failure}, "exit status 1", true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -1061,16 +1196,17 @@ func TestPreparePrompt_DuplicateResultsKeepTheRealOne(t *testing.T) {
 			history, _ := agent.preparePrompt(msgs, false, false)
 			requireToolCallAdjacency(t, history)
 
-			var sent []fantasy.ToolResultPart
+			var sent []fantasy.ToolResult
 			for _, msg := range history {
-				for _, part := range msg.Content {
-					if tr, ok := fantasy.AsMessagePart[fantasy.ToolResultPart](part); ok {
-						sent = append(sent, tr)
+				for _, part := range msg.Parts {
+					if part.Kind == fantasy.PartToolResult && part.ToolResult != nil {
+						sent = append(sent, *part.ToolResult)
 					}
 				}
 			}
 			require.Len(t, sent, 1, "each call must get exactly one result")
-			require.Equal(t, tc.want, sent[0].Output)
+			require.Equal(t, tc.want, toolResultText(sent[0]))
+			require.Equal(t, tc.isError, sent[0].IsError)
 		})
 	}
 }
@@ -1130,12 +1266,12 @@ func TestPreparePrompt_BundledResultsAcrossAssistants(t *testing.T) {
 
 	counts := make(map[string]int)
 	for _, msg := range history {
-		if msg.Role != fantasy.MessageRoleTool {
+		if msg.Role != fantasy.RoleTool {
 			continue
 		}
-		for _, part := range msg.Content {
-			if tr, ok := fantasy.AsMessagePart[fantasy.ToolResultPart](part); ok {
-				counts[tr.ToolCallID]++
+		for _, part := range msg.Parts {
+			if part.Kind == fantasy.PartToolResult && part.ToolResult != nil {
+				counts[part.ToolResult.CallID]++
 			}
 		}
 	}
@@ -1187,16 +1323,14 @@ func TestPreparePrompt_RenamesDuplicateToolCallIDs(t *testing.T) {
 	resultByID := make(map[string]string)
 	resultCount := make(map[string]int)
 	for _, msg := range history {
-		for _, part := range msg.Content {
-			if tc, ok := fantasy.AsMessagePart[fantasy.ToolCallPart](part); ok {
-				callIDs = append(callIDs, tc.ToolCallID)
-				inputByID[tc.ToolCallID] = tc.Input
+		for _, part := range msg.Parts {
+			if part.Kind == fantasy.PartToolCall && part.ToolCall != nil {
+				callIDs = append(callIDs, part.ToolCall.ID)
+				inputByID[part.ToolCall.ID] = string(part.ToolCall.Input)
 			}
-			if tr, ok := fantasy.AsMessagePart[fantasy.ToolResultPart](part); ok {
-				resultCount[tr.ToolCallID]++
-				if text, ok := fantasy.AsToolResultOutputType[fantasy.ToolResultOutputContentText](tr.Output); ok {
-					resultByID[tr.ToolCallID] = text.Text
-				}
+			if part.Kind == fantasy.PartToolResult && part.ToolResult != nil {
+				resultCount[part.ToolResult.CallID]++
+				resultByID[part.ToolResult.CallID] = toolResultText(*part.ToolResult)
 			}
 		}
 	}
@@ -1258,199 +1392,53 @@ func TestPreparePrompt_DropsOrphanedToolResults(t *testing.T) {
 	history, _ := agent.preparePrompt(msgs, false, false)
 
 	for _, msg := range history {
-		require.NotEqual(t, fantasy.MessageRoleTool, msg.Role, "orphaned tool results must be dropped")
+		require.NotEqual(t, fantasy.RoleTool, msg.Role, "orphaned tool results must be dropped")
 	}
 }
 
-func TestWorkaroundProviderMediaLimitations_TextOnlyModel(t *testing.T) {
-	env := testEnv(t)
-	sa := testSessionAgent(env, nil, nil, "test prompt")
-	agent := sa.(*sessionAgent)
+func TestLogRetryWarning(t *testing.T) {
+	t.Parallel()
 
-	pngBase64 := base64.StdEncoding.EncodeToString([]byte("fake-png-data"))
+	var buf bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&buf, nil)))
+	t.Cleanup(func() { slog.SetDefault(old) })
 
-	messages := []fantasy.Message{
-		{
-			Role: fantasy.MessageRoleTool,
-			Content: []fantasy.MessagePart{
-				fantasy.ToolResultPart{
-					ToolCallID: "call_1",
-					Output: fantasy.ToolResultOutputContentMedia{
-						Data:      pngBase64,
-						MediaType: "image/png",
-					},
-				},
-			},
-		},
+	logRetryWarning(&fantasy.Error{
+		Kind:    fantasy.ErrRateLimit,
+		Status:  429,
+		Message: "too many requests",
+	}, 1500*time.Millisecond)
+
+	var fields map[string]any
+	for line := range strings.Lines(buf.String()) {
+		if !strings.Contains(line, "Provider request failed, retrying") {
+			continue
+		}
+		require.NoError(t, json.Unmarshal([]byte(line), &fields))
 	}
-
-	// Non-Anthropic provider, no image support — should replace media with
-	// a text placeholder and not create a synthetic user message.
-	largeModel := Model{
-		ModelCfg: config.SelectedModel{Provider: "openai"},
-		CatwalkCfg: catwalk.Model{
-			Capabilities: catwalk.Capabilities{Vision: false},
-		},
-	}
-
-	result := agent.workaroundProviderMediaLimitations(messages, largeModel)
-
-	// Should produce exactly one message: the tool message with a text
-	// placeholder. No synthetic user message with FilePart.
-	require.Len(t, result, 1)
-	require.Equal(t, fantasy.MessageRoleTool, result[0].Role)
-
-	tr, ok := fantasy.AsMessagePart[fantasy.ToolResultPart](result[0].Content[0])
-	require.True(t, ok)
-	_, ok = fantasy.AsToolResultOutputType[fantasy.ToolResultOutputContentText](tr.Output)
-	require.True(t, ok)
-}
-
-func TestWorkaroundProviderMediaLimitations_VisionModel(t *testing.T) {
-	env := testEnv(t)
-	sa := testSessionAgent(env, nil, nil, "test prompt")
-	agent := sa.(*sessionAgent)
-
-	pngBase64 := base64.StdEncoding.EncodeToString([]byte("fake-png-data"))
-
-	messages := []fantasy.Message{
-		{
-			Role: fantasy.MessageRoleTool,
-			Content: []fantasy.MessagePart{
-				fantasy.ToolResultPart{
-					ToolCallID: "call_1",
-					Output: fantasy.ToolResultOutputContentMedia{
-						Data:      pngBase64,
-						MediaType: "image/png",
-					},
-				},
-			},
-		},
-	}
-
-	// Non-Anthropic provider, image support — should create a synthetic
-	// user message with FilePart.
-	largeModel := Model{
-		ModelCfg: config.SelectedModel{Provider: "openai"},
-		CatwalkCfg: catwalk.Model{
-			Capabilities: catwalk.Capabilities{Vision: true},
-		},
-	}
-
-	result := agent.workaroundProviderMediaLimitations(messages, largeModel)
-
-	// Should produce two messages: tool message with placeholder text,
-	// and synthetic user message with FilePart.
-	require.Len(t, result, 2)
-	require.Equal(t, fantasy.MessageRoleTool, result[0].Role)
-	require.Equal(t, fantasy.MessageRoleUser, result[1].Role)
-
-	// The tool message should have text placeholder.
-	tr, ok := fantasy.AsMessagePart[fantasy.ToolResultPart](result[0].Content[0])
-	require.True(t, ok)
-	textOutput, ok := fantasy.AsToolResultOutputType[fantasy.ToolResultOutputContentText](tr.Output)
-	require.True(t, ok)
-	require.Contains(t, textOutput.Text, "see attached file")
-
-	// The synthetic user message should contain a TextPart and a FilePart.
-	require.Len(t, result[1].Content, 2)
-	file, ok := fantasy.AsMessagePart[fantasy.FilePart](result[1].Content[1])
-	require.True(t, ok)
-	require.Equal(t, "image/png", file.MediaType)
-}
-
-func TestWorkaroundProviderMediaLimitations_AnthropicProvider(t *testing.T) {
-	env := testEnv(t)
-	sa := testSessionAgent(env, nil, nil, "test prompt")
-	agent := sa.(*sessionAgent)
-
-	pngBase64 := base64.StdEncoding.EncodeToString([]byte("fake-png-data"))
-
-	messages := []fantasy.Message{
-		{
-			Role: fantasy.MessageRoleTool,
-			Content: []fantasy.MessagePart{
-				fantasy.ToolResultPart{
-					ToolCallID: "call_1",
-					Output: fantasy.ToolResultOutputContentMedia{
-						Data:      pngBase64,
-						MediaType: "image/png",
-					},
-				},
-			},
-		},
-	}
-
-	// Anthropic provider — should return messages unchanged regardless of
-	// Capabilities.Vision, since Anthropic handles media in tool results natively.
-	largeModel := Model{
-		ModelCfg: config.SelectedModel{Provider: string(catwalk.InferenceProviderAnthropic)},
-		CatwalkCfg: catwalk.Model{
-			Capabilities: catwalk.Capabilities{Vision: true},
-		},
-	}
-
-	result := agent.workaroundProviderMediaLimitations(messages, largeModel)
-	require.Len(t, result, 1)
-	require.Equal(t, fantasy.MessageRoleTool, result[0].Role)
-
-	// The media should still be in the tool result, untouched.
-	tr, ok := fantasy.AsMessagePart[fantasy.ToolResultPart](result[0].Content[0])
-	require.True(t, ok)
-	media, ok := fantasy.AsToolResultOutputType[fantasy.ToolResultOutputContentMedia](tr.Output)
-	require.True(t, ok)
-	require.Equal(t, "image/png", media.MediaType)
-}
-
-func TestProviderRetryLogFields(t *testing.T) {
-	t.Run("nil provider error", func(t *testing.T) {
-		fields := providerRetryLogFields(nil, 2*time.Second)
-		require.Equal(t, []any{"retry_delay", "2s"}, fields)
-	})
-
-	t.Run("provider error with title and message", func(t *testing.T) {
-		fields := providerRetryLogFields(&fantasy.ProviderError{
-			StatusCode: 429,
-			Title:      "rate limit",
-			Message:    "too many requests",
-		}, 1500*time.Millisecond)
-		require.Equal(t, []any{
-			"retry_delay", "1.5s",
-			"status_code", 429,
-			"title", "rate limit",
-			"message", "too many requests",
-		}, fields)
-	})
-
-	t.Run("provider error without optional strings", func(t *testing.T) {
-		fields := providerRetryLogFields(&fantasy.ProviderError{
-			StatusCode: 503,
-		}, time.Second)
-		require.Equal(t, []any{
-			"retry_delay", "1s",
-			"status_code", 503,
-		}, fields)
-	})
+	require.Equal(t, "rate_limit", fields["kind"])
+	require.Equal(t, float64(429), fields["status_code"])
+	require.Equal(t, "too many requests", fields["message"])
+	require.Equal(t, "1.5s", fields["retry_delay"])
 }
 
 func TestMarkLastToolForCacheLeavesSharedToolsUntouched(t *testing.T) {
 	t.Parallel()
 
-	first, second := &sleepTool{}, &sleepTool{}
-	shared := []fantasy.AgentTool{first, second}
-	opts := fantasy.ProviderOptions{"anthropic": nil}
+	shared := []fantasyagent.Tool{textTool("first", "a"), textTool("second", "b")}
 
-	marked := markLastToolForCache(shared, opts)
-	require.Equal(t, opts, marked[1].ProviderOptions())
-	require.Nil(t, marked[0].ProviderOptions())
-	require.Same(t, second, shared[1])
-	require.Nil(t, second.ProviderOptions())
+	marked := markLastToolForCache(shared)
+	require.Nil(t, marked[0].Cache)
+	require.NotNil(t, marked[1].Cache, "the last tool carries the cache breakpoint")
+	require.NotNil(t, marked[1].Cache, "the marker lives on the v2 tool")
+	require.Nil(t, shared[1].Cache, "the caller's tools are untouched")
 
 	// After the last tool drops out, only the new last tool carries a marker.
-	marked = markLastToolForCache(shared[:1], opts)
-	require.Equal(t, opts, marked[0].ProviderOptions())
-	require.Nil(t, first.ProviderOptions())
-	require.Nil(t, second.ProviderOptions())
+	marked = markLastToolForCache(shared[:1])
+	require.NotNil(t, marked[0].Cache)
+	require.Nil(t, shared[0].Cache)
+	require.Nil(t, shared[1].Cache)
 }
 
 func TestTodoReminderOnlyWhenEmpty(t *testing.T) {
@@ -1461,8 +1449,8 @@ func TestTodoReminderOnlyWhenEmpty(t *testing.T) {
 
 	reminder := agent.todoReminder(nil)
 	require.Len(t, reminder, 1)
-	text, ok := fantasy.AsMessagePart[fantasy.TextPart](reminder[0].Content[0])
-	require.True(t, ok)
+	text := reminder[0].Parts[0]
+	require.Equal(t, fantasy.PartText, text.Kind)
 	require.Contains(t, text.Text, "todo list is currently empty")
 
 	todos := []session.Todo{{Content: "ship it", Status: session.TodoStatusPending}}

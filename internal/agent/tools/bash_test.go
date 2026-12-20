@@ -10,7 +10,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"charm.land/fantasy"
+	fantasyagent "charm.land/fantasy/v2/agent"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/pubsub"
@@ -177,13 +177,13 @@ func (m *recordingPermissionService) SubscribeModeChanges(ctx context.Context) <
 	return make(<-chan pubsub.Event[permission.ModeChangedEvent])
 }
 
-func newBashToolForTest(workingDir string) fantasy.AgentTool {
+func newBashToolForTest(workingDir string) fantasyagent.Tool {
 	permissions := &mockBashPermissionService{Broker: pubsub.NewBroker[permission.PermissionRequest]()}
 	attribution := &config.Attribution{TrailerStyle: config.TrailerStyleNone}
 	return NewBashTool(permissions, workingDir, workingDir, attribution, "test-model", config.DefaultMaxBackgroundJobs, shell.CoreutilsTurtle, nil, BackgroundJobs{}, nil, os.Environ, nil, false)
 }
 
-func newBashToolWithRecordingPerms(workingDir string, allow bool) (fantasy.AgentTool, *recordingPermissionService) {
+func newBashToolWithRecordingPerms(workingDir string, allow bool) (fantasyagent.Tool, *recordingPermissionService) {
 	perms := &recordingPermissionService{
 		Broker: pubsub.NewBroker[permission.PermissionRequest](),
 		allow:  allow,
@@ -362,27 +362,9 @@ func TestIsDangerousCommand(t *testing.T) {
 	}
 }
 
-func runBashTool(t *testing.T, tool fantasy.AgentTool, ctx context.Context, params BashParams) fantasy.ToolResponse {
+func runBashTool(t *testing.T, tool fantasyagent.Tool, ctx context.Context, params BashParams) testResponse {
 	t.Helper()
-
-	resp, err := runBashToolRaw(t, tool, ctx, params)
-	require.NoError(t, err)
-	return resp
-}
-
-func runBashToolRaw(t *testing.T, tool fantasy.AgentTool, ctx context.Context, params BashParams) (fantasy.ToolResponse, error) {
-	t.Helper()
-
-	input, err := json.Marshal(params)
-	require.NoError(t, err)
-
-	call := fantasy.ToolCall{
-		ID:    "test-call",
-		Name:  BashToolName,
-		Input: string(input),
-	}
-
-	return tool.Run(ctx, call)
+	return asTestResponse(tool.Run(ctx, newToolCall("test-call", BashToolName, params)))
 }
 
 func TestTruncateOutputValidUTF8(t *testing.T) {
@@ -592,7 +574,7 @@ func TestBashTool_SafeReadOnlyPathStillEnforcesBlockList(t *testing.T) {
 }
 
 // newModeBashTool builds a bash tool on the real permission service in the given mode.
-func newModeBashTool(t *testing.T, mode permission.PermissionMode) (fantasy.AgentTool, permission.Service, context.Context, string) {
+func newModeBashTool(t *testing.T, mode permission.PermissionMode) (fantasyagent.Tool, permission.Service, context.Context, string) {
 	t.Helper()
 	workingDir := t.TempDir()
 	perms := permission.NewPermissionService(workingDir, nil, nil)
@@ -665,7 +647,7 @@ func TestBashTool_QueuedCommandFollowsTheMode(t *testing.T) {
 	}()
 	open := (<-prompts).Payload
 
-	done := make(chan fantasy.ToolResponse, 1)
+	done := make(chan testResponse, 1)
 	go func() {
 		done <- runBashTool(t, tool, ctx, BashParams{Description: "blocked at run time", Command: "X=./curl; $X"})
 	}()
@@ -686,7 +668,7 @@ func TestBashTool_QueuedDangerousCommandStillAsksInYoloMode(t *testing.T) {
 	}()
 	open := (<-prompts).Payload
 
-	done := make(chan fantasy.ToolResponse, 1)
+	done := make(chan testResponse, 1)
 	go func() {
 		done <- runBashTool(t, tool, ctx, BashParams{Description: "dangerous", Command: "ifconfig --help"})
 	}()

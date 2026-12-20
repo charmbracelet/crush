@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"charm.land/fantasy"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/shell"
@@ -22,12 +21,10 @@ func (denyPermissionService) Request(context.Context, permission.CreatePermissio
 	return false, nil
 }
 
-func runCustom(t *testing.T, tool *CustomTool, input string) fantasy.ToolResponse {
+func runCustom(t *testing.T, tool *CustomTool, input string) testResponse {
 	t.Helper()
 	ctx := context.WithValue(t.Context(), SessionIDContextKey, "session")
-	resp, err := tool.Run(ctx, fantasy.ToolCall{ID: "call", Name: tool.name, Input: input})
-	require.NoError(t, err)
-	return resp
+	return asTestResponse(tool.Run(ctx, newToolCall("call", tool.name, input)))
 }
 
 func newTestCustomTool(t *testing.T, cfg config.CustomToolConfig) *CustomTool {
@@ -42,24 +39,27 @@ func TestCustomToolInfo(t *testing.T) {
 		Description: "d",
 		Params:      map[string]string{"q": "query"},
 		Required:    []string{"q"},
-	}).Info()
+	}).Tool()
 	require.Equal(t, "demo", info.Name)
-	require.Equal(t, map[string]any{"q": map[string]any{"type": "string", "description": "query"}}, info.Parameters)
-	require.Equal(t, []string{"q"}, info.Required)
+	params, required := toolSchemaParams(t, info)
+	require.Equal(t, map[string]any{"q": map[string]any{"type": "string", "description": "query"}}, params)
+	require.Equal(t, []string{"q"}, required)
 
 	info = newTestCustomTool(t, config.CustomToolConfig{
 		Description: "d",
 		Params:      map[string]string{"q": "query"},
 		Required:    []string{"q", "q"},
-	}).Info()
-	require.Equal(t, []string{"q"}, info.Required)
+	}).Tool()
+	_, required = toolSchemaParams(t, info)
+	require.Equal(t, []string{"q"}, required)
 
 	info = newTestCustomTool(t, config.CustomToolConfig{
 		Description: "d",
 		Schema:      map[string]any{"properties": map[string]any{"n": map[string]any{"type": "number"}}},
-	}).Info()
-	require.Contains(t, info.Parameters, "n")
-	require.Empty(t, info.Required)
+	}).Tool()
+	params, required = toolSchemaParams(t, info)
+	require.Contains(t, params, "n")
+	require.Empty(t, required)
 }
 
 func TestCustomToolRunReadsInputFromStdin(t *testing.T) {
@@ -121,7 +121,7 @@ func TestCustomToolRunPermissionDenied(t *testing.T) {
 	tool := NewCustomTool("demo", config.CustomToolConfig{Command: `echo ran`}, &denyPermissionService{}, t.TempDir(), t.TempDir(), os.Environ)
 	resp := runCustom(t, tool, `{}`)
 	require.NotContains(t, resp.Content, "ran")
-	require.Equal(t, NewPermissionDeniedResponse().Content, resp.Content)
+	require.Equal(t, asTestResponse(NewPermissionDeniedResponse()).Content, resp.Content)
 }
 
 type askLogPermissionService struct {
@@ -148,13 +148,14 @@ func actionTool(perms permission.Service) *CustomTool {
 func TestCustomToolActionsInfo(t *testing.T) {
 	t.Parallel()
 
-	info := actionTool(&mockPermissionService{}).Info()
-	require.Equal(t, []string{"action"}, info.Required)
-	require.Equal(t, []string{"comment", "view"}, info.Parameters["action"].(map[string]any)["enum"])
+	info := actionTool(&mockPermissionService{}).Tool()
+	params, required := toolSchemaParams(t, info)
+	require.Equal(t, []string{"action"}, required)
+	require.Equal(t, []any{"comment", "view"}, params["action"].(map[string]any)["enum"])
 	require.Contains(t, info.Description, "- view: Show one (number required)")
 	require.Contains(t, info.Description, "- comment: Comment (body required, number required)")
-	require.Equal(t, "Item number (for comment, view)", info.Parameters["number"].(map[string]any)["description"])
-	require.Equal(t, "Repository", info.Parameters["repo"].(map[string]any)["description"])
+	require.Equal(t, "Item number (for comment, view)", params["number"].(map[string]any)["description"])
+	require.Equal(t, "Repository", params["repo"].(map[string]any)["description"])
 }
 
 func TestCustomToolActionsPermissionAndVariables(t *testing.T) {

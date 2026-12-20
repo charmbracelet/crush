@@ -8,7 +8,8 @@ import (
 	"log/slog"
 	"strings"
 
-	"charm.land/fantasy"
+	"charm.land/fantasy/v2"
+	fantasyagent "charm.land/fantasy/v2/agent"
 
 	"github.com/charmbracelet/crush/internal/filetracker"
 	"github.com/charmbracelet/crush/internal/fsext"
@@ -34,51 +35,51 @@ func NewRenameTool(
 	files history.Service,
 	filetracker filetracker.Service,
 	workingDir string,
-) fantasy.AgentTool {
+) fantasyagent.Tool {
 	root := fsext.NewRoot(workingDir)
-	return fantasy.NewAgentTool(
+	return NewTool(
 		RenameToolName,
 		renameDescription,
-		func(ctx context.Context, params RenameParams, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
+		func(ctx context.Context, params RenameParams, call fantasy.ToolCall) (fantasyagent.Result, error) {
 			if params.Symbol == "" {
-				return fantasy.NewTextErrorResponse("symbol is required"), nil
+				return ErrorResult("symbol is required")
 			}
 			if params.NewName == "" {
-				return fantasy.NewTextErrorResponse("new_name is required"), nil
+				return ErrorResult("new_name is required")
 			}
 			sessionID := GetSessionFromContext(ctx)
 			if sessionID == "" {
-				return fantasy.ToolResponse{}, errors.New("session ID is required for renaming symbols")
+				return fantasyagent.Result{}, errors.New("session ID is required for renaming symbols")
 			}
 			if permissions == nil {
-				return fantasy.ToolResponse{}, errors.New("permission service is required for renaming symbols")
+				return fantasyagent.Result{}, errors.New("permission service is required for renaming symbols")
 			}
 			resolved, err := resolveSymbol(ctx, lspManager, root, params.Symbol, params.Path)
 			if err != nil {
-				return fantasy.NewTextErrorResponse(fmt.Sprintf("Symbol '%s' not found", params.Symbol)), nil
+				return ErrorResult(fmt.Sprintf("Symbol '%s' not found", params.Symbol))
 			}
 
 			edit, err := resolved.client.Rename(ctx, resolved.path, resolved.line, resolved.char, params.NewName)
 			if err != nil {
 				slog.Error("Failed to rename symbol", "error", err, "symbol", params.Symbol)
-				return fantasy.NewTextErrorResponse(fmt.Sprintf("rename failed: %s", err)), nil
+				return ErrorResult(fmt.Sprintf("rename failed: %s", err))
 			}
 			if edit == nil {
-				return fantasy.NewTextResponse(fmt.Sprintf("No rename edits generated for symbol '%s'", params.Symbol)), nil
+				return TextResult(fmt.Sprintf("No rename edits generated for symbol '%s'", params.Symbol)), nil
 			}
 
 			// Refuse deletes and outside paths before prompting; the plan's root confines every write.
 			plan, err := resolved.client.PlanEdit(*edit)
 			if err != nil {
 				slog.Warn("Refused rename edit from LSP server", "error", err, "symbol", params.Symbol)
-				return fantasy.NewTextErrorResponse(fmt.Sprintf("refusing rename edits: %s", err)), nil
+				return ErrorResult(fmt.Sprintf("refusing rename edits: %s", err))
 			}
 			defer plan.Close()
 			// Compute every file's new content once, before permission, so
 			// Apply writes exactly what was approved and a bad edit is
 			// refused without prompting.
 			if err := plan.Prepare(); err != nil {
-				return fantasy.NewTextErrorResponse(fmt.Sprintf("failed to compute rename edits: %s", err)), nil
+				return ErrorResult(fmt.Sprintf("failed to compute rename edits: %s", err))
 			}
 
 			names := plan.Files()
@@ -94,10 +95,10 @@ func NewRenameTool(
 				Description: renameDescriptionFor(params, names),
 			})
 			if err != nil {
-				return fantasy.ToolResponse{}, fmt.Errorf("permission request failed: %w", err)
+				return fantasyagent.Result{}, fmt.Errorf("permission request failed: %w", err)
 			}
 			if !granted {
-				return NewPermissionDeniedResponse(), nil
+				return NewPermissionDeniedResponse()
 			}
 
 			if files != nil {
@@ -115,11 +116,11 @@ func NewRenameTool(
 
 			if err := plan.Apply(); err != nil {
 				if errors.Is(err, lsp.ErrFileChanged) {
-					return fantasy.NewTextErrorResponse(fmt.Sprintf("A file no longer matches what was approved (%s), so the rename was not applied. Nothing was written. Run %s again to recompute the rename against the current files.", err, RenameToolName)), nil
+					return ErrorResult(fmt.Sprintf("A file no longer matches what was approved (%s), so the rename was not applied. Nothing was written. Run %s again to recompute the rename against the current files.", err, RenameToolName))
 				}
 				// A write can fail after others landed, so servers must still hear about them.
 				notifyLSPs(ctx, lspManager, "")
-				return fantasy.NewTextErrorResponse(fmt.Sprintf("failed to apply rename edits, some may already be applied to %s: %s", strings.Join(names, ", "), err)), nil
+				return ErrorResult(fmt.Sprintf("failed to apply rename edits, some may already be applied to %s: %s", strings.Join(names, ", "), err))
 			}
 
 			if filetracker != nil {
@@ -141,7 +142,7 @@ func NewRenameTool(
 				text += "\n" + getDiagnostics(plan.Path(names[0]), lspManager)
 			}
 
-			return fantasy.NewTextResponse(text), nil
+			return TextResult(text), nil
 		},
 	)
 }

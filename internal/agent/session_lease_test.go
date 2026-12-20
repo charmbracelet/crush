@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"iter"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,7 +15,9 @@ import (
 	"time"
 
 	"charm.land/catwalk/v3/pkg/catwalk"
-	"charm.land/fantasy"
+	"charm.land/fantasy/v2"
+	fantasyagent "charm.land/fantasy/v2/agent"
+	"charm.land/fantasy/v2/fantasytest"
 	"github.com/charmbracelet/crush/internal/agent/notify"
 	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/config"
@@ -24,59 +27,57 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// scripted answers one request, or returns nil to have it finish with text.
+type scripted func(context.Context) iter.Seq2[fantasy.Event, error]
+
 // scriptedModel answers turns, which offer tools, and compactions, which do
 // not, with the test's own functions. A nil one finishes with "done".
 type scriptedModel struct {
 	finishStreamModel
-	turn, summary func(context.Context) (fantasy.StreamResponse, error)
+	turn, summary scripted
 }
 
-func (m *scriptedModel) Stream(ctx context.Context, call fantasy.Call) (fantasy.StreamResponse, error) {
+func (m *scriptedModel) Stream(ctx context.Context, req *fantasy.Request) iter.Seq2[fantasy.Event, error] {
 	answer := m.turn
-	if len(call.Tools) == 0 {
+	if len(req.Tools) == 0 {
 		answer = m.summary
 	}
 	if answer != nil {
-		if resp, err := answer(ctx); resp != nil || err != nil {
-			return resp, err
+		if resp := answer(ctx); resp != nil {
+			return resp
 		}
 	}
-	return m.finishStreamModel.Stream(ctx, call)
+	return m.finishStreamModel.Stream(ctx, req)
 }
 
 // fullWindowToolCall is a step that calls the probe tool and leaves the
 // window too full to go on without compacting.
-func fullWindowToolCall(context.Context) (fantasy.StreamResponse, error) {
-	return func(yield func(fantasy.StreamPart) bool) {
-		if yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeToolCall, ID: "call-1", ToolCallName: "probe", ToolCallInput: "{}"}) {
-			yield(fantasy.StreamPart{
-				Type:         fantasy.StreamPartTypeFinish,
-				FinishReason: fantasy.FinishReasonToolCalls,
-				Usage:        fantasy.Usage{InputTokens: 190_000, OutputTokens: 1},
-			})
-		}
-	}, nil
+func fullWindowToolCall(ctx context.Context) iter.Seq2[fantasy.Event, error] {
+	return fantasytest.Turn{
+		Parts: []fantasy.Part{fantasy.ToolCallPart(fantasy.ToolCall{ID: "call-1", Name: "probe", Input: []byte("{}")})},
+		Usage: fantasy.Usage{InputTokens: 190_000, OutputTokens: 1},
+	}.Seq(ctx, "", "", 0)
 }
 
-func rejectTooLarge(context.Context) (fantasy.StreamResponse, error) {
-	return nil, &fantasy.ProviderError{StatusCode: http.StatusBadRequest, Message: "too long", ContextTooLargeErr: true}
+func rejectTooLarge(context.Context) iter.Seq2[fantasy.Event, error] {
+	return errStream(&fantasy.Error{Status: http.StatusBadRequest, Message: "too long", Kind: fantasy.ErrContextOverflow})
 }
 
 // holdUntilCanceled reports each call on entered and answers once canceled.
-func holdUntilCanceled(entered chan<- struct{}) func(context.Context) (fantasy.StreamResponse, error) {
-	return func(ctx context.Context) (fantasy.StreamResponse, error) {
+func holdUntilCanceled(entered chan<- struct{}) scripted {
+	return func(ctx context.Context) iter.Seq2[fantasy.Event, error] {
 		entered <- struct{}{}
 		<-ctx.Done()
-		return nil, ctx.Err()
+		return errStream(ctx.Err())
 	}
 }
 
 // failWhenReleased is a request that fails, but not before the test says so.
-func failWhenReleased(entered chan<- struct{}, release <-chan struct{}) func(context.Context) (fantasy.StreamResponse, error) {
-	return func(context.Context) (fantasy.StreamResponse, error) {
+func failWhenReleased(entered chan<- struct{}, release <-chan struct{}) scripted {
+	return func(context.Context) iter.Seq2[fantasy.Event, error] {
 		entered <- struct{}{}
 		<-release
-		return nil, errors.New("the provider fell over")
+		return errStream(errors.New("the provider fell over"))
 	}
 }
 
@@ -96,9 +97,7 @@ func newLeaseTestAgent(t *testing.T, model *scriptedModel) (*sessionAgent, fakeE
 		Sessions:    env.sessions,
 		Messages:    env.messages,
 		RunComplete: broker,
-		Tools: []fantasy.AgentTool{fantasy.NewAgentTool("probe", "Return a test result.", func(context.Context, struct{}, fantasy.ToolCall) (fantasy.ToolResponse, error) {
-			return fantasy.NewTextResponse("ok"), nil
-		})},
+		Tools:       []fantasyagent.Tool{probeTool()},
 	}).(*sessionAgent)
 	sess, err := env.sessions.Create(t.Context(), "session")
 	require.NoError(t, err)
@@ -128,7 +127,7 @@ func requireNoCheckpoint(t *testing.T, env fakeEnv, sessionID string) {
 func TestRun_CancelDuringAutoCompactionEndsTurnCanceled(t *testing.T) {
 	t.Parallel()
 
-	for name, firstTurn := range map[string]func(context.Context) (fantasy.StreamResponse, error){
+	for name, firstTurn := range map[string]scripted{
 		"window filled":    fullWindowToolCall,
 		"request too long": rejectTooLarge,
 	} {
@@ -137,7 +136,7 @@ func TestRun_CancelDuringAutoCompactionEndsTurnCanceled(t *testing.T) {
 			entered := make(chan struct{}, 1)
 			turns := 0
 			model := &scriptedModel{summary: holdUntilCanceled(entered)}
-			model.turn = func(ctx context.Context) (fantasy.StreamResponse, error) {
+			model.turn = func(ctx context.Context) iter.Seq2[fantasy.Event, error] {
 				turns++
 				return firstTurn(ctx)
 			}
@@ -176,17 +175,10 @@ func TestRun_CancelAutoCompactionKeepsTheReply(t *testing.T) {
 	t.Parallel()
 	entered := make(chan struct{}, 1)
 	model := &scriptedModel{summary: holdUntilCanceled(entered)}
-	model.turn = func(context.Context) (fantasy.StreamResponse, error) {
-		return func(yield func(fantasy.StreamPart) bool) {
-			_ = yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeTextStart, ID: "1"}) &&
-				yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeTextDelta, ID: "1", Delta: "the reply"}) &&
-				yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeTextEnd, ID: "1"}) &&
-				yield(fantasy.StreamPart{
-					Type:         fantasy.StreamPartTypeFinish,
-					FinishReason: fantasy.FinishReasonStop,
-					Usage:        fantasy.Usage{InputTokens: 190_000, OutputTokens: 1},
-				})
-		}, nil
+	model.turn = func(ctx context.Context) iter.Seq2[fantasy.Event, error] {
+		turn := textTurn("the reply")
+		turn.Usage = fantasy.Usage{InputTokens: 190_000, OutputTokens: 1}
+		return turn.Seq(ctx, "", "", 0)
 	}
 	sa, env, sid, completes := newLeaseTestAgent(t, model)
 	readHooks := recordingHooks(t, sa, turnEvents...)
@@ -217,7 +209,7 @@ func TestSummarize_CancelIsQuiet(t *testing.T) {
 	seedSizedTurns(t, env, sid, 6, 5_000)
 
 	done := make(chan error, 1)
-	go func() { done <- sa.Summarize(t.Context(), sid, sa.Model(), "", nil, nil) }()
+	go func() { done <- sa.Summarize(t.Context(), sid, sa.Model(), "", ProviderOptions{}, nil) }()
 	receive(t, entered, "the compaction")
 	sa.Cancel(sid)
 	require.NoError(t, receive(t, done, "Summarize"))
@@ -235,19 +227,19 @@ func TestQueuedPromptRunsAfterFailure(t *testing.T) {
 	}
 	for _, tt := range []struct {
 		name  string
-		model func(fail func(context.Context) (fantasy.StreamResponse, error)) *scriptedModel
+		model func(fail scripted) *scriptedModel
 		work  func(sa *sessionAgent, sid string) error
 	}{
-		{"turn", func(fail func(context.Context) (fantasy.StreamResponse, error)) *scriptedModel {
+		{"turn", func(fail scripted) *scriptedModel {
 			return &scriptedModel{turn: once(fail)}
 		}, run},
-		{"auto-compaction", func(fail func(context.Context) (fantasy.StreamResponse, error)) *scriptedModel {
+		{"auto-compaction", func(fail scripted) *scriptedModel {
 			return &scriptedModel{turn: once(fullWindowToolCall), summary: fail}
 		}, run},
-		{"manual compaction", func(fail func(context.Context) (fantasy.StreamResponse, error)) *scriptedModel {
+		{"manual compaction", func(fail scripted) *scriptedModel {
 			return &scriptedModel{summary: fail}
 		}, func(sa *sessionAgent, sid string) error {
-			return sa.Summarize(context.Background(), sid, sa.Model(), "", nil, nil)
+			return sa.Summarize(context.Background(), sid, sa.Model(), "", ProviderOptions{}, nil)
 		}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -281,11 +273,11 @@ func TestQueuedPromptRunsAfterFailure(t *testing.T) {
 }
 
 // once answers the first call with f and leaves the rest to the default.
-func once(f func(context.Context) (fantasy.StreamResponse, error)) func(context.Context) (fantasy.StreamResponse, error) {
+func once(f scripted) scripted {
 	called := false
-	return func(ctx context.Context) (fantasy.StreamResponse, error) {
+	return func(ctx context.Context) iter.Seq2[fantasy.Event, error] {
 		if called {
-			return nil, nil
+			return nil
 		}
 		called = true
 		return f(ctx)
@@ -303,16 +295,16 @@ func TestSessionStaysBusyBeforeCompactionStarts(t *testing.T) {
 			return err
 		},
 		"manual": func(sa *sessionAgent, sid string) error {
-			return sa.Summarize(context.Background(), sid, sa.Model(), "", nil, nil)
+			return sa.Summarize(context.Background(), sid, sa.Model(), "", ProviderOptions{}, nil)
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			summaries := 0
 			model := &scriptedModel{turn: once(fullWindowToolCall)}
-			model.summary = func(context.Context) (fantasy.StreamResponse, error) {
+			model.summary = func(context.Context) iter.Seq2[fantasy.Event, error] {
 				summaries++
-				return nil, nil
+				return nil
 			}
 			sa, env, sid, _ := newLeaseTestAgent(t, model)
 			seedSizedTurns(t, env, sid, 6, 5_000)
@@ -330,7 +322,7 @@ func TestSessionStaysBusyBeforeCompactionStarts(t *testing.T) {
 			}, 10*time.Second, 5*time.Millisecond)
 
 			require.True(t, sa.HasActiveTurn(sid), "a session being compacted is busy")
-			require.ErrorIs(t, sa.Summarize(t.Context(), sid, sa.Model(), "", nil, nil), ErrSessionBusy)
+			require.ErrorIs(t, sa.Summarize(t.Context(), sid, sa.Model(), "", ProviderOptions{}, nil), ErrSessionBusy)
 			_, err := sa.Run(t.Context(), SessionAgentCall{SessionID: sid, Prompt: "too"})
 			require.NoError(t, err)
 			require.Equal(t, 1, sa.QueuedPrompts(sid), "a second turn must queue, not start")
@@ -421,10 +413,10 @@ func TestRun_FinishesACompactedTurnBeforeTheQueue(t *testing.T) {
 			t.Parallel()
 			entered, release := make(chan struct{}, 1), make(chan struct{})
 			model := &scriptedModel{turn: once(fullWindowToolCall)}
-			model.summary = func(context.Context) (fantasy.StreamResponse, error) {
+			model.summary = func(context.Context) iter.Seq2[fantasy.Event, error] {
 				entered <- struct{}{}
 				<-release
-				return nil, nil
+				return nil
 			}
 			sa, env, sid, completes := newLeaseTestAgent(t, model)
 
@@ -458,13 +450,13 @@ func TestCancelAllStopsTurnsQueuedMeanwhile(t *testing.T) {
 	var queued atomic.Bool
 	model := &scriptedModel{}
 	sa, _, sid, _ := newLeaseTestAgent(t, model)
-	model.turn = func(ctx context.Context) (fantasy.StreamResponse, error) {
+	model.turn = func(ctx context.Context) iter.Seq2[fantasy.Event, error] {
 		entered <- struct{}{}
 		<-ctx.Done()
 		if queued.CompareAndSwap(false, true) {
 			sa.enqueueCall(SessionAgentCall{SessionID: sid, Prompt: "report", Model: sa.models().Large})
 		}
-		return nil, ctx.Err()
+		return errStream(ctx.Err())
 	}
 	go func() { _, _ = sa.Run(context.Background(), SessionAgentCall{SessionID: sid, Prompt: "go"}) }()
 	receive(t, entered, "the turn")

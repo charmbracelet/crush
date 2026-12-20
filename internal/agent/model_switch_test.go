@@ -1,11 +1,14 @@
 package agent
 
 import (
+	"context"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"charm.land/catwalk/v3/pkg/catwalk"
+	"charm.land/fantasy/v2"
+	"charm.land/fantasy/v2/fantasytest"
 	"github.com/charmbracelet/crush/internal/agent/notify"
 	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/config"
@@ -24,13 +27,24 @@ func TestRun_ModelSwitchMidRunAppliesToNextPrompt(t *testing.T) {
 	broker := pubsub.NewBroker[notify.RunComplete]()
 	t.Cleanup(broker.Shutdown)
 
-	oldLM := &gatedStreamModel{text: "old", gate: make(chan struct{}), entered: make(chan struct{})}
-	newLM := &gatedStreamModel{text: "new", gate: make(chan struct{}), entered: make(chan struct{})}
-	close(newLM.gate)
+	gate := make(chan struct{})
+	entered := make(chan struct{})
+	oldLM := &fantasytest.Fake{}
+	oldLM.Reply = func(ctx context.Context, n int, _ *fantasy.Request) fantasytest.Turn {
+		if n == 0 {
+			close(entered)
+			select {
+			case <-gate:
+			case <-ctx.Done():
+			}
+		}
+		return textTurn("old")
+	}
+	newLM := textModel("new")
 	catwalkCfg := catwalk.Model{ContextWindow: 200000, DefaultMaxTokens: 10000}
 	oldModel := Model{Model: oldLM, CatwalkCfg: catwalkCfg, ModelCfg: config.SelectedModel{Provider: "fake", Model: "old"}}
 	newModel := Model{Model: newLM, CatwalkCfg: catwalkCfg, ModelCfg: config.SelectedModel{Provider: "fake", Model: "new"}}
-	small := Model{Model: &finishStreamModel{text: "title"}, CatwalkCfg: catwalkCfg}
+	small := Model{Model: textModel("title"), CatwalkCfg: catwalkCfg}
 
 	var current atomic.Pointer[ModelSet]
 	current.Store(&ModelSet{Large: oldModel, Small: small})
@@ -52,7 +66,7 @@ func TestRun_ModelSwitchMidRunAppliesToNextPrompt(t *testing.T) {
 		mainDone <- runErr
 	}()
 	select {
-	case <-oldLM.entered:
+	case <-entered:
 	case <-time.After(5 * time.Second):
 		t.Fatal("main run never entered Stream")
 	}
@@ -62,16 +76,16 @@ func TestRun_ModelSwitchMidRunAppliesToNextPrompt(t *testing.T) {
 	require.Equal(t, 1, sa.QueuedPrompts(sess.ID))
 
 	current.Store(&ModelSet{Large: newModel, Small: small})
-	close(oldLM.gate)
+	close(gate)
 	require.NoError(t, <-mainDone)
 
-	require.Equal(t, int64(2), oldLM.calls.Load(), "the running turn and the prompt queued before the switch stay on the old model")
-	require.Zero(t, newLM.calls.Load())
+	require.Len(t, oldLM.Requests(), 2, "the running turn and the prompt queued before the switch stay on the old model")
+	require.Empty(t, newLM.Requests())
 
 	_, err = sa.Run(t.Context(), SessionAgentCall{SessionID: sess.ID, Prompt: "next"})
 	require.NoError(t, err)
-	require.Equal(t, int64(1), newLM.calls.Load(), "the next prompt runs on the new model")
-	require.Equal(t, int64(2), oldLM.calls.Load())
+	require.Len(t, newLM.Requests(), 1, "the next prompt runs on the new model")
+	require.Len(t, oldLM.Requests(), 2)
 }
 
 // TestPersistCanceledTurn_RecordsCallModel cancels a turn after the model
@@ -81,8 +95,8 @@ func TestPersistCanceledTurn_RecordsCallModel(t *testing.T) {
 
 	env := testEnv(t)
 	catwalkCfg := catwalk.Model{ContextWindow: 200000, DefaultMaxTokens: 10000}
-	oldModel := Model{Model: &finishStreamModel{text: "old"}, CatwalkCfg: catwalkCfg, ModelCfg: config.SelectedModel{Provider: "fake", Model: "old"}}
-	newModel := Model{Model: &finishStreamModel{text: "new"}, CatwalkCfg: catwalkCfg, ModelCfg: config.SelectedModel{Provider: "fake", Model: "new"}}
+	oldModel := Model{Model: textModel("old"), CatwalkCfg: catwalkCfg, ModelCfg: config.SelectedModel{Provider: "fake", Model: "old"}}
+	newModel := Model{Model: textModel("new"), CatwalkCfg: catwalkCfg, ModelCfg: config.SelectedModel{Provider: "fake", Model: "new"}}
 
 	sa := NewSessionAgent(SessionAgentOptions{
 		MCP:      mcp.NewManager(nil),

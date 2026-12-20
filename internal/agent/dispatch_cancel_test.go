@@ -2,12 +2,10 @@ package agent
 
 import (
 	"context"
-	"errors"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"charm.land/fantasy"
 	"github.com/charmbracelet/crush/internal/agent/notify"
 	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/message"
@@ -16,52 +14,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// finishStreamModel is a minimal fantasy.LanguageModel that streams a
-// single text part followed by a normal (FinishReasonStop) finish. It
-// is enough to drive sessionAgent.Run through PrepareStep and a clean
-// completion without a recorded provider cassette.
-type finishStreamModel struct {
-	text string
-}
-
-func (m *finishStreamModel) Provider() string { return "fake" }
-func (m *finishStreamModel) Model() string    { return "fake-model" }
-
-func (m *finishStreamModel) Generate(ctx context.Context, call fantasy.Call) (*fantasy.Response, error) {
-	return &fantasy.Response{
-		Content:      fantasy.ResponseContent{fantasy.TextContent{Text: m.text}},
-		FinishReason: fantasy.FinishReasonStop,
-	}, nil
-}
-
-func (m *finishStreamModel) Stream(ctx context.Context, call fantasy.Call) (fantasy.StreamResponse, error) {
-	text := m.text
-	return func(yield func(fantasy.StreamPart) bool) {
-		if !yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeTextStart, ID: "1"}) {
-			return
-		}
-		if !yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeTextDelta, ID: "1", Delta: text}) {
-			return
-		}
-		if !yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeTextEnd, ID: "1"}) {
-			return
-		}
-		yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeFinish, FinishReason: fantasy.FinishReasonStop})
-	}, nil
-}
-
-func (m *finishStreamModel) GenerateObject(ctx context.Context, call fantasy.ObjectCall) (*fantasy.ObjectResponse, error) {
-	return nil, errors.New("not implemented")
-}
-
-func (m *finishStreamModel) StreamObject(ctx context.Context, call fantasy.ObjectCall) (fantasy.ObjectStreamResponse, error) {
-	return nil, errors.New("not implemented")
-}
-
 func newStreamTestAgent(t *testing.T) (*sessionAgent, fakeEnv) {
 	t.Helper()
 	env := testEnv(t)
-	model := &finishStreamModel{text: "done"}
+	model := textModel("done")
 	sa := testSessionAgent(env, model, model, "system").(*sessionAgent)
 	return sa, env
 }

@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"charm.land/catwalk/v3/pkg/catwalk"
-	"charm.land/fantasy"
+	fantasyagent "charm.land/fantasy/v2/agent"
 	"golang.org/x/sync/errgroup"
 
 	"github.com/charmbracelet/crush/internal/config"
@@ -207,26 +207,26 @@ func overrideRecord(params AgentDispatchParams, sel config.SelectedModel) (model
 
 // sendOnNewModel moves an idle subagent to another model and reopens it with
 // the message, keeping its session.
-func (c *coordinator) sendOnNewModel(ctx context.Context, entry *dispatchedAgent, params AgentSendParams, parentSessionID string) fantasy.ToolResponse {
+func (c *coordinator) sendOnNewModel(ctx context.Context, entry *dispatchedAgent, params AgentSendParams, parentSessionID string) (fantasyagent.Result, error) {
 	if entry.stopping() {
 		entry.awaitSettled(10 * time.Second)
 	}
 	running := fmt.Sprintf("subagent %q is running; stop it with agent_stop before moving it to another model", entry.Label)
 	if entry.running() {
-		return fantasy.NewTextErrorResponse(running)
+		return textErrorResult(running)
 	}
 	override := AgentDispatchParams{Model: params.Model, Provider: params.Provider, Reasoning: params.Reasoning}
 	agent, sel, _, refusal := c.overrideDispatchAgent(ctx, entry.Access, entry.readOnly, override, parentSessionID)
 	if refusal != "" {
-		return fantasy.NewTextErrorResponse(refusal)
+		return textErrorResult(refusal)
 	}
 	if !c.reopen(entry, params.Message, agent) {
-		return fantasy.NewTextErrorResponse(running)
+		return textErrorResult(running)
 	}
 	meta := AgentSendResponseMetadata{Label: entry.Label, Reopened: true, RunModel: modelDisplayName(agent.Model())}
 	meta.Model, meta.Provider, meta.Reasoning = overrideRecord(override, sel)
-	return fantasy.WithResponseMetadata(fantasy.NewTextResponse(fmt.Sprintf(
+	return withResponseMetadata(textResult(fmt.Sprintf(
 		"Moved %q to %s and delivered the message. It will answer in a new report.",
 		entry.Label, meta.RunModel,
-	)), meta)
+	)), meta), nil
 }

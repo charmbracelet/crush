@@ -3,255 +3,198 @@ package agent
 import (
 	"context"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
-	"charm.land/fantasy"
-	"charm.land/fantasy/providers/anthropic"
+	"charm.land/fantasy/v2"
+	fantasyagent "charm.land/fantasy/v2/agent"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/stretchr/testify/require"
 )
 
+// sleepTool runs for its delay, mirroring a long-running tool.
+type sleepTool struct{ delay time.Duration }
+
+func (t *sleepTool) run(ctx context.Context, _ fantasy.ToolCall) (fantasyagent.Result, error) {
+	select {
+	case <-ctx.Done():
+		return fantasyagent.Result{}, ctx.Err()
+	case <-time.After(t.delay):
+		return fantasyagent.Text("ok"), nil
+	}
+}
+
+func cacheWarmTestTool(delay time.Duration, warmer *cacheWarmer) fantasyagent.Tool {
+	return wrapToolsWithCacheWarmer(
+		[]fantasyagent.Tool{{Name: "sleep", Run: (&sleepTool{delay: delay}).run}},
+		warmer,
+	)[0]
+}
+
 func TestCacheWarmingToolWarmsLongRunningTool(t *testing.T) {
-	model := &fakeCacheWarmModel{}
+	model := textModel("ok")
 	warmer := &cacheWarmer{
 		model:     model,
-		messages:  []fantasy.Message{fantasy.NewUserMessage("hello")},
+		messages:  []fantasy.Message{fantasy.User("hello")},
 		warmEvery: 10 * time.Millisecond,
 	}
-	tool := &cacheWarmingTool{
-		AgentTool: &sleepTool{delay: 35 * time.Millisecond},
-		warmer:    warmer,
-	}
+	tool := cacheWarmTestTool(35*time.Millisecond, warmer)
 
 	_, err := tool.Run(t.Context(), fantasy.ToolCall{Name: "sleep"})
 
 	require.NoError(t, err)
 	require.Eventually(t, func() bool {
-		return model.calls.Load() > 0
+		return len(model.Requests()) > 0
 	}, time.Second, time.Millisecond)
 }
 
 func TestCacheWarmingToolSkipsShortRunningTool(t *testing.T) {
-	model := &fakeCacheWarmModel{}
+	model := textModel("ok")
 	warmer := &cacheWarmer{
 		model:     model,
-		messages:  []fantasy.Message{fantasy.NewUserMessage("hello")},
+		messages:  []fantasy.Message{fantasy.User("hello")},
 		warmEvery: 50 * time.Millisecond,
 	}
-	tool := &cacheWarmingTool{
-		AgentTool: &sleepTool{delay: time.Millisecond},
-		warmer:    warmer,
-	}
+	tool := cacheWarmTestTool(time.Millisecond, warmer)
 
 	_, err := tool.Run(t.Context(), fantasy.ToolCall{Name: "sleep"})
 
 	require.NoError(t, err)
 	time.Sleep(75 * time.Millisecond)
-	require.Zero(t, model.calls.Load())
+	require.Empty(t, model.Requests())
 }
 
 func TestNewCacheWarmerWarmsEveryProvider(t *testing.T) {
-	model := Model{Model: &fakeCacheWarmModel{}}
-	messages := []fantasy.Message{fantasy.NewUserMessage("hello")}
+	model := Model{Model: textModel("ok")}
+	messages := []fantasy.Message{fantasy.User("hello")}
 
 	for _, provider := range []string{"anthropic", "bedrock", "bedrock-europe", "vercel", "openai", "gemini", "openrouter"} {
 		model.ModelCfg.Provider = provider
-		require.NotNil(t, newCacheWarmer(model, messages, nil, nil, nil, time.Minute), provider)
+		require.NotNil(t, newCacheWarmer(model, "", "", messages, nil, ProviderOptions{}, nil, time.Minute), provider)
 	}
-	require.Nil(t, newCacheWarmer(model, nil, nil, nil, nil, time.Minute))
-	require.Nil(t, newCacheWarmer(model, messages, nil, nil, nil, 0), "off by default")
+	require.Nil(t, newCacheWarmer(model, "", "", nil, nil, ProviderOptions{}, nil, time.Minute))
+	require.Nil(t, newCacheWarmer(model, "", "", messages, nil, ProviderOptions{}, nil, 0), "off by default")
 }
 
-func thinkingOpts(budget int64) fantasy.ProviderOptions {
-	return fantasy.ProviderOptions{
-		anthropic.Name: &anthropic.ProviderOptions{
-			Thinking: &anthropic.ThinkingProviderOption{BudgetTokens: budget},
-		},
-	}
+func thinkingOpts(budget int) ProviderOptions {
+	return ProviderOptions{Reasoning: &fantasy.ReasoningConfig{Budget: budget}}
 }
 
 func TestNewCacheWarmerThinkingBelowThresholdSkips(t *testing.T) {
 	model := Model{
-		Model:    &fakeCacheWarmModel{},
+		Model:    textModel("ok"),
 		ModelCfg: config.SelectedModel{Provider: "bedrock", Think: true},
 	}
-	messages := []fantasy.Message{fantasy.NewUserMessage("hello")}
+	messages := []fantasy.Message{fantasy.User("hello")}
 
-	require.Nil(t, newCacheWarmer(model, messages, nil, thinkingOpts(2000), nil, time.Minute))
+	require.Nil(t, newCacheWarmer(model, "", "", messages, nil, thinkingOpts(2000), nil, time.Minute))
 }
 
 func TestNewCacheWarmerThinkingAboveThresholdWarmsWithSameBudget(t *testing.T) {
-	fake := &fakeCacheWarmModel{}
+	inner := textModel("ok")
 	model := Model{
-		Model:    fake,
+		Model:    inner,
 		ModelCfg: config.SelectedModel{Provider: "anthropic", Think: true},
 	}
-	const budget = int64(2000)
+	const budget = 2000
 	// ~4 chars/token: comfortably above 5x(budget+1) tokens.
 	big := strings.Repeat("x", int(cacheWarmThinkingBreakEven*(budget+1)*cacheWarmCharsPerToken)+1000)
-	messages := []fantasy.Message{fantasy.NewUserMessage(big)}
+	messages := []fantasy.Message{fantasy.User(big)}
 	opts := thinkingOpts(budget)
 
-	warmer := newCacheWarmer(model, messages, nil, opts, nil, time.Minute)
+	warmer := newCacheWarmer(model, "", "", messages, nil, opts, nil, time.Minute)
 	require.NotNil(t, warmer)
 	require.True(t, warmer.warm(t.Context()))
 
-	call := fake.lastCall.Load()
-	require.NotNil(t, call)
-	require.Nil(t, call.Temperature)
-	require.NotNil(t, call.MaxOutputTokens)
-	require.Equal(t, budget+1, *call.MaxOutputTokens)
-	got, ok := call.ProviderOptions[anthropic.Name].(*anthropic.ProviderOptions)
-	require.True(t, ok)
-	require.Equal(t, budget, got.Thinking.BudgetTokens)
-	require.Len(t, call.Prompt, 1)
+	reqs := inner.Requests()
+	require.Len(t, reqs, 1)
+	req := &reqs[0]
+	require.Nil(t, req.Temperature)
+	require.Equal(t, budget+1, req.MaxTokens)
+	require.NotNil(t, req.Reasoning)
+	require.Equal(t, budget, req.Reasoning.Budget)
+	require.Len(t, req.Messages, 1)
 }
 
 func TestNewCacheWarmerAdaptiveUsesMinimalTokens(t *testing.T) {
-	fake := &fakeCacheWarmModel{}
+	inner := textModel("ok")
 	model := Model{
-		Model:    fake,
+		Model:    inner,
 		ModelCfg: config.SelectedModel{Provider: "bedrock-europe"},
 	}
-	effort := anthropic.Effort("high")
-	opts := fantasy.ProviderOptions{anthropic.Name: &anthropic.ProviderOptions{Effort: &effort}}
+	opts := ProviderOptions{Reasoning: &fantasy.ReasoningConfig{Effort: fantasy.EffortHigh}}
 
-	warmer := newCacheWarmer(model, []fantasy.Message{fantasy.NewUserMessage("hello")}, nil, opts, nil, time.Minute)
+	warmer := newCacheWarmer(model, "", "", []fantasy.Message{fantasy.User("hello")}, nil, opts, nil, time.Minute)
 	require.NotNil(t, warmer)
 	require.True(t, warmer.warm(t.Context()))
 
-	call := fake.lastCall.Load()
-	require.NotNil(t, call)
-	require.Equal(t, cacheWarmMaxOutputTokens, *call.MaxOutputTokens)
-	require.Equal(t, opts, call.ProviderOptions)
+	reqs := inner.Requests()
+	require.Len(t, reqs, 1)
+	req := &reqs[0]
+	require.Equal(t, int(cacheWarmMaxOutputTokens), req.MaxTokens)
+	require.Equal(t, opts.Reasoning, req.Reasoning)
 }
 
 func TestCacheWarmerCapsWarmsPerRun(t *testing.T) {
-	model := &fakeCacheWarmModel{}
+	model := textModel("ok")
 	warmer := &cacheWarmer{
 		model:     model,
-		messages:  []fantasy.Message{fantasy.NewUserMessage("hello")},
+		messages:  []fantasy.Message{fantasy.User("hello")},
 		warmEvery: 5 * time.Millisecond,
 		maxPerRun: 2,
 	}
-	tool := &cacheWarmingTool{
-		AgentTool: &sleepTool{delay: 100 * time.Millisecond},
-		warmer:    warmer,
-	}
+	tool := cacheWarmTestTool(100*time.Millisecond, warmer)
 
 	_, err := tool.Run(t.Context(), fantasy.ToolCall{Name: "sleep"})
 
 	require.NoError(t, err)
-	require.Equal(t, int64(2), model.calls.Load())
+	require.Len(t, model.Requests(), 2)
 }
 
 func TestCacheWarmerOmitsTemperature(t *testing.T) {
-	model := &fakeCacheWarmModel{}
+	model := textModel("ok")
 	warmer := &cacheWarmer{
 		model:     model,
-		messages:  []fantasy.Message{fantasy.NewUserMessage("hello")},
+		messages:  []fantasy.Message{fantasy.User("hello")},
 		warmEvery: time.Millisecond,
 	}
 
 	warmer.warm(t.Context())
 
-	call := model.lastCall.Load()
-	require.NotNil(t, call)
-	require.Nil(t, call.Temperature)
-	require.NotNil(t, call.MaxOutputTokens)
-	require.Equal(t, cacheWarmMaxOutputTokens, *call.MaxOutputTokens)
+	reqs := model.Requests()
+	require.Len(t, reqs, 1)
+	require.Nil(t, reqs[0].Temperature)
+	require.Equal(t, int(cacheWarmMaxOutputTokens), reqs[0].MaxTokens)
 }
 
 func TestCacheWarmerSendsSameToolsAsStep(t *testing.T) {
-	model := &fakeCacheWarmModel{}
-	cacheOpts := fantasy.ProviderOptions{"anthropic": nil}
-	tool := &sleepTool{delay: time.Millisecond}
-	tool.SetProviderOptions(cacheOpts)
+	model := textModel("ok")
+	spec := fantasyagent.Tool{Name: "sleep", Run: (&sleepTool{}).run}.Spec()
 	warmer := &cacheWarmer{
 		model:     model,
-		messages:  []fantasy.Message{fantasy.NewUserMessage("hello")},
-		tools:     cacheWarmTools([]fantasy.AgentTool{tool}),
+		messages:  []fantasy.Message{fantasy.User("hello")},
+		tools:     []fantasy.ToolSpec{spec},
 		warmEvery: time.Millisecond,
 	}
 
 	warmer.warm(t.Context())
 
-	call := model.lastCall.Load()
-	require.NotNil(t, call)
-	require.Len(t, call.Tools, 1)
-	fn, ok := call.Tools[0].(fantasy.FunctionTool)
-	require.True(t, ok)
-	require.Equal(t, "sleep", fn.Name)
-	require.Equal(t, cacheOpts, fn.ProviderOptions)
-}
-
-type fakeCacheWarmModel struct {
-	calls    atomic.Int64
-	lastCall atomic.Pointer[fantasy.Call]
-}
-
-func (m *fakeCacheWarmModel) Generate(_ context.Context, call fantasy.Call) (*fantasy.Response, error) {
-	m.calls.Add(1)
-	m.lastCall.Store(&call)
-	return &fantasy.Response{}, nil
-}
-
-func (m *fakeCacheWarmModel) Stream(context.Context, fantasy.Call) (fantasy.StreamResponse, error) {
-	return func(func(fantasy.StreamPart) bool) {}, nil
-}
-
-func (m *fakeCacheWarmModel) GenerateObject(context.Context, fantasy.ObjectCall) (*fantasy.ObjectResponse, error) {
-	return &fantasy.ObjectResponse{}, nil
-}
-
-func (m *fakeCacheWarmModel) StreamObject(context.Context, fantasy.ObjectCall) (fantasy.ObjectStreamResponse, error) {
-	return func(func(fantasy.ObjectStreamPart) bool) {}, nil
-}
-
-func (m *fakeCacheWarmModel) Provider() string {
-	return "anthropic"
-}
-
-func (m *fakeCacheWarmModel) Model() string {
-	return "test-model"
-}
-
-type sleepTool struct {
-	delay time.Duration
-	opts  fantasy.ProviderOptions
-}
-
-func (t *sleepTool) Info() fantasy.ToolInfo {
-	return fantasy.ToolInfo{Name: "sleep"}
-}
-
-func (t *sleepTool) Run(ctx context.Context, _ fantasy.ToolCall) (fantasy.ToolResponse, error) {
-	select {
-	case <-ctx.Done():
-		return fantasy.ToolResponse{}, ctx.Err()
-	case <-time.After(t.delay):
-		return fantasy.NewTextResponse("ok"), nil
-	}
-}
-
-func (t *sleepTool) ProviderOptions() fantasy.ProviderOptions {
-	return t.opts
-}
-
-func (t *sleepTool) SetProviderOptions(opts fantasy.ProviderOptions) {
-	t.opts = opts
+	reqs := model.Requests()
+	require.Len(t, reqs, 1)
+	require.Len(t, reqs[0].Tools, 1)
+	require.Equal(t, "sleep", reqs[0].Tools[0].Name)
 }
 
 func TestCacheWarmerSendsSessionHeaders(t *testing.T) {
-	fake := &fakeCacheWarmModel{}
+	inner := textModel("ok")
 	headers := sessionHeaders("session-1", "")
-	warmer := newCacheWarmer(Model{Model: fake}, []fantasy.Message{fantasy.NewUserMessage("hello")}, nil, nil, headers, time.Minute)
+	warmer := newCacheWarmer(Model{Model: inner}, "", "", []fantasy.Message{fantasy.User("hello")}, nil, ProviderOptions{}, headers, time.Minute)
 	require.NotNil(t, warmer)
 	require.True(t, warmer.warm(t.Context()))
 
-	call := fake.lastCall.Load()
-	require.NotNil(t, call)
-	require.Equal(t, headers, call.Headers)
+	reqs := inner.Requests()
+	require.Len(t, reqs, 1)
+	for k, v := range headers {
+		require.Equal(t, v, reqs[0].Header.Get(k), "header %s", k)
+	}
 }

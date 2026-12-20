@@ -7,7 +7,6 @@ import (
 	"sync"
 	"testing"
 
-	"charm.land/fantasy"
 	"github.com/charmbracelet/crush/internal/agent/notify"
 	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/stretchr/testify/require"
@@ -60,7 +59,7 @@ func TestSummarizeAnnouncesStartAndOutcome(t *testing.T) {
 	require.NoError(t, err)
 	seedSizedTurns(t, env, sess.ID, 8, 5_000)
 
-	require.NoError(t, sa.Summarize(ctx, sess.ID, sa.Model(), "", fantasy.ProviderOptions{}, nil))
+	require.NoError(t, sa.Summarize(ctx, sess.ID, sa.Model(), "", ProviderOptions{}, nil))
 
 	events := notifier.byType(notify.TypeSummarizing)
 	require.False(t, events[0].Done)
@@ -96,7 +95,7 @@ func TestSummarizeAnnouncesFailure(t *testing.T) {
 	require.NoError(t, err)
 	seedSizedTurns(t, env, sess.ID, 4, 5_000)
 
-	require.Error(t, sa.Summarize(ctx, sess.ID, sa.Model(), "", fantasy.ProviderOptions{}, nil))
+	require.Error(t, sa.Summarize(ctx, sess.ID, sa.Model(), "", ProviderOptions{}, nil))
 
 	// A failed compaction must still close the pair, or observers keep
 	// showing the session as summarizing forever.
@@ -116,6 +115,6 @@ func TestSummarizeAnnouncesNothingWhenThereIsNothingToDo(t *testing.T) {
 	sess, err := env.sessions.Create(ctx, "test")
 	require.NoError(t, err)
 
-	require.NoError(t, sa.Summarize(ctx, sess.ID, sa.Model(), "", fantasy.ProviderOptions{}, nil))
+	require.NoError(t, sa.Summarize(ctx, sess.ID, sa.Model(), "", ProviderOptions{}, nil))
 	require.Empty(t, notifier.byType(notify.TypeSummarizing))
 }

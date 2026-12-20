@@ -6,7 +6,8 @@ import (
 	"errors"
 	"slices"
 
-	"charm.land/fantasy"
+	"charm.land/fantasy/v2"
+	fantasyagent "charm.land/fantasy/v2/agent"
 	"golang.org/x/sync/errgroup"
 
 	"github.com/charmbracelet/crush/internal/agent/prompt"
@@ -133,33 +134,33 @@ func (c *coordinator) buildTaskAgent(ctx context.Context, ready *errgroup.Group,
 	return c.buildAgentWithModels(ctx, ready, pr, agentCfg, true, modelsFn)
 }
 
-func (c *coordinator) agentTool(ctx context.Context, parentAgentID string) (fantasy.AgentTool, error) {
+func (c *coordinator) agentTool(ctx context.Context, parentAgentID string) (fantasyagent.Tool, error) {
 	readOnly := readOnlyParent(parentAgentID)
 	agents, err := c.taskAgents(ctx, readOnly)
 	if err != nil {
-		return nil, err
+		return fantasyagent.Tool{}, err
 	}
-	return fantasy.NewParallelAgentTool(
+	return newParallelTool(
 		AgentToolName,
 		agentToolDescription,
-		func(ctx context.Context, params AgentParams, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
+		func(ctx context.Context, params AgentParams, call fantasy.ToolCall) (fantasyagent.Result, error) {
 			if params.Prompt == "" {
-				return fantasy.NewTextErrorResponse("prompt is required"), nil
+				return textErrorResult("prompt is required")
 			}
 
 			agent, refusal := resolveSubAgent(agents, params.Access, readOnly)
 			if refusal != "" {
-				return fantasy.NewTextErrorResponse(refusal), nil
+				return textErrorResult(refusal)
 			}
 
 			sessionID := tools.GetSessionFromContext(ctx)
 			if sessionID == "" {
-				return fantasy.ToolResponse{}, errors.New("session id missing from context")
+				return fantasyagent.Result{}, errors.New("session id missing from context")
 			}
 
 			agentMessageID := tools.GetMessageFromContext(ctx)
 			if agentMessageID == "" {
-				return fantasy.ToolResponse{}, errors.New("agent message id missing from context")
+				return fantasyagent.Result{}, errors.New("agent message id missing from context")
 			}
 
 			return c.runSubAgentMaybeBackground(ctx, AgentToolName, subAgentParams{

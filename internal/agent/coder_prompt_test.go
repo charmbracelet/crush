@@ -189,7 +189,7 @@ func TestBuildToolsCompactOmitsOptionalTools(t *testing.T) {
 		require.NoError(t, err)
 		var out []string
 		for _, tl := range built {
-			out = append(out, tl.Info().Name)
+			out = append(out, tl.Name)
 		}
 		return out
 	}
@@ -224,8 +224,8 @@ func TestBuildToolsSizesViewToTheWindow(t *testing.T) {
 		built, err := c.buildTools(t.Context(), agentCfg, false, Model{CatwalkCfg: catwalk.Model{ContextWindow: contextWindow}})
 		require.NoError(t, err)
 		for _, tl := range built {
-			if tl.Info().Name == tools.ViewToolName {
-				return tl.Info().Description
+			if tl.Name == tools.ViewToolName {
+				return tl.Description
 			}
 		}
 		t.Fatal("no view tool")
@@ -238,8 +238,8 @@ func TestBuildToolsSizesViewToTheWindow(t *testing.T) {
 
 	// The fetch subagent runs on the small model and sizes view to it.
 	for _, tl := range c.fetchSubagentTools(t.TempDir(), nil, []string{tools.ViewToolName}, Model{CatwalkCfg: catwalk.Model{ContextWindow: 16 * 1024}}) {
-		if tl.Info().Name == tools.ViewToolName {
-			require.Contains(t, tl.Info().Description, "default 100,")
+		if tl.Name == tools.ViewToolName {
+			require.Contains(t, tl.Description, "default 100,")
 		}
 	}
 }

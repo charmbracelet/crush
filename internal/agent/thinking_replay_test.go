@@ -5,8 +5,8 @@ import (
 	"net/http"
 	"testing"
 
-	"charm.land/fantasy"
-	"charm.land/fantasy/providers/anthropic"
+	"charm.land/fantasy/v2"
+	"charm.land/fantasy/v2/fantasytest"
 	"github.com/charmbracelet/crush/internal/agent/tools"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/stretchr/testify/require"
@@ -16,73 +16,74 @@ const signatureErrorMessage = "messages.1.content.0: Invalid `signature` in `thi
 	"The block is bound to a different conversation."
 
 func signatureError() error {
-	return &fantasy.ProviderError{StatusCode: http.StatusBadRequest, Message: signatureErrorMessage}
+	return &fantasy.Error{Status: http.StatusBadRequest, Message: signatureErrorMessage}
 }
 
-func assistantParts(parts ...fantasy.MessagePart) fantasy.Message {
-	return fantasy.Message{Role: fantasy.MessageRoleAssistant, Content: parts}
+func assistantParts(parts ...fantasy.Part) fantasy.Message {
+	return fantasy.Message{Role: fantasy.RoleAssistant, Parts: parts}
 }
 
 func userText(text string) fantasy.Message {
-	return fantasy.Message{Role: fantasy.MessageRoleUser, Content: []fantasy.MessagePart{fantasy.TextPart{Text: text}}}
+	return fantasy.Message{Role: fantasy.RoleUser, Parts: []fantasy.Part{fantasy.TextPart(text)}}
 }
 
-// replayPrompt is a finished turn with reasoning, then the user's next
+// replayMessages is a finished turn with reasoning, then the user's next
 // prompt and a tool loop in progress that carries reasoning of its own.
-func replayPrompt() fantasy.Prompt {
-	return fantasy.Prompt{
+func replayMessages() []fantasy.Message {
+	return []fantasy.Message{
 		userText("one"),
-		assistantParts(fantasy.ReasoningPart{Text: "a"}, fantasy.TextPart{Text: "answer"}),
-		assistantParts(fantasy.ReasoningPart{Text: "b"}),
+		assistantParts(
+			fantasy.Part{Kind: fantasy.PartReasoning, Reasoning: &fantasy.Reasoning{Text: "a"}},
+			fantasy.TextPart("answer"),
+		),
+		assistantParts(fantasy.Part{Kind: fantasy.PartReasoning, Reasoning: &fantasy.Reasoning{Text: "b"}}),
 		userText("two"),
-		assistantParts(fantasy.ReasoningPart{Text: "c"}, fantasy.ToolCallPart{ToolCallID: "call"}),
+		assistantParts(
+			fantasy.Part{Kind: fantasy.PartReasoning, Reasoning: &fantasy.Reasoning{Text: "c"}},
+			fantasy.ToolCallPart(fantasy.ToolCall{ID: "call", Name: "bash", Input: []byte("{}")}),
+		),
 	}
 }
 
-// staleReasoningModel rejects a prompt with reasoning before its latest user
-// message, the way the provider rejects blocks bound to another conversation.
-type staleReasoningModel struct {
-	fakeLanguageModel
-	prompts []fantasy.Prompt
-	// inStream reports the rejection as a stream part rather than as the
-	// error Stream returns.
-	inStream bool
+func reasoningPart(text string) fantasy.Part {
+	return fantasy.Part{Kind: fantasy.PartReasoning, Reasoning: &fantasy.Reasoning{Text: text}}
 }
 
-func (m *staleReasoningModel) Stream(_ context.Context, call fantasy.Call) (fantasy.StreamResponse, error) {
-	m.prompts = append(m.prompts, call.Prompt)
-	if hasPriorReasoning(call.Prompt) {
-		if !m.inStream {
-			return nil, signatureError()
+func toolLoop() fantasy.Message {
+	return assistantParts(
+		reasoningPart("c"),
+		fantasy.ToolCallPart(fantasy.ToolCall{ID: "call", Name: "bash", Input: []byte("{}")}),
+	)
+}
+
+// newStaleReasoningModel rejects a prompt with reasoning before its latest
+// user message, the way the provider rejects blocks bound to another
+// conversation.
+func newStaleReasoningModel(inStream bool) *fantasytest.Fake {
+	return &fantasytest.Fake{Reply: func(_ context.Context, _ int, req *fantasy.Request) fantasytest.Turn {
+		if hasPriorReasoning(req.Messages) {
+			if !inStream {
+				return fantasytest.Turn{Err: signatureError()}
+			}
+			return fantasytest.Turn{
+				Events: []fantasy.Event{{Kind: fantasy.EventKeepalive}},
+				Err:    signatureError(),
+			}
 		}
-		return func(yield func(fantasy.StreamPart) bool) {
-			yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeWarnings})
-			yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeError, Error: signatureError()})
-		}, nil
-	}
-	return func(yield func(fantasy.StreamPart) bool) {
-		yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeFinish, FinishReason: fantasy.FinishReasonStop})
-	}, nil
+		return textTurn("done")
+	}}
 }
 
-func (m *staleReasoningModel) Generate(_ context.Context, call fantasy.Call) (*fantasy.Response, error) {
-	m.prompts = append(m.prompts, call.Prompt)
-	if hasPriorReasoning(call.Prompt) {
-		return nil, signatureError()
-	}
-	return &fantasy.Response{}, nil
-}
-
-func hasPriorReasoning(prompt fantasy.Prompt) bool {
+func hasPriorReasoning(prompt []fantasy.Message) bool {
 	lastUser := 0
 	for i, msg := range prompt {
-		if msg.Role == fantasy.MessageRoleUser {
+		if msg.Role == fantasy.RoleUser {
 			lastUser = i
 		}
 	}
 	for _, msg := range prompt[:lastUser] {
-		for _, part := range msg.Content {
-			if part.GetType() == fantasy.ContentTypeReasoning {
+		for _, part := range msg.Parts {
+			if part.Kind == fantasy.PartReasoning {
 				return true
 			}
 		}
@@ -90,15 +91,21 @@ func hasPriorReasoning(prompt fantasy.Prompt) bool {
 	return false
 }
 
-func lastPartType(t *testing.T, model fantasy.LanguageModel, call fantasy.Call) fantasy.StreamPart {
+func lastEventCtx(t *testing.T, ctx context.Context, model fantasy.Model, req *fantasy.Request) fantasy.Event {
 	t.Helper()
-	stream, err := model.Stream(t.Context(), call)
-	require.NoError(t, err)
-	var last fantasy.StreamPart
-	for part := range stream {
-		last = part
+	var last fantasy.Event
+	for ev, err := range model.Stream(ctx, req) {
+		if err != nil {
+			return fantasy.Event{}
+		}
+		last = ev
 	}
 	return last
+}
+
+func lastEvent(t *testing.T, model fantasy.Model, req *fantasy.Request) fantasy.Event {
+	t.Helper()
+	return lastEventCtx(t, t.Context(), model, req)
 }
 
 func TestThinkingReplayModel_RetriesWithoutPriorReasoning(t *testing.T) {
@@ -106,17 +113,17 @@ func TestThinkingReplayModel_RetriesWithoutPriorReasoning(t *testing.T) {
 	for name, inStream := range map[string]bool{"returned error": false, "stream error": true} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			inner := &staleReasoningModel{inStream: inStream}
-			original := replayPrompt()
+			inner := newStaleReasoningModel(inStream)
+			original := replayMessages()
 
-			last := lastPartType(t, newThinkingReplayModel(inner), fantasy.Call{Prompt: original})
-			require.Equal(t, fantasy.StreamPartTypeFinish, last.Type)
-			require.Len(t, inner.prompts, 2)
-			require.Equal(t, replayPrompt(), original, "the caller's prompt is not modified")
+			last := lastEvent(t, newThinkingReplayModel(inner), &fantasy.Request{Messages: original})
+			require.Equal(t, fantasy.EventFinish, last.Kind)
+			require.Len(t, inner.Requests(), 2)
+			require.Equal(t, replayMessages(), original, "the caller's prompt is not modified")
 
-			retried := inner.prompts[1]
+			retried := inner.Requests()[1].Messages
 			require.Len(t, retried, 4, "a turn left with nothing but reasoning is dropped")
-			require.Equal(t, assistantParts(fantasy.TextPart{Text: "answer"}), retried[1])
+			require.Equal(t, assistantParts(fantasy.TextPart("answer")), retried[1])
 			require.Equal(t, original[4], retried[3], "the tool loop in progress keeps its reasoning")
 		})
 	}
@@ -124,35 +131,35 @@ func TestThinkingReplayModel_RetriesWithoutPriorReasoning(t *testing.T) {
 
 func TestStripPriorReasoning_ToolLoopBoundary(t *testing.T) {
 	t.Parallel()
-	loop := assistantParts(fantasy.ReasoningPart{Text: "c"}, fantasy.ToolCallPart{ToolCallID: "call"})
-	tool := fantasy.Message{Role: fantasy.MessageRoleTool}
+	loop := toolLoop()
+	tool := fantasy.Message{Role: fantasy.RoleTool}
 
 	t.Run("a user message after tool results is not a turn boundary", func(t *testing.T) {
 		t.Parallel()
-		prompt := fantasy.Prompt{userText("one"), loop, tool, userText("folded")}
-		_, ok := stripPriorReasoning(fantasy.Call{Prompt: prompt})
+		prompt := []fantasy.Message{userText("one"), loop, tool, userText("folded")}
+		_, ok := stripPriorReasoning(&fantasy.Request{Messages: prompt})
 		require.False(t, ok)
 
-		prompt = append(replayPrompt(), tool, userText("folded"))
-		got, ok := stripPriorReasoning(fantasy.Call{Prompt: prompt})
+		prompt = append(replayMessages(), tool, userText("folded"))
+		got, ok := stripPriorReasoning(&fantasy.Request{Messages: prompt})
 		require.True(t, ok)
-		require.Equal(t, loop, got.Prompt[3], "the tool loop keeps its reasoning")
-		require.Equal(t, assistantParts(fantasy.TextPart{Text: "answer"}), got.Prompt[1])
+		require.Equal(t, loop, got.Messages[3], "the tool loop keeps its reasoning")
+		require.Equal(t, assistantParts(fantasy.TextPart("answer")), got.Messages[1])
 	})
 
 	t.Run("a final assistant message with tool calls keeps its reasoning", func(t *testing.T) {
 		t.Parallel()
-		prompt := fantasy.Prompt{
+		prompt := []fantasy.Message{
 			userText("one"),
-			assistantParts(fantasy.ReasoningPart{Text: "a"}, fantasy.TextPart{Text: "answer"}),
+			assistantParts(reasoningPart("a"), fantasy.TextPart("answer")),
 			userText("two"),
 			loop,
 			userText("three"),
 		}
-		got, ok := stripPriorReasoning(fantasy.Call{Prompt: prompt})
+		got, ok := stripPriorReasoning(&fantasy.Request{Messages: prompt})
 		require.True(t, ok)
-		require.Equal(t, loop, got.Prompt[3])
-		require.Equal(t, assistantParts(fantasy.TextPart{Text: "answer"}), got.Prompt[1])
+		require.Equal(t, loop, got.Messages[3])
+		require.Equal(t, assistantParts(fantasy.TextPart("answer")), got.Messages[1])
 	})
 }
 
@@ -169,25 +176,22 @@ func TestThinkingReplayModel_RemembersSession(t *testing.T) {
 			t.Parallel()
 			t.Cleanup(func() { thinkingReplaySessions.Del(tc.sessionID) })
 			ctx := context.WithValue(t.Context(), tools.SessionIDContextKey, tc.sessionID)
-			inner := &staleReasoningModel{}
+			inner := newStaleReasoningModel(false)
 			model := newThinkingReplayModel(inner)
 
-			for range 2 {
-				_, err := model.Generate(ctx, fantasy.Call{Prompt: replayPrompt()})
-				require.NoError(t, err)
-			}
-			stream, err := model.Stream(ctx, fantasy.Call{Prompt: replayPrompt()})
-			require.NoError(t, err)
-			for range stream {
+			// Three requests in a row: each fails once, then retries without
+			// the stale reasoning.
+			for range 3 {
+				lastEventCtx(t, ctx, model, &fantasy.Request{Messages: replayMessages()})
 			}
 
 			if !tc.sticky {
-				require.Len(t, inner.prompts, 6, "every request fails once before the retry")
+				require.Len(t, inner.Requests(), 6, "every request fails once before the retry")
 				return
 			}
-			require.Len(t, inner.prompts, 4, "only the first request fails")
-			require.False(t, hasPriorReasoning(inner.prompts[2]))
-			require.False(t, hasPriorReasoning(inner.prompts[3]))
+			require.Len(t, inner.Requests(), 4, "only the first request fails")
+			require.False(t, hasPriorReasoning(inner.Requests()[2].Messages))
+			require.False(t, hasPriorReasoning(inner.Requests()[3].Messages))
 		})
 	}
 }
@@ -196,49 +200,40 @@ func TestThinkingReplayModel_LeavesOtherFailuresAlone(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
 		err    error
-		prompt fantasy.Prompt
+		prompt []fantasy.Message
 	}{
 		"unrelated bad request": {
-			err:    &fantasy.ProviderError{StatusCode: http.StatusBadRequest, Message: "max_tokens too large"},
-			prompt: replayPrompt(),
+			err:    &fantasy.Error{Status: http.StatusBadRequest, Message: "max_tokens too large"},
+			prompt: replayMessages(),
 		},
 		"other status": {
-			err:    &fantasy.ProviderError{StatusCode: http.StatusInternalServerError, Message: signatureErrorMessage},
-			prompt: replayPrompt(),
+			err:    &fantasy.Error{Status: http.StatusInternalServerError, Message: signatureErrorMessage},
+			prompt: replayMessages(),
 		},
 		"no earlier reasoning": {
 			err:    signatureError(),
-			prompt: fantasy.Prompt{userText("one"), assistantParts(fantasy.ReasoningPart{Text: "c"}, fantasy.ToolCallPart{ToolCallID: "call"})},
+			prompt: []fantasy.Message{userText("one"), toolLoop()},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			calls := 0
-			inner := &fakeLanguageModel{}
-			inner.stream = func(yield func(fantasy.StreamPart) bool) {
-				calls++
-				yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeError, Error: tc.err})
-			}
-			last := lastPartType(t, newThinkingReplayModel(inner), fantasy.Call{Prompt: tc.prompt})
-			require.Equal(t, fantasy.StreamPartTypeError, last.Type)
-			require.Equal(t, tc.err, last.Error)
-			require.Equal(t, 1, calls)
+			inner := &fantasytest.Fake{Turns: []fantasytest.Turn{{Err: tc.err}}}
+			last := lastEvent(t, newThinkingReplayModel(inner), &fantasy.Request{Messages: tc.prompt})
+			require.Equal(t, fantasy.EventKind(0), last.Kind, "the failure is returned as an error")
+			require.Len(t, inner.Requests(), 1)
 		})
 	}
 }
 
 func TestThinkingReplayModel_DoesNotRetryOnceStreaming(t *testing.T) {
 	t.Parallel()
-	calls := 0
-	inner := &fakeLanguageModel{}
-	inner.stream = func(yield func(fantasy.StreamPart) bool) {
-		calls++
-		_ = yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeTextStart, ID: "t"}) &&
-			yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeError, Error: signatureError()})
-	}
-	last := lastPartType(t, newThinkingReplayModel(inner), fantasy.Call{Prompt: replayPrompt()})
-	require.Equal(t, fantasy.StreamPartTypeError, last.Type)
-	require.Equal(t, 1, calls)
+	inner := &fantasytest.Fake{Turns: []fantasytest.Turn{{
+		Events: []fantasy.Event{{Kind: fantasy.EventTextDelta, Delta: "t"}},
+		Err:    signatureError(),
+	}}}
+	last := lastEvent(t, newThinkingReplayModel(inner), &fantasy.Request{Messages: replayMessages()})
+	require.Equal(t, fantasy.EventKind(0), last.Kind, "the failure is returned as an error")
+	require.Len(t, inner.Requests(), 1)
 }
 
 func TestThinkingReplayModel_NilModel(t *testing.T) {
@@ -249,14 +244,12 @@ func TestThinkingReplayModel_NilModel(t *testing.T) {
 func TestStoreReasoningMetadata_AnthropicBlocks(t *testing.T) {
 	t.Parallel()
 	msg := &message.Message{Role: message.Assistant}
-	for _, meta := range []*anthropic.ReasoningOptionMetadata{
-		{Signature: "sig"},
-		{RedactedData: "opaque"},
+	for _, reasoning := range []fantasy.Reasoning{
+		{Signature: []byte("sig"), Producer: "messages:claude"},
+		{Encrypted: []byte("opaque"), Producer: "messages:claude"},
 	} {
 		msg.AppendReasoningContent("")
-		storeReasoningMetadata(msg, fantasy.ReasoningContent{
-			ProviderMetadata: fantasy.ProviderMetadata{anthropic.Name: meta},
-		})
+		storeReasoningMetadata(msg, reasoning)
 		msg.FinishThinking()
 	}
 

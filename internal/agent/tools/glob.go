@@ -14,7 +14,8 @@ import (
 	"strings"
 	"text/template"
 
-	"charm.land/fantasy"
+	"charm.land/fantasy/v2"
+	fantasyagent "charm.land/fantasy/v2/agent"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/filepathext"
 	"github.com/charmbracelet/crush/internal/fsext"
@@ -51,14 +52,14 @@ type GlobResponseMetadata struct {
 	Truncated     bool `json:"truncated"`
 }
 
-func NewGlobTool(permissions permission.Service, workingDir string, cfg config.ToolGlob) fantasy.AgentTool {
+func NewGlobTool(permissions permission.Service, workingDir string, cfg config.ToolGlob) fantasyagent.Tool {
 	root := fsext.NewRoot(workingDir)
-	return fantasy.NewAgentTool(
+	return NewTool(
 		GlobToolName,
 		globDescription(),
-		func(ctx context.Context, params GlobParams, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
+		func(ctx context.Context, params GlobParams, call fantasy.ToolCall) (fantasyagent.Result, error) {
 			if params.Pattern == "" {
-				return fantasy.NewTextErrorResponse("pattern is required"), nil
+				return ErrorResult("pattern is required")
 			}
 
 			searchPath := filepathext.SmartJoin(workingDir, cmp.Or(params.Path, workingDir))
@@ -76,10 +77,10 @@ func NewGlobTool(permissions permission.Service, workingDir string, cfg config.T
 					Params:      params,
 				})
 				if err != nil {
-					return fantasy.ToolResponse{}, err
+					return fantasyagent.Result{}, err
 				}
 				if !granted {
-					return NewPermissionDeniedResponse(), nil
+					return NewPermissionDeniedResponse()
 				}
 			}
 
@@ -91,7 +92,7 @@ func NewGlobTool(permissions permission.Service, workingDir string, cfg config.T
 
 			files, truncated, err := globFiles(searchCtx, walkPattern, realRoot, 100)
 			if err != nil {
-				return fantasy.NewTextErrorResponse(fmt.Sprintf("error finding files: %v", err)), nil
+				return ErrorResult(fmt.Sprintf("error finding files: %v", err))
 			}
 			walked := fsext.Root{Lexical: walkRoot, Physical: realRoot}
 			for i, file := range files {
@@ -109,8 +110,8 @@ func NewGlobTool(permissions permission.Service, workingDir string, cfg config.T
 				}
 			}
 
-			return fantasy.WithResponseMetadata(
-				fantasy.NewTextResponse(output),
+			return WithMetadata(
+				TextResult(output),
 				GlobResponseMetadata{
 					NumberOfFiles: len(files),
 					Truncated:     truncated,

@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"charm.land/fantasy"
+	fantasyagent "charm.land/fantasy/v2/agent"
 	"github.com/charmbracelet/crush/internal/redact"
 	"github.com/charmbracelet/crush/internal/shell"
 	"github.com/charmbracelet/x/ansi"
@@ -33,14 +33,14 @@ type JobListResponseMetadata struct {
 }
 
 // listJobs lists the background shells started in this session.
-func listJobs(ctx context.Context, jobs BackgroundJobs) (fantasy.ToolResponse, error) {
+func listJobs(ctx context.Context, jobs BackgroundJobs) (fantasyagent.Result, error) {
 	scope, err := jobs.Scope(ctx)
 	if err != nil {
-		return fantasy.NewTextErrorResponse(err.Error()), nil
+		return ErrorResult(err.Error())
 	}
 	shells := shell.GetBackgroundShellManager().Jobs(scope)
 	if len(shells) == 0 {
-		return fantasy.NewTextResponse("No background jobs in this session."), nil
+		return TextResult("No background jobs in this session."), nil
 	}
 
 	now := time.Now()
@@ -51,7 +51,7 @@ func listJobs(ctx context.Context, jobs BackgroundJobs) (fantasy.ToolResponse, e
 		metadata.Jobs = append(metadata.Jobs, entry)
 		fmt.Fprintf(&b, "%s  %s  %s\n", entry.ShellID, jobListStatus(bgShell, entry, now), jobListCommand(ctx, entry))
 	}
-	return fantasy.WithResponseMetadata(fantasy.NewTextResponse(strings.TrimRight(b.String(), "\n")), metadata), nil
+	return WithMetadata(TextResult(strings.TrimRight(b.String(), "\n")), metadata), nil
 }
 
 func jobListEntry(bgShell *shell.BackgroundShell) JobListEntry {

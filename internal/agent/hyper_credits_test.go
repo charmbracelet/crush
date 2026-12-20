@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"charm.land/fantasy"
+	"charm.land/fantasy/v2"
 	"github.com/stretchr/testify/require"
 )
 
@@ -53,28 +53,43 @@ func (r *creditsRecorder) apiKeys() []string {
 
 func newTestHyperCreditsModel(rec *creditsRecorder, apiKey func() string) *hyperCreditsModel {
 	return &hyperCreditsModel{
-		LanguageModel: &fakeLanguageModel{},
-		apiKey:        apiKey,
-		fetch:         rec.fetch,
+		next:   &fakeModel{},
+		apiKey: apiKey,
+		fetch:  rec.fetch,
 	}
+}
+
+// consumeStream drains a stream, returning how many events it yielded.
+func consumeStream(seq func(func(fantasy.Event, error) bool)) int {
+	parts := 0
+	seq(func(fantasy.Event, error) bool {
+		parts++
+		return true
+	})
+	return parts
 }
 
 func TestNewHyperCreditsModel_NoModelOrResolver(t *testing.T) {
 	t.Parallel()
 
-	inner := &fakeLanguageModel{}
+	inner := &fakeModel{}
 	require.Nil(t, newHyperCreditsModel(nil, func() string { return "key" }))
 	require.Same(t, inner, newHyperCreditsModel(inner, nil))
 }
 
-func TestHyperCreditsModel_GenerateRefreshesBalance(t *testing.T) {
+func TestHyperCreditsModel_StreamRefreshesBalance(t *testing.T) {
 	t.Parallel()
 
 	rec := &creditsRecorder{}
 	m := newTestHyperCreditsModel(rec, func() string { return "test-key" })
 
-	_, err := m.Generate(t.Context(), fantasy.Call{})
-	require.NoError(t, err)
+	consumeStream(func(yield func(fantasy.Event, error) bool) {
+		for ev, err := range m.Stream(t.Context(), &fantasy.Request{}) {
+			if !yield(ev, err) {
+				return
+			}
+		}
+	})
 
 	require.Eventually(t, func() bool { return rec.callCount() == 1 }, 5*time.Second, 5*time.Millisecond)
 	require.Equal(t, []string{"test-key"}, rec.apiKeys())
@@ -85,20 +100,22 @@ func TestHyperCreditsModel_StreamRefreshesOnlyOnceConsumed(t *testing.T) {
 
 	rec := &creditsRecorder{}
 	m := newTestHyperCreditsModel(rec, func() string { return "test-key" })
-	inner := m.LanguageModel.(*fakeLanguageModel)
-	inner.stream = func(yield func(fantasy.StreamPart) bool) {
-		yield(fantasy.StreamPart{})
-		yield(fantasy.StreamPart{})
+	inner := m.next.(*fakeModel)
+	inner.stream = func(yield func(fantasy.Event, error) bool) {
+		yield(fantasy.Event{Kind: fantasy.EventKeepalive}, nil)
+		yield(fantasy.Event{Kind: fantasy.EventKeepalive}, nil)
 	}
 
-	stream, err := m.Stream(t.Context(), fantasy.Call{})
-	require.NoError(t, err)
+	seq := m.Stream(t.Context(), &fantasy.Request{})
 	require.Zero(t, rec.callCount(), "the balance must not be refreshed before the stream is consumed")
 
-	parts := 0
-	for range stream {
-		parts++
-	}
+	parts := consumeStream(func(yield func(fantasy.Event, error) bool) {
+		for ev, err := range seq {
+			if !yield(ev, err) {
+				return
+			}
+		}
+	})
 	require.Equal(t, 2, parts)
 
 	require.Eventually(t, func() bool { return rec.callCount() == 1 }, 5*time.Second, 5*time.Millisecond)
@@ -110,8 +127,13 @@ func TestHyperCreditsModel_SkipsFetchWithoutAPIKey(t *testing.T) {
 	rec := &creditsRecorder{}
 	m := newTestHyperCreditsModel(rec, func() string { return "" })
 
-	_, err := m.Generate(t.Context(), fantasy.Call{})
-	require.NoError(t, err)
+	consumeStream(func(yield func(fantasy.Event, error) bool) {
+		for ev, err := range m.Stream(t.Context(), &fantasy.Request{}) {
+			if !yield(ev, err) {
+				return
+			}
+		}
+	})
 	require.Zero(t, rec.callCount())
 }
 

@@ -5,7 +5,6 @@ import (
 	"testing"
 	"time"
 
-	"charm.land/fantasy"
 	"github.com/charmbracelet/crush/internal/agent"
 	"github.com/charmbracelet/crush/internal/agent/agenttest"
 	"github.com/charmbracelet/crush/internal/db"
@@ -30,7 +29,7 @@ type gatedCoordinator struct {
 	gate    chan struct{}
 }
 
-func (c *gatedCoordinator) RunAccepted(ctx context.Context, accept *agent.AcceptedRun, sessionID, prompt string, attachments ...message.Attachment) (*fantasy.AgentResult, error) {
+func (c *gatedCoordinator) RunAccepted(ctx context.Context, accept *agent.AcceptedRun, sessionID, prompt string, attachments ...message.Attachment) (*agent.RunResult, error) {
 	close(c.entered)
 	<-c.gate
 	return c.Coordinator.RunAccepted(ctx, accept, sessionID, prompt, attachments...)

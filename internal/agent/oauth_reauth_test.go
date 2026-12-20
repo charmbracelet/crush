@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"charm.land/fantasy"
+	"charm.land/fantasy/v2"
 	"github.com/charmbracelet/crush/internal/agent/notify"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/pubsub"
@@ -26,12 +26,12 @@ func TestRejectedOAuthCredentialAsksForSignIn(t *testing.T) {
 
 	parent, err := env.sessions.Create(t.Context(), "parent")
 	require.NoError(t, err)
-	agent := newMockAgent(providerID, 128, func(context.Context, SessionAgentCall) (*fantasy.AgentResult, error) {
-		return nil, &fantasy.ProviderError{StatusCode: http.StatusUnauthorized}
+	agent := newMockAgent(providerID, 128, func(context.Context, SessionAgentCall) (*RunResult, error) {
+		return nil, &fantasy.Error{Status: http.StatusUnauthorized}
 	})
 	agent.model.OAuth = true
 
-	_, err = coord.runSubAgent(t.Context(), subAgentParams{
+	resp, err := coord.runSubAgent(t.Context(), subAgentParams{
 		Agent:          agent,
 		SessionID:      parent.ID,
 		AgentMessageID: "message",
@@ -39,7 +39,10 @@ func TestRejectedOAuthCredentialAsksForSignIn(t *testing.T) {
 		Prompt:         "go",
 		SessionTitle:   "sub",
 	})
-	require.NoError(t, err)
+	// The failure reaches the model as an error tool result; the run still
+	// asks for a new sign-in.
+	require.Error(t, err)
+	require.Contains(t, resultText(resp), "Failed to generate response")
 
 	select {
 	case event := <-events:

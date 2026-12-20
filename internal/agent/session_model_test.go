@@ -7,8 +7,9 @@ import (
 	"sync"
 	"testing"
 
-	"charm.land/fantasy"
-
+	"charm.land/fantasy/v2"
+	fantasyagent "charm.land/fantasy/v2/agent"
+	"charm.land/fantasy/v2/fantasytest"
 	"github.com/charmbracelet/crush/internal/agent/tools"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/message"
@@ -23,7 +24,7 @@ func sessionModelID(t *testing.T, c *coordinator, sessionID string) string {
 }
 
 // buildID identifies a build by the address of its client.
-func buildID(m fantasy.LanguageModel) string { return fmt.Sprintf("%p", m) }
+func buildID(m fantasy.Model) string { return fmt.Sprintf("%p", m) }
 
 func setDefaultLarge(t *testing.T, c *coordinator, sel config.SelectedModel) {
 	t.Helper()
@@ -196,12 +197,11 @@ func TestDispatchDefaultsToParentSessionModel(t *testing.T) {
 	require.NoError(t, err)
 	callCtx := context.WithValue(ctx, tools.SessionIDContextKey, parent.ID)
 	callCtx = context.WithValue(callCtx, tools.MessageIDContextKey, assistant.ID)
-	resp, err := tool.Run(callCtx, fantasy.ToolCall{ID: "c1", Name: AgentDispatchToolName, Input: `{"prompt":"do","label":"pinned"}`})
-	require.NoError(t, err)
-	require.False(t, resp.IsError, resp.Content)
+	resp, err := tool.Run(callCtx, fantasy.ToolCall{ID: "c1", Name: AgentDispatchToolName, Input: []byte(`{"prompt":"do","label":"pinned"}`)})
+	require.NoError(t, err, resultText(resp))
 
 	var meta AgentDispatchResponseMetadata
-	require.NoError(t, json.Unmarshal([]byte(resp.Metadata), &meta))
+	require.NoError(t, json.Unmarshal([]byte(resp.Meta.(string)), &meta))
 	require.Empty(t, meta.Model, "an inherited model is not recorded as an override")
 	entry, ok := c.dispatched.Get(dispatchKey(parent.ID, meta.Label))
 	require.True(t, ok)
@@ -210,7 +210,7 @@ func TestDispatchDefaultsToParentSessionModel(t *testing.T) {
 	// The subagent runs on the pin, so its bash trailer names it.
 	bash := bashToolOf(t, entry.agent)
 	require.NotNil(t, bash)
-	require.Contains(t, bash.Info().Description, "Assisted-by: Crush:other-model")
+	require.Contains(t, bash.Description, "Assisted-by: Crush:other-model")
 
 	// An explicit override outranks both the pin and the global default.
 	assistant, err = env.messages.Create(ctx, parent.ID, message.CreateMessageParams{
@@ -220,17 +220,16 @@ func TestDispatchDefaultsToParentSessionModel(t *testing.T) {
 	require.NoError(t, err)
 	callCtx = context.WithValue(ctx, tools.SessionIDContextKey, parent.ID)
 	callCtx = context.WithValue(callCtx, tools.MessageIDContextKey, assistant.ID)
-	resp, err = tool.Run(callCtx, fantasy.ToolCall{ID: "c2", Name: AgentDispatchToolName, Input: `{"prompt":"do","label":"overridden","model":"mock-model","provider":"mock"}`})
-	require.NoError(t, err)
-	require.False(t, resp.IsError, resp.Content)
+	resp, err = tool.Run(callCtx, fantasy.ToolCall{ID: "c2", Name: AgentDispatchToolName, Input: []byte(`{"prompt":"do","label":"overridden","model":"mock-model","provider":"mock"}`)})
+	require.NoError(t, err, resultText(resp))
 	meta = AgentDispatchResponseMetadata{}
-	require.NoError(t, json.Unmarshal([]byte(resp.Metadata), &meta))
+	require.NoError(t, json.Unmarshal([]byte(resp.Meta.(string)), &meta))
 	entry, ok = c.dispatched.Get(dispatchKey(parent.ID, meta.Label))
 	require.True(t, ok)
 	t.Cleanup(func() { entry.stop("test done") })
 	bash = bashToolOf(t, entry.agent)
 	require.NotNil(t, bash)
-	require.Contains(t, bash.Info().Description, "Assisted-by: Crush:mock-model")
+	require.Contains(t, bash.Description, "Assisted-by: Crush:mock-model")
 }
 
 func TestBashTrailerFollowsPinnedSessionModel(t *testing.T) {
@@ -289,9 +288,9 @@ func sessionBashDescription(t *testing.T, c *coordinator, ctx context.Context, s
 	agentCfg := c.cfg.Config().Agents[config.AgentCoder]
 	built, err := c.buildTools(ctx, agentCfg, false, model)
 	require.NoError(t, err)
-	for _, tl := range built {
-		if tl.Info().Name == tools.BashToolName {
-			return tl.Info().Description
+	for i := range built {
+		if built[i].Name == tools.BashToolName {
+			return built[i].Description
 		}
 	}
 	t.Fatal("bash tool not built")
@@ -306,7 +305,7 @@ func TestTaskAgentToolsUseSubAgentModel(t *testing.T) {
 	require.NoError(t, err)
 	bash := bashToolOf(t, agents[accessWrite])
 	require.NotNil(t, bash)
-	require.Contains(t, bash.Info().Description, "Assisted-by: Crush:mock-reasoner")
+	require.Contains(t, bash.Description, "Assisted-by: Crush:mock-reasoner")
 }
 
 // A run publishes its call model, which crush_info reads per call.
@@ -316,17 +315,17 @@ func TestRunPublishesCallModelToToolContext(t *testing.T) {
 
 	var mu sync.Mutex
 	var seen config.SelectedModel
-	probe := fantasy.NewAgentTool("probe", "Record the run model.", func(ctx context.Context, _ struct{}, _ fantasy.ToolCall) (fantasy.ToolResponse, error) {
+	probe := fantasyagent.NewTool("probe", "Record the run model.", func(ctx context.Context, _ struct{}) (string, error) {
 		mu.Lock()
 		defer mu.Unlock()
 		seen = tools.GetRunModelFromContext(ctx)
-		return fantasy.NewTextResponse("ok"), nil
+		return "ok", nil
 	})
 
 	// The agent's static models carry no selection, so only the call's
 	// model can satisfy the assertion below.
-	large := &probeToolModel{text: "done"}
-	agent := testSessionAgent(env, large, &finishStreamModel{text: "title"}, "system", probe)
+	large := &fantasytest.Fake{Turns: []fantasytest.Turn{toolCallTurn("probe", "{}"), textTurn("done")}}
+	agent := testSessionAgent(env, large, textModel("title"), "system", probe)
 
 	sess, err := env.sessions.Create(t.Context(), "session")
 	require.NoError(t, err)
@@ -345,43 +344,15 @@ func TestRunPublishesCallModelToToolContext(t *testing.T) {
 	require.Equal(t, config.SelectedModel{Provider: "other", Model: "other-model"}, seen)
 }
 
-// probeToolModel calls the probe tool once, then finishes.
-type probeToolModel struct {
-	finishStreamModel
-	called bool
-}
-
-func (m *probeToolModel) Stream(ctx context.Context, call fantasy.Call) (fantasy.StreamResponse, error) {
-	if m.called {
-		return m.finishStreamModel.Stream(ctx, call)
-	}
-	m.called = true
-	return func(yield func(fantasy.StreamPart) bool) {
-		if !yield(fantasy.StreamPart{
-			Type:          fantasy.StreamPartTypeToolCall,
-			ID:            "call-1",
-			ToolCallName:  "probe",
-			ToolCallInput: "{}",
-		}) {
-			return
-		}
-		yield(fantasy.StreamPart{
-			Type:         fantasy.StreamPartTypeFinish,
-			FinishReason: fantasy.FinishReasonToolCalls,
-			Usage:        fantasy.Usage{InputTokens: 100, OutputTokens: 10},
-		})
-	}, nil
-}
-
 // bashToolOf returns an agent's bash tool, whose description carries the
 // attribution trailer.
-func bashToolOf(t *testing.T, a SessionAgent) fantasy.AgentTool {
+func bashToolOf(t *testing.T, a SessionAgent) *fantasyagent.Tool {
 	t.Helper()
 	sa, ok := a.(*sessionAgent)
 	require.True(t, ok, "agent is %T", a)
 	for _, tl := range sa.tools.Copy() {
-		if tl.Info().Name == tools.BashToolName {
-			return tl
+		if tl.Name == tools.BashToolName {
+			return &tl
 		}
 	}
 	return nil

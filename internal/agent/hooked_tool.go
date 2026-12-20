@@ -6,73 +6,59 @@ import (
 	"fmt"
 	"strings"
 
-	"charm.land/fantasy"
+	"charm.land/fantasy/v2"
+	fantasyagent "charm.land/fantasy/v2/agent"
 	"github.com/charmbracelet/crush/internal/agent/tools"
 	"github.com/charmbracelet/crush/internal/hooks"
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/tidwall/sjson"
 )
 
-// hookedTool wraps a fantasy.AgentTool to run PreToolUse hooks before the
-// inner tool and PostToolUse or PostToolUseFailure hooks after it.
-type hookedTool struct {
-	inner  fantasy.AgentTool
-	runner *hooks.Runner
-}
-
-func newHookedTool(inner fantasy.AgentTool, runner *hooks.Runner) *hookedTool {
-	return &hookedTool{inner: inner, runner: runner}
-}
-
-// wrapToolsWithHooks returns a tool slice with each entry wrapped in a
-// hookedTool. Returns the original slice unchanged when runner is nil.
-// Subagent tools are wrapped too: a guard hook is a policy about the tool,
-// not about which agent calls it.
-func wrapToolsWithHooks(tools []fantasy.AgentTool, runner *hooks.Runner) []fantasy.AgentTool {
+// wrapToolsWithHooks returns a tool slice with each entry wrapped so
+// PreToolUse hooks run before the inner tool and PostToolUse or
+// PostToolUseFailure hooks after it. Returns the original slice unchanged when
+// runner is nil. Subagent tools are wrapped too: a guard hook is a policy
+// about the tool, not about which agent calls it.
+func wrapToolsWithHooks(tools []fantasyagent.Tool, runner *hooks.Runner) []fantasyagent.Tool {
 	if runner == nil {
 		return tools
 	}
-	out := make([]fantasy.AgentTool, len(tools))
+	out := make([]fantasyagent.Tool, len(tools))
 	for i, tool := range tools {
-		out[i] = newHookedTool(tool, runner)
+		out[i] = tool.With(func(next fantasyagent.RunFunc) fantasyagent.RunFunc {
+			return func(ctx context.Context, call fantasy.ToolCall) (fantasyagent.Result, error) {
+				return runHooked(ctx, next, call, runner)
+			}
+		})
 	}
 	return out
 }
 
-func (h *hookedTool) Info() fantasy.ToolInfo {
-	return h.inner.Info()
-}
-
-func (h *hookedTool) ProviderOptions() fantasy.ProviderOptions {
-	return h.inner.ProviderOptions()
-}
-
-func (h *hookedTool) SetProviderOptions(opts fantasy.ProviderOptions) {
-	h.inner.SetProviderOptions(opts)
-}
-
-func (h *hookedTool) Run(ctx context.Context, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
+// runHooked runs one tool call bracketed by the lifecycle hooks.
+func runHooked(ctx context.Context, inner fantasyagent.RunFunc, call fantasy.ToolCall, runner *hooks.Runner) (fantasyagent.Result, error) {
 	ev := hooks.Event{
 		Name:      hooks.EventPreToolUse,
 		SessionID: tools.GetSessionFromContext(ctx),
-		Tool:      &hooks.ToolCall{ID: call.ID, Name: call.Name, Input: call.Input},
+		Tool:      &hooks.ToolCall{ID: call.ID, Name: call.Name, Input: string(call.Input)},
 	}
 
-	pre := h.runner.Run(ctx, ev)
+	pre := runner.Run(ctx, ev)
 	if pre.Blocked() {
 		reason := fmt.Sprintf("Tool call blocked by hook. Reason: %s", pre.Reason)
 		if pre.Halt {
 			reason = fmt.Sprintf("Turn halted by hook. Reason: %s", pre.Reason)
 		}
-		resp := fantasy.NewTextErrorResponse(reason)
-		// Halt ends the whole turn; a plain deny only blocks this tool
-		// call so the model can see the error and try something else.
-		resp.StopTurn = pre.Halt
-		resp.Metadata = mergeHookMetadata("", pre)
-		return resp, nil
+		res := fantasyagent.Text(reason)
+		res = withHookMetadata(res, "", pre)
+		// Halt ends the whole turn; a plain deny only blocks this tool call
+		// so the model can see the error and try something else.
+		if pre.Halt {
+			return res, fmt.Errorf("%w: %s", fantasyagent.ErrHalt, reason)
+		}
+		return res, fmt.Errorf("%s", reason)
 	}
 	if pre.UpdatedInput != "" {
-		call.Input = pre.UpdatedInput
+		call.Input = []byte(pre.UpdatedInput)
 		ev.Tool.Input = pre.UpdatedInput
 	}
 	// An explicit allow from a hook pre-approves the permission prompt for
@@ -81,45 +67,93 @@ func (h *hookedTool) Run(ctx context.Context, call fantasy.ToolCall) (fantasy.To
 		ctx = permission.WithHookApproval(ctx, call.ID)
 	}
 
-	resp, err := h.inner.Run(ctx, call)
+	res, err := inner(ctx, call)
 
-	ev = postToolEvent(ev, resp, err)
-	post := h.runner.Run(ctx, ev)
+	text := resultText(res)
+	ev = postToolEvent(ev, text, err)
+	post := runner.Run(ctx, ev)
 	if post.UpdatedOutput != "" && ev.Name == hooks.EventPostToolUse {
-		resp.Content = post.UpdatedOutput
+		res.Parts = replaceResultText(res.Parts, post.UpdatedOutput)
 	}
-	resp.StopTurn = resp.StopTurn || post.Halt
-	resp.Metadata = mergeHookMetadata(resp.Metadata, pre, post)
-	if err != nil {
-		// A Go error aborts the run, so there is no result to carry
-		// feedback to the model.
-		return resp, err
+	if post.Halt {
+		res.Halt = true
 	}
+	res = withHookMetadata(res, resultMeta(res), pre, post)
 
 	// A post hook that blocks cannot undo the call, so its reason is
-	// handed to the model as feedback instead, as in Claude Code.
+	// handed to the model as feedback instead, as in Claude Code. This
+	// also applies when the tool failed: its error result still reaches
+	// the model, so the hook's context does too.
 	feedback := []string{pre.Context, post.Context}
 	if post.Blocked() && post.Reason != "" {
 		feedback = append(feedback, "Hook feedback: "+post.Reason)
 	}
-	resp.Content = joinNonEmpty(resp.Content, feedback...)
-	return resp, nil
+	if text := joinNonEmpty(resultText(res), feedback...); text != resultText(res) {
+		res.Parts = replaceResultText(res.Parts, text)
+	}
+	return res, err
 }
 
 // postToolEvent turns the PreToolUse event into the one describing how
-// the call ended. A Go error and an error response both count as a
-// failure, as in Claude Code, so PostToolUse only ever sees output the
-// model will treat as a success.
-func postToolEvent(ev hooks.Event, resp fantasy.ToolResponse, err error) hooks.Event {
+// the call ended. A Go error and an error result both count as a failure, as
+// in Claude Code, so PostToolUse only ever sees output the model will treat
+// as a success.
+func postToolEvent(ev hooks.Event, text string, err error) hooks.Event {
 	switch {
 	case err != nil:
 		ev.Name, ev.Error = hooks.EventPostToolUseFailure, err.Error()
-	case resp.IsError:
-		ev.Name, ev.Error = hooks.EventPostToolUseFailure, resp.Content
+	case toolResultIsError(text, err):
+		ev.Name, ev.Error = hooks.EventPostToolUseFailure, text
 	default:
-		ev.Name, ev.ToolResponse = hooks.EventPostToolUse, new(resp.Content)
+		ev.Name, ev.ToolResponse = hooks.EventPostToolUse, new(text)
 	}
 	return ev
+}
+
+// toolResultIsError reports whether a result text marks an error result.
+func toolResultIsError(text string, err error) bool {
+	return err != nil && strings.TrimSpace(text) != ""
+}
+
+// replaceResultText replaces every text part with one holding text, keeping
+// the other parts.
+func replaceResultText(parts []fantasy.Part, text string) []fantasy.Part {
+	out := make([]fantasy.Part, 0, len(parts))
+	for _, p := range parts {
+		if p.Kind != fantasy.PartText {
+			out = append(out, p)
+		}
+	}
+	if text != "" {
+		out = append(out, fantasy.TextPart(text))
+	}
+	return out
+}
+
+// resultText joins the text parts of a result.
+func resultText(res fantasyagent.Result) string {
+	var b strings.Builder
+	for _, p := range res.Parts {
+		if p.Kind == fantasy.PartText {
+			b.WriteString(p.Text)
+		}
+	}
+	return b.String()
+}
+
+// resultMeta returns a result's metadata string.
+func resultMeta(res fantasyagent.Result) string {
+	if s, ok := res.Meta.(string); ok {
+		return s
+	}
+	return ""
+}
+
+// withHookMetadata injects the combined hook metadata for the given
+// results into existing tool metadata under the "hook" key.
+func withHookMetadata(res fantasyagent.Result, existing string, results ...hooks.AggregateResult) fantasyagent.Result {
+	res.Meta = mergeHookMetadata(existing, results...)
+	return res
 }
 
 // joinNonEmpty appends the non-empty parts to content, one per line.

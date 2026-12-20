@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"charm.land/fantasy"
 	"github.com/charmbracelet/crush/internal/agent"
 	"github.com/charmbracelet/crush/internal/app"
 	"github.com/charmbracelet/crush/internal/compaction"
@@ -148,11 +147,11 @@ func newRecordingCoordinator() *recordingCoordinator {
 	return &recordingCoordinator{runs: make(chan [2]string, 8), channels: make(chan string, 8)}
 }
 
-func (c *recordingCoordinator) Run(context.Context, string, string, ...message.Attachment) (*fantasy.AgentResult, error) {
+func (c *recordingCoordinator) Run(context.Context, string, string, ...message.Attachment) (*agent.RunResult, error) {
 	return nil, nil
 }
 
-func (c *recordingCoordinator) RunAccepted(ctx context.Context, _ *agent.AcceptedRun, sessionID, prompt string, _ ...message.Attachment) (*fantasy.AgentResult, error) {
+func (c *recordingCoordinator) RunAccepted(ctx context.Context, _ *agent.AcceptedRun, sessionID, prompt string, _ ...message.Attachment) (*agent.RunResult, error) {
 	c.channels <- agent.ChannelFromContext(ctx)
 	c.runs <- [2]string{sessionID, prompt}
 	return nil, nil

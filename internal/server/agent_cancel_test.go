@@ -13,7 +13,6 @@ import (
 
 	"github.com/charmbracelet/crush/internal/config"
 
-	"charm.land/fantasy"
 	"github.com/charmbracelet/crush/internal/agent"
 	"github.com/charmbracelet/crush/internal/app"
 	"github.com/charmbracelet/crush/internal/backend"
@@ -53,7 +52,7 @@ func newRunCoordinator(returnFn func(ctx context.Context) error) *runCoordinator
 	}
 }
 
-func (s *runCoordinator) Run(ctx context.Context, sessionID, prompt string, attachments ...message.Attachment) (*fantasy.AgentResult, error) {
+func (s *runCoordinator) Run(ctx context.Context, sessionID, prompt string, attachments ...message.Attachment) (*agent.RunResult, error) {
 	s.mu.Lock()
 	s.gotCtx = ctx
 	s.mu.Unlock()
@@ -67,7 +66,7 @@ func (s *runCoordinator) Run(ctx context.Context, sessionID, prompt string, atta
 	return nil, s.returnFn(ctx)
 }
 
-func (s *runCoordinator) RunAccepted(ctx context.Context, accept *agent.AcceptedRun, sessionID, prompt string, attachments ...message.Attachment) (*fantasy.AgentResult, error) {
+func (s *runCoordinator) RunAccepted(ctx context.Context, accept *agent.AcceptedRun, sessionID, prompt string, attachments ...message.Attachment) (*agent.RunResult, error) {
 	return s.Run(ctx, sessionID, prompt, attachments...)
 }
 

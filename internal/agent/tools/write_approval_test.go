@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"testing"
 
-	"charm.land/fantasy"
 	"github.com/charmbracelet/crush/internal/fsext"
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/permission/testutil"
@@ -29,21 +28,21 @@ func TestWritesRefuseFileChangedWhilePrompting(t *testing.T) {
 
 	for name, tt := range map[string]struct {
 		existing string
-		run      func(t *testing.T, perms permission.Service, dir string) fantasy.ToolResponse
+		run      func(t *testing.T, perms permission.Service, dir string) testResponse
 	}{
-		"edit": {"one\n", func(t *testing.T, perms permission.Service, dir string) fantasy.ToolResponse {
+		"edit": {"one\n", func(t *testing.T, perms permission.Service, dir string) testResponse {
 			tool := NewEditTool(nil, perms, &mockHistoryService{}, mockFileTrackerService{}, dir)
 			return runToolForTest(t, tool, EditToolName, EditParams{FilePath: "f.txt", OldString: "one", NewString: "two"})
 		}},
-		"edit creates": {"", func(t *testing.T, perms permission.Service, dir string) fantasy.ToolResponse {
+		"edit creates": {"", func(t *testing.T, perms permission.Service, dir string) testResponse {
 			tool := NewEditTool(nil, perms, &mockHistoryService{}, mockFileTrackerService{}, dir)
 			return runToolForTest(t, tool, EditToolName, EditParams{FilePath: "f.txt", NewString: "two"})
 		}},
-		"write": {"one\n", func(t *testing.T, perms permission.Service, dir string) fantasy.ToolResponse {
+		"write": {"one\n", func(t *testing.T, perms permission.Service, dir string) testResponse {
 			tool := NewWriteTool(nil, perms, &mockHistoryService{}, mockFileTrackerService{}, dir)
 			return runToolForTest(t, tool, WriteToolName, WriteParams{FilePath: "f.txt", Content: "two"})
 		}},
-		"write creates": {"", func(t *testing.T, perms permission.Service, dir string) fantasy.ToolResponse {
+		"write creates": {"", func(t *testing.T, perms permission.Service, dir string) testResponse {
 			tool := NewWriteTool(nil, perms, &mockHistoryService{}, mockFileTrackerService{}, dir)
 			return runToolForTest(t, tool, WriteToolName, WriteParams{FilePath: "f.txt", Content: "two"})
 		}},
@@ -76,11 +75,11 @@ func TestWriteSessionGrantCoversOnlyTheApprovedOutsideFile(t *testing.T) {
 	write := NewWriteTool(nil, svc, &mockHistoryService{}, tracker, workingDir)
 	edit := NewEditTool(nil, svc, &mockHistoryService{}, tracker, workingDir)
 
-	for name, run := range map[string]func(file, from, to string, grant bool) (bool, fantasy.ToolResponse){
-		"write": func(file, _, to string, grant bool) (bool, fantasy.ToolResponse) {
+	for name, run := range map[string]func(file, from, to string, grant bool) (bool, testResponse){
+		"write": func(file, _, to string, grant bool) (bool, testResponse) {
 			return runWithPrompt(t, svc, write, WriteToolName, WriteParams{FilePath: "link-" + file, Content: to}, grant)
 		},
-		"edit": func(file, from, to string, grant bool) (bool, fantasy.ToolResponse) {
+		"edit": func(file, from, to string, grant bool) (bool, testResponse) {
 			return runWithPrompt(t, svc, edit, EditToolName, EditParams{FilePath: "link-" + file, OldString: from, NewString: to}, grant)
 		},
 	} {

@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"charm.land/fantasy"
+	fantasyagent "charm.land/fantasy/v2/agent"
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/charmbracelet/crush/internal/shell"
@@ -70,23 +70,13 @@ func resetTerminalManager(t *testing.T) {
 	})
 }
 
-func runTerminalTool(t *testing.T, tool fantasy.AgentTool, params TerminalParams) fantasy.ToolResponse {
+func runTerminalTool(t *testing.T, tool fantasyagent.Tool, params TerminalParams) testResponse {
 	t.Helper()
-
-	input, err := json.Marshal(params)
-	require.NoError(t, err)
-
 	ctx := context.WithValue(context.Background(), SessionIDContextKey, "test-session")
-	resp, err := tool.Run(ctx, fantasy.ToolCall{
-		ID:    "test-call",
-		Name:  TerminalToolName,
-		Input: string(input),
-	})
-	require.NoError(t, err)
-	return resp
+	return asTestResponse(tool.Run(ctx, newToolCall("test-call", TerminalToolName, params)))
 }
 
-func newTerminalToolForTest(t *testing.T) (fantasy.AgentTool, *fakeTerminalService) {
+func newTerminalToolForTest(t *testing.T) (fantasyagent.Tool, *fakeTerminalService) {
 	t.Helper()
 
 	workingDir := t.TempDir()
@@ -110,7 +100,7 @@ func agentDriven() *bool {
 
 // awaitScreen reads the terminal until want is on its screen, whatever space
 // stands between the words.
-func awaitScreen(t *testing.T, tool fantasy.AgentTool, sessionID, want string) {
+func awaitScreen(t *testing.T, tool fantasyagent.Tool, sessionID, want string) {
 	t.Helper()
 	require.Eventually(t, func() bool {
 		read := runTerminalTool(t, tool, TerminalParams{Action: "read", SessionID: sessionID})
@@ -195,19 +185,14 @@ func TestTerminalStartUnblocksWhenUserClosesTerminal(t *testing.T) {
 	tool, _ := newTerminalToolForTest(t)
 
 	type result struct {
-		resp fantasy.ToolResponse
-		err  error
+		res fantasyagent.Result
+		err error
 	}
 	done := make(chan result, 1)
 	go func() {
-		input, _ := json.Marshal(TerminalParams{Action: "start", Command: "sleep 60"})
 		ctx := context.WithValue(context.Background(), SessionIDContextKey, "test-session")
-		resp, err := tool.Run(ctx, fantasy.ToolCall{
-			ID:    "test-call",
-			Name:  TerminalToolName,
-			Input: string(input),
-		})
-		done <- result{resp, err}
+		res, err := tool.Run(ctx, newToolCall("test-call", TerminalToolName, TerminalParams{Action: "start", Command: "sleep 60"}))
+		done <- result{res, err}
 	}()
 
 	// Wait for the session to register, then end it the way the UI does
@@ -228,9 +213,9 @@ func TestTerminalStartUnblocksWhenUserClosesTerminal(t *testing.T) {
 
 	select {
 	case r := <-done:
-		require.NoError(t, r.err)
-		require.False(t, r.resp.IsError)
-		require.Contains(t, r.resp.Content, "finished")
+		resp := asTestResponse(r.res, r.err)
+		require.False(t, resp.IsError)
+		require.Contains(t, resp.Content, "finished")
 	case <-time.After(15 * time.Second):
 		t.Fatal("a waiting start did not unblock when the session was killed")
 	}
@@ -1057,7 +1042,7 @@ func TestTerminalToolRemoteWithoutClient(t *testing.T) {
 }
 
 // startAgentDriven starts a session the agent drives and returns it.
-func startAgentDriven(t *testing.T, tool fantasy.AgentTool, command string) *shell.InteractiveSession {
+func startAgentDriven(t *testing.T, tool fantasyagent.Tool, command string) *shell.InteractiveSession {
 	t.Helper()
 	resp := runTerminalTool(t, tool, TerminalParams{Action: "start", Command: command, Wait: agentDriven()})
 	require.False(t, resp.IsError, resp.Content)
@@ -1072,21 +1057,21 @@ func startAgentDriven(t *testing.T, tool fantasy.AgentTool, command string) *she
 
 // runTerminalToolAsync runs the tool in the background, for calls that
 // block until the user acts.
-func runTerminalToolAsync(t *testing.T, tool fantasy.AgentTool, params TerminalParams) <-chan fantasy.ToolResponse {
+func runTerminalToolAsync(t *testing.T, tool fantasyagent.Tool, params TerminalParams) <-chan testResponse {
 	t.Helper()
-	done := make(chan fantasy.ToolResponse, 1)
+	done := make(chan testResponse, 1)
 	go func() { done <- runTerminalTool(t, tool, params) }()
 	return done
 }
 
-func awaitResponse(t *testing.T, done <-chan fantasy.ToolResponse) fantasy.ToolResponse {
+func awaitResponse(t *testing.T, done <-chan testResponse) testResponse {
 	t.Helper()
 	select {
 	case resp := <-done:
 		return resp
 	case <-time.After(10 * time.Second):
 		t.Fatal("the call did not return")
-		return fantasy.ToolResponse{}
+		return testResponse{}
 	}
 }
 

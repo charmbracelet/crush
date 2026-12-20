@@ -12,7 +12,8 @@ import (
 	"text/template"
 	"time"
 
-	"charm.land/fantasy"
+	"charm.land/fantasy/v2"
+	fantasyagent "charm.land/fantasy/v2/agent"
 )
 
 type SourcegraphParams struct {
@@ -47,16 +48,16 @@ func sourcegraphDescription() string {
 	})
 }
 
-func NewSourcegraphTool(client *http.Client) fantasy.AgentTool {
+func NewSourcegraphTool(client *http.Client) fantasyagent.Tool {
 	if client == nil {
 		client = DefaultHTTPClient(30 * time.Second)
 	}
-	return fantasy.NewParallelAgentTool(
+	return NewParallelTool(
 		SourcegraphToolName,
 		sourcegraphDescription(),
-		func(ctx context.Context, params SourcegraphParams, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
+		func(ctx context.Context, params SourcegraphParams, call fantasy.ToolCall) (fantasyagent.Result, error) {
 			if params.Query == "" {
-				return fantasy.NewTextErrorResponse("Query parameter is required"), nil
+				return ErrorResult("Query parameter is required")
 			}
 
 			if params.Count <= 0 {
@@ -95,7 +96,7 @@ func NewSourcegraphTool(client *http.Client) fantasy.AgentTool {
 
 			graphqlQueryBytes, err := json.Marshal(request)
 			if err != nil {
-				return fantasy.ToolResponse{}, fmt.Errorf("failed to marshal GraphQL request: %w", err)
+				return fantasyagent.Result{}, fmt.Errorf("failed to marshal GraphQL request: %w", err)
 			}
 			graphqlQuery := string(graphqlQueryBytes)
 
@@ -106,7 +107,7 @@ func NewSourcegraphTool(client *http.Client) fantasy.AgentTool {
 				bytes.NewBuffer([]byte(graphqlQuery)),
 			)
 			if err != nil {
-				return fantasy.NewTextErrorResponse("Failed to create request: " + err.Error()), nil
+				return ErrorResult("Failed to create request: " + err.Error())
 			}
 
 			req.Header.Set("Content-Type", "application/json")
@@ -114,34 +115,34 @@ func NewSourcegraphTool(client *http.Client) fantasy.AgentTool {
 
 			resp, err := client.Do(req)
 			if err != nil {
-				return fantasy.NewTextErrorResponse("Failed to fetch URL: " + err.Error()), nil
+				return ErrorResult("Failed to fetch URL: " + err.Error())
 			}
 			defer resp.Body.Close()
 
 			if resp.StatusCode != http.StatusOK {
 				body, _ := io.ReadAll(resp.Body)
 				if len(body) > 0 {
-					return fantasy.NewTextErrorResponse(fmt.Sprintf("Request failed with status code: %d, response: %s", resp.StatusCode, string(body))), nil
+					return ErrorResult(fmt.Sprintf("Request failed with status code: %d, response: %s", resp.StatusCode, string(body)))
 				}
 
-				return fantasy.NewTextErrorResponse(fmt.Sprintf("Request failed with status code: %d", resp.StatusCode)), nil
+				return ErrorResult(fmt.Sprintf("Request failed with status code: %d", resp.StatusCode))
 			}
 			body, err := io.ReadAll(resp.Body)
 			if err != nil {
-				return fantasy.NewTextErrorResponse("Failed to read response body: " + err.Error()), nil
+				return ErrorResult("Failed to read response body: " + err.Error())
 			}
 
 			var result map[string]any
 			if err = json.Unmarshal(body, &result); err != nil {
-				return fantasy.NewTextErrorResponse("Failed to parse Sourcegraph response: " + err.Error()), nil
+				return ErrorResult("Failed to parse Sourcegraph response: " + err.Error())
 			}
 
 			formattedResults, err := formatSourcegraphResults(result, params.ContextWindow, params.Count)
 			if err != nil {
-				return fantasy.NewTextErrorResponse("Failed to format results: " + err.Error()), nil
+				return ErrorResult("Failed to format results: " + err.Error())
 			}
 
-			return fantasy.NewTextResponse(formattedResults), nil
+			return TextResult(formattedResults), nil
 		},
 	)
 }

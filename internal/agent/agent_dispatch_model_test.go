@@ -12,7 +12,8 @@ import (
 	"time"
 
 	"charm.land/catwalk/v3/pkg/catwalk"
-	"charm.land/fantasy"
+	"charm.land/fantasy/v2"
+	fantasyagent "charm.land/fantasy/v2/agent"
 
 	"github.com/charmbracelet/crush/internal/agent/tools"
 	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
@@ -360,31 +361,29 @@ func TestDispatchToolRunsOverrideModel(t *testing.T) {
 		require.NoError(t, err)
 		callCtx := context.WithValue(ctx, tools.SessionIDContextKey, parent.ID)
 		callCtx = context.WithValue(callCtx, tools.MessageIDContextKey, assistant.ID)
-		return callCtx, fantasy.ToolCall{ID: id, Name: AgentDispatchToolName, Input: input}
+		return callCtx, fantasy.ToolCall{ID: id, Name: AgentDispatchToolName, Input: []byte(input)}
 	}
 
 	// A refused override leaves the label free for a retry.
 	callCtx, call := newCall("c1", `{"prompt":"do","label":"ov","provider":"other"}`)
 	resp, err := tool.Run(callCtx, call)
-	require.NoError(t, err)
-	require.True(t, resp.IsError)
-	require.Contains(t, resp.Content, "provider is given without model")
+	require.Error(t, err)
+	require.Contains(t, resultText(resp), "provider is given without model")
 
 	callCtx, call = newCall("c2", `{"prompt":"do","label":"ov","model":"gone-model"}`)
 	resp, err = tool.Run(callCtx, call)
-	require.NoError(t, err)
-	require.True(t, resp.IsError)
-	require.Contains(t, resp.Content, `model "gone-model" is not available from provider "mock"`)
+	require.Error(t, err)
+	require.Contains(t, resultText(resp), `model "gone-model" is not available from provider "mock"`)
 
 	callCtx, call = newCall("c3", `{"prompt":"do","label":"ov","model":"mock-model"}`)
 	resp, err = tool.Run(callCtx, call)
 	require.NoError(t, err)
-	require.False(t, resp.IsError, resp.Content)
+	require.NoError(t, err, resultText(resp))
 
 	// The result records the resolved override, so a restart rehydrates on
 	// the provider the dispatch actually used.
 	var meta AgentDispatchResponseMetadata
-	require.NoError(t, json.Unmarshal([]byte(resp.Metadata), &meta))
+	require.NoError(t, json.Unmarshal([]byte(resp.Meta.(string)), &meta))
 	ovName := meta.Label
 	require.True(t, strings.HasSuffix(ovName, "-ov"), "a dispatch is given a first name: %s", ovName)
 	require.Equal(t, "mock-model", meta.Model)
@@ -394,9 +393,9 @@ func TestDispatchToolRunsOverrideModel(t *testing.T) {
 	callCtx, call = newCall("c4", `{"prompt":"do","label":"thunk","reasoning":"high"}`)
 	resp, err = tool.Run(callCtx, call)
 	require.NoError(t, err)
-	require.False(t, resp.IsError, resp.Content)
+	require.NoError(t, err, resultText(resp))
 	meta = AgentDispatchResponseMetadata{}
-	require.NoError(t, json.Unmarshal([]byte(resp.Metadata), &meta))
+	require.NoError(t, json.Unmarshal([]byte(resp.Meta.(string)), &meta))
 	thunkName := meta.Label
 	require.NotEqual(t, strings.Split(ovName, "-")[0], strings.Split(thunkName, "-")[0], "two dispatches in a row get different names")
 	require.Empty(t, meta.Model, "reasoning alone records no model, so a resume rides the default")
@@ -667,11 +666,11 @@ func TestAgentSendMovesSubagentToAnotherModel(t *testing.T) {
 	callCtx := context.WithValue(ctx, tools.SessionIDContextKey, parent.ID)
 	callCtx = context.WithValue(callCtx, tools.MessageIDContextKey, assistant.ID)
 
-	resp, err := dispatch.Run(callCtx, fantasy.ToolCall{ID: "d1", Name: AgentDispatchToolName, Input: `{"prompt":"do","label":"ir","model":"mock-model"}`})
+	resp, err := dispatch.Run(callCtx, fantasy.ToolCall{ID: "d1", Name: AgentDispatchToolName, Input: []byte(`{"prompt":"do","label":"ir","model":"mock-model"}`)})
 	require.NoError(t, err)
-	require.False(t, resp.IsError, resp.Content)
+	require.NoError(t, err, resultText(resp))
 	var dmeta AgentDispatchResponseMetadata
-	require.NoError(t, json.Unmarshal([]byte(resp.Metadata), &dmeta))
+	require.NoError(t, json.Unmarshal([]byte(resp.Meta.(string)), &dmeta))
 	entry, ok := c.dispatched.Get(dispatchKey(parent.ID, dmeta.Label))
 	require.True(t, ok)
 	sessionID := entry.SessionID
@@ -679,30 +678,28 @@ func TestAgentSendMovesSubagentToAnotherModel(t *testing.T) {
 	input := func(extra string) string {
 		return `{"label":"` + dmeta.Label + `","message":"carry on"` + extra + `}`
 	}
-	sendCall := func(extra string) fantasy.ToolResponse {
-		resp, err := send.Run(callCtx, fantasy.ToolCall{ID: "s", Name: AgentSendToolName, Input: input(extra)})
-		require.NoError(t, err)
-		return resp
+	sendCall := func(extra string) (fantasyagent.Result, error) {
+		return send.Run(callCtx, fantasy.ToolCall{ID: "s", Name: AgentSendToolName, Input: []byte(input(extra))})
 	}
 
 	// Not switched while it is running.
 	require.True(t, entry.running())
-	resp = sendCall(`,"model":"other-model","provider":"other"`)
-	require.True(t, resp.IsError)
-	require.Contains(t, resp.Content, "agent_stop")
+	resp, err = sendCall(`,"model":"other-model","provider":"other"`)
+	require.Error(t, err)
+	require.Contains(t, resultText(resp), "agent_stop")
 
 	entry.stop("refused")
 	require.True(t, entry.awaitSettled(10*time.Second))
 
 	// A model that cannot be served is refused and changes nothing.
-	resp = sendCall(`,"model":"gone-model"`)
-	require.True(t, resp.IsError)
+	resp, err = sendCall(`,"model":"gone-model"`)
+	require.Error(t, err)
 	require.Equal(t, "mock-model", entry.runner().Model().ModelCfg.Model)
 
-	resp = sendCall(`,"model":"other-model","provider":"other"`)
-	require.False(t, resp.IsError, resp.Content)
+	resp, err = sendCall(`,"model":"other-model","provider":"other"`)
+	require.NoError(t, err, resultText(resp))
 	var smeta AgentSendResponseMetadata
-	require.NoError(t, json.Unmarshal([]byte(resp.Metadata), &smeta))
+	require.NoError(t, json.Unmarshal([]byte(resp.Meta.(string)), &smeta))
 	require.True(t, smeta.Reopened)
 	require.Equal(t, "other-model", smeta.Model)
 	require.Equal(t, "other", smeta.Provider)
@@ -745,7 +742,7 @@ func subagentTools(t *testing.T, agent SessionAgent) []string {
 	require.True(t, ok)
 	var names []string
 	for _, tl := range sa.tools.Copy() {
-		names = append(names, tl.Info().Name)
+		names = append(names, tl.Name)
 	}
 	return names
 }
@@ -788,22 +785,19 @@ func TestPlanModeSubagentsCannotRunCommands(t *testing.T) {
 	dispatch := func(agentID, callID, input string) *dispatchedAgent {
 		tool, err := c.agentDispatchTool(ctx, agentID)
 		require.NoError(t, err)
-		resp, err := tool.Run(callCtx, fantasy.ToolCall{ID: callID, Name: AgentDispatchToolName, Input: input})
-		require.NoError(t, err)
-		require.False(t, resp.IsError, resp.Content)
-		results = append(results, message.ToolResult{ToolCallID: callID, Name: AgentDispatchToolName, Content: resp.Content, Metadata: resp.Metadata})
+		resp, err := tool.Run(callCtx, fantasy.ToolCall{ID: callID, Name: AgentDispatchToolName, Input: []byte(input)})
+		require.NoError(t, err, resultText(resp))
+		results = append(results, message.ToolResult{ToolCallID: callID, Name: AgentDispatchToolName, Content: resultText(resp), Metadata: resp.Meta.(string)})
 		var meta AgentDispatchResponseMetadata
-		require.NoError(t, json.Unmarshal([]byte(resp.Metadata), &meta))
+		require.NoError(t, json.Unmarshal([]byte(resp.Meta.(string)), &meta))
 		entry, ok := c.dispatched.Get(dispatchKey(parent.ID, meta.Label))
 		require.True(t, ok)
 		entry.stop("test")
 		require.True(t, entry.awaitSettled(10*time.Second))
 		return entry
 	}
-	send := func(tool fantasy.AgentTool, input string) fantasy.ToolResponse {
-		resp, err := tool.Run(callCtx, fantasy.ToolCall{ID: "s", Name: AgentSendToolName, Input: input})
-		require.NoError(t, err)
-		return resp
+	send := func(tool fantasyagent.Tool, input string) (fantasyagent.Result, error) {
+		return tool.Run(callCtx, fantasy.ToolCall{ID: "s", Name: AgentSendToolName, Input: []byte(input)})
 	}
 
 	// A model override builds a dedicated agent; it is read-only too.
@@ -811,8 +805,8 @@ func TestPlanModeSubagentsCannotRunCommands(t *testing.T) {
 	require.NotContains(t, subagentTools(t, planned.runner()), tools.BashToolName)
 
 	planSend := c.agentSendTool(config.AgentPlan)
-	resp := send(planSend, `{"label":"`+planned.Label+`","message":"go","model":"other-model","provider":"other"}`)
-	require.False(t, resp.IsError, resp.Content)
+	resp, err := send(planSend, `{"label":"`+planned.Label+`","message":"go","model":"other-model","provider":"other"}`)
+	require.NoError(t, err, resultText(resp))
 	moved, ok := c.dispatched.Get(dispatchKey(parent.ID, planned.Label))
 	require.True(t, ok)
 	require.NotContains(t, subagentTools(t, moved.runner()), tools.BashToolName)
@@ -822,9 +816,9 @@ func TestPlanModeSubagentsCannotRunCommands(t *testing.T) {
 	coded := dispatch(config.AgentCoder, "c1", coderInput)
 	require.Contains(t, subagentTools(t, coded.runner()), tools.BashToolName)
 	refuse := `{"label":"` + coded.Label + `","message":"touch a file"}`
-	resp = send(planSend, refuse)
-	require.True(t, resp.IsError)
-	require.Contains(t, resp.Content, "plan mode cannot message it")
+	resp, err = send(planSend, refuse)
+	require.Error(t, err)
+	require.Contains(t, resultText(resp), "plan mode cannot message it")
 	require.False(t, coded.running())
 
 	// After a restart each subagent comes back with the tools it had, so
@@ -841,16 +835,16 @@ func TestPlanModeSubagentsCannotRunCommands(t *testing.T) {
 		}
 	}
 
-	resp = send(planSend, refuse)
-	require.True(t, resp.IsError)
-	require.Contains(t, resp.Content, "plan mode cannot message it")
+	resp, err = send(planSend, refuse)
+	require.Error(t, err)
+	require.Contains(t, resultText(resp), "plan mode cannot message it")
 	rebuilt, ok := c.dispatched.Get(dispatchKey(parent.ID, coded.Label))
 	require.True(t, ok)
 	require.False(t, rebuilt.running())
 	require.Contains(t, subagentTools(t, rebuilt.runner()), tools.BashToolName)
 
-	resp = send(c.agentSendTool(config.AgentCoder), `{"label":"`+planned.Label+`","message":"go on"}`)
-	require.False(t, resp.IsError, resp.Content)
+	resp, err = send(c.agentSendTool(config.AgentCoder), `{"label":"`+planned.Label+`","message":"go on"}`)
+	require.NoError(t, err, resultText(resp))
 	rebuilt, ok = c.dispatched.Get(dispatchKey(parent.ID, planned.Label))
 	require.True(t, ok)
 	require.NotContains(t, subagentTools(t, rebuilt.runner()), tools.BashToolName)
@@ -867,7 +861,7 @@ func TestDispatchDescriptionLeavesModelsToCrushInfo(t *testing.T) {
 	require.NotEmpty(t, dispatchModelCatalog(c.cfg.Config()))
 	tool, err := c.agentDispatchTool(t.Context(), "coder")
 	require.NoError(t, err)
-	desc := tool.Info().Description
+	desc := tool.Description
 	require.NotContains(t, desc, "Models available to")
 	require.NotContains(t, desc, "mock-reasoner")
 	require.Contains(t, desc, "crush_info")

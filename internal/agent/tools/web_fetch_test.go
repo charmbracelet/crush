@@ -2,7 +2,6 @@ package tools
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -11,7 +10,6 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"charm.land/fantasy"
 	"github.com/stretchr/testify/require"
 )
 
@@ -27,14 +25,8 @@ func TestWebFetchLargePage(t *testing.T) {
 
 	run := func(t *testing.T, dir string, readers []string) string {
 		t.Helper()
-		input, err := json.Marshal(WebFetchParams{URL: server.URL})
-		require.NoError(t, err)
-		response, err := NewWebFetchTool(dir, server.Client(), readers).Run(context.Background(), fantasy.ToolCall{
-			ID:    "web-fetch-large",
-			Name:  WebFetchToolName,
-			Input: string(input),
-		})
-		require.NoError(t, err)
+		response := asTestResponse(NewWebFetchTool(dir, server.Client(), readers).Run(context.Background(),
+			newToolCall("web-fetch-large", WebFetchToolName, WebFetchParams{URL: server.URL})))
 		require.False(t, response.IsError, response.Content)
 		return response.Content
 	}
@@ -63,9 +55,9 @@ func TestWebFetchLargePage(t *testing.T) {
 	t.Run("describes the fallback it will use", func(t *testing.T) {
 		t.Parallel()
 
-		info := NewWebFetchTool(t.TempDir(), server.Client(), []string{ViewToolName}).Info()
+		info := NewWebFetchTool(t.TempDir(), server.Client(), []string{ViewToolName})
 		require.Contains(t, info.Description, "saved to a temp file for view.")
-		info = NewWebFetchTool(t.TempDir(), server.Client(), nil).Info()
+		info = NewWebFetchTool(t.TempDir(), server.Client(), nil)
 		require.Contains(t, info.Description, "truncated to their first 50KB.")
 		require.NotContains(t, info.Description, "saved")
 	})
@@ -98,14 +90,8 @@ func TestWebFetchTruncatesOnRuneBoundary(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 
-	input, err := json.Marshal(WebFetchParams{URL: server.URL})
-	require.NoError(t, err)
-	response, err := NewWebFetchTool(t.TempDir(), server.Client(), nil).Run(context.Background(), fantasy.ToolCall{
-		ID:    "web-fetch-rune",
-		Name:  WebFetchToolName,
-		Input: string(input),
-	})
-	require.NoError(t, err)
+	response := asTestResponse(NewWebFetchTool(t.TempDir(), server.Client(), nil).Run(context.Background(),
+		newToolCall("web-fetch-rune", WebFetchToolName, WebFetchParams{URL: server.URL})))
 	require.False(t, response.IsError, response.Content)
 	require.True(t, utf8.ValidString(response.Content))
 	require.Equal(t, fmt.Sprintf("Fetched content from %s:\n\n%s\n\nThe page was truncated to its first %d of %d bytes.", server.URL, prefix, len(prefix), len(page)), response.Content)

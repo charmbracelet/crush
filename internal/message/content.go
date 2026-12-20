@@ -4,7 +4,7 @@ import (
 	"cmp"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
+	"encoding/json/jsontext"
 	"fmt"
 	"slices"
 	"strconv"
@@ -12,10 +12,7 @@ import (
 	"time"
 
 	"charm.land/catwalk/v3/pkg/catwalk"
-	"charm.land/fantasy"
-	"charm.land/fantasy/providers/anthropic"
-	"charm.land/fantasy/providers/google"
-	"charm.land/fantasy/providers/openai"
+	"charm.land/fantasy/v2"
 	"github.com/charmbracelet/crush/internal/mcpname"
 	"github.com/charmbracelet/crush/internal/stringext"
 	"github.com/charmbracelet/x/ansi"
@@ -56,15 +53,50 @@ type ContentPart interface {
 	isPart()
 }
 
+// ResponsesReasoningData is the OpenAI Responses reasoning metadata kept in
+// [ReasoningContent].ResponsesData. Its JSON shape matches the v1 SDK type
+// this replaced, so rows persisted before the v2 migration still decode.
+type ResponsesReasoningData struct {
+	ItemID           string   `json:"item_id"`
+	EncryptedContent *string  `json:"encrypted_content"`
+	Summary          []string `json:"summary"`
+}
+
+// UnmarshalJSON reads both the plain object this package writes and the
+// type-wrapped {"type":...,"data":{...}} object v1 fantasy wrote (its SDK
+// type marshaled through fantasy's provider-options wrapper), so old rows
+// keep their item id and encrypted content.
+func (r *ResponsesReasoningData) UnmarshalJSON(data []byte) error {
+	type plain ResponsesReasoningData
+	var wrapped struct {
+		Data *plain `json:"data"`
+	}
+	if err := json.Unmarshal(data, &wrapped); err == nil && wrapped.Data != nil {
+		*r = ResponsesReasoningData(*wrapped.Data)
+		return nil
+	}
+	var p plain
+	if err := json.Unmarshal(data, &p); err != nil {
+		return err
+	}
+	*r = ResponsesReasoningData(p)
+	return nil
+}
+
 type ReasoningContent struct {
-	Thinking         string                             `json:"thinking"`
-	Signature        string                             `json:"signature"`
-	ThoughtSignature string                             `json:"thought_signature"` // Used for google
-	ToolID           string                             `json:"tool_id"`           // Used for openrouter google models
-	ResponsesData    *openai.ResponsesReasoningMetadata `json:"responses_data"`
-	RedactedData     string                             `json:"redacted_data,omitempty"`
-	StartedAt        int64                              `json:"started_at,omitempty"`
-	FinishedAt       int64                              `json:"finished_at,omitempty"`
+	Thinking         string                  `json:"thinking"`
+	Signature        string                  `json:"signature"`
+	ThoughtSignature string                  `json:"thought_signature"` // Used for google
+	ToolID           string                  `json:"tool_id"`           // Used for openrouter google models
+	ResponsesData    *ResponsesReasoningData `json:"responses_data"`
+	RedactedData     string                  `json:"redacted_data,omitempty"`
+	// Producer is the v2 fantasy Reasoning.Producer (api:model) that owns
+	// Signature, ThoughtSignature, RedactedData and ResponsesData. Empty
+	// on rows from before the v2 migration; the API is inferred from the
+	// populated fields then.
+	Producer   string `json:"producer,omitempty"`
+	StartedAt  int64  `json:"started_at,omitempty"`
+	FinishedAt int64  `json:"finished_at,omitempty"`
 }
 
 func (tc ReasoningContent) String() string {
@@ -555,12 +587,24 @@ func (m *Message) AppendRedactedReasoning(data string) {
 	m.Parts = append(m.Parts, ReasoningContent{RedactedData: data})
 }
 
-func (m *Message) SetReasoningResponsesData(data *openai.ResponsesReasoningMetadata) {
+func (m *Message) SetReasoningResponsesData(data *ResponsesReasoningData) {
 	for i, part := range m.Parts {
 		if c, ok := part.(ReasoningContent); ok {
 			c.ResponsesData = data
 			m.Parts[i] = c
 			return
+		}
+	}
+}
+
+// SetReasoningProducer records the v2 producer (api:model) that owns the
+// reasoning parts' replay data. A response's reasoning all comes from one
+// producer, so every reasoning part takes it.
+func (m *Message) SetReasoningProducer(producer string) {
+	for i, part := range m.Parts {
+		if c, ok := part.(ReasoningContent); ok {
+			c.Producer = producer
+			m.Parts[i] = c
 		}
 	}
 }
@@ -608,13 +652,129 @@ func (m *Message) FinishToolCall(toolCallID string) {
 	}
 }
 
-// toolCallInput returns arguments safe to hand a provider. Empty or partial
-// input becomes {}, since providers disagree about what a blank means.
-func toolCallInput(input string) string {
-	if !json.Valid([]byte(input)) {
-		return "{}"
+// API names v2 producers use for reasoning, as passed to
+// [fantasy.ProducerOf]. They match the API constants of fantasy/v2's
+// messages, responses and generatecontent packages.
+const (
+	apiMessages        = "messages"
+	apiResponses       = "responses"
+	apiGenerateContent = "generatecontent"
+)
+
+// producer is the v2 Reasoning.Producer for this reasoning: the persisted
+// value when present, otherwise inferred from the replay data, bound to the
+// model that made the message. Responses replays reasoning only to the
+// exact model; the other APIs accept signed reasoning across their models.
+func (tc ReasoningContent) producer(model string) string {
+	if tc.Producer != "" {
+		return tc.Producer
 	}
-	return input
+	switch {
+	case tc.ResponsesData != nil:
+		return fantasy.ProducerOf(apiResponses, model)
+	case tc.ThoughtSignature != "":
+		return fantasy.ProducerOf(apiGenerateContent, model)
+	case tc.Signature != "" || tc.RedactedData != "":
+		return fantasy.ProducerOf(apiMessages, model)
+	}
+	return ""
+}
+
+// toReasoning maps stored reasoning to a v2 reasoning part. Signature and
+// RedactedData hold opaque provider strings; v2 stores them as those
+// strings' bytes, so they are not decoded. ThoughtSignature is base64 (v1's
+// google provider encoded it) and is decoded to the raw bytes v2 holds.
+func (tc ReasoningContent) toReasoning(model string) fantasy.Part {
+	r := &fantasy.Reasoning{
+		Text:     tc.Thinking,
+		Producer: tc.producer(model),
+	}
+	switch {
+	case tc.ResponsesData != nil:
+		r.ID = tc.ResponsesData.ItemID
+		if tc.ResponsesData.EncryptedContent != nil {
+			r.Encrypted = []byte(*tc.ResponsesData.EncryptedContent)
+		}
+		if r.Text == "" {
+			var summaries []string
+			for _, s := range tc.ResponsesData.Summary {
+				if s != "" {
+					summaries = append(summaries, s)
+				}
+			}
+			r.Text = strings.Join(summaries, "\n\n")
+		}
+	case tc.ThoughtSignature != "":
+		r.Signature = decodeThoughtSignature(tc.ThoughtSignature)
+	case tc.Signature != "":
+		r.Signature = []byte(tc.Signature)
+	case tc.RedactedData != "":
+		r.Encrypted = []byte(tc.RedactedData)
+	}
+	return fantasy.Part{Kind: fantasy.PartReasoning, Reasoning: r}
+}
+
+// decodeThoughtSignature reverses the base64 encoding v1's google provider
+// stored Gemini thought signatures with. A damaged signature yields nothing
+// rather than bytes the API would reject.
+func decodeThoughtSignature(sig string) []byte {
+	decoded, err := base64.StdEncoding.DecodeString(sig)
+	if err != nil {
+		decoded, err = base64.URLEncoding.DecodeString(sig)
+	}
+	if err != nil || len(decoded) == 0 {
+		return nil
+	}
+	return decoded
+}
+
+// toolCallPart maps a stored tool call to a v2 tool call part. v2 requires
+// Input to be valid JSON: empty arguments become {}, and arguments that do
+// not parse are kept verbatim as a JSON string with Invalid set, v2's
+// convention for a call the model never finished writing.
+func toolCallPart(call ToolCall) fantasy.Part {
+	tc := fantasy.ToolCall{
+		ID:   call.ID,
+		Name: mcpname.WireSafe(call.Name),
+	}
+	switch {
+	case strings.TrimSpace(call.Input) == "":
+		tc.Input = jsontext.Value("{}")
+	case json.Valid([]byte(call.Input)):
+		tc.Input = jsontext.Value(call.Input)
+	default:
+		tc.Invalid = true
+		tc.Input, _ = jsontext.AppendQuote(nil, call.Input)
+	}
+	return fantasy.ToolCallPart(tc)
+}
+
+// toolResultPart maps a stored tool result to a v2 tool result part. Tool
+// media is stored base64-encoded and becomes a file part; damaged media is
+// replaced with text rather than handed to the provider. The name matches
+// the cleaned name the tool call was sent with.
+func toolResultPart(result ToolResult) fantasy.Part {
+	name := result.Name
+	if name != "" {
+		name = mcpname.WireSafe(name)
+	}
+	tr := fantasy.ToolResult{
+		CallID:  result.ToolCallID,
+		Name:    name,
+		IsError: result.IsError,
+	}
+	switch {
+	case result.IsError:
+		tr.Parts = []fantasy.Part{fantasy.TextPart(result.Content)}
+	case result.Data != "" && stringext.IsValidBase64(result.Data):
+		decoded, _ := base64.StdEncoding.DecodeString(result.Data)
+		tr.Parts = []fantasy.Part{fantasy.FilePart(result.MIMEType, decoded)}
+	case result.Data != "":
+		tr.Parts = []fantasy.Part{fantasy.TextPart(mediaLoadFailedPlaceholder)}
+	default:
+		tr.Parts = []fantasy.Part{fantasy.TextPart(result.Content)}
+	}
+	return fantasy.ToolResultPart(tr)
 }
 
 // AddToolCall adds or replaces a tool call by ID, keeping the time the
@@ -745,11 +905,14 @@ func PromptWithTextAttachments(prompt string, attachments []Attachment) string {
 	return sb.String()
 }
 
+// ToAIMessage returns the message as v2 fantasy messages, for replaying to
+// a model. The system role has no v2 message: system prompts travel apart
+// from the messages, so it produces nothing.
 func (m *Message) ToAIMessage() []fantasy.Message {
 	var messages []fantasy.Message
 	switch m.Role {
 	case User:
-		var parts []fantasy.MessagePart
+		var parts []fantasy.Part
 		text := m.Content().Text
 		var textAttachments []Attachment
 		for _, content := range m.BinaryContent() {
@@ -784,100 +947,57 @@ func (m *Message) ToAIMessage() []fantasy.Message {
 			}
 		}
 		if strings.TrimSpace(text) != "" {
-			parts = append(parts, fantasy.TextPart{Text: text})
+			parts = append(parts, fantasy.TextPart(text))
 		}
 		for _, content := range m.BinaryContent() {
 			// skip text attachements
 			if strings.HasPrefix(content.MIMEType, "text/") {
 				continue
 			}
-			parts = append(parts, fantasy.FilePart{
-				Filename:  content.Path,
-				Data:      content.Data,
-				MediaType: content.MIMEType,
-			})
+			file := fantasy.FilePart(content.MIMEType, content.Data)
+			file.File.Name = content.Path
+			parts = append(parts, file)
 		}
 		messages = append(messages, fantasy.Message{
-			Role:    fantasy.MessageRoleUser,
-			Content: parts,
+			Role:  fantasy.RoleUser,
+			Parts: parts,
 		})
 	case Assistant:
-		var parts []fantasy.MessagePart
+		var parts []fantasy.Part
 		text := m.Content().Text
+		// v2 reasoning carries its own signature, encrypted and item data;
+		// it only replays to the producer that made it.
 		for _, part := range m.Parts {
 			reasoning, ok := part.(ReasoningContent)
 			if !ok || !reasoning.HasReplayData() {
 				continue
 			}
-			reasoningPart := fantasy.ReasoningPart{Text: reasoning.Thinking, ProviderOptions: fantasy.ProviderOptions{}}
-			if reasoning.Signature != "" {
-				reasoningPart.ProviderOptions[anthropic.Name] = &anthropic.ReasoningOptionMetadata{
-					Signature: reasoning.Signature,
-				}
-			} else if reasoning.RedactedData != "" {
-				reasoningPart.ProviderOptions[anthropic.Name] = &anthropic.ReasoningOptionMetadata{
-					RedactedData: reasoning.RedactedData,
-				}
-			}
-			if reasoning.ResponsesData != nil {
-				reasoningPart.ProviderOptions[openai.Name] = reasoning.ResponsesData
-			}
-			if reasoning.ThoughtSignature != "" {
-				reasoningPart.ProviderOptions[google.Name] = &google.ReasoningMetadata{
-					Signature: reasoning.ThoughtSignature,
-					ToolID:    reasoning.ToolID,
-				}
-			}
-			parts = append(parts, reasoningPart)
+			parts = append(parts, reasoning.toReasoning(m.Model))
 		}
 		if strings.TrimSpace(text) != "" {
-			parts = append(parts, fantasy.TextPart{Text: text})
+			parts = append(parts, fantasy.TextPart(text))
 		}
-		// Saved names may predate tool-name cleaning.
+		// Saved names may predate tool-name cleaning. Provider-executed
+		// calls have no v2 tool call: server-side tools replay as Provider
+		// parts holding the raw item, which is not stored here.
 		for _, call := range m.ToolCalls() {
-			parts = append(parts, fantasy.ToolCallPart{
-				ToolCallID:       call.ID,
-				ToolName:         mcpname.WireSafe(call.Name),
-				Input:            toolCallInput(call.Input),
-				ProviderExecuted: call.ProviderExecuted,
-			})
+			if call.ProviderExecuted {
+				continue
+			}
+			parts = append(parts, toolCallPart(call))
 		}
 		messages = append(messages, fantasy.Message{
-			Role:    fantasy.MessageRoleAssistant,
-			Content: parts,
+			Role:  fantasy.RoleAssistant,
+			Parts: parts,
 		})
 	case Tool:
-		var parts []fantasy.MessagePart
+		var parts []fantasy.Part
 		for _, result := range m.ToolResults() {
-			var content fantasy.ToolResultOutputContent
-			if result.IsError {
-				content = fantasy.ToolResultOutputContentError{
-					Error: errors.New(result.Content),
-				}
-			} else if result.Data != "" {
-				if stringext.IsValidBase64(result.Data) {
-					content = fantasy.ToolResultOutputContentMedia{
-						Data:      result.Data,
-						MediaType: result.MIMEType,
-					}
-				} else {
-					content = fantasy.ToolResultOutputContentText{
-						Text: mediaLoadFailedPlaceholder,
-					}
-				}
-			} else {
-				content = fantasy.ToolResultOutputContentText{
-					Text: result.Content,
-				}
-			}
-			parts = append(parts, fantasy.ToolResultPart{
-				ToolCallID: result.ToolCallID,
-				Output:     content,
-			})
+			parts = append(parts, toolResultPart(result))
 		}
 		messages = append(messages, fantasy.Message{
-			Role:    fantasy.MessageRoleTool,
-			Content: parts,
+			Role:  fantasy.RoleTool,
+			Parts: parts,
 		})
 	}
 	return messages

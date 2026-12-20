@@ -415,7 +415,9 @@ func (m *UI) permModeCached() permission.PermissionMode {
 
 // yoloActive reports whether the memoized permission mode skips permission
 // prompts. Sysadmin skips them too, differing from yolo only in dropping the
-// exec-time block list, which the input-mode cycle has no stake in.
+// exec-time block list, which the input-mode cycle has no stake in. Auto
+// still asks, so the cycle moves it between code and plan like normal mode.
 func (m *UI) yoloActive() bool {
-	return m.permModeCached() != permission.PermissionModeNormal
+	mode := m.permModeCached()
+	return mode == permission.PermissionModeYolo || mode == permission.PermissionModeSysadmin
 }

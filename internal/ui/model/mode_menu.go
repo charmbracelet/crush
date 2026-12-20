@@ -54,6 +54,7 @@ var defaultModes = map[dialog.Mode]config.DefaultMode{
 	dialog.ModePlan:     config.DefaultModePlan,
 	dialog.ModeYolo:     config.DefaultModeYolo,
 	dialog.ModeSysadmin: config.DefaultModeSysadmin,
+	dialog.ModeAuto:     config.DefaultModeAuto,
 }
 
 // defaultMode is the mode Crush starts in, which the mode menu tags.
@@ -114,6 +115,8 @@ func (m *UI) currentMode() dialog.Mode {
 		return dialog.ModeSysadmin
 	case permission.PermissionModeYolo:
 		return dialog.ModeYolo
+	case permission.PermissionModeAuto:
+		return dialog.ModeAuto
 	}
 	return dialog.ModeNormal
 }
@@ -150,6 +153,8 @@ func modePermission(mode dialog.Mode) permission.PermissionMode {
 		return permission.PermissionModeYolo
 	case dialog.ModeSysadmin:
 		return permission.PermissionModeSysadmin
+	case dialog.ModeAuto:
+		return permission.PermissionModeAuto
 	}
 	return permission.PermissionModeNormal
 }

@@ -21,13 +21,15 @@ const ModeMenuID = "mode_menu"
 // Mode is a way of working the mode menu switches between.
 type Mode int
 
-// The modes in menu order: the Shift+Tab cycle, then sysadmin, which is only
-// ever picked on purpose. A mode's number key is its position.
+// The modes in menu order: the Shift+Tab cycle, then the modes that are only
+// ever picked on purpose, sysadmin and auto. A mode's number key is its
+// position.
 const (
 	ModeNormal Mode = iota
 	ModePlan
 	ModeYolo
 	ModeSysadmin
+	ModeAuto
 )
 
 // modeOptions names each mode and says what it does, indexed by [Mode].
@@ -36,6 +38,7 @@ var modeOptions = [...]struct{ name, desc string }{
 	ModePlan:     {"Plan", "Plans work with you before writing code."},
 	ModeYolo:     {"YOLO", "Never asks for permission, but blocks dangerous commands."},
 	ModeSysadmin: {"Sysadmin", "Never asks for permission. Blocks nothing. Use carefully."},
+	ModeAuto:     {"Auto", "The small model approves requests that look safe. The rest ask."},
 }
 
 // String returns the mode's name.
@@ -137,8 +140,8 @@ func NewModeMenu(com *common.Common, current, def Mode, anchor image.Point, pres
 		key.WithHelp("d", "set default"),
 	)
 	d.keyMap.Pick = key.NewBinding(
-		key.WithKeys("1", "2", "3", "4"),
-		key.WithHelp("1-4", "pick"),
+		key.WithKeys("1", "2", "3", "4", "5"),
+		key.WithHelp("1-5", "pick"),
 	)
 	d.keyMap.Close = escKey("close")
 	return d
@@ -177,7 +180,7 @@ func (d *ModeMenu) SetAnchor(p image.Point) {
 func (d *ModeMenu) ShortHelp() []key.Binding {
 	if d.settingDefault {
 		return dialogHelp(
-			key.NewBinding(key.WithKeys("1"), key.WithHelp("1-4/enter", "set default")),
+			key.NewBinding(key.WithKeys("1"), key.WithHelp("1-5/enter", "set default")),
 			key.NewBinding(key.WithKeys("esc"), key.WithHelp("esc", "cancel")),
 		)
 	}
@@ -270,8 +273,9 @@ func pick(m Mode, shift bool) Action {
 // mode the default instead. Keys are read by where they sit, as on a US
 // keyboard, when the terminal says so: the menu asks for that while it is
 // open. So shift and the key in the "1" position sets the first mode as the
-// default on any layout, including those where that key types a symbol.
-// Typing the digit itself always switches, however a layout reaches it.
+// default on any layout, including those where that key types a symbol. A
+// digit typed on a key with no mode behind it switches to that mode,
+// however a layout reaches it.
 // Where the terminal cannot tell where a key sits, shift and a number only
 // arrives as the symbol it types, read as on a US keyboard.
 func numberKey(msg tea.KeyPressMsg, noPositions bool) (mode Mode, setDefault, ok bool) {
@@ -301,7 +305,7 @@ func numberKey(msg tea.KeyPressMsg, noPositions bool) (mode Mode, setDefault, ok
 	case len(msg.Text) == 1 && inRange(rune(msg.Text[0])):
 		return Mode(msg.Text[0] - '1'), false, true
 	case noPositions && len(msg.Text) == 1:
-		if i := strings.Index("!@#$"[:len(modeOptions)], msg.Text); i >= 0 {
+		if i := strings.Index("!@#$%"[:len(modeOptions)], msg.Text); i >= 0 {
 			return Mode(i), true, true
 		}
 	}
@@ -378,6 +382,8 @@ func (d *ModeMenu) accent(m Mode) color.Color {
 		return t.YoloAccent
 	case ModeSysadmin:
 		return t.SysadminAccent
+	case ModeAuto:
+		return t.AutoAccent
 	default:
 		return t.NormalAccent
 	}
@@ -399,18 +405,22 @@ func (d *ModeMenu) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	w := max(modeMenuGutter+modeMenuKeyWidth+1, min(modeMenuGutter+natural, area.Dx()-modeMenuChrome))
 
 	rows, spans := d.optionRows(w, true)
-	if len(rows)+2+2*modeMenuPadY > d.anchor.Y-area.Min.Y {
+	// room is how many rows above the badge the menu can grow into.
+	room := d.anchor.Y - area.Min.Y
+	if len(rows)+2+2*modeMenuPadY > room {
 		// No room above the badge to say what each mode does: list just
 		// the names.
 		rows, spans = d.optionRows(w, false)
 	}
-	lines := d.frameLines(rows, w)
+	// Without room even for the names and their padding, the padding goes.
+	padY := min(modeMenuPadY, max(0, (room-len(rows)-2)/2))
+	lines := d.frameLines(rows, w, padY)
 	fw, fh := w+modeMenuChrome, len(lines)
 
 	x := max(area.Min.X, min(d.anchor.X, area.Max.X-fw))
 	y := max(area.Min.Y, d.anchor.Y-fh)
 	d.frame = image.Rect(x, y, x+fw, y+fh)
-	top := y + 1 + modeMenuPadY
+	top := y + 1 + padY
 	for i, s := range spans {
 		// A mode spans the whole inside of the frame, so the padding
 		// beside it counts as a hit too.
@@ -489,8 +499,8 @@ func (d *ModeMenu) tagWidth() int {
 }
 
 // frameLines wraps rows w cells wide in a rounded frame with the title set
-// into its top border, padded with blank rows above and below.
-func (d *ModeMenu) frameLines(rows []string, w int) []string {
+// into its top border, padded with padY blank rows above and below.
+func (d *ModeMenu) frameLines(rows []string, w, padY int) []string {
 	b := lipgloss.RoundedBorder()
 	border := d.com.Styles.Dialog.ModeMenu.Border
 	title := " " + modeMenuTitle + " "
@@ -506,7 +516,7 @@ func (d *ModeMenu) frameLines(rows []string, w int) []string {
 	}
 
 	blank := strings.Repeat(" ", w)
-	pad := make([]string, modeMenuPadY)
+	pad := make([]string, padY)
 	for i := range pad {
 		pad[i] = blank
 	}

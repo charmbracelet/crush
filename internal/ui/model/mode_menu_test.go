@@ -27,6 +27,7 @@ func TestCurrentMode(t *testing.T) {
 		want dialog.Mode
 	}{
 		{uiInputModeCode, permission.PermissionModeNormal, dialog.ModeNormal},
+		{uiInputModeCode, permission.PermissionModeAuto, dialog.ModeAuto},
 		{uiInputModeCode, permission.PermissionModeYolo, dialog.ModeYolo},
 		{uiInputModeCode, permission.PermissionModeSysadmin, dialog.ModeSysadmin},
 		{uiInputModePlan, permission.PermissionModeSysadmin, dialog.ModePlan},
@@ -44,9 +45,10 @@ func TestCurrentMode(t *testing.T) {
 func TestSelectMode(t *testing.T) {
 	t.Parallel()
 	const (
-		code, plan               = uiInputModeCode, uiInputModePlan
-		normal, yolo, sysadmin   = permission.PermissionModeNormal, permission.PermissionModeYolo, permission.PermissionModeSysadmin
-		noSwitch, coder, planner = "", config.AgentCoder, config.AgentPlan
+		code, plan, noSwitch = uiInputModeCode, uiInputModePlan, ""
+		normal, auto         = permission.PermissionModeNormal, permission.PermissionModeAuto
+		yolo, sysadmin       = permission.PermissionModeYolo, permission.PermissionModeSysadmin
+		coder, planner       = config.AgentCoder, config.AgentPlan
 	)
 	for _, tc := range []struct {
 		name      string
@@ -60,6 +62,9 @@ func TestSelectMode(t *testing.T) {
 	}{
 		{"code to yolo", code, normal, dialog.ModeYolo, code, yolo, noSwitch, util.InfoTypeYolo},
 		{"code to sysadmin", code, normal, dialog.ModeSysadmin, code, sysadmin, noSwitch, util.InfoTypeSysadmin},
+		{"code to auto", code, normal, dialog.ModeAuto, code, auto, noSwitch, util.InfoTypeAuto},
+		{"auto to code", code, auto, dialog.ModeNormal, code, normal, noSwitch, util.InfoTypeCode},
+		{"auto to plan keeps the permission mode", code, auto, dialog.ModePlan, plan, auto, planner, util.InfoTypePlan},
 		{"yolo to code", code, yolo, dialog.ModeNormal, code, normal, noSwitch, util.InfoTypeCode},
 		{"yolo to plan keeps the permission mode", code, yolo, dialog.ModePlan, plan, yolo, planner, util.InfoTypePlan},
 		{"plan to yolo", plan, normal, dialog.ModeYolo, code, yolo, coder, util.InfoTypeYolo},
@@ -159,7 +164,7 @@ func TestModeBadgeOpensModeMenu(t *testing.T) {
 	v := u.View()
 	require.Equal(t, tea.MouseModeAllMotion, v.MouseMode, "the menu follows the pointer")
 	require.Contains(t, ansi.Strip(v.Content), "▲ NORMAL", "the badge points at its open menu")
-	require.Contains(t, ansi.Strip(v.Content), "1-4 pick", "the status bar shows the menu's keys")
+	require.Contains(t, ansi.Strip(v.Content), "1-5 pick", "the status bar shows the menu's keys")
 
 	u.Update(tea.MouseReleaseMsg(tea.Mouse{X: badge.Min.X, Y: badge.Min.Y, Button: tea.MouseLeft}))
 	require.True(t, u.dialog.ContainsDialog(dialog.ModeMenuID), "a click on the badge leaves the menu open")

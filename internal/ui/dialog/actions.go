@@ -57,6 +57,7 @@ type (
 	ActionExternalEditor          struct{}
 	ActionToggleYoloMode          struct{}
 	ActionToggleSysadminMode      struct{}
+	ActionToggleAutoMode          struct{}
 	ActionToggleNotifications     struct{}
 	ActionSelectNotificationStyle struct {
 		Style string

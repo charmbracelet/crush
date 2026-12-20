@@ -1206,6 +1206,28 @@ func TestToggleInputModeCycleCompletesFromExplicitMode(t *testing.T) {
 	}
 }
 
+// Auto mode still asks the user, so Shift+Tab moves it between code and plan
+// as it does normal mode, carrying it along rather than closing the cycle
+// the way yolo and sysadmin do. Leaving plan keeps it: YOLO never asks, and
+// moving there would be a step up nobody chose.
+func TestToggleInputModeCarriesAuto(t *testing.T) {
+	t.Parallel()
+	u, ws := newPlanUI(t, "sess-1")
+	u.mode = uiInputModeCode
+	u.setPermissionMode(permission.PermissionModeAuto)
+
+	applyModeSwitchMsg(u, u.toggleInputMode())
+	require.Equal(t, uiInputModePlan, u.mode)
+	require.Equal(t, permission.PermissionModeAuto, ws.permMode, "planning keeps auto mode")
+
+	cmds := applyModeSwitchMsg(u, u.toggleInputMode())
+	require.Equal(t, uiInputModeCode, u.mode)
+	require.Equal(t, permission.PermissionModeAuto, ws.permMode, "leaving plan keeps auto mode")
+	info, ok := cmds[len(cmds)-1]().(util.InfoMsg)
+	require.True(t, ok, "the switch announces the mode it landed in")
+	require.Equal(t, util.InfoTypeAuto, info.Type)
+}
+
 // Leaving plan mode pulls the user into YOLO coding, but a session already
 // on the sysadmin rung keeps it rather than being knocked down to YOLO.
 func TestToggleInputModeKeepsSysadminLeavingPlan(t *testing.T) {
@@ -1244,6 +1266,7 @@ func TestStatusModeBadge(t *testing.T) {
 		{"code", uiInputModeCode, permission.PermissionModeNormal, ""},
 		{"yolo", uiInputModeCode, permission.PermissionModeYolo, "YOLO"},
 		{"sysadmin", uiInputModeCode, permission.PermissionModeSysadmin, "SYSADMIN"},
+		{"auto", uiInputModeCode, permission.PermissionModeAuto, "AUTO"},
 		{"plan wins", uiInputModePlan, permission.PermissionModeSysadmin, "PLAN"},
 	} {
 		s.SetMode(tc.mode, tc.perm)

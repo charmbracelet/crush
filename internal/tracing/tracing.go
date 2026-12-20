@@ -95,6 +95,9 @@ type Tracer struct {
 	agentName   string
 	captureText bool
 	on          bool
+	// turns counts the runs started per session, so each turn's span can be
+	// numbered the way a tracing back end groups them.
+	turns map[string]int
 }
 
 // New builds a workspace's Tracer from opts and the environment, reading the
@@ -106,6 +109,7 @@ func New(ctx context.Context, opts Options) *Tracer {
 		tr:          noop.NewTracerProvider().Tracer(instrumentationName),
 		agentName:   defaultServiceName,
 		captureText: capturesContent(os.Environ(), opts),
+		turns:       map[string]int{},
 	}
 	if opts.Processor != nil {
 		t.install(ctx, opts, opts.Processor)
@@ -454,12 +458,14 @@ func (t *Tracer) StartRun(ctx context.Context, sessionID, prompt string) (contex
 	if t.captureText {
 		attrs = append(attrs, attribute.String("input.value", redact.Hide(ctx, prompt)))
 	}
-	name, tr := t.agentName, t.tr
+	t.turns[sessionID]++
+	turn := t.turns[sessionID]
+	name, tr := runSpanName(turn, prompt), t.tr
 	t.mu.Unlock()
-	// The span is named for the agent, as the service names it. Tracing back
-	// ends list a run by its root span's name: LiteLLM Lens does, whatever
-	// gen_ai.agent.name says, so a fixed name here would list every agent
-	// as the same one.
+	// The turn's span is named "Turn N" plus the start of its prompt. Tracing
+	// back ends list a run by its root span's name: LiteLLM Lens does, so a
+	// fixed name here would list every turn of a session the same way, and
+	// nothing would group the steps under their turn by number.
 	ctx, span := tr.Start(ctx, name, trace.WithAttributes(attrs...))
 	run := &Run{tracer: t, span: span, session: sessionID}
 	return context.WithValue(ctx, runKey{}, run), run
@@ -510,6 +516,19 @@ type Step struct {
 	tracer *Tracer
 }
 
+// runSpanName names a turn's span after its number and the start of its
+// prompt, the way a tracing back end shows turns: "Turn 3: fix the bug".
+func runSpanName(turn int, prompt string) string {
+	title := strings.Join(strings.Fields(prompt), " ")
+	if r := []rune(title); len(r) > 80 {
+		title = string(r[:77]) + "..."
+	}
+	if title == "" {
+		return fmt.Sprintf("Turn %d", turn)
+	}
+	return fmt.Sprintf("Turn %d: %s", turn, title)
+}
+
 // StartStep starts the span for a model request and returns the context to
 // make the request in. It is a child of the run, and the tool calls the
 // request goes on to make are its children. input is the prompt sent to the
@@ -519,12 +538,16 @@ func (t *Tracer) StartStep(ctx context.Context, model, input string, extra ...at
 	if !t.Enabled() {
 		return ctx, nil
 	}
+	t.mu.Lock()
 	attrs := []attribute.KeyValue{
 		attribute.String("openinference.span.kind", "LLM"),
 		attribute.String("gen_ai.request.model", model),
+		attribute.String("llm.model_name", model),
+		attribute.String("gen_ai.agent.name", t.agentName),
 		attribute.String("input.mime_type", "text/plain"),
 		attribute.String("output.mime_type", "text/plain"),
 	}
+	t.mu.Unlock()
 	if run := runFrom(ctx); run != nil {
 		attrs = append(attrs, run.sessionAttr())
 	}
@@ -532,7 +555,7 @@ func (t *Tracer) StartStep(ctx context.Context, model, input string, extra ...at
 		attrs = append(attrs, attribute.String("input.value", redact.Hide(ctx, input)))
 	}
 	attrs = append(attrs, extra...)
-	ctx, span := t.tracer().Start(ctx, model, trace.WithAttributes(attrs...))
+	ctx, span := t.tracer().Start(ctx, "llm_request", trace.WithAttributes(attrs...))
 	step := &Step{span: span, tracer: t}
 	if run := runFrom(ctx); run != nil {
 		sc := span.SpanContext()
@@ -628,6 +651,9 @@ func (t *Tracer) StartTool(ctx context.Context, name, input string) (context.Con
 		attrs = append(attrs, run.sessionAttr())
 		ctx = run.stepParent(ctx)
 	}
+	t.mu.Lock()
+	attrs = append(attrs, attribute.String("gen_ai.agent.name", t.agentName))
+	t.mu.Unlock()
 	if t.capturesText() {
 		attrs = append(attrs, attribute.String("input.value", redact.Hide(ctx, input)))
 	}

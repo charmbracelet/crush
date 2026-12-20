@@ -72,9 +72,9 @@ exporter is `otlp`: that would send every user's prompts to an unconfigured
 
 | Span | Attributes |
 | --- | --- |
-| The run | `openinference.span.kind=agent`, `gen_ai.agent.name`, `session.id`, `input.value` (the prompt), `output.value` (the reply) |
-| Each model step | `openinference.span.kind=llm`, `gen_ai.request.model`, `gen_ai.usage.input_tokens` and the other token counts, `output.value` |
-| Each tool call | `openinference.span.kind=tool`, `tool.name`, `input.value`, `output.value` |
+| The run | Named `Turn N: <prompt start>`, so a tracing back end groups and lists the turns of a session by number. `openinference.span.kind=agent`, `gen_ai.agent.name`, `session.id`, `input.value` (the prompt), `output.value` (the reply) |
+| Each model step | Named `llm_request`. `openinference.span.kind=llm`, `gen_ai.request.model`, `llm.model_name`, `gen_ai.agent.name`, `gen_ai.usage.input_tokens` and the other token counts, `output.value` |
+| Each tool call | `openinference.span.kind=tool`, `tool.name`, `gen_ai.agent.name`, `input.value`, `output.value` |
 
 A run that ends in an error is an error span; one the user cancelled is marked
 `crush.cancelled` and is not. Model requests carry a `traceparent` header, so

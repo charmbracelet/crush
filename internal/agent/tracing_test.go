@@ -158,7 +158,7 @@ func TestTracingModelCapturesStep(t *testing.T) {
 		"the request carries the step's trace context")
 	require.Equal(t, "Bearer token", inner.call.Headers["authorization"], "existing headers are kept")
 
-	span := spanByName(t, rec.Ended(), "claude-test")
+	span := spanByName(t, rec.Ended(), "llm_request")
 	require.Equal(t, "LLM", spanAttr(t, span, "openinference.span.kind"))
 	require.Equal(t, "claude-test", spanAttr(t, span, "gen_ai.request.model"))
 	require.Equal(t, "Hello, world", spanAttr(t, span, "output.value"))
@@ -216,7 +216,7 @@ func TestTracingModelError(t *testing.T) {
 	parts := streamAll(t, ctx, newTracingModel(inner, "claude-test"), fantasy.Call{})
 	run.End(t.Context(), "", boom, false)
 	require.Len(t, parts, 2)
-	span := spanByName(t, rec.Ended(), "claude-test")
+	span := spanByName(t, rec.Ended(), "llm_request")
 	require.Equal(t, "Error", span.Status().Code.String())
 	require.Equal(t, "partial", spanAttr(t, span, "output.value"))
 
@@ -245,7 +245,7 @@ func TestTracingModelStopsEarly(t *testing.T) {
 	stream(func(fantasy.StreamPart) bool { return false })
 	run.End(t.Context(), "one", nil, false)
 
-	span := spanByName(t, rec.Ended(), "claude-test")
+	span := spanByName(t, rec.Ended(), "llm_request")
 	require.Equal(t, "one", spanAttr(t, span, "output.value"))
 }
 
@@ -348,17 +348,17 @@ func TestTracingToolUnderItsStepThroughAnAgent(t *testing.T) {
 	for i, span := range spans {
 		names[i] = span.Name()
 	}
-	require.ElementsMatch(t, []string{"crush", "claude-test", "claude-test", "view"}, names)
+	require.ElementsMatch(t, []string{"Turn 1: Show file.go", "llm_request", "llm_request", "view"}, names)
 
 	// The view span's parent is one of the step spans, and not the run's.
 	view := spanByName(t, spans, "view")
 	var underAStep bool
 	for _, span := range spans {
-		if span.Name() == "claude-test" && span.SpanContext().SpanID() == view.Parent().SpanID() {
+		if span.Name() == "llm_request" && span.SpanContext().SpanID() == view.Parent().SpanID() {
 			underAStep = true
 		}
 	}
 	require.True(t, underAStep, "the tool is a child of the step that requested it")
-	require.NotEqual(t, spanByName(t, spans, "crush").SpanContext().SpanID(), view.Parent().SpanID())
+	require.NotEqual(t, spanByName(t, spans, "Turn 1: Show file.go").SpanContext().SpanID(), view.Parent().SpanID())
 	require.Equal(t, "session-1", spanAttr(t, view, "session.id"))
 }

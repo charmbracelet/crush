@@ -102,10 +102,11 @@ func (m *UI) isOnboarding() bool {
 }
 
 // providerCardChoices lists the rows of the first-run provider card: first
-// the popular providers, always in the same order, then the other providers
-// that already have a credential, A-Z, then every other catalog provider A-Z.
-// The first two groups are listed before the full list is unlocked. A popular
-// provider with a credential keeps its place and says it is ready.
+// the popular providers without a credential, always in the same order, then
+// every provider that already has a credential, A-Z, then every other catalog
+// provider A-Z. The first two groups are listed before the full list is
+// unlocked. A popular provider with a credential moves to the second group,
+// so found credentials are listed together.
 func providerCardChoices(providers []catwalk.Provider, ready []config.ProviderConfig) []dialog.ProviderChoice {
 	available := make(map[catwalk.InferenceProvider]catwalk.Provider, len(providers))
 	var catalog []catwalk.Provider
@@ -137,6 +138,10 @@ func providerCardChoices(providers []catwalk.Provider, ready []config.ProviderCo
 			Ready:  true,
 		}
 	}
+	hasCredential := func(id catwalk.InferenceProvider) bool {
+		_, ok := found[id]
+		return ok
+	}
 	byName := func(a, b dialog.ProviderChoice) int {
 		return cmp.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
 	}
@@ -144,7 +149,7 @@ func providerCardChoices(providers []catwalk.Provider, ready []config.ProviderCo
 	choices := make([]dialog.ProviderChoice, 0, len(catalog))
 	listed := make(map[catwalk.InferenceProvider]bool, len(catalog))
 	for _, id := range popularProviders {
-		if p, ok := available[id]; ok {
+		if p, ok := available[id]; ok && !hasCredential(id) {
 			ch := choice(p)
 			ch.Popular = true
 			choices = append(choices, ch)
@@ -152,7 +157,7 @@ func providerCardChoices(providers []catwalk.Provider, ready []config.ProviderCo
 		}
 	}
 
-	var other, rest []dialog.ProviderChoice
+	var withCredential, rest []dialog.ProviderChoice
 	for _, p := range catalog {
 		if listed[p.ID] {
 			continue
@@ -160,14 +165,14 @@ func providerCardChoices(providers []catwalk.Provider, ready []config.ProviderCo
 		ch := choice(p)
 		if ch.Ready {
 			ch.Popular = true
-			other = append(other, ch)
+			withCredential = append(withCredential, ch)
 		} else {
 			rest = append(rest, ch)
 		}
 	}
-	slices.SortStableFunc(other, byName)
+	slices.SortStableFunc(withCredential, byName)
 	slices.SortStableFunc(rest, byName)
-	return append(append(choices, other...), rest...)
+	return append(append(choices, withCredential...), rest...)
 }
 
 // providerChoice is the card row for a provider without a credential.

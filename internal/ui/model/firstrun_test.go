@@ -86,7 +86,7 @@ func TestProviderCardChoices(t *testing.T) {
 		require.Equal(t, "Charm Hyper", choices[0].Name, "always the full name")
 	})
 
-	t.Run("lists other providers with a credential after the curated ones", func(t *testing.T) {
+	t.Run("lists every provider with a credential after the curated ones", func(t *testing.T) {
 		t.Parallel()
 
 		choices := providerCardChoices(catalog, []config.ProviderConfig{
@@ -97,18 +97,19 @@ func TestProviderCardChoices(t *testing.T) {
 		})
 
 		require.Equal(t, []string{
-			"hyper", "anthropic", "openai", "gemini", "xai", "copilot", "openrouter", "deepseek", "zai",
-			"cerebras", "groq",
-		}, ids(choices, true), "the curated list never moves; other found keys follow it A-Z")
+			"hyper", "anthropic", "openai", "xai", "copilot", "openrouter", "deepseek", "zai",
+			"cerebras", "gemini", "groq",
+		}, ids(choices, true), "found keys are grouped after the curated list, A-Z by name, curated ones included")
 		require.Equal(t, []string{"aihubmix", "bedrock"}, ids(choices, false))
 
 		gemini := byID(choices, "gemini")
-		require.True(t, gemini.Ready, "a curated provider with a key keeps its place")
+		require.True(t, gemini.Ready)
 		require.False(t, gemini.NeedsKey, "a found key must not be asked for again")
 		require.Equal(t, "GEMINI_API_KEY found", gemini.Detail)
 		require.Equal(t, "Google Gemini", gemini.Name)
-		require.False(t, choices[0].Ready)
-		require.True(t, byID(choices, "groq").Ready)
+		for _, c := range choices[:8] {
+			require.False(t, c.Ready, "%s: the curated list has no found keys", c.ID)
+		}
 		require.Equal(t, "GROQ_API_KEY found", byID(choices, "groq").Detail)
 	})
 

@@ -33,10 +33,12 @@ func TestRequestedPermissionMode(t *testing.T) {
 		{"interactive -yy", "crush", []string{"-yy"}, proto.WorkspacePermissionModeSysadmin},
 		{"interactive --sysadmin", "crush", []string{"--sysadmin"}, proto.WorkspacePermissionModeSysadmin},
 		{"interactive --normal", "crush", []string{"--normal"}, proto.WorkspacePermissionModeNormal},
+		{"interactive --auto", "crush", []string{"--auto"}, proto.WorkspacePermissionModeAuto},
 		{"run ignores default_mode", "run", nil, proto.WorkspacePermissionModeNormal},
 		{"run -y", "run", []string{"-y"}, proto.WorkspacePermissionModeYolo},
 		{"run -yy", "run", []string{"-yy"}, proto.WorkspacePermissionModeSysadmin},
 		{"run --sysadmin", "run", []string{"--sysadmin"}, proto.WorkspacePermissionModeSysadmin},
+		{"run --auto", "run", []string{"--auto"}, proto.WorkspacePermissionModeAuto},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -45,6 +47,7 @@ func TestRequestedPermissionMode(t *testing.T) {
 			cmd.Flags().CountP("yolo", "y", "")
 			cmd.Flags().Bool("sysadmin", false, "")
 			cmd.Flags().Bool("normal", false, "")
+			cmd.Flags().Bool("auto", false, "")
 			require.NoError(t, cmd.ParseFlags(tt.args))
 			require.Equal(t, tt.want, requestedPermissionMode(cmd))
 		})

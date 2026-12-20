@@ -76,8 +76,9 @@ func init() {
 	rootCmd.Flags().BoolP("help", "h", false, "Help")
 	rootCmd.PersistentFlags().CountP("yolo", "y", "Skip permission prompts: -y to stop being asked and block dangerous commands, -yy or --sysadmin to allow them too")
 	rootCmd.PersistentFlags().Bool("sysadmin", false, "Skip permission prompts and allow dangerous commands, same as -yy")
-	rootCmd.PersistentFlags().Bool("normal", false, "Ask before running commands that need permission, overriding a yolo or sysadmin default_mode")
-	rootCmd.MarkFlagsMutuallyExclusive("yolo", "sysadmin", "normal")
+	rootCmd.PersistentFlags().Bool("normal", false, "Ask before running commands that need permission, overriding an auto, yolo, or sysadmin default_mode")
+	rootCmd.PersistentFlags().Bool("auto", false, "Let the small model approve permission requests that look safe and ask about the rest")
+	rootCmd.MarkFlagsMutuallyExclusive("yolo", "sysadmin", "normal", "auto")
 	rootCmd.PersistentFlags().Bool("clean", false, "Start without reading any config, plugins, skills, context files, custom commands, or saved sessions")
 	rootCmd.PersistentFlags().StringSlice("channels", nil, "MCP servers to enable as channels (repeatable), e.g. --channels server:webhook")
 	_ = rootCmd.PersistentFlags().MarkHidden("channels")
@@ -495,11 +496,14 @@ func requestedPermissionMode(cmd *cobra.Command) proto.WorkspacePermissionMode {
 	yoloCount, _ := cmd.Flags().GetCount("yolo")
 	sysadmin, _ := cmd.Flags().GetBool("sysadmin")
 	normal, _ := cmd.Flags().GetBool("normal")
+	auto, _ := cmd.Flags().GetBool("auto")
 	switch {
 	case sysadmin || yoloCount > 1:
 		return proto.WorkspacePermissionModeSysadmin
 	case yoloCount == 1:
 		return proto.WorkspacePermissionModeYolo
+	case auto:
+		return proto.WorkspacePermissionModeAuto
 	case normal || cmd.Name() == "run":
 		return proto.WorkspacePermissionModeNormal
 	}

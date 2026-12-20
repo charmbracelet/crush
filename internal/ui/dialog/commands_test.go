@@ -40,6 +40,17 @@ func TestCommandsShowsScrollbar(t *testing.T) {
 	require.Contains(t, text, "┃")
 }
 
+// Auto mode is in the palette next to the other mode toggles.
+func TestCommandsOfferAutoMode(t *testing.T) {
+	t.Parallel()
+	c := newPickerTestCommands(t)
+	for _, r := range "auto" {
+		c.HandleMsg(keyMsg(r))
+	}
+	text := strings.Join(drawFits(t, c, 100, 30), "\n")
+	require.Contains(t, text, "Toggle Auto Mode")
+}
+
 // TestCommandsHelpHidesTabWithoutLists verifies tab is only advertised
 // when there are other command lists to switch to, after enter and esc.
 func TestCommandsHelpHidesTabWithoutLists(t *testing.T) {

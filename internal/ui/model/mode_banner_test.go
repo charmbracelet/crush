@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/charmbracelet/crush/internal/permission"
+	"github.com/charmbracelet/crush/internal/ui/dialog"
 	"github.com/charmbracelet/crush/internal/ui/util"
 	"github.com/stretchr/testify/require"
 )
@@ -33,6 +34,7 @@ func TestPermissionModeBannersMatchTheCycle(t *testing.T) {
 	}{
 		{"sysadmin", permission.PermissionModeSysadmin, util.InfoTypeSysadmin, sysadminModeBannerMsg},
 		{"yolo", permission.PermissionModeYolo, util.InfoTypeYolo, yoloModeBannerMsg},
+		{"auto", permission.PermissionModeAuto, util.InfoTypeAuto, autoModeBannerMsg},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ws := &countingWorkspace{ready: true, permMode: permission.PermissionModeNormal}
@@ -53,6 +55,7 @@ func TestLeavingAPermissionModeIsOrdinaryNews(t *testing.T) {
 	for _, mode := range []permission.PermissionMode{
 		permission.PermissionModeSysadmin,
 		permission.PermissionModeYolo,
+		permission.PermissionModeAuto,
 	} {
 		ws := &countingWorkspace{ready: true, permMode: mode}
 		info := infoMsgFrom(t, newBusyUI(ws), mode)
@@ -68,4 +71,24 @@ func TestLeavingAPermissionModeIsOrdinaryNews(t *testing.T) {
 func TestSysadminBannerSaysWhatItCosts(t *testing.T) {
 	t.Parallel()
 	require.Contains(t, sysadminModeBannerMsg, "unblocked")
+}
+
+// The auto banner says where the decisions come from, since the badge only
+// names the mode.
+func TestAutoBannerNamesTheReviewer(t *testing.T) {
+	t.Parallel()
+	require.Contains(t, autoModeBannerMsg, "small model")
+	require.Contains(t, autoModeBannerMsg, "ask")
+}
+
+// The command palette reaches auto mode and raises its banner, as the mode
+// menu does.
+func TestToggleAutoModeFromThePalette(t *testing.T) {
+	t.Parallel()
+	u, ws := newPlanUI(t, "sess-1")
+	u.mode = uiInputModeCode
+
+	cmd := u.handleDialogAction(dialog.ActionToggleAutoMode{})
+	require.Equal(t, permission.PermissionModeAuto, ws.permMode)
+	require.Equal(t, util.InfoTypeAuto, findInfo(t, cmd).Type)
 }

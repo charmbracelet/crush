@@ -396,16 +396,18 @@ func NewBashTool(permissions permission.Service, workingDir, spillDir string, at
 
 // autoApproved reports whether command may run without a prompt: it is
 // read-only, the block list doesn't name it, and any git it runs sees only
-// inert repository config. gitReason says why git config stopped it.
+// inert repository config. gitReason says why git config stopped it, and is
+// set for any command that runs git, read-only or not: all of them run what
+// the repository's config names.
 func autoApproved(ctx context.Context, command, dir string, check shell.CommandCheck, userSafe []safeCommand) (ok bool, gitReason string) {
 	programs, safe := safeCommandsIn(command, dir, userSafe)
-	if !safe || check.Matched {
-		return false, ""
-	}
-	if slices.Contains(programs, "git") {
+	if slices.Contains(programs, "git") || (!safe && runsGit(command)) {
 		if reason, untrusted := shell.UntrustedGitConfig(ctx, dir); untrusted {
 			return false, reason
 		}
+	}
+	if !safe || check.Matched {
+		return false, ""
 	}
 	return true, ""
 }

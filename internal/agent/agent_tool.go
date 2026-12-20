@@ -18,8 +18,8 @@ import (
 var agentToolDescription string
 
 type AgentParams struct {
-	Prompt string `json:"prompt" description:"The task for the agent to perform"`
-	Access string `json:"access,omitempty" description:"\"read\" (default) for a subagent that can only inspect the codebase, or \"write\" for one that can also edit files"`
+	Prompt string `json:"prompt" description:"Self-contained task brief"`
+	Access string `json:"access,omitempty" description:"read (default) or write"`
 }
 
 const (
@@ -49,9 +49,10 @@ func accessOrRead(access string) string {
 }
 
 // readOnlyParent reports whether a parent agent may only delegate to
-// read-only subagents. Plan mode promises it cannot change files, and that
-// promise has to cover the work it hands off as well as the work it does
-// itself.
+// read-only subagents. Plan mode promises it cannot change files or run
+// commands, and that promise has to cover the work it hands off as well as
+// the work it does itself, so its subagents get neither the editing tools
+// nor bash.
 func readOnlyParent(parentAgentID string) bool {
 	return parentAgentID == config.AgentPlan
 }
@@ -71,8 +72,8 @@ func resolveSubAgent(agents map[string]SessionAgent, access string, readOnly boo
 
 // taskAgents builds the variants of the task subagent. Both the synchronous
 // agent tool and the detached dispatch tool draw from these. A read-only
-// parent gets only the read variant, so the write one is never built rather
-// than built and withheld.
+// parent gets only the read variant, without bash, so the write one is never
+// built rather than built and withheld.
 func (c *coordinator) taskAgents(ctx context.Context, readOnly bool) (map[string]SessionAgent, error) {
 	if _, ok := c.cfg.Config().Agents[config.AgentTask]; !ok {
 		return nil, errors.New("task agent not configured")
@@ -89,7 +90,7 @@ func (c *coordinator) taskAgents(ctx context.Context, readOnly bool) (map[string
 	var ready errgroup.Group
 	agents := map[string]SessionAgent{}
 	for _, access := range accesses {
-		agentCfg, canWrite := c.taskAgentConfig(access)
+		agentCfg, canWrite := c.taskAgentConfig(access, readOnly)
 		agent, err := c.buildTaskAgent(ctx, &ready, agentCfg, canWrite, nil)
 		if err != nil {
 			return nil, err
@@ -103,12 +104,18 @@ func (c *coordinator) taskAgents(ctx context.Context, readOnly bool) (map[string
 }
 
 // taskAgentConfig returns the task agent's config for an access level, and
-// whether it may write.
-func (c *coordinator) taskAgentConfig(access string) (config.Agent, bool) {
+// whether it may write. A read-only parent's subagent also loses bash.
+func (c *coordinator) taskAgentConfig(access string, readOnly bool) (config.Agent, bool) {
 	if access == accessWrite {
 		return writeAgentConfig(c.cfg.Config()), true
 	}
-	return c.cfg.Config().Agents[config.AgentTask], false
+	task := c.cfg.Config().Agents[config.AgentTask]
+	if readOnly {
+		task.AllowedTools = slices.DeleteFunc(slices.Clone(task.AllowedTools), func(name string) bool {
+			return name == tools.BashToolName
+		})
+	}
+	return task, false
 }
 
 // buildTaskAgent schedules one variant of the task subagent into ready; the

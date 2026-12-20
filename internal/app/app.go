@@ -5,11 +5,12 @@ package app
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -17,9 +18,9 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/catwalk/v3/pkg/catwalk"
-	"charm.land/fantasy"
 	"github.com/charmbracelet/crush/internal/agent"
 	"github.com/charmbracelet/crush/internal/agent/notify"
+	"github.com/charmbracelet/crush/internal/agent/tools"
 	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/clipboard"
 	"github.com/charmbracelet/crush/internal/config"
@@ -30,8 +31,10 @@ import (
 	"github.com/charmbracelet/crush/internal/herdr"
 	"github.com/charmbracelet/crush/internal/history"
 	"github.com/charmbracelet/crush/internal/hooks"
+	"github.com/charmbracelet/crush/internal/ledger"
 	"github.com/charmbracelet/crush/internal/log"
 	"github.com/charmbracelet/crush/internal/lsp"
+	"github.com/charmbracelet/crush/internal/mcpname"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/pinentry"
@@ -41,12 +44,13 @@ import (
 	"github.com/charmbracelet/crush/internal/shell"
 	"github.com/charmbracelet/crush/internal/skills"
 	"github.com/charmbracelet/crush/internal/sshaskpass"
-	"github.com/charmbracelet/crush/internal/ui/anim"
+	"github.com/charmbracelet/crush/internal/terminal"
 	"github.com/charmbracelet/crush/internal/ui/styles"
 	"github.com/charmbracelet/crush/internal/update"
 	"github.com/charmbracelet/crush/internal/version"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/charmbracelet/x/term"
+	"github.com/google/uuid"
 )
 
 // UpdateAvailableMsg is sent when a new version is available.
@@ -56,18 +60,36 @@ type UpdateAvailableMsg struct {
 	IsDevelopment  bool
 }
 
+// CatalogsRefreshedMsg is sent when a provider catalog fetched after
+// startup changed the known models.
+type CatalogsRefreshedMsg struct{}
+
 type App struct {
 	Sessions    session.Service
 	Messages    message.Service
+	Ledger      ledger.Service
 	History     history.Service
 	Permissions permission.Service
 	Questions   question.Service
+	Terminal    terminal.Service
 	FileTracker filetracker.Service
 	Pinentry    *pinentry.Service
+
+	// SSHPrompts and PinentryPrompts get the prompts of only this app's commands.
+	SSHPrompts      *sshaskpass.Prompts
+	PinentryPrompts *pinentry.Prompts
+
+	// SessionRoots resolves subagent sessions to the top-level session
+	// they serve, remembering each answer.
+	SessionRoots *session.Roots
 
 	AgentCoordinator agent.Coordinator
 
 	LSPManager *lsp.Manager
+
+	// MCPManager owns this app's MCP clients. Each app has its own, so a
+	// server hosting one app per workspace keeps their MCP servers apart.
+	MCPManager *mcp.Manager
 
 	Skills *skills.Manager
 
@@ -89,6 +111,7 @@ type App struct {
 	// drive their exit on a deterministic, payload-bearing event
 	// instead of guessing from message finish parts.
 	runCompletions *pubsub.Broker[notify.RunComplete]
+	toolProgress   *pubsub.Broker[tools.ToolProgress]
 
 	// herdrClient reports agent state to herdr when running inside
 	// a herdr-managed pane. Nil when not in a herdr environment.
@@ -97,6 +120,9 @@ type App struct {
 	// hookRunner runs user hooks for every event; it reads the config
 	// store on each event so reloads need no extra wiring.
 	hookRunner *hooks.Runner
+
+	// shellEnv tags every command the app runs with its prompt scope.
+	shellEnv []string
 
 	// currentSessionID is the session the user is working in, reported
 	// by the TUI and the non-interactive runner, for SessionEnd.
@@ -114,8 +140,11 @@ type App struct {
 // New initializes a new application instance. skillsMgr carries the
 // per-workspace skill discovery results computed by the caller; the
 // caller is responsible for constructing it (typically via
-// skills.NewManager + skills.DiscoverFromConfig).
-func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr *skills.Manager) (*App, error) {
+// skills.NewManager + skills.DiscoverFromConfig). The app takes over the
+// caller's pooled database reference, which App.Shutdown releases. The
+// coder agent is not built here: only the caller knows whether the app is
+// interactive, so it calls InitCoderAgent or InitCoderAgentNonInteractive.
+func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr *skills.Manager) *App {
 	q := db.New(conn)
 	sessions := session.NewService(q, conn)
 	messages := message.NewService(q)
@@ -123,12 +152,18 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 	cfg := store.Config()
 	var allowedTools []string
 	if cfg.Permissions != nil && cfg.Permissions.AllowedTools != nil {
-		allowedTools = cfg.Permissions.AllowedTools
+		servers := append(slices.Collect(maps.Keys(cfg.MCP)), config.DockerMCPName)
+		allowedTools = mcpname.UpgradeAllowList(cfg.Permissions.AllowedTools, servers)
 	}
+
+	promptScope := uuid.NewString()
+	shellEnv := promptShellEnv(promptScope)
 
 	hookRunner := hooks.NewRunner(func() map[string][]config.HookConfig {
 		return store.Config().Hooks
-	}, store.WorkingDir(), store.WorkingDir())
+	}, store.WorkingDir(), store.WorkingDir(), hooks.WithCoreutils(func() shell.CoreutilsMode {
+		return store.Config().Options.GetCoreutils()
+	}), hooks.WithShellEnv(shellEnv...), hooks.WithBaseEnv(store.Env))
 
 	permSvc := permission.NewPermissionService(store.WorkingDir(), allowedTools, permissionHooks{hookRunner})
 	if store.Overrides().PermissionMode != permission.PermissionModeNormal {
@@ -138,13 +173,18 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 	app := &App{
 		Sessions:    sessions,
 		Messages:    messages,
+		Ledger:      ledger.NewService(q),
 		History:     files,
 		Permissions: permSvc,
 		Questions:   question.NewService(),
+		Terminal:    terminal.NewService(),
 		FileTracker: filetracker.NewService(q, store.WorkingDir()),
 		Pinentry:    pinentry.DefaultService(),
 		LSPManager:  lsp.NewManager(store),
+		MCPManager:  mcp.NewManager(store),
 		Skills:      skillsMgr,
+
+		SessionRoots: new(session.Roots),
 
 		globalCtx:  ctx,
 		hookRunner: hookRunner,
@@ -156,8 +196,11 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 		tuiWG:              &sync.WaitGroup{},
 		agentNotifications: pubsub.NewBroker[notify.Notification](),
 		runCompletions:     pubsub.NewBroker[notify.RunComplete](),
+		toolProgress:       pubsub.NewCoalescingBroker(toolProgressCoalesceKey),
 	}
 
+	app.scopePrompts(promptScope)
+	store.SetShellEnv(app.shellEnv)
 	app.setupEvents()
 
 	// Start the pinentry watcher so terminal-based GPG passphrase prompts
@@ -208,34 +251,6 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 	// Check for updates in the background.
 	go app.checkForUpdates(ctx)
 
-	// Arm initialization synchronously before launching it so WaitForInit
-	// blocks for the in-flight init instead of racing the goroutine and
-	// returning before any MCP tools register.
-	mcp.ArmInit()
-	// Config-disabled servers the user enabled via Toggle MCPs have a
-	// repository-scoped enabled override; force-start them so the toggle
-	// survives restarts. A read failure only means the override is skipped.
-	var forceStart []string
-	if enabled, err := app.Sessions.MCPServersEnabled(ctx); err != nil {
-		slog.Warn("Failed to list enabled MCP overrides; config-disabled servers stay disabled", "error", err)
-	} else {
-		for _, name := range enabled {
-			if m, ok := store.Config().MCP[name]; ok && m.Disabled {
-				forceStart = append(forceStart, name)
-			}
-		}
-	}
-	// Servers disabled for this repository via Toggle MCPs are not started.
-	localDisabled, err := app.Sessions.MCPDisabledServers(ctx)
-	if err != nil {
-		slog.Warn("Failed to list disabled MCP overrides; starting them anyway", "error", err)
-	}
-	// MCP clients are process-global and a server hosts one app per
-	// workspace, so hold a reference that keeps another app's shutdown from
-	// closing them. The mcp.Close cleanup below releases it.
-	mcp.Acquire()
-	go mcp.Initialize(ctx, app.Permissions, store, forceStart, localDisabled)
-
 	// Start herdr integration when running inside a herdr pane.
 	app.herdrClient = herdr.Init()
 	herdr.BridgeLocal(ctx, app.herdrClient, herdr.BridgeSources{
@@ -251,48 +266,28 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 	app.cleanupFuncs = append(
 		app.cleanupFuncs,
 		func(context.Context) error { return db.Release(dataDir) },
-		func(ctx context.Context) error { return mcp.Close(ctx) },
+		func(ctx context.Context) error { return app.MCPManager.Close(ctx) },
 	)
 
-	// TODO: remove the concept of agent config, most likely.
-	if !cfg.IsConfigured() {
+	// TODO: remove the concept of agent config, most likely. A provider
+	// that is configured but waiting on a sign-in has no credential to
+	// build a client with, so the agent starts once the sign-in lands.
+	if !cfg.IsConfigured() || !cfg.HasUsableSelection() {
 		slog.Warn("No agent configuration found")
-		return app, nil
+		return app
 	}
-	if err := app.InitCoderAgent(ctx); err != nil {
-		// A failed app is never shut down, so release its MCP reference.
-		closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		_ = mcp.Close(closeCtx)
-		cancel()
-		return nil, fmt.Errorf("failed to initialize coder agent: %w", err)
-	}
-	go app.refreshDiscoveredModels(ctx, app.AgentCoordinator)
 
-	// Set up callback for LSP state updates.
-	app.LSPManager.SetCallback(func(name string, client *lsp.Client) {
-		if client == nil {
-			updateLSPState(name, lsp.StateUnstarted, nil, nil, 0)
-			return
-		}
-		client.SetDiagnosticsCallback(updateLSPDiagnostics)
-		updateLSPState(name, client.GetServerState(), nil, client, 0)
-	})
-
-	// TrackConfigured must run after SetCallback so the callback is already
-	// installed when configured-but-not-yet-started LSPs are announced.
 	go app.LSPManager.TrackConfigured(ctx)
 
-	return app, nil
+	return app
 }
 
-// refreshDiscoveredModels updates custom provider models that startup took
-// from the discovery cache. The coordinator is passed in rather than read
-// from app so this goroutine never races a later InitCoderAgent.
-func (app *App) refreshDiscoveredModels(ctx context.Context, coordinator agent.Coordinator) {
-	defer log.RecoverPanic("app.refreshDiscoveredModels", nil)
-	reloaded, err := app.config.RefreshDiscoveredModels(ctx)
+// refreshCatalogs updates cached catalogs; taking coordinator avoids racing InitCoderAgent.
+func (app *App) refreshCatalogs(ctx context.Context, coordinator agent.Coordinator) {
+	defer log.RecoverPanic("app.refreshCatalogs", nil)
+	reloaded, err := app.config.RefreshCatalogs(ctx)
 	if err != nil {
-		slog.Warn("Failed to apply refreshed provider models", "error", err)
+		slog.Warn("Failed to apply refreshed provider catalogs", "error", err)
 	}
 	if !reloaded {
 		return
@@ -300,6 +295,7 @@ func (app *App) refreshDiscoveredModels(ctx context.Context, coordinator agent.C
 	if err := coordinator.UpdateModels(ctx); err != nil {
 		slog.Warn("Failed to update agent models after discovery", "error", err)
 	}
+	app.SendEvent(CatalogsRefreshedMsg{})
 }
 
 // Config returns the pure-data configuration.
@@ -366,9 +362,9 @@ func (app *App) RunNonInteractive(ctx context.Context, output io.Writer, prompt,
 	// let it fail instead.
 	sshaskpass.DisableIntegration()
 
-	// Re-initialize the coder agent without interactive-only tools.
+	// Initialize the coder agent without interactive-only tools.
 	if err := app.InitCoderAgentNonInteractive(ctx); err != nil {
-		return fmt.Errorf("failed to reinitialize agent for non-interactive mode: %w", err)
+		return fmt.Errorf("failed to initialize agent for non-interactive mode: %w", err)
 	}
 
 	ctx, cancel := context.WithCancel(ctx)
@@ -377,17 +373,6 @@ func (app *App) RunNonInteractive(ctx context.Context, output io.Writer, prompt,
 	if largeModel != "" || smallModel != "" {
 		if err := app.overrideModelsForNonInteractive(ctx, largeModel, smallModel); err != nil {
 			return fmt.Errorf("failed to override models: %w", err)
-		}
-	}
-
-	// The reasoning effort applies to the model that will actually run.
-	// On a continued session without an explicit model override, the
-	// model is resolved later from the session's last assistant message,
-	// so the override is applied after that restore instead.
-	deferredEffort := (continueSessionID != "" || useLast) && largeModel == "" && smallModel == ""
-	if reasoningEffort != "" && !deferredEffort {
-		if err := app.overrideReasoningEffort(ctx, reasoningEffort); err != nil {
-			return err
 		}
 	}
 
@@ -406,14 +391,7 @@ func (app *App) RunNonInteractive(ctx context.Context, output io.Writer, prompt,
 			activeTheme = cfg.Options.TUI.ActiveTheme
 		}
 		t := styles.ThemeFromConfig(activeTheme)
-
-		spinner = format.NewSpinner(ctx, cancel, anim.Settings{
-			Size:        10,
-			Label:       "Generating",
-			GradColorA:  t.WorkingGradFromColor,
-			GradColorB:  t.WorkingGradToColor,
-			CycleColors: true,
-		})
+		spinner = format.NewSpinner(ctx, cancel, &t)
 		spinner.Start()
 	}
 
@@ -433,7 +411,7 @@ func (app *App) RunNonInteractive(ctx context.Context, output io.Writer, prompt,
 	// bounded so a server wedged mid-handshake cannot stall the one-shot run
 	// for its full connect timeout; past the budget the run proceeds without
 	// the unfinished servers' tools.
-	if err := mcp.WaitForInitBudget(ctx, mcp.InitWaitBudget); err != nil {
+	if err := app.MCPManager.WaitForInitBudget(ctx, mcp.InitWaitBudget); err != nil {
 		return fmt.Errorf("failed to wait for MCP initialization: %w", err)
 	}
 
@@ -449,20 +427,19 @@ func (app *App) RunNonInteractive(ctx context.Context, output io.Writer, prompt,
 
 	if continueSessionID != "" || useLast {
 		slog.Info("Continuing session for non-interactive run", "session_id", sess.ID)
-		// If no explicit model override was requested, restore the
-		// model/provider from the last assistant message in the
-		// session, provided it is still available.
-		if largeModel == "" && smallModel == "" {
-			if err := app.restoreModelFromSession(ctx, sess.ID); err != nil {
-				slog.Warn("Failed to restore model from session", "error", err)
-			}
-		}
 	} else {
 		slog.Info("Created session for non-interactive run", "session_id", sess.ID)
 	}
 
-	if reasoningEffort != "" && deferredEffort {
-		if err := app.overrideReasoningEffort(ctx, reasoningEffort); err != nil {
+	// An explicit --model outranks the model a continued session last
+	// replied with.
+	if largeModel != "" {
+		if err := app.Agent().SetSessionModel(ctx, sess.ID, app.config.Config().Models[config.SelectedModelTypeLarge]); err != nil {
+			return fmt.Errorf("failed to set session model: %w", err)
+		}
+	}
+	if reasoningEffort != "" {
+		if err := app.overrideReasoningEffort(ctx, sess.ID, reasoningEffort); err != nil {
 			return err
 		}
 	}
@@ -474,29 +451,26 @@ func (app *App) RunNonInteractive(ctx context.Context, output io.Writer, prompt,
 	// Report session identity to herdr.
 	app.ReportCurrentSession(sess.ID)
 
-	type response struct {
-		result *fantasy.AgentResult
-		err    error
+	answer, err := newAnswerPrinter(ctx, output, sess.ID, app.Messages, continueSessionID != "" || useLast)
+	if err != nil {
+		return err
 	}
-	done := make(chan response, 1)
 
+	// Subscribe before the agent starts, so no update is published before
+	// anyone listens.
+	subCtx, cancelSub := context.WithCancel(ctx)
+	defer cancelSub()
+	messageEvents := app.Messages.Subscribe(subCtx)
+
+	done := make(chan error, 1)
 	coord := app.Agent()
 	go func(ctx context.Context, sessionID, prompt string) {
-		result, err := coord.Run(ctx, sess.ID, prompt)
-		if err != nil {
-			done <- response{
-				err: fmt.Errorf("failed to start agent processing stream: %w", err),
-			}
+		if _, err := coord.Run(ctx, sessionID, prompt); err != nil {
+			done <- fmt.Errorf("failed to start agent processing stream: %w", err)
 			return
 		}
-		done <- response{
-			result: result,
-		}
+		done <- nil
 	}(ctx, sess.ID, prompt)
-
-	messageEvents := app.Messages.Subscribe(ctx)
-	messageReadBytes := make(map[string]int)
-	var printed bool
 
 	defer func() {
 		if progress && stderrTTY {
@@ -508,58 +482,14 @@ func (app *App) RunNonInteractive(ctx context.Context, output io.Writer, prompt,
 		_, _ = fmt.Fprintln(output)
 	}()
 
-	for {
+	beforeWait := func() {
 		if progress && stderrTTY {
 			// HACK: Reinitialize the terminal progress bar on every iteration
 			// so it doesn't get hidden by the terminal due to inactivity.
 			_, _ = fmt.Fprintf(os.Stderr, ansi.SetIndeterminateProgressBar)
 		}
-
-		select {
-		case result := <-done:
-			stopSpinner()
-			if result.err != nil {
-				if errors.Is(result.err, context.Canceled) || errors.Is(result.err, agent.ErrRequestCancelled) {
-					slog.Debug("Non-interactive: agent processing cancelled", "session_id", sess.ID)
-					return nil
-				}
-				return fmt.Errorf("agent processing failed: %w", result.err)
-			}
-			return nil
-
-		case event := <-messageEvents:
-			msg := event.Payload
-			if msg.SessionID == sess.ID && msg.Role == message.Assistant && len(msg.Parts) > 0 {
-				stopSpinner()
-
-				content := msg.Content().String()
-				readBytes := messageReadBytes[msg.ID]
-
-				if len(content) < readBytes {
-					slog.Error("Non-interactive: message content is shorter than read bytes", "message_length", len(content), "read_bytes", readBytes)
-					return fmt.Errorf("message content is shorter than read bytes: %d < %d", len(content), readBytes)
-				}
-
-				part := content[readBytes:]
-				// Trim leading whitespace. Sometimes the LLM includes leading
-				// formatting and indentation, which we don't want here.
-				if readBytes == 0 {
-					part = strings.TrimPrefix(part, "\n")
-					part = strings.TrimLeft(part, " \t")
-				}
-				// Ignore initial whitespace-only messages.
-				if printed || strings.TrimSpace(part) != "" {
-					printed = true
-					fmt.Fprint(output, part)
-				}
-				messageReadBytes[msg.ID] = len(content)
-			}
-
-		case <-ctx.Done():
-			stopSpinner()
-			return ctx.Err()
-		}
 	}
+	return answer.printUntilDone(ctx, messageEvents, done, app.Messages, beforeWait, stopSpinner)
 }
 
 func (app *App) UpdateAgentModel(ctx context.Context) error {
@@ -568,54 +498,6 @@ func (app *App) UpdateAgentModel(ctx context.Context) error {
 		return fmt.Errorf("agent configuration is missing")
 	}
 	return coord.UpdateModels(ctx)
-}
-
-// restoreModelFromSession reads the last assistant message in the
-// session and, if it used a different provider/model than the current
-// config, overrides the preferred model in-memory (non-persistent)
-// provided the provider/model is still available. This ensures that
-// continuing a session uses the same model that produced the last
-// response.
-func (app *App) restoreModelFromSession(ctx context.Context, sessionID string) error {
-	lastMsg, err := app.Messages.GetLastAssistantMessage(ctx, sessionID)
-	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil
-		}
-		return fmt.Errorf("failed to get last assistant message: %w", err)
-	}
-	if lastMsg.Provider == "" || lastMsg.Model == "" {
-		return nil
-	}
-
-	cfg := app.config.Config()
-	currentLarge := cfg.Models[config.SelectedModelTypeLarge]
-	if currentLarge.Provider == lastMsg.Provider && currentLarge.Model == lastMsg.Model {
-		return nil
-	}
-
-	if !cfg.IsModelAvailable(lastMsg.Provider, lastMsg.Model) {
-		slog.Debug("Skipping model restoration: provider/model not available",
-			"provider", lastMsg.Provider,
-			"model", lastMsg.Model)
-		return nil
-	}
-
-	app.config.OverridePreferredModel(config.SelectedModelTypeLarge, config.SelectedModel{
-		Provider: lastMsg.Provider,
-		Model:    lastMsg.Model,
-	})
-	if _, ok := cfg.Models[config.SelectedModelTypeSmall]; !ok {
-		smallModel := app.GetDefaultSmallModel(lastMsg.Provider)
-		app.config.OverridePreferredModel(config.SelectedModelTypeSmall, smallModel)
-	}
-	if err := app.Agent().UpdateModels(ctx); err != nil {
-		return fmt.Errorf("failed to update agent models: %w", err)
-	}
-	slog.Info("Restored model from session",
-		"provider", lastMsg.Provider,
-		"model", lastMsg.Model)
-	return nil
 }
 
 // overrideModelsForNonInteractive parses the model strings and temporarily
@@ -671,16 +553,14 @@ func (app *App) overrideModelsForNonInteractive(ctx context.Context, largeModel,
 }
 
 // overrideReasoningEffort validates the requested reasoning effort against
-// the large model in effect for this run (which may have been overridden by
-// --model or restored from a continued session) and applies it as an
-// in-memory override.
-func (app *App) overrideReasoningEffort(ctx context.Context, reasoningEffort string) error {
-	cfg := app.config.Config()
-	selected, ok := cfg.Models[config.SelectedModelTypeLarge]
-	if !ok {
-		return fmt.Errorf("no large model selected; set one with the --model flag or 'model large'")
+// the model the session runs on and applies it to that session.
+func (app *App) overrideReasoningEffort(ctx context.Context, sessionID, reasoningEffort string) error {
+	model, err := app.Agent().SessionModel(ctx, sessionID)
+	if err != nil {
+		return fmt.Errorf("no large model to apply the reasoning effort to: %w", err)
 	}
-	if err := cfg.ValidateReasoningEffort(selected.Provider, selected.Model, reasoningEffort); err != nil {
+	selected := model.ModelCfg
+	if err := app.config.Config().ValidateReasoningEffort(selected.Provider, selected.Model, reasoningEffort); err != nil {
 		return err
 	}
 	selected.ReasoningEffort = reasoningEffort
@@ -688,8 +568,7 @@ func (app *App) overrideReasoningEffort(ctx context.Context, reasoningEffort str
 		"provider", selected.Provider,
 		"model", selected.Model,
 		"reasoning_effort", reasoningEffort)
-	app.config.OverridePreferredModel(config.SelectedModelTypeLarge, selected)
-	return app.Agent().UpdateModels(ctx)
+	return app.Agent().SetSessionModel(ctx, sessionID, selected)
 }
 
 // GetDefaultSmallModel returns the default small model for the given
@@ -802,9 +681,12 @@ func (app *App) setupEvents() {
 	app.subscribeMustDeliver(ctx, "question-notifications", app.Questions.SubscribeNotifications)
 	// SSH credential prompts hang a running ssh command if lost, so
 	// the fan-in must not drop them.
-	app.subscribeMustDeliver(ctx, "ssh-prompts", sshaskpass.DefaultPrompts().Subscribe)
-	app.subscribeMustDeliver(ctx, "ssh-notifications", sshaskpass.DefaultPrompts().SubscribeNotifications)
+	app.subscribeMustDeliver(ctx, "ssh-prompts", app.SSHPrompts.Subscribe)
+	app.subscribeMustDeliver(ctx, "ssh-notifications", app.SSHPrompts.SubscribeNotifications)
 	app.subscribeMustDeliver(ctx, "permissions-mode", app.Permissions.SubscribeModeChanges)
+	app.subscribeMustDeliver(ctx, "terminal-sessions", app.Terminal.Subscribe)
+	// Terminal calls forwarded to a client stall the agent if lost.
+	app.subscribeMustDeliver(ctx, "terminal-calls", app.Terminal.SubscribeCalls)
 	app.subscribe(ctx, "history", app.History.Subscribe)
 	app.subscribe(ctx, "agent-notifications", app.agentNotifications.Subscribe)
 	// Pinentry transitions are rare and drive the terminal handover, so
@@ -812,12 +694,13 @@ func (app *App) setupEvents() {
 	// terminal in the wrong state. The same goes for integrated pinentry
 	// credential prompts, which hang a GPG command if lost.
 	app.subscribeMustDeliver(ctx, "pinentry", app.Pinentry.Subscribe)
-	app.subscribeMustDeliver(ctx, "pinentry-prompts", pinentry.DefaultPrompts().Subscribe)
-	app.subscribeMustDeliver(ctx, "pinentry-notifications", pinentry.DefaultPrompts().SubscribeNotifications)
+	app.subscribeMustDeliver(ctx, "pinentry-prompts", app.PinentryPrompts.Subscribe)
+	app.subscribeMustDeliver(ctx, "pinentry-notifications", app.PinentryPrompts.SubscribeNotifications)
 	app.subscribeMustDeliver(ctx, "run-completions", app.runCompletions.Subscribe)
-	app.subscribe(ctx, "mcp", mcp.SubscribeEvents)
-	app.subscribe(ctx, "mcp-channels", app.subscribeScopedChannelEvents)
-	app.subscribe(ctx, "lsp", SubscribeLSPEvents)
+	app.subscribe(ctx, "mcp", app.MCPManager.SubscribeEvents)
+	app.subscribe(ctx, "mcp-channels", app.ChannelEvents)
+	app.subscribe(ctx, "lsp", app.LSPManager.SubscribeEvents)
+	app.subscribe(ctx, "tool-progress", app.toolProgress.Subscribe)
 	if app.Skills != nil {
 		app.subscribe(ctx, "skills", app.Skills.SubscribeEvents)
 	}
@@ -830,25 +713,41 @@ func (app *App) setupEvents() {
 	app.cleanupFuncs = append(app.cleanupFuncs, cleanupFunc)
 }
 
-// subscribeScopedChannelEvents forwards channel message events for servers
-// this workspace both declares in its MCP config and opted in (via
-// --channels or channel_enabled; see mcp.ChannelOptIn).
-// The MCP broker is process-global and channel events carry no workspace
-// identity, so this per-app scoping is what keeps another workspace's channel
-// messages out of this app's event stream (see mcp.SubscribeChannelEvents).
-// The scoped events feed the TUI's in-process injection and, in server mode,
-// the SSE stream to attached clients.
-func (app *App) subscribeScopedChannelEvents(ctx context.Context) <-chan pubsub.Event[mcp.Event] {
-	raw := mcp.SubscribeChannelEvents(ctx)
+// StartMCP starts this app's MCP servers in the background. Callers that
+// consume ChannelEvents subscribe first so no early push is dropped.
+func (app *App) StartMCP(ctx context.Context) {
+	// Arm synchronously so WaitForInit blocks for the in-flight init.
+	app.MCPManager.ArmInit()
+	// Config-disabled servers the user enabled via Toggle MCPs have a
+	// repository-scoped enabled override; force-start them so the toggle
+	// survives restarts. A read failure only means the override is skipped.
+	var forceStart []string
+	if enabled, err := app.Sessions.MCPServersEnabled(ctx); err != nil {
+		slog.Warn("Failed to list enabled MCP overrides; config-disabled servers stay disabled", "error", err)
+	} else {
+		for _, name := range enabled {
+			if m, ok := app.config.Config().MCP[name]; ok && m.Disabled {
+				forceStart = append(forceStart, name)
+			}
+		}
+	}
+	// Servers disabled for this repository via Toggle MCPs are not started.
+	localDisabled, err := app.Sessions.MCPDisabledServers(ctx)
+	if err != nil {
+		slog.Warn("Failed to list disabled MCP overrides; starting them anyway", "error", err)
+	}
+	go app.MCPManager.Initialize(ctx, forceStart, localDisabled)
+}
+
+// ChannelEvents streams channel pushes from servers this app both declares
+// and opted in (see mcp.ChannelOptIn).
+func (app *App) ChannelEvents(ctx context.Context) <-chan pubsub.Event[mcp.Event] {
+	raw := app.MCPManager.SubscribeChannelEvents(ctx)
 	scoped := make(chan pubsub.Event[mcp.Event], 64)
 	go func() {
 		defer close(scoped)
 		for ev := range raw {
-			mcpCfg, declared := app.config.Config().MCP[ev.Payload.Name]
-			if !declared {
-				continue
-			}
-			if !mcp.ChannelOptIn(mcpCfg, app.config.Overrides().EnabledChannels, ev.Payload.Name) {
+			if !channelRoutable(app.config, ev.Payload.Name) {
 				continue
 			}
 			select {
@@ -861,13 +760,30 @@ func (app *App) subscribeScopedChannelEvents(ctx context.Context) <-chan pubsub.
 	return scoped
 }
 
-// eventCoalesceKey keeps at most one pending message update per message
-// for each slow app.events subscriber.
+// channelRoutable reports whether cfg declares server name and opted it in as a channel.
+func channelRoutable(cfg *config.ConfigStore, name string) bool {
+	m, declared := cfg.Config().MCP[name]
+	return declared && mcp.ChannelOptIn(m, cfg.Overrides().EnabledChannels, name)
+}
+
+// eventCoalesceKey keeps at most one pending message or tool-progress
+// update per item for each slow app.events subscriber.
 func eventCoalesceKey(ev pubsub.Event[tea.Msg]) string {
-	if e, ok := ev.Payload.(pubsub.Event[message.Message]); ok {
-		return message.CoalesceKey(e)
+	switch e := ev.Payload.(type) {
+	case pubsub.Event[message.Message]:
+		if k := message.CoalesceKey(e); k != "" {
+			return "msg:" + k
+		}
+	case pubsub.Event[tools.ToolProgress]:
+		if k := toolProgressCoalesceKey(e); k != "" {
+			return "tool-progress:" + k
+		}
 	}
 	return ""
+}
+
+func toolProgressCoalesceKey(ev pubsub.Event[tools.ToolProgress]) string {
+	return ev.Payload.ToolCallID
 }
 
 // subscribe fans a service's event stream into the shared app.events
@@ -881,8 +797,10 @@ func (app *App) subscribe[T any](
 	name string,
 	subscriber func(context.Context) <-chan pubsub.Event[T],
 ) {
+	// Subscribe before returning: a subscription made on the goroutine
+	// can start after the service has published, losing that event.
+	subCh := subscriber(ctx)
 	app.serviceEventsWG.Go(func() {
-		subCh := subscriber(ctx)
 		for {
 			select {
 			case event, ok := <-subCh:
@@ -915,8 +833,10 @@ func (app *App) subscribeMustDeliver[T any](
 	name string,
 	subscriber func(context.Context) <-chan pubsub.Event[T],
 ) {
+	// Subscribe before returning: a subscription made on the goroutine
+	// can start after the service has published, losing that event.
+	subCh := subscriber(ctx)
 	app.serviceEventsWG.Go(func() {
-		subCh := subscriber(ctx)
 		for {
 			select {
 			case event, ok := <-subCh:
@@ -975,27 +895,44 @@ func (app *App) initCoderAgent(ctx context.Context, interactive bool) error {
 		return fmt.Errorf("coder agent configuration is missing")
 	}
 	coord, err := agent.NewCoordinator(ctx, agent.CoordinatorOptions{
-		Config:      app.config,
-		Sessions:    app.Sessions,
-		Messages:    app.Messages,
-		Permissions: app.Permissions,
-		Questions:   app.Questions,
-		History:     app.History,
-		FileTracker: app.FileTracker,
-		LSPManager:  app.LSPManager,
-		Notify:      app.agentNotifications,
-		RunComplete: app.runCompletions,
-		Skills:      app.Skills,
-		HookRunner:  app.hookRunner,
-		Interactive: interactive,
-		ShellOwner:  app,
+		Config:       app.config,
+		Sessions:     app.Sessions,
+		Messages:     app.Messages,
+		Permissions:  app.Permissions,
+		Questions:    app.Questions,
+		Terminal:     app.Terminal,
+		History:      app.History,
+		FileTracker:  app.FileTracker,
+		LSPManager:   app.LSPManager,
+		MCP:          app.MCPManager,
+		Notify:       app.agentNotifications,
+		RunComplete:  app.runCompletions,
+		ToolProgress: app.toolProgress,
+		Skills:       app.Skills,
+		HookRunner:   app.hookRunner,
+		Interactive:  interactive,
+		ShellOwner:   app,
+		Ledger:       app.Ledger,
+		SessionRoots: app.SessionRoots,
+		ShellEnv:     app.shellEnv,
 	})
 	if err != nil {
 		slog.Error("Failed to create coder agent", "err", err)
 		return err
 	}
+	// An interactive session opens in the configured default mode. A
+	// headless coordinator starts on the coder, since nobody is there to
+	// hand a plan over. A headless run that joins a coordinator an
+	// interactive client built finds it in whatever mode that client chose,
+	// so `crush run` switches it to the coder itself.
+	if interactive && app.config.Config().Options.StartsInPlanMode() {
+		if err := coord.SetMainAgent(config.AgentPlan); err != nil {
+			slog.Warn("Failed to start in plan mode", "error", err)
+		}
+	}
 	app.AgentCoordinator = coord
 	app.agentInteractive = interactive
+	go app.refreshCatalogs(app.globalCtx, coord)
 	return nil
 }
 
@@ -1010,6 +947,17 @@ func (app *App) Agent() agent.Coordinator {
 	app.agentInitMu.Lock()
 	defer app.agentInitMu.Unlock()
 	return app.AgentCoordinator
+}
+
+// RunningBackgroundJobs reports how many background shells the agent has
+// running for the session tree sessionID belongs to, or 0 when that tree
+// cannot be resolved.
+func (app *App) RunningBackgroundJobs(ctx context.Context, sessionID string) int {
+	root, err := app.SessionRoots.Resolve(ctx, app.Sessions, sessionID)
+	if err != nil || root == "" {
+		return 0
+	}
+	return shell.GetBackgroundShellManager().Running(shell.JobScope{Owner: app, Session: root})
 }
 
 // Subscribe sends events to the TUI as tea.Msgs.
@@ -1028,6 +976,12 @@ func (app *App) Subscribe(program *tea.Program) {
 		return nil
 	})
 	defer app.tuiWG.Done()
+
+	// An interactive UI is attached: interactive terminal sessions can now
+	// be driven by a person instead of failing fast.
+	if app.Terminal != nil {
+		app.Terminal.SetAvailable(true)
+	}
 
 	events := app.events.Subscribe(tuiCtx)
 	for {
@@ -1071,6 +1025,12 @@ func (app *App) Shutdown() {
 		}
 	}
 
+	// Stop reclaiming space after deleted sessions while the connection is
+	// still open.
+	if app.Sessions != nil {
+		app.Sessions.Close()
+	}
+
 	// Now run remaining cleanup tasks in parallel.
 	var wg sync.WaitGroup
 
@@ -1084,6 +1044,11 @@ func (app *App) Shutdown() {
 	// workspace, so other workspaces' shells must keep running.
 	wg.Go(func() {
 		shell.GetBackgroundShellManager().KillOwned(shutdownCtx, app)
+	})
+
+	// Kill all interactive terminal sessions.
+	wg.Go(func() {
+		shell.GetInteractiveSessionManager().KillAll()
 	})
 
 	// Close herdr client to stop its background writer.

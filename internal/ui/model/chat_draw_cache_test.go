@@ -4,7 +4,10 @@ import (
 	"strconv"
 	"testing"
 
+	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/ui/chat"
+	"github.com/charmbracelet/crush/internal/ui/styles"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/require"
@@ -25,6 +28,50 @@ func renderToBuffer(t *testing.T, c *Chat, w, h int) string {
 	return scr.Render()
 }
 
+// drawTwice draws the chat twice so the second sighting of the same list
+// output builds the decoded cache.
+func drawTwice(t *testing.T, c *Chat, w, h int) string {
+	t.Helper()
+	_ = renderToBuffer(t, c, w, h)
+	return renderToBuffer(t, c, w, h)
+}
+
+// TestChatDrawCache_FirstSightingDrawsDirectly asserts that a list output
+// seen for the first time is drawn directly, without building the decoded
+// cache: while streaming the output changes every frame and the cache
+// would never be hit. The second sighting builds it.
+func TestChatDrawCache_FirstSightingDrawsDirectly(t *testing.T) {
+	t.Parallel()
+
+	u := newTestUI()
+	setChatMessages(t, u.chat,
+		testMessageItem{id: "a", text: "alpha"},
+		testMessageItem{id: "b", text: "beta"},
+	)
+	u.updateLayoutAndSize()
+
+	w, h := 80, 20
+	first := renderToBuffer(t, u.chat, w, h)
+	require.Nil(t, u.chat.drawCache, "first sighting must not build the cache")
+	require.Equal(t, freshStyledRender(u.chat.list.Render(), w, h), first)
+
+	second := renderToBuffer(t, u.chat, w, h)
+	require.NotNil(t, u.chat.drawCache, "second sighting must build the cache")
+	require.Equal(t, first, second)
+
+	// A stream of distinct outputs never rebuilds the cache.
+	cache := u.chat.drawCache
+	for i := range 5 {
+		setChatMessages(t, u.chat,
+			testMessageItem{id: "x", text: "tick " + strconv.Itoa(i)},
+		)
+		u.updateLayoutAndSize()
+		got := renderToBuffer(t, u.chat, w, h)
+		require.Same(t, cache, u.chat.drawCache)
+		require.Equal(t, freshStyledRender(u.chat.list.Render(), w, h), got)
+	}
+}
+
 // TestChatDrawCache_HitOnIdenticalRender asserts that two consecutive Draws
 // against the same list output reuse the same chatDrawCache rather than
 // allocating a fresh one. Both the wrapper pointer and the embedded
@@ -34,15 +81,15 @@ func TestChatDrawCache_HitOnIdenticalRender(t *testing.T) {
 	t.Parallel()
 
 	u := newTestUI()
-	u.chat.SetMessages(
+	setChatMessages(t, u.chat,
 		testMessageItem{id: "a", text: "alpha"},
 		testMessageItem{id: "b", text: "beta"},
 	)
 	u.updateLayoutAndSize()
 
 	w, h := 80, 20
-	_ = renderToBuffer(t, u.chat, w, h)
-	require.NotNil(t, u.chat.drawCache, "first draw should populate cache")
+	_ = drawTwice(t, u.chat, w, h)
+	require.NotNil(t, u.chat.drawCache, "second draw should populate cache")
 	firstCache := u.chat.drawCache
 	firstBuf := u.chat.drawCache.buf.RenderBuffer
 
@@ -54,37 +101,50 @@ func TestChatDrawCache_HitOnIdenticalRender(t *testing.T) {
 }
 
 // TestChatDrawCache_MissOnDifferentRender asserts that when the list output
-// changes, the cache is rebuilt and the new draw output matches a fresh
-// uv.NewStyledString render byte-for-byte.
+// changes, the cache is rebuilt in the same buffer and the new draw output
+// matches a fresh uv.NewStyledString render byte-for-byte.
 func TestChatDrawCache_MissOnDifferentRender(t *testing.T) {
 	t.Parallel()
 
 	u := newTestUI()
-	u.chat.SetMessages(
+	setChatMessages(t, u.chat,
 		testMessageItem{id: "a", text: "alpha"},
 	)
 	u.updateLayoutAndSize()
 
 	w, h := 80, 20
-	_ = renderToBuffer(t, u.chat, w, h)
+	_ = drawTwice(t, u.chat, w, h)
 	require.NotNil(t, u.chat.drawCache)
 	firstCache := u.chat.drawCache
+	firstBuf := u.chat.drawCache.buf.RenderBuffer
 
-	// Replace the items so the rendered string differs.
-	u.chat.SetMessages(
-		testMessageItem{id: "c", text: "gamma delta"},
+	// Replace the items so the rendered string differs, and is wider and
+	// taller than before so the reused buffer has to grow.
+	setChatMessages(t, u.chat,
+		testMessageItem{id: "c", text: "gamma delta epsilon"},
+		testMessageItem{id: "d", text: "zeta"},
 	)
 	u.updateLayoutAndSize()
 
-	got := renderToBuffer(t, u.chat, w, h)
+	got := drawTwice(t, u.chat, w, h)
 	require.NotSame(t, firstCache, u.chat.drawCache,
 		"changed rendered string must replace the cache entry")
+	require.Same(t, firstBuf, u.chat.drawCache.buf.RenderBuffer,
+		"changed rendered string must reuse the decoded buffer")
+	require.Equal(t, u.chat.list.Render(), u.chat.drawCache.rendered)
 
 	// Output must match a fresh uv.NewStyledString render of the current
 	// list output for the same area. This is the byte-equivalence guard
 	// that protects against blit drift from StyledString.Draw.
 	want := freshStyledRender(u.chat.list.Render(), w, h)
 	require.Equal(t, want, got)
+
+	// Shrinking back must not leave the larger frame's cells behind.
+	setChatMessages(t, u.chat, testMessageItem{id: "e", text: "eta"})
+	u.updateLayoutAndSize()
+	got = drawTwice(t, u.chat, w, h)
+	require.Same(t, firstBuf, u.chat.drawCache.buf.RenderBuffer)
+	require.Equal(t, freshStyledRender(u.chat.list.Render(), w, h), got)
 }
 
 // TestChatDrawCache_ReusedAcrossDifferentArea asserts that the cached
@@ -95,14 +155,14 @@ func TestChatDrawCache_ReusedAcrossDifferentArea(t *testing.T) {
 	t.Parallel()
 
 	u := newTestUI()
-	u.chat.SetMessages(
+	setChatMessages(t, u.chat,
 		testMessageItem{id: "a", text: "alpha"},
 		testMessageItem{id: "b", text: "beta"},
 	)
 	u.updateLayoutAndSize()
 
 	w, h := 80, 20
-	_ = renderToBuffer(t, u.chat, w, h)
+	_ = drawTwice(t, u.chat, w, h)
 	require.NotNil(t, u.chat.drawCache)
 	firstCache := u.chat.drawCache
 	firstBuf := u.chat.drawCache.buf.RenderBuffer
@@ -137,11 +197,11 @@ func TestChatDrawCache_BoundedSize(t *testing.T) {
 	// drawCache is still a single *chatDrawCache pointing at the most
 	// recent rendered string each time.
 	for i := range 5 {
-		u.chat.SetMessages(
+		setChatMessages(t, u.chat,
 			testMessageItem{id: "x", text: "tick " + strconv.Itoa(i)},
 		)
 		u.updateLayoutAndSize()
-		_ = renderToBuffer(t, u.chat, w, h)
+		_ = drawTwice(t, u.chat, w, h)
 		require.NotNil(t, u.chat.drawCache)
 		require.Equal(t, u.chat.list.Render(), u.chat.drawCache.rendered,
 			"cache.rendered must always match the most recent list output")
@@ -175,7 +235,7 @@ func TestChatDrawCache_InvalidatedByWidthMethodSwap(t *testing.T) {
 	// reuse would surface as a different rendered cell layout. The
 	// woman-technologist ZWJ sequence is one cell under GraphemeWidth
 	// but two under WcWidth (the components combine).
-	u.chat.SetMessages(
+	setChatMessages(t, u.chat,
 		testMessageItem{id: "a", text: "hi 👩\u200d💻 there"},
 	)
 	u.updateLayoutAndSize()
@@ -188,6 +248,7 @@ func TestChatDrawCache_InvalidatedByWidthMethodSwap(t *testing.T) {
 		Method:       ansi.GraphemeWidth,
 	}
 	u.chat.Draw(scrA, uv.Rect(0, 0, w, h))
+	u.chat.Draw(scrA, uv.Rect(0, 0, w, h))
 	require.NotNil(t, u.chat.drawCache)
 	require.Equal(t, ansi.GraphemeWidth, u.chat.drawCache.method)
 	firstCache := u.chat.drawCache
@@ -198,6 +259,9 @@ func TestChatDrawCache_InvalidatedByWidthMethodSwap(t *testing.T) {
 		RenderBuffer: uv.NewRenderBuffer(w, h),
 		Method:       ansi.WcWidth,
 	}
+	u.chat.Draw(scrB, uv.Rect(0, 0, w, h))
+	require.Same(t, firstCache, u.chat.drawCache,
+		"first sighting under the new method must not rebuild the cache")
 	u.chat.Draw(scrB, uv.Rect(0, 0, w, h))
 	require.NotSame(t, firstCache, u.chat.drawCache,
 		"width method change must invalidate the cache")
@@ -233,7 +297,7 @@ func TestChatDrawCache_FallbackOnNonAnsiMethod(t *testing.T) {
 	t.Parallel()
 
 	u := newTestUI()
-	u.chat.SetMessages(
+	setChatMessages(t, u.chat,
 		testMessageItem{id: "a", text: "alpha"},
 		testMessageItem{id: "b", text: "beta"},
 	)
@@ -332,3 +396,99 @@ func TestRenderedBounds_MatchesPrintStringTallyForZWJ(t *testing.T) {
 // Compile-time guard: testMessageItem is reused from layout_test.go and
 // satisfies chat.MessageItem there. We rely on the same shape here.
 var _ chat.MessageItem = testMessageItem{}
+
+// TestChatDraw_RedrawsOnEveryInput asserts that the frame reuse in the list
+// and the draw cache never serve a stale frame: each change to what the
+// chat shows (focus, selection, width, theme, spinner) yields a new frame
+// that matches a chat freshly built in the same state.
+func TestChatDraw_RedrawsOnEveryInput(t *testing.T) {
+	t.Parallel()
+
+	const w, h = 60, 14
+	ui := newHostThemeTestUI(t, nil)
+	answer := func(id, text string) *message.Message {
+		return &message.Message{ID: id, Role: message.Assistant, Parts: []message.ContentPart{
+			message.TextContent{Text: text},
+			message.Finish{Reason: message.FinishReasonEndTurn, Time: 1735689600},
+		}}
+	}
+	items := func() []chat.MessageItem {
+		return []chat.MessageItem{
+			chat.NewAssistantMessageItem(ui.com.Styles, answer("a1", "The first answer.")),
+			chat.NewAssistantMessageItem(ui.com.Styles, answer("a2", "The second answer.")),
+		}
+	}
+	// draw draws twice, so the second frame comes from the caches.
+	draw := func(c *Chat) string {
+		first := renderToBuffer(t, c, w, h)
+		second := renderToBuffer(t, c, w, h)
+		require.Equal(t, first, second)
+		return second
+	}
+	width := w
+	fresh := func(state func(*Chat)) string {
+		c := NewChat(ui.com, config.ScrollbarDefault)
+		c.SetSize(width, h)
+		setChatMessages(t, c, items()...)
+		state(c)
+		return draw(c)
+	}
+
+	ui.chat.SetSize(width, h)
+	setChatMessages(t, ui.chat, items()...)
+	frame := draw(ui.chat)
+
+	steps := []struct {
+		name  string
+		apply func()
+		state func(*Chat)
+	}{
+		{
+			name:  "focus and select",
+			apply: func() { ui.chat.Focus(); ui.chat.SetSelected(1) },
+			state: func(c *Chat) { c.Focus(); c.SetSelected(1) },
+		},
+		{
+			name:  "move selection",
+			apply: func() { ui.chat.SelectPrev() },
+			state: func(c *Chat) { c.Focus(); c.SetSelected(0) },
+		},
+		{
+			name:  "blur",
+			apply: func() { ui.chat.Blur() },
+			state: func(c *Chat) { c.SetSelected(0) },
+		},
+		{
+			name: "width",
+			apply: func() {
+				width = w - 20
+				ui.chat.SetSize(width, h)
+			},
+			state: func(c *Chat) { c.SetSelected(0) },
+		},
+		{
+			name: "theme",
+			apply: func() {
+				theme, err := styles.LoadTheme("gruvbox-dark")
+				require.NoError(t, err)
+				ui.applyTheme(theme)
+			},
+			state: func(c *Chat) { c.SetSelected(0) },
+		},
+	}
+	for _, step := range steps {
+		step.apply()
+		got := draw(ui.chat)
+		require.NotEqual(t, frame, got, step.name)
+		require.Equal(t, fresh(step.state), got, step.name)
+		frame = got
+	}
+
+	// An unfinished, empty answer shows a spinner, whose frames start at
+	// random, so it is checked against its own previous frame.
+	setChatMessages(t, ui.chat, append(items(), chat.NewAssistantMessageItem(ui.com.Styles,
+		&message.Message{ID: "a3", Role: message.Assistant}))...)
+	frame = draw(ui.chat)
+	require.True(t, ui.chat.advanceVisible())
+	require.NotEqual(t, frame, draw(ui.chat), "spinner")
+}

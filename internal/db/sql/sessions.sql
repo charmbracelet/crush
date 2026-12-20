@@ -50,6 +50,9 @@ SET
     prompt_tokens = ?,
     completion_tokens = ?,
     summary_message_id = ?,
+    summary_cut_message_id = ?,
+    prev_summary_message_id = ?,
+    prev_summary_cut_message_id = ?,
     cost = ?,
     todos = ?
 WHERE id = ?
@@ -72,12 +75,27 @@ SET
 WHERE id = ?;
 
 
--- name: RenameSession :exec
+-- name: RenameSession :one
 UPDATE sessions
 SET
     title = ?
-WHERE id = ?;
+WHERE id = ?
+RETURNING *;
 
 -- name: DeleteSession :exec
 DELETE FROM sessions
 WHERE id = ?;
+
+-- name: ListDescendantSessionIDs :many
+-- Returns the IDs of every session below the given one (sub-agent and
+-- title sessions, and their own children), excluding the session itself.
+WITH RECURSIVE descendants(id) AS (
+    SELECT s.id
+    FROM sessions s
+    WHERE s.parent_session_id = ?
+    UNION
+    SELECT c.id
+    FROM sessions c
+    INNER JOIN descendants d ON c.parent_session_id = d.id
+)
+SELECT id FROM descendants;

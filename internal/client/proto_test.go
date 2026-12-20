@@ -6,10 +6,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"testing"
 	"time"
 
+	"github.com/charmbracelet/crush/internal/client/clienttest"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/pubsub"
@@ -40,7 +40,7 @@ func TestSubscribeEventsContextCancelClosesEvents(t *testing.T) {
 	firstEventSent := make(chan struct{})
 	writeSecondEvent := make(chan struct{})
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := clienttest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		flusher, ok := w.(http.Flusher)
 		require.True(t, ok)
@@ -98,7 +98,7 @@ func TestSubscribeEventsAbortedStreamClosesEvents(t *testing.T) {
 	t.Parallel()
 
 	payload := marshalSSEPayload(t)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := clienttest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		_, _ = fmt.Fprintf(w, "data: %s\n\n", payload)
 		w.(http.Flusher).Flush()
@@ -129,7 +129,7 @@ func TestSubscribeEventsAbortedStreamClosesEvents(t *testing.T) {
 func TestSendMessageAcceptsStatusAccepted(t *testing.T) {
 	t.Parallel()
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := clienttest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusAccepted)
 	}))
 	defer srv.Close()
@@ -146,7 +146,7 @@ func TestSendMessageDropsClientSuppliedChannel(t *testing.T) {
 	// body that sends one is silently ignored by JSON decoding and
 	// the run dispatches without a channel binding.
 	var body []byte
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := clienttest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var err error
 		body, err = io.ReadAll(r.Body)
 		require.NoError(t, err)
@@ -162,7 +162,7 @@ func TestSendMessageDropsClientSuppliedChannel(t *testing.T) {
 func TestSendMessageAcceptsStatusOK(t *testing.T) {
 	t.Parallel()
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := clienttest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer srv.Close()
@@ -174,7 +174,7 @@ func TestSendMessageAcceptsStatusOK(t *testing.T) {
 func TestSendMessageDecodesErrorBody(t *testing.T) {
 	t.Parallel()
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := clienttest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusBadRequest)
 		_ = json.NewEncoder(w).Encode(proto.Error{Message: "session id is required"})
 	}))
@@ -190,7 +190,7 @@ func TestSendMessageDecodesErrorBody(t *testing.T) {
 func TestSendMessageFallsBackOnMalformedErrorBody(t *testing.T) {
 	t.Parallel()
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := clienttest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
 		_, _ = w.Write([]byte("not json"))
 	}))
@@ -206,7 +206,7 @@ func TestSendMessageFallsBackOnMalformedErrorBody(t *testing.T) {
 func TestSendMessageFallsBackOnEmptyErrorBody(t *testing.T) {
 	t.Parallel()
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := clienttest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
 	}))
 	defer srv.Close()
@@ -222,7 +222,7 @@ func TestSetMainAgentSendsAgentID(t *testing.T) {
 
 	var gotPath string
 	var got proto.AgentSetMainRequest
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := clienttest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotPath = r.URL.Path
 		require.NoError(t, json.NewDecoder(r.Body).Decode(&got))
 		w.WriteHeader(http.StatusOK)
@@ -239,7 +239,7 @@ func TestSetMainAgentSendsAgentID(t *testing.T) {
 func TestSetMainAgentPropagatesServerError(t *testing.T) {
 	t.Parallel()
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := clienttest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
 	}))
 	defer srv.Close()
@@ -271,7 +271,7 @@ func marshalSSEPayload(t *testing.T) []byte {
 func TestSendHiddenContinuation(t *testing.T) {
 	t.Parallel()
 	requests := make(chan proto.AgentMessage, 1)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := clienttest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var msg proto.AgentMessage
 		if err := json.NewDecoder(r.Body).Decode(&msg); err != nil {
 			w.WriteHeader(http.StatusBadRequest)

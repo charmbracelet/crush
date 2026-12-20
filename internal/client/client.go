@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/server"
 	"github.com/google/uuid"
@@ -21,6 +20,9 @@ import (
 
 // DummyHost is used to satisfy the http.Client's requirement for a URL.
 const DummyHost = "api.crush.localhost"
+
+// http2Config pings an idle connection so requests to a stopped or wedged server fail instead of hanging.
+var http2Config = &http.HTTP2Config{SendPingTimeout: 10 * time.Second, PingTimeout: 5 * time.Second}
 
 // Client represents an RPC client connected to a Crush server.
 type Client struct {
@@ -48,19 +50,17 @@ func NewClient(path, network, address string) (*Client, error) {
 	c.network = network
 	c.addr = address
 	c.clientID = uuid.New().String()
+	// Prior-knowledge h2c, which every server accepts, so pings can detect a wedged server.
 	p := &http.Protocols{}
-	p.SetHTTP1(true)
 	p.SetUnencryptedHTTP2(true)
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.Protocols = p
+	tr.HTTP2 = http2Config
 	tr.DialContext = c.dialer
 	if c.network == "npipe" || c.network == "unix" {
 		tr.DisableCompression = true
 	}
-	c.h = &http.Client{
-		Transport: tr,
-		Timeout:   0,
-	}
+	c.h = &http.Client{Transport: tr}
 	return c, nil
 }
 
@@ -73,20 +73,6 @@ func (c *Client) Path() string {
 // The server uses it as a presence/coordination handle.
 func (c *Client) ClientID() string {
 	return c.clientID
-}
-
-// GetGlobalConfig retrieves the server's configuration.
-func (c *Client) GetGlobalConfig(ctx context.Context) (*config.Config, error) {
-	var cfg config.Config
-	rsp, err := c.get(ctx, "/config", nil, nil)
-	if err != nil {
-		return nil, err
-	}
-	defer rsp.Body.Close()
-	if err := json.NewDecoder(rsp.Body).Decode(&cfg); err != nil {
-		return nil, err
-	}
-	return &cfg, nil
 }
 
 // Health checks the server's health status.

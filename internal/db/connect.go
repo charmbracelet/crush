@@ -17,15 +17,24 @@ import (
 )
 
 var (
-	pragmas = map[string]string{
-		"foreign_keys":  "ON",
-		"journal_mode":  "WAL",
-		"page_size":     "4096",
-		"temp_store":    "MEMORY",
-		"cache_size":    "-8000",
-		"synchronous":   "NORMAL",
-		"secure_delete": "ON",
-		"busy_timeout":  "30000",
+	// pragmas are applied to every connection. auto_vacuum comes first
+	// because SQLite only honors it on a database that has no tables yet.
+	// Drivers that apply pragmas in the order given keep that; modernc sorts
+	// its _pragma values, so it takes auto_vacuum as a DSN parameter, which
+	// it applies before them.
+	//
+	// cache_size is in KiB, but modernc's allocator spends about twice that
+	// per connection, and the server keeps a connection per workspace.
+	pragmas = []struct{ name, value string }{
+		{"auto_vacuum", "INCREMENTAL"},
+		{"foreign_keys", "ON"},
+		{"journal_mode", "WAL"},
+		{"page_size", "4096"},
+		{"temp_store", "MEMORY"},
+		{"cache_size", "-2000"},
+		{"synchronous", "NORMAL"},
+		{"secure_delete", "ON"},
+		{"busy_timeout", "30000"},
 	}
 	gooseInitOnce sync.Once
 	gooseInitErr  error
@@ -72,6 +81,7 @@ type ConnectOption func(*connectOptions)
 // connectOptions holds the resolved configuration for a Connect call.
 type connectOptions struct {
 	lockDataDir bool
+	server      string
 }
 
 // WithDataDirLock toggles acquisition of the per-data-directory lock
@@ -81,6 +91,13 @@ type connectOptions struct {
 // bypasses acquisition even when this option is set.
 func WithDataDirLock(enable bool) ConnectOption {
 	return func(o *connectOptions) { o.lockDataDir = enable }
+}
+
+// WithLockOwnerServer records addr, the address of the Crush server
+// making the Connect call, in the data-dir lock file, so a process that
+// finds the directory locked can tell which server holds it.
+func WithLockOwnerServer(addr string) ConnectOption {
+	return func(o *connectOptions) { o.server = addr }
 }
 
 // Connect opens a SQLite database connection for the given data
@@ -128,7 +145,7 @@ func Connect(ctx context.Context, dataDir string, opts ...ConnectOption) (*sql.D
 	}
 	var lock *dataDirLock
 	if cfg.lockDataDir && !skipDataDirLock() {
-		lock, err = acquireDataDirLock(dataDir)
+		lock, err = acquireDataDirLock(dataDir, cfg.server)
 		if err != nil {
 			return nil, err
 		}
@@ -166,6 +183,13 @@ func Connect(ctx context.Context, dataDir string, opts ...ConnectOption) (*sql.D
 		releaseLock()
 		slog.Error("Failed to initialize goose", "error", err)
 		return nil, fmt.Errorf("failed to initialize goose: %w", err)
+	}
+
+	if err := reconcileRedatedMigrations(ctx, conn); err != nil {
+		conn.Close()
+		releaseLock()
+		slog.Error("Failed to reconcile migrations", "error", err)
+		return nil, fmt.Errorf("failed to reconcile migrations: %w", err)
 	}
 
 	if err := goose.Up(conn, "migrations"); err != nil {

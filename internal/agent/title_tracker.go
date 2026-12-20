@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"sync"
 	"time"
 )
@@ -8,39 +9,39 @@ import (
 // titleTimeout bounds one title generation so a stalled request ends.
 const titleTimeout = 60 * time.Second
 
-// titleTracker counts in-flight title generations so shutdown can wait for
-// them before the database closes. The zero value is ready to use.
-type titleTracker struct {
+// inFlight counts background goroutines so shutdown can wait for them. The
+// zero value is ready to use.
+type inFlight struct {
 	mu   sync.Mutex
 	n    int
 	idle chan struct{} // Closed when n drops back to zero.
 }
 
-// begin registers a title generation; pair each call with end.
-func (t *titleTracker) begin() {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if t.n == 0 {
-		t.idle = make(chan struct{})
+// add registers one goroutine; done ends it.
+func (f *inFlight) add() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.n == 0 {
+		f.idle = make(chan struct{})
 	}
-	t.n++
+	f.n++
 }
 
-func (t *titleTracker) end() {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	t.n--
-	if t.n == 0 {
-		close(t.idle)
+func (f *inFlight) done() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.n--
+	if f.n == 0 {
+		close(f.idle)
 	}
 }
 
-// wait blocks until no title is in flight or timeout passes, and reports
-// whether every title finished.
-func (t *titleTracker) wait(timeout time.Duration) bool {
-	t.mu.Lock()
-	n, idle := t.n, t.idle
-	t.mu.Unlock()
+// wait blocks until nothing is in flight or timeout passes, and reports
+// whether everything finished.
+func (f *inFlight) wait(timeout time.Duration) bool {
+	f.mu.Lock()
+	n, idle := f.n, f.idle
+	f.mu.Unlock()
 	if n == 0 {
 		return true
 	}
@@ -52,4 +53,40 @@ func (t *titleTracker) wait(timeout time.Duration) bool {
 	case <-timer.C:
 		return false
 	}
+}
+
+// titleTracker tracks in-flight title generations so shutdown can stop them
+// and wait for their last database write. The zero value is ready to use.
+type titleTracker struct {
+	once     sync.Once
+	stopCtx  context.Context
+	stopFunc context.CancelFunc
+
+	inFlight
+}
+
+func (t *titleTracker) init() {
+	t.once.Do(func() { t.stopCtx, t.stopFunc = context.WithCancel(context.Background()) })
+}
+
+// begin registers a title generation, returning a context detached from
+// parent's cancellation but cancelled by stop, and the func that ends it.
+func (t *titleTracker) begin(parent context.Context) (context.Context, func()) {
+	t.init()
+	ctx, cancel := context.WithCancel(context.WithoutCancel(parent))
+	unhook := context.AfterFunc(t.stopCtx, cancel)
+
+	t.add()
+	return ctx, func() {
+		unhook()
+		cancel()
+		t.done()
+	}
+}
+
+// shutdown cancels every title in flight and every one begun later, for an
+// agent being discarded. A stopped title still saves the fallback name.
+func (t *titleTracker) shutdown() {
+	t.init()
+	t.stopFunc()
 }

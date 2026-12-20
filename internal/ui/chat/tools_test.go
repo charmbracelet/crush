@@ -1,8 +1,13 @@
 package chat
 
 import (
+	"strings"
 	"testing"
 
+	"github.com/charmbracelet/crush/internal/agent/tools"
+	"github.com/charmbracelet/crush/internal/message"
+	"github.com/charmbracelet/crush/internal/ui/styles"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/require"
 )
 
@@ -106,4 +111,67 @@ func TestPartialJSONFields(t *testing.T) {
 			require.Equal(t, tt.want, got)
 		})
 	}
+}
+
+// An expanded tool error shows the whole message wrapped under its tag;
+// collapsed it keeps one line and says how much it hid.
+func TestToolErrorWrapsWhenExpanded(t *testing.T) {
+	t.Parallel()
+
+	sty := styles.CharmtonePantera()
+	result := &message.ToolResult{Content: "open /a/really/long/path/to/some/file.go: no such file or directory\nsecond line\nthird line"}
+	const width = 40
+
+	// A short error that merely wraps shows in full even when collapsed.
+	collapsed := ansi.Strip(toolErrorBlock(&sty, result, width, false))
+	require.Contains(t, collapsed, "third line")
+	require.NotContains(t, collapsed, "lines hidden")
+
+	// A long one collapses to the usual output height.
+	long := &message.ToolResult{Content: strings.Repeat("line\n", responseContextHeight+5) + "last line"}
+	collapsed = ansi.Strip(toolErrorBlock(&sty, long, width, false))
+	require.Contains(t, collapsed, "lines hidden")
+	require.NotContains(t, collapsed, "last line")
+	require.Contains(t, ansi.Strip(toolErrorBlock(&sty, long, width, true)), "last line")
+
+	expanded := ansi.Strip(toolErrorBlock(&sty, result, width, true))
+	require.Contains(t, expanded, "third line")
+	require.NotContains(t, expanded, "…")
+	lines := strings.Split(expanded, "\n")
+	textCol := strings.Index(lines[0], "open")
+	for _, ln := range lines[1:] {
+		require.LessOrEqual(t, ansi.StringWidth(ln), width)
+		require.Equal(t, strings.Repeat(" ", textCol), ln[:textCol], "continuation not hung under the tag: %q", ln)
+	}
+}
+
+// A long path in an error breaks at its slashes, so the word before it
+// stays on the first line and file names are not split.
+func TestToolErrorWrapsPathsAtSlashes(t *testing.T) {
+	t.Parallel()
+
+	sty := styles.CharmtonePantera()
+	result := &message.ToolResult{Content: "open /Users/someone/code/project/internal/ui/chat/a_rather_long_file_name.go: no such file or directory"}
+	for _, width := range []int{40, 60, 80} {
+		out := ansi.Strip(toolErrorBlock(&sty, result, width, false))
+		lines := strings.Split(out, "\n")
+		require.Containsf(t, lines[0], "open /Users/", "width %d: path pushed off the first line:\n%s", width, out)
+		require.Containsf(t, out, "a_rather_long_file_name.go", "width %d: file name split:\n%s", width, out)
+		textCol := strings.Index(lines[0], "open")
+		for _, ln := range lines[1:] {
+			require.LessOrEqualf(t, ansi.StringWidth(ln), width, "width %d: line too wide: %q", width, ln)
+			require.Equalf(t, strings.Repeat(" ", textCol), ln[:textCol], "width %d: continuation not hung: %q", width, ln)
+		}
+	}
+}
+
+// TestRenderedToolNameListsJobsForJobOutputWithoutID verifies that a
+// job_output call with no shell_id is drawn as the job listing it returns.
+func TestRenderedToolNameListsJobsForJobOutputWithoutID(t *testing.T) {
+	t.Parallel()
+	require.Equal(t, tools.JobListToolName, renderedToolName(message.ToolCall{Name: tools.JobOutputToolName, Input: `{}`}))
+	require.Equal(t, tools.JobOutputToolName, renderedToolName(message.ToolCall{Name: tools.JobOutputToolName, Input: `{"shell_id":"001"}`}))
+	require.Equal(t, tools.JobListToolName, renderedToolName(message.ToolCall{Name: tools.JobListToolName, Input: `{}`}), "old transcripts still render")
+	require.Equal(t, tools.DownloadToolName, renderedToolName(message.ToolCall{Name: tools.FetchToolName, Input: `{"url":"https://x","file_path":"a.txt"}`}))
+	require.Equal(t, tools.FetchToolName, renderedToolName(message.ToolCall{Name: tools.FetchToolName, Input: `{"url":"https://x"}`}))
 }

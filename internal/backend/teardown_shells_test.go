@@ -16,7 +16,7 @@ import (
 func TestTeardown_LeavesOtherWorkspacesShellsRunning(t *testing.T) {
 	xdgIsolated(t)
 	t.Setenv("CRUSH_DISABLE_PROVIDER_AUTO_UPDATE", "1")
-	b := New(context.Background(), nil, func() {})
+	b := New(context.Background(), nil, "", func() {})
 	b.SetIdleShutdownDelay(time.Hour)
 	t.Cleanup(func() { drainBackend(t, b) })
 
@@ -26,7 +26,7 @@ func TestTeardown_LeavesOtherWorkspacesShellsRunning(t *testing.T) {
 	for i, cid := range cids {
 		ws, _, err := b.CreateWorkspace(protoWS(t.TempDir(), t.TempDir(), cid))
 		require.NoError(t, err)
-		jobs[i], err = mgr.Start(context.Background(), ws.App, ws.Path, nil, "sleep 30", cid, 10)
+		jobs[i], err = mgr.Start(context.Background(), shell.JobScope{Owner: ws.App}, &shell.Options{WorkingDir: ws.Path, Coreutils: wsCoreutils(ws)}, "sleep 30", cid, 10)
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = mgr.Kill(context.Background(), jobs[i].ID) })
 	}

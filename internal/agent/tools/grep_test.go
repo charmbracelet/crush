@@ -87,13 +87,14 @@ func TestGrepWithIgnoreFiles(t *testing.T) {
 	for name, fn := range map[string]func(pattern, path, include string) ([]grepMatch, error){
 		"regex": searchFilesWithRegex,
 		"rg": func(pattern, path, include string) ([]grepMatch, error) {
-			return searchWithRipgrep(t.Context(), pattern, path, include)
+			matches, _, err := searchWithRipgrepBinary(t.Context(), testRgPath(), pattern, path, include, 100)
+			return matches, err
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			if name == "rg" && getRg() == "" {
+			if name == "rg" && testRgPath() == "" {
 				t.Skip("rg is not in $PATH")
 			}
 
@@ -147,13 +148,14 @@ func TestSearchImplementations(t *testing.T) {
 	for name, fn := range map[string]func(pattern, path, include string) ([]grepMatch, error){
 		"regex": searchFilesWithRegex,
 		"rg": func(pattern, path, include string) ([]grepMatch, error) {
-			return searchWithRipgrep(t.Context(), pattern, path, include)
+			matches, _, err := searchWithRipgrepBinary(t.Context(), testRgPath(), pattern, path, include, 100)
+			return matches, err
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			if name == "rg" && getRg() == "" {
+			if name == "rg" && testRgPath() == "" {
 				t.Skip("rg is not in $PATH")
 			}
 
@@ -199,9 +201,8 @@ func BenchmarkRegexCacheVsCompile(b *testing.B) {
 	})
 }
 
-func TestIsTextFile(t *testing.T) {
+func TestIsText(t *testing.T) {
 	t.Parallel()
-	tempDir := t.TempDir()
 
 	tests := []struct {
 		name     string
@@ -382,11 +383,8 @@ func TestIsTextFile(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			filePath := filepath.Join(tempDir, tt.filename)
-			require.NoError(t, os.WriteFile(filePath, tt.content, 0o644))
-
-			got := isTextFile(filePath)
-			require.Equal(t, tt.wantText, got, "isTextFile(%s) = %v, want %v", tt.filename, got, tt.wantText)
+			got := isText(tt.content)
+			require.Equal(t, tt.wantText, got, "isText(%s) = %v, want %v", tt.filename, got, tt.wantText)
 		})
 	}
 }
@@ -403,13 +401,14 @@ func TestMultipleMatchesPerFile(t *testing.T) {
 	for name, fn := range map[string]func(pattern, path, include string) ([]grepMatch, error){
 		"regex": searchFilesWithRegex,
 		"rg": func(pattern, path, include string) ([]grepMatch, error) {
-			return searchWithRipgrep(t.Context(), pattern, path, include)
+			matches, _, err := searchWithRipgrepBinary(t.Context(), testRgPath(), pattern, path, include, 100)
+			return matches, err
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			if name == "rg" && getRg() == "" {
+			if name == "rg" && testRgPath() == "" {
 				t.Skip("rg is not in $PATH")
 			}
 
@@ -435,13 +434,14 @@ func TestColumnMatch(t *testing.T) {
 	for name, fn := range map[string]func(pattern, path, include string) ([]grepMatch, error){
 		"regex": searchFilesWithRegex,
 		"rg": func(pattern, path, include string) ([]grepMatch, error) {
-			return searchWithRipgrep(t.Context(), pattern, path, include)
+			matches, _, err := searchWithRipgrepBinary(t.Context(), testRgPath(), pattern, path, include, 100)
+			return matches, err
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 
-			if name == "rg" && getRg() == "" {
+			if name == "rg" && testRgPath() == "" {
 				t.Skip("rg is not in $PATH")
 			}
 

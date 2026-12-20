@@ -61,7 +61,7 @@ func TestMCPChannelReplyRejectsNonObject(t *testing.T) {
 	t.Parallel()
 
 	path := t.TempDir() + "/crushrc"
-	_, err := LoadShellConfig(t.Context(), path, []byte(`mcp add signal --command uv --channel-reply '[]'`))
+	_, err := LoadShellConfig(t.Context(), path, []byte(`mcp add signal --command uv --channel-reply '[]'`), nil)
 	require.Error(t, err)
 }
 
@@ -69,7 +69,7 @@ func TestMCPUnknownSubcommand(t *testing.T) {
 	t.Parallel()
 
 	path := t.TempDir() + "/crushrc"
-	_, err := LoadShellConfig(t.Context(), path, []byte(`mcp github --command npx`))
+	_, err := LoadShellConfig(t.Context(), path, []byte(`mcp github --command npx`), nil)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "unknown subcommand")
 }

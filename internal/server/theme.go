@@ -2,15 +2,13 @@ package server
 
 import (
 	"encoding/json"
-	"errors"
 	"net/http"
 
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/pubsub"
 )
 
-// maxHostThemeBody bounds the body of a host theme request. A complete
-// theme (every palette and syntax key, generous names) is a few KiB.
+// maxHostThemeBody caps a host theme request; a complete theme is a few KiB.
 const maxHostThemeBody = 64 << 10
 
 // handleGetWorkspaceTheme returns the workspace's host theme.
@@ -32,16 +30,10 @@ func (c *controllerV1) handlePostWorkspaceTheme(w http.ResponseWriter, r *http.R
 	r.Body = http.MaxBytesReader(w, r.Body, maxHostThemeBody)
 	// The theme stays raw at first so a missing key can be told apart
 	// from an explicit null. The wire shape is [proto.HostThemeRequest].
-	var req struct {
+	req, ok := decodeJSON[struct {
 		Theme json.RawMessage `json:"theme"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		c.server.logError(r, "Failed to decode request", "error", err)
-		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
-			jsonError(w, http.StatusRequestEntityTooLarge, "theme request is too large")
-			return
-		}
-		jsonError(w, http.StatusBadRequest, "failed to decode request")
+	}](c, w, r)
+	if !ok {
 		return
 	}
 	if len(req.Theme) == 0 {
@@ -68,12 +60,12 @@ func (c *controllerV1) handlePostWorkspaceTheme(w http.ResponseWriter, r *http.R
 // its own colors until the host changes theme again. It runs after the
 // stream subscribed, so an update racing the attach is delivered again by
 // the event loop rather than lost; clients drop the duplicate.
-func (c *controllerV1) replayHostTheme(w http.ResponseWriter, r *http.Request, flusher *http.ResponseController, workspaceID string) {
+func (c *controllerV1) replayHostTheme(w http.ResponseWriter, r *http.Request, flusher *http.ResponseController, workspaceID string) error {
 	st, err := c.backend.GetHostTheme(workspaceID)
 	if err != nil || st.Theme == nil {
-		return
+		return nil
 	}
-	c.writeEvent(w, r, flusher, pubsub.Event[proto.HostThemeState]{
+	return c.writeEvent(w, r, flusher, pubsub.Event[proto.HostThemeState]{
 		Type:    pubsub.UpdatedEvent,
 		Payload: st,
 	})
@@ -82,16 +74,34 @@ func (c *controllerV1) replayHostTheme(w http.ResponseWriter, r *http.Request, f
 // replayClientSessions writes the session each client of the workspace
 // views to a client that just attached its event stream, so that it knows
 // the sessions of the clients that were already there. It runs after the
-// stream subscribed, like replayHostTheme.
-func (c *controllerV1) replayClientSessions(w http.ResponseWriter, r *http.Request, flusher *http.ResponseController, workspaceID string) {
+// stream subscribed, like replayHostTheme. Both return an error only when
+// the stream can no longer be written to.
+func (c *controllerV1) replayClientSessions(w http.ResponseWriter, r *http.Request, flusher *http.ResponseController, workspaceID string) error {
 	sessions, err := c.backend.ClientSessions(workspaceID)
 	if err != nil {
-		return
+		return nil
 	}
 	for _, s := range sessions {
-		c.writeEvent(w, r, flusher, pubsub.Event[proto.ClientSession]{
+		if err := c.writeEvent(w, r, flusher, pubsub.Event[proto.ClientSession]{
 			Type:    pubsub.UpdatedEvent,
 			Payload: s,
-		})
+		}); err != nil {
+			return err
+		}
 	}
+	return nil
+}
+
+// replayCredentialPrompts sends a newly attached client the ssh and gpg prompts it missed.
+func (c *controllerV1) replayCredentialPrompts(w http.ResponseWriter, r *http.Request, flusher *http.ResponseController, workspaceID string) error {
+	events, err := c.backend.PendingCredentialPrompts(workspaceID)
+	if err != nil {
+		return nil
+	}
+	for _, ev := range events {
+		if err := c.writeEvent(w, r, flusher, ev); err != nil {
+			return err
+		}
+	}
+	return nil
 }

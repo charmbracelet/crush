@@ -99,12 +99,30 @@ func TestDispatchedAgentStaleRunCannotSettleNewerRun(t *testing.T) {
 func newDispatchTestCoordinator(t *testing.T) (*coordinator, fakeEnv) {
 	t.Helper()
 	sa, env := newStreamTestAgent(t)
-	return &coordinator{
+	c := &coordinator{
 		sessions:   env.sessions,
 		messages:   env.messages,
 		mainAgent:  sa,
 		dispatched: csync.NewMap[string, *dispatchedAgent](),
-	}, env
+	}
+	stopBackgroundOnCleanup(t, c)
+	return c, env
+}
+
+// stopBackgroundOnCleanup stops the subagents a test leaves running, and the
+// titles their sessions generate, and waits for their last database write
+// before the test's database is closed. A straggler would otherwise hold the
+// file open, which Windows refuses to delete. Call it after the database is
+// set up, so this cleanup runs first.
+func stopBackgroundOnCleanup(t *testing.T, c *coordinator) {
+	t.Helper()
+	t.Cleanup(func() {
+		c.stopAllDispatched("test done", 10*time.Second)
+		c.titles.shutdown()
+		if !c.titles.wait(10 * time.Second) {
+			t.Error("session titles still generating after the test")
+		}
+	})
 }
 
 // startBlockingDispatch registers a running subagent whose run blocks until
@@ -161,6 +179,14 @@ func TestCancelOnSubAgentSessionStopsIt(t *testing.T) {
 	c.Cancel(entry.SessionID)
 	require.True(t, entry.awaitSettled(2*time.Second))
 	require.Equal(t, dispatchStopped, entry.snapshot().State)
+
+	// The stopped sub-agent reports to the parent in the background. Wait
+	// for that write, so it does not land on a database being torn down,
+	// which Windows refuses to delete while it is still open.
+	require.Eventually(t, func() bool {
+		msgs, err := env.messages.List(t.Context(), parent.ID)
+		return err == nil && len(msgs) == 1 && len(msgs[0].SubAgentReports()) == 1
+	}, 2*time.Second, 20*time.Millisecond)
 }
 
 func TestCancelAllStopsSubAgentsWithoutReporting(t *testing.T) {
@@ -180,6 +206,44 @@ func TestCancelAllStopsSubAgentsWithoutReporting(t *testing.T) {
 	msgs, err := env.messages.List(t.Context(), parent.ID)
 	require.NoError(t, err)
 	require.Empty(t, msgs, "shutdown must not write reports into a closing database")
+}
+
+// A subagent stopped just before shutdown records its report after it has
+// settled. CancelAll must wait for that write: the database closes right after.
+func TestCancelAllWaitsForStoppedSubAgentReports(t *testing.T) {
+	t.Parallel()
+	c, env := newDispatchTestCoordinator(t)
+	parent, err := env.sessions.Create(t.Context(), "parent")
+	require.NoError(t, err)
+
+	entry := startBlockingDispatch(t, c, parent.ID, "a")
+	// Hold the run between settling and recording its report.
+	c.dispatchMu.Lock()
+	require.True(t, entry.stop("not needed"))
+	require.True(t, entry.awaitSettled(2*time.Second))
+
+	cancelled := make(chan struct{})
+	go func() {
+		c.CancelAll()
+		close(cancelled)
+	}()
+	select {
+	case <-cancelled:
+		c.dispatchMu.Unlock()
+		t.Fatal("CancelAll returned before the stopped subagent recorded its report")
+	case <-time.After(200 * time.Millisecond):
+	}
+	c.dispatchMu.Unlock()
+	select {
+	case <-cancelled:
+	case <-time.After(5 * time.Second):
+		t.Fatal("CancelAll did not return")
+	}
+
+	msgs, err := env.messages.List(t.Context(), parent.ID)
+	require.NoError(t, err)
+	require.Len(t, msgs, 1, "the report is written before CancelAll returns")
+	require.Len(t, msgs[0].SubAgentReports(), 1)
 }
 
 func TestReconcileDispatchesReportsInterruptedOnce(t *testing.T) {

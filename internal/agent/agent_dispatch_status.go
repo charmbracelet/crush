@@ -22,7 +22,7 @@ var agentStatusToolDescription string
 const AgentStatusToolName = "agent_status"
 
 type AgentStatusParams struct {
-	Label string `json:"label,omitempty" description:"The name of one subagent, to show only its detail: its task, recent tool calls, and latest output. Omit to list every subagent in this session"`
+	Label string `json:"label,omitempty" description:"Subagent name for detail; omit to list all"`
 }
 
 // dispatchRecord is what a parent transcript says about one subagent label:
@@ -42,6 +42,8 @@ type dispatchRecord struct {
 	Model     string
 	Provider  string
 	Reasoning string
+	// ReadOnly is set for a subagent started from plan mode.
+	ReadOnly bool
 	// Open is true while the latest dispatch or follow-up has no report.
 	Open       bool
 	LastReport *message.SubAgentReport
@@ -144,6 +146,7 @@ func dispatchHistory(msgs []message.Message) dispatchRecords {
 					record.Model = meta.Model
 					record.Provider = meta.Provider
 					record.Reasoning = meta.Reasoning
+					record.ReadOnly = meta.ReadOnly
 				}
 				if name := strings.TrimSpace(meta.Label); name != "" && name != record.Label {
 					records.unlink(record)
@@ -183,7 +186,7 @@ func dispatchHistory(msgs []message.Message) dispatchRecords {
 				}, label)
 			}
 		}
-		for _, report := range msg.SubAgentReports() {
+		for _, report := range msg.DispatchReports() {
 			if record, ok := records.byLabel[report.Label]; ok {
 				record.Open = false
 				record.LastReport = &report
@@ -219,7 +222,7 @@ func (c *coordinator) reconcileDispatches(ctx context.Context, agent SessionAgen
 		if _, live := c.dispatched.Get(dispatchKey(sessionID, label)); live {
 			continue
 		}
-		c.recordDispatchReport(sessionID, message.SubAgentReport{
+		c.recordReport(sessionID, message.SubAgentReport{
 			Label:  label,
 			Output: "Interrupted: Crush exited while this subagent was running. Its session is kept; agent_send resumes it with its work in context.",
 			Failed: true,

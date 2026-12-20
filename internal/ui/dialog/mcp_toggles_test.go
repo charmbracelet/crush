@@ -1,11 +1,15 @@
 package dialog
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/styles"
+	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/require"
 )
 
@@ -150,4 +154,78 @@ func TestMCPToggles_NavigationClamps(t *testing.T) {
 	require.Equal(t, "serena", toggled.Name, "cursor must clamp at the bottom")
 
 	require.IsType(t, ActionClose{}, m.HandleMsg(tea.KeyPressMsg{Code: tea.KeyEscape}))
+}
+
+// TestMCPToggles_FitsSmallTerminal verifies that long server names are
+// truncated instead of wrapping inside the frame, and that the visible rows
+// shrink to the screen height while keeping the cursor in view. Previously
+// each long row wrapped onto two lines and the 12-row window ran past the
+// bottom of a short terminal.
+func TestMCPToggles_FitsSmallTerminal(t *testing.T) {
+	t.Parallel()
+
+	var items []MCPToggleItem
+	for i := range 20 {
+		items = append(items, MCPToggleItem{Name: fmt.Sprintf("server-with-a-really-long-name-number-%02d", i), Status: "connected"})
+	}
+	m := newMCPTogglesForTest(items)
+	drawFits(t, m, 40, 12)
+
+	for range 15 {
+		m.HandleMsg(tea.KeyPressMsg{Code: tea.KeyDown})
+	}
+	drawFits(t, m, 40, 12)
+	require.Less(t, m.maxRows, maxVisibleToggleRows)
+	require.GreaterOrEqual(t, m.cursor, m.offset, "the cursor row stays visible")
+	require.Less(t, m.cursor, m.offset+m.maxRows, "the cursor row stays visible")
+}
+
+// TestMCPTogglesLongStatusKeepsName verifies a long error status gives
+// way before the server name, so the row still says which server failed.
+func TestMCPTogglesLongStatusKeepsName(t *testing.T) {
+	t.Parallel()
+
+	m := newMCPTogglesForTest([]MCPToggleItem{
+		{Name: "linear", Status: "connected"},
+		{Name: "context7", Status: "error: connection refused by the remote host after three attempts"},
+	})
+	scr := uv.NewScreenBuffer(40, 20)
+	m.Draw(scr, scr.Bounds())
+	out := scr.String()
+	require.Contains(t, out, "context7")
+	require.Contains(t, out, "error: conn")
+}
+
+func TestFitToggleRow(t *testing.T) {
+	t.Parallel()
+
+	name, status := fitToggleRow("linear", "connected", 30)
+	require.Equal(t, "linear", name)
+	require.Equal(t, "connected", status)
+
+	name, status = fitToggleRow("a-very-long-server-name-indeed", "connected", 30)
+	require.Equal(t, "connected", status, "a short status stays whole")
+	require.Equal(t, 30-2-1, ansi.StringWidth(name+status))
+
+	name, status = fitToggleRow("context7", strings.Repeat("x", 80), 30)
+	require.Equal(t, "context7", name, "a short name stays whole")
+	require.Equal(t, 30-2-1, ansi.StringWidth(name+status))
+
+	name, status = fitToggleRow(strings.Repeat("n", 80), strings.Repeat("s", 80), 30)
+	require.Equal(t, 13, ansi.StringWidth(status), "a long status keeps only half the row")
+	require.Equal(t, 30-2-1, ansi.StringWidth(name+status))
+}
+
+// TestMCPTogglesStatusColors verifies each status label shares its dot's
+// meaning: errors are not drawn in the connected green.
+func TestMCPTogglesStatusColors(t *testing.T) {
+	t.Parallel()
+
+	s := styles.CharmtonePantera()
+	online := statusTextStyle(&s, "connected").GetForeground()
+	require.NotEqual(t, online, statusTextStyle(&s, "error: boom").GetForeground())
+	require.Equal(t, s.Resource.ErrorIcon.GetForeground(), statusTextStyle(&s, "error: boom").GetForeground())
+	require.Equal(t, s.Resource.NeedsAuthIcon.GetForeground(), statusTextStyle(&s, "needs authentication").GetForeground())
+	require.NotEqual(t, online, statusTextStyle(&s, "offline").GetForeground())
+	require.Equal(t, "error", ansi.Strip(statusTextStyle(&s, "error").Render("error")), "no glyph leaks into the label")
 }

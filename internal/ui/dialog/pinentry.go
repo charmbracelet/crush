@@ -1,13 +1,10 @@
 package dialog
 
 import (
-	"strings"
-
 	"charm.land/bubbles/v2/help"
 	"charm.land/bubbles/v2/key"
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
-	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/crush/internal/pinentry"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	uv "github.com/charmbracelet/ultraviolet"
@@ -60,7 +57,7 @@ func NewPinentry(com *common.Common, req pinentry.PromptRequest) *Pinentry {
 		key.WithKeys("enter", "ctrl+y"),
 		key.WithHelp("enter", "submit"),
 	)
-	m.keyMap.Close = CloseKey
+	m.keyMap.Close = cancelKey
 
 	return &m
 }
@@ -113,24 +110,24 @@ func (m *Pinentry) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 
 	m.width = max(0, min(60, area.Dx()-t.Dialog.View.GetHorizontalBorderSize()))
 	contentWidth := m.width - t.Dialog.View.GetHorizontalFrameSize()
-	m.input.SetWidth(dialogInputTextWidth(t, m.input, contentWidth))
+	sizeDialogInput(t, &m.input, contentWidth)
 
 	// What is being unlocked comes before the input, the way a terminal
 	// pinentry lays out its description.
-	description := m.descriptionView(contentWidth)
-	content := strings.Join([]string{
-		m.headerView(),
-		"",
-		description,
-		t.Dialog.InputPrompt.Render(m.input.View()),
-		renderDialogHelp(t, &m.help, m, contentWidth),
-	}, "\n")
+	content, above := credentialLayout{
+		header:  m.headerView(),
+		message: t.Dialog.PromptMessage.Width(contentWidth).Render(m.req.Prompt),
+		keyRows: m.keyRows(contentWidth),
+		body:    t.Dialog.InputPrompt.UnsetMarginTop().UnsetMarginBottom().Render(m.input.View()),
+		help:    renderDialogHelp(t, &m.help, m, contentWidth),
+	}.fit(area.Dy() - t.Dialog.View.GetVerticalFrameSize())
 
 	view := t.Dialog.View.Width(m.width).Render(content)
 	cur := InputCursor(t, m.input.Cursor())
 	if cur != nil {
-		// InputCursor assumes the input sits right under the title.
-		cur.Y += 1 + lipgloss.Height(description)
+		// InputCursor assumes the input, with its top margin, sits right
+		// under the title; the layout places the input and its margin.
+		cur.Y += above - t.Dialog.InputPrompt.GetMarginTop()
 	}
 	DrawCenterCursor(scr, area, view, cur)
 	return cur
@@ -148,15 +145,15 @@ func (m *Pinentry) headerView() string {
 	return common.DialogTitle(t, titleStyle.Render(title), m.width-headerOffset, t.Dialog.TitleGradFromColor, t.Dialog.TitleGradToColor)
 }
 
-// descriptionView renders the prompt message and the key rows, wrapped
-// to width so continuation lines keep their padding.
-func (m *Pinentry) descriptionView(width int) string {
+// keyRows renders the key rows, wrapped to width so continuation lines
+// keep their padding.
+func (m *Pinentry) keyRows(width int) []string {
 	t := m.com.Styles
-	lines := []string{t.Dialog.PromptMessage.Width(width).Render(m.req.Prompt)}
+	var rows []string
 	for _, line := range m.req.Key.Lines() {
-		lines = append(lines, t.Dialog.PromptKey.Width(width).Render(line))
+		rows = append(rows, t.Dialog.PromptKey.Width(width).Render(line))
 	}
-	return strings.Join(lines, "\n")
+	return rows
 }
 
 // noun returns the credential noun for titles.

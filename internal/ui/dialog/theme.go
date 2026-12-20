@@ -13,13 +13,12 @@ import (
 	"github.com/charmbracelet/crush/internal/ui/styles"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/sahilm/fuzzy"
 )
 
 const (
 	ThemeID = "theme"
 
-	// newThemeItemName is the sentinel name for the "New Theme..." entry.
+	// newThemeItemName is the sentinel name for the "New Theme…" entry.
 	newThemeItemName = "__new_theme__"
 )
 
@@ -69,7 +68,9 @@ type ThemeSectionHeader struct {
 
 func (h *ThemeSectionHeader) Filter() string { return "" }
 func (h *ThemeSectionHeader) Render(width int) string {
-	return common.Section(h.t, " "+h.title+" ", width)
+	// Leave the same right padding as the item rows so the rule does not
+	// touch the dialog border.
+	return common.Section(h.t, " "+h.title+" ", max(0, width-h.t.Dialog.NormalItem.GetPaddingRight()))
 }
 
 // themeSpacer is a filterable spacer that adds vertical space between
@@ -85,15 +86,12 @@ func (s *themeSpacer) Render(width int) string { return strings.Repeat("\n", s.h
 
 // ThemeItem represents a single theme entry in the picker.
 type ThemeItem struct {
-	*list.Versioned
+	pickerRow
 	name       string
 	label      string
 	isCurrent  bool
 	overridden bool
 	t          *styles.Styles
-	m          fuzzy.Match
-	cache      map[int]string
-	focused    bool
 	hideInfo   bool
 
 	mode        themesMode
@@ -125,7 +123,7 @@ func NewTheme(com *common.Common) *Theme {
 
 	th.keyMap.Select = key.NewBinding(
 		key.WithKeys("enter", "ctrl+y"),
-		key.WithHelp("enter", "choose"),
+		key.WithHelp("enter", "confirm"),
 	)
 	th.keyMap.Next = key.NewBinding(
 		key.WithKeys("down", "ctrl+n"),
@@ -135,10 +133,7 @@ func NewTheme(com *common.Common) *Theme {
 		key.WithKeys("up", "ctrl+p"),
 		key.WithHelp("↑", "previous item"),
 	)
-	th.keyMap.UpDown = key.NewBinding(
-		key.WithKeys("up", "down"),
-		key.WithHelp("↑/↓", "choose"),
-	)
+	th.keyMap.UpDown = upDownKey("choose")
 	th.keyMap.EditTheme = key.NewBinding(
 		key.WithKeys("ctrl+e"),
 		key.WithHelp("ctrl+e", "edit"),
@@ -167,10 +162,7 @@ func NewTheme(com *common.Common) *Theme {
 		key.WithKeys("enter"),
 		key.WithHelp("enter", "confirm"),
 	)
-	th.keyMap.CancelRename = key.NewBinding(
-		key.WithKeys("esc"),
-		key.WithHelp("esc", "cancel"),
-	)
+	th.keyMap.CancelRename = cancelKey
 	th.keyMap.Close = CloseKey
 
 	th.setThemeItems()
@@ -202,17 +194,9 @@ func (th *Theme) RefreshStyles() {
 	// so re-apply them to pick up the previewed theme's colors.
 	th.input.SetStyles(th.com.Styles.TextInput)
 	th.help.Styles = th.com.Styles.DialogHelpStyles()
-	for _, item := range th.list.FilteredItems() {
-		switch it := item.(type) {
-		case *ThemeItem:
-			it.cache = nil
-			it.Bump()
-		case *ThemeSectionHeader:
-			// Section headers are cached by the list, so bump them to
-			// force a re-render with the new styles.
-			it.Bump()
-		}
-	}
+	// Every row, not just the filtered ones: a row hidden by the filter
+	// keeps its cached colors until it is refreshed too.
+	refreshItems(th.list.Items())
 }
 
 // isSelectableThemeItem reports whether the item at the given index is a
@@ -465,56 +449,49 @@ func (th *Theme) currentThemeName() string {
 
 func (th *Theme) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	t := th.com.Styles
-	width := max(0, min(defaultDialogMaxWidth, area.Dx()-t.Dialog.View.GetHorizontalBorderSize()))
-	height := max(0, min(defaultDialogHeight, area.Dy()-t.Dialog.View.GetVerticalBorderSize()))
-	innerWidth := width - t.Dialog.View.GetHorizontalFrameSize()
-
-	th.input.SetWidth(dialogInputTextWidth(t, th.input, innerWidth))
-	listHeight, listTotalHeight, _ := sizeDialogList(t, th.list, innerWidth, height)
-
+	f := newPickerFrame(t, area, defaultDialogMaxWidth, defaultDialogHeight, &th.input, &th.help, th)
+	f.Title = "Themes"
 	var cur *tea.Cursor
-	rc := NewRenderContext(t, width)
-	rc.Title = "Themes"
+	var renaming *ThemeItem
+	messageHeight := 0
 	switch th.mode {
 	case themesModeDeleting:
-		rc.TitleStyle = t.Dialog.Sessions.DeletingTitle
-		rc.TitleGradientFromColor = t.Dialog.Sessions.DeletingTitleGradientFromColor
-		rc.TitleGradientToColor = t.Dialog.Sessions.DeletingTitleGradientToColor
-		rc.ViewStyle = t.Dialog.Sessions.DeletingView
-		rc.AddPart(t.Dialog.Sessions.DeletingMessage.Render("Delete this theme?"))
+		f.TitleStyle = t.Dialog.Sessions.DeletingTitle
+		f.TitleGradientFromColor = t.Dialog.Sessions.DeletingTitleGradientFromColor
+		f.TitleGradientToColor = t.Dialog.Sessions.DeletingTitleGradientToColor
+		f.ViewStyle = t.Dialog.Sessions.DeletingView
+		f.AddPart(t.Dialog.Sessions.DeletingMessage.Render("Delete this theme?"))
 	case themesModeRenaming:
-		rc.TitleStyle = t.Dialog.Sessions.RenamingingTitle
-		rc.TitleGradientFromColor = t.Dialog.Sessions.RenamingTitleGradientFromColor
-		rc.TitleGradientToColor = t.Dialog.Sessions.RenamingTitleGradientToColor
-		rc.ViewStyle = t.Dialog.Sessions.RenamingView
+		f.TitleStyle = t.Dialog.Sessions.RenamingingTitle
+		f.TitleGradientFromColor = t.Dialog.Sessions.RenamingTitleGradientFromColor
+		f.TitleGradientToColor = t.Dialog.Sessions.RenamingTitleGradientToColor
+		f.ViewStyle = t.Dialog.Sessions.RenamingView
 		message := t.Dialog.Sessions.RenamingingMessage.Render("Rename this theme?")
-		rc.AddPart(message)
-		item := th.selectedThemeItem()
-		if item == nil {
+		f.AddPart(message)
+		renaming = th.selectedThemeItem()
+		if renaming == nil {
 			return nil
 		}
-		cur = item.Cursor()
-		start, end := th.list.VisibleItemIndices()
-		cur = renameCursorOffset(t, cur, lipgloss.Height(message), start, end, th.list.Selected())
+		cur = renaming.Cursor()
+		messageHeight = lipgloss.Height(message)
 	default:
-		inputView := t.Dialog.InputPrompt.Render(th.input.View())
-		rc.AddPart(inputView)
+		f.addInput()
 		cur = InputCursor(t, th.input.Cursor())
 	}
 
 	visibleCount := len(th.list.FilteredItems())
-	if th.list.Height() >= visibleCount {
-		th.list.ScrollToTop()
-	} else {
-		th.list.ScrollToSelected()
-	}
-
-	listView := t.Dialog.List.Height(th.list.Height()).Render(th.list.Render())
-	listView = joinScrollbar(t, listView, listHeight, listTotalHeight, listHeight, th.list.Offset())
-	rc.AddPart(listView)
-	rc.Help = renderDialogHelp(t, &th.help, th, innerWidth)
-
-	view := rc.Render()
+	f.addList(th.list, !th.hasSelectableTheme(), emptyNoMatches, func(int) {
+		if renaming != nil {
+			start, end := th.list.VisibleItemIndices()
+			cur = renameCursorOffset(t, cur, messageHeight, start, end, th.list.Selected())
+		}
+		if th.list.Height() >= visibleCount {
+			th.list.ScrollToTop()
+		} else {
+			th.list.ScrollToSelected()
+		}
+	})
+	view := f.Render()
 
 	DrawCenterCursor(scr, area, view, cur)
 	return cur
@@ -558,9 +535,7 @@ func (th *Theme) ShortHelp() []key.Binding {
 			th.keyMap.CancelRename,
 		}
 	}
-	bindings := []key.Binding{
-		th.keyMap.UpDown,
-	}
+	bindings := dialogHelp(th.keyMap.Select, th.keyMap.Close, th.keyMap.UpDown)
 	if th.mode == themesModeNormal {
 		if th.canEditSelected() {
 			bindings = append(bindings, th.keyMap.EditTheme)
@@ -575,7 +550,6 @@ func (th *Theme) ShortHelp() []key.Binding {
 			bindings = append(bindings, th.keyMap.Delete)
 		}
 	}
-	bindings = append(bindings, th.keyMap.Select, th.keyMap.Close)
 	return bindings
 }
 
@@ -621,16 +595,16 @@ func (th *Theme) setThemeItems() {
 
 	items := make([]list.FilterableItem, 0, len(allThemes)+5)
 
-	// "New Theme..." sentinel — no divider above it.
+	// "New Theme…" sentinel — no divider above it.
 	items = append(items, &ThemeItem{
-		Versioned: &list.Versioned{},
+		pickerRow: newPickerRow(),
 		name:      newThemeItemName,
-		label:     "New Theme...",
+		label:     "New Theme…",
 		t:         th.com.Styles,
 		mode:      th.mode,
 	})
 
-	// Spacer after "New Theme...".
+	// Spacer after "New Theme…".
 	items = append(items, &themeSpacer{Versioned: &list.Versioned{}, height: 1})
 
 	// System section.
@@ -683,7 +657,7 @@ func (th *Theme) newThemeItem(info styles.ThemeInfo, currentTheme string) *Theme
 		label += " (overridden)"
 	}
 	item := &ThemeItem{
-		Versioned:  &list.Versioned{},
+		pickerRow:  newPickerRow(),
 		name:       info.Name,
 		label:      label,
 		isCurrent:  strings.EqualFold(info.Name, currentTheme),
@@ -717,22 +691,6 @@ func (r *ThemeItem) ID() string {
 	return r.name
 }
 
-func (r *ThemeItem) SetFocused(focused bool) {
-	if r.focused != focused {
-		r.cache = nil
-		r.Bump()
-	}
-	r.focused = focused
-}
-
-func (r *ThemeItem) SetMatch(m fuzzy.Match) {
-	if !sameFuzzyMatch(r.m, m) {
-		r.cache = nil
-		r.Bump()
-	}
-	r.m = m
-}
-
 // InfoText returns the secondary text shown on the right of the item.
 func (r *ThemeItem) InfoText() string {
 	if r.isCurrent {
@@ -746,11 +704,8 @@ func (r *ThemeItem) SetHideInfo(v bool) {
 	if r.hideInfo == v {
 		return
 	}
-	r.cache = nil
 	r.hideInfo = v
-	if r.Versioned != nil {
-		r.Bump()
-	}
+	r.invalidate()
 }
 
 func (r *ThemeItem) InputValue() string {
@@ -760,9 +715,7 @@ func (r *ThemeItem) InputValue() string {
 func (r *ThemeItem) HandleInput(msg tea.Msg) tea.Cmd {
 	var cmd tea.Cmd
 	r.renameInput, cmd = r.renameInput.Update(msg)
-	if r.Versioned != nil {
-		r.Bump()
-	}
+	r.Bump()
 	return cmd
 }
 
@@ -798,5 +751,5 @@ func (r *ThemeItem) Render(width int) string {
 		}
 	}
 
-	return renderItem(s, r.label, info, r.focused, width, r.cache, &r.m)
+	return r.render(s, r.label, info, width)
 }

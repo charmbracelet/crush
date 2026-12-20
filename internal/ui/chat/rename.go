@@ -41,7 +41,7 @@ func (r *RenameToolRenderContext) RenderTool(sty *styles.Styles, width int, opts
 
 	toolParams := []string{params.Symbol + " → " + params.NewName}
 	if params.Path != "" {
-		toolParams = append(toolParams, "path", fsext.PrettyPath(params.Path))
+		toolParams = append(toolParams, "path", fsext.PrettyPathIn(params.Path, opts.WorkingDir))
 	}
 
 	header := toolHeader(sty, opts.Status, "Rename Symbol", cappedWidth, opts, toolParams...)
@@ -49,8 +49,8 @@ func (r *RenameToolRenderContext) RenderTool(sty *styles.Styles, width int, opts
 		return header
 	}
 
-	if earlyState, ok := toolEarlyStateContent(sty, opts, cappedWidth); ok {
-		return joinToolParts(header, earlyState)
+	if block, ok := toolStateBlock(sty, opts, cappedWidth, header); ok {
+		return block
 	}
 
 	if opts.HasEmptyResult() {

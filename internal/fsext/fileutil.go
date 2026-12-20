@@ -191,6 +191,18 @@ func PrettyPath(path string) string {
 	return home.Short(path)
 }
 
+// PrettyPathIn shortens a path for display: relative to workingDir when the
+// path lives inside it, otherwise with the home directory replaced by `~`.
+func PrettyPathIn(path, workingDir string) string {
+	if workingDir != "" && filepath.IsAbs(path) {
+		rel, err := filepath.Rel(workingDir, path)
+		if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return rel
+		}
+	}
+	return home.Short(path)
+}
+
 func DirTrim(pwd string, lim int) string {
 	var (
 		out string
@@ -219,24 +231,10 @@ func DirTrim(pwd string, lim int) string {
 	return out
 }
 
-// PathOrPrefix returns the prefix if the path starts with it, or falls back to
-// the path otherwise.
-func PathOrPrefix(path, prefix string) string {
-	if HasPrefix(path, prefix) {
-		return prefix
-	}
-	return path
-}
-
-// HasPrefix checks if the given path starts with the specified prefix.
-// Uses filepath.Rel to determine if path is within prefix.
+// HasPrefix reports whether path lies inside prefix, comparing them as text.
 func HasPrefix(path, prefix string) bool {
-	rel, err := filepath.Rel(prefix, path)
-	if err != nil {
-		return false
-	}
-	// If path is within prefix, Rel will not return a path starting with ".."
-	return !strings.HasPrefix(rel, "..")
+	_, ok := within(prefix, path)
+	return ok
 }
 
 // ToUnixLineEndings converts Windows line endings (CRLF) to Unix line endings (LF).

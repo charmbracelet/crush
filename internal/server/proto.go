@@ -459,11 +459,10 @@ func (c *controllerV1) handleGetWorkspaceLSPs(w http.ResponseWriter, r *http.Req
 	result := make(map[string]proto.LSPClientInfo, len(states))
 	for k, v := range states {
 		result[k] = proto.LSPClientInfo{
-			Name:            v.Name,
-			State:           v.State,
-			Error:           v.Error,
-			DiagnosticCount: v.DiagnosticCount,
-			ConnectedAt:     v.ConnectedAt,
+			Name:        v.Name,
+			State:       v.State,
+			Error:       v.Error,
+			ConnectedAt: v.ConnectedAt,
 		}
 	}
 	jsonEncode(w, result)

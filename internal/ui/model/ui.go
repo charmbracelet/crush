@@ -4461,7 +4461,7 @@ func (m *UI) drawHeaderWith(scr uv.Screen, area uv.Rectangle, compact, detailsTo
 		m.detailsOpen,
 		detailsToggle,
 		area.Dx(),
-		m.lspErrorCount(),
+		m.lspDiagnosticCounts(),
 		m.hyperCredits,
 		m.usageForCurrentModel(),
 		m.gitBranchLabel(),

@@ -90,13 +90,13 @@ type HostThemeEvent struct {
 
 // LSPClientInfo holds information about an LSP client's state. This is
 // the frontend-facing type; implementations translate from the
-// underlying app or proto representation.
+// underlying app or proto representation. Diagnostic counts come from
+// LSPGetDiagnosticCounts, by severity.
 type LSPClientInfo struct {
-	Name            string
-	State           lsp.ServerState
-	Error           error
-	DiagnosticCount int
-	ConnectedAt     time.Time
+	Name        string
+	State       lsp.ServerState
+	Error       error
+	ConnectedAt time.Time
 }
 
 // LSPEventType represents the type of LSP event.
@@ -109,11 +109,10 @@ const (
 
 // LSPEvent represents an LSP event forwarded to the TUI.
 type LSPEvent struct {
-	Type            LSPEventType
-	Name            string
-	State           lsp.ServerState
-	Error           error
-	DiagnosticCount int
+	Type  LSPEventType
+	Name  string
+	State lsp.ServerState
+	Error error
 }
 
 // AgentStatus is the agent's readiness, busy state and model taken from a

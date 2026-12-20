@@ -249,7 +249,7 @@ option reset <list-key>    # clear a list option back to empty
   `auto-summarize`, `provider-auto-update`,
   `default-providers`, `subagents`. Example: `option metrics false` disables
   metrics; `option subagents false` stops agents from starting subagents.
-- **String keys**: `data-directory`, `initialize-as`, `notifications`, `default-mode` (`normal`, `yolo`, `sysadmin`, or `plan`: the mode Crush starts in).
+- **String keys**: `data-directory`, `initialize-as`, `notifications`, `default-mode` (`normal`, `auto`, `yolo`, `sysadmin`, or `plan`: the mode Crush starts in).
 - **Auto-summarize threshold**: `option auto-summarize-threshold N` (1-99)
   summarizes the conversation once N% of the model's context window is used.
   Unset, Crush summarizes with 20k tokens left on windows over 200k tokens,

@@ -235,6 +235,8 @@ being read.
 Select the mode Crush starts in.
 
 - `normal` (default): ask before running anything that needs permission.
+- `auto`: let the small model approve requests that look safe and ask about
+  the rest. Same as `--auto`. See [Permissions](/configuration/permissions#auto-mode).
 - `yolo`: skip permission prompts; dangerous commands stay blocked. Same as
   `-y`.
 - `sysadmin`: skip permission prompts and allow dangerous commands too.
@@ -256,9 +258,10 @@ option default-mode plan
 
 </code-group>
 
-The `-y`, `-yy`, and `--sysadmin` flags take precedence over the configured
-mode, and `--normal` brings back permission prompts for one launch when the
-configured mode is `yolo` or `sysadmin`. The configured mode only shapes
+The `-y`, `-yy`, `--sysadmin`, and `--auto` flags take precedence over the
+configured mode, and `--normal` brings back permission prompts for one launch
+when the configured mode is `auto`, `yolo`, or `sysadmin`. The configured
+mode only shapes
 interactive sessions: `crush run` always codes, and skips the dangerous
 command block list only when `-yy` or `--sysadmin` is given. In client/server
 mode a project the server already has open keeps the mode it is running in.

@@ -614,7 +614,7 @@ func (s *Shell) execCommon(ctx context.Context, command string, stdout, stderr i
 	var runner *interp.Runner
 	defer func() {
 		if r := recover(); r != nil {
-			err = fmt.Errorf("command execution panic: %v", r)
+			err = panicError("", r)
 		}
 		if runner != nil {
 			s.updateShellFromRunner(runner)

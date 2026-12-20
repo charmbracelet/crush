@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"maps"
 	"os"
+	"runtime/debug"
 	"slices"
 	"strings"
 
@@ -72,7 +73,7 @@ type RunOptions struct {
 func Run(ctx context.Context, opts RunOptions) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			err = fmt.Errorf("command execution panic: %v", r)
+			err = panicError("", r)
 		}
 	}()
 
@@ -269,7 +270,35 @@ func execHandlerOption(blockFuncs []BlockFunc, coreutils CoreutilsMode) interp.R
 	}
 	// ExecHandlers always appends DefaultExecHandler which lacks process
 	// group isolation, so we use the deprecated ExecHandler instead.
-	return interp.ExecHandler(handler)
+	return interp.ExecHandler(recoverExecPanic(handler))
+}
+
+// recoverExecPanic turns a panic on the goroutine invoking the exec-handler
+// chain into a plain error (which mvdan treats as fatal) so panics inside
+// mvdan worker goroutines (pipelines, `&`, process substitutions) abort the
+// shell or subshell instead of crashing.
+func recoverExecPanic(next interp.ExecHandlerFunc) interp.ExecHandlerFunc {
+	return func(ctx context.Context, args []string) (err error) {
+		defer func() {
+			if r := recover(); r != nil {
+				var cmd string
+				if len(args) > 0 {
+					cmd = args[0]
+				}
+				err = panicError(cmd, r)
+			}
+		}()
+		return next(ctx, args)
+	}
+}
+
+func panicError(cmd string, r any) error {
+	attrs := []any{"panic", r, "stack", string(debug.Stack())}
+	if cmd != "" {
+		attrs = append(attrs, "cmd", cmd)
+	}
+	slog.Error("Shell command panic", attrs...)
+	return fmt.Errorf("command execution panic: %v", r)
 }
 
 // nonInteractiveEnvVars are forced on every shell execution to prevent

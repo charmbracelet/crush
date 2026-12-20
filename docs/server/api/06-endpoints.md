@@ -118,7 +118,7 @@ server just goes without the usage meter and Hyper balance.
 | Method | Path                               | What it does                                                                                                |
 | ------ | ---------------------------------- | ----------------------------------------------------------------------------------------------------------- |
 | `POST` | `{id}/permissions/grant`           | Answers a permission request.                                                                               |
-| `POST` | `{id}/permissions/mode`            | Sets the permission mode to `normal`, `yolo`, or `sysadmin`. Anything else returns `400`.                   |
+| `POST` | `{id}/permissions/mode`            | Sets the permission mode to `normal`, `auto`, `yolo`, or `sysadmin`. Anything else returns `400`.                   |
 | `POST` | `{id}/sessions/{sid}/auto-approve` | Grants every permission request the session raises from now on. Returns `404` if the session doesn't exist. |
 | `POST` | `{id}/questions/answer`            | Answers a batch of questions.                                                                               |
 | `POST` | `{id}/questions/cancel`            | Dismisses a batch of questions.                                                                             |

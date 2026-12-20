@@ -13,7 +13,8 @@ Run Crush in the current directory. Useful flags:
 |------|-------------|
 | `-y`, `--yolo` | Skip permission prompts and block dangerous commands. Use `-yy` or `--sysadmin` to allow those too. Be very, very careful. |
 | `-yy`, `--sysadmin` | Skip permission prompts and allow dangerous commands too. Be very, very careful. |
-| `--normal` | Ask for permission again, overriding a `yolo` or `sysadmin` `default_mode`. |
+| `--auto` | Let the small model approve permission requests that look safe, and ask about the rest. |
+| `--normal` | Ask for permission again, overriding an `auto`, `yolo`, or `sysadmin` `default_mode`. |
 | `-d`, `--debug` | Enable debug logging |
 | `-c`, `--cwd <path>` | Set the working directory (also keys the shared [workspace](/advanced/sessions)) |
 | `-D`, `--data-dir <path>` | Use a custom Crush data directory |

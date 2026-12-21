@@ -36,6 +36,10 @@ func TruncateUTF8(s string, maxBytes int) string {
 
 // FetchURLAndConvert fetches a URL and converts HTML content to markdown.
 func FetchURLAndConvert(ctx context.Context, client *http.Client, url string) (string, error) {
+	if anySearchAPIKey() != "" {
+		return extractAnySearch(ctx, client, url)
+	}
+
 	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
 	if err != nil {
 		return "", fmt.Errorf("failed to create request: %w", err)

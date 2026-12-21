@@ -41,8 +41,15 @@ func NewWebSearchTool(client *http.Client) fantasy.AgentTool {
 				maxResults = 20
 			}
 
-			maybeDelaySearch()
-			results, err := searchDuckDuckGo(ctx, client, params.Query, maxResults)
+			params.MaxResults = maxResults
+			var results []SearchResult
+			var err error
+			if anySearchAPIKey() != "" {
+				results, err = searchAnySearch(ctx, client, params)
+			} else {
+				maybeDelaySearch()
+				results, err = searchDuckDuckGo(ctx, client, params.Query, maxResults)
+			}
 			slog.Debug("Web search completed", "query", params.Query, "results", len(results), "err", err)
 			if err != nil {
 				return fantasy.NewTextErrorResponse("Failed to search: " + err.Error()), nil

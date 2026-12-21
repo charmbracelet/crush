@@ -603,6 +603,94 @@ func TestConfig_configureProvidersWithOverride(t *testing.T) {
 	require.Equal(t, "Updated", pc.Models[0].Name)
 }
 
+func TestConfig_configureProvidersOverrideInheritsCatalogModel(t *testing.T) {
+	temperature := 0.7
+	known := catwalk.Model{
+		ID:               "glm-5.3-flash",
+		Name:             "GLM-5.3 Flash",
+		Pricing:          catwalk.Pricing{Input: 0.1, Output: 0.2},
+		ContextWindow:    128000,
+		DefaultMaxTokens: 4096,
+		Capabilities:     catwalk.Capabilities{Vision: true},
+		Reasoning: catwalk.Reasoning{
+			Thinking:           catwalk.ThinkingToggleable,
+			EffortLevels:       catwalk.NewEffortLevels("low", "high", "max"),
+			DefaultEffortLevel: "high",
+		},
+		Options: catwalk.ModelOptions{
+			Temperature:     &temperature,
+			ProviderOptions: map[string]any{"a": 1, "b": 1},
+		},
+	}
+
+	configure := func(t *testing.T, override catwalk.Model) (*Config, catwalk.Model) {
+		t.Helper()
+		cfg := &Config{Providers: csync.NewMap[string, ProviderConfig]()}
+		cfg.Providers.Set("zai", ProviderConfig{Models: []catwalk.Model{override}})
+		cfg.setDefaults(t.TempDir(), "")
+		env := env.NewFromMap(map[string]string{"ZAI_API_KEY": "test-key"})
+		knownProviders := []catwalk.Provider{{
+			ID:          "zai",
+			APIKey:      "$ZAI_API_KEY",
+			APIEndpoint: "https://api.z.ai/v1",
+			Models:      []catwalk.Model{known},
+		}}
+		err := cfg.configureProviders(t.Context(), testStore(cfg), env, NewShellVariableResolver(env), knownProviders)
+		require.NoError(t, err)
+		pc, ok := cfg.Providers.Get("zai")
+		require.True(t, ok)
+		require.Len(t, pc.Models, 1)
+		return cfg, pc.Models[0]
+	}
+
+	t.Run("partial override keeps catalog fields", func(t *testing.T) {
+		cfg, m := configure(t, catwalk.Model{
+			ID:        "glm-5.3-flash",
+			Reasoning: catwalk.Reasoning{DefaultEffortLevel: "max"},
+			Options:   catwalk.ModelOptions{ProviderOptions: map[string]any{"b": 2}},
+		})
+		require.Equal(t, "GLM-5.3 Flash", m.Name)
+		require.Equal(t, known.Pricing, m.Pricing)
+		require.Equal(t, int64(128000), m.ContextWindow)
+		require.Equal(t, int64(4096), m.DefaultMaxTokens)
+		require.True(t, m.Capabilities.Vision)
+		require.Equal(t, catwalk.ThinkingToggleable, m.Reasoning.Thinking)
+		require.Equal(t, []string{"low", "high", "max"}, m.ReasoningEffortLevels())
+		require.Equal(t, "max", m.Reasoning.DefaultEffortLevel)
+		require.Equal(t, &temperature, m.Options.Temperature)
+		require.Equal(t, map[string]any{"a": 1, "b": 2}, m.Options.ProviderOptions)
+
+		require.NoError(t, cfg.ValidateReasoningEffort("zai", "glm-5.3-flash", "low"))
+		err := cfg.ValidateReasoningEffort("zai", "glm-5.3-flash", "xhigh")
+		require.ErrorContains(t, err, "accepted values: low, high, max")
+	})
+
+	t.Run("explicit fields win", func(t *testing.T) {
+		_, m := configure(t, catwalk.Model{
+			ID:            "glm-5.3-flash",
+			Name:          "Mine",
+			ContextWindow: 65536,
+			Reasoning: catwalk.Reasoning{
+				EffortLevels: catwalk.NewEffortLevels("low"),
+			},
+		})
+		require.Equal(t, "Mine", m.Name)
+		require.Equal(t, int64(65536), m.ContextWindow)
+		require.Equal(t, []string{"low"}, m.ReasoningEffortLevels())
+		require.Empty(t, m.Reasoning.DefaultEffortLevel)
+	})
+
+	t.Run("never thinking drops catalog levels", func(t *testing.T) {
+		_, m := configure(t, catwalk.Model{
+			ID:        "glm-5.3-flash",
+			Reasoning: catwalk.Reasoning{Thinking: catwalk.ThinkingNever},
+		})
+		require.False(t, m.CanReason())
+		require.Empty(t, m.Reasoning.EffortLevels)
+		require.Empty(t, m.Reasoning.DefaultEffortLevel)
+	})
+}
+
 func TestConfig_configureProvidersWithNewProvider(t *testing.T) {
 	knownProviders := []catwalk.Provider{
 		{

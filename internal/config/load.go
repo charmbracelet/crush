@@ -313,6 +313,10 @@ func Load(ctx context.Context, workingDir, dataDir string, debug bool) (*ConfigS
 		return nil, fmt.Errorf("invalid auto-summarize configuration: %w", err)
 	}
 
+	if err := cfg.ValidateWebSearch(); err != nil {
+		return nil, fmt.Errorf("invalid web search configuration: %w", err)
+	}
+
 	if !isInsideWorktree(workingDir) {
 		const depth = 2
 		const items = 100

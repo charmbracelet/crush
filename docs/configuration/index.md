@@ -260,9 +260,9 @@ with `--data-dir`, `--host`, `--session`, or `--continue`.
 ## How a crushrc runs
 
 A `crushrc` runs top to bottom, like any shell script. Each builtin
-(`provider`, `model`, `mcp`, `lsp`, `hook`, `permissions`, `option`) records a
-piece of config as it runs, so later lines win, and `remove`, `rm`, and
-`option reset` act on whatever was set before them.
+(`provider`, `model`, `mcp`, `lsp`, `hook`, `permissions`, `option`,
+`websearch`) records a piece of config as it runs, so later lines win, and
+`remove`, `rm`, and `option reset` act on whatever was set before them.
 
 - The script runs in the directory that holds it, so relative paths in
   `source` and `$(...)` resolve against the config file, not against where you
@@ -290,20 +290,22 @@ Available Commands:
   tool          Manage custom agent tools
   permissions   Configure tool permissions
   option        Configure general Crush behavior
+  websearch     Choose and define web search providers
 ```
 
 Detailed references live on their own pages:
 
-| Command       | Where                                           |
-| ------------- | ----------------------------------------------- |
-| `provider`    | [Providers](/providers/reference#provider)      |
-| `model`       | [Models](/providers/reference#model)            |
-| `mcp`         | [Commands](/configuration/commands#mcp)         |
-| `lsp`         | [Commands](/configuration/commands#lsp)         |
-| `hook`        | [Commands](/configuration/commands#hook)        |
-| `tool`        | [Tool Reference](/plugins/tool-reference)       |
-| `permissions` | [Commands](/configuration/commands#permissions) |
-| `option`      | [Options](/configuration/options)               |
+| Command       | Where                                            |
+| ------------- | ------------------------------------------------ |
+| `provider`    | [Providers](/providers/reference#provider)       |
+| `model`       | [Models](/providers/reference#model)             |
+| `mcp`         | [Commands](/configuration/commands#mcp)          |
+| `lsp`         | [Commands](/configuration/commands#lsp)          |
+| `hook`        | [Commands](/configuration/commands#hook)         |
+| `tool`        | [Tool Reference](/plugins/tool-reference)        |
+| `permissions` | [Commands](/configuration/commands#permissions)  |
+| `option`      | [Options](/configuration/options)                |
+| `websearch`   | [Web Search](/integrations/web-search#websearch) |
 
 Plugins use the same builtins, plus a few of their own for signing in to
 providers and adding agent tools. See [Plugins](/plugins/index).

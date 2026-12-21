@@ -209,6 +209,33 @@ lsp add go --command gopls --env GOPATH "$HOME/go"
 lsp add typescript --command typescript-language-server --args --stdio
 ```
 
+### web search
+
+```bash
+websearch use <provider>          # duckduckgo (default, free), brave, kagi, or a custom name
+websearch add <name> [flags]      # define a provider, or override a built-in one's fields
+websearch remove <name>           # alias: rm
+```
+
+Flags: `--url URL` (`{query}`, `{count}`, `{api_key}` are filled in,
+URL-escaped), `--api-key KEY`, `--header KEY VALUE` (repeatable; `{api_key}` is
+filled in), `--body JQ` (jq building a JSON body from `{query, count}`; makes
+the request a POST), `--results JQ` (jq mapping the JSON response to
+`[{title, url, snippet}]`), `--paid BOOL`.
+
+`brave` and `kagi` bill per search and read `BRAVE_SEARCH_API_KEY` and
+`KAGI_API_KEY` unless `--api-key` is set. They are only used when selected
+with `websearch use`; a key in the environment alone selects nothing.
+
+```bash
+websearch use kagi
+websearch add kagi --api-key "$(op read op://private/kagi/key)"
+
+websearch use searxng
+websearch add searxng --url 'https://searx.example.com/search?q={query}&format=json' \
+  --results '[.results[] | {title, url, snippet: .content}]'
+```
+
 ### hooks
 
 ```bash

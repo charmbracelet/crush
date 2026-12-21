@@ -1612,6 +1612,28 @@
       "additionalProperties": false,
       "type": "object"
     },
+    "ToolWebSearch": {
+      "properties": {
+        "provider": {
+          "type": "string",
+          "description": "Provider the web_search tool uses: duckduckgo (free), a built-in API provider (brave, kagi), or a name defined under providers",
+          "default": "duckduckgo",
+          "examples": [
+            "kagi",
+            "brave"
+          ]
+        },
+        "providers": {
+          "additionalProperties": {
+            "$ref": "#/$defs/WebSearchProvider"
+          },
+          "type": "object",
+          "description": "Custom web search providers by name. An entry named after a built-in provider overrides its fields, such as api_key."
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
     "Tools": {
       "properties": {
         "ls": {
@@ -1622,6 +1644,10 @@
         },
         "glob": {
           "$ref": "#/$defs/ToolGlob"
+        },
+        "web_search": {
+          "$ref": "#/$defs/ToolWebSearch",
+          "description": "Search engine used by the web_search tool"
         }
       },
       "additionalProperties": false,
@@ -1716,6 +1742,52 @@
       "required": [
         "url"
       ]
+    },
+    "WebSearchProvider": {
+      "properties": {
+        "url": {
+          "type": "string",
+          "description": "Request URL. {query}, {count}, and {api_key} are replaced with URL-escaped values. Supports $VAR and $(command).",
+          "examples": [
+            "https://searx.example.com/search?q={query}\u0026format=json"
+          ]
+        },
+        "api_key": {
+          "type": "string",
+          "description": "API key, available to url and headers as {api_key}. Supports $VAR and $(command).",
+          "examples": [
+            "$KAGI_API_KEY"
+          ]
+        },
+        "headers": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object",
+          "description": "Request headers. {api_key} is replaced in values. Supports $VAR and $(command)."
+        },
+        "body": {
+          "type": "string",
+          "description": "jq program that builds the JSON request body from {query, count}. When set the request is a POST.",
+          "examples": [
+            "{query: .query, limit: .count}"
+          ]
+        },
+        "results": {
+          "type": "string",
+          "description": "jq program that maps the JSON response to an array of {title, url, snippet}",
+          "examples": [
+            "[.results[] | {title, url, snippet: .content}]"
+          ]
+        },
+        "paid": {
+          "type": "boolean",
+          "description": "Whether each search is billed. The model is told searches cost money and permission prompts say so.",
+          "default": false
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
     }
   }
 }

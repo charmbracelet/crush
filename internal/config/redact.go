@@ -36,6 +36,13 @@ func (c *Config) Redacted() *Config {
 			nc.CustomTools[name] = t.redacted()
 		}
 	}
+	if c.Tools.WebSearch.Providers != nil {
+		providers := make(map[string]WebSearchProvider, len(c.Tools.WebSearch.Providers))
+		for name, p := range c.Tools.WebSearch.Providers {
+			providers[name] = p.redacted()
+		}
+		nc.Tools.WebSearch.Providers = providers
+	}
 	nc.Env = redactMap(c.Env)
 	return &nc
 }

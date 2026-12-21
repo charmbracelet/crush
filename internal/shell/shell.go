@@ -501,6 +501,26 @@ func CheckCommand(command string, blockFuncs []BlockFunc) CommandCheck {
 					result.Wrappers = append(result.Wrappers, args)
 				}
 			}
+			// The script a shell is handed is checked like the line itself.
+			if inner, _, _ := ResolveArgv(args); len(inner) > 0 {
+				if body, ok := shellBody(inner); ok {
+					sub := CheckCommand(body, blockFuncs)
+					for _, name := range sub.Names {
+						if !slices.Contains(result.Names, name) {
+							result.Names = append(result.Names, name)
+						}
+					}
+					for _, wrapper := range sub.Wrappers {
+						if !slices.ContainsFunc(result.Wrappers, func(a []string) bool { return slices.Equal(a, wrapper) }) {
+							result.Wrappers = append(result.Wrappers, wrapper)
+						}
+					}
+					result.wrapperReason = cmp.Or(result.wrapperReason, sub.wrapperReason)
+					if !sub.Matched {
+						vague = cmp.Or(vague, sub.Reason)
+					}
+				}
+			}
 		case *syntax.Redirect:
 			// Process substitutions in redirect position (cmd > >(...),
 			// cmd < <(...)) hang off the redirect word rather than a call
@@ -564,8 +584,8 @@ func isDynamicWord(word *syntax.Word) bool {
 
 // newInterp creates a new interpreter with the current shell state. A nil
 // stdin is equivalent to an empty input stream.
-func (s *Shell) newInterp(stdin io.Reader, stdout, stderr io.Writer) (*interp.Runner, error) {
-	return newRunner(&Options{
+func (s *Shell) newInterp(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer) (*interp.Runner, error) {
+	return newRunner(ctx, &Options{
 		WorkingDir: s.cwd,
 		Env:        s.env,
 		BlockFuncs: s.blockFuncs,
@@ -607,7 +627,7 @@ func (s *Shell) execCommon(ctx context.Context, command string, stdout, stderr i
 		return fmt.Errorf("could not parse command: %w", err)
 	}
 
-	runner, err = s.newInterp(nil, stdout, stderr)
+	runner, err = s.newInterp(ctx, nil, stdout, stderr)
 	if err != nil {
 		return fmt.Errorf("could not run command: %w", err)
 	}

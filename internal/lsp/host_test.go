@@ -25,8 +25,6 @@ import (
 	powernapconfig "charm.land/powernap/config"
 	"charm.land/powernap/lsp/protocol"
 	"github.com/charmbracelet/crush/internal/config"
-	"github.com/charmbracelet/crush/internal/csync"
-	"github.com/charmbracelet/crush/internal/env"
 	"github.com/charmbracelet/crush/internal/lsp/lsptest"
 	"github.com/charmbracelet/crush/internal/lsphost"
 	"github.com/charmbracelet/crush/internal/version"
@@ -416,7 +414,7 @@ func (h *fakeHub) close() {
 	h.dropSessions()
 }
 
-// callbacks records the clients a manager reported through its callback.
+// callbacks records the client states a manager recorded.
 type callbacks struct {
 	mu   sync.Mutex
 	seen []callbackEvent
@@ -427,17 +425,16 @@ type callbackEvent struct {
 	state  ServerState
 }
 
-func (c *callbacks) record(_ string, client *Client) {
+func (c *callbacks) record(client *Client, state ServerState) {
 	if client == nil {
 		return
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.seen = append(c.seen, callbackEvent{client: client, state: client.GetServerState()})
+	c.seen = append(c.seen, callbackEvent{client: client, state: state})
 }
 
-// reported reports whether the callback was called for client while it was
-// in the given state.
+// reported reports whether the manager recorded client in the given state.
 func (c *callbacks) reported(client *Client, state ServerState) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -453,18 +450,11 @@ func newTestManager(t *testing.T, workDir string, servers map[string]*powernapco
 		catalog.AddServer(name, server)
 	}
 	cb := &callbacks{}
-	m := &Manager{
-		clients:              csync.NewMap[string, *Client](),
-		unavailable:          csync.NewMap[string, time.Time](),
-		startFailures:        csync.NewMap[string, *atomic.Int32](),
-		cfg:                  config.NewTestStoreIn(workDir, &config.Config{Options: &config.Options{}}),
-		manager:              catalog,
-		defaults:             maps.Clone(catalog.GetServers()),
-		callback:             cb.record,
-		now:                  time.Now,
-		lookPath:             exec.LookPath,
-		supersededCloseDelay: 50 * time.Millisecond,
-	}
+	m := NewManager(config.NewTestStoreAt(workDir, &config.Config{Options: &config.Options{}}))
+	m.manager = catalog
+	m.defaults = maps.Clone(catalog.GetServers())
+	m.onClientUpdate = cb.record
+	m.supersededCloseDelay = 50 * time.Millisecond
 	t.Cleanup(func() { m.KillAll(context.Background()) })
 	return m, cb
 }
@@ -799,7 +789,8 @@ func TestLostLocalServer(t *testing.T) {
 
 	require.NoError(t, syscall.Kill(pid, syscall.SIGKILL))
 	require.Eventually(t, func() bool {
-		return first.NotifyChange(t.Context(), file) != nil
+		_, err := first.NotifyChange(t.Context(), file)
+		return err != nil
 	}, waitFor, 10*time.Millisecond, "writing to a dead server fails")
 	require.Eventually(t, func() bool {
 		_, ok := m.Clients().Get("fake")
@@ -1398,7 +1389,7 @@ func TestHostThatStopsReading(t *testing.T) {
 		// Blocks once the buffers are full, or fails once the command
 		// gave up; either way it has to return.
 		_ = client.OpenFile(context.Background(), file)
-		_ = client.NotifyChange(context.Background(), file)
+		_, _ = client.NotifyChange(context.Background(), file)
 	}()
 
 	select {
@@ -1429,7 +1420,7 @@ func newFakeClient(t *testing.T, dir string, args ...string) (*Client, *fakeServ
 		Command:   server.path,
 		Args:      args,
 		FileTypes: []string{"go"},
-	}, config.NewShellVariableResolver(env.New()), dir, false)
+	}, staticResolver(nil), os.Environ, dir, false)
 	require.NoError(t, err)
 	t.Cleanup(client.Shutdown)
 	_, err = client.Initialize(t.Context(), dir)

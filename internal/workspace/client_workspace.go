@@ -12,6 +12,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/catwalk/v3/pkg/catwalk"
 	"charm.land/powernap/lsp/protocol"
 	"github.com/charmbracelet/crush/internal/agent/notify"
 	"github.com/charmbracelet/crush/internal/agent/tools"
@@ -27,7 +28,6 @@ import (
 	"github.com/charmbracelet/crush/internal/log"
 	"github.com/charmbracelet/crush/internal/lsp"
 	"github.com/charmbracelet/crush/internal/message"
-	"github.com/charmbracelet/crush/internal/oauth"
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/pinentry"
 	"github.com/charmbracelet/crush/internal/proto"
@@ -40,6 +40,7 @@ import (
 	"github.com/charmbracelet/crush/internal/sshaskpass"
 	"github.com/charmbracelet/crush/internal/terminal"
 	"github.com/charmbracelet/crush/internal/ui/util"
+	"github.com/charmbracelet/crush/internal/usage"
 	"github.com/charmbracelet/crush/internal/version"
 	"github.com/pkg/browser"
 )
@@ -67,6 +68,12 @@ type ClientWorkspace struct {
 	// mainAgent is the agent this client last made the main agent (empty
 	// until it switches). Recovery restores it.
 	mainAgent string
+	// hyperBalance is the hypercredit balance HyperCredits last fetched.
+	hyperBalance *int
+	// usageMeters holds each provider's last fetched quota, kept when an older server lacks the route.
+	usageMeters map[string][]usage.Meter
+	// usageSkewLogged and creditsSkewLogged make an older server's missing quota routes log once.
+	usageSkewLogged, creditsSkewLogged atomic.Bool
 
 	// subCtx bounds the lifetime of the event subscription (and its
 	// reconnect loop). Shutdown cancels it so Subscribe stops
@@ -152,10 +159,7 @@ var (
 // process represents exactly one workspace and the TUI reads
 // skills.GetLatestStates directly at construction time.
 func NewClientWorkspace(c *client.Client, ws proto.Workspace, opts ...ClientWorkspaceOption) *ClientWorkspace {
-	if ws.Config != nil {
-		ws.Config.SetupAgents()
-		ws.Config.NormalizeOptions()
-	}
+	normalizeWorkspace(&ws)
 	states := protoToSkillStates(ws.Skills)
 	mgr := skills.NewManager(nil, nil, states, skills.WithGlobalMirror())
 	subCtx, subCancel := context.WithCancel(context.Background())
@@ -179,18 +183,37 @@ func NewClientWorkspace(c *client.Client, ws proto.Workspace, opts ...ClientWork
 // refreshWorkspace re-fetches the workspace from the server, updating
 // the cached snapshot. Called after config-mutating operations.
 func (w *ClientWorkspace) refreshWorkspace() {
-	updated, err := w.client.GetWorkspace(context.Background(), w.workspaceID())
-	if err != nil {
+	if err := w.fetchWorkspace(context.Background()); err != nil {
 		slog.Error("Failed to refresh workspace", "error", err)
-		return
 	}
-	if updated.Config != nil {
-		updated.Config.SetupAgents()
-		updated.Config.NormalizeOptions()
+}
+
+// fetchWorkspace re-fetches the workspace from the server and adopts it.
+func (w *ClientWorkspace) fetchWorkspace(ctx context.Context) error {
+	updated, err := w.client.GetWorkspace(ctx, w.workspaceID())
+	if err != nil {
+		return err
 	}
+	w.adopt(*updated)
+	return nil
+}
+
+// adopt normalizes ws, makes it the cached snapshot and returns the previous ID.
+func (w *ClientWorkspace) adopt(ws proto.Workspace) (oldID string) {
+	normalizeWorkspace(&ws)
 	w.mu.Lock()
-	w.ws = *updated
-	w.mu.Unlock()
+	defer w.mu.Unlock()
+	oldID = w.ws.ID
+	w.ws = ws
+	return oldID
+}
+
+// normalizeWorkspace prepares a server snapshot's config for client use.
+func normalizeWorkspace(ws *proto.Workspace) {
+	if ws.Config != nil {
+		ws.Config.SetupAgents()
+		ws.Config.NormalizeOptions()
+	}
 }
 
 // cached returns a snapshot of the cached workspace.
@@ -250,8 +273,22 @@ func (w *ClientWorkspace) ListSessions(ctx context.Context) ([]session.Session, 
 	return sessions, nil
 }
 
-func (w *ClientWorkspace) SaveSession(ctx context.Context, sess session.Session) (session.Session, error) {
-	saved, err := w.client.SaveSession(ctx, w.workspaceID(), sessionToProto(sess))
+func (w *ClientWorkspace) RenameSession(ctx context.Context, sessionID, title string) (session.Session, error) {
+	ws := w.cached()
+	if ws.ProtocolVersion >= 1 {
+		saved, err := w.client.RenameSession(ctx, ws.ID, sessionID, title)
+		if err != nil {
+			return session.Session{}, err
+		}
+		return protoToSession(*saved), nil
+	}
+	// Older servers overwrite every field, so send back their current copy.
+	sess, err := w.client.GetSession(ctx, ws.ID, sessionID)
+	if err != nil {
+		return session.Session{}, err
+	}
+	sess.Title = title
+	saved, err := w.client.SaveSession(ctx, ws.ID, *sess)
 	if err != nil {
 		return session.Session{}, err
 	}
@@ -610,7 +647,8 @@ func (w *ClientWorkspace) PermissionDeny(perm permission.PermissionRequest) bool
 }
 
 func (w *ClientWorkspace) PermissionMode() permission.PermissionMode {
-	return proto.ProtoModeToPermission(w.cached().PermissionMode)
+	mode, _ := proto.ProtoModeToPermission(w.cached().PermissionMode)
+	return mode
 }
 
 func (w *ClientWorkspace) PermissionSetMode(mode permission.PermissionMode) {
@@ -959,15 +997,15 @@ func (w *ClientWorkspace) RemoveConfigField(scope config.Scope, key string) erro
 	return err
 }
 
-func (w *ClientWorkspace) ImportCopilot() (*oauth.Token, bool) {
-	token, ok, err := w.client.ImportCopilot(context.Background(), w.workspaceID())
+func (w *ClientWorkspace) ImportCopilot() bool {
+	ok, err := w.client.ImportCopilot(context.Background(), w.workspaceID())
 	if err != nil {
-		return nil, false
+		return false
 	}
 	if ok {
 		w.refreshWorkspace()
 	}
-	return token, ok
+	return ok
 }
 
 func (w *ClientWorkspace) RefreshOAuthToken(ctx context.Context, scope config.Scope, providerID string) error {
@@ -976,6 +1014,52 @@ func (w *ClientWorkspace) RefreshOAuthToken(ctx context.Context, scope config.Sc
 		w.refreshWorkspace()
 	}
 	return err
+}
+
+func (w *ClientWorkspace) ProviderUsage(ctx context.Context, providerID string) ([]usage.Meter, error) {
+	meters, err := w.client.ProviderUsage(ctx, w.workspaceID(), providerID)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if errors.Is(err, client.ErrUnsupported) {
+		if !w.usageSkewLogged.Swap(true) {
+			slog.Debug("Server predates the provider usage route; keeping the last figure", "error", err)
+		}
+		return w.usageMeters[providerID], nil
+	}
+	if err == nil {
+		if w.usageMeters == nil {
+			w.usageMeters = make(map[string][]usage.Meter)
+		}
+		w.usageMeters[providerID] = meters
+	}
+	return meters, err
+}
+
+func (w *ClientWorkspace) HyperCredits(ctx context.Context) (*int, bool, error) {
+	credits, ok, err := w.client.HyperCredits(ctx, w.workspaceID())
+	if errors.Is(err, client.ErrUnsupported) {
+		if !w.creditsSkewLogged.Swap(true) {
+			slog.Debug("Server predates the Hyper credits route; keeping the last balance", "error", err)
+		}
+		return nil, false, nil
+	}
+	if err == nil && ok {
+		w.mu.Lock()
+		w.hyperBalance = credits
+		w.mu.Unlock()
+	}
+	return credits, ok, err
+}
+
+// HyperBalance returns the balance HyperCredits last fetched.
+func (w *ClientWorkspace) HyperBalance() *int {
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+	return w.hyperBalance
+}
+
+func (w *ClientWorkspace) KnownProviders() ([]catwalk.Provider, error) {
+	return w.client.GetProviders(context.Background(), w.workspaceID())
 }
 
 // -- Project lifecycle --
@@ -1033,6 +1117,12 @@ func (w *ClientWorkspace) ReadSkill(ctx context.Context, skillID string) ([]byte
 // MCP sidebar. A var, not a const, so tests can shrink it.
 var mcpStatesTimeout = 10 * time.Second
 
+// MCPResources returns nil: the MCP clients live in the server process and
+// the protocol does not list their resources.
+func (w *ClientWorkspace) MCPResources() map[string][]*mcp.Resource {
+	return nil
+}
+
 func (w *ClientWorkspace) MCPGetStates() map[string]mcp.ClientInfo {
 	ctx, cancel := context.WithTimeout(context.Background(), mcpStatesTimeout)
 	defer cancel()
@@ -1061,16 +1151,16 @@ func (w *ClientWorkspace) MCPGetStates() map[string]mcp.ClientInfo {
 	return result
 }
 
-func (w *ClientWorkspace) MCPRefreshPrompts(ctx context.Context, name string) {
-	_ = w.client.MCPRefreshPrompts(ctx, w.workspaceID(), name)
+func (w *ClientWorkspace) MCPRefreshPrompts(ctx context.Context, name string) error {
+	return w.client.MCPRefreshPrompts(ctx, w.workspaceID(), name)
 }
 
-func (w *ClientWorkspace) MCPRefreshResources(ctx context.Context, name string) {
-	_ = w.client.MCPRefreshResources(ctx, w.workspaceID(), name)
+func (w *ClientWorkspace) MCPRefreshResources(ctx context.Context, name string) error {
+	return w.client.MCPRefreshResources(ctx, w.workspaceID(), name)
 }
 
-func (w *ClientWorkspace) RefreshMCPTools(ctx context.Context, name string) {
-	_ = w.client.RefreshMCPTools(ctx, w.workspaceID(), name)
+func (w *ClientWorkspace) RefreshMCPTools(ctx context.Context, name string) error {
+	return w.client.RefreshMCPTools(ctx, w.workspaceID(), name)
 }
 
 func (w *ClientWorkspace) ReadMCPResource(ctx context.Context, name, uri string) ([]MCPResourceContents, error) {
@@ -1352,7 +1442,8 @@ func (w *ClientWorkspace) runSubscription(send func(tea.Msg)) {
 		// Recovery may have re-created the workspace on another server,
 		// so check the version on every attach. It goes after the
 		// reconnect notice so that notice does not replace it.
-		if msg := ServerVersionWarning(w.cached().Version); msg != versionWarning {
+		cur := w.cached()
+		if msg := ServerVersionWarning(cur.Version, cur.ProtocolVersion); msg != versionWarning {
 			versionWarning = msg
 			if msg != "" {
 				send(util.InfoMsg{Type: util.InfoTypeWarn, Msg: msg, TTL: 10 * time.Second})
@@ -1404,14 +1495,7 @@ func (w *ClientWorkspace) recoverWorkspace() error {
 		slog.Error("Failed to re-register workspace; retrying", "error", err)
 		return err
 	}
-	if created.Config != nil {
-		created.Config.SetupAgents()
-		created.Config.NormalizeOptions()
-	}
-	w.mu.Lock()
-	oldID := w.ws.ID
-	w.ws = *created
-	w.mu.Unlock()
+	oldID := w.adopt(*created)
 	slog.Info("Re-registered workspace after server-side loss",
 		"old_id", oldID, "new_id", created.ID)
 
@@ -1471,9 +1555,16 @@ func (w *ClientWorkspace) recreateArgs() proto.Workspace {
 
 // ServerVersionWarning returns the warning to show the user when the
 // server, which reports its version in every workspace it returns, runs a
-// different Crush version than this client. It returns "" when the
-// versions match or the server is too old to report its version.
-func ServerVersionWarning(serverVersion string) string {
+// different Crush version or a newer protocol than this client. It returns
+// "" when the versions match or the server is too old to report its version.
+func ServerVersionWarning(serverVersion string, serverProtocol int) string {
+	if serverProtocol > proto.ProtocolVersion {
+		return fmt.Sprintf(
+			"Server %s speaks protocol v%d, newer than this client's v%d. "+
+				"Upgrade this crush (%s); some features may not work.",
+			serverVersion, serverProtocol, proto.ProtocolVersion, version.Version,
+		)
+	}
 	if serverVersion == "" || serverVersion == version.Version {
 		return ""
 	}
@@ -1484,16 +1575,23 @@ func ServerVersionWarning(serverVersion string) string {
 }
 
 // afterReconnect runs once a degraded subscription is re-established. It
-// re-reads the host theme and tells the UI to resync state published while
-// detached.
+// re-reads the workspace and host theme and tells the UI to resync state
+// published while detached.
 func (w *ClientWorkspace) afterReconnect(send func(tea.Msg)) {
-	w.resyncHostTheme(send)
+	// Bound the reads so a wedged server cannot pin the subscription goroutine.
+	ctx, cancel := context.WithTimeout(w.subCtx, reconnectResyncTimeout)
+	defer cancel()
+	// Events lost while detached (e.g. permission mode) only reach a fresh snapshot.
+	if err := w.fetchWorkspace(ctx); err != nil {
+		slog.Warn("Failed to refresh workspace after reconnect", "error", err)
+	}
+	w.resyncHostTheme(ctx, send)
+	// Sent last so the UI's re-probe sees the refreshed snapshot.
 	send(ConnectionEvent{State: ConnectionRecovered})
 }
 
-// hostThemeResyncTimeout bounds the host theme read after a reconnect, so a
-// wedged server cannot pin the subscription goroutine.
-const hostThemeResyncTimeout = 5 * time.Second
+// reconnectResyncTimeout bounds the reads afterReconnect makes.
+const reconnectResyncTimeout = 5 * time.Second
 
 // resyncHostTheme hands the UI the host theme the server holds after a
 // reconnect. The attach replay only covers a theme that is set, so a clear
@@ -1501,9 +1599,7 @@ const hostThemeResyncTimeout = 5 * time.Second
 // one, would otherwise leave the TUI on the host's colors. The read runs
 // after the new stream attached, so any later change still arrives as an
 // event, and the UI ignores a theme equal to the last one it received.
-func (w *ClientWorkspace) resyncHostTheme(send func(tea.Msg)) {
-	ctx, cancel := context.WithTimeout(w.subCtx, hostThemeResyncTimeout)
-	defer cancel()
+func (w *ClientWorkspace) resyncHostTheme(ctx context.Context, send func(tea.Msg)) {
 	st, err := w.client.GetHostTheme(ctx, w.workspaceID())
 	if err != nil {
 		// Servers that predate host themes have no such endpoint.
@@ -1829,9 +1925,10 @@ func (w *ClientWorkspace) translateEvent(ev any) tea.Msg {
 		w.mu.Lock()
 		w.ws.PermissionMode = e.Payload.Mode
 		w.mu.Unlock()
+		mode, _ := proto.ProtoModeToPermission(e.Payload.Mode)
 		return pubsub.Event[permission.ModeChangedEvent]{
 			Type:    e.Type,
-			Payload: permission.ModeChangedEvent{Mode: proto.ProtoModeToPermission(e.Payload.Mode)},
+			Payload: permission.ModeChangedEvent{Mode: mode},
 		}
 	case pubsub.Event[proto.HostCall]:
 		// For the client hosting the session's tools, which handles it.
@@ -2014,24 +2111,6 @@ func protoToFiles(files []proto.File) []history.File {
 	return out
 }
 
-func sessionToProto(s session.Session) proto.Session {
-	return proto.Session{
-		ID:               s.ID,
-		ParentSessionID:  s.ParentSessionID,
-		Title:            s.Title,
-		SummaryMessageID: s.SummaryMessageID,
-		MessageCount:     s.MessageCount,
-		PromptTokens:     s.PromptTokens,
-		CompletionTokens: s.CompletionTokens,
-		EstimatedUsage:   s.EstimatedUsage,
-		Cost:             s.Cost,
-		Todos:            todosToProto(s.Todos),
-		Channel:          s.Channel,
-		CreatedAt:        s.CreatedAt,
-		UpdatedAt:        s.UpdatedAt,
-	}
-}
-
 // protoToSkillStates reconstructs internal skill state slices from
 // their wire representation. Non-empty Error strings are turned into
 // synthetic error values; the TUI never type-asserts on Err.
@@ -2050,21 +2129,6 @@ func protoToSkillStates(in []proto.SkillState) []*skills.SkillState {
 			state.Err = errors.New(s.Error)
 		}
 		out[i] = state
-	}
-	return out
-}
-
-func todosToProto(todos []session.Todo) []proto.Todo {
-	if len(todos) == 0 {
-		return nil
-	}
-	out := make([]proto.Todo, len(todos))
-	for i, t := range todos {
-		out[i] = proto.Todo{
-			Content:    t.Content,
-			Status:     string(t.Status),
-			ActiveForm: t.ActiveForm,
-		}
 	}
 	return out
 }

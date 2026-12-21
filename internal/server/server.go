@@ -7,10 +7,11 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
-	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -29,38 +30,29 @@ const maxUnixSocketPathLen = 104
 // is the budget `crush server` gives the shutdown a signal starts.
 const selfShutdownTimeout = 15 * time.Second
 
-// socketDir returns the directory used for the Crush Unix socket.
-// It prefers $XDG_RUNTIME_DIR when set (systemd's per-user runtime
-// directory on Linux), and otherwise falls back to [os.TempDir],
-// which resolves to the per-user private $TMPDIR on macOS and to
-// /tmp on Linux.
-func socketDir() string {
-	if dir := os.Getenv("XDG_RUNTIME_DIR"); dir != "" {
-		return dir
-	}
-	return os.TempDir()
-}
+// readHeaderTimeout stops a client holding a connection open by never finishing its headers.
+const readHeaderTimeout = 10 * time.Second
 
 // ErrServerClosed is returned when the server is closed.
 var ErrServerClosed = http.ErrServerClosed
 
-// ParseHostURL parses a host URL into a [url.URL]. The "http" scheme
-// is accepted as an alias for "tcp" and normalized to it.
+// ParseHostURL parses a host URL into a [url.URL]. The scheme is lowercased,
+// and "http" is accepted as an alias for "tcp" and normalized to it.
 //
 // A relative unix socket path is made absolute against the current
 // directory, so the address keeps naming the same socket after the process
-// changes directory, as the client does for --cwd.
+// changes directory, as the client does for --cwd with a local server.
 func ParseHostURL(host string) (*url.URL, error) {
 	proto, addr, ok := strings.Cut(host, "://")
 	if !ok {
 		return nil, fmt.Errorf("invalid host format: %s", host)
 	}
+	proto = strings.ToLower(proto)
 	if proto == "http" {
 		proto = "tcp"
 	}
 
-	// On Linux a leading '@' names an abstract socket, which has no path.
-	if proto == "unix" && addr != "" && !filepath.IsAbs(addr) && !strings.HasPrefix(addr, "@") {
+	if proto == "unix" && addr != "" && !filepath.IsAbs(addr) && !isAbstractSocket(addr) {
 		abs, err := filepath.Abs(addr)
 		if err != nil {
 			return nil, fmt.Errorf("invalid unix socket path: %w", err)
@@ -84,33 +76,42 @@ func ParseHostURL(host string) (*url.URL, error) {
 	}, nil
 }
 
-// DefaultHost returns the default server host.
-//
-// On Windows the address is the named pipe \\.\pipe\crush-<sid>.sock,
-// where <sid> is the current user's SID. On Unix platforms the socket
-// lives in the per-user runtime directory returned by [socketDir] and
-// is named crush-<uid>.sock. If the composed path would exceed
-// [maxUnixSocketPathLen] bytes (the macOS sun_path limit), we fall back
-// to /tmp/crush-<uid>.sock so the socket remains bindable.
-//
-// The user's id keeps users from sharing a server, since the pipe
-// namespace and /tmp are machine-wide. If it cannot be determined,
-// DefaultHost returns "", which callers reject as an invalid host,
-// rather than a name every user would share.
-func DefaultHost() string {
-	id := currentUserID()
-	if id == "" {
-		return ""
+// isAbstractSocket reports whether addr names a Linux abstract unix socket.
+func isAbstractSocket(addr string) bool {
+	return runtime.GOOS == "linux" && strings.HasPrefix(addr, "@")
+}
+
+// IsTCP reports whether u names a TCP address.
+func IsTCP(u *url.URL) bool {
+	return u.Scheme == "tcp" || u.Scheme == "tcp4" || u.Scheme == "tcp6"
+}
+
+// CheckLoopback fails unless u is a unix socket, a named pipe, or a TCP
+// address whose host resolves only to loopback addresses.
+func CheckLoopback(ctx context.Context, u *url.URL) error {
+	switch {
+	case u.Scheme == "unix" || u.Scheme == "npipe":
+		return nil
+	case !IsTCP(u):
+		return fmt.Errorf("refusing to listen on unsupported network %q; pass --allow-remote to do it anyway", u.Scheme)
 	}
-	sock := fmt.Sprintf("crush-%s.sock", id)
-	if runtime.GOOS == "windows" {
-		return fmt.Sprintf("npipe:////./pipe/%s", sock)
+	host, _, err := net.SplitHostPort(u.Host)
+	if err != nil {
+		return fmt.Errorf("invalid server host: %v", err)
 	}
-	path := filepath.Join(socketDir(), sock)
-	if len(path) > maxUnixSocketPathLen {
-		path = filepath.Join("/tmp", sock)
+	var addrs []netip.Addr
+	if addr, err := netip.ParseAddr(host); err == nil {
+		addrs = []netip.Addr{addr}
+	} else if host != "" {
+		addrs, err = net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+		if err != nil {
+			return fmt.Errorf("invalid server host: %v", err)
+		}
 	}
-	return "unix://" + path
+	if len(addrs) == 0 || slices.ContainsFunc(addrs, func(a netip.Addr) bool { return !a.IsLoopback() }) {
+		return fmt.Errorf("refusing to listen on %s beyond loopback: the server API is unauthenticated and lets anyone who connects run commands as you; pass --allow-remote to do it anyway", u.Host)
+	}
+	return nil
 }
 
 // Server represents a Crush server bound to a specific address.
@@ -184,7 +185,7 @@ func NewServer(cfg *config.ConfigStore, network, address string) *Server {
 	// The backend is created with a shutdown callback that triggers
 	// a graceful server shutdown (e.g. when the last workspace is
 	// removed).
-	s.backend = backend.New(context.Background(), cfg, func() {
+	s.backend = backend.New(context.Background(), cfg, network+"://"+address, func() {
 		s.shutdownSelf(selfShutdownTimeout)
 	})
 	s.installHandler()
@@ -236,10 +237,13 @@ func (s *Server) installHandler() {
 	// cancel itself.
 	baseCtx, cancel := context.WithCancel(context.Background())
 	s.cancelRequests = cancel
+	// No ReadTimeout/WriteTimeout: they would cut off long-lived event streams.
 	s.h = &http.Server{
-		Protocols:   &p,
-		Handler:     s.recoverHandler(s.loggingHandler(s.crossOriginHandler(mux))),
-		BaseContext: func(net.Listener) context.Context { return baseCtx },
+		Protocols: &p,
+		Handler: bodyLimitHandler(mux,
+			s.recoverHandler(s.loggingHandler(s.crossOriginHandler(mux)))),
+		BaseContext:       func(net.Listener) context.Context { return baseCtx },
+		ReadHeaderTimeout: readHeaderTimeout,
 	}
 }
 

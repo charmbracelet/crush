@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"testing"
 
+	"github.com/charmbracelet/crush/internal/client/clienttest"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/oauth"
 	"github.com/charmbracelet/crush/internal/proto"
@@ -30,7 +31,7 @@ func TestSetProviderAPIKeyStringSendsKind(t *testing.T) {
 	t.Parallel()
 
 	var got proto.ConfigProviderKeyRequest
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := clienttest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(r.Body)
 		require.NoError(t, err)
 		require.NoError(t, json.Unmarshal(body, &got))
@@ -53,7 +54,7 @@ func TestSetProviderAPIKeyOAuthSendsKind(t *testing.T) {
 	t.Parallel()
 
 	var got proto.ConfigProviderKeyRequest
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := clienttest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, err := io.ReadAll(r.Body)
 		require.NoError(t, err)
 		require.NoError(t, json.Unmarshal(body, &got))
@@ -75,7 +76,7 @@ func TestSetProviderAPIKeyUnsupportedTypeFailsLocally(t *testing.T) {
 	t.Parallel()
 
 	called := false
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := clienttest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		called = true
 		w.WriteHeader(http.StatusOK)
 	}))
@@ -91,7 +92,7 @@ func TestSetProviderAPIKeyUnsupportedTypeFailsLocally(t *testing.T) {
 func TestSetProviderAPIKeyNilOAuthFailsLocally(t *testing.T) {
 	t.Parallel()
 
-	c := captureClient(t, httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	c := captureClient(t, clienttest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	})))
 
@@ -115,7 +116,7 @@ func TestListMCPPrompts(t *testing.T) {
 			},
 		},
 	}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := clienttest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		require.Equal(t, http.MethodGet, r.Method)
 		require.Equal(t, "/v1/workspaces/ws1/mcp/prompts", r.URL.Path)
 		require.NoError(t, json.NewEncoder(w).Encode(want))
@@ -130,7 +131,7 @@ func TestListMCPPrompts(t *testing.T) {
 func TestListMCPPromptsNonOKStatus(t *testing.T) {
 	t.Parallel()
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := clienttest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
 	}))
 	defer srv.Close()
@@ -144,7 +145,7 @@ func TestListMCPPromptsNonOKStatus(t *testing.T) {
 func TestListMCPPromptsMalformedBody(t *testing.T) {
 	t.Parallel()
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := clienttest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte("not json"))
 	}))
 	defer srv.Close()

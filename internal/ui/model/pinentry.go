@@ -99,8 +99,12 @@ func (m *UI) restoreTerminalForPinentry() tea.Cmd {
 
 // openPinentryDialog shows the integrated pinentry dialog for a GPG
 // credential request (passphrase or security key PIN). Input is masked;
-// the secret is returned via [dialog.ActionPinentrySubmit].
+// the secret is returned via [dialog.ActionPinentrySubmit]. A replay of
+// the prompt the dialog already shows is a no-op, keeping the typed input.
 func (m *UI) openPinentryDialog(req pinentry.PromptRequest) tea.Cmd {
+	if d, ok := m.dialog.Dialog(dialog.PinentryID).(*dialog.Pinentry); ok && d.RequestID() == req.ID {
+		return nil
+	}
 	// Close any existing pinentry dialog first to prevent stacking.
 	m.dialog.CloseDialog(dialog.PinentryID)
 	m.dialog.OpenDialogWithGrace(dialog.NewPinentry(m.com, req))

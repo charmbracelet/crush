@@ -16,7 +16,7 @@ func TestOption_Bool(t *testing.T) {
 option progress false`
 	path := filepath.Join(dir, "crushrc")
 
-	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte(script))
+	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte(script), nil)
 	require.NoError(t, err)
 
 	var result map[string]any
@@ -36,7 +36,7 @@ option progress False
 option metrics YES`
 	path := filepath.Join(dir, "crushrc")
 
-	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte(script))
+	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte(script), nil)
 	require.NoError(t, err)
 
 	var result map[string]any
@@ -56,7 +56,7 @@ func TestOption_String(t *testing.T) {
 option notifications osc`
 	path := filepath.Join(dir, "crushrc")
 
-	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte(script))
+	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte(script), nil)
 	require.NoError(t, err)
 
 	var result map[string]any
@@ -75,7 +75,7 @@ func TestOption_List(t *testing.T) {
 option context-path CRUSH.md`
 	path := filepath.Join(dir, "crushrc")
 
-	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte(script))
+	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte(script), nil)
 	require.NoError(t, err)
 
 	var result map[string]any
@@ -97,7 +97,7 @@ option skill-path ./b
 option reset skill-path`
 	path := filepath.Join(dir, "crushrc")
 
-	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte(script))
+	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte(script), nil)
 	require.NoError(t, err)
 
 	var result map[string]any
@@ -117,7 +117,7 @@ option reset skill-path
 option skill-path ./mine`
 	path := filepath.Join(dir, "crushrc")
 
-	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte(script))
+	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte(script), nil)
 	require.NoError(t, err)
 
 	var result map[string]any
@@ -136,7 +136,7 @@ func TestOption_ResetUnknownKey(t *testing.T) {
 	script := `option reset bogus-key`
 	path := filepath.Join(dir, "crushrc")
 
-	_, err := LoadShellConfig(t.Context(), path, []byte(script))
+	_, err := LoadShellConfig(t.Context(), path, []byte(script), nil)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "unknown key")
 }
@@ -148,7 +148,7 @@ func TestOption_ResetNonListKey(t *testing.T) {
 	script := `option reset debug`
 	path := filepath.Join(dir, "crushrc")
 
-	_, err := LoadShellConfig(t.Context(), path, []byte(script))
+	_, err := LoadShellConfig(t.Context(), path, []byte(script), nil)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "not one")
 }
@@ -157,7 +157,7 @@ func TestOption_UIUnknownKey(t *testing.T) {
 	t.Parallel()
 
 	path := filepath.Join(t.TempDir(), "crushrc")
-	_, err := LoadShellConfig(t.Context(), path, []byte(`option ui bogus true`))
+	_, err := LoadShellConfig(t.Context(), path, []byte(`option ui bogus true`), nil)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "unknown key")
 }
@@ -166,7 +166,7 @@ func TestOption_UIExitBanner(t *testing.T) {
 	t.Parallel()
 
 	path := filepath.Join(t.TempDir(), "crushrc")
-	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte(`option ui exit-banner compact`))
+	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte(`option ui exit-banner compact`), nil)
 	require.NoError(t, err)
 
 	var result map[string]any
@@ -175,7 +175,7 @@ func TestOption_UIExitBanner(t *testing.T) {
 	ui := result["options"].(map[string]any)["tui"].(map[string]any)
 	require.Equal(t, "compact", ui["exit_banner"])
 
-	_, err = LoadShellConfig(t.Context(), path, []byte(`option ui exit-banner bogus`))
+	_, err = LoadShellConfig(t.Context(), path, []byte(`option ui exit-banner bogus`), nil)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "expects default, compact, or none")
 }
@@ -185,7 +185,7 @@ func TestOption_UIEditorMode(t *testing.T) {
 
 	path := filepath.Join(t.TempDir(), "crushrc")
 	for _, mode := range []string{"emacs", "vim", "helix"} {
-		jsonBytes, err := LoadShellConfig(t.Context(), path, []byte("option ui editor-mode "+mode))
+		jsonBytes, err := LoadShellConfig(t.Context(), path, []byte("option ui editor-mode "+mode), nil)
 		require.NoError(t, err)
 
 		var result map[string]any
@@ -195,7 +195,7 @@ func TestOption_UIEditorMode(t *testing.T) {
 		require.Equal(t, mode, ui["editor_mode"])
 	}
 
-	_, err := LoadShellConfig(t.Context(), path, []byte(`option ui editor-mode bogus`))
+	_, err := LoadShellConfig(t.Context(), path, []byte(`option ui editor-mode bogus`), nil)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "expects emacs, vim, or helix")
 }
@@ -204,7 +204,7 @@ func TestOption_UIVerbosity(t *testing.T) {
 	t.Parallel()
 
 	path := filepath.Join(t.TempDir(), "crushrc")
-	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte(`option ui verbosity medium`))
+	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte(`option ui verbosity medium`), nil)
 	require.NoError(t, err)
 
 	var result map[string]any
@@ -213,7 +213,7 @@ func TestOption_UIVerbosity(t *testing.T) {
 	ui := result["options"].(map[string]any)["tui"].(map[string]any)
 	require.Equal(t, "medium", ui["verbosity"])
 
-	_, err = LoadShellConfig(t.Context(), path, []byte(`option ui verbosity loud`))
+	_, err = LoadShellConfig(t.Context(), path, []byte(`option ui verbosity loud`), nil)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "expects low, medium, or max")
 }
@@ -222,7 +222,7 @@ func TestOption_UINerdFonts(t *testing.T) {
 	t.Parallel()
 
 	path := filepath.Join(t.TempDir(), "crushrc")
-	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte(`option ui nerd-fonts true`))
+	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte(`option ui nerd-fonts true`), nil)
 	require.NoError(t, err)
 
 	var result map[string]any
@@ -231,7 +231,7 @@ func TestOption_UINerdFonts(t *testing.T) {
 	ui := result["options"].(map[string]any)["tui"].(map[string]any)
 	require.Equal(t, true, ui["nerd_fonts"])
 
-	_, err = LoadShellConfig(t.Context(), path, []byte(`option ui nerd-fonts auto`))
+	_, err = LoadShellConfig(t.Context(), path, []byte(`option ui nerd-fonts auto`), nil)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "nerd-fonts expects true/false")
 }
@@ -240,7 +240,7 @@ func TestOption_UIImages(t *testing.T) {
 	t.Parallel()
 
 	path := filepath.Join(t.TempDir(), "crushrc")
-	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte(`option ui images false`))
+	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte(`option ui images false`), nil)
 	require.NoError(t, err)
 
 	var result map[string]any
@@ -254,7 +254,7 @@ func TestOption_UIKeyGlyphs(t *testing.T) {
 	t.Parallel()
 
 	path := filepath.Join(t.TempDir(), "crushrc")
-	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte(`option ui key-glyphs false`))
+	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte(`option ui key-glyphs false`), nil)
 	require.NoError(t, err)
 
 	var result map[string]any
@@ -263,7 +263,7 @@ func TestOption_UIKeyGlyphs(t *testing.T) {
 	ui := result["options"].(map[string]any)["tui"].(map[string]any)
 	require.Equal(t, false, ui["key_glyphs"])
 
-	_, err = LoadShellConfig(t.Context(), path, []byte(`option ui key-glyphs auto`))
+	_, err = LoadShellConfig(t.Context(), path, []byte(`option ui key-glyphs auto`), nil)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "key-glyphs expects true/false")
 }
@@ -277,7 +277,7 @@ option experimental client-server true
 option experimental server-ready-timeout 30
 option experimental server-idle-timeout 0
 option experimental server-detach-grace 5
-`))
+`), nil)
 	require.NoError(t, err)
 
 	var result map[string]any
@@ -289,9 +289,9 @@ option experimental server-detach-grace 5
 	require.EqualValues(t, 0, exp["server_idle_timeout"])
 	require.EqualValues(t, 5, exp["server_detach_grace"])
 
-	_, err = LoadShellConfig(t.Context(), path, []byte(`option experimental server-idle-timeout -1`))
+	_, err = LoadShellConfig(t.Context(), path, []byte(`option experimental server-idle-timeout -1`), nil)
 	require.Error(t, err)
-	_, err = LoadShellConfig(t.Context(), path, []byte(`option experimental bogus 1`))
+	_, err = LoadShellConfig(t.Context(), path, []byte(`option experimental bogus 1`), nil)
 	require.Error(t, err)
 }
 
@@ -303,7 +303,7 @@ func TestOption_Compaction(t *testing.T) {
 option compaction tail-tokens 40000
 option compaction prune-tool-results false
 option compaction observe-memory true
-`))
+`), nil)
 	require.NoError(t, err)
 
 	var result map[string]any
@@ -321,7 +321,7 @@ option compaction observe-memory true
 		"option compaction observe-memory":           "usage: option compaction",
 		"option compaction bogus 1":                  `unknown key "bogus"`,
 	} {
-		_, err := LoadShellConfig(t.Context(), path, []byte(script))
+		_, err := LoadShellConfig(t.Context(), path, []byte(script), nil)
 		require.ErrorContains(t, err, want, script)
 	}
 }
@@ -334,7 +334,7 @@ func TestOption_UITimestamps(t *testing.T) {
 			t.Parallel()
 
 			path := filepath.Join(t.TempDir(), "crushrc")
-			data, err := LoadShellConfig(t.Context(), path, []byte("option ui timestamps "+value))
+			data, err := LoadShellConfig(t.Context(), path, []byte("option ui timestamps "+value), nil)
 			require.NoError(t, err)
 			var result map[string]any
 			require.NoError(t, json.Unmarshal(data, &result))
@@ -343,7 +343,7 @@ func TestOption_UITimestamps(t *testing.T) {
 		})
 	}
 	path := filepath.Join(t.TempDir(), "crushrc")
-	_, err := LoadShellConfig(t.Context(), path, []byte("option ui timestamps auto"))
+	_, err := LoadShellConfig(t.Context(), path, []byte("option ui timestamps auto"), nil)
 	require.ErrorContains(t, err, "expects 12h, 24h, or off")
 }
 
@@ -355,7 +355,7 @@ func TestOption_BoolShorthand(t *testing.T) {
 option metrics`
 	path := filepath.Join(dir, "crushrc")
 
-	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte(script))
+	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte(script), nil)
 	require.NoError(t, err)
 
 	var result map[string]any
@@ -373,7 +373,7 @@ func TestOption_InvertedBool(t *testing.T) {
 	script := `option metrics false`
 	path := filepath.Join(dir, "crushrc")
 
-	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte(script))
+	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte(script), nil)
 	require.NoError(t, err)
 
 	var result map[string]any
@@ -390,7 +390,7 @@ func TestOption_UnknownKey(t *testing.T) {
 	script := `option bogus-key value`
 	path := filepath.Join(dir, "crushrc")
 
-	_, err := LoadShellConfig(t.Context(), path, []byte(script))
+	_, err := LoadShellConfig(t.Context(), path, []byte(script), nil)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "unknown key")
 }
@@ -403,7 +403,7 @@ func TestOption_RequestTimeout(t *testing.T) {
 option request-timeout 0`
 	path := filepath.Join(dir, "crushrc")
 
-	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte(script))
+	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte(script), nil)
 	require.NoError(t, err)
 
 	var result map[string]any
@@ -420,7 +420,7 @@ func TestOption_MaxBackgroundJobs(t *testing.T) {
 	script := `option max-background-jobs 200`
 	path := filepath.Join(dir, "crushrc")
 
-	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte(script))
+	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte(script), nil)
 	require.NoError(t, err)
 
 	var result map[string]any
@@ -437,7 +437,7 @@ func TestOption_RequestTimeoutInvalid(t *testing.T) {
 	script := `option request-timeout soon`
 	path := filepath.Join(dir, "crushrc")
 
-	_, err := LoadShellConfig(t.Context(), path, []byte(script))
+	_, err := LoadShellConfig(t.Context(), path, []byte(script), nil)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "expects a number of seconds")
 }
@@ -450,7 +450,7 @@ func TestOption_Prompt(t *testing.T) {
 option prompt summary /etc/crush/summary.md`
 	path := filepath.Join(dir, "crushrc")
 
-	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte(script))
+	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte(script), nil)
 	require.NoError(t, err)
 
 	var result map[string]any
@@ -470,7 +470,7 @@ func TestOption_PromptExpandsTilde(t *testing.T) {
 option prompt coder ~/coder.md.tpl`
 	path := filepath.Join(dir, "crushrc")
 
-	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte(script))
+	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte(script), nil)
 	require.NoError(t, err)
 
 	var result map[string]any
@@ -487,7 +487,7 @@ func TestOption_PromptMissingPath(t *testing.T) {
 	script := `option prompt coder`
 	path := filepath.Join(dir, "crushrc")
 
-	_, err := LoadShellConfig(t.Context(), path, []byte(script))
+	_, err := LoadShellConfig(t.Context(), path, []byte(script), nil)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "usage: option prompt")
 }

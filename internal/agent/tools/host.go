@@ -1,8 +1,8 @@
 package tools
 
 import (
-	"bufio"
 	"context"
+	"io"
 	"os"
 	"strings"
 	"sync"
@@ -106,19 +106,25 @@ func writeFile(ctx context.Context, path string, data []byte) error {
 	return os.WriteFile(path, data, 0o644)
 }
 
+// textFile is a file opened for reading as text.
+type textFile interface {
+	io.Reader
+	io.ReaderAt
+}
+
 // openText opens path for reading as text, through the session's host when
 // it reads files.
-func openText(ctx context.Context, path string) (*bufio.Reader, func() error, error) {
+func openText(ctx context.Context, path string) (textFile, func() error, error) {
 	if h := hostFor(ctx, HostRead); h != nil {
 		content, err := h.ReadTextFile(ctx, path)
 		if err != nil {
 			return nil, nil, err
 		}
-		return bufio.NewReader(strings.NewReader(content)), func() error { return nil }, nil
+		return strings.NewReader(content), func() error { return nil }, nil
 	}
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, nil, err
 	}
-	return bufio.NewReader(f), f.Close, nil
+	return f, f.Close, nil
 }

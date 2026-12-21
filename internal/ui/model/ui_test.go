@@ -793,7 +793,7 @@ func TestPlanHandoffRequestChangesAllowsChatTextSelection(t *testing.T) {
 	u.attachments = attachments.New(nil, attachments.Keymap{})
 	u.layout.main = image.Rect(0, 0, 60, 10)
 	u.chat.SetSize(u.layout.main.Dx(), u.layout.main.Dy())
-	u.chat.SetMessages(chat.NewAssistantMessageItem(u.com.Styles, &message.Message{
+	setChatMessages(t, u.chat, chat.NewAssistantMessageItem(u.com.Styles, &message.Message{
 		ID:   "plan",
 		Role: message.Assistant,
 		Parts: []message.ContentPart{

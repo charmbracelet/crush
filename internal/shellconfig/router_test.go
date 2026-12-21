@@ -61,7 +61,7 @@ func TestRouterErrors(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			path := filepath.Join(t.TempDir(), "crushrc")
-			_, err := LoadShellConfig(t.Context(), path, []byte(script))
+			_, err := LoadShellConfig(t.Context(), path, []byte(script), nil)
 			require.Error(t, err)
 		})
 	}

@@ -2,6 +2,14 @@ package hooks
 
 import "time"
 
+// Values of [HookConfig.OnError].
+const (
+	// OnErrorAllow is the default: a failing hook is "no opinion".
+	OnErrorAllow = "allow"
+	// OnErrorDeny makes a failing PreToolUse hook deny the tool call.
+	OnErrorDeny = "deny"
+)
+
 // HookConfig defines a user-configured shell command that fires on a hook
 // event (e.g. PreToolUse). This is a pure-data struct: matcher compilation
 // is owned by Runner so a JSON round-trip, merge, or reload can't silently
@@ -21,6 +29,8 @@ type HookConfig struct {
 	// and to CRUSH_TRANSCRIPT. Opt-in: hooks that do not set it are
 	// unaffected.
 	IncludeTranscript bool `json:"include_transcript,omitempty" jsonschema:"description=When true, include a reasoning-blind excerpt of the recent conversation transcript in the hook payload"`
+	// What a failing PreToolUse hook means. Empty or "allow" is no opinion.
+	OnError string `json:"on_error,omitempty" jsonschema:"description=What a PreToolUse hook failure (timeout / non-blocking error / command that cannot run) does. allow (default) treats it as no opinion; deny blocks the tool call,enum=allow,enum=deny"`
 }
 
 // DisplayName returns the hook name for display purposes. It returns Name

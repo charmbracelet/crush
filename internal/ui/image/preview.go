@@ -6,6 +6,7 @@ import (
 	_ "image/gif"  // register GIF format
 	_ "image/jpeg" // register JPEG format
 	_ "image/png"  // register PNG format
+	"sync/atomic"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/disintegration/imaging"
@@ -31,6 +32,18 @@ func Preview(data []byte) image.Image {
 	return img
 }
 
+// imageSupport is how the terminal draws pictures, as Bubble Tea last
+// reported it. Until it does, the zero value measures with Bubble Tea's
+// default cell size, which has the 1:2 shape of most terminal fonts.
+var imageSupport atomic.Pointer[tea.ImageSupportMsg]
+
+// SetImageSupport records the cell size Bubble Tea draws pictures with, so
+// boxes are measured the same way. It reports whether the size changed.
+func SetImageSupport(msg tea.ImageSupportMsg) bool {
+	old := imageSupport.Swap(&msg)
+	return old == nil || old.CellWidth != msg.CellWidth || old.CellHeight != msg.CellHeight
+}
+
 // PreviewSize returns the size in cells of a box showing img at most
 // maxCols wide and maxRows tall, keeping its aspect ratio and never larger
 // than its natural size. It returns zeros when no box fits.
@@ -38,9 +51,10 @@ func PreviewSize(img image.Image, maxCols, maxRows int) (cols, rows int) {
 	if img == nil || maxCols <= 0 || maxRows <= 0 {
 		return 0, 0
 	}
-	// The zero value measures with Bubble Tea's default cell size, which
-	// has the 1:2 shape of nearly every terminal font.
 	var sup tea.ImageSupportMsg
+	if p := imageSupport.Load(); p != nil {
+		sup = *p
+	}
 	cols, rows = sup.ImageSize(img, 0, 0)
 	if rows > maxRows {
 		cols, rows = sup.ImageSize(img, 0, maxRows)

@@ -22,7 +22,6 @@ import (
 
 	crushagent "github.com/charmbracelet/crush/internal/agent"
 	"github.com/charmbracelet/crush/internal/agent/tools"
-	mcptools "github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/mcpname"
 	"github.com/charmbracelet/crush/internal/proto"
@@ -954,7 +953,7 @@ func TestSessionMCPServers(t *testing.T) {
 	require.False(t, sent[2].offers(echo), "another session got the MCP tools")
 	require.Equal(t, []string{name}, mcpServersAt(probe.URL), "each session runs its own copy of the server")
 
-	server, _ := mcptools.GetState(name)
+	server, _ := mcpState(name)
 	_, err := h.conn.CloseSession(h.ctx(), acp.CloseSessionRequest{SessionId: first})
 	require.NoError(t, err)
 	require.NoError(t, server.Client.Ping(h.ctx(), nil), "the server stopped while a session still used it")
@@ -1153,7 +1152,7 @@ func TestShutdownOnEOFLeavesNothingRunning(t *testing.T) {
 		h := connect(t, cwd, proto.WorkspacePermissionModeYolo)
 		h.init(acp.ClientCapabilities{})
 		id, name := h.newSessionWithMCP(probe.URL)
-		server, _ := mcptools.GetState(name)
+		server, _ := mcpState(name)
 		stop, err := h.prompt(id, acp.TextBlock("Wait"))
 		require.NoError(t, err)
 		require.Equal(t, acp.StopReasonEndTurn, stop)

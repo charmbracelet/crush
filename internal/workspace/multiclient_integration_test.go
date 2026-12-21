@@ -13,6 +13,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/crush/internal/client"
+	"github.com/charmbracelet/crush/internal/client/clienttest"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/pubsub"
@@ -42,7 +43,7 @@ type runtimeServer struct {
 func newRuntimeServer(t *testing.T) *runtimeServer {
 	t.Helper()
 	s := server.NewServer(nil, "tcp", "127.0.0.1:0")
-	hs := httptest.NewServer(s.Handler())
+	hs := clienttest.NewServer(s.Handler())
 	t.Cleanup(hs.Close)
 
 	u, err := url.Parse(hs.URL)
@@ -165,7 +166,7 @@ func TestClientWorkspace_ConfigChangedSignalArrives(t *testing.T) {
 	evc, err := c.SubscribeEvents(ctx, wsProto.ID)
 	require.NoError(t, err)
 
-	require.NoError(t, c.SetConfigField(ctx, wsProto.ID, config.ScopeGlobal, "options.debug", true))
+	require.NoError(t, c.SetConfigField(ctx, wsProto.ID, config.ScopeGlobal, "options.tui.mouse", true))
 
 	gotConfigChanged := false
 	deadline := time.After(3 * time.Second)

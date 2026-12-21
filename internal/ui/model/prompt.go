@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strings"
 	"sync"
 
 	"charm.land/bubbles/v2/textarea"
@@ -40,6 +41,9 @@ type promptState struct {
 	placeholder string
 	promptFn    func(PromptInfo) string
 	focused     bool
+	// counting reports that a count is typed in vim's normal mode, which
+	// joy keeps to itself: the keys after it are still the editor's.
+	counting bool
 }
 
 var joySetupOnce sync.Once
@@ -99,15 +103,14 @@ func newPromptEditor() promptEditor {
 	})
 
 	m := joyeditor.New("")
-	m.HideLineNumber(true)
-	m.ShowStatusBar(false)
-	m.ShowGutter(true)
+	m.SetLineNumbers(false)
+	m.SetStatusBar(false)
 	m.SetGutterBasedOnHeight(true)
 	m.SetLineWrapping(true)
-	m.SetHighlight(false)
+	m.SetSyntaxHighlighting(false)
 	m.SetSpellCheck(false)
 	m.SetAutoPairs(false)
-	m.DisableCompletions()
+	m.SetCompletions(false)
 	m.SetAutoHover(false, 0)
 	m.SetInlineDiagnostics(false)
 	m.SetGitIntegration(false)
@@ -118,14 +121,14 @@ func newPromptEditor() promptEditor {
 	m.SetBreadcrumbs(false)
 	// The prompt is a few rows tall, too small for the which-key popup of
 	// vim's and Helix's pending keys: the UI draws it over the screen.
-	m.SetKeyHintsHidden(true)
+	m.SetKeyHints(false)
 	m.SetCursorShape(tea.CursorBlock)
 	m.SetCursorBlink(true)
 	m.SetHeight(TextareaMinHeight)
 
 	p := promptEditor{Model: m, state: &promptState{focused: true}}
 	st := p.state
-	p.SetGutter(func(ctx joyeditor.LineContext) string {
+	p.SetGutterFunc(func(ctx joyeditor.LineContext) string {
 		if st.promptFn == nil {
 			return "> "
 		}
@@ -170,7 +173,11 @@ func (p *promptEditor) Placeholder() string {
 // SetFocus sets the prompt's focus.
 func (p *promptEditor) SetFocus(f bool) {
 	p.ensure()
-	p.Model.SetFocus(f)
+	if f {
+		_ = p.Model.Focus()
+	} else {
+		p.Model.Blur()
+	}
 	p.state.focused = f
 }
 
@@ -186,11 +193,11 @@ func (p *promptEditor) SetMode(mode string) {
 	p.ensure()
 	switch mode {
 	case "vim":
-		p.EnableVimMode()
+		p.SetKeymap(joyeditor.Vim)
 	case "helix":
-		p.EnableHelixMode()
+		p.SetKeymap(joyeditor.Helix)
 	default:
-		p.EnableEmacsMode()
+		p.SetKeymap(joyeditor.Emacs)
 	}
 }
 
@@ -198,36 +205,25 @@ func (p *promptEditor) SetMode(mode string) {
 // and in vim's or Helix's insert mode. @ mentions open only while
 // inserting; the modal modes keep their other keys to themselves.
 func (p *promptEditor) Inserting() bool {
-	switch {
-	case p.IsVimMode():
-		mode := p.GetVimMode()
-		return mode == joyeditor.VimModeInsert || mode == joyeditor.VimModeReplace
-	case p.HelixEnabled():
-		mode, _ := p.HelixMode()
-		return mode == joyeditor.HelixModeInsert
-	default:
-		return true
-	}
+	mode := p.Mode()
+	return mode == "insert" || mode == "replace"
 }
 
 // Modal reports whether vim or Helix mode is on.
 func (p *promptEditor) Modal() bool {
 	p.ensure()
-	return p.IsVimMode() || p.HelixEnabled()
+	return p.Keymap() != joyeditor.Emacs
 }
 
 // ModeName is the vim or Helix mode to show, such as NORMAL or INSERT,
 // and empty in emacs mode, which has none.
 func (p *promptEditor) ModeName() string {
 	p.ensure()
-	switch {
-	case p.IsVimMode():
-		return p.GetVimModeString()
-	case p.HelixEnabled():
-		return p.HelixModeString()
-	default:
+	if !p.Modal() {
 		return ""
 	}
+	// Mode spells VISUAL LINE as visual-line, but O-PENDING as o-pending.
+	return strings.ReplaceAll(strings.ToUpper(p.Mode()), "VISUAL-", "VISUAL ")
 }
 
 // Resting reports whether Enter and Esc are the UI's: Enter sends the
@@ -240,10 +236,17 @@ func (p *promptEditor) Resting() bool {
 	if !p.Modal() {
 		return true
 	}
-	if p.EditMode() != "normal" || p.VimBusy() || p.OverlayOpen() {
+	if p.Mode() != "normal" || p.VimBusy() || p.OverlayOpen() {
 		return false
 	}
-	return !p.IsVimMode() || p.VimState().Count == 0
+	return p.Keymap() != joyeditor.Vim || !p.state.counting
+}
+
+// inputEnd moves the cursor to the end of the input.
+func (p *promptEditor) inputEnd() {
+	last := p.Editor.LineCount() - 1
+	n, _ := p.Editor.LineLength(last)
+	_ = p.Editor.SetCursorPosition(last, n)
 }
 
 // Update processes msg and keeps the height fitted to the content.
@@ -253,9 +256,19 @@ func (p *promptEditor) Update(msg tea.Msg) (promptEditor, tea.Cmd) {
 		// joy would resize itself to the whole terminal.
 		return *p, nil
 	}
-	nm, cmd := p.Model.Update(msg)
-	p.Model = nm.(joyeditor.Model)
-	p.state.focused = p.IsFocused()
+	// A digit in plain normal mode starts or goes on with a count, except a
+	// 0 that starts one, which goes to the line's start.
+	counting := false
+	if k, ok := msg.(tea.KeyPressMsg); ok && p.Keymap() == joyeditor.Vim && p.Mode() == "normal" && !p.VimBusy() {
+		d := k.Text
+		counting = len(d) == 1 && d[0] >= '0' && d[0] <= '9' && (p.state.counting || d != "0")
+	}
+	var cmd tea.Cmd
+	p.Model, cmd = p.Model.Update(msg)
+	if _, ok := msg.(tea.KeyPressMsg); ok {
+		p.state.counting = counting && p.Mode() == "normal"
+	}
+	p.state.focused = p.Model.Focused()
 	p.syncHeight()
 	return *p, cmd
 }
@@ -275,7 +288,7 @@ func (p *promptEditor) Height() int {
 // View renders the prompt.
 func (p *promptEditor) View() string {
 	p.ensure()
-	p.state.focused = p.IsFocused()
+	p.state.focused = p.Model.Focused()
 	p.syncHeight()
 	return p.Model.View().Content
 }
@@ -291,7 +304,7 @@ func (p *promptEditor) Cursor() *tea.Cursor {
 func (p *promptEditor) syncHeight() {
 	lines, _ := p.SoftwrappedDimensions()
 	h := min(max(lines, TextareaMinHeight), TextareaMaxHeight)
-	if h != p.GetHeight() {
+	if h != p.Model.Height() {
 		p.SetHeight(h)
 	}
 }
@@ -327,36 +340,36 @@ func (p *promptEditor) InsertRune(r rune) {
 }
 
 func (p *promptEditor) Blur()         { p.SetFocus(false) }
-func (p *promptEditor) Focused() bool { return p.IsFocused() }
-func (p *promptEditor) MoveToEnd()    { p.ensure(); p.InputEnd() }
+func (p *promptEditor) Focused() bool { p.ensure(); return p.Model.Focused() }
+func (p *promptEditor) MoveToEnd()    { p.ensure(); p.inputEnd() }
 func (p *promptEditor) MoveToBegin()  { p.ensure(); p.InputStart() }
-func (p *promptEditor) CursorStart()  { p.ensure(); p.LineStart() }
+func (p *promptEditor) CursorStart()  { p.ensure(); p.Editor.MoveCursorToStartOfLineAtAllCursors() }
 func (p *promptEditor) Length() int   { return len(p.Value()) }
 func (p *promptEditor) LineCount() int {
 	p.ensure()
-	return p.Editor.GetLineCount()
+	return p.Editor.LineCount()
 }
 func (p *promptEditor) SelectedText() string { p.ensure(); return p.SelectionText() }
 func (p *promptEditor) HasSelection() bool   { return p.SelectedText() != "" }
 func (p *promptEditor) ClearSelection()      { p.ensure(); p.Editor.ClearSelection() }
-func (p *promptEditor) DeleteSelection()     { p.ensure(); _ = p.Editor.DeleteSelectedText() }
-func (p *promptEditor) Word() string         { p.ensure(); return p.Editor.GetWordAtCursor() }
+func (p *promptEditor) DeleteSelection()     { p.ensure(); _ = p.Editor.DeleteSelectionAtAllCursors() }
+func (p *promptEditor) Word() string         { p.ensure(); return p.Editor.WordAtCursor() }
 
 func (p *promptEditor) Line() int {
 	p.ensure()
-	line, _ := p.Editor.GetCursorPosition()
+	line, _ := p.Editor.CursorPosition()
 	return line
 }
 
 func (p *promptEditor) Column() int {
 	p.ensure()
-	_, col := p.Editor.GetCursorPosition()
+	_, col := p.Editor.CursorPosition()
 	return col
 }
 
 func (p *promptEditor) SetCursorColumn(col int) {
 	p.ensure()
-	line, _ := p.Editor.GetCursorPosition()
+	line, _ := p.Editor.CursorPosition()
 	_ = p.Editor.SetCursorPosition(line, col)
 }
 
@@ -370,10 +383,10 @@ type promptLineInfo struct {
 
 func (p *promptEditor) LineInfo() promptLineInfo {
 	p.ensure()
-	line, col := p.Editor.GetCursorPosition()
-	width, _ := p.Editor.GetLineLength(line)
+	line, col := p.Editor.CursorPosition()
+	width, _ := p.Editor.LineLength(line)
 	return promptLineInfo{
-		ColumnOffset: p.Editor.GetVisualColumn(line, col),
+		ColumnOffset: p.Editor.VisualColumn(line, col),
 		CharOffset:   col,
 		CharWidth:    width,
 	}

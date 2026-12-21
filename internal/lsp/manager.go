@@ -22,6 +22,8 @@ import (
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/csync"
 	"github.com/charmbracelet/crush/internal/fsext"
+	"github.com/charmbracelet/crush/internal/log"
+	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/sourcegraph/jsonrpc2"
 )
 
@@ -46,13 +48,31 @@ type Manager struct {
 	startFailures *csync.Map[string, *atomic.Int32]
 	cfg           *config.ConfigStore
 	manager       *powernapconfig.Manager
-	callback      func(name string, client *Client)
-	now           func() time.Time
-	lookPath      func(string) (string, error)
+	states        *csync.Map[string, ClientInfo]
+	// stateMu serializes recording client states, see handleClientUpdate.
+	stateMu  sync.Mutex
+	broker   *pubsub.Broker[Event]
+	throttle *keyedThrottle
+	now      func() time.Time
+	lookPath func(string) (string, error)
 
-	// mu serializes replacing the client of a server in clients with the
+	// starting holds a semaphore per server name, held while starting
+	// it, so each server starts once without one server's start holding
+	// up another's.
+	starting *csync.Map[string, chan struct{}]
+
+	// mu guards the lifetime: life is cancelled, and work tracks the
+	// goroutines it bounds, when StopAll or KillAll begins. It also
+	// serializes replacing the client of a server in clients with the
 	// checks that decide it.
-	mu sync.Mutex
+	mu   sync.Mutex
+	life context.Context
+	stop context.CancelFunc
+	work *sync.WaitGroup
+
+	// onClientUpdate, when set, sees every client state
+	// handleClientUpdate records. Tests use it.
+	onClientUpdate func(client *Client, state ServerState)
 
 	// defaults is the server catalog as it was before the user's
 	// configuration was merged into manager. Never modified.
@@ -106,28 +126,32 @@ func NewManager(cfg *config.ConfigStore) *Manager {
 		})
 	}
 
+	life, stop := context.WithCancel(context.Background())
 	return &Manager{
 		clients:       csync.NewMap[string, *Client](),
 		unavailable:   csync.NewMap[string, time.Time](),
 		startFailures: csync.NewMap[string, *atomic.Int32](),
+		starting:      csync.NewMap[string, chan struct{}](),
+		life:          life,
+		stop:          stop,
+		work:          new(sync.WaitGroup),
 		cfg:           cfg,
 		manager:       manager,
 		defaults:      defaults,
-		callback:      func(string, *Client) {}, // default no-op callback
+		states:        csync.NewMap[string, ClientInfo](),
+		broker:        pubsub.NewBroker[Event](),
+		throttle:      newKeyedThrottle(diagnosticsPublishInterval),
 		now:           time.Now,
 		lookPath:      exec.LookPath,
 	}
 }
 
-// Clients returns the map of LSP clients.
+// Clients returns the map of LSP clients; a nil manager has none.
 func (s *Manager) Clients() *csync.Map[string, *Client] {
+	if s == nil {
+		return csync.NewMap[string, *Client]()
+	}
 	return s.clients
-}
-
-// SetCallback sets a callback that is invoked when a new LSP
-// client is successfully started. This allows the coordinator to add LSP tools.
-func (s *Manager) SetCallback(cb func(name string, client *Client)) {
-	s.callback = cb
 }
 
 // TrackConfigured notifies the UI about user-configured LSP servers without
@@ -140,7 +164,7 @@ func (s *Manager) TrackConfigured(ctx context.Context) {
 			continue
 		}
 		wg.Go(func() {
-			s.callback(name, nil)
+			s.handleClientUpdate(name, nil)
 		})
 	}
 	wg.Wait()
@@ -149,6 +173,9 @@ func (s *Manager) TrackConfigured(ctx context.Context) {
 // Start starts an LSP server that can handle the given file path.
 // If an appropriate LSP is already running, this is a no-op.
 func (s *Manager) Start(ctx context.Context, path string) {
+	if ctx.Err() != nil {
+		return
+	}
 	if abs, err := filepath.Abs(path); err == nil {
 		path = abs
 	}
@@ -169,10 +196,47 @@ func (s *Manager) Start(ctx context.Context, path string) {
 			continue
 		}
 		wg.Go(func() {
-			s.startServer(name, path, server)
+			s.startServer(ctx, name, path, server)
 		})
 	}
 	wg.Wait()
+}
+
+// OpenInBackground opens path in its servers, starting them, without waiting.
+func (s *Manager) OpenInBackground(path string) {
+	if s == nil || path == "" {
+		return
+	}
+	life, done := s.track()
+	go func() {
+		defer done()
+		defer log.RecoverPanic("lsp.OpenInBackground", nil)
+		s.Start(life, path)
+		for client := range s.clients.Seq() {
+			_ = client.OpenFile(life, path)
+		}
+	}()
+}
+
+// track counts a goroutine bound by the current lifetime until done is called.
+func (s *Manager) track() (life context.Context, done func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.work.Add(1)
+	return s.life, s.work.Done
+}
+
+// endLife ends the current lifetime, begins anew, and returns the ended
+// lifetime's goroutines. Wait for them only once the servers are gone: they
+// may be blocked on a server until it dies.
+func (s *Manager) endLife() (work *sync.WaitGroup) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.stop()
+	work = s.work
+	s.life, s.stop = context.WithCancel(context.Background())
+	s.work = new(sync.WaitGroup)
+	return work
 }
 
 // skipAutoStartCommands contains commands that are too generic or ambiguous to
@@ -207,7 +271,7 @@ var skipAutoStartCommands = map[string]bool{
 	"tflint":  true,
 }
 
-func (s *Manager) startServer(name, filepath string, server *powernapconfig.ServerConfig) {
+func (s *Manager) startServer(ctx context.Context, name, filepath string, server *powernapconfig.ServerConfig) {
 	var (
 		isUserConfigured = s.isUserConfigured(name)
 		autoLSP          = s.cfg.Config().Options.AutoLSP
@@ -222,8 +286,26 @@ func (s *Manager) startServer(name, filepath string, server *powernapconfig.Serv
 		return
 	}
 
+	// Each server starts once: a start waits for the one under way, and
+	// then finds its client.
+	starting, _ := s.starting.LoadOrStore(name, make(chan struct{}, 1))
+	select {
+	case starting <- struct{}{}:
+	case <-ctx.Done():
+		return
+	}
+	defer func() { <-starting }()
+
+	// A restart stops the client for a while; it is waited on, not
+	// replaced.
+	if client, ok := s.clients.Get(name); ok && client.restarting.Load() {
+		if client.WaitReady(ctx) != nil {
+			return
+		}
+	}
+
 	if client, ok := s.running(name); ok {
-		s.callback(name, client)
+		s.handleClientUpdate(name, client)
 		// Already done, unless the host can take the server over now.
 		s.rehost(name, client, server)
 		return
@@ -254,15 +336,8 @@ func (s *Manager) startServer(name, filepath string, server *powernapconfig.Serv
 		}
 	}
 
-	// Check again in case another goroutine started it in the meantime.
-	if client, ok := s.running(name); ok {
-		s.callback(name, client)
-		s.rehost(name, client, server)
-		return
-	}
-
 	if target != nil {
-		if s.launch(name, cfg, target) {
+		if s.launch(ctx, name, cfg, target) {
 			return
 		}
 		// The host did not serve it: leave the host alone for a while,
@@ -272,11 +347,11 @@ func (s *Manager) startServer(name, filepath string, server *powernapconfig.Serv
 			return
 		}
 		if client, ok := s.running(name); ok {
-			s.callback(name, client)
+			s.handleClientUpdate(name, client)
 			return
 		}
 	}
-	s.launch(name, cfg, nil)
+	s.launch(ctx, name, cfg, nil)
 }
 
 // running returns the client of the server name when there is nothing to
@@ -304,7 +379,8 @@ func (s *Manager) create(name string, cfg config.LSPConfig, target *hostTarget) 
 	client, err := newClient(
 		name,
 		cfg,
-		s.cfg.Resolver(),
+		s.cfg.Resolver,
+		s.cfg.Env,
 		s.cfg.WorkingDir(),
 		s.cfg.Config().Options.DebugLSP,
 		target,
@@ -320,15 +396,14 @@ func (s *Manager) create(name string, cfg config.LSPConfig, target *hostTarget) 
 // it is shut down. A client that was stopped on purpose meanwhile, by
 // [Manager.StopAll] or [Manager.KillAll], is left to whoever stopped it,
 // and the error is [errStopped]: the server did not fail.
-func (s *Manager) initialize(name string, client *Client, cfg config.LSPConfig) error {
+//
+// Initialization is bound by the manager's lifetime, life, not the
+// caller's request: it can take seconds, and the server must outlive any
+// single request.
+func (s *Manager) initialize(life context.Context, name string, client *Client, cfg config.LSPConfig) error {
 	client.serverState.Store(StateStarting)
 
-	// Use an independent context for initialization so that the LSP server
-	// startup is not tied to the caller's request context. The caller's
-	// context may have a short timeout or be canceled when the tool call
-	// completes, but LSP initialization can take several seconds and the
-	// server must persist beyond any single request.
-	initCtx, cancel := context.WithTimeout(context.Background(), time.Duration(cmp.Or(cfg.Timeout, 30))*time.Second)
+	initCtx, cancel := context.WithTimeout(life, time.Duration(cmp.Or(cfg.Timeout, 30))*time.Second)
 	defer cancel()
 
 	if _, err := client.Initialize(initCtx, s.cfg.WorkingDir()); err != nil {
@@ -343,6 +418,12 @@ func (s *Manager) initialize(name string, client *Client, cfg config.LSPConfig) 
 			return errStopped
 		}
 		client.Shutdown()
+		// Ending the lifetime, as StopAll and KillAll do, cuts the start
+		// short, which is no failure.
+		if life.Err() != nil {
+			client.SetServerState(StateStopped)
+			return errStopped
+		}
 		return err
 	}
 	s.clearUnavailable(name)
@@ -370,17 +451,23 @@ func (s *Manager) initialize(name string, client *Client, cfg config.LSPConfig) 
 		client.Shutdown()
 		return errConnectionLost
 	}
+	if life.Err() != nil {
+		client.SetServerState(StateStopped)
+		return errStopped
+	}
 	return nil
 }
 
 // connect returns an initialized client of the host's server, without
 // making it the client of the server name.
 func (s *Manager) connect(name string, cfg config.LSPConfig, target *hostTarget) (*Client, error) {
+	life, done := s.track()
+	defer done()
 	client, err := s.create(name, cfg, target)
 	if err != nil {
 		return nil, err
 	}
-	if err := s.initialize(name, client, cfg); err != nil {
+	if err := s.initialize(life, name, client, cfg); err != nil {
 		return nil, err
 	}
 	return client, nil
@@ -389,7 +476,7 @@ func (s *Manager) connect(name string, cfg config.LSPConfig, target *hostTarget)
 // launch starts the server name, on the host when target is not nil, and
 // makes it the server's client. It reports whether the server is taken
 // care of; false means it could not be started.
-func (s *Manager) launch(name string, cfg config.LSPConfig, target *hostTarget) bool {
+func (s *Manager) launch(ctx context.Context, name string, cfg config.LSPConfig, target *hostTarget) bool {
 	client, err := s.create(name, cfg, target)
 	if err != nil {
 		if target != nil {
@@ -404,12 +491,19 @@ func (s *Manager) launch(name string, cfg config.LSPConfig, target *hostTarget) 
 	}
 
 	// Only store non-nil clients. If another goroutine raced us,
-	// prefer the already-stored client.
+	// prefer the already-stored client. A caller bound by a lifetime that
+	// has ended must not start anything; checking under mu means StopAll
+	// and KillAll find any client added.
 	s.mu.Lock()
+	if ctx.Err() != nil {
+		s.mu.Unlock()
+		client.Shutdown()
+		return true
+	}
 	if existing, ok := s.running(name); ok {
 		s.mu.Unlock()
 		client.Shutdown()
-		s.callback(name, existing)
+		s.handleClientUpdate(name, existing)
 		return true
 	}
 	if existing, ok := s.clients.Get(name); ok && existing.GetServerState() == StateError {
@@ -418,10 +512,18 @@ func (s *Manager) launch(name string, cfg config.LSPConfig, target *hostTarget) 
 		// before replacing it so the process is not orphaned.
 		existing.Shutdown()
 	}
+	life, work := s.life, s.work
+	work.Add(1)
+	defer work.Done()
+	end := client.beginStart()
+	client.serverState.Store(StateStarting)
 	s.clients.Set(name, client)
 	s.mu.Unlock()
+	s.handleClientUpdate(name, client)
 
-	if err := s.initialize(name, client, cfg); err != nil {
+	err = s.initialize(life, name, client, cfg)
+	end()
+	if err != nil {
 		if errors.Is(err, errRestarted) {
 			// The client stays: the restart has it now.
 			return true
@@ -431,8 +533,10 @@ func (s *Manager) launch(name string, cfg config.LSPConfig, target *hostTarget) 
 			// Stopped on purpose: there is nothing to fall back to,
 			// and nothing to hold against the host.
 			slog.Debug("LSP client stopped while starting", "name", name)
+			s.handleClientUpdate(name, client)
 			return true
 		}
+		client.SetServerState(StateError)
 		if target != nil {
 			// Not an error: the server is started locally instead.
 			slog.Warn("LSP host did not serve the server, starting it locally", "name", name, "host", target.name, "error", err)
@@ -440,7 +544,7 @@ func (s *Manager) launch(name string, cfg config.LSPConfig, target *hostTarget) 
 		}
 		slog.Error("LSP client initialization failed", "name", name, "error", err)
 		s.markStartFailure(name)
-		s.callback(name, client)
+		s.handleClientUpdate(name, client)
 		return false
 	}
 
@@ -449,7 +553,7 @@ func (s *Manager) launch(name string, cfg config.LSPConfig, target *hostTarget) 
 	if current, ok := s.clients.Get(name); ok {
 		client = current
 	}
-	s.callback(name, client)
+	s.handleClientUpdate(name, client)
 
 	// A host may also have announced itself after this start looked for
 	// one and before its client was there for [Manager.reconcile] to see.
@@ -475,7 +579,7 @@ func (s *Manager) clientLost(name string, client *Client) {
 	stored := s.clients.CompareAndDelete(name, client)
 	client.Shutdown()
 	if stored {
-		s.callback(name, client)
+		s.handleClientUpdate(name, client)
 	}
 }
 
@@ -664,13 +768,15 @@ func handles(server *powernapconfig.ServerConfig, filePath, workDir string) bool
 		hasRootMarkers(workDir, server.RootMarkers)
 }
 
-// KillAll force-kills all the LSP clients.
+// KillAll force-kills all the LSP clients. It waits for the goroutines
+// using them until ctx is done.
 //
 // This is generally faster than [Manager.StopAll] because it doesn't wait for
 // the server to exit gracefully, but it can lead to data loss if the server is
 // in the middle of writing something.
 // Generally it doesn't matter when shutting down Crush, though.
-func (s *Manager) KillAll(context.Context) {
+func (s *Manager) KillAll(ctx context.Context) {
+	work := s.endLife()
 	clients, superseded := s.stopping()
 	var wg sync.WaitGroup
 	for _, client := range superseded {
@@ -678,7 +784,7 @@ func (s *Manager) KillAll(context.Context) {
 	}
 	for name, client := range clients {
 		wg.Go(func() {
-			defer func() { s.callback(name, client) }()
+			defer func() { s.handleClientUpdate(name, client) }()
 			client.Shutdown()
 			client.SetServerState(StateStopped)
 			s.clients.CompareAndDelete(name, client)
@@ -686,6 +792,15 @@ func (s *Manager) KillAll(context.Context) {
 		})
 	}
 	wg.Wait()
+	done := make(chan struct{})
+	go func() {
+		work.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-ctx.Done():
+	}
 }
 
 // stopping returns the clients to stop: the client of every server, and
@@ -713,6 +828,7 @@ func (s *Manager) stopping() (clients map[string]*Client, superseded []*Client) 
 
 // StopAll stops all running LSP clients and clears the client map.
 func (s *Manager) StopAll(ctx context.Context) {
+	work := s.endLife()
 	clients, superseded := s.stopping()
 	var wg sync.WaitGroup
 	for _, client := range superseded {
@@ -723,7 +839,7 @@ func (s *Manager) StopAll(ctx context.Context) {
 	}
 	for name, client := range clients {
 		wg.Go(func() {
-			defer func() { s.callback(name, client) }()
+			defer func() { s.handleClientUpdate(name, client) }()
 			if err := client.Close(ctx); err != nil &&
 				!errors.Is(err, io.EOF) &&
 				!errors.Is(err, context.Canceled) &&
@@ -738,4 +854,5 @@ func (s *Manager) StopAll(ctx context.Context) {
 		})
 	}
 	wg.Wait()
+	work.Wait()
 }

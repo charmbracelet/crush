@@ -149,6 +149,7 @@ func Load(ctx context.Context, workingDir, dataDir string, debug bool) (*ConfigS
 	// The CRUSH_DATA_DIR env var overrides the per-project data directory
 	// when no --data-dir flag is given. Relative paths resolve against the
 	// working directory, like the data_directory config option.
+	// Config env blocks never set it, so one project can't move another's.
 	dataDir = cmp.Or(dataDir, os.Getenv("CRUSH_DATA_DIR"))
 
 	// Migrate deprecated disable_notifications before loading config.
@@ -254,10 +255,9 @@ func Load(ctx context.Context, workingDir, dataDir string, debug bool) (*ConfigS
 	}
 	store.knownProviders, store.providerGens = providers, gens
 
-	env := env.New()
-	// Configure providers
-	valueResolver := NewShellVariableResolver(env, WithWorkingDir(workingDir))
-	store.resolver = valueResolver
+	envVars, resolver, providerEnv, providerResolver := cfg.resolveEnvironment(workingDir)
+	store.envVars, store.resolver = envVars, resolver
+	store.configuredFromFile = configuredFromFiles(cfg)
 
 	// Renew catalog credentials before taking writeMu: refreshing persists
 	// the token through the same config-write path.
@@ -276,11 +276,7 @@ func Load(ctx context.Context, workingDir, dataDir string, debug bool) (*ConfigS
 	store.writeMu.Lock()
 	defer store.writeMu.Unlock()
 
-	// Apply top-level env vars before configuring providers so variables
-	// like AWS_PROFILE are visible to the AWS SDK credential chain.
-	cfg.applyEnv(valueResolver)
-
-	if err := cfg.configureProviders(ctx, store, env, valueResolver, store.knownProviders); err != nil {
+	if err := cfg.configureProviders(ctx, store, providerEnv, providerResolver, store.knownProviders); err != nil {
 		return nil, fmt.Errorf("failed to configure providers: %w", err)
 	}
 	if err := ctx.Err(); err != nil {
@@ -351,38 +347,8 @@ func mustMarshalConfig(cfg *Config) []byte {
 	return data
 }
 
-func PushPopCrushEnv() func() {
-	var found []string
-	for _, ev := range os.Environ() {
-		if strings.HasPrefix(ev, "CRUSH_") {
-			pair := strings.SplitN(ev, "=", 2)
-			if len(pair) != 2 {
-				continue
-			}
-			found = append(found, strings.TrimPrefix(pair[0], "CRUSH_"))
-		}
-	}
-	backups := make(map[string]string)
-	for _, ev := range found {
-		backups[ev] = os.Getenv(ev)
-	}
-
-	for _, ev := range found {
-		os.Setenv(ev, os.Getenv("CRUSH_"+ev))
-	}
-
-	restore := func() {
-		for k, v := range backups {
-			os.Setenv(k, v)
-		}
-	}
-	return restore
-}
-
 func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env env.Env, resolver VariableResolver, knownProviders []catwalk.Provider) error {
 	knownProviderNames := make(map[string]bool)
-	restore := PushPopCrushEnv()
-	defer restore()
 
 	// When disable_default_providers is enabled, skip all default/embedded
 	// providers entirely. Users must fully specify any providers they want.
@@ -524,6 +490,9 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 					c.Providers.Del(string(p.ID))
 				}
 				continue
+			}
+			if prepared.APIKey == "" {
+				prepared.APIKey = env.Get("AWS_BEARER_TOKEN_BEDROCK")
 			}
 		case catwalk.InferenceProvider("hyper"):
 			if apiKey := env.Get("HYPER_API_KEY"); apiKey != "" {
@@ -800,25 +769,6 @@ func prepareGateway(id string, pc *ProviderConfig) error {
 		return fmt.Errorf("invalid gateway adapter for provider %s: %w", id, err)
 	}
 	return nil
-}
-
-// applyEnv sets top-level env vars from the config. Keys are sorted for
-// deterministic ordering so that vars referencing other vars via the
-// value resolver produce consistent results.
-func (c *Config) applyEnv(resolver VariableResolver) {
-	keys := make([]string, 0, len(c.Env))
-	for k := range c.Env {
-		keys = append(keys, k)
-	}
-	slices.Sort(keys)
-	for _, k := range keys {
-		resolved, err := resolver.ResolveValue(c.Env[k])
-		if err != nil {
-			slog.Warn("Skipping env var due to resolution failure.", "key", k, "value", c.Env[k], "error", err)
-			continue
-		}
-		os.Setenv(k, resolved)
-	}
 }
 
 // NormalizeOptions allocates Options and Options.TUI and fills in the option
@@ -1305,7 +1255,8 @@ func loadFromConfigPaths(ctx context.Context, configPaths []string) (*Config, []
 		dir := filepath.Dir(path)
 		before := len(configs)
 		if isShellConfig(path) {
-			jsonBytes, err := shellconfig.LoadShellConfig(ctx, path, data)
+			// Without Crush's exports, or a reload would not see them as exports.
+			jsonBytes, err := shellconfig.LoadShellConfig(ctx, path, data, startEnviron())
 			if err != nil {
 				return nil, nil, fmt.Errorf("failed to load shell config %s: %w", path, err)
 			}

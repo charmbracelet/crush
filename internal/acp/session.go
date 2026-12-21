@@ -552,7 +552,11 @@ func (a *agent) SetSessionMode(ctx context.Context, p acp.SetSessionModeRequest)
 	s.mu.Lock()
 	s.mode = mode
 	s.mu.Unlock()
-	return acp.SetSessionModeResponse{}, s.w.p.SetPermissionMode(ctx, proto.ProtoModeToPermission(mode))
+	pm, err := proto.ProtoModeToPermission(mode)
+	if err != nil {
+		return acp.SetSessionModeResponse{}, acp.NewInvalidParams(map[string]string{"error": err.Error()})
+	}
+	return acp.SetSessionModeResponse{}, s.w.p.SetPermissionMode(ctx, pm)
 }
 
 // configOptions lists the session's model and, when the model has effort

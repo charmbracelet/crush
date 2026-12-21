@@ -11,7 +11,6 @@ import (
 
 	"charm.land/fantasy"
 	"github.com/charmbracelet/crush/internal/agent"
-	mcptools "github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/app"
 	"github.com/charmbracelet/crush/internal/compaction"
 	"github.com/charmbracelet/crush/internal/config"
@@ -266,52 +265,37 @@ func insertChannelWorkspaceCfg(t *testing.T, b *Backend, srvName string, enabled
 	return ws
 }
 
-// TestRouteChannelMessage_InjectsOncePerOptedInWorkspace is the core
-// exactly-once contract: a channel push is injected into the workspace
-// that declares AND opted in the server (even with zero attached
-// clients), and skipped for workspaces that only declare it or that
-// don't know the server at all.
-func TestRouteChannelMessage_InjectsOncePerOptedInWorkspace(t *testing.T) {
+// TestInjectChannelMessage_LandsOnce verifies a channel push is injected
+// exactly once, even with zero attached clients, into the most recent
+// session, carrying its originating channel. Which servers may push is
+// filtered upstream by app.ChannelEvents.
+func TestInjectChannelMessage_LandsOnce(t *testing.T) {
 	xdgIsolated(t)
 	b, _ := newTestBackend(t)
 
-	optedIn := newRecordingCoordinator()
-	declaredOnly := newRecordingCoordinator()
-	unrelated := newRecordingCoordinator()
-
-	wsIn := insertChannelWorkspace(t, b, "webhook", true, optedIn,
+	coord := newRecordingCoordinator()
+	ws := insertChannelWorkspace(t, b, "webhook", true, coord,
 		&fullFakeSessions{fakeChannelSessions: &fakeChannelSessions{listed: []session.Session{{ID: "recent"}}}})
-	insertChannelWorkspace(t, b, "webhook", false, declaredOnly,
-		&fullFakeSessions{fakeChannelSessions: &fakeChannelSessions{}})
-	insertChannelWorkspace(t, b, "other", true, unrelated,
-		&fullFakeSessions{fakeChannelSessions: &fakeChannelSessions{}})
 
 	const content = `<channel source="webhook">build failed</channel>`
-	b.routeChannelMessage(mcptools.Event{
-		Type:           mcptools.EventChannelMessage,
-		Name:           "webhook",
-		ChannelMessage: content,
-	})
+	b.injectChannelMessage(ws, "webhook", content)
 
 	select {
-	case run := <-optedIn.runs:
+	case run := <-coord.runs:
 		require.Equal(t, "recent", run[0], "should land in the most recent session")
 		require.Equal(t, content, run[1])
-		require.Equal(t, "webhook", <-optedIn.channels, "the server-routed turn must carry its originating channel")
+		require.Equal(t, "webhook", <-coord.channels, "the server-routed turn must carry its originating channel")
 	case <-time.After(5 * time.Second):
-		t.Fatal("expected the opted-in workspace to receive the channel push")
+		t.Fatal("expected the workspace to receive the channel push")
 	}
-	wsIn.runWG.Wait()
-
-	require.Empty(t, optedIn.runs, "exactly one injection for the opted-in workspace")
-	require.Empty(t, declaredOnly.runs, "declared-but-not-opted-in workspace must not receive the push")
-	require.Empty(t, unrelated.runs, "workspace without the server must not receive the push")
+	ws.runWG.Wait()
+	require.Empty(t, coord.runs, "exactly one injection")
 }
 
-// TestRouteChannelMessage_PrefersViewedSession verifies the presence map
+// TestInjectChannelMessage_PrefersViewedSession verifies the presence map
 // drives targeting: with a client viewing a session, the push lands
 // there instead of the most recently updated session.
-func TestRouteChannelMessage_PrefersViewedSession(t *testing.T) {
+func TestInjectChannelMessage_PrefersViewedSession(t *testing.T) {
 	xdgIsolated(t)
 	b, _ := newTestBackend(t)
 
@@ -322,46 +306,13 @@ func TestRouteChannelMessage_PrefersViewedSession(t *testing.T) {
 	ws.clients["client-1"] = &clientState{streams: 1, currentSessionID: "viewed"}
 	ws.clientsMu.Unlock()
 
-	b.routeChannelMessage(mcptools.Event{
-		Type:           mcptools.EventChannelMessage,
-		Name:           "webhook",
-		ChannelMessage: `<channel source="webhook">hi</channel>`,
-	})
+	b.injectChannelMessage(ws, "webhook", `<channel source="webhook">hi</channel>`)
 
 	select {
 	case run := <-coord.runs:
 		require.Equal(t, "viewed", run[0])
 	case <-time.After(5 * time.Second):
 		t.Fatal("expected an injection into the viewed session")
-	}
-	ws.runWG.Wait()
-}
-
-// TestRouteChannelMessage_ConfigEnabled verifies that a server with
-// channel_enabled: true in crush.json receives channel pushes without
-// needing --channels on the CLI.
-func TestRouteChannelMessage_ConfigEnabled(t *testing.T) {
-	xdgIsolated(t)
-	b, _ := newTestBackend(t)
-
-	coord := newRecordingCoordinator()
-	sessions := &fullFakeSessions{fakeChannelSessions: &fakeChannelSessions{listed: []session.Session{{ID: "recent"}}}}
-	// channel_enabled in config, deliberately no --channels override.
-	ws := insertChannelWorkspaceCfg(t, b, "webhook", false, true, coord, sessions)
-
-	const content = `<channel source="webhook">config-enabled push</channel>`
-	b.routeChannelMessage(mcptools.Event{
-		Type:           mcptools.EventChannelMessage,
-		Name:           "webhook",
-		ChannelMessage: content,
-	})
-
-	select {
-	case run := <-coord.runs:
-		require.Equal(t, "recent", run[0])
-		require.Equal(t, content, run[1])
-	case <-time.After(5 * time.Second):
-		t.Fatal("expected the config-enabled workspace to receive the channel push")
 	}
 	ws.runWG.Wait()
 }

@@ -172,7 +172,7 @@ func NewReplaceSymbolTool(
 				filetracker.RecordRead(ctx, sessionID, path)
 			}
 
-			notifyLSPs(ctx, lspManager, path)
+			pending := notifyLSPs(ctx, lspManager, path)
 
 			var summary string
 			switch action {
@@ -186,7 +186,7 @@ func NewReplaceSymbolTool(
 				summary = fmt.Sprintf("Deleted symbol '%s' from %s (lines %d-%d)", params.Symbol, path, startLine, endLine)
 			}
 
-			resp := fantasy.NewTextResponse(summary + "\n" + getDiagnostics(path, lspManager))
+			resp := fantasy.NewTextResponse(summary + "\n" + getDiagnostics(path, lspManager) + pending)
 			resp = fantasy.WithResponseMetadata(resp, ReplaceSymbolResponseMetadata{
 				FilePath:   path,
 				OldContent: string(oldContent),

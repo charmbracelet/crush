@@ -22,19 +22,19 @@ func uvScreenBuffer(width, height int) uv.ScreenBuffer {
 	return uv.NewScreenBuffer(width, height)
 }
 
-func newTerminalDialogForTest(t *testing.T, command string) (*TerminalDialog, *shell.InteractiveSession) {
+func newTerminalPanelForTest(t *testing.T, command string) (*TerminalPanel, *shell.InteractiveSession) {
 	t.Helper()
-	return newTerminalDialogForTestOptions(t, command, TerminalDialogOptions{Command: command})
+	return newTerminalPanelForTestOptions(t, command, TerminalPanelOptions{Command: command})
 }
 
-func newTerminalDialogForTestOptions(t *testing.T, command string, opts TerminalDialogOptions) (*TerminalDialog, *shell.InteractiveSession) {
+func newTerminalPanelForTestOptions(t *testing.T, command string, opts TerminalPanelOptions) (*TerminalPanel, *shell.InteractiveSession) {
 	t.Helper()
-	return newSizedTerminalDialogForTest(t, command, 40, 10, opts)
+	return newSizedTerminalPanelForTest(t, command, 40, 10, opts)
 }
 
-// newSizedTerminalDialogForTest creates a dialog around a session with an
+// newSizedTerminalPanelForTest creates a panel around a session with an
 // explicit emulator size.
-func newSizedTerminalDialogForTest(t *testing.T, command string, cols, rows int, opts TerminalDialogOptions) (*TerminalDialog, *shell.InteractiveSession) {
+func newSizedTerminalPanelForTest(t *testing.T, command string, cols, rows int, opts TerminalPanelOptions) (*TerminalPanel, *shell.InteractiveSession) {
 	t.Helper()
 
 	session, err := shell.NewInteractiveSession(shell.InteractiveSessionOptions{
@@ -49,23 +49,35 @@ func newSizedTerminalDialogForTest(t *testing.T, command string, cols, rows int,
 	})
 
 	s := styles.CharmtonePantera()
-	dialog := NewTerminalDialog(&common.Common{Styles: &s}, session, opts)
+	dialog := NewTerminalPanel(&common.Common{Styles: &s}, session, opts)
+	// Past the input grace period, so tests can type right away.
+	dialog.SetClock(func() time.Time { return time.Now().Add(time.Hour) })
 	return dialog, session
 }
 
-func TestTerminalDialogIDAndSession(t *testing.T) {
+func TestTerminalPanelAbsorbsKeysWhileOpening(t *testing.T) {
 	t.Parallel()
 
-	dialog, session := newTerminalDialogForTest(t, "printf hi")
-	require.Equal(t, TerminalID, dialog.ID())
+	dialog, _ := newTerminalPanelForTest(t, "sleep 5")
+	dialog.SetClock(time.Now)
+
+	require.Nil(t, dialog.HandleMsg(tea.KeyPressMsg{Code: 'x'}), "a key typed as it opens is absorbed")
+	dialog.SetClock(func() time.Time { return time.Now().Add(graceMaxDelay) })
+	require.IsType(t, ActionTerminalInput{}, dialog.HandleMsg(tea.KeyPressMsg{Code: 'x'}))
+}
+
+func TestTerminalPanelSession(t *testing.T) {
+	t.Parallel()
+
+	dialog, session := newTerminalPanelForTest(t, "printf hi")
 	require.Same(t, session, dialog.Session())
 	require.Equal(t, "printf hi", dialog.Command())
 }
 
-func TestTerminalDialogForwardsKeysAsInput(t *testing.T) {
+func TestTerminalPanelForwardsKeysAsInput(t *testing.T) {
 	t.Parallel()
 
-	dialog, _ := newTerminalDialogForTest(t, "sleep 5")
+	dialog, _ := newTerminalPanelForTest(t, "sleep 5")
 
 	action := dialog.HandleMsg(tea.KeyPressMsg{Code: 'a', Text: "a"})
 	input, ok := action.(ActionTerminalInput)
@@ -81,52 +93,61 @@ func TestTerminalDialogForwardsKeysAsInput(t *testing.T) {
 	require.True(t, ok, "paste becomes terminal input, got %T", action)
 }
 
-func TestTerminalDialogCloseKeyKills(t *testing.T) {
+func TestTerminalPanelCloseKeyKills(t *testing.T) {
 	t.Parallel()
 
-	dialog, session := newTerminalDialogForTest(t, "sleep 60")
+	dialog, session := newTerminalPanelForTest(t, "sleep 60")
 
 	action := dialog.HandleMsg(tea.KeyPressMsg{Code: 'q', Mod: tea.ModCtrl})
 	_, ok := action.(ActionTerminalKill)
 	require.True(t, ok, "ctrl+q should ask to terminate, got %T", action)
-	require.False(t, session.Exited(), "the dialog must not kill the session itself")
+	require.False(t, session.Exited(), "the panel must not kill the session itself")
 }
 
-func TestTerminalDialogFullscreenKeyToggles(t *testing.T) {
+func TestTerminalPanelFullscreenKeyToggles(t *testing.T) {
 	t.Parallel()
 
-	dialog, _ := newTerminalDialogForTest(t, "sleep 5")
+	dialog, _ := newTerminalPanelForTest(t, "sleep 5")
 
 	action := dialog.HandleMsg(tea.KeyPressMsg{Code: 'f', Mod: tea.ModCtrl})
 	_, ok := action.(ActionTerminalFullscreen)
 	require.True(t, ok, "ctrl+f should ask to toggle fullscreen, got %T", action)
 }
 
-func TestTerminalDialogHeaderShowsNoKeybinds(t *testing.T) {
+func TestTerminalPanelHeaderShowsNoKeybinds(t *testing.T) {
 	t.Parallel()
 
-	dialog, _ := newTerminalDialogForTest(t, "sleep 5")
+	dialog, session := newTerminalPanelForTest(t, "sleep 5")
 	scr, _ := drawTerminal(t, dialog, 80, 24)
 	rendered := scr.Render()
 	// Keybinds live in the status bar and editor hint row, not on the
 	// panel.
 	require.NotContains(t, rendered, "ctrl+q")
 	require.NotContains(t, rendered, "ctrl+f")
+
+	// A child title replaces the command label, and Windows' ConPTY
+	// announces cmd.exe's path as one at an arbitrary moment after start.
+	// The title is read after drawing: none then means none while drawing.
+	if title := session.Title(); title != "" {
+		require.True(t, strings.Contains(rendered, "$ sleep 5") || strings.Contains(rendered, title),
+			"the header shows the command or the child's title")
+		return
+	}
 	require.Contains(t, rendered, "$ sleep 5", "the command shows behind a prompt")
 }
 
-func TestTerminalDialogHeaderNamesBareShell(t *testing.T) {
+func TestTerminalPanelHeaderNamesBareShell(t *testing.T) {
 	t.Parallel()
 
-	dialog, _ := newTerminalDialogForTestOptions(t, "sleep 5", TerminalDialogOptions{})
+	dialog, _ := newTerminalPanelForTestOptions(t, "sleep 5", TerminalPanelOptions{})
 	require.True(t, strings.HasPrefix(dialog.renderHeader(80), dialog.com.Styles.Terminal.Header.Render("$ "+shell.InteractiveShellName())),
 		"a bare shell is labelled with the shell's name")
 }
 
-func TestTerminalDialogHeaderFitsNarrowPanel(t *testing.T) {
+func TestTerminalPanelHeaderFitsNarrowPanel(t *testing.T) {
 	t.Parallel()
 
-	dialog, _ := newTerminalDialogForTest(t, "a-very-long-command-name-here")
+	dialog, _ := newTerminalPanelForTest(t, "a-very-long-command-name-here")
 
 	// Status chip and hints must not wrap the header on narrow panels.
 	for _, width := range []int{10, 20, 40, 80} {
@@ -135,10 +156,10 @@ func TestTerminalDialogHeaderFitsNarrowPanel(t *testing.T) {
 	}
 }
 
-func TestTerminalDialogStatusChip(t *testing.T) {
+func TestTerminalPanelStatusChip(t *testing.T) {
 	t.Parallel()
 
-	dialog, session := newTerminalDialogForTest(t, "printf 'status-done\\n'")
+	dialog, session := newTerminalPanelForTest(t, "printf 'status-done\\n'")
 	select {
 	case <-session.Done():
 	case <-time.After(15 * time.Second):
@@ -149,12 +170,12 @@ func TestTerminalDialogStatusChip(t *testing.T) {
 	require.Contains(t, scr.Render(), "exited", "an exited session is labelled")
 }
 
-func TestTerminalDialogOwnsLabel(t *testing.T) {
+func TestTerminalPanelOwnsLabel(t *testing.T) {
 	t.Parallel()
 
 	// A terminal the agent drives is labelled "agent"; one the user works
 	// in says "user" even when the agent opened it.
-	agent, _ := newTerminalDialogForTestOptions(t, "sleep 30", TerminalDialogOptions{
+	agent, _ := newTerminalPanelForTestOptions(t, "sleep 30", TerminalPanelOptions{
 		Command:     "sleep 30",
 		AgentDriven: true,
 	})
@@ -167,15 +188,15 @@ func TestTerminalDialogOwnsLabel(t *testing.T) {
 	require.Contains(t, rendered, sty.Running.Render("●")+" "+sty.RunningLabel.Render("running"),
 		"the running label is a darker green than its dot")
 
-	user, _ := newTerminalDialogForTestOptions(t, "sleep 30", TerminalDialogOptions{Command: "sleep 30"})
+	user, _ := newTerminalPanelForTestOptions(t, "sleep 30", TerminalPanelOptions{Command: "sleep 30"})
 	scr, _ = drawTerminal(t, user, 80, 24)
 	require.Contains(t, scr.Render(), "user", "a user-owned session is labelled")
 }
 
-func TestTerminalDialogAgentDrivenRefusesInput(t *testing.T) {
+func TestTerminalPanelAgentDrivenRefusesInput(t *testing.T) {
 	t.Parallel()
 
-	dialog, _ := newTerminalDialogForTestOptions(t, "sleep 30", TerminalDialogOptions{
+	dialog, _ := newTerminalPanelForTestOptions(t, "sleep 30", TerminalPanelOptions{
 		Command:     "sleep 30",
 		AgentDriven: true,
 	})
@@ -195,25 +216,25 @@ func TestTerminalDialogAgentDrivenRefusesInput(t *testing.T) {
 	require.IsType(t, ActionTerminalFullscreen{}, action)
 }
 
-// TestTerminalDialogViewKeyHelp checks both terminal kinds expose the same
+// TestTerminalPanelViewKeyHelp checks both terminal kinds expose the same
 // ctrl+f fullscreen hint: an agent-driven pane is toggled, not cycled.
-func TestTerminalDialogViewKeyHelp(t *testing.T) {
+func TestTerminalPanelViewKeyHelp(t *testing.T) {
 	t.Parallel()
 
-	for _, opts := range []TerminalDialogOptions{
+	for _, opts := range []TerminalPanelOptions{
 		{Command: "sleep 30", AgentDriven: true},
 		{Command: "sleep 30"},
 	} {
-		dialog, _ := newTerminalDialogForTestOptions(t, "sleep 30", opts)
+		dialog, _ := newTerminalPanelForTestOptions(t, "sleep 30", opts)
 		_, full := dialog.Keys()
 		require.Equal(t, "fullscreen", full.Help().Desc)
 	}
 }
 
-func TestTerminalDialogAgentDrivenReadonlyHint(t *testing.T) {
+func TestTerminalPanelAgentDrivenReadonlyHint(t *testing.T) {
 	t.Parallel()
 
-	dialog, _ := newTerminalDialogForTestOptions(t, "sleep 30", TerminalDialogOptions{
+	dialog, _ := newTerminalPanelForTestOptions(t, "sleep 30", TerminalPanelOptions{
 		Command:     "sleep 30",
 		AgentDriven: true,
 	})
@@ -222,7 +243,7 @@ func TestTerminalDialogAgentDrivenReadonlyHint(t *testing.T) {
 	require.Contains(t, scr.Render(), "agent")
 }
 
-func TestTerminalDialogResolvesThemedColors(t *testing.T) {
+func TestTerminalPanelResolvesThemedColors(t *testing.T) {
 	t.Parallel()
 
 	needsPOSIXShell(t)
@@ -231,7 +252,7 @@ func TestTerminalDialogResolvesThemedColors(t *testing.T) {
 	// terminal's palette must not decide that color: it has to resolve
 	// through the theme's palette so the embedded terminal matches the
 	// rest of Crush.
-	dialog, session := newTerminalDialogForTest(t, "sh -c 'printf \"\\033[31mR\\033[0m\"; sleep 5'")
+	dialog, session := newTerminalPanelForTest(t, "sh -c 'printf \"\\033[31mR\\033[0m\"; sleep 5'")
 	select {
 	case <-session.Dirty():
 	case <-time.After(15 * time.Second):
@@ -250,12 +271,12 @@ func TestTerminalDialogResolvesThemedColors(t *testing.T) {
 		"ANSI red must resolve through the theme palette")
 }
 
-func TestTerminalDialogExitCompletes(t *testing.T) {
+func TestTerminalPanelExitCompletes(t *testing.T) {
 	t.Parallel()
 
 	needsPOSIXShell(t)
 
-	dialog, session := newTerminalDialogForTest(t, "printf 'hello-terminal\\n'")
+	dialog, session := newTerminalPanelForTest(t, "printf 'hello-terminal\\n'")
 
 	select {
 	case <-session.Done():
@@ -271,10 +292,10 @@ func TestTerminalDialogExitCompletes(t *testing.T) {
 	require.False(t, complete.Result.Terminated)
 }
 
-func TestTerminalDialogTerminatedResult(t *testing.T) {
+func TestTerminalPanelTerminatedResult(t *testing.T) {
 	t.Parallel()
 
-	dialog, _ := newTerminalDialogForTest(t, "printf bye")
+	dialog, _ := newTerminalPanelForTest(t, "printf bye")
 
 	// The user closed the terminal before the command exited.
 	dialog.HandleMsg(tea.KeyPressMsg{Code: 'q', Mod: tea.ModCtrl})
@@ -285,17 +306,17 @@ func TestTerminalDialogTerminatedResult(t *testing.T) {
 	require.True(t, complete.Result.Terminated)
 }
 
-func TestTerminalDialogOutputMsgIsNilAction(t *testing.T) {
+func TestTerminalPanelOutputMsgIsNilAction(t *testing.T) {
 	t.Parallel()
 
-	dialog, _ := newTerminalDialogForTest(t, "sleep 5")
+	dialog, _ := newTerminalPanelForTest(t, "sleep 5")
 	require.Nil(t, dialog.HandleMsg(TerminalOutputMsg{}))
 }
 
-func TestTerminalDialogMouseTranslation(t *testing.T) {
+func TestTerminalPanelMouseTranslation(t *testing.T) {
 	t.Parallel()
 
-	dialog, _ := newTerminalDialogForTest(t, "sleep 5")
+	dialog, _ := newTerminalPanelForTest(t, "sleep 5")
 
 	scr, area := drawTerminal(t, dialog, 100, 30)
 	require.False(t, dialog.contentRect.Empty())
@@ -317,12 +338,12 @@ func TestTerminalDialogMouseTranslation(t *testing.T) {
 	_ = area
 }
 
-func TestTerminalDialogDraw(t *testing.T) {
+func TestTerminalPanelDraw(t *testing.T) {
 	t.Parallel()
 
 	needsPOSIXShell(t)
 
-	dialog, session := newTerminalDialogForTest(t, "printf 'drawn-output\\n'")
+	dialog, session := newTerminalPanelForTest(t, "printf 'drawn-output\\n'")
 
 	select {
 	case <-session.Done():
@@ -338,20 +359,20 @@ func TestTerminalDialogDraw(t *testing.T) {
 	require.NotContains(t, rendered, "ctrl+q", "keybinds are not drawn on the panel")
 }
 
-func TestTerminalDialogTooSmall(t *testing.T) {
+func TestTerminalPanelTooSmall(t *testing.T) {
 	t.Parallel()
 
-	dialog, _ := newTerminalDialogForTest(t, "sleep 5")
+	dialog, _ := newTerminalPanelForTest(t, "sleep 5")
 
 	scr := uvScreenBuffer(30, 6)
 	dialog.Draw(scr, image.Rect(0, 0, 30, 6))
 	require.Contains(t, scr.Render(), "terminal too small")
 }
 
-func TestTerminalDialogResizesSessionToContentArea(t *testing.T) {
+func TestTerminalPanelResizesSessionToContentArea(t *testing.T) {
 	t.Parallel()
 
-	dialog, session := newTerminalDialogForTest(t, "sleep 5")
+	dialog, session := newTerminalPanelForTest(t, "sleep 5")
 
 	drawTerminal(t, dialog, 80, 24)
 
@@ -360,12 +381,12 @@ func TestTerminalDialogResizesSessionToContentArea(t *testing.T) {
 	require.Equal(t, 21, rows, "height minus frame and header")
 }
 
-func TestTerminalDialogPadsContent(t *testing.T) {
+func TestTerminalPanelPadsContent(t *testing.T) {
 	t.Parallel()
 
 	needsPOSIXShell(t)
 
-	dialog, session := newTerminalDialogForTest(t, "printf 'P'; sleep 5")
+	dialog, session := newTerminalPanelForTest(t, "printf 'P'; sleep 5")
 	require.Eventually(t, func() bool {
 		return strings.Contains(session.ScreenText(), "P")
 	}, 15*time.Second, 20*time.Millisecond)
@@ -377,10 +398,10 @@ func TestTerminalDialogPadsContent(t *testing.T) {
 	require.Equal(t, " ", scr.CellAt(78, 2).Content, "the output keeps a blank column before the frame")
 }
 
-func TestTerminalDialogFocusedBorderUsesPrimary(t *testing.T) {
+func TestTerminalPanelFocusedBorderUsesPrimary(t *testing.T) {
 	t.Parallel()
 
-	dialog, _ := newTerminalDialogForTest(t, "sleep 5")
+	dialog, _ := newTerminalPanelForTest(t, "sleep 5")
 	sty := dialog.com.Styles.Terminal
 
 	dialog.SetFocused(true)
@@ -399,16 +420,16 @@ func rgba(c color.Color) [4]uint32 {
 	return [4]uint32{r, g, b, a}
 }
 
-func TestTerminalDialogGhostFullscreen(t *testing.T) {
+func TestTerminalPanelGhostFullscreen(t *testing.T) {
 	t.Parallel()
 
 	needsPOSIXShell(t)
 
 	// An agent-driven session keeps its full logical size — the ghost
 	// fullscreen the agent reads — while the panel shows the bottom slice.
-	dialog, session := newSizedTerminalDialogForTest(t,
+	dialog, session := newSizedTerminalPanelForTest(t,
 		"sh -c 'seq -w 1 20; sleep 30'", 40, 20,
-		TerminalDialogOptions{Command: "sh -c 'seq -w 1 20; sleep 30'", AgentDriven: true})
+		TerminalPanelOptions{Command: "sh -c 'seq -w 1 20; sleep 30'", AgentDriven: true})
 
 	require.Eventually(t, func() bool {
 		return strings.Contains(session.ScreenText(), "20")
@@ -426,7 +447,7 @@ func TestTerminalDialogGhostFullscreen(t *testing.T) {
 	require.NotContains(t, rendered, "01", "scrolled-off content is cropped")
 }
 
-func drawTerminal(t *testing.T, dialog *TerminalDialog, width, height int) (uv.ScreenBuffer, image.Rectangle) {
+func drawTerminal(t *testing.T, dialog *TerminalPanel, width, height int) (uv.ScreenBuffer, image.Rectangle) {
 	t.Helper()
 
 	scr := uvScreenBuffer(width, height)
@@ -435,12 +456,12 @@ func drawTerminal(t *testing.T, dialog *TerminalDialog, width, height int) (uv.S
 	return scr, area
 }
 
-func TestTerminalDialogCursorVisibility(t *testing.T) {
+func TestTerminalPanelCursorVisibility(t *testing.T) {
 	t.Parallel()
 
 	needsPOSIXShell(t)
 
-	dialog, session := newTerminalDialogForTest(t, `printf '\033[?25l hidden\033[?25h\n'`)
+	dialog, session := newTerminalPanelForTest(t, `printf '\033[?25l hidden\033[?25h\n'`)
 	dialog.SetFocused(true)
 
 	select {
@@ -455,12 +476,12 @@ func TestTerminalDialogCursorVisibility(t *testing.T) {
 	require.NotNil(t, cur, "cursor should be shown when the child shows it")
 }
 
-func TestTerminalDialogCursorHiddenWhenChildHides(t *testing.T) {
+func TestTerminalPanelCursorHiddenWhenChildHides(t *testing.T) {
 	t.Parallel()
 
 	needsPOSIXShell(t)
 
-	dialog, session := newTerminalDialogForTest(t, `printf '\033[?25l hidden\n'`)
+	dialog, session := newTerminalPanelForTest(t, `printf '\033[?25l hidden\n'`)
 	dialog.SetFocused(true)
 
 	select {
@@ -474,12 +495,12 @@ func TestTerminalDialogCursorHiddenWhenChildHides(t *testing.T) {
 	require.Nil(t, cur, "cursor must be hidden when the child hides it")
 }
 
-func TestTerminalDialogUnfocusedHidesCursor(t *testing.T) {
+func TestTerminalPanelUnfocusedHidesCursor(t *testing.T) {
 	t.Parallel()
 
 	needsPOSIXShell(t)
 
-	dialog, session := newTerminalDialogForTest(t, `printf '\033[?25l hidden\033[?25h\n'`)
+	dialog, session := newTerminalPanelForTest(t, `printf '\033[?25l hidden\033[?25h\n'`)
 
 	select {
 	case <-session.Done():
@@ -531,13 +552,13 @@ func needsPOSIXShell(t *testing.T) {
 	}
 }
 
-// TestTerminalDialogHandKey checks ctrl+t on a terminal the agent owns:
+// TestTerminalPanelHandKey checks ctrl+t on a terminal the agent owns:
 // it takes the keyboard from the agent, and gives it back. The user's own
 // terminals pass the key to their programs.
-func TestTerminalDialogHandKey(t *testing.T) {
+func TestTerminalPanelHandKey(t *testing.T) {
 	t.Parallel()
 
-	dialog, session := newTerminalDialogForTestOptions(t, "sleep 30", TerminalDialogOptions{
+	dialog, session := newTerminalPanelForTestOptions(t, "sleep 30", TerminalPanelOptions{
 		Command:     "sleep 30",
 		AgentDriven: true,
 	})

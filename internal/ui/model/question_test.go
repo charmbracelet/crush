@@ -60,7 +60,7 @@ func newQuestionUI(t *testing.T, piped string) (*UI, *questionWorkspace, *record
 			text: "message " + strconv.Itoa(i),
 		})
 	}
-	u.chat.SetMessages(msgs...)
+	setChatMessages(t, u.chat, msgs...)
 	u.updateLayoutAndSize()
 	u.chat.ScrollToTop()
 	require.False(t, u.chat.AtBottom())

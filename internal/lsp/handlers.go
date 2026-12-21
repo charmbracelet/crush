@@ -110,7 +110,7 @@ func HandleDiagnostics(client *Client, params json.RawMessage) {
 		return
 	}
 
-	totalCount := client.setFileDiagnostics(diagParams.URI, diagParams.Diagnostics)
+	totalCount := client.setFileDiagnostics(diagParams.URI, diagParams.Version, diagParams.Diagnostics)
 
 	client.notifyDiagnosticsChanged(totalCount)
 }

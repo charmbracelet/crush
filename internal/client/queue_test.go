@@ -4,9 +4,9 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"testing"
 
+	"github.com/charmbracelet/crush/internal/client/clienttest"
 	"github.com/stretchr/testify/require"
 )
 
@@ -14,7 +14,7 @@ func TestCancelAgentSessionQueuedPrompt(t *testing.T) {
 	t.Parallel()
 
 	var gotPath, gotBody string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := clienttest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		gotPath, gotBody = r.Method+" "+r.URL.Path, string(body)
 		w.Header().Set("Content-Type", "application/json")

@@ -283,7 +283,7 @@ func (s *Manager) supersede(name string, old *Client, server *powernapconfig.Ser
 	s.mu.Unlock()
 
 	slog.Info("LSP server moved to the host", "name", name, "host", target.name)
-	s.callback(name, client)
+	s.handleClientUpdate(name, client)
 
 	// A change sent to the old client while the files were carried over
 	// did not reach the new one: bring it up to date with the disk.
@@ -298,6 +298,7 @@ func carryOpenFiles(old, client *Client) {
 	ctx, cancel := context.WithTimeout(context.Background(), carryTimeout)
 	defer cancel()
 
+	mark := client.DiagnosticsMark("")
 	carried := false
 	for uri := range old.openFiles.Seq2() {
 		path, err := protocol.DocumentURI(uri).Path()
@@ -311,7 +312,7 @@ func carryOpenFiles(old, client *Client) {
 		carried = true
 	}
 	if carried {
-		client.WaitForDiagnostics(ctx, carryTimeout)
+		client.WaitForDiagnostics(ctx, mark, carryTimeout)
 	}
 }
 

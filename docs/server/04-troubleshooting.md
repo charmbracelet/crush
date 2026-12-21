@@ -18,9 +18,15 @@ again.
 
 **"data directory already in use by another crush process"**
 
-Another server already has this project open. The message usually includes its
-process ID. This mostly happens when two servers are running on different
-addresses. Stop the one you don't need.
+Another server already has this project open. The message usually says "this
+project is open in another Crush process" with its process ID and, when it's a
+server that says where it listens, the address to pass to `--host`. This mostly
+happens when two servers are running on different addresses, because two
+terminals worked out different default sockets (see
+[Addresses](/server/configuration#addresses)), for example with different
+`XDG_RUNTIME_DIR` values, or because a server from an older version is still
+using its socket in `$TMPDIR`. Stop the one you don't need, or connect to it with
+`--host`.
 
 **The old version is still running after an upgrade**
 

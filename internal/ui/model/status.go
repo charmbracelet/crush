@@ -171,6 +171,12 @@ func (s *Status) ShowKeyed(key string, msg util.InfoMsg) tea.Cmd {
 	return cmd
 }
 
+// Showing reports whether a message shown under key is still undismissed.
+func (s *Status) Showing(key string) bool {
+	_, ok := s.keyed[key]
+	return ok
+}
+
 // Dismiss clears the message shown under key, unless another message has
 // replaced it since.
 func (s *Status) Dismiss(key string) {

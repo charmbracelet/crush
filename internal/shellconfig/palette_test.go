@@ -21,7 +21,7 @@ func TestPaletteAdd(t *testing.T) {
   --required number \
   --timeout 30 \
   --env GH_REPO charmbracelet/crush \
-  --disabled false`))
+  --disabled false`), nil)
 	require.NoError(t, err)
 	require.JSONEq(t, `{"palette_commands":{"review":{
 		"title":"Review a PR",

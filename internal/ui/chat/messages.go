@@ -141,10 +141,12 @@ func (h *highlightableMessageItem) Highlight() (startLine int, startCol int, end
 }
 
 func defaultHighlighter(sty *styles.Styles, v *list.Versioned) *highlightableMessageItem {
+	// No highlight as SetHighlight stores it, so drawing an unselected
+	// item for the first time does not bump its version.
 	return &highlightableMessageItem{
 		version:   v,
 		startLine: -1,
-		startCol:  -1,
+		startCol:  0,
 		endLine:   -1,
 		endCol:    -1,
 		sty:       sty,
@@ -723,7 +725,7 @@ func ShouldRenderAssistantMessage(msg *message.Message) bool {
 	// A tool-only turn renders no assistant body, but an error, refusal,
 	// or truncation banner still has to appear, so those finishes force
 	// the message to render.
-	return !hasToolCalls || content != "" || thinking != "" || msg.IsThinking() || msg.IsErrorLike() || msg.IsTruncated() || isCancelled
+	return !hasToolCalls || content != "" || thinking != "" || msg.HasReasoningAwaitingAnswer() || msg.IsErrorLike() || msg.IsTruncated() || isCancelled
 }
 
 // BuildToolResultMap creates a map of tool call IDs to their results from a list of messages.

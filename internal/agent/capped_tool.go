@@ -7,6 +7,7 @@ import (
 
 	"charm.land/fantasy"
 	"github.com/charmbracelet/crush/internal/agent/tools"
+	"github.com/charmbracelet/crush/internal/redact"
 	"github.com/charmbracelet/crush/internal/shell"
 )
 
@@ -17,15 +18,16 @@ import (
 // model's context window for good.
 const maxToolResultBytes = 256 << 10
 
-// cappedTool bounds the content returned by the wrapped tool.
+// cappedTool hides secrets in the result of the wrapped tool, then bounds
+// its content.
 type cappedTool struct {
 	fantasy.AgentTool
 	spillDir string
 }
 
-// capToolResults wraps each tool so its result is bounded before it
-// reaches the model. Wrapping happens after channel and MCP filtering,
-// which identify MCP tools by their concrete type.
+// capToolResults wraps each tool so its result is free of secrets and
+// bounded before it reaches the model. Wrapping happens after channel and
+// MCP filtering, which identify MCP tools by their concrete type.
 func capToolResults(agentTools []fantasy.AgentTool, spillDir string) []fantasy.AgentTool {
 	if len(agentTools) == 0 {
 		return agentTools
@@ -39,7 +41,19 @@ func capToolResults(agentTools []fantasy.AgentTool, spillDir string) []fantasy.A
 
 func (t *cappedTool) Run(ctx context.Context, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
 	resp, err := t.AgentTool.Run(ctx, call)
-	resp.Content = capToolResult(resp.Content, t.spillDir)
+	// Secrets go before capping so a cut never leaves part of one behind.
+	// Only what the cap keeps needs them hidden, and hiding them in all of
+	// a large result is slow; reading the spilled file back hides the rest.
+	resp.Content = redact.Note(ctx, capToolResult(redact.Window(ctx, resp.Content, maxToolResultBytes), t.spillDir))
+	// Metadata never reaches the model, but it is what the UI shows and
+	// the session keeps.
+	resp.Metadata = redact.JSON(ctx, resp.Metadata)
+	// The model also sees the text of a returned error.
+	if err != nil {
+		if msg := redact.Secrets(ctx, err.Error()); msg != err.Error() {
+			err = redactedError{msg: msg, err: err}
+		}
+	}
 	return resp, err
 }
 
@@ -58,3 +72,14 @@ func capToolResult(content, spillDir string) string {
 	}
 	return kept + "\n\n" + note
 }
+
+// redactedError shows a tool error's message with its secrets hidden while
+// keeping the original in its chain, so errors.Is and errors.As still reach
+// it.
+type redactedError struct {
+	msg string
+	err error
+}
+
+func (e redactedError) Error() string { return e.msg }
+func (e redactedError) Unwrap() error { return e.err }

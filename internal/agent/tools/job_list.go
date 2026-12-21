@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"charm.land/fantasy"
+	"github.com/charmbracelet/crush/internal/redact"
 	"github.com/charmbracelet/crush/internal/shell"
 	"github.com/charmbracelet/x/ansi"
 )
@@ -57,7 +58,7 @@ func NewJobListTool(jobs BackgroundJobs) fantasy.AgentTool {
 			for _, bgShell := range shells {
 				entry := jobListEntry(bgShell)
 				metadata.Jobs = append(metadata.Jobs, entry)
-				fmt.Fprintf(&b, "%s  %s  %s\n", entry.ShellID, jobListStatus(bgShell, entry, now), jobListCommand(entry))
+				fmt.Fprintf(&b, "%s  %s  %s\n", entry.ShellID, jobListStatus(bgShell, entry, now), jobListCommand(ctx, entry))
 			}
 			return fantasy.WithResponseMetadata(fantasy.NewTextResponse(strings.TrimRight(b.String(), "\n")), metadata), nil
 		},
@@ -83,8 +84,10 @@ func jobListStatus(bgShell *shell.BackgroundShell, entry JobListEntry, now time.
 	return fmt.Sprintf("exited %d after %s", entry.ExitCode, took)
 }
 
-func jobListCommand(entry JobListEntry) string {
-	command, _, multiline := strings.Cut(entry.Command, "\n")
+func jobListCommand(ctx context.Context, entry JobListEntry) string {
+	// Hide secrets before the cut can leave a piece of one too short to
+	// recognize.
+	command, _, multiline := strings.Cut(redact.Hide(ctx, entry.Command), "\n")
 	if multiline {
 		command += " …"
 	}

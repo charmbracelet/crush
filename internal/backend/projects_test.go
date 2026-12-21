@@ -19,7 +19,7 @@ func TestCreateWorkspace_RegistersProject(t *testing.T) {
 	cwd := t.TempDir()
 	dataDir := filepath.Join(cwd, ".crush")
 
-	b := New(context.Background(), nil, func() {})
+	b := New(context.Background(), nil, "", func() {})
 	b.SetCreateGrace(2 * time.Second)
 	t.Cleanup(func() { drainBackend(t, b) })
 	_, _, err := b.CreateWorkspace(protoWS(cwd, dataDir, newClientID(t)))

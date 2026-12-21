@@ -401,7 +401,7 @@ func TestPathDedupe_FullCreate(t *testing.T) {
 	cwd := t.TempDir()
 	dataDir := t.TempDir()
 
-	b := New(context.Background(), nil, func() {})
+	b := New(context.Background(), nil, "", func() {})
 	b.SetCreateGrace(2 * time.Second)
 	t.Cleanup(func() { drainBackend(t, b) })
 
@@ -437,7 +437,7 @@ func TestPathDedupe_DifferentPaths_DifferentWorkspaces(t *testing.T) {
 	dataA := t.TempDir()
 	dataB := t.TempDir()
 
-	b := New(context.Background(), nil, func() {})
+	b := New(context.Background(), nil, "", func() {})
 	b.SetCreateGrace(2 * time.Second)
 	t.Cleanup(func() { drainBackend(t, b) })
 
@@ -461,7 +461,7 @@ func TestPathDedupe_FirstWinsKeepsOriginalEnv(t *testing.T) {
 	cwd := t.TempDir()
 	dataDir := t.TempDir()
 
-	b := New(context.Background(), nil, func() {})
+	b := New(context.Background(), nil, "", func() {})
 	b.SetCreateGrace(2 * time.Second)
 	t.Cleanup(func() { drainBackend(t, b) })
 
@@ -504,7 +504,7 @@ func TestCreateWorkspace_DefaultMode(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("XDG_DATA_HOME", t.TempDir())
 
-	b := New(context.Background(), nil, func() {})
+	b := New(context.Background(), nil, "", func() {})
 	b.SetCreateGrace(2 * time.Second)
 	t.Cleanup(func() { drainBackend(t, b) })
 
@@ -541,7 +541,7 @@ func TestPathDedupe_Symlink(t *testing.T) {
 	require.NoError(t, os.Symlink(real, link))
 	dataDir := t.TempDir()
 
-	b := New(context.Background(), nil, func() {})
+	b := New(context.Background(), nil, "", func() {})
 	b.SetCreateGrace(2 * time.Second)
 	t.Cleanup(func() { drainBackend(t, b) })
 
@@ -550,27 +550,6 @@ func TestPathDedupe_Symlink(t *testing.T) {
 	wsB, _, err := b.CreateWorkspace(protoWS(link, dataDir, uuid.New().String()))
 	require.NoError(t, err)
 	require.Equal(t, wsA.ID, wsB.ID)
-}
-
-// TestPathDedupe_NonExistentPath ensures CreateWorkspace tolerates a
-// path that does not yet exist (EvalSymlinks falls back to Abs).
-func TestPathDedupe_NonExistentPath(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("XDG_CACHE_HOME", t.TempDir())
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	t.Setenv("XDG_DATA_HOME", t.TempDir())
-
-	parent := t.TempDir()
-	missing := filepath.Join(parent, "does-not-exist")
-	dataDir := t.TempDir()
-
-	b := New(context.Background(), nil, func() {})
-	b.SetCreateGrace(2 * time.Second)
-	t.Cleanup(func() { drainBackend(t, b) })
-
-	_, p, err := b.CreateWorkspace(protoWS(missing, dataDir, uuid.New().String()))
-	require.NoError(t, err)
-	require.NotEmpty(t, p.ID)
 }
 
 // TestCreateWorkspace_IdempotentSameClient checks that a duplicate
@@ -584,7 +563,7 @@ func TestCreateWorkspace_IdempotentSameClient(t *testing.T) {
 
 	cwd := t.TempDir()
 	dataDir := t.TempDir()
-	b := New(context.Background(), nil, func() {})
+	b := New(context.Background(), nil, "", func() {})
 	b.SetCreateGrace(2 * time.Second)
 	t.Cleanup(func() { drainBackend(t, b) })
 
@@ -612,7 +591,7 @@ func TestPathDedupe_ParallelCreates(t *testing.T) {
 	cwd := t.TempDir()
 	dataDir := t.TempDir()
 
-	b := New(context.Background(), nil, func() {})
+	b := New(context.Background(), nil, "", func() {})
 	b.SetCreateGrace(2 * time.Second)
 	t.Cleanup(func() { drainBackend(t, b) })
 
@@ -661,7 +640,7 @@ func TestPathDedupe_CaseVariant(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(root, "proj")); err != nil {
 		t.Skip("case-sensitive filesystem")
 	}
-	b := New(context.Background(), nil, func() {})
+	b := New(context.Background(), nil, "", func() {})
 	b.SetCreateGrace(2 * time.Second)
 	t.Cleanup(func() { drainBackend(t, b) })
 
@@ -677,12 +656,42 @@ func TestPathDedupe_CaseVariant(t *testing.T) {
 func TestCreateWorkspace_RejectsBadClientID(t *testing.T) {
 	t.Parallel()
 
-	b := New(context.Background(), nil, func() {})
+	b := New(context.Background(), nil, "", func() {})
 
-	_, _, err := b.CreateWorkspace(protoWS("/tmp/x", t.TempDir(), ""))
+	_, _, err := b.CreateWorkspace(protoWS(t.TempDir(), t.TempDir(), ""))
 	require.ErrorIs(t, err, ErrInvalidClientID)
-	_, _, err = b.CreateWorkspace(protoWS("/tmp/x", t.TempDir(), "not-a-uuid"))
+	_, _, err = b.CreateWorkspace(protoWS(t.TempDir(), t.TempDir(), "not-a-uuid"))
 	require.ErrorIs(t, err, ErrInvalidClientID)
+}
+
+func TestCreateWorkspace_RejectsUnknownPermissionMode(t *testing.T) {
+	t.Parallel()
+
+	b := New(context.Background(), nil, "", func() {})
+	args := protoWS(t.TempDir(), t.TempDir(), uuid.NewString())
+	args.PermissionMode = "bogus"
+
+	_, _, err := b.CreateWorkspace(args)
+	require.ErrorIs(t, err, proto.ErrInvalidPermissionMode)
+}
+
+// TestCreateWorkspace_RejectsMissingDirectory guards against a mistyped
+// path quietly opening, and creating, an empty workspace.
+func TestCreateWorkspace_RejectsMissingDirectory(t *testing.T) {
+	t.Parallel()
+
+	b := New(context.Background(), nil, "", func() {})
+	root := t.TempDir()
+
+	missing := filepath.Join(root, "missing")
+	_, _, err := b.CreateWorkspace(protoWS(missing, t.TempDir(), uuid.NewString()))
+	require.ErrorIs(t, err, ErrInvalidPath)
+	require.NoDirExists(t, missing)
+
+	file := filepath.Join(root, "file")
+	require.NoError(t, os.WriteFile(file, nil, 0o644))
+	_, _, err = b.CreateWorkspace(protoWS(file, t.TempDir(), uuid.NewString()))
+	require.ErrorIs(t, err, ErrInvalidPath)
 }
 
 // drainBackend tears the backend down at the end of a test by deleting
@@ -785,7 +794,7 @@ func TestFirstWinsMismatch_LogsOnFlagDifferences(t *testing.T) {
 			dataDir := t.TempDir()
 
 			buf := captureDebugLogs(t)
-			b := New(context.Background(), nil, func() {})
+			b := New(context.Background(), nil, "", func() {})
 			b.SetCreateGrace(2 * time.Second)
 			t.Cleanup(func() { drainBackend(t, b) })
 
@@ -824,7 +833,7 @@ func TestFirstWinsMismatch_NoLogWhenIdentical(t *testing.T) {
 	dataDir := t.TempDir()
 
 	buf := captureDebugLogs(t)
-	b := New(context.Background(), nil, func() {})
+	b := New(context.Background(), nil, "", func() {})
 	b.SetCreateGrace(2 * time.Second)
 	t.Cleanup(func() { drainBackend(t, b) })
 
@@ -888,7 +897,7 @@ func TestChannelOptInBoundary_DuplicateCreate(t *testing.T) {
 			cwd := t.TempDir()
 			dataDir := t.TempDir()
 
-			b := New(context.Background(), nil, func() {})
+			b := New(context.Background(), nil, "", func() {})
 			b.SetCreateGrace(2 * time.Second)
 			t.Cleanup(func() { drainBackend(t, b) })
 
@@ -1799,7 +1808,7 @@ func TestRetireClient_RefusesLaterCreates(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("XDG_DATA_HOME", t.TempDir())
 
-	b := New(context.Background(), nil, func() {})
+	b := New(context.Background(), nil, "", func() {})
 	t.Cleanup(func() { drainBackend(t, b) })
 
 	cid := newClientID(t)
@@ -1821,7 +1830,7 @@ func TestRetireClient_DuringPendingCreate(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("XDG_DATA_HOME", t.TempDir())
 
-	b := New(context.Background(), nil, func() {})
+	b := New(context.Background(), nil, "", func() {})
 	t.Cleanup(func() { drainBackend(t, b) })
 
 	cid := newClientID(t)

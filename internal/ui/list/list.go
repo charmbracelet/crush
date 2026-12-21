@@ -230,20 +230,23 @@ func (l *List) TotalHeight() int {
 	return total
 }
 
-// Prewarm renders items in the range [from, from+batch) into the width
-// cache and returns the next index to warm (len(items) when done). It lets
-// a caller populate the per-item render cache incrementally across frames
-// so a later TotalHeight is instant instead of rendering everything at
-// once. Rendering is otherwise identical to what TotalHeight would do.
-func (l *List) Prewarm(from, batch int) int {
-	if from < 0 {
-		from = 0
-	}
-	end := min(from+batch, len(l.items))
-	for idx := from; idx < end; idx++ {
+// Prewarm renders items from index from into the width cache until stop
+// reports true or every item is cached, and returns the next index to warm
+// (len(items) when done). It always renders at least one item, so calls
+// with any stop make progress. It lets a caller populate the per-item
+// render cache incrementally across frames so a later TotalHeight is
+// instant instead of rendering everything at once. Rendering is otherwise
+// identical to what TotalHeight would do.
+func (l *List) Prewarm(from int, stop func() bool) int {
+	idx := max(from, 0)
+	for idx < len(l.items) {
 		l.itemHeight(idx)
+		idx++
+		if stop() {
+			break
+		}
 	}
-	return end
+	return idx
 }
 
 // Overflows reports whether the items' total height exceeds the given

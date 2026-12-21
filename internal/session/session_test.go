@@ -1,6 +1,7 @@
 package session
 
 import (
+	"database/sql"
 	"testing"
 
 	"github.com/charmbracelet/crush/internal/db"
@@ -71,6 +72,51 @@ func TestSessionChannelPersists(t *testing.T) {
 	fetched, err := sessions.Get(t.Context(), created.ID)
 	require.NoError(t, err)
 	require.Equal(t, "signal", fetched.Channel)
+}
+
+// TestRenameOnlyChangesTitle verifies that Rename returns the stored session
+// with the new title and leaves usage alone.
+func TestRenameOnlyChangesTitle(t *testing.T) {
+	t.Parallel()
+	dataDir := t.TempDir()
+	t.Cleanup(func() { require.NoError(t, db.Release(dataDir)) })
+
+	conn, err := db.Connect(t.Context(), dataDir)
+	require.NoError(t, err)
+	sessions := NewService(db.New(conn), conn)
+
+	created, err := sessions.Create(t.Context(), "old")
+	require.NoError(t, err)
+	created.PromptTokens = 42
+	created.Cost = 1.5
+	_, err = sessions.Save(t.Context(), created)
+	require.NoError(t, err)
+
+	renamed, err := sessions.Rename(t.Context(), created.ID, "new")
+	require.NoError(t, err)
+	require.Equal(t, "new", renamed.Title)
+	require.Equal(t, int64(42), renamed.PromptTokens)
+	require.InDelta(t, 1.5, renamed.Cost, 0)
+}
+
+// TestMissingSessionIsNotFound verifies that Get and Rename report a missing
+// session as ErrNotFound while still matching sql.ErrNoRows.
+func TestMissingSessionIsNotFound(t *testing.T) {
+	t.Parallel()
+	dataDir := t.TempDir()
+	t.Cleanup(func() { require.NoError(t, db.Release(dataDir)) })
+
+	conn, err := db.Connect(t.Context(), dataDir)
+	require.NoError(t, err)
+	sessions := NewService(db.New(conn), conn)
+
+	_, err = sessions.Get(t.Context(), "missing")
+	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, sql.ErrNoRows)
+
+	_, err = sessions.Rename(t.Context(), "missing", "title")
+	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, sql.ErrNoRows)
 }
 
 func TestMCPServerDisabledRoundTrip(t *testing.T) {

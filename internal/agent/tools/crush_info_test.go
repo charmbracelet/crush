@@ -25,7 +25,7 @@ func TestCrushInfo_MinimalConfig(t *testing.T) {
 	cfg := config.NewTestStore(&config.Config{
 		Providers: csync.NewMap[string, config.ProviderConfig](),
 	})
-	output := buildCrushInfo(t.Context(), cfg, nil, nil, nil, nil)
+	output := buildCrushInfo(t.Context(), cfg, nil, nil, nil, nil, nil)
 	require.NotContains(t, output, "[providers]")
 	require.NotContains(t, output, "[lsp]")
 	require.NotContains(t, output, "[mcp]")
@@ -41,7 +41,7 @@ func TestCrushInfo_ConfigFiles(t *testing.T) {
 		"/home/user/.config/crush/crush.json",
 		"/project/.crush/crush.json",
 	)
-	output := buildCrushInfo(t.Context(), cfg, nil, nil, nil, nil)
+	output := buildCrushInfo(t.Context(), cfg, nil, nil, nil, nil, nil)
 	require.Contains(t, output, "[config_files]")
 	require.Contains(t, output, "/home/user/.config/crush/crush.json")
 	require.Contains(t, output, "/project/.crush/crush.json")
@@ -57,7 +57,7 @@ func TestCrushInfo_Models(t *testing.T) {
 		},
 		Providers: csync.NewMap[string, config.ProviderConfig](),
 	})
-	output := buildCrushInfo(t.Context(), cfg, nil, nil, nil, nil)
+	output := buildCrushInfo(t.Context(), cfg, nil, nil, nil, nil, nil)
 	require.Contains(t, output, "[model]")
 	require.Contains(t, output, "large = claude-sonnet-4-20250514 (anthropic)")
 	require.Contains(t, output, "small = claude-haiku-3-20250307 (anthropic)")
@@ -74,7 +74,7 @@ func TestCrushInfo_ModelsRunOverride(t *testing.T) {
 		Providers: csync.NewMap[string, config.ProviderConfig](),
 	})
 	ctx := context.WithValue(t.Context(), RunModelContextKey, config.SelectedModel{Model: "gpt-6.2-sol", Provider: "openai"})
-	output := buildCrushInfo(ctx, cfg, nil, nil, nil, nil)
+	output := buildCrushInfo(ctx, cfg, nil, nil, nil, nil, nil)
 	require.Contains(t, output, "large = gpt-6.2-sol (openai)")
 	require.NotContains(t, output, "large = claude-sonnet-4-20250514")
 	require.Contains(t, output, "small = claude-haiku-3-20250307 (anthropic)")
@@ -85,7 +85,7 @@ func TestCrushInfo_RunModelWithoutConfig(t *testing.T) {
 
 	cfg := config.NewTestStore(&config.Config{Providers: csync.NewMap[string, config.ProviderConfig]()})
 	ctx := context.WithValue(t.Context(), RunModelContextKey, config.SelectedModel{Model: "gpt-6.2-sol", Provider: "openai"})
-	output := buildCrushInfo(ctx, cfg, nil, nil, nil, nil)
+	output := buildCrushInfo(ctx, cfg, nil, nil, nil, nil, nil)
 	require.Contains(t, output, "[model]")
 	require.Contains(t, output, "large = gpt-6.2-sol (openai)")
 }
@@ -141,7 +141,7 @@ func TestCrushInfo_ModelsShapes(t *testing.T) {
 				Providers: csync.NewMap[string, config.ProviderConfig](),
 			})
 			ctx := context.WithValue(t.Context(), RunModelContextKey, tt.run)
-			output := buildCrushInfo(ctx, cfg, nil, nil, nil, nil)
+			output := buildCrushInfo(ctx, cfg, nil, nil, nil, nil, nil)
 			for _, want := range tt.contains {
 				require.Contains(t, output, want)
 			}
@@ -160,7 +160,7 @@ func TestCrushInfo_Providers(t *testing.T) {
 	providers.Set("anthropic", config.ProviderConfig{Models: make([]catwalk.Model, 12)})
 
 	cfg := config.NewTestStore(&config.Config{Providers: providers})
-	output := buildCrushInfo(t.Context(), cfg, nil, nil, nil, nil)
+	output := buildCrushInfo(t.Context(), cfg, nil, nil, nil, nil, nil)
 	require.Contains(t, output, "[providers]")
 	anthropicIdx := strings.Index(output, "anthropic = enabled")
 	openaiIdx := strings.Index(output, "openai = enabled")
@@ -179,7 +179,7 @@ func TestCrushInfo_DisabledProvidersOmitted(t *testing.T) {
 	providers.Set("anthropic", config.ProviderConfig{Models: make([]catwalk.Model, 12)})
 
 	cfg := config.NewTestStore(&config.Config{Providers: providers})
-	output := buildCrushInfo(t.Context(), cfg, nil, nil, nil, nil)
+	output := buildCrushInfo(t.Context(), cfg, nil, nil, nil, nil, nil)
 	require.Contains(t, output, "anthropic = enabled")
 	require.NotContains(t, output, "openai")
 }
@@ -199,7 +199,7 @@ func TestCrushInfo_LSPStates(t *testing.T) {
 	mgr.Clients().Set("pyright", errorClient)
 
 	cfg := config.NewTestStore(&config.Config{Providers: csync.NewMap[string, config.ProviderConfig]()})
-	output := buildCrushInfo(t.Context(), cfg, mgr, nil, nil, nil)
+	output := buildCrushInfo(t.Context(), cfg, nil, mgr, nil, nil, nil)
 	require.Contains(t, output, "[lsp]")
 	require.Contains(t, output, "gopls = ready")
 	require.Contains(t, output, "pyright = error")
@@ -250,7 +250,7 @@ func TestCrushInfo_YoloMode(t *testing.T) {
 	})
 	cfg.UpdateOverrides(func(o *config.RuntimeOverrides) { o.PermissionMode = permission.PermissionModeYolo })
 
-	output := buildCrushInfo(t.Context(), cfg, nil, nil, nil, nil)
+	output := buildCrushInfo(t.Context(), cfg, nil, nil, nil, nil, nil)
 	require.Contains(t, output, "[permissions]")
 	require.Contains(t, output, "mode = yolo")
 }
@@ -264,7 +264,7 @@ func TestCrushInfo_SysadminMode(t *testing.T) {
 	})
 	cfg.UpdateOverrides(func(o *config.RuntimeOverrides) { o.PermissionMode = permission.PermissionModeSysadmin })
 
-	output := buildCrushInfo(t.Context(), cfg, nil, nil, nil, nil)
+	output := buildCrushInfo(t.Context(), cfg, nil, nil, nil, nil, nil)
 	require.Contains(t, output, "[permissions]")
 	require.Contains(t, output, "mode = sysadmin")
 }
@@ -277,7 +277,7 @@ func TestCrushInfo_AllowedTools(t *testing.T) {
 		Permissions: &config.Permissions{AllowedTools: []string{"edit:write", "bash"}},
 	})
 
-	output := buildCrushInfo(t.Context(), cfg, nil, nil, nil, nil)
+	output := buildCrushInfo(t.Context(), cfg, nil, nil, nil, nil, nil)
 	require.Contains(t, output, "[permissions]")
 	require.Contains(t, output, "allowed_tools = bash, edit:write")
 }
@@ -290,7 +290,7 @@ func TestCrushInfo_DisabledTools(t *testing.T) {
 		Options:   &config.Options{DisabledTools: []string{"sourcegraph", "agentic_fetch"}},
 	})
 
-	output := buildCrushInfo(t.Context(), cfg, nil, nil, nil, nil)
+	output := buildCrushInfo(t.Context(), cfg, nil, nil, nil, nil, nil)
 	require.Contains(t, output, "[tools]")
 	require.Contains(t, output, "disabled = agentic_fetch, sourcegraph")
 }
@@ -307,7 +307,7 @@ func TestCrushInfo_Options(t *testing.T) {
 		},
 	})
 
-	output := buildCrushInfo(t.Context(), cfg, nil, nil, nil, nil)
+	output := buildCrushInfo(t.Context(), cfg, nil, nil, nil, nil, nil)
 	require.Contains(t, output, "[options]")
 	require.Contains(t, output, "auto_lsp = true")
 	require.Contains(t, output, "auto_summarize = false")
@@ -337,7 +337,7 @@ func TestCrushInfo_TUIOptions(t *testing.T) {
 		},
 	})
 
-	output := buildCrushInfo(t.Context(), cfg, nil, nil, nil, nil)
+	output := buildCrushInfo(t.Context(), cfg, nil, nil, nil, nil, nil)
 	require.Contains(t, output, "compact_mode = true")
 	require.Contains(t, output, "diff_mode = split")
 	require.Contains(t, output, "scrollbar = never")
@@ -355,7 +355,7 @@ func TestCrushInfo_TUIOptionsUnpinnedCompletionsOmitted(t *testing.T) {
 		Options:   &config.Options{TUI: &config.TUIOptions{}},
 	})
 
-	output := buildCrushInfo(t.Context(), cfg, nil, nil, nil, nil)
+	output := buildCrushInfo(t.Context(), cfg, nil, nil, nil, nil, nil)
 	require.Contains(t, output, "transparent = false")
 	require.NotContains(t, output, "completions_max_depth")
 	require.NotContains(t, output, "completions_max_items")
@@ -368,14 +368,14 @@ func TestCrushInfo_AutoSummarizeInversion(t *testing.T) {
 		Providers: csync.NewMap[string, config.ProviderConfig](),
 		Options:   &config.Options{DisableAutoSummarize: true},
 	})
-	outputFalse := buildCrushInfo(t.Context(), cfgFalse, nil, nil, nil, nil)
+	outputFalse := buildCrushInfo(t.Context(), cfgFalse, nil, nil, nil, nil, nil)
 	require.Contains(t, outputFalse, "auto_summarize = false")
 
 	cfgTrue := config.NewTestStore(&config.Config{
 		Providers: csync.NewMap[string, config.ProviderConfig](),
 		Options:   &config.Options{DisableAutoSummarize: false},
 	})
-	outputTrue := buildCrushInfo(t.Context(), cfgTrue, nil, nil, nil, nil)
+	outputTrue := buildCrushInfo(t.Context(), cfgTrue, nil, nil, nil, nil, nil)
 	require.Contains(t, outputTrue, "auto_summarize = true")
 	require.NotContains(t, outputTrue, "auto_summarize_threshold")
 
@@ -384,7 +384,7 @@ func TestCrushInfo_AutoSummarizeInversion(t *testing.T) {
 		Providers: csync.NewMap[string, config.ProviderConfig](),
 		Options:   &config.Options{AutoSummarizeThreshold: &threshold},
 	})
-	require.Contains(t, buildCrushInfo(t.Context(), cfgThreshold, nil, nil, nil, nil), "auto_summarize_threshold = 90%")
+	require.Contains(t, buildCrushInfo(t.Context(), cfgThreshold, nil, nil, nil, nil, nil), "auto_summarize_threshold = 90%")
 }
 
 func TestCrushInfo_NoSecrets(t *testing.T) {
@@ -397,7 +397,7 @@ func TestCrushInfo_NoSecrets(t *testing.T) {
 	})
 
 	cfg := config.NewTestStore(&config.Config{Providers: providers})
-	output := buildCrushInfo(t.Context(), cfg, nil, nil, nil, nil)
+	output := buildCrushInfo(t.Context(), cfg, nil, nil, nil, nil, nil)
 	require.NotContains(t, output, "sk-super-secret-key-12345")
 	require.NotContains(t, output, "secret")
 	require.Contains(t, output, "openai = enabled (8 models)")
@@ -432,7 +432,7 @@ func TestCrushInfo_DeterministicOrdering(t *testing.T) {
 	zMcpIdx := strings.Index(mcpOutput, "z-mcp = connected")
 	require.Less(t, aMcpIdx, zMcpIdx)
 
-	output := buildCrushInfo(t.Context(), cfg, nil, nil, nil, nil)
+	output := buildCrushInfo(t.Context(), cfg, nil, nil, nil, nil, nil)
 
 	alphaIdx := strings.Index(output, "alpha = enabled")
 	middleIdx := strings.Index(output, "middle = enabled")
@@ -453,7 +453,7 @@ func TestCrushInfo_EmptySectionsOmitted(t *testing.T) {
 		Options:     &config.Options{},
 	})
 
-	output := buildCrushInfo(t.Context(), cfg, nil, nil, nil, nil)
+	output := buildCrushInfo(t.Context(), cfg, nil, nil, nil, nil, nil)
 	require.NotContains(t, output, "[permissions]")
 	require.NotContains(t, output, "[tools]")
 	require.NotContains(t, output, "[lsp]")
@@ -475,7 +475,7 @@ func TestCrushInfo_ConfigStaleness_Clean(t *testing.T) {
 	// Capture snapshot (normally done in Load)
 	store.CaptureStalenessSnapshot([]string{configPath})
 
-	output := buildCrushInfo(t.Context(), store, nil, nil, nil, nil)
+	output := buildCrushInfo(t.Context(), store, nil, nil, nil, nil, nil)
 	require.Contains(t, output, "[config]")
 	require.Contains(t, output, "dirty = false")
 	require.NotContains(t, output, "changed_paths")
@@ -500,7 +500,7 @@ func TestCrushInfo_ConfigStaleness_Dirty(t *testing.T) {
 	time.Sleep(10 * time.Millisecond)
 	require.NoError(t, os.WriteFile(configPath, []byte(`{"debug": true}`), 0o600))
 
-	output := buildCrushInfo(t.Context(), store, nil, nil, nil, nil)
+	output := buildCrushInfo(t.Context(), store, nil, nil, nil, nil, nil)
 	require.Contains(t, output, "[config]")
 	require.Contains(t, output, "dirty = true")
 	require.Contains(t, output, "changed_paths")
@@ -524,7 +524,7 @@ func TestCrushInfo_ConfigStaleness_MissingPath(t *testing.T) {
 	// Delete file to trigger missing state
 	require.NoError(t, os.Remove(configPath))
 
-	output := buildCrushInfo(t.Context(), store, nil, nil, nil, nil)
+	output := buildCrushInfo(t.Context(), store, nil, nil, nil, nil, nil)
 	require.Contains(t, output, "[config]")
 	require.Contains(t, output, "dirty = true")
 	require.Contains(t, output, "missing_paths")
@@ -537,7 +537,7 @@ func TestCrushInfo_Skills_NoSkills(t *testing.T) {
 	cfg := config.NewTestStore(&config.Config{
 		Providers: csync.NewMap[string, config.ProviderConfig](),
 	})
-	output := buildCrushInfo(t.Context(), cfg, nil, nil, nil, nil)
+	output := buildCrushInfo(t.Context(), cfg, nil, nil, nil, nil, nil)
 	require.NotContains(t, output, "[skills]")
 }
 
@@ -558,7 +558,7 @@ func TestCrushInfo_Skills_MixedLoadedUnloaded(t *testing.T) {
 	cfg := config.NewTestStore(&config.Config{
 		Providers: csync.NewMap[string, config.ProviderConfig](),
 	})
-	output := buildCrushInfo(t.Context(), cfg, nil, allSkills, activeSkills, tracker)
+	output := buildCrushInfo(t.Context(), cfg, nil, nil, allSkills, activeSkills, tracker)
 	require.Contains(t, output, "[skills]")
 	require.Contains(t, output, "bash = user, loaded")
 	require.Contains(t, output, "crush-config = builtin, loaded")
@@ -584,11 +584,37 @@ func TestCrushInfo_Skills_DisabledSkills(t *testing.T) {
 		Providers: csync.NewMap[string, config.ProviderConfig](),
 		Options:   &config.Options{DisabledSkills: []string{"image-convert"}},
 	})
-	output := buildCrushInfo(t.Context(), cfg, nil, allSkills, activeSkills, tracker)
+	output := buildCrushInfo(t.Context(), cfg, nil, nil, allSkills, activeSkills, tracker)
 	require.Contains(t, output, "[skills]")
 	require.Contains(t, output, "bash = user, unloaded")
 	require.Contains(t, output, "crush-config = builtin, unloaded")
 	require.Contains(t, output, "image-convert = user, disabled")
+}
+
+func TestCrushInfo_Skills_RepoEnabledNotListedDisabled(t *testing.T) {
+	t.Parallel()
+
+	// A config-disabled skill the repository enabled back: the manager
+	// returns it as active, so crush_info must not also list it as
+	// disabled.
+	allSkills := []*skills.Skill{
+		{Name: "bash", Builtin: false},
+		{Name: "toggle-me", Builtin: false},
+	}
+	activeSkills := []*skills.Skill{
+		{Name: "bash", Builtin: false},
+		{Name: "toggle-me", Builtin: false},
+	}
+
+	tracker := skills.NewTracker(activeSkills)
+
+	cfg := config.NewTestStore(&config.Config{
+		Providers: csync.NewMap[string, config.ProviderConfig](),
+		Options:   &config.Options{DisabledSkills: []string{"toggle-me"}},
+	})
+	output := buildCrushInfo(t.Context(), cfg, nil, nil, allSkills, activeSkills, tracker)
+	require.Contains(t, output, "toggle-me = user, unloaded")
+	require.NotContains(t, output, "disabled")
 }
 
 func TestCrushInfo_Skills_Ordering(t *testing.T) {
@@ -605,7 +631,7 @@ func TestCrushInfo_Skills_Ordering(t *testing.T) {
 	cfg := config.NewTestStore(&config.Config{
 		Providers: csync.NewMap[string, config.ProviderConfig](),
 	})
-	output := buildCrushInfo(t.Context(), cfg, nil, allSkills, activeSkills, tracker)
+	output := buildCrushInfo(t.Context(), cfg, nil, nil, allSkills, activeSkills, tracker)
 
 	aIdx := strings.Index(output, "a-skill")
 	mIdx := strings.Index(output, "m-skill")
@@ -627,7 +653,7 @@ func TestCrushInfo_Skills_BuiltinOrigin(t *testing.T) {
 	cfg := config.NewTestStore(&config.Config{
 		Providers: csync.NewMap[string, config.ProviderConfig](),
 	})
-	output := buildCrushInfo(t.Context(), cfg, nil, allSkills, activeSkills, tracker)
+	output := buildCrushInfo(t.Context(), cfg, nil, nil, allSkills, activeSkills, tracker)
 	require.Contains(t, output, "crush-config = builtin, unloaded")
 	require.Contains(t, output, "my-skill = user, unloaded")
 }
@@ -645,7 +671,7 @@ func TestCrushInfo_Hooks(t *testing.T) {
 		},
 	})
 
-	output := buildCrushInfo(t.Context(), cfg, nil, nil, nil, nil)
+	output := buildCrushInfo(t.Context(), cfg, nil, nil, nil, nil, nil)
 	require.Contains(t, output, "[hooks]")
 	require.Contains(t, output, "PreToolUse (matcher: edit|write) = check-privates.sh")
 	require.Contains(t, output, "PreToolUse = audit.sh")
@@ -658,6 +684,6 @@ func TestCrushInfo_Hooks_NoHooks(t *testing.T) {
 		Providers: csync.NewMap[string, config.ProviderConfig](),
 	})
 
-	output := buildCrushInfo(t.Context(), cfg, nil, nil, nil, nil)
+	output := buildCrushInfo(t.Context(), cfg, nil, nil, nil, nil, nil)
 	require.NotContains(t, output, "[hooks]")
 }

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -28,6 +29,7 @@ import (
 	"github.com/charmbracelet/crush/internal/oauth/hyper"
 	"github.com/charmbracelet/crush/internal/oauth/openai"
 	"github.com/charmbracelet/crush/internal/permission"
+	"github.com/charmbracelet/crush/internal/shell"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 	"golang.org/x/sync/singleflight"
@@ -160,6 +162,7 @@ type ConfigStore struct {
 	globalDataPath     string   // ~/.local/share/crush/crush.json
 	workspacePath      string   // .crush/crush.json
 	loadedPaths        []string // config files that were successfully loaded
+	configuredFromFile bool
 	knownProviders     []catwalk.Provider
 	providerGens       providerGens // The catalog versions knownProviders came from.
 	overrides          RuntimeOverrides
@@ -173,6 +176,10 @@ type ConfigStore struct {
 	// as immutable once published, since both reloads and typed mutators
 	// build a fresh Config rather than mutating the live one.
 	configMu sync.RWMutex
+
+	envVars   map[string]string // resolved env block; guarded by configMu
+	exportEnv bool              // see [ConfigStore.ExportEnvToProcess]; guarded by configMu
+	shellEnv  []string          // see [ConfigStore.SetShellEnv]; guarded by configMu
 
 	mu      sync.Mutex   // serialises config file writes
 	writeMu sync.RWMutex // serialises in-memory config production (mutators + reload); RLock for readers
@@ -245,6 +252,27 @@ func (s *ConfigStore) setConfig(cfg *Config) {
 	s.config = cfg
 }
 
+// publish swaps in a reloaded config with its env block and resolver in one
+// step, exporting the env block when [ConfigStore.ExportEnvToProcess] asked.
+func (s *ConfigStore) publish(cfg *Config, envVars map[string]string, resolver VariableResolver) {
+	s.configMu.Lock()
+	defer s.configMu.Unlock()
+	s.config = cfg
+	s.envVars = envVars
+	s.resolver = resolver
+	if s.exportEnv {
+		exportToProcess(envVars)
+	}
+}
+
+// SetShellEnv sets the entries, from the app's ShellEnv, that tag crushrc
+// runs on reload so their ssh and gpg prompts reach the app.
+func (s *ConfigStore) SetShellEnv(entries []string) {
+	s.configMu.Lock()
+	defer s.configMu.Unlock()
+	s.shellEnv = slices.Clone(entries)
+}
+
 // WorkingDir returns the current working directory.
 func (s *ConfigStore) WorkingDir() string {
 	return s.workingDir
@@ -252,16 +280,14 @@ func (s *ConfigStore) WorkingDir() string {
 
 // Resolver returns the variable resolver.
 func (s *ConfigStore) Resolver() VariableResolver {
-	s.writeMu.RLock()
-	defer s.writeMu.RUnlock()
+	s.configMu.RLock()
+	defer s.configMu.RUnlock()
 	return s.resolver
 }
 
 // Resolve resolves a variable reference using the configured resolver.
 func (s *ConfigStore) Resolve(key string) (string, error) {
-	s.writeMu.RLock()
-	r := s.resolver
-	s.writeMu.RUnlock()
+	r := s.Resolver()
 	if r == nil {
 		return "", fmt.Errorf("no variable resolver configured")
 	}
@@ -277,15 +303,18 @@ func (s *ConfigStore) KnownProviders() []catwalk.Provider {
 
 // ShouldOnboard reports whether the interactive onboarding flow should be
 // shown. It stays true for a fresh install even when environment
-// credentials already make a default provider usable. Project and
-// workspace config files do not count: onboarding state lives in the
-// system, global user, and global data configs, so a repository-local
-// config (LSPs, MCPs, etc.) alone must not suppress onboarding.
+// credentials already make a default provider usable. Explicit provider
+// or model setup in any loaded config counts as an onboarded install, as
+// do config files in the user-scoped locations; a repository-local config
+// that only carries LSPs, MCPs, etc. does not.
 func (s *ConfigStore) ShouldOnboard() bool {
 	s.writeMu.RLock()
 	defer s.writeMu.RUnlock()
 	if !s.config.IsConfigured() {
 		return true
+	}
+	if s.configuredFromFile {
+		return false
 	}
 	userScoped := []string{
 		systemConfigPath,
@@ -299,6 +328,12 @@ func (s *ConfigStore) ShouldOnboard() bool {
 		}
 	}
 	return true
+}
+
+// configuredFromFiles reports whether the merged config, before environment
+// discovery adds anything, explicitly names providers or model selections.
+func configuredFromFiles(c *Config) bool {
+	return (c.Providers != nil && c.Providers.Len() > 0) || len(c.Models) > 0
 }
 
 // hyperClient fetches the Hyper catalog with the store's live credential.
@@ -560,8 +595,10 @@ func (s *ConfigStore) configPath(scope Scope) (string, error) {
 			return "", ErrNoWorkspaceConfig
 		}
 		return s.workspacePath, nil
-	default:
+	case ScopeGlobal:
 		return s.globalDataPath, nil
+	default:
+		return "", fmt.Errorf("%w: %v", ErrInvalidScope, scope)
 	}
 }
 
@@ -663,6 +700,10 @@ func (s *ConfigStore) update(scope Scope, mutate func(*Config) map[string]any) e
 
 // updateLocked is the lock-free core of update. Caller must hold writeMu.
 func (s *ConfigStore) updateLocked(scope Scope, mutate func(*Config) map[string]any) error {
+	// Reject a bad scope before the in-memory change is published.
+	if _, err := s.configPath(scope); errors.Is(err, ErrInvalidScope) {
+		return err
+	}
 	nc := s.Config().cloneForWrite()
 	fields := mutate(nc)
 	s.setConfig(nc)
@@ -868,7 +909,7 @@ func (s *ConfigStore) SetProviderAPIKey(scope Scope, providerID string, apiKey a
 
 	switch v := apiKey.(type) {
 	case string:
-		if err := s.SetConfigField(scope, fmt.Sprintf("providers.%s.api_key", providerID), v); err != nil {
+		if err := s.SetConfigField(scope, ProviderPath(providerID, "api_key"), v); err != nil {
 			return fmt.Errorf("failed to save api key to config file: %w", err)
 		}
 		setKeyOrToken = func() {
@@ -890,20 +931,20 @@ func (s *ConfigStore) SetProviderAPIKey(scope Scope, providerID string, apiKey a
 		if providerID == string(catwalk.InferenceProviderOpenAI) {
 			// Either OAuth or an API key, never both: the new key
 			// leaves nothing usable on the ChatGPT side behind.
-			if err := s.RemoveConfigField(scope, fmt.Sprintf("providers.%s.oauth", providerID)); err != nil {
+			if err := s.RemoveConfigField(scope, ProviderPath(providerID, "oauth")); err != nil {
 				return err
 			}
-			if err := s.RemoveConfigField(scope, fmt.Sprintf("providers.%s.chatgpt_models", providerID)); err != nil {
+			if err := s.RemoveConfigField(scope, ProviderPath(providerID, "chatgpt_models")); err != nil {
 				return err
 			}
 		}
 		if providerID == string(catwalk.InferenceProviderXAI) {
 			// Either OAuth or an API key, never both: the new key
 			// leaves nothing usable on the Grok side behind.
-			if err := s.RemoveConfigField(scope, fmt.Sprintf("providers.%s.oauth", providerID)); err != nil {
+			if err := s.RemoveConfigField(scope, ProviderPath(providerID, "oauth")); err != nil {
 				return err
 			}
-			if err := s.RemoveConfigField(scope, fmt.Sprintf("providers.%s.grok_models", providerID)); err != nil {
+			if err := s.RemoveConfigField(scope, ProviderPath(providerID, "grok_models")); err != nil {
 				return err
 			}
 		}
@@ -914,10 +955,10 @@ func (s *ConfigStore) SetProviderAPIKey(scope Scope, providerID string, apiKey a
 		// obtained interactively — which would silently invalidate the
 		// login they only just completed.
 		fields := map[string]any{
-			fmt.Sprintf("providers.%s.oauth", providerID): v,
+			ProviderPath(providerID, "oauth"): v,
 		}
 		if providerID != string(catwalk.InferenceProviderOpenAI) {
-			fields[fmt.Sprintf("providers.%s.api_key", providerID)] = v.AccessToken
+			fields[ProviderPath(providerID, "api_key")] = v.AccessToken
 		}
 		if err := s.withRefreshLock(providerID, func() error {
 			return s.SetConfigFields(scope, fields)
@@ -927,7 +968,7 @@ func (s *ConfigStore) SetProviderAPIKey(scope Scope, providerID string, apiKey a
 		if providerID == string(catwalk.InferenceProviderOpenAI) {
 			// Either OAuth or an API key, never both: the login retires
 			// any key that came before it.
-			if err := s.RemoveConfigField(scope, fmt.Sprintf("providers.%s.api_key", providerID)); err != nil {
+			if err := s.RemoveConfigField(scope, ProviderPath(providerID, "api_key")); err != nil {
 				return err
 			}
 		}
@@ -1026,7 +1067,7 @@ func (s *ConfigStore) refetchCatalog(providerID string, pc ProviderConfig) {
 		Bearer:   pc.OAuthToken.AccessToken,
 		Headers:  pc.ExtraHeaders,
 		Existing: pc.Models,
-	}, s.resolver)
+	}, s.Resolver())
 	if err != nil {
 		slog.Warn("Failed to fetch provider model catalog after sign-in", "provider", providerID, "error", err)
 		return
@@ -1201,6 +1242,9 @@ func (s *ConfigStore) liveToken(providerID string) (*oauth.Token, error) {
 // refresh. It is invoked through refreshSF. When rejected is set, the
 // refresh answers a refused request; see RefreshRejectedOAuthToken.
 func (s *ConfigStore) refreshOAuthTokenLocked(ctx context.Context, scope Scope, providerID string, rejected *oauth.Token) error {
+	if _, err := s.configPath(scope); errors.Is(err, ErrInvalidScope) {
+		return err
+	}
 	entryToken, err := s.liveToken(providerID)
 	if err != nil {
 		return err
@@ -1470,10 +1514,10 @@ func (s *ConfigStore) writeTokenFields(scope Scope, providerID string, token *oa
 // manually entered API key can coexist with the ChatGPT login.
 func tokenFields(providerID string, token *oauth.Token) map[string]any {
 	fields := map[string]any{
-		fmt.Sprintf("providers.%s.oauth", providerID): token,
+		ProviderPath(providerID, "oauth"): token,
 	}
 	if providerID != string(catwalk.InferenceProviderOpenAI) {
-		fields[fmt.Sprintf("providers.%s.api_key", providerID)] = token.AccessToken
+		fields[ProviderPath(providerID, "api_key")] = token.AccessToken
 	}
 	return fields
 }
@@ -1805,7 +1849,8 @@ func (s *ConfigStore) refreshLockPath(providerID string) string {
 	// A --clean start shares the lock of the sessions its logins came from.
 	dir := filepath.Join(filepath.Dir(cmp.Or(cleanLoginsPath(), s.globalDataPath)), "locks")
 	_ = os.MkdirAll(dir, 0o755)
-	return filepath.Join(dir, fmt.Sprintf("%s.refresh.lock", providerID))
+	// Escaped so an ID with a slash, colon, or dots stays one valid file name in dir.
+	return filepath.Join(dir, url.QueryEscape(providerID)+".refresh.lock")
 }
 
 // applyToken installs token as the provider's live credential.
@@ -1905,7 +1950,7 @@ func (s *ConfigStore) loadTokenFromDisk(scope Scope, providerID string) (*oauth.
 		return nil, fmt.Errorf("config file %s is not valid JSON", path)
 	}
 
-	oauthKey := fmt.Sprintf("providers.%s.oauth", providerID)
+	oauthKey := ProviderPath(providerID, "oauth")
 	oauthResult := gjson.Get(string(data), oauthKey)
 	if !oauthResult.Exists() {
 		return nil, nil
@@ -1968,11 +2013,12 @@ func NewTestStore(cfg *Config, loadedPaths ...string) *ConfigStore {
 	}
 }
 
-// NewTestStoreIn is [NewTestStore] for a store with a working directory.
-func NewTestStoreIn(workingDir string, cfg *Config) *ConfigStore {
-	store := NewTestStore(cfg)
-	store.workingDir = workingDir
-	return store
+// NewTestStoreAt is [NewTestStore] for a store whose working directory is
+// dir.
+func NewTestStoreAt(dir string, cfg *Config) *ConfigStore {
+	s := NewTestStore(cfg)
+	s.workingDir = dir
+	return s
 }
 
 // ImportCopilot attempts to import a GitHub Copilot token from disk.
@@ -2159,8 +2205,11 @@ func (s *ConfigStore) reloadFromDiskLocked(ctx context.Context) error {
 	// Migrate deprecated disable_notifications before reloading config.
 	migrateDisableNotifications()
 
+	s.configMu.RLock()
+	shellEnv := s.shellEnv
+	s.configMu.RUnlock()
 	configPaths := lookupConfigs(s.workingDir)
-	cfg, loadedPaths, err := loadFromConfigPaths(ctx, configPaths)
+	cfg, loadedPaths, err := loadFromConfigPaths(shell.WithEnv(ctx, shellEnv...), configPaths)
 	if err != nil {
 		return fmt.Errorf("failed to reload config: %w", err)
 	}
@@ -2206,6 +2255,10 @@ func (s *ConfigStore) reloadFromDiskLocked(ctx context.Context) error {
 	// Preserve runtime overrides
 	overrides := s.overrides
 
+	// Capture explicit provider/model setup before environment discovery
+	// and this instance's runtime overrides are layered on (mirrors Load).
+	configuredFromFile := configuredFromFiles(cfg)
+
 	// Reapply model choices made in this instance. The global config file is
 	// shared, so it may now name a model a sibling instance selected; a
 	// reload triggered by an unrelated write must not swap the user's model
@@ -2222,13 +2275,7 @@ func (s *ConfigStore) reloadFromDiskLocked(ctx context.Context) error {
 		cfg.MCP[name] = m.Config
 	}
 
-	// Reconfigure providers
-	env := env.New()
-	resolver := NewShellVariableResolver(env, WithWorkingDir(s.workingDir))
-
-	// Apply top-level env vars before configuring providers so variables
-	// like AWS_PROFILE are visible to the AWS SDK credential chain.
-	cfg.applyEnv(resolver)
+	envVars, resolver, providerEnv, providerResolver := cfg.resolveEnvironment(s.workingDir)
 
 	gens := currentProviderGens()
 	providers, err := Providers(cfg)
@@ -2239,7 +2286,7 @@ func (s *ConfigStore) reloadFromDiskLocked(ctx context.Context) error {
 		slog.Warn("Reload continuing with the previously known providers", "error", err)
 	}
 
-	if err := cfg.configureProviders(ctx, s, env, resolver, providers); err != nil {
+	if err := cfg.configureProviders(ctx, s, providerEnv, providerResolver, providers); err != nil {
 		return fmt.Errorf("failed to configure providers during reload: %w", err)
 	}
 
@@ -2268,9 +2315,9 @@ func (s *ConfigStore) reloadFromDiskLocked(ctx context.Context) error {
 		}
 	}
 
-	s.setConfig(cfg)
+	s.publish(cfg, envVars, resolver)
 	s.loadedPaths = loadedPaths
-	s.resolver = resolver
+	s.configuredFromFile = configuredFromFile
 	s.knownProviders = providers
 	s.providerGens = gens
 	s.overrides = overrides

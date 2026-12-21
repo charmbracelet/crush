@@ -19,6 +19,7 @@ import (
 
 	"github.com/charmbracelet/crush/internal/lsp"
 	"github.com/charmbracelet/crush/internal/permission"
+	"github.com/charmbracelet/crush/internal/redact"
 )
 
 //go:embed write.md
@@ -78,11 +79,6 @@ func NewWriteTool(
 					return fantasy.NewTextErrorResponse(fmt.Sprintf("File %s has been modified since it was last read.\nLast modification: %s\nLast read: %s\n\nPlease read the file again before modifying it.",
 						filePath, modTime.Format(time.RFC3339), lastRead.Format(time.RFC3339))), nil
 				}
-
-				oldContent, readErr := readFile(ctx, filePath)
-				if readErr == nil && string(oldContent) == params.Content {
-					return fantasy.NewTextErrorResponse(fmt.Sprintf("File %s already contains the exact content. No changes made.", filePath)), nil
-				}
 			} else if !os.IsNotExist(err) {
 				return fantasy.NewTextErrorResponse(fmt.Sprintf("Failed to check file: %s", err)), nil
 			}
@@ -93,6 +89,15 @@ func NewWriteTool(
 				if readErr == nil {
 					oldContent = string(oldBytes)
 				}
+			}
+			if err := restoreSecrets(ctx, oldContent, &params.Content); err != nil {
+				return fantasy.NewTextErrorResponse(err.Error()), nil
+			}
+			if fileInfo != nil && oldContent == params.Content {
+				return fantasy.NewTextErrorResponse(fmt.Sprintf("File %s already contains the exact content. No changes made.", filePath)), nil
+			}
+			if err := redact.Exposes(ctx, oldContent, params.Content); err != nil {
+				return fantasy.NewTextErrorResponse(err.Error()), nil
 			}
 
 			diff, additions, removals := diff.GenerateDiff(
@@ -156,11 +161,11 @@ func NewWriteTool(
 
 			filetracker.RecordRead(ctx, sessionID, filePath)
 
-			notifyLSPs(ctx, lspManager, params.FilePath)
+			pending := notifyLSPs(ctx, lspManager, params.FilePath)
 
 			result := fmt.Sprintf("File successfully written: %s", filePath)
 			result = fmt.Sprintf("<result>\n%s\n</result>", result)
-			result += getDiagnostics(filePath, lspManager)
+			result += getDiagnostics(filePath, lspManager) + pending
 			return fantasy.WithResponseMetadata(
 				fantasy.NewTextResponse(result),
 				WriteResponseMetadata{

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -25,7 +26,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	mcptools "github.com/charmbracelet/crush/internal/agent/tools/mcp"
+	"github.com/charmbracelet/crush/internal/backend"
 	crushclient "github.com/charmbracelet/crush/internal/client"
+	"github.com/charmbracelet/crush/internal/client/clienttest"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/server"
@@ -500,7 +503,8 @@ type crushServer struct {
 func newCrushServer(t *testing.T) *crushServer {
 	t.Helper()
 	srv := server.NewServer(nil, "tcp", "127.0.0.1:0")
-	hs := httptest.NewServer(srv.Handler())
+	watchBackend(srv.Backend())
+	hs := clienttest.NewServer(srv.Handler())
 	t.Cleanup(hs.Close)
 	u, err := url.Parse(hs.URL)
 	require.NoError(t, err)
@@ -603,10 +607,53 @@ func (h *harness) newSessionWithMCP(url string) (acp.SessionId, string) {
 	return resp.SessionId, servers[0]
 }
 
+// backends holds every backend the tests' Crush instances run.
+var (
+	backendsMu sync.Mutex
+	backends   []*backend.Backend
+)
+
+func init() {
+	newBackend = func(ctx context.Context, cfg *config.ConfigStore, addr string, shutdown backend.ShutdownFunc) *backend.Backend {
+		b := backend.New(ctx, cfg, addr, shutdown)
+		watchBackend(b)
+		return b
+	}
+}
+
+func watchBackend(b *backend.Backend) {
+	backendsMu.Lock()
+	defer backendsMu.Unlock()
+	backends = append(backends, b)
+}
+
+// mcpStates returns the MCP servers of every workspace the tests opened.
+func mcpStates() map[string]mcptools.ClientInfo {
+	backendsMu.Lock()
+	defer backendsMu.Unlock()
+	states := make(map[string]mcptools.ClientInfo)
+	for _, b := range backends {
+		for _, w := range b.ListWorkspaces() {
+			ws, err := b.GetWorkspace(w.ID)
+			if err != nil || ws.MCPManager == nil {
+				continue
+			}
+			maps.Copy(states, ws.MCPManager.GetStates())
+		}
+	}
+	return states
+}
+
+// mcpState returns the MCP server name of any workspace the tests opened.
+func mcpState(name string) (mcptools.ClientInfo, bool) {
+	info, ok := mcpStates()[name]
+	return info, ok
+}
+
 // mcpServersAt names the MCP servers at url that Crush is connected to.
 func mcpServersAt(url string) []string {
 	var names []string
-	for name, info := range mcptools.GetStates() {
+	for name, info := range mcpStates() {
 		if info.State == mcptools.StateConnected && info.Counts.Tools > 0 && info.Config.URL == url {
 			names = append(names, name)
 		}

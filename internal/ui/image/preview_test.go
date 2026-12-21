@@ -6,6 +6,7 @@ import (
 	"image/png"
 	"testing"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/stretchr/testify/require"
 )
 
@@ -67,4 +68,18 @@ func TestPreviewSize(t *testing.T) {
 			require.Equal(t, tt.rows, rows)
 		})
 	}
+}
+
+// Not parallel: it changes the cell size every other test measures with.
+func TestPreviewSizeUsesTerminalCellSize(t *testing.T) {
+	t.Cleanup(func() { imageSupport.Store(nil) })
+
+	img := image.NewNRGBA(image.Rect(0, 0, 400, 400))
+	require.True(t, SetImageSupport(tea.ImageSupportMsg{CellWidth: 10, CellHeight: 10}))
+	require.False(t, SetImageSupport(tea.ImageSupportMsg{CellWidth: 10, CellHeight: 10}), "same size")
+
+	// Square cells make a square picture as many columns as rows.
+	cols, rows := PreviewSize(img, 100, 20)
+	require.Equal(t, 20, cols)
+	require.Equal(t, 20, rows)
 }

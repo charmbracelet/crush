@@ -6,6 +6,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -16,6 +19,7 @@ import (
 	"github.com/charmbracelet/crush/internal/env"
 	"github.com/charmbracelet/crush/internal/fsext"
 	"github.com/charmbracelet/crush/internal/lsp/lsptest"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -30,9 +34,7 @@ func TestClient(t *testing.T) {
 
 	// Test creating a powernap client - this will likely fail with echo
 	// but we can still test the basic structure
-	client, err := New("test", cfg, config.NewShellVariableResolver(env.NewFromMap(map[string]string{
-		"THE_CMD": "echo",
-	})), ".", false)
+	client, err := New("test", cfg, staticResolver(map[string]string{"THE_CMD": "echo"}), os.Environ, ".", false)
 	if err != nil {
 		// Expected to fail with echo command, skip the rest
 		t.Skipf("Powernap client creation failed as expected with dummy command: %v", err)
@@ -77,9 +79,7 @@ func TestNew_ExpansionFailure_Args(t *testing.T) {
 		Command: "echo",
 		Args:    []string{"--root", "$(false)"},
 	}
-	resolver := config.NewShellVariableResolver(env.NewFromMap(map[string]string{}))
-
-	client, err := New("test-args-fail", cfg, resolver, ".", false)
+	client, err := New("test-args-fail", cfg, staticResolver(nil), os.Environ, ".", false)
 	require.Error(t, err)
 	require.Nil(t, client, "client must not start when args expansion fails")
 	require.Contains(t, err.Error(), "invalid lsp args")
@@ -93,9 +93,7 @@ func TestNew_ExpansionFailure_Env(t *testing.T) {
 		Command: "echo",
 		Env:     map[string]string{"BAD": "$(false)"},
 	}
-	resolver := config.NewShellVariableResolver(env.NewFromMap(map[string]string{}))
-
-	client, err := New("test-env-fail", cfg, resolver, ".", false)
+	client, err := New("test-env-fail", cfg, staticResolver(nil), os.Environ, ".", false)
 	require.Error(t, err)
 	require.Nil(t, client, "client must not start when env expansion fails")
 	require.Contains(t, err.Error(), "invalid lsp env")
@@ -109,9 +107,11 @@ func TestNilClient(t *testing.T) {
 	require.False(t, c.HandlesFile("/some/file.go"))
 	require.Equal(t, DiagnosticCounts{}, c.GetDiagnosticCounts())
 	require.Nil(t, c.GetDiagnostics())
-	require.Nil(t, c.OpenFileOnDemand(context.Background(), "/some/file.go"))
-	require.Nil(t, c.NotifyChange(context.Background(), "/some/file.go"))
-	c.WaitForDiagnostics(context.Background(), time.Second)
+	require.Nil(t, c.OpenFile(context.Background(), "/some/file.go"))
+	_, err := c.NotifyChange(context.Background(), "/some/file.go")
+	require.NoError(t, err)
+	c.WaitForDiagnostics(context.Background(), Mark{}, time.Second)
+	require.False(t, c.WaitForFileDiagnostics(context.Background(), "/some/file.go", Mark{}, 1, time.Second))
 }
 
 // newTestClient builds a stopped client. Tests that wait on it run under
@@ -132,11 +132,10 @@ func TestWaitForDiagnostics_NoChange(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := newTestClient()
 		start := time.Now()
-		c.WaitForDiagnostics(t.Context(), 5*time.Second)
-		elapsed := time.Since(start)
+		c.WaitForDiagnostics(t.Context(), c.DiagnosticsMark(""), 5*time.Second)
 
-		// Should return early via firstChangeDeadline (1s), not the full timeout.
-		require.Equal(t, time.Second, elapsed, "should return early when no diagnostics change")
+		// Should return early via the give-up, not the full timeout.
+		require.Equal(t, diagnosticsGiveUp, time.Since(start), "should return early when no diagnostics change")
 	})
 }
 
@@ -145,19 +144,31 @@ func TestWaitForDiagnostics_ImmediateChange(t *testing.T) {
 
 	synctest.Test(t, func(t *testing.T) {
 		c := newTestClient()
+		mark := c.DiagnosticsMark("")
 
 		go func() {
 			time.Sleep(100 * time.Millisecond)
-			c.diagnostics.Set(protocol.DocumentURI("file:///test.go"), nil)
+			c.setFileDiagnostics("file:///test.go", 0, nil)
 		}()
 
 		start := time.Now()
-		c.WaitForDiagnostics(t.Context(), 5*time.Second)
-		elapsed := time.Since(start)
+		c.WaitForDiagnostics(t.Context(), mark, 5*time.Second)
+		require.Equal(t, 100*time.Millisecond+diagnosticsSettle, time.Since(start), "should settle after the publication")
+	})
+}
 
-		// Should detect the change and then settle for 300ms.
-		require.GreaterOrEqual(t, elapsed, 400*time.Millisecond, "should wait for settle duration")
-		require.Less(t, elapsed, time.Second, "should return after settling, not full timeout")
+// A publication that lands between the change and the wait still counts.
+func TestWaitForDiagnostics_PublishedBeforeWait(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		c := newTestClient()
+		mark := c.DiagnosticsMark("")
+		c.setFileDiagnostics("file:///test.go", 0, nil)
+
+		start := time.Now()
+		c.WaitForDiagnostics(t.Context(), mark, 5*time.Second)
+		require.Equal(t, diagnosticsSettle, time.Since(start))
 	})
 }
 
@@ -166,24 +177,23 @@ func TestWaitForDiagnostics_RepeatedChanges(t *testing.T) {
 
 	synctest.Test(t, func(t *testing.T) {
 		c := newTestClient()
+		mark := c.DiagnosticsMark("")
 
 		// Simulate an LSP server that publishes diagnostics in bursts.
 		go func() {
 			for i := range 5 {
 				time.Sleep(50 * time.Millisecond)
-				c.diagnostics.Set(protocol.DocumentURI("file:///test.go"), []protocol.Diagnostic{
+				c.setFileDiagnostics("file:///test.go", 0, []protocol.Diagnostic{
 					{Message: fmt.Sprintf("diag-%d", i)},
 				})
 			}
 		}()
 
 		start := time.Now()
-		c.WaitForDiagnostics(t.Context(), 5*time.Second)
-		elapsed := time.Since(start)
+		c.WaitForDiagnostics(t.Context(), mark, 5*time.Second)
 
-		// Burst lasts 250ms, then a 300ms settle window.
-		require.GreaterOrEqual(t, elapsed, 550*time.Millisecond, "should wait for all changes to settle")
-		require.Less(t, elapsed, time.Second, "should return after settling, not full timeout")
+		// Burst lasts 250ms, then the settle window.
+		require.Equal(t, 250*time.Millisecond+diagnosticsSettle, time.Since(start), "should wait for all changes to settle")
 	})
 }
 
@@ -201,19 +211,11 @@ func TestWaitForDiagnostics_ContextCancellation(t *testing.T) {
 		}()
 
 		start := time.Now()
-		c.WaitForDiagnostics(ctx, 5*time.Second)
+		c.WaitForDiagnostics(ctx, Mark{}, 5*time.Second)
 		elapsed := time.Since(start)
 
 		require.Equal(t, 200*time.Millisecond, elapsed, "should return as soon as the context is cancelled")
 	})
-}
-
-func TestWaitForDiagnostics_NilClient(t *testing.T) {
-	t.Parallel()
-
-	var c *Client
-	// Should not panic.
-	c.WaitForDiagnostics(context.Background(), time.Second)
 }
 
 func TestHandleDiagnosticsTracksTotals(t *testing.T) {
@@ -262,7 +264,9 @@ func TestHandleDiagnosticsTracksTotals(t *testing.T) {
 	require.Equal(t, []int{2, 3, 1, 2, 2, 0}, totals)
 }
 
-func TestEnsureFileOpenReportsAlreadyOpenFiles(t *testing.T) {
+// The client has no server, so opening anything but an open or unhandled
+// file would panic.
+func TestOpenFileSkipsOpenAndUnhandledFiles(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
@@ -274,23 +278,22 @@ func TestEnsureFileOpenReportsAlreadyOpenFiles(t *testing.T) {
 	uri := string(protocol.URIFromPath(path))
 	c.openFiles.Set(uri, &OpenFileInfo{Version: 1, URI: protocol.DocumentURI(uri)})
 
-	opened, err := c.EnsureFileOpen(t.Context(), path)
-	require.NoError(t, err)
-	require.False(t, opened, "already open files are not opened again")
-
-	opened, err = c.EnsureFileOpen(t.Context(), filepath.Join(dir, "main.rs"))
-	require.NoError(t, err)
-	require.False(t, opened, "unhandled files are not opened")
+	require.NoError(t, c.OpenFile(t.Context(), path))
+	require.NoError(t, c.OpenFile(t.Context(), filepath.Join(dir, "main.rs")))
+	require.False(t, c.IsFileOpen(filepath.Join(dir, "main.rs")))
 }
 
 // newFakeServerClient starts and initializes a client backed by the fake
 // LSP server in fakeserver_test.go, handling Go files in dir.
 func newFakeServerClient(t *testing.T, dir string) *Client {
 	t.Helper()
+	return newFakeServerClientWith(t, dir, lsptest.Config(t, "go"), staticResolver(nil), os.Environ)
+}
 
-	cfg := lsptest.Config(t, "go")
-	resolver := config.NewShellVariableResolver(env.NewFromMap(map[string]string{}))
-	c, err := New("fake", cfg, resolver, dir, false)
+func newFakeServerClientWith(t *testing.T, dir string, cfg config.LSPConfig, resolver func() config.VariableResolver, environ func() []string) *Client {
+	t.Helper()
+
+	c, err := New("fake", cfg, resolver, environ, dir, false)
 	require.NoError(t, err)
 	t.Cleanup(c.Shutdown)
 
@@ -302,7 +305,7 @@ func newFakeServerClient(t *testing.T, dir string) *Client {
 	return c
 }
 
-func TestEnsureFileOpenOpensNewFiles(t *testing.T) {
+func TestOpenFileOpensNewFiles(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
@@ -310,14 +313,12 @@ func TestEnsureFileOpenOpensNewFiles(t *testing.T) {
 	require.NoError(t, os.WriteFile(path, []byte("package main\n"), 0o644))
 	c := newFakeServerClient(t, dir)
 
-	opened, err := c.EnsureFileOpen(t.Context(), path)
-	require.NoError(t, err)
-	require.True(t, opened, "a file that is not open yet is opened")
+	require.NoError(t, c.OpenFile(t.Context(), path))
 	require.True(t, c.IsFileOpen(path))
-
-	opened, err = c.EnsureFileOpen(t.Context(), path)
+	require.NoError(t, c.OpenFile(t.Context(), path))
+	version, err := c.NotifyChange(t.Context(), path)
 	require.NoError(t, err)
-	require.False(t, opened, "the second call finds the file already open")
+	require.Equal(t, int32(2), version, "the second open sent nothing")
 }
 
 func TestRestartRepublishesDiagnostics(t *testing.T) {
@@ -384,10 +385,10 @@ func TestClientDoesNotReadThroughOutwardSymlinks(t *testing.T) {
 	c := newFakeServerClient(t, dir)
 
 	// The link is inside the root by name, but its contents are not.
-	opened, err := c.EnsureFileOpen(t.Context(), link)
-	require.Error(t, err)
-	require.False(t, opened)
+	require.Error(t, c.OpenFile(t.Context(), link))
 	require.False(t, c.IsFileOpen(link), "nothing is sent to the server")
+	_, tracked := c.openFiles.Get(string(protocol.URIFromPath(link)))
+	require.False(t, tracked, "the failed open leaves no entry")
 
 	// A file opened while it was inside is not re-read once it leads out.
 	path := filepath.Join(dir, "main.go")
@@ -395,8 +396,409 @@ func TestClientDoesNotReadThroughOutwardSymlinks(t *testing.T) {
 	require.NoError(t, c.OpenFile(t.Context(), path))
 	require.NoError(t, os.Remove(path))
 	require.NoError(t, os.Symlink(secret, path))
-	require.Error(t, c.NotifyChange(t.Context(), path))
+	_, err := c.NotifyChange(t.Context(), path)
+	require.Error(t, err)
 	info, ok := c.openFiles.Get(string(protocol.URIFromPath(path)))
 	require.True(t, ok)
 	require.Equal(t, int32(1), info.Version, "no change is sent to the server")
+}
+
+// TestRestartReadsCurrentEnv covers a config reload between starts: the
+// restarted server must get the workspace environment as it is now.
+func TestRestartReadsCurrentEnv(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "main.go")
+	require.NoError(t, os.WriteFile(path, []byte("package main\n"), 0o644))
+	uri := protocol.URIFromPath(path)
+	var message atomic.Value
+	message.Store("before")
+	c := newFakeServerClientWith(t, dir, lsptest.Config(t, "go"), staticResolver(nil), func() []string {
+		return append(os.Environ(), lsptest.DiagnosticEnv+"="+message.Load().(string))
+	})
+	diagnostic := func() string {
+		for _, d := range c.GetFileDiagnostics(uri) {
+			return d.Message
+		}
+		return ""
+	}
+
+	require.NoError(t, c.OpenFile(t.Context(), path))
+	require.Eventually(t, func() bool { return diagnostic() == "before" }, 5*time.Second, 10*time.Millisecond)
+
+	message.Store("after")
+	require.NoError(t, c.Restart())
+	require.Eventually(t, func() bool { return diagnostic() == "after" }, 5*time.Second, 10*time.Millisecond)
+}
+
+func staticResolver(vars map[string]string) func() config.VariableResolver {
+	r := config.NewShellVariableResolver(env.NewFromMap(vars))
+	return func() config.VariableResolver { return r }
+}
+
+// TestRestartReadsCurrentResolver covers a config reload between starts:
+// the restarted server's $VAR references must resolve against the new config.
+func TestRestartReadsCurrentResolver(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "main.go")
+	require.NoError(t, os.WriteFile(path, []byte("package main\n"), 0o644))
+	uri := protocol.URIFromPath(path)
+	var message atomic.Value
+	message.Store("before")
+	cfg := lsptest.Config(t, "go")
+	cfg.Env[lsptest.DiagnosticEnv] = "$CRUSH_TEST_MESSAGE"
+	c := newFakeServerClientWith(t, dir, cfg, func() config.VariableResolver {
+		return config.NewShellVariableResolver(env.NewFromMap(map[string]string{"CRUSH_TEST_MESSAGE": message.Load().(string)}))
+	}, os.Environ)
+	diagnostic := func() string {
+		for _, d := range c.GetFileDiagnostics(uri) {
+			return d.Message
+		}
+		return ""
+	}
+
+	require.NoError(t, c.OpenFile(t.Context(), path))
+	require.Eventually(t, func() bool { return diagnostic() == "before" }, 5*time.Second, 10*time.Millisecond)
+
+	message.Store("after")
+	require.NoError(t, c.Restart())
+	require.Eventually(t, func() bool { return diagnostic() == "after" }, 5*time.Second, 10*time.Millisecond)
+}
+
+// An edit waits for the server to publish the edited file's diagnostics
+// for the version it sent, not for anything published before, for another
+// file, or for an older version, and then for publications to settle.
+func TestWaitForFileDiagnostics_WaitsForTheEditedVersion(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		c := newTestClient()
+		path := "/proj/main.go"
+		uri := protocol.URIFromPath(path)
+		c.setFileDiagnostics(uri, 1, nil)
+		mark := c.DiagnosticsMark(path)
+
+		go func() {
+			time.Sleep(30 * time.Millisecond)
+			c.setFileDiagnostics(protocol.URIFromPath("/proj/other.go"), 4, nil)
+			time.Sleep(30 * time.Millisecond)
+			c.setFileDiagnostics(uri, 1, nil)
+			time.Sleep(40 * time.Millisecond)
+			c.setFileDiagnostics(uri, 2, []protocol.Diagnostic{{Message: "broken"}})
+		}()
+
+		start := time.Now()
+		require.False(t, c.WaitForFileDiagnostics(t.Context(), path, mark, 2, 5*time.Second))
+		require.Equal(t, 100*time.Millisecond+diagnosticsSettle, time.Since(start))
+		require.Len(t, c.GetFileDiagnostics(uri), 1)
+	})
+}
+
+// Servers publish the files an edit breaks after the edited one, so the
+// wait holds on for them.
+func TestWaitForFileDiagnostics_WaitsForOtherFiles(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		c := newTestClient()
+		path := "/proj/a.go"
+		caller := protocol.URIFromPath("/proj/c/c.go")
+
+		go func() {
+			time.Sleep(10 * time.Millisecond)
+			c.setFileDiagnostics(protocol.URIFromPath(path), 2, nil)
+			time.Sleep(200 * time.Millisecond)
+			c.setFileDiagnostics(caller, 0, []protocol.Diagnostic{{Message: "not enough arguments"}})
+		}()
+
+		start := time.Now()
+		c.WaitForFileDiagnostics(t.Context(), path, Mark{}, 2, 5*time.Second)
+		require.Equal(t, 210*time.Millisecond+diagnosticsSettle, time.Since(start))
+		require.Len(t, c.GetFileDiagnostics(caller), 1)
+	})
+}
+
+// Two edits in flight each wait for their own version.
+func TestWaitForFileDiagnostics_EachEditWaitsForItsVersion(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		c := newTestClient()
+		path := "/proj/main.go"
+		uri := protocol.URIFromPath(path)
+
+		returned := make(map[int32]time.Duration)
+		var mu sync.Mutex
+		start := time.Now()
+		var wg sync.WaitGroup
+		for _, version := range []int32{2, 3} {
+			wg.Go(func() {
+				c.WaitForFileDiagnostics(t.Context(), path, Mark{}, version, 5*time.Second)
+				mu.Lock()
+				returned[version] = time.Since(start)
+				mu.Unlock()
+			})
+		}
+		time.Sleep(100 * time.Millisecond)
+		c.setFileDiagnostics(uri, 2, nil)
+		time.Sleep(time.Second)
+		c.setFileDiagnostics(uri, 3, nil)
+		wg.Wait()
+
+		require.Equal(t, 100*time.Millisecond+diagnosticsSettle, returned[2])
+		require.Equal(t, 1100*time.Millisecond+diagnosticsSettle, returned[3])
+	})
+}
+
+// A server that does not version its diagnostics is taken at its word.
+func TestWaitForFileDiagnostics_UnversionedPublication(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		c := newTestClient()
+		path := "/proj/main.go"
+		uri := protocol.URIFromPath(path)
+
+		go func() {
+			time.Sleep(10 * time.Millisecond)
+			c.setFileDiagnostics(uri, 0, nil)
+		}()
+
+		start := time.Now()
+		c.WaitForFileDiagnostics(t.Context(), path, c.DiagnosticsMark(path), 3, 5*time.Second)
+		require.Equal(t, 10*time.Millisecond+diagnosticsSettle, time.Since(start))
+	})
+}
+
+// Some servers never republish an unchanged file, so a server that has
+// published the file before gets a second to do it again.
+func TestWaitForFileDiagnostics_NoRepublication(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		c := newTestClient()
+		path := "/proj/main.go"
+		c.setFileDiagnostics(protocol.URIFromPath(path), 1, nil)
+		start := time.Now()
+		pending := c.WaitForFileDiagnostics(t.Context(), path, c.DiagnosticsMark(path), 2, 5*time.Second)
+		require.False(t, pending)
+		require.Equal(t, diagnosticsGiveUp, time.Since(start))
+	})
+}
+
+// A server that has not published the file yet, such as one still loading
+// the workspace, gets the whole timeout, and the caller hears that the
+// diagnostics are still pending.
+func TestWaitForFileDiagnostics_ColdServerGetsTheTimeout(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		c := newTestClient()
+		path := "/proj/main.go"
+		start := time.Now()
+		require.True(t, c.WaitForFileDiagnostics(t.Context(), path, Mark{}, 2, 5*time.Second))
+		require.Equal(t, 5*time.Second, time.Since(start))
+
+		go func() {
+			time.Sleep(2 * time.Second)
+			c.setFileDiagnostics(protocol.URIFromPath(path), 2, nil)
+		}()
+		start = time.Now()
+		require.False(t, c.WaitForFileDiagnostics(t.Context(), path, Mark{}, 2, 5*time.Second))
+		require.Equal(t, 2*time.Second+diagnosticsSettle, time.Since(start))
+	})
+}
+
+// Edits to one file in parallel go out as distinct versions, each edit
+// learns its own, and each wait ends once the server has published that
+// version.
+func TestParallelEditsSendDistinctVersions(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "main.go")
+	require.NoError(t, os.WriteFile(path, []byte("package main\n"), 0o644))
+	uri := protocol.URIFromPath(path)
+	c := newFakeServerClient(t, dir)
+	require.NoError(t, c.OpenFile(t.Context(), path))
+
+	const edits = 8
+	versions := make(chan int32, edits)
+	var wg sync.WaitGroup
+	for range edits {
+		wg.Go(func() {
+			mark := c.DiagnosticsMark(path)
+			version, err := c.NotifyChange(t.Context(), path)
+			if !assert.NoError(t, err) {
+				return
+			}
+			assert.False(t, c.WaitForFileDiagnostics(t.Context(), path, mark, version, 5*time.Second))
+			c.diagMu.Lock()
+			published := c.published[uri].version
+			c.diagMu.Unlock()
+			assert.GreaterOrEqual(t, published, version, "the wait ended before its version was published")
+			versions <- version
+		})
+	}
+	wg.Wait()
+	close(versions)
+
+	var got []int32
+	for v := range versions {
+		got = append(got, v)
+	}
+	slices.Sort(got)
+	require.Equal(t, []int32{2, 3, 4, 5, 6, 7, 8, 9}, got)
+}
+
+// A restarted server starts cold. An edit before it has published anything
+// waits for it rather than giving up after a second, as it would for a
+// server that has published since it started.
+func TestWaitForFileDiagnostics_RestartedServerIsCold(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "main.go")
+	require.NoError(t, os.WriteFile(path, []byte(lsptest.Slow+"\n"), 0o644))
+	uri := protocol.URIFromPath(path)
+	c := newFakeServerClient(t, dir)
+	require.NoError(t, c.OpenFile(t.Context(), path))
+	require.Eventually(t, func() bool {
+		return len(c.GetFileDiagnostics(uri)) == 1
+	}, 5*time.Second, 10*time.Millisecond)
+
+	require.NoError(t, c.Restart())
+	require.NoError(t, os.WriteFile(path, []byte(lsptest.Slow+" "+lsptest.Broken+"\n"), 0o644))
+	mark := c.DiagnosticsMark(path)
+	version, err := c.NotifyChange(t.Context(), path)
+	require.NoError(t, err)
+	require.False(t, c.WaitForFileDiagnostics(t.Context(), path, mark, version, 5*time.Second))
+	diags := c.GetFileDiagnostics(uri)
+	require.Len(t, diags, 1)
+	require.Equal(t, lsptest.BrokenMessage, diags[0].Message)
+}
+
+// A server that has published other files but never publishes this one,
+// as servers that publish only on save or not for some files do, costs
+// each edit a second, not the whole timeout, and is not reported pending.
+func TestWaitForFileDiagnostics_WarmServerNeverPublishingTheFile(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		c := newTestClient()
+		c.setFileDiagnostics(protocol.URIFromPath("/proj/other.go"), 1, nil)
+		path := "/proj/main.go"
+		for version := range int32(3) {
+			start := time.Now()
+			pending := c.WaitForFileDiagnostics(t.Context(), path, c.DiagnosticsMark(path), version+2, 5*time.Second)
+			require.False(t, pending)
+			require.Equal(t, diagnosticsGiveUp, time.Since(start))
+		}
+	})
+}
+
+// A server that can be asked for diagnostics may never publish any, so it
+// is not taken for one still loading.
+func TestWaitForFileDiagnostics_PullServerIsNotCold(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		c := newTestClient()
+		c.pullDiagnostics.Store(true)
+		start := time.Now()
+		require.False(t, c.WaitForFileDiagnostics(t.Context(), "/proj/main.go", Mark{}, 2, 5*time.Second))
+		require.Equal(t, diagnosticsGiveUp, time.Since(start))
+	})
+}
+
+// The capability is read from the server's initialize reply.
+func TestInitializeReadsPullDiagnostics(t *testing.T) {
+	t.Parallel()
+
+	cfg := lsptest.Config(t, "go")
+	cfg.Env[lsptest.PullEnv] = "1"
+	c, err := New("fake", cfg, staticResolver(nil), os.Environ, t.TempDir(), false)
+	require.NoError(t, err)
+	t.Cleanup(c.Shutdown)
+	_, err = c.Initialize(t.Context(), "")
+	require.NoError(t, err)
+	require.True(t, c.pullDiagnostics.Load())
+}
+
+// A change that got hold of a file's entry before the file was closed must
+// fail, not send the server a document it no longer has open.
+func TestChangeRacingCloseFails(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "main.go")
+	require.NoError(t, os.WriteFile(path, []byte("package main\n"), 0o644))
+	c := newFakeServerClient(t, dir)
+	require.NoError(t, c.OpenFile(t.Context(), path))
+	info, ok := c.openFiles.Get(string(protocol.URIFromPath(path)))
+	require.True(t, ok)
+
+	// Hold the file so the close, then the change, queue up on it with the
+	// entry in hand. Waiters get the lock in turn.
+	info.mu.Lock()
+	closed := make(chan struct{})
+	go func() {
+		defer close(closed)
+		c.closeAllFiles(t.Context(), c.server())
+	}()
+	time.Sleep(100 * time.Millisecond)
+	changed := make(chan error, 1)
+	go func() {
+		_, err := c.NotifyChange(t.Context(), path)
+		changed <- err
+	}()
+	time.Sleep(100 * time.Millisecond)
+	info.mu.Unlock()
+
+	<-closed
+	require.Error(t, <-changed)
+	require.False(t, c.IsFileOpen(path))
+}
+
+// Whether a server is cold is decided when the change begins. A server
+// that publishes only after that, such as for an open racing the change,
+// may still be loading, so the wait holds on for the change's version.
+func TestWaitForFileDiagnostics_PublicationAfterMarkKeepsServerCold(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		c := newTestClient()
+		path := "/proj/main.go"
+		uri := protocol.URIFromPath(path)
+		mark := c.DiagnosticsMark(path)
+		c.setFileDiagnostics(uri, 1, nil)
+		go func() {
+			time.Sleep(2 * time.Second)
+			c.setFileDiagnostics(uri, 2, nil)
+		}()
+		start := time.Now()
+		require.False(t, c.WaitForFileDiagnostics(t.Context(), path, mark, 2, 5*time.Second))
+		require.Equal(t, 2*time.Second+diagnosticsSettle, time.Since(start))
+	})
+}
+
+// Closing files goes through the connection it is handed, not whatever
+// c.client holds by then, as a Restart replaces it while Close still runs.
+func TestCloseAllFilesUsesThePinnedConnection(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "main.go")
+	require.NoError(t, os.WriteFile(path, []byte("package main\n"), 0o644))
+	c := newFakeServerClient(t, dir)
+	require.NoError(t, c.OpenFile(t.Context(), path))
+
+	pinned := c.server()
+	c.client.Store(nil)
+	t.Cleanup(func() { c.client.Store(pinned) })
+	c.closeAllFiles(t.Context(), pinned)
+	require.False(t, c.IsFileOpen(path))
 }

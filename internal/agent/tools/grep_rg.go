@@ -125,8 +125,13 @@ func readBoundedLine(r *bufio.Reader, buf []byte, maxLen int) ([]byte, bool, err
 	}
 }
 
+// rgMatchType is in every match line ripgrep writes and in none of the
+// begin, end, context and summary lines, which need no decoding: JSON
+// strings cannot hold it unescaped. It relies on ripgrep's compact JSON.
+var rgMatchType = []byte(`"type":"match"`)
+
 func (c *ripgrepCollector) addLine(line []byte) {
-	if len(line) == 0 {
+	if !bytes.Contains(line, rgMatchType) {
 		return
 	}
 	var match ripgrepMatch

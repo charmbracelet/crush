@@ -9,7 +9,6 @@ import (
 
 	"charm.land/fantasy"
 	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
-	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/filepathext"
 	"github.com/charmbracelet/crush/internal/permission"
 )
@@ -29,7 +28,7 @@ const ReadMCPResourceToolName = "read_mcp_resource"
 //go:embed read_mcp_resource.md
 var readMCPResourceDescription string
 
-func NewReadMCPResourceTool(cfg *config.ConfigStore, permissions permission.Service) fantasy.AgentTool {
+func NewReadMCPResourceTool(mgr *mcp.Manager, permissions permission.Service, workingDir, dataDir string) fantasy.AgentTool {
 	return fantasy.NewParallelAgentTool(
 		ReadMCPResourceToolName,
 		readMCPResourceDescription,
@@ -48,7 +47,7 @@ func NewReadMCPResourceTool(cfg *config.ConfigStore, permissions permission.Serv
 				return fantasy.ToolResponse{}, fmt.Errorf("session ID is required for reading MCP resources")
 			}
 
-			relPath := filepathext.SmartJoin(cfg.WorkingDir(), cmp.Or(params.URI, "mcp-resource"))
+			relPath := filepathext.SmartJoin(workingDir, cmp.Or(params.URI, "mcp-resource"))
 			p, err := permissions.Request(
 				ctx,
 				permission.CreatePermissionRequest{
@@ -68,7 +67,7 @@ func NewReadMCPResourceTool(cfg *config.ConfigStore, permissions permission.Serv
 				return PermissionDeniedResponse(permissions, call.ID), nil
 			}
 
-			contents, err := mcp.ReadResource(ctx, cfg, params.MCPName, params.URI)
+			contents, err := mgr.ReadResource(ctx, params.MCPName, params.URI)
 			if err != nil {
 				return fantasy.NewTextErrorResponse(err.Error()), nil
 			}
@@ -78,7 +77,7 @@ func NewReadMCPResourceTool(cfg *config.ConfigStore, permissions permission.Serv
 
 			// Resources are third-party output that rides along in every
 			// later request, so bound them like MCP tool results.
-			text := mcp.ResourceText(contents, cfg.Config().Options.DataDirectory)
+			text := mcp.ResourceText(contents, dataDir)
 			return fantasy.NewTextResponse(text), nil
 		},
 	)

@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/charmbracelet/crush/internal/proto"
+	"github.com/charmbracelet/crush/internal/redact"
 	"github.com/charmbracelet/crush/internal/shell"
 	"github.com/charmbracelet/crush/internal/terminal"
 )
@@ -38,7 +39,9 @@ func (b *Backend) RecordShellCommand(ctx context.Context, workspaceID, sessionID
 	}
 	var dataDir string
 	if ws.Cfg != nil {
-		dataDir = ws.Cfg.Config().Options.DataDirectory
+		opts := ws.Cfg.Config().Options
+		dataDir = opts.DataDirectory
+		ctx = redact.WithEnabled(ctx, opts.SecretsRedacted())
 	}
 	return shell.PersistOutput(ctx, ws.Messages, sessionID, req.Command, req.Output, req.ExitCode, dataDir)
 }
@@ -66,6 +69,18 @@ func (b *Backend) addTerminalStreams(workspaceID, clientID string, delta int) {
 	if cs, ok := ws.clients[clientID]; ok {
 		cs.terminalStreams = max(cs.terminalStreams+delta, 0)
 	}
+}
+
+// hasPromptClient reports whether a TUI, the only client that answers ssh and gpg prompts, is attached.
+func (ws *Workspace) hasPromptClient() bool {
+	ws.clientsMu.Lock()
+	defer ws.clientsMu.Unlock()
+	for _, cs := range ws.clients {
+		if cs.terminalStreams > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // terminalClient picks the client whose machine runs the agent's terminal

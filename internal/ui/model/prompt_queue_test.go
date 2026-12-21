@@ -10,6 +10,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/session"
+	"github.com/charmbracelet/crush/internal/ui/chat"
 	"github.com/stretchr/testify/require"
 )
 
@@ -110,7 +111,7 @@ func TestQueuedPrompt_ShowsOnSubmit(t *testing.T) {
 	}
 	require.Equal(t, []string{"next"}, ws.queued)
 	require.Equal(t, []string{"next"}, m.promptQueue.Items())
-	require.Equal(t, []string{"queued: next"}, transcript(m), "the transcript ends with it")
+	require.Equal(t, []string{chat.PendingAssistantID, "queued: next"}, transcript(m), "the transcript ends with it, under the turn timer")
 }
 
 func TestQueuedPrompt_RejectedSubmitLeavesPill(t *testing.T) {
@@ -123,7 +124,7 @@ func TestQueuedPrompt_RejectedSubmitLeavesPill(t *testing.T) {
 	_, next := m.Update(msg)
 	runCmds(m, next)
 	require.Zero(t, m.promptQueue.Shown(), "a rejected prompt leaves the queue once its fetch lands")
-	require.Empty(t, transcript(m))
+	require.Equal(t, []string{chat.PendingAssistantID}, transcript(m), "only the turn timer is left")
 }
 
 // TestQueuedPrompt_DequeuedBeforeSubmitSettles covers a fetch that sees the

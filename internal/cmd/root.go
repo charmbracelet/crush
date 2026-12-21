@@ -4,14 +4,13 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"database/sql"
 	_ "embed"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"log/slog"
-	"net"
-	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
@@ -74,9 +73,10 @@ func init() {
 	rootCmd.PersistentFlags().BoolP("debug", "d", false, "Debug")
 	rootCmd.PersistentFlags().StringVarP(&clientHost, "host", "H", server.DefaultHost(), "Connect to a specific crush server host (for advanced users)")
 	rootCmd.Flags().BoolP("help", "h", false, "Help")
-	rootCmd.PersistentFlags().CountP("yolo", "y", "Skip permission prompts: -y to stop being asked and block dangerous commands, -yy to allow them too")
+	rootCmd.PersistentFlags().CountP("yolo", "y", "Skip permission prompts: -y to stop being asked and block dangerous commands, -yy or --sysadmin to allow them too")
+	rootCmd.PersistentFlags().Bool("sysadmin", false, "Skip permission prompts and allow dangerous commands, same as -yy")
 	rootCmd.PersistentFlags().Bool("normal", false, "Ask before running commands that need permission, overriding a yolo or sysadmin default_mode")
-	rootCmd.MarkFlagsMutuallyExclusive("yolo", "normal")
+	rootCmd.MarkFlagsMutuallyExclusive("yolo", "sysadmin", "normal")
 	rootCmd.PersistentFlags().Bool("clean", false, "Start without reading any config, plugins, skills, context files, custom commands, or saved sessions")
 	rootCmd.PersistentFlags().StringSlice("channels", nil, "MCP servers to enable as channels (repeatable), e.g. --channels server:webhook")
 	_ = rootCmd.PersistentFlags().MarkHidden("channels")
@@ -136,6 +136,7 @@ crush -y
 
 # Run in sysadmin mode (skip prompts and allow dangerous commands too)
 crush -yy
+crush --sysadmin
 
 # Ask for permission again, even when default_mode is yolo or sysadmin
 crush --normal
@@ -260,10 +261,10 @@ func takeResumeToken() string {
 // resumeCommand returns the command a terminal runs to bring Crush back after
 // it restarts, without the session, which the UI adds. It keeps the flags
 // that say where sessions live, so the session is found again, and the
-// prompt overrides, so the agent behaves the same. It drops --yolo and
-// --channels on purpose: a terminal resumes without asking the user, so a
-// resumed Crush must not skip permission prompts or act on outside events
-// unless the user opts in again.
+// prompt overrides, so the agent behaves the same. It drops --yolo,
+// --sysadmin, and --channels on purpose: a terminal resumes without asking
+// the user, so a resumed Crush must not skip permission prompts or act on
+// outside events unless the user opts in again.
 func resumeCommand(cmd *cobra.Command) []string {
 	exe := os.Args[0]
 	if !filepath.IsAbs(exe) && filepath.Base(exe) != exe {
@@ -343,9 +344,7 @@ func Execute() {
 	)
 	code := signalExitCode(ctx)
 	stop()
-	if cleanDir != "" {
-		_ = os.RemoveAll(cleanDir)
-	}
+	removeCleanDir()
 	switch {
 	case code != 0:
 		// A signal is not a failure worth printing; exit like a shell would.
@@ -398,7 +397,7 @@ func clientServerMode(cmd *cobra.Command) (bool, *config.ConfigStore, error) {
 		if !useClientServer(cmd) {
 			return false, nil, nil
 		}
-		cwd, err := ResolveCwd(cmd)
+		cwd, err := resolveClientCwd(cmd)
 		if err != nil {
 			return false, nil, err
 		}
@@ -484,12 +483,14 @@ const sysadminModeWarning = "Warning: sysadmin mode is active. Every command is 
 // for, or "" when it leaves the choice to options.default_mode. `crush run`
 // never takes yolo or sysadmin from default_mode, just as it never starts in
 // plan mode: default_mode only shapes interactive sessions, so a headless run
-// skips prompts and the dangerous command block list only when -y says so.
+// skips prompts and the dangerous command block list only when -y, -yy, or
+// --sysadmin says so.
 func requestedPermissionMode(cmd *cobra.Command) proto.WorkspacePermissionMode {
 	yoloCount, _ := cmd.Flags().GetCount("yolo")
+	sysadmin, _ := cmd.Flags().GetBool("sysadmin")
 	normal, _ := cmd.Flags().GetBool("normal")
 	switch {
-	case yoloCount > 1:
+	case sysadmin || yoloCount > 1:
 		return proto.WorkspacePermissionModeSysadmin
 	case yoloCount == 1:
 		return proto.WorkspacePermissionModeYolo
@@ -516,6 +517,7 @@ func setupLocalWorkspace(cmd *cobra.Command, store *config.ConfigStore) (workspa
 			return nil, nil, err
 		}
 	}
+	store.ExportEnvToProcess() // this process hosts only this workspace
 	cwd := store.WorkingDir()
 
 	cfg := store.Config()
@@ -524,7 +526,7 @@ func setupLocalWorkspace(cmd *cobra.Command, store *config.ConfigStore) (workspa
 		o.Prompts = prompts
 		o.PermissionMode = cfg.Options.DefaultPermissionMode()
 		if mode := requestedPermissionMode(cmd); mode != "" {
-			o.PermissionMode = proto.ProtoModeToPermission(mode)
+			o.PermissionMode, _ = proto.ProtoModeToPermission(mode)
 		}
 	})
 	if store.Overrides().PermissionMode == permission.PermissionModeSysadmin {
@@ -558,9 +560,10 @@ func setupLocalWorkspace(cmd *cobra.Command, store *config.ConfigStore) (workspa
 	// workspace per process, so WithGlobalMirror keeps the package
 	// globals (which the TUI reads via skills.GetLatestStates) in sync
 	// with the manager.
-	skillsMgr := skills.NewManagerFromConfig(localSkillsDiscoveryConfig(store), config.ProjectBoundary(store.WorkingDir()), skills.WithGlobalMirror())
+	skillsMgr := skills.NewManagerFromConfig(localSkillsDiscoveryConfig(ctx, store, conn), config.ProjectBoundary(store.WorkingDir()), skills.WithGlobalMirror())
 
 	appInstance := app.New(ctx, conn, store, skillsMgr)
+	appInstance.StartMCP(ctx)
 
 	if shouldEnableMetrics(cfg) {
 		event.Init()
@@ -572,8 +575,11 @@ func setupLocalWorkspace(cmd *cobra.Command, store *config.ConfigStore) (workspa
 }
 
 // localSkillsDiscoveryConfig adapts a *config.ConfigStore to the inputs
-// skills.DiscoverFromConfig expects.
-func localSkillsDiscoveryConfig(store *config.ConfigStore) skills.DiscoveryConfig {
+// skills.DiscoverFromConfig expects, including the repository-scoped
+// skill toggle overrides read from the database. Read failures fail
+// open: the overrides are ignored and discovery proceeds on the config
+// alone.
+func localSkillsDiscoveryConfig(ctx context.Context, store *config.ConfigStore, conn *sql.DB) skills.DiscoveryConfig {
 	opts := store.Config().Options
 	var paths, disabled []string
 	if opts != nil {
@@ -584,12 +590,26 @@ func localSkillsDiscoveryConfig(store *config.ConfigStore) skills.DiscoveryConfi
 	if r := store.Resolver(); r != nil {
 		resolver = r.ResolveValue
 	}
+	repoDisabled, repoEnabled := skillOverrides(ctx, conn)
 	return skills.DiscoveryConfig{
 		SkillsPaths:    paths,
 		DisabledSkills: disabled,
+		RepoDisabled:   repoDisabled,
+		RepoEnabled:    repoEnabled,
 		WorkingDir:     store.WorkingDir(),
 		Resolver:       resolver,
 	}
+}
+
+// skillOverrides reads the repository-scoped skill toggle overrides;
+// read failures are logged and yield no overrides.
+func skillOverrides(ctx context.Context, conn *sql.DB) (repoDisabled, repoEnabled []string) {
+	repoDisabled, repoEnabled, err := session.ListSkillOverrides(ctx, conn)
+	if err != nil {
+		slog.Warn("Failed to read repository-scoped skill overrides; ignoring overrides", "error", err)
+		return nil, nil
+	}
+	return repoDisabled, repoEnabled
 }
 
 // setupClientServerWorkspace connects to a server process and wraps the
@@ -646,7 +666,7 @@ func connectToServer(cmd *cobra.Command) (*client.Client, *proto.Workspace, func
 	channels, _ := cmd.Flags().GetStringSlice("channels")
 	dataDir, _ := cmd.Flags().GetString("data-dir")
 
-	cwd, err := ResolveCwd(cmd)
+	cwd, err := resolveClientCwd(cmd)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -654,6 +674,10 @@ func connectToServer(cmd *cobra.Command) (*client.Client, *proto.Workspace, func
 	c, err := client.NewClient(cwd, hostURL.Scheme, hostURL.Host)
 	if err != nil {
 		return nil, nil, nil, err
+	}
+
+	if server.IsTCP(hostURL) {
+		fmt.Fprintf(os.Stderr, "Warning: the server at %s cannot be verified over TCP, and it will be sent your environment.\n", hostURL.Host)
 	}
 
 	// When the command line names no mode it is left unset, so the server
@@ -853,35 +877,27 @@ func ensureServer(cmd *cobra.Command, hostURL *url.URL) error {
 			// we detect it with a short DialTimeout and remove the
 			// orphaned file so the normal spawn path can run.
 			if hostURL.Scheme == "unix" {
-				conn, dialErr := net.DialTimeout( //nolint:noctx
-					hostURL.Scheme, hostURL.Host, 200*time.Millisecond,
-				)
-				if dialErr == nil {
-					conn.Close()
-				} else if server.IsStaleSocketErr(dialErr) {
-					slog.Warn("Stale socket detected, removing",
-						"path", hostURL.Host, "error", dialErr)
-					if err := os.Remove(hostURL.Host); err != nil && !errors.Is(err, fs.ErrNotExist) {
-						return fmt.Errorf("failed to remove stale server socket %q: %v", hostURL.Host, err)
-					}
+				removed, err := server.RemoveStaleSocket(cmd.Context(), hostURL.Host)
+				if err != nil {
+					return err
+				}
+				if removed {
 					needsStart = true
 					break
 				}
 			}
 			restarted, err := restartIfStale(cmd, hostURL)
 			if err != nil {
+				if wedged := checkWedged(cmd.Context(), hostURL, err); wedged != nil {
+					return wedged
+				}
 				slog.Warn("Failed to check server version", "error", err)
 			}
 			needsStart = restarted || err != nil
 		case errors.Is(statErr, fs.ErrNotExist):
 			needsStart = true
 		default:
-			slog.Warn("Unexpected error stat'ing server socket, attempting cleanup",
-				"path", hostURL.Host, "error", statErr)
-			if err := os.Remove(hostURL.Host); err != nil && !errors.Is(err, fs.ErrNotExist) {
-				return fmt.Errorf("failed to remove stale server socket %q: %v", hostURL.Host, err)
-			}
-			needsStart = true
+			return fmt.Errorf("failed to stat server socket %q: %w", hostURL.Host, statErr)
 		}
 
 		if needsStart {
@@ -960,16 +976,6 @@ func spawnAndWaitReady(cmd *cobra.Command, hostURL *url.URL) error {
 		return err
 	}
 	return waitForServerReady(cmd.Context(), hostURL, child)
-}
-
-// quickHealthProbe issues a single readiness request with the caller's
-// context and returns nil iff the server is responsive right now.
-func quickHealthProbe(ctx context.Context, hostURL *url.URL) error {
-	httpClient, reqURL, err := readinessHTTPClient(hostURL)
-	if err != nil {
-		return err
-	}
-	return probeHealth(ctx, httpClient, reqURL, hostURL)
 }
 
 // perHostServerDir returns (and creates) the cache directory used for
@@ -1089,77 +1095,6 @@ func waitForServerReady(ctx context.Context, hostURL *url.URL, child *spawnedSer
 	}
 }
 
-// serverRunning reports whether a server is already answering on the
-// configured host, without spawning one.
-func serverRunning(ctx context.Context) bool {
-	hostURL, err := server.ParseHostURL(clientHost)
-	if err != nil {
-		return false
-	}
-	httpClient, reqURL, err := readinessHTTPClient(hostURL)
-	if err != nil {
-		return false
-	}
-	ctx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
-	defer cancel()
-	return probeHealth(ctx, httpClient, reqURL, hostURL) == nil
-}
-
-// readinessHTTPClient builds an *http.Client whose transport dials the
-// server using the same scheme-aware logic as *client.Client (unix
-// socket, named pipe, or tcp).
-func readinessHTTPClient(hostURL *url.URL) (*http.Client, string, error) {
-	c, err := client.NewClient("", hostURL.Scheme, hostURL.Host)
-	if err != nil {
-		return nil, "", err
-	}
-
-	tr := http.DefaultTransport.(*http.Transport).Clone()
-	tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-		return c.Dial(ctx, network, addr)
-	}
-	if hostURL.Scheme == "unix" || hostURL.Scheme == "npipe" {
-		tr.DisableCompression = true
-	}
-
-	httpClient := &http.Client{Transport: tr}
-
-	// For unix sockets / named pipes we still need a syntactically valid
-	// HTTP URL; the actual address is resolved by the dialer.
-	host := hostURL.Host
-	if hostURL.Scheme == "unix" || hostURL.Scheme == "npipe" {
-		host = client.DummyHost
-	}
-	reqURL := (&url.URL{Scheme: "http", Host: host, Path: "/v1/health"}).String()
-	return httpClient, reqURL, nil
-}
-
-// probeHealth issues a single GET to the readiness endpoint and treats
-// any 2xx response as success. A server that is shutting down answers
-// 503, reported as an error wrapping [client.ErrServerShuttingDown].
-func probeHealth(ctx context.Context, h *http.Client, reqURL string, hostURL *url.URL) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
-	if err != nil {
-		return err
-	}
-	if hostURL.Scheme == "unix" || hostURL.Scheme == "npipe" {
-		req.Host = client.DummyHost
-	}
-	rsp, err := h.Do(req)
-	if err != nil {
-		return err
-	}
-	defer rsp.Body.Close()
-	_, _ = io.Copy(io.Discard, rsp.Body)
-	if rsp.StatusCode == http.StatusServiceUnavailable {
-		return fmt.Errorf("%w: %s", client.ErrServerShuttingDown, rsp.Status)
-	}
-	if rsp.StatusCode < 200 || rsp.StatusCode >= 300 {
-		return fmt.Errorf("server health check failed: %s", rsp.Status)
-	}
-	return nil
-}
-
 // versionCheckTimeout bounds the requests restartIfStale sends to a running
 // server. Connecting to a stopped or wedged server still succeeds, because
 // the kernel accepts on its behalf, so without a deadline the client would
@@ -1251,11 +1186,12 @@ func shutdownLegacyStaleServer(ctx context.Context, c *client.Client, versionFie
 	return true
 }
 
-// awaitSocketGone gives a server that has committed to exiting a moment to
-// release its socket, then force-removes a socket file that is left over:
-// the old process has latched its decision and will not serve requests
-// again. A named pipe is never removed; it goes away with the old server.
+// awaitSocketGone waits for an exiting server to release its address and
+// removes a leftover unix socket; a named pipe goes away with the server.
 func awaitSocketGone(ctx context.Context, hostURL *url.URL) error {
+	if hostURL.Scheme == "unix" {
+		return server.AwaitSocketGone(ctx, hostURL.Host)
+	}
 	for range 20 {
 		if err := statServerEndpoint(ctx, hostURL); errors.Is(err, fs.ErrNotExist) {
 			return nil
@@ -1265,54 +1201,6 @@ func awaitSocketGone(ctx context.Context, hostURL *url.URL) error {
 			return ctx.Err()
 		case <-time.After(100 * time.Millisecond):
 		}
-	}
-	if hostURL.Scheme != "npipe" {
-		_ = os.Remove(hostURL.Host)
-	}
-	return nil
-}
-
-// pipeProbeTimeout bounds the dial that decides whether a named pipe
-// exists. The dial retries while every instance is busy, and a serving
-// server offers a new instance right after each accept, so it only runs
-// out once the server has stopped accepting, e.g. while it drains its last
-// connections on the way out.
-const pipeProbeTimeout = 200 * time.Millisecond
-
-// probePipe connects to the named pipe at addr and hangs up again, giving
-// up after pipeProbeTimeout. It is a variable so tests can simulate the
-// states of a pipe on any platform.
-var probePipe = func(ctx context.Context, addr string) error {
-	ctx, cancel := context.WithTimeout(ctx, pipeProbeTimeout)
-	defer cancel()
-	c, err := client.NewClient("", "npipe", addr)
-	if err != nil {
-		return err
-	}
-	conn, err := c.Dial(ctx, "npipe", addr)
-	if err != nil {
-		return err
-	}
-	conn.Close()
-	return nil
-}
-
-// statServerEndpoint reports whether the server's endpoint exists the way
-// os.Stat does: nil if it does, an error matching fs.ErrNotExist if it does
-// not, and any other error if that cannot be told.
-//
-// A named pipe is not a file. Stat'ing or removing one opens it as a
-// client, which fails with ERROR_PIPE_BUSY whenever no instance is
-// listening, e.g. between two accepts or while an exiting server drains
-// its connections. So a pipe is dialed instead, and anything but "not
-// found" means a server still holds the name.
-func statServerEndpoint(ctx context.Context, hostURL *url.URL) error {
-	if hostURL.Scheme != "npipe" {
-		_, err := os.Stat(hostURL.Host)
-		return err
-	}
-	if err := probePipe(ctx, hostURL.Host); errors.Is(err, fs.ErrNotExist) {
-		return err
 	}
 	return nil
 }
@@ -1456,7 +1344,10 @@ func shouldEnableMetrics(cfg *config.Config) bool {
 	return true
 }
 
-func MaybePrependStdin(prompt string) (string, error) {
+// MaybePrependStdin prepends piped or redirected stdin to prompt. Reading
+// stops when ctx is done, so a signal still ends a run whose stdin is a pipe
+// that never closes.
+func MaybePrependStdin(ctx context.Context, prompt string) (string, error) {
 	if term.IsTerminal(os.Stdin.Fd()) {
 		return prompt, nil
 	}
@@ -1468,11 +1359,38 @@ func MaybePrependStdin(prompt string) (string, error) {
 	if fi.Mode()&os.ModeNamedPipe == 0 && !fi.Mode().IsRegular() {
 		return prompt, nil
 	}
-	bts, err := io.ReadAll(os.Stdin)
+	bts, err := readAllContext(ctx, os.Stdin)
 	if err != nil {
 		return prompt, err
 	}
 	return string(bts) + "\n\n" + prompt, nil
+}
+
+// readAllContext is io.ReadAll that gives up when ctx is done. A blocked Read
+// on a pipe cannot be interrupted, so it is left behind in its goroutine;
+// callers are expected to exit soon after.
+func readAllContext(ctx context.Context, r io.Reader) ([]byte, error) {
+	type result struct {
+		bts []byte
+		err error
+	}
+	ch := make(chan result, 1)
+	go func() {
+		bts, err := io.ReadAll(r)
+		ch <- result{bts, err}
+	}()
+	hint := time.NewTimer(3 * time.Second)
+	defer hint.Stop()
+	for {
+		select {
+		case res := <-ch:
+			return res.bts, res.err
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-hint.C:
+			fmt.Fprintln(os.Stderr, "Waiting for stdin to close. Use < /dev/null to run without stdin.")
+		}
+	}
 }
 
 // resolveWorkspaceSessionID resolves a session ID that may be a full
@@ -1558,6 +1476,30 @@ func resolveFlagPaths(cmd *cobra.Command) error {
 		return f.Replace(values)
 	}
 	return nil
+}
+
+// resolveClientCwd resolves --cwd for client/server mode. With the local
+// unix or npipe server it behaves like [ResolveCwd]: the directory must
+// exist and the client changes into it, since the TUI reads files relative
+// to its own working directory. A remote --host owns the path, so it is only
+// made absolute against the client's directory and never checked or entered.
+func resolveClientCwd(cmd *cobra.Command) (string, error) {
+	host, _ := cmd.Flags().GetString("host")
+	if hostURL, err := server.ParseHostURL(host); err == nil && (hostURL.Scheme == "unix" || hostURL.Scheme == "npipe") {
+		return ResolveCwd(cmd)
+	}
+	cwd, _ := cmd.Flags().GetString("cwd")
+	if cwd == "" {
+		var err error
+		if cwd, err = os.Getwd(); err != nil {
+			return "", fmt.Errorf("failed to get current working directory: %v", err)
+		}
+	}
+	abs, err := filepath.Abs(cwd)
+	if err != nil {
+		return "", fmt.Errorf("failed to resolve working directory: %v", err)
+	}
+	return abs, nil
 }
 
 func createDotCrushDir(dir string) error {

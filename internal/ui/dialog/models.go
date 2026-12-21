@@ -546,7 +546,7 @@ func (m *Models) setProviderItems() error {
 
 	// A stale catalog must not keep this dialog from opening: it is the
 	// only way for the user to choose a model.
-	knownProviders, err := config.Providers(cfg)
+	knownProviders, err := m.com.Workspace.KnownProviders()
 	if err != nil {
 		if len(knownProviders) == 0 {
 			return fmt.Errorf("failed to get providers: %w", err)

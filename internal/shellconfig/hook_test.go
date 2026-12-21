@@ -45,7 +45,7 @@ func TestHookAddRequiresCommand(t *testing.T) {
 	t.Parallel()
 
 	path := t.TempDir() + "/crushrc"
-	_, err := LoadShellConfig(t.Context(), path, []byte(`hook add PreToolUse --name x`))
+	_, err := LoadShellConfig(t.Context(), path, []byte(`hook add PreToolUse --name x`), nil)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "--command is required")
 }

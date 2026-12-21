@@ -251,14 +251,27 @@ func (m *UI) hasAttachments() bool {
 	return m.attachments != nil && len(m.attachments.List()) > 0
 }
 
-// changeAttachments runs change and relays out if it moved the pills gap or
-// the attachment previews.
+// syncAttachmentsFocus hides the prompt cursor while the keyboard is on
+// the attachment chips and brings it back when it leaves them. wasFocused
+// is whether the chips had the keyboard before the change.
+func (m *UI) syncAttachmentsFocus(wasFocused bool) tea.Cmd {
+	switch focused := m.attachments.Focused(); {
+	case focused == wasFocused:
+		return nil
+	case focused:
+		m.prompt.Blur()
+		return nil
+	case m.focus == uiFocusEditor:
+		return m.prompt.Focus()
+	}
+	return nil
+}
+
+// changeAttachments runs change and relays out if it moved the pills gap.
 func (m *UI) changeAttachments(change func() bool) bool {
 	hadGap := m.pillsAttachmentGap()
-	hadPreviews := m.attachmentPreviewHeight()
 	changed := change()
-	m.pruneAttachmentPreviews()
-	if m.pillsAttachmentGap() != hadGap || m.attachmentPreviewHeight() != hadPreviews {
+	if m.pillsAttachmentGap() != hadGap {
 		m.updateLayoutAndSize()
 		m.invalidateFrames()
 	}

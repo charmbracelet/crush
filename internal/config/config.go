@@ -210,6 +210,9 @@ func (c *ProviderConfig) ToProvider() catwalk.Provider {
 }
 
 func (c *ProviderConfig) SetupGitHubCopilot() {
+	if c.ExtraHeaders == nil {
+		c.ExtraHeaders = make(map[string]string)
+	}
 	maps.Copy(c.ExtraHeaders, copilot.Headers())
 }
 
@@ -228,6 +231,19 @@ func (c *ProviderConfig) HasAPIKey(resolver VariableResolver) bool {
 // declared in its config rather than a static API key.
 func (c *ProviderConfig) UsesOAuth() bool {
 	return c != nil && c.Auth.IsOAuth()
+}
+
+// redacted returns a copy of c with its credentials replaced; Auth is kept because clients run the sign-in flow themselves.
+func (c ProviderConfig) redacted() ProviderConfig {
+	c.APIKey = oauth.RedactSecret(c.APIKey)
+	c.OAuthToken = c.OAuthToken.Redacted()
+	c.ExtraHeaders = redactMap(c.ExtraHeaders)
+	if c.Catalog != nil {
+		catalog := *c.Catalog
+		catalog.Headers = redactMap(catalog.Headers)
+		c.Catalog = &catalog
+	}
+	return c
 }
 
 type MCPType string
@@ -351,6 +367,15 @@ func (m MCPConfig) isOrphanedToken() bool {
 	return m.Type == "" && m.Command == "" && m.URL == "" && m.OAuthToken != nil
 }
 
+// redacted returns a copy of m with its secrets replaced.
+func (m MCPConfig) redacted() MCPConfig {
+	m.Env = redactMap(m.Env)
+	m.Headers = redactMap(m.Headers)
+	m.OAuthClientSecret = oauth.RedactSecret(m.OAuthClientSecret)
+	m.OAuthToken = m.OAuthToken.Redacted()
+	return m
+}
+
 type LSPConfig struct {
 	Disabled    bool              `json:"disabled,omitempty" jsonschema:"description=Whether this LSP server is disabled,default=false"`
 	Command     string            `json:"command,omitempty" jsonschema:"description=Command to execute for the LSP server,example=gopls"`
@@ -361,6 +386,12 @@ type LSPConfig struct {
 	InitOptions map[string]any    `json:"init_options,omitempty" jsonschema:"description=Initialization options passed to the LSP server during initialize request"`
 	Options     map[string]any    `json:"options,omitempty" jsonschema:"description=LSP server-specific settings passed during initialization"`
 	Timeout     int               `json:"timeout,omitempty" jsonschema:"description=Timeout in seconds for LSP server initialization,default=30,example=60,example=120"`
+}
+
+// redacted returns a copy of l with its environment values replaced.
+func (l LSPConfig) redacted() LSPConfig {
+	l.Env = redactMap(l.Env)
+	return l
 }
 
 // CompactionOptions controls how a long session is compressed to fit its
@@ -398,8 +429,8 @@ type TUIOptions struct {
 	ExitBanner  ExitBanner      `json:"exit_banner,omitempty" jsonschema:"description=Exit banner style after quitting Crush,enum=default,enum=compact,enum=none,default=default"`
 	EditorMode  string          `json:"editor_mode,omitempty" jsonschema:"description=Editing mode of the prompt editor: emacs types as you go\\, vim is modal like vim\\, helix is modal like Helix (select first\\, then act).,enum=emacs,enum=vim,enum=helix,default=emacs"`
 	Verbosity   Verbosity       `json:"verbosity,omitempty" jsonschema:"description=How much of each turn the chat shows: max shows everything\\, medium folds thinking and read-only tools into an expandable summary\\, low also folds commands and file edits\\, leaving your prompts and what the agent writes,enum=low,enum=medium,enum=max,default=max"`
-	Images      *bool           `json:"images,omitempty" jsonschema:"description=Show pictures in the TUI: images the agent views and previews of images attached to the prompt. Terminals without graphics support get colored half blocks,default=true"`
 	Timestamps  TimestampFormat `json:"timestamps,omitempty" jsonschema:"description=Completion timestamp format. Off hides the timestamp.,enum=12h,enum=24h,enum=off,default=24h"`
+	Images      *bool           `json:"images,omitempty" jsonschema:"description=Show pictures the agent views in the TUI. Terminals without graphics support get colored half blocks,default=true"`
 }
 
 // IsTransparent reports whether the TUI draws a transparent background. The
@@ -598,8 +629,9 @@ type Options struct {
 	DisableMetrics            bool         `json:"disable_metrics,omitempty" jsonschema:"description=Disable sending metrics,default=false"`
 	InitializeAs              string       `json:"initialize_as,omitempty" jsonschema:"description=Name of the context file to create/update during project initialization,default=AGENTS.md,example=AGENTS.md,example=CRUSH.md,example=CLAUDE.md,example=docs/LLMs.md"`
 	AutoLSP                   *bool        `json:"auto_lsp,omitempty" jsonschema:"description=Automatically setup LSPs based on root markers,default=true"`
+	RedactSecrets             *bool        `json:"redact_secrets,omitempty" jsonschema:"description=Hide API keys\\, tokens\\, passwords\\, and private keys found in tool output\\, shell commands\\, and attachments before they reach the model,default=true"`
 	Progress                  *bool        `json:"progress,omitempty" jsonschema:"description=Show indeterminate progress updates during long operations,default=true"`
-	Notifications             string       `json:"notifications,omitempty" jsonschema:"description=Notification style to use. Options: auto (default)\\, native\\, osc\\, bell\\, disabled. Auto selects based on environment: native for local sessions\\, osc for SSH (with automatic OSC 99/777 detection).,enum=auto,enum=native,enum=osc,enum=bell,enum=disabled,default=auto"`
+	Notifications             string       `json:"notifications,omitempty" jsonschema:"description=Notification style to use. Options: auto (default)\\, native\\, osc\\, bell\\, disabled. Auto selects based on environment: native for local sessions\\, osc for SSH (with automatic OSC 99/777/9 detection).,enum=auto,enum=native,enum=osc,enum=bell,enum=disabled,default=auto"`
 	DisabledSkills            []string     `json:"disabled_skills,omitempty" jsonschema:"description=List of skill names to disable and hide from the agent,example=crush-config"`
 	RequestTimeout            *int         `json:"request_timeout,omitempty" jsonschema:"description=Timeout in seconds for each LLM API request. Streaming responses are aborted only after this much inactivity between tokens\\, so slow but active streams are never killed; the wait for the first token gets at least five minutes for prompt prefill. 0 disables it\\, negative values are invalid.,default=60,example=120,example=300,example=0"`
 	MaxBackgroundJobs         *int         `json:"max_background_jobs,omitempty" jsonschema:"description=How many background shell jobs may run at once in each session. Jobs that have finished never count against it. Across all sessions at most 500 run at once\\, or this many if it is higher. 0 or negative restores the default.,default=50,example=10,example=200"`
@@ -615,7 +647,7 @@ type Options struct {
 	CacheWarming         bool                 `json:"cache_warming,omitempty" jsonschema:"description=Keep the provider prompt cache warm while a tool runs for a long time by sending small background requests,default=false"`
 	CacheWarmingInterval *int                 `json:"cache_warming_interval,omitempty" jsonschema:"description=Seconds a tool must run before each cache warming request. Keep it below the provider's cache lifetime.,default=240,example=240,example=3000"`
 	SavePlans            *bool                `json:"save_plans,omitempty" jsonschema:"description=Save each finished plan from the plan agent as a Markdown file in .crush/plans,default=true"`
-	DefaultMode          DefaultMode          `json:"default_mode,omitempty" jsonschema:"description=Mode Crush starts in. auto has a safety classifier decide each command the cheaper rules leave open\\, asking a human only when unsure; yolo and sysadmin skip permission prompts (sysadmin also allows dangerous commands)\\, plan starts the planning agent. The -y and -yy flags and --normal take precedence over yolo and sysadmin. crush run ignores this setting.,enum=normal,enum=auto,enum=yolo,enum=sysadmin,enum=plan,default=normal"`
+	DefaultMode          DefaultMode          `json:"default_mode,omitempty" jsonschema:"description=Mode Crush starts in. auto has a safety classifier decide each command the cheaper rules leave open\\, asking a human only when unsure; yolo and sysadmin skip permission prompts (sysadmin also allows dangerous commands)\\, plan starts the planning agent. The -y and -yy flags\\, --sysadmin\\, and --normal take precedence over yolo and sysadmin. crush run ignores this setting.,enum=normal,enum=auto,enum=yolo,enum=sysadmin,enum=plan,default=normal"`
 }
 
 // DefaultMode is the mode Crush starts in.
@@ -674,6 +706,12 @@ const DefaultCoreutils = CoreutilsTurtle
 
 // GetCoreutils returns the configured coreutils mode, or DefaultCoreutils
 // when it is not set. Callers pass the result to the shell surfaces.
+// SecretsRedacted reports whether secrets are hidden from the model, which
+// they are unless redact_secrets is set to false.
+func (o *Options) SecretsRedacted() bool {
+	return o == nil || o.RedactSecrets == nil || *o.RedactSecrets
+}
+
 func (o *Options) GetCoreutils() CoreutilsMode {
 	if o == nil || o.Coreutils == "" {
 		return DefaultCoreutils
@@ -1117,6 +1155,12 @@ type CustomToolConfig struct {
 	Actions map[string]CustomToolAction `json:"actions,omitempty" jsonschema:"description=Named operations of the tool, chosen with the action parameter"`
 	// Source is the script that declared the command, recorded at load.
 	Source string `json:"source,omitempty" jsonschema:"-"`
+}
+
+// redacted returns a copy of t with its environment values replaced.
+func (t CustomToolConfig) redacted() CustomToolConfig {
+	t.Env = redactMap(t.Env)
+	return t
 }
 
 // CustomToolAction is one operation of a custom tool with actions.
@@ -1670,18 +1714,20 @@ func (c *ProviderConfig) TestConnection(resolver VariableResolver) error {
 		testURL    = ""
 		headers    = make(map[string]string)
 		apiKey, _  = resolver.ResolveValue(c.APIKey)
+		baseURL, _ = resolver.ResolveValue(c.BaseURL)
+		// Only rejections count as failures, for providers whose test
+		// endpoint may not exist for a valid key.
+		authOnly = providerID == catwalk.InferenceProviderZAI
+		// Probe chat completions with an empty body when the models endpoint
+		// answers 200, because some providers serve it without checking the
+		// key. They reject a bad key with 401 before looking at the body.
+		probeCompletions = false
 	)
+	baseURL = strings.TrimRight(baseURL, "/")
 
 	switch providerID {
 	case catwalk.InferenceProviderMiniMax, catwalk.InferenceProviderMiniMaxChina:
 		// NOTE: MiniMax has no good endpoint we can use to validate the API key.
-		return nil
-	case catwalk.InferenceProviderAlibabaSingapore:
-		// NOTE: Alibaba has no good endpoint we can use to validate the API key.
-		// Let's at least check the pattern.
-		if !strings.HasPrefix(apiKey, "sk-") {
-			return fmt.Errorf("invalid API key format for provider %s", c.ID)
-		}
 		return nil
 	case catwalk.InferenceProviderBedrock, catwalk.InferenceProviderBedrockEurope:
 		// NOTE: Bedrock has a `/foundation-models` endpoint that we could in
@@ -1691,16 +1737,15 @@ func (c *ProviderConfig) TestConnection(resolver VariableResolver) error {
 			return nil
 		}
 		return errors.New("not a valid bedrock api key")
-	case catwalk.InferenceProviderVercel:
-		// NOTE: Vercel does not validate API keys on the `/models` endpoint.
-		if strings.HasPrefix(apiKey, "vck_") { // Vercel API keys
-			return nil
-		}
-		return errors.New("not a valid vercel api key")
 	case catwalk.InferenceProviderGemini:
-		baseURL, _ := resolver.ResolveValue(c.BaseURL)
 		baseURL = cmp.Or(baseURL, "https://generativelanguage.googleapis.com")
 		testURL = baseURL + "/v1beta/models?key=" + url.QueryEscape(apiKey)
+	case catwalk.InferenceProviderAzure:
+		// The endpoint may be the bare resource URL, where /models does not
+		// exist, but Azure still rejects a bad key there.
+		testURL = baseURL + "/models"
+		headers["api-key"] = apiKey
+		authOnly = true
 	}
 
 	if testURL == "" {
@@ -1708,61 +1753,68 @@ func (c *ProviderConfig) TestConnection(resolver VariableResolver) error {
 		// describes the API format the provider speaks.
 		switch c.Type {
 		case catwalk.TypeMessages:
-			baseURL, _ := resolver.ResolveValue(c.BaseURL)
 			baseURL = cmp.Or(baseURL, "https://api.anthropic.com")
-
 			testURL = baseURL + "/v1/models"
-
 			headers["x-api-key"] = apiKey
 			headers["anthropic-version"] = "2023-06-01"
 		default:
 			// Completions, responses, and custom provider types all expose
 			// an OpenAI-style /models endpoint.
-			baseURL, _ := resolver.ResolveValue(c.BaseURL)
 			baseURL = cmp.Or(baseURL, "https://api.openai.com/v1")
-
 			if providerID == catwalk.InferenceProviderOpenRouter {
 				testURL = baseURL + "/credits"
 			} else {
 				testURL = baseURL + "/models"
+				probeCompletions = true
 			}
-
 			headers["Authorization"] = "Bearer " + apiKey
 		}
 	}
 
+	status, err := c.testRequest(http.MethodGet, testURL, headers, "")
+	if err != nil {
+		return err
+	}
+	if status == http.StatusOK && probeCompletions {
+		headers["Content-Type"] = "application/json"
+		status, err = c.testRequest(http.MethodPost, baseURL+"/chat/completions", headers, "{}")
+		if err != nil {
+			return err
+		}
+		authOnly = true
+	}
+
+	rejected := status == http.StatusUnauthorized || status == http.StatusForbidden
+	if rejected || (!authOnly && status != http.StatusOK) {
+		return fmt.Errorf("failed to connect to provider %s: %s", c.ID, http.StatusText(status))
+	}
+	return nil
+}
+
+// testConnectionClient has its own transport, so nothing else that closes the shared default transport's idle connections can break a check mid-request.
+var testConnectionClient = &http.Client{Transport: http.DefaultTransport.(*http.Transport).Clone()}
+
+func (c *ProviderConfig) testRequest(method, testURL string, headers map[string]string, body string) (int, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	client := &http.Client{}
-	req, err := http.NewRequestWithContext(ctx, "GET", testURL, nil)
+	req, err := http.NewRequestWithContext(ctx, method, testURL, strings.NewReader(body))
 	if err != nil {
-		return fmt.Errorf("failed to create request for provider %s: %w", c.ID, err)
-	}
-	for k, v := range headers {
-		req.Header.Set(k, v)
+		return 0, fmt.Errorf("failed to create request for provider %s: %w", c.ID, err)
 	}
 	for k, v := range c.ExtraHeaders {
 		req.Header.Set(k, v)
 	}
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
 
-	resp, err := client.Do(req)
+	resp, err := testConnectionClient.Do(req)
 	if err != nil {
-		return fmt.Errorf("failed to create request for provider %s: %w", c.ID, err)
+		return 0, fmt.Errorf("failed to reach provider %s: %w", c.ID, err)
 	}
 	defer resp.Body.Close()
-
-	switch providerID {
-	case catwalk.InferenceProviderZAI:
-		if resp.StatusCode == http.StatusUnauthorized {
-			return fmt.Errorf("failed to connect to provider %s: %s", c.ID, resp.Status)
-		}
-	default:
-		if resp.StatusCode != http.StatusOK {
-			return fmt.Errorf("failed to connect to provider %s: %s", c.ID, resp.Status)
-		}
-	}
-	return nil
+	return resp.StatusCode, nil
 }
 
 // resolveEnvs expands every value in envs through the given resolver

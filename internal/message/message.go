@@ -17,7 +17,9 @@ import (
 // Streaming deltas that arrive within the window are coalesced into a
 // single SQL write and a single pubsub event. Terminal updates
 // (finish/error/cancel/tool-call structural changes) bypass the
-// debounce and flush synchronously.
+// debounce and flush synchronously. A delta that arrives a full window
+// after the last write, such as a message's first, is written at once, so
+// the first token on screen does not wait out the window.
 const defaultUpdateDebounce = 33 * time.Millisecond
 
 type CreateMessageParams struct {
@@ -111,6 +113,10 @@ type pendingState struct {
 	// ID; until then baseline is the zero value and must not be
 	// treated as a real prior state.
 	hasFlushed bool
+
+	// lastWriteAt is when the last write for this ID started, whether or
+	// not it succeeded, or zero before the first.
+	lastWriteAt time.Time
 }
 
 // deleteState is how far [Service.Delete] has got with a message.
@@ -178,6 +184,7 @@ type service struct {
 	*pubsub.Broker[Message]
 	q        db.Querier
 	debounce time.Duration
+	now      func() time.Time
 
 	mu      sync.Mutex
 	pending map[string]*pendingState
@@ -209,6 +216,7 @@ func NewService(q db.Querier, opts ...ServiceOption) Service {
 		Broker:   pubsub.NewCoalescingBroker(CoalesceKey),
 		q:        q,
 		debounce: defaultUpdateDebounce,
+		now:      time.Now,
 		pending:  make(map[string]*pendingState),
 	}
 	for _, opt := range opts {
@@ -406,10 +414,17 @@ func (s *service) Update(ctx context.Context, msg Message) error {
 	return nil
 }
 
-// scheduleFlush arms p's debounce timer. The caller holds s.mu and has
-// checked that p.timer is nil, or the old timer would leak.
+// flushDelay returns what is left of the debounce window when sinceLast
+// has passed since the last write.
+func (s *service) flushDelay(sinceLast time.Duration) time.Duration {
+	return min(s.debounce, max(0, s.debounce-sinceLast))
+}
+
+// scheduleFlush arms p's debounce timer to fire a window after the last
+// write, which is right away when that is long past. The caller holds s.mu
+// and has checked that p.timer is nil, or the old timer would leak.
 func (s *service) scheduleFlush(p *pendingState, id string) {
-	p.timer = time.AfterFunc(s.debounce, func() {
+	p.timer = time.AfterFunc(s.flushDelay(s.now().Sub(p.lastWriteAt)), func() {
 		// Detached from caller ctx so a cancelled stream context
 		// does not strand the buffered write.
 		_ = s.flushOne(context.Background(), id, false)
@@ -503,6 +518,7 @@ func (s *service) flushOne(ctx context.Context, id string, syncCaller bool) erro
 		}
 		isTerminal := shouldFlushNow(prev, &snap)
 		p.flushDone = make(chan struct{})
+		p.lastWriteAt = s.now()
 		p.dirty = false
 		s.mu.Unlock()
 

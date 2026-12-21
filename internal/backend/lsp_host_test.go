@@ -327,7 +327,7 @@ func TestLSPHost_ReachesTheLSPManager(t *testing.T) {
 	t.Parallel()
 	b, ws, a := newPromptsTestBackend(t)
 	SetWorkspaceShutdownFnForTest(ws, func() {})
-	a.LSPManager = lsp.NewManager(config.NewTestStoreIn(ws.Path, &config.Config{Options: &config.Options{}}))
+	a.LSPManager = lsp.NewManager(config.NewTestStoreAt(ws.Path, &config.Config{Options: &config.Options{}}))
 	older := attachedClient(t, b, ws)
 	newer := attachedClient(t, b, ws)
 

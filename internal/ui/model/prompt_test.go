@@ -6,6 +6,7 @@ import (
 	"unicode"
 
 	tea "charm.land/bubbletea/v2"
+	joyeditor "charm.land/superjoy/editor"
 	"github.com/stretchr/testify/require"
 )
 
@@ -46,7 +47,7 @@ func TestPromptEditorVimMode(t *testing.T) {
 
 	p := newPromptEditor()
 	p.SetMode("vim")
-	require.True(t, p.IsVimMode())
+	require.Equal(t, joyeditor.Vim, p.Keymap())
 	require.False(t, p.Inserting(), "normal mode does not insert")
 
 	pressKey(&p, 'i')
@@ -70,7 +71,7 @@ func TestPromptEditorHelixMode(t *testing.T) {
 
 	p := newPromptEditor()
 	p.SetMode("helix")
-	require.True(t, p.HelixEnabled())
+	require.Equal(t, joyeditor.Helix, p.Keymap())
 	require.False(t, p.Inserting(), "select mode does not insert")
 
 	pressKey(&p, 'i')

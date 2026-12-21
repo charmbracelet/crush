@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"bytes"
 	"context"
 	_ "embed"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 	md "github.com/JohannesKaufmann/html-to-markdown"
 	"github.com/PuerkitoBio/goquery"
 	"github.com/charmbracelet/crush/internal/permission"
+	"github.com/charmbracelet/crush/internal/redact"
 )
 
 const (
@@ -123,9 +125,14 @@ func NewFetchTool(permissions permission.Service, workingDir string, client *htt
 				)), nil
 			}
 
-			body, err := io.ReadAll(io.LimitReader(resp.Body, MaxFetchSize))
+			// Read past the limit so a secret straddling it is whole when
+			// secrets are hidden, and the cut below lands on hidden text.
+			body, err := io.ReadAll(io.LimitReader(resp.Body, MaxFetchSize+fetchSlack))
 			if err != nil {
 				return fantasy.NewTextErrorResponse("Failed to read response body: " + err.Error()), nil
+			}
+			if len(body) == MaxFetchSize+fetchSlack {
+				body = body[:tokenBoundary(body)]
 			}
 
 			content := string(body)
@@ -174,9 +181,11 @@ func NewFetchTool(permissions permission.Service, workingDir string, client *htt
 					content = "<html>\n<body>\n" + body + "\n</body>\n</html>"
 				}
 			}
-			// truncate content if it exceeds max read size
+			// Hide secrets before the cut can leave a piece of one too short
+			// to recognize. The capped tool wrapper adds the note.
+			content = redact.Hide(ctx, content)
 			if int64(len(content)) >= MaxFetchSize {
-				content = content[:MaxFetchSize]
+				content = content[:min(len(content), MaxFetchSize)]
 				content += fmt.Sprintf("\n\n[Content truncated to %d bytes]", MaxFetchSize)
 			}
 
@@ -206,4 +215,21 @@ func convertHTMLToMarkdown(html string) (string, error) {
 	}
 
 	return markdown, nil
+}
+
+// fetchSlack is how far past MaxFetchSize a fetch reads, so a secret that
+// straddles the limit is read whole.
+const fetchSlack = 4 << 10
+
+// tokenBoundary returns where to cut b so it ends on an ASCII byte that
+// cannot be part of a token, dropping any token the read cut through.
+func tokenBoundary(b []byte) int {
+	return bytes.LastIndexFunc(b, func(r rune) bool {
+		return r < utf8.RuneSelf && !tokenByte(r)
+	}) + 1
+}
+
+// tokenByte reports whether r can appear in a key or token.
+func tokenByte(r rune) bool {
+	return r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("_-+/=.~", r)
 }

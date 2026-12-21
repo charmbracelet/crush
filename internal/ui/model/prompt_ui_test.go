@@ -142,7 +142,7 @@ func TestPromptKeyHintsDrawnAtFarRight(t *testing.T) {
 	left := ansi.StringWidth(border[:strings.Index(border, "╭")])
 	require.Greater(t, left, m.width/2, "popup in the right half")
 	require.Equal(t, m.width, ansi.StringWidth(strings.TrimRight(border, " ")), "popup flush with the right edge")
-	require.Contains(t, lines[top+1], "of 13", "the d operator's hints")
+	require.Contains(t, lines[top+1], "of 14", "the d operator's hints")
 	require.Less(t, top, m.layout.status.Min.Y, "popup above the help")
 
 	require.True(t, m.scrollPromptKeyHints(tea.KeyPressMsg{Code: 'd', Mod: tea.ModCtrl}))

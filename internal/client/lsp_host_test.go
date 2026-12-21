@@ -6,10 +6,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"testing"
 	"time"
 
+	"github.com/charmbracelet/crush/internal/client/clienttest"
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/stretchr/testify/require"
@@ -41,7 +41,7 @@ func TestSubscribeEventsDecodesLSPHost(t *testing.T) {
 		`{"workspace_id":"ws1","client_id":"c1","lsp_host":` + lspHostJSON + `}}}`
 	const deleted = `{"type":"lsp_host","payload":{"type":"deleted","payload":` +
 		`{"workspace_id":"ws1","lsp_host":null}}}`
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := clienttest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		_, _ = fmt.Fprintf(w, "data: %s\n\ndata: %s\n\n", updated, deleted)
 		w.(http.Flusher).Flush()
@@ -82,7 +82,7 @@ func TestSetLSPHost(t *testing.T) {
 		gotQuery string
 		gotBody  string
 	)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := clienttest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		gotPath, gotQuery, gotBody = r.Method+" "+r.URL.Path, r.URL.Query().Get("client_id"), string(body)
 		var req proto.LSPHostRequest
@@ -109,7 +109,7 @@ func TestSetLSPHost(t *testing.T) {
 func TestSetLSPHostReportsServerMessage(t *testing.T) {
 	t.Parallel()
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := clienttest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusConflict)
 		_ = json.NewEncoder(w).Encode(proto.Error{Message: "client holds no claim on the workspace"})
@@ -123,7 +123,7 @@ func TestSetLSPHostReportsServerMessage(t *testing.T) {
 func TestGetLSPHost(t *testing.T) {
 	t.Parallel()
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := clienttest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/v1/workspaces/ws1/lsp-host":
 			_, _ = io.WriteString(w, `{"workspace_id":"ws1","client_id":"c1","lsp_host":`+lspHostJSON+`}`)

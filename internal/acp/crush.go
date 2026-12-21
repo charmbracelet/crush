@@ -103,8 +103,11 @@ type local struct {
 	clientID string
 }
 
+// newBackend makes the backend of a local Crush; tests watch what it makes.
+var newBackend = backend.New
+
 func newLocal(ctx context.Context, cfg *config.ConfigStore, clientID string) *local {
-	b := backend.New(ctx, cfg, func() {})
+	b := newBackend(ctx, cfg, "", func() {})
 	b.DisableIdleShutdown()
 	return &local{b: b, clientID: clientID}
 }

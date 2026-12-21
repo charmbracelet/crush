@@ -20,14 +20,28 @@ const maxToolImageRows = 12
 type ImageShower interface {
 	list.ImageItem
 	SetShowImages(show bool)
+	// DecodeImage returns a command that decodes the picture of the result
+	// off the render path, or nil when there is nothing new to decode.
+	DecodeImage() tea.Cmd
+	// SetImage shows img, decoded from data, if data is still the picture
+	// of the result.
+	SetImage(data string, img image.Image)
 }
 
 var _ ImageShower = (*baseToolMessageItem)(nil)
 
+// ImageDecodedMsg carries a picture decoded by [ImageShower.DecodeImage] to
+// the item with the given ID.
+type ImageDecodedMsg struct {
+	ID   string
+	Data string
+	Img  image.Image
+}
+
 // toolImage is the picture of a tool result and the box it was last
 // rendered in.
 type toolImage struct {
-	// data is the encoded picture img was decoded from.
+	// data is the encoded picture img was, or is being, decoded from.
 	data string
 	img  image.Image
 	// cols and rows are the box size of the last render, zero when the
@@ -45,18 +59,49 @@ func (t *baseToolMessageItem) SetShowImages(show bool) {
 	t.Bump()
 }
 
-// resultImage returns the decoded picture of the result, or nil when there
-// is none to show. A picture is decoded once per result.
-func (t *baseToolMessageItem) resultImage() image.Image {
+// imageData returns the encoded picture of the result, or "" when there is
+// none to show.
+func (t *baseToolMessageItem) imageData() string {
 	if !t.showImages || t.isCompact || t.result == nil || t.result.IsError ||
-		t.result.Data == "" || !strings.HasPrefix(t.result.MIMEType, "image/") {
+		!strings.HasPrefix(t.result.MIMEType, "image/") {
+		return ""
+	}
+	return t.result.Data
+}
+
+// DecodeImage implements [ImageShower]. A picture is decoded once per
+// result.
+func (t *baseToolMessageItem) DecodeImage() tea.Cmd {
+	data := t.imageData()
+	if data == "" || t.image.data == data {
 		return nil
 	}
-	if t.image.data != t.result.Data {
-		t.image = toolImage{data: t.result.Data}
-		if data, err := base64.StdEncoding.DecodeString(t.result.Data); err == nil {
-			t.image.img = fimage.Preview(data)
+	t.image = toolImage{data: data}
+	id := t.ID()
+	return func() tea.Msg {
+		msg := ImageDecodedMsg{ID: id, Data: data}
+		if raw, err := base64.StdEncoding.DecodeString(data); err == nil {
+			msg.Img = fimage.Preview(raw)
 		}
+		return msg
+	}
+}
+
+// SetImage implements [ImageShower].
+func (t *baseToolMessageItem) SetImage(data string, img image.Image) {
+	if img == nil || t.image.data != data || t.image.img != nil {
+		return
+	}
+	t.image.img = img
+	t.clearCache()
+	t.Bump()
+}
+
+// resultImage returns the decoded picture of the result, or nil when there
+// is none to show or it is still being decoded.
+func (t *baseToolMessageItem) resultImage() image.Image {
+	if data := t.imageData(); data == "" || t.image.data != data {
+		return nil
 	}
 	return t.image.img
 }

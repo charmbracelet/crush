@@ -51,7 +51,7 @@ func newPublishingWorkspace(t *testing.T) (*Backend, *Workspace, <-chan pubsub.E
 	cwd := t.TempDir()
 	dataDir := t.TempDir()
 
-	b := New(context.Background(), nil, func() {})
+	b := New(context.Background(), nil, "", func() {})
 	b.SetCreateGrace(2 * time.Second)
 	t.Cleanup(func() { drainBackend(t, b) })
 
@@ -151,7 +151,7 @@ func TestImportCopilot_PublishesConfigChanged(t *testing.T) {
 	b, ws, evc := newPublishingWorkspace(t)
 
 	// Not-found path: no token exists, so no event must fire.
-	_, ok, err := b.ImportCopilot(ws.ID)
+	ok, err := b.ImportCopilot(ws.ID)
 	require.NoError(t, err)
 	require.False(t, ok, "ImportCopilot should return ok=false when no token is present")
 
@@ -217,14 +217,14 @@ func TestGlobalToggles_KeepRepositoryMCPOverrides(t *testing.T) {
 	cwd := t.TempDir()
 	cfg := fmt.Sprintf(`{"mcp": {%q: {"type": "stdio", "command": "crush-override-probe-missing"}}}`, name)
 	require.NoError(t, os.WriteFile(filepath.Join(cwd, "crush.json"), []byte(cfg), 0o644))
-	b := New(t.Context(), nil, func() {})
+	b := New(t.Context(), nil, "", func() {})
 	t.Cleanup(func() { drainBackend(t, b) })
 	ws, _, err := b.CreateWorkspace(protoWS(cwd, t.TempDir(), newClientID(t)))
 	require.NoError(t, err)
 	evc := ws.Events(t.Context())
 
 	state := func() mcptools.State {
-		info, _ := mcptools.GetState(name)
+		info, _ := ws.MCPManager.GetState(name)
 		return info.State
 	}
 	require.Eventually(t, func() bool { return state() == mcptools.StateError },

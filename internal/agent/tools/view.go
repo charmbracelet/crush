@@ -1,18 +1,25 @@
 package tools
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	_ "embed"
 	"errors"
 	"fmt"
 	"html/template"
+	"image"
+	_ "image/gif"
+	_ "image/jpeg"
+	_ "image/png"
 	"io"
 	"io/fs"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	"charm.land/fantasy"
@@ -21,8 +28,13 @@ import (
 	"github.com/charmbracelet/crush/internal/fsext"
 	"github.com/charmbracelet/crush/internal/lsp"
 	"github.com/charmbracelet/crush/internal/permission"
+	"github.com/charmbracelet/crush/internal/redact"
 	"github.com/charmbracelet/crush/internal/skills"
+	_ "golang.org/x/image/webp"
 )
+
+// maxImagePixels caps the decoded size of images accepted by the view tool.
+const maxImagePixels int64 = 50_000_000
 
 //go:embed view.md.tpl
 var viewDescriptionTmpl []byte
@@ -215,6 +227,22 @@ func NewViewTool(
 				// it identifies a supported image format.
 				mimeType = sniffImageMimeType(imageData, mimeType)
 
+				// A corrupt image that reaches the history is rejected by
+				// the provider on every later request, so refuse it here.
+				cfg, _, cfgErr := image.DecodeConfig(bytes.NewReader(imageData))
+				if cfgErr != nil {
+					return fantasy.NewTextErrorResponse(fmt.Sprintf("Image file is corrupt or not a valid image: %s", cfgErr)), nil
+				}
+				// A tiny file can claim huge dimensions, so check them
+				// before a full decode allocates the pixel buffer.
+				if cfg.Width <= 0 || cfg.Height <= 0 || int64(cfg.Width)*int64(cfg.Height) > maxImagePixels {
+					return fantasy.NewTextErrorResponse(fmt.Sprintf("Image dimensions %dx%d are invalid or too large. Maximum is %d pixels",
+						cfg.Width, cfg.Height, maxImagePixels)), nil
+				}
+				if _, _, decodeErr := image.Decode(bytes.NewReader(imageData)); decodeErr != nil {
+					return fantasy.NewTextErrorResponse(fmt.Sprintf("Image file is corrupt or not a valid image: %s", decodeErr)), nil
+				}
+
 				return fantasy.NewImageResponse(imageData, mimeType), nil
 			}
 
@@ -242,14 +270,14 @@ func NewViewTool(
 				return fantasy.NewTextErrorResponse("File content is not valid UTF-8"), nil
 			}
 
-			opened := openInLSPs(ctx, lspManager, filePath)
-			waitForLSPDiagnostics(ctx, opened, 300*time.Millisecond)
+			// Nothing changed, so open the file for later calls without waiting.
+			lspManager.OpenInBackground(filePath)
 			output := "<file>\n"
 			output += addLineNumbers(content, params.Offset+1)
 
 			if hasMore {
 				output += fmt.Sprintf("\n\n(File has more lines. Use 'offset' parameter to read beyond line %d)",
-					params.Offset+len(strings.Split(content, "\n")))
+					params.Offset+strings.Count(content, "\n")+1)
 			}
 			output += "\n</file>\n"
 			output += getDiagnostics(filePath, lspManager)
@@ -281,36 +309,46 @@ func addLineNumbers(content string, startLine int) string {
 		return ""
 	}
 
-	lines := strings.Split(content, "\n")
-
-	var result []string
-	for i, line := range lines {
-		line = strings.TrimSuffix(line, "\r")
-
-		lineNum := i + startLine
-		numStr := fmt.Sprintf("%d", lineNum)
-
-		if len(numStr) >= 6 {
-			result = append(result, fmt.Sprintf("%s|%s", numStr, line))
-		} else {
-			paddedNum := fmt.Sprintf("%6s", numStr)
-			result = append(result, fmt.Sprintf("%s|%s", paddedNum, line))
+	lines := strings.Count(content, "\n") + 1
+	// Numbers pad to six columns and are followed by a bar.
+	width := max(len(strconv.Itoa(startLine+lines-1)), 6) + 1
+	var b strings.Builder
+	b.Grow(len(content) + lines*width)
+	var num []byte
+	for i := 0; ; i++ {
+		line, rest, more := strings.Cut(content, "\n")
+		num = strconv.AppendInt(num[:0], int64(startLine+i), 10)
+		for range 6 - len(num) {
+			b.WriteByte(' ')
 		}
+		b.Write(num)
+		b.WriteByte('|')
+		b.WriteString(strings.TrimSuffix(line, "\r"))
+		if !more {
+			break
+		}
+		b.WriteByte('\n')
+		content = rest
 	}
-
-	return strings.Join(result, "\n")
+	return b.String()
 }
 
 func readTextFile(ctx context.Context, filePath string, offset, limit, maxContentSize int) (string, bool, error) {
-	reader, closeFile, err := openText(ctx, filePath)
+	file, closeFile, err := openText(ctx, filePath)
 	if err != nil {
 		return "", false, err
 	}
 	defer closeFile()
 
+	reader := bufio.NewReader(file)
+	var pos int64
 	skipped := 0
 	for skipped < offset {
-		_, err := reader.ReadString('\n')
+		frag, err := reader.ReadSlice('\n')
+		pos += int64(len(frag))
+		if err == bufio.ErrBufferFull {
+			continue
+		}
 		if err != nil {
 			if err == io.EOF {
 				return "", false, nil
@@ -323,17 +361,22 @@ func readTextFile(ctx context.Context, filePath string, offset, limit, maxConten
 	lines := make([]string, 0, min(limit, DefaultReadLimit))
 	contentSize := 0
 
+	end := redact.WindowEndSize(MaxLineLength)
+	var buf []byte
 	for len(lines) < limit {
-		lineText, err := reader.ReadString('\n')
+		start := pos
+		var n int
+		var cut bool
+		buf, n, cut, err = readLineEnds(reader, buf[:0], end)
+		pos += int64(n)
 		if err != nil && err != io.EOF {
 			return "", false, err
 		}
-		lineText = strings.TrimSuffix(lineText, "\n")
-		lineText = strings.TrimSuffix(lineText, "\r")
-		if len(lineText) > MaxLineLength {
-			// Truncate at a rune boundary to avoid splitting
-			// multi-byte characters.
-			lineText = strings.ToValidUTF8(lineText[:MaxLineLength], "") + "..."
+		lineText, showErr := shownLine(ctx, string(buf), cut, func() (string, error) {
+			return readLineAt(file, start)
+		})
+		if showErr != nil {
+			return "", false, showErr
 		}
 		projectedSize := contentSize + len(lineText)
 		if len(lines) > 0 {
@@ -352,11 +395,72 @@ func readTextFile(ctx context.Context, filePath string, offset, limit, maxConten
 	// Peek one more line only when we filled the limit.
 	hasMore := false
 	if len(lines) == limit {
-		lineText, peekErr := reader.ReadString('\n')
-		hasMore = len(lineText) > 0 || peekErr == nil
+		_, peekErr := reader.Peek(1)
+		hasMore = peekErr == nil
 	}
 
 	return strings.Join(lines, "\n"), hasMore, nil
+}
+
+// readLineEnds reads the next line of r into buf, without its line break,
+// and returns how many bytes of r it took. Of a line longer than 2*end
+// bytes it keeps only the first and last end, and reports it cut.
+func readLineEnds(r *bufio.Reader, buf []byte, end int) ([]byte, int, bool, error) {
+	n := 0
+	for {
+		frag, err := r.ReadSlice('\n')
+		n += len(frag)
+		buf = append(buf, frag...)
+		// Drop the middle once it is longer than an end, but keep the two
+		// bytes past the last end that may be a \r\n to trim.
+		if len(buf) > 3*end+2 {
+			buf = append(buf[:end], buf[len(buf)-end-2:]...)
+		}
+		if err == bufio.ErrBufferFull {
+			continue
+		}
+		dropped := n - len(buf)
+		buf = bytes.TrimSuffix(buf, []byte("\n"))
+		buf = bytes.TrimSuffix(buf, []byte("\r"))
+		if dropped+len(buf) <= 2*end {
+			return buf, n, false, err
+		}
+		return append(buf[:end], buf[len(buf)-end:]...), n, true, err
+	}
+}
+
+// shownLine is what view shows of a line readLineEnds returned: for a cut
+// line its redacted head, or else the whole line, which whole rereads.
+func shownLine(ctx context.Context, line string, cut bool, whole func() (string, error)) (string, error) {
+	if cut {
+		end := redact.WindowEndSize(MaxLineLength)
+		if h, _, ok := redact.WindowEnds(ctx, line[:end], line[end:], MaxLineLength); ok {
+			return strings.ToValidUTF8(h[:MaxLineLength], "") + "...", nil
+		}
+		var err error
+		if line, err = whole(); err != nil {
+			return "", err
+		}
+	}
+	// Hide secrets before the cut can leave a piece of one too short to
+	// recognize.
+	if len(line) > MaxLineLength {
+		line = redact.Window(ctx, line, MaxLineLength)
+	}
+	if len(line) > MaxLineLength {
+		line = strings.ToValidUTF8(line[:MaxLineLength], "") + "..."
+	}
+	return line, nil
+}
+
+// readLineAt reads the whole line at off in f, without its line break.
+func readLineAt(f io.ReaderAt, off int64) (string, error) {
+	r := bufio.NewReader(io.NewSectionReader(f, off, math.MaxInt64-off))
+	line, err := readLine(r, nil)
+	if err != nil && err != io.EOF {
+		return "", err
+	}
+	return string(line), nil
 }
 
 func getImageMimeType(filePath string) (bool, string) {

@@ -142,24 +142,21 @@ func (c *Client) SetProviderAPIKey(ctx context.Context, id string, scope config.
 }
 
 // ImportCopilot attempts to import a GitHub Copilot token on the
-// server.
-func (c *Client) ImportCopilot(ctx context.Context, id string) (*oauth.Token, bool, error) {
+// server and reports whether it succeeded. The token stays on the server.
+func (c *Client) ImportCopilot(ctx context.Context, id string) (bool, error) {
 	rsp, err := c.post(ctx, fmt.Sprintf("/workspaces/%s/config/import-copilot", id), nil, nil, nil)
 	if err != nil {
-		return nil, false, fmt.Errorf("failed to import copilot: %w", err)
+		return false, fmt.Errorf("failed to import copilot: %w", err)
 	}
 	defer rsp.Body.Close()
 	if rsp.StatusCode != http.StatusOK {
-		return nil, false, fmt.Errorf("failed to import copilot: status code %d", rsp.StatusCode)
+		return false, fmt.Errorf("failed to import copilot: status code %d", rsp.StatusCode)
 	}
-	var result struct {
-		Token   *oauth.Token `json:"token"`
-		Success bool         `json:"success"`
-	}
+	var result proto.ImportCopilotResponse
 	if err := json.NewDecoder(rsp.Body).Decode(&result); err != nil {
-		return nil, false, fmt.Errorf("failed to decode import copilot response: %w", err)
+		return false, fmt.Errorf("failed to decode import copilot response: %w", err)
 	}
-	return result.Token, result.Success, nil
+	return result.Success, nil
 }
 
 // RefreshOAuthToken refreshes an OAuth token for a provider on the
@@ -398,8 +395,8 @@ func (c *Client) RefreshMCPTools(ctx context.Context, id, name string) error {
 		return fmt.Errorf("failed to refresh MCP tools: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return fmt.Errorf("failed to refresh MCP tools: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return fmt.Errorf("failed to refresh MCP tools: %w", err)
 	}
 	return nil
 }

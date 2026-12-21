@@ -264,53 +264,56 @@ func TestRenderChannelDeterministicMetaOrder(t *testing.T) {
 
 func TestUpdateStateTracksChannelOptInAndCapability(t *testing.T) {
 	const name = "test-channel-optin"
-	t.Cleanup(func() { states.Del(name) })
-
 	cfg := config.NewTestStore(&config.Config{})
+	mgr := NewManager(cfg)
+
+	t.Cleanup(func() { mgr.states.Del(name) })
+
 	cfg.UpdateOverrides(func(o *config.RuntimeOverrides) { o.EnabledChannels = []string{name} })
 	m := config.MCPConfig{Type: config.MCPStdio}
 
 	// Opt-in is recorded on the connect attempt and survives the attempt
 	// failing, so a crashed channel is still listed as one.
-	updateState(name, StateStarting, nil, nil, Counts{}, withChannelOptIn(cfg, name, m))
-	updateState(name, StateError, errors.New("boom"), nil, Counts{})
-	if info, _ := GetState(name); !info.ChannelOptIn || info.Channel {
+	mgr.updateState(name, StateStarting, nil, nil, Counts{}, withChannelOptIn(mgr.channelOptIn(name, m)))
+	mgr.updateState(name, StateError, errors.New("boom"), nil, Counts{})
+	if info, _ := mgr.GetState(name); !info.ChannelOptIn || info.Channel {
 		t.Fatalf("after failed attempt: ChannelOptIn=%v Channel=%v, want true/false", info.ChannelOptIn, info.Channel)
 	}
 
 	// Capability comes from the connected session and is remembered after
 	// the session dies.
-	updateState(name, StateConnected, nil, &ClientSession{channelCapable: true}, Counts{})
-	updateState(name, StateError, errors.New("gone"), nil, Counts{})
-	if info, _ := GetState(name); !info.ChannelCapable {
+	mgr.updateState(name, StateConnected, nil, &ClientSession{channelCapable: true}, Counts{})
+	mgr.updateState(name, StateError, errors.New("gone"), nil, Counts{})
+	if info, _ := mgr.GetState(name); !info.ChannelCapable {
 		t.Fatal("ChannelCapable should persist after the session errors")
 	}
 
 	// channel_enabled alone opts in; neither source means not opted in.
 	cfg.UpdateOverrides(func(o *config.RuntimeOverrides) { o.EnabledChannels = nil })
-	updateState(name, StateStarting, nil, nil, Counts{}, withChannelOptIn(cfg, name, config.MCPConfig{ChannelEnabled: true}))
-	if info, _ := GetState(name); !info.ChannelOptIn {
+	mgr.updateState(name, StateStarting, nil, nil, Counts{}, withChannelOptIn(mgr.channelOptIn(name, config.MCPConfig{ChannelEnabled: true})))
+	if info, _ := mgr.GetState(name); !info.ChannelOptIn {
 		t.Fatal("channel_enabled should opt the server in")
 	}
-	updateState(name, StateStarting, nil, nil, Counts{}, withChannelOptIn(cfg, name, m))
-	if info, _ := GetState(name); info.ChannelOptIn {
+	mgr.updateState(name, StateStarting, nil, nil, Counts{}, withChannelOptIn(mgr.channelOptIn(name, m)))
+	if info, _ := mgr.GetState(name); info.ChannelOptIn {
 		t.Fatal("a later attempt without any opt-in must clear ChannelOptIn")
 	}
 
 	// Disabling clears both: a disabled server is not a channel.
-	updateState(name, StateStarting, nil, nil, Counts{}, withChannelOptIn(cfg, name, config.MCPConfig{ChannelEnabled: true}))
-	updateState(name, StateDisabled, nil, nil, Counts{})
-	if info, _ := GetState(name); info.ChannelOptIn || info.ChannelCapable {
+	mgr.updateState(name, StateStarting, nil, nil, Counts{}, withChannelOptIn(mgr.channelOptIn(name, config.MCPConfig{ChannelEnabled: true})))
+	mgr.updateState(name, StateDisabled, nil, nil, Counts{})
+	if info, _ := mgr.GetState(name); info.ChannelOptIn || info.ChannelCapable {
 		t.Fatalf("after disable: ChannelOptIn=%v ChannelCapable=%v, want false/false", info.ChannelOptIn, info.ChannelCapable)
 	}
 }
 
 func TestUpdateStatePropagatesChannel(t *testing.T) {
+	mgr := NewManager(nil)
 	const name = "test-channel-propagation"
-	t.Cleanup(func() { states.Del(name) })
+	t.Cleanup(func() { mgr.states.Del(name) })
 
-	updateState(name, StateConnected, nil, &ClientSession{channel: true}, Counts{Tools: 1})
-	info, ok := GetState(name)
+	mgr.updateState(name, StateConnected, nil, &ClientSession{channel: true}, Counts{Tools: 1})
+	info, ok := mgr.GetState(name)
 	if !ok {
 		t.Fatal("expected state to be recorded")
 	}
@@ -319,14 +322,14 @@ func TestUpdateStatePropagatesChannel(t *testing.T) {
 	}
 
 	// A non-channel session must not report as a channel.
-	updateState(name, StateConnected, nil, &ClientSession{channel: false}, Counts{})
-	if info, _ := GetState(name); info.Channel {
+	mgr.updateState(name, StateConnected, nil, &ClientSession{channel: false}, Counts{})
+	if info, _ := mgr.GetState(name); info.Channel {
 		t.Error("non-channel session must not report Channel=true")
 	}
 
 	// A nil client (e.g. error/disabled state) must not panic or report a channel.
-	updateState(name, StateError, nil, nil, Counts{})
-	if info, _ := GetState(name); info.Channel {
+	mgr.updateState(name, StateError, nil, nil, Counts{})
+	if info, _ := mgr.GetState(name); info.Channel {
 		t.Error("nil client must not report Channel=true")
 	}
 }
@@ -437,11 +440,12 @@ func waitForEvent(t *testing.T, ch <-chan pubsub.Event[Event]) (Event, bool) {
 }
 
 func TestChannelConnGateOpenInjects(t *testing.T) {
+	mgr := NewManager(nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	sub := broker.Subscribe(ctx)
+	sub := mgr.broker.Subscribe(ctx)
 
-	gate := newChannelGate()
+	gate := newChannelGate(mgr.broker)
 	gate.resolve(true)
 	passthrough := &jsonrpc.Request{Method: "notifications/other"}
 	conn := &channelConn{
@@ -479,11 +483,12 @@ func TestChannelConnGateOpenInjects(t *testing.T) {
 }
 
 func TestChannelConnGateClosedDropsEvents(t *testing.T) {
+	mgr := NewManager(nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	sub := broker.Subscribe(ctx)
+	sub := mgr.broker.Subscribe(ctx)
 
-	gate := newChannelGate()
+	gate := newChannelGate(mgr.broker)
 	gate.resolve(false) // closed: not opted in / not a channel
 	passthrough := &jsonrpc.Request{Method: "notifications/other"}
 	conn := &channelConn{
@@ -509,11 +514,12 @@ func TestChannelConnGateClosedDropsEvents(t *testing.T) {
 }
 
 func TestChannelConnMalformedPayloadDropped(t *testing.T) {
+	mgr := NewManager(nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	sub := broker.Subscribe(ctx)
+	sub := mgr.broker.Subscribe(ctx)
 
-	gate := newChannelGate()
+	gate := newChannelGate(mgr.broker)
 	gate.resolve(true)
 	bad := &jsonrpc.Request{Method: channelNotificationMethod, Params: json.RawMessage(`{"content":`)}
 	conn := &channelConn{
@@ -538,19 +544,16 @@ func TestChannelConnMalformedPayloadDropped(t *testing.T) {
 // A small-buffer broker is saturated; a lossy publish would drop the channel
 // event, but must-deliver blocks (bounded) and delivers it.
 func TestPublishChannelMessageUsesMustDeliver(t *testing.T) {
-	// Temporarily swap the package-level broker for a tiny one so we can
-	// saturate it.
+	// Use a tiny broker so we can saturate it.
 	small := pubsub.NewBrokerWithOptions[Event](1)
-	prev := broker
-	broker = small
-	t.Cleanup(func() { broker = prev })
+	gate := newChannelGate(small)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	sub := broker.Subscribe(ctx)
+	sub := small.Subscribe(ctx)
 
 	// Fill the buffer with one event so the next publish must block-deliver.
-	broker.Publish(pubsub.CreatedEvent, Event{Type: EventStateChanged})
+	small.Publish(pubsub.CreatedEvent, Event{Type: EventStateChanged})
 
 	// Start draining in the background so the must-deliver send can complete.
 	type received struct {
@@ -568,7 +571,7 @@ func TestPublishChannelMessageUsesMustDeliver(t *testing.T) {
 	}()
 
 	raw, _ := json.Marshal(channelParams{Content: "channel msg"})
-	publishChannelMessage(ctx, "webhook", raw)
+	gate.publish(ctx, "webhook", raw)
 
 	// The first drain picks up the fill event; the channel event is now in
 	// the buffer. Read it.
@@ -600,11 +603,12 @@ func TestPublishChannelMessageUsesMustDeliver(t *testing.T) {
 // Connect window), then resolves the gate to open and verifies the buffered
 // message is published.
 func TestChannelConnBuffersDuringUndecidedGate(t *testing.T) {
+	mgr := NewManager(nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	sub := broker.Subscribe(ctx)
+	sub := mgr.broker.Subscribe(ctx)
 
-	gate := newChannelGate() // starts undecided
+	gate := newChannelGate(mgr.broker) // starts undecided
 	conn := &channelConn{
 		Connection: &fakeConn{msgs: []jsonrpc.Message{
 			channelNotification(t, "buffered event"),
@@ -634,7 +638,7 @@ func TestChannelConnBuffersDuringUndecidedGate(t *testing.T) {
 	if len(buffered) != 1 {
 		t.Fatalf("expected 1 buffered message, got %d", len(buffered))
 	}
-	publishChannelMessage(ctx, "webhook", buffered[0])
+	gate.publish(ctx, "webhook", buffered[0])
 
 	got, ok := waitForEvent(t, sub)
 	if !ok {
@@ -652,11 +656,12 @@ func TestChannelConnBuffersDuringUndecidedGate(t *testing.T) {
 // are discarded (not published) when the gate resolves to closed — a
 // non-opted-in or non-capable server must never deliver its events.
 func TestChannelConnDiscardsBufferOnClosedGate(t *testing.T) {
+	mgr := NewManager(nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	sub := broker.Subscribe(ctx)
+	sub := mgr.broker.Subscribe(ctx)
 
-	gate := newChannelGate()
+	gate := newChannelGate(mgr.broker)
 	conn := &channelConn{
 		Connection: &fakeConn{msgs: []jsonrpc.Message{
 			channelNotification(t, "should be discarded"),
@@ -681,25 +686,23 @@ func TestChannelConnDiscardsBufferOnClosedGate(t *testing.T) {
 }
 
 // TestSubscribeEventsFiltersChannelMessages verifies that SubscribeEvents
-// strips EventChannelMessage events from the stream. The MCP broker is
-// process-global and channel events carry no workspace/session identity, so
-// forwarding them to every workspace's app event stream would be a
-// cross-workspace injection path. Channel delivery requires workspace-scoped
-// routing (deferred to a later PR); until then, SubscribeEvents must not
-// forward channel events.
+// strips EventChannelMessage events from the stream. Channel events inject
+// content into a session, so only SubscribeChannelEvents consumers, which
+// check that the server is declared and opted in, may deliver them.
 func TestSubscribeEventsFiltersChannelMessages(t *testing.T) {
+	mgr := NewManager(nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	filtered := SubscribeEvents(ctx)
+	filtered := mgr.SubscribeEvents(ctx)
 
 	// Publish a state change (should pass through) and a channel message
 	// (should be filtered out).
-	broker.Publish(pubsub.UpdatedEvent, Event{
+	mgr.broker.Publish(pubsub.UpdatedEvent, Event{
 		Type: EventStateChanged,
 		Name: "srv",
 	})
-	broker.Publish(pubsub.CreatedEvent, Event{
+	mgr.broker.Publish(pubsub.CreatedEvent, Event{
 		Type:           EventChannelMessage,
 		Name:           "webhook",
 		ChannelMessage: `<channel source="webhook">leak?</channel>`,

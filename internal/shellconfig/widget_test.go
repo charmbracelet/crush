@@ -22,7 +22,7 @@ func TestWidgetAdd(t *testing.T) {
   --every " 30s " \
   --timeout 5 \
   --env TZ UTC \
-  --disabled false`))
+  --disabled false`), nil)
 	require.NoError(t, err)
 	require.JSONEq(t, `{"widgets":{"clock":{
 		"slot":"above-prompt",

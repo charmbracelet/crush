@@ -2,16 +2,19 @@ package hooks
 
 import (
 	"bytes"
+	"cmp"
 	"context"
+	"fmt"
 	"log/slog"
+	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/charmbracelet/crush/internal/mcpname"
 	"github.com/charmbracelet/crush/internal/shell"
-	"slices"
 )
 
 // abandonGrace is how long runOne waits after ctx cancellation for the
@@ -53,6 +56,10 @@ type Runner struct {
 	// hooks opt into with include_transcript. nil leaves the field empty.
 	transcript TranscriptProvider
 
+	// shellEnv overrides the environment of every hook command.
+	shellEnv []string
+
+	baseEnv    func() []string // environment hook commands start from; see [WithBaseEnv]
 	matchersMu sync.Mutex
 	matchers   map[string]*regexp.Regexp // nil value: pattern did not compile
 }
@@ -81,6 +88,23 @@ func WithTranscriptProvider(p TranscriptProvider) RunnerOption {
 	}
 }
 
+// WithShellEnv returns a RunnerOption that runs every hook command with
+// env on top of its environment (see [shell.WithEnv]).
+func WithShellEnv(env ...string) RunnerOption {
+	return func(r *Runner) {
+		r.shellEnv = env
+	}
+}
+
+// WithBaseEnv returns a RunnerOption that reads the environment hook
+// commands start from through src on every hook run, instead of
+// os.Environ. [WithShellEnv] still applies on top.
+func WithBaseEnv(src func() []string) RunnerOption {
+	return func(r *Runner) {
+		r.baseEnv = src
+	}
+}
+
 // NewRunner creates a Runner that reads hook configs from source.
 // Matchers are compiled lazily and cached by pattern; one that fails to
 // compile is skipped with a warning rather than treated as
@@ -91,6 +115,7 @@ func NewRunner(source Source, cwd, projectDir string, opts ...RunnerOption) *Run
 		source:     source,
 		cwd:        cwd,
 		projectDir: projectDir,
+		baseEnv:    os.Environ,
 		matchers:   make(map[string]*regexp.Regexp),
 	}
 	for _, opt := range opts {
@@ -102,7 +127,9 @@ func NewRunner(source Source, cwd, projectDir string, opts ...RunnerOption) *Run
 // Run executes every configured hook for the event in parallel and
 // returns their aggregated result. Hooks with a matcher only run when
 // it matches the event's tool name. Execution failures are logged and
-// treated as "no opinion", so the result is always usable.
+// treated as "no opinion", except for PreToolUse hooks configured with
+// on_error "deny": a failure there denies the call. The result is always
+// usable.
 func (r *Runner) Run(ctx context.Context, ev Event) AggregateResult {
 	if r == nil {
 		return AggregateResult{}
@@ -112,8 +139,10 @@ func (r *Runner) Run(ctx context.Context, ev Event) AggregateResult {
 		return AggregateResult{}
 	}
 
-	envVars := BuildEnv(ev, r.cwd, r.projectDir)
+	baseEnv := r.baseEnv()
+	envVars := BuildEnv(baseEnv, ev, r.cwd, r.projectDir)
 	payload := BuildPayload(ev, r.cwd)
+	ctx = shell.WithEnv(ctx, r.shellEnv...)
 
 	// The conversation excerpt is per-hook: one hook asking for it must not
 	// hand it to the others, and the ones that did not ask pay nothing.
@@ -123,7 +152,7 @@ func (r *Runner) Run(ctx context.Context, ev Event) AggregateResult {
 		slices.ContainsFunc(hooks, func(h HookConfig) bool { return h.IncludeTranscript }) {
 		withTranscript := ev
 		withTranscript.Transcript = r.transcript(ctx, ev.SessionID)
-		envWithTranscript = BuildEnv(withTranscript, r.cwd, r.projectDir)
+		envWithTranscript = BuildEnv(baseEnv, withTranscript, r.cwd, r.projectDir)
 		payloadWithTranscript = BuildPayload(withTranscript, r.cwd)
 	}
 
@@ -135,7 +164,7 @@ func (r *Runner) Run(ctx context.Context, ev Event) AggregateResult {
 			if h.IncludeTranscript && envWithTranscript != nil {
 				hookEnv, hookPayload = envWithTranscript, payloadWithTranscript
 			}
-			results[i] = r.runOne(ctx, h, hookEnv, hookPayload)
+			results[i] = r.runOne(ctx, h, hookEnv, hookPayload, ev.Name == EventPreToolUse && h.OnError == OnErrorDeny)
 		})
 	}
 	wg.Wait()
@@ -228,6 +257,10 @@ func (r *Runner) matcher(h HookConfig) *regexp.Regexp {
 // the bash tool. BlockFuncs are intentionally omitted: hooks are
 // user-authored config that carry the same trust as a shell alias.
 //
+// A hook that cannot render a verdict (a timeout, a non-blocking error, a
+// command that cannot run) is "no opinion", or a denial when failClosed is
+// set, so an opted-in guard never waves a tool call through.
+//
 // A hook that fails to yield after its deadline has passed is abandoned
 // after abandonGrace so the caller never blocks longer than
 // timeout + abandonGrace. Ownership of the stdout and stderr buffers is
@@ -237,7 +270,13 @@ func (r *Runner) matcher(h HookConfig) *regexp.Regexp {
 //     outer frame reads them;
 //   - on the abandon path, the goroutine may still be writing and the
 //     outer frame must not touch them again.
-func (r *Runner) runOne(parentCtx context.Context, hook HookConfig, envVars []string, payload []byte) HookResult {
+func (r *Runner) runOne(parentCtx context.Context, hook HookConfig, envVars []string, payload []byte, failClosed bool) HookResult {
+	failed := func(reason string) HookResult {
+		if !failClosed {
+			return HookResult{Decision: DecisionNone}
+		}
+		return HookResult{Decision: DecisionDeny, Reason: "hook failed: " + reason}
+	}
 	timeout := hook.TimeoutDuration()
 	ctx, cancel := context.WithTimeout(parentCtx, timeout)
 	defer cancel()
@@ -277,7 +316,10 @@ func (r *Runner) runOne(parentCtx context.Context, hook HookConfig, envVars []st
 			)
 			// The goroutine may still be writing to stdout/stderr; do
 			// not read either buffer below this point.
-			return HookResult{Decision: DecisionNone}
+			if parentCtx.Err() != nil {
+				return failed("cancelled")
+			}
+			return failed("timed out after " + timeout.String())
 		}
 	}
 
@@ -285,10 +327,10 @@ func (r *Runner) runOne(parentCtx context.Context, hook HookConfig, envVars []st
 		// Distinguish timeout from parent cancellation.
 		if parentCtx.Err() != nil {
 			slog.Debug("Hook cancelled by parent context", "command", hook.Command)
-		} else {
-			slog.Warn("Hook timed out", "command", hook.Command, "timeout", timeout)
+			return failed("cancelled")
 		}
-		return HookResult{Decision: DecisionNone}
+		slog.Warn("Hook timed out", "command", hook.Command, "timeout", timeout)
+		return failed("timed out after " + timeout.String())
 	}
 
 	result, hasJSON := parseStdout(stdout.String())
@@ -329,5 +371,5 @@ func (r *Runner) runOne(parentCtx context.Context, hook HookConfig, envVars []st
 		"stderr", strings.TrimSpace(stderr.String()),
 		"error", err,
 	)
-	return HookResult{Decision: DecisionNone}
+	return failed(fmt.Sprintf("%s (exit code %d)", cmp.Or(reason, "no output"), exitCode))
 }

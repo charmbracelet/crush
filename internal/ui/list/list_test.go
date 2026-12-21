@@ -733,9 +733,17 @@ func TestList_F7_ViewportZeroOrNegative(t *testing.T) {
 	}
 }
 
-// TestList_Prewarm covers incremental cache warming: Prewarm renders a
-// batch of items into the width cache so a later TotalHeight is free, and
-// re-setting the same width afterward must not drop that warmed cache.
+// stopAfter returns a Prewarm stop function that stops after n items.
+func stopAfter(n int) func() bool {
+	return func() bool {
+		n--
+		return n <= 0
+	}
+}
+
+// TestList_Prewarm covers incremental cache warming: Prewarm renders items
+// into the width cache until told to stop, so a later TotalHeight is free,
+// and re-setting the same width afterward must not drop that warmed cache.
 func TestList_Prewarm(t *testing.T) {
 	t.Parallel()
 
@@ -750,7 +758,7 @@ func TestList_Prewarm(t *testing.T) {
 	l.SetSize(40, 3)
 
 	// Warm the first three items; only those render.
-	next := l.Prewarm(0, 3)
+	next := l.Prewarm(0, stopAfter(3))
 	require.Equal(t, 3, next)
 	for i := 0; i < 3; i++ {
 		require.Equal(t, 1, tracked[i].renderHits, "warmed item %d", i)
@@ -759,11 +767,19 @@ func TestList_Prewarm(t *testing.T) {
 		require.Equal(t, 0, tracked[i].renderHits, "unwarmed item %d", i)
 	}
 
+	// A stop that is already due still renders one item, so warming
+	// always makes progress.
+	next = l.Prewarm(next, func() bool { return true })
+	require.Equal(t, 4, next)
+	require.Equal(t, 1, tracked[3].renderHits)
+
 	// Warm the rest, then TotalHeight must not render anything again.
-	l.Prewarm(next, 3)
+	require.Equal(t, 6, l.Prewarm(next, func() bool { return false }))
 	before := totalRenderHits(tracked)
 	_ = l.TotalHeight()
 	require.Equal(t, before, totalRenderHits(tracked), "TotalHeight re-rendered after full warm")
+	require.Equal(t, 6, l.Prewarm(6, func() bool { return true }), "a finished warm renders nothing")
+	require.Equal(t, before, totalRenderHits(tracked))
 
 	// Re-setting the same width is a no-op and must preserve the cache.
 	l.SetSize(40, 3)

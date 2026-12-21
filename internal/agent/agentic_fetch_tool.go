@@ -211,10 +211,10 @@ func onlyAllowedTools(all []fantasy.AgentTool, allowed []string) []fantasy.Agent
 // plus whichever read tools the calling agent was allowed. Its web_fetch is
 // told which of those can read a large page it saves.
 func (c *coordinator) fetchSubagentTools(tmpDir string, client *http.Client, allowed []string) []fantasy.AgentTool {
-	return append([]fantasy.AgentTool{
+	return wrapToolsWithHooks(append([]fantasy.AgentTool{
 		tools.NewWebFetchTool(tmpDir, client, pageReaders(allowed)),
 		tools.NewWebSearchTool(client),
-	}, onlyAllowedTools(append(c.readTools(tmpDir, false), tools.NewSourcegraphTool(client)), allowed)...)
+	}, onlyAllowedTools(append(c.readTools(tmpDir, false), tools.NewSourcegraphTool(client)), allowed)...), c.hookRunner)
 }
 
 // pageReaders returns the allowed tools that can read a large page saved to

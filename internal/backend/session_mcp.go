@@ -9,7 +9,6 @@ import (
 	"slices"
 
 	"github.com/charmbracelet/crush/internal/agent/tools"
-	mcptools "github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/proto"
 )
@@ -49,7 +48,7 @@ func (ws *Workspace) setSessionMCP(sessionID string, servers map[string]config.M
 		if !cfg.RemoveSessionMCP(name, sessionID) {
 			continue
 		}
-		if err := mcptools.DisableSingle(cfg, name); err != nil {
+		if err := ws.MCPManager.DisableSingle(name); err != nil {
 			slog.Warn("Failed to stop session MCP server", "name", name, "error", err)
 		}
 	}
@@ -66,7 +65,7 @@ func (ws *Workspace) setSessionMCP(sessionID string, servers map[string]config.M
 		ws.runMu.Unlock()
 		go func() {
 			defer ws.runWG.Done()
-			if err := mcptools.InitializeSingle(ws.ctx, name, cfg); err != nil {
+			if err := ws.MCPManager.InitializeSingle(ws.ctx, name); err != nil {
 				slog.Warn("Failed to start session MCP server", "name", name, "error", err)
 			}
 		}()

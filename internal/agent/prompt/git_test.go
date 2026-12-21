@@ -2,11 +2,14 @@ package prompt
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -131,4 +134,74 @@ func TestGetGitStatusSkipsRepoWithDriver(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "Current branch: hardened\n", out)
 	require.NoFileExists(t, canary, "building the prompt ran a clean filter")
+}
+
+// The first request waits on the git block, so its two commands must not
+// queue behind each other. A git that takes a second over each of them
+// shows whether they overlap.
+func TestGetGitStatusRunsCommandsConcurrently(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the slow git wrapper is a POSIX sh script")
+	}
+	dir := newRepo(t, "concurrent")
+	realGit, err := exec.LookPath("git")
+	require.NoError(t, err)
+	bin := t.TempDir()
+	wrapper := "#!/bin/sh\ncase \"$1\" in status|log) sleep 1;; esac\nexec '" + realGit + "' \"$@\"\n"
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "git"), []byte(wrapper), 0o755))
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	start := time.Now()
+	out, err := getGitStatus(context.Background(), dir)
+	elapsed := time.Since(start)
+	require.NoError(t, err)
+	require.Contains(t, out, "Status: clean\n")
+	require.Contains(t, out, "initial commit")
+	require.Less(t, elapsed, 1900*time.Millisecond, "git status and git log ran one after the other")
+}
+
+// The block is unchanged byte for byte: the status is cut to its first 20
+// lines and each section keeps its heading and trailing newline.
+func TestGetGitStatusExactOutput(t *testing.T) {
+	t.Parallel()
+
+	dir := newRepo(t, "exact")
+	var want strings.Builder
+	want.WriteString("Current branch: exact\nStatus:\n")
+	for i := range 25 {
+		name := fmt.Sprintf("f%02d.txt", i)
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name), nil, 0o644))
+		if i < 20 {
+			want.WriteString("?? " + name + "\n")
+		}
+	}
+	cmd := exec.CommandContext(context.Background(), "git", "log", "--oneline", "-n", "3")
+	cmd.Dir = dir
+	log, err := cmd.Output()
+	require.NoError(t, err)
+	want.WriteString("Recent commits:\n" + string(log))
+
+	out, err := getGitStatus(context.Background(), dir)
+	require.NoError(t, err)
+	require.Equal(t, want.String(), out)
+}
+
+// A git status that fails, as on a corrupt index, says nothing: an empty
+// output from a failing git is not a clean tree.
+func TestGetGitStatusOmitsFailedStatus(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the failing git wrapper is a POSIX sh script")
+	}
+	dir := newRepo(t, "broken")
+	realGit, err := exec.LookPath("git")
+	require.NoError(t, err)
+	bin := t.TempDir()
+	wrapper := "#!/bin/sh\n[ \"$1\" = status ] && exit 128\nexec '" + realGit + "' \"$@\"\n"
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "git"), []byte(wrapper), 0o755))
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	out, err := getGitStatus(context.Background(), dir)
+	require.NoError(t, err)
+	require.NotContains(t, out, "Status")
+	require.Contains(t, out, "initial commit")
 }

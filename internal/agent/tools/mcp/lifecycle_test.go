@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/require"
 )
@@ -92,36 +93,37 @@ func liveSessionWithCapabilities(t *testing.T, toolName, promptName, resourceURI
 // crush_info kept reading "connected, N tools" while the LLM's tool list and
 // the live session had diverged.
 func TestUpdateState_ErrorClosesSessionAndClearsTools(t *testing.T) {
+	mgr := NewManager(nil)
 	const name = "test-error-cleanup"
 	t.Cleanup(func() {
-		sessions.Del(name)
-		allTools.Del(name)
-		states.Del(name)
+		mgr.sessions.Del(name)
+		mgr.tools.Del(name)
+		mgr.states.Del(name)
 	})
 
 	sess, sessCtx := liveSession(t, "do_thing")
-	sessions.Set(name, sess)
-	allTools.Set(name, []*Tool{{Name: "do_thing"}})
+	mgr.sessions.Set(name, sess)
+	mgr.tools.Set(name, []*Tool{{Name: "do_thing"}})
 
 	// Preconditions: tool registered and session live.
-	_, ok := allTools.Get(name)
+	_, ok := mgr.tools.Get(name)
 	require.True(t, ok)
 	require.NoError(t, sessCtx.Err(), "session context must be live before the error")
 
-	updateState(name, StateError, errors.New("stdio pipe broke"), nil, Counts{Tools: 1})
+	mgr.updateState(name, StateError, errors.New("stdio pipe broke"), nil, Counts{Tools: 1})
 
 	// The dead session is removed from the map...
-	_, ok = sessions.Get(name)
+	_, ok = mgr.sessions.Get(name)
 	require.False(t, ok, "errored session must be removed from the sessions map")
 
 	// ...actually closed (its context is cancelled, not merely dropped)...
 	require.ErrorIs(t, sessCtx.Err(), context.Canceled, "errored session must be closed, not just dropped from the map")
 
 	// ...and its tools cleared from the registry the agent sends to the LLM.
-	_, ok = allTools.Get(name)
+	_, ok = mgr.tools.Get(name)
 	require.False(t, ok, "errored session's tools must be cleared from the registry")
 
-	info, ok := GetState(name)
+	info, ok := mgr.GetState(name)
 	require.True(t, ok)
 	require.Equal(t, StateError, info.State)
 }
@@ -134,34 +136,35 @@ func TestUpdateState_ErrorClosesSessionAndClearsTools(t *testing.T) {
 // refresh whose list call timed out after another path had already renewed —
 // killed the fresh session and wiped its tools.
 func TestUpdateState_ErrorFromStaleSessionPreservesHealthyReplacement(t *testing.T) {
+	mgr := NewManager(nil)
 	const name = "test-stale-error"
 	t.Cleanup(func() {
-		sessions.Del(name)
-		allTools.Del(name)
-		allPrompts.Del(name)
-		allResources.Del(name)
-		states.Del(name)
+		mgr.sessions.Del(name)
+		mgr.tools.Del(name)
+		mgr.prompts.Del(name)
+		mgr.resources.Del(name)
+		mgr.states.Del(name)
 	})
 
 	stale, staleCtx := liveSession(t, "old_tool")
 	fresh, freshCtx := liveSession(t, "new_tool")
 
 	// The registry holds the fresh session and its registrations.
-	sessions.Set(name, fresh)
-	allTools.Set(name, []*Tool{{Name: "new_tool"}})
-	allPrompts.Set(name, []*Prompt{{Name: "new_prompt"}})
+	mgr.sessions.Set(name, fresh)
+	mgr.tools.Set(name, []*Tool{{Name: "new_tool"}})
+	mgr.prompts.Set(name, []*Prompt{{Name: "new_prompt"}})
 
 	// A stale error arrives for the OLD session.
-	updateState(name, StateError, errors.New("ping timeout"), stale, Counts{})
+	mgr.updateState(name, StateError, errors.New("ping timeout"), stale, Counts{})
 
 	// The fresh session must still be registered and open.
-	got, ok := sessions.Get(name)
+	got, ok := mgr.sessions.Get(name)
 	require.True(t, ok, "healthy replacement session was removed")
 	require.Same(t, fresh, got)
 	require.NoError(t, freshCtx.Err(), "healthy replacement session was closed")
-	_, ok = allTools.Get(name)
+	_, ok = mgr.tools.Get(name)
 	require.True(t, ok, "healthy replacement's tools were cleared")
-	_, ok = allPrompts.Get(name)
+	_, ok = mgr.prompts.Get(name)
 	require.True(t, ok, "healthy replacement's prompts were cleared")
 
 	// The stale session must have been closed.
@@ -173,31 +176,32 @@ func TestUpdateState_ErrorFromStaleSessionPreservesHealthyReplacement(t *testing
 // exactly as before the scoping — session removed and closed, every registry
 // entry cleared, and the published state must not carry the dead session.
 func TestUpdateState_ErrorFromCurrentSessionClearsEverything(t *testing.T) {
+	mgr := NewManager(nil)
 	const name = "test-current-error"
 	t.Cleanup(func() {
-		sessions.Del(name)
-		allTools.Del(name)
-		allPrompts.Del(name)
-		allResources.Del(name)
-		states.Del(name)
+		mgr.sessions.Del(name)
+		mgr.tools.Del(name)
+		mgr.prompts.Del(name)
+		mgr.resources.Del(name)
+		mgr.states.Del(name)
 	})
 
 	sess, sessCtx := liveSession(t, "do_thing")
-	sessions.Set(name, sess)
-	allTools.Set(name, []*Tool{{Name: "do_thing"}})
-	allPrompts.Set(name, []*Prompt{{Name: "a_prompt"}})
+	mgr.sessions.Set(name, sess)
+	mgr.tools.Set(name, []*Tool{{Name: "do_thing"}})
+	mgr.prompts.Set(name, []*Prompt{{Name: "a_prompt"}})
 
-	updateState(name, StateError, errors.New("pipe broke"), sess, Counts{})
+	mgr.updateState(name, StateError, errors.New("pipe broke"), sess, Counts{})
 
-	_, ok := sessions.Get(name)
+	_, ok := mgr.sessions.Get(name)
 	require.False(t, ok, "errored current session must be removed")
 	require.ErrorIs(t, sessCtx.Err(), context.Canceled, "errored current session must be closed")
-	_, ok = allTools.Get(name)
+	_, ok = mgr.tools.Get(name)
 	require.False(t, ok, "errored current session's tools must be cleared")
-	_, ok = allPrompts.Get(name)
+	_, ok = mgr.prompts.Get(name)
 	require.False(t, ok, "errored current session's prompts must be cleared")
 
-	info, ok := GetState(name)
+	info, ok := mgr.GetState(name)
 	require.True(t, ok)
 	require.Equal(t, StateError, info.State)
 	require.Nil(t, info.Client, "a dead session must never be published on the state")
@@ -209,9 +213,10 @@ func TestUpdateState_ErrorFromCurrentSessionClearsEverything(t *testing.T) {
 // StateDisabled clears the recorded config so a re-enable restarts, and every
 // other transition preserves what was there.
 func TestUpdateState_ConfigBookkeeping(t *testing.T) {
+	mgr := NewManager(nil)
 	const name = "test-config-bookkeeping"
 	t.Cleanup(func() {
-		states.Del(name)
+		mgr.states.Del(name)
 	})
 
 	base := config.MCPConfig{Type: config.MCPHttp, URL: "https://example.com/mcp"}
@@ -219,28 +224,28 @@ func TestUpdateState_ConfigBookkeeping(t *testing.T) {
 	changed.URL = "https://other.com/mcp"
 
 	// Connecting records the config and clears any pending attempt.
-	updateState(name, StateStarting, nil, nil, Counts{}, withPending(base))
-	updateState(name, StateConnected, nil, nil, Counts{}, withConfig(base))
-	info, _ := GetState(name)
+	mgr.updateState(name, StateStarting, nil, nil, Counts{}, withPending(base))
+	mgr.updateState(name, StateConnected, nil, nil, Counts{}, withConfig(base))
+	info, _ := mgr.GetState(name)
 	require.Equal(t, base, info.Config, "connected state must record its config")
 	require.Nil(t, info.PendingConfig, "connected state must clear the pending config")
 
 	// Starting records the config the attempt is connecting with.
-	updateState(name, StateStarting, nil, nil, Counts{}, withPending(changed))
-	info, _ = GetState(name)
+	mgr.updateState(name, StateStarting, nil, nil, Counts{}, withPending(changed))
+	info, _ = mgr.GetState(name)
 	require.NotNil(t, info.PendingConfig, "starting state must record the pending config")
 	require.Equal(t, changed, *info.PendingConfig)
 	require.Equal(t, base, info.Config, "starting must not disturb the last connected config")
 
 	// An error preserves both so reconcile can still reason about the server.
-	updateState(name, StateError, errors.New("boom"), nil, Counts{})
-	info, _ = GetState(name)
+	mgr.updateState(name, StateError, errors.New("boom"), nil, Counts{})
+	info, _ = mgr.GetState(name)
 	require.Equal(t, base, info.Config, "error must preserve the connected config")
 	require.NotNil(t, info.PendingConfig, "error must preserve the pending config")
 
 	// Disabling clears both so a re-enable with an unchanged config restarts.
-	updateState(name, StateDisabled, nil, nil, Counts{})
-	info, _ = GetState(name)
+	mgr.updateState(name, StateDisabled, nil, nil, Counts{})
+	info, _ = mgr.GetState(name)
 	require.Equal(t, config.MCPConfig{}, info.Config, "disabled must clear the connected config")
 	require.Nil(t, info.PendingConfig, "disabled must clear the pending config")
 }
@@ -251,26 +256,27 @@ func TestUpdateState_ConfigBookkeeping(t *testing.T) {
 // capabilities the agent can no longer fulfil — the same state/registry
 // divergence the tool clear exists to prevent.
 func TestUpdateState_ErrorClearsPromptsAndResources(t *testing.T) {
+	mgr := NewManager(nil)
 	const name = "test-error-clears-all"
 	t.Cleanup(func() {
-		sessions.Del(name)
-		allTools.Del(name)
-		allPrompts.Del(name)
-		allResources.Del(name)
-		states.Del(name)
+		mgr.sessions.Del(name)
+		mgr.tools.Del(name)
+		mgr.prompts.Del(name)
+		mgr.resources.Del(name)
+		mgr.states.Del(name)
 	})
 
-	allTools.Set(name, []*Tool{{Name: "do_thing"}})
-	allPrompts.Set(name, []*Prompt{{Name: "a_prompt"}})
-	allResources.Set(name, []*Resource{{Name: "a_resource"}})
+	mgr.tools.Set(name, []*Tool{{Name: "do_thing"}})
+	mgr.prompts.Set(name, []*Prompt{{Name: "a_prompt"}})
+	mgr.resources.Set(name, []*Resource{{Name: "a_resource"}})
 
-	updateState(name, StateError, errors.New("pipe broke"), nil, Counts{})
+	mgr.updateState(name, StateError, errors.New("pipe broke"), nil, Counts{})
 
-	_, ok := allTools.Get(name)
+	_, ok := mgr.tools.Get(name)
 	require.False(t, ok, "errored session's tools must be cleared")
-	_, ok = allPrompts.Get(name)
+	_, ok = mgr.prompts.Get(name)
 	require.False(t, ok, "errored session's prompts must be cleared")
-	_, ok = allResources.Get(name)
+	_, ok = mgr.resources.Get(name)
 	require.False(t, ok, "errored session's resources must be cleared")
 }
 
@@ -285,21 +291,22 @@ func TestGetOrRenewClient_SerializesConcurrentRenewals(t *testing.T) {
 	const name = "test-renew-concurrency"
 	const workers = 8
 
+	cfg := config.NewTestStore(&config.Config{MCP: config.MCPs{name: {Type: config.MCPStdio}}})
+	mgr := NewManager(cfg)
+
 	t.Cleanup(func() {
-		if s, ok := sessions.Take(name); ok {
+		if s, ok := mgr.sessions.Take(name); ok {
 			_ = s.Close()
 		}
-		allTools.Del(name)
-		states.Del(name)
+		mgr.tools.Del(name)
+		mgr.states.Del(name)
 	})
-
-	cfg := config.NewTestStore(&config.Config{MCP: config.MCPs{name: {Type: config.MCPStdio}}})
 
 	// Seed a dead session so the first ping fails and every worker attempts a
 	// renewal.
 	dead, _ := liveSession(t, "send_message")
 	require.NoError(t, dead.Close())
-	sessions.Set(name, dead)
+	mgr.sessions.Set(name, dead)
 
 	// Pre-build enough live replacements that the buggy (unserialized) path
 	// could consume more than one; the fix must consume exactly one.
@@ -316,12 +323,10 @@ func TestGetOrRenewClient_SerializesConcurrentRenewals(t *testing.T) {
 	})
 
 	var created atomic.Int32
-	origNewSession := newSession
-	newSession = func(context.Context, *config.ConfigStore, string, config.MCPConfig, config.VariableResolver, bool) (*ClientSession, error) {
+	mgr.newSession = func(context.Context, string, config.MCPConfig, config.VariableResolver, bool) (*ClientSession, error) {
 		created.Add(1)
 		return <-replacements, nil
 	}
-	t.Cleanup(func() { newSession = origNewSession })
 
 	var wg sync.WaitGroup
 	results := make([]*ClientSession, workers)
@@ -330,7 +335,7 @@ func TestGetOrRenewClient_SerializesConcurrentRenewals(t *testing.T) {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			results[i], errs[i] = getOrRenewClient(context.Background(), cfg, name)
+			results[i], errs[i] = mgr.getOrRenewClient(context.Background(), name)
 		}(i)
 	}
 	wg.Wait()
@@ -338,7 +343,7 @@ func TestGetOrRenewClient_SerializesConcurrentRenewals(t *testing.T) {
 	require.Equal(t, int32(1), created.Load(),
 		"exactly one renewal must occur; concurrent callers must reuse the renewed session")
 
-	final, ok := sessions.Get(name)
+	final, ok := mgr.sessions.Get(name)
 	require.True(t, ok, "a live session must remain registered after concurrent renewals")
 	for i := range workers {
 		require.NoError(t, errs[i])
@@ -346,23 +351,22 @@ func TestGetOrRenewClient_SerializesConcurrentRenewals(t *testing.T) {
 	}
 }
 
-// TestRegisterSessionTools_PopulatesRegistry pins that registerSessionTools —
-// the single seam through which a (re)connected session's tools enter the
-// registry — lists a live session's tools and writes them to allTools.
+// TestRegisterSessionTools_PopulatesRegistry pins that a live session's tools are listed and registered.
 func TestRegisterSessionTools_PopulatesRegistry(t *testing.T) {
 	const name = "test-register-tools"
-	t.Cleanup(func() { allTools.Del(name) })
+	cfg := config.NewTestStore(&config.Config{MCP: config.MCPs{name: {Type: config.MCPStdio}}})
+	mgr := NewManager(cfg)
+
+	t.Cleanup(func() { mgr.tools.Del(name) })
 
 	sess, _ := liveSession(t, "send_message")
 	t.Cleanup(func() { _ = sess.Close() })
 
-	cfg := config.NewTestStore(&config.Config{MCP: config.MCPs{name: {Type: config.MCPStdio}}})
-
-	count, err := registerSessionTools(context.Background(), cfg, name, sess)
+	count, err := registerSessionTools(mgr, name, sess)
 	require.NoError(t, err)
 	require.Equal(t, 1, count)
 
-	got, ok := allTools.Get(name)
+	got, ok := mgr.tools.Get(name)
 	require.True(t, ok, "a live session's tools must be registered")
 	require.Len(t, got, 1)
 	require.Equal(t, "send_message", got[0].Name)
@@ -377,42 +381,43 @@ func TestRegisterSessionTools_PopulatesRegistry(t *testing.T) {
 // on error, or tools never restored on renew) fails here.
 func TestSessionErrorThenRenew_RestoresTools(t *testing.T) {
 	const name = "test-error-then-renew"
+	cfg := config.NewTestStore(&config.Config{MCP: config.MCPs{name: {Type: config.MCPStdio}}})
+	mgr := NewManager(cfg)
+
 	t.Cleanup(func() {
-		if s, ok := sessions.Take(name); ok {
+		if s, ok := mgr.sessions.Take(name); ok {
 			_ = s.Close()
 		}
-		allTools.Del(name)
-		states.Del(name)
+		mgr.tools.Del(name)
+		mgr.states.Del(name)
 	})
-
-	cfg := config.NewTestStore(&config.Config{MCP: config.MCPs{name: {Type: config.MCPStdio}}})
 
 	// 1. Initial connect registers the tool (mirrors initClient).
 	sess1, _ := liveSession(t, "send_message")
-	sessions.Set(name, sess1)
-	_, err := registerSessionTools(context.Background(), cfg, name, sess1)
+	mgr.sessions.Set(name, sess1)
+	_, err := registerSessionTools(mgr, name, sess1)
 	require.NoError(t, err)
-	_, ok := allTools.Get(name)
+	_, ok := mgr.tools.Get(name)
 	require.True(t, ok, "tool should be registered after the initial connect")
 
 	// 2. The session drops mid-conversation -> StateError. Post-fix this clears
 	//    the tools and closes the dead session.
-	updateState(name, StateError, errors.New("pipe broke"), nil, Counts{Tools: 1})
-	_, ok = allTools.Get(name)
+	mgr.updateState(name, StateError, errors.New("pipe broke"), nil, Counts{Tools: 1})
+	_, ok = mgr.tools.Get(name)
 	require.False(t, ok, "tools must be cleared when the session errors")
-	_, ok = sessions.Get(name)
+	_, ok = mgr.sessions.Get(name)
 	require.False(t, ok, "errored session must be removed from the map")
 
 	// 3. The lazy renew path creates a fresh session and MUST re-register the
 	//    tools. The bug was that it never did: the LLM's tool list stayed empty
 	//    and every subsequent call returned "tool not found".
 	sess2, _ := liveSession(t, "send_message")
-	count, err := registerSessionTools(context.Background(), cfg, name, sess2)
+	count, err := registerSessionTools(mgr, name, sess2)
 	require.NoError(t, err)
-	sessions.Set(name, sess2)
+	mgr.sessions.Set(name, sess2)
 	require.Equal(t, 1, count)
 
-	got, ok := allTools.Get(name)
+	got, ok := mgr.tools.Get(name)
 	require.True(t, ok, "tools must be restored after the session is renewed")
 	require.Len(t, got, 1)
 	require.Equal(t, "send_message", got[0].Name)
@@ -425,49 +430,48 @@ func TestSessionErrorThenRenew_RestoresTools(t *testing.T) {
 // absent from the registries.
 func TestGetOrRenewClient_RestoresPromptsAndResources(t *testing.T) {
 	const name = "test-renew-prompts-resources"
+	cfg := config.NewTestStore(&config.Config{MCP: config.MCPs{name: {Type: config.MCPStdio}}})
+	mgr := NewManager(cfg)
+
 	t.Cleanup(func() {
-		if s, ok := sessions.Take(name); ok {
+		if s, ok := mgr.sessions.Take(name); ok {
 			_ = s.Close()
 		}
-		allTools.Del(name)
-		allPrompts.Del(name)
-		allResources.Del(name)
-		states.Del(name)
+		mgr.tools.Del(name)
+		mgr.prompts.Del(name)
+		mgr.resources.Del(name)
+		mgr.states.Del(name)
 	})
-
-	cfg := config.NewTestStore(&config.Config{MCP: config.MCPs{name: {Type: config.MCPStdio}}})
 
 	// Seed a dead session so the renewal path runs.
 	dead, _ := liveSession(t, "send_message")
 	require.NoError(t, dead.Close())
-	sessions.Set(name, dead)
+	mgr.sessions.Set(name, dead)
 	// Stale counts that must be recomputed, not preserved.
-	updateState(name, StateConnected, nil, dead, Counts{Tools: 1, Prompts: 1, Resources: 1})
+	mgr.updateState(name, StateConnected, nil, dead, Counts{Tools: 1, Prompts: 1, Resources: 1})
 
 	replacement := liveSessionWithCapabilities(t, "send_message", "a_prompt", "res://thing")
-	origNewSession := newSession
-	newSession = func(context.Context, *config.ConfigStore, string, config.MCPConfig, config.VariableResolver, bool) (*ClientSession, error) {
+	mgr.newSession = func(context.Context, string, config.MCPConfig, config.VariableResolver, bool) (*ClientSession, error) {
 		return replacement, nil
 	}
-	t.Cleanup(func() { newSession = origNewSession })
 
-	sess, err := getOrRenewClient(context.Background(), cfg, name)
+	sess, err := mgr.getOrRenewClient(context.Background(), name)
 	require.NoError(t, err)
 	require.Same(t, replacement, sess)
 
-	tools, ok := allTools.Get(name)
+	tools, ok := mgr.tools.Get(name)
 	require.True(t, ok, "tools must be restored on renewal")
 	require.Len(t, tools, 1)
 
-	prompts, ok := allPrompts.Get(name)
+	prompts, ok := mgr.prompts.Get(name)
 	require.True(t, ok, "prompts must be restored on renewal")
 	require.Len(t, prompts, 1)
 
-	resources, ok := allResources.Get(name)
+	resources, ok := mgr.resources.Get(name)
 	require.True(t, ok, "resources must be restored on renewal")
 	require.Len(t, resources, 1)
 
-	info, ok := GetState(name)
+	info, ok := mgr.GetState(name)
 	require.True(t, ok)
 	require.Equal(t, StateConnected, info.State)
 	require.Equal(t, Counts{Tools: 1, Prompts: 1, Resources: 1}, info.Counts,
@@ -505,7 +509,7 @@ func TestMaybeStdioErr_UnwrapsChannelTransport(t *testing.T) {
 	withLongStdioCheckTimeout(t)
 	cmd := exec.CommandContext(t.Context(), "sh", "-c", "echo 'startup failed: bad config'; exit 3")
 	inner := &mcp.CommandTransport{Command: cmd}
-	wrapped := &channelTransport{inner: inner, name: "t", gate: newChannelGate()}
+	wrapped := &channelTransport{inner: inner, name: "t", gate: newChannelGate(pubsub.NewBroker[Event]())}
 
 	got := maybeStdioErr(io.EOF, wrapped)
 	require.Error(t, got)
@@ -520,7 +524,7 @@ func TestMaybeStdioErr_UnwrapsEveryWrapper(t *testing.T) {
 	withLongStdioCheckTimeout(t)
 	cmd := exec.CommandContext(t.Context(), "sh", "-c", "echo boom-diagnostic >&2; exit 3")
 	var transport mcp.Transport = &mcp.CommandTransport{Command: cmd}
-	transport = &channelTransport{inner: transport, name: "t", gate: newChannelGate()}
+	transport = &channelTransport{inner: transport, name: "t", gate: newChannelGate(pubsub.NewBroker[Event]())}
 	transport = &testTransportWrapper{inner: transport}
 
 	got := maybeStdioErr(io.EOF, transport)
@@ -543,4 +547,13 @@ func TestStdioCheck_DoesNotDuplicateArgv0(t *testing.T) {
 		"the re-run must execute the original command, not a duplicated argv0")
 	require.NotContains(t, err.Error(), "cannot execute binary file",
 		"a duplicated argv0 makes the shell try to exec itself as a script")
+}
+
+// registerSessionTools lists sess's tools and records them under name, as a commit does.
+func registerSessionTools(mgr *Manager, name string, sess *ClientSession) (int, error) {
+	tools, err := getTools(context.Background(), sess)
+	if err != nil {
+		return 0, err
+	}
+	return mgr.updateTools(name, tools), nil
 }

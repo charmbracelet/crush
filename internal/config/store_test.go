@@ -54,6 +54,27 @@ func TestConfigStore_ConfigPath_WorkspaceErrorsWhenEmpty(t *testing.T) {
 	require.True(t, errors.Is(err, ErrNoWorkspaceConfig))
 }
 
+func TestConfigStore_ConfigPath_RejectsUnknownScope(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	globalPath := filepath.Join(dir, "global.json")
+	store := &ConfigStore{
+		config:         &Config{},
+		globalDataPath: globalPath,
+		workspacePath:  filepath.Join(dir, "workspace.json"),
+	}
+
+	for _, scope := range []Scope{-1, 2, 99} {
+		_, err := store.configPath(scope)
+		require.ErrorIs(t, err, ErrInvalidScope)
+		require.ErrorIs(t, store.SetConfigField(scope, "foo", "bar"), ErrInvalidScope)
+		require.ErrorIs(t, store.SetCompactMode(scope, true), ErrInvalidScope)
+		require.Nil(t, store.Config().Options, "in-memory config changed for scope %d", scope)
+	}
+	require.NoFileExists(t, globalPath)
+}
+
 func TestConfigStore_SetConfigField_WorkspaceScopeGuard(t *testing.T) {
 	t.Parallel()
 
@@ -152,6 +173,20 @@ func TestConfigStore_ShouldOnboard(t *testing.T) {
 		}
 
 		require.True(t, store.ShouldOnboard())
+	})
+
+	t.Run("project config with explicit provider setup marks the install onboarded", func(t *testing.T) {
+		t.Parallel()
+
+		providers := csync.NewMap[string, ProviderConfig]()
+		providers.Set("openai", ProviderConfig{APIKey: "env-key"})
+		store := &ConfigStore{
+			config:             &Config{Providers: providers},
+			loadedPaths:        []string{"/project/crushrc"},
+			configuredFromFile: true,
+		}
+
+		require.False(t, store.ShouldOnboard())
 	})
 
 	t.Run("config file without usable providers", func(t *testing.T) {

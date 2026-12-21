@@ -17,7 +17,7 @@ func TestScheduleAdd(t *testing.T) {
   --prompt 'Summarize $(git log --oneline -5)' \
   --timeout 120 \
   --env TEAM core \
-  --disabled false`))
+  --disabled false`), nil)
 	require.NoError(t, err)
 	require.JSONEq(t, `{"schedules":{"standup":{
 		"cron":"0 9 * * 1-5",

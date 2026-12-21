@@ -118,10 +118,13 @@ A few things to know:
 
 - Sign in with `crush login`, a provider API key, or from the editor, in
   editors that can run Crush in a terminal.
-- In editors that offer it, Crush reads your open files with their unsaved
-  changes, writes through the editor, and runs the commands you approve in
-  its terminal. Commands in Auto or Yolo mode, and ones the shell rewrites,
-  run in Crush, which blocks what it must.
+- In editors that offer it, Crush reads and searches your open files with
+  their unsaved changes, writes through the editor, and runs the commands you
+  approve in its terminal, background jobs included. Commands in Auto or Yolo
+  mode, and ones the shell rewrites, run in Crush, which blocks what it must.
+- Editors that support them also show how full the context window is and
+  what the thread cost, compactions, notices, a subagent's tool calls, and
+  sign-in links for MCP servers.
 - The mode you pick (Ask, Auto, Yolo, or Sysadmin) applies to every thread of
   the project.
 - Crush only asks you questions in editors that can show forms.

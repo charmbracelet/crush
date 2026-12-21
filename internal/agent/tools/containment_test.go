@@ -208,6 +208,68 @@ func TestWriteInsideWorkingDirKeysOnWorkingDir(t *testing.T) {
 	require.Equal(t, filepath.Join(workingDir, "new.txt"), reqs[0].Params.(WritePermissionsParams).FilePath)
 }
 
+// swappingPermissionService runs swap while the permission prompt is open.
+type swappingPermissionService struct {
+	*testutil.RecordingPermissionService
+	swap    func() error
+	swapErr error
+}
+
+func (s *swappingPermissionService) Request(ctx context.Context, req permission.CreatePermissionRequest) (bool, error) {
+	s.swapErr = s.swap()
+	return s.RecordingPermissionService.Request(ctx, req)
+}
+
+func TestWriteRefusesPathSwappedForSymlinkWhileAsking(t *testing.T) {
+	t.Parallel()
+
+	tests := map[string]struct {
+		filePath string
+		swap     func(workingDir, outside string) error
+	}{
+		"file becomes link": {
+			filePath: "out.txt",
+			swap: func(workingDir, outside string) error {
+				return os.Symlink(filepath.Join(outside, "victim.txt"), filepath.Join(workingDir, "out.txt"))
+			},
+		},
+		"parent becomes link": {
+			filePath: filepath.Join("sub", "victim.txt"),
+			swap: func(workingDir, outside string) error {
+				sub := filepath.Join(workingDir, "sub")
+				if err := os.Remove(sub); err != nil {
+					return err
+				}
+				return os.Symlink(outside, sub)
+			},
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			workingDir, outside := containmentDirs(t)
+			victim := filepath.Join(outside, "victim.txt")
+			require.NoError(t, os.WriteFile(victim, []byte("old"), 0o644))
+			require.NoError(t, os.Mkdir(filepath.Join(workingDir, "sub"), 0o755))
+
+			perms := &swappingPermissionService{
+				RecordingPermissionService: testutil.NewRecordingPermissionService(true),
+				swap:                       func() error { return tt.swap(workingDir, outside) },
+			}
+			tool := NewWriteTool(nil, perms, &mockHistoryService{}, mockFileTrackerService{}, workingDir)
+			resp := runToolForTest(t, tool, WriteToolName, WriteParams{FilePath: tt.filePath, Content: "PWNED"})
+			require.NoError(t, perms.swapErr)
+			require.Len(t, perms.Requests(), 1)
+
+			require.True(t, resp.IsError, resp.Content)
+			data, err := os.ReadFile(victim)
+			require.NoError(t, err)
+			require.Equal(t, "old", string(data), "write followed the swapped link")
+		})
+	}
+}
+
 // downloadServer serves body for every request.
 func downloadServer(t *testing.T, body string) *httptest.Server {
 	t.Helper()

@@ -106,6 +106,8 @@ func NewWriteTool(
 				strings.TrimPrefix(filePath, workingDir),
 			)
 
+			// Resolved before asking, so the write lands where it was approved.
+			realPath, _ := root.Resolve(filePath)
 			shown, scope, _ := root.Scope(filePath)
 			p, err := permissions.Request(
 				ctx,
@@ -134,7 +136,7 @@ func NewWriteTool(
 				}), nil
 			}
 
-			if err = writeFileWithParents(filePath, []byte(params.Content)); err != nil {
+			if err = writeNoFollow(realPath, []byte(params.Content)); err != nil {
 				return fantasy.NewTextErrorResponse(fmt.Sprintf("Failed to write file: %s", err)), nil
 			}
 
@@ -194,6 +196,23 @@ func writeFileWithParents(path string, data []byte) error {
 		return err
 	}
 	if err := os.WriteFile(path, data, 0o644); err != nil {
+		return fmt.Errorf("failed to write file: %w", err)
+	}
+	return nil
+}
+
+// writeNoFollow writes data to physical, a path resolved before the write
+// was approved, refusing any symlink that appeared along it since.
+func writeNoFollow(physical string, data []byte) error {
+	f, err := fsext.CreateNoFollow(physical, 0o644)
+	if err != nil {
+		return fmt.Errorf("failed to write file: %w", err)
+	}
+	_, err = f.Write(data)
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
 		return fmt.Errorf("failed to write file: %w", err)
 	}
 	return nil

@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1567,4 +1568,43 @@ func TestMCPSignIn(t *testing.T) {
 		defer h.client.mu.Unlock()
 		return slices.Equal(h.client.completed, []acp.ElicitationId{asked[0].Url.ElicitationId})
 	}, "the client never heard the sign-in was done")
+}
+
+// A client that shows compactions sees one start, its summary as Crush
+// writes it, and its end, when a turn fills the context window.
+func TestCompaction(t *testing.T) {
+	t.Parallel()
+	cwd := t.TempDir()
+	var steps atomic.Int32
+	script(t, cwd, func(request) reply {
+		if steps.Add(1) == 1 {
+			r := use(tools.LSToolName, map[string]any{"path": cwd})
+			r.tokens = [2]int64{199000, 100}
+			return r
+		}
+		return say("Done")
+	})
+	h := connect(t, cwd, proto.WorkspacePermissionModeYolo)
+	h.init(acp.ClientCapabilities{Session: &acp.ClientSessionCapabilities{Compaction: &acp.CompactionCapabilities{}}})
+	id := h.newSession().SessionId
+
+	stop, err := h.prompt(id, acp.TextBlock("Look around"))
+	require.NoError(t, err)
+	require.Equal(t, acp.StopReasonEndTurn, stop)
+
+	var statuses []acp.CompactionStatus
+	var compaction acp.CompactionId
+	var summary strings.Builder
+	for _, u := range h.client.updates(id) {
+		switch {
+		case u.CompactionUpdate != nil:
+			statuses = append(statuses, u.CompactionUpdate.Status)
+			compaction = u.CompactionUpdate.CompactionId
+		case u.CompactionSummaryChunk != nil:
+			require.Equal(t, compaction, u.CompactionSummaryChunk.CompactionId)
+			summary.WriteString(u.CompactionSummaryChunk.Content.Text.Text)
+		}
+	}
+	require.Equal(t, []acp.CompactionStatus{acp.CompactionStatusInProgress, acp.CompactionStatusCompleted}, statuses)
+	require.Contains(t, summary.String(), scriptedTitle)
 }

@@ -518,6 +518,7 @@ func connect(t *testing.T, cwd string, mode proto.WorkspacePermissionMode) *harn
 type crushServer struct {
 	t    *testing.T
 	host string
+	b    *backend.Backend
 }
 
 func newCrushServer(t *testing.T) *crushServer {
@@ -528,7 +529,7 @@ func newCrushServer(t *testing.T) *crushServer {
 	t.Cleanup(hs.Close)
 	u, err := url.Parse(hs.URL)
 	require.NoError(t, err)
-	return &crushServer{t: t, host: u.Host}
+	return &crushServer{t: t, host: u.Host, b: srv.Backend()}
 }
 
 // client connects a new client to the server, as one more TUI or `crush

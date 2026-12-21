@@ -9,6 +9,7 @@ import (
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/stretchr/testify/require"
 
+	"github.com/charmbracelet/crush/internal/agent/notify"
 	"github.com/charmbracelet/crush/internal/agent/tools"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/mcpname"
@@ -207,6 +208,30 @@ func TestOverServer(t *testing.T) {
 			}
 			return false
 		}, "the editor did not hear of the new model")
+	})
+
+	t.Run("notices reach editors that show them", func(t *testing.T) {
+		t.Parallel()
+		cwd := t.TempDir()
+		script(t, cwd, func(request) reply { return say("Hi") })
+		srv := newCrushServer(t)
+		h := connectServer(t, cwd, srv)
+		h.init(acp.ClientCapabilities{Session: &acp.ClientSessionCapabilities{Notices: &acp.NoticeCapabilities{}}})
+		id := h.newSession().SessionId
+
+		ws, err := srv.client(cwd).CreateWorkspace(h.ctx(), proto.Workspace{Path: cwd})
+		require.NoError(t, err)
+		bws, err := srv.b.GetWorkspace(ws.ID)
+		require.NoError(t, err)
+		bws.AgentNotifications().Publish(pubsub.CreatedEvent, notify.Notification{Type: notify.TypeReAuthenticate, ProviderID: "mock"})
+		eventually(t, func() bool {
+			for _, u := range h.client.updates(id) {
+				if n := u.Notice; n != nil && n.Severity == acp.NoticeSeverityWarning && strings.Contains(n.Title, "mock") {
+					return true
+				}
+			}
+			return false
+		}, "the editor was not told to sign in again")
 	})
 
 	t.Run("resumed and deleted threads", func(t *testing.T) {

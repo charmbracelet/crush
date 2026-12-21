@@ -89,6 +89,12 @@ func (a *agent) handle(w *workspace, payload any) {
 	switch e := payload.(type) {
 	case pubsub.Event[message.Message]:
 		if e.Type == pubsub.DeletedEvent {
+			// A compaction that is cancelled drops its summary.
+			if s := a.lookup(e.Payload.SessionID); s != nil {
+				s.mu.Lock()
+				s.compactionGoneLocked(e.Payload.ID)
+				s.mu.Unlock()
+			}
 			return
 		}
 		if s := a.lookup(e.Payload.SessionID); s != nil {
@@ -144,6 +150,8 @@ func (a *agent) handle(w *workspace, payload any) {
 		})
 	case pubsub.Event[skills.Event]:
 		a.goSafe("commands", func() { a.commandsChanged(w) })
+	case pubsub.Event[notify.Notification]:
+		a.notice(w, e.Payload)
 	case pubsub.Event[proto.ConfigChanged]:
 		for _, s := range a.sessionsOf(w) {
 			a.goSafe("config options", func() { a.optionsChanged(a.ctx, s) })
@@ -315,6 +323,7 @@ func planUpdate(todos []sess.Todo) acp.SessionUpdate {
 // leaves out because the client sent them itself.
 func (s *session) messageLocked(m message.Message, replay bool) {
 	if m.IsSummaryMessage {
+		s.compactionLocked(m, replay)
 		return
 	}
 	switch m.Role {

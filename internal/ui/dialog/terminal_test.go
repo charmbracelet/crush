@@ -581,3 +581,48 @@ func TestTerminalPanelHandKey(t *testing.T) {
 	require.IsType(t, ActionTerminalInput{}, dialog.HandleMsg(tea.KeyPressMsg{Code: 'a', Text: "a"}),
 		"the user types into the terminal they hold")
 }
+
+func TestTerminalPanelLinksBareURLs(t *testing.T) {
+	t.Parallel()
+	needsPOSIXShell(t)
+
+	long := "https://accounts.google.com/o/oauth2/auth?response_type=code&client_id=32555940559.apps"
+	tests := []struct {
+		name, command string
+		cols, rows    int
+		want          string
+		count         int
+	}{
+		{
+			"bare", `printf 'see https://example.com/path today\n'`, 40, 10,
+			"\x1b]8;;https://example.com/path\ahttps://example.com/path\x1b]8;;\a", 1,
+		},
+		{
+			"trailing punctuation", `printf 'visit https://example.com.\n'`, 40, 10,
+			"\x1b]8;;https://example.com\ahttps://example.com.\x1b]8;;\a", 1,
+		},
+		{"wrapped left alone", `printf '` + long + `\n'`, 36, 7, "\x1b]8;;", 0},
+		{"edge not joined", `printf 'https://example.com/abcdefghijklmnopqrst\nnext\n'`, 40, 10, "\x1b]8;;", 0},
+		{
+			"box border", `printf '\342\224\202https://example.com/x\342\224\202\n'`, 40, 10,
+			"\x1b]8;;https://example.com/x\ahttps://example.com/x\x1b]8;;\a", 1,
+		},
+		{
+			"child link kept", `printf '\033]8;;https://a.test\ahttps://a.test\033]8;;\a\n'`, 40, 10,
+			"\x1b]8;;https://a.test\a", 1,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dialog, session := newSizedTerminalPanelForTest(t, tc.command, tc.cols, tc.rows, TerminalPanelOptions{Command: "printf"})
+			select {
+			case <-session.Done():
+			case <-time.After(15 * time.Second):
+				t.Fatal("session did not exit in time")
+			}
+			scr, _ := drawTerminal(t, dialog, tc.cols+TerminalFrameCols, tc.rows+3)
+			require.Equal(t, tc.count, strings.Count(scr.Render(), tc.want))
+		})
+	}
+}

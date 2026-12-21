@@ -6,8 +6,9 @@ import (
 	"database/sql"
 	"fmt"
 	"net/url"
+	"path/filepath"
 
-	_ "modernc.org/sqlite"
+	"modernc.org/sqlite"
 )
 
 func openDBReadOnly(dbPath string) (*sql.DB, error) {
@@ -17,12 +18,7 @@ func openDBReadOnly(dbPath string) (*sql.DB, error) {
 	params.Set("mode", "ro")
 
 	dsn := fmt.Sprintf("file:%s?%s", dsnPathReplacer.Replace(dbPath), params.Encode())
-	db, err := sql.Open("sqlite", dsn)
-	if err != nil {
-		return nil, fmt.Errorf("failed to open database: %w", err)
-	}
-
-	return db, nil
+	return openGuarded(dbPath, dsn)
 }
 
 func openDB(dbPath string) (*sql.DB, error) {
@@ -41,10 +37,13 @@ func openDB(dbPath string) (*sql.DB, error) {
 	params.Set("_txlock", "immediate")
 
 	dsn := fmt.Sprintf("file:%s?%s", dsnPathReplacer.Replace(dbPath), params.Encode())
-	db, err := sql.Open("sqlite", dsn)
+	return openGuarded(dbPath, dsn)
+}
+
+func openGuarded(dbPath, dsn string) (*sql.DB, error) {
+	c, err := sqlite.NewConnector(dsn)
 	if err != nil {
 		return nil, fmt.Errorf("failed to open database: %w", err)
 	}
-
-	return db, nil
+	return sql.OpenDB(spaceGuardConnector{Connector: c, dir: filepath.Dir(dbPath)}), nil
 }

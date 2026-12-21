@@ -735,3 +735,65 @@ func ContainsCommandChaining(command string) bool {
 	})
 	return chained
 }
+
+// StartsUnwaitedJobs reports whether command starts a job with & that it
+// does not wait for. Such a job is stopped when the command returns, so it
+// cannot do what was meant. It parses rather than matching text, so &&,
+// |&, &>, 2>&1 and a quoted or heredoc & are not jobs. A command that does
+// not parse never runs, so it reports false and is left to fail on its own.
+func StartsUnwaitedJobs(command string) bool {
+	file, err := syntax.NewParser().Parse(strings.NewReader(command), "")
+	if err != nil {
+		return false
+	}
+	// A job counts as waited only if a later plain `wait` statement runs in
+	// the same shell; subshells, pipeline elements and & jobs are not.
+	type frame struct {
+		node    syntax.Node
+		pending bool
+	}
+	stack := []frame{{}}
+	var lost bool
+	syntax.Walk(file, func(node syntax.Node) bool {
+		if node != nil {
+			stack = append(stack, frame{node: node})
+			return true
+		}
+		done := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		parent := &stack[len(stack)-1]
+		stmt, _ := done.node.(*syntax.Stmt)
+		switch done.node.(type) {
+		case *syntax.Subshell, *syntax.CmdSubst, *syntax.ProcSubst:
+			lost = lost || done.pending
+			return true
+		}
+		// A job's own jobs, and a pipeline element's, run in a subshell.
+		if stmt != nil && (stmt.Background || isPipeElem(parent.node)) {
+			lost = lost || done.pending
+			done.pending = false
+		}
+		switch {
+		case stmt != nil && stmt.Background:
+			parent.pending = true
+		case stmt != nil && isWait(stmt):
+			parent.pending = false
+		case done.pending:
+			parent.pending = true
+		}
+		return true
+	})
+	return lost || stack[0].pending
+}
+
+// isPipeElem reports whether parent runs its statements as pipeline elements.
+func isPipeElem(parent syntax.Node) bool {
+	b, ok := parent.(*syntax.BinaryCmd)
+	return ok && (b.Op == syntax.Pipe || b.Op == syntax.PipeAll)
+}
+
+// isWait reports whether stmt runs the wait builtin.
+func isWait(stmt *syntax.Stmt) bool {
+	call, ok := stmt.Cmd.(*syntax.CallExpr)
+	return ok && len(call.Args) > 0 && call.Args[0].Lit() == "wait"
+}

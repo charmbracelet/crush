@@ -23,7 +23,19 @@ type JobResult struct {
 
 // ReadJobResult reads job's output as job_output and job reports show it.
 func ReadJobResult(ctx context.Context, job *shell.BackgroundShell, spillDir string) JobResult {
+	return formatJobResult(ctx, job, spillDir, false)
+}
+
+// JobReportResult skips unchanged output without dropping the exit status.
+func JobReportResult(ctx context.Context, job *shell.BackgroundShell, spillDir string) JobResult {
+	return formatJobResult(ctx, job, spillDir, job.OutputAlreadyRead())
+}
+
+func formatJobResult(ctx context.Context, job *shell.BackgroundShell, spillDir string, omitOutput bool) JobResult {
 	stdout, stderr, done, err := job.GetOutput()
+	if omitOutput {
+		stdout, stderr = "Output unchanged since job_output.", ""
+	}
 
 	var parts []string
 	if stdout != "" {

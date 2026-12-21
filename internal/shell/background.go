@@ -53,7 +53,8 @@ type BackgroundShell struct {
 	stderr      *cappedBuffer
 	done        chan struct{}
 	exitErr     error
-	completedAt atomic.Int64 // UnixNano when the job completed (0 if still running)
+	completedAt atomic.Int64  // UnixNano when the job completed (0 if still running)
+	readSeq     atomic.Uint64 // output last returned to the reporting session
 	background  atomic.Bool
 	killed      atomic.Bool // Kill was called; forget the shell once it exits
 
@@ -409,6 +410,22 @@ func (bs *BackgroundShell) GetOutput() (stdout string, stderr string, done bool,
 // outputSize returns how many bytes of output the shell holds.
 func (bs *BackgroundShell) outputSize() int {
 	return bs.stdout.size() + bs.stderr.size()
+}
+
+// MarkOutputRead records the sequence sampled before a job_output read.
+func (bs *BackgroundShell) MarkOutputRead(seq uint64) {
+	// Overlapping reads can finish out of order. Never move backwards.
+	for old := bs.readSeq.Load(); old < seq; old = bs.readSeq.Load() {
+		if bs.readSeq.CompareAndSwap(old, seq) {
+			return
+		}
+	}
+}
+
+// OutputAlreadyRead reports whether the last read covered all nonempty output.
+func (bs *BackgroundShell) OutputAlreadyRead() bool {
+	seq := bs.readSeq.Load()
+	return seq != 0 && seq == bs.OutputSeq()
 }
 
 // OutputSeq returns a counter that increments whenever stdout or stderr

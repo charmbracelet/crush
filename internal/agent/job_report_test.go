@@ -4,7 +4,10 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
+	"charm.land/fantasy"
+	"github.com/charmbracelet/crush/internal/agent/tools"
 	"github.com/charmbracelet/crush/internal/shell"
 	"github.com/stretchr/testify/require"
 )
@@ -17,6 +20,48 @@ func finishedJob(t *testing.T, command, description string) *shell.BackgroundShe
 	t.Cleanup(func() { _ = m.Kill(context.Background(), job.ID) })
 	job.Wait()
 	return job
+}
+
+func TestJobReportAfterRead(t *testing.T) {
+	t.Parallel()
+	ctx := context.WithValue(t.Context(), tools.SessionIDContextKey, "s")
+	jobs := tools.NewBackgroundJobs(new(int), nil, nil)
+	scope, err := jobs.Scope(ctx)
+	require.NoError(t, err)
+	m := shell.GetBackgroundShellManager()
+	opts := &shell.Options{WorkingDir: t.TempDir(), Coreutils: shell.CoreutilsTurtle}
+	job, err := m.Start(ctx, scope, opts, "echo ready; sleep 2; exit 3", "build", 50)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = m.Kill(context.Background(), job.ID) })
+	job.MarkBackground()
+	require.Eventually(t, func() bool { return job.OutputSeq() > 0 }, time.Second, time.Millisecond)
+	tool := tools.NewJobOutputTool(t.TempDir(), jobs, nil)
+	call := fantasy.ToolCall{ID: "1", Name: tools.JobOutputToolName, Input: `{"shell_id":"` + job.ID + `"}`}
+	out, err := tool.Run(ctx, call)
+	require.NoError(t, err)
+	require.Contains(t, out.Content, "Status: running")
+	require.Contains(t, out.Content, "ready")
+	job.Wait()
+	report := jobReport(ctx, job, t.TempDir())
+	require.True(t, report.Failed)
+	require.Contains(t, report.Output, "Exit code 3")
+	require.NotContains(t, report.Output, "\nready\n")
+	out, err = tool.Run(ctx, call)
+	require.NoError(t, err)
+	require.Contains(t, out.Content, "ready")
+}
+
+func TestJobReportOverlappingReads(t *testing.T) {
+	t.Parallel()
+	job := finishedJob(t, "echo first; echo last >&2", "build")
+	seq := job.OutputSeq()
+	require.Greater(t, seq, uint64(1))
+	job.MarkOutputRead(seq - 1)
+	require.Contains(t, jobReport(t.Context(), job, t.TempDir()).Output, "\nlast\n")
+
+	job.MarkOutputRead(seq)
+	job.MarkOutputRead(seq - 1) // An older read finishes late.
+	require.Contains(t, jobReport(t.Context(), job, t.TempDir()).Output, "Output unchanged")
 }
 
 func TestJobReport(t *testing.T) {

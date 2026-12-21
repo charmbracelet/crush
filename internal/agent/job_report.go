@@ -29,9 +29,9 @@ func (c *coordinator) reportJob(sessionID string, job *shell.BackgroundShell) {
 }
 
 // jobReport describes a finished job: its command, how it ended, how long
-// it ran, and its output as job_output shows it.
+// it ran, and its output unless the session already read it.
 func jobReport(ctx context.Context, job *shell.BackgroundShell, spillDir string) message.SubAgentReport {
-	result := tools.ReadJobResult(ctx, job, spillDir)
+	result := tools.JobReportResult(ctx, job, spillDir)
 	outcome := "Completed"
 	if result.Failed {
 		outcome = "Failed"

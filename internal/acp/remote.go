@@ -303,6 +303,10 @@ func (p *remoteProject) SetSessionHost(ctx context.Context, sessionID string, h 
 	return p.supported(ctx, p.c.SetSessionHost(ctx, p.ID(), sessionID, ops))
 }
 
+func (p *remoteProject) HostOutput(ctx context.Context, callID, chunk string) error {
+	return p.c.HostOutput(ctx, p.ID(), callID, chunk)
+}
+
 func (p *remoteProject) AnswerHost(ctx context.Context, callID string, res proto.HostResult) error {
 	return p.c.RespondHost(ctx, p.ID(), callID, res)
 }

@@ -846,6 +846,18 @@ func (c *Client) PendingPrompts(ctx context.Context, id string) (proto.PendingPr
 	return pending, nil
 }
 
+// HostOutput passes on output of a host call made to this client that
+// streams it.
+func (c *Client) HostOutput(ctx context.Context, id, callID, chunk string) error {
+	rsp, err := c.post(ctx, fmt.Sprintf("/workspaces/%s/host-calls/%s/output", id, callID), url.Values{"client_id": {c.clientID}},
+		jsonBody(proto.HostResult{Content: chunk}), http.Header{"Content-Type": []string{"application/json"}})
+	if err != nil {
+		return fmt.Errorf("failed to pass on a host call's output: %w", err)
+	}
+	defer rsp.Body.Close()
+	return checkStatus(rsp)
+}
+
 // RespondHost answers a host call made to this client.
 func (c *Client) RespondHost(ctx context.Context, id, callID string, res proto.HostResult) error {
 	rsp, err := c.post(ctx, fmt.Sprintf("/workspaces/%s/host-calls/%s", id, callID), url.Values{"client_id": {c.clientID}},

@@ -795,3 +795,28 @@ func (c *controllerV1) handleGetWorkspacePendingPrompts(w http.ResponseWriter, r
 	}
 	jsonEncode(w, pending)
 }
+
+// handlePostWorkspaceHostOutput passes on output of a host call that
+// streams it.
+func (c *controllerV1) handlePostWorkspaceHostOutput(w http.ResponseWriter, r *http.Request) {
+	clientID, ok := c.requireClientID(w, r)
+	if !ok {
+		return
+	}
+	var res proto.HostResult
+	if err := json.NewDecoder(r.Body).Decode(&res); err != nil {
+		c.server.logError(r, "Failed to decode request", "error", err)
+		jsonError(w, http.StatusBadRequest, "failed to decode request")
+		return
+	}
+	passed, err := c.backend.HostOutput(r.PathValue("id"), r.PathValue("cid"), clientID, res.Content)
+	if err != nil {
+		c.handleError(w, r, err)
+		return
+	}
+	if !passed {
+		jsonError(w, http.StatusNotFound, "no such host call streams to this client")
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+}

@@ -65,6 +65,7 @@ server just goes without the usage meter and Hyper balance.
 | `PUT`    | `{id}/sessions/{sid}/context`           | Extra folders the session reads, and its system prompt.    |
 | `PUT`    | `{id}/sessions/{sid}/host`              | Makes a client read, write and run for the session.        |
 | `POST`   | `{id}/host-calls/{cid}`                 | Answers what the session asked its host client to do.      |
+| `POST`   | `{id}/host-calls/{cid}/output`          | Passes on the output of a command as it runs.              |
 | `POST`   | `{id}/filetracker/read`                 | Records that a file was read.                              |
 | `GET`    | `{id}/filetracker/lastread`             | When a file was last read. Takes `path` and `session_id`.  |
 

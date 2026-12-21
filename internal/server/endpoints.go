@@ -878,6 +878,17 @@ func (c *controllerV1) endpoints() []apigen.Endpoint {
 			Fails(404, 500).
 			Handle(c.handleGetWorkspacePendingPrompts),
 
+		apigen.Post("/v1/workspaces/{id}/host-calls/{cid}/output").
+			Summary("Stream a host call's output").
+			Description("Passes on output of a run host call that asked for it as it comes (stream), as content.").
+			Tags("sessions").
+			PathParam("id", "Workspace ID").
+			PathParam("cid", "Host call ID").
+			RequiredQueryParam("client_id", "Client ID (UUID) the call was made to").
+			Accepts(proto.HostResult{}).
+			Fails(400, 404, 500).
+			Handle(c.handlePostWorkspaceHostOutput),
+
 		apigen.Post("/v1/workspaces/{id}/host-calls/{cid}").
 			Summary("Answer a host call").
 			Tags("sessions").

@@ -266,8 +266,10 @@ type HostCall struct {
 	Op        string `json:"op"`
 	Path      string `json:"path,omitempty"`
 	Content   string `json:"content,omitempty"`
-	// Command is what "run" runs.
+	// Command is what "run" runs. Stream asks for its output as it comes,
+	// sent to POST host-calls/{id}/output.
 	Command *tools.CommandRequest `json:"command,omitempty"`
+	Stream  bool                  `json:"stream,omitempty"`
 }
 
 // HostResult answers a [HostCall].

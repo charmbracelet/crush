@@ -269,7 +269,12 @@ func (b *Backend) SetSessionModel(ctx context.Context, workspaceID, sessionID st
 	if coord == nil {
 		return errors.New("agent configuration is missing")
 	}
-	return coord.SetSessionModel(ctx, sessionID, model)
+	if err := coord.SetSessionModel(ctx, sessionID, model); err != nil {
+		return err
+	}
+	// Other clients showing the session hear of its new model.
+	announceConfigChanged(ws)
+	return nil
 }
 
 // SetMainAgent switches the workspace's active agent (coder or plan). It

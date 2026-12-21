@@ -1611,6 +1611,11 @@ func (w *ClientWorkspace) consumeEvents(evc <-chan any, send func(tea.Msg)) {
 
 		if _, ok := ev.(pubsub.Event[proto.ConfigChanged]); ok {
 			w.refreshWorkspace()
+			// A client following every session hears of it too, as what
+			// it shows of each, such as its model, may have changed.
+			if w.everySession && send != nil {
+				send(ev)
+			}
 			continue
 		}
 		if call, ok := ev.(pubsub.Event[proto.TerminalCall]); ok {

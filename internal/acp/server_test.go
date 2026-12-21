@@ -186,6 +186,29 @@ func TestOverServer(t *testing.T) {
 		require.Equal(t, []string{shellArgs + " echo ran-in-the-editor"}, h.client.commands)
 	})
 
+	t.Run("a model picked in the TUI reaches the editor", func(t *testing.T) {
+		t.Parallel()
+		cwd := t.TempDir()
+		script(t, cwd, func(request) reply { return say("Hi") })
+		srv := newCrushServer(t)
+		h := connectServer(t, cwd, srv)
+		h.init(acp.ClientCapabilities{})
+		id := h.newSession().SessionId
+
+		c := srv.client(cwd)
+		ws, err := c.CreateWorkspace(h.ctx(), proto.Workspace{Path: cwd})
+		require.NoError(t, err)
+		require.NoError(t, c.SetSessionModel(h.ctx(), ws.ID, string(id), config.SelectedModel{Provider: "mock", Model: "mock-small"}))
+		eventually(t, func() bool {
+			for _, u := range h.client.updates(id) {
+				if u.ConfigOptionUpdate != nil && current(u.ConfigOptionUpdate.ConfigOptions, configModel) == "mock/mock-small" {
+					return true
+				}
+			}
+			return false
+		}, "the editor did not hear of the new model")
+	})
+
 	t.Run("resumed and deleted threads", func(t *testing.T) {
 		t.Parallel()
 		cwd := t.TempDir()

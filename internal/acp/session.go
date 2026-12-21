@@ -620,6 +620,26 @@ func (a *agent) configOptions(ctx context.Context, s *session) ([]acp.SessionCon
 	return options, nil
 }
 
+// optionsChanged tells the client of the session's config options when
+// they changed without it, as when the TUI picks another model for the
+// session over the Crush server.
+func (a *agent) optionsChanged(ctx context.Context, s *session) {
+	s.mu.Lock()
+	before := s.options
+	s.mu.Unlock()
+	options, err := a.configOptions(ctx, s)
+	if err != nil {
+		slog.Warn("Failed to list the config options of a session", "session", s.id, "error", err)
+		return
+	}
+	if reflect.DeepEqual(before, options) {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.sendLocked(acp.SessionUpdate{ConfigOptionUpdate: &acp.SessionConfigOptionUpdate{ConfigOptions: options}})
+}
+
 func (a *agent) SetSessionConfigOption(ctx context.Context, p acp.SetSessionConfigOptionRequest) (_ acp.SetSessionConfigOptionResponse, err error) {
 	defer recoverTo(&err)
 	if err := a.initialized(); err != nil {

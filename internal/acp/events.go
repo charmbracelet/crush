@@ -141,6 +141,10 @@ func (a *agent) handle(w *workspace, payload any) {
 		})
 	case pubsub.Event[skills.Event]:
 		a.goSafe("commands", func() { a.commandsChanged(w) })
+	case pubsub.Event[proto.ConfigChanged]:
+		for _, s := range a.sessionsOf(w) {
+			a.goSafe("config options", func() { a.optionsChanged(a.ctx, s) })
+		}
 	}
 }
 

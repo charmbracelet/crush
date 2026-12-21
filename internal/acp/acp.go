@@ -81,6 +81,7 @@ func Serve(ctx context.Context, in io.Reader, out io.Writer, opts Options) error
 		out:        &writer{w: out},
 		workspaces: make(map[string]*workspace),
 		sessions:   make(map[string]*session),
+		subagents:  make(map[string]*session),
 		pending:    make(map[string]context.CancelFunc),
 		runs:       make(map[string]chan runResult),
 	}
@@ -186,6 +187,8 @@ type agent struct {
 	inited     bool
 	workspaces map[string]*workspace // by directory
 	sessions   map[string]*session   // by session ID
+	// subagents are the open sessions subagents' sessions work for.
+	subagents map[string]*session
 	// pending cancels the client requests in flight for a permission
 	// prompt or question that Crush may resolve on its own, keyed by tool
 	// call ID or question batch ID.

@@ -870,9 +870,10 @@ func TestQuestions(t *testing.T) {
 	})
 }
 
-// A subagent's work shows inside the tool call that started it: its
-// permission requests name that call, and nothing reports its session.
-func TestSubagentStaysInItsToolCall(t *testing.T) {
+// A subagent's tool calls show in the thread that started it, as calls of
+// their own, which its permission requests name; nothing reports the
+// subagent's own session.
+func TestSubagentToolCalls(t *testing.T) {
 	t.Parallel()
 	cwd := t.TempDir()
 	outside := t.TempDir()
@@ -901,16 +902,19 @@ func TestSubagentStaysInItsToolCall(t *testing.T) {
 	updates := h.client.updates(id)
 	subagents := toolCalls(updates, acp.ToolKindThink)
 	require.Len(t, subagents, 1)
+	listed := toolCalls(updates, acp.ToolKindRead)
+	require.Len(t, listed, 1, "the subagent's tool call was not shown")
+	require.True(t, strings.HasPrefix(listed[0].Title, "Subagent: "), "the subagent's call is not marked: %q", listed[0].Title)
 	perms := h.client.permissionRequests()
 	require.Len(t, perms, 1)
 	require.Equal(t, id, perms[0].SessionId)
-	require.Equal(t, subagents[0].ToolCallId, perms[0].ToolCall.ToolCallId)
+	require.Equal(t, listed[0].ToolCallId, perms[0].ToolCall.ToolCallId)
+	eventually(t, func() bool {
+		return callOf(h.client.updates(id), listed[0].ToolCallId).status == acp.ToolCallStatusCompleted
+	}, "the subagent's call never finished")
 	require.Equal(t, acp.ToolCallStatusCompleted, callOf(updates, subagents[0].ToolCallId).status)
 	for _, n := range h.client.notifications() {
-		require.Equal(t, id, n.SessionId)
-		if n.Update.ToolCall != nil {
-			require.Equal(t, subagents[0].ToolCallId, n.Update.ToolCall.ToolCallId, "a subagent's tool call leaked")
-		}
+		require.Equal(t, id, n.SessionId, "the subagent's session was reported")
 	}
 }
 

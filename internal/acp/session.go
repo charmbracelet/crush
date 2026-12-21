@@ -81,6 +81,8 @@ type session struct {
 	// sent, by its message ID, or that it ended.
 	compacts, notices bool
 	compactions       map[string]int
+	// subagent holds the tool calls subagents made for the session.
+	subagent map[string]bool
 }
 
 func (a *agent) lookup(id string) *session {
@@ -136,6 +138,7 @@ func (s *session) reset(cs sess.Session, mode proto.WorkspacePermissionMode, kno
 	s.thoughts = make(map[string]int)
 	s.calls = make(map[string]*toolCall)
 	s.compactions = make(map[string]int)
+	s.subagent = make(map[string]bool)
 	s.commands = nil
 	s.title = cs.Title
 	s.plan = slices.Clone(cs.Todos)

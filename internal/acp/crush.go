@@ -111,8 +111,15 @@ type local struct {
 	clientID string
 }
 
+// newBackend makes the backend a local crush runs its projects on. Tests
+// wrap it to reach the backends they start.
+var newBackend = func(ctx context.Context, cfg *config.ConfigStore) *backend.Backend {
+	// No address: this process holds its projects' data, not as a server.
+	return backend.New(ctx, cfg, "", func() {})
+}
+
 func newLocal(ctx context.Context, cfg *config.ConfigStore, clientID string) *local {
-	b := backend.New(ctx, cfg, func() {})
+	b := newBackend(ctx, cfg)
 	b.DisableIdleShutdown()
 	return &local{b: b, clientID: clientID}
 }
@@ -276,7 +283,11 @@ func (p *localProject) MCPAuthenticate(ctx context.Context, name string) error {
 }
 
 func (p *localProject) MCPAuthURL(_ context.Context, name string) string {
-	return p.b.MCPAuthURL(name)
+	link, err := p.b.MCPAuthURL(p.ws.ID, name)
+	if err != nil {
+		return ""
+	}
+	return link
 }
 
 func (p *localProject) MCPPrompts(_ context.Context, sessionID string) ([]proto.MCPPrompt, error) {

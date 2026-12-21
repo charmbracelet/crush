@@ -447,10 +447,8 @@ func (c *controllerV1) handleGetWorkspaceMCPPrompts(w http.ResponseWriter, r *ht
 
 // handlePutWorkspaceSessionContext sets what a client set for one session.
 func (c *controllerV1) handlePutWorkspaceSessionContext(w http.ResponseWriter, r *http.Request) {
-	var req proto.SessionContextRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		c.server.logError(r, "Failed to decode request", "error", err)
-		jsonError(w, http.StatusBadRequest, "failed to decode request")
+	req, ok := decodeJSON[proto.SessionContextRequest](c, w, r)
+	if !ok {
 		return
 	}
 	if !c.ownSession(w, r) {
@@ -471,10 +469,8 @@ func (c *controllerV1) handlePutWorkspaceSessionContext(w http.ResponseWriter, r
 // handlePutWorkspaceSessionMCP sets the MCP servers a client added for one
 // session.
 func (c *controllerV1) handlePutWorkspaceSessionMCP(w http.ResponseWriter, r *http.Request) {
-	var req proto.SessionMCPRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		c.server.logError(r, "Failed to decode request", "error", err)
-		jsonError(w, http.StatusBadRequest, "failed to decode request")
+	req, ok := decodeJSON[proto.SessionMCPRequest](c, w, r)
+	if !ok {
 		return
 	}
 	if !c.ownSession(w, r) {
@@ -741,10 +737,8 @@ func (c *controllerV1) ownSession(w http.ResponseWriter, r *http.Request) bool {
 // handlePutWorkspaceSessionHost makes a client the host of a session's
 // tools, or stops it being one.
 func (c *controllerV1) handlePutWorkspaceSessionHost(w http.ResponseWriter, r *http.Request) {
-	var req proto.SessionHostRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		c.server.logError(r, "Failed to decode request", "error", err)
-		jsonError(w, http.StatusBadRequest, "failed to decode request")
+	req, ok := decodeJSON[proto.SessionHostRequest](c, w, r)
+	if !ok {
 		return
 	}
 	if err := c.backend.SetSessionHost(r.PathValue("id"), r.PathValue("sid"), req.ClientID, req.Ops); err != nil {
@@ -760,10 +754,8 @@ func (c *controllerV1) handlePostWorkspaceHostCall(w http.ResponseWriter, r *htt
 	if !ok {
 		return
 	}
-	var res proto.HostResult
-	if err := json.NewDecoder(r.Body).Decode(&res); err != nil {
-		c.server.logError(r, "Failed to decode request", "error", err)
-		jsonError(w, http.StatusBadRequest, "failed to decode request")
+	res, ok := decodeJSON[proto.HostResult](c, w, r)
+	if !ok {
 		return
 	}
 	resolved, err := c.backend.RespondHost(r.PathValue("id"), r.PathValue("cid"), clientID, res)
@@ -795,10 +787,8 @@ func (c *controllerV1) handlePostWorkspaceHostOutput(w http.ResponseWriter, r *h
 	if !ok {
 		return
 	}
-	var res proto.HostResult
-	if err := json.NewDecoder(r.Body).Decode(&res); err != nil {
-		c.server.logError(r, "Failed to decode request", "error", err)
-		jsonError(w, http.StatusBadRequest, "failed to decode request")
+	res, ok := decodeJSON[proto.HostResult](c, w, r)
+	if !ok {
 		return
 	}
 	passed, err := c.backend.HostOutput(r.PathValue("id"), r.PathValue("cid"), clientID, res.Content)

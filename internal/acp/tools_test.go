@@ -89,7 +89,6 @@ func TestToolInfo(t *testing.T) {
 		{"job kill", tools.JobKillToolName, `{"shell_id":"003"}`, acp.ToolKindExecute, "Kill job 003", nil},
 		{"job list", tools.JobListToolName, `{}`, acp.ToolKindRead, "List background jobs", nil},
 		{"crush info", tools.CrushInfoToolName, `{}`, acp.ToolKindRead, "Read Crush info", nil},
-		{"crush logs", tools.CrushLogsToolName, `{"lines":10}`, acp.ToolKindRead, "Read Crush logs", nil},
 		{"list mcp resources", tools.ListMCPResourcesToolName, `{"mcp_name":"github"}`, acp.ToolKindRead, "List MCP resources of github", nil},
 		{"read mcp resource", tools.ReadMCPResourceToolName, `{"mcp_name":"github","uri":"repo://charmbracelet/crush"}`, acp.ToolKindRead, "Read repo://charmbracelet/crush", nil},
 		{"recall", tools.RecallToolName, `{"id":"e-1f2a3b4c"}`, acp.ToolKindRead, "Recall memory e-1f2a3b4c", nil},

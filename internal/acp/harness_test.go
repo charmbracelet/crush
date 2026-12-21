@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -28,6 +29,7 @@ import (
 	mcptools "github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/backend"
 	crushclient "github.com/charmbracelet/crush/internal/client"
+	"github.com/charmbracelet/crush/internal/client/clienttest"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/server"
@@ -548,10 +550,11 @@ type crushServer struct {
 func newCrushServer(t *testing.T) *crushServer {
 	t.Helper()
 	srv := server.NewServer(nil, "tcp", "127.0.0.1:0")
-	hs := httptest.NewServer(srv.Handler())
+	hs := clienttest.NewServer(srv.Handler())
 	t.Cleanup(hs.Close)
 	u, err := url.Parse(hs.URL)
 	require.NoError(t, err)
+	trackBackend(srv.Backend())
 	return &crushServer{t: t, host: u.Host, b: srv.Backend()}
 }
 
@@ -652,9 +655,50 @@ func (h *harness) newSessionWithMCP(url string) (acp.SessionId, string) {
 }
 
 // mcpServersAt names the MCP servers at url that Crush is connected to.
+// backends are the Crush backends the tests started, whose projects' MCP
+// servers [mcpStates] reports.
+var backends struct {
+	mu  sync.Mutex
+	all []*backend.Backend
+}
+
+func trackBackend(b *backend.Backend) {
+	backends.mu.Lock()
+	defer backends.mu.Unlock()
+	backends.all = append(backends.all, b)
+}
+
+func init() {
+	start := newBackend
+	newBackend = func(ctx context.Context, cfg *config.ConfigStore) *backend.Backend {
+		b := start(ctx, cfg)
+		trackBackend(b)
+		return b
+	}
+}
+
+// mcpStates are the MCP servers of every project the tests opened, by
+// name. Each test serves its own, so their names and URLs do not clash.
+func mcpStates() map[string]mcptools.ClientInfo {
+	backends.mu.Lock()
+	all := slices.Clone(backends.all)
+	backends.mu.Unlock()
+	states := make(map[string]mcptools.ClientInfo)
+	for _, b := range all {
+		for _, w := range b.ListWorkspaces() {
+			ws, err := b.GetWorkspace(w.ID)
+			if err != nil || ws.App == nil || ws.MCPManager == nil {
+				continue
+			}
+			maps.Copy(states, ws.MCPManager.GetStates())
+		}
+	}
+	return states
+}
+
 func mcpServersAt(url string) []string {
 	var names []string
-	for name, info := range mcptools.GetStates() {
+	for name, info := range mcpStates() {
 		if info.State == mcptools.StateConnected && info.Counts.Tools > 0 && info.Config.URL == url {
 			names = append(names, name)
 		}

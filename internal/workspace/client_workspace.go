@@ -1898,9 +1898,10 @@ func (w *ClientWorkspace) translateEvent(ev any) tea.Msg {
 		w.mu.Lock()
 		w.ws.PermissionMode = e.Payload.Mode
 		w.mu.Unlock()
+		mode, _ := proto.ProtoModeToPermission(e.Payload.Mode)
 		return pubsub.Event[permission.ModeChangedEvent]{
 			Type:    e.Type,
-			Payload: permission.ModeChangedEvent{Mode: proto.ProtoModeToPermission(e.Payload.Mode)},
+			Payload: permission.ModeChangedEvent{Mode: mode},
 		}
 	case pubsub.Event[proto.HostCall]:
 		// For the client hosting the session's tools, which handles it.

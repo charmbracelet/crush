@@ -81,6 +81,12 @@ type project interface {
 	// AnswerHost answers a host call Crush made over its server.
 	AnswerHost(ctx context.Context, callID string, res proto.HostResult) error
 	MCPPrompts(ctx context.Context, sessionID string) ([]proto.MCPPrompt, error)
+	// MCPPendingAuth names the MCP servers waiting for the user to sign
+	// in, MCPAuthenticate signs in to one without opening a browser, and
+	// MCPAuthURL is the link of a sign-in under way.
+	MCPPendingAuth(ctx context.Context) ([]string, error)
+	MCPAuthenticate(ctx context.Context, name string) error
+	MCPAuthURL(ctx context.Context, name string) string
 	MCPPrompt(ctx context.Context, clientID, promptID string, args map[string]string) (string, error)
 	Skills(ctx context.Context) ([]skills.CatalogEntry, error)
 
@@ -254,6 +260,23 @@ func (p *localProject) SetSessionHost(_ context.Context, sessionID string, h *ho
 // AnswerHost has nothing to answer: Crush in this process calls the
 // session's host directly.
 func (p *localProject) AnswerHost(context.Context, string, proto.HostResult) error { return nil }
+
+func (p *localProject) MCPPendingAuth(context.Context) ([]string, error) {
+	pending, err := p.b.MCPPendingAuth(p.ws.ID)
+	names := make([]string, 0, len(pending))
+	for _, s := range pending {
+		names = append(names, s.Name)
+	}
+	return names, err
+}
+
+func (p *localProject) MCPAuthenticate(ctx context.Context, name string) error {
+	return p.b.MCPAuthenticate(ctx, p.ws.ID, name)
+}
+
+func (p *localProject) MCPAuthURL(_ context.Context, name string) string {
+	return p.b.MCPAuthURL(name)
+}
 
 func (p *localProject) MCPPrompts(_ context.Context, sessionID string) ([]proto.MCPPrompt, error) {
 	return p.b.ListSessionMCPPrompts(p.ws.ID, sessionID)

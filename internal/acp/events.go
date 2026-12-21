@@ -122,6 +122,9 @@ func (a *agent) handle(w *workspace, payload any) {
 		if e.Payload.Type == mcp.EventPromptsListChanged || e.Payload.Type == mcp.EventStateChanged {
 			a.goSafe("commands", func() { a.commandsChanged(w) })
 		}
+		if e.Payload.Type == mcp.EventStateChanged && e.Payload.State == mcp.StateNeedsAuth {
+			a.mcpSignIn(w, e.Payload.Name)
+		}
 	case pubsub.Event[proto.HostCall]:
 		call := e.Payload
 		if call.Op == "cancel" {

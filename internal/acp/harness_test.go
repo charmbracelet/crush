@@ -9,6 +9,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
 	"net/url"
 	"os"
 	"os/exec"
@@ -284,6 +285,9 @@ type client struct {
 	// answer answers a question; nil cancels it.
 	answer func(context.Context, acp.CreateElicitationRequest) acp.CreateElicitationResponse
 
+	// completed are the elicitations the agent said were done.
+	completed []acp.ElicitationId
+
 	// buffers are files open with changes not saved, by path; reads and
 	// writes are the files the agent read and wrote through the client.
 	buffers       map[string]string
@@ -327,7 +331,10 @@ func (c *client) CreateElicitation(ctx context.Context, p acp.CreateElicitationR
 	return answer(ctx, p), nil
 }
 
-func (c *client) CompleteElicitation(context.Context, acp.CompleteElicitationNotification) error {
+func (c *client) CompleteElicitation(_ context.Context, n acp.CompleteElicitationNotification) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.completed = append(c.completed, n.ElicitationId)
 	return nil
 }
 
@@ -672,6 +679,91 @@ func mcpServersAt(url string) []string {
 		}
 	}
 	return names
+}
+
+// oauthMCP serves mcpProbe's server behind OAuth, with an authorization
+// server that hands a token to whoever follows its sign-in link. It
+// returns the URL of the MCP server.
+func oauthMCP(t *testing.T) string {
+	t.Helper()
+	probe := mcpProbe(t)
+	target, err := url.Parse(probe.URL)
+	require.NoError(t, err)
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	var base string
+	writeJSON := func(w http.ResponseWriter, v any) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(v)
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/mcp", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer signed-in" {
+			w.Header().Set("WWW-Authenticate", `Bearer resource_metadata="`+base+`/.well-known/oauth-protected-resource/mcp"`)
+			http.Error(w, "sign in first", http.StatusUnauthorized)
+			return
+		}
+		r.URL.Path = "/"
+		proxy.ServeHTTP(w, r)
+	})
+	mux.HandleFunc("/.well-known/oauth-protected-resource/mcp", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, map[string]any{"resource": base + "/mcp", "authorization_servers": []string{base}})
+	})
+	mux.HandleFunc("/.well-known/oauth-authorization-server", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, map[string]any{
+			"issuer":                           base,
+			"authorization_endpoint":           base + "/authorize",
+			"token_endpoint":                   base + "/token",
+			"registration_endpoint":            base + "/register",
+			"code_challenge_methods_supported": []string{"S256"},
+		})
+	})
+	mux.HandleFunc("/register", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, map[string]any{"client_id": "crush", "token_endpoint_auth_method": "none"})
+	})
+	mux.HandleFunc("/token", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, map[string]any{"access_token": "signed-in", "token_type": "Bearer", "expires_in": 3600})
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(func() {
+		srv.CloseClientConnections()
+		srv.Close()
+	})
+	base = srv.URL
+	return srv.URL + "/mcp"
+}
+
+// followSignIn does what a browser following a sign-in link does: the
+// authorization server sends it back to Crush with a code.
+func followSignIn(t *testing.T, link string) {
+	t.Helper()
+	u, err := url.Parse(link)
+	require.NoError(t, err)
+	back, err := url.Parse(u.Query().Get("redirect_uri"))
+	require.NoError(t, err)
+	q := back.Query()
+	q.Set("code", "a-code")
+	q.Set("state", u.Query().Get("state"))
+	back.RawQuery = q.Encode()
+	go func() {
+		resp, err := http.Get(back.String()) //nolint:noctx
+		if err == nil {
+			resp.Body.Close()
+		}
+	}()
+}
+
+// addMCP adds an MCP server to the project's config.
+func addMCP(t *testing.T, cwd, name string, m map[string]any) {
+	t.Helper()
+	path := filepath.Join(cwd, "crush.json")
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	var cfg map[string]any
+	require.NoError(t, json.Unmarshal(data, &cfg))
+	cfg["mcp"] = map[string]any{name: m}
+	data, err = json.Marshal(cfg)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(path, data, 0o644))
 }
 
 // mcpProbe serves an MCP server over HTTP whose only tool is echo.

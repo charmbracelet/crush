@@ -215,7 +215,8 @@ func TestWebSearchToolMissingKeySendsNothing(t *testing.T) {
 	tool := NewWebSearchTool(srv.Client(), cfg, resolver)
 	resp := runWebSearch(t, tool, "anything")
 	require.True(t, resp.IsError)
-	require.Contains(t, resp.Content, "Kagi needs an API key; $UNSET_KAGI_KEY is empty")
+	require.Contains(t, resp.Content, "Kagi needs an API key; its api_key is empty")
+	require.NotContains(t, resp.Content, "UNSET_KAGI_KEY")
 	require.Zero(t, hits.Load())
 }
 

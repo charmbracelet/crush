@@ -39,6 +39,11 @@ type WebSearchProvider struct {
 	// prompts. It is not configurable: presets carry their brand name and
 	// custom providers use their key.
 	Name string `json:"-"`
+
+	// KeyEnv is the environment variable a preset reads its API key from
+	// while the user has not set api_key, so a missing key can be named
+	// without echoing the api_key setting.
+	KeyEnv string `json:"-"`
 }
 
 // webSearchPresets are the API providers Crush knows out of the box. Adding
@@ -49,7 +54,7 @@ var webSearchPresets = map[string]WebSearchProvider{
 	"brave": {
 		Name:    "Brave",
 		URL:     "https://api.search.brave.com/res/v1/web/search?q={query}&count={count}&text_decorations=false",
-		APIKey:  "$BRAVE_SEARCH_API_KEY",
+		KeyEnv:  "BRAVE_SEARCH_API_KEY",
 		Headers: map[string]string{"X-Subscription-Token": "{api_key}"},
 		Results: "[.web.results[]? | {title, url, snippet: .description}]",
 		Paid:    true,
@@ -57,7 +62,7 @@ var webSearchPresets = map[string]WebSearchProvider{
 	"kagi": {
 		Name:    "Kagi",
 		URL:     "https://kagi.com/api/v1/search",
-		APIKey:  "$KAGI_API_KEY",
+		KeyEnv:  "KAGI_API_KEY",
 		Headers: map[string]string{"Authorization": "Bearer {api_key}"},
 		Body:    "{query: .query, limit: .count}",
 		Results: "[.data.search[]? | {title, url, snippet}]",
@@ -85,7 +90,11 @@ func (t ToolWebSearch) provider(name string) WebSearchProvider {
 	p := webSearchPresets[name]
 	user := t.Providers[name]
 	p.URL = cmp.Or(user.URL, p.URL)
-	p.APIKey = cmp.Or(user.APIKey, p.APIKey)
+	if user.APIKey != "" {
+		p.APIKey, p.KeyEnv = user.APIKey, ""
+	} else if p.KeyEnv != "" {
+		p.APIKey = "$" + p.KeyEnv
+	}
 	p.Body = cmp.Or(user.Body, p.Body)
 	p.Results = cmp.Or(user.Results, p.Results)
 	// A user cannot mark a billed preset as free.
@@ -116,23 +125,29 @@ func (p WebSearchProvider) Resolved(r VariableResolver) (WebSearchProvider, erro
 		return p, fmt.Errorf("%s url must start with https:// or http://", p.Name)
 	}
 	if p.APIKey != "" {
+		// Errors name the field, never its value or the resolver's message:
+		// both can quote the key, and they reach logs and the model.
 		if out.APIKey, err = r.ResolveValue(p.APIKey); err != nil {
-			return p, fmt.Errorf("%s api_key: %w", p.Name, err)
+			return p, fmt.Errorf("%s api_key could not be expanded; check the variable or command it uses", p.Name)
 		}
 	}
 	out.Headers = make(map[string]string, len(p.Headers))
 	for _, k := range slices.Sorted(maps.Keys(p.Headers)) {
 		v, err := r.ResolveValue(p.Headers[k])
 		if err != nil {
-			return p, fmt.Errorf("%s header %s: %w", p.Name, k, err)
+			return p, fmt.Errorf("%s header %s could not be expanded; check the variable or command it uses", p.Name, k)
 		}
 		out.Headers[k] = v
 	}
 	if out.APIKey == "" && p.usesAPIKey() {
-		if p.APIKey == "" {
+		switch {
+		case p.KeyEnv != "":
+			return p, fmt.Errorf("%s needs an API key; set %s or its api_key", p.Name, p.KeyEnv)
+		case p.APIKey == "":
 			return p, fmt.Errorf("%s needs an API key; set api_key for it", p.Name)
+		default:
+			return p, fmt.Errorf("%s needs an API key; its api_key is empty", p.Name)
 		}
-		return p, fmt.Errorf("%s needs an API key; %s is empty", p.Name, p.APIKey)
 	}
 	return out, nil
 }

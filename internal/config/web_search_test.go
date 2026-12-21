@@ -94,7 +94,15 @@ func TestWebSearchResolvedNeedsKey(t *testing.T) {
 
 	_, p, _ := config.ToolWebSearch{Provider: "kagi"}.Selected()
 	_, err := p.Resolved(shellResolver(nil))
-	require.EqualError(t, err, "Kagi needs an API key; $KAGI_API_KEY is empty")
+	require.EqualError(t, err, "Kagi needs an API key; set KAGI_API_KEY or its api_key")
+
+	// An override replaces the environment variable, so it is not named.
+	_, p, _ = config.ToolWebSearch{
+		Provider:  "kagi",
+		Providers: map[string]config.WebSearchProvider{"kagi": {APIKey: "$MY_UNSET_KEY"}},
+	}.Selected()
+	_, err = p.Resolved(shellResolver(nil))
+	require.EqualError(t, err, "Kagi needs an API key; its api_key is empty")
 
 	custom := config.WebSearchProvider{Name: "x", URL: "https://x.example?key={api_key}"}
 	_, err = custom.Resolved(shellResolver(nil))
@@ -104,6 +112,27 @@ func TestWebSearchResolvedNeedsKey(t *testing.T) {
 	free := config.WebSearchProvider{Name: "y", URL: "http://localhost:8080/search?q={query}"}
 	_, err = free.Resolved(shellResolver(nil))
 	require.NoError(t, err)
+}
+
+// TestWebSearchResolvedErrorsHideSecrets keeps a key or header that fails to
+// expand out of the error, which is logged and shown to the model. An
+// unbalanced backtick is a parse error, and the resolver's own message quotes
+// the value it was given.
+func TestWebSearchResolvedErrorsHideSecrets(t *testing.T) {
+	t.Parallel()
+
+	const secret = "sk-live-secret`oops"
+	for name, p := range map[string]config.WebSearchProvider{
+		"api_key": {Name: "x", URL: "https://x.example", APIKey: secret, Headers: map[string]string{"Authorization": "Bearer {api_key}"}},
+		"header":  {Name: "x", URL: "https://x.example", Headers: map[string]string{"Authorization": "Bearer " + secret}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, err := p.Resolved(shellResolver(nil))
+			require.ErrorContains(t, err, "could not be expanded")
+			require.NotContains(t, err.Error(), "sk-live-secret")
+		})
+	}
 }
 
 func TestWebSearchResolvedRejectsNonHTTPURL(t *testing.T) {

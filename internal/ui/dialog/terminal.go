@@ -374,7 +374,7 @@ func (t *TerminalPanel) paintEmulator(scr uv.Screen) {
 			cells = append(cells, t.panelCell(emu, fg, bg, x, y))
 		}
 	}
-	linkifyCells(cells, cols, emu.Width() == cols)
+	linkifyCells(cells, cols)
 	for i, c := range cells {
 		scr.SetCell(area.Min.X+i%cols, area.Min.Y+i/cols, c)
 	}

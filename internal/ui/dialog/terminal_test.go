@@ -601,7 +601,12 @@ func TestTerminalPanelLinksBareURLs(t *testing.T) {
 			"trailing punctuation", `printf 'visit https://example.com.\n'`, 40, 10,
 			"\x1b]8;;https://example.com\ahttps://example.com.\x1b]8;;\a", 1,
 		},
-		{"wrapped", `printf '` + long + `\n'`, 36, 7, "\x1b]8;;" + long + "\a", 3},
+		{"wrapped left alone", `printf '` + long + `\n'`, 36, 7, "\x1b]8;;", 0},
+		{"edge not joined", `printf 'https://example.com/abcdefghijklmnopqrst\nnext\n'`, 40, 10, "\x1b]8;;", 0},
+		{
+			"box border", `printf '\342\224\202https://example.com/x\342\224\202\n'`, 40, 10,
+			"\x1b]8;;https://example.com/x\ahttps://example.com/x\x1b]8;;\a", 1,
+		},
 		{
 			"child link kept", `printf '\033]8;;https://a.test\ahttps://a.test\033]8;;\a\n'`, 40, 10,
 			"\x1b]8;;https://a.test\a", 1,

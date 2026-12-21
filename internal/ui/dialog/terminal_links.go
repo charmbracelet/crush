@@ -9,15 +9,17 @@ import (
 )
 
 // linkifyCells links bare URLs in a row-major grid of cols-wide rows, so they
-// stay clickable when the child prints them without OSC 8. Rows join into one
-// line when wrapped is true, so a URL broken at the right edge links whole.
-func linkifyCells(cells []*uv.Cell, cols int, wrapped bool) {
+// stay clickable when the child prints them without OSC 8. Each row links on
+// its own: the emulator does not record which rows soft-wrapped, so a URL
+// that reaches the right edge is left alone rather than linked to a target
+// that may be cut short or run into the next line.
+func linkifyCells(cells []*uv.Cell, cols int) {
 	// text is the grid as one string; owner maps each byte to its cell, nil
 	// for row breaks.
 	var text strings.Builder
 	owner := make([]*uv.Cell, 0, len(cells))
 	for i, c := range cells {
-		if i > 0 && i%cols == 0 && !wrapped {
+		if i > 0 && i%cols == 0 {
 			text.WriteByte('\n')
 			owner = append(owner, nil)
 		}
@@ -37,11 +39,10 @@ func linkifyCells(cells []*uv.Cell, cols int, wrapped bool) {
 		if !ok {
 			return
 		}
-		if !hasLink(owner[start:end]) {
+		atEdge := end == len(s) || s[end] == '\n'
+		if !atEdge && !hasLink(owner[start:end]) {
 			for _, c := range owner[start:end] {
-				if c != nil {
-					c.Link = uv.Link{URL: target}
-				}
+				c.Link = uv.Link{URL: target}
 			}
 		}
 		i = end

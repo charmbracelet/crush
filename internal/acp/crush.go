@@ -80,6 +80,8 @@ type project interface {
 	SetSessionHost(ctx context.Context, sessionID string, h *host) error
 	// AnswerHost answers a host call Crush made over its server.
 	AnswerHost(ctx context.Context, callID string, res proto.HostResult) error
+	// HostOutput passes on the output of a command Crush asked to stream.
+	HostOutput(ctx context.Context, callID, chunk string) error
 	MCPPrompts(ctx context.Context, sessionID string) ([]proto.MCPPrompt, error)
 	// MCPPendingAuth names the MCP servers waiting for the user to sign
 	// in, MCPAuthenticate signs in to one without opening a browser, and
@@ -257,6 +259,8 @@ func (p *localProject) SetSessionHost(_ context.Context, sessionID string, h *ho
 // AnswerHost has nothing to answer: Crush in this process calls the
 // session's host directly.
 func (p *localProject) AnswerHost(context.Context, string, proto.HostResult) error { return nil }
+
+func (p *localProject) HostOutput(context.Context, string, string) error { return nil }
 
 func (p *localProject) MCPPendingAuth(context.Context) ([]string, error) {
 	pending, err := p.b.MCPPendingAuth(p.ws.ID)

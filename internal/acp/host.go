@@ -150,8 +150,12 @@ func (a *agent) hostCall(ctx context.Context, w *workspace, call proto.HostCall)
 	case call.Op == string(tools.HostWrite):
 		err = h.WriteTextFile(ctx, call.Path, call.Content)
 	case call.Op == string(tools.HostRun) && call.Command != nil:
+		req := *call.Command
+		if call.Stream {
+			req.Output = hostOutput(func(chunk string) error { return w.p.HostOutput(ctx, call.ID, chunk) })
+		}
 		var cmd tools.CommandResult
-		cmd, err = h.RunCommand(ctx, *call.Command)
+		cmd, err = h.RunCommand(ctx, req)
 		res.Command = &cmd
 	default:
 		err = fmt.Errorf("unknown host call %q", call.Op)
@@ -235,3 +239,13 @@ func (h *host) stream(ctx context.Context, sid acp.SessionId, id acp.TerminalId,
 
 // streamInterval is how often a background command's output is passed on.
 const streamInterval = 250 * time.Millisecond
+
+// hostOutput passes a command's output on to Crush as it comes.
+type hostOutput func(chunk string) error
+
+func (f hostOutput) Write(p []byte) (int, error) {
+	if err := f(string(p)); err != nil {
+		return 0, err
+	}
+	return len(p), nil
+}

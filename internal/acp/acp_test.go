@@ -1628,6 +1628,13 @@ func TestSearchSeesUnsavedChanges(t *testing.T) {
 // its output reaches the agent as it comes, and once it ends.
 func TestBackgroundJobInTheClientsTerminal(t *testing.T) {
 	t.Parallel()
+	backgroundJob(t, func(cwd string) *harness { return connect(t, cwd, proto.WorkspacePermissionModeSysadmin) })
+}
+
+// backgroundJob runs a background job through the client connect makes,
+// whose agent runs in Sysadmin mode.
+func backgroundJob(t *testing.T, connect func(cwd string) *harness) {
+	t.Helper()
 	cwd := t.TempDir()
 	command := "echo started; sleep 3; echo finished"
 	var job string
@@ -1645,7 +1652,7 @@ func TestBackgroundJobInTheClientsTerminal(t *testing.T) {
 		}
 		return say("Done")
 	})
-	h := connect(t, cwd, proto.WorkspacePermissionModeSysadmin)
+	h := connect(cwd)
 	h.init(acp.ClientCapabilities{Terminal: true})
 	id := h.newSession().SessionId
 

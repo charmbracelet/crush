@@ -234,6 +234,14 @@ func TestOverServer(t *testing.T) {
 		}, "the editor was not told to sign in again")
 	})
 
+	t.Run("background jobs run in the editor's terminal", func(t *testing.T) {
+		t.Parallel()
+		backgroundJob(t, func(cwd string) *harness {
+			srv := newCrushServer(t)
+			return connectWith(t, cwd, Options{Server: srv.client(cwd), PermissionMode: proto.WorkspacePermissionModeSysadmin})
+		})
+	})
+
 	t.Run("resumed and deleted threads", func(t *testing.T) {
 		t.Parallel()
 		cwd := t.TempDir()

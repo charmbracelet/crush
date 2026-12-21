@@ -3,6 +3,7 @@ package backend
 import (
 	"context"
 	"errors"
+	"io"
 	"slices"
 	"sync"
 
@@ -50,6 +51,16 @@ func (b *Backend) RespondHost(workspaceID, callID, clientID string, res proto.Ho
 	return ws.hostCalls().respond(callID, clientID, res), nil
 }
 
+// HostOutput passes on output a client sends for a host call that streams
+// it. It reports false when no such call waits on that client.
+func (b *Backend) HostOutput(workspaceID, callID, clientID, chunk string) (bool, error) {
+	ws, err := b.GetWorkspace(workspaceID)
+	if err != nil {
+		return false, err
+	}
+	return ws.hostCalls().output(callID, clientID, chunk), nil
+}
+
 // hostProxy is a [tools.Host] in another process: a client of the server.
 type hostProxy struct {
 	ws        *Workspace
@@ -71,7 +82,7 @@ func (h *hostProxy) WriteTextFile(ctx context.Context, path, content string) err
 }
 
 func (h *hostProxy) RunCommand(ctx context.Context, req tools.CommandRequest) (tools.CommandResult, error) {
-	res, err := h.call(ctx, proto.HostCall{Op: string(tools.HostRun), Command: &req})
+	res, err := h.callStreaming(ctx, proto.HostCall{Op: string(tools.HostRun), Command: &req, Stream: req.Output != nil}, req.Output)
 	if err != nil || res.Command == nil {
 		return tools.CommandResult{}, cmpErr(err, errors.New("the editor returned no command result"))
 	}
@@ -90,11 +101,17 @@ func cmpErr(errs ...error) error {
 // call sends the call to the client and waits for its answer. A call that
 // ends first tells the client to stop.
 func (h *hostProxy) call(ctx context.Context, call proto.HostCall) (proto.HostResult, error) {
+	return h.callStreaming(ctx, call, nil)
+}
+
+// callStreaming is call, passing the output the client sends as it comes
+// on to output.
+func (h *hostProxy) callStreaming(ctx context.Context, call proto.HostCall, output io.Writer) (proto.HostResult, error) {
 	call.ID = uuid.NewString()
 	call.ClientID = h.clientID
 	call.SessionID = h.sessionID
 	calls := h.ws.hostCalls()
-	answer := calls.add(call.ID, h.clientID)
+	answer := calls.add(call.ID, h.clientID, output)
 	defer calls.remove(call.ID)
 	h.ws.SendEvent(pubsub.Event[proto.HostCall]{Type: pubsub.CreatedEvent, Payload: call})
 	select {
@@ -123,17 +140,31 @@ type hostCallSet struct {
 type hostCallWait struct {
 	clientID string
 	answer   chan proto.HostResult
+	output   io.Writer
 }
 
-func (s *hostCallSet) add(id, clientID string) <-chan proto.HostResult {
+func (s *hostCallSet) add(id, clientID string, output io.Writer) <-chan proto.HostResult {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.pending == nil {
 		s.pending = make(map[string]hostCallWait)
 	}
 	answer := make(chan proto.HostResult, 1)
-	s.pending[id] = hostCallWait{clientID: clientID, answer: answer}
+	s.pending[id] = hostCallWait{clientID: clientID, answer: answer, output: output}
 	return answer
+}
+
+// output passes on output of a call that streams it. It reports false
+// when no such call waits on clientID.
+func (s *hostCallSet) output(id, clientID, chunk string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	w, ok := s.pending[id]
+	if !ok || w.clientID != clientID || w.output == nil {
+		return false
+	}
+	_, _ = io.WriteString(w.output, chunk)
+	return true
 }
 
 func (s *hostCallSet) remove(id string) {

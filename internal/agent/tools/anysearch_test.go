@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"charm.land/fantasy"
 	"github.com/stretchr/testify/require"
 )
 
@@ -119,4 +120,28 @@ func TestAnySearchErrorIncludesRequestIDWithoutResponseBody(t *testing.T) {
 
 	_, err := searchAnySearch(context.Background(), server.Client(), WebSearchParams{Query: "test", MaxResults: 1})
 	require.EqualError(t, err, "AnySearch request failed with HTTP 429; request_id=req-123")
+}
+
+
+func TestNewWebSearchToolCapsAnySearchMaxResults(t *testing.T) {
+	var got anySearchSearchRequest
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&got))
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"code":0,"data":{"results":[]}}`))
+	}))
+	t.Cleanup(server.Close)
+	t.Setenv("ANYSEARCH_API_KEY", "test-key")
+	t.Setenv("ANYSEARCH_API_URL", server.URL)
+
+	input, err := json.Marshal(WebSearchParams{Query: "test", MaxResults: 20})
+	require.NoError(t, err)
+	response, err := NewWebSearchTool(server.Client()).Run(context.Background(), fantasy.ToolCall{
+		ID:    "web-search-limit",
+		Name:  WebSearchToolName,
+		Input: string(input),
+	})
+	require.NoError(t, err)
+	require.False(t, response.IsError, response.Content)
+	require.Equal(t, maxAnySearchResults, got.Max)
 }

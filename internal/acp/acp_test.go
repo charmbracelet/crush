@@ -510,7 +510,7 @@ func TestLoadSessionReplaysHistory(t *testing.T) {
 	require.Equal(t, "mock/mock-model", current(loaded.ConfigOptions, configModel))
 
 	// Everything came before the response, in the order it happened, with
-	// the plan last.
+	// the plan and what the thread used of the context window last.
 	updates := second.client.updates(id)
 	var history []string
 	for _, u := range updates {
@@ -525,6 +525,7 @@ func TestLoadSessionReplaysHistory(t *testing.T) {
 		"tool_call", "tool_call_update",
 		"agent_message_chunk",
 		"plan",
+		"usage_update",
 	}, history)
 	require.Equal(t, "Fix the greeting", chunks(updates, "user_message_chunk"))
 	require.Equal(t, "Reading first", chunks(updates, "agent_thought_chunk"))
@@ -1479,4 +1480,37 @@ func TestCommandsInTheClientsTerminal(t *testing.T) {
 			return slices.Equal(h.client.killed, []string{"term-1"}) && slices.Equal(h.client.released, []string{"term-1"})
 		}, "the command outlived its turn")
 	})
+}
+
+// The client hears how much of the model's context window a thread fills,
+// and what it cost, as soon as it opens and after each step.
+func TestUsage(t *testing.T) {
+	t.Parallel()
+	cwd := t.TempDir()
+	script(t, cwd, func(request) reply { return reply{text: "Hi", tokens: [2]int64{1000, 50}} })
+	h := connect(t, cwd, "")
+	h.init(acp.ClientCapabilities{})
+	id := h.newSession().SessionId
+	last := func() *acp.SessionUsageUpdate {
+		var u *acp.SessionUsageUpdate
+		for _, up := range h.client.updates(id) {
+			if up.UsageUpdate != nil {
+				u = up.UsageUpdate
+			}
+		}
+		return u
+	}
+	eventually(t, func() bool { return last() != nil }, "a new thread was not told its usage")
+	require.Equal(t, int64(200000), last().Size)
+	require.Zero(t, last().Used)
+	require.Nil(t, last().Cost)
+
+	stop, err := h.prompt(id, acp.TextBlock("Hello"))
+	require.NoError(t, err)
+	require.Equal(t, acp.StopReasonEndTurn, stop)
+	eventually(t, func() bool { return last().Used == 1050 }, "the turn's usage was not sent")
+	require.Equal(t, int64(200000), last().Size)
+	require.NotNil(t, last().Cost)
+	require.Equal(t, "USD", last().Cost.Currency)
+	require.InDelta(t, 1000*3/1e6+50*15/1e6, last().Cost.Amount, 1e-9)
 }

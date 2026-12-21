@@ -68,6 +68,14 @@ type session struct {
 	// until then.
 	known bool
 	held  []acp.SessionUpdate
+	// options are the config options the client was last told of; window
+	// is the context window of the session's model, and used and cost
+	// what the session spent of it. usage is what the client last heard.
+	options []acp.SessionConfigOption
+	window  int64
+	used    int64
+	cost    float64
+	usage   acp.UsageUpdate
 }
 
 func (a *agent) lookup(id string) *session {
@@ -125,6 +133,9 @@ func (s *session) reset(cs sess.Session, mode proto.WorkspacePermissionMode, kno
 	s.mode = mode
 	s.known = known
 	s.held = nil
+	s.used = cs.PromptTokens + cs.CompletionTokens
+	s.cost = cs.Cost
+	s.usage = acp.UsageUpdate{}
 }
 
 // forget drops a session the client closed, or never learned of as its
@@ -551,7 +562,7 @@ func (a *agent) SetSessionMode(ctx context.Context, p acp.SetSessionModeRequest)
 }
 
 // configOptions lists the session's model and, when the model has effort
-// levels, its reasoning effort.
+// levels, its reasoning effort. It records them as what the client knows.
 func (a *agent) configOptions(ctx context.Context, s *session) ([]acp.SessionConfigOption, error) {
 	info, err := s.w.p.AgentSession(ctx, s.id)
 	if err != nil {
@@ -601,6 +612,11 @@ func (a *agent) configOptions(ctx context.Context, s *session) ([]acp.SessionCon
 			Type:         "select",
 		}})
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.options = options
+	s.window = info.Model.ContextWindow
+	s.usageLocked()
 	return options, nil
 }
 

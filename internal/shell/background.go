@@ -53,8 +53,7 @@ type BackgroundShell struct {
 	stderr      *cappedBuffer
 	done        chan struct{}
 	exitErr     error
-	completedAt atomic.Int64  // UnixNano when the job completed (0 if still running)
-	readSeq     atomic.Uint64 // output last returned to the reporting session
+	completedAt atomic.Int64 // UnixNano when the job completed (0 if still running)
 	background  atomic.Bool
 	killed      atomic.Bool // Kill was called; forget the shell once it exits
 
@@ -64,6 +63,11 @@ type BackgroundShell struct {
 	report   func()
 	readers  int  // callers reading the result directly
 	claimed  bool // the result was delivered, by a report or a reader
+
+	// The output last returned in full to the reporting session, and when.
+	readMu  sync.Mutex
+	readSeq uint64
+	readAt  time.Time
 }
 
 // BackgroundShellManager manages background shell instances.
@@ -412,20 +416,26 @@ func (bs *BackgroundShell) outputSize() int {
 	return bs.stdout.size() + bs.stderr.size()
 }
 
-// MarkOutputRead records the sequence sampled before a job_output read.
+// MarkOutputRead records that a job_output read returned, in full, the
+// output up to seq, the sequence sampled before reading.
 func (bs *BackgroundShell) MarkOutputRead(seq uint64) {
+	bs.readMu.Lock()
+	defer bs.readMu.Unlock()
 	// Overlapping reads can finish out of order. Never move backwards.
-	for old := bs.readSeq.Load(); old < seq; old = bs.readSeq.Load() {
-		if bs.readSeq.CompareAndSwap(old, seq) {
-			return
-		}
+	if seq != 0 && seq >= bs.readSeq {
+		bs.readSeq, bs.readAt = seq, time.Now()
 	}
 }
 
-// OutputAlreadyRead reports whether the last read covered all nonempty output.
-func (bs *BackgroundShell) OutputAlreadyRead() bool {
-	seq := bs.readSeq.Load()
-	return seq != 0 && seq == bs.OutputSeq()
+// OutputReadAt returns when a read last returned all of the output, or the
+// zero time if nothing was read or output arrived since.
+func (bs *BackgroundShell) OutputReadAt() time.Time {
+	bs.readMu.Lock()
+	defer bs.readMu.Unlock()
+	if bs.readSeq == 0 || bs.readSeq != bs.OutputSeq() {
+		return time.Time{}
+	}
+	return bs.readAt
 }
 
 // OutputSeq returns a counter that increments whenever stdout or stderr

@@ -75,9 +75,10 @@ func newJobOutputTool(spillDir string, jobs BackgroundJobs, progress pubsub.Publ
 			}
 
 			// Sample before reading: a concurrent write must not count as seen.
+			// Truncated output was only partly shown, so it is not seen either.
 			seq := bgShell.OutputSeq()
 			result := ReadJobResult(ctx, bgShell, spillDir)
-			if !result.Done && ctx.Err() == nil && GetSessionFromContext(ctx) == scope.Session {
+			if !result.Done && !result.Truncated && ctx.Err() == nil && GetSessionFromContext(ctx) == scope.Session {
 				bgShell.MarkOutputRead(seq)
 			}
 			// A cancelled call's result may never reach the model, so it

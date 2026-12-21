@@ -64,6 +64,7 @@ func script(t *testing.T, cwd string, turn func(request) reply) *provider {
   "providers": {"mock": {"id": "mock", "name": "Mock", "type": "openai-compat", "base_url": %q, "api_key": "test",
     "models": [
       {"id": "mock-model", "name": "Mock", "context_window": 200000, "default_max_tokens": 4096,
+       "cost_per_1m_in": 3, "cost_per_1m_out": 15,
        "capabilities": {"vision": true},
        "reasoning": {"thinking": "toggleable", "default_effort_level": "low",
                      "effort_levels": [{"value": "low", "display": "Low"}, {"value": "high", "display": "High"}]}},
@@ -146,6 +147,16 @@ func (p *provider) serve(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	send(map[string]any{}, finish)
+	if rep.tokens != [2]int64{} {
+		data, err := json.Marshal(map[string]any{"choices": []any{}, "usage": map[string]any{
+			"prompt_tokens": rep.tokens[0], "completion_tokens": rep.tokens[1], "total_tokens": rep.tokens[0] + rep.tokens[1],
+		}})
+		if err != nil {
+			p.t.Errorf("encode usage: %v", err)
+			return
+		}
+		fmt.Fprintf(w, "data: %s\n\n", data)
+	}
 	fmt.Fprint(w, "data: [DONE]\n\n")
 }
 
@@ -245,6 +256,8 @@ type reply struct {
 	// hold keeps the response open after its content, until it closes or
 	// the request ends.
 	hold <-chan struct{}
+	// tokens are the prompt and completion tokens the reply reports using.
+	tokens [2]int64
 }
 
 type call struct {

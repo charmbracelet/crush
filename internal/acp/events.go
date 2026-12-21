@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"log/slog"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -247,7 +248,7 @@ func (s *session) announce() {
 	s.held = nil
 }
 
-// changed reports a change of the session's title or todos.
+// changed reports a change of the session's title, todos or usage.
 func (s *session) changed(cs sess.Session) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -262,6 +263,27 @@ func (s *session) changed(cs sess.Session) {
 		s.plan = slices.Clone(cs.Todos)
 		s.sendLocked(planUpdate(s.plan))
 	}
+	s.used = cs.PromptTokens + cs.CompletionTokens
+	s.cost = cs.Cost
+	s.usageLocked()
+}
+
+// usageLocked tells the client how much of its model's context window the
+// session fills, and what it cost, when that changed. Sessions whose
+// model's window is unknown have nothing to measure against.
+func (s *session) usageLocked() {
+	if s.window <= 0 {
+		return
+	}
+	u := acp.UsageUpdate{Size: s.window, Used: s.used}
+	if s.cost > 0 {
+		u.Cost = &acp.Cost{Amount: s.cost, Currency: "USD"}
+	}
+	if reflect.DeepEqual(u, s.usage) {
+		return
+	}
+	s.usage = u
+	s.sendLocked(acp.SessionUpdate{UsageUpdate: &acp.SessionUsageUpdate{Size: u.Size, Used: u.Used, Cost: u.Cost}})
 }
 
 // planUpdate is the session's plan: its todos, always all of them.

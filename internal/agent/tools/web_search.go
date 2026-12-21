@@ -41,10 +41,18 @@ func NewWebSearchTool(client *http.Client) fantasy.AgentTool {
 				maxResults = 20
 			}
 
+			useAnySearch := anySearchAPIKey() != ""
+			if useAnySearch && maxResults > maxAnySearchResults {
+				// AnySearch documents a hard max_results limit of 10. Keep
+				// Crush's existing 20-result contract for the anonymous
+				// DuckDuckGo fallback, but never send an invalid request to
+				// AnySearch.
+				maxResults = maxAnySearchResults
+			}
 			params.MaxResults = maxResults
 			var results []SearchResult
 			var err error
-			if anySearchAPIKey() != "" {
+			if useAnySearch {
 				results, err = searchAnySearch(ctx, client, params)
 			} else {
 				maybeDelaySearch()

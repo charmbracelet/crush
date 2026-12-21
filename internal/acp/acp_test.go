@@ -1694,3 +1694,24 @@ func backgroundJob(t *testing.T, connect func(cwd string) *harness) {
 	require.NotEmpty(t, ran.content)
 	require.NotNil(t, ran.content[0].Terminal, "the job's terminal was not shown")
 }
+
+// A file the user links to is attached as the client has it, unsaved
+// changes and all, when the client reads files.
+func TestLinkedFilesThroughTheClient(t *testing.T) {
+	t.Parallel()
+	cwd := t.TempDir()
+	file := filepath.Join(cwd, "ref.txt")
+	writeFile(t, file, "saved-content\n")
+	p := script(t, cwd, func(request) reply { return say("Seen") })
+	h := connect(t, cwd, "")
+	h.client.buffers = map[string]string{file: "unsaved-content\n"}
+	h.init(acp.ClientCapabilities{Fs: acp.FileSystemCapabilities{ReadTextFile: true}})
+	id := h.newSession().SessionId
+
+	stop, err := h.prompt(id, acp.TextBlock("Read "), acp.ResourceLinkBlock("ref.txt", fileURI(cwd, "ref.txt")))
+	require.NoError(t, err)
+	require.Equal(t, acp.StopReasonEndTurn, stop)
+	prompt := p.sent()[0].prompt()
+	require.Contains(t, prompt, "unsaved-content", "the linked file was not read through the client")
+	require.NotContains(t, prompt, "\nsaved-content")
+}

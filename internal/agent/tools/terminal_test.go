@@ -890,6 +890,43 @@ func TestTerminalInputChecksBlockedCommands(t *testing.T) {
 	require.Len(t, permissions.requests, 1)
 }
 
+// sysadminPermissionService denies every request in sysadmin mode.
+type sysadminPermissionService struct {
+	denyingPermissionService
+}
+
+func (*sysadminPermissionService) PermissionMode() permission.PermissionMode {
+	return permission.PermissionModeSysadmin
+}
+
+func TestTerminalSysadminSkipsBlockList(t *testing.T) {
+	needsPOSIXShell(t)
+
+	resetTerminalManager(t)
+	workingDir := t.TempDir()
+
+	session, err := shell.GetInteractiveSessionManager().Start(shell.InteractiveSessionOptions{
+		Command:     "cat",
+		WorkingDir:  workingDir,
+		Owner:       "test-session",
+		AgentDriven: true,
+	})
+	require.NoError(t, err)
+
+	permissions := &sysadminPermissionService{}
+	tool := NewTerminalTool(permissions, newFakeTerminalService(), workingDir, workingDir, nil)
+
+	for _, params := range []TerminalParams{
+		{Action: "start", Command: "sudo mount /dev/sda1 /mnt"},
+		{Action: "write", SessionID: session.ID(), Text: "mount /dev/sda1 /mnt\r"},
+		{Action: "paste", SessionID: session.ID(), Text: "sudo shutdown now\r"},
+	} {
+		resp := runTerminalTool(t, tool, params)
+		require.NotContains(t, resp.Content, "blocked", params.Action)
+	}
+	require.Len(t, permissions.requests, 3, "sysadmin mode refuses nothing, so every call reaches the permission service")
+}
+
 func TestTerminalRefusesSessionsItDoesNotOwn(t *testing.T) {
 	needsPOSIXShell(t)
 

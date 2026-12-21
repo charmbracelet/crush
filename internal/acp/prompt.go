@@ -223,14 +223,18 @@ func promptContent(cwd string, blocks []acp.ContentBlock) (string, []proto.Attac
 			}
 			attachments = append(attachments, proto.Attachment{FileName: name, MimeType: b.Image.MimeType, Content: data})
 		case b.Audio != nil:
-			return "", nil, acp.NewInvalidParams(map[string]string{"error": "audio prompts are not supported"})
+			data, err := base64.StdEncoding.DecodeString(b.Audio.Data)
+			if err != nil {
+				return "", nil, acp.NewInvalidParams(map[string]string{"error": "invalid base64 audio data"})
+			}
+			attachments = append(attachments, proto.Attachment{FileName: "audio", MimeType: b.Audio.MimeType, Content: data})
 		}
 	}
 	return text.String(), attachments, nil
 }
 
-// fileAttachment reads a mentioned file to attach it, if it is a text file
-// or an image of a size the TUI would attach too.
+// fileAttachment reads a mentioned file to attach it, if it is a text,
+// image or audio file of a size the TUI would attach too.
 func fileAttachment(path string) (proto.Attachment, bool) {
 	info, err := os.Stat(path)
 	if err != nil || info.IsDir() || info.Size() > maxAttachmentSize {
@@ -248,7 +252,7 @@ func fileAttachment(path string) (proto.Attachment, bool) {
 }
 
 func attachable(mimeType string) bool {
-	return strings.HasPrefix(mimeType, "text/") || strings.HasPrefix(mimeType, "image/")
+	return strings.HasPrefix(mimeType, "text/") || strings.HasPrefix(mimeType, "image/") || strings.HasPrefix(mimeType, "audio/")
 }
 
 // localPath returns the path a file URI names on this machine. A URI

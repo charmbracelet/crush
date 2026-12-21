@@ -62,7 +62,7 @@ func script(t *testing.T, cwd string, turn func(request) reply) *provider {
     "models": [
       {"id": "mock-model", "name": "Mock", "context_window": 200000, "default_max_tokens": 4096,
        "cost_per_1m_in": 3, "cost_per_1m_out": 15,
-       "capabilities": {"vision": true},
+       "capabilities": {"vision": true, "audio": true},
        "reasoning": {"thinking": "toggleable", "default_effort_level": "low",
                      "effort_levels": [{"value": "low", "display": "Low"}, {"value": "high", "display": "High"}]}},
       {"id": "mock-small", "name": "Mock Small", "context_window": 200000, "default_max_tokens": 4096}]}},

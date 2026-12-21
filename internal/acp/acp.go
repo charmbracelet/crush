@@ -255,9 +255,10 @@ func (a *agent) Initialize(_ context.Context, p acp.InitializeRequest) (_ acp.In
 			}})
 		}
 	}
-	var image bool
+	var image, audio bool
 	if m := cfg.LargeModel(); m != nil {
 		image = m.Capabilities.Vision
+		audio = m.Capabilities.Audio
 	}
 	return acp.InitializeResponse{
 		ProtocolVersion: acp.ProtocolVersionNumber,
@@ -265,6 +266,7 @@ func (a *agent) Initialize(_ context.Context, p acp.InitializeRequest) (_ acp.In
 			LoadSession: true,
 			PromptCapabilities: acp.PromptCapabilities{
 				Image:           image,
+				Audio:           audio,
 				EmbeddedContext: true,
 			},
 			McpCapabilities: acp.McpCapabilities{Http: true, Sse: true},

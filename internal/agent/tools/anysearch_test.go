@@ -125,8 +125,11 @@ func TestAnySearchErrorIncludesRequestIDWithoutResponseBody(t *testing.T) {
 
 func TestNewWebSearchToolCapsAnySearchMaxResults(t *testing.T) {
 	var got anySearchSearchRequest
+	var handlerErr error
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		require.NoError(t, json.NewDecoder(r.Body).Decode(&got))
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			handlerErr = err
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"code":0,"data":{"results":[]}}`))
 	}))
@@ -143,5 +146,6 @@ func TestNewWebSearchToolCapsAnySearchMaxResults(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.False(t, response.IsError, response.Content)
+	require.NoError(t, handlerErr)
 	require.Equal(t, maxAnySearchResults, got.Max)
 }

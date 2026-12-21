@@ -14,7 +14,11 @@ import (
 	"unicode/utf8"
 )
 
-const defaultAnySearchAPIURL = "https://api.anysearch.com"
+const (
+	defaultAnySearchAPIURL = "https://api.anysearch.com"
+	// maxAnySearchResults is the documented limit for /v1/search.
+	maxAnySearchResults = 10
+)
 
 // anySearchAPIKey returns the optional AnySearch credential. Keeping the key
 // in the environment means it is never written to Crush configuration, logs,

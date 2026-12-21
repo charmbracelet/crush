@@ -6,6 +6,7 @@ import (
 	"context"
 	_ "embed"
 	"fmt"
+	"io"
 	"log/slog"
 	"path/filepath"
 	"runtime"
@@ -359,8 +360,11 @@ func NewBashTool(permissions permission.Service, workingDir, spillDir string, at
 			// user watches it, when its shell enforces nothing Crush would:
 			// the user is asked, or blocks nothing, and the command runs
 			// exactly what the check saw.
-			if host := hostFor(ctx, HostRun); host != nil && !params.RunInBackground &&
-				(mode == permission.PermissionModeSysadmin || mode == permission.PermissionModeNormal && shell.IsStatic(params.Command)) {
+			host := hostFor(ctx, HostRun)
+			if host != nil && !(mode == permission.PermissionModeSysadmin || mode == permission.PermissionModeNormal && shell.IsStatic(params.Command)) {
+				host = nil
+			}
+			if host != nil && !params.RunInBackground {
 				return runOnHost(ctx, host, params, sessionID, call.ID, execWorkingDir, spillDir)
 			}
 			scope, err := jobs.Scope(ctx)
@@ -375,6 +379,15 @@ func NewBashTool(permissions permission.Service, workingDir, spillDir string, at
 				Coreutils:  coreutils,
 				// Nobody approved this command, so git runs hardened.
 				HardenGit: auto,
+			}
+			if host != nil {
+				shellOpts.Run = hostJob(host, CommandRequest{
+					SessionID:   sessionID,
+					ToolCallID:  call.ID,
+					Command:     params.Command,
+					WorkingDir:  execWorkingDir,
+					OutputLimit: hostOutputLimit,
+				})
 			}
 			return executeBashCommand(ctx, params, shellOpts, spillDir, maxBackgroundJobs, jobs, scope, reporter)
 		},
@@ -586,6 +599,24 @@ func runOnHost(ctx context.Context, host Host, params BashParams, sessionID, cal
 	}
 	output += fmt.Sprintf("\n\n<cwd>%s</cwd>", normalizeWorkingDir(dir))
 	return fantasy.WithResponseMetadata(fantasy.NewTextResponse(output), metadata), nil
+}
+
+// hostJob runs a background job in the editor's terminal, where the user
+// watches it, passing its output on as it comes.
+func hostJob(host Host, req CommandRequest) func(ctx context.Context, stdout, stderr io.Writer) error {
+	return func(ctx context.Context, stdout, _ io.Writer) error {
+		req.Output = stdout
+		res, err := host.RunCommand(ctx, req)
+		switch {
+		case err != nil:
+			return err
+		case res.Signal != "":
+			return fmt.Errorf("killed by signal %s", res.Signal)
+		case res.ExitCode != nil:
+			return shell.ExitStatus(*res.ExitCode)
+		}
+		return nil
+	}
 }
 
 // hostOutputLimit is the most output, in bytes, an editor's terminal keeps

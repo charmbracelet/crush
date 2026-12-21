@@ -38,6 +38,9 @@ type CommandRequest struct {
 	WorkingDir string `json:"working_dir"`
 	// OutputLimit is the most output, in bytes, to keep: the end of it.
 	OutputLimit int `json:"output_limit,omitempty"`
+	// Output, when set, gets the command's output as it comes, for a
+	// background job.
+	Output io.Writer `json:"-"`
 }
 
 // CommandResult is how a command a [Host] ran ended.

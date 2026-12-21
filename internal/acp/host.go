@@ -4,8 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"runtime"
+	"strings"
+	"time"
 
 	acp "github.com/coder/acp-go-sdk"
 
@@ -90,7 +93,12 @@ func (h *host) RunCommand(ctx context.Context, req tools.CommandRequest) (tools.
 	}()
 	h.s.showTerminal(req.ToolCallID, string(id))
 
-	exit, err := h.a.conn.WaitForTerminalExit(ctx, acp.WaitForTerminalExitRequest{SessionId: sid, TerminalId: id})
+	var exit acp.WaitForTerminalExitResponse
+	if req.Output != nil {
+		exit, err = h.stream(ctx, sid, id, req.Output)
+	} else {
+		exit, err = h.a.conn.WaitForTerminalExit(ctx, acp.WaitForTerminalExitRequest{SessionId: sid, TerminalId: id})
+	}
 	if err != nil {
 		if ctx.Err() != nil {
 			_, _ = h.a.conn.KillTerminal(h.a.ctx, acp.KillTerminalRequest{SessionId: sid, TerminalId: id})
@@ -174,3 +182,56 @@ func (a *agent) hostOf(sessionID string) *host {
 	}
 	return a.newHost(s)
 }
+
+// stream passes a terminal's output on to w as it grows, until its command
+// exits.
+func (h *host) stream(ctx context.Context, sid acp.SessionId, id acp.TerminalId, w io.Writer) (acp.WaitForTerminalExitResponse, error) {
+	type exited struct {
+		resp acp.WaitForTerminalExitResponse
+		err  error
+	}
+	waited := make(chan exited, 1)
+	go func() {
+		resp, err := h.a.conn.WaitForTerminalExit(ctx, acp.WaitForTerminalExitRequest{SessionId: sid, TerminalId: id})
+		waited <- exited{resp, err}
+	}()
+	var sent string
+	flush := func() {
+		out, err := h.a.conn.TerminalOutput(ctx, acp.TerminalOutputRequest{SessionId: sid, TerminalId: id})
+		if err != nil {
+			return
+		}
+		// ponytail: once the terminal drops the start of a long output, what
+		// follows the last line sent is found again by searching for it;
+		// output repeating that line can be passed on twice.
+		next := out.Output
+		if !strings.HasPrefix(next, sent) {
+			tail := sent[strings.LastIndexByte(strings.TrimSuffix(sent, "\n"), '\n')+1:]
+			if i := strings.LastIndex(next, tail); tail != "" && i >= 0 {
+				next = next[i+len(tail):]
+			}
+		} else {
+			next = next[len(sent):]
+		}
+		if next != "" {
+			_, _ = io.WriteString(w, next)
+		}
+		sent = out.Output
+	}
+	tick := time.NewTicker(streamInterval)
+	defer tick.Stop()
+	for {
+		select {
+		case e := <-waited:
+			if e.err == nil {
+				flush()
+			}
+			return e.resp, e.err
+		case <-tick.C:
+			flush()
+		}
+	}
+}
+
+// streamInterval is how often a background command's output is passed on.
+const streamInterval = 250 * time.Millisecond

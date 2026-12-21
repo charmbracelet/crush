@@ -90,6 +90,10 @@ type Options struct {
 	// switches off hooks, which approved commands such as `git commit`
 	// should keep.
 	HardenGit bool
+	// Run, when set, runs a background job's command in place of the
+	// shell, as one run somewhere else does, writing its output as it
+	// comes.
+	Run func(ctx context.Context, stdout, stderr io.Writer) error
 }
 
 // NewShell creates a new shell instance with the given options
@@ -652,6 +656,15 @@ func (s *Shell) execStream(ctx context.Context, command string, stdout, stderr i
 func IsInterrupt(err error) bool {
 	return errors.Is(err, context.Canceled) ||
 		errors.Is(err, context.DeadlineExceeded)
+}
+
+// ExitStatus is the error of a command that exited with code, or nil for a
+// code of 0, as [ExitCode] reads it.
+func ExitStatus(code int) error {
+	if code == 0 {
+		return nil
+	}
+	return interp.ExitStatus(uint8(code))
 }
 
 // ExitCode extracts the exit code from an error

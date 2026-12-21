@@ -278,6 +278,7 @@ func (a *agent) NewSession(ctx context.Context, p acp.NewSessionRequest) (_ acp.
 		a.goSafe("announce", func() {
 			s.announce()
 			a.sendCommands(s)
+			a.mcpSignIns(w)
 		})
 	})
 	return acp.NewSessionResponse{
@@ -368,6 +369,7 @@ func (a *agent) restore(ctx context.Context, cwd string, id acp.SessionId, serve
 	}
 	s.mu.Unlock()
 	a.sendCommands(s)
+	a.goSafe("mcp sign-ins", func() { a.mcpSignIns(w) })
 
 	options, err := a.configOptions(ctx, s)
 	if err != nil {

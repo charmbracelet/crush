@@ -388,6 +388,8 @@ type workspace struct {
 	// overflow is closed when the workspace's event stream dropped an
 	// event; the prompts running then can no longer be reported in full.
 	overflow chan struct{}
+	// signingIn names the MCP servers the user is being signed in to.
+	signingIn map[string]bool
 }
 
 func (w *workspace) overflowed() <-chan struct{} {

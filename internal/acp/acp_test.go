@@ -1517,3 +1517,37 @@ func TestUsage(t *testing.T) {
 	require.Equal(t, "USD", last().Cost.Currency)
 	require.InDelta(t, 1000*3/1e6+50*15/1e6, last().Cost.Amount, 1e-9)
 }
+
+// An MCP server of the project that needs the user to sign in sends the
+// user to its sign-in link through a client that opens links, and the
+// client hears when the sign-in is done.
+func TestMCPSignIn(t *testing.T) {
+	t.Parallel()
+	cwd := t.TempDir()
+	script(t, cwd, func(request) reply { return say("Hi") })
+	mcpURL := oauthMCP(t)
+	name := "signin-" + strings.ReplaceAll(t.Name(), "/", "-")
+	addMCP(t, cwd, name, map[string]any{"type": "http", "url": mcpURL, "oauth": true})
+	h := connect(t, cwd, "")
+	h.client.setAnswer(func(_ context.Context, p acp.CreateElicitationRequest) acp.CreateElicitationResponse {
+		if p.Url == nil {
+			return acp.CreateElicitationResponse{Cancel: &acp.CreateElicitationCancel{}}
+		}
+		followSignIn(t, p.Url.Url)
+		return acp.CreateElicitationResponse{Accept: &acp.CreateElicitationAccept{}}
+	})
+	h.init(acp.ClientCapabilities{Elicitation: &acp.ElicitationCapabilities{Url: &acp.ElicitationUrlCapabilities{}}})
+	id := h.newSession().SessionId
+
+	eventually(t, func() bool { return slices.Contains(mcpServersAt(mcpURL), name) }, "the MCP server was never signed in to")
+	asked := h.client.elicitations()
+	require.Len(t, asked, 1)
+	require.NotNil(t, asked[0].Url)
+	require.Contains(t, asked[0].Url.Message, name)
+	require.Equal(t, id, asked[0].Url.Session.SessionId)
+	eventually(t, func() bool {
+		h.client.mu.Lock()
+		defer h.client.mu.Unlock()
+		return slices.Equal(h.client.completed, []acp.ElicitationId{asked[0].Url.ElicitationId})
+	}, "the client never heard the sign-in was done")
+}

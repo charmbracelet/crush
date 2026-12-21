@@ -306,3 +306,24 @@ func (p *remoteProject) SetSessionHost(ctx context.Context, sessionID string, h 
 func (p *remoteProject) AnswerHost(ctx context.Context, callID string, res proto.HostResult) error {
 	return p.c.RespondHost(ctx, p.ID(), callID, res)
 }
+
+func (p *remoteProject) MCPPendingAuth(ctx context.Context) ([]string, error) {
+	pending, err := p.c.MCPPendingAuth(ctx, p.ID())
+	names := make([]string, 0, len(pending))
+	for _, s := range pending {
+		names = append(names, s.Name)
+	}
+	return names, err
+}
+
+func (p *remoteProject) MCPAuthenticate(ctx context.Context, name string) error {
+	return p.c.MCPAuthenticate(ctx, p.ID(), name)
+}
+
+func (p *remoteProject) MCPAuthURL(ctx context.Context, name string) string {
+	link, err := p.c.MCPAuthURL(ctx, p.ID(), name)
+	if err != nil {
+		return ""
+	}
+	return link
+}

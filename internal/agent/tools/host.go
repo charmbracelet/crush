@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 )
@@ -54,6 +55,9 @@ var hosts sync.Map // session ID -> Host
 // ponytail: hosts are process-wide by session ID, which is unique; a host
 // per coordinator would need the backend to reach the agents it builds.
 func SetHost(sessionID string, host Host) {
+	if old, ok := hosts.Load(sessionID); ok && old != host {
+		hostReads.Delete(old)
+	}
 	if host == nil {
 		hosts.Delete(sessionID)
 		return
@@ -92,6 +96,9 @@ func hostFor(ctx context.Context, op HostOp) Host {
 func readFile(ctx context.Context, path string) ([]byte, error) {
 	if h := hostFor(ctx, HostRead); h != nil {
 		content, err := h.ReadTextFile(ctx, path)
+		if err == nil {
+			noteRead(h, path)
+		}
 		return []byte(content), err
 	}
 	return os.ReadFile(path)
@@ -120,6 +127,7 @@ func openText(ctx context.Context, path string) (textFile, func() error, error) 
 		if err != nil {
 			return nil, nil, err
 		}
+		noteRead(h, path)
 		return strings.NewReader(content), func() error { return nil }, nil
 	}
 	f, err := os.Open(path)
@@ -127,4 +135,36 @@ func openText(ctx context.Context, path string) (textFile, func() error, error) 
 		return nil, nil, err
 	}
 	return f, f.Close, nil
+}
+
+// hostReads holds the files each host read, by host. grep searches them
+// through their host too: changes the user has not saved there may match
+// where the disk does not.
+var hostReads sync.Map // Host -> *readSet
+
+type readSet struct {
+	mu    sync.Mutex
+	paths []string
+}
+
+func noteRead(h Host, path string) {
+	v, _ := hostReads.LoadOrStore(h, &readSet{})
+	rs := v.(*readSet)
+	rs.mu.Lock()
+	defer rs.mu.Unlock()
+	if !slices.Contains(rs.paths, path) {
+		rs.paths = append(rs.paths, path)
+	}
+}
+
+// readThrough lists the files h read, first read first.
+func readThrough(h Host) []string {
+	v, ok := hostReads.Load(h)
+	if !ok {
+		return nil
+	}
+	rs := v.(*readSet)
+	rs.mu.Lock()
+	defer rs.mu.Unlock()
+	return slices.Clone(rs.paths)
 }

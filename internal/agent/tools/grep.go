@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"text/template"
@@ -167,6 +168,9 @@ func NewGrepTool(permissions permission.Service, workingDir string, config confi
 			for i := range matches {
 				matches[i].path = searched.Rebase(matches[i].path)
 			}
+			if h := hostFor(ctx, HostRead); h != nil {
+				matches = searchHost(searchCtx, h, matches, searchPattern, searchPath, params.Include, 100)
+			}
 
 			var output strings.Builder
 			if len(matches) == 0 {
@@ -209,6 +213,58 @@ func NewGrepTool(permissions permission.Service, workingDir string, config confi
 			), nil
 		},
 	)
+}
+
+// searchHost searches again, through the session's host, the files that
+// matched and the files the host read under root, as the user may not have
+// saved them: what the host has decides what matches. A file the host
+// cannot read keeps the matches found on disk.
+func searchHost(ctx context.Context, h Host, matches []grepMatch, pattern, root, include string, limit int) []grepMatch {
+	re, err := searchRegexCache.get(pattern)
+	if err != nil {
+		return matches
+	}
+	var includePattern *regexp.Regexp
+	if include != "" {
+		if includePattern, err = globRegexCache.get(globToRegex(include)); err != nil {
+			return matches
+		}
+	}
+	var paths []string
+	for _, m := range matches {
+		if !slices.Contains(paths, m.path) {
+			paths = append(paths, m.path)
+		}
+	}
+	for _, p := range readThrough(h) {
+		rel, err := filepath.Rel(root, p)
+		inside := err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+		if inside && (includePattern == nil || includePattern.MatchString(p)) && !slices.Contains(paths, p) {
+			paths = append(paths, p)
+		}
+	}
+	var found []grepMatch
+	for _, p := range paths {
+		content, err := h.ReadTextFile(ctx, p)
+		if err != nil {
+			for _, m := range matches {
+				if m.path == p {
+					found = append(found, m)
+				}
+			}
+			continue
+		}
+		for i, line := range strings.Split(content, "\n") {
+			line = strings.TrimSuffix(line, "\r")
+			if loc := re.FindStringIndex(line); loc != nil {
+				found = append(found, grepMatch{path: p, lineNum: i + 1, charNum: loc[0] + 1, lineText: line})
+			}
+		}
+	}
+	if len(found) > limit {
+		found = found[:limit]
+	}
+	return found
 }
 
 func searchFiles(ctx context.Context, pattern, rootPath, include string, limit int) ([]grepMatch, bool, error) {

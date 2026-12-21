@@ -1608,3 +1608,34 @@ func TestCompaction(t *testing.T) {
 	require.Equal(t, []acp.CompactionStatus{acp.CompactionStatusInProgress, acp.CompactionStatusCompleted}, statuses)
 	require.Contains(t, summary.String(), scriptedTitle)
 }
+
+// Searching a project through a client that reads files sees the changes
+// the user has not saved: in the files that match on disk, and in the
+// files the thread read through the client.
+func TestSearchSeesUnsavedChanges(t *testing.T) {
+	t.Parallel()
+	cwd := t.TempDir()
+	read, stale := filepath.Join(cwd, "read.txt"), filepath.Join(cwd, "stale.txt")
+	writeFile(t, read, "hello world\n")
+	writeFile(t, stale, "an old needle\n")
+	p := script(t, cwd, func(r request) reply {
+		switch len(r.steps()) {
+		case 0:
+			return use(tools.ViewToolName, map[string]any{"file_path": read})
+		case 1:
+			return use(tools.GrepToolName, map[string]any{"pattern": "needle", "path": cwd})
+		}
+		return say("Done")
+	})
+	h := connect(t, cwd, proto.WorkspacePermissionModeYolo)
+	h.client.buffers = map[string]string{read: "hello\nan unsaved needle\n", stale: "no longer here\n"}
+	h.init(acp.ClientCapabilities{Fs: acp.FileSystemCapabilities{ReadTextFile: true}})
+	id := h.newSession().SessionId
+
+	stop, err := h.prompt(id, acp.TextBlock("Find the needle"))
+	require.NoError(t, err)
+	require.Equal(t, acp.StopReasonEndTurn, stop)
+	result := p.sent()[2].body
+	require.Contains(t, result, "Line 2, Char 12: an unsaved needle", "the unsaved match was missed")
+	require.NotContains(t, result, "an old needle", "a match the user removed was found")
+}

@@ -803,10 +803,8 @@ func (c *controllerV1) handlePostWorkspaceHostOutput(w http.ResponseWriter, r *h
 	if !ok {
 		return
 	}
-	var res proto.HostResult
-	if err := json.NewDecoder(r.Body).Decode(&res); err != nil {
-		c.server.logError(r, "Failed to decode request", "error", err)
-		jsonError(w, http.StatusBadRequest, "failed to decode request")
+	res, ok := decodeJSON[proto.HostResult](c, w, r)
+	if !ok {
 		return
 	}
 	passed, err := c.backend.HostOutput(r.PathValue("id"), r.PathValue("cid"), clientID, res.Content)

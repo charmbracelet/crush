@@ -682,7 +682,7 @@ func mcpStates() map[string]mcptools.ClientInfo {
 	for _, b := range backends {
 		for _, w := range b.ListWorkspaces() {
 			ws, err := b.GetWorkspace(w.ID)
-			if err != nil || ws.MCPManager == nil {
+			if err != nil || ws.App == nil || ws.MCPManager == nil {
 				continue
 			}
 			maps.Copy(states, ws.MCPManager.GetStates())

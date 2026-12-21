@@ -279,7 +279,11 @@ func (p *localProject) MCPAuthenticate(ctx context.Context, name string) error {
 }
 
 func (p *localProject) MCPAuthURL(_ context.Context, name string) string {
-	return p.b.MCPAuthURL(name)
+	link, err := p.b.MCPAuthURL(p.ws.ID, name)
+	if err != nil {
+		return ""
+	}
+	return link
 }
 
 func (p *localProject) MCPPrompts(_ context.Context, sessionID string) ([]proto.MCPPrompt, error) {

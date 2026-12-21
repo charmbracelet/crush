@@ -41,7 +41,7 @@ func TestPromptEndTurn(t *testing.T) {
 	require.True(t, caps.LoadSession)
 	require.True(t, caps.PromptCapabilities.Image, "the model reads images")
 	require.True(t, caps.PromptCapabilities.EmbeddedContext)
-	require.False(t, caps.PromptCapabilities.Audio)
+	require.True(t, caps.PromptCapabilities.Audio, "the model hears audio")
 	require.True(t, caps.McpCapabilities.Http)
 	require.True(t, caps.McpCapabilities.Sse)
 	require.NotNil(t, caps.SessionCapabilities.List)
@@ -699,6 +699,7 @@ func TestPromptContent(t *testing.T) {
 	var img bytes.Buffer
 	require.NoError(t, png.Encode(&img, image.NewRGBA(image.Rect(0, 0, 1, 1))))
 	data := base64.StdEncoding.EncodeToString(img.Bytes())
+	audio := base64.StdEncoding.EncodeToString([]byte("RIFF-not-really-a-wav"))
 	stop, err := h.prompt(id,
 		acp.TextBlock("Compare "),
 		acp.ResourceLinkBlock("ref.txt", fileURI(cwd, "ref.txt")),
@@ -708,6 +709,7 @@ func TestPromptContent(t *testing.T) {
 			Text: "embedded-snippet-content",
 		}}),
 		acp.ImageBlock(data, "image/png"),
+		acp.AudioBlock(audio, "audio/wav"),
 	)
 	require.NoError(t, err)
 	require.Equal(t, acp.StopReasonEndTurn, stop)
@@ -719,6 +721,7 @@ func TestPromptContent(t *testing.T) {
 	require.Contains(t, prompt, "linked-file-content", "the linked file is attached")
 	require.Contains(t, prompt, "embedded-snippet-content", "the embedded resource is attached")
 	require.Contains(t, sent[0].body, data, "the image is attached")
+	require.Contains(t, sent[0].body, audio, "the audio is attached")
 }
 
 func TestSlashCommand(t *testing.T) {

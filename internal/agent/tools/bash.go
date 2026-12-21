@@ -361,7 +361,8 @@ func NewBashTool(permissions permission.Service, workingDir, spillDir string, at
 			// the user is asked, or blocks nothing, and the command runs
 			// exactly what the check saw.
 			host := hostFor(ctx, HostRun)
-			if host != nil && !(mode == permission.PermissionModeSysadmin || mode == permission.PermissionModeNormal && shell.IsStatic(params.Command)) {
+			sure := mode == permission.PermissionModeSysadmin || mode == permission.PermissionModeNormal && shell.IsStatic(params.Command)
+			if !sure {
 				host = nil
 			}
 			if host != nil && !params.RunInBackground {

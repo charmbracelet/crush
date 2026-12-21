@@ -336,7 +336,7 @@ func TestChatHover_ThickensTheMessageBar(t *testing.T) {
 	x, frame := u.layout.main.Min.X, u.View().Content
 	rows := []int{rowOf(t, frame, "a question"), rowOf(t, frame, "an answer")}
 	heavy := func(c uv.Cell) uv.Cell {
-		c.Content = "┃"
+		c.Content, c.Style.Fg = "┃", sty.Messages.ToolCallBlurred.GetForeground()
 		return c
 	}
 	muted := func(c uv.Cell) uv.Cell {

@@ -770,8 +770,8 @@ func (m *Chat) drawLit(scr uv.Screen, area uv.Rectangle) {
 
 // drawLitBar marks the message whose bar is in column rect as hovered. A
 // message has no background to shade, so its bar steps up instead: a thin
-// bar turns heavy in its own colour, and a message without a bar gets a
-// thin one in the muted text colour. Anything else there lights as rows do.
+// bar turns heavy, and a message without a bar gets a thin one, both in the
+// muted text colour. Anything else there lights as rows do.
 func (m *Chat) drawLitBar(scr uv.Screen, rect image.Rectangle) {
 	t := m.com.Styles
 	thin := t.Messages.UserBlurred.GetBorderStyle().Left
@@ -787,7 +787,7 @@ func (m *Chat) drawLitBar(scr uv.Screen, rect image.Rectangle) {
 		case " ":
 			lit.Content, lit.Style.Fg = thin, muted
 		case thin:
-			lit.Content = heavy
+			lit.Content, lit.Style.Fg = heavy, muted
 		default:
 			common.PaintHover(scr, t, image.Rect(rect.Min.X, y, rect.Min.X+1, y+1))
 			continue

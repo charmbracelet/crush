@@ -15,6 +15,7 @@ import (
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/google/uuid"
 
+	"github.com/charmbracelet/crush/internal/agent/tools"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/proto"
 )
@@ -56,7 +57,13 @@ func (a *agent) Prompt(ctx context.Context, p acp.PromptRequest) (_ acp.PromptRe
 		return s.cancels != cancels
 	}
 
-	text, attachments, err := promptContent(s.w.p.Path(), p.Prompt)
+	// Files the user links to are read as the editor has them, unsaved
+	// changes and all, when it reads files.
+	var read func(path string) (string, error)
+	if h := a.hostOf(s.id); h != nil && h.Can(tools.HostRead) {
+		read = func(path string) (string, error) { return h.ReadTextFile(ctx, path) }
+	}
+	text, attachments, err := promptContent(s.w.p.Path(), p.Prompt, read)
 	if err != nil {
 		return acp.PromptResponse{}, err
 	}
@@ -164,7 +171,7 @@ func stopReason(res runResult, cancelled bool) (acp.PromptResponse, error) {
 // promptContent turns the client's content blocks into a prompt. Text stays
 // text. A file the user mentioned is named in the text and attached, like
 // an @file in the TUI, as are embedded resources and images.
-func promptContent(cwd string, blocks []acp.ContentBlock) (string, []proto.Attachment, error) {
+func promptContent(cwd string, blocks []acp.ContentBlock, read func(path string) (string, error)) (string, []proto.Attachment, error) {
 	var text strings.Builder
 	var attachments []proto.Attachment
 	for _, b := range blocks {
@@ -179,7 +186,7 @@ func promptContent(cwd string, blocks []acp.ContentBlock) (string, []proto.Attac
 			}
 			text.WriteString("@")
 			text.WriteString(displayPath(cwd, path))
-			if att, ok := fileAttachment(path); ok {
+			if att, ok := fileAttachment(path, read); ok {
 				attachments = append(attachments, att)
 			}
 		case b.Resource != nil:
@@ -234,8 +241,9 @@ func promptContent(cwd string, blocks []acp.ContentBlock) (string, []proto.Attac
 }
 
 // fileAttachment reads a mentioned file to attach it, if it is a text,
-// image or audio file of a size the TUI would attach too.
-func fileAttachment(path string) (proto.Attachment, bool) {
+// image or audio file of a size the TUI would attach too. A text file is
+// read with read, when given.
+func fileAttachment(path string, read func(path string) (string, error)) (proto.Attachment, bool) {
 	info, err := os.Stat(path)
 	if err != nil || info.IsDir() || info.Size() > maxAttachmentSize {
 		return proto.Attachment{}, false
@@ -247,6 +255,11 @@ func fileAttachment(path string) (proto.Attachment, bool) {
 	mimeType := http.DetectContentType(content[:min(512, len(content))])
 	if !attachable(mimeType) {
 		return proto.Attachment{}, false
+	}
+	if read != nil && strings.HasPrefix(mimeType, "text/") {
+		if buf, err := read(path); err == nil && len(buf) <= maxAttachmentSize {
+			content = []byte(buf)
+		}
 	}
 	return proto.Attachment{FilePath: path, FileName: filepath.Base(path), MimeType: mimeType, Content: content}, true
 }

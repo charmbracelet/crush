@@ -25,9 +25,10 @@ unconfigured installation failing at startup.
 ## Search capabilities
 
 `web_search` always supports the existing `query` and `max_results` fields. With
-AnySearch configured it also accepts. AnySearch's API limits `max_results` to 10,
-so requests above 10 are capped only on the AnySearch path; the existing anonymous
-DuckDuckGo path keeps Crush's 20-result limit.
+AnySearch configured it also accepts the following optional fields. AnySearch's
+API limits `max_results` to 10, so requests above 10 are capped only on the
+AnySearch path; the existing anonymous DuckDuckGo path keeps Crush's 20-result
+limit.
 
 - `tag`: a discovered vertical capability such as `finance.quote`.
 - `params`: the parameters required by that capability.
@@ -40,9 +41,10 @@ as a bounded snippet only when a result has no snippet.
 
 `web_fetch` and the search subagent's URL mode use AnySearch `POST /v1/extract`
 when the key is configured. This returns cleaned page content and the page
-title, while keeping the existing direct HTTP fetch behavior as the fallback.
-Extraction is limited to publicly accessible HTTP(S) pages, as required by
-AnySearch; it does not add login, cookie or browser-session capabilities.
+title. When `ANYSEARCH_API_KEY` is not configured, Crush keeps its existing
+direct HTTP fetch behavior unchanged. AnySearch extraction is limited to
+publicly accessible HTTP(S) pages, as required by the API; it does not add
+login, cookie, or browser-session capabilities.
 
 ## Errors and privacy
 
@@ -57,5 +59,5 @@ Unit tests run against an `httptest` server and verify bearer authentication,
 vertical parameters, URL extraction, and request-ID-safe error handling:
 
 ```sh
-go test ./internal/agent/tools -run 'Test(SearchAnySearch|ExtractAnySearch|AnySearchError)'
+go test ./internal/agent/tools -run 'Test(SearchAnySearch|ExtractAnySearch|AnySearchError|NewWebSearchToolCapsAnySearchMaxResults)'
 ```

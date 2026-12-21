@@ -76,6 +76,11 @@ type session struct {
 	used    int64
 	cost    float64
 	usage   acp.UsageUpdate
+	// compacts and notices report that the client shows compactions and
+	// notices. compactions holds the bytes of each compaction's summary
+	// sent, by its message ID, or that it ended.
+	compacts, notices bool
+	compactions       map[string]int
 }
 
 func (a *agent) lookup(id string) *session {
@@ -109,6 +114,9 @@ func (a *agent) open(w *workspace, cs sess.Session, known bool) *session {
 	if s == nil {
 		// Set up before the events can find it.
 		s = &session{id: cs.ID, a: a, w: w, denied: make(map[string]bool)}
+		if sc := a.caps.Session; sc != nil {
+			s.compacts, s.notices = sc.Compaction != nil, sc.Notices != nil
+		}
 		s.reset(cs, mode, known)
 		a.sessions[cs.ID] = s
 		a.mu.Unlock()
@@ -127,6 +135,7 @@ func (s *session) reset(cs sess.Session, mode proto.WorkspacePermissionMode, kno
 	s.texts = make(map[string]int)
 	s.thoughts = make(map[string]int)
 	s.calls = make(map[string]*toolCall)
+	s.compactions = make(map[string]int)
 	s.commands = nil
 	s.title = cs.Title
 	s.plan = slices.Clone(cs.Todos)

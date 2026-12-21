@@ -34,6 +34,12 @@ var ErrClientGone = errors.New("the client hosting the terminal disconnected")
 // result.
 const OpCancel = "cancel"
 
+// Here is what a [Router] returns to run a call in this process instead of
+// on a client: a server hosts the terminals itself for clients that can
+// show them but cannot run them, such as a phone. It is not a valid client
+// ID, so it never names a client.
+const Here = "here"
+
 // Call is a terminal action forwarded to the client whose machine hosts
 // the terminal.
 type Call struct {
@@ -101,8 +107,8 @@ type Service interface {
 	SetRouter(router Router)
 
 	// Exec forwards a call to a client and waits for its result. remote
-	// is false when no router is set: the call must then run in this
-	// process.
+	// is false when the call must run in this process instead: no router
+	// is set, or the router picked [Here].
 	Exec(ctx context.Context, call Call) (result Result, remote bool, err error)
 
 	// SubscribeCalls returns a channel of calls forwarded to clients.
@@ -114,6 +120,10 @@ type Service interface {
 
 	// DropClient fails the calls waiting on a client that went away.
 	DropClient(clientID string)
+
+	// KillShown ends the sessions [Service.Show] published, for an app
+	// that shares its process with others that keep theirs running.
+	KillShown()
 }
 
 type pendingCall struct {
@@ -131,6 +141,8 @@ type terminalService struct {
 	pending   map[string]pendingCall
 	// pinned maps a chat session to the client that served it last.
 	pinned map[string]string
+	// shown holds the sessions Show published, by request ID.
+	shown map[string]*shell.InteractiveSession
 }
 
 // NewService creates a new terminal service.
@@ -140,6 +152,7 @@ func NewService() *terminalService {
 		calls:   pubsub.NewBroker[Call](),
 		pending: make(map[string]pendingCall),
 		pinned:  make(map[string]string),
+		shown:   make(map[string]*shell.InteractiveSession),
 	}
 }
 
@@ -163,6 +176,15 @@ func (s *terminalService) Show(_ context.Context, req Request) (Request, error) 
 	if req.ID == "" {
 		req.ID = uuid.New().String()
 	}
+
+	s.mu.Lock()
+	for id, session := range s.shown {
+		if session.Exited() {
+			delete(s.shown, id)
+		}
+	}
+	s.shown[req.ID] = req.Session
+	s.mu.Unlock()
 
 	s.broker.Publish(pubsub.CreatedEvent, req)
 	return req, nil
@@ -206,6 +228,12 @@ func (s *terminalService) Exec(ctx context.Context, call Call) (Result, bool, er
 	clientID, err := router(call.SessionID, preferred)
 	if err != nil {
 		return Result{}, true, err
+	}
+	if clientID == Here {
+		s.mu.Lock()
+		s.pinned[call.SessionID] = Here
+		s.mu.Unlock()
+		return Result{}, false, nil
 	}
 
 	call.ID = uuid.New().String()
@@ -270,5 +298,20 @@ func (s *terminalService) DropClient(clientID string) {
 		if pinned == clientID {
 			delete(s.pinned, sessionID)
 		}
+	}
+}
+
+// KillShown implements [Service].
+func (s *terminalService) KillShown() {
+	s.mu.Lock()
+	shown := s.shown
+	s.shown = make(map[string]*shell.InteractiveSession)
+	s.mu.Unlock()
+
+	manager := shell.GetInteractiveSessionManager()
+	for _, session := range shown {
+		_ = session.Kill()
+		_ = session.Close()
+		manager.Remove(session.ID())
 	}
 }

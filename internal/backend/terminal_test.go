@@ -3,6 +3,7 @@ package backend
 import (
 	"testing"
 
+	"github.com/charmbracelet/crush/internal/app"
 	"github.com/charmbracelet/crush/internal/terminal"
 	"github.com/stretchr/testify/require"
 )
@@ -39,4 +40,51 @@ func TestTerminalClientRouting(t *testing.T) {
 
 	_, err = ws.terminalClient("nobody", "")
 	require.ErrorIs(t, err, terminal.ErrUnavailable)
+}
+
+func TestTerminalClientRoutingWithViewers(t *testing.T) {
+	t.Parallel()
+
+	ws := &Workspace{clients: map[string]*clientState{
+		// A phone answers password prompts but asks the server to run
+		// the terminals, so it is never routed a call.
+		"0-phone": {streams: 1, terminalStreams: 1, viewStreams: 1, currentSessionID: "chat"},
+		"tui":     {streams: 1, terminalStreams: 1, currentSessionID: "chat"},
+	}}
+
+	got, err := ws.terminalClient("chat", "")
+	require.NoError(t, err)
+	require.Equal(t, "tui", got, "a TUI viewing the session keeps running its terminals")
+
+	got, err = ws.terminalClient("other", "")
+	require.NoError(t, err)
+	require.Equal(t, terminal.Here, got, "with no TUI on the session, the server runs them for the viewer")
+
+	got, err = ws.terminalClient("chat", "0-phone")
+	require.NoError(t, err)
+	require.Equal(t, "tui", got, "a viewer is not pinned as a host")
+
+	delete(ws.clients, "0-phone")
+	_, err = ws.terminalClient("other", "")
+	require.ErrorIs(t, err, terminal.ErrUnavailable, "nobody could see a terminal run here")
+}
+
+func TestTerminalViewersMakeTerminalsAvailable(t *testing.T) {
+	t.Parallel()
+
+	b, _ := newTestBackend(t)
+	ws, _ := insertTestWorkspace(t, b, t.TempDir())
+	ws.App = &app.App{Terminal: terminal.NewService()}
+	ws.clients["phone"] = &clientState{streams: 1}
+
+	b.AttachTerminalViewer(ws.ID, "phone")
+	require.True(t, ws.Terminal.Available())
+	b.DetachTerminalViewer(ws.ID, "phone")
+	require.False(t, ws.Terminal.Available())
+
+	b.AttachTerminalViewer(ws.ID, "phone")
+	ws.clientsMu.Lock()
+	forgetClient(ws, "phone", ws.clients["phone"])
+	ws.clientsMu.Unlock()
+	require.False(t, ws.Terminal.Available(), "a viewer that is gone shows nothing")
 }

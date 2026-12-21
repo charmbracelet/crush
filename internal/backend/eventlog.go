@@ -142,7 +142,7 @@ func (w *Workspace) eventSequencer(enc EventEncoder) *eventSequencer {
 		}
 		w.sequencer.start(context.Background(),
 			w.EventsWithOverflow,
-			clientSessionSource(w.clientSessionBroker()))
+			mergeSources(brokerSource(w.clientSessionBroker()), brokerSource(w.terminalBroker())))
 	})
 	return w.sequencer
 }
@@ -151,11 +151,11 @@ func (w *Workspace) eventSequencer(enc EventEncoder) *eventSequencer {
 // [app.App.EventsWithOverflow].
 type upstreamFunc func(context.Context) (<-chan pubsub.Event[tea.Msg], <-chan struct{})
 
-// clientSessionSource adapts the broker of client session changes to a
-// source of the sequencer. Each change is passed on as the
-// pubsub.Event[proto.ClientSession] it was published as, which is the
-// form the SSE encoder knows.
-func clientSessionSource(broker *pubsub.Broker[proto.ClientSession]) upstreamFunc {
+// brokerSource adapts a broker of the workspace, such as its client session
+// changes, to a source of the sequencer. Each event is passed on as the
+// pubsub.Event[T] it was published as, which is the form the SSE encoder
+// knows.
+func brokerSource[T any](broker *pubsub.Broker[T]) upstreamFunc {
 	return func(ctx context.Context) (<-chan pubsub.Event[tea.Msg], <-chan struct{}) {
 		in, overflow := broker.SubscribeWithOverflow(ctx)
 		out := make(chan pubsub.Event[tea.Msg])
@@ -164,6 +164,52 @@ func clientSessionSource(broker *pubsub.Broker[proto.ClientSession]) upstreamFun
 			for ev := range in {
 				select {
 				case out <- pubsub.Event[tea.Msg]{Type: ev.Type, Payload: ev, MustDeliver: ev.MustDeliver}:
+				case <-ctx.Done():
+					return
+				}
+			}
+		}()
+		return out, overflow
+	}
+}
+
+// mergeSources makes one source of two. Its events end once both sources
+// end, and it overflows when either does.
+func mergeSources(a, b upstreamFunc) upstreamFunc {
+	return func(ctx context.Context) (<-chan pubsub.Event[tea.Msg], <-chan struct{}) {
+		ctx, cancel := context.WithCancel(ctx)
+		aEvents, aOverflow := a(ctx)
+		bEvents, bOverflow := b(ctx)
+		out := make(chan pubsub.Event[tea.Msg])
+		overflow := make(chan struct{})
+		go func() {
+			defer cancel()
+			defer close(out)
+			for aEvents != nil || bEvents != nil {
+				var ev pubsub.Event[tea.Msg]
+				var ok bool
+				select {
+				case ev, ok = <-aEvents:
+					if !ok {
+						aEvents = nil
+						continue
+					}
+				case ev, ok = <-bEvents:
+					if !ok {
+						bEvents = nil
+						continue
+					}
+				case <-aOverflow:
+					close(overflow)
+					return
+				case <-bOverflow:
+					close(overflow)
+					return
+				case <-ctx.Done():
+					return
+				}
+				select {
+				case out <- ev:
 				case <-ctx.Done():
 					return
 				}

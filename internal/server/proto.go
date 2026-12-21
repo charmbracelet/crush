@@ -246,6 +246,12 @@ func (c *controllerV1) handleGetWorkspaceEvents(w http.ResponseWriter, r *http.R
 		c.backend.AttachTerminalHost(id, clientID)
 		defer c.backend.DetachTerminalHost(id, clientID)
 	}
+	// A client that shows terminals but cannot run them asks the server
+	// to run them.
+	if r.URL.Query().Get("terminal_view") == "1" {
+		c.backend.AttachTerminalViewer(id, clientID)
+		defer c.backend.DetachTerminalViewer(id, clientID)
+	}
 
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
@@ -1092,8 +1098,13 @@ func (c *controllerV1) handleError(w http.ResponseWriter, r *http.Request, err e
 	switch {
 	case errors.Is(err, backend.ErrWorkspaceNotFound):
 		status = http.StatusNotFound
-	case errors.Is(err, backend.ErrLSPClientNotFound), errors.Is(err, session.ErrNotFound):
+	case errors.Is(err, backend.ErrLSPClientNotFound), errors.Is(err, session.ErrNotFound),
+		errors.Is(err, backend.ErrTerminalNotFound):
 		status = http.StatusNotFound
+	case errors.Is(err, backend.ErrAgentHoldsKeyboard):
+		status = http.StatusConflict
+	case errors.Is(err, backend.ErrInvalidTerminal):
+		status = http.StatusBadRequest
 	case errors.Is(err, mcp.ErrClientNotFound):
 		status = http.StatusConflict
 	case errors.Is(err, backend.ErrAgentNotInitialized):

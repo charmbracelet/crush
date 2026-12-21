@@ -1016,6 +1016,31 @@ func TestTerminalToolRunsOnRemoteClient(t *testing.T) {
 	require.Contains(t, kill.Content, "Session terminated")
 }
 
+func TestTerminalToolRunsHereForViewers(t *testing.T) {
+	resetTerminalManager(t)
+
+	// A server whose only client shows terminals but cannot run them runs
+	// them itself.
+	server := terminal.NewService()
+	server.SetAvailable(true)
+	server.SetRouter(func(string, string) (string, error) { return terminal.Here, nil })
+	shown := server.Subscribe(t.Context())
+	permissions := &mockBashPermissionService{Broker: pubsub.NewBroker[permission.PermissionRequest]()}
+	tool := NewTerminalTool(permissions, server, t.TempDir(), t.TempDir(), nil)
+
+	session := startAgentDriven(t, tool, "printf here; sleep 30")
+	select {
+	case ev := <-shown:
+		require.Equal(t, session, ev.Payload.Session, "the session opened in this process is shown")
+	case <-time.After(5 * time.Second):
+		t.Fatal("the session was not shown")
+	}
+
+	read := runTerminalTool(t, tool, TerminalParams{Action: "read", SessionID: session.ID(), WaitFor: "here", WaitSeconds: 5})
+	require.False(t, read.IsError, read.Content)
+	require.Contains(t, read.Content, "here")
+}
+
 func TestTerminalToolRemoteWithoutClient(t *testing.T) {
 	resetTerminalManager(t)
 

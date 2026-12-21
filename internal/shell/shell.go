@@ -632,8 +632,7 @@ func (s *Shell) execCommon(ctx context.Context, command string, stdout, stderr i
 		return fmt.Errorf("could not run command: %w", err)
 	}
 
-	err = runner.Run(ctx, line)
-	return err
+	return runStoppingJobs(ctx, runner, line)
 }
 
 // exec executes commands using a cross-platform shell interpreter.

@@ -17,7 +17,8 @@ import (
 // like zsh from grabbing the TTY for job control, which would cause
 // "suspended (tty input)" and corrupt Bubble Tea's terminal rendering.
 // It also prevents child processes from sending signals to Crush's process
-// group. It deliberately does not die with Crush, so a detached `nohup cmd &` outlives it.
+// group. Processes that leave the group (setsid, a script's own &) can
+// outlive their command, but interpreter & jobs stop when it returns.
 func isolateProcess(cmd *exec.Cmd) {
 	if cmd.SysProcAttr == nil {
 		cmd.SysProcAttr = &syscall.SysProcAttr{}
@@ -69,7 +70,7 @@ func runProcessGroup(ctx context.Context, cmd *exec.Cmd, killTimeout time.Durati
 	// forever. It is killTimeout + 1s rather than mvdan's bare
 	// killTimeout, so on cancel the SIGKILL escalation below normally
 	// closes the pipes before it expires.
-	cmd.WaitDelay = killTimeout + time.Second
+	cmd.WaitDelay = waitDelay(killTimeout)
 
 	if err := cmd.Start(); err != nil {
 		return err

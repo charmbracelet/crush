@@ -1,6 +1,7 @@
 package dialog
 
 import (
+	"fmt"
 	"image"
 	"slices"
 	"strconv"
@@ -161,7 +162,7 @@ func TestPermissions_DangerousButtonsLookDifferent(t *testing.T) {
 	ordinary.selectedOption = optionIndex(PermissionAllow)
 	dangerous.selectedOption = optionIndex(PermissionAllow)
 
-	require.NotEqual(t, ordinary.renderButtonGroup("  ", 0), dangerous.renderButtonGroup("  ", 0))
+	require.NotEqual(t, strings.Join(ordinary.buttonViews(0), "  "), strings.Join(dangerous.buttonViews(0), "  "))
 }
 
 // TestPermissions_EscapeDenies verifies that escape denies the request.
@@ -217,7 +218,7 @@ func TestPermissions_BashSessionButtonNamesProgram(t *testing.T) {
 				SessionProgram: program,
 			},
 		})
-		return ansi.Strip(p.renderButtonGroup("  ", 0))
+		return ansi.Strip(strings.Join(p.buttonViews(0), "  "))
 	}
 
 	require.Contains(t, buttons("git"), "Allow git for Session")
@@ -507,4 +508,157 @@ func TestPermissions_ShortWindowUsesEveryRow(t *testing.T) {
 			require.Falsef(t, blank(lines[2]), "the header's blank row goes before the last box gap:\n%s", text)
 		}
 	}
+}
+
+// TestPermissionsPointer verifies that a click on a button answers as its
+// key does once released over the button pressed, so dragging off cancels
+// it, that the button under the pointer lights up, that the content's
+// scrollbar drags, and that a click elsewhere answers nothing.
+func TestPermissionsPointer(t *testing.T) {
+	t.Parallel()
+	s := styles.CharmtonePantera()
+	com := &common.Common{Styles: &s, Workspace: permissionsTestWorkspace{}}
+	var cmd strings.Builder
+	for i := range 60 {
+		cmd.WriteString("echo " + strconv.Itoa(i) + "\n")
+	}
+	p := NewPermissions(com, permission.PermissionRequest{
+		ID: "p", ToolName: tools.BashToolName, Path: "/tmp",
+		Params: tools.BashPermissionsParams{Command: cmd.String()},
+	})
+	area := image.Rect(0, 0, 100, 30)
+	scr := uv.NewScreenBuffer(100, 30)
+	p.Draw(scr, area)
+
+	require.Len(t, p.buttons, len(permissionOptions))
+	for i, r := range p.buttons {
+		require.Equalf(t, permissionOptions[i].text[:1], scr.CellAt(r.Min.X+2, r.Min.Y).Content, "button %d is where the pointer looks for it", i)
+	}
+	deny := p.buttons[optionIndex(PermissionDeny)]
+	plain := scr.CellAt(deny.Min.X+2, deny.Min.Y).Style
+	require.True(t, p.Hover(deny.Min.X, deny.Min.Y), "moving onto a button lights it")
+	require.False(t, p.Hover(deny.Max.X-1, deny.Min.Y), "moving within it changes nothing")
+	p.Draw(scr, area)
+	require.NotEqual(t, plain, scr.CellAt(deny.Min.X+2, deny.Min.Y).Style)
+
+	allow := p.buttons[optionIndex(PermissionAllow)]
+	require.Nil(t, p.HandleMsg(click(allow.Min.X, allow.Min.Y, tea.MouseLeft)), "a press answers nothing yet")
+	require.Nil(t, p.HandleMsg(release(deny.Min.X, deny.Min.Y)), "letting go off the button pressed answers nothing")
+	require.Nil(t, p.HandleMsg(release(allow.Min.X, allow.Min.Y)), "nor does a release with no press")
+	p.HandleMsg(click(allow.Min.X, allow.Min.Y, tea.MouseLeft))
+	require.Nil(t, p.HandleMsg(tea.MouseReleaseMsg{X: allow.Min.X, Y: allow.Min.Y, Button: tea.MouseRight}),
+		"letting go of another button answers nothing")
+	answer, ok := p.HandleMsg(release(allow.Max.X-1, allow.Min.Y)).(ActionPermissionResponse)
+	require.True(t, ok, "a click on a button answers")
+	require.Equal(t, PermissionAllow, answer.Action)
+	p.HandleMsg(click(0, 0, tea.MouseLeft))
+	require.Nil(t, p.HandleMsg(release(0, 0)), "a click outside answers nothing")
+
+	bar := p.bar.area
+	require.Equal(t, styles.ScrollbarThumb, scr.CellAt(bar.Min.X, bar.Min.Y).Content, "the bar is drawn where the pointer grabs it")
+	require.True(t, p.Hover(bar.Min.X, bar.Min.Y), "the bar lights up under the pointer")
+	p.HandleMsg(click(bar.Min.X, bar.Max.Y-1, tea.MouseLeft))
+	p.HandleMsg(tea.MouseReleaseMsg{X: bar.Min.X, Y: bar.Max.Y - 1, Button: tea.MouseLeft})
+	require.True(t, p.viewport.AtBottom(), "a press at the end of the track scrolls to the end")
+	p.HandleMsg(click(bar.Min.X, bar.Max.Y-1, tea.MouseLeft))
+	p.HandleMsg(tea.MouseMotionMsg{X: bar.Min.X, Y: bar.Min.Y, Button: tea.MouseLeft})
+	require.True(t, p.viewport.AtTop(), "dragging the thumb to the top scrolls to the top")
+	p.Draw(scr, area)
+	require.Equal(t, styles.ScrollbarLit, scr.CellAt(bar.Min.X, bar.Min.Y).Content, "the thumb stays lit while dragged")
+}
+
+// TestPermissionsButtonsClickableAtEverySize verifies that every button the
+// dialog draws answers a click across its whole painted width and no
+// further: in a row, filling the screen at even and odd widths, stacked in
+// a narrow window, and in the compact row of a short one.
+func TestPermissionsButtonsClickableAtEverySize(t *testing.T) {
+	t.Parallel()
+	for _, size := range []image.Point{{160, 60}, {70, 35}, {71, 35}, {24, 35}, {40, 12}, {41, 12}} {
+		for _, danger := range []string{"", "Dangerous shell operation"} {
+			t.Run(fmt.Sprintf("%v/danger=%t", size, danger != ""), func(t *testing.T) {
+				t.Parallel()
+				p := newTestPermissionsWithDanger(t, danger)
+				scr := drawScreen(p, image.Rectangle{Max: size})
+				answer := func(x, y int) Action {
+					p.HandleMsg(click(x, y, tea.MouseLeft))
+					return p.HandleMsg(release(x, y))
+				}
+				for _, option := range permissionOptions {
+					at := paintedTextPoint(t, scr, option.text)
+					bg := scr.CellAt(at.X, at.Y).Style.Bg
+					left, right := at.X, at.X
+					for left > 0 && scr.CellAt(left-1, at.Y).Style.Bg == bg {
+						left--
+					}
+					for right+1 < size.X && scr.CellAt(right+1, at.Y).Style.Bg == bg {
+						right++
+					}
+					for _, x := range []int{left, right} {
+						got, ok := answer(x, at.Y).(ActionPermissionResponse)
+						require.Truef(t, ok, "a click at x=%d on %q answers", x, option.text)
+						require.Equal(t, option.action, got.Action)
+					}
+					require.Nilf(t, answer(left-1, at.Y), "a click left of %q answers nothing", option.text)
+					require.Nilf(t, answer(right+1, at.Y), "a click right of %q answers nothing", option.text)
+				}
+			})
+		}
+	}
+}
+
+// wheelAt is a wheel turned at x, y by dx columns and dy rows, as the
+// input filter gathers it, with the button of its last turn.
+func wheelAt(x, y int, dx, dy float64) common.CoalescedWheelMsg {
+	button := tea.MouseWheelDown
+	switch {
+	case dx > 0:
+		button = tea.MouseWheelRight
+	case dx < 0:
+		button = tea.MouseWheelLeft
+	case dy < 0:
+		button = tea.MouseWheelUp
+	}
+	return common.CoalescedWheelMsg{Mouse: tea.Mouse{X: x, Y: y, Button: button}, DeltaX: dx, DeltaY: dy}
+}
+
+// TestPermissionsWheel verifies that the wheel scrolls the request by as
+// far as it turned, on a diff sideways and down at once, and only while
+// the pointer is over the request or its scrollbar.
+func TestPermissionsWheel(t *testing.T) {
+	t.Parallel()
+	s := styles.CharmtonePantera()
+	com := &common.Common{Styles: &s, Workspace: permissionsTestWorkspace{}}
+	var cmd strings.Builder
+	for i := range 60 {
+		cmd.WriteString("echo " + strconv.Itoa(i) + "\n")
+	}
+	p := NewPermissions(com, permission.PermissionRequest{
+		ID: "p", ToolName: tools.BashToolName, Path: "/tmp",
+		Params: tools.BashPermissionsParams{Command: cmd.String()},
+	})
+	scr := drawScreen(p, image.Rect(0, 0, 100, 30))
+	for _, off := range []image.Point{{}, paintedTextPoint(t, scr, "Deny")} {
+		p.HandleMsg(wheelAt(off.X, off.Y, 0, 6))
+		require.Zerof(t, p.viewport.YOffset(), "the wheel at %v scrolls nothing", off)
+	}
+	at := paintedTextPoint(t, scr, "echo 0")
+	p.HandleMsg(wheelAt(at.X, at.Y, 0, 6))
+	require.Equal(t, 6, p.viewport.YOffset(), "over the request it scrolls as far as it turned")
+	p.HandleMsg(wheelAt(p.bar.area.Min.X, p.bar.area.Min.Y, 0, -2))
+	require.Equal(t, 4, p.viewport.YOffset(), "and over its scrollbar")
+
+	var old, updated strings.Builder
+	for i := range 60 {
+		line := strconv.Itoa(i) + strings.Repeat(" wide", 40) + "\n"
+		old.WriteString(line)
+		updated.WriteString("changed " + line)
+	}
+	p = NewPermissions(com, permission.PermissionRequest{
+		ID: "p", ToolName: tools.EditToolName,
+		Params: tools.EditPermissionsParams{FilePath: "/tmp/a.go", OldContent: old.String(), NewContent: updated.String()},
+	})
+	drawScreen(p, image.Rect(0, 0, 100, 30))
+	p.HandleMsg(wheelAt(p.bar.area.Min.X-1, p.bar.area.Min.Y, 1, 3))
+	require.Equal(t, horizontalScrollStep, p.diffXOffset, "a diagonal turn scrolls a diff sideways")
+	require.Equal(t, 3, p.viewport.YOffset(), "and down")
 }

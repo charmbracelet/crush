@@ -42,6 +42,12 @@ type FilePicker struct {
 	previewKey filePickerPreviewKey
 	previewGen atomic.Uint64
 
+	// pointer is the pointer over the picker; shown is how many rows the
+	// list showed when last drawn, and picked which of them is highlighted,
+	// or -1.
+	pointer       pickerPointer
+	shown, picked int
+
 	km struct {
 		Select,
 		Down,
@@ -174,18 +180,35 @@ func (f *FilePicker) HandleMsg(msg tea.Msg) Action {
 		case key.Matches(msg, f.km.Close):
 			return ActionClose{}
 		}
+	case tea.MouseClickMsg, tea.MouseMotionMsg, tea.MouseReleaseMsg:
+		picked, dir := f.picked, f.fp.CurrentDirectory
+		k, ok := f.pointer.update(f.rows(), msg)
+		f.move(f.picked - picked)
+		if !ok {
+			if _, click := msg.(tea.MouseClickMsg); !click {
+				// Moving the pointer, and letting go of it off the row
+				// pressed, change nothing the file list or its preview show. The UI drops what motion
+				// returns, so a preview load scheduled here would never run.
+				return nil
+			}
+			break
+		}
+		action := f.HandleMsg(k)
+		// A click on a file that cannot be attached only highlights it.
+		if a, isCmd := action.(ActionCmd); isCmd && f.fp.CurrentDirectory == dir {
+			return ActionHighlight(a)
+		}
+		return action
+	case common.CoalescedWheelMsg:
+		if image.Pt(msg.Mouse.X, msg.Mouse.Y).In(f.pointer.box) {
+			f.move(int(msg.DeltaY))
+		}
 	}
 
 	var cmd tea.Cmd
 	f.fp, cmd = f.fp.Update(msg)
-	// The UI discards the actions returned for these messages, so a load
-	// scheduled there would never run while its key stayed recorded,
-	// leaving the preview stuck. The file list ignores them, so nothing
-	// about the preview changes on those anyway.
-	if !actionDiscarded(msg) {
-		if loadCmd := f.updatePreview(); loadCmd != nil {
-			cmds = append(cmds, loadCmd)
-		}
+	if loadCmd := f.updatePreview(); loadCmd != nil {
+		cmds = append(cmds, loadCmd)
 	}
 	if cmd != nil {
 		cmds = append(cmds, cmd)
@@ -194,19 +217,53 @@ func (f *FilePicker) HandleMsg(msg tea.Msg) Action {
 	if didSelect, path := f.fp.DidSelectFile(msg); didSelect {
 		return ActionFilePickerSelected{Path: path}
 	}
+	if _, ok := msg.(tea.MouseClickMsg); ok {
+		return ActionHighlight{tea.Batch(cmds...)}
+	}
 
 	return ActionCmd{tea.Batch(cmds...)}
 }
 
-// actionDiscarded reports whether the UI drops the action a dialog returns
-// for msg: it routes mouse motion, mouse release and coalesced wheel
-// messages to dialogs without dispatching what they return.
-func actionDiscarded(msg tea.Msg) bool {
-	switch msg.(type) {
-	case tea.MouseMotionMsg, tea.MouseReleaseMsg, common.CoalescedWheelMsg:
-		return true
+// Hover implements [HoverDialog].
+func (f *FilePicker) Hover(x, y int) bool { return f.pointer.hover(f.rows(), x, y) }
+
+// rows is the file list as last drawn, for the pointer: any row showing a
+// file a click highlights.
+func (f *FilePicker) rows() rowWindow {
+	top, count := 0, f.shown
+	if f.picked < 0 {
+		count = 0
 	}
-	return false
+	return rowWindow{top: &top, selected: &f.picked, count: count, width: f.pointer.rows.Dx(), height: count}
+}
+
+// move moves the highlight n files down, or up when n is negative, as the
+// arrow keys do, scrolling the list to keep it in view.
+func (f *FilePicker) move(n int) {
+	k := tea.KeyPressMsg{Code: tea.KeyDown}
+	if n < 0 {
+		k.Code, n = tea.KeyUp, -n
+	}
+	for range n {
+		f.fp, _ = f.fp.Update(k)
+	}
+}
+
+// shownFiles returns the rows of the list view, cut to width so that none
+// wraps, and which of them is highlighted, or -1: the list starts every
+// other row with a blank cursor.
+func shownFiles(view string, width int, blank string, highlighted bool) ([]string, int) {
+	rows := strings.Split(view, "\n")
+	picked := -1
+	for i, row := range rows {
+		if ansi.StringWidth(strings.TrimRight(ansi.Strip(row), " ")) > width {
+			rows[i] = ansi.Truncate(row, width, "…")
+		}
+		if picked < 0 && highlighted && !strings.HasPrefix(row, blank) {
+			picked = i
+		}
+	}
+	return rows, picked
 }
 
 const (
@@ -257,11 +314,15 @@ func (f *FilePicker) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	f.imgPrevHeight = imgPrevHeight
 	f.setListHeight(height)
 
+	// A name too long for the list is cut rather than wrapped, so that
+	// each file keeps to one row, as the pointer counts on. Each row
+	// starts with two columns of cursor.
+	cut := func(s string) string { return ansi.Truncate(s, innerWidth-2, "…") }
 	styles := t.FilePicker
-	styles.File = styles.File.Width(innerWidth)
-	styles.Directory = styles.Directory.Width(innerWidth)
-	styles.Selected = styles.Selected.PaddingLeft(1).Width(innerWidth)
-	styles.DisabledSelected = styles.DisabledSelected.PaddingLeft(1).Width(innerWidth)
+	styles.File = styles.File.Width(innerWidth).Transform(cut)
+	styles.Directory = styles.Directory.Width(innerWidth).Transform(cut)
+	styles.Selected = styles.Selected.PaddingLeft(1).Width(innerWidth).Transform(cut)
+	styles.DisabledSelected = styles.DisabledSelected.PaddingLeft(1).Width(innerWidth).Transform(cut)
 	f.fp.Styles = styles
 
 	// Show the preview only once there is something highlighted.
@@ -272,12 +333,27 @@ func (f *FilePicker) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 
 	// Trim only trailing blank rows: leading spaces are the list's own
 	// left padding (e.g. before "Empty directory").
-	files := strings.TrimRight(f.fp.View(), " \n")
-	rc.AddPart(files)
+	blank := styles.Cursor.Render(" ") + " "
+	rows, picked := shownFiles(strings.TrimRight(f.fp.View(), " \n"), innerWidth, blank, f.fp.HighlightedPath() != "")
+	f.shown, f.picked = len(rows), picked
+	rc.AddPart(strings.Join(rows, "\n"))
 
 	view := rc.Render()
 
 	DrawCenter(scr, area, view)
+
+	// The files are the last part, above the help.
+	w, h := lipgloss.Size(view)
+	box := common.CenterRect(area, min(w, area.Dx()), min(h, area.Dy()))
+	vs := rc.ViewStyle
+	bottom := box.Max.Y - vs.GetMarginBottom() - vs.GetBorderBottomSize() - vs.GetPaddingBottom()
+	if rc.Help != "" {
+		bottom -= lipgloss.Height(rc.Help) + gap
+	}
+	left := box.Min.X + vs.GetMarginLeft() + vs.GetBorderLeftSize() + vs.GetPaddingLeft()
+	f.pointer.box = box
+	f.pointer.rows = image.Rect(left, bottom-f.shown, left+innerWidth, bottom).Intersect(box)
+	f.pointer.paint(scr, t, f.rows())
 	return nil
 }
 

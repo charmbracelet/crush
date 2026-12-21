@@ -205,6 +205,7 @@ crush --continue
 			tea.WithContext(cmd.Context()),
 			tea.WithFilter(inputFilter.Filter),
 		)
+		inputFilter.SetSend(program.Send)
 		model.SetProgram(program)
 		go ws.Subscribe(program)
 

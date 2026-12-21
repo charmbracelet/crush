@@ -196,14 +196,6 @@ func (m *UI) clearPromptQueue() {
 	m.invalidatePromptQueue()
 }
 
-// queuedHoverable reports whether queued messages show, whose cancel
-// buttons light up under the pointer and so take motion reports without a
-// button held. An open dialog takes the pointer, so they wait until it
-// closes.
-func (m *UI) queuedHoverable() bool {
-	return m.state == uiChat && m.chat != nil && m.chat.HasQueued() && !m.dialog.HasDialogs()
-}
-
 // hoverQueuedCancel lights up the cancel button of the queued prompt under
 // the pointer at x, y, and reports whether that changed any.
 func (m *UI) hoverQueuedCancel(x, y int) bool {

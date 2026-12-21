@@ -76,6 +76,10 @@ const (
 
 	ScrollbarThumb string = "┃"
 	ScrollbarTrack string = "│"
+	ScrollbarLit   string = "█" // The thumb under the pointer, or dragged.
+	// The cells either side of a lit thumb, which widen it into a grip.
+	ScrollbarGripLeft  string = "▕"
+	ScrollbarGripRight string = "▏"
 
 	ChannelIcon string = "↳"
 
@@ -549,6 +553,7 @@ type Styles struct {
 
 		NormalItem   lipgloss.Style
 		SelectedItem lipgloss.Style
+		NeutralItem  lipgloss.Style // The cursor while an active entry takes SelectedItem.
 		InputPrompt  lipgloss.Style
 
 		// PromptMessage is the friendly description of what an
@@ -573,9 +578,13 @@ type Styles struct {
 		ContentPanel   lipgloss.Style
 		ContentPanelBg color.Color // Background color for ContentPanel syntax highlighting.
 
-		// Scrollbar styles for scrollable content.
+		// Scrollbar styles for scrollable content: the thumb lights up
+		// while the pointer is over the bar, and a step further while it
+		// drags the thumb.
 		ScrollbarThumb lipgloss.Style
 		ScrollbarTrack lipgloss.Style
+		ScrollbarHover lipgloss.Style
+		ScrollbarPress lipgloss.Style
 
 		// Arguments
 		Arguments struct {

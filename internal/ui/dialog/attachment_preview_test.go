@@ -69,11 +69,27 @@ func TestAttachmentPreviewScrollsText(t *testing.T) {
 	require.Contains(t, screenText(scr), "line 0")
 	require.NotContains(t, screenText(scr), "line 199")
 
+	p.HandleMsg(wheelAt(0, 0, 0, 3))
+	require.Zero(t, p.viewport.YOffset(), "the wheel off the dialog scrolls nothing")
+	at := paintedTextPoint(t, scr, "line 0")
+	p.HandleMsg(wheelAt(at.X, at.Y, 0, 12))
+	require.Equal(t, 12, p.viewport.YOffset(), "over the text it scrolls as far as it turned")
+
 	for range 20 {
 		require.Nil(t, p.HandleMsg(tea.KeyPressMsg{Code: tea.KeyPgDown}))
 	}
 	scr = drawScreen(p, area)
 	require.Contains(t, screenText(scr), "line 199")
+
+	// The scrollbar drags the text back to the top.
+	bar := p.bar.area
+	require.Equal(t, styles.ScrollbarThumb, scr.CellAt(bar.Min.X, bar.Max.Y-1).Content, "the bar is drawn where the pointer grabs it")
+	require.True(t, p.Hover(bar.Min.X, bar.Max.Y-1), "the bar lights up under the pointer")
+	require.Nil(t, p.HandleMsg(click(bar.Min.X, bar.Max.Y-1, tea.MouseLeft)))
+	require.Nil(t, p.HandleMsg(tea.MouseMotionMsg{X: bar.Min.X, Y: bar.Min.Y, Button: tea.MouseLeft}))
+	require.Nil(t, p.HandleMsg(tea.MouseReleaseMsg{X: bar.Min.X + 5, Y: bar.Min.Y, Button: tea.MouseLeft}))
+	require.True(t, p.viewport.AtTop(), "dragging the thumb to the top scrolls to the top")
+	require.Contains(t, screenText(drawScreen(p, area)), "line 0")
 }
 
 func TestAttachmentPreviewWrapsText(t *testing.T) {

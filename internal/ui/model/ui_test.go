@@ -309,24 +309,8 @@ func TestCompletionPopupFollowsTheCursorWord(t *testing.T) {
 func TestMouseMode(t *testing.T) {
 	t.Parallel()
 
-	t.Run("returns no mouse mode when disabled", func(t *testing.T) {
-		t.Parallel()
-
-		require.Equal(t, tea.MouseModeNone, mouseMode(false, false))
-		require.Equal(t, tea.MouseModeNone, mouseMode(false, true))
-	})
-
-	t.Run("returns cell motion when enabled and no inline editor is active", func(t *testing.T) {
-		t.Parallel()
-
-		require.Equal(t, tea.MouseModeCellMotion, mouseMode(true, false))
-	})
-
-	t.Run("returns all motion when enabled and an inline editor is active", func(t *testing.T) {
-		t.Parallel()
-
-		require.Equal(t, tea.MouseModeAllMotion, mouseMode(true, true))
-	})
+	require.Equal(t, tea.MouseModeNone, mouseMode(false), "disabled, the terminal keeps the mouse")
+	require.Equal(t, tea.MouseModeAllMotion, mouseMode(true), "hover needs every motion")
 }
 
 func newTestUIWithConfig(t *testing.T, cfg *config.Config) *UI {
@@ -1263,6 +1247,28 @@ func TestStatusModeBadgeArea(t *testing.T) {
 	s.Show(util.InfoMsg{Type: util.InfoTypeError, Msg: "boom"})
 	s.Draw(scr, area)
 	require.False(t, s.ModeBadgeContains(1, 20), "an error covers the badge")
+}
+
+// The mode badge lights under the pointer where it opens the menu.
+func TestStatusModeBadgeHover(t *testing.T) {
+	t.Parallel()
+	u, _ := newPlanUI(t, "sess-1")
+	s := NewStatus(u.com, u)
+	s.SetMode(uiInputModeCode, permission.PermissionModeYolo)
+	s.SetModeMenu(true, false)
+	draw := func() *uv.ScreenBuffer {
+		scr := uv.NewScreenBuffer(100, 22)
+		s.Draw(scr, image.Rect(0, 20, 100, 22))
+		return &scr
+	}
+	unlit := draw()
+
+	require.True(t, s.HoverModeBadge(1, 20))
+	require.False(t, s.HoverModeBadge(2, 20), "moving along the badge changes nothing")
+	lit := draw()
+	require.True(t, s.HoverModeBadge(50, 20))
+	require.Equal(t, unlit.Render(), draw().Render(), "leaving the badge puts it out")
+	requireHoverPainted(t, u, unlit, lit, s.badgeArea, "the badge lights over its own colours")
 }
 
 // A tall inline editor on a short terminal must leave the chat a few rows

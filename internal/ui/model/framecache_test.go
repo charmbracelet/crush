@@ -485,6 +485,14 @@ func trimLines(rendered string) string {
 	return strings.Join(lines, "\n")
 }
 
+// fullFrame draws the screen from scratch, dialogs and all, as View content.
+func fullFrame(u *UI) string {
+	canvas := uv.NewScreenBuffer(u.width, u.height)
+	u.drawBackdrop(canvas, canvas.Bounds())
+	u.dialog.Draw(canvas, canvas.Bounds())
+	return trimLines(canvas.Render())
+}
+
 // A pointer moving over a dialog redraws only the dialog, which must never
 // leave a stale background: every frame matches a full redraw, including
 // after something beneath the dialog changed.
@@ -495,13 +503,7 @@ func TestDialogMotionKeepsBackdropCurrent(t *testing.T) {
 	u.session = &session.Session{ID: "s1", Title: "Before"}
 	u.updateLayoutAndSize()
 	u.dialog.OpenDialog(dialog.NewQuit(u.com, 0))
-	full := func() string {
-		t.Helper()
-		canvas := uv.NewScreenBuffer(u.width, u.height)
-		u.drawBackdrop(canvas, canvas.Bounds())
-		u.dialog.Draw(canvas, canvas.Bounds())
-		return trimLines(canvas.Render())
-	}
+	full := func() string { return fullFrame(u) }
 	move := func(dx int) string {
 		t.Helper()
 		u.Update(tea.MouseMotionMsg(tea.Mouse{X: u.width/2 + dx, Y: u.height / 2}))
@@ -579,4 +581,35 @@ func TestView_RecycledScreenMatchesFreshScreen(t *testing.T) {
 	u.updateLayoutAndSize()
 	resized := u.View()
 	require.Equal(t, fresh(), resized.Content)
+}
+
+// The pointer passing over messages stores no frames, so it keeps the frames
+// memoized for scrolling.
+func TestPointerMotionKeepsScrollFrames(t *testing.T) {
+	t.Parallel()
+	u := newFrameTestUI(t)
+	u.chat.Blur()
+	u.View()
+	for range 3 {
+		scrollOnlyUpdate(u, -1)
+	}
+	stored := u.frames.Len()
+	x := u.layout.main.Min.X + 3
+	for y := range 10 {
+		u.Update(tea.MouseMotionMsg{X: x, Y: u.layout.main.Min.Y + y})
+		u.View()
+	}
+	require.Equal(t, stored, u.frames.Len(), "the pointer passing over messages stores no frames")
+	u.Update(tea.MouseMotionMsg{X: 0, Y: u.height - 1})
+	hits := u.frames.hits
+	scrollOnlyUpdate(u, 1)
+	require.Greater(t, u.frames.hits, hits, "the frames memoized for scrolling are still there")
+
+	// Messages are two rows apart, so the pointer stays on one.
+	u.Update(tea.MouseMotionMsg{X: x, Y: rowOf(t, u.View().Content, "line")})
+	hits = u.frames.hits
+	scrollOnlyUpdate(u, -2)
+	scrollOnlyUpdate(u, 2)
+	scrollOnlyUpdate(u, -2)
+	require.Greater(t, u.frames.hits, hits, "scrolling under a resting pointer serves memoized frames")
 }

@@ -7,9 +7,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/crush/internal/config"
-	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/session"
-	"github.com/charmbracelet/crush/internal/ui/dialog"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/require"
@@ -73,64 +71,41 @@ func TestClickingTheTodoPillTogglesItsList(t *testing.T) {
 	require.False(t, u.pillsExpanded, "a queued prompt is not a button")
 
 	u.focus = uiFocusEditor
+	// A click acts once let go.
 	hint := findPainted(t, frame, "ctrl+t open")
 	u.Update(tea.MouseClickMsg{X: hint.X, Y: hint.Y, Button: tea.MouseLeft})
+	require.False(t, u.pillsExpanded, "pressed, nothing yet")
+	u.Update(tea.MouseReleaseMsg{X: hint.X, Y: hint.Y, Button: tea.MouseLeft})
 	require.True(t, u.pillsExpanded)
 	require.Equal(t, uiFocusEditor, u.focus)
 
 	label := findPainted(t, u.View().Content, "To-Do")
 	u.Update(tea.MouseClickMsg{X: label.X, Y: label.Y, Button: tea.MouseLeft})
+	u.Update(tea.MouseReleaseMsg{X: label.X, Y: label.Y, Button: tea.MouseLeft})
 	require.False(t, u.pillsExpanded)
 }
 
-// The pointer lights up the pill's frame. Hovering asks for a redraw only
-// when that changes, and never scrolls the chat, which only follows a
-// pointer that drags.
-func TestHoveringTheTodoPillLightsItsFrame(t *testing.T) {
+// The pointer lights up the pill as it does every control. Hovering asks
+// for a redraw only when that changes, and never scrolls the chat, which
+// only follows a pointer that drags.
+func TestHoveringTheTodoPillLightsIt(t *testing.T) {
 	t.Parallel()
 	u := newTrayUI(t)
 	u.chat.ScrollToTop()
 	offset := u.chat.RenderState()
-	unlit := u.pillsView
 	label := findPainted(t, u.View().Content, "To-Do")
 
 	u.Update(tea.MouseMotionMsg{X: label.X, Y: label.Y})
-	require.True(t, u.todoPillHovered)
-	require.NotEqual(t, unlit, u.pillsView, "the frame lights up")
+	require.Equal(t, pillTodos, u.pillHover)
 	u.View()
 
-	hits := u.frames.hits
 	u.Update(tea.MouseMotionMsg{X: label.X + 1, Y: label.Y})
+	require.True(t, u.pointerStill, "the pill stays lit without a redraw")
 	u.View()
-	require.Equal(t, hits+1, u.frames.hits, "the pill stays lit without a redraw")
 
 	u.Update(tea.MouseMotionMsg{X: 2, Y: 2})
-	require.False(t, u.todoPillHovered)
-	require.Equal(t, unlit, u.pillsView)
+	require.Equal(t, pillNone, u.pillHover)
 	require.Equal(t, offset, u.chat.RenderState(), "hovering does not scroll the chat")
-}
-
-// Hovering needs motion reports without a button held, which the UI asks
-// for only while the pill or a queued message's cancel button shows and no
-// dialog takes the pointer.
-func TestTodoPillAsksForMotionReports(t *testing.T) {
-	t.Parallel()
-	u := newTrayUI(t)
-	u.mouseEnabled = true
-	require.Equal(t, tea.MouseModeAllMotion, u.View().MouseMode)
-
-	u.dialog.OpenDialog(dialog.NewPermissions(u.com, permission.PermissionRequest{ToolName: "custom"}))
-	require.Equal(t, tea.MouseModeCellMotion, u.View().MouseMode)
-	u.dialog.CloseFrontDialog()
-
-	u.session.Todos = nil
-	u.updateLayoutAndSize()
-	require.True(t, u.todoPillArea.Empty(), "nothing is left to click")
-	require.Equal(t, tea.MouseModeAllMotion, u.View().MouseMode, "the queued messages' cancel buttons light up")
-
-	u.promptQueue.Reset()
-	u.syncQueuedItems()
-	require.Equal(t, tea.MouseModeCellMotion, u.View().MouseMode, "nothing is left to light up")
 }
 
 // The pill's top edge is one line in the frame's own glyph, and the

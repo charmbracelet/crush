@@ -2,6 +2,7 @@ package dialog
 
 import (
 	"fmt"
+	"image"
 	"slices"
 	"strings"
 
@@ -280,12 +281,12 @@ func prettyName(name string) string {
 	return stringext.Capitalize(name)
 }
 
-// renderButtonGroup renders the permission buttons joined by spacing,
-// with the given horizontal button padding (zero keeps the default). On a
-// flagged request the approving buttons are painted in the negative style,
-// because approving is the destructive choice here and it should not wear
-// the same inviting highlight it does on an ordinary prompt.
-func (p *Permissions) renderButtonGroup(spacing string, padding int) string {
+// buttonViews renders the permission buttons with the given horizontal
+// padding (zero keeps the default). On a flagged request the approving
+// buttons are painted in the negative style, because approving is the
+// destructive choice here and it should not wear the same inviting
+// highlight it does on an ordinary prompt.
+func (p *Permissions) buttonViews(padding int) []string {
 	t := p.com.Styles
 	approveStyles := t
 	if p.permission.Danger != "" {
@@ -308,11 +309,12 @@ func (p *Permissions) renderButtonGroup(spacing string, padding int) string {
 			Text:           text,
 			UnderlineIndex: underline,
 			Selected:       p.selectedOption == i,
+			Hovered:        p.hovered == i+1,
+			Pressed:        p.pressed.Lit() == i,
 			Padding:        padding,
 		})
 	}
-
-	return strings.Join(parts, spacing)
+	return parts
 }
 
 // sessionButtonLabel returns the "allow for session" button's text and
@@ -328,9 +330,8 @@ func (p *Permissions) sessionButtonLabel(o permissionOption) (string, int) {
 	return prefix + "Session", ansi.StringWidth(prefix)
 }
 
-func (p *Permissions) renderButtons(contentWidth int, fullscreen bool) string {
-	content := p.renderButtonGroup("  ", 0)
-
+// renderButtons lays the buttons out contentWidth cells wide.
+func (p *Permissions) renderButtons(contentWidth int, fullscreen bool) buttonBlock {
 	// Center when stacked or when the dialog fills the screen; otherwise
 	// hug the right edge next to the content. Right-aligning across a
 	// full-screen width leaves the buttons stranded in the corner.
@@ -338,13 +339,41 @@ func (p *Permissions) renderButtons(contentWidth int, fullscreen bool) string {
 	if fullscreen {
 		align = lipgloss.Center
 	}
-	if lipgloss.Width(content) > contentWidth {
-		content = p.renderButtonGroup("\n", 0)
-		align = lipgloss.Center
-	}
+	return layoutButtons(p.buttonViews(0), "  ", contentWidth, align)
+}
 
-	return lipgloss.NewStyle().
-		Width(contentWidth).
-		Align(align).
-		Render(content)
+// buttonBlock is a block of buttons, and where each shows in it relative
+// to its top left.
+type buttonBlock struct {
+	view  string
+	spots []image.Rectangle
+}
+
+// layoutButtons lays views out width cells wide: in a row joined by sep
+// and placed by align, or one per line and centered when the row does not
+// fit. Each line is cut to width rather than wrapped, so every button
+// keeps one row where the pointer finds it.
+func layoutButtons(views []string, sep string, width int, align lipgloss.Position) buttonBlock {
+	width = max(width, 1)
+	rows := [][]string{views}
+	if lipgloss.Width(strings.Join(views, sep)) > width {
+		rows, align = nil, lipgloss.Center
+		for _, v := range views {
+			rows = append(rows, []string{v})
+		}
+	}
+	b := buttonBlock{spots: make([]image.Rectangle, 0, len(views))}
+	lines := make([]string, len(rows))
+	for y, row := range rows {
+		line := ansi.Truncate(strings.Join(row, sep), width, "")
+		x := int(float64(width-lipgloss.Width(line)) * float64(align))
+		lines[y] = strings.Repeat(" ", x) + line
+		end := x + lipgloss.Width(line)
+		for _, v := range row {
+			b.spots = append(b.spots, image.Rect(x, y, min(x+lipgloss.Width(v), end), y+1))
+			x += lipgloss.Width(v) + lipgloss.Width(sep)
+		}
+	}
+	b.view = lipgloss.NewStyle().Width(width).Render(strings.Join(lines, "\n"))
+	return b
 }

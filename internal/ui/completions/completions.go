@@ -2,6 +2,7 @@ package completions
 
 import (
 	"cmp"
+	"image"
 	"os"
 	"path/filepath"
 	"slices"
@@ -13,7 +14,10 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/fsext"
+	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/list"
+	"github.com/charmbracelet/crush/internal/ui/styles"
+	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/charmbracelet/x/exp/ordered"
 	"github.com/sahilm/fuzzy"
@@ -62,6 +66,15 @@ type Completions struct {
 	// List component
 	list *list.FilterableList
 
+	// bar is the scrollbar beside the items when they do not all show, and
+	// pressed the item a held press began on.
+	bar     common.ScrollBar
+	pressed common.ButtonPress
+
+	// hoverRow is the row of the item under the pointer, counted from the
+	// top of the popup, or -1.
+	hoverRow int
+
 	// Styling
 	normalStyle  lipgloss.Style
 	focusedStyle lipgloss.Style
@@ -109,6 +122,7 @@ func New(normalStyle, focusedStyle, matchStyle lipgloss.Style) *Completions {
 		normalStyle:  normalStyle,
 		focusedStyle: focusedStyle,
 		matchStyle:   matchStyle,
+		hoverRow:     -1,
 	}
 }
 
@@ -137,10 +151,24 @@ func (c *Completions) Query() string {
 	return c.query
 }
 
-// Size returns the visible size of the popup.
+// Size returns the visible size of the popup, its scrollbar included.
 func (c *Completions) Size() (width, height int) {
-	visible := len(c.filtered)
-	return c.width, min(visible, c.height)
+	width = c.width
+	if c.scrolls() {
+		width++
+	}
+	return width, c.rows()
+}
+
+// rows is how many items the popup shows.
+func (c *Completions) rows() int {
+	return min(len(c.filtered), c.height)
+}
+
+// scrolls reports whether the items do not all show, which puts a
+// scrollbar beside them.
+func (c *Completions) scrolls() bool {
+	return len(c.filtered) > c.height
 }
 
 // KeyMap returns the key bindings.
@@ -215,6 +243,9 @@ func (c *Completions) SetItems(files []FileCompletionValue, resources []Resource
 // Close closes the completions popup.
 func (c *Completions) Close() {
 	c.open = false
+	c.bar = common.ScrollBar{}
+	c.pressed = common.ButtonPress{}
+	c.hoverRow = -1
 }
 
 // Filter filters the completions with the given query.
@@ -241,8 +272,8 @@ func (c *Completions) applyNamePriorityFilter(query string) {
 	}
 
 	// Match against every item once and set the list items once, with the
-	// final order. The list's own filter is bypassed: the popup renders the
-	// list directly, so nothing re-filters it.
+	// final order. The list's own filter isn't used, because it ranks by
+	// fuzzy score alone.
 	matches := fuzzy.FindFrom(query, list.FilterableItemsSource(c.allItems))
 
 	// Rank each match once up front rather than inside the comparator.
@@ -311,6 +342,8 @@ func hasPathSegment(pathLower, queryLower string) bool {
 }
 
 func (c *Completions) updateSize() {
+	// The rows move, so the pointer rests on none until it moves again.
+	c.hoverRow = -1
 	items := c.filtered
 	start, end := c.list.VisibleItemIndices()
 	width := 0
@@ -339,6 +372,9 @@ func (c *Completions) Update(msg tea.KeyPressMsg) (tea.Msg, bool) {
 	if !c.open {
 		return nil, false
 	}
+	// The keys move the selection, so the row the pointer lit goes out
+	// until the pointer moves again.
+	c.hoverRow = -1
 
 	switch {
 	case key.Matches(msg, c.keyMap.Up):
@@ -440,7 +476,158 @@ func (c *Completions) Render() string {
 		return ""
 	}
 
-	return c.list.List.Render()
+	return c.list.Render()
+}
+
+// Scrollbar draws the scrollbar beside the items on the popup's background,
+// or "" when they all show. Call it after Render, which settles the scroll.
+func (c *Completions) Scrollbar(s *styles.Styles) string {
+	if !c.open || !c.scrolls() {
+		return ""
+	}
+	return c.bar.ViewOn(s, c.normalStyle.GetBackground(), c.height, len(c.filtered), c.top())
+}
+
+// Press handles a press of the left button at x, y of the popup: on the
+// scrollbar it grabs the thumb, and on an item it holds the press, which
+// picks the item once released over it.
+func (c *Completions) Press(x, y int) {
+	if c.onBar(x, y) {
+		c.scrollTo(c.bar.Press(y, c.top(), len(c.filtered), c.height))
+		return
+	}
+	c.pressed.Press(c.itemAt(x, y))
+}
+
+// Drag follows the pointer dragged to row y of the popup, scrolling the
+// items as the thumb moves, and reports whether a press on the popup holds
+// the pointer.
+func (c *Completions) Drag(y int) bool {
+	if !c.bar.Dragging() {
+		return c.pressed.Held()
+	}
+	c.bar.Place(c.top(), len(c.filtered), c.height)
+	c.scrollTo(c.bar.Drag(y))
+	return true
+}
+
+// PressingItem reports whether a press is held on an item, which picks it
+// once released over it.
+func (c *Completions) PressingItem() bool { return c.pressed.Held() }
+
+// Release ends a press on a release of button at x, y of the popup: it ends
+// a drag of the thumb, or picks the item the press began on if it is
+// released over it, returning what enter returns. It reports whether a
+// press on the popup held the pointer.
+func (c *Completions) Release(button tea.MouseButton, x, y int) (tea.Msg, bool) {
+	if c.bar.Release(button, c.onBar(x, y)) {
+		return nil, true
+	}
+	held := c.pressed.Held()
+	if i := c.pressed.Release(button, c.itemAt(x, y)); i >= 0 {
+		c.list.SetSelected(i)
+		return c.selectCurrent(false), true
+	}
+	return nil, held
+}
+
+// Hover follows the pointer moving to x, y of the popup with no button
+// down: the scrollbar lights while it is on it, and so does the item under
+// it, as [Completions.HoverRect] tells. The selection, which enter picks,
+// stays with the keys. It reports whether that changed how the popup is
+// drawn.
+func (c *Completions) Hover(x, y int) bool {
+	onBar := c.onBar(x, y)
+	changed := c.bar.Hover(onBar)
+	row := -1
+	if !onBar && c.itemAt(x, y) >= 0 {
+		row = y
+	}
+	if row != c.hoverRow {
+		c.hoverRow = row
+		changed = true
+	}
+	return changed
+}
+
+// HoverRect returns the row of the item under the pointer in popup
+// coordinates, for the caller to paint lit, or an empty rectangle.
+func (c *Completions) HoverRect() image.Rectangle {
+	if !c.open || c.hoverRow < 0 || c.hoverRow >= c.rows() {
+		return image.Rectangle{}
+	}
+	return image.Rect(0, c.hoverRow, c.width, c.hoverRow+1)
+}
+
+// Point follows the pointer moving to x, y of the popup while a press is
+// held on an item, and reports whether that changes the item drawn pressed.
+func (c *Completions) Point(x, y int) bool {
+	return c.pressed.Point(c.itemAt(x, y))
+}
+
+// PressRect returns the row of the item a held press began on while the
+// pointer is still over it, in popup coordinates, for the caller to paint
+// pressed, or an empty rectangle.
+func (c *Completions) PressRect() image.Rectangle {
+	i := c.pressed.Lit()
+	if !c.open || i < 0 {
+		return image.Rectangle{}
+	}
+	first, _ := c.list.ScrollPosition()
+	y := first + c.rows() - 1 - i
+	if y < 0 || y >= c.rows() {
+		return image.Rectangle{}
+	}
+	return image.Rect(0, y, c.width, y+1)
+}
+
+// Scroll scrolls the items by lines, down when positive. The selection
+// stays where the keys left it, even out of view, so enter picks what was
+// last selected.
+func (c *Completions) Scroll(lines int) {
+	if !c.open || !c.scrolls() {
+		return
+	}
+	c.scrollTo(c.top() + lines)
+}
+
+// top is the row of the items, counted from the top of the popup's content,
+// shown in its first row. The list is reversed, its first item at the
+// bottom, and it scrolls by whole items, one row each.
+func (c *Completions) top() int {
+	first, _ := c.list.ScrollPosition()
+	return max(len(c.filtered)-c.height-first, 0)
+}
+
+// scrollTo shows the items from row top, kept within the content.
+func (c *Completions) scrollTo(top int) {
+	top = min(max(top, 0), len(c.filtered)-c.height)
+	c.list.ScrollToIndex(len(c.filtered) - c.height - top)
+}
+
+// onBar reports whether x, y of the popup is on its scrollbar, its grip
+// included.
+func (c *Completions) onBar(x, y int) bool {
+	return c.open && c.scrolls() && y >= 0 && y < c.height && c.bar.Reaches(x-c.width, y)
+}
+
+// PaintGrip widens the popup's lit scrollbar thumb, drawn with its top row
+// at at on scr, into its grip.
+func (c *Completions) PaintGrip(scr uv.Screen, s *styles.Styles, at image.Point) {
+	c.bar.PaintGrip(scr, s, at)
+}
+
+// itemAt returns the index of the item at x, y of the popup, or -1.
+func (c *Completions) itemAt(x, y int) int {
+	rows := c.rows()
+	if !c.open || x < 0 || x >= c.width || y < 0 || y >= rows {
+		return -1
+	}
+	first, _ := c.list.ScrollPosition()
+	if i := first + rows - 1 - y; i < len(c.filtered) {
+		return i
+	}
+	return -1
 }
 
 // loadFiles lists the files under the working directory, with the open ones

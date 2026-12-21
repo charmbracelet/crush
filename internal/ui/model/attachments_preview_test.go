@@ -105,8 +105,7 @@ func TestClickOnAttachmentOpensPreviewAndHoverHighlights(t *testing.T) {
 	_, _ = u.Update(tea.MouseMotionMsg(tea.Mouse{X: x, Y: y}))
 	require.NotEqual(t, before, u.attachments.Render(u.layout.editor.Dx()), "hovering highlights the chip")
 
-	_, cmd := u.Update(tea.MouseClickMsg(tea.Mouse{X: x, Y: y, Button: uv.MouseLeft}))
-	openPreview(t, u, cmd)
+	openPreview(t, u, clickAttachments(u, tea.Mouse{X: x, Y: y, Button: uv.MouseLeft}))
 	require.IsType(t, &dialog.AttachmentPreview{}, u.dialog.DialogLast())
 	require.Len(t, u.attachments.List(), 1)
 }

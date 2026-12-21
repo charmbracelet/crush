@@ -215,6 +215,16 @@ func (m *UserMessageItem) HandleMouseClickCmd(btn ansi.MouseButton, x, y int) (b
 	return false, nil
 }
 
+// Spot implements [Pointable]: a link, or an attachment chip on the last
+// line.
+func (m *UserMessageItem) Spot(x, y int) (int, int, bool) {
+	if start, end, ok := m.links.spot(x, y); ok || y != m.height-1 {
+		return start, end, ok
+	}
+	start, end, ok := m.attachments.ChipBounds(x - MessageLeftPaddingTotal)
+	return start + MessageLeftPaddingTotal, end + MessageLeftPaddingTotal, ok
+}
+
 // Render implements MessageItem.
 func (m *UserMessageItem) Render(width int) string {
 	// Bypass the prefix cache while a highlight range is active so

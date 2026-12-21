@@ -42,6 +42,7 @@ type CheckpointHandoffInline struct {
 	buttonsArea image.Rectangle
 	hoverX      int
 	hoverY      int
+	pressed     common.ButtonPress
 	pendingCmd  tea.Cmd
 
 	// OnKeep adopts the staged checkpoint.
@@ -226,13 +227,27 @@ func (c *CheckpointHandoffInline) PendingCmd() tea.Cmd { return c.pendingCmd }
 // SetHover implements MouseClickableEditor.
 func (c *CheckpointHandoffInline) SetHover(x, y int) { c.hoverX, c.hoverY = x, y }
 
-// HandleMouseClick implements MouseClickableEditor. Keep and discard answer
-// the prompt; redo opens the notes editor, as its key does.
-func (c *CheckpointHandoffInline) HandleMouseClick(x, y int) (bool, bool) {
+// HandleMouseClick implements MouseClickableEditor: a press on a button
+// acts once [CheckpointHandoffInline.HandleButtonRelease] releases it.
+func (c *CheckpointHandoffInline) HandleMouseClick(x, y int) PressResult {
+	if c.editing {
+		return PressMissed
+	}
+	return pressButton(&c.pressed, c.hitButton(x, y))
+}
+
+// PointPress implements MouseClickableEditor.
+func (c *CheckpointHandoffInline) PointPress(x, y int) bool {
+	return c.pressed.Point(c.hitButton(x, y))
+}
+
+// HandleButtonRelease implements MouseClickableEditor. Keep and discard
+// answer the prompt; redo opens the notes editor, as its key does.
+func (c *CheckpointHandoffInline) HandleButtonRelease(x, y int) (bool, bool) {
 	if c.editing {
 		return false, false
 	}
-	switch idx := c.hitButton(x, y); idx {
+	switch idx := c.pressed.Release(tea.MouseLeft, c.hitButton(x, y)); idx {
 	case choiceKeep, choiceDiscard:
 		c.selectedChoice = idx
 		c.run(idx)
@@ -286,6 +301,7 @@ func (c *CheckpointHandoffInline) choiceLayout(width int) checkpointChoiceLayout
 			Text:           "Keep",
 			Selected:       selectedChoice == choiceKeep,
 			Hovered:        hoveredBtn == choiceKeep,
+			Pressed:        c.pressed.Lit() == choiceKeep,
 			Inactive:       inactive,
 			Padding:        3,
 			UnderlineIndex: 1,
@@ -294,6 +310,7 @@ func (c *CheckpointHandoffInline) choiceLayout(width int) checkpointChoiceLayout
 			Text:           "Discard",
 			Selected:       selectedChoice == choiceDiscard,
 			Hovered:        hoveredBtn == choiceDiscard,
+			Pressed:        c.pressed.Lit() == choiceDiscard,
 			Inactive:       inactive,
 			Padding:        3,
 			UnderlineIndex: 2,
@@ -302,6 +319,7 @@ func (c *CheckpointHandoffInline) choiceLayout(width int) checkpointChoiceLayout
 			Text:           "Redo with notes",
 			Selected:       selectedChoice == choiceRedo,
 			Hovered:        hoveredBtn == choiceRedo,
+			Pressed:        c.pressed.Lit() == choiceRedo,
 			Inactive:       inactive,
 			Padding:        3,
 			UnderlineIndex: 5,
@@ -323,12 +341,14 @@ func (c *CheckpointHandoffInline) choiceLayout(width int) checkpointChoiceLayout
 
 // Draw renders the prompt within the given area.
 func (c *CheckpointHandoffInline) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
-	c.compositor = nil
-	c.buttonsArea = image.Rectangle{}
 	if c.editing {
+		c.compositor = nil
+		c.buttonsArea = image.Rectangle{}
 		return c.drawEditor(scr, area)
 	}
 
+	// The layout finds the button under the pointer where the last frame
+	// drew them, so it comes before this frame replaces that.
 	y := area.Min.Y
 	layout := c.choiceLayout(area.Dx())
 	y += drawStyledText(scr, image.Rect(area.Min.X+checkpointHandoffIndent, y, area.Max.X, area.Max.Y), layout.question)

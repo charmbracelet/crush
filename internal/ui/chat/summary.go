@@ -392,7 +392,7 @@ func (s *SummaryItem) layout(width int) (line string, window, bar []string, inne
 		s.offset = maxOffset
 	}
 	s.offset = min(max(s.offset, 0), maxOffset)
-	if sb := common.Scrollbar(s.sty, h, len(lines), h, s.offset); sb != "" {
+	if sb := common.Scrollbar(s.sty, h, len(lines), s.offset); sb != "" {
 		bar = strings.Split(sb, "\n")
 	}
 	spinner = s.Spinning() && !s.spinnerInView(s.offset, h)

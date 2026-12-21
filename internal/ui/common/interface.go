@@ -23,7 +23,7 @@ type CoalescedWheelMsg struct {
 // support mouse wheel scrolling. The UI type-asserts for this
 // before routing CoalescedWheelMsg.
 type WheelScrollable interface {
-	// HandleWheel processes a coalesced wheel event. DeltaY scrolls
-	// vertically, DeltaX scrolls horizontally.
-	HandleWheel(deltaX, deltaY float64)
+	// HandleWheel scrolls what is under the pointer as far as the wheel
+	// turned.
+	HandleWheel(msg CoalescedWheelMsg)
 }

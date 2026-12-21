@@ -3,11 +3,9 @@ package dialog
 import (
 	"cmp"
 	"fmt"
-	"image"
 	"log/slog"
 	"maps"
 	"slices"
-	"time"
 
 	"charm.land/bubbles/v2/help"
 	"charm.land/bubbles/v2/key"
@@ -144,13 +142,12 @@ type Models struct {
 		Previous key.Binding
 		Close    key.Binding
 	}
-	list     *ModelsList
-	input    textinput.Model
-	help     help.Model
-	listArea image.Rectangle
-
-	lastClickTime time.Time
-	lastClickID   string
+	list    *ModelsList
+	input   textinput.Model
+	help    help.Model
+	pointer pickerPointer
+	// radios pick the model type, by type.
+	radios titleRadios
 }
 
 var _ Dialog = (*Models)(nil)
@@ -324,62 +321,34 @@ func (m *Models) HandleMsg(msg tea.Msg) Action {
 			}
 			return ActionCmd{cmd}
 		}
-	case common.CoalescedWheelMsg:
-		if image.Pt(msg.Mouse.X, msg.Mouse.Y).In(m.listArea) {
-			m.list.ScrollBy(int(msg.DeltaY))
+	case tea.MouseClickMsg, tea.MouseMotionMsg, tea.MouseReleaseMsg, common.CoalescedWheelMsg:
+		// Picking a type is pressing tab until it comes up, as tab walks
+		// every type in turn. Where tab moves nowhere, neither does a click.
+		if i := m.radios.clicked(msg); i >= 0 {
+			var act Action
+			for range 3 {
+				if ModelType(i) == m.modelType {
+					break
+				}
+				before := m.modelType
+				act = m.HandleMsg(tea.KeyPressMsg{Code: tea.KeyTab})
+				if m.modelType == before {
+					break
+				}
+			}
+			return act
 		}
-	case tea.MouseClickMsg:
-		return m.handleMouseClick(msg)
+		if k, ok := m.pointer.update(m.list, msg); ok {
+			return m.HandleMsg(k)
+		}
 	}
 	return nil
 }
 
-// handleMouseClick selects a model item under the pointer and selects it
-// for use on a quick second click, matching the sessions dialog
-// behavior. Clicks on group headers, spacers, and the scrollbar column
-// neither select nor reset the double-click state.
-func (m *Models) handleMouseClick(msg tea.MouseClickMsg) Action {
-	if msg.Button != tea.MouseLeft {
-		m.resetMouseClick()
-		return nil
-	}
-	area := m.listArea
-	area.Max.X = min(area.Max.X, area.Min.X+m.list.Width())
-	point := image.Pt(msg.X, msg.Y)
-	if !point.In(area) {
-		m.resetMouseClick()
-		return nil
-	}
-	index, _ := m.list.ItemIndexAtPosition(point.X-area.Min.X, point.Y-area.Min.Y)
-	if index < 0 {
-		m.resetMouseClick()
-		return nil
-	}
-	modelItem, ok := m.list.ItemAt(index).(*ModelItem)
-	if !ok {
-		m.resetMouseClick()
-		return nil
-	}
-	m.list.Focus()
-	m.list.List.SetSelected(index)
-	m.list.ScrollToSelected()
-	now := time.Now()
-	if m.lastClickID == modelItem.ID() && now.Sub(m.lastClickTime) <= sessionDoubleClickThreshold {
-		m.resetMouseClick()
-		return ActionSelectModel{
-			Provider:  modelItem.prov,
-			Model:     modelItem.SelectedModel(),
-			ModelType: modelItem.SelectedModelType(),
-		}
-	}
-	m.lastClickTime = now
-	m.lastClickID = modelItem.ID()
-	return nil
-}
-
-func (m *Models) resetMouseClick() {
-	m.lastClickTime = time.Time{}
-	m.lastClickID = ""
+// Hover implements [HoverDialog].
+func (m *Models) Hover(x, y int) bool {
+	radio := m.radios.hover(x, y, int(m.modelType))
+	return m.pointer.hover(m.list, x, y) || radio
 }
 
 // Cursor returns the cursor for the dialog.
@@ -409,19 +378,15 @@ func (m *Models) modelTypeRadioView(width int) string {
 
 func (m *Models) renderModelTypeRadio(largeLabel, smallLabel, autoLabel string) string {
 	t := m.com.Styles
-	textStyle := t.Radio.Label
-	radio := func(active ModelType) string {
-		style := t.Radio.Off
-		if m.modelType == active {
-			style = t.Radio.On
+	views := []string{largeLabel, smallLabel, autoLabel}
+	for i, label := range views {
+		bullet := t.Radio.Off
+		if ModelType(i) == m.modelType {
+			bullet = t.Radio.On
 		}
-		return style.Padding(0, 1).Render()
+		views[i] = bullet.Padding(0, 1).Render() + t.Radio.Label.Render(label)
 	}
-
-	return fmt.Sprintf("%s%s  %s%s  %s%s",
-		radio(ModelTypeLarge), textStyle.Render(largeLabel),
-		radio(ModelTypeSmall), textStyle.Render(smallLabel),
-		radio(ModelTypeAutoMode), textStyle.Render(autoLabel))
+	return m.radios.render(views, "  ")
 }
 
 // basePlaceholder returns the untruncated input placeholder.
@@ -458,11 +423,12 @@ func (m *Models) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	if !m.list.HasModels() {
 		msg = "No models available."
 	}
-	f.addList(m.list, m.list.VisibleCount() == 0, msg, nil)
+	f.addList(m.list, &m.pointer, m.list.VisibleCount() == 0, msg, nil)
 
 	cur := m.Cursor()
 	view := f.Render()
-	m.listArea = f.listArea(area, view)
+	m.pointer.place(f, area, view)
+	m.radios.place(f.RenderContext, m.pointer.box, !m.isOnboarding)
 
 	if m.isOnboarding {
 		cur = adjustOnboardingInputCursor(t, cur)
@@ -470,6 +436,8 @@ func (m *Models) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	} else {
 		DrawCenterCursor(scr, area, view, cur)
 	}
+	m.pointer.paint(scr, t, m.list)
+	m.radios.paint(scr, t, int(m.modelType))
 	return cur
 }
 

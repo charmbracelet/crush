@@ -3,9 +3,9 @@ package dialog
 import (
 	"fmt"
 	"image"
+	"image/color"
 	"strings"
 	"testing"
-	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/crush/internal/session"
@@ -25,7 +25,7 @@ func (w *sessionMouseWorkspace) AgentIsReady() bool {
 	return false
 }
 
-func newSessionMouseDialog(t *testing.T, sessions []session.Session, selectedSessionID string) *Session {
+func newSessionMouseDialog(t testing.TB, sessions []session.Session, selectedSessionID string) *Session {
 	t.Helper()
 
 	sty := styles.CharmtonePantera()
@@ -64,83 +64,12 @@ func TestSessionMouseWheelScrollsListUnderPointer(t *testing.T) {
 	dialog.Draw(scr, image.Rect(0, 0, 80, 30))
 	require.Equal(t, 3, dialog.list.Offset())
 
-	// Wheel movement outside the rendered list has no effect.
+	// Wheel movement outside the dialog has no effect.
 	dialog.HandleMsg(common.CoalescedWheelMsg{
 		Mouse:  tea.Mouse{X: 0, Y: 0},
 		DeltaY: 3,
 	})
 	require.Equal(t, 3, dialog.list.Offset())
-}
-
-func TestSessionMouseClickHighlightsEntry(t *testing.T) {
-	t.Parallel()
-
-	dialog := newSessionMouseDialog(t, []session.Session{
-		{ID: "s1", Title: "First"},
-		{ID: "s2", Title: "Second"},
-		{ID: "s3", Title: "Third"},
-	}, "s1")
-	scr := uv.NewScreenBuffer(80, 30)
-	dialog.Draw(scr, image.Rect(0, 0, 80, 30))
-	listArea := dialog.sessionListArea()
-	require.False(t, listArea.Empty())
-
-	action := dialog.HandleMsg(tea.MouseClickMsg(tea.Mouse{
-		X:      listArea.Min.X,
-		Y:      listArea.Min.Y + 1,
-		Button: tea.MouseLeft,
-	}))
-
-	require.Nil(t, action)
-	require.Equal(t, "s2", dialog.selectedSessionItem().ID())
-}
-
-func TestSessionMouseDoubleClickOpensEntryLikeEnter(t *testing.T) {
-	t.Parallel()
-
-	dialog := newSessionMouseDialog(t, []session.Session{
-		{ID: "s1", Title: "First"},
-		{ID: "s2", Title: "Second"},
-	}, "s1")
-	scr := uv.NewScreenBuffer(80, 30)
-	dialog.Draw(scr, image.Rect(0, 0, 80, 30))
-	listArea := dialog.sessionListArea()
-	click := tea.MouseClickMsg(tea.Mouse{
-		X:      listArea.Min.X,
-		Y:      listArea.Min.Y + 1,
-		Button: tea.MouseLeft,
-	})
-
-	require.Nil(t, dialog.HandleMsg(click))
-	enterAction := dialog.HandleMsg(tea.KeyPressMsg{Code: tea.KeyEnter})
-	doubleClickAction := dialog.HandleMsg(click)
-
-	require.Equal(t, enterAction, doubleClickAction)
-	selected, ok := doubleClickAction.(ActionSelectSession)
-	require.True(t, ok)
-	require.Equal(t, "s2", selected.Session.ID)
-}
-
-func TestSessionMouseDoubleClickExpires(t *testing.T) {
-	t.Parallel()
-
-	dialog := newSessionMouseDialog(t, []session.Session{
-		{ID: "s1", Title: "First"},
-		{ID: "s2", Title: "Second"},
-	}, "s1")
-	scr := uv.NewScreenBuffer(80, 30)
-	dialog.Draw(scr, image.Rect(0, 0, 80, 30))
-	listArea := dialog.sessionListArea()
-	click := tea.MouseClickMsg(tea.Mouse{
-		X:      listArea.Min.X,
-		Y:      listArea.Min.Y + 1,
-		Button: tea.MouseLeft,
-	})
-
-	require.Nil(t, dialog.HandleMsg(click))
-	dialog.lastClickTime = time.Now().Add(-sessionDoubleClickThreshold - time.Millisecond)
-	require.Nil(t, dialog.HandleMsg(click))
-	require.Equal(t, "s2", dialog.selectedSessionItem().ID())
 }
 
 func TestSessionMouseClickSelectsFirstVisibleEntryAfterScroll(t *testing.T) {
@@ -156,21 +85,18 @@ func TestSessionMouseClickSelectsFirstVisibleEntryAfterScroll(t *testing.T) {
 	dialog := newSessionMouseDialog(t, sessions, "s00")
 	scr := uv.NewScreenBuffer(80, 30)
 	dialog.Draw(scr, image.Rect(0, 0, 80, 30))
-	listArea := dialog.sessionListArea()
+	listArea := dialog.pointer.rows
 	dialog.HandleMsg(common.CoalescedWheelMsg{
 		Mouse:  tea.Mouse{X: listArea.Min.X, Y: listArea.Min.Y},
 		DeltaY: 3,
 	})
 	require.Equal(t, 3, dialog.list.Offset())
 
-	action := dialog.HandleMsg(tea.MouseClickMsg(tea.Mouse{
-		X:      listArea.Min.X,
-		Y:      listArea.Min.Y,
-		Button: tea.MouseLeft,
-	}))
+	action := clickRelease(dialog, listArea.Min.X, listArea.Min.Y)
 
-	require.Nil(t, action)
-	require.Equal(t, "s03", dialog.selectedSessionItem().ID())
+	selected, ok := action.(ActionSelectSession)
+	require.True(t, ok, "a click opens the session under it")
+	require.Equal(t, "s03", selected.Session.ID)
 }
 
 func TestSessionMouseClickIgnoresUnsupportedClicks(t *testing.T) {
@@ -184,7 +110,7 @@ func TestSessionMouseClickIgnoresUnsupportedClicks(t *testing.T) {
 	}{
 		{
 			name:   "outside list",
-			point:  func(image.Rectangle) image.Point { return image.Pt(0, 0) },
+			point:  func(area image.Rectangle) image.Point { return image.Pt(area.Min.X, area.Min.Y-1) },
 			button: tea.MouseLeft,
 			mode:   sessionsModeNormal,
 		},
@@ -212,7 +138,7 @@ func TestSessionMouseClickIgnoresUnsupportedClicks(t *testing.T) {
 			scr := uv.NewScreenBuffer(80, 30)
 			dialog.Draw(scr, image.Rect(0, 0, 80, 30))
 			dialog.sessionsMode = tt.mode
-			point := tt.point(dialog.sessionListArea())
+			point := tt.point(dialog.pointer.rows)
 
 			action := dialog.HandleMsg(tea.MouseClickMsg(tea.Mouse{
 				X:      point.X,
@@ -304,5 +230,63 @@ func TestSessionFitsShortTerminal(t *testing.T) {
 		dialog := newSessionMouseDialog(t, testSessions(5), "")
 		lines := drawFits(t, dialog, 40, h)
 		require.Contains(t, strings.Join(lines, "\n"), "esc exit", "help visible at 40x%d", h)
+	}
+}
+
+// TestSessionsMarkTheOpenSession checks that the open session keeps the
+// accent while the cursor moves off it, and that the cursor elsewhere then
+// shows apart from it and from plain rows. With no open session listed,
+// the cursor takes the accent, and while a row is asked about, only it
+// stands out.
+func TestSessionsMarkTheOpenSession(t *testing.T) {
+	t.Parallel()
+	area := image.Rect(0, 0, 80, 30)
+	sty := styles.CharmtonePantera()
+	accent := color.RGBAModel.Convert(sty.Dialog.SelectedItem.GetBackground())
+	// bg is the background the dialog draws title's row on, inside the
+	// row, or nil for none.
+	bg := func(d *Session, title string) color.Color {
+		scr := uv.NewScreenBuffer(area.Dx(), area.Dy())
+		d.Draw(scr, area)
+		rows := d.pointer.rows
+		for y := rows.Min.Y; y < rows.Max.Y; y++ {
+			var line strings.Builder
+			for x := rows.Min.X; x < rows.Max.X; x++ {
+				if c := scr.CellAt(x, y); c != nil {
+					line.WriteString(c.Content)
+				}
+			}
+			if strings.Contains(line.String(), title) {
+				if c := scr.CellAt(rows.Min.X+1, y).Style.Bg; c != nil {
+					return color.RGBAModel.Convert(c)
+				}
+				return nil
+			}
+		}
+		t.Fatalf("no row shows %q", title)
+		return nil
+	}
+	down := tea.KeyPressMsg{Code: tea.KeyDown}
+
+	d := newSessionMouseDialog(t, testSessions(8), "s02")
+	require.Equal(t, accent, bg(d, "Session 02"), "the open session, under the cursor, takes the accent")
+	plain := bg(d, "Session 05")
+	require.NotEqual(t, accent, plain)
+
+	d.HandleMsg(down)
+	require.Equal(t, "s03", d.selectedSessionItem().ID())
+	require.Equal(t, accent, bg(d, "Session 02"), "the open session keeps the accent")
+	cursor := bg(d, "Session 03")
+	require.NotEqual(t, accent, cursor, "the cursor elsewhere is not taken for the open session")
+	require.NotEqual(t, plain, cursor, "nor for a plain row")
+
+	d.HandleMsg(tea.KeyPressMsg{Code: 'x', Mod: tea.ModCtrl})
+	require.Equal(t, sessionsModeDeleting, d.sessionsMode)
+	require.NotEqual(t, accent, bg(d, "Session 02"), "asking about another row, the open one steps back")
+
+	for _, open := range []string{"", "gone"} {
+		d := newSessionMouseDialog(t, testSessions(8), open)
+		d.HandleMsg(down)
+		require.Equal(t, accent, bg(d, "Session 01"), "with no open session listed (%q), the cursor takes the accent", open)
 	}
 }

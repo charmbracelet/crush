@@ -368,6 +368,13 @@ type ActionCmd struct {
 	Cmd tea.Cmd
 }
 
+// ActionHighlight carries the command to run after a click that acted on
+// nothing, such as one between a picker's rows. Unlike [ActionCmd], it
+// leaves a quick next click on the same cell to the dialog.
+type ActionHighlight struct {
+	Cmd tea.Cmd
+}
+
 // ActionFilePickerSelected is a message indicating a file has been selected in
 // the file picker dialog.
 type ActionFilePickerSelected struct {

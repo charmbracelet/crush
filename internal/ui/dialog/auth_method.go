@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"image"
 	"strings"
-	"time"
 
 	"charm.land/bubbles/v2/help"
 	"charm.land/bubbles/v2/key"
@@ -36,9 +35,6 @@ const (
 	// authMethodMinCardWidth is the smallest card width that keeps the
 	// two-line OAuth label legible; below it the cards stack vertically.
 	authMethodMinCardWidth = 20
-	// authMethodDoubleClickThreshold bounds the delay between two clicks on
-	// a card for the second one to count as confirmation.
-	authMethodDoubleClickThreshold = 400 * time.Millisecond
 )
 
 // AuthMethod asks how to authenticate a provider that supports both
@@ -51,10 +47,10 @@ type AuthMethod struct {
 	modelType    config.SelectedModelType
 
 	selected       int
+	hovered        int
+	pressed        common.ButtonPress
 	oauthCardArea  image.Rectangle
 	apiKeyCardArea image.Rectangle
-	lastClickCard  int
-	lastClickTime  time.Time
 	help           help.Model
 	keyMap         struct {
 		Choose key.Binding
@@ -63,7 +59,10 @@ type AuthMethod struct {
 	}
 }
 
-var _ Dialog = (*AuthMethod)(nil)
+var (
+	_ Dialog      = (*AuthMethod)(nil)
+	_ HoverDialog = (*AuthMethod)(nil)
+)
 
 // NewAuthMethod creates a dialog that chooses between OAuth and API key
 // authentication for the given provider.
@@ -75,12 +74,12 @@ func NewAuthMethod(
 	modelType config.SelectedModelType,
 ) *AuthMethod {
 	m := &AuthMethod{
-		com:           com,
-		isOnboarding:  isOnboarding,
-		provider:      provider,
-		model:         model,
-		modelType:     modelType,
-		lastClickCard: -1,
+		com:          com,
+		isOnboarding: isOnboarding,
+		provider:     provider,
+		model:        model,
+		modelType:    modelType,
+		hovered:      -1,
 	}
 
 	m.help = help.New()
@@ -107,8 +106,17 @@ func (m *AuthMethod) ID() string {
 
 // HandleMsg implements Dialog.
 func (m *AuthMethod) HandleMsg(msg tea.Msg) Action {
-	if click, ok := msg.(tea.MouseClickMsg); ok {
-		return m.handleMouseClick(click)
+	switch msg := msg.(type) {
+	case tea.MouseClickMsg:
+		if msg.Button == tea.MouseLeft {
+			m.pressed.Press(m.cardAt(msg.X, msg.Y))
+		}
+		return nil
+	case tea.MouseMotionMsg:
+		m.pressed.Point(m.cardAt(msg.X, msg.Y))
+		return nil
+	case tea.MouseReleaseMsg:
+		return m.handleMouseRelease(msg)
 	}
 
 	keyMsg, ok := msg.(tea.KeyPressMsg)
@@ -133,38 +141,37 @@ func (m *AuthMethod) HandleMsg(msg tea.Msg) Action {
 	return nil
 }
 
-// handleMouseClick focuses the clicked card; a second click on the same
-// card within the double-click threshold confirms the choice.
-func (m *AuthMethod) handleMouseClick(msg tea.MouseClickMsg) Action {
-	if msg.Button != tea.MouseLeft {
-		return nil
-	}
-	point := image.Pt(msg.X, msg.Y)
-	card := -1
-	switch {
-	case point.In(m.oauthCardArea):
-		card = 0
-	case point.In(m.apiKeyCardArea):
-		card = 1
-	}
+// handleMouseRelease picks the card a left press on it is released over,
+// as enter does on it.
+func (m *AuthMethod) handleMouseRelease(msg tea.MouseReleaseMsg) Action {
+	card := m.pressed.Release(msg.Button, m.cardAt(msg.X, msg.Y))
 	if card < 0 {
-		m.lastClickCard = -1
 		return nil
 	}
-	now := time.Now()
-	confirm := m.lastClickCard == card && now.Sub(m.lastClickTime) <= authMethodDoubleClickThreshold
-	m.lastClickCard = card
-	m.lastClickTime = now
 	m.selected = card
-	if !confirm {
-		return nil
-	}
 	return ActionSelectAuthMethod{
 		Provider:  m.provider,
 		Model:     m.model,
 		ModelType: m.modelType,
 		UseOAuth:  m.selected == 0,
 	}
+}
+
+// Hover implements [HoverDialog]: the card under the pointer lights up.
+func (m *AuthMethod) Hover(x, y int) bool {
+	hovered := m.hovered
+	m.hovered = m.cardAt(x, y)
+	return m.hovered != hovered
+}
+
+// cardAt returns the card at x, y on screen, or -1.
+func (m *AuthMethod) cardAt(x, y int) int {
+	for i := range 2 {
+		if image.Pt(x, y).In(m.cardArea(i)) {
+			return i
+		}
+	}
+	return -1
 }
 
 // cardLayout is how the two auth cards share the dialog: side by side
@@ -238,8 +245,8 @@ func (m *AuthMethod) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	layout := authMethodLayout(innerWidth)
 	render := func(l cardLayout) string {
 		rc := frame()
-		oauthCard := m.renderCard(oauthCardLabel, m.selected == 0, l.w, l.h)
-		apiKeyCard := m.renderCard("API Key", m.selected == 1, l.w, l.h)
+		oauthCard := m.renderCard(oauthCardLabel, 0, l.w, l.h)
+		apiKeyCard := m.renderCard("API Key", 1, l.w, l.h)
 		cards := lipgloss.JoinVertical(lipgloss.Left, oauthCard, apiKeyCard)
 		if !l.stacked {
 			cards = lipgloss.JoinHorizontal(lipgloss.Top, oauthCard, strings.Repeat(" ", l.gap), apiKeyCard)
@@ -281,7 +288,20 @@ func (m *AuthMethod) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	m.updateCardAreas(origin.Add(cardsAt).Add(image.Pt(authMethodCardMargin, 0)), layout)
 
 	authDraw(scr, area, view, nil, m.isOnboarding)
+	common.PaintPointer(scr, t, m.cardArea(m.hovered), m.cardArea(m.pressed.Lit()))
 	return nil
+}
+
+// cardArea returns where card i lands on screen, or an empty rectangle
+// for none.
+func (m *AuthMethod) cardArea(i int) image.Rectangle {
+	switch i {
+	case 0:
+		return m.oauthCardArea
+	case 1:
+		return m.apiKeyCardArea
+	}
+	return image.Rectangle{}
 }
 
 // updateCardAreas records where each card lands on screen, with the first
@@ -296,12 +316,12 @@ func (m *AuthMethod) updateCardAreas(at image.Point, l cardLayout) {
 	m.apiKeyCardArea = m.oauthCardArea.Add(next)
 }
 
-// renderCard renders one auth option as a bordered card with its label
+// renderCard renders the given card as a bordered box with its label
 // centered both ways. The selected card gets the focused frame.
-func (m *AuthMethod) renderCard(label string, focused bool, width, height int) string {
+func (m *AuthMethod) renderCard(label string, card, width, height int) string {
 	t := m.com.Styles
 	style := t.Dialog.AuthMethod.CardBlurred
-	if focused {
+	if card == m.selected {
 		style = t.Dialog.AuthMethod.CardFocused
 	}
 	return style.

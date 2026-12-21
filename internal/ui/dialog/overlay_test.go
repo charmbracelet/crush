@@ -1,6 +1,7 @@
 package dialog
 
 import (
+	"image"
 	"testing"
 	"time"
 
@@ -41,6 +42,20 @@ func TestOverlay_GracePeriodSwallowsKeys(t *testing.T) {
 		o.Update(keyMsg(r))
 	}
 	require.Empty(t, d.received, "no keys should reach the dialog during grace period")
+}
+
+// TestOverlay_GracePeriodSwallowsClicks verifies that a click within the
+// grace period is absorbed like a key, so one meant for the view beneath
+// cannot answer a dialog that just opened on its own.
+func TestOverlay_GracePeriodSwallowsClicks(t *testing.T) {
+	t.Parallel()
+
+	d := &stubDialog{id: "test"}
+	o := NewOverlay()
+	o.OpenDialogWithGrace(d)
+
+	o.Update(click(1, 1, tea.MouseLeft))
+	require.Empty(t, d.received, "no click should reach the dialog during grace period")
 }
 
 // TestOverlay_GracePeriodArmsAfterQuiet verifies that once input has been
@@ -137,8 +152,9 @@ func TestOverlay_CloseReleasesDialog(t *testing.T) {
 	}
 }
 
-// TestOverlay_NonKeyMessagesPassDuringGrace verifies that non-keypress
-// messages (e.g. mouse, tick) are forwarded even during the grace period.
+// TestOverlay_NonKeyMessagesPassDuringGrace verifies that messages other
+// than keys and clicks (e.g. the wheel, ticks) are forwarded even during
+// the grace period.
 func TestOverlay_NonKeyMessagesPassDuringGrace(t *testing.T) {
 	t.Parallel()
 
@@ -206,4 +222,21 @@ func TestOverlay_ReopenAfterWindowExpiresKeepsGrace(t *testing.T) {
 
 	o.Update(keyMsg('a'))
 	require.Empty(t, d2.received, "reopened dialog after window expires should have grace")
+}
+
+// Only the front dialog follows the pointer, so a dialog opened over another
+// puts out what the pointer lit in it.
+func TestOverlayPutsOutCoveredHover(t *testing.T) {
+	t.Parallel()
+	d := newSessionMouseDialog(t, testSessions(5), "s00")
+	area := image.Rect(0, 0, 80, 30)
+	scr := uv.NewScreenBuffer(80, 30)
+	d.Draw(scr, area)
+	rows := d.pointer.rows
+
+	o := NewOverlay(d)
+	require.True(t, o.Hover(rows.Min.X+2, rows.Min.Y+1))
+	o.OpenDialog(&stubDialog{id: "top"})
+	d.Draw(scr, area)
+	require.Zero(t, d.pointer.lit, "the dialog opened over it puts out its hover")
 }

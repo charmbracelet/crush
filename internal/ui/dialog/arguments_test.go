@@ -2,6 +2,7 @@ package dialog
 
 import (
 	"image"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -194,4 +195,61 @@ func TestArgumentsInputFillsDialog(t *testing.T) {
 		require.Equalf(t, a.viewport.Width(), lipgloss.Width(in.Prompt)+in.Width()+1,
 			"input does not fill the dialog at %d cols", w)
 	}
+}
+
+// TestArgumentsPointer verifies that a click on a field focuses it, and that
+// the fields' scrollbar drags them, leaving the focused field out of view
+// until a key brings it back.
+func TestArgumentsPointer(t *testing.T) {
+	t.Parallel()
+	s := styles.CharmtonePantera()
+	var args []commands.Argument
+	for i := range 10 {
+		args = append(args, commands.Argument{ID: strconv.Itoa(i), Title: "arg " + strconv.Itoa(i)})
+	}
+	a := NewArguments(&common.Common{Styles: &s}, "Args", "", args, ActionRunCustomCommand{})
+	area := image.Rect(0, 0, 80, 24)
+	scr := uv.NewScreenBuffer(80, 24)
+	a.Draw(scr, area)
+
+	rows := a.rows
+	require.Contains(t, scr.Line(rows.Min.Y).String(), "Arg 0", "the fields start where the pointer looks for them")
+	a.HandleMsg(click(rows.Min.X+4, rows.Min.Y+2*argumentsFieldHeight+1, tea.MouseLeft))
+	require.Equal(t, 2, a.focused, "a click on an input focuses it")
+	a.HandleMsg(click(rows.Min.X+4, rows.Min.Y+argumentsFieldHeight-1, tea.MouseLeft))
+	require.Equal(t, 2, a.focused, "a click between fields focuses none")
+
+	bar := a.bar.area
+	require.Equal(t, styles.ScrollbarThumb, scr.CellAt(bar.Min.X, bar.Min.Y).Content, "the bar is drawn where the pointer grabs it")
+	require.True(t, a.Hover(bar.Min.X, bar.Min.Y), "the bar lights up under the pointer")
+	a.HandleMsg(click(bar.Min.X, bar.Max.Y-1, tea.MouseLeft))
+	a.HandleMsg(tea.MouseReleaseMsg{X: bar.Min.X, Y: bar.Max.Y - 1, Button: tea.MouseLeft})
+	require.True(t, a.viewport.AtBottom(), "a press at the end of the track scrolls to the end")
+	require.Nil(t, a.Draw(scr, area), "drawing keeps where the bar scrolled to, with the focused input out of view")
+	require.True(t, a.viewport.AtBottom())
+
+	a.HandleMsg(tea.KeyPressMsg{Code: 'x', Text: "x"})
+	require.NotNil(t, a.Draw(scr, area), "a key brings the focused input back")
+	require.Equal(t, "x", a.inputs[2].Value())
+}
+
+// TestArgumentsWheel verifies that the wheel scrolls the fields by as far
+// as it turned, and only while the pointer is over them or their
+// scrollbar.
+func TestArgumentsWheel(t *testing.T) {
+	t.Parallel()
+	s := styles.CharmtonePantera()
+	var args []commands.Argument
+	for i := range 10 {
+		args = append(args, commands.Argument{ID: strconv.Itoa(i), Title: "arg " + strconv.Itoa(i)})
+	}
+	a := NewArguments(&common.Common{Styles: &s}, "Args", "", args, ActionRunCustomCommand{})
+	drawScreen(a, image.Rect(0, 0, 80, 24))
+
+	a.HandleMsg(wheelAt(0, 0, 0, 6))
+	require.Zero(t, a.viewport.YOffset(), "the wheel off the dialog scrolls nothing")
+	a.HandleMsg(wheelAt(a.rows.Min.X+4, a.rows.Min.Y, 0, 6))
+	require.Equal(t, 6, a.viewport.YOffset(), "over the fields it scrolls as far as it turned")
+	a.HandleMsg(wheelAt(a.bar.area.Min.X, a.bar.area.Min.Y, 0, -2))
+	require.Equal(t, 4, a.viewport.YOffset(), "and over their scrollbar")
 }

@@ -56,7 +56,7 @@ func TestTodoPillFitsWidth(t *testing.T) {
 		{Content: "a", Status: session.TodoStatusCompleted},
 		{Content: "Refactor the very long task name that keeps going and going", Status: session.TodoStatusInProgress},
 	}
-	pill := func(w int) string { return todoPill(todos, "*", false, false, -1, sty, w) }
+	pill := func(w int) string { return todoPill(todos, "*", false, -1, sty, w) }
 	for _, w := range []int{20, 30, 47, 80} {
 		got := pill(w)
 		require.LessOrEqual(t, lipgloss.Width(got), max(w, lipgloss.Width(pill(0))), "width %d", w)

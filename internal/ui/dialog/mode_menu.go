@@ -151,9 +151,13 @@ func (*ModeMenu) ID() string {
 	return ModeMenuID
 }
 
-// HandlesHover implements [HoverDialog]: the mode under the pointer is
-// focused.
-func (*ModeMenu) HandlesHover() bool {
+// Hover implements [HoverDialog]: the mode under the pointer is focused.
+func (d *ModeMenu) Hover(x, y int) bool {
+	m, ok := d.modeAt(x, y)
+	if !ok || m == d.selected {
+		return false
+	}
+	d.selected = m
 	return true
 }
 

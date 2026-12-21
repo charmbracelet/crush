@@ -27,6 +27,39 @@ const (
 	pillsPaddingLeft = 3
 )
 
+// pillTarget is what the pointer is on in the pills row: a pill, or the
+// ctrl+t hint beside them.
+type pillTarget int
+
+const (
+	pillNone pillTarget = iota
+	pillTodos
+	pillQueue
+	pillToggle
+	pillTargets
+)
+
+// pillAt returns what of the pills row is at x, y of the screen.
+func (m *UI) pillAt(x, y int) pillTarget {
+	if m.state != uiChat {
+		return pillNone
+	}
+	p := image.Pt(x, y).Sub(m.layout.pills.Min)
+	for target, area := range m.pillAreas {
+		if p.In(area) {
+			return pillTarget(target)
+		}
+	}
+	return pillNone
+}
+
+// clickPill acts on a click on the to-do pill or its key hint: both open
+// and close the to-do list. Focus stays where it was, so the editor keeps
+// what is being typed.
+func (m *UI) clickPill(pillTarget) {
+	_ = m.togglePillsExpanded()
+}
+
 // hasIncompleteTodos returns true if there are any non-completed todos.
 func hasIncompleteTodos(todos []session.Todo) bool {
 	return session.HasIncompleteTodos(todos)
@@ -52,7 +85,7 @@ func (m *UI) hasTodoPill() bool {
 // (see progressEdge). maxWidth bounds the whole pill, frame included, so
 // the task text shrinks (or drops) before it pushes the ctrl+t hint off the
 // row.
-func todoPill(todos []session.Todo, spinnerView string, panelFocused, hovered bool, glow int, t *styles.Styles, maxWidth int) string {
+func todoPill(todos []session.Todo, spinnerView string, panelFocused bool, glow int, t *styles.Styles, maxWidth int) string {
 	if !hasIncompleteTodos(todos) {
 		return ""
 	}
@@ -76,9 +109,6 @@ func todoPill(todos []session.Todo, spinnerView string, panelFocused, hovered bo
 	progress := t.Pills.TodoProgress.Render(fmt.Sprintf("%d/%d", completed, total))
 
 	frame := t.Pills.Focused
-	if hovered {
-		frame = t.Pills.Hovered
-	}
 
 	var content string
 	if panelFocused {
@@ -215,31 +245,6 @@ func (m *UI) relayoutPills() {
 	}
 }
 
-// todoPillAt reports whether x, y is on the to-do pill or its key hint,
-// which open and close the to-do list.
-func (m *UI) todoPillAt(x, y int) bool {
-	return image.Pt(x, y).In(m.todoPillArea)
-}
-
-// hoverTodoPill lights up the pill's frame while the pointer is over it at
-// x, y, and reports whether that changed the pill.
-func (m *UI) hoverTodoPill(x, y int) bool {
-	hovered := m.todoPillAt(x, y)
-	if hovered == m.todoPillHovered {
-		return false
-	}
-	m.todoPillHovered = hovered
-	m.renderPills()
-	return true
-}
-
-// pillsHoverable reports whether the to-do pill shows, which lights up
-// under the pointer and so takes motion reports without a button held. An
-// open dialog takes the pointer, so the pill waits until it closes.
-func (m *UI) pillsHoverable() bool {
-	return !m.todoPillArea.Empty() && !m.dialog.HasDialogs()
-}
-
 // pillsAttachmentGap reports whether the open list needs a blank row above
 // the attachments, which otherwise sit flush against it.
 func (m *UI) pillsAttachmentGap() bool {
@@ -318,11 +323,11 @@ func (m *UI) todoSpinnerVisible() bool {
 func (m *UI) renderPills() {
 	m.pillsView = ""
 	m.todoPillArea = image.Rectangle{}
+	m.pillAreas = [pillTargets]image.Rectangle{}
 	area := m.layout.pills
 	// Suppress pills when an inline editor (e.g. question form) is active.
 	compacting := m.compactionVisible()
 	if !(m.hasTodoPill() || compacting) || m.activeInline != nil || area.Dx() <= 0 || area.Dy() <= 0 {
-		m.todoPillHovered = false
 		return
 	}
 
@@ -333,7 +338,6 @@ func (m *UI) renderPills() {
 	// A running compaction replaces the to-do pill: until it finishes the
 	// to-dos cannot move, and the wait is what needs explaining.
 	if compacting {
-		m.todoPillHovered = false
 		m.lastTodoSpinnerFrame = spinnerFrameIndex(m.animClock.clock())
 		spinner := t.Pills.TodoSpinner.Render(subAgentSpinnerFrames[m.lastTodoSpinnerFrame])
 		rows := strings.Split(t.Pills.Area.MaxWidth(width).PaddingLeft(pillsPaddingLeft).Render(
@@ -356,11 +360,9 @@ func (m *UI) renderPills() {
 	if m.pillsExpanded {
 		helpDesc = "close"
 	}
-	helpKey := t.Pills.HelpKey.Render(keyhint.Label("ctrl+t"))
-	helpText := t.Pills.HelpText.Render(helpDesc)
-	helpHint := lipgloss.JoinHorizontal(lipgloss.Center, helpKey, " ", helpText)
+	helpHint := t.Pills.HelpKey.Render(keyhint.Label("ctrl+t")) + " " + t.Pills.HelpText.Render(helpDesc)
 
-	pill := todoPill(m.session.Todos, inProgressIcon, m.pillsExpanded, m.todoPillHovered, glow, t, contentWidth-lipgloss.Width(helpHint)-1)
+	pill := todoPill(m.session.Todos, inProgressIcon, m.pillsExpanded, glow, t, contentWidth-lipgloss.Width(helpHint)-1)
 	pillsRow := lipgloss.JoinHorizontal(lipgloss.Center, pill, " ", helpHint)
 	pillsArea := pillsRow
 	if m.pillsExpanded {
@@ -377,8 +379,12 @@ func (m *UI) renderPills() {
 	if cut == 0 {
 		x, y := area.Min.X+pillsPaddingLeft, area.Min.Y
 		m.todoPillArea = image.Rect(x, y, x+lipgloss.Width(pillsRow), y+pillHeightWithBorder)
-	} else {
-		m.todoPillHovered = false
+		// The pointer's areas, from the pills row's corner: the pill, and
+		// the key hint centered beside it.
+		w := lipgloss.Width(pill)
+		m.pillAreas[pillTodos] = image.Rect(pillsPaddingLeft, 0, pillsPaddingLeft+w, pillHeightWithBorder)
+		hint := pillsPaddingLeft + w + 1
+		m.pillAreas[pillToggle] = image.Rect(hint, 1, hint+lipgloss.Width(helpHint), 2)
 	}
 	m.pillsView = strings.Join(rows[cut:], "\n")
 }

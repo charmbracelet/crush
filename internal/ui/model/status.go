@@ -58,6 +58,8 @@ type Status struct {
 	// spinFrame walks the spinner while it is.
 	classifying bool
 	spinFrame   int
+	// badgeLit lights that badge, which is under the pointer.
+	badgeLit bool
 }
 
 // ClassifierTick advances the classifier spinner one frame. The UI model
@@ -213,6 +215,15 @@ func (s *Status) ModeBadgeContains(x, y int) bool {
 	return image.Pt(x, y).In(s.badgeArea)
 }
 
+// HoverModeBadge lights the mode badge while x, y lies on it, reporting
+// whether that changed.
+func (s *Status) HoverModeBadge(x, y int) bool {
+	lit := s.ModeBadgeContains(x, y)
+	changed := lit != s.badgeLit
+	s.badgeLit = lit
+	return changed
+}
+
 // modeBadge renders the badges for the current modes: the prompt's vim or
 // Helix mode, then the plan or permission mode, or an empty string in the
 // default coding mode in emacs mode unless the badge opens the mode menu.
@@ -296,8 +307,16 @@ func (s *Status) SetHideHelp(hideHelp bool) {
 	s.hideHelp = hideHelp
 }
 
-// Draw draws the status bar onto the screen.
+// Draw draws the status bar onto the screen, lighting the mode badge under
+// the pointer.
 func (s *Status) Draw(scr uv.Screen, area uv.Rectangle) {
+	s.draw(scr, area)
+	if s.badgeLit {
+		common.PaintHover(scr, s.com.Styles, s.badgeArea)
+	}
+}
+
+func (s *Status) draw(scr uv.Screen, area uv.Rectangle) {
 	s.badgeArea = image.Rectangle{}
 	badgeX := area.Min.X + badgeLeftInset
 	if !s.hideHelp {

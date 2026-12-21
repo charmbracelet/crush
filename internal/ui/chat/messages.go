@@ -50,6 +50,13 @@ type Expandable interface {
 	ToggleExpanded() bool
 }
 
+// Pointable is an item with spots a click acts on, such as links.
+type Pointable interface {
+	// Spot returns the columns of the spot at x, y, relative to the item,
+	// or ok false if there is none.
+	Spot(x, y int) (start, end int, ok bool)
+}
+
 // KeyEventHandler is an interface for items that can handle key events.
 type KeyEventHandler interface {
 	HandleKeyEvent(key tea.KeyMsg) (bool, tea.Cmd)

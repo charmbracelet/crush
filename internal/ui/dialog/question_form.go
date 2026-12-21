@@ -32,7 +32,7 @@ type questionResponder interface {
 	SetFocused(focused bool)
 	Response() question.Answer
 	SetHover(x, y int)
-	HandleMouseClick(x, y int) (done bool, handled bool)
+	HandleMouseClick(x, y int) PressResult
 	// Editing reports whether a text input is actively being
 	// edited. While it is, form-level keys like [ and ] reach
 	// the input instead of switching tabs.
@@ -78,7 +78,21 @@ type QuestionForm struct {
 	OnCancel func()
 }
 
-var _ CollapsibleInlineEditor = (*QuestionForm)(nil)
+var (
+	_ CollapsibleInlineEditor = (*QuestionForm)(nil)
+	_ MouseClickableEditor    = (*QuestionForm)(nil)
+	_ MouseSelectableEditor   = (*QuestionForm)(nil)
+)
+
+// barScroller is a question whose content scrolls beside a scrollbar.
+type barScroller interface {
+	// scrollBar returns the bar, and the top and the total rows of what
+	// it scrolls.
+	scrollBar() (bar *viewBar, top, total int)
+	// scrollTo shows the content from row top, until a key brings back
+	// what the question keeps in view.
+	scrollTo(top int)
+}
 
 // NewQuestionForm creates a tabbed multi-question form from a
 // batch request. Each question is wrapped in its existing
@@ -274,22 +288,16 @@ func (f *QuestionForm) HandleKey(msg tea.KeyPressMsg) (bool, tea.Cmd) {
 	return false, nil
 }
 
-// HandleWheel scrolls the active choice list vertically, or delegates
-// to the active question if it supports wheel scrolling.
-func (f *QuestionForm) HandleWheel(deltaX, deltaY float64) {
-	if f.isConfirmTab() {
-		if deltaY < 0 {
-			f.confirmComp.scrollBy(-1)
-		} else if deltaY > 0 {
-			f.confirmComp.scrollBy(1)
-		}
+// HandleWheel implements [common.WheelScrollable]: it scrolls what the
+// active question shows as far as the wheel turned, while the pointer is
+// over it or its scrollbar.
+func (f *QuestionForm) HandleWheel(msg common.CoalescedWheelMsg) {
+	s, ok := f.activeBar()
+	if !ok || msg.DeltaY == 0 {
 		return
 	}
-	if f.activeIdx >= f.numQuestions {
-		return
-	}
-	if we, ok := f.questions[f.activeIdx].(common.WheelScrollable); ok {
-		we.HandleWheel(deltaX, deltaY)
+	if bar, top, _ := s.scrollBar(); bar.wheelOver(msg.Mouse.X, msg.Mouse.Y) {
+		s.scrollTo(top + int(msg.DeltaY))
 	}
 }
 
@@ -664,7 +672,7 @@ func (f *QuestionForm) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 				continue
 			}
 			isActive := i == f.activeIdx
-			isHovered := i == hoveredTab && !isActive
+			isHovered := i == hoveredTab
 			labelWidth := ansi.StringWidth(label)
 			tabWidth := tabWidths[i]
 
@@ -684,12 +692,6 @@ func (f *QuestionForm) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 			} else if i < f.numQuestions && f.isAnswered(i) {
 				textStyle = f.Styles.Tab.ActiveStyle
 			}
-			if isHovered {
-				hovered := textStyle
-				hovered.Attrs |= uv.AttrBold
-				textStyle = hovered
-			}
-
 			if i == firstVisible {
 				if isActive {
 					border.BottomLeft = uv.Side{Content: "┘", Style: border.BottomLeft.Style}
@@ -707,6 +709,9 @@ func (f *QuestionForm) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 				tabArea.Max.X-1, tabArea.Max.Y-1,
 			)
 			uv.NewStyledString(textStyle.Styled(label)).Draw(scr, innerArea)
+			if isHovered {
+				common.PaintHover(scr, f.Styles, tabArea)
+			}
 
 			// Create an invisible hit layer for this tab.
 			hitStr := strings.Repeat(strings.Repeat(" ", tabWidth)+"\n", tabHeight-1) + strings.Repeat(" ", tabWidth)
@@ -843,11 +848,58 @@ func (f *QuestionForm) SetFocused(focused bool) {
 	}
 }
 
+// activeBar returns the active question's scrollbar, if it has one.
+func (f *QuestionForm) activeBar() (barScroller, bool) {
+	if f.isConfirmTab() {
+		return f.confirmComp, f.confirmComp != nil
+	}
+	if f.activeIdx >= len(f.questions) {
+		return nil, false
+	}
+	s, ok := f.questions[f.activeIdx].(barScroller)
+	return s, ok
+}
+
+// pointBar follows a press, drag or release of the pointer on the active
+// question's scrollbar, and reports whether the bar took it.
+func (f *QuestionForm) pointBar(msg tea.Msg) bool {
+	s, ok := f.activeBar()
+	if !ok {
+		return false
+	}
+	bar, top, total := s.scrollBar()
+	top, ok = bar.update(msg, top, total)
+	if ok {
+		s.scrollTo(top)
+	}
+	return ok
+}
+
+// HandleMouseDown implements [MouseSelectableEditor]: a press on the
+// scrollbar starts dragging it.
+func (f *QuestionForm) HandleMouseDown(x, y int) bool {
+	return f.pointBar(tea.MouseClickMsg{X: x, Y: y, Button: tea.MouseLeft})
+}
+
+// HandleMouseDrag implements [MouseSelectableEditor].
+func (f *QuestionForm) HandleMouseDrag(x, y int) bool {
+	return f.pointBar(tea.MouseMotionMsg{X: x, Y: y, Button: tea.MouseLeft})
+}
+
+// HandleMouseRelease implements [MouseSelectableEditor].
+func (f *QuestionForm) HandleMouseRelease(x, y int) (bool, tea.Cmd) {
+	return f.pointBar(tea.MouseReleaseMsg{X: x, Y: y, Button: tea.MouseLeft}), nil
+}
+
 // SetHover implements MouseClickableEditor. Stores the hover
 // position and propagates it to the active component.
 func (f *QuestionForm) SetHover(x, y int) {
 	f.hoverX = x
 	f.hoverY = y
+	if s, ok := f.activeBar(); ok {
+		bar, _, _ := s.scrollBar()
+		bar.hover(x, y)
+	}
 	if f.isConfirmTab() && f.confirmComp != nil {
 		f.confirmComp.SetHover(x, y)
 	} else if f.activeIdx < len(f.questions) {
@@ -872,7 +924,7 @@ func (f *QuestionForm) HandlePaste(msg tea.PasteMsg) tea.Cmd {
 // HandleMouseClick implements MouseClickableEditor. It checks if
 // the click landed on a tab and switches to it, or delegates to
 // the active component for content-area clicks.
-func (f *QuestionForm) HandleMouseClick(x, y int) (bool, bool) {
+func (f *QuestionForm) HandleMouseClick(x, y int) PressResult {
 	// Check tabs first.
 	if f.showTabs && f.compositor != nil {
 		hit := f.compositor.Hit(x, y)
@@ -882,32 +934,81 @@ func (f *QuestionForm) HandleMouseClick(x, y int) (bool, bool) {
 				if idx >= 0 && idx < len(f.labels) && idx != f.activeIdx {
 					f.switchTab(idx)
 				}
-				return false, true
+				return PressActed
 			}
 		}
 	}
 
-	// Delegate to active component.
+	// Delegate to active component. A press on a button or a choice
+	// only arms it, so the question keeps its answer until the release.
 	if f.isConfirmTab() && f.confirmComp != nil {
 		return f.confirmComp.HandleMouseClick(x, y)
 	}
 	if f.activeIdx < len(f.questions) {
-		done, handled := f.questions[f.activeIdx].HandleMouseClick(x, y)
-		if handled {
-			resp := f.questions[f.activeIdx].Response()
-			f.answers[f.activeIdx] = &resp
-			f.syncConfirmAnswers()
-			if done {
-				if f.activeIdx < len(f.labels)-1 {
-					f.switchTab(f.activeIdx + 1)
-					return false, true
-				} else if !f.hasConfirm {
-					f.submit()
-					return true, true
-				}
+		pressed := f.questions[f.activeIdx].HandleMouseClick(x, y)
+		if pressed == PressActed {
+			f.answered(false)
+		}
+		return pressed
+	}
+	return PressMissed
+}
+
+// pressHolder is a question with buttons or choices, which hold a press
+// on them and act on its release.
+type pressHolder interface {
+	PointPress(x, y int) bool
+	HandleButtonRelease(x, y int) (done, handled bool)
+}
+
+// PointPress implements [MouseClickableEditor]: the active question's
+// button or choice a press on it began on shows pressed while the pointer
+// is still on it.
+func (f *QuestionForm) PointPress(x, y int) bool {
+	if f.isConfirmTab() && f.confirmComp != nil {
+		return f.confirmComp.PointPress(x, y)
+	}
+	if f.activeIdx < len(f.questions) {
+		if b, ok := f.questions[f.activeIdx].(pressHolder); ok {
+			return b.PointPress(x, y)
+		}
+	}
+	return false
+}
+
+// HandleButtonRelease implements [MouseClickableEditor]: the active
+// question's button a press on it is released over acts.
+func (f *QuestionForm) HandleButtonRelease(x, y int) (bool, bool) {
+	if f.isConfirmTab() && f.confirmComp != nil {
+		return f.confirmComp.HandleButtonRelease(x, y)
+	}
+	if f.activeIdx < len(f.questions) {
+		if b, ok := f.questions[f.activeIdx].(pressHolder); ok {
+			if done, handled := b.HandleButtonRelease(x, y); handled {
+				return f.answered(done), true
 			}
-			return false, true
 		}
 	}
 	return false, false
+}
+
+// answered keeps the active question's response as its answer after a
+// click, and once done moves on to the next tab or submits the form. It
+// reports whether the form is done.
+func (f *QuestionForm) answered(done bool) bool {
+	resp := f.questions[f.activeIdx].Response()
+	f.answers[f.activeIdx] = &resp
+	f.syncConfirmAnswers()
+	if !done {
+		return false
+	}
+	if f.activeIdx < len(f.labels)-1 {
+		f.switchTab(f.activeIdx + 1)
+		return false
+	}
+	if !f.hasConfirm {
+		f.submit()
+		return true
+	}
+	return false
 }

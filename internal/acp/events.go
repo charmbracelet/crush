@@ -101,6 +101,10 @@ func (a *agent) handle(w *workspace, payload any) {
 			s.mu.Lock()
 			s.messageLocked(e.Payload, false)
 			s.mu.Unlock()
+		} else if s := a.subagentOwner(w, e.Payload.SessionID); s != nil {
+			s.mu.Lock()
+			s.subagentMessageLocked(e.Payload)
+			s.mu.Unlock()
 		}
 	case pubsub.Event[sess.Session]:
 		if s := a.lookup(e.Payload.ID); s != nil && e.Type != pubsub.DeletedEvent {
@@ -352,6 +356,22 @@ func (s *session) messageLocked(m message.Message, replay bool) {
 
 // recordLocked takes m as told to the client already, as for a session
 // it resumes.
+// subagentMessageLocked shows a subagent's tool calls in the session it
+// works for, as calls of their own: the protocol has no thread for it.
+func (s *session) subagentMessageLocked(m message.Message) {
+	switch m.Role {
+	case message.Assistant:
+		for _, tc := range m.ToolCalls() {
+			s.subagent[tc.ID] = true
+			s.toolCallLocked(tc, false)
+		}
+	case message.Tool:
+		for _, r := range m.ToolResults() {
+			s.toolResultLocked(r)
+		}
+	}
+}
+
 func (s *session) recordLocked(m message.Message) {
 	switch m.Role {
 	case message.Assistant:
@@ -400,6 +420,7 @@ func (s *session) toolCallLocked(tc message.ToolCall, replay bool) {
 		call = &toolCall{name: tc.Name, input: tc.Input, finished: tc.Finished, status: acp.ToolCallStatusPending}
 		s.calls[tc.ID] = call
 		kind, title, locations := toolInfo(s.w.p.Path(), tc.Name, tc.Input)
+		title = s.titleLocked(tc.ID, title)
 		u := acp.StartToolCall(acp.ToolCallId(tc.ID), title,
 			acp.WithStartKind(kind),
 			acp.WithStartStatus(acp.ToolCallStatusPending),
@@ -412,6 +433,7 @@ func (s *session) toolCallLocked(tc message.ToolCall, replay bool) {
 	} else if tc.Finished && (!call.finished || call.input != tc.Input) {
 		call.input, call.finished = tc.Input, true
 		kind, title, locations := toolInfo(s.w.p.Path(), tc.Name, tc.Input)
+		title = s.titleLocked(tc.ID, title)
 		u := acp.UpdateToolCall(acp.ToolCallId(tc.ID),
 			acp.WithUpdateTitle(title),
 			acp.WithUpdateKind(kind),
@@ -429,6 +451,14 @@ func (s *session) toolCallLocked(tc message.ToolCall, replay bool) {
 }
 
 // toolResultLocked reports how a tool call ended, with its output.
+// titleLocked marks the title of a call a subagent made.
+func (s *session) titleLocked(id, title string) string {
+	if s.subagent[id] {
+		return "Subagent: " + title
+	}
+	return title
+}
+
 func (s *session) toolResultLocked(r message.ToolResult) {
 	if slices.Contains(hiddenTools, r.Name) {
 		return

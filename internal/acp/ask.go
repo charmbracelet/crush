@@ -58,26 +58,56 @@ func (a *agent) resolved(id string) {
 	}
 }
 
-// owner finds the open session a request was raised for and the tool call
-// of that session it comes from. A subagent's request comes from the tool
-// call that started the subagent, as subagents are not sessions of their
-// own for the client.
-func (a *agent) owner(w *workspace, sessionID, toolCallID string) (*session, string) {
+// owner finds the open session a request was raised for: a subagent's
+// request is raised in the session that started the subagent, whose
+// client shows the subagent's tool calls (see [agent.subagentOwner]). sub
+// reports that it comes from a subagent.
+func (a *agent) owner(w *workspace, sessionID string) (s *session, sub bool) {
+	if s := a.lookup(sessionID); s != nil {
+		return s, false
+	}
+	s = a.subagentOwner(w, sessionID)
+	return s, s != nil
+}
+
+// subagentOwner finds the open session a subagent's session works for,
+// through the subagents that started one another, and remembers it.
+func (a *agent) subagentOwner(w *workspace, sessionID string) *session {
+	if _, _, ok := w.p.ParseAgentToolSessionID(sessionID); !ok {
+		return nil
+	}
+	a.mu.Lock()
+	s, known := a.subagents[sessionID]
+	if known && s != nil && a.sessions[s.id] != s {
+		// The session closed.
+		delete(a.subagents, sessionID)
+		known = false
+	}
+	a.mu.Unlock()
+	if known {
+		return s
+	}
+	// A subagent of a session that is not open here, as one of another
+	// front end's, is remembered too, so its messages are not looked up
+	// again and again.
+	child := sessionID
 	for range 8 {
-		if s := a.lookup(sessionID); s != nil {
-			return s, toolCallID
-		}
-		_, parentCall, ok := w.p.ParseAgentToolSessionID(sessionID)
-		if !ok {
-			return nil, ""
-		}
 		cs, err := w.p.GetSession(a.ctx, sessionID)
 		if err != nil {
-			return nil, ""
+			return nil
 		}
-		sessionID, toolCallID = cs.ParentSessionID, parentCall
+		sessionID = cs.ParentSessionID
+		if s = a.lookup(sessionID); s != nil {
+			break
+		}
+		if _, _, ok := w.p.ParseAgentToolSessionID(sessionID); !ok {
+			break
+		}
 	}
-	return nil, ""
+	a.mu.Lock()
+	a.subagents[child] = s
+	a.mu.Unlock()
+	return s
 }
 
 // denyKey is what a "deny for this session" answer covers.
@@ -90,7 +120,7 @@ func denyKey(req permission.PermissionRequest) string {
 // project shared with other front ends is theirs to answer.
 func (a *agent) askPermission(w *workspace, req permission.PermissionRequest) {
 	answer := func(action proto.PermissionAction) { w.p.AnswerPermission(a.ctx, req, action) }
-	s, callID := a.owner(w, req.SessionID, req.ToolCallID)
+	s, sub := a.owner(w, req.SessionID)
 	if s == nil {
 		if !w.p.Shared() {
 			answer(proto.PermissionDeny)
@@ -117,16 +147,14 @@ func (a *agent) askPermission(w *workspace, req permission.PermissionRequest) {
 	}
 
 	params, _ := json.Marshal(req.Params)
-	update := acp.ToolCallUpdate{ToolCallId: acp.ToolCallId(callID)}
+	update := acp.ToolCallUpdate{ToolCallId: acp.ToolCallId(req.ToolCallID)}
 	s.mu.Lock()
-	if callID == req.ToolCallID {
-		// The tool call may not be announced yet: events from different
-		// sources can arrive out of order.
-		s.ensureCallLocked(req.ToolCallID, req.ToolName, string(params))
-	} else {
-		_, title, _ := toolInfo(s.w.p.Path(), req.ToolName, string(params))
-		update.Content = acp.PatchSet([]acp.ToolCallContent{acp.ToolContent(acp.TextBlock("Subagent: " + title))})
+	if sub {
+		s.subagent[req.ToolCallID] = true
 	}
+	// The tool call may not be announced yet: events from different
+	// sources can arrive out of order.
+	s.ensureCallLocked(req.ToolCallID, req.ToolName, string(params))
 	s.mu.Unlock()
 	if diff := permissionDiff(s.w.p.Path(), req.ToolName, params); diff != nil {
 		content, _ := update.Content.Value()
@@ -202,7 +230,8 @@ func permissionDiff(cwd, name string, params []byte) *acp.ToolCallContent {
 // it must not block the run. A question of another front end's session in
 // a shared project is left to that front end.
 func (a *agent) askQuestion(w *workspace, req question.Request) {
-	s, callID := a.owner(w, req.SessionID, req.ToolCallID)
+	s, _ := a.owner(w, req.SessionID)
+	callID := req.ToolCallID
 	if s == nil && w.p.Shared() {
 		return
 	}

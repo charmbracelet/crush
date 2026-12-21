@@ -25,7 +25,9 @@ unconfigured installation failing at startup.
 ## Search capabilities
 
 `web_search` always supports the existing `query` and `max_results` fields. With
-AnySearch configured it also accepts:
+AnySearch configured it also accepts. AnySearch's API limits `max_results` to 10,
+so requests above 10 are capped only on the AnySearch path; the existing anonymous
+DuckDuckGo path keeps Crush's 20-result limit.
 
 - `tag`: a discovered vertical capability such as `finance.quote`.
 - `params`: the parameters required by that capability.

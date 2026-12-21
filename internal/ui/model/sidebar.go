@@ -8,6 +8,7 @@ import (
 	"strings"
 	"unsafe"
 
+	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	mcp "github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/config"
@@ -283,15 +284,99 @@ func (m *UI) drawSidebar(scr uv.Screen, area uv.Rectangle) {
 
 	// Draw scrollbar in the reserved column.
 	if scrollbarVisible {
-		scrollbar := common.Scrollbar(m.com.Styles, contentHeight, totalLines, contentHeight, m.sidebarOffset)
+		scrollbar := m.sidebarBar.View(m.com.Styles, contentHeight, totalLines, m.sidebarOffset)
 		if scrollbar != "" {
 			scrollbarArea := image.Rectangle{
 				Min: image.Point{X: area.Max.X - 1, Y: contentRect.Min.Y},
 				Max: image.Point{X: area.Max.X, Y: area.Max.Y},
 			}
 			uv.NewStyledString(scrollbar).Draw(scr, scrollbarArea)
+			m.sidebarBar.PaintGrip(scr, m.com.Styles, scrollbarArea.Min)
 		}
 	}
+}
+
+// sidebarBarRow is the row of the sidebar's scrollbar at x, y on the
+// screen, and whether x, y is on it, its grip included.
+func (m *UI) sidebarBarRow(x, y int) (int, bool) {
+	row, dx, ok := m.sidebarBarAt(x, y)
+	return row, ok && m.sidebarBar.Reaches(dx, row)
+}
+
+// sidebarBarAt is the row of the sidebar's scrollbar at x, y on the
+// screen, how many columns right of the bar x is, and whether the sidebar
+// has a scrollbar beside row y.
+func (m *UI) sidebarBarAt(x, y int) (row, dx int, ok bool) {
+	area := m.layout.sidebar
+	top := area.Max.Y - m.sidebarContentHeight
+	ok = m.state == uiChat && !m.isCompact && m.session != nil && m.sidebarScrollable &&
+		y >= top && y < area.Max.Y
+	return y - top, x - (area.Max.X - 1), ok
+}
+
+// showSidebarScrollbar reveals the sidebar's scrollbar and restarts its
+// auto-hide timeout, which ensureSidebarScrollbarHide arms.
+func (m *UI) showSidebarScrollbar() {
+	m.sidebarScrollbarSeq++
+	m.sidebarScrollbarVisible = true
+}
+
+// ensureSidebarScrollbarHide arms the hide timer of a shown sidebar
+// scrollbar whose latest showing has none running.
+func (m *UI) ensureSidebarScrollbarHide() tea.Cmd {
+	if !m.sidebarScrollbarVisible || m.sidebarScrollbarArmed == m.sidebarScrollbarSeq {
+		return nil
+	}
+	m.sidebarScrollbarArmed = m.sidebarScrollbarSeq
+	return sidebarScrollbarHideCmd(m.sidebarScrollbarSeq)
+}
+
+// hoverSidebarScrollbar shows the sidebar's scrollbar while the pointer at
+// x, y is on it or within the two columns left of it, and lights it while
+// the pointer is on it. It reports whether that changed what is drawn.
+func (m *UI) hoverSidebarScrollbar(x, y int) bool {
+	shown := m.sidebarScrollbarVisible
+	row, dx, ok := m.sidebarBarAt(x, y)
+	near := ok && dx >= -2 && dx <= 0
+	if near != m.sidebarScrollbarNear || near && !shown {
+		// Coming near shows the bar, and going away restarts its timeout.
+		m.sidebarScrollbarNear = near
+		m.showSidebarScrollbar()
+	}
+	if m.sidebarBar.Hover(ok && m.sidebarBar.Reaches(dx, row)) {
+		m.showSidebarScrollbar()
+		return true
+	}
+	return m.sidebarScrollbarVisible != shown
+}
+
+// pressSidebarScrollbar starts dragging the sidebar's scrollbar when x, y
+// is on it, and reports whether it was.
+func (m *UI) pressSidebarScrollbar(x, y int) bool {
+	row, on := m.sidebarBarRow(x, y)
+	if !on {
+		return false
+	}
+	m.sidebarOffset = m.sidebarBar.Press(row, m.sidebarOffset, m.sidebarTotalLines, m.sidebarContentHeight)
+	return true
+}
+
+// dragSidebarScrollbar scrolls the sidebar to follow a drag of its
+// scrollbar to row y of the screen, and reports whether one is going on.
+func (m *UI) dragSidebarScrollbar(y int) bool {
+	if !m.sidebarBar.Dragging() {
+		return false
+	}
+	m.sidebarBar.Place(m.sidebarOffset, m.sidebarTotalLines, m.sidebarContentHeight)
+	m.sidebarOffset = m.sidebarBar.Drag(y - (m.layout.sidebar.Max.Y - m.sidebarContentHeight))
+	return true
+}
+
+// releaseSidebarScrollbar ends a drag of the sidebar's scrollbar on a
+// release of button at x, y, and reports whether it ended one.
+func (m *UI) releaseSidebarScrollbar(button tea.MouseButton, x, y int) bool {
+	_, on := m.sidebarBarRow(x, y)
+	return m.sidebarBar.Release(button, on)
 }
 
 // fileChangeCount returns the number of session files with non-zero additions

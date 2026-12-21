@@ -83,6 +83,15 @@ func wheel(u *UI, dx, dy float64) tea.Cmd {
 	return cmd
 }
 
+// pointerOp moves the pointer to dx, dy from the chat's corner, lighting
+// whatever is there.
+func pointerOp(dx, dy int) func(*UI) tea.Cmd {
+	return func(u *UI) tea.Cmd {
+		_, cmd := u.Update(tea.MouseMotionMsg{X: u.layout.main.Min.X + dx, Y: u.layout.main.Min.Y + dy})
+		return cmd
+	}
+}
+
 func keyOp(k rune) func(*UI) tea.Cmd {
 	return func(u *UI) tea.Cmd {
 		_, cmd := u.Update(tea.KeyPressMsg{Code: k})
@@ -101,6 +110,9 @@ var frameOps = []op{
 	{"key down", keyOp(tea.KeyDown)},
 	{"pgup", keyOp(tea.KeyPgUp)},
 	{"pgdown", keyOp(tea.KeyPgDown)},
+	{"pointer on a message", pointerOp(3, 2)},
+	{"pointer on another", pointerOp(5, 7)},
+	{"pointer away", pointerOp(-1, -1)},
 	{"frame gc", func(u *UI) tea.Cmd { _, cmd := u.Update(frameGCMsg{}); return cmd }},
 	{"scrollbar hide timer", func(u *UI) tea.Cmd {
 		_, cmd := u.Update(scrollbarHideMsg{seq: u.chat.scrollbarHideSeq})

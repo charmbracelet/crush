@@ -49,9 +49,11 @@ type choiceList struct {
 	choiceCompositor *lipgloss.Compositor
 	suppressScroll   bool // skip scroll clamping after mouse click
 	wheelActive      bool // wheel-scroll mode: skip cursor snap until next keyboard nav
-	hoverX, hoverY   int  // current mouse position for hover highlight
-	hoveredChoice    int  // choice index under mouse, or -1
-	mouseActive      bool // true when last interaction was mouse (hover mode)
+	hoverX, hoverY   int  // where the pointer rests, lighting the choice under it
+	scrollbar        viewBar
+
+	// pressed is the choice a held press began on.
+	pressed common.ButtonPress
 
 	// Cached layout for wheel-scroll bounds checking.
 	lastLines    []contentLine // last rendered lines from drawContent
@@ -80,27 +82,56 @@ func (c *choiceList) numberKeyIndex(msg tea.KeyPressMsg) int {
 	return n - 1
 }
 
-// clickedItem moves the cursor to the choice or fill-in at x, y, and gives
-// the fill-in focus only when it is the one clicked. A choice's hit area
-// covers its open note, so a click there keeps that note open; any other
-// note closes. ok is false when the click hits neither.
-func (c *choiceList) clickedItem(x, y int) (idx int, ok bool) {
+// choiceAt returns the choice, or the fill-in, drawn at x, y, or -1.
+func (c *choiceList) choiceAt(x, y int) int {
 	if c.choiceCompositor == nil {
-		return 0, false
+		return -1
 	}
 	hit := c.choiceCompositor.Hit(x, y)
 	if hit.Empty() {
-		return 0, false
+		return -1
 	}
+	var idx int
 	if _, err := fmt.Sscanf(hit.ID(), "choice_%d", &idx); err != nil {
-		return 0, false
+		return -1
 	}
-	if idx < 0 {
-		return 0, false
+	return idx
+}
+
+// HandleMouseClick takes a left press at x, y. A press on the fill-in
+// focuses it at once, and one on a choice only arms it, which picks it
+// once released over it.
+func (c *choiceList) HandleMouseClick(x, y int) PressResult {
+	idx := c.choiceAt(x, y)
+	if idx == len(c.Request.Choices) {
+		c.pressed.Press(-1)
+		c.pickItem(idx)
+		return PressActed
 	}
-	if idx > len(c.Request.Choices) {
-		return 0, false
+	return pressButton(&c.pressed, idx)
+}
+
+// PointPress follows the pointer moving to x, y while a press is held,
+// and reports whether that changes the choice drawn pressed.
+func (c *choiceList) PointPress(x, y int) bool {
+	return c.pressed.Point(c.choiceAt(x, y))
+}
+
+// releaseItem ends a left press at x, y, and returns the choice it picks:
+// the one pressed, when released over it, or -1.
+func (c *choiceList) releaseItem(x, y int) int {
+	idx := c.pressed.Release(tea.MouseLeft, c.choiceAt(x, y))
+	if idx >= 0 {
+		c.pickItem(idx)
 	}
+	return idx
+}
+
+// pickItem moves the cursor to choice idx, or to the fill-in, and gives
+// the fill-in focus only when it is the one picked. A choice's hit area
+// covers its open note, so picking it there keeps that note open; any
+// other note closes.
+func (c *choiceList) pickItem(idx int) {
 	if idx == len(c.Request.Choices) {
 		c.closeNote()
 		c.fillIn.Focus()
@@ -111,9 +142,7 @@ func (c *choiceList) clickedItem(x, y int) (idx int, ok bool) {
 		c.fillIn.Blur()
 	}
 	c.cursorIdx = idx
-	c.mouseActive = false
 	c.suppressScroll = true
-	return idx, true
 }
 
 // newChoiceList creates a choiceList with a configured fill-in
@@ -122,7 +151,6 @@ func newChoiceList(sty *styles.Styles, req question.Question) choiceList {
 	return choiceList{
 		questionEditor: newQuestionEditor(sty),
 		Request:        req,
-		hoveredChoice:  -1,
 		hoverX:         -1,
 		hoverY:         -1,
 		fillInTop:      -1,
@@ -145,14 +173,6 @@ func (c *choiceList) isFillIn() bool {
 // note editor since the note context changes with the cursor.
 func (c *choiceList) moveUp() {
 	c.wheelActive = false
-	if c.mouseActive {
-		// Adopt the hovered item as the anchor so the first arrow
-		// press moves one step above it (hoveredChoice-1). When no
-		// choice is hovered, hoveredChoice is -1, so anchor at 0 and
-		// wrap to the last item.
-		c.cursorIdx = max(c.hoveredChoice, 0)
-	}
-	c.mouseActive = false
 	c.fillIn.Blur()
 	if c.activeNoteKey != "" {
 		c.closeNote()
@@ -167,13 +187,6 @@ func (c *choiceList) moveUp() {
 // active note editor since the note context changes with the cursor.
 func (c *choiceList) moveDown() {
 	c.wheelActive = false
-	if c.mouseActive {
-		// Adopt the hovered item as the anchor so the first arrow
-		// press moves one step below it (hoveredChoice+1). When no
-		// choice is hovered, hoveredChoice is -1, which advances to 0.
-		c.cursorIdx = c.hoveredChoice
-	}
-	c.mouseActive = false
 	c.fillIn.Blur()
 	if c.activeNoteKey != "" {
 		c.closeNote()
@@ -182,18 +195,6 @@ func (c *choiceList) moveDown() {
 	if c.cursorIdx >= c.itemCount() {
 		c.cursorIdx = 0
 	}
-}
-
-// adoptHover moves the cursor onto the hovered item and leaves
-// hover mode. Call it before a non-directional keyboard action that
-// operates on the current cursor (select, toggle, note) so the key
-// acts on the item under the mouse rather than a stale cursor.
-// Arrow keys handle the hover handoff themselves via moveUp/moveDown.
-func (c *choiceList) adoptHover() {
-	if c.mouseActive && c.hoveredChoice >= 0 {
-		c.cursorIdx = c.hoveredChoice
-	}
-	c.mouseActive = false
 }
 
 // handleFillInKey processes keys when the fill-in textarea is
@@ -205,21 +206,14 @@ func (c *choiceList) handleFillInKey(msg tea.KeyPressMsg) (tea.Cmd, bool) {
 		c.fillIn.Blur()
 		return nil, true
 	case key.Matches(msg, c.navUp):
-		// Arrows move relative to the fill-in the user is editing,
-		// not a choice the mouse happens to hover, so drop hover mode
-		// before navigating. Leaving the editor returns to selection.
-		c.mouseActive = false
+		// Leaving the editor returns to selection.
 		c.moveUp()
 		return nil, true
 	case key.Matches(msg, c.navDown):
-		c.mouseActive = false
 		c.moveDown()
 		return nil, true
 	default:
-		// Typing is keyboard input, so leave hover mode: the fill-in
-		// regains its gutter bar and any hovered choice releases it.
 		c.wheelActive = false
-		c.mouseActive = false
 		var cmd tea.Cmd
 		c.fillIn, cmd = c.fillIn.Update(msg)
 		return cmd, true
@@ -262,6 +256,7 @@ type contentLine struct {
 	noteRow    bool
 	cursorItem bool // belongs to the currently selected item
 	choiceIdx  int  // zero-based choice index, or -1 if not a choice row
+	textarea   bool // a row of the fill-in or note being edited
 }
 
 // newContentLine creates a contentLine with choiceIdx initialized
@@ -346,10 +341,9 @@ func (c *choiceList) buildLines(innerWidth int, fillInPrefix string, itemFn choi
 
 	// Choices: label row(s), optional wrapped description, note, blank.
 	for i, ch := range c.Request.Choices {
-		active := i == c.cursorIdx && !c.mouseActive
-		hovered := i == c.hoveredChoice && c.mouseActive
+		active := i == c.cursorIdx
 		bar := barInactive
-		if active || hovered {
+		if active {
 			bar = barActive
 		}
 		// Hang a rendered block in this choice's gutter, one row per
@@ -366,7 +360,12 @@ func (c *choiceList) buildLines(innerWidth int, fillInPrefix string, itemFn choi
 		}
 
 		// Inline note editor or saved note for this choice.
+		noteTop := len(lines)
 		c.drawNote(&lines, innerWidth, bar, ch.ID, active)
+		editing := c.activeNoteKey == ch.ID && c.noteEditor.Focused()
+		for j := noteTop; j < len(lines); j++ {
+			lines[j].choiceIdx, lines[j].textarea = i, editing
+		}
 
 		// Blank separator — tag with current choice index so it's
 		// part of the clickable/hoverable zone.
@@ -375,14 +374,12 @@ func (c *choiceList) buildLines(innerWidth int, fillInPrefix string, itemFn choi
 
 	// Fill-in: bar and prompt mirror a choice row. The prompt style
 	// is supplied by the component via fillInPrefix (pink when the
-	// fill-in is the selected item). The bar follows the active/hover
-	// state, like choices, rather than staying lit whenever the
-	// fill-in merely holds text.
+	// fill-in is the selected item). The bar follows the cursor, like
+	// choices, rather than staying lit whenever the fill-in merely
+	// holds text.
 	fillInIdx := len(c.Request.Choices)
-	fillActive := c.isFillIn() && !c.mouseActive
-	fillHovered := c.mouseActive && c.hoveredChoice == fillInIdx
 	fillBar := barInactive
-	if fillActive || fillHovered {
+	if c.isFillIn() {
 		fillBar = barActive
 	}
 	linesBeforeFillIn := len(lines)
@@ -400,8 +397,9 @@ func (c *choiceList) buildLines(innerWidth int, fillInPrefix string, itemFn choi
 
 	// Tag fill-in rows with the fill-in item index so clicks can
 	// navigate to it.
+	editing := c.isFillIn() && c.fillIn.Focused()
 	for i := linesBeforeFillIn; i < len(lines); i++ {
-		lines[i].choiceIdx = fillInIdx
+		lines[i].choiceIdx, lines[i].textarea = fillInIdx, editing
 	}
 
 	// Trailing blank line for bottom padding.
@@ -439,26 +437,42 @@ func (c *choiceList) setFocused(focused bool) {
 	c.focused = focused
 }
 
-// setHover updates the hover position and resolves which choice
-// is under the cursor using the compositor. Hover feedback stays
-// live even while a textarea (fill-in or note) is focused so the
-// user can still see what the mouse is pointing at; the effects
-// that would disrupt editing are suppressed elsewhere (keyboard
-// nav ignores hover while editing, and the committed selection is
-// not re-styled).
+// setHover follows the pointer to x, y. The choice under it lights when
+// drawn; the cursor, which keys act on, stays where it is.
 func (c *choiceList) setHover(x, y int) {
 	c.hoverX = x
 	c.hoverY = y
-	c.mouseActive = true
-	c.hoveredChoice = -1
-	if c.choiceCompositor == nil {
+}
+
+// paintPointer lights the visible rows of the choice under the pointer,
+// unless it is on the scrollbar's grip, and of the one a held press began
+// on while the pointer is still on it. Blank separators stay dark, and so
+// does a fill-in or note being edited, whose own colours show the caret
+// and any selection.
+func (c *choiceList) paintPointer(scr uv.Screen, lines []contentLine, area uv.Rectangle, contentWidth int) {
+	hovered, pressed := c.choiceAt(c.hoverX, c.hoverY), c.pressed.Lit()
+	if c.scrollbar.on(c.hoverX, c.hoverY) {
+		hovered = -1
+	}
+	if hovered < 0 && pressed < 0 {
 		return
 	}
-	hit := c.choiceCompositor.Hit(x, y)
-	if !hit.Empty() {
-		var idx int
-		if _, err := fmt.Sscanf(hit.ID(), "choice_%d", &idx); err == nil {
-			c.hoveredChoice = idx
+	for row := range area.Dy() {
+		idx := c.scrollOffset + row
+		if idx >= len(lines) {
+			break
+		}
+		ln := lines[idx]
+		if ln.choiceIdx < 0 || ln.text == "" || ln.textarea {
+			continue
+		}
+		y := area.Min.Y + row
+		rect := image.Rect(area.Min.X, y, area.Min.X+contentWidth, y+1)
+		switch ln.choiceIdx {
+		case pressed:
+			common.PaintPress(scr, c.Styles, rect)
+		case hovered:
+			common.PaintHover(scr, c.Styles, rect)
 		}
 	}
 }
@@ -565,16 +579,21 @@ func (c *choiceList) drawContent(scr uv.Screen, area uv.Rectangle, fillInPrefix 
 	}
 
 	// Scrollbar, beside the scroll region.
+	c.scrollbar.area = image.Rectangle{}
+	c.scrollbar.view = image.Rect(area.Min.X, regionArea.Min.Y, area.Max.X, regionArea.Min.Y+max(regionViewport, 0))
 	if overflow && regionViewport > 0 {
-		sb := common.Scrollbar(c.Styles, regionViewport, len(region), regionViewport, c.scrollOffset)
+		sb := c.scrollbar.View(c.Styles, regionViewport, len(region), c.scrollOffset)
 		if sb != "" {
 			x := area.Max.X - 1
-			uv.NewStyledString(sb).Draw(scr, image.Rect(x, regionArea.Min.Y, x+1, regionArea.Min.Y+regionViewport))
+			c.scrollbar.area = image.Rect(x, regionArea.Min.Y, x+1, regionArea.Min.Y+regionViewport)
+			uv.NewStyledString(sb).Draw(scr, c.scrollbar.area)
 		}
 	}
 
 	// Build hit layers for choice rows.
 	c.buildChoiceCompositor(region, regionArea, contentWidth)
+	c.paintPointer(scr, region, regionArea, contentWidth)
+	c.scrollbar.paintGrip(scr, c.Styles)
 
 	return cur
 }
@@ -624,17 +643,14 @@ func (c *choiceList) buildChoiceCompositor(lines []contentLine, area uv.Rectangl
 	}
 }
 
-// clampScroll keeps the cursor item visible using a sliding
-// window: the cursor moves freely within the visible region and
-// only pushes the window when it reaches an edge. Going down pushes
-// the bottom; going up pushes the top until the start (header and
-// HandleWheel scrolls the choice list vertically. Satisfies
-// WheelScrollableEditor so the form can delegate wheel events.
-func (c *choiceList) HandleWheel(deltaX, deltaY float64) {
-	if deltaY == 0 {
-		return
-	}
-	c.scrollOffset += int(deltaY)
+// scrollBar implements [barScroller].
+func (c *choiceList) scrollBar() (*viewBar, int, int) {
+	return &c.scrollbar, c.scrollOffset, len(c.lastLines)
+}
+
+// scrollTo implements [barScroller].
+func (c *choiceList) scrollTo(top int) {
+	c.scrollOffset = top
 	c.wheelActive = true
 	c.clampToBounds(c.lastLines, c.lastViewport)
 }

@@ -36,10 +36,11 @@ type TerminalEntry struct {
 // Terminals lists the running interactive terminals so the user can
 // switch to one or end it.
 type Terminals struct {
-	com   *common.Common
-	help  help.Model
-	list  *list.FilterableList
-	input textinput.Model
+	com     *common.Common
+	help    help.Model
+	list    *list.FilterableList
+	input   textinput.Model
+	pointer pickerPointer
 
 	keyMap struct {
 		Select   key.Binding
@@ -168,8 +169,17 @@ func (d *Terminals) HandleMsg(msg tea.Msg) Action {
 			}
 			return ActionCmd{cmd}
 		}
+	case tea.MouseClickMsg, tea.MouseMotionMsg, tea.MouseReleaseMsg, common.CoalescedWheelMsg:
+		if k, ok := d.pointer.update(d.list, msg); ok {
+			return d.HandleMsg(k)
+		}
 	}
 	return nil
+}
+
+// Hover implements [HoverDialog].
+func (d *Terminals) Hover(x, y int) bool {
+	return d.pointer.hover(d.list, x, y)
 }
 
 // Cursor returns the cursor position relative to the dialog.
@@ -188,16 +198,19 @@ func (d *Terminals) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	if len(d.list.Items()) == 0 {
 		emptyMsg = "No running terminals."
 	}
-	f.addList(d.list, visibleCount == 0, emptyMsg, func(int) {
+	f.addList(d.list, &d.pointer, visibleCount == 0, emptyMsg, func(int) {
 		if d.list.Height() >= visibleCount {
 			d.list.ScrollToTop()
-		} else {
+		} else if !d.pointer.scrolled {
 			d.list.ScrollToSelected()
 		}
 	})
 
 	cur := d.Cursor()
-	DrawCenterCursor(scr, area, f.Render(), cur)
+	view := f.Render()
+	d.pointer.place(f, area, view)
+	DrawCenterCursor(scr, area, view, cur)
+	d.pointer.paint(scr, d.com.Styles, d.list)
 	return cur
 }
 

@@ -180,6 +180,24 @@ func (m *UI) beginFrameUpdate() {
 	m.scrollOnlyUpdate = false
 	m.frameSkipPut = false
 	m.dialogMotionOnly = false
+	m.pointerStill = false
+}
+
+// servedFrame is the frame View served last, by whichever path, which an
+// update that only moved the pointer over nothing that reacts to it serves
+// again: with every motion reported, that is most of them.
+type servedFrame struct {
+	content       string
+	cursor        *tea.Cursor
+	width, height int
+}
+
+// stillFrame returns the frame View served last when this update changed
+// nothing on screen.
+func (m *UI) stillFrame() (servedFrame, bool) {
+	still := m.pointerStill && !m.frameDirty && m.served.width == m.width && m.served.height == m.height
+	m.pointerStill = false
+	return m.served, still
 }
 
 // frameRenderer turns the UI's layered draws into View content. It keeps the

@@ -40,6 +40,7 @@ type PlanHandoffInline struct {
 	editorTextArea  image.Rectangle
 	editorScroll    int             // feedback rows scrolled above editorTextArea
 	buttonsArea     image.Rectangle // visible button rows from the last draw
+	pressed         common.ButtonPress
 	selectionAnchor planHandoffSelectionPoint
 	selectionHead   planHandoffSelectionPoint
 	selectionSet    bool
@@ -67,6 +68,7 @@ type PlanHandoffInline struct {
 
 var (
 	_ InlineEditor          = (*PlanHandoffInline)(nil)
+	_ MouseClickableEditor  = (*PlanHandoffInline)(nil)
 	_ ResizableInlineEditor = (*PlanHandoffInline)(nil)
 )
 
@@ -255,6 +257,7 @@ func (p *PlanHandoffInline) choiceLayout(width int) planHandoffChoiceLayout {
 			Text:           "Start coding",
 			Selected:       selectedChoice == choiceStartCoding,
 			Hovered:        hoveredBtn == choiceStartCoding,
+			Pressed:        p.pressed.Lit() == choiceStartCoding,
 			Inactive:       inactive,
 			Padding:        3,
 			UnderlineIndex: 6,
@@ -263,6 +266,7 @@ func (p *PlanHandoffInline) choiceLayout(width int) planHandoffChoiceLayout {
 			Text:           "Code with YOLO",
 			Selected:       selectedChoice == choiceCodeYOLO,
 			Hovered:        hoveredBtn == choiceCodeYOLO,
+			Pressed:        p.pressed.Lit() == choiceCodeYOLO,
 			Inactive:       inactive,
 			Padding:        3,
 			UnderlineIndex: 10,
@@ -271,6 +275,7 @@ func (p *PlanHandoffInline) choiceLayout(width int) planHandoffChoiceLayout {
 			Text:           "Revise plan",
 			Selected:       selectedChoice == choiceRevisePlan,
 			Hovered:        hoveredBtn == choiceRevisePlan,
+			Pressed:        p.pressed.Lit() == choiceRevisePlan,
 			Inactive:       inactive,
 			Padding:        3,
 			UnderlineIndex: 10,
@@ -295,13 +300,15 @@ func (p *PlanHandoffInline) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	if p.editing {
 		return p.drawEditor(scr, area)
 	}
+	// The layout finds the button under the pointer where the last frame
+	// drew them, so it comes before this frame forgets that.
+	layout := p.choiceLayout(area.Dx())
 	p.compositor = nil
 	p.buttonsArea = image.Rectangle{}
 	if area.Dy() <= 0 || area.Dx() <= 0 {
 		return nil
 	}
 
-	layout := p.choiceLayout(area.Dx())
 	buttons := strings.Split(common.ButtonGroup(p.com.Styles, layout.buttons, layout.spacing), "\n")
 	question := strings.Split(layout.question, "\n")
 
@@ -456,14 +463,28 @@ func (p *PlanHandoffInline) ShortHelp() []key.Binding {
 // SetHover implements MouseClickableEditor.
 func (p *PlanHandoffInline) SetHover(x, y int) { p.hoverX = x; p.hoverY = y }
 
-// HandleMouseClick implements MouseClickableEditor. Clicking "Start coding"
-// stores the confirm cmd via PendingCmd; clicking "Revise plan" opens the
-// feedback editor.
-func (p *PlanHandoffInline) HandleMouseClick(x, y int) (bool, bool) {
+// HandleMouseClick implements MouseClickableEditor: a press on a button
+// acts once [PlanHandoffInline.HandleButtonRelease] releases it.
+func (p *PlanHandoffInline) HandleMouseClick(x, y int) PressResult {
+	if p.editing {
+		return PressMissed
+	}
+	return pressButton(&p.pressed, p.hitButton(x, y))
+}
+
+// PointPress implements MouseClickableEditor.
+func (p *PlanHandoffInline) PointPress(x, y int) bool {
+	return p.pressed.Point(p.hitButton(x, y))
+}
+
+// HandleButtonRelease implements MouseClickableEditor. Releasing "Start
+// coding" stores the confirm cmd via PendingCmd; releasing "Revise plan"
+// opens the feedback editor.
+func (p *PlanHandoffInline) HandleButtonRelease(x, y int) (bool, bool) {
 	if p.editing {
 		return false, false
 	}
-	switch idx := p.hitButton(x, y); idx {
+	switch idx := p.pressed.Release(tea.MouseLeft, p.hitButton(x, y)); idx {
 	case choiceStartCoding, choiceCodeYOLO:
 		p.selectedChoice = idx
 		p.runConfirm()

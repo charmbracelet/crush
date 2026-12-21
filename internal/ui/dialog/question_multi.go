@@ -39,12 +39,7 @@ func NewMultiChoice(sty *styles.Styles, req question.Question) *MultiChoice {
 func (d *MultiChoice) HandleKey(msg tea.KeyPressMsg) (done, handled bool, cmd tea.Cmd) {
 	// Note editor takes priority when active.
 	if d.activeNoteKey != "" && d.noteEditor.Focused() {
-		cmd, handled := d.handleNoteKey(msg, d.keyClose, func() {
-			// Leaving the note editor drops hover mode so arrow keys
-			// move relative to the noted item, not a hovered choice.
-			d.mouseActive = false
-			d.closeNote()
-		})
+		cmd, handled := d.handleNoteKey(msg, d.keyClose, d.closeNote)
 		if handled {
 			return false, true, cmd
 		}
@@ -52,7 +47,6 @@ func (d *MultiChoice) HandleKey(msg tea.KeyPressMsg) (done, handled bool, cmd te
 
 	if !d.fillIn.Focused() && d.activeNoteKey == "" {
 		if idx := d.numberKeyIndex(msg); idx >= 0 {
-			d.mouseActive = false
 			d.cursorIdx = idx
 			d.selected[idx] = !d.selected[idx]
 			if !d.selected[idx] {
@@ -85,8 +79,6 @@ func (d *MultiChoice) HandleKey(msg tea.KeyPressMsg) (done, handled bool, cmd te
 		d.answer(d.respond())
 		return true, true, nil
 	case key.Matches(msg, d.keyToggle):
-		// In hover mode, toggle the item under the mouse.
-		d.adoptHover()
 		if d.isFillIn() {
 			if !d.fillIn.Focused() {
 				d.fillIn.Focus()
@@ -101,7 +93,6 @@ func (d *MultiChoice) HandleKey(msg tea.KeyPressMsg) (done, handled bool, cmd te
 		}
 		return false, true, nil
 	case key.Matches(msg, d.keyNote) && !d.fillIn.Focused():
-		d.adoptHover()
 		return false, true, d.openNote(d.noteKey())
 	}
 	return false, d.handleNavKey(msg), nil
@@ -154,19 +145,16 @@ func (d *MultiChoice) HandlePaste(msg tea.PasteMsg) tea.Cmd {
 	return d.handlePaste(msg)
 }
 
-// HandleMouseClick checks if the click landed on a choice item and
-// toggles it, or focuses the fill-in. Returns done=false since
-// multi-choice requires explicit submission.
-func (d *MultiChoice) HandleMouseClick(x, y int) (bool, bool) {
-	idx, ok := d.clickedItem(x, y)
-	if !ok {
+// HandleButtonRelease toggles the choice a press on it is released over.
+// Returns done=false since multi-choice requires explicit submission.
+func (d *MultiChoice) HandleButtonRelease(x, y int) (bool, bool) {
+	idx := d.releaseItem(x, y)
+	if idx < 0 {
 		return false, false
 	}
-	if idx < len(d.Request.Choices) {
-		d.selected[idx] = !d.selected[idx]
-		if !d.selected[idx] {
-			delete(d.selected, idx)
-		}
+	d.selected[idx] = !d.selected[idx]
+	if !d.selected[idx] {
+		delete(d.selected, idx)
 	}
 	return false, true
 }

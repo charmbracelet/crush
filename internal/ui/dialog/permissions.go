@@ -1,6 +1,9 @@
 package dialog
 
 import (
+	"image"
+	"strings"
+
 	"charm.land/bubbles/v2/help"
 	"charm.land/bubbles/v2/key"
 	"charm.land/bubbles/v2/viewport"
@@ -47,6 +50,14 @@ type Permissions struct {
 	diffXOffset          int   // horizontal scroll offset for diff view
 	unifiedDiffContent   string
 	splitDiffContent     string
+
+	// bar is the content's scrollbar, buttons where each button was last
+	// drawn on the screen, hovered the one under the pointer, counted from
+	// 1; 0 for none, and pressed the one a held press began on.
+	bar     viewBar
+	buttons []image.Rectangle
+	hovered int
+	pressed common.ButtonPress
 
 	help   help.Model
 	keyMap permissionsKeyMap
@@ -308,16 +319,30 @@ func (p *Permissions) HandleMsg(msg tea.Msg) Action {
 			}
 		}
 	case common.CoalescedWheelMsg:
-		if p.hasDiffView() {
-			if msg.DeltaX < 0 {
-				p.scrollLeft()
-			} else if msg.DeltaX > 0 {
-				p.scrollRight()
-			} else {
-				p.viewport, _ = p.viewport.Update(tea.MouseWheelMsg(msg.Mouse))
+		// The wheel scrolls the request as far as it turned, both ways
+		// at once, while the pointer is over it. Only a diff is wider
+		// than the dialog.
+		if !p.bar.wheelOver(msg.Mouse.X, msg.Mouse.Y) {
+			break
+		}
+		p.viewport.SetYOffset(p.viewport.YOffset() + int(msg.DeltaY))
+		if steps := int(msg.DeltaX); steps != 0 && p.hasDiffView() {
+			p.diffXOffset = max(0, p.diffXOffset+steps*horizontalScrollStep)
+			p.viewportDirty = true
+		}
+	case tea.MouseClickMsg, tea.MouseMotionMsg, tea.MouseReleaseMsg:
+		// A click on a button chooses it, as its key does, once it is
+		// released over the button it was pressed on.
+		if top, ok := p.bar.update(msg, p.viewport.YOffset(), p.viewport.TotalLineCount()); ok {
+			p.viewport.SetYOffset(top)
+		} else if click, ok := msg.(tea.MouseClickMsg); ok && click.Button == tea.MouseLeft {
+			p.pressed.Press(p.buttonAt(click.X, click.Y))
+		} else if motion, ok := msg.(tea.MouseMotionMsg); ok {
+			p.pressed.Point(p.buttonAt(motion.X, motion.Y))
+		} else if release, ok := msg.(tea.MouseReleaseMsg); ok {
+			if i := p.pressed.Release(release.Button, p.buttonAt(release.X, release.Y)); i >= 0 {
+				return p.respond(permissionOptions[i].action)
 			}
-		} else {
-			p.viewport, _ = p.viewport.Update(tea.MouseWheelMsg(msg.Mouse))
 		}
 	default:
 		// Pass unhandled keys to viewport for non-diff content scrolling.
@@ -328,6 +353,24 @@ func (p *Permissions) HandleMsg(msg tea.Msg) Action {
 	}
 
 	return nil
+}
+
+// Hover implements [HoverDialog].
+func (p *Permissions) Hover(x, y int) bool {
+	hovered := p.buttonAt(x, y) + 1
+	changed := hovered != p.hovered
+	p.hovered = hovered
+	return p.bar.hover(x, y) || changed
+}
+
+// buttonAt returns the index of the button at x, y, or -1.
+func (p *Permissions) buttonAt(x, y int) int {
+	for i, r := range p.buttons {
+		if image.Pt(x, y).In(r) {
+			return i
+		}
+	}
+	return -1
 }
 
 func (p *Permissions) selectCurrentOption() tea.Msg {
@@ -405,9 +448,10 @@ func (p *Permissions) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	}
 	// The compact row replaces stacked buttons in a short window, when it
 	// fits the content width.
-	var compact string
-	if row := p.renderButtonGroup(" ", 1); lipgloss.Width(row) <= contentWidth {
-		compact = lipgloss.NewStyle().Width(contentWidth).Align(lipgloss.Center).Render(row)
+	var compact buttonBlock
+	compactViews := p.buttonViews(1)
+	if row := strings.Join(compactViews, " "); lipgloss.Width(row) <= contentWidth {
+		compact = layoutButtons(compactViews, " ", contentWidth, lipgloss.Center)
 	}
 	// Simple content asks for its full height; diffs only for the minimum,
 	// since they fill whatever is left anyway.
@@ -416,7 +460,7 @@ func (p *Permissions) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		wantContent = minContent
 	}
 	chrome := fitChrome(maxHeight-dialogStyle.GetVerticalFrameSize(), wantContent, minContent,
-		permChrome{header: header, buttons: buttons, help: helpView, gapAbove: true, gapBelow: true, helpGap: true}, compact)
+		permChrome{header: header, buttons: buttons.view, help: helpView, gapAbove: true, gapBelow: true, helpGap: true}, compact.view)
 	fixedHeight := chrome.height() + dialogStyle.GetVerticalFrameSize()
 	availableHeight := p.contentViewportHeight(maxHeight, fixedHeight, contentHeight)
 
@@ -447,11 +491,42 @@ func (p *Permissions) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	}
 	content = p.viewport.View()
 	if needsScrollbar {
-		content = joinScrollbar(t, content, availableHeight, p.viewport.TotalLineCount(), availableHeight, p.viewport.YOffset())
+		content = joinScrollbar(t, &p.bar.ScrollBar, content, availableHeight, p.viewport.TotalLineCount(), p.viewport.YOffset())
 	}
 
 	innerContent := lipgloss.JoinVertical(lipgloss.Left, chrome.parts(content)...)
-	DrawCenterCursor(scr, area, dialogStyle.Render(innerContent), nil)
+	view := dialogStyle.Render(innerContent)
+	DrawCenterCursor(scr, area, view, nil)
+
+	// Record where the scrollbar and the buttons were drawn. The style's
+	// width is the view's, so only its height needs measuring.
+	h := strings.Count(view, "\n") + 1
+	box := common.CenterRect(area, min(width, area.Dx()), min(h, area.Dy()))
+	x := box.Min.X + dialogStyle.GetMarginLeft() + dialogStyle.GetBorderLeftSize() + dialogStyle.GetPaddingLeft()
+	y := box.Min.Y + dialogStyle.GetMarginTop() + dialogStyle.GetBorderTopSize() + dialogStyle.GetPaddingTop() +
+		lipgloss.Height(chrome.header)
+	p.bar.area, p.bar.view = image.Rectangle{}, image.Rectangle{}
+	if content != "" {
+		if chrome.gapAbove {
+			y++
+		}
+		p.bar.view = image.Rect(x, y, x+viewportWidth, y+availableHeight).Intersect(box)
+		if needsScrollbar && p.viewport.TotalLineCount() > availableHeight {
+			p.bar.area = image.Rect(x+viewportWidth, y, x+viewportWidth+1, y+availableHeight).Intersect(box)
+			p.bar.paintGrip(scr, t)
+		}
+		y += lipgloss.Height(content)
+		if chrome.gapBelow {
+			y++
+		}
+	}
+	p.buttons = buttons.spots
+	if chrome.buttons != buttons.view {
+		p.buttons = compact.spots
+	}
+	for i, r := range p.buttons {
+		p.buttons[i] = r.Add(image.Pt(x, y)).Intersect(box)
+	}
 	return nil
 }
 

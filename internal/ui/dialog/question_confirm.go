@@ -42,10 +42,13 @@ type ConfirmComponent struct {
 	scrollOffset int
 	scrolled     bool // the user moved the summary scroll
 	scrollable   bool // last draw overflowed its area
+	scrollbar    viewBar
+	regionRows   int // rows of the summary in the last draw
 	compositor   *lipgloss.Compositor
 	buttonArea   image.Rectangle
 	hoverX       int
 	hoverY       int
+	pressed      common.ButtonPress
 
 	// OnConfirm is called when the user confirms.
 	OnConfirm func()
@@ -121,6 +124,17 @@ func (c *ConfirmComponent) HandleKey(msg tea.KeyPressMsg) (done, handled bool, c
 func (c *ConfirmComponent) scrollBy(delta int) {
 	c.scrolled = true
 	c.scrollOffset = max(0, c.scrollOffset+delta)
+}
+
+// scrollBar implements [barScroller].
+func (c *ConfirmComponent) scrollBar() (*viewBar, int, int) {
+	return &c.scrollbar, c.scrollOffset, c.regionRows
+}
+
+// scrollTo implements [barScroller].
+func (c *ConfirmComponent) scrollTo(top int) {
+	c.scrolled = true
+	c.scrollOffset = top
 }
 
 // Response returns an empty response. The confirm tab doesn't
@@ -221,6 +235,7 @@ func (c *ConfirmComponent) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	c.lastWidth = area.Dx()
 	c.compositor = nil
 	c.buttonArea = image.Rectangle{}
+	c.scrollbar.area, c.scrollbar.view = image.Rectangle{}, image.Rectangle{}
 	viewport := area.Dy()
 	if viewport <= 0 || area.Dx() <= 0 {
 		c.scrollable = false
@@ -266,6 +281,7 @@ func (c *ConfirmComponent) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		c.scrollOffset = bulletsTop
 	}
 	c.scrollOffset = min(max(0, c.scrollOffset), max(0, len(region)-fit.region))
+	c.regionRows = len(region)
 
 	y := area.Min.Y
 	drawRow := func(text string, width int) {
@@ -281,14 +297,17 @@ func (c *ConfirmComponent) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		y++
 	}
 	regionTop := y
+	c.scrollbar.view = image.Rect(area.Min.X, regionTop, area.Max.X, regionTop+fit.region)
 	for row := range fit.region {
 		drawRow(region[c.scrollOffset+row], area.Dx())
 	}
 	if regionScrolls && fit.region > 0 {
-		sb := common.Scrollbar(c.Styles, fit.region, len(region), fit.region, c.scrollOffset)
+		sb := c.scrollbar.View(c.Styles, fit.region, len(region), c.scrollOffset)
 		if sb != "" {
 			x := area.Max.X - 1
-			uv.NewStyledString(sb).Draw(scr, image.Rect(x, regionTop, x+1, regionTop+fit.region))
+			c.scrollbar.area = image.Rect(x, regionTop, x+1, regionTop+fit.region)
+			uv.NewStyledString(sb).Draw(scr, c.scrollbar.area)
+			c.scrollbar.paintGrip(scr, c.Styles)
 		}
 	}
 	if fit.footerSpace {
@@ -311,6 +330,8 @@ func (c *ConfirmComponent) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		hoveredBtn := common.HitButtonIndex(c.compositor, c.hoverX, c.hoverY)
 		confirmButtonOpts[0].Hovered = hoveredBtn == 0
 		confirmButtonOpts[1].Hovered = hoveredBtn == 1
+		confirmButtonOpts[0].Pressed = c.pressed.Lit() == 0
+		confirmButtonOpts[1].Pressed = c.pressed.Lit() == 1
 		drawRow(common.ButtonGroup(c.Styles, confirmButtonOpts, " "), area.Dx())
 	}
 
@@ -329,14 +350,23 @@ func (c *ConfirmComponent) Editing() bool { return false }
 // SetHover updates the hover position for button highlighting.
 func (c *ConfirmComponent) SetHover(x, y int) { c.hoverX = x; c.hoverY = y }
 
-// HandleMouseClick checks if the click landed on a button and
-// triggers the corresponding action. Returns done=true for Yup!,
-// done=false for Not yet (goes back to editing).
-func (c *ConfirmComponent) HandleMouseClick(x, y int) (bool, bool) {
-	if !image.Pt(x, y).In(c.buttonArea) {
-		return false, false
-	}
-	switch common.HitButtonIndex(c.compositor, x, y) {
+// HandleMouseClick takes a press on a button, which acts once it is
+// released there.
+func (c *ConfirmComponent) HandleMouseClick(x, y int) PressResult {
+	return pressButton(&c.pressed, c.buttonAt(x, y))
+}
+
+// PointPress follows the pointer moving to x, y while a press is held,
+// and reports whether that changes the button drawn pressed.
+func (c *ConfirmComponent) PointPress(x, y int) bool {
+	return c.pressed.Point(c.buttonAt(x, y))
+}
+
+// HandleButtonRelease acts on the button a press on it is released over.
+// Returns done=true for Yup!, done=false for Not yet (goes back to
+// editing).
+func (c *ConfirmComponent) HandleButtonRelease(x, y int) (bool, bool) {
+	switch c.pressed.Release(tea.MouseLeft, c.buttonAt(x, y)) {
 	case 0: // Yup!
 		c.confirmYes = true
 		if c.OnConfirm != nil {
@@ -351,6 +381,14 @@ func (c *ConfirmComponent) HandleMouseClick(x, y int) (bool, bool) {
 		return false, true
 	}
 	return false, false
+}
+
+// buttonAt returns the index of the button drawn at x, y, or -1.
+func (c *ConfirmComponent) buttonAt(x, y int) int {
+	if !image.Pt(x, y).In(c.buttonArea) {
+		return -1
+	}
+	return common.HitButtonIndex(c.compositor, x, y)
 }
 
 // UpdateAnswers replaces the answer slice. Called by QuestionForm

@@ -42,7 +42,10 @@ type AWSSSO struct {
 	errMsg string
 }
 
-var _ Dialog = (*AWSSSO)(nil)
+var (
+	_ Dialog      = (*AWSSSO)(nil)
+	_ HoverDialog = (*AWSSSO)(nil)
+)
 
 // NewAWSSSO creates a new AWS SSO authentication dialog for the given refresh
 // command. The dialog starts in the waiting state; SetURL and Finish drive it
@@ -95,10 +98,21 @@ func (m *AWSSSO) ID() string {
 
 // HandleMsg handles messages and state transitions.
 func (m *AWSSSO) HandleMsg(msg tea.Msg) Action {
+	if press, handled := m.buttons.handle(msg); handled {
+		if press == nil {
+			return nil
+		}
+		msg = *press
+	}
 	switch msg := msg.(type) {
 	case spinner.TickMsg:
 		if m.state == awsSSOStateWaiting {
 			return m.tickSpinner(msg)
+		}
+
+	case tea.MouseClickMsg, tea.MouseMotionMsg, tea.MouseReleaseMsg:
+		if m.link.clicked(msg) {
+			return ActionCmd{m.openURLCmd()}
 		}
 
 	case tea.KeyPressMsg:
@@ -128,9 +142,19 @@ func (m *AWSSSO) HandleMsg(msg tea.Msg) Action {
 func (m *AWSSSO) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	t := m.com.Styles
 	width, innerWidth := authWidths(t, area, authDialogMaxWidth)
-	help := renderDialogHelp(t, &m.help, m, innerWidth)
-	view, _ := authFrame(t, width, area.Dy(), "AWS SSO Authentication", m.body(innerWidth), help, false)
-	DrawCenter(scr, area, view)
+	buttons := []dialogButton{{"Cancel", tea.KeyEscape}}
+	if m.state == awsSSOStateSuccess {
+		buttons = []dialogButton{{"Continue", tea.KeyEnter}}
+	} else if m.state == awsSSOStateWaiting && m.url != "" {
+		buttons = append([]dialogButton{{"Open browser", tea.KeyEnter}}, buttons...)
+	}
+	const title = "AWS SSO Authentication"
+	parts := m.body(innerWidth)
+	help := m.buttons.footer(t, innerWidth, area.Dy(), authWholeHeight(t, width, title, parts, false), &m.help, m, buttons...)
+	view, _ := authFrame(t, width, area.Dy(), title, parts, help, false)
+	box := authDraw(scr, area, view, nil, false)
+	m.link.draw(scr, t, box, m.state == awsSSOStateWaiting && m.url != "")
+	m.buttons.place(t, box, view, false)
 	return nil
 }
 

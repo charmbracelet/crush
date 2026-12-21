@@ -160,3 +160,89 @@ func TestFilter_NonMouseMessagesPassThrough(t *testing.T) {
 	result := f.Filter(nil, msg)
 	require.Equal(t, msg, result, "non-mouse messages should pass through unchanged")
 }
+
+// flushed waits for the flush the filter sends back to itself.
+func flushed(t *testing.T, flushes <-chan tea.Msg) tea.Msg {
+	t.Helper()
+	select {
+	case msg := <-flushes:
+		return msg
+	case <-time.After(5 * time.Second):
+		t.Fatal("the filter never flushed what it held back")
+		return nil
+	}
+}
+
+func TestFilter_DeliversTrailingMotion(t *testing.T) {
+	t.Parallel()
+	f, now := newTestFilter(t)
+	flushes := make(chan tea.Msg, 4)
+	f.SetSend(func(msg tea.Msg) { flushes <- msg })
+
+	first := tea.MouseMotionMsg(tea.Mouse{X: 1, Y: 1})
+	require.Equal(t, first, f.Filter(nil, first))
+	*now = now.Add(5 * time.Millisecond)
+	require.Nil(t, f.Filter(nil, tea.MouseMotionMsg(tea.Mouse{X: 2, Y: 1})))
+	last := tea.MouseMotionMsg(tea.Mouse{X: 3, Y: 1})
+	require.Nil(t, f.Filter(nil, last))
+
+	flush := flushed(t, flushes)
+	*now = now.Add(inputFilterInterval)
+	require.Equal(t, last, f.Filter(nil, flush), "the pointer's last position arrives")
+	require.Nil(t, f.Filter(nil, flush), "a held-back sample arrives once")
+	require.Empty(t, flushes, "one flush is sent for a run of held-back samples")
+}
+
+func TestFilter_PressAndReleaseBringHeldMotion(t *testing.T) {
+	t.Parallel()
+	at := tea.Mouse{X: 3, Y: 1, Button: tea.MouseLeft}
+	for _, button := range []tea.Msg{tea.MouseClickMsg(at), tea.MouseReleaseMsg(at)} {
+		f, now := newTestFilter(t)
+		flushes := make(chan tea.Msg, 4)
+		f.SetSend(func(msg tea.Msg) { flushes <- msg })
+
+		require.NotNil(t, f.Filter(nil, tea.MouseMotionMsg(tea.Mouse{X: 1, Y: 1, Button: tea.MouseLeft})))
+		*now = now.Add(5 * time.Millisecond)
+		held := tea.MouseMotionMsg(at)
+		require.Nil(t, f.Filter(nil, held))
+
+		require.Equal(t, heldMotionMsg{motion: held, then: button}, f.Filter(nil, button),
+			"the held motion comes along, ahead of the %T", button)
+		*now = now.Add(inputFilterInterval)
+		require.Nil(t, f.Filter(nil, flushed(t, flushes)), "nothing arrives after the %T", button)
+		require.Equal(t, button, f.Filter(nil, button), "with nothing held, the %T passes alone", button)
+	}
+}
+
+func TestFilter_FlushYieldsToNewerMotion(t *testing.T) {
+	t.Parallel()
+	f, now := newTestFilter(t)
+	flushes := make(chan tea.Msg, 4)
+	f.SetSend(func(msg tea.Msg) { flushes <- msg })
+
+	require.NotNil(t, f.Filter(nil, tea.MouseMotionMsg(tea.Mouse{X: 1})))
+	*now = now.Add(5 * time.Millisecond)
+	require.Nil(t, f.Filter(nil, tea.MouseMotionMsg(tea.Mouse{X: 2})))
+	*now = now.Add(inputFilterInterval)
+	require.NotNil(t, f.Filter(nil, tea.MouseMotionMsg(tea.Mouse{X: 3})))
+	require.Nil(t, f.Filter(nil, flushed(t, flushes)), "a newer sample went through after the held one")
+}
+
+func TestFilter_DeliversTrailingWheel(t *testing.T) {
+	t.Parallel()
+	f, now := newTestFilter(t)
+	flushes := make(chan tea.Msg, 4)
+	f.SetSend(func(msg tea.Msg) { flushes <- msg })
+
+	require.NotNil(t, f.Filter(nil, wheelDown()))
+	*now = now.Add(5 * time.Millisecond)
+	require.Nil(t, f.Filter(nil, wheelDown()))
+	require.Nil(t, f.Filter(nil, wheelDown()))
+
+	flush := flushed(t, flushes)
+	*now = now.Add(inputFilterInterval)
+	msg, ok := f.Filter(nil, flush).(common.CoalescedWheelMsg)
+	require.True(t, ok, "the held-back turns arrive without another turn of the wheel")
+	require.Equal(t, float64(2), msg.DeltaY)
+	require.Nil(t, f.Filter(nil, flush), "the turns arrive once")
+}

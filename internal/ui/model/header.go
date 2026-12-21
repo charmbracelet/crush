@@ -2,6 +2,7 @@ package model
 
 import (
 	"fmt"
+	"image"
 	"strings"
 	"time"
 
@@ -33,6 +34,10 @@ type header struct {
 	com     *common.Common
 	width   int
 	compact bool
+
+	// hintArea is where the last drawHeader put the keystroke hint that
+	// opens and closes the details panel, or empty when it drew none.
+	hintArea image.Rectangle
 }
 
 // newHeader creates a new header model.
@@ -86,6 +91,7 @@ func (h *header) drawHeader(
 	contextWindow int64,
 ) {
 	t := h.com.Styles
+	h.hintArea = image.Rectangle{}
 	if width != h.width || compact != h.compact {
 		h.logo = renderLogo(h.com.Styles, compact, h.com.IsHyper(), width)
 	}
@@ -106,7 +112,7 @@ func (h *header) drawHeader(
 	b.WriteString(h.compactLogo)
 
 	availDetailWidth := width - leftPadding - rightPadding - lipgloss.Width(b.String()) - minHeaderDiags - diagToDetailsSpacing
-	details := renderHeaderDetails(
+	details, hintWidth := renderHeaderDetails(
 		h.com,
 		session,
 		lspErrorCount,
@@ -136,14 +142,21 @@ func (h *header) drawHeader(
 	}
 
 	b.WriteString(details)
+	line := b.String()
+	if hintWidth > 0 {
+		// The hint ends the line.
+		end := area.Min.X + leftPadding + lipgloss.Width(line)
+		h.hintArea = image.Rect(end-hintWidth, area.Min.Y, end, area.Min.Y+1).Intersect(area)
+	}
 
 	view := uv.NewStyledString(
-		t.Header.Wrapper.Padding(0, rightPadding, 0, leftPadding).Render(b.String()),
+		t.Header.Wrapper.Padding(0, rightPadding, 0, leftPadding).Render(line),
 	)
 	view.Draw(scr, area)
 }
 
-// renderHeaderDetails renders the details section of the header.
+// renderHeaderDetails renders the details section of the header, and the
+// width of the keystroke hint that ends it, or 0 when it shows none.
 func renderHeaderDetails(
 	com *common.Common,
 	session *session.Session,
@@ -157,7 +170,7 @@ func renderHeaderDetails(
 	runningSubAgents int,
 	backgroundJobs int,
 	contextWindow int64,
-) string {
+) (string, int) {
 	t := com.Styles
 
 	var parts []string
@@ -212,12 +225,16 @@ func renderHeaderDetails(
 
 	const keystroke = "ctrl+d"
 	keystrokeLabel := keyhint.Label(keystroke)
+	var hint string
 	switch {
 	case !detailsToggle:
 	case detailsOpen:
-		parts = append(parts, t.Header.Keystroke.Render(keystrokeLabel)+t.Header.KeystrokeTip.Render(" close"))
+		hint = t.Header.Keystroke.Render(keystrokeLabel) + t.Header.KeystrokeTip.Render(" close")
 	default:
-		parts = append(parts, t.Header.Keystroke.Render(keystrokeLabel)+t.Header.KeystrokeTip.Render(" open "))
+		hint = t.Header.Keystroke.Render(keystrokeLabel) + t.Header.KeystrokeTip.Render(" open ")
+	}
+	if hint != "" {
+		parts = append(parts, hint)
 	}
 
 	dot := t.Header.Separator.Render(" • ")
@@ -241,7 +258,12 @@ func renderHeaderDetails(
 	}
 
 	result := cwd + metadata
-	return ansi.Truncate(result, max(0, availWidth), "…")
+	truncated := ansi.Truncate(result, max(0, availWidth), "…")
+	if truncated != result {
+		// The hint is cut off.
+		return truncated, 0
+	}
+	return result, lipgloss.Width(hint)
 }
 
 // backgroundJobsLabel counts background jobs, as in "1 job" or "3 jobs".

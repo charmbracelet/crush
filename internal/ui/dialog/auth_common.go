@@ -2,6 +2,7 @@ package dialog
 
 import (
 	"image"
+	"math"
 	"slices"
 	"strings"
 
@@ -25,6 +26,15 @@ type authBase struct {
 	com     *common.Common
 	spinner spinner.Model
 	help    help.Model
+	link    authLink
+	buttons dialogActionButtons
+}
+
+// Hover implements [HoverDialog]: the link or the button under the pointer
+// lights up.
+func (b *authBase) Hover(x, y int) bool {
+	link := b.link.hover(x, y)
+	return b.buttons.hover(x, y) || link
 }
 
 // newAuthBase sets up the shared sign-in state with its spinner drawn in
@@ -84,6 +94,15 @@ func authFrame(t *styles.Styles, width, height int, title string, parts []authPa
 	}
 	rc.AddPart(body)
 	return rc.Render(), cur
+}
+
+// authWholeHeight returns how tall authFrame draws a dialog with a given
+// help when nothing has to give way.
+func authWholeHeight(t *styles.Styles, width int, title string, parts []authPart, onboarding bool) func(help string) int {
+	return func(help string) int {
+		view, _ := authFrame(t, width, math.MaxInt32, title, parts, help, onboarding)
+		return lipgloss.Height(view)
+	}
 }
 
 // authPartKind says how a sign-in body part gives way on a short screen.
@@ -279,14 +298,99 @@ func offsetByFrame(style lipgloss.Style, cur *tea.Cursor) *tea.Cursor {
 }
 
 // authDraw places a rendered sign-in dialog: bottom left during
-// onboarding, centered otherwise. cur, relative to the view, is moved
-// with it.
-func authDraw(scr uv.Screen, area uv.Rectangle, view string, cur *tea.Cursor, onboarding bool) {
+// onboarding, centered otherwise, and returns where. cur, relative to the
+// view, is moved with it.
+func authDraw(scr uv.Screen, area uv.Rectangle, view string, cur *tea.Cursor, onboarding bool) uv.Rectangle {
 	if onboarding {
-		DrawOnboardingCursor(scr, area, view, cur)
+		return DrawOnboardingCursor(scr, area, view, cur)
+	}
+	return DrawCenterCursor(scr, area, view, cur)
+}
+
+// authLink is the link a sign-in dialog shows for its browser step. The
+// terminal cannot open it on a click while the UI reports the mouse, so
+// the dialog does: it finds the link where it was drawn and lights it
+// under the pointer.
+type authLink struct {
+	spans   []image.Rectangle // the linked cells, a run per row
+	x, y    int               // where the pointer last was
+	pressed common.ButtonPress
+}
+
+// draw finds the linked cells in box on scr and lights them as the pointer
+// lights anything while it is on them, or while a press held on them is
+// still there. A link that would do nothing is left alone: live is false.
+func (l *authLink) draw(scr uv.Screen, t *styles.Styles, box image.Rectangle, live bool) {
+	l.spans = l.spans[:0]
+	if !live {
 		return
 	}
-	DrawCenterCursor(scr, area, view, cur)
+	for y := box.Min.Y; y < box.Max.Y; y++ {
+		for x := box.Min.X; x < box.Max.X; x++ {
+			if c := scr.CellAt(x, y); c == nil || c.Link.URL == "" {
+				continue
+			}
+			if n := len(l.spans); n > 0 && l.spans[n-1].Max == image.Pt(x, y+1) {
+				l.spans[n-1].Max.X++
+			} else {
+				l.spans = append(l.spans, image.Rect(x, y, x+1, y+1))
+			}
+		}
+	}
+	hovered, pressed := l.on(l.x, l.y), l.pressed.Lit() == 0
+	for _, r := range l.spans {
+		switch {
+		case pressed:
+			common.PaintPress(scr, t, r)
+		case hovered:
+			common.PaintHover(scr, t, r)
+		}
+	}
+}
+
+// on reports whether x, y is on the link.
+func (l *authLink) on(x, y int) bool {
+	p := image.Pt(x, y)
+	for _, r := range l.spans {
+		if p.In(r) {
+			return true
+		}
+	}
+	return false
+}
+
+// hover follows the pointer to x, y and reports whether that lights the
+// link or puts it out.
+func (l *authLink) hover(x, y int) bool {
+	was := l.on(l.x, l.y)
+	l.x, l.y = x, y
+	return l.on(x, y) != was
+}
+
+// clicked follows a press, held motion or release of the pointer, and
+// reports whether msg opens the link: a release on it that ends a left
+// press on it.
+func (l *authLink) clicked(msg tea.Msg) bool {
+	switch msg := msg.(type) {
+	case tea.MouseClickMsg:
+		if msg.Button == tea.MouseLeft {
+			l.pressed.Press(l.button(msg.X, msg.Y))
+		}
+	case tea.MouseMotionMsg:
+		l.pressed.Point(l.button(msg.X, msg.Y))
+	case tea.MouseReleaseMsg:
+		return l.pressed.Release(msg.Button, l.button(msg.X, msg.Y)) >= 0
+	}
+	return false
+}
+
+// button returns 0 when x, y is on the link, which is the only button, or
+// -1.
+func (l *authLink) button(x, y int) int {
+	if l.on(x, y) {
+		return 0
+	}
+	return -1
 }
 
 // authEscKey is esc in a sign-in dialog: it cancels while a sign-in is

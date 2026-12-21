@@ -2,7 +2,7 @@ package dialog
 
 import (
 	"os"
-	"strings"
+	"slices"
 
 	"charm.land/bubbles/v2/help"
 	"charm.land/bubbles/v2/key"
@@ -74,9 +74,14 @@ type Commands struct {
 	spinner spinner.Model
 	loading bool
 
-	help  help.Model
-	input textinput.Model
-	list  *list.FilterableList
+	help    help.Model
+	input   textinput.Model
+	list    *list.FilterableList
+	pointer pickerPointer
+	// radios pick the command type, radioTypes the type of each as last
+	// drawn.
+	radios     titleRadios
+	radioTypes []CommandType
 
 	windowWidth int
 
@@ -230,8 +235,25 @@ func (c *Commands) HandleMsg(msg tea.Msg) Action {
 			}
 			return ActionCmd{cmd}
 		}
+	case tea.MouseClickMsg, tea.MouseMotionMsg, tea.MouseReleaseMsg, common.CoalescedWheelMsg:
+		if i := c.radios.clicked(msg); i >= 0 {
+			// Picking the type already shown would only clear the filter.
+			if c.radioTypes[i] != c.selected {
+				c.setCommandItems(c.radioTypes[i])
+			}
+			return nil
+		}
+		if k, ok := c.pointer.update(c.list, msg); ok {
+			return c.HandleMsg(k)
+		}
 	}
 	return nil
+}
+
+// Hover implements [HoverDialog].
+func (c *Commands) Hover(x, y int) bool {
+	radio := c.radios.hover(x, y, slices.Index(c.radioTypes, c.selected))
+	return c.pointer.hover(c.list, x, y) || radio
 }
 
 func checkDockerMCPAvailabilityCmd() tea.Cmd {
@@ -253,31 +275,28 @@ func (c *Commands) Cursor() *tea.Cursor {
 	return InputCursor(c.com.Styles, c.input.Cursor())
 }
 
-// commandsRadioView generates the command type selector radio buttons.
-func commandsRadioView(sty *styles.Styles, selected CommandType, hasUserCmds bool, hasMCPPrompts bool) string {
-	if !hasUserCmds && !hasMCPPrompts {
+// radioView renders the command type radios, or nothing with only system
+// commands to choose from.
+func (c *Commands) radioView(sty *styles.Styles) string {
+	c.radioTypes = append(c.radioTypes[:0], SystemCommands)
+	if len(c.customCommands) > 0 {
+		c.radioTypes = append(c.radioTypes, UserCommands)
+	}
+	if len(c.mcpPrompts) > 0 {
+		c.radioTypes = append(c.radioTypes, MCPPrompts)
+	}
+	if len(c.radioTypes) == 1 {
 		return ""
 	}
-
-	selectedFn := func(t CommandType) string {
-		if t == selected {
-			return sty.Radio.On.Padding(0, 1).Render() + sty.Radio.Label.Render(t.String())
+	views := make([]string, len(c.radioTypes))
+	for i, t := range c.radioTypes {
+		bullet := sty.Radio.Off
+		if t == c.selected {
+			bullet = sty.Radio.On
 		}
-		return sty.Radio.Off.Padding(0, 1).Render() + sty.Radio.Label.Render(t.String())
+		views[i] = bullet.Padding(0, 1).Render() + sty.Radio.Label.Render(t.String())
 	}
-
-	parts := []string{
-		selectedFn(SystemCommands),
-	}
-
-	if hasUserCmds {
-		parts = append(parts, selectedFn(UserCommands))
-	}
-	if hasMCPPrompts {
-		parts = append(parts, selectedFn(MCPPrompts))
-	}
-
-	return strings.Join(parts, " ")
+	return c.radios.render(views, " ")
 }
 
 // Draw implements [Dialog].
@@ -291,18 +310,22 @@ func (c *Commands) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 
 	f := newPickerFrame(t, area, defaultDialogMaxWidth, defaultDialogHeight, &c.input, &c.help, c)
 	f.Title = "Commands"
-	f.TitleInfo = commandsRadioView(t, c.selected, len(c.customCommands) > 0, len(c.mcpPrompts) > 0)
+	f.TitleInfo = c.radioView(t)
 	if c.loading {
 		f.Help = t.Dialog.HelpView.Width(f.innerWidth).Render(c.spinner.View() + " Generating Prompt...")
 	}
 	f.addInput()
-	f.addList(c.list, len(c.list.FilteredItems()) == 0, emptyNoMatches, func(listWidth int) {
+	f.addList(c.list, &c.pointer, len(c.list.FilteredItems()) == 0, emptyNoMatches, func(listWidth int) {
 		applyInfoColumnVisibility(c.list.FilteredItems(), listWidth, commandInfoMaxPercent)
 	})
 	view := f.Render()
+	c.pointer.place(f, area, view)
+	c.radios.place(f.RenderContext, c.pointer.box, true)
 
 	cur := c.Cursor()
 	DrawCenterCursor(scr, area, view, cur)
+	c.pointer.paint(scr, t, c.list)
+	c.radios.paint(scr, t, slices.Index(c.radioTypes, c.selected))
 	return cur
 }
 

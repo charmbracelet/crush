@@ -2,6 +2,7 @@ package model
 
 import (
 	"fmt"
+	"image"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
@@ -30,6 +31,52 @@ const (
 	pillSectionTodos pillSection = iota
 	pillSectionQueue
 )
+
+// pillTarget is what the pointer is on in the pills row: a pill, or the
+// ctrl+t hint beside them.
+type pillTarget int
+
+const (
+	pillNone pillTarget = iota
+	pillTodos
+	pillQueue
+	pillToggle
+	pillTargets
+)
+
+// pillAt returns what of the pills row is at x, y of the screen.
+func (m *UI) pillAt(x, y int) pillTarget {
+	if m.state != uiChat {
+		return pillNone
+	}
+	p := image.Pt(x, y).Sub(m.layout.pills.Min)
+	for target, area := range m.pillAreas {
+		if p.In(area) {
+			return pillTarget(target)
+		}
+	}
+	return pillNone
+}
+
+// clickPill acts on a click on target: the ctrl+t hint opens or closes the
+// list below the pills, and a pill shows its list there, or closes it when
+// it is the one shown.
+func (m *UI) clickPill(target pillTarget) {
+	section := pillSectionTodos
+	if target == pillQueue {
+		section = pillSectionQueue
+	}
+	if target == pillToggle || m.pillsExpanded && m.effectiveFocusedSection() == section {
+		_ = m.togglePillsExpanded()
+		return
+	}
+	m.pillsExpanded = true
+	m.focusedPillSection = section
+	m.updateLayoutAndSize()
+	if m.chat.Follow() {
+		m.chat.ScrollToBottom()
+	}
+}
 
 // hasIncompleteTodos returns true if there are any non-completed todos.
 func hasIncompleteTodos(todos []session.Todo) bool {
@@ -378,6 +425,7 @@ func (m *UI) todoSpinnerVisible() bool {
 // renderPills renders the pills panel and stores it in m.pillsView.
 func (m *UI) renderPills() {
 	m.pillsView = ""
+	m.pillAreas = [pillTargets]image.Rectangle{}
 	if !m.hasSession() {
 		return
 	}
@@ -427,22 +475,34 @@ func (m *UI) renderPills() {
 	if m.pillsExpanded {
 		helpDesc = "close"
 	}
-	helpKey := t.Pills.HelpKey.Render(keyhint.Label("ctrl+t"))
-	helpText := t.Pills.HelpText.Render(helpDesc)
-	helpHint := lipgloss.JoinHorizontal(lipgloss.Center, helpKey, " ", helpText)
+	helpHint := t.Pills.HelpKey.Render(keyhint.Label("ctrl+t")) + " " + t.Pills.HelpText.Render(helpDesc)
 
 	var queue string
 	if hasQueue {
 		queue = queuePill(m.promptQueue.Shown(), t)
 	}
 
+	// The pills sit side by side, the hint centered beside them; their
+	// areas are kept for the pointer.
 	var pills []string
+	x := paddingLeft
+	place := func(target pillTarget, pill string) {
+		pills = append(pills, pill)
+		w := lipgloss.Width(pill)
+		m.pillAreas[target] = image.Rect(x, 0, x+w, pillHeightWithBorder)
+		x += w
+	}
 	if hasIncomplete {
 		todoWidth := contentWidth - lipgloss.Width(queue) - lipgloss.Width(helpHint) - 1
-		pills = append(pills, todoPill(m.session.Todos, inProgressIcon, m.pillsExpanded, t, todoWidth))
+		place(pillTodos, todoPill(m.session.Todos, inProgressIcon, m.pillsExpanded, t, todoWidth))
 	}
 	if hasQueue {
-		pills = append(pills, queue)
+		place(pillQueue, queue)
+	}
+	x++
+	m.pillAreas[pillToggle] = image.Rect(x, 1, x+lipgloss.Width(helpHint), 2)
+	for target := range m.pillAreas {
+		m.pillAreas[target] = m.pillAreas[target].Intersect(image.Rect(0, 0, width, pillHeightWithBorder))
 	}
 
 	var expandedList string

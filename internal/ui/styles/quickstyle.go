@@ -162,6 +162,30 @@ func blendTint(fg, bg color.Color, fraction float64) color.Color {
 // toward the background color.
 const attachmentHighlightBlend = 0.4
 
+// hoverStep is how far the pointer shades what it is over. One amount
+// everywhere keeps hover the same across the UI.
+const hoverStep = 0.08
+
+// HoverColor returns background c as it looks under the pointer: a step
+// darker on a light theme and a step lighter on a dark one, so hover moves
+// toward the text and never washes out to white. A cell without a
+// background shows the theme's own.
+func (s *Styles) HoverColor(c color.Color) color.Color {
+	if c == nil {
+		c = s.Background
+	}
+	if wcagContrast(s.Background, color.Black) > wcagContrast(s.Background, color.White) {
+		return lipgloss.Darken(c, hoverStep)
+	}
+	return lipgloss.Lighten(c, hoverStep)
+}
+
+// PressColor returns background c as it looks while a press is held on it:
+// one hover step past its hover, so a held press stands out from a hover.
+func (s *Styles) PressColor(c color.Color) color.Color {
+	return s.HoverColor(s.HoverColor(c))
+}
+
 // minBadgeInkContrast is the WCAG contrast below which [badgeInk] looks for
 // a more legible ink: the 3:1 floor for bold and large text.
 const minBadgeInkContrast = 3.0
@@ -976,6 +1000,9 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Radio.Off = lipgloss.NewStyle().Foreground(o.fgSubtle).SetString(RadioOff)
 	s.Radio.Label = lipgloss.NewStyle().Foreground(o.fgSubtle)
 
+	// What the pointer is on lights in this color.
+	lit := lipgloss.Blend1D(3, o.secondary, o.fgBase)[1]
+
 	// Tabs for batch question forms. All borders use charple
 	// (primary). Active tab has an open bottom that merges with
 	// the content area; inactive tabs have a closed bottom. First
@@ -1087,7 +1114,6 @@ func quickStyle(o quickStyleOpts) Styles {
 	messageFocussedBorder := lipgloss.Border{
 		Left: "▌",
 	}
-
 	s.Messages.NoContent = lipgloss.NewStyle().Foreground(o.fgBase)
 	s.Messages.UserBlurred = s.Messages.NoContent.PaddingLeft(1).BorderLeft(true).
 		BorderForeground(o.primary).BorderStyle(lipgloss.NormalBorder())
@@ -1229,6 +1255,7 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Dialog.Help.FullSeparator = base.Foreground(o.separator)
 	s.Dialog.NormalItem = base.Padding(0, 1).Foreground(o.fgBase)
 	s.Dialog.SelectedItem = base.Padding(0, 1).Background(o.primary).Foreground(o.onPrimary)
+	s.Dialog.NeutralItem = s.Dialog.NormalItem.Background(o.bgLessVisible)
 	s.Dialog.InputPrompt = base.Margin(1, 1)
 	s.Dialog.PromptMessage = base.Foreground(o.fgSubtle).Padding(0, 1)
 	s.Dialog.PromptKey = base.Foreground(o.fgSubtle).Padding(0, 1)
@@ -1242,6 +1269,8 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Dialog.Spinner = base.Foreground(o.secondary)
 	s.Dialog.ScrollbarThumb = base.Foreground(o.secondary)
 	s.Dialog.ScrollbarTrack = base.Foreground(o.separator)
+	s.Dialog.ScrollbarHover = base.Foreground(lit)
+	s.Dialog.ScrollbarPress = base.Foreground(o.fgBase)
 
 	s.Dialog.ImagePreview = lipgloss.NewStyle().Padding(0, 1).Foreground(o.fgMostSubtle)
 

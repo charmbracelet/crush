@@ -53,7 +53,8 @@ func TestQuitMousePaintsButtonsAtHitRegions(t *testing.T) {
 	}
 }
 
-func TestQuitMouseClickYepSelectsBeforeQuitting(t *testing.T) {
+// A click on Yep! quits once released over it, though Nope is selected.
+func TestQuitMouseClickYepQuits(t *testing.T) {
 	t.Parallel()
 
 	q := newTestQuit()
@@ -61,35 +62,24 @@ func TestQuitMouseClickYepSelectsBeforeQuitting(t *testing.T) {
 	require.True(t, q.selectedNo, "Nope must be selected by default")
 
 	x, y := quitButtonPoint(t, q, 0)
-	click := tea.MouseClickMsg(tea.Mouse{X: x, Y: y, Button: tea.MouseLeft})
-
-	// First click selects Yep! without quitting.
-	require.Nil(t, q.HandleMsg(click))
-	require.False(t, q.selectedNo)
-
-	// Clicking the now-selected button quits.
-	action := q.HandleMsg(click)
-	require.IsType(t, ActionQuit{}, action)
+	nx, ny := quitButtonPoint(t, q, 1)
+	require.Nil(t, q.HandleMsg(tea.MouseClickMsg{X: x, Y: y, Button: tea.MouseLeft}), "a press acts on nothing yet")
+	require.Nil(t, q.HandleMsg(tea.MouseReleaseMsg{X: nx, Y: ny, Button: tea.MouseLeft}),
+		"letting go off the button pressed acts on nothing")
+	require.IsType(t, ActionQuit{}, clickRelease(q, x, y))
 }
 
+// A click on Nope closes the dialog, whichever button is selected.
 func TestQuitMouseClickNope(t *testing.T) {
 	t.Parallel()
 
-	// Nope is selected by default, so a single click closes the dialog.
-	q := newTestQuit()
-	drawQuit(t, q)
-	x, y := quitButtonPoint(t, q, 1)
-	click := tea.MouseClickMsg(tea.Mouse{X: x, Y: y, Button: tea.MouseLeft})
-	require.IsType(t, ActionClose{}, q.HandleMsg(click))
-
-	// When Yep! is selected, clicking Nope selects it first, and a second
-	// click closes the dialog.
-	q = newTestQuit()
-	drawQuit(t, q)
-	q.selectedNo = false
-	require.Nil(t, q.HandleMsg(click))
-	require.True(t, q.selectedNo)
-	require.IsType(t, ActionClose{}, q.HandleMsg(click))
+	for _, selectedNo := range []bool{true, false} {
+		q := newTestQuit()
+		drawQuit(t, q)
+		q.selectedNo = selectedNo
+		x, y := quitButtonPoint(t, q, 1)
+		require.IsType(t, ActionClose{}, clickRelease(q, x, y))
+	}
 }
 
 func TestQuitMouseClickIgnoresNonButtonAndNonLeftClicks(t *testing.T) {
@@ -98,11 +88,13 @@ func TestQuitMouseClickIgnoresNonButtonAndNonLeftClicks(t *testing.T) {
 	q := newTestQuit()
 	drawQuit(t, q)
 
-	require.Nil(t, q.HandleMsg(tea.MouseClickMsg(tea.Mouse{X: 0, Y: 0, Button: tea.MouseLeft})))
+	require.Nil(t, clickRelease(q, 0, 0))
 	require.True(t, q.selectedNo)
 
 	x, y := quitButtonPoint(t, q, 0)
-	require.Nil(t, q.HandleMsg(tea.MouseClickMsg(tea.Mouse{X: x, Y: y, Button: tea.MouseRight})))
+	right := tea.Mouse{X: x, Y: y, Button: tea.MouseRight}
+	require.Nil(t, q.HandleMsg(tea.MouseClickMsg(right)))
+	require.Nil(t, q.HandleMsg(tea.MouseReleaseMsg(right)))
 	require.True(t, q.selectedNo)
 }
 
@@ -194,7 +186,7 @@ func TestQuitMouseHoverHighlightsButton(t *testing.T) {
 	drawQuit(t, q)
 
 	x, y := quitButtonPoint(t, q, 0)
-	require.Nil(t, q.HandleMsg(tea.MouseMotionMsg(tea.Mouse{X: x, Y: y})))
+	require.True(t, q.Hover(x, y))
 	drawQuit(t, q)
 
 	layer := q.compositor.GetLayer("btn_0")
@@ -202,19 +194,25 @@ func TestQuitMouseHoverHighlightsButton(t *testing.T) {
 	require.Equal(t, hovered, layer.GetContent())
 
 	// Moving away clears the highlight.
-	require.Nil(t, q.HandleMsg(tea.MouseMotionMsg(tea.Mouse{X: 0, Y: 0})))
+	require.True(t, q.Hover(0, 0))
 	drawQuit(t, q)
 	layer = q.compositor.GetLayer("btn_0")
 	plain := common.Button(q.com.Styles, common.ButtonOpts{Text: "Yep!", Padding: 3})
 	require.Equal(t, plain, layer.GetContent())
 }
 
-func TestQuitMarksOverlayAsHoverable(t *testing.T) {
+func TestQuitHoverReportsButtonChanges(t *testing.T) {
 	t.Parallel()
 
 	overlay := NewOverlay()
-	require.False(t, overlay.HandlesHover(), "empty overlay must not request hover events")
+	require.False(t, overlay.Hover(0, 0), "nothing lights up without a dialog")
 
-	overlay.OpenDialog(newTestQuit())
-	require.True(t, overlay.HandlesHover(), "quit dialog needs all-motion mouse reporting")
+	q := newTestQuit()
+	overlay.OpenDialog(q)
+	drawQuit(t, q)
+	x, y := quitButtonPoint(t, q, 0)
+	require.True(t, overlay.Hover(x, y), "the pointer onto a button lights it")
+	require.False(t, overlay.Hover(x+1, y), "moving along the button changes nothing")
+	require.True(t, overlay.Hover(0, 0), "moving off the button puts it out")
+	require.False(t, overlay.Hover(1, 0), "moving over nothing changes nothing")
 }

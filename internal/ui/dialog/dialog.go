@@ -64,7 +64,9 @@ type Action any
 // something.
 func Activates(action Action) bool {
 	switch action.(type) {
-	case nil:
+	case nil, ActionHighlight:
+		// A click that acts on nothing leaves a quick next click on the
+		// same cell to the dialog.
 		return false
 	}
 	return true
@@ -88,10 +90,11 @@ type LoadingDialog interface {
 	StopLoading()
 }
 
-// HoverDialog is a dialog that reacts to mouse hover. While one is open,
-// the terminal must report all mouse motion events, not just clicks.
+// HoverDialog is a dialog that lights up what is under the pointer.
 type HoverDialog interface {
-	HandlesHover() bool
+	// Hover follows the pointer moving to x, y with no button down, and
+	// reports whether that changed how the dialog is drawn.
+	Hover(x, y int) bool
 }
 
 // Grace period constants for dialogs that open asynchronously and may
@@ -150,15 +153,20 @@ func (d *Overlay) HasDialogs() bool {
 	return len(d.dialogs) > 0
 }
 
-// HandlesHover reports whether any open dialog reacts to mouse hover, in
-// which case the terminal should report all mouse motion events.
-func (d *Overlay) HandlesHover() bool {
-	for _, dialog := range d.dialogs {
-		if hd, ok := dialog.(HoverDialog); ok && hd.HandlesHover() {
-			return true
-		}
+// Hover follows the pointer moving to x, y with no button down over the
+// front dialog, and reports whether that changed how it is drawn.
+func (d *Overlay) Hover(x, y int) bool {
+	if hd, ok := d.DialogLast().(HoverDialog); ok {
+		return hd.Hover(x, y)
 	}
 	return false
+}
+
+// coverFront puts out the hover of the front dialog, which another dialog
+// is about to cover. Only the front dialog follows the pointer, so what it
+// lit would otherwise stay lit beneath.
+func (d *Overlay) coverFront() {
+	d.Hover(-1, -1)
 }
 
 // ContainsDialog checks if a dialog with the specified ID exists.
@@ -173,6 +181,7 @@ func (d *Overlay) ContainsDialog(dialogID string) bool {
 
 // OpenDialog opens a new dialog to the stack.
 func (d *Overlay) OpenDialog(dialog Dialog) {
+	d.coverFront()
 	d.dialogs = append(d.dialogs, dialog)
 	d.grace.stop()
 }
@@ -189,6 +198,7 @@ func (d *Overlay) OpenDialog(dialog Dialog) {
 // dialog type and rapid successive prompts should not eat keystrokes.
 func (d *Overlay) OpenDialogWithGrace(dialog Dialog) {
 	now := d.clock()
+	d.coverFront()
 	d.dialogs = append(d.dialogs, dialog)
 
 	// Skip grace when reopening the same dialog type immediately.
@@ -256,7 +266,8 @@ func (d *Overlay) DialogLast() Dialog {
 // BringToFront brings the dialog with the specified ID to the front.
 func (d *Overlay) BringToFront(dialogID string) {
 	for i, dialog := range d.dialogs {
-		if dialog.ID() == dialogID {
+		if dialog.ID() == dialogID && i < len(d.dialogs)-1 {
+			d.coverFront()
 			// Move the dialog to the end of the slice
 			d.dialogs = append(d.dialogs[:i], d.dialogs[i+1:]...)
 			d.dialogs = append(d.dialogs, dialog)
@@ -271,9 +282,21 @@ func (d *Overlay) Update(msg tea.Msg) tea.Msg {
 		return nil
 	}
 
-	// Absorb keystrokes during the grace period for async dialogs.
-	if _, ok := msg.(tea.KeyPressMsg); ok && d.grace.absorb(d.clock()) {
-		return nil
+	// Keys, pastes and presses leave the pointer where it was, but what it
+	// lit no longer matters: put it out until the pointer moves again. A
+	// held press shows its own look instead.
+	switch msg.(type) {
+	case tea.KeyPressMsg, tea.PasteMsg, tea.MouseClickMsg:
+		d.Hover(-1, -1)
+	}
+
+	// Absorb keystrokes and clicks during the grace period for async
+	// dialogs, so one meant for the view beneath cannot answer them.
+	switch msg.(type) {
+	case tea.KeyPressMsg, tea.MouseClickMsg:
+		if d.grace.absorb(d.clock()) {
+			return nil
+		}
 	}
 
 	idx := len(d.dialogs) - 1 // active dialog is the last one
@@ -304,10 +327,10 @@ func (d *Overlay) StopLoading() {
 	}
 }
 
-// DrawCenterCursor draws the given string view centered in the screen area and
-// adjusts the cursor position accordingly. Content larger than the area is
-// clamped to fit.
-func DrawCenterCursor(scr uv.Screen, area uv.Rectangle, view string, cur *tea.Cursor) {
+// DrawCenterCursor draws the given string view centered in the screen area,
+// adjusts the cursor position accordingly, and returns where it drew.
+// Content larger than the area is clamped to fit.
+func DrawCenterCursor(scr uv.Screen, area uv.Rectangle, view string, cur *tea.Cursor) uv.Rectangle {
 	width, height := lipgloss.Size(view)
 	// Clamp to available area so oversized dialogs don't draw outside bounds.
 	width = min(width, area.Dx())
@@ -318,6 +341,7 @@ func DrawCenterCursor(scr uv.Screen, area uv.Rectangle, view string, cur *tea.Cu
 		cur.Y += center.Min.Y
 	}
 	uv.NewStyledString(view).Draw(scr, center)
+	return center
 }
 
 // DrawCenter draws the given string view centered in the screen area.
@@ -331,8 +355,9 @@ func DrawOnboarding(scr uv.Screen, area uv.Rectangle, view string) {
 }
 
 // DrawOnboardingCursor draws the given string view positioned at the bottom
-// left area of the screen. Content larger than the area is clamped to fit.
-func DrawOnboardingCursor(scr uv.Screen, area uv.Rectangle, view string, cur *tea.Cursor) {
+// left area of the screen, and returns where. Content larger than the area
+// is clamped to fit.
+func DrawOnboardingCursor(scr uv.Screen, area uv.Rectangle, view string, cur *tea.Cursor) uv.Rectangle {
 	width, height := lipgloss.Size(view)
 	// Clamp to available area so oversized dialogs don't draw outside bounds.
 	width = min(width, area.Dx())
@@ -343,6 +368,7 @@ func DrawOnboardingCursor(scr uv.Screen, area uv.Rectangle, view string, cur *te
 		cur.Y += bottomLeft.Min.Y
 	}
 	uv.NewStyledString(view).Draw(scr, bottomLeft)
+	return bottomLeft
 }
 
 // Draw renders the overlay and its dialogs.

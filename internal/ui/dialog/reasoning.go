@@ -25,10 +25,11 @@ const (
 
 // Reasoning represents a dialog for selecting reasoning effort.
 type Reasoning struct {
-	com   *common.Common
-	help  help.Model
-	list  *list.FilterableList
-	input textinput.Model
+	com     *common.Common
+	help    help.Model
+	list    *list.FilterableList
+	input   textinput.Model
+	pointer pickerPointer
 
 	keyMap struct {
 		Select   key.Binding
@@ -144,8 +145,17 @@ func (r *Reasoning) HandleMsg(msg tea.Msg) Action {
 			}
 			return ActionCmd{cmd}
 		}
+	case tea.MouseClickMsg, tea.MouseMotionMsg, tea.MouseReleaseMsg, common.CoalescedWheelMsg:
+		if k, ok := r.pointer.update(r.list, msg); ok {
+			return r.HandleMsg(k)
+		}
 	}
 	return nil
+}
+
+// Hover implements [HoverDialog].
+func (r *Reasoning) Hover(x, y int) bool {
+	return r.pointer.hover(r.list, x, y)
 }
 
 // Cursor returns the cursor position relative to the dialog.
@@ -166,17 +176,19 @@ func (r *Reasoning) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	f.height = max(0, min(max(reasoningDialogMinHeight, min(reasoningDialogMaxHeight, desired)), area.Dy()-border)) + border
 
 	visibleCount := len(r.list.FilteredItems())
-	f.addList(r.list, visibleCount == 0, emptyNoMatches, func(int) {
+	f.addList(r.list, &r.pointer, visibleCount == 0, emptyNoMatches, func(int) {
 		if r.list.Height() >= visibleCount {
 			r.list.ScrollToTop()
-		} else {
+		} else if !r.pointer.scrolled {
 			r.list.ScrollToSelected()
 		}
 	})
 	view := f.Render()
+	r.pointer.place(f, area, view)
 
 	cur := r.Cursor()
 	DrawCenterCursor(scr, area, view, cur)
+	r.pointer.paint(scr, t, r.list)
 	return cur
 }
 

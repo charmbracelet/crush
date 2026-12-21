@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -1658,6 +1659,9 @@ func backgroundJob(t *testing.T, connect func(cwd string) *harness) {
 	t.Helper()
 	cwd := t.TempDir()
 	command := "echo started; sleep 3; echo finished"
+	if runtime.GOOS == "windows" {
+		command = "echo started & ping -n 4 127.0.0.1 > nul & echo finished"
+	}
 	var job string
 	p := script(t, cwd, func(r request) reply {
 		switch len(r.steps()) {

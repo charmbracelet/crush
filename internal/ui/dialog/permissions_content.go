@@ -43,8 +43,6 @@ func (p *Permissions) renderToolContent(width int) string {
 		return p.renderEditContent(width)
 	case tools.WriteToolName:
 		return p.renderWriteContent(width)
-	case tools.MultiEditToolName:
-		return p.renderMultiEditContent(width)
 	case tools.ReplaceSymbolToolName:
 		return p.renderReplaceSymbolContent(width)
 	case tools.DownloadToolName:
@@ -68,7 +66,7 @@ func (p *Permissions) renderBashContent(width int) string {
 		return ""
 	}
 
-	cmd := common.StripBashDisplayPrefix(params.Command, p.com.Workspace.WorkingDir())
+	cmd := common.StripBashDisplayPrefix(params.Command, p.workingDir())
 	command, err := common.SyntaxHighlightLexerName(p.com.Styles, cmd, "bash", p.com.Styles.Dialog.ContentPanelBg)
 	if err != nil {
 		command = cmd
@@ -92,14 +90,6 @@ func (p *Permissions) renderWriteContent(contentWidth int) string {
 	return p.renderDiff(params.FilePath, params.OldContent, params.NewContent, contentWidth)
 }
 
-func (p *Permissions) renderMultiEditContent(contentWidth int) string {
-	params, ok := p.permission.Params.(tools.MultiEditPermissionsParams)
-	if !ok {
-		return ""
-	}
-	return p.renderDiff(params.FilePath, params.OldContent, params.NewContent, contentWidth)
-}
-
 func (p *Permissions) renderReplaceSymbolContent(contentWidth int) string {
 	params, ok := p.permission.Params.(tools.ReplaceSymbolPermissionsParams)
 	if !ok {
@@ -117,9 +107,10 @@ func (p *Permissions) renderDiff(filePath, oldContent, newContent string, conten
 	}
 
 	isSplitMode := p.isSplitMode()
+	wd := p.workingDir()
 	formatter := common.DiffFormatter(p.com.Styles).
-		Before(fsext.PrettyPath(filePath), oldContent).
-		After(fsext.PrettyPath(filePath), newContent).
+		Before(fsext.PrettyPathIn(filePath, wd), oldContent).
+		After(fsext.PrettyPathIn(filePath, wd), newContent).
 		XOffset(p.diffXOffset).
 		Width(contentWidth)
 
@@ -143,7 +134,7 @@ func (p *Permissions) renderDownloadContent(width int) string {
 		return ""
 	}
 
-	content := fmt.Sprintf("URL: %s\nFile: %s", params.URL, fsext.PrettyPath(params.FilePath))
+	content := fmt.Sprintf("URL: %s\nFile: %s", params.URL, fsext.PrettyPathIn(params.FilePath, p.workingDir()))
 	if params.Timeout > 0 {
 		content += fmt.Sprintf("\nTimeout: %ds", params.Timeout)
 	}
@@ -182,7 +173,7 @@ func (p *Permissions) renderViewContent(width int) string {
 		return ""
 	}
 
-	content := fmt.Sprintf("File: %s", fsext.PrettyPath(params.FilePath))
+	content := fmt.Sprintf("File: %s", fsext.PrettyPathIn(params.FilePath, p.workingDir()))
 	if params.Offset > 0 {
 		content += fmt.Sprintf("\nStarting from line: %d", params.Offset+1)
 	}
@@ -199,7 +190,7 @@ func (p *Permissions) renderLSContent(width int) string {
 		return ""
 	}
 
-	content := fmt.Sprintf("Directory: %s", fsext.PrettyPath(params.Path))
+	content := fmt.Sprintf("Directory: %s", fsext.PrettyPathIn(params.Path, p.workingDir()))
 	if len(params.Ignore) > 0 {
 		content += fmt.Sprintf("\nIgnore patterns: %s", strings.Join(params.Ignore, ", "))
 	}

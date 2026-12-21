@@ -15,7 +15,6 @@ import (
 	"sync"
 
 	"github.com/charmbracelet/crush/internal/pubsub"
-	"github.com/google/uuid"
 )
 
 // ErrCancelled is returned by Ask when the user cancels the question.
@@ -76,8 +75,8 @@ type Request struct {
 	ConfirmDescription string     `json:"confirm_description,omitempty"`
 }
 
-// Validate checks that a Request has valid fields. For multiple
-// questions, ConfirmTitle and ConfirmDescription are required.
+// Validate checks that a Request can be shown. Ask normalizes a request
+// first, filling in what is merely missing or loose.
 func (r Request) Validate() error {
 	if len(r.Questions) == 0 {
 		return fmt.Errorf("at least one question is required")
@@ -103,18 +102,12 @@ func (q Question) Validate() error {
 	if len(q.Text) > MaxQuestionLength {
 		return fmt.Errorf("%s: text exceeds %d characters (got %d)", label, MaxQuestionLength, len(q.Text))
 	}
-	if q.Description == "" {
-		return fmt.Errorf("%s: description is required", label)
-	}
-	if len(q.Description) > MaxDescriptionLength {
-		return fmt.Errorf("%s: description exceeds %d characters (got %d)", label, MaxDescriptionLength, len(q.Description))
-	}
 	switch q.Type {
 	case TypeYesNo, TypeFreeText:
 		// No choices needed.
 	case TypeSingleChoice, TypeMultiChoice:
 		if len(q.Choices) < 2 {
-			return fmt.Errorf("%s: %s requires at least 2 choices in the \"choices\" array (got %d). Use \"choices\", not \"options\"", label, q.Type, len(q.Choices))
+			return fmt.Errorf("%s: %s needs 2 to 5 choices in a \"choices\" array, each with a \"label\" (got %d). Send the choices, or use free_text for an open question", label, q.Type, len(q.Choices))
 		}
 		if len(q.Choices) > MaxChoices {
 			return fmt.Errorf("%s: choices exceed maximum of %d (got %d)", label, MaxChoices, len(q.Choices))
@@ -133,9 +126,6 @@ func (q Question) Validate() error {
 			}
 			if len(c.Label) > MaxChoiceLabelLength {
 				return fmt.Errorf("%s: choice %d label exceeds %d characters (got %d)", label, i+1, MaxChoiceLabelLength, len(c.Label))
-			}
-			if len(c.Description) > MaxChoiceDescriptionLength {
-				return fmt.Errorf("%s: choice %d description exceeds %d characters (got %d)", label, i+1, MaxChoiceDescriptionLength, len(c.Description))
 			}
 		}
 	default:
@@ -242,25 +232,7 @@ func (s *questionService) SubscribeNotifications(ctx context.Context) <-chan pub
 
 // Ask publishes a request and blocks until the user answers.
 func (s *questionService) Ask(ctx context.Context, req Request) ([]Answer, error) {
-	if req.ID == "" {
-		req.ID = uuid.New().String()
-	}
-	for i := range req.Questions {
-		if req.Questions[i].ID == "" {
-			req.Questions[i].ID = uuid.New().String()
-		}
-	}
-
-	// Apply defaults for multi-question confirm fields.
-	if len(req.Questions) >= 2 {
-		if req.ConfirmTitle == "" {
-			req.ConfirmTitle = "Ready to go?"
-		}
-		if req.ConfirmDescription == "" {
-			req.ConfirmDescription = "Review your answers above and confirm."
-		}
-	}
-
+	req.normalize()
 	if err := req.Validate(); err != nil {
 		return nil, err
 	}

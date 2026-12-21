@@ -100,7 +100,7 @@ func TestVerbosity_LowFoldsTheWorkButKeepsWhatTheAgentWrites(t *testing.T) {
 	require.Contains(t, out, "Fixed it.")
 	require.NotContains(t, out, "let me look around")
 	require.NotContains(t, out, "that should do it")
-	require.NotContains(t, out, "/a.go")
+	require.NotContains(t, out, "a.go")
 
 	// Every id still resolves to its item, so live updates keep landing.
 	for _, id := range []string{"u1", "a1", "t1", "t2", "a2"} {
@@ -114,7 +114,7 @@ func TestVerbosity_LowFoldsTheWorkButKeepsWhatTheAgentWrites(t *testing.T) {
 	require.Contains(t, out, "let me look around")
 	require.Equal(t, 1, strings.Count(out, "Looking at the file."))
 	require.Contains(t, out, "that should do it")
-	require.Contains(t, out, "/a.go")
+	require.Contains(t, out, "a.go")
 	require.Contains(t, out, "Fixed it.")
 
 	ch.toggleExpanded(sums[0])
@@ -137,7 +137,7 @@ func TestVerbosity_MediumKeepsFileEdits(t *testing.T) {
 	require.Contains(t, out, "Edit")
 	require.Contains(t, out, "Fixed it.")
 	require.NotContains(t, out, "let me look around")
-	require.Equal(t, 1, strings.Count(out, "/a.go"), "only the edit shows its file")
+	require.Equal(t, 1, strings.Count(out, "a.go"), "only the edit shows its file")
 
 	// The thinking of a message whose text stays in view opens in the box.
 	ch.toggleExpanded(sums[0])

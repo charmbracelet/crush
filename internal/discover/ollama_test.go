@@ -17,6 +17,10 @@ func TestOllamaEnricher(t *testing.T) {
 	t.Run("populates context window from /api/show", func(t *testing.T) {
 		t.Parallel()
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api/ps" {
+				json.NewEncoder(w).Encode(ollamaPsResponse{})
+				return
+			}
 			require.Equal(t, "/api/show", r.URL.Path)
 			require.Equal(t, http.MethodPost, r.Method)
 
@@ -205,4 +209,43 @@ func TestExtractContextLength(t *testing.T) {
 			require.Equal(t, tt.expected, extractContextLength(tt.info))
 		})
 	}
+}
+
+// TestOllamaEnricherContextWindow checks how each source of a window combines.
+func TestOllamaEnricherContextWindow(t *testing.T) {
+	t.Parallel()
+	shows := map[string]ollamaShowResponse{
+		"loaded":   {},
+		"big-load": {ServingContextLength: 8192},
+		"fixed":    {ServingContextLength: 8192},
+		"too-big":  {ServingContextLength: 65536},
+		"cloud":    {ServingContextLength: 4096, RemoteHost: "https://ollama.com"},
+		"unloaded": {},
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/api/ps" {
+			json.NewEncoder(w).Encode(ollamaPsResponse{Models: []ollamaRunningModel{
+				{Model: "loaded:latest", ContextLength: 4096},
+				{Model: "big-load", ContextLength: 16384},
+			}})
+			return
+		}
+		var req map[string]string
+		json.NewDecoder(r.Body).Decode(&req)
+		resp := shows[req["model"]]
+		resp.ModelInfo = map[string]any{"qwen2.context_length": float64(32768)}
+		json.NewEncoder(w).Encode(resp)
+	}))
+	defer srv.Close()
+
+	models := []catwalk.Model{{ID: "loaded"}, {ID: "big-load"}, {ID: "fixed"}, {ID: "too-big"}, {ID: "cloud"}, {ID: "unloaded"}}
+	got, err := (&ollamaEnricher{}).EnrichModels(t.Context(), Config{BaseURL: srv.URL + "/v1"}, &mockResolver{}, models)
+	require.NoError(t, err)
+	require.Equal(t, int64(4096), got[0].ContextWindow, "a smaller running window lowers the trained maximum")
+	require.Equal(t, int64(8192), got[1].ContextWindow, "a larger running window never raises it")
+	require.Equal(t, int64(8192), got[2].ContextWindow, "a fixed serving window beats the trained maximum")
+	require.Equal(t, int64(32768), got[3].ContextWindow, "a serving window is capped by the trained maximum")
+	require.Equal(t, int64(32768), got[4].ContextWindow, "a cloud model's serving window is ignored")
+	require.Equal(t, int64(32768), got[5].ContextWindow, "with nothing else, the trained maximum")
 }

@@ -55,6 +55,8 @@ type List struct {
 	// no gap. hiddenGen changes whenever the set does.
 	hidden    map[Item]struct{}
 	hiddenGen uint64
+	// frame reuses the last Render output while the window is unchanged.
+	frame frameMemo
 }
 
 // hiddenEntry is the cache entry every hidden item resolves to. It is
@@ -515,13 +517,7 @@ func (l *List) EndSelectionDrag() {
 
 // ScrollToIndex scrolls the list to the given item index.
 func (l *List) ScrollToIndex(index int) {
-	if index < 0 {
-		index = 0
-	}
-	if index >= len(l.items) {
-		index = len(l.items) - 1
-	}
-	l.offsetIdx = index
+	l.offsetIdx = max(0, min(index, len(l.items)-1))
 	l.offsetLine = 0
 }
 
@@ -648,12 +644,12 @@ func (l *List) Render() string {
 		}
 	}
 
-	return strings.Join(lines, "\n")
+	return l.frame.join(lines)
 }
 
 // renderWindow collects at most budget lines starting at the scroll offset.
 func (l *List) renderWindow(budget int) []string {
-	lines := make([]string, 0, budget)
+	lines := l.frame.buf()
 	l.drawEntry(l.offsetIdx) // May anchor offsetLine, so draw before reading it.
 	currentIdx := l.offsetIdx
 	currentOffset := l.offsetLine
@@ -762,7 +758,7 @@ func (l *List) PrependItems(items ...Item) {
 func (l *List) SetItems(items ...Item) {
 	l.items = items
 	l.selectedIdx = min(l.selectedIdx, len(l.items)-1)
-	l.offsetIdx = min(l.offsetIdx, len(l.items)-1)
+	l.offsetIdx = max(0, min(l.offsetIdx, len(l.items)-1))
 	l.offsetLine = 0
 	l.retainCacheFor(items)
 	l.totalHeightValid = false

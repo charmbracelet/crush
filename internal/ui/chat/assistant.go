@@ -376,20 +376,43 @@ func (a *AssistantMessageItem) Render(width int) string {
 	useCache := !a.isSpinning() && !a.isHighlighted()
 	cappedWidth := cappedMessageWidth(width)
 	key := a.prefixCacheKey(cappedWidth)
-	if useCache {
-		if cached, ok := a.getCachedPrefixedRender(width, key); ok {
-			return cached
+	prefix := a.sty.Messages.AssistantBlurred.Render()
+	oldPrefix := a.sty.Messages.AssistantFocused.Render()
+	if a.focused {
+		prefix, oldPrefix = oldPrefix, prefix
+	}
+	if !useCache {
+		return prefixLines(a.RawRender(width), prefix)
+	}
+	// Every cached path releases the content: a highlighted render refills
+	// it around the cache.
+	defer a.releaseFinishedContent()
+	if cached, ok := a.getCachedPrefixedRender(width, key); ok {
+		return cached
+	}
+	// A focus flip changes nothing but the prefix, and the content section
+	// is dropped once prefixed, so swap the prefix on every line rather
+	// than re-rendering the markdown.
+	if cached, ok := a.getCachedPrefixedRender(width, a.prefixCacheKeyFor(cappedWidth, !a.focused)); ok {
+		if rest, ok := strings.CutPrefix(cached, oldPrefix); ok {
+			out := prefix + strings.ReplaceAll(rest, "\n"+oldPrefix, "\n"+prefix)
+			a.setCachedPrefixedRender(out, width, key)
+			return out
 		}
 	}
-	prefix := a.sty.Messages.AssistantBlurred.Render()
-	if a.focused {
-		prefix = a.sty.Messages.AssistantFocused.Render()
-	}
 	out := prefixLines(a.RawRender(width), prefix)
-	if useCache {
-		a.setCachedPrefixedRender(out, width, key)
-	}
+	a.setCachedPrefixedRender(out, width, key)
 	return out
+}
+
+// releaseFinishedContent drops the content section and the link index's
+// copy of the unprefixed output once the message is finished: the prefixed
+// render already holds the content, which no longer changes.
+func (a *AssistantMessageItem) releaseFinishedContent() {
+	if a.message.IsFinished() {
+		a.contentSec.reset()
+		a.links.source = ""
+	}
 }
 
 // prefixCacheKey builds the F3 prefixed-render cache key. We pack the
@@ -402,6 +425,11 @@ func (a *AssistantMessageItem) Render(width int) string {
 // renderMessageContent (e.g. appending the constant "Canceled"
 // string) — that decision lives outside any section's own hash.
 func (a *AssistantMessageItem) prefixCacheKey(cappedWidth int) uint64 {
+	return a.prefixCacheKeyFor(cappedWidth, a.focused)
+}
+
+// prefixCacheKeyFor is prefixCacheKey as it would be with the given focus.
+func (a *AssistantMessageItem) prefixCacheKeyFor(cappedWidth int, focused bool) uint64 {
 	thinkSrc, thinkExtra := a.thinkingKey()
 	contentSrc, contentExtra := a.contentKey()
 	errSrc, errExtra := a.errorKey()
@@ -423,7 +451,7 @@ func (a *AssistantMessageItem) prefixCacheKey(cappedWidth int) uint64 {
 	writeU64(a.compositionKey())
 	fingerprint := h.Sum64()
 	var focusBit uint64
-	if a.focused {
+	if focused {
 		focusBit = 1
 	}
 	return (fingerprint &^ 1) | focusBit

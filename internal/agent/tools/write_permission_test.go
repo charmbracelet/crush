@@ -25,15 +25,12 @@ func TestDeniedCreateLeavesNoDirectories(t *testing.T) {
 			require.NoError(t, err)
 		},
 		"edit": func(t *testing.T, workingDir, filePath string) {
-			_, err := createNewFile(deniedEditContext(t, workingDir), filePath, "hello", fantasy.ToolCall{ID: "call"})
+			_, err := createFile(deniedEditContext(t, workingDir), filePath, []MultiEditOperation{{NewString: "hello"}}, fantasy.ToolCall{ID: "call"})
 			require.NoError(t, err)
 		},
-		"multiedit": func(t *testing.T, workingDir, filePath string) {
-			params := MultiEditParams{
-				FilePath: filePath,
-				Edits:    []MultiEditOperation{{OldString: "", NewString: "hello"}},
-			}
-			_, err := processMultiEditWithCreation(deniedEditContext(t, workingDir), params, fantasy.ToolCall{ID: "call"})
+		"edit batch": func(t *testing.T, workingDir, filePath string) {
+			edits := []MultiEditOperation{{NewString: "hello"}, {OldString: "hello", NewString: "hi"}}
+			_, err := createFile(deniedEditContext(t, workingDir), filePath, edits, fantasy.ToolCall{ID: "call"})
 			require.NoError(t, err)
 		},
 	}

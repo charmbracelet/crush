@@ -41,6 +41,7 @@ import (
 //	option coreutils turtle
 //	option default-mode plan
 //	option save-plans false
+//	option compact-prompt true
 //	option auto-summarize-threshold 90
 //	option compaction tail-tokens 40000
 //	option experimental client-server true
@@ -258,6 +259,7 @@ var optionSpecs = map[string]optionSpec{
 	"progress":            {jsonKey: "progress", kind: optBool},
 	"pinentry-integrated": {jsonKey: "pinentry_integrated", kind: optBool},
 	"save-plans":          {jsonKey: "save_plans", kind: optBool},
+	"compact-prompt":      {jsonKey: "compact_prompt", kind: optBool},
 	"redact-secrets":      {jsonKey: "redact_secrets", kind: optBool},
 
 	"cache-warming": {jsonKey: "cache_warming", kind: optBool},
@@ -286,6 +288,7 @@ var optionSpecs = map[string]optionSpec{
 	"skill-path":          {jsonKey: "skills_paths", kind: optList},
 	"global-skill-path":   {jsonKey: "global_skills_paths", kind: optList},
 	"disable-skill":       {jsonKey: "disabled_skills", kind: optList},
+	"enable-tool":         {jsonKey: "enabled_tools", kind: optList},
 }
 
 // uiBoolKeys maps boolean "option ui" keys to their options.tui JSON keys.

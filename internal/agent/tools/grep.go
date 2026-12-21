@@ -6,7 +6,6 @@ import (
 	"context"
 	_ "embed"
 	"fmt"
-	"html/template"
 	"io"
 	"net/http"
 	"os"
@@ -15,6 +14,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"text/template"
 	"time"
 
 	"charm.land/fantasy"
@@ -66,10 +66,10 @@ var (
 )
 
 type GrepParams struct {
-	Pattern     string `json:"pattern" description:"The regex pattern to search for in file contents"`
-	Path        string `json:"path,omitempty" description:"The directory to search in. Defaults to the current working directory."`
-	Include     string `json:"include,omitempty" description:"File pattern to include in the search (e.g. \"*.js\", \"*.{ts,tsx}\")"`
-	LiteralText bool   `json:"literal_text,omitempty" description:"If true, the pattern will be treated as literal text with special regex characters escaped. Default is false."`
+	Pattern     string `json:"pattern" description:"Regex"`
+	Path        string `json:"path,omitempty" description:"Defaults to the project directory"`
+	Include     string `json:"include,omitempty" description:"Only files matching this glob, e.g. \"*.{ts,tsx}\""`
+	LiteralText bool   `json:"literal_text,omitempty" description:"Match the pattern literally, not as a regex"`
 }
 
 type grepMatch struct {

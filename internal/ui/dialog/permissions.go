@@ -189,6 +189,15 @@ func WithDiffMode(split bool) PermissionsOption {
 	}
 }
 
+// workingDir returns the session's working directory, or "" when the dialog
+// has no workspace attached.
+func (p *Permissions) workingDir() string {
+	if p.com == nil || p.com.Workspace == nil {
+		return ""
+	}
+	return p.com.Workspace.WorkingDir()
+}
+
 // NewPermissions creates a new permissions dialog.
 func NewPermissions(com *common.Common, perm permission.PermissionRequest, opts ...PermissionsOption) *Permissions {
 	h := help.New()
@@ -339,7 +348,7 @@ func (p *Permissions) respond(action PermissionAction) tea.Msg {
 
 func (p *Permissions) hasDiffView() bool {
 	switch p.permission.ToolName {
-	case tools.EditToolName, tools.WriteToolName, tools.MultiEditToolName, tools.ReplaceSymbolToolName:
+	case tools.EditToolName, tools.WriteToolName, tools.ReplaceSymbolToolName:
 		return true
 	}
 	return false

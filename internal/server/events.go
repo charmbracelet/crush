@@ -311,17 +311,31 @@ func sessionScopedEventID(ev any) (string, bool) {
 // predating session reporting) fail open so their prompts are not
 // stranded. Terminal calls go only to the client named to run them.
 // All other events are delivered unfiltered.
-func (c *controllerV1) deliverToClient(ctx context.Context, workspaceID, clientID string, ev any) bool {
-	// A terminal call runs on exactly one machine: the client it names.
-	if call, ok := ev.(pubsub.Event[terminal.Call]); ok {
-		return call.Payload.ClientID == clientID
+func (c *controllerV1) deliverToClient(ctx context.Context, workspaceID, targetClient string, ev any) bool {
+	if clientID, ok := eventClientID(ev); ok && clientID != targetClient {
+		return false
 	}
-	// So does a call to the client hosting a session's tools.
-	if call, ok := ev.(pubsub.Event[proto.HostCall]); ok {
-		return call.Payload.ClientID == clientID
+	sessionID, _ := sessionScopedEventID(ev)
+	return c.deliverScoped(ctx, workspaceID, targetClient, sessionID)
+}
+
+// eventClientID returns the one client an event is addressed to. A
+// terminal call runs on exactly one machine: the client it names. So does
+// a call to the client hosting a session's tools.
+func eventClientID(ev any) (string, bool) {
+	switch e := ev.(type) {
+	case pubsub.Event[terminal.Call]:
+		return e.Payload.ClientID, true
+	case pubsub.Event[proto.HostCall]:
+		return e.Payload.ClientID, true
 	}
-	sessionID, scoped := sessionScopedEventID(ev)
-	if !scoped {
+	return "", false
+}
+
+// deliverScoped is [controllerV1.deliverToClient] for an event already
+// reduced to the session it is scoped to, or "" for an unscoped event.
+func (c *controllerV1) deliverScoped(ctx context.Context, workspaceID, clientID, sessionID string) bool {
+	if sessionID == "" {
 		return true
 	}
 	current, reported := c.backend.ClientCurrentSession(workspaceID, clientID)

@@ -107,7 +107,12 @@ func ExpandValueInDir(ctx context.Context, value, dir string, env []string) (str
 	cfg := &expand.Config{
 		Env:     expand.ListEnviron(env...),
 		NoUnset: strict,
-		CmdSubst: func(w io.Writer, cs *syntax.CmdSubst) error {
+		CmdSubst: func(w io.Writer, cs *syntax.CmdSubst) (err error) {
+			defer func() {
+				if r := recover(); r != nil {
+					err = panicError("", r)
+				}
+			}()
 			if !cwdResolved {
 				s.cwd, _ = os.Getwd()
 				cwdResolved = true

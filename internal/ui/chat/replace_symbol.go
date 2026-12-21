@@ -39,7 +39,7 @@ func (r *ReplaceSymbolToolRenderContext) RenderTool(sty *styles.Styles, width in
 	var params tools.ReplaceSymbolParams
 	_ = json.Unmarshal([]byte(opts.ToolCall.Input), &params)
 
-	file := fsext.PrettyPath(params.FilePath)
+	file := fsext.PrettyPathIn(params.FilePath, opts.WorkingDir)
 	header := toolHeader(sty, opts.Status, "Replace Symbol", width, opts, params.Symbol, file)
 	if opts.Compact {
 		return header
@@ -55,8 +55,8 @@ func (r *ReplaceSymbolToolRenderContext) RenderTool(sty *styles.Styles, width in
 
 	// Try to render as a diff using metadata.
 	var meta tools.ReplaceSymbolResponseMetadata
-	if err := json.Unmarshal([]byte(opts.Result.Metadata), &meta); err == nil && meta.OldContent != "" || meta.NewContent != "" {
-		diff := toolOutputDiffContent(sty, file, meta.OldContent, meta.NewContent, width, opts.ExpandedContent)
+	if err := json.Unmarshal([]byte(opts.Result.Metadata), &meta); err == nil && (meta.Diff != "" || meta.OldContent != "" || meta.NewContent != "") {
+		diff := toolOutputDiffContent(sty, fileDiff(sty, file, meta.Diff, meta.OldContent, meta.NewContent), width, opts.ExpandedContent)
 
 		// On error, show error above the diff.
 		if opts.Result.IsError {

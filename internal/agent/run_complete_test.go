@@ -360,10 +360,11 @@ func TestQueuedPromptsList_SkipsHidden(t *testing.T) {
 	a.messageQueue.Set(sessionID, []SessionAgentCall{
 		{SessionID: sessionID, Prompt: "visible"},
 		{SessionID: sessionID, Prompt: "continue the plan", HiddenUserMessage: true},
-		{SessionID: sessionID, Prompt: "the request compaction cut short", resumed: true},
+		{SessionID: sessionID, Prompt: "the request compaction cut short", continuation: continuation{kind: continuationResumed}},
+		{SessionID: sessionID, Prompt: "the request a nudge repeats", continuation: continuation{kind: continuationNudged}},
 	})
 
-	require.Equal(t, 3, a.QueuedPrompts(sessionID))
+	require.Equal(t, 4, a.QueuedPrompts(sessionID))
 	require.Equal(t, []string{"visible"}, a.QueuedPromptsList(sessionID))
 }
 
@@ -385,7 +386,7 @@ func TestCancelQueuedPrompt_TakesTheNthOfItsText(t *testing.T) {
 	a.messageQueue.Set(sessionID, []SessionAgentCall{
 		{SessionID: sessionID, Prompt: "again", Report: &message.SubAgentReport{Label: "r"}},
 		{SessionID: sessionID, Prompt: "again", HiddenUserMessage: true},
-		{SessionID: sessionID, Prompt: "again", resumed: true},
+		{SessionID: sessionID, Prompt: "again", continuation: continuation{kind: continuationResumed}},
 		{SessionID: sessionID, Prompt: "again", RunID: "first"},
 		{SessionID: sessionID, Prompt: "between"},
 		{SessionID: sessionID, Prompt: "again", RunID: "second"},

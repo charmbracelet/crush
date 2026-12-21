@@ -101,8 +101,9 @@ func (c *coordinator) agenticFetchTool(_ context.Context, client *http.Client, a
 			}
 			defer os.RemoveAll(tmpDir)
 
+			small := c.smallOnlyModels().Small
 			readers := pageReaders(allowed)
-			fetchTools := c.fetchSubagentTools(tmpDir, client, allowed)
+			fetchTools := c.fetchSubagentTools(tmpDir, client, allowed, small)
 			toolNames := make([]string, 0, len(fetchTools))
 			for _, tool := range fetchTools {
 				toolNames = append(toolNames, tool.Info().Name)
@@ -158,8 +159,6 @@ func (c *coordinator) agenticFetchTool(_ context.Context, client *http.Client, a
 				return fantasy.ToolResponse{}, fmt.Errorf("error creating prompt: %s", err)
 			}
 
-			small := c.smallOnlyModels().Small
-
 			systemPrompt, err := promptTemplate.Build(ctx, small.Model.Provider(), small.Model.Model(), c.cfg)
 			if err != nil {
 				return fantasy.ToolResponse{}, fmt.Errorf("error building system prompt: %s", err)
@@ -169,23 +168,7 @@ func (c *coordinator) agenticFetchTool(_ context.Context, client *http.Client, a
 				return fantasy.ToolResponse{}, errors.New("small model provider not configured")
 			}
 
-			// Subagent tools run without hook interception. The top-level
-			// `agentic_fetch` call itself is already wrapped from the coder's
-			// side; firing hooks again for every inner tool call would run
-			// the user's hooks N times per delegated turn.
-
-			agent := NewSessionAgent(SessionAgentOptions{
-				Models:                 c.smallOnlyModels,
-				SystemPrompt:           systemPrompt,
-				Cfg:                    c.cfg,
-				Prompts:                c.promptTexts,
-				DisableAutoSummarize:   c.cfg.Config().Options.DisableAutoSummarize,
-				AutoSummarizeThreshold: c.cfg.Config().Options.GetAutoSummarizeThreshold(),
-				Sessions:               c.sessions,
-				Messages:               c.messages,
-				Tools:                  fetchTools,
-				titles:                 &c.titles,
-			})
+			agent := c.fetchSubAgent(systemPrompt, fetchTools)
 
 			return c.runSubAgentMaybeBackground(ctx, tools.AgenticFetchToolName, accessRead, subAgentParams{
 				Agent:          agent,
@@ -207,14 +190,39 @@ func onlyAllowedTools(all []fantasy.AgentTool, allowed []string) []fantasy.Agent
 	})
 }
 
+// fetchSubAgent builds the agent that runs one agentic_fetch delegation.
+// It carries the coordinator's MCP manager: a turn reads the server states
+// to filter channel tools and append server instructions, so an agent
+// without one crashes the run.
+//
+// Subagent tools run without hook interception. The top-level
+// `agentic_fetch` call itself is already wrapped from the coder's side;
+// firing hooks again for every inner tool call would run the user's hooks
+// N times per delegated turn.
+func (c *coordinator) fetchSubAgent(systemPrompt string, fetchTools []fantasy.AgentTool) SessionAgent {
+	return NewSessionAgent(SessionAgentOptions{
+		Models:                 c.smallOnlyModels,
+		SystemPrompt:           systemPrompt,
+		Cfg:                    c.cfg,
+		MCP:                    c.mcp,
+		Prompts:                c.promptTexts,
+		DisableAutoSummarize:   c.cfg.Config().Options.DisableAutoSummarize,
+		AutoSummarizeThreshold: c.cfg.Config().Options.GetAutoSummarizeThreshold(),
+		Sessions:               c.sessions,
+		Messages:               c.messages,
+		Tools:                  fetchTools,
+		titles:                 &c.titles,
+	})
+}
+
 // fetchSubagentTools returns the fetch subagent's tools: its own web tools
 // plus whichever read tools the calling agent was allowed. Its web_fetch is
 // told which of those can read a large page it saves.
-func (c *coordinator) fetchSubagentTools(tmpDir string, client *http.Client, allowed []string) []fantasy.AgentTool {
+func (c *coordinator) fetchSubagentTools(tmpDir string, client *http.Client, allowed []string, small Model) []fantasy.AgentTool {
 	return wrapToolsWithHooks(append([]fantasy.AgentTool{
 		tools.NewWebFetchTool(tmpDir, client, pageReaders(allowed)),
 		tools.NewWebSearchTool(client),
-	}, onlyAllowedTools(append(c.readTools(tmpDir, false), tools.NewSourcegraphTool(client)), allowed)...), c.hookRunner)
+	}, onlyAllowedTools(append(c.readTools(tmpDir, false, small), tools.NewSourcegraphTool(client)), allowed)...), c.hookRunner)
 }
 
 // pageReaders returns the allowed tools that can read a large page saved to

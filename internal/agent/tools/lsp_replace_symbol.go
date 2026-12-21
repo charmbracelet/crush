@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"strings"
 
 	"charm.land/fantasy"
 	"charm.land/powernap/lsp/protocol"
+	"github.com/charmbracelet/crush/internal/diff"
 	"github.com/charmbracelet/crush/internal/filepathext"
 	"github.com/charmbracelet/crush/internal/filetracker"
 	"github.com/charmbracelet/crush/internal/fsext"
@@ -32,9 +34,13 @@ var replaceSymbolDescription string
 
 // ReplaceSymbolResponseMetadata carries diff data for the renderer.
 type ReplaceSymbolResponseMetadata struct {
-	FilePath   string `json:"file_path"`
-	OldContent string `json:"old_content"`
-	NewContent string `json:"new_content"`
+	FilePath string `json:"file_path"`
+	// Diff is the change's unified diff, kept instead of both whole files.
+	Diff string `json:"diff,omitempty"`
+	// OldContent and NewContent are set only in sessions saved before
+	// replacements kept just their diff.
+	OldContent string `json:"old_content,omitempty"`
+	NewContent string `json:"new_content,omitempty"`
 	Action     string `json:"action"`
 }
 
@@ -186,12 +192,12 @@ func NewReplaceSymbolTool(
 				summary = fmt.Sprintf("Deleted symbol '%s' from %s (lines %d-%d)", params.Symbol, path, startLine, endLine)
 			}
 
+			patch, _, _ := diff.GenerateDiff(string(oldContent), string(newContent), strings.TrimPrefix(path, workingDir))
 			resp := fantasy.NewTextResponse(summary + "\n" + getDiagnostics(path, lspManager) + pending)
 			resp = fantasy.WithResponseMetadata(resp, ReplaceSymbolResponseMetadata{
-				FilePath:   path,
-				OldContent: string(oldContent),
-				NewContent: string(newContent),
-				Action:     action,
+				FilePath: path,
+				Diff:     patch,
+				Action:   action,
 			})
 			return resp, nil
 		},

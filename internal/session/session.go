@@ -22,6 +22,9 @@ import (
 // ErrNotFound is returned when a session does not exist.
 var ErrNotFound = errors.New("session not found")
 
+// ErrEmptyTitle is returned when renaming a session to a blank title.
+var ErrEmptyTitle = errors.New("title is required")
+
 type TodoStatus string
 
 const (
@@ -381,9 +384,20 @@ func (s *service) UpdateTitleAndUsage(ctx context.Context, sessionID, title stri
 	return nil
 }
 
+// ValidateTitle returns ErrEmptyTitle if title is empty or only whitespace.
+func ValidateTitle(title string) error {
+	if strings.TrimSpace(title) == "" {
+		return ErrEmptyTitle
+	}
+	return nil
+}
+
 // Rename updates only the title of a session without touching updated_at or
 // usage fields.
 func (s *service) Rename(ctx context.Context, id string, title string) (Session, error) {
+	if err := ValidateTitle(title); err != nil {
+		return Session{}, err
+	}
 	dbSession, err := s.q.RenameSession(ctx, db.RenameSessionParams{
 		ID:    id,
 		Title: title,

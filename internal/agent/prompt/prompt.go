@@ -56,6 +56,9 @@ type PromptDat struct {
 	GlobalContextFiles []ContextFile
 	AvailSkillXML      string
 	CanWrite           bool
+	// Compact asks for the short form of the prompt, the default: the core
+	// rules without the extended guidance.
+	Compact bool
 	// ToolNames are the tools the agent is actually given, which is not
 	// always its whole configured set: some tools depend on the run mode.
 	ToolNames []string
@@ -150,9 +153,11 @@ func NewPrompt(name, promptTemplate string, opts ...Option) (*Prompt, error) {
 	return p, nil
 }
 
-func (p *Prompt) Build(ctx context.Context, provider, model string, store *config.ConfigStore) (string, error) {
+// Build renders the prompt. omitTools names tools the agent is built
+// without for this model, so the prompt does not advertise them.
+func (p *Prompt) Build(ctx context.Context, provider, model string, store *config.ConfigStore, omitTools ...string) (string, error) {
 	var sb strings.Builder
-	d, err := p.promptData(ctx, provider, model, store)
+	d, err := p.promptData(ctx, provider, model, store, omitTools)
 	if err != nil {
 		return "", err
 	}
@@ -231,7 +236,7 @@ func loadContextFiles(paths []string, store *config.ConfigStore) []ContextFile {
 	return out
 }
 
-func (p *Prompt) promptData(ctx context.Context, provider, model string, store *config.ConfigStore) (PromptDat, error) {
+func (p *Prompt) promptData(ctx context.Context, provider, model string, store *config.ConfigStore, omitTools []string) (PromptDat, error) {
 	workingDir := cmp.Or(p.workingDir, store.WorkingDir())
 	platform := cmp.Or(p.platform, runtime.GOOS)
 
@@ -289,7 +294,10 @@ func (p *Prompt) promptData(ctx context.Context, provider, model string, store *
 		Date:          p.now().Format("1/2/2006"),
 		AvailSkillXML: availSkillXML,
 		CanWrite:      p.canWrite,
-		ToolNames:     p.toolNames,
+		Compact:       cfg.Options.UseCompactPrompt(),
+		ToolNames: slices.DeleteFunc(slices.Clone(p.toolNames), func(name string) bool {
+			return slices.Contains(omitTools, name)
+		}),
 
 		ContextFiles:       loadContextFiles(cfg.Options.ContextPaths, store),
 		GlobalContextFiles: loadContextFiles(cfg.Options.GlobalContextPaths, store),

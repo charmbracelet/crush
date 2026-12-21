@@ -62,7 +62,9 @@ Besides carrying events, the stream tells the server you're still around:
 - As long as your stream is open, the workspace stays open.
 - If your stream drops, you have 10 seconds to reconnect before the server stops
   counting you. `CRUSH_SERVER_DETACH_GRACE` changes this (see
-  [Options](/server/configuration#options)).
+  [Options](/server/configuration#options)). Reconnect with the last event ID
+  you got to pick up the events you missed (see
+  [Resuming a stream](/server/api/events#resuming-a-stream)).
 - Once nobody is left, the workspace closes, and that cancels whatever the agent
   is doing in it.
 

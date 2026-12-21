@@ -22,7 +22,6 @@ var toolKinds = map[string]acp.ToolKind{
 	tools.JobOutputToolName:        acp.ToolKindRead,
 	tools.JobListToolName:          acp.ToolKindRead,
 	tools.CrushInfoToolName:        acp.ToolKindRead,
-	tools.CrushLogsToolName:        acp.ToolKindRead,
 	tools.DiagnosticsToolName:      acp.ToolKindRead,
 	tools.ReferencesToolName:       acp.ToolKindRead,
 	tools.SymbolsToolName:          acp.ToolKindRead,
@@ -174,8 +173,6 @@ func toolInfo(cwd, name, input string) (kind acp.ToolKind, title string, locatio
 		title = "List background jobs"
 	case tools.CrushInfoToolName:
 		title = "Read Crush info"
-	case tools.CrushLogsToolName:
-		title = "Read Crush logs"
 	case tools.ListMCPResourcesToolName:
 		title = titleJoin("List MCP resources", " of ", get("mcp_name"))
 	case tools.ReadMCPResourceToolName:

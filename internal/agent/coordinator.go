@@ -221,6 +221,10 @@ type coordinator struct {
 	dispatched *csync.Map[string, *dispatchedAgent]
 	// dispatchMu makes checking a label and registering it one step.
 	dispatchMu sync.Mutex
+	// dispatchRuns counts subagent run goroutines. They outlive settling
+	// to record or deliver a report, so shutdown waits on this rather than
+	// on the entries for their last database write.
+	dispatchRuns inFlight
 	// names hands each new subagent its first name.
 	names subagentNamer
 	// backgroundAfter is how long a blocking subagent runs before it is
@@ -1087,8 +1091,8 @@ func (c *coordinator) refreshSkillPrompt(ctx context.Context, agent SessionAgent
 	if c.skillKeys[name] == key {
 		return nil
 	}
-	model := agent.Model().Model
-	systemPrompt, err := p.Build(ctx, model.Provider(), model.Model(), c.cfg)
+	model := agent.Model()
+	systemPrompt, err := p.Build(ctx, model.Model.Provider(), model.Model.Model(), c.cfg, c.omittedTools(model)...)
 	if err != nil {
 		return err
 	}
@@ -1168,7 +1172,7 @@ func (c *coordinator) buildAgentWithModels(ctx context.Context, ready *errgroup.
 	initCtx := context.WithoutCancel(ctx)
 
 	ready.Go(func() error {
-		systemPrompt, err := prompt.Build(initCtx, large.Model.Provider(), large.Model.Model(), c.cfg)
+		systemPrompt, err := prompt.Build(initCtx, large.Model.Provider(), large.Model.Model(), c.cfg, c.omittedTools(large)...)
 		if err != nil {
 			return err
 		}
@@ -1224,6 +1228,7 @@ func (c *coordinator) lspEnabled() bool {
 // names the supplied model, the one the agent runs on.
 func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubAgent bool, model Model) ([]fantasy.AgentTool, error) {
 	allowed := c.effectiveToolNames(agent, isSubAgent)
+	omitted := c.omittedTools(model)
 
 	var allTools []fantasy.AgentTool
 	if slices.Contains(allowed, AgentToolName) {
@@ -1260,28 +1265,35 @@ func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubA
 
 	logFile := filepath.Join(c.cfg.Config().Options.DataDirectory, "logs", "crush.log")
 
+	crushInfoSources := tools.CrushInfoSources{
+		MCP:          c.mcp,
+		LSP:          c.lspManager,
+		Skills:       c.skillsMgr,
+		SkillTracker: c.skillTracker,
+		LogFile:      logFile,
+	}
+	if slices.Contains(allowed, AgentDispatchToolName) {
+		crushInfoSources.ModelCatalog = func() string { return dispatchModelCatalog(c.cfg.Config()) }
+	}
 	jobs := tools.NewBackgroundJobs(c.shellOwner, c.sessions, c.roots)
 	if c.interactive && !isSubAgent {
 		jobs = jobs.WithReports(c.reportJob)
 	}
 	allTools = append(
 		allTools,
-		tools.NewBashTool(c.permissions, c.cfg.WorkingDir(), c.cfg.Config().Options.DataDirectory, c.cfg.Config().Options.Attribution, model.ModelCfg.Model, c.cfg.Config().Options.GetMaxBackgroundJobs(), c.cfg.Config().Options.GetCoreutils(), c.cfg.Config().Permissions, jobs, c.toolProgress, c.cfg.Env),
-		tools.NewCrushInfoTool(c.cfg, c.mcp, c.lspManager, c.skillsMgr, c.skillTracker),
-		tools.NewCrushLogsTool(logFile),
+		tools.NewBashTool(c.permissions, c.cfg.WorkingDir(), c.cfg.Config().Options.DataDirectory, c.cfg.Config().Options.Attribution, model.ModelCfg.Model, c.cfg.Config().Options.GetMaxBackgroundJobs(), c.cfg.Config().Options.GetCoreutils(), c.cfg.Config().Permissions, jobs, c.toolProgress, c.cfg.Env,
+			slices.Contains(allowed, tools.TerminalToolName) && !slices.Contains(omitted, tools.TerminalToolName)),
+		tools.NewCrushInfoTool(c.cfg, crushInfoSources),
 		tools.NewJobOutputTool(c.cfg.Config().Options.DataDirectory, jobs, c.toolProgress),
 		tools.NewJobKillTool(jobs),
-		tools.NewJobListTool(jobs),
-		tools.NewDownloadTool(c.permissions, c.cfg.WorkingDir(), nil),
 		tools.NewEditTool(c.lspManager, c.permissions, c.history, c.filetracker, c.cfg.WorkingDir()),
-		tools.NewMultiEditTool(c.lspManager, c.permissions, c.history, c.filetracker, c.cfg.WorkingDir()),
 		tools.NewFetchTool(c.permissions, c.cfg.WorkingDir(), nil),
 		tools.NewLsTool(c.permissions, c.cfg.WorkingDir(), c.cfg.Config().Tools.Ls),
 		tools.NewSourcegraphTool(nil),
 		tools.NewTodosTool(c.sessions),
 		tools.NewWriteTool(c.lspManager, c.permissions, c.history, c.filetracker, c.cfg.WorkingDir()),
 	)
-	allTools = append(allTools, c.readTools(c.cfg.WorkingDir(), true)...)
+	allTools = append(allTools, c.readTools(c.cfg.WorkingDir(), true, model)...)
 
 	// Memory recall is only offered where memory exists. A session that records
 	// nothing has nothing to recall, and the tool's description would be prompt
@@ -1323,7 +1335,11 @@ func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubA
 
 	var filteredTools []fantasy.AgentTool
 	for _, tool := range allTools {
-		if slices.Contains(allowed, tool.Info().Name) {
+		name := tool.Info().Name
+		if slices.Contains(omitted, name) {
+			continue
+		}
+		if slices.Contains(allowed, name) {
 			filteredTools = append(filteredTools, tool)
 		}
 	}
@@ -1366,6 +1382,21 @@ func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubA
 	return filteredTools, nil
 }
 
+// readTools returns the glob, grep and view tools rooted at workingDir.
+// withSkills lets view read the configured skills too.
+// The view tool's default read is sized to model's context window.
+func (c *coordinator) readTools(workingDir string, withSkills bool, model Model) []fantasy.AgentTool {
+	tracker, skillsPaths := (*skills.Tracker)(nil), []string(nil)
+	if withSkills {
+		tracker, skillsPaths = c.skillTracker, c.skillsMgr.ResolvedPaths()
+	}
+	return []fantasy.AgentTool{
+		tools.NewGlobTool(c.permissions, workingDir, c.cfg.Config().Tools.Glob),
+		tools.NewGrepTool(c.permissions, workingDir, c.cfg.Config().Tools.Grep),
+		tools.NewViewTool(c.lspManager, c.permissions, c.filetracker, tracker, workingDir, viewReadLimit(model), skillsPaths...),
+	}
+}
+
 // observesMemory reports whether this agent should distill its turns into the
 // memory ledger. Sub-agents never do: they are the compaction's own machinery
 // and a memory of a memory is the erosion the ledger exists to prevent. The
@@ -1378,20 +1409,6 @@ func (c *coordinator) observesMemory(isSubAgent bool) bool {
 	}
 	co := c.cfg.Config().Options.Compaction
 	return co != nil && co.ObserveMemory != nil && *co.ObserveMemory
-}
-
-// readTools returns the glob, grep and view tools rooted at workingDir.
-// withSkills lets view read the configured skills too.
-func (c *coordinator) readTools(workingDir string, withSkills bool) []fantasy.AgentTool {
-	tracker, skillsPaths := (*skills.Tracker)(nil), []string(nil)
-	if withSkills {
-		tracker, skillsPaths = c.skillTracker, c.skillsMgr.ResolvedPaths()
-	}
-	return []fantasy.AgentTool{
-		tools.NewGlobTool(c.permissions, workingDir, c.cfg.Config().Tools.Glob),
-		tools.NewGrepTool(c.permissions, workingDir, c.cfg.Config().Tools.Grep),
-		tools.NewViewTool(c.lspManager, c.permissions, c.filetracker, tracker, workingDir, skillsPaths...),
-	}
 }
 
 // buildModelFromSelection builds the model for an explicit selection,

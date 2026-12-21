@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -226,6 +227,12 @@ type (
 	mcpPromptsLoadedMsg struct {
 		Prompts []commands.MCPPrompt
 	}
+	// sessionsLoadedMsg carries the sessions listed for picker.
+	sessionsLoadedMsg struct {
+		picker   *dialog.Session
+		sessions []session.Session
+		err      error
+	}
 	// mcpStateChangedMsg is sent when there is a change in MCP client states.
 	mcpStateChangedMsg struct {
 		states map[string]mcp.ClientInfo
@@ -390,6 +397,12 @@ type UI struct {
 	// do not lose the events that arrive meanwhile.
 	sessionLoad sessionLoad
 
+	// freeOSMemory returns freed memory to the OS after the chat items are
+	// replaced (debug.FreeOSMemory outside tests). memReleaseSeq numbers
+	// the scheduled releases so only the latest one runs.
+	freeOSMemory  func()
+	memReleaseSeq uint64
+
 	// pendingBangCommand holds a shell command that was issued before
 	// the session finished loading. The loadSessionMsg handler creates
 	// the pending UI item and starts execution once the chat list is
@@ -519,12 +532,18 @@ type UI struct {
 	// skillItems caches the sidebar's skill list; see skillStatusItems.
 	skillItems    []skillStatusItem
 	skillItemsCfg *config.Config
+	// skillsSection caches the sidebar's skills section rendered at
+	// skillsSectionWidth; see sidebarSkillsSection.
+	skillsSection      string
+	skillsSectionWidth int
 
 	// sidebarLogo keeps a cached version of the sidebar sidebarLogo.
 	sidebarLogo string
 	// sidebarFiles memoizes the sidebar's modified files section, which
 	// renders every changed file; see sidebarFilesSection.
 	sidebarFiles sidebarFilesCache
+	// sidebarMemo memoizes the joined and clipped sidebar; see sidebarMemo.
+	sidebarMemo sidebarMemo
 
 	// Sidebar scroll state for virtual scrolling.
 	sidebarOffset           int  // current scroll offset in lines
@@ -761,6 +780,7 @@ func New(com *common.Common, initialSessionID string, continueLast bool) *UI {
 		notifyBackend:       notification.NoopBackend{},
 		notifyWindowFocused: true,
 		initialSessionID:    initialSessionID,
+		freeOSMemory:        debug.FreeOSMemory,
 		continueLastSession: continueLast,
 		skillStates:         skills.GetLatestStates(),
 	}
@@ -1229,6 +1249,13 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if cmd := m.dispatchPromptQueueRefresh(); cmd != nil {
 			cmds = append(cmds, cmd)
 		}
+	case sessionLoadFailedMsg:
+		if msg.seq != m.sessionLoad.seq {
+			// A newer load (or leaving the session) superseded this one.
+			break
+		}
+		m.finishSessionLoad()
+		cmds = append(cmds, util.ReportError(msg.err))
 	case loadSessionMsg:
 		if msg.seq != m.sessionLoad.seq {
 			// A newer load (or leaving the session) superseded this one;
@@ -1250,6 +1277,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.setState(uiChat, m.focus)
 		m.session = msg.session
+		m.sessionLoad.applied = true
 		m.sidebarOffset = 0
 		m.sessionFiles = msg.files
 
@@ -1282,6 +1310,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if cmd := m.setSessionMessagesWithBusy(msgs, msg.dispatchBusy); cmd != nil {
 			cmds = append(cmds, cmd)
 		}
+		cmds = append(cmds, m.scheduleMemRelease())
 		// The nested agent transcripts are read now, after the transcript
 		// is up, and attached when they land.
 		if cmd := m.loadNestedTranscriptsCmd(msgs); cmd != nil {
@@ -1308,6 +1337,9 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.historyReset()
 		cmds = append(cmds, m.loadPromptHistory())
 		m.updateLayoutAndSize()
+
+	case memReleaseMsg:
+		cmds = append(cmds, m.releaseMemory(msg))
 
 	case nestedTranscriptsMsg:
 		if cmd := m.applyNestedTranscripts(msg); cmd != nil {
@@ -1385,6 +1417,17 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case closeDialogMsg:
 		m.dialog.CloseFrontDialog()
 
+	case sessionsLoadedMsg:
+		if open, ok := m.dialog.Dialog(dialog.SessionsID).(*dialog.Session); !ok || open != msg.picker {
+			// A picker opened since the request waits for its own list.
+			break
+		}
+		if msg.err != nil {
+			m.dialog.CloseDialog(dialog.SessionsID)
+			cmds = append(cmds, util.ReportError(msg.err))
+			break
+		}
+		msg.picker.Load(msg.sessions, m.currentSessionID())
 	case pubsub.Event[session.Session]:
 		if msg.Type == pubsub.DeletedEvent {
 			if m.session != nil && m.session.ID == msg.Payload.ID {
@@ -2959,12 +3002,14 @@ func (m *UI) handleDialogAction(action dialog.Action) tea.Cmd {
 	// Session dialog messages.
 	case dialog.ActionSelectSession:
 		m.dialog.CloseDialog(dialog.SessionsID)
-		if m.session == nil || m.session.ID != msg.Session.ID {
+		if msg.Session.ID != m.currentSessionID() {
 			if cmd := m.abandonPendingPreview(); cmd != nil {
 				cmds = append(cmds, cmd)
 			}
 		}
-		cmds = append(cmds, m.loadSession(msg.Session.ID))
+		if !m.showsSession(msg.Session.ID) {
+			cmds = append(cmds, m.loadSession(msg.Session.ID))
+		}
 
 	// Open dialog message.
 	case dialog.ActionOpenDialog:
@@ -7138,27 +7183,29 @@ func (m *UI) openChannelsDialog() {
 }
 
 // openSessionsDialog opens the sessions dialog. If the dialog is already open,
-// it brings it to the front. Otherwise, it will list all the sessions and open
-// the dialog.
+// it brings it to the front. Otherwise, it opens the dialog and lists the
+// sessions in a command, because client/server mode lists them over HTTP.
 func (m *UI) openSessionsDialog() tea.Cmd {
 	if m.dialog.ContainsDialog(dialog.SessionsID) {
 		// Bring to front
 		m.dialog.BringToFront(dialog.SessionsID)
 		return nil
 	}
+	picker := dialog.NewSessionsLoading(m.com)
+	m.dialog.OpenDialog(picker)
+	return m.listSessionsCmd(picker)
+}
 
-	selectedSessionID := ""
-	if m.session != nil {
-		selectedSessionID = m.session.ID
+// listSessionsCmd lists the sessions for picker. The timeout keeps a server
+// that never answers from leaving the picker loading.
+func (m *UI) listSessionsCmd(picker *dialog.Session) tea.Cmd {
+	ws := m.com.Workspace
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		sessions, err := ws.ListSessions(ctx)
+		return sessionsLoadedMsg{picker: picker, sessions: sessions, err: err}
 	}
-
-	dialog, err := dialog.NewSessions(m.com, selectedSessionID)
-	if err != nil {
-		return util.ReportError(err)
-	}
-
-	m.dialog.OpenDialog(dialog)
-	return nil
 }
 
 // openFilesDialog opens the file picker dialog.
@@ -8251,6 +8298,7 @@ func (m *UI) newSession() tea.Cmd {
 		},
 		m.loadPromptHistory(),
 		m.reportCurrentSession(""),
+		m.scheduleMemRelease(),
 	)
 }
 

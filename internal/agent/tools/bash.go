@@ -6,12 +6,12 @@ import (
 	"context"
 	_ "embed"
 	"fmt"
-	"html/template"
 	"log/slog"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
+	"text/template"
 	"time"
 	"unicode/utf8"
 
@@ -27,11 +27,11 @@ import (
 )
 
 type BashParams struct {
-	Description         string `json:"description" description:"A brief description of what the command does, try to keep it under 30 characters or so"`
-	Command             string `json:"command" description:"The command to execute"`
-	WorkingDir          string `json:"working_dir,omitempty" description:"The working directory to execute the command in (defaults to current directory)"`
-	RunInBackground     bool   `json:"run_in_background,omitempty" description:"Set to true (boolean) to run this command in the background. Use job_output to read the output later."`
-	AutoBackgroundAfter int    `json:"auto_background_after,omitempty" description:"Seconds to wait before automatically moving the command to a background job (default: 60)"`
+	Description         string `json:"description" description:"What it does, under ~30 characters"`
+	Command             string `json:"command"`
+	WorkingDir          string `json:"working_dir,omitempty" description:"Defaults to the project directory"`
+	RunInBackground     bool   `json:"run_in_background,omitempty" description:"Start it as a background job"`
+	AutoBackgroundAfter int    `json:"auto_background_after,omitempty" description:"Seconds before it moves to the background (default 60)"`
 }
 
 type BashPermissionsParams struct {
@@ -49,11 +49,13 @@ type BashPermissionsParams struct {
 type BashResponseMetadata struct {
 	StartTime        int64  `json:"start_time"`
 	EndTime          int64  `json:"end_time"`
-	Output           string `json:"output"`
 	Description      string `json:"description"`
 	WorkingDirectory string `json:"working_directory"`
 	Background       bool   `json:"background,omitempty"`
 	ShellID          string `json:"shell_id,omitempty"`
+	// Output is set only in sessions saved before the output was kept
+	// once, in the result content; use BashDisplayOutput to read it.
+	Output string `json:"output,omitempty"`
 }
 
 const (
@@ -85,6 +87,7 @@ type bashDescriptionData struct {
 	GhAvailable     bool
 	JobReports      bool
 	Coreutils       bool
+	Terminal        bool
 }
 
 // defaultBlockedCommands is the built-in dangerous-command list. It is a
@@ -216,7 +219,7 @@ func resolveBlockedCommands(perms *config.Permissions) []string {
 	return deduped
 }
 
-func bashDescription(attribution *config.Attribution, modelID string, blocked []string, jobReports bool, coreutils shell.CoreutilsMode) string {
+func bashDescription(attribution *config.Attribution, modelID string, blocked []string, jobReports bool, coreutils shell.CoreutilsMode, terminal bool) string {
 	var out bytes.Buffer
 	if err := bashDescriptionTpl.Execute(&out, bashDescriptionData{
 		BannedCommands:  strings.Join(blocked, ", "),
@@ -227,6 +230,7 @@ func bashDescription(attribution *config.Attribution, modelID string, blocked []
 		GhAvailable:     ghAvailable,
 		JobReports:      jobReports,
 		Coreutils:       coreutils != shell.CoreutilsOff,
+		Terminal:        terminal,
 	}); err != nil {
 		// this should never happen.
 		panic("failed to execute bash description template: " + err.Error())
@@ -274,13 +278,14 @@ func blockFuncs(blocked []string) []shell.BlockFunc {
 // NewBashTool returns the bash tool. Every shell it starts is tagged with
 // the scope jobs gives it, so the job tools can find it and the owner can
 // stop it with [shell.BackgroundShellManager.KillOwned]. env returns the
-// environment commands start with.
-func NewBashTool(permissions permission.Service, workingDir, spillDir string, attribution *config.Attribution, modelID string, maxBackgroundJobs int, coreutils shell.CoreutilsMode, perms *config.Permissions, jobs BackgroundJobs, progress pubsub.Publisher[ToolProgress], env func() []string) fantasy.AgentTool {
+// environment commands start with. terminal says whether the agent also
+// has the terminal tool, which bash then sends interactive commands to.
+func NewBashTool(permissions permission.Service, workingDir, spillDir string, attribution *config.Attribution, modelID string, maxBackgroundJobs int, coreutils shell.CoreutilsMode, perms *config.Permissions, jobs BackgroundJobs, progress pubsub.Publisher[ToolProgress], env func() []string, terminal bool) fantasy.AgentTool {
 	blocked := resolveBlockedCommands(perms)
 	userSafe := userSafeCommands(perms)
 	return fantasy.NewAgentTool(
 		BashToolName,
-		string(bashDescription(attribution, modelID, blocked, jobs.Reports(), coreutils)),
+		string(bashDescription(attribution, modelID, blocked, jobs.Reports(), coreutils, terminal)),
 		func(ctx context.Context, params BashParams, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
 			if params.Command == "" {
 				return fantasy.NewTextErrorResponse("missing command"), nil
@@ -452,16 +457,11 @@ func executeBashCommand(ctx context.Context, params BashParams, shellOpts *shell
 			metadata := BashResponseMetadata{
 				StartTime:        startTime.UnixMilli(),
 				EndTime:          time.Now().UnixMilli(),
-				Output:           stdout,
 				Description:      params.Description,
 				Background:       params.RunInBackground,
 				WorkingDirectory: bgShell.WorkingDir,
 			}
-			if stdout == "" {
-				return fantasy.WithResponseMetadata(fantasy.NewTextResponse(BashNoOutput), metadata), nil
-			}
-			stdout += fmt.Sprintf("\n\n<cwd>%s</cwd>", normalizeWorkingDir(bgShell.WorkingDir))
-			return fantasy.WithResponseMetadata(fantasy.NewTextResponse(stdout), metadata), nil
+			return fantasy.WithResponseMetadata(fantasy.NewTextResponse(bashOutput(stdout, bgShell.WorkingDir)), metadata), nil
 		}
 
 		// Still running after fast-failure check - return as background job
@@ -525,16 +525,11 @@ wait:
 		metadata := BashResponseMetadata{
 			StartTime:        startTime.UnixMilli(),
 			EndTime:          time.Now().UnixMilli(),
-			Output:           stdout,
 			Description:      params.Description,
 			Background:       params.RunInBackground,
 			WorkingDirectory: bgShell.WorkingDir,
 		}
-		if stdout == "" {
-			return fantasy.WithResponseMetadata(fantasy.NewTextResponse(BashNoOutput), metadata), nil
-		}
-		stdout += fmt.Sprintf("\n\n<cwd>%s</cwd>", normalizeWorkingDir(bgShell.WorkingDir))
-		return fantasy.WithResponseMetadata(fantasy.NewTextResponse(stdout), metadata), nil
+		return fantasy.WithResponseMetadata(fantasy.NewTextResponse(bashOutput(stdout, bgShell.WorkingDir)), metadata), nil
 	}
 
 	// Still running - keep as background job
@@ -670,6 +665,33 @@ func TruncateOutput(ctx context.Context, content, spillDir string) string {
 
 func truncateOutput(ctx context.Context, content, spillDir string) string {
 	return TruncateOutput(ctx, content, spillDir)
+}
+
+// bashOutput is the result content for a finished command's output, which
+// BashDisplayOutput reads back.
+func bashOutput(output, workingDir string) string {
+	if output == "" {
+		return BashNoOutput
+	}
+	return output + fmt.Sprintf("\n\n<cwd>%s</cwd>", normalizeWorkingDir(workingDir))
+}
+
+// BashDisplayOutput returns the command output a bash result shows the
+// user. Older sessions kept a copy in the metadata; newer ones keep it only
+// in the content bashOutput writes, behind any redaction note and ahead of
+// whatever hooks appended after it.
+func BashDisplayOutput(content string, meta BashResponseMetadata) string {
+	if meta.Output != "" {
+		return meta.Output
+	}
+	if content == BashNoOutput {
+		return ""
+	}
+	content = redact.StripNote(content)
+	if i := strings.LastIndex(content, "\n\n<cwd>"); i >= 0 && strings.Contains(content[i:], "</cwd>") {
+		return content[:i]
+	}
+	return content
 }
 
 func normalizeWorkingDir(path string) string {

@@ -30,7 +30,7 @@ Paths that start with `{id}/` are under `/v1/workspaces/`. For example,
 | `POST`   | `/v1/workspaces`                  | Opens a workspace, or returns the one already open at that path.        |
 | `GET`    | `/v1/workspaces/{id}`             | Returns one workspace.                                                  |
 | `DELETE` | `/v1/workspaces/{id}`             | Releases your claim on a workspace. Needs `client_id`.                  |
-| `GET`    | `{id}/events`                     | The event stream. Needs `client_id`.                                    |
+| `GET`    | `{id}/events`                     | The event stream. Needs `client_id`. Resumes from `Last-Event-ID`.      |
 | `POST`   | `{id}/current-session`            | Tells the server which session you're looking at. Needs `client_id`.    |
 | `GET`    | `{id}/config`                     | The workspace's resolved config, with secrets redacted.                 |
 | `GET`    | `{id}/providers`                  | The providers available in the workspace.                               |

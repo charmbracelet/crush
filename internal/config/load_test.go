@@ -603,6 +603,94 @@ func TestConfig_configureProvidersWithOverride(t *testing.T) {
 	require.Equal(t, "Updated", pc.Models[0].Name)
 }
 
+func TestConfig_configureProvidersOverrideInheritsCatalogModel(t *testing.T) {
+	temperature := 0.7
+	known := catwalk.Model{
+		ID:               "glm-5.3-flash",
+		Name:             "GLM-5.3 Flash",
+		Pricing:          catwalk.Pricing{Input: 0.1, Output: 0.2},
+		ContextWindow:    128000,
+		DefaultMaxTokens: 4096,
+		Capabilities:     catwalk.Capabilities{Vision: true},
+		Reasoning: catwalk.Reasoning{
+			Thinking:           catwalk.ThinkingToggleable,
+			EffortLevels:       catwalk.NewEffortLevels("low", "high", "max"),
+			DefaultEffortLevel: "high",
+		},
+		Options: catwalk.ModelOptions{
+			Temperature:     &temperature,
+			ProviderOptions: map[string]any{"a": 1, "b": 1},
+		},
+	}
+
+	configure := func(t *testing.T, override catwalk.Model) (*Config, catwalk.Model) {
+		t.Helper()
+		cfg := &Config{Providers: csync.NewMap[string, ProviderConfig]()}
+		cfg.Providers.Set("zai", ProviderConfig{Models: []catwalk.Model{override}})
+		cfg.setDefaults(t.TempDir(), "")
+		env := env.NewFromMap(map[string]string{"ZAI_API_KEY": "test-key"})
+		knownProviders := []catwalk.Provider{{
+			ID:          "zai",
+			APIKey:      "$ZAI_API_KEY",
+			APIEndpoint: "https://api.z.ai/v1",
+			Models:      []catwalk.Model{known},
+		}}
+		err := cfg.configureProviders(t.Context(), testStore(cfg), env, NewShellVariableResolver(env), knownProviders)
+		require.NoError(t, err)
+		pc, ok := cfg.Providers.Get("zai")
+		require.True(t, ok)
+		require.Len(t, pc.Models, 1)
+		return cfg, pc.Models[0]
+	}
+
+	t.Run("partial override keeps catalog fields", func(t *testing.T) {
+		cfg, m := configure(t, catwalk.Model{
+			ID:        "glm-5.3-flash",
+			Reasoning: catwalk.Reasoning{DefaultEffortLevel: "max"},
+			Options:   catwalk.ModelOptions{ProviderOptions: map[string]any{"b": 2}},
+		})
+		require.Equal(t, "GLM-5.3 Flash", m.Name)
+		require.Equal(t, known.Pricing, m.Pricing)
+		require.Equal(t, int64(128000), m.ContextWindow)
+		require.Equal(t, int64(4096), m.DefaultMaxTokens)
+		require.True(t, m.Capabilities.Vision)
+		require.Equal(t, catwalk.ThinkingToggleable, m.Reasoning.Thinking)
+		require.Equal(t, []string{"low", "high", "max"}, m.ReasoningEffortLevels())
+		require.Equal(t, "max", m.Reasoning.DefaultEffortLevel)
+		require.Equal(t, &temperature, m.Options.Temperature)
+		require.Equal(t, map[string]any{"a": 1, "b": 2}, m.Options.ProviderOptions)
+
+		require.NoError(t, cfg.ValidateReasoningEffort("zai", "glm-5.3-flash", "low"))
+		err := cfg.ValidateReasoningEffort("zai", "glm-5.3-flash", "xhigh")
+		require.ErrorContains(t, err, "accepted values: low, high, max")
+	})
+
+	t.Run("explicit fields win", func(t *testing.T) {
+		_, m := configure(t, catwalk.Model{
+			ID:            "glm-5.3-flash",
+			Name:          "Mine",
+			ContextWindow: 65536,
+			Reasoning: catwalk.Reasoning{
+				EffortLevels: catwalk.NewEffortLevels("low"),
+			},
+		})
+		require.Equal(t, "Mine", m.Name)
+		require.Equal(t, int64(65536), m.ContextWindow)
+		require.Equal(t, []string{"low"}, m.ReasoningEffortLevels())
+		require.Empty(t, m.Reasoning.DefaultEffortLevel)
+	})
+
+	t.Run("never thinking drops catalog levels", func(t *testing.T) {
+		_, m := configure(t, catwalk.Model{
+			ID:        "glm-5.3-flash",
+			Reasoning: catwalk.Reasoning{Thinking: catwalk.ThinkingNever},
+		})
+		require.False(t, m.CanReason())
+		require.Empty(t, m.Reasoning.EffortLevels)
+		require.Empty(t, m.Reasoning.DefaultEffortLevel)
+	})
+}
+
 func TestConfig_configureProvidersWithNewProvider(t *testing.T) {
 	knownProviders := []catwalk.Provider{
 		{
@@ -936,15 +1024,15 @@ func TestConfig_setupAgentsWithNoDisabledTools(t *testing.T) {
 	cfg.SetupAgents()
 	coderAgent, ok := cfg.Agents[AgentCoder]
 	require.True(t, ok)
-	assert.Equal(t, allToolNames(), coderAgent.AllowedTools)
+	assert.Equal(t, filterSlice(allToolNames(), optInToolNames, false), coderAgent.AllowedTools)
 
 	taskAgent, ok := cfg.Agents[AgentTask]
 	require.True(t, ok)
-	assert.Equal(t, []string{"bash", "lsp_symbols", "lsp_definition", "lsp_call_hierarchy", "glob", "grep", "ls", "sourcegraph", "view"}, taskAgent.AllowedTools)
+	assert.Equal(t, []string{"bash", "glob", "grep", "ls", "sourcegraph", "view"}, taskAgent.AllowedTools)
 
 	planAgent, ok := cfg.Agents[AgentPlan]
 	require.True(t, ok)
-	assert.Equal(t, []string{"agent", "agent_dispatch", "agent_send", "agent_status", "agent_stop", "lsp_symbols", "lsp_definition", "lsp_call_hierarchy", "glob", "grep", "ls", "question", "sourcegraph", "view"}, planAgent.AllowedTools)
+	assert.Equal(t, []string{"agent", "agent_dispatch", "agent_send", "agent_status", "agent_stop", "glob", "grep", "ls", "question", "sourcegraph", "view"}, planAgent.AllowedTools)
 }
 
 func TestConfig_setupAgentsWithDisabledTools(t *testing.T) {
@@ -962,15 +1050,15 @@ func TestConfig_setupAgentsWithDisabledTools(t *testing.T) {
 	coderAgent, ok := cfg.Agents[AgentCoder]
 	require.True(t, ok)
 
-	assert.Equal(t, []string{"agent", "agent_dispatch", "agent_send", "agent_status", "agent_stop", "bash", "crush_info", "crush_logs", "job_output", "job_kill", "job_list", "terminal", "multiedit", "lsp_diagnostics", "lsp_references", "lsp_restart", "lsp_symbols", "lsp_definition", "lsp_call_hierarchy", "lsp_rename", "lsp_replace_symbol", "fetch", "agentic_fetch", "glob", "ls", "question", "sourcegraph", "todos", "view", "write", "list_mcp_resources", "read_mcp_resource"}, coderAgent.AllowedTools)
+	assert.Equal(t, []string{"agent", "agent_dispatch", "agent_send", "agent_status", "agent_stop", "bash", "crush_info", "job_output", "job_kill", "terminal", "lsp_diagnostics", "fetch", "agentic_fetch", "glob", "ls", "question", "sourcegraph", "todos", "view", "write", "list_mcp_resources", "read_mcp_resource"}, coderAgent.AllowedTools)
 
 	taskAgent, ok := cfg.Agents[AgentTask]
 	require.True(t, ok)
-	assert.Equal(t, []string{"bash", "lsp_symbols", "lsp_definition", "lsp_call_hierarchy", "glob", "ls", "sourcegraph", "view"}, taskAgent.AllowedTools)
+	assert.Equal(t, []string{"bash", "glob", "ls", "sourcegraph", "view"}, taskAgent.AllowedTools)
 
 	planAgent, ok := cfg.Agents[AgentPlan]
 	require.True(t, ok)
-	assert.Equal(t, []string{"agent", "agent_dispatch", "agent_send", "agent_status", "agent_stop", "lsp_symbols", "lsp_definition", "lsp_call_hierarchy", "glob", "ls", "question", "sourcegraph", "view"}, planAgent.AllowedTools)
+	assert.Equal(t, []string{"agent", "agent_dispatch", "agent_send", "agent_status", "agent_stop", "glob", "ls", "question", "sourcegraph", "view"}, planAgent.AllowedTools)
 }
 
 func TestConfig_setupAgentsWithSubagentsDisabled(t *testing.T) {
@@ -984,12 +1072,12 @@ func TestConfig_setupAgentsWithSubagentsDisabled(t *testing.T) {
 	cfg.SetupAgents()
 	coderAgent, ok := cfg.Agents[AgentCoder]
 	require.True(t, ok)
-	assert.Equal(t, []string{"bash", "crush_info", "crush_logs", "job_output", "job_kill", "job_list", "terminal", "download", "multiedit", "lsp_diagnostics", "lsp_references", "lsp_restart", "lsp_symbols", "lsp_definition", "lsp_call_hierarchy", "lsp_rename", "lsp_replace_symbol", "fetch", "glob", "grep", "ls", "question", "sourcegraph", "todos", "view", "write", "list_mcp_resources", "read_mcp_resource"}, coderAgent.AllowedTools)
+	assert.Equal(t, []string{"bash", "crush_info", "job_output", "job_kill", "terminal", "lsp_diagnostics", "fetch", "glob", "grep", "ls", "question", "sourcegraph", "todos", "view", "write", "list_mcp_resources", "read_mcp_resource"}, coderAgent.AllowedTools)
 	assert.Equal(t, []string{"edit"}, cfg.Options.DisabledTools)
 
 	planAgent, ok := cfg.Agents[AgentPlan]
 	require.True(t, ok)
-	assert.Equal(t, []string{"lsp_symbols", "lsp_definition", "lsp_call_hierarchy", "glob", "grep", "ls", "question", "sourcegraph", "view"}, planAgent.AllowedTools)
+	assert.Equal(t, []string{"glob", "grep", "ls", "question", "sourcegraph", "view"}, planAgent.AllowedTools)
 }
 
 func TestConfig_setupAgentsWithEveryReadOnlyToolDisabled(t *testing.T) {
@@ -1013,7 +1101,7 @@ func TestConfig_setupAgentsWithEveryReadOnlyToolDisabled(t *testing.T) {
 	cfg.SetupAgents()
 	coderAgent, ok := cfg.Agents[AgentCoder]
 	require.True(t, ok)
-	assert.Equal(t, []string{"agent_dispatch", "agent_send", "agent_status", "agent_stop", "crush_info", "crush_logs", "job_output", "job_kill", "job_list", "terminal", "download", "edit", "multiedit", "lsp_diagnostics", "lsp_references", "lsp_restart", "lsp_rename", "lsp_replace_symbol", "fetch", "agentic_fetch", "question", "todos", "write", "list_mcp_resources", "read_mcp_resource"}, coderAgent.AllowedTools)
+	assert.Equal(t, []string{"agent_dispatch", "agent_send", "agent_status", "agent_stop", "crush_info", "job_output", "job_kill", "terminal", "edit", "lsp_diagnostics", "fetch", "agentic_fetch", "question", "todos", "write", "list_mcp_resources", "read_mcp_resource"}, coderAgent.AllowedTools)
 
 	taskAgent, ok := cfg.Agents[AgentTask]
 	require.True(t, ok)
@@ -2992,4 +3080,30 @@ func TestConfig_PromptPathsAnchorToTheirConfigFile(t *testing.T) {
 	require.Equal(t, filepath.Join(project, ".crush", "coder.md.tpl"), prompts["coder"])
 	require.Equal(t, "~/title.md", prompts["title"], "the project wins, and ~ is expanded on read")
 	require.Equal(t, "$TASK_PROMPT", prompts["task"], "$VARS are expanded on read")
+}
+
+// TestConfig_setupAgentsWithEnabledTools verifies that the opt-in tools stay
+// out by default and that enabled_tools adds back exactly the ones named.
+func TestConfig_setupAgentsWithEnabledTools(t *testing.T) {
+	t.Parallel()
+
+	cfg := &Config{Options: &Options{}}
+	cfg.SetupAgents()
+	for _, name := range optInToolNames {
+		assert.NotContains(t, cfg.Agents[AgentCoder].AllowedTools, name)
+	}
+	assert.Contains(t, cfg.Agents[AgentCoder].AllowedTools, "lsp_diagnostics")
+
+	cfg = &Config{Options: &Options{EnabledTools: []string{"lsp_rename", "lsp_symbols"}}}
+	cfg.SetupAgents()
+	assert.Contains(t, cfg.Agents[AgentCoder].AllowedTools, "lsp_rename")
+	assert.Contains(t, cfg.Agents[AgentCoder].AllowedTools, "lsp_symbols")
+	assert.NotContains(t, cfg.Agents[AgentCoder].AllowedTools, "lsp_replace_symbol")
+	// Read-only opt-in tools reach the read-only agents too.
+	assert.Contains(t, cfg.Agents[AgentPlan].AllowedTools, "lsp_symbols")
+
+	// disabled_tools still wins over enabled_tools.
+	cfg = &Config{Options: &Options{EnabledTools: []string{"lsp_rename"}, DisabledTools: []string{"lsp_rename"}}}
+	cfg.SetupAgents()
+	assert.NotContains(t, cfg.Agents[AgentCoder].AllowedTools, "lsp_rename")
 }

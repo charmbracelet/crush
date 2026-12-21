@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"sync"
 	"time"
+	"unsafe"
 
 	"github.com/charmbracelet/crush/internal/db"
 	"github.com/charmbracelet/crush/internal/pubsub"
@@ -759,8 +760,13 @@ func (s *service) GetLastAssistantMessage(ctx context.Context, sessionID string)
 	return s.fromDBItem(dbMessage)
 }
 
+// stringBytes aliases s; safe only because nothing writes through it.
+func stringBytes(s string) []byte {
+	return unsafe.Slice(unsafe.StringData(s), len(s))
+}
+
 func (s *service) fromDBItem(item db.Message) (Message, error) {
-	parts, err := unmarshalParts([]byte(item.Parts))
+	parts, err := unmarshalParts(stringBytes(item.Parts))
 	if err != nil {
 		return Message{}, err
 	}
@@ -845,8 +851,17 @@ func marshalParts(parts []ContentPart) ([]byte, error) {
 // rawPartWrapper is [partWrapper] for decoding: the payload stays encoded
 // until the type tag says what to decode it into.
 type rawPartWrapper struct {
-	Type partType        `json:"type"`
-	Data json.RawMessage `json:"data"`
+	Type partType `json:"type"`
+	Data rawPart  `json:"data"`
+}
+
+// rawPart aliases the decoder input; safe only because nothing writes
+// through it.
+type rawPart []byte
+
+func (r *rawPart) UnmarshalJSON(data []byte) error {
+	*r = data
+	return nil
 }
 
 func unmarshalParts(data []byte) ([]ContentPart, error) {
@@ -870,7 +885,7 @@ func unmarshalParts(data []byte) ([]ContentPart, error) {
 }
 
 // unmarshalPart decodes a single part's payload according to its type tag.
-func unmarshalPart(typ partType, data json.RawMessage) (ContentPart, error) {
+func unmarshalPart(typ partType, data rawPart) (ContentPart, error) {
 	switch typ {
 	case reasoningType:
 		return decodePart[ReasoningContent](data)
@@ -895,7 +910,7 @@ func unmarshalPart(typ partType, data json.RawMessage) (ContentPart, error) {
 	}
 }
 
-func decodePart[T ContentPart](data json.RawMessage) (ContentPart, error) {
+func decodePart[T ContentPart](data rawPart) (ContentPart, error) {
 	var part T
 	if err := json.Unmarshal(data, &part); err != nil {
 		return nil, err

@@ -70,6 +70,9 @@ func newTestUI() *UI {
 		focus:       uiFocusEditor,
 		width:       140,
 		height:      45,
+		// Returning memory to the OS forces a full collection, which tests
+		// have no use for.
+		freeOSMemory: func() {},
 	}
 
 	return u

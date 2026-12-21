@@ -5,9 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"html/template"
 	"os/exec"
 	"testing"
+	"text/template"
 
 	"charm.land/fantasy"
 	"github.com/charmbracelet/crush/internal/config"

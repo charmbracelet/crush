@@ -53,36 +53,36 @@ const (
 )
 
 type TerminalParams struct {
-	Action string `json:"action" description:"What to do: start (run a command), read (see the screen), write (send keystrokes), paste (send text as a paste), kill (end the session), handover (give the keyboard to the user), or take (ask the user for the keyboard)"`
+	Action string `json:"action" description:"start, read, write, paste, kill, handover, or take"`
 
 	// start
-	Command     string `json:"command,omitempty" description:"The command to run in the terminal (start only)"`
-	WorkingDir  string `json:"working_dir,omitempty" description:"The working directory for the command (start only, defaults to the project directory)"`
-	Description string `json:"description,omitempty" description:"start: a brief description of what the command does; handover: what the user should do in the terminal. Try to keep it under 30 characters or so"`
-	Wait        *bool  `json:"wait,omitempty" description:"Wait for the user to finish before returning (start and handover, default true). The user holds the keyboard and can type in the terminal; the call blocks until the command exits, the user hands the terminal back or closes it, or the wait budget elapses. Set false on start when you drive the terminal: the user sees a read-only view they cannot type into, and you drive it with write/read or let it run"`
+	Command     string `json:"command,omitempty" description:"Command to run (start)"`
+	WorkingDir  string `json:"working_dir,omitempty" description:"Working directory (start, defaults to the project)"`
+	Description string `json:"description,omitempty" description:"start: what the command does; handover: what the user should do. Under ~30 chars"`
+	Wait        *bool  `json:"wait,omitempty" description:"Block while the user holds the keyboard (start, handover; default true). false: return at once"`
 
 	// write
-	Text     string   `json:"text,omitempty" description:"The exact text/keystrokes to send (write/paste). Use \\r for Enter, \\u0003 for Ctrl+C, and escape sequences for arrow keys (\\u001b[A/B/C/D)"`
-	Keys     []string `json:"keys,omitempty" description:"Named keys to send instead of text (write only): \"enter\", \"up\"/\"down\"/\"left\"/\"right\", \"tab\", \"esc\", \"ctrl+c\", \"f5\", \"pageup\"/\"pagedown\", \"home\"/\"end\". Prefer this for full-screen apps, whose arrow keys only work when the terminal encodes them for the mode the app enabled"`
-	SettleMs int      `json:"settle_ms,omitempty" description:"How long to wait for the session to redraw after writing or pasting before reporting the screen (default 250)"`
+	Text     string   `json:"text,omitempty" description:"Literal text to send (write, paste)"`
+	Keys     []string `json:"keys,omitempty" description:"Named keys to send after text (write)"`
+	SettleMs int      `json:"settle_ms,omitempty" description:"Redraw wait before returning the screen (write, paste; default 250)"`
 
 	// read
-	IncludeScrollback bool   `json:"include_scrollback,omitempty" description:"Also return everything that scrolled off the visible screen (read only)"`
-	WaitSeconds       int    `json:"wait_seconds,omitempty" description:"Block until the session exits, the keyboard changes hands, or this many seconds elapse (read only, 0 returns immediately). Prefer this over polling in a loop"`
-	WaitFor           string `json:"wait_for,omitempty" description:"Return as soon as this exact text shows up on the screen, like \"Password:\" or \"$ \" (read only). wait_seconds bounds the wait and defaults to 30 when this is set"`
+	IncludeScrollback bool   `json:"include_scrollback,omitempty" description:"Include lines scrolled off screen (read)"`
+	WaitSeconds       int    `json:"wait_seconds,omitempty" description:"Block until exit, keyboard handoff, or this many seconds (read)"`
+	WaitFor           string `json:"wait_for,omitempty" description:"Return once this exact text is on screen (read; wait_seconds defaults to 30)"`
 
 	// write (mouse)
-	Mouse *TerminalMouse `json:"mouse,omitempty" description:"Send a mouse event instead of keys (write only). Programs that enabled mouse tracking receive it; others ignore it"`
+	Mouse *TerminalMouse `json:"mouse,omitempty" description:"Mouse event (write)"`
 
 	// read, write, paste, kill, handover, take
-	SessionID string `json:"session_id,omitempty" description:"The terminal session ID (every action but start). Defaults to the most recent session"`
+	SessionID string `json:"session_id,omitempty" description:"Session ID (defaults to the most recent)"`
 }
 
 // TerminalMouse is a mouse event to send to a session. Coordinates are
 // 1-based, matching the cursor position a read reports.
 type TerminalMouse struct {
-	Action string `json:"action" description:"One of: click, release, wheel, motion"`
-	Button string `json:"button,omitempty" description:"left, middle, right, wheelup, or wheeldown (required for click, release, and wheel)"`
+	Action string `json:"action" description:"click, release, wheel, or motion"`
+	Button string `json:"button,omitempty" description:"left, middle, right, wheelup, or wheeldown (optional for motion)"`
 	X      int    `json:"x" description:"Column, 1-based"`
 	Y      int    `json:"y" description:"Row, 1-based"`
 }
@@ -168,6 +168,15 @@ type terminalTool struct {
 	navApproved *csync.Map[string, struct{}]
 }
 
+// blockFuncs returns the deny-list for blocked, or none in sysadmin mode,
+// which refuses nothing, as the bash tool does.
+func (t terminalTool) blockFuncs(blocked []string) []shell.BlockFunc {
+	if t.permissions.PermissionMode() == permission.PermissionModeSysadmin {
+		return nil
+	}
+	return blockFuncs(blocked)
+}
+
 // start checks and approves a command, then spawns it in the embedded
 // terminal.
 func (t terminalTool) start(ctx context.Context, params TerminalParams, blocked []string) (fantasy.ToolResponse, error) {
@@ -178,7 +187,7 @@ func (t terminalTool) start(ctx context.Context, params TerminalParams, blocked 
 	// The interactive session spawns a real shell, so the deny-list that
 	// normally runs inside the interpreter never sees this command; check
 	// it here instead.
-	if err := shell.CheckBlocked(params.Command, blockFuncs(blocked)); err != nil {
+	if err := shell.CheckBlocked(params.Command, t.blockFuncs(blocked)); err != nil {
 		return fantasy.NewTextErrorResponse(fmt.Sprintf(
 			"%v. This command is blocked for safety; run a non-interactive alternative instead",
 			err,
@@ -230,7 +239,7 @@ func (t terminalTool) input(ctx context.Context, params TerminalParams, blocked 
 	// A shell running in the session executes typed lines with no
 	// deny-list of its own, so check them here, before any prompt: yolo
 	// mode would approve them without asking.
-	if err := checkTypedLines(params.Text, blockFuncs(blocked)); err != nil {
+	if err := checkTypedLines(params.Text, t.blockFuncs(blocked)); err != nil {
 		return fantasy.NewTextErrorResponse(fmt.Sprintf(
 			"%v. This command is blocked for safety; nothing was sent",
 			err,

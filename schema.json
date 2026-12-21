@@ -1078,6 +1078,17 @@
           "type": "array",
           "description": "List of built-in tools to disable and hide from the agent"
         },
+        "enabled_tools": {
+          "items": {
+            "type": "string",
+            "examples": [
+              "lsp_rename",
+              "lsp_replace_symbol"
+            ]
+          },
+          "type": "array",
+          "description": "Opt-in built-in tools to give the agent. Only the LSP refactoring and lookup tools are opt-in."
+        },
         "disable_provider_auto_update": {
           "type": "boolean",
           "description": "Disable providers auto-update",
@@ -1218,6 +1229,11 @@
         "save_plans": {
           "type": "boolean",
           "description": "Save each finished plan from the plan agent as a Markdown file in .crush/plans",
+          "default": true
+        },
+        "compact_prompt": {
+          "type": "boolean",
+          "description": "Use the compact coder system prompt, which keeps the core rules and drops the extended guidance to save context on every request. Models with a context window of 64K tokens or less also go without a few optional tools. Set to false for the full prompt.",
           "default": true
         },
         "default_mode": {

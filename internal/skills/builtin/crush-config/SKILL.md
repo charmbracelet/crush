@@ -360,7 +360,10 @@ option reset <list-key>    # clear a list option back to empty
   `CRUSH_SERVER_READY_TIMEOUT`, `CRUSH_SERVER_IDLE_TIMEOUT`, and
   `CRUSH_SERVER_DETACH_GRACE` take priority when set.
 - **List keys** (singular, one value per call, repeatable): `context-path`,
-  `global-context-path`, `skill-path`, `global-skill-path`, `disable-skill`.
+  `global-context-path`, `skill-path`, `global-skill-path`, `disable-skill`,
+  `enable-tool`. The LSP refactoring and lookup tools (`lsp_rename`,
+  `lsp_replace_symbol`, `lsp_definition`, `lsp_references`, `lsp_symbols`,
+  `lsp_call_hierarchy`, `lsp_restart`) are opt-in through `enable-tool`.
   `global-skill-path` replaces the default global skill dirs (e.g. to skip
   `~/.claude/skills`). Use `option reset <key>`
   to wipe inherited values (e.g. after `source`).
@@ -562,6 +565,7 @@ The `$schema` property enables IDE autocomplete but is optional.
 | `export AWS_PROFILE=work`            | `env.AWS_PROFILE = "work"`                             |
 | `option prompt coder ./coder.md.tpl` | `options.prompts.coder = "./coder.md.tpl"`             |
 | `option save-plans false`             | `options.save_plans = false`                           |
+| `option compact-prompt false`         | `options.compact_prompt = false`                       |
 | `option cache-warming`                | `options.cache_warming = true`                         |
 | `option cache-warming-interval 240`   | `options.cache_warming_interval = 240`                 |
 | `option auto-summarize-threshold 90`  | `options.auto_summarize_threshold = 90`                |

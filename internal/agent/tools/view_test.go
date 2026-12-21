@@ -138,7 +138,10 @@ func TestViewToolAllowsSmallSectionsOfLargeFiles(t *testing.T) {
 
 	var meta ViewResponseMetadata
 	require.NoError(t, json.Unmarshal([]byte(resp.Metadata), &meta))
-	require.Equal(t, "target line", meta.Content)
+	require.NotContains(t, resp.Metadata, `"content"`, "the file text is kept once, in the content")
+	content, ok := ViewFileContent(resp.Content, meta)
+	require.True(t, ok)
+	require.Equal(t, "target line", content)
 }
 
 func TestViewToolBlocksOversizedReturnedSections(t *testing.T) {
@@ -348,7 +351,7 @@ func (m mockFileTracker) ListReadFiles(ctx context.Context, sessionID string) ([
 
 func newViewToolForTest(workingDir string) fantasy.AgentTool {
 	permissions := &testutil.MockPermissionService{Broker: pubsub.NewBroker[permission.PermissionRequest]()}
-	return NewViewTool(nil, permissions, mockFileTracker{}, nil, workingDir)
+	return NewViewTool(nil, permissions, mockFileTracker{}, nil, workingDir, 0)
 }
 
 func runViewTool(t *testing.T, tool fantasy.AgentTool, ctx context.Context, params ViewParams) fantasy.ToolResponse {
@@ -583,4 +586,33 @@ func TestReadTextFileMarksCutLineWhoseHeadJustFits(t *testing.T) {
 	got, _, err := readTextFile(t.Context(), path, 0, 1, 0)
 	require.NoError(t, err)
 	require.Equal(t, viewed(redact.Window(t.Context(), s, MaxLineLength)), got)
+}
+
+// TestViewReadsAndDescribesItsLimit verifies the tool reads the limit it was
+// built with and states that number once, in its description only.
+func TestViewReadsAndDescribesItsLimit(t *testing.T) {
+	t.Parallel()
+
+	workingDir := t.TempDir()
+	filePath := filepath.Join(workingDir, "long.txt")
+	var b strings.Builder
+	for i := range 300 {
+		fmt.Fprintf(&b, "line %d\n", i+1)
+	}
+	require.NoError(t, os.WriteFile(filePath, []byte(b.String()), 0o644))
+
+	permissions := &testutil.MockPermissionService{Broker: pubsub.NewBroker[permission.PermissionRequest]()}
+	tool := NewViewTool(nil, permissions, mockFileTracker{}, nil, workingDir, 100)
+	info := tool.Info()
+	require.Contains(t, info.Description, "default 100,")
+	schema, err := json.Marshal(info.Parameters)
+	require.NoError(t, err)
+	require.NotContains(t, string(schema), "Default", "the schema must not state its own default")
+
+	ctx := context.WithValue(context.Background(), SessionIDContextKey, "test-session")
+	resp := runViewTool(t, tool, ctx, ViewParams{FilePath: filePath})
+	require.Contains(t, resp.Content, "   100|line 100")
+	require.NotContains(t, resp.Content, "   101|")
+
+	require.Contains(t, newViewToolForTest(workingDir).Info().Description, fmt.Sprintf("default %d,", DefaultReadLimit))
 }

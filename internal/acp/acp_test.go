@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -1638,4 +1639,47 @@ func TestSearchSeesUnsavedChanges(t *testing.T) {
 	result := p.sent()[2].body
 	require.Contains(t, result, "Line 2, Char 12: an unsaved needle", "the unsaved match was missed")
 	require.NotContains(t, result, "an old needle", "a match the user removed was found")
+}
+
+// A background job the user approved runs in the client's terminal too:
+// its output reaches the agent as it comes, and once it ends.
+func TestBackgroundJobInTheClientsTerminal(t *testing.T) {
+	t.Parallel()
+	cwd := t.TempDir()
+	command := "echo started; sleep 3; echo finished"
+	var job string
+	p := script(t, cwd, func(r request) reply {
+		switch len(r.steps()) {
+		case 0:
+			return use(tools.BashToolName, map[string]any{"command": command, "description": "Wait", "run_in_background": true})
+		case 1:
+			m := regexp.MustCompile(`ID: (\w+)`).FindStringSubmatch(string(r.Messages[len(r.Messages)-1].Content))
+			require.NotNil(t, m, "no job was started")
+			job = m[1]
+			return use(tools.JobOutputToolName, map[string]any{"shell_id": job, "wait": false})
+		case 2:
+			return use(tools.JobOutputToolName, map[string]any{"shell_id": job, "wait": true})
+		}
+		return say("Done")
+	})
+	h := connect(t, cwd, proto.WorkspacePermissionModeSysadmin)
+	h.init(acp.ClientCapabilities{Terminal: true})
+	id := h.newSession().SessionId
+
+	stop, err := h.prompt(id, acp.TextBlock("Run it in the background"))
+	require.NoError(t, err)
+	require.Equal(t, acp.StopReasonEndTurn, stop)
+	h.client.mu.Lock()
+	require.Equal(t, []string{shellArgs + " " + command}, h.client.commands)
+	h.client.mu.Unlock()
+	sent := p.sent()
+	running := string(sent[2].Messages[len(sent[2].Messages)-1].Content)
+	require.Contains(t, running, "started", "the output did not come as it came")
+	require.NotContains(t, running, "finished")
+	require.Contains(t, string(sent[3].Messages[len(sent[3].Messages)-1].Content), "finished")
+	calls := toolCalls(h.client.updates(id), acp.ToolKindExecute)
+	require.NotEmpty(t, calls)
+	ran := callOf(h.client.updates(id), calls[0].ToolCallId)
+	require.NotEmpty(t, ran.content)
+	require.NotNil(t, ran.content[0].Terminal, "the job's terminal was not shown")
 }

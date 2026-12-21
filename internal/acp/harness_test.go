@@ -370,8 +370,26 @@ var shellArgs = map[bool]string{true: "/C", false: "-c"}[runtime.GOOS == "window
 // terminal is a command the test client runs for the agent.
 type terminal struct {
 	cmd  *exec.Cmd
-	out  *bytes.Buffer
+	out  *lockedBuffer
 	done chan struct{}
+}
+
+// lockedBuffer is output a running command writes while it is read.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
 }
 
 func (c *client) CreateTerminal(_ context.Context, p acp.CreateTerminalRequest) (acp.CreateTerminalResponse, error) {
@@ -379,7 +397,7 @@ func (c *client) CreateTerminal(_ context.Context, p acp.CreateTerminalRequest) 
 	if p.Cwd != nil {
 		cmd.Dir = *p.Cwd
 	}
-	out := &bytes.Buffer{}
+	out := &lockedBuffer{}
 	cmd.Stdout, cmd.Stderr = out, out
 	if err := cmd.Start(); err != nil {
 		return acp.CreateTerminalResponse{}, err
@@ -414,11 +432,19 @@ func (c *client) KillTerminal(_ context.Context, p acp.KillTerminalRequest) (acp
 	return acp.KillTerminalResponse{}, nil
 }
 
+// TerminalOutput is the output so far, and how the command ended once it
+// has.
 func (c *client) TerminalOutput(_ context.Context, p acp.TerminalOutputRequest) (acp.TerminalOutputResponse, error) {
 	t := c.terminal(p.TerminalId)
-	<-t.done
-	code := int64(t.cmd.ProcessState.ExitCode())
-	return acp.TerminalOutputResponse{Output: t.out.String(), ExitStatus: &acp.TerminalExitStatus{ExitCode: &code}}, nil
+	resp := acp.TerminalOutputResponse{Output: t.out.String()}
+	select {
+	case <-t.done:
+		code := int64(t.cmd.ProcessState.ExitCode())
+		resp.Output = t.out.String()
+		resp.ExitStatus = &acp.TerminalExitStatus{ExitCode: &code}
+	default:
+	}
+	return resp, nil
 }
 
 func (c *client) ReleaseTerminal(_ context.Context, p acp.ReleaseTerminalRequest) (acp.ReleaseTerminalResponse, error) {

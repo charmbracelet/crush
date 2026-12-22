@@ -464,7 +464,8 @@ func (a *agent) ready(ctx context.Context, w *workspace) error {
 	// and runs subagents in the background, waking sessions outside a
 	// prompt turn, so ACP gets the headless agent `crush run` uses. The
 	// question tool joins it only when the client can show questions. A
-	// project another front end opened first keeps the agent it got.
+	// project another front end opened first keeps the agent it got, and one
+	// that a TUI joins later gets the interactive agent.
 	return w.p.InitAgent(ctx, a.elicitation())
 }
 

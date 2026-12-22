@@ -258,6 +258,8 @@ func TestSetMainAgent_PropagatesCoordinatorError(t *testing.T) {
 	require.ErrorIs(t, err, wantErr)
 }
 
+func (*blockingCoordinator) SetInteractive() {}
+
 func (*blockingCoordinator) ListSettledMessages(context.Context, string) ([]message.Message, error) {
 	return nil, nil
 }

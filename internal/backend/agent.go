@@ -187,12 +187,16 @@ func (w *Workspace) Coordinator() agent.Coordinator {
 // not exist yet and reports whether this call created it. An existing
 // coordinator is never replaced: every client of the workspace shares it,
 // and a new one would not know the runs, queues and cancels of the old one.
-// Creating it is refused once the workspace is closing, so every write of
-// the coordinator happens before [Workspace.Shutdown] reads it.
+// An interactive client gives one that was built headlessly the tools it
+// lacks. Creating it is refused once the workspace is closing, so every write
+// of the coordinator happens before [Workspace.Shutdown] reads it.
 func (w *Workspace) initAgent(ctx context.Context, b *Backend, interactive, askQuestions bool) (bool, error) {
 	w.agentMu.Lock()
 	defer w.agentMu.Unlock()
 	if w.Coordinator() != nil {
+		if interactive {
+			return false, w.InitCoderAgent(ctx)
+		}
 		return false, nil
 	}
 	done, err := w.beginRun(b)
@@ -212,7 +216,7 @@ func (w *Workspace) initAgent(ctx context.Context, b *Backend, interactive, askQ
 // InitAgent makes the workspace's coder agent ready for a client that is
 // attaching. The agent is created, with the interactivity the client asks
 // for, only when the workspace has none yet. Otherwise the shared agent is
-// kept as it is, interactivity included, and its models and tools are
+// kept, made interactive if this client is, and its models and tools are
 // refreshed from the current config. A non-interactive client (`crush run`)
 // gets one shot at the tool palette, so for it the refresh first waits,
 // within the usual budget, for MCP initialization, as a non-interactive

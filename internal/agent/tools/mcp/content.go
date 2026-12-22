@@ -9,6 +9,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/charmbracelet/crush/internal/imagetype"
 	"github.com/charmbracelet/crush/internal/shell"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -62,20 +63,24 @@ func (m *mediaPayload) offer(data []byte, mimeType string) {
 }
 
 // blockMedia returns the payload of an image or audio block. Any other block
-// is textKind.
+// is textKind, including images no provider accepts: one in the history would
+// fail every later request.
 func blockMedia(block mcp.Content) (kind string, data []byte, mimeType string) {
 	switch b := block.(type) {
 	case *mcp.ImageContent:
-		return imageKind, ensureRawBytes(b.Data), b.MIMEType
+		data = ensureRawBytes(b.Data)
+		if mimeType = imagetype.Detect(data, b.MIMEType); mimeType != "" {
+			return imageKind, data, mimeType
+		}
 	case *mcp.AudioContent:
 		return mediaKind, ensureRawBytes(b.Data), b.MIMEType
 	case *mcp.EmbeddedResource:
 		if r := b.Resource; r != nil && r.Text == "" && len(r.Blob) > 0 {
-			switch {
-			case strings.HasPrefix(r.MIMEType, "image/"):
-				return imageKind, r.Blob, r.MIMEType
-			case strings.HasPrefix(r.MIMEType, "audio/"):
+			if strings.HasPrefix(r.MIMEType, "audio/") {
 				return mediaKind, r.Blob, r.MIMEType
+			}
+			if mimeType = imagetype.Detect(r.Blob, r.MIMEType); mimeType != "" {
+				return imageKind, r.Blob, mimeType
 			}
 		}
 	}
@@ -88,6 +93,8 @@ func blockText(block mcp.Content) string {
 	switch b := block.(type) {
 	case *mcp.TextContent:
 		return b.Text
+	case *mcp.ImageContent:
+		return resourceText(&ResourceContents{MIMEType: b.MIMEType, Blob: ensureRawBytes(b.Data)})
 	case *mcp.EmbeddedResource:
 		if b.Resource == nil {
 			return "[empty resource]"
@@ -133,7 +140,7 @@ func resourceText(r *ResourceContents) string {
 	}
 	return fmt.Sprintf(
 		"[binary resource %s, %s, %d bytes omitted]",
-		r.URI, cmp.Or(r.MIMEType, "unknown type"), len(r.Blob),
+		cmp.Or(r.URI, "unnamed"), cmp.Or(r.MIMEType, "unknown type"), len(r.Blob),
 	)
 }
 

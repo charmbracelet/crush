@@ -195,3 +195,27 @@ func TestToolResultFromCallContent(t *testing.T) {
 		require.Equal(t, `{"a":1}`, result.Content)
 	})
 }
+
+// Providers reject other image formats, and mislabelled ones, on every
+// request that carries them.
+func TestToolResultFromCallImageTypes(t *testing.T) {
+	t.Parallel()
+
+	const svg = "<svg xmlns='http://www.w3.org/2000/svg'/>"
+	jpeg := []byte{0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 'J', 'F', 'I', 'F'}
+	for name, tt := range map[string]struct {
+		block mcp.Content
+		want  ToolResult
+	}{
+		"svg image":      {&mcp.ImageContent{Data: []byte(svg), MIMEType: "image/svg+xml"}, ToolResult{Type: "text", Content: svg}},
+		"svg resource":   {&mcp.EmbeddedResource{Resource: &mcp.ResourceContents{MIMEType: "image/svg+xml", Blob: []byte(svg)}}, ToolResult{Type: "text", Content: svg}},
+		"bitmap":         {&mcp.ImageContent{Data: []byte("BM\x00\xff"), MIMEType: "image/bmp"}, ToolResult{Type: "text", Content: "[binary resource unnamed, image/bmp, 4 bytes omitted]"}},
+		"mislabelled":    {&mcp.ImageContent{Data: jpeg, MIMEType: "image/png"}, ToolResult{Type: "image", Data: jpeg, MediaType: "image/jpeg"}},
+		"alias resource": {&mcp.EmbeddedResource{Resource: &mcp.ResourceContents{MIMEType: "image/jpg", Blob: jpeg}}, ToolResult{Type: "image", Data: jpeg, MediaType: "image/jpeg"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			require.Equal(t, tt.want, toolResultFromCall(&mcp.CallToolResult{Content: []mcp.Content{tt.block}}))
+		})
+	}
+}

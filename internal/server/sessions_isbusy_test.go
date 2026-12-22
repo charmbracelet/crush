@@ -366,3 +366,5 @@ func TestSessionGetIncludesAttachedClients(t *testing.T) {
 func (*stubCoordinator) ListSettledMessages(context.Context, string) ([]message.Message, error) {
 	return nil, nil
 }
+
+func (*stubCoordinator) StopSession(context.Context, string) error { return nil }

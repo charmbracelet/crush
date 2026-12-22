@@ -67,7 +67,7 @@ func (w *AppWorkspace) RenameSession(ctx context.Context, sessionID, title strin
 }
 
 func (w *AppWorkspace) DeleteSession(ctx context.Context, sessionID string) error {
-	return w.app.Sessions.Delete(ctx, sessionID)
+	return w.app.DeleteSession(ctx, sessionID)
 }
 
 func (w *AppWorkspace) CreateAgentToolSessionID(messageID, toolCallID string) string {

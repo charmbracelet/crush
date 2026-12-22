@@ -451,6 +451,36 @@ func TestOverServerLeavesTheTUIsTurnsRunning(t *testing.T) {
 	}
 }
 
+// Deleting a thread stops the turn a TUI runs in it too, which closing the
+// thread leaves alone.
+func TestOverServerDeletingAThreadStopsTheTUIsTurn(t *testing.T) {
+	t.Parallel()
+	cwd := t.TempDir()
+	script(t, cwd, func(request) reply {
+		return reply{text: "Working on it", hold: make(chan struct{})}
+	})
+	srv := newCrushServer(t)
+	h := connectServer(t, cwd, srv)
+	h.init(acp.ClientCapabilities{})
+	id := h.newSession().SessionId
+
+	c := srv.client(cwd)
+	ws, err := c.CreateWorkspace(h.ctx(), proto.Workspace{Path: cwd})
+	require.NoError(t, err)
+	_, err = c.SubscribeEvents(t.Context(), ws.ID)
+	require.NoError(t, err)
+	require.NoError(t, c.SendMessage(h.ctx(), ws.ID, string(id), "", "From the TUI"))
+	eventually(t, func() bool {
+		return chunks(h.client.updates(id), "agent_message_chunk") == "Working on it"
+	}, "the TUI's turn never started")
+
+	_, err = h.conn.DeleteSession(h.ctx(), acp.DeleteSessionRequest{SessionId: id})
+	require.NoError(t, err)
+	info, err := c.GetAgentInfo(h.ctx(), ws.ID)
+	require.NoError(t, err)
+	require.False(t, info.IsBusy, "the TUI's turn outlived its session")
+}
+
 // A server that restarts has forgotten what the client set for its open
 // threads: they get it back, and closed threads do not.
 func TestOverServerRestoresThreadsAfterARestart(t *testing.T) {

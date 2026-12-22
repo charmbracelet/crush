@@ -232,8 +232,10 @@ func runNonInteractive(
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
+	var largeOverride *config.SelectedModel
 	if largeModel != "" || smallModel != "" {
-		if err := overrideModels(ctx, c, ws, largeModel, smallModel); err != nil {
+		var err error
+		if largeOverride, err = overrideModels(ctx, c, ws, largeModel, smallModel); err != nil {
 			return fmt.Errorf("failed to override models: %w", err)
 		}
 	}
@@ -285,9 +287,9 @@ func runNonInteractive(
 
 	// An explicit --model outranks the model a continued session last
 	// replied with.
-	if largeModel != "" {
-		if err := pinSessionToDefault(ctx, c, ws.ID, sess.ID); err != nil {
-			return err
+	if largeOverride != nil {
+		if err := c.SetSessionModel(ctx, ws.ID, sess.ID, *largeOverride); err != nil {
+			return fmt.Errorf("failed to set session model: %w", err)
 		}
 	}
 	if reasoningEffort != "" {
@@ -614,78 +616,52 @@ func waitForAgent(ctx context.Context, c *client.Client, wsID string) error {
 	}
 }
 
-// overrideModels resolves model strings and updates the workspace
-// configuration via the server.
+// overrideModels resolves model strings. It returns the large model for the
+// caller to pin on its own session, since the workspace's default is shared
+// with other clients and saved to the project's config. The small model has
+// no per-session setting, so an explicit one still changes that default.
 func overrideModels(
 	ctx context.Context,
 	c *client.Client,
 	ws *proto.Workspace,
 	largeModel, smallModel string,
-) error {
+) (*config.SelectedModel, error) {
 	cfg, err := c.GetConfig(ctx, ws.ID)
 	if err != nil {
-		return fmt.Errorf("failed to get config: %w", err)
+		return nil, fmt.Errorf("failed to get config: %w", err)
 	}
 
 	providers := cfg.Providers.Copy()
 
 	largeMatches, smallMatches := findModelMatches(providers, largeModel, smallModel)
 
-	var largeProviderID string
-
+	var large *config.SelectedModel
 	if largeModel != "" {
 		found, err := validateModelMatches(largeMatches, largeModel, "large")
 		if err != nil {
-			return err
+			return nil, err
 		}
-		largeProviderID = found.provider
 		slog.Info("Overriding large model", "provider", found.provider, "model", found.modelID)
-		if err := c.UpdatePreferredModel(ctx, ws.ID, config.ScopeWorkspace, config.SelectedModelTypeLarge, config.SelectedModel{
-			Provider: found.provider,
-			Model:    found.modelID,
-		}); err != nil {
-			return fmt.Errorf("failed to set large model: %w", err)
-		}
+		large = &config.SelectedModel{Provider: found.provider, Model: found.modelID}
 	}
 
-	switch {
-	case smallModel != "":
+	if smallModel != "" {
 		found, err := validateModelMatches(smallMatches, smallModel, "small")
 		if err != nil {
-			return err
+			return nil, err
 		}
 		slog.Info("Overriding small model", "provider", found.provider, "model", found.modelID)
 		if err := c.UpdatePreferredModel(ctx, ws.ID, config.ScopeWorkspace, config.SelectedModelTypeSmall, config.SelectedModel{
 			Provider: found.provider,
 			Model:    found.modelID,
 		}); err != nil {
-			return fmt.Errorf("failed to set small model: %w", err)
+			return nil, fmt.Errorf("failed to set small model: %w", err)
 		}
-
-	case largeModel != "":
-		sm, err := c.GetDefaultSmallModel(ctx, ws.ID, largeProviderID)
-		if err != nil {
-			slog.Warn("Failed to get default small model", "error", err)
-		} else if sm != nil {
-			if err := c.UpdatePreferredModel(ctx, ws.ID, config.ScopeWorkspace, config.SelectedModelTypeSmall, *sm); err != nil {
-				return fmt.Errorf("failed to set small model: %w", err)
-			}
+		if err := c.UpdateAgent(ctx, ws.ID); err != nil {
+			return nil, err
 		}
 	}
-
-	return c.UpdateAgent(ctx, ws.ID)
-}
-
-// pinSessionToDefault pins a session to the server's default large model.
-func pinSessionToDefault(ctx context.Context, c *client.Client, wsID, sessionID string) error {
-	cfg, err := c.GetConfig(ctx, wsID)
-	if err != nil {
-		return fmt.Errorf("failed to get config: %w", err)
-	}
-	if err := c.SetSessionModel(ctx, wsID, sessionID, cfg.Models[config.SelectedModelTypeLarge]); err != nil {
-		return fmt.Errorf("failed to set session model: %w", err)
-	}
-	return nil
+	return large, nil
 }
 
 // overrideReasoningEffort validates the requested reasoning effort against

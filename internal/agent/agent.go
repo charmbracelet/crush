@@ -32,6 +32,7 @@ import (
 	"charm.land/fantasy/providers/bedrock"
 	"charm.land/fantasy/providers/google"
 	"charm.land/fantasy/providers/openai"
+	"charm.land/fantasy/providers/openaicompat"
 	"charm.land/fantasy/providers/openrouter"
 	"charm.land/fantasy/providers/vercel"
 	"github.com/charmbracelet/crush/internal/agent/hyper"
@@ -1683,6 +1684,54 @@ func (a *sessionAgent) SummarizePreview(ctx context.Context, sessionID string, m
 	return a.runSummarize(ctx, model, sessionID, compactTriggerManual, instructions, opts, onAuthRefresh, false)
 }
 
+// checkpointOptions returns a copy of opts with thinking off for a checkpoint
+// request. A checkpoint has a fixed output budget
+// (compaction.MaxCheckpointTokens), and providers such as z.ai count the
+// reasoning tokens against max_tokens: a model that thinks spends the whole
+// budget before it writes and comes back with finish_reason=length and little
+// or no checkpoint text. The reasoning effort is left as it is: with the
+// switch off, z.ai writes the checkpoint without a reasoning phase and the
+// effort still sets how long the text is.
+//
+// Anthropic thinking is off as well: with its signed thinking stripped, a
+// region cut inside a tool loop would end on an assistant turn that thinking
+// requires to open with a thinking block.
+func checkpointOptions(opts fantasy.ProviderOptions) fantasy.ProviderOptions {
+	opts = withoutAnthropicThinking(opts)
+	o, ok := opts[openaicompat.Name].(*openaicompat.ProviderOptions)
+	if !ok || o == nil || !thinkingOn(o.ExtraBody) {
+		return opts
+	}
+	off := *o
+	off.ExtraBody = maps.Clone(off.ExtraBody)
+	switch o.ExtraBody["thinking"].(type) {
+	case map[string]any:
+		off.ExtraBody["thinking"] = map[string]any{"type": "disabled"}
+	case bool:
+		off.ExtraBody["thinking"] = false
+	}
+	if _, ok := off.ExtraBody["enable_thinking"]; ok {
+		off.ExtraBody["enable_thinking"] = false
+	}
+	opts = maps.Clone(opts)
+	opts[openaicompat.Name] = &off
+	return opts
+}
+
+// thinkingOn reports whether an OpenAI-compatible extra body switches thinking
+// on: the thinking object Crush sends to z.ai, DeepSeek, Xiaomi MiMo,
+// Fireworks and OpenCode, the boolean Hyper takes, or Alibaba's enable_thinking
+// flag.
+func thinkingOn(extraBody map[string]any) bool {
+	switch thinking := extraBody["thinking"].(type) {
+	case map[string]any:
+		return thinking["type"] == "enabled" || thinking["type"] == "adaptive"
+	case bool:
+		return thinking
+	}
+	return extraBody["enable_thinking"] == true
+}
+
 // withoutAnthropicThinking returns a copy of opts with Anthropic thinking off.
 // With its signed thinking stripped, a region cut inside a tool loop would end
 // on an assistant turn that thinking requires to open with a thinking block.
@@ -1903,7 +1952,7 @@ func (a *sessionAgent) runSummarize(ctx context.Context, largeModel Model, sessi
 		MaxOutputTokens: &checkpointTokens,
 		Messages:        aiMsgs,
 		Headers:         sessionHeaders(sessionID, largeModel.SessionAffinityHeader),
-		ProviderOptions: withoutAnthropicThinking(opts),
+		ProviderOptions: checkpointOptions(opts),
 		OnAuthRefresh:   onAuthRefresh,
 		ModelProvider: func() fantasy.LanguageModel {
 			return largeModel.latest()

@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -1766,12 +1767,20 @@ func (c *coordinator) buildBedrockProvider(apiKey string, headers map[string]str
 		opts = append(opts, bedrock.WithAPIKey(apiKey))
 	}
 
-	switch providerID {
-	case string(catwalk.InferenceProviderBedrockEurope):
-		opts = append(opts, bedrock.WithRegion("eu-west-1"))
-	default:
-		opts = append(opts, bedrock.WithRegion("us-east-1"))
+	// Honor an explicitly configured AWS region (e.g. GovCloud
+	// us-gov-west-1) so the Bedrock endpoint and SigV4 signing target the
+	// right partition. Fall back to the per-provider defaults when the
+	// environment leaves the region unset.
+	region := cmp.Or(os.Getenv("AWS_REGION"), os.Getenv("AWS_DEFAULT_REGION"))
+	if region == "" {
+		switch providerID {
+		case string(catwalk.InferenceProviderBedrockEurope):
+			region = "eu-west-1"
+		default:
+			region = "us-east-1"
+		}
 	}
+	opts = append(opts, bedrock.WithRegion(region))
 
 	return bedrock.New(opts...)
 }

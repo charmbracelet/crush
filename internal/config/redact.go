@@ -37,6 +37,11 @@ func (c *Config) Redacted() *Config {
 		}
 	}
 	nc.Env = redactMap(c.Env)
+	if c.Honcho != nil {
+		h := *c.Honcho
+		h.APIKey = oauth.RedactSecret(h.APIKey)
+		nc.Honcho = &h
+	}
 	return &nc
 }
 

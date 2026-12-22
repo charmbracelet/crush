@@ -10,7 +10,7 @@ import (
 var apiInfo = apigen.Info{
 	Title:       "Crush API",
 	Version:     "1.0",
-	Description: "Over TCP, every request except to /health and /docs/ must carry the server's token as \"Authorization: Bearer <token>\".",
+	Description: "If a TCP server was started with a token, every request except to /health and /docs/ must carry it as \"Authorization: Bearer <token>\".",
 }
 
 // apiBase is the base path shared by all v1 endpoints.

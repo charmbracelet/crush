@@ -1,13 +1,9 @@
 package server
 
 import (
-	"net"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -19,7 +15,7 @@ func TestAuthHandler(t *testing.T) {
 	t.Parallel()
 
 	srv := NewServer(nil, "tcp", "127.0.0.1:4141")
-	require.NoError(t, srv.RequireToken(testToken, ""))
+	require.NoError(t, srv.RequireToken(testToken))
 
 	for _, tc := range []struct {
 		name, method, path, auth string
@@ -54,46 +50,26 @@ func TestAuthHandler(t *testing.T) {
 	}
 }
 
-func TestRequireToken_RejectsShortToken(t *testing.T) {
+// TestAuthHandler_Optional covers a server nobody gave a token, which must
+// keep serving clients that send none, or one meant for another server.
+func TestAuthHandler_Optional(t *testing.T) {
 	t.Parallel()
-	require.ErrorContains(t, NewServer(nil, "tcp", "127.0.0.1:0").RequireToken("short", ""), "too short")
+	srv := NewServer(nil, "tcp", "127.0.0.1:4141")
+	for _, auth := range []string{"", "Bearer " + testToken} {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/version", nil)
+		req.Host = "127.0.0.1:4141"
+		req.Header.Set("Authorization", auth)
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code)
+	}
 }
 
-// TestTokenFile covers the file clients find the token in: it exists, for
-// the user only, exactly while the server runs, and a second server that
-// cannot get the address leaves the first one's alone.
-func TestTokenFile(t *testing.T) {
+// TestRequireToken_RejectsWeakToken also guards an empty token, as an unset
+// variable in a start script gives, turning authentication off.
+func TestRequireToken_RejectsWeakToken(t *testing.T) {
 	t.Parallel()
-
-	ln, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	addr := ln.Addr().String()
-	require.NoError(t, ln.Close())
-	file := filepath.Join(t.TempDir(), "token")
-
-	srv := NewServer(nil, "tcp", addr)
-	require.NoError(t, srv.RequireToken(testToken, file))
-	errc := make(chan error, 1)
-	go func() { errc <- srv.ListenAndServe() }()
-	t.Cleanup(func() { _ = srv.Close() })
-	require.Eventually(t, func() bool {
-		data, err := os.ReadFile(file)
-		return err == nil && string(data) == testToken
-	}, 5*time.Second, 10*time.Millisecond)
-	if info, err := os.Stat(file); os.PathSeparator == '/' {
-		require.NoError(t, err)
-		require.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+	for _, token := range []string{"", "short"} {
+		require.ErrorContains(t, NewServer(nil, "tcp", "127.0.0.1:0").RequireToken(token), "too short")
 	}
-
-	second := NewServer(nil, "tcp", addr)
-	require.NoError(t, second.RequireToken("a-different-test-token", file))
-	require.Error(t, second.ListenAndServe())
-	require.NoError(t, second.Close())
-	data, err := os.ReadFile(file)
-	require.NoError(t, err)
-	require.Equal(t, testToken, string(data))
-
-	require.NoError(t, srv.Shutdown(t.Context()))
-	require.ErrorIs(t, <-errc, ErrServerClosed)
-	require.NoFileExists(t, file)
 }

@@ -5,15 +5,11 @@ import (
 	"crypto/subtle"
 	"fmt"
 	"net/http"
-	"net/url"
-	"os"
 	"strings"
-
-	"github.com/charmbracelet/crush/internal/fsext"
 )
 
-// TokenEnv names the environment variable that sets the token a server
-// requires and its clients send.
+// TokenEnv names the environment variable that sets the token a TCP server
+// requires and its clients send. Authentication is off unless it is set.
 const TokenEnv = "CRUSH_SERVER_AUTH_TOKEN"
 
 // minTokenLen rejects tokens short enough to guess over the network.
@@ -27,46 +23,15 @@ var publicRoutes = map[string]bool{
 	"GET /v1/docs/openapi.json": true,
 }
 
-// NeedsToken reports whether a server at u has to authenticate its clients
-// with a token. Unix sockets and named pipes only let the user who runs the
-// server connect, so they do not.
-func NeedsToken(u *url.URL) bool {
-	return u.Scheme != "unix" && u.Scheme != "npipe"
-}
-
 // RequireToken makes the server reject requests that do not carry token,
-// except to publicRoutes. [Server.ListenAndServe] writes the token to file,
-// where clients of the same user find it, and [Server.Shutdown] removes it.
-// Call it before the server starts serving.
-func (s *Server) RequireToken(token, file string) error {
+// except to publicRoutes. Without it, whoever can connect is let in. Call it
+// before the server starts serving.
+func (s *Server) RequireToken(token string) error {
 	if len(token) < minTokenLen {
 		return fmt.Errorf("server token is too short: use at least %d characters", minTokenLen)
 	}
-	s.token, s.tokenFile = token, file
+	s.token = token
 	return nil
-}
-
-// publishToken writes the token to the token file. It must run only once the
-// server holds its address, or it would replace a running server's token.
-func (s *Server) publishToken() error {
-	if s.tokenFile == "" {
-		return nil
-	}
-	if err := fsext.AtomicWriteFile(s.tokenFile, []byte(s.token), 0o600); err != nil {
-		return fmt.Errorf("failed to write server token: %w", err)
-	}
-	return nil
-}
-
-// unpublishToken removes the token file if it still holds this server's
-// token. It must run while the server still holds its address.
-func (s *Server) unpublishToken() {
-	if s.tokenFile == "" {
-		return
-	}
-	if data, err := os.ReadFile(s.tokenFile); err == nil && string(data) == s.token {
-		_ = os.Remove(s.tokenFile)
-	}
 }
 
 // authHandler rejects requests without the server's token, if it has one.

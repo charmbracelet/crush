@@ -6054,46 +6054,38 @@ func (m *UI) insertMCPResourceCompletion(item completions.ResourceCompletionValu
 		)
 		if err != nil {
 			slog.Warn("Failed to read MCP resource", "uri", item.URI, "error", err)
-			return nil
+			return util.NewErrorMsg(fmt.Errorf("could not attach %s: %w", displayText, err))
 		}
-		if len(contents) == 0 {
-			return nil
-		}
-
-		content := contents[0]
-		var data []byte
-		if content.Text != "" {
-			data = []byte(content.Text)
-		} else if len(content.Blob) > 0 {
-			data = content.Blob
-		}
-		if len(data) == 0 {
-			return nil
-		}
-
-		mimeType := item.MIMEType
-		if mimeType == "" && content.MIMEType != "" {
-			mimeType = content.MIMEType
-		}
-		if mimeType == "" {
-			mimeType = "text/plain"
-		}
-
-		if !m.currentModelSupportsImages() && strings.HasPrefix(mimeType, "image/") {
-			return util.NewWarnMsg("The current model does not support image attachments")
-		}
-		if !m.currentModelSupportsAudio() && strings.HasPrefix(mimeType, "audio/") {
-			return util.NewWarnMsg("The current model does not support audio attachments")
-		}
-
-		return message.Attachment{
-			FilePath: item.URI,
-			FileName: displayText,
-			MimeType: mimeType,
-			Content:  data,
-		}
+		return m.attachResource(item, displayText, contents)
 	}
 	return tea.Batch(heightCmd, resourceCmd)
+}
+
+// attachResource returns the message that attaches every part of an MCP
+// resource the model can read, and says so when there is something it can't.
+func (m *UI) attachResource(item completions.ResourceCompletionValue, name string, contents []workspace.MCPResourceContents) tea.Msg {
+	var msgs tea.BatchMsg
+	add := func(msg tea.Msg) { msgs = append(msgs, func() tea.Msg { return msg }) }
+	for _, content := range contents {
+		data := content.Blob
+		if content.Text != "" {
+			data = []byte(content.Text)
+		}
+		mimeType := cmp.Or(content.MIMEType, item.MIMEType, "text/plain")
+		switch {
+		case len(data) == 0:
+		case strings.HasPrefix(mimeType, "image/") && !m.currentModelSupportsImages():
+			add(util.NewWarnMsg("The current model does not support image attachments"))
+		case strings.HasPrefix(mimeType, "audio/") && !m.currentModelSupportsAudio():
+			add(util.NewWarnMsg("The current model does not support audio attachments"))
+		default:
+			add(message.Attachment{FilePath: cmp.Or(content.URI, item.URI), FileName: name, MimeType: mimeType, Content: data})
+		}
+	}
+	if len(msgs) == 0 {
+		return util.NewWarnMsg(name + " is empty, so nothing was attached")
+	}
+	return msgs
 }
 
 // completionsPosition returns the X and Y position for the completions popup.

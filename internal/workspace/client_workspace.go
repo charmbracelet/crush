@@ -343,20 +343,27 @@ func (w *ClientWorkspace) sendCurrentSession(ctx context.Context, sessionID stri
 }
 
 // reportCurrentSession tells the server which session this client views
-// once its event stream has attached. The server sends a client that never
-// reported every session's permission and question prompts, and rejects a
-// report made before the stream attached, so without this a window on the
-// landing screen, or one whose first report lost that race, would pop up
-// prompts for sessions it does not show.
+// once its event stream has attached. The request for the stream names it
+// already, but it may have changed since, and older servers do not read it
+// there. The server sends a client that never reported every session's
+// permission and question prompts, and rejects a report made before the
+// stream attached, so without either a window on the landing screen, or one
+// whose first report lost that race, would pop up prompts for sessions it
+// does not show.
 func (w *ClientWorkspace) reportCurrentSession() {
 	w.presenceMu.Lock()
 	defer w.presenceMu.Unlock()
-	w.mu.RLock()
-	sid := w.lastSession
-	w.mu.RUnlock()
-	if err := w.sendCurrentSession(w.subCtx, sid); err != nil && w.subCtx.Err() == nil {
+	if err := w.sendCurrentSession(w.subCtx, w.viewedSession()); err != nil && w.subCtx.Err() == nil {
 		slog.Warn("Failed to report the current session", "error", err)
 	}
+}
+
+// viewedSession returns the session this client views, "" for the landing
+// screen.
+func (w *ClientWorkspace) viewedSession() string {
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+	return w.lastSession
 }
 
 // RoutesChannelEvents reports true: the server backend injects each
@@ -1375,6 +1382,9 @@ func (w *ClientWorkspace) runSubscription(send func(tea.Msg)) {
 		}
 
 		var opts []client.EventsOption
+		if !w.everySession {
+			opts = append(opts, client.ViewingSession(w.viewedSession()))
+		}
 		if w.terminals.Available() {
 			opts = append(opts, client.HostTerminals())
 		}

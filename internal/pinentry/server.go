@@ -86,38 +86,35 @@ func StartIntegration(ctx context.Context, executable string, cacheTimeout time.
 }
 
 func startIntegration(ctx context.Context, executable string, cacheTimeout time.Duration) (cleanup func(), err error) {
-	// The socket dir must have no spaces (git's gpg program is exec'd
-	// as a path); os.TempDir on macOS can contain none, but create a
-	// dedicated random dir to be certain.
-	wrapperPath, wrapperCleanup, err := WriteGPGWrapper(executable)
-	if err != nil {
-		return nil, err
-	}
+	var wrapperPath, socketPath string
+	files, err := tempdir.Keep("crush-pinentry-", func(dir string) (stop func(), err error) {
+		wrapperPath, err = WriteGPGWrapper(dir, executable)
+		if err != nil {
+			return nil, err
+		}
 
-	dir, removeDir, err := tempdir.Make("crush-pinentry-sock-")
-	if err != nil {
-		if wrapperCleanup != nil {
-			wrapperCleanup()
+		socketPath = filepath.Join(dir, "pinentry.sock")
+		var lc net.ListenConfig
+		ln, err := lc.Listen(ctx, "unix", socketPath)
+		if err != nil {
+			return nil, err
 		}
-		return nil, err
-	}
-	socketPath := filepath.Join(dir, "pinentry.sock")
+		if err := os.Chmod(socketPath, 0o600); err != nil {
+			_ = ln.Close()
+			return nil, err
+		}
 
-	var lc net.ListenConfig
-	ln, err := lc.Listen(ctx, "unix", socketPath)
+		serveDone := make(chan struct{})
+		go func() {
+			defer close(serveDone)
+			serveConnections(ctx, ln)
+		}()
+		return func() {
+			_ = ln.Close()
+			<-serveDone
+		}, nil
+	})
 	if err != nil {
-		removeDir()
-		if wrapperCleanup != nil {
-			wrapperCleanup()
-		}
-		return nil, err
-	}
-	if err := os.Chmod(socketPath, 0o600); err != nil {
-		_ = ln.Close()
-		removeDir()
-		if wrapperCleanup != nil {
-			wrapperCleanup()
-		}
 		return nil, err
 	}
 
@@ -125,31 +122,15 @@ func startIntegration(ctx context.Context, executable string, cacheTimeout time.
 		CacheTimeout: cacheTimeout,
 		WrapperPath:  wrapperPath,
 		SocketPath:   socketPath,
+		files:        files,
 	})
 
-	serveDone := make(chan struct{})
-	go func() {
-		defer close(serveDone)
-		serveConnections(ctx, ln)
-	}()
-
-	var once bool
-	cleanup = func() {
-		if once {
-			return
-		}
-		once = true
-		_ = ln.Close()
-		<-serveDone
-		removeDir()
-		if wrapperCleanup != nil {
-			wrapperCleanup()
-		}
+	return func() {
+		files.Remove()
 		if wrapperPath != "" {
 			DisableIntegration()
 		}
-	}
-	return cleanup, nil
+	}, nil
 }
 
 // serveConnections accepts and handles wrapper connections until the

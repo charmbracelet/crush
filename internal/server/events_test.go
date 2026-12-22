@@ -168,6 +168,30 @@ func TestReauthenticateEventIncludesProvider(t *testing.T) {
 	require.Equal(t, "example", event.Payload.ProviderID)
 }
 
+// TestRetryNoticeToProto verifies that a retry notice reaches clients as a
+// status, not as an error, which would end a `crush run`.
+func TestRetryNoticeToProto(t *testing.T) {
+	t.Parallel()
+
+	env := wrapEvent(pubsub.Event[notify.Notification]{
+		Type: pubsub.CreatedEvent,
+		Payload: notify.Notification{
+			SessionID: "S",
+			RunID:     "run-1",
+			Type:      notify.TypeRetrying,
+			Progress:  "Internal Server Error. Retrying in 10s.",
+		},
+	})
+	require.NotNil(t, env)
+	var event pubsub.Event[proto.AgentEvent]
+	require.NoError(t, json.Unmarshal(env.Payload, &event))
+	require.Equal(t, proto.AgentEventTypeRetrying, event.Payload.Type)
+	require.Equal(t, "S", event.Payload.SessionID)
+	require.Equal(t, "run-1", event.Payload.RunID)
+	require.Equal(t, "Internal Server Error. Retrying in 10s.", event.Payload.Progress)
+	require.NoError(t, event.Payload.Error)
+}
+
 // TestAgentErrorToProto_PreservesRunID verifies that an async agent
 // error notification carries its originating RunID (and SessionID)
 // through the SSE envelope. Without these correlators, `crush run`

@@ -828,7 +828,8 @@ func (b *Backend) admitLocked(clientID string) error {
 // refused, registering nothing.
 //
 // When workspace auto-close is disabled, the client's claims are still
-// released, but its workspaces and their runs keep going for headless work.
+// released, but its workspaces and their runs keep going for headless work,
+// except those it had already deleted.
 //
 // Idempotent. Lock order is the canonical b.mu -> ws.clientsMu; teardowns
 // for workspaces the client was last on run after b.mu is released and
@@ -843,7 +844,6 @@ func (b *Backend) RetireClient(clientID string) error {
 		b.retired = make(map[string]struct{})
 	}
 	b.retired[clientID] = struct{}{}
-	autoClose := b.autoClose
 	var orphaned []*Workspace
 	viewing := make(map[*Workspace]string)
 	for _, ws := range b.workspaces.Seq2() {
@@ -853,18 +853,17 @@ func (b *Backend) RetireClient(clientID string) error {
 				cs.holdTimer.Stop()
 			}
 			forgetClient(ws, clientID, cs)
-			viewing[ws] = cs.currentSessionID
-			if len(ws.clients) == 0 {
-				orphaned = append(orphaned, ws)
+			if b.autoClose || cs.released {
+				viewing[ws] = cs.currentSessionID
+				if len(ws.clients) == 0 {
+					orphaned = append(orphaned, ws)
+				}
 			}
 		}
 		ws.clientsMu.Unlock()
 	}
 	b.mu.Unlock()
 
-	if !autoClose {
-		return nil
-	}
 	for ws, sessionID := range viewing {
 		ws.cancelUnwatchedRun(sessionID)
 	}
@@ -939,18 +938,19 @@ func (b *Backend) expireHold(ws *Workspace, clientID string, timer *clientState)
 	viewing := cs.currentSessionID
 	teardown := len(ws.clients) == 0
 	ws.clientsMu.Unlock()
-	b.claimEnded(ws, viewing, teardown)
+	b.claimEnded(ws, viewing, teardown, false)
 }
 
 // claimEnded cancels the run a departed client was viewing if nobody else
 // views it, and tears the workspace down once no claims are left. With
-// workspace auto-close disabled it does neither: the workspace and its
-// runs belong to the server and carry on headless.
-func (b *Backend) claimEnded(ws *Workspace, viewing string, teardown bool) {
+// workspace auto-close disabled it does neither, since the workspace and
+// its runs belong to the server and carry on headless, unless the client
+// released its claim by deleting the workspace.
+func (b *Backend) claimEnded(ws *Workspace, viewing string, teardown, released bool) {
 	b.mu.Lock()
 	autoClose := b.autoClose
 	b.mu.Unlock()
-	if !autoClose {
+	if !autoClose && !released {
 		return
 	}
 	ws.cancelUnwatchedRun(viewing)
@@ -1015,6 +1015,7 @@ func (b *Backend) detachStream(ws *Workspace, clientID string) {
 	}
 	teardown := false
 	viewing := ""
+	released := false
 	if cs.streams == 0 && cs.holdTimer == nil {
 		if grace > 0 && !cs.released {
 			// The stream dropped without the client releasing its claim, so
@@ -1028,10 +1029,11 @@ func (b *Backend) detachStream(ws *Workspace, clientID string) {
 			forgetClient(ws, clientID, cs)
 			viewing = cs.currentSessionID
 			teardown = len(ws.clients) == 0
+			released = cs.released
 		}
 	}
 	ws.clientsMu.Unlock()
-	b.claimEnded(ws, viewing, teardown)
+	b.claimEnded(ws, viewing, teardown, released)
 }
 
 // cancelUnwatchedRun cancels sessionID's run when no client still views it
@@ -1313,6 +1315,25 @@ func (b *Backend) DeleteWorkspace(id, clientID string) error {
 // against ghost presence from a hold-only client that never opened an
 // SSE stream.
 func (b *Backend) SetCurrentSession(ctx context.Context, workspaceID, clientID, sessionID string) error {
+	if err := b.SetCurrentSessionOnAttach(workspaceID, clientID, sessionID); err != nil {
+		return err
+	}
+
+	// A prompt that was raised while no client viewed the session
+	// would otherwise stay unanswered until the run is cancelled.
+	// Re-publish any pending prompt for the session the client just
+	// switched to; the per-client stream filter limits delivery to
+	// that session's viewers.
+	if ws, ok := b.workspaces.Get(workspaceID); ok && sessionID != "" {
+		b.republishPendingPrompts(ctx, ws, sessionID)
+	}
+	return nil
+}
+
+// SetCurrentSessionOnAttach is [Backend.SetCurrentSession] for a client that
+// names its session as it attaches. It is sent the pending prompts by itself,
+// so they are not published again to everyone who views the session.
+func (b *Backend) SetCurrentSessionOnAttach(workspaceID, clientID, sessionID string) error {
 	if _, err := validateClientID(clientID); err != nil {
 		return err
 	}
@@ -1344,15 +1365,6 @@ func (b *Backend) SetCurrentSession(ctx context.Context, workspaceID, clientID, 
 	}
 	ws.clientsMu.Unlock()
 	unlockSession()
-
-	// A prompt that was raised while no client viewed the session
-	// would otherwise stay unanswered until the run is cancelled.
-	// Re-publish any pending prompt for the session the client just
-	// switched to; the per-client stream filter limits delivery to
-	// that session's viewers.
-	if sessionID != "" {
-		b.republishPendingPrompts(ctx, ws, sessionID)
-	}
 	return nil
 }
 

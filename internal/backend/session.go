@@ -231,14 +231,15 @@ func (b *Backend) StartMCPServer(ctx context.Context, workspaceID, name string) 
 	return ws.MCPManager.InitializeSingleForced(ctx, name)
 }
 
-// DeleteSession deletes a session from the given workspace.
+// DeleteSession deletes a session from the given workspace, stopping its
+// run first.
 func (b *Backend) DeleteSession(ctx context.Context, workspaceID, sessionID string) error {
 	ws, err := b.GetWorkspace(workspaceID)
 	if err != nil {
 		return err
 	}
 
-	return ws.Sessions.Delete(ctx, sessionID)
+	return ws.DeleteSession(ctx, sessionID)
 }
 
 // ListUserMessages returns user-role messages for a session.

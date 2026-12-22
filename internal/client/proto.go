@@ -126,6 +126,13 @@ func HostTerminals() EventsOption {
 	return func(q url.Values) { q.Set("terminal_host", "1") }
 }
 
+// ViewingSession tells the server which session the subscriber views, "" for
+// none, before it sends any prompt. Servers that predate this ignore it, so
+// [Client.SetCurrentSession] must follow.
+func ViewingSession(sessionID string) EventsOption {
+	return func(q url.Values) { q.Set("session_id", sessionID) }
+}
+
 // SubscribeEvents subscribes to server-sent events for a workspace.
 // It delivers decoded events only; see [Client.SubscribeEventStream] for
 // event ids and resuming a dropped stream.
@@ -208,6 +215,10 @@ func (c *Client) SubscribeEventStream(ctx context.Context, id, lastEventID strin
 				return
 			}
 			line = bytes.TrimSpace(line)
+			// A comment line is the server's heartbeat.
+			if bytes.HasPrefix(line, []byte(":")) {
+				continue
+			}
 			if len(line) == 0 {
 				eventID = ""
 				continue

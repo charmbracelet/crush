@@ -309,14 +309,14 @@ func runNonInteractive(
 			"session_id", sess.ID, "error", err)
 	}
 
-	events, err := c.SubscribeEvents(ctx, ws.ID)
+	events, err := c.SubscribeEvents(ctx, ws.ID, client.ViewingSession(sess.ID))
 	if err != nil {
 		return fmt.Errorf("failed to subscribe to events: %w", err)
 	}
 
 	// Report the session as viewed, so the server does not cancel this
 	// run when another client viewing it leaves. It needs the event
-	// stream above to be attached.
+	// stream above to be attached. Older servers only read it from here.
 	if err := c.SetCurrentSession(ctx, ws.ID, sess.ID); err != nil {
 		slog.Warn("Failed to report current session", "session_id", sess.ID, "error", err)
 	}

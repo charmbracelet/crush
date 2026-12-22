@@ -30,6 +30,11 @@ const (
 	// with Done set when the session resumes, whether the compaction
 	// succeeded, failed, or was canceled.
 	TypeSummarizing Type = "summarize"
+	// TypeRetrying indicates a request to the provider failed and is sent
+	// again after a wait. Progress says what failed and how long the wait
+	// is. Nothing marks its end: the wait is over once the reply has
+	// content or the turn ends.
+	TypeRetrying Type = "retrying"
 )
 
 // Notification represents a domain event published by the agent.
@@ -53,9 +58,10 @@ type Notification struct {
 	// appears in the refresh command's output.
 	AWSSOURL string
 	// Progress carries a human-readable status for TypeSummarizing: what is
-	// about to happen as it starts, and the outcome once Done is set. It is
-	// deliberately not Message, which crosses the wire as an error and would
-	// make a successful compaction look like a failed run to non-interactive
+	// about to happen as it starts, and the outcome once Done is set. For
+	// TypeRetrying it is the failure and the wait. It is deliberately not
+	// Message, which crosses the wire as an error and would make a
+	// successful compaction look like a failed run to non-interactive
 	// clients.
 	Progress string
 	// Done marks the closing half of a TypeSummarizing pair. Ignored by

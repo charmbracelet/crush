@@ -12,9 +12,11 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/crush/internal/app"
 	"github.com/charmbracelet/crush/internal/client"
 	"github.com/charmbracelet/crush/internal/client/clienttest"
 	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/charmbracelet/crush/internal/server"
@@ -437,6 +439,86 @@ func TestClientWorkspace_RecoversAfterServerSideTeardown(t *testing.T) {
 	case <-done:
 	case <-time.After(5 * time.Second):
 		t.Fatal("the subscription loop did not stop after Shutdown")
+	}
+}
+
+// TestClientWorkspace_NewWindowGetsOnlyItsSessionsPrompts checks a window
+// that opens while a permission request waits is asked it only when it shows
+// the session that raised it.
+func TestClientWorkspace_NewWindowGetsOnlyItsSessionsPrompts(t *testing.T) {
+	xdgIsolate(t)
+	rt := newRuntimeServer(t)
+
+	cwd, dataDir := t.TempDir(), t.TempDir()
+	first := rt.newClient(t, cwd)
+	wsProto, err := first.CreateWorkspace(t.Context(), proto.Workspace{Path: cwd, DataDir: dataDir})
+	require.NoError(t, err)
+	asking, err := first.CreateSession(t.Context(), wsProto.ID, "asking")
+	require.NoError(t, err)
+	other, err := first.CreateSession(t.Context(), wsProto.ID, "other")
+	require.NoError(t, err)
+
+	hosted, err := rt.srv.Backend().GetWorkspace(wsProto.ID)
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(t.Context())
+	t.Cleanup(cancel)
+	go func() {
+		_, _ = hosted.Permissions.Request(ctx, permission.CreatePermissionRequest{
+			SessionID: asking.ID, ToolCallID: "call", ToolName: "bash", Action: "execute", Path: cwd,
+		})
+	}()
+	require.Eventually(t, func() bool {
+		return len(hosted.Permissions.ActiveRequests()) == 1
+	}, 5*time.Second, 5*time.Millisecond)
+
+	for name, tc := range map[string]struct {
+		session string
+		asked   bool
+	}{
+		"the asking session": {asking.ID, true},
+		"another session":    {other.ID, false},
+		"the landing screen": {"", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := rt.newClient(t, cwd)
+			joined, err := c.CreateWorkspace(t.Context(), proto.Workspace{Path: cwd, DataDir: dataDir})
+			require.NoError(t, err)
+			window := workspace.NewClientWorkspace(c, *joined)
+			// Refused until the event stream attaches, but remembered for it.
+			_ = window.SetCurrentSession(t.Context(), tc.session)
+
+			msgs := make(chan tea.Msg, 100)
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				window.RunSubscriptionForTest(func(msg tea.Msg) { msgs <- msg })
+			}()
+			t.Cleanup(func() { window.Shutdown(); <-done })
+			require.Eventually(t, func() bool {
+				_, reported := rt.srv.Backend().ClientCurrentSession(joined.ID, c.ClientID())
+				return reported
+			}, 5*time.Second, 5*time.Millisecond)
+			// Whatever connecting brought arrives ahead of this.
+			hosted.SendEvent(app.UpdateAvailableMsg{LatestVersion: name})
+
+			asked := false
+			for {
+				select {
+				case msg := <-msgs:
+					switch msg := msg.(type) {
+					case pubsub.Event[permission.PermissionRequest]:
+						asked = true
+					case app.UpdateAvailableMsg:
+						if msg.LatestVersion == name {
+							require.Equal(t, tc.asked, asked)
+							return
+						}
+					}
+				case <-time.After(10 * time.Second):
+					require.FailNow(t, "timed out waiting for the window's events")
+				}
+			}
+		})
 	}
 }
 

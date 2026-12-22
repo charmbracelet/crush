@@ -317,6 +317,10 @@ func TestInjectChannelMessage_PrefersViewedSession(t *testing.T) {
 	ws.runWG.Wait()
 }
 
+func (*recordingCoordinator) SetInteractive() {}
+
 func (*recordingCoordinator) ListSettledMessages(context.Context, string) ([]message.Message, error) {
 	return nil, nil
 }
+
+func (*recordingCoordinator) StopSession(context.Context, string) error { return nil }

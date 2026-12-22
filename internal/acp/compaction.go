@@ -102,12 +102,15 @@ func compactionError(m message.Message) acp.Patch[string] {
 }
 
 // notice tells the clients that show notices what Crush tells the user
-// outside the thread: that a provider needs signing in to again, or how
-// refreshing an AWS SSO sign-in goes.
+// outside the thread: that a failed request is tried again, that a provider
+// needs signing in to again, or how refreshing an AWS SSO sign-in goes.
 func (a *agent) notice(w *workspace, n notify.Notification) {
 	var title, description string
 	severity := acp.NoticeSeverityInfo
 	switch n.Type {
+	case notify.TypeRetrying:
+		severity = acp.NoticeSeverityWarning
+		title = n.Progress
 	case notify.TypeReAuthenticate:
 		severity = acp.NoticeSeverityWarning
 		title = fmt.Sprintf("Sign in to %s again", n.ProviderID)

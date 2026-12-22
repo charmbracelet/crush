@@ -181,15 +181,19 @@ func (c *controllerV1) endpoints() []apigen.Endpoint {
 			Summary("Stream workspace events (SSE)").
 			Description("Streams workspace events as Server-Sent Events. The client must "+
 				"identify itself with the client_id query parameter; the stream attaches "+
-				"the client to the workspace until it disconnects. Permission and "+
+				"the client to the workspace until it disconnects. The stream sends a "+
+				"`: ping` comment line every 15 seconds, so a client can tell a quiet "+
+				"stream from a dead connection. Permission and "+
 				"question prompts are scoped to the session the client currently "+
 				"views (see POST current-session): they are only delivered to clients "+
 				"viewing the session that raised them, and clients viewing no session "+
-				"receive none. Terminal calls go to one client that hosts terminals "+
+				"receive none. A client that never said which session it views receives "+
+				"all of them. Prompts that still wait for an answer are sent again when a "+
+				"client connects, to the same clients, so skip a repeated id. "+
+				"Terminal calls go to one client that hosts terminals "+
 				"(terminal_host=1), and all other events are workspace-wide. A client that "+
 				"falls so far behind that events are dropped for it has its stream "+
-				"closed; it should reconnect, re-report its current session, which "+
-				"re-delivers pending prompts, and re-read the state it shows. "+
+				"closed; it should reconnect and re-read the state it shows. "+
 				"Every workspace event carries an SSE id of the form <epoch>-<seq>: seq "+
 				"increases by one per workspace event (a client may see gaps, for "+
 				"prompts scoped to other sessions), and epoch changes whenever the "+
@@ -201,11 +205,12 @@ func (c *controllerV1) endpoints() []apigen.Endpoint {
 				"an unknown id, or one that has fallen out of the buffer), the first "+
 				"event is instead a resync event ({\"type\":\"resync\",\"payload\":"+
 				"{\"reason\",\"last_event_id\"}}), carrying the id of the latest event; "+
-				"the client must re-read the state it shows. The host theme and client "+
-				"session snapshots sent on attach carry no id.").
+				"the client must re-read the state it shows. The host theme, client "+
+				"sessions and waiting prompts sent on attach carry no id.").
 			Tags("workspaces").
 			PathParam("id", "Workspace ID").
 			RequiredQueryParam("client_id", "Client ID (UUID)").
+			QueryParam("session_id", "The session the client views, as if sent to POST current-session on connecting; empty for none").
 			QueryParam("terminal_host", "1 when the client runs a TUI that can open the agent's interactive terminals and answer its password prompts").
 			QueryParam("last_event_id", "Resume after this event id; an alternative to the Last-Event-ID header").
 			SSE().
@@ -250,6 +255,8 @@ func (c *controllerV1) endpoints() []apigen.Endpoint {
 
 		apigen.Delete("/v1/workspaces/{id}/sessions/{sid}").
 			Summary("Delete session").
+			Description("Stops what the agent is doing in the session, its background subagents "+
+				"included, and then deletes it with its messages and subagent sessions.").
 			Tags("sessions").
 			PathParam("id", "Workspace ID").
 			PathParam("sid", "Session ID").

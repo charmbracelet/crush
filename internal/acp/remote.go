@@ -10,6 +10,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	crushclient "github.com/charmbracelet/crush/internal/client"
+	"github.com/charmbracelet/crush/internal/commands"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/permission"
@@ -272,6 +273,10 @@ func (p *remoteProject) MCPPrompt(ctx context.Context, clientID, promptID string
 
 func (p *remoteProject) Skills(ctx context.Context) ([]skills.CatalogEntry, error) {
 	return p.ws.ListSkills(ctx)
+}
+
+func (p *remoteProject) CustomCommands(ctx context.Context) ([]commands.CustomCommand, error) {
+	return p.ws.ListCustomCommands(ctx)
 }
 
 // PermissionPending asks the server, which may have resolved the request

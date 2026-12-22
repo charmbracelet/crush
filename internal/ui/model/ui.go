@@ -1054,7 +1054,7 @@ func (m *UI) setState(state uiState, focus uiFocusState) {
 // loadCustomCommands loads the custom commands asynchronously.
 func (m *UI) loadCustomCommands() tea.Cmd {
 	return func() tea.Msg {
-		customCommands, err := commands.LoadCustomCommands(m.com.Config())
+		customCommands, err := m.com.Workspace.ListCustomCommands(context.Background())
 		if err != nil {
 			slog.Error("Failed to load custom commands", "error", err)
 		}

@@ -301,6 +301,27 @@ func (b *Backend) ListSkills(workspaceID string) ([]proto.SkillInfo, error) {
 	return result, nil
 }
 
+// ListCustomCommands returns the custom commands the workspace can run, read
+// from the commands folders on the server's machine.
+func (b *Backend) ListCustomCommands(workspaceID string) ([]proto.CustomCommand, error) {
+	ws, err := b.GetWorkspace(workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	loaded, err := commands.LoadCustomCommands(ws.Cfg.Config())
+	if err != nil {
+		return nil, err
+	}
+	result := make([]proto.CustomCommand, len(loaded))
+	for i, command := range loaded {
+		result[i] = proto.CustomCommand{ID: command.ID, Content: command.Content}
+		for _, argument := range command.Arguments {
+			result[i].Arguments = append(result[i].Arguments, proto.MCPPromptArgument(argument))
+		}
+	}
+	return result, nil
+}
+
 // EnableDockerMCP validates Docker MCP availability, stages the
 // configuration, starts the MCP client, and persists the config.
 func (b *Backend) EnableDockerMCP(ctx context.Context, workspaceID string) error {

@@ -250,6 +250,24 @@ func (c *Client) ReadSkill(ctx context.Context, id, skillID string) (*proto.Read
 	return &result, nil
 }
 
+// ListCustomCommands retrieves the custom commands of a workspace. A server
+// predating the route yields [ErrUnsupported].
+func (c *Client) ListCustomCommands(ctx context.Context, id string) ([]proto.CustomCommand, error) {
+	rsp, err := c.get(ctx, fmt.Sprintf("/workspaces/%s/commands", id), nil, nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list custom commands: %w", err)
+	}
+	defer rsp.Body.Close()
+	if err := checkRouteStatus(rsp); err != nil {
+		return nil, fmt.Errorf("failed to list custom commands: %w", err)
+	}
+	var commands []proto.CustomCommand
+	if err := json.NewDecoder(rsp.Body).Decode(&commands); err != nil {
+		return nil, fmt.Errorf("failed to decode custom commands: %w", err)
+	}
+	return commands, nil
+}
+
 // MCPResourceContents holds the contents of an MCP resource.
 type MCPResourceContents struct {
 	URI      string `json:"uri"`

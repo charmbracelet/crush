@@ -1,8 +1,8 @@
 ---
 title: Endpoints
 summary: Find every documented Crush HTTP endpoint in one reference.
-description: Browse API routes for server control, workspaces, sessions, agent runs, permissions, host applications, configuration, projects, LSP diagnostics and counts, MCP, and skills.
-tags: Endpoints, Server, Workspaces, Sessions, Agent, LSP, MCP, Skills
+description: Browse API routes for server control, workspaces, sessions, agent runs, permissions, host applications, configuration, projects, LSP diagnostics and counts, MCP, skills, and custom commands.
+tags: Endpoints, Server, Workspaces, Sessions, Agent, LSP, MCP, Skills, Custom commands
 ---
 
 These are the endpoints, grouped by what they're for. For request and response
@@ -204,3 +204,28 @@ key for `my.provider` is `providers.my\.provider.api_key`.
 | `POST` | `{id}/skills/disabled`        | Turns a skill on or off for this project.                       |
 | `GET`  | `{id}/skills/enabled`         | Skills turned off in the config but turned on for this project. |
 | `POST` | `{id}/skills/config-disabled` | Turns a skill on or off in the global config.                   |
+
+### Custom commands
+
+| Method | Path            | What it does                                        |
+| ------ | --------------- | --------------------------------------------------- |
+| `GET`  | `{id}/commands` | Lists the user's and the project's custom commands. |
+
+A custom command is a prompt saved as a Markdown file. The user's are in
+`~/.config/crush/commands` and `~/.crush/commands`, and the project's in the
+`commands` folder of its data directory, `.crush/commands` by default. The extra
+folders a client gave a session aren't searched for commands. Here's one:
+
+```json
+{
+  "id": "project:git:fix",
+  "content": "Fix issue $ISSUE and commit it.",
+  "arguments": [{ "id": "ISSUE", "title": "ISSUE", "required": true }]
+}
+```
+
+The `id` comes from the file's path: this one is `git/fix.md` in the project's
+folder, and `user:review` is `review.md` in one of the user's. `arguments` has
+an entry for each `$NAME` in the content, a name being capital letters, digits,
+and underscores, and is left out when there are none. To run a command, replace
+each `$NAME` with a value and [send the result as a prompt](/server/api/prompts).

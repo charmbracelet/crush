@@ -242,6 +242,16 @@ func (c *controllerV1) handlePostWorkspaceSkillRead(w http.ResponseWriter, r *ht
 	jsonEncode(w, proto.ReadSkillResponse{Content: content, Result: result})
 }
 
+// handleGetWorkspaceCommands returns the custom commands of a workspace.
+func (c *controllerV1) handleGetWorkspaceCommands(w http.ResponseWriter, r *http.Request) {
+	commands, err := c.backend.ListCustomCommands(r.PathValue("id"))
+	if err != nil {
+		c.handleError(w, r, err)
+		return
+	}
+	jsonEncode(w, commands)
+}
+
 // handlePostWorkspaceMCPEnableDocker enables the Docker MCP server.
 func (c *controllerV1) handlePostWorkspaceMCPEnableDocker(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")

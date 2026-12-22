@@ -53,22 +53,23 @@ type configTokenStore struct {
 	name string
 }
 
-func (s configTokenStore) key() string {
-	return config.MCPPath(s.name, "oauth_token")
-}
-
 func (s configTokenStore) Save(tok *oauth.Token) {
-	if err := s.cfg.SetConfigField(config.ScopeGlobal, s.key(), tok); err != nil {
+	if err := s.cfg.SetConfigField(config.ScopeGlobal, config.MCPPath(s.name, "oauth_token"), tok); err != nil {
 		slog.Warn("Failed to persist MCP OAuth token", "name", s.name, "error", err)
 		return
 	}
 	slog.Info("Persisted MCP OAuth token", "name", s.name)
 }
 
-func (s configTokenStore) Remove(reason error) {
-	if err := s.cfg.RemoveConfigField(config.ScopeGlobal, s.key()); err != nil {
+func (s configTokenStore) Remove(rejected *oauth.Token, reason error) *oauth.Token {
+	newer, err := s.cfg.RemoveRejectedMCPToken(s.name, rejected)
+	switch {
+	case err != nil:
 		slog.Warn("Failed to remove rejected MCP OAuth token", "name", s.name, "error", err)
-		return
+	case newer != nil:
+		slog.Info("Keeping the MCP OAuth token another session saved", "name", s.name, "reason", reason)
+	default:
+		slog.Info("Removed rejected MCP OAuth token; re-authorization required", "name", s.name, "reason", reason)
 	}
-	slog.Info("Removed rejected MCP OAuth token; re-authorization required", "name", s.name, "reason", reason)
+	return newer
 }

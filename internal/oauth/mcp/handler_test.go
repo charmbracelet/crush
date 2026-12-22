@@ -14,6 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/charmbracelet/crush/internal/oauth"
@@ -32,6 +33,7 @@ type fakeASOpts struct {
 	refreshedToken string // access_token returned by /token for a refresh grant
 	refreshToken   string // refresh_token returned by /token
 	tokenExpiresIn int    // expires_in returned by /token (0 => 3600)
+	noExpiresIn    bool   // omit expires_in from /token
 	failRegister   bool   // make /register return 500 (server has no DCR)
 	// issSupported advertises RFC 9207: the server promises to name itself
 	// in the authorization response, and the SDK rejects the authorization
@@ -93,12 +95,15 @@ func newFakeAS(t *testing.T, opts fakeASOpts) (base, mcpURL string) {
 		if r.Form.Get("grant_type") == "refresh_token" && opts.refreshedToken != "" {
 			access = opts.refreshedToken
 		}
-		writeJSON(w, map[string]any{
+		resp := map[string]any{
 			"access_token":  access,
 			"refresh_token": opts.refreshToken,
 			"token_type":    "Bearer",
-			"expires_in":    expiresIn,
-		})
+		}
+		if !opts.noExpiresIn {
+			resp["expires_in"] = expiresIn
+		}
+		writeJSON(w, resp)
 	})
 
 	srv := httptest.NewServer(mux)
@@ -272,6 +277,75 @@ func TestHandler_RestoreSkipsBrowser(t *testing.T) {
 	require.Equal(t, "restored-access", tok.AccessToken)
 }
 
+// TestHandler_TokenWithoutExpirySurvivesRestart covers servers that omit
+// expires_in: the saved token never expires, including one saved as a bare
+// zero before NoExpiry was recorded.
+func TestHandler_TokenWithoutExpirySurvivesRestart(t *testing.T) {
+	base, mcpURL := newFakeAS(t, fakeASOpts{clientID: "c", accessToken: "forever", refreshedToken: "renewed", noExpiresIn: true})
+
+	var saved oauth.Token
+	h, err := NewHandler("test", mcpURL, nil, nil, funcStore(func(tok *oauth.Token) { saved = *tok }), true, 0)
+	require.NoError(t, err)
+	t.Cleanup(h.Close)
+	h.openURL = browserRedirect("code")
+	require.NoError(t, authorizeWith401(t, h, base, mcpURL))
+	require.True(t, saved.NoExpiry)
+
+	legacy := saved
+	legacy.NoExpiry = false
+	renewable := saved
+	renewable.RefreshToken = "refresh"
+	for name, tok := range map[string]oauth.Token{"saved": saved, "legacy": legacy, "renewable": renewable} {
+		t.Run(name, func(t *testing.T) {
+			restarted, err := NewHandler("test", mcpURL, &tok, nil, funcStore(func(*oauth.Token) {}), false, 0)
+			require.NoError(t, err)
+			t.Cleanup(restarted.Close)
+			ts, err := restarted.TokenSource(t.Context())
+			require.NoError(t, err)
+			got, err := ts.Token()
+			require.NoError(t, err)
+			if tok.RefreshToken != "" {
+				require.Equal(t, "renewed", got.AccessToken, "an access token of unknown age is renewed on start")
+				return
+			}
+			require.Equal(t, "forever", got.AccessToken)
+		})
+	}
+}
+
+// hangingTransport never answers, like a server that accepts and goes silent.
+type hangingTransport struct{}
+
+func (hangingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	<-req.Context().Done()
+	return nil, req.Context().Err()
+}
+
+func TestHandler_RestoredTokenRefreshTimesOut(t *testing.T) {
+	// Not parallel: replaces http.DefaultTransport.
+	original := http.DefaultTransport
+	http.DefaultTransport = hangingTransport{}
+	t.Cleanup(func() { http.DefaultTransport = original })
+
+	synctest.Test(t, func(t *testing.T) {
+		saved := &oauth.Token{
+			AccessToken:  "stale",
+			RefreshToken: "refresh",
+			ExpiresAt:    time.Now().Add(-time.Hour).Unix(),
+			Client:       &oauth.OAuthClient{ClientID: "c", TokenURL: "https://as.example/token", AuthStyle: int(oauth2.AuthStyleInParams)},
+		}
+		h, err := NewHandler("test", "https://mcp.example/mcp", saved, nil, funcStore(func(*oauth.Token) {}), false, 40704)
+		require.NoError(t, err)
+		ts, err := h.TokenSource(t.Context())
+		require.NoError(t, err)
+
+		start := time.Now()
+		_, err = ts.Token()
+		require.Error(t, err)
+		require.Equal(t, oauthRequestTimeout, time.Since(start))
+	})
+}
+
 // TestHandler_RefreshPersists proves an expired restored token is refreshed
 // via the stored token endpoint and the new token is persisted, all without a
 // browser.
@@ -358,6 +432,7 @@ func TestHandler_RejectedRefreshRemovesToken(t *testing.T) {
 	var re *oauth2.RetrieveError
 	require.ErrorAs(t, store.removed, &re)
 	require.Equal(t, "invalid_grant", re.ErrorCode)
+	require.Equal(t, &oauth.Token{AccessToken: "dead-access", RefreshToken: "dead-refresh"}, store.rejected)
 	require.Nil(t, h.Token(), "rejected token must be dropped from memory")
 }
 
@@ -394,18 +469,24 @@ type funcStore func(*oauth.Token)
 
 func (f funcStore) Save(tok *oauth.Token) { f(tok) }
 
-func (funcStore) Remove(error) {}
+func (funcStore) Remove(*oauth.Token, error) *oauth.Token { return nil }
 
-// recordingStore remembers why the token was removed.
-type recordingStore struct{ removed error }
+// recordingStore remembers which token was removed and why.
+type recordingStore struct {
+	rejected *oauth.Token
+	removed  error
+}
 
 func (*recordingStore) Save(*oauth.Token) {}
 
-func (s *recordingStore) Remove(reason error) { s.removed = reason }
+func (s *recordingStore) Remove(rejected *oauth.Token, reason error) *oauth.Token {
+	s.rejected, s.removed = rejected, reason
+	return nil
+}
 
 func noSave(*oauth2.Config, *oauth2.Token) {}
 
-func noInvalidate(error) {}
+func noInvalidate(*oauth2.Token, error) {}
 
 func TestSavingTokenSource_FiresOnChangeOnly(t *testing.T) {
 	t.Parallel()
@@ -467,7 +548,7 @@ func TestSavingTokenSource_InvalidatesOnRejection(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			var dropped error
-			ts := newSavingTokenSource(erroringSource{tt.err}, nil, &oauth2.Token{AccessToken: "a"}, noSave, func(err error) {
+			ts := newSavingTokenSource(erroringSource{tt.err}, nil, &oauth2.Token{AccessToken: "a"}, noSave, func(_ *oauth2.Token, err error) {
 				dropped = err
 			})
 			_, err := ts.Token()
@@ -486,7 +567,7 @@ func TestSavingTokenSource_InvalidatesOnce(t *testing.T) {
 
 	wantErr := retrieveErr(400, "invalid_grant")
 	var calls int
-	ts := newSavingTokenSource(erroringSource{wantErr}, nil, &oauth2.Token{AccessToken: "a"}, noSave, func(error) {
+	ts := newSavingTokenSource(erroringSource{wantErr}, nil, &oauth2.Token{AccessToken: "a"}, noSave, func(*oauth2.Token, error) {
 		calls++
 	})
 	for range 3 {

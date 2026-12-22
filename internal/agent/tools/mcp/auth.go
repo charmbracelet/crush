@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"slices"
 	"strings"
 
@@ -148,6 +147,7 @@ func hasUsableToken(tok *oauth.Token) bool {
 //   - unauthorized_client: servers (e.g. Atlassian) that report a dead
 //     refresh token this way instead of invalid_grant
 //   - "no token available": the handler had no cached token to use
+//   - "refresh token is not set": the token expired and cannot be renewed
 //   - interactive authorization was required but withheld during startup
 func isOAuthInitErr(err error) bool {
 	if errors.Is(err, mcpoauth.ErrInteractiveAuthRequired) {
@@ -163,15 +163,24 @@ func isOAuthInitErr(err error) bool {
 	return strings.Contains(msg, "invalid_grant") ||
 		strings.Contains(msg, "invalid_client") ||
 		strings.Contains(msg, "unauthorized_client") ||
-		strings.Contains(msg, "no token available")
+		strings.Contains(msg, "no token available") ||
+		strings.Contains(msg, "token expired and refresh token is not set")
 }
 
-// clearOAuthToken removes the persisted OAuth token for a named MCP
-// server from the global config so subsequent startups don't retry
-// with a known-bad refresh token.
-func clearOAuthToken(cfg *config.ConfigStore, name string) {
-	key := config.MCPPath(name, "oauth_token")
-	if err := cfg.RemoveConfigField(config.ScopeGlobal, key); err != nil {
-		slog.Warn("Failed to clear stale MCP OAuth token", "name", name, "error", err)
+// openSession connects to an MCP server. If the server rejects the saved OAuth
+// token, it is removed, and one another process saved since is tried once.
+func (mgr *Manager) openSession(ctx context.Context, name string, m config.MCPConfig) (*ClientSession, error) {
+	var err error
+	for range 2 {
+		var session *ClientSession
+		session, err = mgr.newSession(ctx, name, m, mgr.cfg.Resolver(), mgr.channelOptIn(name, m))
+		if err == nil || !m.OAuth || m.OAuthToken == nil || !isOAuthInitErr(err) {
+			return session, err
+		}
+		m.OAuthToken = configTokenStore{mgr.cfg, name}.Remove(m.OAuthToken, err)
+		if !hasUsableToken(m.OAuthToken) {
+			break
+		}
 	}
+	return nil, err
 }

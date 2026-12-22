@@ -242,9 +242,6 @@ func (mgr *Manager) initClient(ctx context.Context, name string, m config.MCPCon
 	// silent refresh. Only defer to the UI if no token is available at
 	// all or the token is structurally invalid (empty access token).
 	if m.OAuth && m.Type == config.MCPHttp && !hasUsableToken(m.OAuthToken) {
-		if m.OAuthToken != nil {
-			clearOAuthToken(mgr.cfg, name)
-		}
 		mgr.updateState(name, StateNeedsAuth, nil, nil, Counts{}, withChannelOptIn(mgr.channelOptIn(name, m)))
 		mgr.clearMCPData(name)
 		slog.Info("MCP server requires OAuth authentication", "name", name)
@@ -256,13 +253,9 @@ func (mgr *Manager) initClient(ctx context.Context, name string, m config.MCPCon
 	if err != nil {
 		// If an OAuth MCP fails because the saved token is no longer
 		// valid (e.g. refresh token expired or revoked) or no token
-		// could be obtained, clear the stale token and prompt the user
-		// to re-authenticate instead of leaving the server stuck in
-		// StateError.
+		// could be obtained, prompt the user to re-authenticate instead
+		// of leaving the server stuck in StateError.
 		if m.OAuth && m.Type == config.MCPHttp && isOAuthInitErr(err) {
-			if m.OAuthToken != nil {
-				clearOAuthToken(mgr.cfg, name)
-			}
 			mgr.updateState(name, StateNeedsAuth, nil, nil, Counts{})
 			slog.Info("MCP OAuth token is no longer valid, re-authentication required", "name", name, "error", err)
 			return nil
@@ -276,7 +269,7 @@ func (mgr *Manager) initClient(ctx context.Context, name string, m config.MCPCon
 // resources, and commits them with StateConnected unless name was torn down
 // since gen.
 func (mgr *Manager) connectAndRegister(ctx context.Context, name string, m config.MCPConfig, gen uint64) (*ClientSession, error) {
-	session, err := mgr.newSession(ctx, name, m, mgr.cfg.Resolver(), mgr.channelOptIn(name, m))
+	session, err := mgr.openSession(ctx, name, m)
 	if err != nil {
 		return nil, err
 	}
@@ -452,16 +445,12 @@ func (mgr *Manager) getOrRenewClient(ctx context.Context, name string) (*ClientS
 	// Capture the generation so a reconcile teardown that lands mid-renewal
 	// invalidates this rebuild instead of letting it clobber the newer one.
 	gen := mgr.currentGen(name)
-	newSess, err := mgr.newSession(ctx, name, m, mgr.cfg.Resolver(), mgr.channelOptIn(name, m))
+	newSess, err := mgr.openSession(ctx, name, m)
 	if err != nil {
 		mgr.clearMCPData(name)
-		// If an OAuth MCP fails to reconnect because the token is no
-		// longer valid, clear the stale token and prompt the user to
+		// If an OAuth MCP fails to reconnect, prompt the user to
 		// re-authenticate instead of leaving it in an error state.
 		if m.OAuth && m.Type == config.MCPHttp {
-			if m.OAuthToken != nil && isOAuthInitErr(err) {
-				clearOAuthToken(mgr.cfg, name)
-			}
 			mgr.updateState(name, StateNeedsAuth, nil, nil, Counts{})
 			slog.Info("MCP OAuth session expired, re-authentication required", "name", name, "error", err)
 		}

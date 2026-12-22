@@ -1,6 +1,15 @@
 package config
 
-import "fmt"
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+
+	"github.com/charmbracelet/crush/internal/oauth"
+	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
+)
 
 // SetMCPServerDisabledConfig persists the disabled flag of a single MCP
 // server in the given scope's config file. It does not touch the running
@@ -17,4 +26,33 @@ func (s *ConfigStore) SetMCPServerDisabledConfig(scope Scope, name string, disab
 		c.MCP[name] = m
 		return map[string]any{MCPPath(name, "disabled"): disabled}
 	})
+}
+
+// RemoveRejectedMCPToken deletes a server's saved OAuth token if it is still
+// rejected. A different token was saved by another process, so it is kept and
+// returned.
+func (s *ConfigStore) RemoveRejectedMCPToken(name string, rejected *oauth.Token) (*oauth.Token, error) {
+	key := MCPPath(name, "oauth_token")
+	var saved *oauth.Token
+	err := s.atomicWrite(ScopeGlobal, func(data []byte) ([]byte, error) {
+		field := gjson.GetBytes(data, key)
+		if !field.Exists() {
+			return data, nil
+		}
+		if err := json.Unmarshal([]byte(field.Raw), &saved); err != nil {
+			return nil, fmt.Errorf("read saved token of mcp %q: %w", name, err)
+		}
+		if !sameCredential(saved, rejected) {
+			return data, nil
+		}
+		saved = nil
+		return sjson.DeleteBytes(data, key)
+	})
+	if err != nil {
+		return nil, err
+	}
+	if err := s.autoReload(context.Background()); err != nil {
+		slog.Warn("Config file updated but failed to reload in-memory state", "error", err)
+	}
+	return saved, nil
 }

@@ -137,7 +137,7 @@ func (a *agent) handle(w *workspace, payload any) {
 		}
 	case pubsub.Event[proto.HostCall]:
 		call := e.Payload
-		if call.Op == "cancel" {
+		if call.Op == proto.HostCallCancel {
 			a.resolved(call.ID)
 			return
 		}

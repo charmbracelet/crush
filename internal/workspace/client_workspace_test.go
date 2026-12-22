@@ -3,6 +3,7 @@ package workspace
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -2028,4 +2029,43 @@ func TestClientWorkspace_KeepsPermissionModeSetWhileDisconnected(t *testing.T) {
 	ws.Shutdown()
 	<-done
 	require.Equal(t, permission.PermissionModeNormal, ws.PermissionMode())
+}
+
+// A dropped stream resumes after the last event it delivered, so events that
+// cannot be read back, such as a request to run a terminal, are not lost.
+func TestClientWorkspace_ResumesADroppedStream(t *testing.T) {
+	t.Cleanup(SetSSEBackoffForTest(time.Millisecond, 5*time.Millisecond))
+
+	resumes := make(chan string, 8)
+	srv := clienttest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/events") {
+			http.NotFound(w, r)
+			return
+		}
+		resumes <- r.Header.Get("Last-Event-ID")
+		w.Header().Set("Content-Type", "text/event-stream")
+		if len(resumes) == 1 {
+			fmt.Fprint(w, "id: e-7\ndata: {\"type\":\"update_available\",\"payload\":{}}\n\n")
+			return
+		}
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}))
+	t.Cleanup(srv.Close)
+	u, err := url.Parse(srv.URL)
+	require.NoError(t, err)
+	c, err := client.NewClient(t.TempDir(), "tcp", u.Host)
+	require.NoError(t, err)
+
+	ws := NewClientWorkspace(c, proto.Workspace{ID: "ws-1"})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ws.runSubscription(func(tea.Msg) {})
+	}()
+	require.Eventually(t, func() bool { return len(resumes) == 2 }, 5*time.Second, 5*time.Millisecond)
+	require.Empty(t, <-resumes)
+	require.Equal(t, "e-7", <-resumes)
+	ws.Shutdown()
+	<-done
 }

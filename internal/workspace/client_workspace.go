@@ -1474,9 +1474,17 @@ func (w *ClientWorkspace) runSubscription(send func(tea.Msg)) {
 		}
 	}
 
+	// lastEventID is the last event seen of the workspace streamID, from which
+	// a dropped stream resumes: some events, such as a request to run a
+	// terminal, cannot be read back any other way.
+	var streamID, lastEventID string
+
 	for {
 		if w.subCtx.Err() != nil {
 			return
+		}
+		if id := w.workspaceID(); id != streamID {
+			streamID, lastEventID = id, ""
 		}
 
 		var opts []client.EventsOption
@@ -1486,7 +1494,7 @@ func (w *ClientWorkspace) runSubscription(send func(tea.Msg)) {
 		if w.terminals.Available() {
 			opts = append(opts, client.HostTerminals())
 		}
-		evc, err := w.client.SubscribeEvents(w.subCtx, w.workspaceID(), opts...)
+		stream, err := w.client.SubscribeEventStream(w.subCtx, streamID, lastEventID, opts...)
 		if err != nil {
 			if w.subCtx.Err() != nil {
 				return
@@ -1537,7 +1545,15 @@ func (w *ClientWorkspace) runSubscription(send func(tea.Msg)) {
 		}
 		backoff = sseReconnectInitialBackoff
 		w.setConnected(true)
-		w.consumeEvents(evc, send)
+		for ev := range stream {
+			// The state a resync asks to be read again was read on attaching.
+			if _, ok := ev.Payload.(proto.Resync); !ok {
+				w.handleEvent(ev.Payload, send)
+			}
+			if ev.ID != "" {
+				lastEventID = ev.ID
+			}
+		}
 		w.setConnected(false)
 
 		// The event channel closed: the server restarted, the stream was
@@ -1710,34 +1726,30 @@ func (w *ClientWorkspace) sleepOrDone(d time.Duration) bool {
 	}
 }
 
-// consumeEvents drives the workspace event loop. It is split out from
-// Subscribe so tests can drive it without a real *tea.Program.
-// ConfigChanged events trigger a workspace refresh; all other events
-// are translated into domain types and forwarded to send.
-func (w *ClientWorkspace) consumeEvents(evc <-chan any, send func(tea.Msg)) {
-	for ev := range evc {
-		// Forward events to herdr if running inside a herdr pane.
-		if hev := herdr.Translate(ev); hev != nil {
-			w.herdrClient.HandleEvent(hev)
-		}
+// handleEvent handles one event of the workspace's stream, handing send what
+// the UI shows of it.
+func (w *ClientWorkspace) handleEvent(ev any, send func(tea.Msg)) {
+	// Forward events to herdr if running inside a herdr pane.
+	if hev := herdr.Translate(ev); hev != nil {
+		w.herdrClient.HandleEvent(hev)
+	}
 
-		if _, ok := ev.(pubsub.Event[proto.ConfigChanged]); ok {
-			w.refreshWorkspace()
-			// A client following every session hears of it too, as what
-			// it shows of each, such as its model, may have changed.
-			if w.everySession && send != nil {
-				send(ev)
-			}
-			continue
+	if _, ok := ev.(pubsub.Event[proto.ConfigChanged]); ok {
+		w.refreshWorkspace()
+		// A client following every session hears of it too, as what
+		// it shows of each, such as its model, may have changed.
+		if w.everySession && send != nil {
+			send(ev)
 		}
-		if call, ok := ev.(pubsub.Event[proto.TerminalCall]); ok {
-			w.handleTerminalCall(call.Payload)
-			continue
-		}
-		translated := w.translateEvent(ev)
-		if translated != nil && send != nil {
-			send(translated)
-		}
+		return
+	}
+	if call, ok := ev.(pubsub.Event[proto.TerminalCall]); ok {
+		w.handleTerminalCall(call.Payload)
+		return
+	}
+	translated := w.translateEvent(ev)
+	if translated != nil && send != nil {
+		send(translated)
 	}
 }
 

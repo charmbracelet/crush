@@ -401,7 +401,7 @@ func encodeEvent(ev any) (backend.EncodedEvent, bool) {
 	}
 	sessionID, _ := sessionScopedEventID(ev)
 	clientID, _ := eventClientID(ev)
-	return backend.EncodedEvent{Data: data, SessionID: sessionID, ClientID: clientID}, true
+	return backend.EncodedEvent{Data: data, SessionID: sessionID, ClientID: clientID, CallID: eventCallID(ev)}, true
 }
 
 // writeSequenced writes a sequenced event, with its id, if it is for this
@@ -412,6 +412,10 @@ func encodeEvent(ev any) (backend.EncodedEvent, bool) {
 // which case the caller ends the stream.
 func (c *controllerV1) writeSequenced(w http.ResponseWriter, r *http.Request, flusher *http.ResponseController, workspaceID, clientID string, ev backend.SequencedEvent) error {
 	if ev.ClientID != "" && ev.ClientID != clientID {
+		return nil
+	}
+	// A call given up on while the client was away must not run late.
+	if ev.CallID != "" && !c.backend.ClientCallPending(workspaceID, ev.CallID) {
 		return nil
 	}
 	if !c.deliverScoped(r.Context(), workspaceID, clientID, ev.SessionID) {

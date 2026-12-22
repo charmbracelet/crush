@@ -86,8 +86,7 @@ func (p *provider) sent() []request {
 func (p *provider) serve(w http.ResponseWriter, r *http.Request) {
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
-		p.t.Errorf("read request: %v", err)
-		return
+		return // The turn asking was cancelled or its server stopped.
 	}
 	req := request{body: string(body)}
 	if err := json.Unmarshal(body, &req); err != nil {

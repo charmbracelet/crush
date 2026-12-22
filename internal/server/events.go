@@ -334,6 +334,22 @@ func eventClientID(ev any) (string, bool) {
 	return "", false
 }
 
+// eventCallID returns the ID of the call a client is asked to run by an
+// event, or "" for any other event, such as one that cancels a call.
+func eventCallID(ev any) string {
+	switch e := ev.(type) {
+	case pubsub.Event[terminal.Call]:
+		if e.Payload.Op != terminal.OpCancel {
+			return e.Payload.ID
+		}
+	case pubsub.Event[proto.HostCall]:
+		if e.Payload.Op != proto.HostCallCancel {
+			return e.Payload.ID
+		}
+	}
+	return ""
+}
+
 // deliverScoped is [controllerV1.deliverToClient] for an event already
 // reduced to the session it is scoped to, or "" for an unscoped event.
 func (c *controllerV1) deliverScoped(ctx context.Context, workspaceID, clientID, sessionID string) bool {

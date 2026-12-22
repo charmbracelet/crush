@@ -189,6 +189,43 @@ func TestCancelOnSubAgentSessionStopsIt(t *testing.T) {
 	}, 2*time.Second, 20*time.Millisecond)
 }
 
+// Deleting a session stops the subagents working for it too, and waits for
+// them. Nothing is reported, since the transcript goes away with the session.
+func TestStopSessionStopsItsSubAgents(t *testing.T) {
+	t.Parallel()
+	c, env := newDispatchTestCoordinator(t)
+	parent, err := env.sessions.Create(t.Context(), "parent")
+	require.NoError(t, err)
+	bystander, err := env.sessions.Create(t.Context(), "bystander")
+	require.NoError(t, err)
+	other := startBlockingDispatch(t, c, bystander.ID, "b")
+
+	entry := newDispatchedAgent("a", accessRead, "child-a", parent.ID, nil)
+	runCtx, gen, ok := entry.claim()
+	require.True(t, ok)
+	c.dispatched.Set(dispatchKey(parent.ID, "a"), entry)
+	unwind := make(chan struct{})
+	c.runDispatched(runCtx, entry, gen, func(ctx context.Context) (fantasy.ToolResponse, error) {
+		<-ctx.Done()
+		<-unwind
+		return fantasy.NewTextErrorResponse("canceled"), nil
+	})
+
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	require.ErrorIs(t, c.StopSession(ctx, parent.ID), context.DeadlineExceeded,
+		"the subagent has not stopped yet")
+	close(unwind)
+	require.NoError(t, c.StopSession(t.Context(), parent.ID))
+	require.False(t, entry.running())
+	require.True(t, other.running(), "another session's subagent must keep running")
+
+	time.Sleep(100 * time.Millisecond)
+	msgs, err := env.messages.List(t.Context(), parent.ID)
+	require.NoError(t, err)
+	require.Empty(t, msgs, "a deleted session gets no report")
+}
+
 func TestCancelAllStopsSubAgentsWithoutReporting(t *testing.T) {
 	t.Parallel()
 	c, env := newDispatchTestCoordinator(t)

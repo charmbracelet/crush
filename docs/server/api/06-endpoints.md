@@ -57,7 +57,7 @@ server just goes without the usage meter and Hyper balance.
 | `POST`   | `{id}/sessions`                         | Creates a session.                                         |
 | `GET`    | `{id}/sessions/{sid}`                   | Returns one session.                                       |
 | `PUT`    | `{id}/sessions/{sid}`                   | Renames a session. Body: `{"title": "..."}`, not empty.    |
-| `DELETE` | `{id}/sessions/{sid}`                   | Deletes a session.                                         |
+| `DELETE` | `{id}/sessions/{sid}`                   | Stops what the agent is doing in a session and deletes it. |
 | `GET`    | `{id}/sessions/{sid}/messages`          | The session's messages.                                    |
 | `GET`    | `{id}/sessions/{sid}/messages/user`     | Only the user's messages.                                  |
 | `GET`    | `{id}/sessions/{sid}/history`           | Versions of the files the agent changed.                   |

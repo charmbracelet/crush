@@ -250,6 +250,8 @@ func (c *controllerV1) endpoints() []apigen.Endpoint {
 
 		apigen.Delete("/v1/workspaces/{id}/sessions/{sid}").
 			Summary("Delete session").
+			Description("Stops what the agent is doing in the session, its background subagents "+
+				"included, and then deletes it with its messages and subagent sessions.").
 			Tags("sessions").
 			PathParam("id", "Workspace ID").
 			PathParam("sid", "Session ID").

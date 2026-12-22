@@ -271,3 +271,5 @@ func TestPostAgent_DetachesRequestContext(t *testing.T) {
 func (*runCoordinator) ListSettledMessages(context.Context, string) ([]message.Message, error) {
 	return nil, nil
 }
+
+func (*runCoordinator) StopSession(context.Context, string) error { return nil }

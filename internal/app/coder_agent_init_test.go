@@ -70,6 +70,8 @@ func (c *initFakeCoordinator) AddNote(string, string)           {}
 func (c *initFakeCoordinator) SetHostContext(proto.HostContext) {}
 func (c *initFakeCoordinator) HostContext() proto.HostContext   { return proto.HostContext{} }
 
+func (*initFakeCoordinator) StopSession(context.Context, string) error { return nil }
+
 // TestInitCoderAgentCreateOnly: once a coordinator exists, a second
 // initialization (headless or interactive) is a no-op, so a channel push
 // initializing a headless workspace cannot race a client attach into

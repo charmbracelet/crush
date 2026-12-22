@@ -142,6 +142,10 @@ type Coordinator interface {
 	// started in the session.
 	CancelClient(sessionID, clientID string)
 	CancelAll()
+	// StopSession cancels everything working on a session that is about to
+	// be deleted, detached subagents included, and waits for it to stop. It
+	// fails with ctx's error if that takes too long.
+	StopSession(ctx context.Context, sessionID string) error
 	IsSessionBusy(sessionID string) bool
 	IsBusy() bool
 	// ListSettledMessages reads a session's transcript, first settling any
@@ -1917,6 +1921,28 @@ func (c *coordinator) Cancel(sessionID string) {
 
 func (c *coordinator) CancelClient(sessionID, clientID string) {
 	c.currentAgent().CancelClient(sessionID, clientID)
+}
+
+// StopSession implements Coordinator. It keeps cancelling while it waits, so
+// a prompt that arrives meanwhile does not hold it up.
+func (c *coordinator) StopSession(ctx context.Context, sessionID string) error {
+	for {
+		c.Cancel(sessionID)
+		busy := c.IsSessionBusy(sessionID)
+		for _, entry := range c.dispatched.Seq2() {
+			if entry.ParentSessionID == sessionID && entry.stop(stopForDelete) {
+				busy = true
+			}
+		}
+		if !busy {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
 }
 
 // CancelAll stops everything, detached subagents included. It is the

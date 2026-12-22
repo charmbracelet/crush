@@ -533,7 +533,11 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 			// state is kept consistent by the Providers.Del call below; any
 			// concurrent reload that races with this write will also see the
 			// removal because it re-reads from disk.
-			store.RemoveConfigField(ScopeGlobal, "providers.anthropic")
+			// If the login is another file's, such as a project's, the user's
+			// own entry has to stay: it may hold their API key.
+			if store.HasConfigField(ScopeGlobal, "providers.anthropic.oauth") {
+				store.RemoveConfigField(ScopeGlobal, "providers.anthropic")
+			}
 			c.Providers.Del(string(p.ID))
 			continue
 		case p.ID == catwalk.InferenceProviderCopilot && config.OAuthToken != nil:

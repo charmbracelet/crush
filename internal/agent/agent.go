@@ -1054,6 +1054,11 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCal
 	if call.MaxOutputTokens > 0 {
 		maxOutputTokens = &call.MaxOutputTokens
 	}
+	// A continuation carries what its first turn recalled: it answers the
+	// same prompt, which recall has nothing new for.
+	if call.continuation.kind == continuationNone {
+		call.continuation.recall = recallBlock(genCtx, a.memory.get(), call.SessionID, call.Prompt)
+	}
 	result, err := agent.Stream(genCtx, fantasy.AgentStreamCall{
 		// fantasy's Stream ignores WithRepairToolCall, so set it per call.
 		RepairToolCall:   repairToolCall,
@@ -1128,7 +1133,7 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCal
 			// model reads.
 			var recallAppended bool
 			if len(foldedMessages) == 0 {
-				prepared.Messages, recallAppended = appendRecall(callContext, a.memory.get(), call.SessionID, prepared.Messages, call.Prompt)
+				prepared.Messages, recallAppended = appendRecall(prepared.Messages, call.continuation.recall)
 			}
 
 			markCacheBreakpoints(prepared.Messages, a.getCacheControlOptions(), recallAppended)

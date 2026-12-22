@@ -483,6 +483,20 @@ func (b *Backend) ListWorkspaces() []proto.Workspace {
 	return workspaces
 }
 
+// ListProjects returns the projects Crush was used in on this machine, open
+// or not, the latest first. As in `crush projects`, some may be gone by now.
+func (b *Backend) ListProjects() ([]proto.Project, error) {
+	list, err := projects.List()
+	if err != nil {
+		return nil, err
+	}
+	result := make([]proto.Project, len(list))
+	for i, p := range list {
+		result[i] = proto.Project(p)
+	}
+	return result, nil
+}
+
 // CreateWorkspace initializes a new workspace from the given
 // parameters, or returns an existing workspace if one already exists for
 // the same directory (first-wins semantics).

@@ -15,10 +15,13 @@ curl --unix-socket "$sock" http://crush/v1/workspaces \
 ```
 
 `path` and `client_id` are required, and `path` must be an existing directory
-on the server's machine, or the request fails with a `400`. The response is the workspace. Here's one
-without its `config` and `skills` fields, which are long. API keys, tokens,
-headers, and environment values in `config` read `[redacted]`, so they never
-leave the server:
+on the server's machine, or the request fails with a `400`. To let the user pick
+a project, list the ones Crush was used in with
+[`GET /v1/projects`](/server/api/endpoints#workspaces).
+
+The response is the workspace. Here's one without its `config` and `skills`
+fields, which are long. API keys, tokens, headers, and environment values in
+`config` read `[redacted]`, so they never leave the server:
 
 ```json
 {

@@ -1,6 +1,7 @@
 package dialog
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"testing"
@@ -19,15 +20,13 @@ type testOAuthProvider struct{ codeEntry bool }
 
 func (p testOAuthProvider) name() string { return "Grok" }
 
-func (p testOAuthProvider) initiateAuth() tea.Msg { return nil }
+func (p testOAuthProvider) initiateAuth(context.Context) tea.Msg { return nil }
 
-func (p testOAuthProvider) startPolling(string, int) tea.Cmd { return nil }
-
-func (p testOAuthProvider) stopPolling() tea.Msg { return nil }
+func (p testOAuthProvider) startPolling(context.Context, string, int) tea.Msg { return nil }
 
 func (p testOAuthProvider) supportsCodeEntry() bool { return p.codeEntry }
 
-func (p testOAuthProvider) submitCode(string) tea.Cmd { return nil }
+func (p testOAuthProvider) submitCode(context.Context, string) tea.Msg { return nil }
 
 const testOAuthURL = "https://accounts.x.ai/oauth2/authorize?client-id=abc-def-ghi&redirect-uri=http%3A%2F%2F127.0.0.1%3A5678&state=xyz-123"
 
@@ -228,4 +227,35 @@ func TestOAuthShrinksToShortScreen(t *testing.T) {
 			}
 		}
 	}
+}
+
+// TestOAuthDropsAnotherSignInsResult verifies a dismissed sign-in's late
+// result cannot move the dialog opened after it.
+func TestOAuthDropsAnotherSignInsResult(t *testing.T) {
+	t.Parallel()
+
+	first, second := newTestOAuth(false), newTestOAuth(false)
+	late := first.authCmd(func(context.Context) tea.Msg {
+		return ActionInitiateOAuth{UserCode: "OLD-CODE", VerificationURL: testOAuthURL}
+	})()
+
+	require.Nil(t, second.HandleMsg(late))
+	require.Equal(t, OAuthStateInitializing, second.State)
+	require.NotNil(t, first.HandleMsg(late))
+	require.Equal(t, OAuthStateDisplay, first.State)
+}
+
+// TestOAuthDismissCancelsSignIn verifies esc ends a step still in flight and
+// that whatever the step then returns is dropped.
+func TestOAuthDismissCancelsSignIn(t *testing.T) {
+	t.Parallel()
+
+	m := newTestOAuth(false)
+	step := m.authCmd(func(ctx context.Context) tea.Msg {
+		<-ctx.Done()
+		return ActionOAuthErrored{Error: ctx.Err()}
+	})
+	require.IsType(t, ActionCloseOAuth{}, m.HandleMsg(tea.KeyPressMsg{Code: tea.KeyEscape}))
+	require.Nil(t, m.HandleMsg(step()))
+	require.Equal(t, OAuthStateInitializing, m.State)
 }

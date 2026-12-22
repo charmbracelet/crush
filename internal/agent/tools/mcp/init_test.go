@@ -1083,6 +1083,7 @@ func TestIsOAuthInitErr(t *testing.T) {
 		{"unauthorized_client string", errors.New(`oauth2: "unauthorized_client" "refresh_token is invalid"`), true},
 		{"invalid_grant string", errors.New(`oauth2: "invalid_grant"`), true},
 		{"no token", errors.New("no token available"), true},
+		{"expired without refresh token", errors.New("oauth2: token expired and refresh token is not set"), true},
 		{"interactive required", mcpoauth.ErrInteractiveAuthRequired, true},
 		{"server error", retrieveErr("server_error", ""), false},
 		{"unrelated", errors.New("connection refused"), false},

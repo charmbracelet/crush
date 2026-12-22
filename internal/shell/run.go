@@ -338,7 +338,7 @@ var nonInteractiveEnvVars = []string{
 // a new allocation safe to use concurrently with the input.
 func withNonInteractiveEnv(base []string) []string {
 	overrides := append(slices.Clone(nonInteractiveEnvVars), credprompt.ScopeEnv+"=")
-	overrides = append(overrides, pinentry.GitWrapperEnv()...)
+	overrides = append(overrides, pinentry.GitWrapperEnv(base)...)
 	overrides = append(overrides, sshaskpass.AskpassEnv()...)
 	return env.Merge(base, env.Parse(overrides))
 }

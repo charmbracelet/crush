@@ -45,6 +45,8 @@ type streamingMarkdown struct {
 	baseFenceCount    int
 	baseHasListMarker bool
 
+	fence openFence
+
 	// prefixShape describes stablePrefixRender's lines, and lastLines
 	// is the line count of whatever the most recent Render returned.
 	// Callers need the count to size a truncation hint; the shape keeps
@@ -68,15 +70,7 @@ func (s *streamingMarkdown) LastLines() int {
 // Reset drops every cached field. After Reset the next Render call
 // is guaranteed to be a full render.
 func (s *streamingMarkdown) Reset() {
-	s.width = 0
-	s.stablePrefix = ""
-	s.stablePrefixRender = ""
-	s.baseFenceCount = 0
-	s.baseHasListMarker = false
-	s.prefixShape = lineShape{}
-	s.lastLines = 0
-	s.lastContent = ""
-	s.lastRender = ""
+	*s = streamingMarkdown{}
 }
 
 // Render returns the glamour render of content at the given width,
@@ -130,17 +124,18 @@ func (s *streamingMarkdown) render(content string, width int, renderer *glamour.
 		return full()
 	}
 
+	// No boundary can lie inside the block still open after the prefix.
+	if s.fence.text != "" {
+		if out, ok := s.renderOpenFence(content[len(s.stablePrefix):], renderer); ok {
+			return out
+		}
+	}
+
 	// Incremental boundary search: only scan the delta after the
 	// stable prefix. The cached cumulative state (baseFenceCount,
 	// baseHasListMarker) lets us validate candidates in O(delta)
 	// instead of re-scanning the entire prefix. See CHARM-1785.
 	boundary := s.findBoundaryAfter(content)
-	if boundary < 0 {
-		// No safe boundary anywhere yet. Full render; do not
-		// modify the cache (a future flush may find one).
-		return full()
-	}
-
 	if boundary > len(s.stablePrefix) {
 		// A new chunk of safe content: render it and promote the
 		// boundary.
@@ -159,6 +154,9 @@ func (s *streamingMarkdown) render(content string, width int, renderer *glamour.
 		s.baseHasListMarker = s.baseHasListMarker || chunkHasListMarker(newChunk)
 	}
 
+	if out, ok := s.renderOpenFence(content[len(s.stablePrefix):], renderer); ok {
+		return out
+	}
 	trail, ok := s.renderPiece(content[len(s.stablePrefix):], renderer)
 	if !ok {
 		return full()
@@ -763,7 +761,8 @@ func isFenceLine(line string) bool {
 		i++
 		run++
 	}
-	return run >= 3
+	// Backticks later on the line make it inline code.
+	return run >= 3 && (c == '~' || !strings.Contains(line[i:], "`"))
 }
 
 // lastNonBlankLine returns the last non-blank line of s, or ""

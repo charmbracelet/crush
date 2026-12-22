@@ -88,19 +88,20 @@ func createFile(edit editContext, filePath string, edits []MultiEditOperation, c
 	patch, additions, removals := diff.GenerateDiff("", content, strings.TrimPrefix(filePath, edit.workingDir))
 	meta := EditResponseMetadata{Diff: patch, Additions: additions, Removals: removals, EditsApplied: batchCount(edits)}
 
-	shown, scope, _ := edit.root.Scope(filePath)
-	description := "Create file " + shown
+	target := newWriteTarget(edit.ctx, edit.root, filePath)
+	description := "Create file " + target.shown
 	if len(edits) > 1 {
-		description = fmt.Sprintf("Create file %s with %d edits", shown, len(edits))
+		description = fmt.Sprintf("Create file %s with %d edits", target.shown, len(edits))
 	}
 	granted, err := edit.permissions.Request(edit.ctx, permission.CreatePermissionRequest{
 		SessionID:   sessionID,
-		Path:        scope,
+		Path:        target.grantPath,
+		GrantKey:    target.grantKey,
 		ToolCallID:  call.ID,
 		ToolName:    EditToolName,
 		Action:      "write",
 		Description: description,
-		Params:      EditPermissionsParams{FilePath: shown, NewContent: content},
+		Params:      EditPermissionsParams{FilePath: target.shown, NewContent: content},
 	})
 	if err != nil {
 		return fantasy.ToolResponse{}, err
@@ -109,7 +110,7 @@ func createFile(edit editContext, filePath string, edits []MultiEditOperation, c
 		return NewPermissionDeniedResponse(meta), nil
 	}
 
-	if err := writeFileWithParents(edit.ctx, filePath, []byte(content)); err != nil {
+	if err := target.replace(edit.ctx, "", content); err != nil {
 		return fantasy.NewTextErrorResponse(fmt.Sprintf("Failed to write file: %s", err)), nil
 	}
 	if _, err := edit.files.Create(edit.ctx, sessionID, filePath, ""); err != nil {
@@ -159,22 +160,23 @@ func editFile(edit editContext, filePath string, edits []MultiEditOperation, cal
 	patch, additions, removals := diff.GenerateDiff(oldContent, newContent, strings.TrimPrefix(filePath, edit.workingDir))
 	meta := EditResponseMetadata{Diff: patch, Additions: additions, Removals: removals, EditsApplied: batchCount(edits)}
 
-	shown, scope, _ := edit.root.Scope(filePath)
-	description, message := fmt.Sprintf("Apply %d edits to file %s", len(edits), shown), fmt.Sprintf("Applied %d edits to file: %s", len(edits), filePath)
+	target := newWriteTarget(edit.ctx, edit.root, filePath)
+	description, message := fmt.Sprintf("Apply %d edits to file %s", len(edits), target.shown), fmt.Sprintf("Applied %d edits to file: %s", len(edits), filePath)
 	if len(edits) == 1 {
-		description, message = "Replace content in file "+shown, "Content replaced in file: "+filePath
+		description, message = "Replace content in file "+target.shown, "Content replaced in file: "+filePath
 		if edits[0].NewString == "" {
-			description, message = "Delete content from file "+shown, "Content deleted from file: "+filePath
+			description, message = "Delete content from file "+target.shown, "Content deleted from file: "+filePath
 		}
 	}
 	granted, err := edit.permissions.Request(edit.ctx, permission.CreatePermissionRequest{
 		SessionID:   sessionID,
-		Path:        scope,
+		Path:        target.grantPath,
+		GrantKey:    target.grantKey,
 		ToolCallID:  call.ID,
 		ToolName:    EditToolName,
 		Action:      "write",
 		Description: description,
-		Params:      EditPermissionsParams{FilePath: shown, OldContent: oldContent, NewContent: newContent},
+		Params:      EditPermissionsParams{FilePath: target.shown, OldContent: oldContent, NewContent: newContent},
 	})
 	if err != nil {
 		return fantasy.ToolResponse{}, err
@@ -184,7 +186,7 @@ func editFile(edit editContext, filePath string, edits []MultiEditOperation, cal
 	}
 
 	writeContent := restoreLineEndings(rawContent, oldContent, newContent)
-	if err := commitFileChange(edit, sessionID, filePath, rawContent, writeContent); err != nil {
+	if err := commitFileChange(edit, sessionID, target, rawContent, writeContent); err != nil {
 		return fantasy.NewTextErrorResponse(fmt.Sprintf("Failed to write file: %s", err)), nil
 	}
 	return fantasy.WithResponseMetadata(fantasy.NewTextResponse(withWhitespaceNote(message, corrected)), meta), nil

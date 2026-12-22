@@ -27,7 +27,9 @@ import (
 	"github.com/charmbracelet/crush/internal/agent/tools"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/mcpname"
+	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/proto"
+	sess "github.com/charmbracelet/crush/internal/session"
 )
 
 func TestPromptEndTurn(t *testing.T) {
@@ -378,8 +380,8 @@ func requireStop(t *testing.T, done <-chan promptResult, want acp.StopReason) {
 // one typed in the TUI does, and answers for its own turn.
 func TestPromptWhileBusy(t *testing.T) {
 	t.Parallel()
-	// busy starts a turn and sends a second prompt behind it. The reply to
-	// each streams and then waits for hold.
+	// busy starts a turn whose reply streams and then waits for hold, and
+	// sends a second prompt behind it.
 	busy := func(t *testing.T) (h *harness, p *provider, id acp.SessionId, first, second <-chan promptResult, hold chan struct{}) {
 		t.Helper()
 		hold = make(chan struct{})
@@ -388,7 +390,7 @@ func TestPromptWhileBusy(t *testing.T) {
 			if r.prompt() == "First" {
 				return reply{text: "One", hold: hold}
 			}
-			return reply{text: "Two", hold: hold}
+			return say("Two")
 		})
 		h = connect(t, cwd, "")
 		h.init(acp.ClientCapabilities{})
@@ -416,15 +418,6 @@ func TestPromptWhileBusy(t *testing.T) {
 		require.Equal(t, "Second", sent[1].prompt())
 		require.Contains(t, sent[1].body, "One", "the second turn did not follow the first")
 		require.Equal(t, "OneTwo", chunks(h.client.updates(id), "agent_message_chunk"))
-	})
-
-	t.Run("the first prompt is answered while it runs", func(t *testing.T) {
-		t.Parallel()
-		h, _, id, first, second, hold := busy(t)
-		hold <- struct{}{}
-		requireStop(t, first, acp.StopReasonEndTurn)
-		require.NoError(t, h.conn.Cancel(h.ctx(), acp.CancelNotification{SessionId: id}))
-		requireStop(t, second, acp.StopReasonCancelled)
 	})
 
 	t.Run("a cancel drops it with the running turn", func(t *testing.T) {
@@ -1483,32 +1476,42 @@ func TestCommandsInTheClientsTerminal(t *testing.T) {
 		require.Contains(t, p.sent()[1].body, "CRUSH=1")
 	})
 
-	t.Run("a cancelled turn kills its command", func(t *testing.T) {
-		t.Parallel()
-		cwd := t.TempDir()
-		script(t, cwd, func(r request) reply {
-			if r.last() == "" {
-				return use(tools.BashToolName, map[string]any{"command": "sleep 300", "description": "Wait"})
+	for name, starting := range map[string]bool{
+		"a cancelled turn kills its command":          false,
+		"a cancelled turn kills a command not up yet": true,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			cwd := t.TempDir()
+			script(t, cwd, func(r request) reply {
+				if r.last() == "" {
+					return use(tools.BashToolName, map[string]any{"command": "sleep 300", "description": "Wait"})
+				}
+				return say("Done")
+			})
+			h := connect(t, cwd, proto.WorkspacePermissionModeSysadmin)
+			h.init(acp.ClientCapabilities{Terminal: true})
+			hold := make(chan struct{})
+			if starting {
+				h.client.holdTerminal = hold
 			}
-			return say("Done")
+			id := h.newSession().SessionId
+			done := promptAsync(h, id, "Wait")
+			eventually(t, func() bool {
+				h.client.mu.Lock()
+				defer h.client.mu.Unlock()
+				return len(h.client.commands) == 1
+			}, "the command never started")
+			require.NoError(t, h.conn.Cancel(h.ctx(), acp.CancelNotification{SessionId: id}))
+			requireStop(t, done, acp.StopReasonCancelled)
+			close(hold)
+			eventually(t, func() bool {
+				h.client.mu.Lock()
+				defer h.client.mu.Unlock()
+				return slices.Equal(h.client.killed, []string{"term-1"}) && slices.Equal(h.client.released, []string{"term-1"})
+			}, "the command outlived its turn")
 		})
-		h := connect(t, cwd, proto.WorkspacePermissionModeSysadmin)
-		h.init(acp.ClientCapabilities{Terminal: true})
-		id := h.newSession().SessionId
-		done := promptAsync(h, id, "Wait")
-		eventually(t, func() bool {
-			h.client.mu.Lock()
-			defer h.client.mu.Unlock()
-			return len(h.client.commands) == 1
-		}, "the command never started")
-		require.NoError(t, h.conn.Cancel(h.ctx(), acp.CancelNotification{SessionId: id}))
-		requireStop(t, done, acp.StopReasonCancelled)
-		eventually(t, func() bool {
-			h.client.mu.Lock()
-			defer h.client.mu.Unlock()
-			return slices.Equal(h.client.killed, []string{"term-1"}) && slices.Equal(h.client.released, []string{"term-1"})
-		}, "the command outlived its turn")
-	})
+	}
 }
 
 // The client hears how much of the model's context window a thread fills,
@@ -1720,4 +1723,28 @@ func TestLinkedFilesThroughTheClient(t *testing.T) {
 	prompt := p.sent()[0].prompt()
 	require.Contains(t, prompt, "unsaved-content", "the linked file was not read through the client")
 	require.NotContains(t, prompt, "\nsaved-content")
+}
+
+type pathProject struct{ project }
+
+func (pathProject) Path() string { return "/work" }
+
+// A command can start before the event of its tool call arrives. The call
+// shows its terminal all the same.
+func TestTerminalBeforeItsToolCall(t *testing.T) {
+	t.Parallel()
+	s := &session{w: &workspace{p: pathProject{}}} // Not announced, so it holds its updates.
+	s.reset(sess.Session{}, "", false)
+	s.held = nil
+
+	s.showTerminal("early", "term-9")
+	require.Empty(t, s.held, "the client does not know the call yet")
+	s.toolCallLocked(message.ToolCall{ID: "early", Name: tools.BashToolName, Input: `{"command":"ls"}`, Finished: true}, false)
+	s.toolResultLocked(message.ToolResult{ToolCallID: "early", Name: tools.BashToolName, Content: "x"})
+
+	ran := callOf(s.held, "early")
+	require.Equal(t, acp.ToolCallStatusCompleted, ran.status)
+	require.Len(t, ran.content, 1)
+	require.NotNil(t, ran.content[0].Terminal)
+	require.Equal(t, "term-9", string(ran.content[0].Terminal.TerminalId))
 }

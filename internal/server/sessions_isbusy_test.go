@@ -77,6 +77,10 @@ func (s *stubCoordinator) SessionModel(context.Context, string) (agent.Model, er
 func (s *stubCoordinator) SetSessionModel(context.Context, string, config.SelectedModel) error {
 	return nil
 }
+
+func (s *stubCoordinator) SetSessionSmallModel(context.Context, string, config.SelectedModel) error {
+	return nil
+}
 func (s *stubCoordinator) UpdateModels(context.Context) error            { return nil }
 func (s *stubCoordinator) SetMainAgent(string) error                     { return nil }
 func (s *stubCoordinator) MainAgent() string                             { return "" }

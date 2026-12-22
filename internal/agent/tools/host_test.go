@@ -81,10 +81,12 @@ func TestBashOnHostMovesToTheBackground(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	perms := &recordingPermissionService{Broker: pubsub.NewBroker[permission.PermissionRequest](), allow: true}
+	hostEnv := func() []string { return []string{"FROM_CONFIG=yes", "EDITOR=vim"} }
 	tool := NewBashTool(perms, dir, dir, &config.Attribution{TrailerStyle: config.TrailerStyleNone}, "test-model",
-		config.DefaultMaxBackgroundJobs, shell.CoreutilsTurtle, nil, BackgroundJobs{}, nil, os.Environ, false)
+		config.DefaultMaxBackgroundJobs, shell.CoreutilsTurtle, nil, BackgroundJobs{}, nil, os.Environ, hostEnv, false)
 	h := &fakeHost{commands: make(chan CommandRequest, 1), stopped: make(chan struct{})}
 	ctx := WithHost(context.WithValue(t.Context(), SessionIDContextKey, "host-session"), h)
+	ctx = shell.WithEnv(ctx, "FROM_RUN=yes")
 
 	resp := runBashTool(t, tool, ctx, BashParams{Description: "Serve", Command: "serve --port 1", AutoBackgroundAfter: 1})
 	require.False(t, resp.IsError, resp.Content)
@@ -96,6 +98,10 @@ func TestBashOnHostMovesToTheBackground(t *testing.T) {
 	stdout, _, done, _ := job.GetOutput()
 	require.False(t, done)
 	require.Equal(t, "listening\n", stdout)
+
+	env := (<-h.commands).Env
+	require.Subset(t, env, []string{"FROM_CONFIG=yes", "FROM_RUN=yes", "GIT_EDITOR=false", "EDITOR=false", "PAGER=cat", "CRUSH=1"})
+	require.NotContains(t, env, "EDITOR=vim")
 
 	require.NoError(t, shell.GetBackgroundShellManager().Kill(t.Context(), meta.ShellID))
 	<-h.stopped

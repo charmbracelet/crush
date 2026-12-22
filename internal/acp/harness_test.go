@@ -397,6 +397,10 @@ func (c *client) CreateTerminal(_ context.Context, p acp.CreateTerminalRequest) 
 	if p.Cwd != nil {
 		cmd.Dir = *p.Cwd
 	}
+	cmd.Env = os.Environ()
+	for _, e := range p.Env {
+		cmd.Env = append(cmd.Env, e.Name+"="+e.Value)
+	}
 	out := &lockedBuffer{}
 	cmd.Stdout, cmd.Stderr = out, out
 	if err := cmd.Start(); err != nil {

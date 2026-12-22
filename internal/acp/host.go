@@ -78,6 +78,11 @@ func (h *host) RunCommand(ctx context.Context, req tools.CommandRequest) (tools.
 	if req.WorkingDir != "" {
 		create.Cwd = new(req.WorkingDir)
 	}
+	for _, kv := range req.Env {
+		if name, value, ok := strings.Cut(kv, "="); ok {
+			create.Env = append(create.Env, acp.EnvVariable{Name: name, Value: value})
+		}
+	}
 	if req.OutputLimit > 0 {
 		create.OutputByteLimit = new(int64(req.OutputLimit))
 	}

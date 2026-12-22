@@ -1463,6 +1463,17 @@ func TestCommandsInTheClientsTerminal(t *testing.T) {
 		})
 	}
 
+	t.Run("a command never waits for input", func(t *testing.T) {
+		t.Parallel()
+		command := "env"
+		if runtime.GOOS == "windows" {
+			command = "set"
+		}
+		_, p, _ := run(t, "", command)
+		require.Contains(t, p.sent()[1].body, "GIT_EDITOR=false")
+		require.Contains(t, p.sent()[1].body, "CRUSH=1")
+	})
+
 	t.Run("a cancelled turn kills its command", func(t *testing.T) {
 		t.Parallel()
 		cwd := t.TempDir()

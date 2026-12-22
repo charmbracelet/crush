@@ -279,9 +279,10 @@ func blockFuncs(blocked []string) []shell.BlockFunc {
 // NewBashTool returns the bash tool. Every shell it starts is tagged with
 // the scope jobs gives it, so the job tools can find it and the owner can
 // stop it with [shell.BackgroundShellManager.KillOwned]. env returns the
-// environment commands start with. terminal says whether the agent also
+// environment commands start with, and hostEnv what the config adds to the
+// environment of commands an editor runs. terminal says whether the agent also
 // has the terminal tool, which bash then sends interactive commands to.
-func NewBashTool(permissions permission.Service, workingDir, spillDir string, attribution *config.Attribution, modelID string, maxBackgroundJobs int, coreutils shell.CoreutilsMode, perms *config.Permissions, jobs BackgroundJobs, progress pubsub.Publisher[ToolProgress], env func() []string, terminal bool) fantasy.AgentTool {
+func NewBashTool(permissions permission.Service, workingDir, spillDir string, attribution *config.Attribution, modelID string, maxBackgroundJobs int, coreutils shell.CoreutilsMode, perms *config.Permissions, jobs BackgroundJobs, progress pubsub.Publisher[ToolProgress], env, hostEnv func() []string, terminal bool) fantasy.AgentTool {
 	blocked := resolveBlockedCommands(perms)
 	userSafe := userSafeCommands(perms)
 	return fantasy.NewAgentTool(
@@ -384,6 +385,7 @@ func NewBashTool(permissions permission.Service, workingDir, spillDir string, at
 					ToolCallID:  call.ID,
 					Command:     params.Command,
 					WorkingDir:  execWorkingDir,
+					Env:         shell.CommandEnv(ctx, hostEnv(), auto),
 					OutputLimit: hostOutputLimit,
 				})
 			}

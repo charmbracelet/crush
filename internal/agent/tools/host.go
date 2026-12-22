@@ -37,6 +37,9 @@ type CommandRequest struct {
 	ToolCallID string `json:"tool_call_id"`
 	Command    string `json:"command"`
 	WorkingDir string `json:"working_dir"`
+	// Env holds the "KEY=value" entries to lay over the environment the
+	// host gives its terminals.
+	Env []string `json:"env,omitempty"`
 	// OutputLimit is the most output, in bytes, to keep: the end of it.
 	OutputLimit int `json:"output_limit,omitempty"`
 	// Output, when set, gets the command's output as it comes, for a

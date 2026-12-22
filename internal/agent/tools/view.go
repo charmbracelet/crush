@@ -258,13 +258,7 @@ func NewViewTool(
 			if isSkillFile {
 				maxContentSize = 0
 			}
-			// An editor knows its buffers by the path it opened, not by
-			// where links lead.
-			readPath := realPath
-			if hostFor(ctx, HostRead) != nil {
-				readPath = filePath
-			}
-			content, hasMore, err := readTextFile(ctx, readPath, params.Offset, params.Limit, maxContentSize)
+			content, hasMore, err := readTextFile(ctx, filePath, realPath, params.Offset, params.Limit, maxContentSize)
 			if err != nil {
 				var tooLarge contentTooLargeError
 				if errors.As(err, &tooLarge) {
@@ -369,8 +363,8 @@ func addLineNumbers(content string, startLine int) string {
 	return b.String()
 }
 
-func readTextFile(ctx context.Context, filePath string, offset, limit, maxContentSize int) (string, bool, error) {
-	file, closeFile, err := openText(ctx, filePath)
+func readTextFile(ctx context.Context, filePath, realPath string, offset, limit, maxContentSize int) (string, bool, error) {
+	file, closeFile, err := openText(ctx, filePath, realPath)
 	if err != nil {
 		return "", false, err
 	}

@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"io"
+	"log/slog"
 	"os"
 	"slices"
 	"strings"
@@ -97,14 +98,33 @@ func hostFor(ctx context.Context, op HostOp) Host {
 // readFile reads path through the session's host when it reads files, so
 // changes the user has not saved are seen, and from disk otherwise.
 func readFile(ctx context.Context, path string) ([]byte, error) {
-	if h := hostFor(ctx, HostRead); h != nil {
-		content, err := h.ReadTextFile(ctx, path)
-		if err == nil {
-			noteRead(h, path)
-		}
+	content, ok, err := readHost(ctx, path)
+	if ok || err != nil {
 		return []byte(content), err
 	}
 	return os.ReadFile(path)
+}
+
+// readHost reads path through the session's host. It reports false when the
+// file is to be read from disk: no host reads files, or this one refused,
+// as editors do for files outside the project they have open. A host that
+// read the file before may hold unsaved changes to it, which the disk must
+// not stand in for, so its error is returned.
+func readHost(ctx context.Context, path string) (content string, ok bool, err error) {
+	h := hostFor(ctx, HostRead)
+	if h == nil {
+		return "", false, nil
+	}
+	content, err = h.ReadTextFile(ctx, path)
+	if err == nil {
+		noteRead(h, path)
+		return content, true, nil
+	}
+	if ctx.Err() != nil || slices.Contains(readThrough(h), path) {
+		return "", false, err
+	}
+	slog.Debug("Host did not read a file, reading it from disk", "path", path, "error", err)
+	return "", false, nil
 }
 
 // writeFile writes path through the session's host when it writes files,
@@ -122,18 +142,19 @@ type textSource interface {
 	io.ReaderAt
 }
 
-// openText opens path for reading as text, through the session's host when
-// it reads files.
-func openText(ctx context.Context, path string) (textSource, func() error, error) {
-	if h := hostFor(ctx, HostRead); h != nil {
-		content, err := h.ReadTextFile(ctx, path)
-		if err != nil {
-			return nil, nil, err
-		}
-		noteRead(h, path)
+// openText opens a file for reading as text: through the session's host, by
+// path, when it reads the file, and from disk, by realPath, otherwise. They
+// differ when path goes through links, as an editor knows its buffers by
+// the path it opened.
+func openText(ctx context.Context, path, realPath string) (textSource, func() error, error) {
+	content, ok, err := readHost(ctx, path)
+	if err != nil {
+		return nil, nil, err
+	}
+	if ok {
 		return strings.NewReader(content), func() error { return nil }, nil
 	}
-	f, err := os.Open(path)
+	f, err := os.Open(realPath)
 	if err != nil {
 		return nil, nil, err
 	}

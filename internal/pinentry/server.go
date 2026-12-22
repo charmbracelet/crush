@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"time"
 
@@ -86,6 +87,12 @@ func StartIntegration(ctx context.Context, executable string, cacheTimeout time.
 }
 
 func startIntegration(ctx context.Context, executable string, cacheTimeout time.Duration) (cleanup func(), err error) {
+	// Windows has no wrapper, so neither git nor an intercepted gpg can reach
+	// the prompt: leave both to the system gpg.
+	if runtime.GOOS == "windows" {
+		return func() {}, nil
+	}
+
 	var wrapperPath, socketPath string
 	files, err := tempdir.Keep("crush-pinentry-", func(dir string) (stop func(), err error) {
 		wrapperPath, err = WriteGPGWrapper(dir, executable)
@@ -127,9 +134,7 @@ func startIntegration(ctx context.Context, executable string, cacheTimeout time.
 
 	return func() {
 		files.Remove()
-		if wrapperPath != "" {
-			DisableIntegration()
-		}
+		DisableIntegration()
 	}, nil
 }
 

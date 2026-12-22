@@ -903,6 +903,8 @@ type recoveryServer struct {
 	config *config.Config
 	// permissionMode is the permission mode workspace reads report.
 	permissionMode proto.WorkspacePermissionMode
+	// refuseMode fails requests to set the permission mode.
+	refuseMode bool
 
 	creates      int
 	createReqs   []proto.Workspace
@@ -978,6 +980,14 @@ func (s *recoveryServer) handler(t *testing.T) http.Handler {
 			require.NoError(t, json.NewEncoder(w).Encode(proto.HostThemeState{
 				WorkspaceID: id, Theme: s.hostTheme,
 			}))
+		case strings.HasSuffix(r.URL.Path, "/permissions/mode"):
+			if s.refuseMode {
+				http.Error(w, "no", http.StatusInternalServerError)
+				return
+			}
+			var req proto.PermissionSetModeRequest
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+			s.permissionMode = req.Mode
 		case strings.Contains(r.URL.Path, "/agent/"):
 			id, call, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/v1/workspaces/"), "/")
 			if id != s.liveID {
@@ -1965,4 +1975,57 @@ func TestClientWorkspace_RenameSession(t *testing.T) {
 			require.Len(t, body, 1)
 		})
 	}
+}
+
+// A mode the server refused is not claimed, nor sent later, unless it is a
+// stricter one set while disconnected.
+func TestClientWorkspace_RefusedPermissionMode(t *testing.T) {
+	normal, yolo := proto.WorkspacePermissionModeNormal, proto.WorkspacePermissionModeYolo
+	for name, tt := range map[string]struct {
+		from         proto.WorkspacePermissionMode
+		to           permission.PermissionMode
+		connected    bool
+		want, unsent proto.WorkspacePermissionMode
+	}{
+		"looser while disconnected":   {normal, permission.PermissionModeYolo, false, normal, ""},
+		"stricter while connected":    {yolo, permission.PermissionModeNormal, true, yolo, ""},
+		"stricter while disconnected": {yolo, permission.PermissionModeNormal, false, normal, normal},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := &recoveryServer{liveID: "ws-1", permissionMode: tt.from, refuseMode: true}
+			ws := NewClientWorkspace(srv.start(t), proto.Workspace{ID: "ws-1", PermissionMode: tt.from})
+			ws.setConnected(tt.connected)
+			ws.PermissionSetMode(tt.to)
+			require.Equal(t, tt.want, ws.cached().PermissionMode)
+			require.Equal(t, tt.unsent, ws.unsentMode)
+		})
+	}
+}
+
+// Turning YOLO off while the server is unreachable must survive the
+// reconnect, both on the live workspace and on one recovery re-creates.
+func TestClientWorkspace_KeepsPermissionModeSetWhileDisconnected(t *testing.T) {
+	t.Cleanup(SetSSEBackoffForTest(time.Millisecond, 5*time.Millisecond))
+
+	srv := &recoveryServer{liveID: "ws-1", permissionMode: proto.WorkspacePermissionModeYolo, refuseMode: true}
+	ws := NewClientWorkspace(srv.start(t), proto.Workspace{
+		ID: "ws-1", Path: "/tmp/recover", PermissionMode: proto.WorkspacePermissionModeYolo,
+	})
+	ws.PermissionSetMode(permission.PermissionModeNormal)
+	require.Equal(t, proto.WorkspacePermissionModeNormal, ws.recreateArgs().PermissionMode)
+
+	srv.snapshot(func(s *recoveryServer) { s.refuseMode = false })
+	done := make(chan struct{})
+	go func() {
+		ws.runSubscription(func(tea.Msg) {})
+		close(done)
+	}()
+	require.Eventually(t, func() bool {
+		var mode proto.WorkspacePermissionMode
+		srv.snapshot(func(s *recoveryServer) { mode = s.permissionMode })
+		return mode == proto.WorkspacePermissionModeNormal
+	}, 3*time.Second, 5*time.Millisecond)
+	ws.Shutdown()
+	<-done
+	require.Equal(t, permission.PermissionModeNormal, ws.PermissionMode())
 }

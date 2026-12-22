@@ -69,6 +69,13 @@ type ClientWorkspace struct {
 	// runs the coder agent, so plan mode would otherwise get write tools
 	// while the UI still says plan.
 	mainAgent string
+	// unsentMode is a permission mode set while disconnected, empty when there
+	// is none. The subscription loop sends it once reconnected, so turning
+	// YOLO off meanwhile is not undone. It is never a looser mode, which must
+	// not come on later by itself.
+	unsentMode proto.WorkspacePermissionMode
+	// connected is set while the event stream is attached.
+	connected bool
 	// hyperBalance is the hypercredit balance HyperCredits last fetched.
 	hyperBalance *int
 	// usageMeters holds each provider's last fetched quota, kept when an older server lacks the route.
@@ -657,7 +664,44 @@ func (w *ClientWorkspace) PermissionMode() permission.PermissionMode {
 }
 
 func (w *ClientWorkspace) PermissionSetMode(mode permission.PermissionMode) {
-	_ = w.client.SetPermissionMode(context.Background(), w.workspaceID(), proto.PermissionModeToProto(mode))
+	want := proto.PermissionModeToProto(mode)
+	err := w.client.SetPermissionMode(context.Background(), w.workspaceID(), want)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.unsentMode = ""
+	if err == nil {
+		return // The server's event updates the cached mode.
+	}
+	slog.Error("Failed to set permission mode", "mode", want, "error", err)
+	if current, _ := proto.ProtoModeToPermission(w.ws.PermissionMode); !w.connected && mode < current {
+		w.ws.PermissionMode, w.unsentMode = want, want
+	}
+}
+
+func (w *ClientWorkspace) setConnected(connected bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.connected = connected
+}
+
+// sendUnsentMode sends the permission mode an earlier PermissionSetMode
+// could not deliver, if any.
+func (w *ClientWorkspace) sendUnsentMode(ctx context.Context) {
+	w.mu.RLock()
+	mode := w.unsentMode
+	w.mu.RUnlock()
+	if mode == "" {
+		return
+	}
+	if err := w.client.SetPermissionMode(ctx, w.workspaceID(), mode); err != nil {
+		slog.Error("Failed to restore permission mode after reconnect", "mode", mode, "error", err)
+		return
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.unsentMode == mode {
+		w.unsentMode = ""
+	}
 }
 
 // -- Host context --
@@ -1492,7 +1536,9 @@ func (w *ClientWorkspace) runSubscription(send func(tea.Msg)) {
 			}
 		}
 		backoff = sseReconnectInitialBackoff
+		w.setConnected(true)
 		w.consumeEvents(evc, send)
+		w.setConnected(false)
 
 		// The event channel closed: the server restarted, the stream was
 		// interrupted, or the workspace briefly went away. Reconnect
@@ -1620,6 +1666,8 @@ func (w *ClientWorkspace) afterReconnect(send func(tea.Msg)) {
 	// Bound the reads so a wedged server cannot pin the subscription goroutine.
 	ctx, cancel := context.WithTimeout(w.subCtx, reconnectResyncTimeout)
 	defer cancel()
+	// Sent first, so the snapshot below carries it.
+	w.sendUnsentMode(ctx)
 	// Events lost while detached (e.g. permission mode) only reach a fresh snapshot.
 	if err := w.fetchWorkspace(ctx); err != nil {
 		slog.Warn("Failed to refresh workspace after reconnect", "error", err)
@@ -1961,6 +2009,7 @@ func (w *ClientWorkspace) translateEvent(ev any) tea.Msg {
 		// stale when another client or the server changes the mode.
 		w.mu.Lock()
 		w.ws.PermissionMode = e.Payload.Mode
+		w.unsentMode = ""
 		w.mu.Unlock()
 		mode, _ := proto.ProtoModeToPermission(e.Payload.Mode)
 		return pubsub.Event[permission.ModeChangedEvent]{

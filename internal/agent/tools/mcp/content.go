@@ -103,6 +103,8 @@ func blockText(block mcp.Content) string {
 		return b.Text
 	case *mcp.ImageContent:
 		return resourceText(&ResourceContents{MIMEType: b.MIMEType, Blob: ensureRawBytes(b.Data)})
+	case *mcp.AudioContent:
+		return resourceText(&ResourceContents{MIMEType: b.MIMEType, Blob: ensureRawBytes(b.Data)})
 	case *mcp.EmbeddedResource:
 		if b.Resource == nil {
 			return "[empty resource]"

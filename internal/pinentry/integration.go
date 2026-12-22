@@ -2,6 +2,7 @@ package pinentry
 
 import (
 	"context"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -28,6 +29,10 @@ type IntegrationConfig struct {
 	WrapperPath string
 	// SocketPath is the CRUSH_PINENTRY_SOCK socket path.
 	SocketPath string
+
+	// files makes both again when they are gone. Nil when a test brings its
+	// own paths.
+	files *tempdir.Dir
 }
 
 var (
@@ -108,10 +113,17 @@ func DefaultRunner() *Runner {
 // program to the Crush wrapper for Crush-spawned processes without
 // changing any configuration files. Empty when integration is disabled
 // or there is no wrapper script.
+//
+// The wrapper and its socket are made again first if something has cleaned
+// the temp folder.
 func GitWrapperEnv() []string {
 	integrationMu.RLock()
 	defer integrationMu.RUnlock()
 	if integrationCfg == nil || integrationCfg.WrapperPath == "" {
+		return nil
+	}
+	if err := integrationCfg.files.Restore(); err != nil {
+		slog.Warn("Integrated pinentry unavailable", "error", err)
 		return nil
 	}
 	env := []string{
@@ -142,28 +154,23 @@ func WrapperRunner() *Runner {
 	return r
 }
 
-// WriteGPGWrapper creates a POSIX sh wrapper that invokes the Crush
+// WriteGPGWrapper creates a POSIX sh wrapper in dir that invokes the Crush
 // binary's hidden __pinentry-gpg subcommand and returns its path. Git
 // execs gpg.program directly (never through a shell), so a single file
 // path that carries the subcommand is required.
 //
-// Returns ("", nil, nil) on platforms without a POSIX sh (Windows),
-// where git is pointed back at its own gpg and integration is disabled.
-func WriteGPGWrapper(executable string) (string, func(), error) {
+// Returns ("", nil) on platforms without a POSIX sh (Windows), where git
+// is pointed back at its own gpg and integration is disabled.
+func WriteGPGWrapper(dir, executable string) (string, error) {
 	if runtime.GOOS == "windows" {
-		return "", nil, nil
-	}
-	dir, remove, err := tempdir.Make("crush-pinentry-")
-	if err != nil {
-		return "", nil, err
+		return "", nil
 	}
 	path := filepath.Join(dir, "gpg-wrapper")
 	script := "#!/bin/sh\nexec " + shellQuote(executable) + " __pinentry-gpg \"$@\"\n"
 	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
-		remove()
-		return "", nil, err
+		return "", err
 	}
-	return path, remove, nil
+	return path, nil
 }
 
 // shellQuote single-quotes s for POSIX sh, escaping embedded quotes.

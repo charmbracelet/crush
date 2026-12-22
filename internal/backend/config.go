@@ -381,6 +381,36 @@ func (b *Backend) ReadMCPResource(ctx context.Context, workspaceID, name, uri st
 	return result, nil
 }
 
+// ListMCPResources returns the resources of the workspace's MCP servers by
+// server name, without the servers that have none. With a session, it leaves
+// out the servers front ends added only for other sessions.
+func (b *Backend) ListMCPResources(workspaceID, sessionID string) (map[string][]proto.MCPResource, error) {
+	ws, err := b.GetWorkspace(workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	var owners map[string]config.SessionMCP
+	if sessionID != "" {
+		owners = ws.Cfg.Overrides().SessionMCP
+	}
+	result := make(map[string][]proto.MCPResource)
+	for name, resources := range ws.MCPManager.Resources() {
+		if o, ok := owners[name]; ok && !slices.Contains(o.Sessions, sessionID) {
+			continue
+		}
+		for _, r := range resources {
+			result[name] = append(result[name], proto.MCPResource{
+				URI:         r.URI,
+				Name:        r.Name,
+				Title:       r.Title,
+				Description: r.Description,
+				MIMEType:    r.MIMEType,
+			})
+		}
+	}
+	return result, nil
+}
+
 // GetMCPPrompt retrieves a prompt from a named MCP server.
 func (b *Backend) GetMCPPrompt(workspaceID, clientID, promptID string, args map[string]string) (string, error) {
 	ws, err := b.GetWorkspace(workspaceID)

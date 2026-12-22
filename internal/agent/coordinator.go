@@ -2464,6 +2464,9 @@ type subAgentParams struct {
 	// subagents roll their cost up themselves after every run, including
 	// runs that fail or are stopped part-way.
 	SkipCostRollup bool
+	// Cleanup, when set, runs once the subagent's run is over, which can be
+	// long after the tool call that moved it to the background returned.
+	Cleanup func()
 }
 
 // callTopK returns topK for use on fantasy.Call.TopK, suppressing it for
@@ -2517,6 +2520,9 @@ func (c *coordinator) subAgentCall(agent SessionAgent, sessionID, prompt string)
 // It creates a sub-session, runs the agent with the given prompt, and propagates
 // the cost to the parent session.
 func (c *coordinator) runSubAgent(ctx context.Context, params subAgentParams) (fantasy.ToolResponse, error) {
+	if params.Cleanup != nil {
+		defer params.Cleanup()
+	}
 	// Create sub-session
 	agentToolSessionID := c.sessions.CreateAgentToolSessionID(params.AgentMessageID, params.ToolCallID)
 	session, err := c.sessions.CreateTaskSession(ctx, agentToolSessionID, params.SessionID, params.SessionTitle)

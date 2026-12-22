@@ -81,6 +81,7 @@ func (c *coordinator) agenticFetchTool(_ context.Context, client *http.Client, a
 				permission.CreatePermissionRequest{
 					SessionID:   validationResult.SessionID,
 					Path:        c.cfg.WorkingDir(),
+					GrantKey:    tools.URLOrigin(params.URL),
 					ToolCallID:  call.ID,
 					ToolName:    tools.AgenticFetchToolName,
 					Action:      "fetch",
@@ -99,7 +100,13 @@ func (c *coordinator) agenticFetchTool(_ context.Context, client *http.Client, a
 			if err != nil {
 				return fantasy.NewTextErrorResponse(fmt.Sprintf("Failed to create temporary directory: %s", err)), nil
 			}
-			defer os.RemoveAll(tmpDir)
+			cleanup := func() { os.RemoveAll(tmpDir) }
+			started := false
+			defer func() {
+				if !started {
+					cleanup()
+				}
+			}()
 
 			small := c.smallOnlyModels().Small
 			readers := pageReaders(allowed)
@@ -170,6 +177,7 @@ func (c *coordinator) agenticFetchTool(_ context.Context, client *http.Client, a
 
 			agent := c.fetchSubAgent(systemPrompt, fetchTools)
 
+			started = true // The run owns the directory from here.
 			return c.runSubAgentMaybeBackground(ctx, tools.AgenticFetchToolName, accessRead, subAgentParams{
 				Agent:          agent,
 				SessionID:      validationResult.SessionID,
@@ -177,6 +185,7 @@ func (c *coordinator) agenticFetchTool(_ context.Context, client *http.Client, a
 				ToolCallID:     call.ID,
 				Prompt:         fullPrompt,
 				SessionTitle:   "Fetch Analysis",
+				Cleanup:        cleanup,
 			})
 		},
 	), nil

@@ -3,11 +3,14 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"charm.land/fantasy"
 	"github.com/charmbracelet/crush/internal/agent/prompt"
@@ -132,4 +135,50 @@ func TestFetchSubAgentCarriesMCPManager(t *testing.T) {
 	agent, ok := coord.fetchSubAgent("prompt", nil).(*sessionAgent)
 	require.True(t, ok)
 	require.Same(t, coord.mcp, agent.mcp)
+}
+
+// A fetch that moves to the background is still using its directory after the
+// tool call returned.
+func TestAgenticFetchKeepsDirectoryWhileInBackground(t *testing.T) {
+	t.Parallel()
+	requested := make(chan struct{}, 1)
+	provider := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body) // Lets the server notice the client leave.
+		select {
+		case requested <- struct{}{}:
+		default:
+		}
+		<-r.Context().Done()
+	}))
+	t.Cleanup(provider.Close)
+
+	c, env := newOverrideTestCoordinator(t)
+	require.NoError(t, os.MkdirAll(c.cfg.Config().Options.DataDirectory, 0o755))
+	c.interactive = true
+	c.backgroundAfter = time.Millisecond
+	mock, ok := c.cfg.Config().Providers.Get("mock")
+	require.True(t, ok)
+	mock.BaseURL = provider.URL
+	c.cfg.Config().Providers.Set("mock", mock)
+	require.NoError(t, c.rebuildModels(t.Context()))
+	parent, err := env.sessions.Create(t.Context(), "parent")
+	require.NoError(t, err)
+
+	tool, err := c.agenticFetchTool(t.Context(), nil, []string{tools.ViewToolName})
+	require.NoError(t, err)
+	ctx := context.WithValue(t.Context(), tools.SessionIDContextKey, parent.ID)
+	ctx = context.WithValue(ctx, tools.MessageIDContextKey, "msg-1")
+	resp, err := tool.Run(ctx, fantasy.ToolCall{ID: "call-1", Name: tools.AgenticFetchToolName, Input: `{"prompt":"look it up"}`})
+	require.NoError(t, err)
+	require.Contains(t, resp.Content, "moved to the background")
+	receive(t, requested, "the subagent's request")
+
+	dirs := func() []string {
+		found, err := filepath.Glob(filepath.Join(c.cfg.Config().Options.DataDirectory, "crush-fetch-*"))
+		require.NoError(t, err)
+		return found
+	}
+	require.Len(t, dirs(), 1, "the running subagent still needs its directory")
+	c.stopAllDispatched(stopForShutdown, 10*time.Second)
+	require.Empty(t, dirs(), "the directory goes when the run ends")
 }

@@ -120,7 +120,7 @@ func (ws *Workspace) runsTerminalsOf(sessionID string) bool {
 	ws.terminalsMu.Lock()
 	defer ws.terminalsMu.Unlock()
 	for _, t := range ws.terminals {
-		if t.req.SessionID == sessionID && !t.req.Session.Exited() {
+		if p := t.proto(); p.SessionID == sessionID && !p.Exited {
 			return true
 		}
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"image/color"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"github.com/charmbracelet/crush/internal/terminal"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -205,6 +207,131 @@ func TestHostedTerminalIsForgottenAfterItEnds(t *testing.T) {
 	listed, err := b.ListTerminals(ws.ID)
 	require.NoError(t, err)
 	require.Empty(t, listed)
+}
+
+// TestHostedTerminalIsFollowedOnce guards against another watcher for each
+// time the agent asks to show a terminal, which it does whenever it hands
+// it over or takes it back: the watchers would share the session's change
+// signals, and a viewer hear of only some of its changes.
+func TestHostedTerminalIsFollowedOnce(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("reads lines with sh")
+	}
+
+	b, _ := newTestBackend(t)
+	ws := hostedWorkspace(t, b, 0)
+	events := ws.terminalBroker().Subscribe(t.Context())
+	session := startHosted(t, ws, `stty -echo; while read -r line; do echo "got $line"; done`, true)
+	require.Equal(t, pubsub.CreatedEvent, nextTerminalEvent(t, events).Type)
+
+	for _, req := range []terminal.Request{
+		{ToolCallID: "handover", Description: "Enter the code"},
+		{ToolCallID: "take", AgentDriven: true},
+		{ToolCallID: "handover-2", Description: "Enter the next code"},
+	} {
+		if req.AgentDriven {
+			session.HandToAgent("chat")
+		} else {
+			session.HandToUser()
+		}
+		showAgain(t, ws, session, req)
+		// The keyboard changing hands is announced too, on its own.
+		var ev pubsub.Event[proto.Terminal]
+		for ev.Payload.ToolCallID != req.ToolCallID {
+			ev = nextTerminalEvent(t, events)
+			require.Equal(t, pubsub.UpdatedEvent, ev.Type, "it is the same terminal")
+		}
+		require.Equal(t, req.Description, ev.Payload.Description)
+		require.Equal(t, !req.AgentDriven, ev.Payload.UserControlled)
+	}
+	listed, err := b.ListTerminals(ws.ID)
+	require.NoError(t, err)
+	require.Len(t, listed, 1)
+	require.Equal(t, "handover-2", listed[0].ToolCallID)
+
+	var screen proto.TerminalScreen
+	for i := range 6 {
+		line := strconv.Itoa(i)
+		require.NoError(t, b.TerminalInput(ws.ID, session.ID(), proto.TerminalInput{Text: line, Keys: []string{"enter"}}))
+		for !strings.Contains(screenText(screen), "got "+line) {
+			next, err := b.TerminalScreen(t.Context(), ws.ID, session.ID(), screen.Version, 10*time.Second)
+			require.NoError(t, err)
+			require.Greater(t, next.Version, screen.Version, "nobody heard of the answer to line %s", line)
+			screen = next
+		}
+	}
+}
+
+// TestHostedTerminalShownAgainAfterItEnded covers a program that ends while
+// the agent hands it over: it stays the same terminal, and is forgotten once.
+func TestHostedTerminalShownAgainAfterItEnded(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("uses sh")
+	}
+
+	b, _ := newTestBackend(t)
+	ws := hostedWorkspace(t, b, 2*time.Second)
+	events := ws.terminalBroker().Subscribe(t.Context())
+	session := startHosted(t, ws, "exit 3", true)
+	for !nextTerminalEvent(t, events).Payload.Exited {
+	}
+
+	showAgain(t, ws, session, terminal.Request{ToolCallID: "handover"})
+	shown := nextTerminalEvent(t, events)
+	require.Equal(t, pubsub.UpdatedEvent, shown.Type)
+	require.Equal(t, "handover", shown.Payload.ToolCallID)
+	require.True(t, shown.Payload.Exited)
+	require.Equal(t, 3, shown.Payload.ExitCode)
+
+	require.Equal(t, pubsub.DeletedEvent, nextTerminalEvent(t, events).Type)
+	listed, err := b.ListTerminals(ws.ID)
+	require.NoError(t, err)
+	require.Empty(t, listed)
+	select {
+	case ev := <-events:
+		t.Fatalf("a forgotten terminal was announced again: %+v", ev)
+	case <-time.After(500 * time.Millisecond):
+	}
+}
+
+// TestHostedTerminalHandoverDuringOutput guards against missing that the
+// keyboard changed hands while the watcher is busy with the program's
+// output.
+func TestHostedTerminalHandoverDuringOutput(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("uses sh")
+	}
+
+	b, _ := newTestBackend(t)
+	ws := hostedWorkspace(t, b, 0)
+	events := ws.terminalBroker().Subscribe(t.Context())
+	session := startHosted(t, ws, `while :; do echo tick; sleep 0.01; done`, true)
+	require.Equal(t, pubsub.CreatedEvent, nextTerminalEvent(t, events).Type)
+
+	// Holds the watcher up at some output, until more waits for it.
+	hosted, err := b.hostedTerminal(ws.ID, session.ID())
+	require.NoError(t, err)
+	hosted.mu.Lock()
+	busy := func() bool { return len(session.Dirty()) == 1 }
+	held := assert.Eventually(t, busy, 10*time.Second, 20*time.Millisecond)
+	err = b.ControlTerminal(ws.ID, session.ID(), proto.TerminalControl{Action: proto.TerminalControlUser})
+	hosted.mu.Unlock()
+	require.True(t, held, "the program printed nothing")
+	require.NoError(t, err)
+	require.True(t, nextTerminalEvent(t, events).Payload.UserControlled)
+}
+
+// showAgain asks to show a session that is open already, as the agent's
+// terminal tool does when the keyboard changes hands.
+func showAgain(t *testing.T, ws *Workspace, session *shell.InteractiveSession, req terminal.Request) {
+	t.Helper()
+	req.SessionID = "chat"
+	req.Session = session
+	_, err := ws.Terminal.Show(t.Context(), req)
+	require.NoError(t, err)
 }
 
 func nextTerminalEvent(t *testing.T, events <-chan pubsub.Event[proto.Terminal]) pubsub.Event[proto.Terminal] {

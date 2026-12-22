@@ -46,9 +46,11 @@ const (
 // workspace's viewers, which are clients that show terminals but cannot run
 // them.
 type hostedTerminal struct {
-	req terminal.Request
+	session *shell.InteractiveSession
 
-	mu      sync.Mutex
+	mu sync.Mutex
+	// req is how the agent last asked to show the session.
+	req     terminal.Request
 	version uint64
 	// changed is closed and replaced at every change.
 	changed chan struct{}
@@ -60,6 +62,14 @@ func (t *hostedTerminal) bump() {
 	t.version++
 	close(t.changed)
 	t.changed = make(chan struct{})
+}
+
+// show takes a new request of the agent to show the session.
+func (t *hostedTerminal) show(req terminal.Request) {
+	t.mu.Lock()
+	t.req = req
+	t.mu.Unlock()
+	t.bump()
 }
 
 func (t *hostedTerminal) state() (uint64, <-chan struct{}) {
@@ -88,18 +98,20 @@ func (t *hostedTerminal) waitChange(ctx context.Context, after uint64, wait time
 }
 
 func (t *hostedTerminal) proto() proto.Terminal {
-	session := t.req.Session
+	t.mu.Lock()
+	req := t.req
+	t.mu.Unlock()
 	return proto.Terminal{
-		ID:             session.ID(),
-		SessionID:      t.req.SessionID,
-		ToolCallID:     t.req.ToolCallID,
-		Command:        t.req.Command,
-		WorkingDir:     t.req.WorkingDir,
-		Description:    t.req.Description,
-		Title:          session.Title(),
-		UserControlled: !session.AgentDriven(),
-		Exited:         session.Exited(),
-		ExitCode:       session.ExitCode(),
+		ID:             t.session.ID(),
+		SessionID:      req.SessionID,
+		ToolCallID:     req.ToolCallID,
+		Command:        req.Command,
+		WorkingDir:     req.WorkingDir,
+		Description:    req.Description,
+		Title:          t.session.Title(),
+		UserControlled: !t.session.AgentDriven(),
+		Exited:         t.session.Exited(),
+		ExitCode:       t.session.ExitCode(),
 	}
 }
 
@@ -124,46 +136,67 @@ func (ws *Workspace) hostTerminals() {
 	}()
 }
 
+// trackTerminal follows a session the agent asked to show. It asks again
+// whenever it hands the keyboard over or takes it back; the session is then
+// followed already, and only the request is new.
 func (ws *Workspace) trackTerminal(req terminal.Request) {
-	t := &hostedTerminal{req: req, changed: make(chan struct{})}
-	id := req.Session.ID()
+	session := req.Session
 	ws.terminalsMu.Lock()
+	defer ws.terminalsMu.Unlock()
+	if t, ok := ws.terminals[session.ID()]; ok {
+		t.show(req)
+		ws.terminalBroker().Publish(pubsub.UpdatedEvent, t.proto())
+		return
+	}
+	t := &hostedTerminal{session: session, req: req, changed: make(chan struct{})}
 	if ws.terminals == nil {
 		ws.terminals = make(map[string]*hostedTerminal)
 	}
-	ws.terminals[id] = t
-	ws.terminalsMu.Unlock()
+	ws.terminals[session.ID()] = t
+	// Taken before the terminal is announced, so no handover after it is
+	// missed.
+	control := session.ControlChanged()
 	ws.terminalBroker().Publish(pubsub.CreatedEvent, t.proto())
-	go ws.watchTerminal(t)
+	go ws.watchTerminal(t, control)
+}
+
+// announceTerminal tells the event streams how a terminal is now. The lock
+// keeps the events of a terminal in the order of the states they carry.
+func (ws *Workspace) announceTerminal(t *hostedTerminal) {
+	ws.terminalsMu.Lock()
+	defer ws.terminalsMu.Unlock()
+	ws.terminalBroker().Publish(pubsub.UpdatedEvent, t.proto())
 }
 
 // watchTerminal bumps the terminal's version at every change, tells the
 // event streams when the keyboard changes hands or the program exits, and
-// forgets the terminal a while after it ended. Nothing else in a server
-// reads the session's change signals.
-func (ws *Workspace) watchTerminal(t *hostedTerminal) {
-	session := t.req.Session
+// forgets the terminal a while after it ended. There is one for each
+// session, as nothing else in a server may read its change signals: two
+// readers would each get only some of them.
+func (ws *Workspace) watchTerminal(t *hostedTerminal, control <-chan struct{}) {
+	session := t.session
 	for {
-		control := session.ControlChanged()
 		select {
 		case <-session.Dirty():
 			t.bump()
 		case <-control:
+			// The next channel is taken only here, so that a handover that
+			// came along with output is not missed, and before the look at
+			// who holds the keyboard, so that one right after is not either.
+			control = session.ControlChanged()
 			t.bump()
-			ws.terminalBroker().Publish(pubsub.UpdatedEvent, t.proto())
+			ws.announceTerminal(t)
 		case <-session.Done():
 			t.bump()
-			ws.terminalBroker().Publish(pubsub.UpdatedEvent, t.proto())
+			ws.announceTerminal(t)
 			select {
 			case <-time.After(cmp.Or(ws.terminalLinger, hostedTerminalLinger)):
 			case <-ws.ctx.Done():
 				return
 			}
 			ws.terminalsMu.Lock()
-			if ws.terminals[session.ID()] == t {
-				delete(ws.terminals, session.ID())
-			}
-			ws.terminalsMu.Unlock()
+			defer ws.terminalsMu.Unlock()
+			delete(ws.terminals, session.ID())
 			ws.terminalBroker().Publish(pubsub.DeletedEvent, t.proto())
 			return
 		case <-ws.ctx.Done():
@@ -221,9 +254,8 @@ func (b *Backend) TerminalScreen(ctx context.Context, workspaceID, terminalID st
 		}
 	}
 	version, _ := t.state()
-	session := t.req.Session
-	rows := session.Screen()
-	x, y, hidden := session.Cursor()
+	rows := t.session.Screen()
+	x, y, hidden := t.session.Cursor()
 	screen := proto.TerminalScreen{
 		Terminal: t.proto(),
 		Version:  version,
@@ -322,7 +354,7 @@ func (b *Backend) TerminalInput(workspaceID, terminalID string, input proto.Term
 	if err != nil {
 		return err
 	}
-	session := t.req.Session
+	session := t.session
 	if session.AgentDriven() {
 		return ErrAgentHoldsKeyboard
 	}
@@ -362,7 +394,7 @@ func (b *Backend) ResizeTerminal(workspaceID, terminalID string, size proto.Term
 		return fmt.Errorf("%w: %dx%d is outside %dx%d to %dx%d", ErrInvalidTerminal,
 			size.Cols, size.Rows, minTerminalCols, minTerminalRows, maxTerminalCols, maxTerminalRows)
 	}
-	t.req.Session.Resize(size.Cols, size.Rows)
+	t.session.Resize(size.Cols, size.Rows)
 	t.bump()
 	return nil
 }
@@ -374,7 +406,7 @@ func (b *Backend) ControlTerminal(workspaceID, terminalID string, control proto.
 	if err != nil {
 		return err
 	}
-	session := t.req.Session
+	session := t.session
 	switch control.Action {
 	case proto.TerminalControlAgent:
 		session.HandToAgent(session.Owner())

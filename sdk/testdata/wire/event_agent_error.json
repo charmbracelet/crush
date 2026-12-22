@@ -1,0 +1,22 @@
+{
+  "type": "agent_event",
+  "payload": {
+    "type": "created",
+    "payload": {
+      "error": "Provider failed.",
+      "type": "error",
+      "message": {
+        "parts": [],
+        "id": "",
+        "role": "",
+        "session_id": "",
+        "model": "",
+        "provider": "",
+        "created_at": 0,
+        "updated_at": 0
+      },
+      "run_id": "run-1",
+      "session_id": "session-1"
+    }
+  }
+}

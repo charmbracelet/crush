@@ -1,0 +1,12 @@
+{
+  "type": "run_complete",
+  "payload": {
+    "type": "created",
+    "payload": {
+      "session_id": "session-1",
+      "run_id": "run-1",
+      "message_id": "msg-1",
+      "text": "Hello."
+    }
+  }
+}

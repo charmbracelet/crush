@@ -71,3 +71,26 @@ func TestPingSession_ClosedSessionStillFails(t *testing.T) {
 
 	require.Error(t, pingSession(context.Background(), sess, time.Second))
 }
+
+func TestGetOrRenewClient_KeepsSessionWhenCallerCancels(t *testing.T) {
+	const name = "test-cancelled"
+
+	sess := noPingSession(t)
+	cfg := config.NewTestStore(&config.Config{MCP: config.MCPs{name: {Type: config.MCPStdio}}})
+	mgr := NewManager(cfg)
+	mgr.sessions.Set(name, sess)
+	t.Cleanup(func() { _ = sess.Close() })
+	mgr.newSession = func(context.Context, string, config.MCPConfig, config.VariableResolver, bool) (*ClientSession, error) {
+		t.Fatal("a cancelled caller must not rebuild the session")
+		return nil, nil
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err := mgr.getOrRenewClient(ctx, name)
+	require.ErrorIs(t, err, context.Canceled)
+
+	got, err := mgr.getOrRenewClient(context.Background(), name)
+	require.NoError(t, err)
+	require.Same(t, sess, got)
+}

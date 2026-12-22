@@ -438,6 +438,10 @@ func (mgr *Manager) getOrRenewClient(ctx context.Context, name string) (*ClientS
 	if pingErr == nil {
 		return sess, nil
 	}
+	// A cancelled caller says nothing about the server's health.
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 
 	state, _ := mgr.states.Get(name)
 	// StateError closes the dead session and clears its tools, prompts, and

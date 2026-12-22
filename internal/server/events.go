@@ -256,7 +256,8 @@ func wrapEvent(ev any) *pubsub.Payload {
 	case pubsub.Event[pinentry.Event]:
 		// Terminal handover for GPG passphrase prompts is a local concern
 		// of the host running the watcher; the pinentry dialog would not
-		// draw on a remote client's terminal.
+		// draw on a remote client's terminal. A security key that waits for
+		// a touch reaches clients as a prompt of kind touch instead.
 		return nil
 	case pubsub.Event[tools.ToolProgress]:
 		return envelope(pubsub.PayloadTypeToolProgress, pubsub.Event[proto.ToolProgress]{

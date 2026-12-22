@@ -16,6 +16,7 @@ import (
 const (
 	envSocket = "CRUSH_PINENTRY_SOCK"
 	envCache  = "CRUSH_PINENTRY_CACHE"
+	envTouch  = "CRUSH_PINENTRY_TOUCH"
 )
 
 // IntegrationConfig configures the process-wide integrated pinentry.
@@ -50,7 +51,7 @@ func ConfigureIntegration(cfg IntegrationConfig) {
 	integrationCache.clear()
 	integrationCfg = &cfg
 	integrationCache = newPassphraseCache(cfg.CacheTimeout)
-	integrationRuns = &Runner{Prompter: hostPrompt, GPGPath: cfg.GPGPath}
+	integrationRuns = &Runner{Prompter: hostPrompt, Notice: noticeScope, GPGPath: cfg.GPGPath}
 	if integrationCache != nil {
 		integrationRuns.store = integrationCache
 	}
@@ -63,6 +64,27 @@ func promptScope(ctx context.Context, scope string, req PromptRequest) (string, 
 		return "", ErrNoPrompter
 	}
 	return prompts.Prompt(ctx, req)
+}
+
+// noticeRetry is how often a notice that nobody could see is offered again.
+const noticeRetry = time.Second
+
+// noticeScope shows req to the clients of the app registered for scope until
+// ctx ends. The service drops a notice nobody is there to see, but GPG goes on
+// waiting, so a client that connects meanwhile must still get it.
+func noticeScope(ctx context.Context, scope string, req PromptRequest) {
+	prompts, ok := scopes.For(scope)
+	if !ok {
+		return
+	}
+	for {
+		prompts.Notice(ctx, req)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(noticeRetry):
+		}
+	}
 }
 
 // DisableIntegration disables the integrated pinentry and drops any
@@ -131,9 +153,11 @@ func GitWrapperEnv() []string {
 		"GIT_CONFIG_KEY_0=gpg.program",
 		"GIT_CONFIG_VALUE_0=" + integrationCfg.WrapperPath,
 		envSocket + "=" + integrationCfg.SocketPath,
+		envTouch + "=1",
 	}
 	// Advertised only by hosts that cache, so wrappers never send cache
-	// ops to an older host that would mistake them for prompts.
+	// ops to an older host that would mistake them for prompts. The same
+	// goes for touches.
 	if integrationCache != nil {
 		env = append(env, envCache+"=1")
 	}
@@ -150,6 +174,9 @@ func WrapperRunner() *Runner {
 	r := &Runner{Prompter: socketPrompter(sock)}
 	if os.Getenv(envCache) != "" {
 		r.store = socketStore(sock)
+	}
+	if os.Getenv(envTouch) != "" {
+		r.Notice = socketNoticer(sock)
 	}
 	return r
 }

@@ -1564,7 +1564,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case pubsub.Event[pinentry.Event]:
 		cmds = append(cmds, m.handlePinentryEvent(msg.Payload))
 	case pubsub.Event[pinentry.PromptRequest]:
-		cmds = append(cmds, m.openPinentryDialog(msg.Payload))
+		cmds = append(cmds, m.handlePinentryPrompt(msg.Payload))
 	case pubsub.Event[pinentry.Notification]:
 		m.handlePinentryNotification(msg.Payload)
 	case pubsub.Event[question.Request]:

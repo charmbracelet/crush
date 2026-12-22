@@ -387,7 +387,9 @@ type PinentryKey struct {
 }
 
 // PinentryPromptRequest is the SSE wire format for an integrated
-// pinentry credential prompt (a GPG passphrase or security key PIN).
+// pinentry credential prompt (a GPG passphrase or security key PIN), or, of
+// kind "touch", for a security key that waits to be touched. That one takes no
+// answer: a PinentryNotification says when it is over.
 // The resolved secret is never carried on this type.
 type PinentryPromptRequest struct {
 	ID         string      `json:"id"`

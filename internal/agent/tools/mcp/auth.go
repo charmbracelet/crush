@@ -60,6 +60,16 @@ func (mgr *Manager) MCPAuthURL(name string) string {
 	return h.AuthURL()
 }
 
+// FinishAuth ends the sign-in in progress for the named MCP with the address
+// its browser was sent to, for a browser that runs on another machine.
+func (mgr *Manager) FinishAuth(name, address string) error {
+	h, ok := mgr.authURLs.Get(name)
+	if !ok || h == nil {
+		return mcpoauth.ErrNotWaiting
+	}
+	return h.Redirected(address)
+}
+
 // PendingAuthMCPs returns MCP servers in StateNeedsAuth with their URLs.
 func (mgr *Manager) PendingAuthMCPs() []PendingAuthServer {
 	var pending []PendingAuthServer

@@ -945,6 +945,18 @@ func (c *controllerV1) endpoints() []apigen.Endpoint {
 			Fails(400, 404, 409, 500).
 			Handle(c.handlePostWorkspaceMCPAuth),
 
+		apigen.Post("/v1/workspaces/{id}/mcp/finish-auth").
+			Summary("Finish an MCP login from another machine").
+			Description("An MCP server's OAuth login ends by sending the browser to a "+
+				"localhost address, which only a browser on the server's own machine "+
+				"reaches. A client on another machine passes that address on here. The "+
+				"mcp/auth call that waits for the login then returns.").
+			Tags("mcp").
+			PathParam("id", "Workspace ID").
+			Accepts(proto.MCPFinishAuthRequest{}).
+			Fails(400, 404, 409, 500).
+			Handle(c.handlePostWorkspaceMCPFinishAuth),
+
 		apigen.Post("/v1/workspaces/{id}/mcp/refresh-prompts").
 			Summary("Refresh MCP prompts").
 			Tags("mcp").

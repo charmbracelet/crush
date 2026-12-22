@@ -88,6 +88,7 @@ func TestClientMistakes(t *testing.T) {
 		{"resource of an unknown MCP server", "POST", "/mcp/read-resource", "", `{"name":"bogus","uri":"x"}`, 409, "MCP client not found: bogus"},
 		{"prompt of an unknown MCP server", "POST", "/mcp/get-prompt", "", `{"client_id":"bogus","prompt_id":"x"}`, 409, "MCP client not found: bogus"},
 		{"sign in to an unknown MCP server", "POST", "/mcp/auth", "", `{"name":"bogus"}`, 409, "MCP client not found: bogus"},
+		{"finish a sign-in that nobody started", "POST", "/mcp/finish-auth", "", `{"name":"bogus","url":"http://localhost:40704/callback?code=a&state=b"}`, 409, "no sign-in waits for this address"},
 		{"model of an unknown type", "POST", "/config/model", "", `{"model_type":"medium","model":{"provider":"p","model":"m"}}`, 400, "model_type must be"},
 		{"model without a provider", "POST", "/config/model", "", `{"model_type":"large","model":{"model":"m"}}`, 400, "provider and model are required"},
 		{"current session without a stream", "POST", "/current-session", "client_id=" + uuid.NewString(), `{"session_id":"s"}`, 409, "client not attached"},

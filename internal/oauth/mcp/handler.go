@@ -59,6 +59,14 @@ var callbackPorts = []int{
 	40709, 40710, 40711, 40712, 40713,
 }
 
+var (
+	// ErrNotWaiting reports that no authorization waits for its redirect.
+	ErrNotWaiting = errors.New("no sign-in waits for this address")
+	// ErrOtherRedirect reports an address that is not the redirect of the
+	// authorization that waits.
+	ErrOtherRedirect = errors.New("this address does not belong to the sign-in in progress")
+)
+
 // Handler implements auth.OAuthHandler for MCP HTTP servers. It wraps
 // the go-sdk AuthorizationCodeHandler and persists the token (plus the
 // client registration and endpoints needed to refresh it) so that
@@ -285,6 +293,34 @@ func (h *Handler) AuthURL() string {
 	return h.authURL
 }
 
+// Redirected ends the authorization in progress with the address its browser
+// was sent to. A browser on another machine cannot reach the callback
+// listener, since localhost is its own machine there, so the client has to
+// pass the address on.
+func (h *Handler) Redirected(address string) error {
+	flight := h.receiver.current()
+	if flight == nil {
+		return ErrNotWaiting
+	}
+	redirect, err := url.Parse(address)
+	if err != nil {
+		return ErrOtherRedirect
+	}
+	asked, err := url.Parse(h.AuthURL())
+	if err != nil {
+		return ErrOtherRedirect
+	}
+	// The SDK ends the authorization over a wrong state. An address of an
+	// earlier attempt, or half of one, must not do that.
+	query := redirect.Query()
+	state := query.Get("state")
+	if state == "" || state != asked.Query().Get("state") || !query.Has("code") && !query.Has("error") {
+		return ErrOtherRedirect
+	}
+	flight.redirected(query)
+	return nil
+}
+
 // SetBrowserSuppress controls whether the browser is opened automatically
 // when the authorization URL is generated. Pass an unlock function that
 // restores the previous behavior; the handler re-enables the browser when
@@ -451,6 +487,21 @@ func (f *authFlight) settle(result *auth.AuthorizationResult, err error) {
 	})
 }
 
+// redirected settles the flight with what the authorization server put in
+// the query of the redirect.
+func (f *authFlight) redirected(query url.Values) {
+	if code := query.Get("error"); code != "" {
+		f.settle(nil, fmt.Errorf("OAuth error: %s: %s", code, query.Get("error_description")))
+		return
+	}
+	f.settle(&auth.AuthorizationResult{
+		Code:  query.Get("code"),
+		State: query.Get("state"),
+		// Required by servers that implement RFC 9207.
+		Iss: query.Get("iss"),
+	}, nil)
+}
+
 // begin returns the flight to wait on and whether the caller created it.
 // The creator is responsible for opening the browser and, once the attempt
 // is over, for clearing it so a later authorization can start fresh. The
@@ -585,16 +636,7 @@ func (r *callbackReceiver) handleCallback(w http.ResponseWriter, req *http.Reque
 	// revisited after the flow finished. The page above already described
 	// the outcome accurately, so do not disturb any later authorization.
 	if flight := r.current(); flight != nil {
-		if result.Failed() {
-			flight.settle(nil, fmt.Errorf("OAuth error: %s: %s", result.ErrorCode, result.ErrorDescription))
-		} else {
-			flight.settle(&auth.AuthorizationResult{
-				Code:  query.Get("code"),
-				State: query.Get("state"),
-				// Required by servers that implement RFC 9207.
-				Iss: query.Get("iss"),
-			}, nil)
-		}
+		flight.redirected(query)
 	}
 }
 

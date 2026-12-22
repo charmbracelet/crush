@@ -3,6 +3,7 @@ package cmd
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"testing"
 
 	"github.com/charmbracelet/crush/internal/projects"
@@ -16,7 +17,7 @@ func TestProjectsEmpty(t *testing.T) {
 
 	var b bytes.Buffer
 	projectsCmd.SetOut(&b)
-	projectsCmd.SetErr(&b)
+	projectsCmd.SetErr(io.Discard)
 	projectsCmd.SetIn(bytes.NewReader(nil))
 	err := projectsCmd.RunE(projectsCmd, nil)
 	require.NoError(t, err)
@@ -33,7 +34,7 @@ func TestProjectsJSON(t *testing.T) {
 
 	var b bytes.Buffer
 	projectsCmd.SetOut(&b)
-	projectsCmd.SetErr(&b)
+	projectsCmd.SetErr(io.Discard)
 	projectsCmd.SetIn(bytes.NewReader(nil))
 
 	// Set the --json flag

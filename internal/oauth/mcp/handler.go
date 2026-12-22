@@ -96,7 +96,13 @@ type Handler struct {
 	// the flow is driven remotely, e.g. by a connected client that opens
 	// the browser on its own machine.
 	suppressBrowser bool
+	// onSignIn is called when the user is sent to sign in, and what it
+	// returns once they are done.
+	onSignIn func() (done func())
 }
+
+// signInTimeout is how long the user has to sign in in the browser.
+const signInTimeout = 5 * time.Minute
 
 var _ auth.OAuthHandler = (*Handler)(nil)
 
@@ -104,8 +110,9 @@ var _ auth.OAuthHandler = (*Handler)(nil)
 type TokenStore interface {
 	// Save records a newly obtained or refreshed token.
 	Save(*oauth.Token)
-	// Remove forgets the saved token once the server rejects it for good.
-	Remove(reason error)
+	// Remove forgets a token the server rejected for good. If another process
+	// has already saved a different one, it is kept and returned.
+	Remove(rejected *oauth.Token, reason error) *oauth.Token
 }
 
 // NewHandler creates a new OAuth handler for an MCP server. savedToken,
@@ -238,7 +245,7 @@ func NewHandler(
 		restored := &oauth2.Token{
 			AccessToken:  savedToken.AccessToken,
 			RefreshToken: savedToken.RefreshToken,
-			Expiry:       time.Unix(savedToken.ExpiresAt, 0),
+			Expiry:       savedExpiry(savedToken),
 		}
 		oc := &oauth2.Config{
 			ClientID:     savedToken.Client.ClientID,
@@ -249,7 +256,8 @@ func NewHandler(
 				AuthStyle: oauth2.AuthStyle(savedToken.Client.AuthStyle),
 			},
 		}
-		base := oc.TokenSource(context.Background(), restored)
+		refreshCtx := context.WithValue(context.Background(), oauth2.HTTPClient, cfg.Client)
+		base := oc.TokenSource(refreshCtx, restored)
 		cfg.InitialTokenSource = newSavingTokenSource(base, oc, restored, h.persist, h.invalidate)
 		h.cachedToken = restored
 	}
@@ -278,6 +286,15 @@ func hasRefreshableToken(t *oauth.Token) bool {
 	return t != nil && t.AccessToken != "" && t.Client != nil && t.Client.TokenURL != ""
 }
 
+// savedExpiry returns when a saved token expires, or the zero time if never.
+func savedExpiry(t *oauth.Token) time.Time {
+	// With a refresh token, unknown expiry reads as expired so a start renews it.
+	if t.ExpiresAt == 0 && t.RefreshToken == "" {
+		return time.Time{}
+	}
+	return time.Unix(t.ExpiresAt, 0)
+}
+
 // AuthURL returns the last authorization URL opened in the browser.
 func (h *Handler) AuthURL() string {
 	h.mu.Lock()
@@ -300,6 +317,14 @@ func (h *Handler) SetBrowserSuppress(suppress bool) func() {
 		h.suppressBrowser = prev
 		h.mu.Unlock()
 	}
+}
+
+// OnSignIn has fn called whenever the user is sent to sign in, and the func it
+// returns once they are done, so a connection deadline can wait for them.
+func (h *Handler) OnSignIn(fn func() (done func())) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.onSignIn = fn
 }
 
 // Token returns the current OAuth token, or nil if not yet authorized.
@@ -364,11 +389,12 @@ func (h *Handler) persist(cfg *oauth2.Config, tok *oauth2.Token) {
 	out := &oauth.Token{
 		AccessToken:  tok.AccessToken,
 		RefreshToken: tok.RefreshToken,
+		NoExpiry:     tok.Expiry.IsZero(),
 	}
-	if !tok.Expiry.IsZero() {
-		out.ExpiresIn = int(time.Until(tok.Expiry).Seconds())
+	if !out.NoExpiry {
+		out.ExpiresAt = tok.Expiry.Unix()
+		out.SetExpiresIn()
 	}
-	out.SetExpiresAt()
 	if cfg != nil {
 		out.Client = &oauth.OAuthClient{
 			ClientID:     cfg.ClientID,
@@ -382,11 +408,11 @@ func (h *Handler) persist(cfg *oauth2.Config, tok *oauth2.Token) {
 }
 
 // invalidate drops the rejected token from memory and from the store.
-func (h *Handler) invalidate(reason error) {
+func (h *Handler) invalidate(rejected *oauth2.Token, reason error) {
 	h.mu.Lock()
 	h.cachedToken = nil
 	h.mu.Unlock()
-	h.store.Remove(reason)
+	h.store.Remove(&oauth.Token{AccessToken: rejected.AccessToken, RefreshToken: rejected.RefreshToken}, reason)
 }
 
 // Close shuts down the callback server.
@@ -621,7 +647,14 @@ func (r *callbackReceiver) fetchAuthorizationCode(ctx context.Context, args *aut
 	r.handler.authURL = authURL
 	open := r.handler.openURL
 	suppress := r.handler.suppressBrowser
+	onSignIn := r.handler.onSignIn
 	r.handler.mu.Unlock()
+
+	ctx, cancel := context.WithTimeout(ctx, signInTimeout)
+	defer cancel()
+	if onSignIn != nil {
+		defer onSignIn()()
+	}
 
 	if suppress {
 		slog.Info("Browser suppressed; remote client must open the authorization URL", "url", authURL)
@@ -737,6 +770,10 @@ func (rt *metadataFixupRoundTripper) RoundTrip(req *http.Request) (*http.Respons
 	return resp, nil
 }
 
+// oauthRequestTimeout bounds each OAuth request. The browser wait happens
+// between requests, so it is not covered.
+const oauthRequestTimeout = 30 * time.Second
+
 // newOAuthMetadataClient creates an HTTP client for the OAuth flow that
 // smooths over two nonstandard behaviors seen behind corporate proxies:
 //
@@ -758,6 +795,7 @@ func newOAuthMetadataClient(base http.RoundTripper, serverURL string) *http.Clie
 		originalScheme = u.Scheme
 	}
 	return &http.Client{
+		Timeout:   oauthRequestTimeout,
 		Transport: newMetadataFixupRoundTripper(base),
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			// Supplying CheckRedirect replaces net/http's default, so

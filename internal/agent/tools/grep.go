@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	_ "embed"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -157,10 +158,10 @@ func NewGrepTool(permissions permission.Service, workingDir string, config confi
 				}
 			}
 
-			searchCtx, cancel := context.WithTimeout(ctx, config.GetTimeout())
-			defer cancel()
-
-			matches, truncated, err := searchFiles(searchCtx, searchPattern, realPath, params.Include, 100)
+			matches, truncated, err := searchFiles(ctx, config.GetTimeout(), searchPattern, realPath, params.Include, 100)
+			if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+				return fantasy.NewTextErrorResponse("the search timed out; narrow path or include, or ask the user to raise tools.grep.timeout"), nil
+			}
 			if err != nil {
 				return fantasy.NewTextErrorResponse(fmt.Sprintf("error searching files: %v", err)), nil
 			}
@@ -169,7 +170,7 @@ func NewGrepTool(permissions permission.Service, workingDir string, config confi
 				matches[i].path = searched.Rebase(matches[i].path)
 			}
 			if h := hostFor(ctx, HostRead); h != nil {
-				matches = searchHost(searchCtx, h, matches, searchPattern, searchPath, params.Include, 100)
+				matches = searchHost(ctx, h, matches, searchPattern, searchPath, params.Include, 100)
 			}
 
 			var output strings.Builder
@@ -267,13 +268,26 @@ func searchHost(ctx context.Context, h Host, matches []grepMatch, pattern, root,
 	return found
 }
 
-func searchFiles(ctx context.Context, pattern, rootPath, include string, limit int) ([]grepMatch, bool, error) {
-	matches, truncated, err := searchWithRipgrep(ctx, pattern, rootPath, include, limit)
+// fallbackSearchTimeout is the least time given to the search used without
+// ripgrep, which is many times slower.
+const fallbackSearchTimeout = time.Minute
+
+func searchFiles(ctx context.Context, timeout time.Duration, pattern, rootPath, include string, limit int) ([]grepMatch, bool, error) {
+	rgCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	matches, truncated, err := searchWithRipgrep(rgCtx, pattern, rootPath, include, limit)
 	if err == nil {
 		return matches, truncated, nil
 	}
 
-	matches, err = searchFilesWithRegex(pattern, rootPath, include)
+	// A search that was cancelled or timed out must not start a slower one.
+	if ctxErr := rgCtx.Err(); ctxErr != nil {
+		return nil, false, ctxErr
+	}
+
+	ctx, cancel = context.WithTimeout(ctx, max(timeout, fallbackSearchTimeout))
+	defer cancel()
+	matches, err = searchFilesWithRegex(ctx, pattern, rootPath, include)
 	if err != nil {
 		return nil, false, err
 	}
@@ -326,8 +340,14 @@ func searchWithRipgrepBinary(ctx context.Context, rg, pattern, path, include str
 	// stopped early, then reap it.
 	_ = stdout.Close()
 	if err := cmd.Wait(); err != nil {
-		if exitErr, ok := err.(*exec.ExitError); ok && exitErr.ExitCode() == 1 {
+		exitErr, ok := err.(*exec.ExitError)
+		if ok && exitErr.ExitCode() == 1 {
 			return []grepMatch{}, false, nil
+		}
+		// Status 2 also covers a file it could not read beside ones it could.
+		matches, truncated := collector.results()
+		if ok && exitErr.ExitCode() == 2 && readErr == nil && len(matches) > 0 {
+			return matches, truncated, nil
 		}
 		return nil, false, err
 	}
@@ -355,7 +375,7 @@ type ripgrepMatch struct {
 	} `json:"data"`
 }
 
-func searchFilesWithRegex(pattern, rootPath, include string) ([]grepMatch, error) {
+func searchFilesWithRegex(ctx context.Context, pattern, rootPath, include string) ([]grepMatch, error) {
 	matches := []grepMatch{}
 
 	// Use cached regex compilation
@@ -378,6 +398,9 @@ func searchFilesWithRegex(pattern, rootPath, include string) ([]grepMatch, error
 	scanner := newGrepScanner()
 
 	err = filepath.Walk(rootPath, func(path string, info os.FileInfo, err error) error {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
 		if err != nil {
 			return nil // Skip errors
 		}

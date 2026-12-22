@@ -169,6 +169,9 @@ type Coordinator interface {
 	UpdateModels(ctx context.Context) error
 	// SetSessionModel pins a session's model from its next turn on.
 	SetSessionModel(ctx context.Context, sessionID string, model config.SelectedModel) error
+	// SetSessionSmallModel pins the model a session uses for titles and web
+	// pages, which otherwise is the default small model.
+	SetSessionSmallModel(ctx context.Context, sessionID string, model config.SelectedModel) error
 	// SessionModel reports the model a session runs on.
 	SessionModel(ctx context.Context, sessionID string) (Model, error)
 	GenerateTitle(ctx context.Context, sessionID, prompt string)
@@ -226,6 +229,9 @@ type coordinator struct {
 	// sessionModels is the selection each session is pinned to.
 	sessionModelsMu sync.Mutex
 	sessionModels   map[string]config.SelectedModel
+	// sessionSmallModels is the same for the small model, for sessions that
+	// do not use the default. Guarded by sessionModelsMu.
+	sessionSmallModels map[string]config.SelectedModel
 
 	// dispatched tracks detached subagents by parent session and label.
 	dispatched *csync.Map[string, *dispatchedAgent]
@@ -582,22 +588,15 @@ func (c *coordinator) run(ctx context.Context, accept *AcceptedRun, report *mess
 		slog.Error("Failed to refresh OAuth2 token. Proceeding with existing token.", "error", err)
 	}
 
-	// Coalesce per-attempt RunComplete payloads so only the final
-	// outcome reaches subscribers. Without this, the first attempt's
-	// failed RunComplete (unauthorized) would race ahead of the
-	// retry's success, and `crush run` would exit on the stale error
-	// before ever seeing the retry result. Each attempt's
-	// SessionAgentCall.OnComplete hook overwrites latest; we publish
-	// exactly once after retries resolve, via PublishMustDeliver, so
-	// a momentarily-full subscriber buffer can't silently drop the
-	// terminal event.
-	var (
-		latest    notify.RunComplete
-		hasLatest bool
-	)
+	// Report the end of this turn when it ends: agent.Run returns only after
+	// the turns queued behind it too. The mark keeps the dispatcher
+	// (backend.runAgent) from publishing a duplicate for the error it gets.
+	completions := c.completionPublisher(agentName)
 	onComplete := func(rc notify.RunComplete) {
-		latest = rc
-		hasLatest = true
+		if completions != nil {
+			completions.PublishMustDeliver(ctx, pubsub.UpdatedEvent, rc)
+			MarkRunCompletePublished(ctx)
+		}
 	}
 	// Before the first turn on a session, tell it about any subagent a
 	// previous process left without a report.
@@ -606,9 +605,7 @@ func (c *coordinator) run(ctx context.Context, accept *AcceptedRun, report *mess
 	// Propagate the caller-supplied RunID (set via agent.WithRunID
 	// at the HTTP boundary in backend.SendMessage) onto the
 	// SessionAgentCall so the terminal RunComplete event echoes it
-	// back. Both attempts in the retry chain reuse the same RunID;
-	// the coalesce closure publishes the final outcome under that
-	// same correlator.
+	// back.
 	runID := RunIDFromContext(ctx)
 	channel := ChannelFromContext(ctx)
 	c.syncSessionChannel(ctx, sessionID, channel)
@@ -642,16 +639,6 @@ func (c *coordinator) run(ctx context.Context, accept *AcceptedRun, report *mess
 	logTurnSkillUsage(sessionID, prompt, c.skillsMgr.ActiveSkills(), c.skillTracker, beforeLoaded)
 
 	c.askToSignInAgain(originalErr, model)
-
-	completionPublisher := c.completionPublisher(agentName)
-	if hasLatest && completionPublisher != nil {
-		completionPublisher.PublishMustDeliver(ctx, pubsub.UpdatedEvent, latest)
-		// Signal to the dispatcher (backend.runAgent) that the
-		// authoritative terminal RunComplete for this run was already
-		// emitted, so it does not publish a duplicate fallback for the
-		// error it is about to receive.
-		MarkRunCompletePublished(ctx)
-	}
 	return result, originalErr
 }
 
@@ -1177,8 +1164,14 @@ func (c *coordinator) buildAgentWithModels(ctx context.Context, ready *errgroup.
 		queueChanged = nil
 	}
 
+	sessionModels := func(sessionID string) ModelSet { return c.pinnedModels(sessionID, isSubAgent) }
+	if modelsFn != nil {
+		sessionModels = nil
+	}
+
 	result := NewSessionAgent(SessionAgentOptions{
 		Models:                 models,
+		SessionModels:          sessionModels,
 		SystemPrompt:           "",
 		IsSubAgent:             isSubAgent,
 		DisableAutoSummarize:   c.cfg.Config().Options.DisableAutoSummarize,
@@ -2483,6 +2476,9 @@ type subAgentParams struct {
 	// subagents roll their cost up themselves after every run, including
 	// runs that fail or are stopped part-way.
 	SkipCostRollup bool
+	// Cleanup, when set, runs once the subagent's run is over, which can be
+	// long after the tool call that moved it to the background returned.
+	Cleanup func()
 }
 
 // callTopK returns topK for use on fantasy.Call.TopK, suppressing it for
@@ -2536,6 +2532,9 @@ func (c *coordinator) subAgentCall(agent SessionAgent, sessionID, prompt string)
 // It creates a sub-session, runs the agent with the given prompt, and propagates
 // the cost to the parent session.
 func (c *coordinator) runSubAgent(ctx context.Context, params subAgentParams) (fantasy.ToolResponse, error) {
+	if params.Cleanup != nil {
+		defer params.Cleanup()
+	}
 	// Create sub-session
 	agentToolSessionID := c.sessions.CreateAgentToolSessionID(params.AgentMessageID, params.ToolCallID)
 	session, err := c.sessions.CreateTaskSession(ctx, agentToolSessionID, params.SessionID, params.SessionTitle)
@@ -2637,17 +2636,9 @@ func (c *coordinator) updateParentSessionCost(ctx context.Context, childSessionI
 		return fmt.Errorf("get child session: %w", err)
 	}
 
-	parentSession, err := c.sessions.Get(ctx, parentSessionID)
-	if err != nil {
-		return fmt.Errorf("get parent session: %w", err)
+	if _, err := c.sessions.AddCost(ctx, parentSessionID, childSession.Cost); err != nil {
+		return fmt.Errorf("add cost to parent session: %w", err)
 	}
-
-	parentSession.Cost += childSession.Cost
-
-	if _, err := c.sessions.Save(ctx, parentSession); err != nil {
-		return fmt.Errorf("save parent session: %w", err)
-	}
-
 	return nil
 }
 

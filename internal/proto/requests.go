@@ -249,6 +249,9 @@ type SessionHostRequest struct {
 	Ops      []string `json:"ops,omitempty"`
 }
 
+// HostCallCancel is the Op of a [HostCall] that cancels another.
+const HostCallCancel = "cancel"
+
 // HostCall asks the client hosting a session's tools to do one thing:
 // "read" or "write" Path, "run" Command, or "cancel" the call with the
 // same ID.

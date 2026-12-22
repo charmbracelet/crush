@@ -3,6 +3,7 @@ package backend
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"testing"
@@ -269,6 +270,8 @@ func TestPublishConfigChanged_NilWorkspaceSafe(t *testing.T) {
 
 func TestUpdatePreferredModel_RejectsIncompleteSelection(t *testing.T) {
 	b, ws, _ := newPublishingWorkspace(t)
+	// Not empty where the environment configures a provider, as AWS_PROFILE does.
+	before := maps.Clone(ws.Cfg.Config().Models)
 
 	valid := config.SelectedModel{Provider: "openai", Model: "gpt-4"}
 	tests := map[string]struct {
@@ -287,5 +290,5 @@ func TestUpdatePreferredModel_RejectsIncompleteSelection(t *testing.T) {
 			require.ErrorIs(t, err, ErrInvalidModel)
 		})
 	}
-	require.Empty(t, ws.Cfg.Config().Models)
+	require.Equal(t, before, ws.Cfg.Config().Models)
 }

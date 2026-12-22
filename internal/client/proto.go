@@ -30,8 +30,8 @@ func (c *Client) ListWorkspaces(ctx context.Context) ([]proto.Workspace, error) 
 		return nil, fmt.Errorf("failed to list workspaces: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("failed to list workspaces: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return nil, fmt.Errorf("failed to list workspaces: %w", err)
 	}
 	var workspaces []proto.Workspace
 	if err := json.NewDecoder(rsp.Body).Decode(&workspaces); err != nil {
@@ -87,8 +87,8 @@ func (c *Client) DeleteWorkspace(ctx context.Context, id string) error {
 		return fmt.Errorf("failed to delete workspace: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return fmt.Errorf("failed to delete workspace: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return fmt.Errorf("failed to delete workspace: %w", err)
 	}
 	return nil
 }
@@ -357,8 +357,8 @@ func (c *Client) GetLSPDiagnostics(ctx context.Context, id string, lspName strin
 		return nil, fmt.Errorf("failed to get LSP diagnostics: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("failed to get LSP diagnostics: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return nil, fmt.Errorf("failed to get LSP diagnostics: %w", err)
 	}
 	var diagnostics map[protocol.DocumentURI][]protocol.Diagnostic
 	if err := json.NewDecoder(rsp.Body).Decode(&diagnostics); err != nil {
@@ -394,8 +394,8 @@ func (c *Client) GetLSPs(ctx context.Context, id string) (map[string]proto.LSPCl
 		return nil, fmt.Errorf("failed to get LSPs: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("failed to get LSPs: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return nil, fmt.Errorf("failed to get LSPs: %w", err)
 	}
 	var lsps map[string]proto.LSPClientInfo
 	if err := json.NewDecoder(rsp.Body).Decode(&lsps); err != nil {
@@ -411,8 +411,8 @@ func (c *Client) MCPGetStates(ctx context.Context, id string) (map[string]proto.
 		return nil, fmt.Errorf("failed to get MCP states: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("failed to get MCP states: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return nil, fmt.Errorf("failed to get MCP states: %w", err)
 	}
 	var states map[string]proto.MCPClientInfo
 	if err := json.NewDecoder(rsp.Body).Decode(&states); err != nil {
@@ -429,8 +429,8 @@ func (c *Client) MCPPendingAuth(ctx context.Context, id string) ([]proto.MCPPend
 		return nil, fmt.Errorf("failed to get MCP pending auth: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("failed to get MCP pending auth: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return nil, fmt.Errorf("failed to get MCP pending auth: %w", err)
 	}
 	var pending []proto.MCPPendingAuthServer
 	if err := json.NewDecoder(rsp.Body).Decode(&pending); err != nil {
@@ -448,8 +448,8 @@ func (c *Client) MCPAuthURL(ctx context.Context, id, name string) (string, error
 		return "", fmt.Errorf("failed to get MCP auth URL: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("failed to get MCP auth URL: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return "", fmt.Errorf("failed to get MCP auth URL: %w", err)
 	}
 	var resp proto.MCPAuthResponse
 	if err := json.NewDecoder(rsp.Body).Decode(&resp); err != nil {
@@ -523,8 +523,8 @@ func (c *Client) GetAgentSessionQueuedPrompts(ctx context.Context, id string, se
 		return 0, fmt.Errorf("failed to get session agent queued prompts: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return 0, fmt.Errorf("failed to get session agent queued prompts: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return 0, fmt.Errorf("failed to get session agent queued prompts: %w", err)
 	}
 	var count int
 	if err := json.NewDecoder(rsp.Body).Decode(&count); err != nil {
@@ -541,8 +541,8 @@ func (c *Client) GetAgentSessionRunningJobs(ctx context.Context, id string, sess
 		return 0, fmt.Errorf("failed to get session running jobs: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return 0, fmt.Errorf("failed to get session running jobs: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return 0, fmt.Errorf("failed to get session running jobs: %w", err)
 	}
 	var count int
 	if err := json.NewDecoder(rsp.Body).Decode(&count); err != nil {
@@ -558,8 +558,8 @@ func (c *Client) ClearAgentSessionQueuedPrompts(ctx context.Context, id string, 
 		return fmt.Errorf("failed to clear session agent queued prompts: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return fmt.Errorf("failed to clear session agent queued prompts: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return fmt.Errorf("failed to clear session agent queued prompts: %w", err)
 	}
 	return nil
 }
@@ -588,8 +588,8 @@ func (c *Client) UpdateAgent(ctx context.Context, id string) error {
 		return fmt.Errorf("failed to update agent: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return fmt.Errorf("failed to update agent: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return fmt.Errorf("failed to update agent: %w", err)
 	}
 	return nil
 }
@@ -603,8 +603,23 @@ func (c *Client) SetSessionModel(ctx context.Context, id, sessionID string, mode
 		return fmt.Errorf("failed to set session model: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return fmt.Errorf("failed to set session model: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return fmt.Errorf("failed to set session model: %w", err)
+	}
+	return nil
+}
+
+// SetSessionSmallModel pins the model a session on the server uses for titles
+// and web pages.
+func (c *Client) SetSessionSmallModel(ctx context.Context, id, sessionID string, model config.SelectedModel) error {
+	rsp, err := c.post(ctx, fmt.Sprintf("/workspaces/%s/agent/sessions/%s/small-model", id, sessionID), nil,
+		jsonBody(proto.AgentSetSessionModelRequest{Model: model}), http.Header{"Content-Type": []string{"application/json"}})
+	if err != nil {
+		return fmt.Errorf("failed to set session small model: %w", err)
+	}
+	defer rsp.Body.Close()
+	if err := checkStatus(rsp); err != nil {
+		return fmt.Errorf("failed to set session small model: %w", err)
 	}
 	return nil
 }
@@ -617,8 +632,8 @@ func (c *Client) SetMainAgent(ctx context.Context, id, agentID string) error {
 		return fmt.Errorf("failed to set main agent: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return fmt.Errorf("failed to set main agent: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return fmt.Errorf("failed to set main agent: %w", err)
 	}
 	return nil
 }
@@ -699,8 +714,8 @@ func (c *Client) GetAgentSessionInfo(ctx context.Context, id string, sessionID s
 		return nil, fmt.Errorf("failed to get session agent info: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("failed to get session agent info: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return nil, fmt.Errorf("failed to get session agent info: %w", err)
 	}
 	var info proto.AgentSession
 	if err := json.NewDecoder(rsp.Body).Decode(&info); err != nil {
@@ -717,8 +732,8 @@ func (c *Client) AgentSummarizeSession(ctx context.Context, id string, sessionID
 		return fmt.Errorf("failed to summarize session: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return fmt.Errorf("failed to summarize session: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return fmt.Errorf("failed to summarize session: %w", err)
 	}
 	return nil
 }
@@ -775,8 +790,8 @@ func (c *Client) AgentRestoreSummarizeSession(ctx context.Context, id string, se
 		return fmt.Errorf("failed to restore session: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return fmt.Errorf("failed to restore session: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return fmt.Errorf("failed to restore session: %w", err)
 	}
 	return nil
 }
@@ -789,8 +804,8 @@ func (c *Client) InitiateAgentProcessing(ctx context.Context, id string, interac
 		return fmt.Errorf("failed to initiate session agent processing: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return fmt.Errorf("failed to initiate session agent processing: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return fmt.Errorf("failed to initiate session agent processing: %w", err)
 	}
 	return nil
 }
@@ -874,8 +889,8 @@ func (c *Client) ListMessages(ctx context.Context, id string, sessionID string) 
 		return nil, fmt.Errorf("failed to get messages: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("failed to get messages: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return nil, fmt.Errorf("failed to get messages: %w", err)
 	}
 	var msgs []proto.Message
 	if err := json.NewDecoder(rsp.Body).Decode(&msgs); err != nil && !errors.Is(err, io.EOF) {
@@ -908,8 +923,8 @@ func (c *Client) ListSessionHistoryFiles(ctx context.Context, id string, session
 		return nil, fmt.Errorf("failed to get session history files: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("failed to get session history files: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return nil, fmt.Errorf("failed to get session history files: %w", err)
 	}
 	var files []proto.File
 	if err := json.NewDecoder(rsp.Body).Decode(&files); err != nil {
@@ -925,8 +940,8 @@ func (c *Client) CreateSession(ctx context.Context, id string, title string) (*p
 		return nil, fmt.Errorf("failed to create session: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("failed to create session: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return nil, fmt.Errorf("failed to create session: %w", err)
 	}
 	var sess proto.Session
 	if err := json.NewDecoder(rsp.Body).Decode(&sess); err != nil {
@@ -942,8 +957,8 @@ func (c *Client) ListSessions(ctx context.Context, id string) ([]proto.Session, 
 		return nil, fmt.Errorf("failed to get sessions: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("failed to get sessions: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return nil, fmt.Errorf("failed to get sessions: %w", err)
 	}
 	var sessions []proto.Session
 	if err := json.NewDecoder(rsp.Body).Decode(&sessions); err != nil {
@@ -963,8 +978,8 @@ func (c *Client) GrantPermission(ctx context.Context, id string, req proto.Permi
 		return false, fmt.Errorf("failed to grant permission: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return false, fmt.Errorf("failed to grant permission: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return false, fmt.Errorf("failed to grant permission: %w", err)
 	}
 	var resp proto.PermissionGrantResponse
 	if err := json.NewDecoder(rsp.Body).Decode(&resp); err != nil {
@@ -997,8 +1012,8 @@ func (c *Client) AnswerQuestionBatch(ctx context.Context, id string, req proto.Q
 		return false, fmt.Errorf("failed to answer question batch: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return false, fmt.Errorf("failed to answer question batch: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return false, fmt.Errorf("failed to answer question batch: %w", err)
 	}
 	var resp proto.QuestionAnswerResponse
 	if err := json.NewDecoder(rsp.Body).Decode(&resp); err != nil {
@@ -1016,8 +1031,8 @@ func (c *Client) CancelQuestionBatch(ctx context.Context, id, batchID string) (b
 		return false, fmt.Errorf("failed to cancel question batch: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return false, fmt.Errorf("failed to cancel question batch: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return false, fmt.Errorf("failed to cancel question batch: %w", err)
 	}
 	var resp proto.QuestionAnswerResponse
 	if err := json.NewDecoder(rsp.Body).Decode(&resp); err != nil {
@@ -1035,8 +1050,8 @@ func (c *Client) AnswerPinentry(ctx context.Context, id string, req proto.Pinent
 		return false, fmt.Errorf("failed to answer pinentry prompt: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return false, fmt.Errorf("failed to answer pinentry prompt: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return false, fmt.Errorf("failed to answer pinentry prompt: %w", err)
 	}
 	var resp proto.PinentryResponse
 	if err := json.NewDecoder(rsp.Body).Decode(&resp); err != nil {
@@ -1054,8 +1069,8 @@ func (c *Client) CancelPinentry(ctx context.Context, id string, req proto.Pinent
 		return false, fmt.Errorf("failed to cancel pinentry prompt: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return false, fmt.Errorf("failed to cancel pinentry prompt: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return false, fmt.Errorf("failed to cancel pinentry prompt: %w", err)
 	}
 	var resp proto.PinentryResponse
 	if err := json.NewDecoder(rsp.Body).Decode(&resp); err != nil {
@@ -1073,8 +1088,8 @@ func (c *Client) AnswerSSH(ctx context.Context, id string, req proto.SSHAnswer) 
 		return false, fmt.Errorf("failed to answer ssh prompt: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return false, fmt.Errorf("failed to answer ssh prompt: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return false, fmt.Errorf("failed to answer ssh prompt: %w", err)
 	}
 	var resp proto.SSHResponse
 	if err := json.NewDecoder(rsp.Body).Decode(&resp); err != nil {
@@ -1091,8 +1106,8 @@ func (c *Client) CancelSSH(ctx context.Context, id string, req proto.SSHCancel) 
 		return false, fmt.Errorf("failed to cancel ssh prompt: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return false, fmt.Errorf("failed to cancel ssh prompt: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return false, fmt.Errorf("failed to cancel ssh prompt: %w", err)
 	}
 	var resp proto.SSHResponse
 	if err := json.NewDecoder(rsp.Body).Decode(&resp); err != nil {
@@ -1142,8 +1157,8 @@ func (c *Client) SetPermissionMode(ctx context.Context, id string, mode proto.Wo
 		return fmt.Errorf("failed to set permission mode: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return fmt.Errorf("failed to set permission mode: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return fmt.Errorf("failed to set permission mode: %w", err)
 	}
 	return nil
 }
@@ -1212,8 +1227,8 @@ func (c *Client) GetConfig(ctx context.Context, id string) (*config.Config, erro
 		return nil, fmt.Errorf("failed to get config: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("failed to get config: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return nil, fmt.Errorf("failed to get config: %w", err)
 	}
 	var cfg config.Config
 	if err := json.NewDecoder(rsp.Body).Decode(&cfg); err != nil {
@@ -1262,8 +1277,8 @@ func (c *Client) putSession(ctx context.Context, id, sessionID string, body any)
 		return nil, fmt.Errorf("failed to rename session: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("failed to rename session: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return nil, fmt.Errorf("failed to rename session: %w", err)
 	}
 	var saved proto.Session
 	if err := json.NewDecoder(rsp.Body).Decode(&saved); err != nil {
@@ -1279,8 +1294,8 @@ func (c *Client) DeleteSession(ctx context.Context, id string, sessionID string)
 		return fmt.Errorf("failed to delete session: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return fmt.Errorf("failed to delete session: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return fmt.Errorf("failed to delete session: %w", err)
 	}
 	return nil
 }
@@ -1292,8 +1307,8 @@ func (c *Client) ListUserMessages(ctx context.Context, id string, sessionID stri
 		return nil, fmt.Errorf("failed to get user messages: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("failed to get user messages: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return nil, fmt.Errorf("failed to get user messages: %w", err)
 	}
 	var msgs []proto.Message
 	if err := json.NewDecoder(rsp.Body).Decode(&msgs); err != nil && !errors.Is(err, io.EOF) {
@@ -1309,8 +1324,8 @@ func (c *Client) ListAllUserMessages(ctx context.Context, id string) ([]proto.Me
 		return nil, fmt.Errorf("failed to get all user messages: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("failed to get all user messages: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return nil, fmt.Errorf("failed to get all user messages: %w", err)
 	}
 	var msgs []proto.Message
 	if err := json.NewDecoder(rsp.Body).Decode(&msgs); err != nil && !errors.Is(err, io.EOF) {
@@ -1336,8 +1351,8 @@ func (c *Client) cancelAgentSession(ctx context.Context, id, sessionID string, q
 		return fmt.Errorf("failed to cancel agent session: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return fmt.Errorf("failed to cancel agent session: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return fmt.Errorf("failed to cancel agent session: %w", err)
 	}
 	return nil
 }
@@ -1350,8 +1365,8 @@ func (c *Client) GetAgentSessionQueuedPromptsList(ctx context.Context, id string
 		return nil, fmt.Errorf("failed to get queued prompts list: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("failed to get queued prompts list: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return nil, fmt.Errorf("failed to get queued prompts list: %w", err)
 	}
 	var prompts []string
 	if err := json.NewDecoder(rsp.Body).Decode(&prompts); err != nil {
@@ -1367,8 +1382,8 @@ func (c *Client) GetDefaultSmallModel(ctx context.Context, id string, providerID
 		return nil, fmt.Errorf("failed to get default small model: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("failed to get default small model: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return nil, fmt.Errorf("failed to get default small model: %w", err)
 	}
 	var model config.SelectedModel
 	if err := json.NewDecoder(rsp.Body).Decode(&model); err != nil {
@@ -1387,8 +1402,8 @@ func (c *Client) FileTrackerRecordRead(ctx context.Context, id string, sessionID
 		return fmt.Errorf("failed to record file read: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return fmt.Errorf("failed to record file read: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return fmt.Errorf("failed to record file read: %w", err)
 	}
 	return nil
 }
@@ -1404,8 +1419,8 @@ func (c *Client) FileTrackerLastReadTime(ctx context.Context, id string, session
 		return time.Time{}, fmt.Errorf("failed to get last read time: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return time.Time{}, fmt.Errorf("failed to get last read time: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return time.Time{}, fmt.Errorf("failed to get last read time: %w", err)
 	}
 	var t time.Time
 	if err := json.NewDecoder(rsp.Body).Decode(&t); err != nil {
@@ -1421,8 +1436,8 @@ func (c *Client) FileTrackerListReadFiles(ctx context.Context, id string, sessio
 		return nil, fmt.Errorf("failed to get read files: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("failed to get read files: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return nil, fmt.Errorf("failed to get read files: %w", err)
 	}
 	var files []string
 	if err := json.NewDecoder(rsp.Body).Decode(&files); err != nil {
@@ -1440,8 +1455,8 @@ func (c *Client) LSPStart(ctx context.Context, id string, path string) error {
 		return fmt.Errorf("failed to start LSP: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return fmt.Errorf("failed to start LSP: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return fmt.Errorf("failed to start LSP: %w", err)
 	}
 	return nil
 }
@@ -1453,8 +1468,8 @@ func (c *Client) LSPStopAll(ctx context.Context, id string) error {
 		return fmt.Errorf("failed to stop LSPs: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return fmt.Errorf("failed to stop LSPs: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return fmt.Errorf("failed to stop LSPs: %w", err)
 	}
 	return nil
 }

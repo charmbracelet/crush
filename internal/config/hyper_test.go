@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"charm.land/catwalk/v3/pkg/catwalk"
+	hyperp "github.com/charmbracelet/crush/internal/agent/hyper"
 	"github.com/charmbracelet/crush/internal/csync"
 	"github.com/charmbracelet/crush/internal/oauth"
 	"github.com/stretchr/testify/require"
@@ -337,4 +338,61 @@ func TestRealHyperClient_SuccessWithoutRetry(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "Hyper", provider.Name)
 	require.False(t, refreshCalled, "refresher should not be called on success")
+}
+
+// TestLoad_RefreshesHyperLoginDuringColdCatalogFetch covers a start with no
+// cached catalog and a rejected Hyper token: saving the refreshed token must
+// not reload the config, which would wait on the catalog being fetched.
+func TestLoad_RefreshesHyperLoginDuringColdCatalogFetch(t *testing.T) {
+	// Not parallel: swaps package-level provider state and the environment.
+	workDir, dataDir := isolateLoadEnv(t)
+	isolateHyperCredentials(t)
+	resetProviderState()
+	t.Cleanup(resetProviderState)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/token/exchange":
+			_ = json.NewEncoder(w).Encode(oauth.Token{AccessToken: "fresh", RefreshToken: "r2", ExpiresIn: 3600})
+		case r.URL.Path == "/api/v1/provider/v3" && r.Header.Get("Authorization") == "Bearer fresh":
+			_ = json.NewEncoder(w).Encode(catwalk.Provider{ID: "hyper", Name: "Hyper", Models: []catwalk.Model{{ID: "account-model"}}})
+		case r.URL.Path == "/api/v1/provider/v3":
+			w.WriteHeader(http.StatusUnauthorized)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("CATWALK_URL", srv.URL)
+	// HYPER_URL is read once per process, so replace the reader instead.
+	originalBaseURL := hyperp.BaseURL
+	hyperp.BaseURL = func() string { return srv.URL }
+	t.Cleanup(func() { hyperp.BaseURL = originalBaseURL })
+
+	require.NoError(t, os.MkdirAll(filepath.Dir(GlobalConfigData()), 0o755))
+	writeTokenToDisk(t, GlobalConfigData(), &oauth.Token{
+		AccessToken: "rejected", RefreshToken: "r1", ExpiresIn: 3600, ExpiresAt: time.Now().Add(-time.Hour).Unix(),
+	})
+
+	type result struct {
+		store *ConfigStore
+		err   error
+	}
+	done := make(chan result, 1)
+	go func() {
+		store, err := Load(t.Context(), workDir, dataDir, false)
+		done <- result{store, err}
+	}()
+	select {
+	case got := <-done:
+		require.NoError(t, got.err)
+		pc, ok := got.store.Config().Providers.Get("hyper")
+		require.True(t, ok)
+		require.Equal(t, "fresh", pc.OAuthToken.AccessToken)
+		require.Equal(t, "account-model", pc.Models[0].ID)
+		require.NoError(t, got.store.SetConfigField(ScopeGlobal, "options.notifications", "bell"))
+		require.Equal(t, "bell", got.store.Config().Options.Notifications, "writes reload again once loaded")
+	case <-time.After(20 * time.Second):
+		t.Fatal("Load deadlocked refreshing the Hyper token")
+	}
 }

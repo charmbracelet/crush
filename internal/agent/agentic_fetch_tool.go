@@ -81,6 +81,7 @@ func (c *coordinator) agenticFetchTool(_ context.Context, client *http.Client, a
 				permission.CreatePermissionRequest{
 					SessionID:   validationResult.SessionID,
 					Path:        c.cfg.WorkingDir(),
+					GrantKey:    tools.URLOrigin(params.URL),
 					ToolCallID:  call.ID,
 					ToolName:    tools.AgenticFetchToolName,
 					Action:      "fetch",
@@ -99,9 +100,15 @@ func (c *coordinator) agenticFetchTool(_ context.Context, client *http.Client, a
 			if err != nil {
 				return fantasy.NewTextErrorResponse(fmt.Sprintf("Failed to create temporary directory: %s", err)), nil
 			}
-			defer os.RemoveAll(tmpDir)
+			cleanup := func() { os.RemoveAll(tmpDir) }
+			started := false
+			defer func() {
+				if !started {
+					cleanup()
+				}
+			}()
 
-			small := c.smallOnlyModels().Small
+			small := c.smallOnlyModels(validationResult.SessionID).Small
 			readers := pageReaders(allowed)
 			fetchTools := c.fetchSubagentTools(tmpDir, client, allowed, small)
 			toolNames := make([]string, 0, len(fetchTools))
@@ -168,8 +175,9 @@ func (c *coordinator) agenticFetchTool(_ context.Context, client *http.Client, a
 				return fantasy.ToolResponse{}, errors.New("small model provider not configured")
 			}
 
-			agent := c.fetchSubAgent(systemPrompt, fetchTools)
+			agent := c.fetchSubAgent(validationResult.SessionID, systemPrompt, fetchTools)
 
+			started = true // The run owns the directory from here.
 			return c.runSubAgentMaybeBackground(ctx, tools.AgenticFetchToolName, accessRead, subAgentParams{
 				Agent:          agent,
 				SessionID:      validationResult.SessionID,
@@ -177,6 +185,7 @@ func (c *coordinator) agenticFetchTool(_ context.Context, client *http.Client, a
 				ToolCallID:     call.ID,
 				Prompt:         fullPrompt,
 				SessionTitle:   "Fetch Analysis",
+				Cleanup:        cleanup,
 			})
 		},
 	), nil
@@ -199,9 +208,9 @@ func onlyAllowedTools(all []fantasy.AgentTool, allowed []string) []fantasy.Agent
 // `agentic_fetch` call itself is already wrapped from the coder's side;
 // firing hooks again for every inner tool call would run the user's hooks
 // N times per delegated turn.
-func (c *coordinator) fetchSubAgent(systemPrompt string, fetchTools []fantasy.AgentTool) SessionAgent {
+func (c *coordinator) fetchSubAgent(parentID, systemPrompt string, fetchTools []fantasy.AgentTool) SessionAgent {
 	return NewSessionAgent(SessionAgentOptions{
-		Models:                 c.smallOnlyModels,
+		Models:                 func() ModelSet { return c.smallOnlyModels(parentID) },
 		SystemPrompt:           systemPrompt,
 		Cfg:                    c.cfg,
 		MCP:                    c.mcp,

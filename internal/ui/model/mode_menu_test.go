@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"image"
 	"strings"
 	"testing"
 	"time"
@@ -328,7 +329,10 @@ func TestSetDefaultModeByShiftClick(t *testing.T) {
 	u.Update(click)
 	require.Empty(t, ws.writes, "Sysadmin waits for a second request")
 	require.Contains(t, ansi.Strip(u.View().Content), "(again to confirm)")
-	u.lastActivation.at = time.Now() // drawing above can outlast a double-click
+	require.Equal(t, image.Pt(x, y), u.lastActivation.cell)
+	require.False(t, u.lastActivation.at.IsZero())
+	// Keep the second click within the double-click time on a slow machine.
+	u.lastActivation.at = time.Now().Add(time.Hour)
 	u.Update(click)
 	require.Empty(t, ws.writes, "a habitual double-click does not confirm it")
 	u.lastActivation = clickActivation{}

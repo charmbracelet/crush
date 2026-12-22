@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"testing"
 	"time"
 
@@ -40,6 +41,19 @@ func startAt(t *testing.T, srv *httptest.Server, addr string) {
 	require.NoError(t, err)
 	srv.Listener = ln
 	srv.Start()
+}
+
+// inChildWithToken reruns the calling test in a child process, as
+// ensureServer sets up logging (see runChildTest), with a token and a cache
+// directory of its own. It reports whether this is that child.
+func inChildWithToken(t *testing.T) bool {
+	t.Helper()
+	if os.Getenv(childTestEnv) == "1" {
+		return true
+	}
+	t.Parallel()
+	runChildTest(t, "CRUSH_CACHE_DIR="+t.TempDir(), config.ServerTokenEnv+"=a-token-for-tests-only")
+	return false
 }
 
 // stubServerStart makes clients run start instead of starting a server.
@@ -88,8 +102,9 @@ func TestCheckMayStart(t *testing.T) {
 // TestEnsureServer_TCPStartsServer covers a client starting a server at a
 // loopback address nothing listens on, and then using it.
 func TestEnsureServer_TCPStartsServer(t *testing.T) {
-	t.Setenv("CRUSH_CACHE_DIR", t.TempDir())
-	t.Setenv(config.ServerTokenEnv, "a-token-for-tests-only")
+	if !inChildWithToken(t) {
+		return
+	}
 	srv, hostURL := newVersionServer(t, hostid.Get())
 	require.NoError(t, srv.Listener.Close())
 
@@ -107,11 +122,12 @@ func TestEnsureServer_TCPStartsServer(t *testing.T) {
 // TestEnsureServer_TCPReplacesExitingServer covers a server that has
 // committed to exiting: it still tells its version, but takes no workspace.
 func TestEnsureServer_TCPReplacesExitingServer(t *testing.T) {
+	if !inChildWithToken(t) {
+		return
+	}
 	if hostid.Get() == "" {
 		t.Skip("this machine has no ID, so no server can be told to run on it")
 	}
-	t.Setenv("CRUSH_CACHE_DIR", t.TempDir())
-	t.Setenv(config.ServerTokenEnv, "a-token-for-tests-only")
 
 	exiting, hostURL := newVersionServer(t, hostid.Get())
 	version := exiting.Config.Handler
@@ -140,8 +156,9 @@ func TestEnsureServer_TCPReplacesExitingServer(t *testing.T) {
 // machine going down: a server started here instead would run the agent on
 // the wrong machine, and keep the tunnel from coming back.
 func TestEnsureServer_TCPTunnelDown(t *testing.T) {
-	t.Setenv("CRUSH_CACHE_DIR", t.TempDir())
-	t.Setenv(config.ServerTokenEnv, "a-token-for-tests-only")
+	if !inChildWithToken(t) {
+		return
+	}
 	stubServerStart(t, func() { t.Error("started a server on this machine") })
 
 	srv, hostURL := newVersionServer(t, "another-host")

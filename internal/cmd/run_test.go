@@ -67,6 +67,10 @@ func newRunServer(t *testing.T, holdSend bool, stream func(http.ResponseWriter, 
 		close(rs.sent)
 	})
 	mux.HandleFunc("GET /v1/workspaces/w/events", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("session_id") != "s" {
+			http.Error(w, "the run would be sent other sessions' prompts", http.StatusBadRequest)
+			return
+		}
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.(http.Flusher).Flush()
 		select {

@@ -213,10 +213,11 @@ const lastEventIDQuery = "last_event_id"
 // and re-reads its state.
 //
 // The stream is written in this order: resync (if any), replayed events,
-// the host theme and client session snapshots, then live events. The
-// snapshots are current state rather than workspace events, so they carry
-// no id and do not move the client's resume point; they follow the replay
-// so an older replayed theme or session cannot override the current one.
+// the host theme and client session snapshots, the prompts that wait for an
+// answer, then live events. The snapshots are current state rather than
+// workspace events, so they carry no id and do not move the client's resume
+// point; they follow the replay so an older replayed theme or session cannot
+// override the current one.
 func (c *controllerV1) handleGetWorkspaceEvents(w http.ResponseWriter, r *http.Request) {
 	flusher := http.NewResponseController(w)
 	id := r.PathValue("id")
@@ -243,6 +244,14 @@ func (c *controllerV1) handleGetWorkspaceEvents(w http.ResponseWriter, r *http.R
 		return
 	}
 	defer c.backend.DetachClient(id, clientID)
+	// A client that says which session it views is scoped to it before it is
+	// sent anything, so it never gets the prompts of other sessions.
+	if r.URL.Query().Has("session_id") {
+		if err := c.backend.SetCurrentSessionOnAttach(id, clientID, r.URL.Query().Get("session_id")); err != nil {
+			c.handleError(w, r, err)
+			return
+		}
+	}
 	// Only a TUI can open the agent's terminals, and it says so here.
 	if r.URL.Query().Get("terminal_host") == "1" {
 		c.backend.AttachTerminalHost(id, clientID)
@@ -303,7 +312,7 @@ func (c *controllerV1) handleGetWorkspaceEvents(w http.ResponseWriter, r *http.R
 		writeFailed(err)
 		return
 	}
-	if err := c.replayCredentialPrompts(w, r, flusher, id); err != nil {
+	if err := c.replayPendingPrompts(w, r, flusher, id, clientID); err != nil {
 		writeFailed(err)
 		return
 	}

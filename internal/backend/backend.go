@@ -1315,6 +1315,25 @@ func (b *Backend) DeleteWorkspace(id, clientID string) error {
 // against ghost presence from a hold-only client that never opened an
 // SSE stream.
 func (b *Backend) SetCurrentSession(ctx context.Context, workspaceID, clientID, sessionID string) error {
+	if err := b.SetCurrentSessionOnAttach(workspaceID, clientID, sessionID); err != nil {
+		return err
+	}
+
+	// A prompt that was raised while no client viewed the session
+	// would otherwise stay unanswered until the run is cancelled.
+	// Re-publish any pending prompt for the session the client just
+	// switched to; the per-client stream filter limits delivery to
+	// that session's viewers.
+	if ws, ok := b.workspaces.Get(workspaceID); ok && sessionID != "" {
+		b.republishPendingPrompts(ctx, ws, sessionID)
+	}
+	return nil
+}
+
+// SetCurrentSessionOnAttach is [Backend.SetCurrentSession] for a client that
+// names its session as it attaches. It is sent the pending prompts by itself,
+// so they are not published again to everyone who views the session.
+func (b *Backend) SetCurrentSessionOnAttach(workspaceID, clientID, sessionID string) error {
 	if _, err := validateClientID(clientID); err != nil {
 		return err
 	}
@@ -1346,15 +1365,6 @@ func (b *Backend) SetCurrentSession(ctx context.Context, workspaceID, clientID, 
 	}
 	ws.clientsMu.Unlock()
 	unlockSession()
-
-	// A prompt that was raised while no client viewed the session
-	// would otherwise stay unanswered until the run is cancelled.
-	// Re-publish any pending prompt for the session the client just
-	// switched to; the per-client stream filter limits delivery to
-	// that session's viewers.
-	if sessionID != "" {
-		b.republishPendingPrompts(ctx, ws, sessionID)
-	}
 	return nil
 }
 

@@ -187,11 +187,13 @@ func (c *controllerV1) endpoints() []apigen.Endpoint {
 				"question prompts are scoped to the session the client currently "+
 				"views (see POST current-session): they are only delivered to clients "+
 				"viewing the session that raised them, and clients viewing no session "+
-				"receive none. Terminal calls go to one client that hosts terminals "+
+				"receive none. A client that never said which session it views receives "+
+				"all of them. Prompts that still wait for an answer are sent again when a "+
+				"client connects, to the same clients, so skip a repeated id. "+
+				"Terminal calls go to one client that hosts terminals "+
 				"(terminal_host=1), and all other events are workspace-wide. A client that "+
 				"falls so far behind that events are dropped for it has its stream "+
-				"closed; it should reconnect, re-report its current session, which "+
-				"re-delivers pending prompts, and re-read the state it shows. "+
+				"closed; it should reconnect and re-read the state it shows. "+
 				"Every workspace event carries an SSE id of the form <epoch>-<seq>: seq "+
 				"increases by one per workspace event (a client may see gaps, for "+
 				"prompts scoped to other sessions), and epoch changes whenever the "+
@@ -203,11 +205,12 @@ func (c *controllerV1) endpoints() []apigen.Endpoint {
 				"an unknown id, or one that has fallen out of the buffer), the first "+
 				"event is instead a resync event ({\"type\":\"resync\",\"payload\":"+
 				"{\"reason\",\"last_event_id\"}}), carrying the id of the latest event; "+
-				"the client must re-read the state it shows. The host theme and client "+
-				"session snapshots sent on attach carry no id.").
+				"the client must re-read the state it shows. The host theme, client "+
+				"sessions and waiting prompts sent on attach carry no id.").
 			Tags("workspaces").
 			PathParam("id", "Workspace ID").
 			RequiredQueryParam("client_id", "Client ID (UUID)").
+			QueryParam("session_id", "The session the client views, as if sent to POST current-session on connecting; empty for none").
 			QueryParam("terminal_host", "1 when the client runs a TUI that can open the agent's interactive terminals and answer its password prompts").
 			QueryParam("last_event_id", "Resume after this event id; an alternative to the Last-Event-ID header").
 			SSE().

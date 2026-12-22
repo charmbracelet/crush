@@ -150,6 +150,13 @@ const redactPlanted = "planted-value"
 
 // safeFields are the string and map[string]string fields reachable from Config that hold no secret, as "type.Field".
 var safeFields = map[string]bool{
+	"config.Honcho.AgentPeer":                     true,
+	"config.Honcho.BaseURL":                       true,
+	"config.Honcho.ObservationMode":               true,
+	"config.Honcho.PeerName":                      true,
+	"config.Honcho.RecallMode":                    true,
+	"config.Honcho.SessionStrategy":               true,
+	"config.Honcho.Workspace":                     true,
 	"catwalk.EffortLevel.Display":                 true,
 	"catwalk.EffortLevel.Value":                   true,
 	"catwalk.Model.ID":                            true,

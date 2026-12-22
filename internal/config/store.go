@@ -783,7 +783,8 @@ func (s *ConfigStore) reloadAfterWrite() {
 	}
 }
 
-// SignOut removes a provider's credential and extraFields in one write under the refresh lock.
+// SignOut removes everything signing in to a provider stored, and extraFields,
+// in one write under the refresh lock.
 func (s *ConfigStore) SignOut(ctx context.Context, scope Scope, providerID string, extraFields ...string) error {
 	lockCtx, cancel := context.WithTimeout(ctx, refreshLockDeadline)
 	defer cancel()
@@ -796,8 +797,8 @@ func (s *ConfigStore) SignOut(ctx context.Context, scope Scope, providerID strin
 		return fmt.Errorf("sign out of provider %s: %w", providerID, ErrCredentialManaged)
 	}
 
-	var del []string
-	for _, field := range append([]string{"oauth", "api_key"}, extraFields...) {
+	del := CredentialFields(providerID)
+	for _, field := range extraFields {
 		del = append(del, ProviderPath(providerID, field))
 	}
 	if err := s.atomicEdit(scope, nil, del); err != nil {

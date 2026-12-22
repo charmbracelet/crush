@@ -173,8 +173,8 @@ func (p *remoteProject) InitAgent(ctx context.Context, askQuestions bool) error 
 	return p.c.InitiateAgentProcessing(ctx, p.ID(), false)
 }
 
-func (p *remoteProject) RemoveGlobalConfig(_ context.Context, key string) error {
-	return p.ws.RemoveConfigField(config.ScopeGlobal, key)
+func (p *remoteProject) SignOut(_ context.Context, provider string) error {
+	return p.ws.SignOut(config.ScopeGlobal, provider)
 }
 
 func (p *remoteProject) PermissionMode() permission.PermissionMode { return p.ws.PermissionMode() }

@@ -10,6 +10,41 @@ import (
 	"database/sql"
 )
 
+const addSessionCost = `-- name: AddSessionCost :one
+UPDATE sessions
+SET cost = cost + ?
+WHERE id = ?
+RETURNING id, parent_session_id, title, message_count, prompt_tokens, completion_tokens, cost, updated_at, created_at, summary_message_id, todos, channel, summary_cut_message_id, prev_summary_message_id, prev_summary_cut_message_id
+`
+
+type AddSessionCostParams struct {
+	Cost float64 `json:"cost"`
+	ID   string  `json:"id"`
+}
+
+func (q *Queries) AddSessionCost(ctx context.Context, arg AddSessionCostParams) (Session, error) {
+	row := q.queryRow(ctx, q.addSessionCostStmt, addSessionCost, arg.Cost, arg.ID)
+	var i Session
+	err := row.Scan(
+		&i.ID,
+		&i.ParentSessionID,
+		&i.Title,
+		&i.MessageCount,
+		&i.PromptTokens,
+		&i.CompletionTokens,
+		&i.Cost,
+		&i.UpdatedAt,
+		&i.CreatedAt,
+		&i.SummaryMessageID,
+		&i.Todos,
+		&i.Channel,
+		&i.SummaryCutMessageID,
+		&i.PrevSummaryMessageID,
+		&i.PrevSummaryCutMessageID,
+	)
+	return i, err
+}
+
 const createSession = `-- name: CreateSession :one
 INSERT INTO sessions (
     id,
@@ -281,6 +316,62 @@ type SetSessionChannelParams struct {
 
 func (q *Queries) SetSessionChannel(ctx context.Context, arg SetSessionChannelParams) (Session, error) {
 	row := q.queryRow(ctx, q.setSessionChannelStmt, setSessionChannel, arg.Channel, arg.ID)
+	var i Session
+	err := row.Scan(
+		&i.ID,
+		&i.ParentSessionID,
+		&i.Title,
+		&i.MessageCount,
+		&i.PromptTokens,
+		&i.CompletionTokens,
+		&i.Cost,
+		&i.UpdatedAt,
+		&i.CreatedAt,
+		&i.SummaryMessageID,
+		&i.Todos,
+		&i.Channel,
+		&i.SummaryCutMessageID,
+		&i.PrevSummaryMessageID,
+		&i.PrevSummaryCutMessageID,
+	)
+	return i, err
+}
+
+const setSessionCheckpoint = `-- name: SetSessionCheckpoint :one
+UPDATE sessions
+SET
+    summary_message_id = ?,
+    summary_cut_message_id = ?,
+    prev_summary_message_id = ?,
+    prev_summary_cut_message_id = ?,
+    prompt_tokens = ?,
+    completion_tokens = ?
+WHERE id = ?
+RETURNING id, parent_session_id, title, message_count, prompt_tokens, completion_tokens, cost, updated_at, created_at, summary_message_id, todos, channel, summary_cut_message_id, prev_summary_message_id, prev_summary_cut_message_id
+`
+
+type SetSessionCheckpointParams struct {
+	SummaryMessageID        sql.NullString `json:"summary_message_id"`
+	SummaryCutMessageID     sql.NullString `json:"summary_cut_message_id"`
+	PrevSummaryMessageID    sql.NullString `json:"prev_summary_message_id"`
+	PrevSummaryCutMessageID sql.NullString `json:"prev_summary_cut_message_id"`
+	PromptTokens            int64          `json:"prompt_tokens"`
+	CompletionTokens        int64          `json:"completion_tokens"`
+	ID                      string         `json:"id"`
+}
+
+// Writes only what compaction owns, so a rename or a cost added while the
+// checkpoint was being written survives.
+func (q *Queries) SetSessionCheckpoint(ctx context.Context, arg SetSessionCheckpointParams) (Session, error) {
+	row := q.queryRow(ctx, q.setSessionCheckpointStmt, setSessionCheckpoint,
+		arg.SummaryMessageID,
+		arg.SummaryCutMessageID,
+		arg.PrevSummaryMessageID,
+		arg.PrevSummaryCutMessageID,
+		arg.PromptTokens,
+		arg.CompletionTokens,
+		arg.ID,
+	)
 	var i Session
 	err := row.Scan(
 		&i.ID,

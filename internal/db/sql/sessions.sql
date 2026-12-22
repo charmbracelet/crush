@@ -75,6 +75,26 @@ SET
 WHERE id = ?;
 
 
+-- name: SetSessionCheckpoint :one
+-- Writes only what compaction owns, so a rename or a cost added while the
+-- checkpoint was being written survives.
+UPDATE sessions
+SET
+    summary_message_id = ?,
+    summary_cut_message_id = ?,
+    prev_summary_message_id = ?,
+    prev_summary_cut_message_id = ?,
+    prompt_tokens = ?,
+    completion_tokens = ?
+WHERE id = ?
+RETURNING *;
+
+-- name: AddSessionCost :one
+UPDATE sessions
+SET cost = cost + ?
+WHERE id = ?
+RETURNING *;
+
 -- name: RenameSession :one
 UPDATE sessions
 SET

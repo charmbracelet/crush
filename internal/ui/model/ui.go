@@ -3077,15 +3077,7 @@ func (m *UI) handleDialogAction(action dialog.Action) tea.Cmd {
 		m.status.ToggleHelp()
 		m.dialog.CloseDialog(dialog.CommandsID)
 	case dialog.ActionExternalEditor:
-		if m.isAgentBusy() {
-			cmds = append(cmds, util.ReportWarn("Agent is working, please wait..."))
-			break
-		}
-		editorValue := m.textarea.Value()
-		if m.bangMode {
-			editorValue = "!" + editorValue
-		}
-		cmds = append(cmds, m.openEditor(editorValue))
+		cmds = append(cmds, m.openEditor())
 		m.dialog.CloseDialog(dialog.CommandsID)
 	case dialog.ActionToggleCompactMode:
 		cmds = append(cmds, m.toggleCompactMode())
@@ -4178,15 +4170,7 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 					m.chat.SetSelected(m.chat.Len() - 1)
 				}
 			case key.Matches(msg, m.keyMap.Editor.OpenEditor):
-				if m.isAgentBusy() {
-					cmds = append(cmds, util.ReportWarn("Agent is working, please wait..."))
-					break
-				}
-				editorValue := m.textarea.Value()
-				if m.bangMode {
-					editorValue = "!" + editorValue
-				}
-				cmds = append(cmds, m.openEditor(editorValue))
+				cmds = append(cmds, m.openEditor())
 			case key.Matches(msg, m.keyMap.Editor.Newline):
 				prevHeight := m.textarea.Height()
 				m.textarea.InsertRune('\n')
@@ -5692,7 +5676,11 @@ type uiLayout struct {
 	sessionDetails uv.Rectangle
 }
 
-func (m *UI) openEditor(value string) tea.Cmd {
+func (m *UI) openEditor() tea.Cmd {
+	value := m.textarea.Value()
+	if m.bangMode {
+		value = "!" + value
+	}
 	tmpfile, err := os.CreateTemp("", "msg_*.md")
 	if err != nil {
 		return util.ReportError(err)
@@ -5719,7 +5707,7 @@ func (m *UI) openEditor(value string) tea.Cmd {
 		}()
 
 		if err != nil {
-			return util.ReportError(err)
+			return util.NewErrorMsg(err)
 		}
 		return editorFileMsg(tmpPath)
 	})
@@ -5732,7 +5720,7 @@ func (m *UI) openEditor(value string) tea.Cmd {
 func editorFileMsg(path string) tea.Msg {
 	content, err := os.ReadFile(path)
 	if err != nil {
-		return util.ReportError(err)
+		return util.NewErrorMsg(err)
 	}
 	return openEditorMsg{
 		Text: strings.TrimSpace(string(content)),

@@ -621,7 +621,8 @@ func (s *ConfigStore) SetConfigField(scope Scope, key string, value any) error {
 }
 
 // SetConfigFields sets multiple key/value pairs in the config file for the
-// given scope in a single write, then reloads in-memory state from disk.
+// given scope in a single write, after removing the keys in remove, then
+// reloads in-memory state from disk.
 //
 // Use this for arbitrary external edits where the in-memory effect of the
 // change is not known ahead of time. The typed mutators (which know exactly
@@ -629,8 +630,8 @@ func (s *ConfigStore) SetConfigField(scope Scope, key string, value any) error {
 //
 // The write is protected by an in-process mutex and a cross-process flock
 // to prevent races between concurrent writers in different processes.
-func (s *ConfigStore) SetConfigFields(scope Scope, kv map[string]any) error {
-	if err := s.writeConfigFields(scope, kv); err != nil {
+func (s *ConfigStore) SetConfigFields(scope Scope, kv map[string]any, remove ...string) error {
+	if err := s.writeConfigFields(scope, kv, remove...); err != nil {
 		return err
 	}
 	// Auto-reload to keep in-memory state fresh after config edits.
@@ -649,7 +650,7 @@ func (s *ConfigStore) SetConfigFields(scope Scope, kv map[string]any) error {
 // already published an updated clone and capture the snapshot themselves
 // (update). Both of those run under writeMu, which is what keeps the
 // snapshot map free of concurrent writers.
-func (s *ConfigStore) writeConfigFields(scope Scope, kv map[string]any) error {
+func (s *ConfigStore) writeConfigFields(scope Scope, kv map[string]any, remove ...string) error {
 	// Sort keys for deterministic output regardless of map iteration
 	// order. This also ensures consistent results when callers pass
 	// overlapping JSONPath keys (e.g. "a" and "a.b").
@@ -661,6 +662,12 @@ func (s *ConfigStore) writeConfigFields(scope Scope, kv map[string]any) error {
 
 	return s.atomicWrite(scope, func(data []byte) ([]byte, error) {
 		v := string(data)
+		for _, key := range remove {
+			var sErr error
+			if v, sErr = sjson.Delete(v, key); sErr != nil {
+				return nil, fmt.Errorf("failed to delete config field %s: %w", key, sErr)
+			}
+		}
 		for _, key := range keys {
 			var sErr error
 			if v, sErr = sjson.Set(v, key, kv[key]); sErr != nil {
@@ -826,10 +833,14 @@ func (s *ConfigStore) SetTransparentBackground(scope Scope, enabled bool) error 
 }
 
 // SetProviderAPIKey sets the API key for a provider and persists it.
-// The OpenAI provider holds exactly one credential: storing a ChatGPT
-// token removes a previously entered API key, and storing an API key
-// removes a previous ChatGPT login.
+// A provider holds exactly one credential: storing an OAuth token replaces
+// a previously entered API key, and storing an API key removes a previous
+// login.
 func (s *ConfigStore) SetProviderAPIKey(scope Scope, providerID string, apiKey any) error {
+	// Reject a bad scope before waiting for the refresh lock.
+	if _, err := s.configPath(scope); err != nil {
+		return err
+	}
 	var providerConfig ProviderConfig
 	var exists bool
 	var setKeyOrToken func()
@@ -837,44 +848,21 @@ func (s *ConfigStore) SetProviderAPIKey(scope Scope, providerID string, apiKey a
 
 	switch v := apiKey.(type) {
 	case string:
-		if err := s.SetConfigField(scope, ProviderPath(providerID, "api_key"), v); err != nil {
+		// Either OAuth or an API key, never both: the key replaces a
+		// previous login, whose refreshes would otherwise overwrite it.
+		// Hold the refresh lock so one under way cannot land on top.
+		if err := s.withRefreshLock(providerID, func() error {
+			return s.SetConfigFields(scope, map[string]any{
+				ProviderPath(providerID, "api_key"): v,
+			}, CredentialFields(providerID)...)
+		}); err != nil {
 			return fmt.Errorf("failed to save api key to config file: %w", err)
 		}
 		setKeyOrToken = func() {
 			providerConfig.APIKey = v
-			if providerID == string(catwalk.InferenceProviderOpenAI) {
-				// Either OAuth or an API key, never both: the login
-				// leaves nothing usable on the API-key side behind.
-				providerConfig.OAuthToken = nil
-				providerConfig.ChatGPTModels = nil
-			}
-			if providerID == string(catwalk.InferenceProviderXAI) {
-				// Either OAuth or an API key, never both: the key
-				// replaces a previous Grok login, whose refreshes would
-				// otherwise overwrite the key again.
-				providerConfig.OAuthToken = nil
-				providerConfig.GrokModels = nil
-			}
-		}
-		if providerID == string(catwalk.InferenceProviderOpenAI) {
-			// Either OAuth or an API key, never both: the new key
-			// leaves nothing usable on the ChatGPT side behind.
-			if err := s.RemoveConfigField(scope, ProviderPath(providerID, "oauth")); err != nil {
-				return err
-			}
-			if err := s.RemoveConfigField(scope, ProviderPath(providerID, "chatgpt_models")); err != nil {
-				return err
-			}
-		}
-		if providerID == string(catwalk.InferenceProviderXAI) {
-			// Either OAuth or an API key, never both: the new key
-			// leaves nothing usable on the Grok side behind.
-			if err := s.RemoveConfigField(scope, ProviderPath(providerID, "oauth")); err != nil {
-				return err
-			}
-			if err := s.RemoveConfigField(scope, ProviderPath(providerID, "grok_models")); err != nil {
-				return err
-			}
+			providerConfig.OAuthToken = nil
+			providerConfig.ChatGPTModels = nil
+			providerConfig.GrokModels = nil
 		}
 	case *oauth.Token:
 		isToken = true
@@ -948,12 +936,9 @@ func (s *ConfigStore) SetProviderAPIKey(scope Scope, providerID string, apiKey a
 		}
 		cfg.Providers.Set(providerID, providerConfig)
 	}
-	// A new sign-in, or a key that retires the OAuth login, replaces any
-	// refreshed token still waiting to be saved, so that save must not be
-	// retried over it.
-	if isToken || providerConfig.OAuthToken == nil {
-		delete(s.pendingPersist, providerID)
-	}
+	// The new credential replaces any refreshed token still waiting to be
+	// saved, so that save must not be retried over it.
+	delete(s.pendingPersist, providerID)
 	s.tokenMu.Unlock()
 
 	// After authenticating with Hyper, re-fetch the provider catalog so
@@ -1247,6 +1232,18 @@ func (s *ConfigStore) refreshOAuthTokenLocked(ctx context.Context, scope Scope, 
 	diskToken, readErr := s.newerDiskToken(scope, providerID, entryToken)
 	if readErr != nil {
 		return fmt.Errorf("refresh OAuth token for provider %s: cannot tell whether another session rotated it: %w", providerID, readErr)
+	}
+	// An API key that another session saved in place of the login wins over
+	// the token we still hold, so take the key instead of overwriting it.
+	if s.HasConfigField(scope, ProviderPath(providerID, "api_key")) &&
+		!s.HasConfigField(scope, ProviderPath(providerID, "oauth")) {
+		if err := s.autoReload(ctx); err != nil {
+			return fmt.Errorf("refresh OAuth token for provider %s: load the API key that replaced it: %w", providerID, err)
+		}
+		if _, err := s.liveToken(providerID); err != nil {
+			slog.Info("Not refreshing OAuth token; an API key replaced it", "provider", providerID)
+			return nil
+		}
 	}
 	// Disk may hold the very access token the provider just refused, under
 	// a refresh token a peer rotated. Adopting it would not repair

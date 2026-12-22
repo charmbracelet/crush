@@ -1,10 +1,12 @@
 package tools
 
 import (
+	"path/filepath"
 	"testing"
 
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // The shell expands braces and globs after the safe list has judged the
@@ -51,37 +53,42 @@ func TestSafeCommandsIn_Expansion(t *testing.T) {
 func TestSafeCommandsIn_GitReach(t *testing.T) {
 	t.Parallel()
 
+	// An absolute path of this system, as /work is not one on Windows.
+	work, err := filepath.Abs("/work")
+	require.NoError(t, err)
+	work = filepath.ToSlash(work)
+
 	for command, want := range map[string]bool{
-		"git diff --no-index a b":              false,
-		"git diff /dev/null /etc/passwd":       false,
-		"git diff -- ../secret":                false,
-		"git diff ~/secret x":                  false,
-		"git diff main..feature -- src/a.go":   true,
-		"git diff HEAD~1 HEAD":                 true,
-		"git diff /work/proj/a.go":             true,
-		"git diff /work/proj/../other/a.go":    false,
-		"git diff /work/project2/a.go":         false,
-		"git diff HEAD:a.go b.go":              true,
-		"git log --grep=signature":             true,
-		"git log -S'signature'":                true,
-		"git blame -L/Start/,+10 a.go":         true,
-		"git grep -LOsh x":                     false,
-		"git blame --contents=/etc/passwd a":   false,
-		"git blame --ignore-revs-file=/x a":    false,
-		"git blame -S /x a":                    false,
-		"git blame -L 1,5 a.go":                true,
-		"git grep -f /etc/passwd":              false,
-		"git grep --no-index x /etc":           false,
-		"git grep -n TODO":                     true,
-		"git log --show-signature":             false,
-		"git log --format=%GG":                 false,
-		"git log --pretty=format:%h-%+GK":      false,
-		"git branch --format=%(signature:key)": false,
-		"git log --format=%h -S needle":        true,
-		"date -f /etc/passwd":                  false,
-		"printenv":                             false,
+		"git diff --no-index a b":                  false,
+		"git diff /dev/null /etc/passwd":           false,
+		"git diff -- ../secret":                    false,
+		"git diff ~/secret x":                      false,
+		"git diff main..feature -- src/a.go":       true,
+		"git diff HEAD~1 HEAD":                     true,
+		"git diff " + work + "/proj/a.go":          true,
+		"git diff " + work + "/proj/../other/a.go": false,
+		"git diff " + work + "/project2/a.go":      false,
+		"git diff HEAD:a.go b.go":                  true,
+		"git log --grep=signature":                 true,
+		"git log -S'signature'":                    true,
+		"git blame -L/Start/,+10 a.go":             true,
+		"git grep -LOsh x":                         false,
+		"git blame --contents=/etc/passwd a":       false,
+		"git blame --ignore-revs-file=/x a":        false,
+		"git blame -S /x a":                        false,
+		"git blame -L 1,5 a.go":                    true,
+		"git grep -f /etc/passwd":                  false,
+		"git grep --no-index x /etc":               false,
+		"git grep -n TODO":                         true,
+		"git log --show-signature":                 false,
+		"git log --format=%GG":                     false,
+		"git log --pretty=format:%h-%+GK":          false,
+		"git branch --format=%(signature:key)":     false,
+		"git log --format=%h -S needle":            true,
+		"date -f /etc/passwd":                      false,
+		"printenv":                                 false,
 	} {
-		_, ok := safeCommandsIn(command, "/work/proj", nil)
+		_, ok := safeCommandsIn(command, filepath.FromSlash(work+"/proj"), nil)
 		assert.Equal(t, want, ok, command)
 	}
 }

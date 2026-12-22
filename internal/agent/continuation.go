@@ -88,8 +88,12 @@ func (c SessionAgentCall) continueAs(kind continuationKind) SessionAgentCall {
 	return c
 }
 
-// enqueue queues call after any prompts already waiting for its session.
+// enqueue queues what is left of a turn, ahead of the prompts waiting for
+// that turn to end.
 func (a *sessionAgent) enqueue(call SessionAgentCall) {
-	existing, _ := a.messageQueue.Get(call.SessionID)
-	a.messageQueue.Set(call.SessionID, append(existing, call))
+	mu := a.sessionMu(call.SessionID)
+	mu.Lock()
+	defer mu.Unlock()
+	waiting, _ := a.messageQueue.Get(call.SessionID)
+	a.messageQueue.Set(call.SessionID, append([]SessionAgentCall{call}, waiting...))
 }

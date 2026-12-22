@@ -133,7 +133,9 @@ type SessionAgentCall struct {
 	// a busy-session call (see Run): the originating
 	// coordinator.Run has long returned by the time the queued
 	// recursion drains, so falling back to the default broker
-	// publish keeps the event visible to subscribers.
+	// publish keeps the event visible to subscribers. A Run that goes
+	// on with queued prompts after this one doesn't use it either, as
+	// the coordinator only publishes once Run returns.
 	OnComplete func(notify.RunComplete)
 	// Accepted, when non-nil, is the accept reservation taken by
 	// BeginAccepted before the call was dispatched onto a goroutine
@@ -797,6 +799,7 @@ func (a *sessionAgent) publishRunComplete(ctx context.Context, call SessionAgent
 		return
 	}
 	a.runComplete.PublishMustDeliver(ctx, pubsub.UpdatedEvent, complete)
+	MarkRunCompletePublished(ctx)
 }
 
 // ValidateCall performs the cheap structural validation that
@@ -1060,6 +1063,10 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, ac *activeCancel, ca
 			complete.Cancelled = errors.Is(retErr, context.Canceled)
 		} else if ctx.Err() != nil {
 			complete.Cancelled = true
+		}
+		if ac.owner.left.Load() {
+			// The prompts of other clients run before Run returns.
+			call.OnComplete = nil
 		}
 		// Prefer the per-call hook when supplied so the coordinator
 		// can coalesce retries (e.g. unauthorized → re-auth → retry)
@@ -1729,6 +1736,8 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, ac *activeCancel, ca
 		if ctx.Err() != nil {
 			complete.Cancelled = true
 		}
+		// The queued prompts run before Run returns.
+		call.OnComplete = nil
 		a.publishRunComplete(ctx, call, complete)
 	}
 	if runNext == nil {
@@ -1788,6 +1797,7 @@ func withoutAnthropicThinking(opts fantasy.ProviderOptions) fantasy.ProviderOpti
 // session does not adopt it.
 func (a *sessionAgent) runSummarize(ctx context.Context, largeModel Model, sessionID, trigger, instructions string, opts fantasy.ProviderOptions, onAuthRefresh func(context.Context, *fantasy.ProviderError) error, commit bool) (compaction.Preview, error) {
 	systemPromptPrefix := largeModel.SystemPromptPrefix
+	turn, _ := a.activeRequests.Get(sessionID)
 
 	a.discardPendingPreview(ctx, sessionID)
 
@@ -2154,6 +2164,13 @@ func (a *sessionAgent) runSummarize(ctx context.Context, largeModel Model, sessi
 	queuedMessages, _ := a.messageQueue.Get(sessionID)
 	if len(queuedMessages) == 0 {
 		a.activeRequests.CompareAndDelete(sessionID, ac)
+		mu.Unlock()
+		return compaction.Preview{}, nil
+	}
+	if trigger == compactTriggerAuto {
+		// The queue is not next: the turn that compacted has yet to end. It
+		// gets the session back, and runs the queue once it is over.
+		a.activeRequests.Set(sessionID, turn)
 		mu.Unlock()
 		return compaction.Preview{}, nil
 	}

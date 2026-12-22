@@ -378,8 +378,8 @@ func requireStop(t *testing.T, done <-chan promptResult, want acp.StopReason) {
 // one typed in the TUI does, and answers for its own turn.
 func TestPromptWhileBusy(t *testing.T) {
 	t.Parallel()
-	// busy starts a turn whose reply streams and then waits for hold, and
-	// sends a second prompt behind it.
+	// busy starts a turn and sends a second prompt behind it. The reply to
+	// each streams and then waits for hold.
 	busy := func(t *testing.T) (h *harness, p *provider, id acp.SessionId, first, second <-chan promptResult, hold chan struct{}) {
 		t.Helper()
 		hold = make(chan struct{})
@@ -388,7 +388,7 @@ func TestPromptWhileBusy(t *testing.T) {
 			if r.prompt() == "First" {
 				return reply{text: "One", hold: hold}
 			}
-			return say("Two")
+			return reply{text: "Two", hold: hold}
 		})
 		h = connect(t, cwd, "")
 		h.init(acp.ClientCapabilities{})
@@ -416,6 +416,15 @@ func TestPromptWhileBusy(t *testing.T) {
 		require.Equal(t, "Second", sent[1].prompt())
 		require.Contains(t, sent[1].body, "One", "the second turn did not follow the first")
 		require.Equal(t, "OneTwo", chunks(h.client.updates(id), "agent_message_chunk"))
+	})
+
+	t.Run("the first prompt is answered while it runs", func(t *testing.T) {
+		t.Parallel()
+		h, _, id, first, second, hold := busy(t)
+		hold <- struct{}{}
+		requireStop(t, first, acp.StopReasonEndTurn)
+		require.NoError(t, h.conn.Cancel(h.ctx(), acp.CancelNotification{SessionId: id}))
+		requireStop(t, second, acp.StopReasonCancelled)
 	})
 
 	t.Run("a cancel drops it with the running turn", func(t *testing.T) {

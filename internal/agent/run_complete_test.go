@@ -5,6 +5,8 @@ import (
 	"testing"
 	"time"
 
+	"charm.land/catwalk/v3/pkg/catwalk"
+	"charm.land/fantasy"
 	"github.com/charmbracelet/crush/internal/agent/notify"
 	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/pubsub"
@@ -362,4 +364,104 @@ func TestQueuedPromptsList_SkipsHidden(t *testing.T) {
 
 	require.Equal(t, 2, a.QueuedPrompts(sessionID))
 	require.Equal(t, []string{"visible"}, a.QueuedPromptsList(sessionID))
+}
+
+// nearlyFullModel is a gatedStreamModel whose reply leaves the context
+// nearly full, so its turn ends with a compaction.
+type nearlyFullModel struct{ *gatedStreamModel }
+
+func (m *nearlyFullModel) Stream(ctx context.Context, call fantasy.Call) (fantasy.StreamResponse, error) {
+	reply, err := m.gatedStreamModel.Stream(ctx, call)
+	return func(yield func(fantasy.StreamPart) bool) {
+		for part := range reply {
+			if part.Type == fantasy.StreamPartTypeFinish {
+				part.Usage = fantasy.Usage{InputTokens: 190_000, OutputTokens: 1}
+			}
+			if !yield(part) {
+				return
+			}
+		}
+	}, err
+}
+
+// TestRun_ReportsAPromptBeforeTheNextRuns queues a prompt behind another. The
+// first must be over, and reported once, before the second starts.
+func TestRun_ReportsAPromptBeforeTheNextRuns(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name string
+		// first makes the model that answers the first prompt. Its turn, or
+		// the tool it calls, waits for the gate.
+		first func(gated *gatedStreamModel) fantasy.LanguageModel
+		leave bool
+	}{
+		{name: "after a reply", first: func(gated *gatedStreamModel) fantasy.LanguageModel { return gated }},
+		{name: "after a reply and a compaction", first: func(gated *gatedStreamModel) fantasy.LanguageModel {
+			return &nearlyFullModel{gated}
+		}},
+		{name: "after a compaction halfway", first: func(*gatedStreamModel) fantasy.LanguageModel {
+			return &repeatedCompactionModel{finishStreamModel: finishStreamModel{text: "done"}, limit: 1}
+		}},
+		{name: "after its client left", leave: true, first: func(gated *gatedStreamModel) fantasy.LanguageModel { return gated }},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			env := testEnv(t)
+			gated := func() *gatedStreamModel {
+				return &gatedStreamModel{text: "done", gate: make(chan struct{}), entered: make(chan struct{})}
+			}
+			first, second := gated(), gated()
+			probe := fantasy.NewAgentTool("probe", "Return a test result.", func(context.Context, struct{}, fantasy.ToolCall) (fantasy.ToolResponse, error) {
+				close(first.entered)
+				<-first.gate
+				return fantasy.NewTextResponse("ok"), nil
+			})
+			sa := testSessionAgent(env, tt.first(first), fastModel{}, "system", probe).(*sessionAgent)
+			broker := pubsub.NewBroker[notify.RunComplete]()
+			t.Cleanup(broker.Shutdown)
+			sa.runComplete = broker
+			ended := broker.Subscribe(t.Context())
+			next := func() string {
+				select {
+				case ev := <-ended:
+					return ev.Payload.RunID
+				case <-time.After(5 * time.Second):
+					return "nothing"
+				}
+			}
+			sess, err := env.sessions.Create(t.Context(), "session")
+			require.NoError(t, err)
+
+			ctx := WithRunCompleteMarker(t.Context())
+			held := make(chan string, 1)
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				_, _ = sa.Run(ctx, SessionAgentCall{
+					SessionID: sess.ID, RunID: "one", ClientID: "editor", Prompt: "one",
+					OnComplete: func(rc notify.RunComplete) { held <- rc.RunID },
+				})
+			}()
+			<-first.entered
+			_, err = sa.Run(t.Context(), SessionAgentCall{
+				SessionID: sess.ID, RunID: "two", ClientID: "tui", Prompt: "two",
+				Model: Model{Model: second, CatwalkCfg: catwalk.Model{ContextWindow: 200000, DefaultMaxTokens: 10000}},
+			})
+			require.NoError(t, err)
+			if tt.leave {
+				sa.CancelClient(sess.ID, "editor")
+			} else {
+				close(first.gate)
+			}
+
+			<-second.entered
+			require.Equal(t, "one", next(), "the second prompt runs before the end of the first is reported")
+			require.True(t, RunCompletePublished(ctx), "the backend would report the first prompt again")
+			close(second.gate)
+			require.Equal(t, "two", next())
+			<-done
+			require.Empty(t, held, "the first prompt was reported twice")
+			require.False(t, sa.IsBusy())
+		})
+	}
 }

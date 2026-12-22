@@ -9,6 +9,7 @@ package acp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -357,10 +358,9 @@ func (a *agent) Logout(ctx context.Context, _ acp.LogoutRequest) (_ acp.LogoutRe
 	a.mu.Unlock()
 	for _, p := range projects {
 		for _, provider := range p.Config().SignedIn() {
-			for _, key := range config.CredentialFields(provider) {
-				if err := p.RemoveGlobalConfig(ctx, key); err != nil {
-					return acp.LogoutResponse{}, err
-				}
+			// A credential another program manages was not stored by signing in.
+			if err := p.SignOut(ctx, provider); err != nil && !errors.Is(err, config.ErrCredentialManaged) {
+				return acp.LogoutResponse{}, err
 			}
 		}
 	}

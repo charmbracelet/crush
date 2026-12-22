@@ -113,6 +113,17 @@ func TestSignOut_RemovesExtraFieldsOnly(t *testing.T) {
 	require.True(t, store.HasConfigField(ScopeGlobal, "providers.hyper.base_url"))
 }
 
+// The model catalogs stored by a sign-in go with it.
+func TestSignOut_RemovesTheCatalog(t *testing.T) {
+	store := newSignOutTestStore(t, filepath.Join(t.TempDir(), "crush.json"), nil)
+	for provider, catalog := range map[string]string{"openai": "chatgpt_models", "xai": "grok_models"} {
+		key := ProviderPath(provider, catalog)
+		require.NoError(t, store.atomicEdit(ScopeGlobal, map[string]any{key: []string{"m"}}, nil))
+		require.NoError(t, store.SignOut(t.Context(), ScopeGlobal, provider))
+		require.False(t, store.HasConfigField(ScopeGlobal, key))
+	}
+}
+
 // A sign-out whose write fails leaves the credential as it was.
 func TestSignOut_FailedWriteKeepsTheCredential(t *testing.T) {
 	if runtime.GOOS == "windows" || os.Geteuid() == 0 {

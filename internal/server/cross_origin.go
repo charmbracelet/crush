@@ -15,7 +15,8 @@ import (
 // The Host check defeats DNS rebinding: a page on a domain the attacker
 // controls that re-resolves its own name to this machine is same-origin
 // with the server as far as the browser is concerned, but its requests
-// still carry that name as their Host. The Sec-Fetch-Site and Origin
+// still carry that name as their Host. A request with the server's token
+// may carry any name, since no page knows it. The Sec-Fetch-Site and Origin
 // checks reject cross-site requests, such as a form or fetch POST with a
 // text/plain body, which browsers send without a CORS preflight. Clients
 // other than browsers normally send neither header.
@@ -24,10 +25,10 @@ func (s *Server) crossOriginHandler(next http.Handler) http.Handler {
 		return next
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !s.isAllowedHost(r.Host) {
+		if !s.isAllowedHost(r.Host) && (s.token == "" || !s.hasToken(r)) {
 			s.logError(r, "Rejected request with an unrecognized Host header", "host", r.Host)
 			jsonError(w, http.StatusForbidden,
-				"host not allowed: connect via localhost, an IP address, or the host the server listens on")
+				"host not allowed: without the server's token, connect via localhost, an IP address, or the host the server listens on")
 			return
 		}
 		if isCrossOrigin(r) {

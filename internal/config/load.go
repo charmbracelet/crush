@@ -241,18 +241,28 @@ func migrateCatwalkV2Model(model map[string]any) bool {
 // Load loads the configuration from the default paths and returns a
 // ConfigStore that owns both the pure-data Config and all runtime state.
 func Load(ctx context.Context, workingDir, dataDir string, debug bool) (*ConfigStore, error) {
+	return LoadWithEnviron(ctx, workingDir, dataDir, debug, nil)
+}
+
+// LoadWithEnviron is [Load] for a workspace that a client opened on a
+// server. Its config and everything run for it build on environ, the
+// client's whole environment, instead of the server's. Without one it is
+// Load.
+func LoadWithEnviron(ctx context.Context, workingDir, dataDir string, debug bool, environ []string) (*ConfigStore, error) {
+	start := overlayEnv{environ: environ}
+
 	// The CRUSH_DATA_DIR env var overrides the per-project data directory
 	// when no --data-dir flag is given. Relative paths resolve against the
 	// working directory, like the data_directory config option.
 	// Config env blocks never set it, so one project can't move another's.
-	dataDir = cmp.Or(dataDir, os.Getenv("CRUSH_DATA_DIR"))
+	dataDir = cmp.Or(dataDir, start.Get("CRUSH_DATA_DIR"))
 
 	// Migrate deprecated disable_notifications before loading config.
 	migrateDisableNotifications()
 
 	configPaths := lookupConfigs(workingDir)
 
-	cfg, loadedPaths, err := loadFromConfigPaths(ctx, configPaths)
+	cfg, loadedPaths, err := loadFromConfigPaths(ctx, configPaths, environ...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to load config from paths %v: %w", configPaths, err)
 	}
@@ -265,6 +275,7 @@ func Load(ctx context.Context, workingDir, dataDir string, debug bool) (*ConfigS
 		globalDataPath: GlobalConfigData(),
 		workspacePath:  filepath.Join(cfg.Options.DataDirectory, fmt.Sprintf("%s.json", appName)),
 		loadedPaths:    loadedPaths,
+		environ:        environ,
 	}
 
 	if debug {
@@ -323,7 +334,7 @@ func Load(ctx context.Context, workingDir, dataDir string, debug bool) (*ConfigS
 		assignIfNil(&cfg.Options.TUI.Completions.MaxItems, items)
 	}
 
-	if isAppleTerminal() {
+	if start.Get("TERM_PROGRAM") == "Apple_Terminal" {
 		slog.Warn("Detected Apple Terminal, enabling transparent mode")
 		assignIfNil(&cfg.Options.TUI.Transparent, true)
 	}
@@ -344,7 +355,7 @@ func Load(ctx context.Context, workingDir, dataDir string, debug bool) (*ConfigS
 	}
 	store.knownProviders, store.providerGens = providers, gens
 
-	envVars, resolver, providerEnv, providerResolver := cfg.resolveEnvironment(workingDir)
+	envVars, resolver, providerEnv, providerResolver := cfg.resolveEnvironment(workingDir, environ...)
 	store.envVars, store.resolver = envVars, resolver
 	store.configuredFromFile = configuredFromFiles(cfg)
 
@@ -1342,7 +1353,10 @@ func isShellConfig(path string) bool {
 		strings.HasSuffix(base, ".sh")
 }
 
-func loadFromConfigPaths(ctx context.Context, configPaths []string) (*Config, []string, error) {
+// loadFromConfigPaths loads and merges the config files that exist, and
+// returns which those were. Scripts among them start from [baseEnviron] of
+// environ.
+func loadFromConfigPaths(ctx context.Context, configPaths []string, environ ...string) (*Config, []string, error) {
 	var configs [][]byte
 	var loaded []string
 
@@ -1378,7 +1392,7 @@ func loadFromConfigPaths(ctx context.Context, configPaths []string) (*Config, []
 		before := len(configs)
 		if isShellConfig(path) {
 			// Without Crush's exports, or a reload would not see them as exports.
-			jsonBytes, err := shellconfig.LoadShellConfig(ctx, path, data, startEnviron())
+			jsonBytes, err := shellconfig.LoadShellConfig(ctx, path, data, baseEnviron(environ))
 			if err != nil {
 				return nil, nil, fmt.Errorf("failed to load shell config %s: %w", path, err)
 			}
@@ -1842,8 +1856,6 @@ func ProjectSkillsDir(workingDir string) []string {
 
 	return dirs
 }
-
-func isAppleTerminal() bool { return os.Getenv("TERM_PROGRAM") == "Apple_Terminal" }
 
 // ValidatePrompts rejects prompt names that do not name a built-in prompt, so
 // a typo fails at startup instead of silently leaving the built-in in place.

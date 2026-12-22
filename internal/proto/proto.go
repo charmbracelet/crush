@@ -45,6 +45,12 @@ type Workspace struct {
 	// only. Server responses omit it so secrets in the environment are not
 	// exposed to other clients.
 	Env []string `json:"env,omitempty"`
+	// FullEnv marks Env as the whole environment of a client that shares the
+	// server's machine. All that runs for the client then starts from Env
+	// instead of the server's environment, and so does the workspace itself
+	// if the client opens it. Otherwise only shell commands get Env, on top
+	// of the server's.
+	FullEnv bool `json:"full_env,omitempty"`
 	// Channels lists the MCP servers opted in as channels for this workspace
 	// (from the --channels flag).
 	Channels []string `json:"channels,omitempty"`
@@ -248,6 +254,9 @@ type SessionNote struct {
 // ShellCommandRequest represents a request to run a shell command directly.
 type ShellCommandRequest struct {
 	SessionID string `json:"session_id"`
+	// ClientID names the client the command runs for, so that it starts from
+	// that client's environment (see [Workspace.FullEnv]).
+	ClientID  string `json:"client_id,omitempty"`
 	Command   string `json:"command"`
 	TermWidth int    `json:"term_width,omitempty"`
 	// IsFirstMessage marks the command that started the session, so the

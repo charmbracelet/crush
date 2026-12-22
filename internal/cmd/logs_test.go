@@ -17,6 +17,7 @@ import (
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/server"
+	"github.com/charmbracelet/crush/internal/version"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
 )
@@ -63,6 +64,13 @@ func TestConnectToServer_ClientStaysOutOfServerLog(t *testing.T) {
 // and after, and checks where the records landed.
 func connectAndLog(t *testing.T, dataDir string) {
 	srv := clienttest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/version":
+			require.NoError(t, json.NewEncoder(w).Encode(proto.VersionInfo{Version: version.Version, BuildID: version.BuildID}))
+			return
+		case "/v1/health":
+			return
+		}
 		require.Equal(t, "/v1/workspaces", r.URL.Path)
 		require.NoError(t, json.NewEncoder(w).Encode(proto.Workspace{
 			ID:     "ws",

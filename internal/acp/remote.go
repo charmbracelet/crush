@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"sync"
 
@@ -35,6 +36,7 @@ func newRemote(c *crushclient.Client, respawn func(context.Context) error) *remo
 }
 
 func (r *remote) Open(ctx context.Context, args proto.Workspace) (project, error) {
+	args.Env, args.FullEnv = os.Environ(), true
 	ws, err := r.c.CreateWorkspace(ctx, args)
 	if err != nil {
 		return nil, err

@@ -81,6 +81,28 @@ func TestRunShellCommand_UsesClientEnv(t *testing.T) {
 	require.Equal(t, "client\n", resp.Output)
 }
 
+// A client that sent its full environment gets it for the '!' commands typed
+// in it, whichever client opened the workspace.
+func TestRunShellCommand_UsesTheEnvOfTheClientItIsFor(t *testing.T) {
+	t.Setenv("CRUSH_TEST_CLIENT_VAR", "server")
+
+	b, _ := newTestBackend(t)
+	ws := insertShellWorkspace(t, b, nil)
+	first, second, remote := newClientID(t), newClientID(t), newClientID(t)
+	b.registerClient(ws, first, "CRUSH_TEST_CLIENT_VAR=first")
+	b.registerClient(ws, second, "CRUSH_TEST_CLIENT_VAR=second")
+	b.registerClient(ws, remote)
+
+	for clientID, want := range map[string]string{first: "first", second: "second", remote: "server"} {
+		resp, err := b.RunShellCommand(t.Context(), ws.ID, proto.ShellCommandRequest{
+			ClientID: clientID,
+			Command:  `echo "$CRUSH_TEST_CLIENT_VAR"`,
+		})
+		require.NoError(t, err)
+		require.Equal(t, want+"\n", resp.Output)
+	}
+}
+
 // titleCoordinator reports the titles it is asked to generate on titles,
 // once release is closed. Any other call panics.
 type titleCoordinator struct {

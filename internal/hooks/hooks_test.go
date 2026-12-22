@@ -595,6 +595,12 @@ func TestRunnerWithBaseEnv(t *testing.T) {
 	result := r.Run(context.Background(), preToolEvent("bash", `{}`))
 	require.Equal(t, DecisionAllow, result.Decision)
 	require.Equal(t, "workspace", result.Context)
+
+	// In a turn they start from the environment of the client it is for.
+	ctx := shell.WithBaseEnv(t.Context(), func() []string { return []string{"CRUSH_TEST_WORKSPACE_VAR=client"} })
+	result = r.Run(ctx, preToolEvent("bash", `{}`))
+	require.Equal(t, DecisionAllow, result.Decision)
+	require.Equal(t, "client", result.Context)
 }
 
 func TestParseStdoutUpdatedInput(t *testing.T) {

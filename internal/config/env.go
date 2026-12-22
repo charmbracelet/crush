@@ -17,10 +17,21 @@ import (
 // every command run for a workspace, so they never carry it.
 const ServerTokenEnv = "CRUSH_SERVER_AUTH_TOKEN"
 
-// overlayEnv is the process environment as Crush started with it, with a
-// config's resolved env block laid over it; it never writes to the process.
+// overlayEnv is a base environment with a config's resolved env block laid
+// over it; it never writes to the process.
 type overlayEnv struct {
-	vars map[string]string // never mutated once published
+	vars    map[string]string // never mutated once published
+	environ []string          // the base, see [baseEnviron]
+}
+
+// baseEnviron returns environ, the environment of the client a workspace
+// belongs to, or without one the process environment as Crush started with
+// it.
+func baseEnviron(environ []string) []string {
+	if len(environ) > 0 {
+		return environ
+	}
+	return startEnviron()
 }
 
 // Get implements env.Env.
@@ -33,12 +44,15 @@ func (e overlayEnv) lookup(key string) (string, bool) {
 	if v, ok := env.Lookup(e.vars, key); ok {
 		return v, true
 	}
+	if len(e.environ) > 0 {
+		return env.Lookup(env.Parse(e.environ), key)
+	}
 	return lookupStartEnv(key)
 }
 
 // Env implements env.Env.
 func (e overlayEnv) Env() []string {
-	return env.Merge(startEnviron(), e.vars)
+	return env.Merge(baseEnviron(e.environ), e.vars)
 }
 
 // crushAliasEnv makes CRUSH_X override X, so provider credentials can be
@@ -66,20 +80,21 @@ func (e crushAliasEnv) Env() []string {
 	return env.Merge(environ, aliases)
 }
 
-// resolveEnvironment resolves the config's env block, with a resolver for
-// the workspace and an env and resolver honouring CRUSH_X for providers.
-func (c *Config) resolveEnvironment(workingDir string) (vars map[string]string, resolver VariableResolver, providerEnv env.Env, providerResolver VariableResolver) {
-	vars = c.resolveEnv(workingDir)
-	overlay := overlayEnv{vars: vars}
+// resolveEnvironment resolves the config's env block over [baseEnviron] of
+// environ, with a resolver for the workspace and an env and resolver
+// honouring CRUSH_X for providers.
+func (c *Config) resolveEnvironment(workingDir string, environ ...string) (vars map[string]string, resolver VariableResolver, providerEnv env.Env, providerResolver VariableResolver) {
+	vars = c.resolveEnv(workingDir, environ...)
+	overlay := overlayEnv{vars: vars, environ: environ}
 	providerEnv = crushAliasEnv{overlay}
 	return vars, NewShellVariableResolver(overlay, WithWorkingDir(workingDir)), providerEnv, NewShellVariableResolver(providerEnv, WithWorkingDir(workingDir))
 }
 
 // resolveEnv expands the config's env block in sorted key order, each key
 // seeing the ones before it, so the result is deterministic.
-func (c *Config) resolveEnv(workingDir string) map[string]string {
+func (c *Config) resolveEnv(workingDir string, environ ...string) map[string]string {
 	vars := make(map[string]string, len(c.Env))
-	resolver := NewShellVariableResolver(overlayEnv{vars: vars}, WithWorkingDir(workingDir))
+	resolver := NewShellVariableResolver(overlayEnv{vars: vars, environ: environ}, WithWorkingDir(workingDir))
 	for _, k := range slices.Sorted(maps.Keys(c.Env)) {
 		if strings.EqualFold(k, ServerTokenEnv) {
 			continue
@@ -94,15 +109,46 @@ func (c *Config) resolveEnv(workingDir string) map[string]string {
 	return vars
 }
 
-// Env returns the environment for processes run for this workspace: the
-// process environment with the config's env block over it, kept off the
-// process itself because a server hosts many workspaces. A nil store
-// returns os.Environ().
+// Env returns the environment for processes run for this workspace: that of
+// the client that opened it (see [LoadWithEnviron]) or the process
+// environment, with the config's env block over it, kept off the process
+// itself because a server hosts many workspaces. A nil store returns
+// os.Environ().
 func (s *ConfigStore) Env() []string {
 	if s == nil {
 		return os.Environ()
 	}
-	return s.EnvOn(startEnviron())
+	return s.EnvOn(baseEnviron(s.environ))
+}
+
+// SessionEnv is [ConfigStore.Env] for the commands of one session, which
+// start from the environment [ConfigStore.SetSessionEnviron] gave it.
+func (s *ConfigStore) SessionEnv(sessionID string) []string {
+	if s == nil {
+		return os.Environ()
+	}
+	s.configMu.RLock()
+	environ := s.sessionEnviron[sessionID]
+	s.configMu.RUnlock()
+	if len(environ) == 0 {
+		return s.Env()
+	}
+	return s.EnvOn(environ)
+}
+
+// SetSessionEnviron makes the commands of a session start from environ, the
+// environment of the client that last prompted it. Without one they start
+// from the workspace's.
+func (s *ConfigStore) SetSessionEnviron(sessionID string, environ []string) {
+	if s == nil {
+		return
+	}
+	s.configMu.Lock()
+	defer s.configMu.Unlock()
+	if s.sessionEnviron == nil {
+		s.sessionEnviron = make(map[string][]string)
+	}
+	s.sessionEnviron[sessionID] = environ
 }
 
 // EnvOn returns base with the config's env block laid over it; a nil store

@@ -1524,6 +1524,7 @@ func (w *ClientWorkspace) recreateArgs() proto.Workspace {
 		Channels:       ws.Channels,
 		Prompts:        ws.Prompts,
 		Env:            os.Environ(),
+		FullEnv:        true,
 		Version:        version.Version,
 	}
 }

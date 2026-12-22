@@ -735,6 +735,46 @@ func (sb *syncBuffer) String() string {
 	return sb.buf.String()
 }
 
+// TestCreateWorkspace_FullEnv covers whose environment a workspace and its
+// clients run with. Only one that a client vouches for may replace the
+// server's: older clients send theirs from any machine.
+func TestCreateWorkspace_FullEnv(t *testing.T) {
+	xdgIsolated(t)
+	b := New(context.Background(), nil, "", func() {})
+	b.SetCreateGrace(2 * time.Second)
+	b.SetDetachGrace(0)
+	t.Cleanup(func() { drainBackend(t, b) })
+
+	cwd, dataDir := t.TempDir(), t.TempDir()
+	open := func(env string, full bool) (*Workspace, string) {
+		args := protoWS(cwd, dataDir, newClientID(t))
+		args.Env, args.FullEnv = []string{env}, full
+		ws, out, err := b.CreateWorkspace(args)
+		require.NoError(t, err)
+		require.Empty(t, out.Env, "responses must not leak a client's environment")
+		return ws, args.ClientID
+	}
+	ws, opener := open("WHO=opener", true)
+	_, second := open("WHO=second", true)
+	_, older := open("WHO=older", false)
+
+	require.Equal(t, []string{"WHO=opener"}, ws.Cfg.Env())
+	require.Equal(t, []string{"WHO=opener"}, ws.environ(opener))
+	require.Equal(t, []string{"WHO=second"}, ws.environ(second))
+	require.Empty(t, ws.environ(older))
+
+	// A client whose stream comes back too late takes its claim again
+	// without sending its environment again.
+	require.NoError(t, b.AttachClient(ws.ID, second))
+	b.DetachClient(ws.ID, second)
+	require.Equal(t, []string{"WHO=second"}, ws.environ(second))
+	_, _, err := b.CreateWorkspace(protoWS(cwd, dataDir, second))
+	require.NoError(t, err)
+	require.Equal(t, []string{"WHO=second"}, ws.environ(second))
+	require.NoError(t, b.RetireClient(second))
+	require.Empty(t, ws.environ(second))
+}
+
 // captureDebugLogs installs a buffer-backed slog handler at Debug
 // level for the duration of the test, returning the buffer. The
 // previous default handler is restored via t.Cleanup.

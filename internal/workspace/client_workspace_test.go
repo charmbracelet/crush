@@ -466,7 +466,7 @@ func TestClientWorkspaceRunShellCommandSendsFirstMessage(t *testing.T) {
 
 	_, err = workspace.AgentRunShellCommand(t.Context(), "s1", "ls", 80, nil, true)
 	require.NoError(t, err)
-	require.Equal(t, proto.ShellCommandRequest{Command: "ls", TermWidth: 80, IsFirstMessage: true}, <-got)
+	require.Equal(t, proto.ShellCommandRequest{ClientID: c.ClientID(), Command: "ls", TermWidth: 80, IsFirstMessage: true}, <-got)
 }
 
 func TestClientWorkspaceListMCPPromptsServerError(t *testing.T) {

@@ -47,6 +47,16 @@ func (c *Client) CreateWorkspace(ctx context.Context, ws proto.Workspace) (*prot
 	ws.Env = slices.DeleteFunc(slices.Clone(ws.Env), func(kv string) bool {
 		return strings.HasPrefix(kv, config.ServerTokenEnv+"=")
 	})
+	if ws.FullEnv {
+		vi, err := c.VersionInfo(ctx)
+		if err != nil {
+			slog.Warn("Failed to tell where the server runs, so it will not get this environment", "error", err)
+		}
+		// On another machine its paths lead nowhere, and its secrets would cross the network for nothing.
+		if err != nil || !c.SameHost(vi) {
+			ws.Env, ws.FullEnv = nil, false
+		}
+	}
 	rsp, err := c.post(ctx, "/workspaces", nil, jsonBody(ws), http.Header{"Content-Type": []string{"application/json"}})
 	if err != nil {
 		return nil, fmt.Errorf("failed to create workspace: %w", err)
@@ -661,6 +671,7 @@ func decodeErrorMessage(body io.Reader) string {
 // session is titled after it.
 func (c *Client) RunShellCommand(ctx context.Context, id, sessionID, command string, termWidth int, isFirstMessage bool) (proto.ShellCommandResponse, error) {
 	rsp, err := c.post(ctx, fmt.Sprintf("/workspaces/%s/agent/sessions/%s/shell", id, sessionID), nil, jsonBody(proto.ShellCommandRequest{
+		ClientID:       c.clientID,
 		Command:        command,
 		TermWidth:      termWidth,
 		IsFirstMessage: isFirstMessage,

@@ -847,6 +847,9 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	}
 	if a.cfg != nil {
 		ctx = redact.WithEnabled(ctx, a.cfg.Config().Options.SecretsRedacted())
+		// A subagent works for whoever prompted its top-level session.
+		root, _ := session.RootID(ctx, a.sessions, call.SessionID)
+		ctx = shell.WithBaseEnv(ctx, func() []string { return a.cfg.SessionEnv(root) })
 	}
 	call.Attachments = hideAttachmentSecrets(ctx, call.Attachments)
 

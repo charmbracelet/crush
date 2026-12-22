@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -427,6 +428,27 @@ func TestStopAllDuringStartIsNoError(t *testing.T) {
 	}, 5*time.Second, time.Millisecond)
 	require.NotContains(t, states(), StateError)
 	require.False(t, manager.recentlyUnavailable("fake"), "a stopped start counts as a failure")
+}
+
+// On a server a workspace's servers are found with the PATH of the client that
+// opened it, not with that of the terminal the server was started in.
+func TestManager_LooksInWorkspacePath(t *testing.T) {
+	t.Setenv("CRUSH_GLOBAL_CONFIG", t.TempDir())
+	t.Setenv("CRUSH_GLOBAL_DATA", t.TempDir())
+	t.Setenv("CRUSH_DISABLE_PROVIDER_AUTO_UPDATE", "1")
+
+	name := "crush-test-lsp"
+	file := filepath.Join(t.TempDir(), name)
+	if runtime.GOOS == "windows" {
+		file += ".bat"
+	}
+	require.NoError(t, os.WriteFile(file, nil, 0o755))
+	store, err := config.LoadWithEnviron(t.Context(), t.TempDir(), t.TempDir(), false, []string{"PATH=" + filepath.Dir(file)})
+	require.NoError(t, err)
+
+	got, err := NewManager(store).lookPath(name)
+	require.NoError(t, err)
+	require.Equal(t, file, got)
 }
 
 // Starting one server must not wait on another's slow start checks, nor

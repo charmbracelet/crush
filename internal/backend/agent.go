@@ -67,6 +67,9 @@ func (b *Backend) dispatchRun(ws *Workspace, msg proto.AgentMessage, channel str
 		accept.Close()
 		return err
 	}
+	if msg.ClientID != "" {
+		ws.Cfg.SetSessionEnviron(msg.SessionID, ws.environ(msg.ClientID))
+	}
 	go b.runAgent(ws, coord, msg, channel, accept, done)
 	return nil
 }
@@ -525,11 +528,17 @@ func (b *Backend) RunShellCommand(ctx context.Context, workspaceID string, req p
 	if ws.App != nil {
 		ctx = shell.WithEnv(ctx, ws.ShellEnv()...)
 	}
-	// The creating client's environment (its SSH_AUTH_SOCK, say) sits under the config's env block.
+	// The client's environment (its SSH_AUTH_SOCK, say) sits under the config's env block.
+	environ := ws.Cfg.Env()
+	if client := ws.environ(req.ClientID); len(client) > 0 {
+		environ = ws.Cfg.EnvOn(client)
+	} else if len(ws.Env) > 0 {
+		environ = ws.Cfg.EnvOn(append(os.Environ(), ws.Env...))
+	}
 	result, err := shell.RunAndPersist(ctx, shell.RunOptions{
 		Command:   req.Command,
 		Cwd:       ws.Path,
-		Env:       ws.Cfg.EnvOn(append(os.Environ(), ws.Env...)),
+		Env:       environ,
 		TermWidth: req.TermWidth,
 		Coreutils: wsCoreutils(ws),
 	}, persist)

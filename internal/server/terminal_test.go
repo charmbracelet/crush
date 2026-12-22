@@ -110,6 +110,10 @@ func TestOpenTerminal(t *testing.T) {
 		Command: command, Output: filepath.Base(dir) + " project client\nname? ada\nhi ada", ExitCode: 3,
 	}, kept(1))
 
+	// A key pressed too late is not the server's mistake.
+	require.Equal(t, http.StatusConflict, call(http.MethodPost, "/terminals/"+opened["id"].(string)+"/input", `{"text":"x"}`, &refused))
+	require.Contains(t, refused.Message, "session is closed")
+
 	// A private terminal leaves nothing in the chat.
 	private := open(`,"command":"printf 'secret? '; read line","private":true`)
 	require.Equal(t, true, private["private"])

@@ -501,7 +501,8 @@ func (c *controllerV1) endpoints() []apigen.Endpoint {
 		apigen.Post("/v1/workspaces/{id}/terminals/{tid}/input").
 			Summary("Type into hosted terminal").
 			Description("Sends text and named keys to a hosted terminal whose keyboard the user holds. "+
-				"A terminal the agent drives answers 409; take its keyboard first.").
+				"A terminal the agent drives answers 409; take its keyboard first. "+
+				"So does one whose program has ended.").
 			Tags("terminal").
 			PathParam("id", "Workspace ID").
 			PathParam("tid", "Terminal ID").

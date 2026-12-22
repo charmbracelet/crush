@@ -548,7 +548,7 @@ func (s *InteractiveSession) submit(fn func(), wait time.Duration) error {
 	closed := s.closed
 	s.mu.Unlock()
 	if closed {
-		return fmt.Errorf("interactive session: session is closed")
+		return ErrInteractiveClosed
 	}
 
 	select {
@@ -566,6 +566,9 @@ func (s *InteractiveSession) submit(fn func(), wait time.Duration) error {
 		return errInputQueueFull
 	}
 }
+
+// ErrInteractiveClosed refuses input to a session whose program has ended.
+var ErrInteractiveClosed = errors.New("interactive session: session is closed")
 
 var errInputQueueFull = errors.New("interactive session: the child is not reading input")
 

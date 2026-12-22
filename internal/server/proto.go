@@ -1179,7 +1179,9 @@ func (c *controllerV1) handleError(w http.ResponseWriter, r *http.Request, err e
 	case errors.Is(err, backend.ErrLSPClientNotFound), errors.Is(err, session.ErrNotFound),
 		errors.Is(err, backend.ErrTerminalNotFound):
 		status = http.StatusNotFound
-	case errors.Is(err, backend.ErrAgentHoldsKeyboard), errors.Is(err, shell.ErrInteractiveActive):
+	case errors.Is(err, backend.ErrAgentHoldsKeyboard),
+		errors.Is(err, shell.ErrInteractiveActive),
+		errors.Is(err, shell.ErrInteractiveClosed):
 		status = http.StatusConflict
 	case errors.Is(err, backend.ErrInvalidTerminal):
 		status = http.StatusBadRequest

@@ -118,7 +118,7 @@ server just goes without the usage meter and Hyper balance.
 | `GET`  | `{id}/terminals`               | Lists the terminals the server runs.                                           |
 | `POST` | `{id}/terminals`               | Opens a terminal for the user, like `!!` in the TUI. `409` if one is running.  |
 | `GET`  | `{id}/terminals/{tid}/screen`  | What a terminal shows. With `after` and `wait`, waits for a change first.      |
-| `POST` | `{id}/terminals/{tid}/input`   | Types into a terminal. `409` while the agent holds its keyboard.               |
+| `POST` | `{id}/terminals/{tid}/input`   | Types into a terminal. `409` if the agent has its keyboard, or it ended.       |
 | `POST` | `{id}/terminals/{tid}/resize`  | Sets the size of a terminal.                                                   |
 | `POST` | `{id}/terminals/{tid}/control` | Takes the keyboard from the agent, hands it back, or ends the program.         |
 | `POST` | `{id}/terminal/result`         | Answers a terminal call the agent forwarded to your client. Needs `client_id`. |

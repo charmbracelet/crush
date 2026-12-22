@@ -365,7 +365,7 @@ While the user holds the keyboard, send what they type to
 The `text` goes first, and with `"paste": true` it arrives as a paste. Then come
 the `keys`, by name: `enter`, `tab`, `esc`, `up`, `f5`, `ctrl+c`, and so on.
 Wait for the answer before you send more, so everything arrives in order. While
-the agent holds the keyboard, you get a `409`.
+the agent holds the keyboard, and once the program has ended, you get a `409`.
 
 To change who holds it, send an `action` to `terminals/{tid}/control`:
 

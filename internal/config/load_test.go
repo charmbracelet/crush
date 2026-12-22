@@ -2501,6 +2501,31 @@ func TestConfig_configureProviders_HyperAPIKeyFromEnv(t *testing.T) {
 	require.Equal(t, "env-api-key", pc.APIKeyTemplate)
 }
 
+func TestConfig_configureProviders_CustomProviderAPIKeyTemplate(t *testing.T) {
+	t.Parallel()
+
+	cfg := &Config{
+		Providers: csync.NewMapFrom(map[string]ProviderConfig{
+			"custom": {
+				APIKey:  "$(echo fresh-token)",
+				BaseURL: "https://api.custom.com/v1",
+				Models:  []catwalk.Model{{ID: "test-model"}},
+			},
+		}),
+	}
+	cfg.setDefaults(t.TempDir(), "")
+
+	e := env.NewFromMap(map[string]string{})
+	resolver := NewShellVariableResolver(e)
+	err := cfg.configureProviders(t.Context(), testStore(cfg), e, resolver, nil)
+	require.NoError(t, err)
+
+	pc, ok := cfg.Providers.Get("custom")
+	require.True(t, ok)
+	require.Equal(t, "$(echo fresh-token)", pc.APIKey)
+	require.Equal(t, "$(echo fresh-token)", pc.APIKeyTemplate)
+}
+
 func TestConfig_configureProviders_HyperAPIKeyFromConfigOverrides(t *testing.T) {
 	// Test that config API key takes precedence when HYPER_API_KEY is also set
 	knownProviders := []catwalk.Provider{

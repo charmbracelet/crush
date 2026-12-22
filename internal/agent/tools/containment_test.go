@@ -776,3 +776,21 @@ func TestGrepAndGlobSearchApprovedSymlinkedRoot(t *testing.T) {
 	resp = runToolForTest(t, glob, GlobToolName, GlobParams{Pattern: "link/*.txt"})
 	require.Equal(t, shown, resp.Content)
 }
+
+func TestFetchSessionGrantCoversOnlyTheApprovedHost(t *testing.T) {
+	t.Parallel()
+
+	workingDir, _ := containmentDirs(t)
+	approved, other := downloadServer(t, "AAA"), downloadServer(t, "BBB")
+	svc := permission.NewPermissionService(workingDir, nil, nil)
+	tool := NewFetchTool(svc, workingDir, approved.Client())
+
+	prompted, resp := runWithPrompt(t, svc, tool, FetchToolName, FetchParams{URL: approved.URL}, true)
+	require.True(t, prompted)
+	require.Contains(t, resp.Content, "AAA")
+	prompted, _ = runWithPrompt(t, svc, tool, FetchToolName, FetchParams{URL: approved.URL + "/page"}, false)
+	require.False(t, prompted, "approved host prompted again")
+	prompted, resp = runWithPrompt(t, svc, tool, FetchToolName, FetchParams{URL: other.URL}, false)
+	require.True(t, prompted, "grant covered another host")
+	require.NotContains(t, resp.Content, "BBB")
+}

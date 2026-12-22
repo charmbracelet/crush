@@ -31,7 +31,7 @@ returns. A `session` event, for example, carries the same object as
 | `session`                      | A session was created, changed, or deleted.                                                           |
 | `message`                      | A message was created, changed, or deleted.                                                           |
 | `run_complete`                 | The agent finished a turn. See [Sending a prompt](/server/api/prompts).             |
-| `agent_event`                  | Notices from the agent, like errors, finished turns, and login requests.                              |
+| `agent_event`                  | Notices from the agent, like errors, retries, finished turns, and login requests.                     |
 | `permission_request`           | A tool call needs permission. See [Permissions](/server/api/prompts#permissions).                    |
 | `permission_notification`      | A permission request was granted, denied, or cancelled.                                               |
 | `permission_mode_changed`      | Someone switched the workspace's permission mode.                                                     |

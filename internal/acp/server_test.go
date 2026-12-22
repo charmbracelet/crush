@@ -224,15 +224,20 @@ func TestOverServer(t *testing.T) {
 		require.NoError(t, err)
 		bws, err := srv.b.GetWorkspace(ws.ID)
 		require.NoError(t, err)
-		bws.AgentNotifications().Publish(pubsub.CreatedEvent, notify.Notification{Type: notify.TypeReAuthenticate, ProviderID: "mock"})
-		eventually(t, func() bool {
-			for _, u := range h.client.updates(id) {
-				if n := u.Notice; n != nil && n.Severity == acp.NoticeSeverityWarning && strings.Contains(n.Title, "mock") {
-					return true
+		noticed := func(text string) func() bool {
+			return func() bool {
+				for _, u := range h.client.updates(id) {
+					if n := u.Notice; n != nil && n.Severity == acp.NoticeSeverityWarning && strings.Contains(n.Title, text) {
+						return true
+					}
 				}
+				return false
 			}
-			return false
-		}, "the editor was not told to sign in again")
+		}
+		bws.AgentNotifications().Publish(pubsub.CreatedEvent, notify.Notification{Type: notify.TypeReAuthenticate, ProviderID: "mock"})
+		eventually(t, noticed("mock"), "the editor was not told to sign in again")
+		bws.AgentNotifications().Publish(pubsub.CreatedEvent, notify.Notification{Type: notify.TypeRetrying, SessionID: string(id), Progress: "Too Many Requests. Retrying in 5s."})
+		eventually(t, noticed("Too Many Requests. Retrying in 5s."), "the editor was not told of the retry")
 	})
 
 	t.Run("background jobs run in the editor's terminal", func(t *testing.T) {

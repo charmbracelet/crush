@@ -15,6 +15,6 @@ func (s *ConfigStore) SetMCPServerDisabledConfig(scope Scope, name string, disab
 		m := c.MCP[name]
 		m.Disabled = disabled
 		c.MCP[name] = m
-		return map[string]any{"mcp." + name + ".disabled": disabled}
+		return map[string]any{KeyPath("mcp", name, "disabled"): disabled}
 	})
 }

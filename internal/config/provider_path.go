@@ -8,9 +8,19 @@ import (
 
 const providersPathPrefix = "providers."
 
+// KeyPath returns the config path of the key that parts lead to. It escapes
+// each part, so a name that holds a dot or a wildcard stays a single key.
+func KeyPath(parts ...string) string {
+	escaped := make([]string, len(parts))
+	for i, part := range parts {
+		escaped[i] = gjson.Escape(part)
+	}
+	return strings.Join(escaped, ".")
+}
+
 // ProviderPath returns the config path of a provider field, escaping the ID so any ID addresses exactly its own entry.
 func ProviderPath(providerID, field string) string {
-	return providersPathPrefix + gjson.Escape(providerID) + "." + field
+	return KeyPath("providers", providerID, field)
 }
 
 // ParseProviderPath splits a providers.<id>.<field> path into its unescaped provider ID and field; ok is false if the ID is empty or has an unescaped wildcard or modifier.

@@ -73,7 +73,7 @@ func CopyLogins(ctx context.Context, from, to string) error {
 
 	out := "{}"
 	for id, def := range pluginProviders(ctx, fromPlugins) {
-		if out, err = sjson.SetRaw(out, "providers."+gjson.Escape(id), def); err != nil {
+		if out, err = sjson.SetRaw(out, KeyPath("providers", id), def); err != nil {
 			return err
 		}
 	}
@@ -88,7 +88,7 @@ func CopyLogins(ctx context.Context, from, to string) error {
 	}
 	for kind, sel := range gjson.GetBytes(data, "models").Map() {
 		if _, ok := signedIn[sel.Get("provider").String()]; ok {
-			if out, err = sjson.SetRaw(out, "models."+gjson.Escape(kind), sel.Raw); err != nil {
+			if out, err = sjson.SetRaw(out, KeyPath("models", kind), sel.Raw); err != nil {
 				return err
 			}
 		}

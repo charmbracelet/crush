@@ -1457,7 +1457,7 @@ func anchorPromptPaths(data []byte, dir string) []byte {
 		if err != nil {
 			return true
 		}
-		if out, err := sjson.SetBytes(data, "options.prompts."+gjson.Escape(name.String()), abs); err == nil {
+		if out, err := sjson.SetBytes(data, KeyPath("options", "prompts", name.String()), abs); err == nil {
 			data = out
 		}
 		return true

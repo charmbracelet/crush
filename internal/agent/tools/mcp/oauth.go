@@ -54,7 +54,7 @@ type configTokenStore struct {
 }
 
 func (s configTokenStore) key() string {
-	return fmt.Sprintf("mcp.%s.oauth_token", s.name)
+	return config.KeyPath("mcp", s.name, "oauth_token")
 }
 
 func (s configTokenStore) Save(tok *oauth.Token) {

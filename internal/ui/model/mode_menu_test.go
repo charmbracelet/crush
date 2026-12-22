@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/crush/internal/config"
@@ -327,6 +328,7 @@ func TestSetDefaultModeByShiftClick(t *testing.T) {
 	u.Update(click)
 	require.Empty(t, ws.writes, "Sysadmin waits for a second request")
 	require.Contains(t, ansi.Strip(u.View().Content), "(again to confirm)")
+	u.lastActivation.at = time.Now() // drawing above can outlast a double-click
 	u.Update(click)
 	require.Empty(t, ws.writes, "a habitual double-click does not confirm it")
 	u.lastActivation = clickActivation{}

@@ -115,7 +115,8 @@ server just goes without the usage meter and Hyper balance.
 
 | Method | Path                           | What it does                                                                   |
 | ------ | ------------------------------ | ------------------------------------------------------------------------------ |
-| `GET`  | `{id}/terminals`               | Lists the terminals the server runs for the agent.                             |
+| `GET`  | `{id}/terminals`               | Lists the terminals the server runs.                                           |
+| `POST` | `{id}/terminals`               | Opens a terminal for the user, like `!!` in the TUI. `409` if one is running.  |
 | `GET`  | `{id}/terminals/{tid}/screen`  | What a terminal shows. With `after` and `wait`, waits for a change first.      |
 | `POST` | `{id}/terminals/{tid}/input`   | Types into a terminal. `409` while the agent holds its keyboard.               |
 | `POST` | `{id}/terminals/{tid}/resize`  | Sets the size of a terminal.                                                   |

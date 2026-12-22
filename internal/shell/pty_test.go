@@ -344,3 +344,41 @@ func TestInteractiveSessionHandover(t *testing.T) {
 	default:
 	}
 }
+
+// TestInteractiveSessionPersistAs covers what a chat keeps once a session
+// ended: only what the user did there on their own, and not in private.
+func TestInteractiveSessionPersistAs(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		opts  InteractiveSessionOptions
+		taken bool
+		want  string
+	}{
+		"the user's command": {opts: InteractiveSessionOptions{Command: "exit 0"}, want: "exit 0"},
+		"the user's shell":   {want: "interactive shell"},
+		"in a chat":          {opts: InteractiveSessionOptions{Command: "exit 0", UserChat: "chat"}, want: "exit 0"},
+		"private":            {opts: InteractiveSessionOptions{Command: "exit 0", UserChat: "chat", Private: true}},
+		"the agent's":        {opts: InteractiveSessionOptions{Command: "exit 0", Owner: "chat"}},
+		"the agent had it":   {opts: InteractiveSessionOptions{Command: "exit 0", UserChat: "chat"}, taken: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			tc.opts.WorkingDir = t.TempDir()
+			session, err := NewInteractiveSession(tc.opts)
+			require.NoError(t, err)
+			t.Cleanup(func() {
+				_ = session.Kill()
+				waitForExit(t, session)
+			})
+			if tc.taken {
+				session.HandToAgent(session.Chat())
+				session.HandToUser()
+			}
+			command, ok := session.PersistAs()
+			require.Equal(t, tc.want, command)
+			require.Equal(t, tc.want != "", ok)
+		})
+	}
+}

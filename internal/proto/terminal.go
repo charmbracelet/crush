@@ -1,7 +1,7 @@
 package proto
 
-// Terminal is an interactive terminal the server runs for the agent and
-// shows to the clients that opened their event stream with
+// Terminal is an interactive terminal the server runs for the agent or the
+// user and shows to the clients that opened their event stream with
 // terminal_view=1. It is sent as the terminal event when it opens, when the
 // keyboard changes hands or it exits, and once more as a deleted event when
 // the server forgets it.
@@ -9,7 +9,7 @@ type Terminal struct {
 	// ID names the terminal in the terminal endpoints. It is also the
 	// session ID the agent's terminal tool calls use.
 	ID string `json:"id"`
-	// SessionID is the chat session whose agent opened the terminal.
+	// SessionID is the chat session the terminal was opened in.
 	SessionID   string `json:"session_id"`
 	ToolCallID  string `json:"tool_call_id"`
 	Command     string `json:"command"`
@@ -17,6 +17,11 @@ type Terminal struct {
 	Description string `json:"description,omitempty"`
 	// Title is what the program last set as the window title.
 	Title string `json:"title,omitempty"`
+	// UserOpened reports that the user opened the terminal, not the agent.
+	UserOpened bool `json:"user_opened"`
+	// Private hides a terminal the user opened from the agent and keeps it
+	// out of the chat.
+	Private bool `json:"private"`
 	// UserControlled reports that the user holds the keyboard: input is
 	// accepted, and the agent waits until the user hands it back or the
 	// program exits.
@@ -60,6 +65,18 @@ type TerminalSpan struct {
 	Underline     bool   `json:"underline,omitempty"`
 	Reverse       bool   `json:"reverse,omitempty"`
 	Strikethrough bool   `json:"strikethrough,omitempty"`
+}
+
+// TerminalOpen opens a terminal of the user in a chat session: their shell,
+// or Command. Cols and Rows size it, or are 0 for the default of 80 by 24.
+type TerminalOpen struct {
+	SessionID string `json:"session_id"`
+	Command   string `json:"command,omitempty"`
+	// Private hides the terminal from the agent and keeps it out of the
+	// chat.
+	Private bool `json:"private,omitempty"`
+	Cols    int  `json:"cols,omitempty"`
+	Rows    int  `json:"rows,omitempty"`
 }
 
 // TerminalInput is what the user types into a terminal they hold the

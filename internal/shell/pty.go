@@ -1,6 +1,7 @@
 package shell
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -74,6 +75,10 @@ type InteractiveSessionOptions struct {
 	// Owner is the chat session that started the session through the
 	// agent. Empty means the user started it.
 	Owner string
+	// UserChat is the chat session the user started the session in, where
+	// one process runs those of many projects: agents of other chats then
+	// cannot see it. Empty lets the agent of every chat see it.
+	UserChat string
 	// AgentDriven gives the keyboard to the agent of Owner from the start.
 	// Otherwise the user holds it.
 	AgentDriven bool
@@ -108,7 +113,8 @@ type InteractiveSession struct {
 	agentDriven    bool
 	controlChanged chan struct{}
 
-	private bool
+	userChat string
+	private  bool
 
 	// id is assigned by the manager; empty for sessions that never
 	// registered.
@@ -449,6 +455,7 @@ func NewInteractiveSession(opts InteractiveSessionOptions) (*InteractiveSession,
 		command:        opts.Command,
 		owner:          opts.Owner,
 		agentDriven:    opts.AgentDriven,
+		userChat:       opts.UserChat,
 		private:        opts.Private,
 		controlChanged: make(chan struct{}),
 		dirty:          make(chan struct{}, 1),
@@ -1031,8 +1038,28 @@ func (s *InteractiveSession) Owner() string {
 	return s.owner
 }
 
+// UserChat returns the chat session the user started the session in, see
+// [InteractiveSessionOptions].
+func (s *InteractiveSession) UserChat() string { return s.userChat }
+
+// Chat returns the chat session the session belongs to: its owner, or else
+// the one the user started it in. It is empty for a session that belongs to
+// none.
+func (s *InteractiveSession) Chat() string { return cmp.Or(s.Owner(), s.userChat) }
+
 // Private reports whether the session is hidden from the agent.
 func (s *InteractiveSession) Private() bool { return s.private }
+
+// PersistAs returns the command a chat keeps the session's output under once
+// it ended, like that of a shell command the user ran. The chat keeps nothing,
+// and ok is false, of a private session, and of one the agent started or took
+// over, as the terminal tool returned its output.
+func (s *InteractiveSession) PersistAs() (command string, ok bool) {
+	if s.private || s.Owner() != "" {
+		return "", false
+	}
+	return cmp.Or(s.command, "interactive shell"), true
+}
 
 // AgentDriven reports whether the agent holds the keyboard. Otherwise the
 // user does, and the agent may not type into the session.

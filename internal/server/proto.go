@@ -18,6 +18,7 @@ import (
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/charmbracelet/crush/internal/session"
+	"github.com/charmbracelet/crush/internal/shell"
 	"github.com/charmbracelet/crush/internal/skills"
 	"github.com/google/uuid"
 )
@@ -1178,7 +1179,7 @@ func (c *controllerV1) handleError(w http.ResponseWriter, r *http.Request, err e
 	case errors.Is(err, backend.ErrLSPClientNotFound), errors.Is(err, session.ErrNotFound),
 		errors.Is(err, backend.ErrTerminalNotFound):
 		status = http.StatusNotFound
-	case errors.Is(err, backend.ErrAgentHoldsKeyboard):
+	case errors.Is(err, backend.ErrAgentHoldsKeyboard), errors.Is(err, shell.ErrInteractiveActive):
 		status = http.StatusConflict
 	case errors.Is(err, backend.ErrInvalidTerminal):
 		status = http.StatusBadRequest

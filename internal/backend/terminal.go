@@ -115,13 +115,13 @@ func (ws *Workspace) hasTerminalViewerLocked() bool {
 	return false
 }
 
-// runsTerminalsOf reports whether a terminal the server opened for the chat
-// session is still running here.
+// runsTerminalsOf reports whether a terminal of the chat session that its
+// agent may see is still running here.
 func (ws *Workspace) runsTerminalsOf(sessionID string) bool {
 	ws.terminalsMu.Lock()
 	defer ws.terminalsMu.Unlock()
 	for _, t := range ws.terminals {
-		if p := t.proto(); p.SessionID == sessionID && !p.Exited {
+		if p := t.proto(); p.SessionID == sessionID && !p.Exited && !p.Private {
 			return true
 		}
 	}
@@ -148,12 +148,13 @@ func (ws *Workspace) hasPromptClient() bool {
 // go to the lowest client ID so the pick is stable.
 //
 // When no TUI can, the server runs the calls itself ([terminal.Here]) for
-// the clients that show terminals but cannot run them. It keeps doing so
-// for a session whose terminal it still runs, or while such a client is
-// attached. A session whose commands run in an editor's terminals stays in
-// that editor: the agent is refused, and turns to bash, which runs there.
+// the clients that show terminals but cannot run them. It also does so for a
+// session whose terminal it still runs, be it the agent's or one the user
+// opened, or while such a client is attached. A session whose commands run in
+// an editor's terminals stays in that editor: the agent is refused, and turns
+// to bash, which runs there.
 func (ws *Workspace) terminalClient(sessionID, preferred string) (string, error) {
-	if preferred == terminal.Here && ws.runsTerminalsOf(sessionID) {
+	if ws.runsTerminalsOf(sessionID) {
 		return terminal.Here, nil
 	}
 	ws.clientsMu.Lock()

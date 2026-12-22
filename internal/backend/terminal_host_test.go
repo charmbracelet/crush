@@ -9,7 +9,11 @@ import (
 	"testing"
 	"time"
 
+	"charm.land/fantasy"
+	"github.com/charmbracelet/crush/internal/agent/tools"
 	"github.com/charmbracelet/crush/internal/app"
+	"github.com/charmbracelet/crush/internal/message"
+	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/charmbracelet/crush/internal/shell"
@@ -354,6 +358,131 @@ func TestClosedWorkspaceEndsHostedTerminals(t *testing.T) {
 			waitDone(t, session)
 			_, running := shell.GetInteractiveSessionManager().Active()
 			require.False(t, running, "a session of another workspace could not open a terminal")
+		})
+	}
+}
+
+// TestUsersTerminalAndTheAgent checks what the agent may do with a terminal
+// the user opened. As in the TUI, it can read one that is not private, and
+// drive it once the user agreed. The chat then keeps nothing of it.
+func TestUsersTerminalAndTheAgent(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses sh")
+	}
+	b, ws := newProviderWorkspace(t, "http://127.0.0.1:1")
+	attachViewer(t, b, ws)
+	chat, err := b.CreateSession(t.Context(), ws.ID, "chat")
+	require.NoError(t, err)
+	open := func(command string, private bool) *shell.InteractiveSession {
+		t.Helper()
+		opened, err := b.OpenTerminal(t.Context(), ws.ID, proto.TerminalOpen{SessionID: chat.ID, Command: command, Private: private})
+		require.NoError(t, err)
+		session, ok := shell.GetInteractiveSessionManager().Get(opened.ID)
+		require.True(t, ok)
+		return session
+	}
+	// ask has the agent of a chat use its terminal tool, which gets every
+	// permission it asks for.
+	require.NoError(t, b.SetPermissionMode(ws.ID, permission.PermissionModeYolo))
+	tool := tools.NewTerminalTool(ws.Permissions, ws.Terminal, ws.Path, t.TempDir(), nil, nil)
+	ask := func(chat, input string) string {
+		t.Helper()
+		ctx := context.WithValue(t.Context(), tools.SessionIDContextKey, chat)
+		resp, err := tool.Run(ctx, fantasy.ToolCall{ID: "call", Name: tools.TerminalToolName, Input: input})
+		require.NoError(t, err)
+		return resp.Content
+	}
+
+	events := ws.terminalBroker().Subscribe(t.Context())
+	users := open(`printf 'code? '; read code; echo "got $code"`, false)
+	created := nextTerminalEvent(t, events)
+	require.Equal(t, pubsub.CreatedEvent, created.Type)
+	require.Equal(t, users.ID(), created.Payload.ID)
+	require.True(t, created.Payload.UserOpened)
+	require.True(t, created.Payload.UserControlled)
+	require.Contains(t, ask(chat.ID, `{"action":"read","wait_for":"code?"}`), "The user holds the keyboard")
+	require.Contains(t, ask(chat.ID, `{"action":"write","text":"1234"}`), "belongs to the user")
+	require.Contains(t, ask(chat.ID, `{"action":"kill"}`), "belongs to the user")
+	require.Contains(t, ask("other", `{"action":"read"}`), "no terminal session is running")
+	require.Contains(t, ask("other", `{"action":"start","command":"true"}`), "from another chat")
+
+	require.Contains(t, ask(chat.ID, `{"action":"take"}`), "You now hold the keyboard")
+	listed, err := b.ListTerminals(ws.ID)
+	require.NoError(t, err)
+	require.True(t, listed[0].UserOpened)
+	require.False(t, listed[0].UserControlled)
+	require.ErrorIs(t, b.TerminalInput(ws.ID, users.ID(), proto.TerminalInput{Text: "x"}), ErrAgentHoldsKeyboard)
+	require.Contains(t, ask(chat.ID, `{"action":"write","text":"1234","keys":["enter"]}`), "got 1234")
+	waitDone(t, users)
+
+	private := open(`printf 'secret? '; read secret`, true)
+	waitScreen(t, b, ws, private.ID(), "secret?")
+	require.NotContains(t, ask(chat.ID, `{"action":"read"}`), "secret?")
+	require.Contains(t, ask(chat.ID, `{"action":"read","session_id":"`+private.ID()+`"}`), "not found")
+	require.Contains(t, ask(chat.ID, `{"action":"start","command":"true"}`), "private terminal")
+	require.ErrorIs(t, b.ControlTerminal(ws.ID, private.ID(), proto.TerminalControl{Action: proto.TerminalControlAgent}), ErrInvalidTerminal)
+	require.NoError(t, b.ControlTerminal(ws.ID, private.ID(), proto.TerminalControl{Action: proto.TerminalControlKill}))
+	waitDone(t, private)
+
+	// The user may also hand their terminal over without being asked.
+	handed := open("read line", false)
+	require.NoError(t, b.ControlTerminal(ws.ID, handed.ID(), proto.TerminalControl{Action: proto.TerminalControlAgent}))
+	require.Contains(t, ask(chat.ID, `{"action":"write","keys":["enter"]}`), "Sent")
+	waitDone(t, handed)
+
+	waitDone(t, open("echo mine; exit 2", false))
+	var messages []message.Message
+	require.Eventually(t, func() bool {
+		messages, err = ws.Messages.List(t.Context(), chat.ID)
+		return err == nil && len(messages) > 0
+	}, 10*time.Second, 20*time.Millisecond)
+	require.Len(t, messages, 1, "only what the user did in the open and on their own is kept")
+	require.Equal(t, []message.ShellCommand{{Command: "echo mine; exit 2", Output: "mine", ExitCode: 2}}, messages[0].ShellCommands())
+}
+
+// TestUsersTerminalIsNotLeftRunning covers a terminal the user left open when
+// its session or workspace goes away: that does not wait for the program, nor
+// leave it running, as no other terminal could then open.
+func TestUsersTerminalIsNotLeftRunning(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses sh")
+	}
+	for name, leave := range map[string]func(b *Backend, workspaceID, sessionID, clientID string) error{
+		"session deleted": func(b *Backend, workspaceID, sessionID, _ string) error {
+			return b.DeleteSession(context.Background(), workspaceID, sessionID)
+		},
+		"workspace deleted": func(b *Backend, workspaceID, _, clientID string) error {
+			err := b.DeleteWorkspace(workspaceID, clientID)
+			b.DetachClient(workspaceID, clientID)
+			return err
+		},
+		"server stopped": func(b *Backend, _, _, _ string) error {
+			return b.ShutdownWorkspaces(context.Background())
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b, ws := newProviderWorkspace(t, "http://127.0.0.1:1")
+			phone := attachViewer(t, b, ws)
+			chat, err := b.CreateSession(t.Context(), ws.ID, "chat")
+			require.NoError(t, err)
+			opened, err := b.OpenTerminal(t.Context(), ws.ID, proto.TerminalOpen{SessionID: chat.ID, Command: "sleep 30"})
+			require.NoError(t, err)
+			session, ok := shell.GetInteractiveSessionManager().Get(opened.ID)
+			require.True(t, ok)
+
+			start := time.Now()
+			require.NoError(t, leave(b, ws.ID, chat.ID, phone))
+			require.Less(t, time.Since(start), 10*time.Second)
+			waitDone(t, session)
+			_, running := shell.GetInteractiveSessionManager().Active()
+			require.False(t, running)
+			listed, err := b.ListTerminals(ws.ID)
+			require.Empty(t, listed)
+			if name != "session deleted" {
+				require.ErrorIs(t, err, ErrWorkspaceNotFound)
+				_, err = b.OpenTerminal(t.Context(), ws.ID, proto.TerminalOpen{SessionID: chat.ID})
+				require.ErrorIs(t, err, ErrWorkspaceNotFound)
+			}
 		})
 	}
 }

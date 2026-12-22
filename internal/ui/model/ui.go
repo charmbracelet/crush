@@ -181,10 +181,6 @@ var errTerminalRunning = errors.New("an interactive terminal is already running;
 // on screen. Only one exists at a time.
 type activeTerminalSession struct {
 	session *shell.InteractiveSession
-	// agentStarted marks sessions whose output returns through the
-	// terminal tools rather than being persisted: the ones a tool started
-	// and the ones the agent took over.
-	agentStarted bool
 	// agentDriven reports that the agent holds the keyboard. The panel is
 	// then read-only: user keys and mouse events never reach the command,
 	// so the user cannot interfere with the agent's work.
@@ -1574,7 +1570,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			break
 		}
 		m.chat.ScrollToBottom()
-		cmds = append(cmds, m.attachTerminalPanel(msg.Payload.Session, msg.Payload.Command, true, msg.Payload.AgentDriven, msg.Payload.SessionID))
+		cmds = append(cmds, m.attachTerminalPanel(msg.Payload.Session, msg.Payload.Command, msg.Payload.AgentDriven, msg.Payload.SessionID))
 		note := "The agent opened a terminal for you to act in"
 		if msg.Payload.AgentDriven {
 			note = "The agent is working in a terminal you can watch"
@@ -1593,7 +1589,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.session != nil {
 			chatSessionID = m.session.ID
 		}
-		cmds = append(cmds, m.attachTerminalPanel(msg.Session, msg.UserCommand, false, false, chatSessionID))
+		cmds = append(cmds, m.attachTerminalPanel(msg.Session, msg.UserCommand, false, chatSessionID))
 	case terminalSpawnErrorMsg:
 		err := fmt.Errorf("interactive terminal: %w", msg.Err)
 		if errors.Is(msg.Err, shell.ErrInteractiveActive) {
@@ -7136,13 +7132,11 @@ func (m *UI) terminalPanelSize() (cols, rows int) {
 }
 
 // attachTerminalPanel opens the terminal panel around an already-running
-// session and starts watching it. agentStarted marks sessions the agent
-// opened (their output returns through the terminal tools); agentDriven
-// marks sessions the agent owns: their panel is a read-only view, so the
-// terminal never takes the keyboard and stays out of the focus ring.
-// chatSessionID is the chat session the terminal belongs to, which decides
-// when the panel is hidden and restored.
-func (m *UI) attachTerminalPanel(session *shell.InteractiveSession, command string, agentStarted, agentDriven bool, chatSessionID string) tea.Cmd {
+// session and starts watching it. agentDriven marks sessions the agent owns:
+// their panel is a read-only view, so the terminal never takes the keyboard
+// and stays out of the focus ring. chatSessionID is the chat session the
+// terminal belongs to, which decides when the panel is hidden and restored.
+func (m *UI) attachTerminalPanel(session *shell.InteractiveSession, command string, agentDriven bool, chatSessionID string) tea.Cmd {
 	if session == nil {
 		return nil
 	}
@@ -7153,7 +7147,6 @@ func (m *UI) attachTerminalPanel(session *shell.InteractiveSession, command stri
 
 	m.activeTerminal = &activeTerminalSession{
 		session:       session,
-		agentStarted:  agentStarted,
 		agentDriven:   agentDriven,
 		userCommand:   command,
 		chatSessionID: chatSessionID,
@@ -7223,7 +7216,7 @@ func (m *UI) restoreDetachedTerminal(chatSessionID string) tea.Cmd {
 		return nil
 	}
 
-	cmd := m.attachTerminalPanel(t.session, t.userCommand, t.agentStarted, t.agentDriven, t.chatSessionID)
+	cmd := m.attachTerminalPanel(t.session, t.userCommand, t.agentDriven, t.chatSessionID)
 	if t.fullscreen {
 		m.setTerminalFullscreen(true)
 	}
@@ -7293,7 +7286,7 @@ func (m *UI) showTerminal(session *shell.InteractiveSession) tea.Cmd {
 	}
 
 	detach := m.detachTerminal()
-	return tea.Batch(detach, m.attachTerminalPanel(session, session.Command(), session.Owner() != "", session.AgentDriven(), session.Owner()))
+	return tea.Batch(detach, m.attachTerminalPanel(session, session.Command(), session.AgentDriven(), session.Owner()))
 }
 
 // killTerminal ends a terminal picked in the terminals dialog. A shown one
@@ -7326,7 +7319,6 @@ func (m *UI) updateTerminalControl(req terminal.Request) (tea.Cmd, bool) {
 		cmd = m.applyTerminalControl(req.AgentDriven)
 	case m.detachedTerminal != nil && m.detachedTerminal.session == req.Session:
 		m.detachedTerminal.agentDriven = req.AgentDriven
-		m.detachedTerminal.agentStarted = m.detachedTerminal.agentStarted || req.AgentDriven
 	default:
 		return nil, false
 	}
@@ -7355,9 +7347,6 @@ func (m *UI) applyTerminalControl(agentDriven bool) tea.Cmd {
 		return nil
 	}
 	t.agentDriven = agentDriven
-	// The agent reads what happens next through the terminal tools; a
-	// transcript persisted on exit would land in the middle of its turn.
-	t.agentStarted = t.agentStarted || agentDriven
 	t.view.SetAgentDriven(agentDriven)
 
 	var cmd tea.Cmd
@@ -7440,9 +7429,7 @@ func (m *UI) closeTerminalPanel(result dialog.TerminalResult) tea.Cmd {
 	m.activeTerminal = nil
 
 	var cmds []tea.Cmd
-	// A private terminal never reaches the chat the agent reads.
-	if !active.agentStarted && !active.session.Private() {
-		command := cmp.Or(active.userCommand, "interactive shell")
+	if command, ok := active.session.PersistAs(); ok {
 		cmds = append(cmds, m.persistTerminalResult(command, result))
 	}
 	// The terminal held the keyboard; hand it back to the editor.

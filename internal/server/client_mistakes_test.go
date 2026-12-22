@@ -93,6 +93,9 @@ func TestClientMistakes(t *testing.T) {
 		{"current session without a stream", "POST", "/current-session", "client_id=" + uuid.NewString(), `{"session_id":"s"}`, 409, "client not attached"},
 		{"release without a client", "DELETE", "", "", "", 400, "client_id is required"},
 		{"answer to an unknown host call", "POST", "/host-calls/{cid}", "client_id=" + uuid.NewString(), `{}`, 404, "no such host call"},
+		{"terminal without a session", "POST", "/terminals", "", `{"command":"top"}`, 400, "session id is missing"},
+		{"terminal in an unknown session", "POST", "/terminals", "", `{"session_id":"bogus"}`, 404, "session not found"},
+		{"terminal of an impossible size", "POST", "/terminals", "", `{"session_id":"s","cols":5}`, 400, "5x24 is outside 20x5 to 500x200"},
 		{"output of an unknown host call", "POST", "/host-calls/{cid}/output", "client_id=" + uuid.NewString(), `{}`, 404, "no such host call"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

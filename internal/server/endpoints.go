@@ -455,7 +455,8 @@ func (c *controllerV1) endpoints() []apigen.Endpoint {
 
 		apigen.Get("/v1/workspaces/{id}/terminals").
 			Summary("List hosted terminals").
-			Description("Lists the terminals the server runs for the agent on behalf of the clients "+
+			Description("Lists the terminals the server runs: those the user opened (see POST terminals), "+
+				"and those of the agent, on behalf of the clients "+
 				"that show terminals but cannot run them (terminal_view=1 on the event stream). "+
 				"The server runs a session's terminals when no TUI that views the session, or ran its last "+
 				"terminal, hosts them (terminal_host=1) and no client runs its commands (see PUT "+
@@ -467,6 +468,21 @@ func (c *controllerV1) endpoints() []apigen.Endpoint {
 			Responds([]proto.Terminal{}).
 			Fails(404, 500).
 			Handle(c.handleGetWorkspaceTerminals),
+
+		apigen.Post("/v1/workspaces/{id}/terminals").
+			Summary("Open terminal").
+			Description("Opens a terminal of the user in a session, as !! does in the TUI: with command, or "+
+				"their shell without one. The user has the keyboard. The session's agent can read the terminal "+
+				"and ask for the keyboard, and what it showed is stored in the session once it ends, unless the "+
+				"agent had the keyboard. A private one is hidden from the agent and stores nothing. "+
+				"The size is 80 columns by 24 rows by default, within the limits of a resize. "+
+				"Answers 409 while the server runs another terminal, in any workspace.").
+			Tags("terminal").
+			PathParam("id", "Workspace ID").
+			Accepts(proto.TerminalOpen{}).
+			Responds(proto.Terminal{}).
+			Fails(400, 404, 409, 500).
+			Handle(c.handlePostWorkspaceTerminals),
 
 		apigen.Get("/v1/workspaces/{id}/terminals/{tid}/screen").
 			Summary("Get hosted terminal screen").

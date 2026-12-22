@@ -89,6 +89,31 @@ func (c *controllerV1) handleGetWorkspaceTerminals(w http.ResponseWriter, r *htt
 	jsonEncode(w, terminals)
 }
 
+// handlePostWorkspaceTerminals opens a terminal of the user.
+//
+//	@Summary		Open terminal
+//	@Tags			terminal
+//	@Param			id		path		string				true	"Workspace ID"
+//	@Param			request	body		proto.TerminalOpen	true	"What to open"
+//	@Success		200		{object}	proto.Terminal
+//	@Failure		400		{object}	proto.Error
+//	@Failure		404		{object}	proto.Error
+//	@Failure		409		{object}	proto.Error
+//	@Failure		500		{object}	proto.Error
+//	@Router			/workspaces/{id}/terminals [post]
+func (c *controllerV1) handlePostWorkspaceTerminals(w http.ResponseWriter, r *http.Request) {
+	req, ok := decodeJSON[proto.TerminalOpen](c, w, r)
+	if !ok {
+		return
+	}
+	opened, err := c.backend.OpenTerminal(r.Context(), r.PathValue("id"), req)
+	if err != nil {
+		c.handleError(w, r, err)
+		return
+	}
+	jsonEncode(w, opened)
+}
+
 // handleGetWorkspaceTerminalScreen returns what a hosted terminal shows,
 // after waiting for a change when asked to.
 //

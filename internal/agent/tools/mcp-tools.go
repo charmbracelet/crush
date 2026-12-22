@@ -246,21 +246,26 @@ func (m *Tool) Run(ctx context.Context, params fantasy.ToolCall) (fantasy.ToolRe
 		return fantasy.NewTextErrorResponse(result.Content), nil
 	}
 
-	switch result.Type {
-	case "image", "media":
-		if !GetSupportsImagesFromContext(ctx) {
-			return UnsupportedMediaResponse(GetModelNameFromContext(ctx)), nil
-		}
+	return mcpToolResponse(ctx, result), nil
+}
 
-		var response fantasy.ToolResponse
-		if result.Type == "image" {
-			response = fantasy.NewImageResponse(result.Data, result.MediaType)
-		} else {
-			response = fantasy.NewMediaResponse(result.Data, result.MediaType)
-		}
-		response.Content = result.Content
-		return response, nil
-	default:
-		return fantasy.NewTextResponse(result.Content), nil
+// mcpToolResponse hands a successful result to the model. One that cannot
+// see images still gets the text that came with them.
+func mcpToolResponse(ctx context.Context, result mcp.ToolResult) fantasy.ToolResponse {
+	if result.Type == "text" {
+		return fantasy.NewTextResponse(result.Content)
 	}
+	if !GetSupportsImagesFromContext(ctx) {
+		unsupported := UnsupportedMediaResponse(GetModelNameFromContext(ctx))
+		if result.Content == "" {
+			return unsupported
+		}
+		return fantasy.NewTextResponse(result.Content + "\n\n" + unsupported.Content)
+	}
+	response := fantasy.NewMediaResponse(result.Data, result.MediaType)
+	if result.Type == "image" {
+		response = fantasy.NewImageResponse(result.Data, result.MediaType)
+	}
+	response.Content = result.Content
+	return response
 }

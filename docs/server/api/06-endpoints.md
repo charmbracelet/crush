@@ -157,9 +157,30 @@ key for `my.provider` is `providers.my\.provider.api_key`.
 
 | Method | Path                       | What it does                                          |
 | ------ | -------------------------- | ----------------------------------------------------- |
+| `GET`  | `{id}/files`               | Lists or searches the project's files and folders.    |
 | `GET`  | `{id}/project/needs-init`  | Whether Crush should offer to initialize the project. |
 | `POST` | `{id}/project/init`        | Marks the project as initialized.                     |
 | `GET`  | `{id}/project/init-prompt` | The prompt Crush uses to initialize a project.        |
+
+`files` lets you suggest files to mention, like the TUI does when you type `@`.
+It returns a list of paths:
+
+```json
+["cmd/", "cmd/main.go", "README.md"]
+```
+
+Paths are relative to the project and always use forward slashes. A folder's
+path ends in one. Files that `.gitignore` or `.crushignore` ignores aren't
+listed, and the user's [completion limits](/configuration/options#option-ui)
+apply. Outside a Git repository those are two levels and 100 paths, unless the
+user set others. The paths are the ones on disk: what an editor hasn't saved yet
+isn't there, and neither are the extra folders a client gave a session. Both
+parameters are optional:
+
+- `query` searches the paths the way the TUI does, best match first. Without it,
+  you get all paths, sorted.
+- `limit` is the most paths to return: 100 by default, and never more than
+  10000. Anything but a positive number returns `400`.
 
 ### LSP
 

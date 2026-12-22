@@ -17,6 +17,7 @@ import (
 	"github.com/charmbracelet/crush/internal/commands"
 	"github.com/charmbracelet/crush/internal/compaction"
 	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/fsext"
 	"github.com/charmbracelet/crush/internal/gitutil"
 	"github.com/charmbracelet/crush/internal/history"
 	"github.com/charmbracelet/crush/internal/lsp"
@@ -455,6 +456,19 @@ func (w *AppWorkspace) ShouldOnboard() bool {
 
 func (w *AppWorkspace) WorkingDir() string {
 	return w.store.WorkingDir()
+}
+
+func (w *AppWorkspace) HasLocalFiles() bool { return true }
+
+func (w *AppWorkspace) ListFiles(context.Context) ([]string, error) {
+	return listLocalFiles(w)
+}
+
+// listLocalFiles lists the files of a workspace that has them on this
+// machine.
+func listLocalFiles(w Workspace) ([]string, error) {
+	depth, limit := w.Config().Options.TUI.Completions.Limits()
+	return fsext.ListFiles(w.WorkingDir(), depth, limit)
 }
 
 func (w *AppWorkspace) GitBranch(context.Context) (string, error) {

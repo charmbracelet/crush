@@ -4257,8 +4257,7 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 						m.completionsQuery = ""
 						m.completionsStartIndex = curIdx
 						m.completionsPositionStart = m.completionsPosition()
-						depth, limit := m.com.Config().Options.TUI.Completions.Limits()
-						cmds = append(cmds, m.completions.Open(depth, limit, hostOpenFiles(m.com.Workspace), m.com.Workspace.MCPResources))
+						cmds = append(cmds, m.completions.Open(projectFiles(m.com.Workspace), hostOpenFiles(m.com.Workspace), m.com.Workspace.MCPResources))
 					}
 				}
 
@@ -6095,6 +6094,12 @@ func (m *UI) insertFileCompletion(path string) tea.Cmd {
 		return nil
 	}
 	heightCmd := m.handleTextareaHeightChange(prevHeight)
+
+	if !m.com.Workspace.HasLocalFiles() {
+		// This machine may have another file at that path. The agent reads
+		// the right one.
+		return heightCmd
+	}
 
 	fileCmd := func() tea.Msg {
 		if !m.currentModelSupportsImages() && common.IsImagePath(path) {

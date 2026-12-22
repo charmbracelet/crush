@@ -76,6 +76,12 @@ func (c *Client) Path() string {
 	return c.path
 }
 
+// Remote reports whether the server may run on another machine, as one
+// reached over TCP can.
+func (c *Client) Remote() bool {
+	return c.network != "npipe" && c.network != "unix"
+}
+
 // ClientID returns the per-process client ID minted in [NewClient].
 // The server uses it as a presence/coordination handle.
 func (c *Client) ClientID() string {

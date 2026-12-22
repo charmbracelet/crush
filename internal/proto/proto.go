@@ -57,6 +57,10 @@ type Workspace struct {
 	Skills []SkillState `json:"skills,omitempty"`
 }
 
+// MaxListedFiles is the most paths a request for the project's files gets,
+// whatever limit it sets.
+const MaxListedFiles = 10_000
+
 // Error represents an error response.
 type Error struct {
 	Message string `json:"message"`

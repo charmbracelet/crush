@@ -277,6 +277,12 @@ type Workspace interface {
 	Config() *config.Config
 	ShouldOnboard() bool
 	WorkingDir() string
+	// HasLocalFiles reports whether the project is on this machine, so that
+	// this process can read its files.
+	HasLocalFiles() bool
+	// ListFiles lists the project's files and folders for completions, as
+	// [fsext.ListFiles] does.
+	ListFiles(ctx context.Context) ([]string, error)
 	GitBranch(ctx context.Context) (string, error)
 	Resolver() config.VariableResolver
 

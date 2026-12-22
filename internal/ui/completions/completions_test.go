@@ -117,6 +117,29 @@ func TestHasPathSegmentMatchesFields(t *testing.T) {
 	}
 }
 
+// TestMatchOrdersLikeThePopup checks a search outside the popup finds what
+// the popup would show, in the same order, and still marks folders.
+func TestMatchOrdersLikeThePopup(t *testing.T) {
+	t.Parallel()
+
+	paths := []string{
+		"cmd/", "cmd/user/", "cmd/user/main.go", "docs/", "docs/user.md", "internal/", "internal/cmd.go",
+		"internal/user/", "internal/user/user.go", "main.go",
+	}
+	for _, q := range []string{"user", "cmd", "cmd/", "main", "u", "UsEr", "nothing"} {
+		c := New(lipgloss.NewStyle(), lipgloss.NewStyle(), lipgloss.NewStyle())
+		c.SetItems(loadFiles(slices.Clone(paths), nil), nil)
+		c.Filter(q)
+
+		got := Match(q, paths)
+		require.Len(t, got, len(c.filtered), "query %q", q)
+		for i, item := range c.filtered {
+			require.Equal(t, item.Filter(), strings.TrimSuffix(got[i], "/"), "query %q", q)
+			require.Contains(t, paths, got[i], "query %q", q)
+		}
+	}
+}
+
 // TestFilterOrderUnchanged verifies ranking matches by a precomputed tier
 // gives the same order as ranking them inside the sort comparator.
 func TestFilterOrderUnchanged(t *testing.T) {

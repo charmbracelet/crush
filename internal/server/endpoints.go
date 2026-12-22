@@ -733,6 +733,20 @@ func (c *controllerV1) endpoints() []apigen.Endpoint {
 			Fails(404, 500).
 			Handle(c.handleGetWorkspaceGitBranch),
 
+		apigen.Get("/v1/workspaces/{id}/files").
+			Summary("List or search files").
+			Description("Returns the project's files and folders, as the TUI suggests them "+
+				"after an @. Paths are relative to the project and use forward slashes, and "+
+				"a folder's path ends in one. Ignored files are left out. With a query, the "+
+				"paths that match it come back, best first; without one, all of them in order.").
+			Tags("project").
+			PathParam("id", "Workspace ID").
+			QueryParam("query", "Text to search the paths for; the match is fuzzy and ignores case").
+			QueryParam("limit", "Most paths to return; defaults to 100, at most 10000").
+			Responds([]string{}).
+			Fails(400, 404, 500).
+			Handle(c.handleGetWorkspaceFiles),
+
 		apigen.Get("/v1/workspaces/{id}/skills").
 			Summary("List visible skills").
 			Tags("skills").

@@ -45,15 +45,12 @@ pick:
 crush server --host unix:///tmp/crush-dev.sock
 ```
 
-A server on TCP wants its [token](/server/configuration#tokens) with every
-request, including the event stream:
+If a TCP server was started with a [token](/server/configuration#tokens), send
+it with every request, including the event stream:
 
 ```bash
 curl -H "Authorization: Bearer $CRUSH_SERVER_AUTH_TOKEN" http://127.0.0.1:8080/v1/version
 ```
-
-If you didn't set a token yourself, read it from the `token` file in the
-server's folder (see [Files](/server/configuration#files)).
 
 For the exact body of every request and response, ask the server. `/v1/docs/`
 returns an HTML reference, and `/v1/docs/openapi.json` returns an OpenAPI spec
@@ -89,7 +86,7 @@ These are the status codes you'll see:
 | Status | Meaning                                                                                                                                                                    |
 | ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `400`  | Something is wrong with the request: bad JSON, a missing or malformed `client_id`, or an agent that isn't set up yet.                                                      |
-| `401`  | The server is on TCP and the token is missing or wrong.                                                                                                                    |
+| `401`  | The server was started with a token, and yours is missing or wrong.                                                                                                        |
 | `404`  | No such workspace. If it's one you opened, it has closed since then, or the server was replaced. Open it again instead of retrying. An unknown LSP name also gets a `404`. |
 | `409`  | The request clashes with the current state: the agent is busy, the workspace is closing, you haven't opened your event stream yet, or your client ID was retired.          |
 | `413`  | The body is too big. Bodies are capped at 64 MiB, prompts (`POST /v1/workspaces/{id}/agent`) at 1 GiB, and the theme endpoint at 64 KiB.                                   |

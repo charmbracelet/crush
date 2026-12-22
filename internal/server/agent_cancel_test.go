@@ -75,6 +75,8 @@ func (s *runCoordinator) BeginAccepted(sessionID string) *agent.AcceptedRun {
 	return nil
 }
 
+func (s *runCoordinator) CancelClient(string, string) {}
+
 func (s *runCoordinator) Cancel(string) {}
 
 func (s *runCoordinator) CancelAll() {}
@@ -266,6 +268,10 @@ func TestPostAgent_DetachesRequestContext(t *testing.T) {
 	}, 2*time.Second, 10*time.Millisecond)
 }
 
+func (*runCoordinator) SetInteractive() {}
+
 func (*runCoordinator) ListSettledMessages(context.Context, string) ([]message.Message, error) {
 	return nil, nil
 }
+
+func (*runCoordinator) StopSession(context.Context, string) error { return nil }

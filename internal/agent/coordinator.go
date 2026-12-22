@@ -69,7 +69,7 @@ import (
 var (
 	errCoderAgentNotConfigured    = errors.New("coder agent not configured")
 	errPlanAgentNotConfigured     = errors.New("plan agent not configured")
-	errMainAgentNotFound          = errors.New("main agent not found")
+	ErrMainAgentNotFound          = errors.New("main agent not found")
 	errModelProviderNotConfigured = errors.New("model provider not configured")
 	errModelNotSelected           = errors.New("model not selected")
 	errModelNotFound              = errors.New("model not found in provider config")
@@ -127,6 +127,11 @@ type Coordinator interface {
 	SetMainAgent(agentName string) error
 	// MainAgent names the current main agent, as last set by SetMainAgent.
 	MainAgent() string
+	// SetInteractive gives the agents of a coordinator built headlessly the
+	// interactive-only tools they lack. A headless run in flight keeps the
+	// tools it has, so while one is, this waits for a prompt that finds the
+	// agent idle.
+	SetInteractive()
 	Run(ctx context.Context, sessionID, prompt string, attachments ...message.Attachment) (*fantasy.AgentResult, error)
 	// RunAccepted runs a call that was already accepted via
 	// BeginAccepted on the fire-and-forget dispatch path. The handle is
@@ -138,7 +143,14 @@ type Coordinator interface {
 	RunAccepted(ctx context.Context, accept *AcceptedRun, sessionID, prompt string, attachments ...message.Attachment) (*fantasy.AgentResult, error)
 	BeginAccepted(sessionID string) *AcceptedRun
 	Cancel(sessionID string)
+	// CancelClient cancels only what one client, named with WithClientID,
+	// started in the session.
+	CancelClient(sessionID, clientID string)
 	CancelAll()
+	// StopSession cancels everything working on a session that is about to
+	// be deleted, detached subagents included, and waits for it to stop. It
+	// fails with ctx's error if that takes too long.
+	StopSession(ctx context.Context, sessionID string) error
 	IsSessionBusy(sessionID string) bool
 	IsBusy() bool
 	// ListSettledMessages reads a session's transcript, first settling any
@@ -181,7 +193,9 @@ type coordinator struct {
 	runComplete  pubsub.Publisher[notify.RunComplete]
 	planComplete pubsub.Publisher[notify.RunComplete]
 	toolProgress pubsub.Publisher[tools.ToolProgress]
+	queueChanged pubsub.Publisher[notify.QueueChanged]
 	interactive  bool
+	askQuestions bool
 	shellOwner   any
 	shellEnv     []string
 	roots        *session.Roots
@@ -195,6 +209,11 @@ type coordinator struct {
 	mainAgentName string
 	agents        map[string]SessionAgent
 	hookRunner    *hooks.Runner
+
+	// upgradeWanted records a SetInteractive on a headless coordinator, and
+	// upgraded that it took effect.
+	upgradeWanted atomic.Bool
+	upgraded      atomic.Bool
 
 	// awsRefresh shares one AWS SSO login among requests that need it.
 	awsRefresh singleflight.Group
@@ -289,9 +308,14 @@ type CoordinatorOptions struct {
 	Notify       pubsub.Publisher[notify.Notification]
 	RunComplete  pubsub.Publisher[notify.RunComplete]
 	ToolProgress pubsub.Publisher[tools.ToolProgress]
+	QueueChanged pubsub.Publisher[notify.QueueChanged]
 	Skills       *skills.Manager
 	HookRunner   *hooks.Runner
 	Interactive  bool
+	// AskQuestions offers the question tool to a non-interactive agent, for
+	// a front end that can ask the user but hosts none of the other
+	// interactive tools.
+	AskQuestions bool
 	// ShellOwner tags the background shells the bash tool starts, so the
 	// owner can stop its own shells without touching anyone else's.
 	ShellOwner any
@@ -331,10 +355,12 @@ func NewCoordinator(ctx context.Context, opts CoordinatorOptions) (Coordinator, 
 		notify:          opts.Notify,
 		runComplete:     opts.RunComplete,
 		toolProgress:    opts.ToolProgress,
+		queueChanged:    opts.QueueChanged,
 		agents:          make(map[string]SessionAgent),
 		skillsMgr:       skillsMgr,
 		skillTracker:    skillTracker,
 		interactive:     opts.Interactive,
+		askQuestions:    opts.AskQuestions,
 		hookRunner:      opts.HookRunner,
 		shellOwner:      opts.ShellOwner,
 		shellEnv:        opts.ShellEnv,
@@ -362,10 +388,7 @@ func NewCoordinator(ctx context.Context, opts CoordinatorOptions) (Coordinator, 
 	}
 	c.promptTexts = promptTexts
 
-	coderPrompt, err := c.newPrompt("coder", append(
-		c.skillOverrideOptions(),
-		prompt.WithToolNames(c.effectiveToolNames(agentCfg, false)),
-	)...)
+	coderPrompt, err := c.mainPrompt(agentCfg)
 	if err != nil {
 		return nil, err
 	}
@@ -381,10 +404,7 @@ func NewCoordinator(ctx context.Context, opts CoordinatorOptions) (Coordinator, 
 		return nil, errPlanAgentNotConfigured
 	}
 
-	planSystemPrompt, err := c.newPrompt("plan", append(
-		c.skillOverrideOptions(),
-		prompt.WithToolNames(c.effectiveToolNames(planCfg, false)),
-	)...)
+	planSystemPrompt, err := c.mainPrompt(planCfg)
 	if err != nil {
 		return nil, err
 	}
@@ -431,7 +451,7 @@ func (c *coordinator) SetMainAgent(agentName string) error {
 	defer c.agentMu.Unlock()
 	agent, ok := c.agents[agentName]
 	if !ok {
-		return fmt.Errorf("%w: %s", errMainAgentNotFound, agentName)
+		return fmt.Errorf("%w: %s", ErrMainAgentNotFound, agentName)
 	}
 	c.mainAgent = agent
 	c.mainAgentName = agentName
@@ -442,6 +462,41 @@ func (c *coordinator) SetMainAgent(agentName string) error {
 func (c *coordinator) MainAgent() string {
 	_, name := c.activeAgent()
 	return name
+}
+
+// SetInteractive implements Coordinator.
+func (c *coordinator) SetInteractive() {
+	c.upgradeWanted.Store(true)
+	c.upgradeIfIdle()
+}
+
+// isInteractive reports whether a user is there for the agents to ask, and to
+// report to in a later turn.
+func (c *coordinator) isInteractive() bool {
+	return c.interactive || c.upgraded.Load()
+}
+
+// upgradeIfIdle carries out a SetInteractive unless a run is in flight. A run
+// reads its tools anew at every step, so it would be handed some that nobody
+// is there to answer.
+func (c *coordinator) upgradeIfIdle() {
+	if !c.upgradeWanted.Load() || c.isInteractive() || c.IsBusy() {
+		return
+	}
+	// Every run rebuilds its tools, but not the system prompt that names
+	// them. A run that finds the new tools waits here for the new prompt.
+	c.skillKeysMu.Lock()
+	defer c.skillKeysMu.Unlock()
+	c.upgraded.Store(true)
+	for name := range c.prompts {
+		p, err := c.mainPrompt(c.cfg.Config().Agents[name])
+		if err != nil {
+			slog.Error("Failed to rebuild system prompt for interactive use", "agent", name, "error", err)
+			continue
+		}
+		c.prompts[name] = p
+		delete(c.skillKeys, name)
+	}
 }
 
 // Run implements Coordinator.
@@ -486,7 +541,7 @@ func (c *coordinator) run(ctx context.Context, accept *AcceptedRun, report *mess
 	// mid-handshake cannot stall a headless run for minutes. Past the
 	// budget the turn proceeds without the stragglers; their tools simply
 	// stay absent from this run.
-	if !c.interactive {
+	if !c.isInteractive() {
 		if err := c.mcp.WaitForInitBudget(ctx, mcp.InitWaitBudget); err != nil {
 			return nil, fmt.Errorf("failed to wait for MCP initialization: %w", err)
 		}
@@ -561,6 +616,7 @@ func (c *coordinator) run(ctx context.Context, accept *AcceptedRun, report *mess
 		return agent.Run(ctx, SessionAgentCall{
 			SessionID:         sessionID,
 			RunID:             runID,
+			ClientID:          clientIDFromContext(ctx),
 			Channel:           channel,
 			Prompt:            prompt,
 			HostContext:       c.hostContext.Get(),
@@ -580,6 +636,7 @@ func (c *coordinator) run(ctx context.Context, accept *AcceptedRun, report *mess
 			OnAuthRefresh:     c.makeAuthRefreshCallback(providerCfg),
 		})
 	}
+	accept.awaitTurn(ctx)
 	beforeLoaded := c.skillTracker.LoadedNames()
 	result, originalErr := run()
 	logTurnSkillUsage(sessionID, prompt, c.skillsMgr.ActiveSkills(), c.skillTracker, beforeLoaded)
@@ -1036,6 +1093,15 @@ func (c *coordinator) skillOverrideOptions() []prompt.Option {
 	}
 }
 
+// mainPrompt returns a main agent's system prompt template, which names the
+// tools the agent has.
+func (c *coordinator) mainPrompt(agentCfg config.Agent) (*prompt.Prompt, error) {
+	return c.newPrompt(agentCfg.ID, append(
+		c.skillOverrideOptions(),
+		prompt.WithToolNames(c.effectiveToolNames(agentCfg, false)),
+	)...)
+}
+
 // skillToggleKey fingerprints everything that decides which skills the
 // system prompt lists: the config's disabled list and the repository
 // overrides.
@@ -1054,14 +1120,14 @@ func (c *coordinator) skillToggleKey(ctx context.Context) string {
 // next turn. Otherwise the prompt is left alone, keeping the provider's
 // prompt cache warm.
 func (c *coordinator) refreshSkillPrompt(ctx context.Context, agent SessionAgent, name string) error {
-	p, ok := c.prompts[name]
-	if !ok {
-		return nil
-	}
 	key := c.skillToggleKey(ctx)
 
 	c.skillKeysMu.Lock()
 	defer c.skillKeysMu.Unlock()
+	p, ok := c.prompts[name]
+	if !ok {
+		return nil
+	}
 	if c.skillKeys[name] == key {
 		return nil
 	}
@@ -1105,6 +1171,11 @@ func (c *coordinator) buildAgentWithModels(ctx context.Context, ready *errgroup.
 		_, err := c.slotModel(config.SelectedModelTypeLarge, isSubAgent)
 		return nil, cmp.Or(err, errModelNotFound)
 	}
+	// Clients can only list the prompts waiting for a main agent.
+	queueChanged := c.queueChanged
+	if isSubAgent {
+		queueChanged = nil
+	}
 
 	result := NewSessionAgent(SessionAgentOptions{
 		Models:                 models,
@@ -1121,6 +1192,7 @@ func (c *coordinator) buildAgentWithModels(ctx context.Context, ready *errgroup.
 		Tools:                  nil,
 		Notify:                 c.notify,
 		RunComplete:            c.completionPublisher(agent.ID),
+		QueueChanged:           queueChanged,
 		Hooks:                  c.hookRunner,
 		ShellEnv:               c.shellEnv,
 		titles:                 &c.titles,
@@ -1179,12 +1251,14 @@ func (c *coordinator) effectiveToolNames(agentCfg config.Agent, isSubAgent bool)
 			tools.SymbolsToolName, tools.DefinitionToolName, tools.CallHierarchyToolName,
 			tools.RenameToolName, tools.ReplaceSymbolToolName:
 			return !c.lspEnabled()
-		case tools.QuestionToolName, tools.TerminalToolName:
-			return isSubAgent || !c.interactive
+		case tools.QuestionToolName:
+			return isSubAgent || !c.isInteractive() && !c.askQuestions
+		case tools.TerminalToolName:
+			return isSubAgent || !c.isInteractive()
 		case AgentToolName:
-			return isSubAgent || c.interactive
+			return isSubAgent || c.isInteractive()
 		case AgentDispatchToolName, AgentSendToolName, AgentStatusToolName, AgentStopToolName:
-			return isSubAgent || !c.interactive
+			return isSubAgent || !c.isInteractive()
 		}
 		return false
 	})
@@ -1248,12 +1322,12 @@ func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubA
 		crushInfoSources.ModelCatalog = func() string { return dispatchModelCatalog(c.cfg.Config()) }
 	}
 	jobs := tools.NewBackgroundJobs(c.shellOwner, c.sessions, c.roots)
-	if c.interactive && !isSubAgent {
+	if c.isInteractive() && !isSubAgent {
 		jobs = jobs.WithReports(c.reportJob)
 	}
 	allTools = append(
 		allTools,
-		tools.NewBashTool(c.permissions, c.cfg.WorkingDir(), c.cfg.Config().Options.DataDirectory, c.cfg.Config().Options.Attribution, model.ModelCfg.Model, c.cfg.Config().Options.GetMaxBackgroundJobs(), c.cfg.Config().Options.GetCoreutils(), c.cfg.Config().Permissions, jobs, c.toolProgress, c.cfg.Env,
+		tools.NewBashTool(c.permissions, c.cfg.WorkingDir(), c.cfg.Config().Options.DataDirectory, c.cfg.Config().Options.Attribution, model.ModelCfg.Model, c.cfg.Config().Options.GetMaxBackgroundJobs(), c.cfg.Config().Options.GetCoreutils(), c.cfg.Config().Permissions, jobs, c.toolProgress, c.cfg.Env, func() []string { return c.cfg.EnvOn(nil) },
 			slices.Contains(allowed, tools.TerminalToolName) && !slices.Contains(omitted, tools.TerminalToolName)),
 		tools.NewCrushInfoTool(c.cfg, crushInfoSources),
 		tools.NewJobOutputTool(c.cfg.Config().Options.DataDirectory, jobs, c.toolProgress),
@@ -1887,6 +1961,7 @@ func isExactoSupported(modelID string) bool {
 // so a cancel arriving before the run registers in activeRequests is not
 // lost.
 func (c *coordinator) BeginAccepted(sessionID string) *AcceptedRun {
+	c.upgradeIfIdle()
 	return c.currentAgent().BeginAccepted(sessionID)
 }
 
@@ -1901,6 +1976,32 @@ func (c *coordinator) Cancel(sessionID string) {
 		}
 	}
 	c.currentAgent().Cancel(sessionID)
+}
+
+func (c *coordinator) CancelClient(sessionID, clientID string) {
+	c.currentAgent().CancelClient(sessionID, clientID)
+}
+
+// StopSession implements Coordinator. It keeps cancelling while it waits, so
+// a prompt that arrives meanwhile does not hold it up.
+func (c *coordinator) StopSession(ctx context.Context, sessionID string) error {
+	for {
+		c.Cancel(sessionID)
+		busy := c.IsSessionBusy(sessionID)
+		for _, entry := range c.dispatched.Seq2() {
+			if entry.ParentSessionID == sessionID && entry.stop(stopForDelete) {
+				busy = true
+			}
+		}
+		if !busy {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
 }
 
 // CancelAll stops everything, detached subagents included. It is the
@@ -1974,7 +2075,7 @@ func (c *coordinator) UpdateModels(ctx context.Context) error {
 func (c *coordinator) updateAgentModels(ctx context.Context, agent SessionAgent, name string, model Model) error {
 	agentCfg, ok := c.cfg.Config().Agents[name]
 	if !ok {
-		return fmt.Errorf("%w: %s", errMainAgentNotFound, name)
+		return fmt.Errorf("%s agent not configured", name)
 	}
 
 	tools, err := c.buildTools(ctx, agentCfg, false, model)

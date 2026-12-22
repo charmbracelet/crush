@@ -2,7 +2,7 @@
 title: Sending a prompt
 summary: Create sessions, submit runs, and answer interactive agent requests over HTTP.
 description: Send prompts with run IDs and attachments, follow asynchronous events, cancel work, inspect agent state, and resolve permission, question, GPG, and SSH prompts.
-tags: Sending a prompt, Answering prompts, Permissions, Questions, Passwords and passphrases
+tags: Sending a prompt, Waiting prompts, Answering prompts, Permissions, Questions, Passwords and passphrases
 ---
 
 If you don't have a session to add to, create one:
@@ -11,6 +11,9 @@ If you don't have a session to add to, create one:
 curl --unix-socket "$sock" "http://crush/v1/workspaces/$ws/sessions" \
   -d '{"title": "Fix the flaky test"}'
 ```
+
+Crush keeps a title you set. Leave `title` out, and Crush names the session
+after your first prompt.
 
 The response is the new session. Put its `id` in `$sid` and send the prompt:
 
@@ -40,6 +43,24 @@ Set `run_id` to something unique, and match `run_complete` events against it. If
 the session is busy when you send your prompt, the prompt waits in line, and the
 first `run_complete` you see may belong to the turn ahead of yours.
 
+When a request to the provider fails with an error worth another try, like a
+rate limit or a server error, Crush waits a few seconds and sends it again. You
+get an `agent_event` before each wait, so you can tell the user why nothing is
+happening. Its payload looks like this, plus an empty `message`:
+
+```json
+{
+  "type": "retrying",
+  "session_id": "bdc714a6-84b5-4c51-af63-4bf598e526ac",
+  "session_title": "Fix the flaky test",
+  "run_id": "run-1",
+  "progress": "Internal Server Error. Retrying in 10s."
+}
+```
+
+No event marks the end of the wait. It's over once the reply has text or the
+turn ends.
+
 To attach files, add an `attachments` list. Each attachment has `file_path`,
 `file_name`, `mime_type`, and `content`, with the content base64-encoded.
 
@@ -57,6 +78,28 @@ The agent can't do anything until a provider is configured.
 `model` is the model it uses. If you configure a provider through the API while
 the workspace is open, call `POST /v1/workspaces/{id}/agent/init` to set the
 agent up.
+
+## Waiting prompts
+
+A session works on one prompt at a time, so a prompt you send while it's busy
+waits in line. Whenever that line changes, clients looking at the session get a
+`prompt_queue_changed` event with the prompts that are waiting now, so you don't
+have to poll for them. Its payload looks like this:
+
+```json
+{
+  "session_id": "bdc714a6-84b5-4c51-af63-4bf598e526ac",
+  "count": 2,
+  "prompts": ["Now fix the other test"]
+}
+```
+
+`prompts` is the same list `GET {id}/agent/sessions/{sid}/prompts/list` returns,
+in the order the prompts will run. `count` can be higher, because it includes
+prompts Crush queues for itself, like the one that picks a turn up again after a
+compaction. Once nothing is waiting, `prompts` is empty and `count` is `0`.
+
+You only hear about changes, so fetch the list once when you open a session.
 
 ## Answering prompts
 

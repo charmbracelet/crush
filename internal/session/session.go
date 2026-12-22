@@ -188,7 +188,7 @@ func (s *service) Delete(ctx context.Context, id string) error {
 
 	dbSession, err := qtx.GetSessionByID(ctx, id)
 	if err != nil {
-		return err
+		return notFound(err)
 	}
 
 	// Sub-agent sessions point at their parent without a foreign key, so
@@ -315,7 +315,6 @@ func (s *service) Save(ctx context.Context, session Session) (Session, error) {
 
 	dbSession, err := s.q.UpdateSession(ctx, db.UpdateSessionParams{
 		ID:               session.ID,
-		Title:            session.Title,
 		PromptTokens:     session.PromptTokens,
 		CompletionTokens: session.CompletionTokens,
 		SummaryMessageID: sql.NullString{

@@ -158,7 +158,9 @@ func (c *recordingCoordinator) RunAccepted(ctx context.Context, _ *agent.Accepte
 	return nil, nil
 }
 
-func (c *recordingCoordinator) BeginAccepted(string) *agent.AcceptedRun         { return nil }
+func (c *recordingCoordinator) BeginAccepted(string) *agent.AcceptedRun { return nil }
+func (c *recordingCoordinator) CancelClient(string, string)             {}
+
 func (c *recordingCoordinator) Cancel(string)                                   {}
 func (c *recordingCoordinator) CancelAll()                                      {}
 func (c *recordingCoordinator) IsBusy() bool                                    { return false }
@@ -315,6 +317,10 @@ func TestInjectChannelMessage_PrefersViewedSession(t *testing.T) {
 	ws.runWG.Wait()
 }
 
+func (*recordingCoordinator) SetInteractive() {}
+
 func (*recordingCoordinator) ListSettledMessages(context.Context, string) ([]message.Message, error) {
 	return nil, nil
 }
+
+func (*recordingCoordinator) StopSession(context.Context, string) error { return nil }

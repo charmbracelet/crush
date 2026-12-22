@@ -38,7 +38,9 @@ const (
 	PayloadTypeSSHNotification        PayloadType = "ssh_prompt_notification"
 	PayloadTypePermissionModeChanged  PayloadType = "permission_mode_changed"
 	PayloadTypeToolProgress           PayloadType = "tool_progress"
+	PayloadTypePromptQueueChanged     PayloadType = "prompt_queue_changed"
 	PayloadTypeTerminalCall           PayloadType = "terminal_call"
+	PayloadTypeHostCall               PayloadType = "host_call"
 	// PayloadTypeTerminal announces a terminal the server runs for the
 	// clients that only show terminals: opened, changed, or gone.
 	PayloadTypeTerminal PayloadType = "terminal"

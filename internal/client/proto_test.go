@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -124,6 +126,34 @@ func TestSubscribeEventsAbortedStreamClosesEvents(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		require.Fail(t, "the events channel stayed open after the stream died")
 	}
+}
+
+// TestSubscribeEventsSkipsHeartbeats covers the comment lines the server
+// sends every few seconds: they are neither events nor worth a warning.
+func TestSubscribeEventsSkipsHeartbeats(t *testing.T) {
+	var logs strings.Builder
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	payload := marshalSSEPayload(t)
+	srv := clienttest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = fmt.Fprintf(w, ": ping\n\ndata: %s\n\n: ping\n\n", payload)
+	}))
+	defer srv.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	events, err := captureClient(t, srv).SubscribeEvents(ctx, "ws1")
+	require.NoError(t, err)
+
+	received := 0
+	for range events {
+		received++
+	}
+	require.Equal(t, 1, received)
+	require.Empty(t, logs.String())
 }
 
 func TestSendMessageAcceptsStatusAccepted(t *testing.T) {
@@ -286,4 +316,24 @@ func TestSendHiddenContinuation(t *testing.T) {
 	msg := <-requests
 	require.True(t, msg.HiddenUserMessage)
 	require.Equal(t, "Implement the plan.", msg.Prompt)
+}
+
+func TestSubscribeEventsDecodesPromptQueue(t *testing.T) {
+	t.Parallel()
+
+	srv := clienttest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = fmt.Fprint(w, `data: {"type":"prompt_queue_changed","payload":{"type":"updated",`+
+			`"payload":{"session_id":"s1","count":2,"prompts":["first"]}}}`+"\n\n")
+	}))
+	defer srv.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	events, err := captureClient(t, srv).SubscribeEvents(ctx, "ws1")
+	require.NoError(t, err)
+	require.Equal(t, pubsub.Event[proto.PromptQueue]{
+		Type:    pubsub.UpdatedEvent,
+		Payload: proto.PromptQueue{SessionID: "s1", Count: 2, Prompts: []string{"first"}},
+	}, <-events)
 }

@@ -3,6 +3,7 @@ package backend
 import (
 	"context"
 
+	"github.com/charmbracelet/crush/internal/agent/tools"
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/redact"
 	"github.com/charmbracelet/crush/internal/shell"
@@ -149,7 +150,8 @@ func (ws *Workspace) hasPromptClient() bool {
 // When no TUI can, the server runs the calls itself ([terminal.Here]) for
 // the clients that show terminals but cannot run them. It keeps doing so
 // for a session whose terminal it still runs, or while such a client is
-// attached.
+// attached. A session whose commands run in an editor's terminals stays in
+// that editor: the agent is refused, and turns to bash, which runs there.
 func (ws *Workspace) terminalClient(sessionID, preferred string) (string, error) {
 	if preferred == terminal.Here && ws.runsTerminalsOf(sessionID) {
 		return terminal.Here, nil
@@ -168,10 +170,17 @@ func (ws *Workspace) terminalClient(sessionID, preferred string) (string, error)
 	if picked != "" {
 		return picked, nil
 	}
-	if ws.hasTerminalViewerLocked() {
+	if ws.hasTerminalViewerLocked() && !runsInEditor(sessionID) {
 		return terminal.Here, nil
 	}
 	return "", terminal.ErrUnavailable
+}
+
+// runsInEditor reports whether an editor runs the session's commands in its
+// own terminals.
+func runsInEditor(sessionID string) bool {
+	host := tools.HostOf(sessionID)
+	return host != nil && host.Can(tools.HostRun)
 }
 
 // runsTerminals reports whether a client runs the agent's terminals on its

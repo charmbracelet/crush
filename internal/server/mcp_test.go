@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -34,6 +35,7 @@ func TestMCPEndpoints_UnknownWorkspace(t *testing.T) {
 		handler http.HandlerFunc
 	}{
 		{http.MethodGet, "mcp/states", "", c.handleGetWorkspaceMCPStates},
+		{http.MethodGet, "mcp/resources", "", c.handleGetWorkspaceMCPResources},
 		{http.MethodGet, "mcp/auth-url?name=srv", "", c.handleGetWorkspaceMCPAuthURL},
 		{http.MethodPost, "mcp/refresh-prompts", `{"name":"srv"}`, c.handlePostWorkspaceMCPRefreshPrompts},
 		{http.MethodPost, "mcp/refresh-resources", `{"name":"srv"}`, c.handlePostWorkspaceMCPRefreshResources},
@@ -137,4 +139,84 @@ func TestMCPRefreshEndpoints_ReportFailures(t *testing.T) {
 	info, ok := mgr.GetState(name)
 	require.True(t, ok)
 	require.Equal(t, mcp.StateError, info.State)
+}
+
+// TestMCPResourcesEndpoint checks the resources of a connected server are
+// listed under its name, without anyone refreshing them first, that a server
+// without resources is left out, and that one a client added for a session is
+// not listed for the others.
+func TestMCPResourcesEndpoint(t *testing.T) {
+	t.Parallel()
+
+	store := config.NewTestStore(&config.Config{Options: &config.Options{}})
+	mgr := mcp.NewManager(store)
+	t.Cleanup(func() { _ = mgr.Close(context.Background()) })
+	start := func(name string, sessions []string, resources ...*mcpsdk.Resource) {
+		srv := mcpsdk.NewServer(&mcpsdk.Implementation{Name: name}, nil)
+		for _, res := range resources {
+			srv.AddResource(res, func(context.Context, *mcpsdk.ReadResourceRequest) (*mcpsdk.ReadResourceResult, error) {
+				return &mcpsdk.ReadResourceResult{}, nil
+			})
+		}
+		httpSrv := httptest.NewServer(mcpsdk.NewStreamableHTTPHandler(func(*http.Request) *mcpsdk.Server {
+			return srv
+		}, nil))
+		t.Cleanup(func() { httpSrv.CloseClientConnections(); httpSrv.Close() })
+		m := config.MCPConfig{Type: config.MCPHttp, URL: httpSrv.URL}
+		for _, sid := range sessions {
+			store.AddSessionMCP(name, sid, m)
+		}
+		if len(sessions) == 0 {
+			cfg := store.Config()
+			if cfg.MCP == nil {
+				cfg.MCP = config.MCPs{}
+			}
+			cfg.MCP[name] = m
+		}
+		require.NoError(t, mgr.InitializeSingle(t.Context(), name))
+	}
+	start("docs", nil,
+		&mcpsdk.Resource{
+			URI:         "file:///notes.md",
+			Name:        "notes",
+			Title:       "Project notes",
+			Description: "What we decided and why",
+			MIMEType:    "text/markdown",
+		},
+		&mcpsdk.Resource{URI: "file:///plain", Name: "plain"},
+	)
+	start("empty", nil)
+	start("editor", []string{"thread"}, &mcpsdk.Resource{URI: "file:///draft", Name: "draft"})
+
+	h := newE2EHarness(t)
+	h.app.MCPManager = mgr
+	h.workspace.Cfg = store
+
+	const docs = `"docs": [
+		{
+			"uri": "file:///notes.md",
+			"name": "notes",
+			"title": "Project notes",
+			"description": "What we decided and why",
+			"mime_type": "text/markdown"
+		},
+		{"uri": "file:///plain", "name": "plain"}
+	]`
+	const editor = `"editor": [{"uri": "file:///draft", "name": "draft"}]`
+	for params, want := range map[string]string{
+		"":                   "{" + docs + "," + editor + "}",
+		"?session_id=thread": "{" + docs + "," + editor + "}",
+		"?session_id=other":  "{" + docs + "}",
+	} {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodGet,
+			h.httpSrv.URL+"/v1/workspaces/"+h.workspace.ID+"/mcp/resources"+params, nil)
+		require.NoError(t, err)
+		resp, err := h.httpSrv.Client().Do(req)
+		require.NoError(t, err)
+		body, err := io.ReadAll(resp.Body)
+		require.NoError(t, err)
+		require.NoError(t, resp.Body.Close())
+		require.Equal(t, http.StatusOK, resp.StatusCode, string(body))
+		require.JSONEq(t, want, string(body), "params %q", params)
+	}
 }

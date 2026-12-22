@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/oauth"
@@ -249,6 +250,24 @@ func (c *Client) ReadSkill(ctx context.Context, id, skillID string) (*proto.Read
 	return &result, nil
 }
 
+// ListCustomCommands retrieves the custom commands of a workspace. A server
+// predating the route yields [ErrUnsupported].
+func (c *Client) ListCustomCommands(ctx context.Context, id string) ([]proto.CustomCommand, error) {
+	rsp, err := c.get(ctx, fmt.Sprintf("/workspaces/%s/commands", id), nil, nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list custom commands: %w", err)
+	}
+	defer rsp.Body.Close()
+	if err := checkRouteStatus(rsp); err != nil {
+		return nil, fmt.Errorf("failed to list custom commands: %w", err)
+	}
+	var commands []proto.CustomCommand
+	if err := json.NewDecoder(rsp.Body).Decode(&commands); err != nil {
+		return nil, fmt.Errorf("failed to decode custom commands: %w", err)
+	}
+	return commands, nil
+}
+
 // MCPResourceContents holds the contents of an MCP resource.
 type MCPResourceContents struct {
 	URI      string `json:"uri"`
@@ -404,6 +423,25 @@ func (c *Client) ReadMCPResource(ctx context.Context, id, name, uri string) ([]M
 	return contents, nil
 }
 
+// ListMCPResources returns the resources of the workspace's MCP servers by
+// server name. With a session, the servers clients added only for other
+// sessions are left out.
+func (c *Client) ListMCPResources(ctx context.Context, id, sessionID string) (map[string][]proto.MCPResource, error) {
+	rsp, err := c.get(ctx, fmt.Sprintf("/workspaces/%s/mcp/resources", id), url.Values{"session_id": {sessionID}}, nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list MCP resources: %w", err)
+	}
+	defer rsp.Body.Close()
+	if rsp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("failed to list MCP resources: status code %d", rsp.StatusCode)
+	}
+	var resources map[string][]proto.MCPResource
+	if err := json.NewDecoder(rsp.Body).Decode(&resources); err != nil {
+		return nil, fmt.Errorf("failed to decode MCP resources: %w", err)
+	}
+	return resources, nil
+}
+
 func (c *Client) ListMCPPrompts(ctx context.Context, id string) ([]proto.MCPPrompt, error) {
 	rsp, err := c.get(ctx, fmt.Sprintf("/workspaces/%s/mcp/prompts", id), nil, nil)
 	if err != nil {
@@ -418,6 +456,56 @@ func (c *Client) ListMCPPrompts(ctx context.Context, id string) ([]proto.MCPProm
 		return nil, fmt.Errorf("failed to decode MCP prompts: %w", err)
 	}
 	return prompts, nil
+}
+
+// ListSessionMCPPrompts is [Client.ListMCPPrompts] for one session: the
+// prompts of MCP servers clients added only for other sessions are left
+// out.
+func (c *Client) ListSessionMCPPrompts(ctx context.Context, id, sessionID string) ([]proto.MCPPrompt, error) {
+	rsp, err := c.get(ctx, fmt.Sprintf("/workspaces/%s/mcp/prompts", id), url.Values{"session_id": {sessionID}}, nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list MCP prompts: %w", err)
+	}
+	defer rsp.Body.Close()
+	if err := checkStatus(rsp); err != nil {
+		return nil, fmt.Errorf("failed to list MCP prompts: %w", err)
+	}
+	var prompts []proto.MCPPrompt
+	if err := json.NewDecoder(rsp.Body).Decode(&prompts); err != nil {
+		return nil, fmt.Errorf("failed to decode MCP prompts: %w", err)
+	}
+	return prompts, nil
+}
+
+// SetSessionMCP sets the MCP servers this client added for one session,
+// keyed by the names it gave them, in place of the ones it set before.
+// No servers release the session's.
+func (c *Client) SetSessionMCP(ctx context.Context, id, sessionID string, servers map[string]config.MCPConfig) error {
+	rsp, err := c.put(ctx, fmt.Sprintf("/workspaces/%s/sessions/%s/mcp", id, sessionID), url.Values{"client_id": {c.clientID}},
+		jsonBody(proto.SessionMCPRequest{Servers: servers}), http.Header{"Content-Type": []string{"application/json"}})
+	if err != nil {
+		return fmt.Errorf("failed to set the session's MCP servers: %w", err)
+	}
+	defer rsp.Body.Close()
+	if err := checkRouteStatus(rsp); err != nil {
+		return fmt.Errorf("failed to set the session's MCP servers: %w", err)
+	}
+	return nil
+}
+
+// SetSessionContext sets what this client set for one session, in place of
+// what it set before. The zero request clears it.
+func (c *Client) SetSessionContext(ctx context.Context, id, sessionID string, req proto.SessionContextRequest) error {
+	rsp, err := c.put(ctx, fmt.Sprintf("/workspaces/%s/sessions/%s/context", id, sessionID), url.Values{"client_id": {c.clientID}},
+		jsonBody(req), http.Header{"Content-Type": []string{"application/json"}})
+	if err != nil {
+		return fmt.Errorf("failed to set the session's context: %w", err)
+	}
+	defer rsp.Body.Close()
+	if err := checkRouteStatus(rsp); err != nil {
+		return fmt.Errorf("failed to set the session's context: %w", err)
+	}
+	return nil
 }
 
 // GetMCPPrompt retrieves a prompt from a named MCP server.

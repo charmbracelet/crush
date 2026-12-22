@@ -42,6 +42,8 @@ func (s *stubCoordinator) BeginAccepted(sessionID string) *agent.AcceptedRun {
 	return nil
 }
 
+func (s *stubCoordinator) CancelClient(string, string) {}
+
 func (s *stubCoordinator) Cancel(string) {}
 
 func (s *stubCoordinator) CancelAll() {}
@@ -361,6 +363,10 @@ func TestSessionGetIncludesAttachedClients(t *testing.T) {
 	require.Equal(t, 1, got.AttachedClients)
 }
 
+func (*stubCoordinator) SetInteractive() {}
+
 func (*stubCoordinator) ListSettledMessages(context.Context, string) ([]message.Message, error) {
 	return nil, nil
 }
+
+func (*stubCoordinator) StopSession(context.Context, string) error { return nil }

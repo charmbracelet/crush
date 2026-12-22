@@ -1054,7 +1054,7 @@ func (m *UI) setState(state uiState, focus uiFocusState) {
 // loadCustomCommands loads the custom commands asynchronously.
 func (m *UI) loadCustomCommands() tea.Cmd {
 	return func() tea.Msg {
-		customCommands, err := commands.LoadCustomCommands(m.com.Config())
+		customCommands, err := m.com.Workspace.ListCustomCommands(context.Background())
 		if err != nil {
 			slog.Error("Failed to load custom commands", "error", err)
 		}
@@ -4257,8 +4257,7 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 						m.completionsQuery = ""
 						m.completionsStartIndex = curIdx
 						m.completionsPositionStart = m.completionsPosition()
-						depth, limit := m.com.Config().Options.TUI.Completions.Limits()
-						cmds = append(cmds, m.completions.Open(depth, limit, hostOpenFiles(m.com.Workspace), m.com.Workspace.MCPResources))
+						cmds = append(cmds, m.completions.Open(projectFiles(m.com.Workspace), hostOpenFiles(m.com.Workspace), m.com.Workspace.MCPResources))
 					}
 				}
 
@@ -4461,7 +4460,7 @@ func (m *UI) drawHeaderWith(scr uv.Screen, area uv.Rectangle, compact, detailsTo
 		m.detailsOpen,
 		detailsToggle,
 		area.Dx(),
-		m.lspErrorCount(),
+		m.lspDiagnosticCounts(),
 		m.hyperCredits,
 		m.usageForCurrentModel(),
 		m.gitBranchLabel(),
@@ -6096,6 +6095,12 @@ func (m *UI) insertFileCompletion(path string) tea.Cmd {
 	}
 	heightCmd := m.handleTextareaHeightChange(prevHeight)
 
+	if !m.com.Workspace.HasLocalFiles() {
+		// This machine may have another file at that path. The agent reads
+		// the right one.
+		return heightCmd
+	}
+
 	fileCmd := func() tea.Msg {
 		if !m.currentModelSupportsImages() && common.IsImagePath(path) {
 			return util.NewWarnMsg("The current model does not support image attachments")
@@ -7083,12 +7088,12 @@ func (m *UI) openBatchFormDialog(batch question.Request) bool {
 	return true
 }
 
-// handleQuestionNotification dismisses an open question form when
-// any client resolved the pending batch. Only one question can be
-// pending at a time, so any notification means the current form
-// is stale regardless of BatchID.
-func (m *UI) handleQuestionNotification(_ question.Notification) {
-	if _, ok := m.activeInline.(*dialog.QuestionForm); ok {
+// handleQuestionNotification dismisses the open question form when the
+// batch it shows was resolved: answered or cancelled by any client, or
+// abandoned by the run that asked it. Another batch resolving, as when a
+// run in another session is cancelled, leaves the form alone.
+func (m *UI) handleQuestionNotification(n question.Notification) {
+	if qf, ok := m.activeInline.(*dialog.QuestionForm); ok && (n.BatchID == "" || qf.BatchID == n.BatchID) {
 		m.activeInline = nil
 		m.textarea.Focus()
 		m.updateLayoutAndSize()

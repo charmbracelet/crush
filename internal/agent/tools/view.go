@@ -258,7 +258,7 @@ func NewViewTool(
 			if isSkillFile {
 				maxContentSize = 0
 			}
-			content, hasMore, err := readTextFile(ctx, realPath, params.Offset, params.Limit, maxContentSize)
+			content, hasMore, err := readTextFile(ctx, filePath, realPath, params.Offset, params.Limit, maxContentSize)
 			if err != nil {
 				var tooLarge contentTooLargeError
 				if errors.As(err, &tooLarge) {
@@ -363,12 +363,12 @@ func addLineNumbers(content string, startLine int) string {
 	return b.String()
 }
 
-func readTextFile(ctx context.Context, filePath string, offset, limit, maxContentSize int) (string, bool, error) {
-	file, err := os.Open(filePath)
+func readTextFile(ctx context.Context, filePath, realPath string, offset, limit, maxContentSize int) (string, bool, error) {
+	file, closeFile, err := openText(ctx, filePath, realPath)
 	if err != nil {
 		return "", false, err
 	}
-	defer file.Close()
+	defer closeFile()
 
 	reader := bufio.NewReader(file)
 	var pos int64
@@ -484,7 +484,7 @@ func shownLine(ctx context.Context, line string, cut bool, whole func() (string,
 }
 
 // readLineAt reads the whole line at off in f, without its line break.
-func readLineAt(f *os.File, off int64) (string, error) {
+func readLineAt(f io.ReaderAt, off int64) (string, error) {
 	r := bufio.NewReader(io.NewSectionReader(f, off, math.MaxInt64-off))
 	line, err := readLine(r, nil)
 	if err != nil && err != io.EOF {

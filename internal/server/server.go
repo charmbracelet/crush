@@ -109,7 +109,7 @@ func CheckLoopback(ctx context.Context, u *url.URL) error {
 		}
 	}
 	if len(addrs) == 0 || slices.ContainsFunc(addrs, func(a netip.Addr) bool { return !a.IsLoopback() }) {
-		return fmt.Errorf("refusing to listen on %s beyond loopback: the server API is unauthenticated and lets anyone who connects run commands as you; pass --allow-remote to do it anyway", u.Host)
+		return fmt.Errorf("refusing to listen on %s beyond loopback: traffic is not encrypted, and unless %s is set anyone who connects can run commands as you; pass --allow-remote to do it anyway", u.Host, config.ServerTokenEnv)
 	}
 	return nil
 }
@@ -119,6 +119,10 @@ type Server struct {
 	// Addr can be a TCP address, a Unix socket path, or a Windows named pipe.
 	Addr    string
 	network string
+
+	// token is what clients must send, or empty to let anyone in. See
+	// [Server.RequireToken].
+	token string
 
 	h  *http.Server
 	ln net.Listener
@@ -244,7 +248,7 @@ func (s *Server) installHandler() {
 	s.h = &http.Server{
 		Protocols: &p,
 		Handler: bodyLimitHandler(mux,
-			s.recoverHandler(s.loggingHandler(s.crossOriginHandler(mux)))),
+			s.recoverHandler(s.loggingHandler(s.crossOriginHandler(s.authHandler(mux))))),
 		BaseContext:       func(net.Listener) context.Context { return baseCtx },
 		ReadHeaderTimeout: readHeaderTimeout,
 	}

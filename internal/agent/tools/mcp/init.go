@@ -272,8 +272,9 @@ func (mgr *Manager) initClient(ctx context.Context, name string, m config.MCPCon
 	return nil
 }
 
-// connectAndRegister creates a session, lists its tools and prompts, and
-// commits them with StateConnected unless name was torn down since gen.
+// connectAndRegister creates a session, lists its tools, prompts and
+// resources, and commits them with StateConnected unless name was torn down
+// since gen.
 func (mgr *Manager) connectAndRegister(ctx context.Context, name string, m config.MCPConfig, gen uint64) (*ClientSession, error) {
 	session, err := mgr.newSession(ctx, name, m, mgr.cfg.Resolver(), mgr.channelOptIn(name, m))
 	if err != nil {
@@ -302,8 +303,21 @@ func (mgr *Manager) connectAndRegister(ctx context.Context, name string, m confi
 		return nil, err
 	}
 
+	// Tools and prompts work without the resources, so a server that can't
+	// list them, or never answers, connects all the same.
+	listCtx, cancel := context.WithTimeout(ctx, mcpTimeout(m))
+	resources, err := getResources(listCtx, session)
+	cancel()
+	if err != nil {
+		slog.Warn("Failed to list MCP resources", "name", name, "error", err)
+	}
+
 	if !mgr.commit(name, gen, session, func() {
-		counts := Counts{Tools: mgr.updateTools(name, tools), Prompts: mgr.updatePrompts(name, prompts)}
+		counts := Counts{
+			Tools:     mgr.updateTools(name, tools),
+			Prompts:   mgr.updatePrompts(name, prompts),
+			Resources: mgr.updateResources(name, resources),
+		}
 		mgr.updateState(name, StateConnected, nil, session, counts, withConfig(m))
 	}) {
 		slog.Debug("Discarding stale MCP session", "name", name)
@@ -415,7 +429,7 @@ func (mgr *Manager) getOrRenewClient(ctx context.Context, name string) (*ClientS
 	// server unavailable.
 	sess, ok := mgr.sessions.Get(name)
 	if !ok {
-		return nil, fmt.Errorf("mcp '%s' not available", name)
+		return nil, fmt.Errorf("%w: %s", ErrClientNotFound, name)
 	}
 
 	// A concurrent goroutine may have already renewed the session while we

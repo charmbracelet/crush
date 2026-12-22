@@ -92,13 +92,19 @@ func (c *controllerV1) replayClientSessions(w http.ResponseWriter, r *http.Reque
 	return nil
 }
 
-// replayCredentialPrompts sends a newly attached client the ssh and gpg prompts it missed.
-func (c *controllerV1) replayCredentialPrompts(w http.ResponseWriter, r *http.Request, flusher *http.ResponseController, workspaceID string) error {
-	events, err := c.backend.PendingCredentialPrompts(workspaceID)
+// replayPendingPrompts sends a newly attached client the prompts still
+// waiting for an answer, out of those it would have been sent had it been
+// attached when they came up. The stream has already subscribed, so a prompt
+// raised in between may arrive twice; clients drop the repeated id.
+func (c *controllerV1) replayPendingPrompts(w http.ResponseWriter, r *http.Request, flusher *http.ResponseController, workspaceID, clientID string) error {
+	events, err := c.backend.PendingPromptEvents(workspaceID)
 	if err != nil {
 		return nil
 	}
 	for _, ev := range events {
+		if !c.deliverToClient(r.Context(), workspaceID, clientID, ev) {
+			continue
+		}
 		if err := c.writeEvent(w, r, flusher, ev); err != nil {
 			return err
 		}

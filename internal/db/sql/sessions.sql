@@ -41,12 +41,11 @@ WHERE parent_session_id is NULL
 ORDER BY updated_at DESC;
 
 -- name: UpdateSession :one
--- channel is deliberately not written here: SetSessionChannel owns the
--- binding, so a load-modify-Save cycle with a stale session cannot
--- clobber the channel the coordinator just set.
+-- title and channel are deliberately not written here: RenameSession and
+-- SetSessionChannel own them, so a load-modify-Save cycle with a stale
+-- session cannot clobber a rename or the channel the coordinator just set.
 UPDATE sessions
 SET
-    title = ?,
     prompt_tokens = ?,
     completion_tokens = ?,
     summary_message_id = ?,

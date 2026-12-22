@@ -705,7 +705,7 @@ func TestStalePromptQueuePreservesSessionScoping(t *testing.T) {
 
 // TestRenderHelpersDoNotProbeWorkspace pins the render-path side of the
 // invariant for the model and LSP info: selectedLargeModel, lspInfo, and
-// lspErrorCount render from memoized state only. They run on every frame
+// lspDiagnosticCounts render from memoized state only. They run on every frame
 // (landing view, sidebar, compact header), and the probes behind them
 // (AgentIsReady, AgentModel, LSPGetStates, LSPGetDiagnosticCounts) are
 // synchronous HTTP round-trips in client/server mode.
@@ -716,7 +716,7 @@ func TestRenderHelpersDoNotProbeWorkspace(t *testing.T) {
 	m := newBusyUI(ws)
 	m.agentReady = true
 	m.lspStates = map[string]workspace.LSPClientInfo{
-		"gopls": {Name: "gopls", State: lsp.StateReady, DiagnosticCount: 3},
+		"gopls": {Name: "gopls", State: lsp.StateReady},
 	}
 	m.lspDiagnostics = map[string]lsp.DiagnosticCounts{
 		"gopls": {Error: 2, Warning: 1},
@@ -725,7 +725,7 @@ func TestRenderHelpersDoNotProbeWorkspace(t *testing.T) {
 	for range 10 {
 		require.NotNil(t, m.selectedLargeModel())
 		m.lspInfo(40, 5, true)
-		require.Equal(t, 3, m.lspErrorCount())
+		require.Equal(t, lsp.DiagnosticCounts{Error: 2, Warning: 1}, m.lspDiagnosticCounts())
 	}
 
 	// modelInfo reaches provider config only through the memoized model;
@@ -918,7 +918,7 @@ func TestLSPEventRefreshIsOffThreadAndDeduped(t *testing.T) {
 
 	ws := &countingWorkspace{
 		ready:     true,
-		lspStates: map[string]workspace.LSPClientInfo{"gopls": {Name: "gopls", DiagnosticCount: 3}},
+		lspStates: map[string]workspace.LSPClientInfo{"gopls": {Name: "gopls", State: lsp.StateReady}},
 		lspDiags:  map[string]lsp.DiagnosticCounts{"gopls": {Error: 2, Warning: 1}},
 	}
 	m := newBusyUI(ws)
@@ -942,9 +942,9 @@ func TestLSPEventRefreshIsOffThreadAndDeduped(t *testing.T) {
 	runCmds(m, cmd)
 	require.False(t, m.lspFetchInFlight)
 	require.False(t, m.lspRefreshQueued, "the queued flag must clear once the re-dispatched fetch lands")
-	require.Equal(t, 3, m.lspStates["gopls"].DiagnosticCount, "fetched states must land in the cache")
+	require.Equal(t, lsp.StateReady, m.lspStates["gopls"].State, "fetched states must land in the cache")
 	require.Equal(t, 2, m.lspDiagnostics["gopls"].Error, "fetched severity counts must land in the cache")
-	require.Equal(t, 3, m.lspErrorCount())
+	require.Equal(t, lsp.DiagnosticCounts{Error: 2, Warning: 1}, m.lspDiagnosticCounts())
 	require.Equal(t, 2, ws.lspStateCalls, "one fetch plus the queued re-fetch")
 }
 

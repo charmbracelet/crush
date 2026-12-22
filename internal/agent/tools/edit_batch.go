@@ -109,7 +109,7 @@ func createFile(edit editContext, filePath string, edits []MultiEditOperation, c
 		return NewPermissionDeniedResponse(meta), nil
 	}
 
-	if err := writeFileWithParents(filePath, []byte(content)); err != nil {
+	if err := writeFileWithParents(edit.ctx, filePath, []byte(content)); err != nil {
 		return fantasy.NewTextErrorResponse(fmt.Sprintf("Failed to write file: %s", err)), nil
 	}
 	if _, err := edit.files.Create(edit.ctx, sessionID, filePath, ""); err != nil {

@@ -11,6 +11,8 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
+	"strings"
 	"time"
 
 	"charm.land/catwalk/v3/pkg/catwalk"
@@ -41,6 +43,10 @@ func (c *Client) ListWorkspaces(ctx context.Context) ([]proto.Workspace, error) 
 // CreateWorkspace creates a new workspace on the server.
 func (c *Client) CreateWorkspace(ctx context.Context, ws proto.Workspace) (*proto.Workspace, error) {
 	ws.ClientID = c.clientID
+	// The project's commands get this environment and have no use for the token.
+	ws.Env = slices.DeleteFunc(slices.Clone(ws.Env), func(kv string) bool {
+		return strings.HasPrefix(kv, config.ServerTokenEnv+"=")
+	})
 	rsp, err := c.post(ctx, "/workspaces", nil, jsonBody(ws), http.Header{"Content-Type": []string{"application/json"}})
 	if err != nil {
 		return nil, fmt.Errorf("failed to create workspace: %w", err)
@@ -118,6 +124,13 @@ type EventsOption func(url.Values)
 // interactive terminals, so the server may route terminal calls to it.
 func HostTerminals() EventsOption {
 	return func(q url.Values) { q.Set("terminal_host", "1") }
+}
+
+// ViewingSession tells the server which session the subscriber views, "" for
+// none, before it sends any prompt. Servers that predate this ignore it, so
+// [Client.SetCurrentSession] must follow.
+func ViewingSession(sessionID string) EventsOption {
+	return func(q url.Values) { q.Set("session_id", sessionID) }
 }
 
 // SubscribeEvents subscribes to server-sent events for a workspace.
@@ -202,6 +215,10 @@ func (c *Client) SubscribeEventStream(ctx context.Context, id, lastEventID strin
 				return
 			}
 			line = bytes.TrimSpace(line)
+			// A comment line is the server's heartbeat.
+			if bytes.HasPrefix(line, []byte(":")) {
+				continue
+			}
 			if len(line) == 0 {
 				eventID = ""
 				continue
@@ -266,6 +283,8 @@ func decodeEventPayload(p pubsub.Payload) (any, bool) {
 		return decodeAs[pubsub.Event[proto.SSHPromptRequest]](p.Payload)
 	case pubsub.PayloadTypeSSHNotification:
 		return decodeAs[pubsub.Event[proto.SSHNotification]](p.Payload)
+	case pubsub.PayloadTypeHostCall:
+		return decodeAs[pubsub.Event[proto.HostCall]](p.Payload)
 	case pubsub.PayloadTypeTerminalCall:
 		return decodeAs[pubsub.Event[proto.TerminalCall]](p.Payload)
 	case pubsub.PayloadTypeMessage:
@@ -290,6 +309,8 @@ func decodeEventPayload(p pubsub.Payload) (any, bool) {
 		return decodeAs[pubsub.Event[proto.ClientSession]](p.Payload)
 	case pubsub.PayloadTypePermissionModeChanged:
 		return decodeAs[pubsub.Event[proto.PermissionModeEvent]](p.Payload)
+	case pubsub.PayloadTypePromptQueueChanged:
+		return decodeAs[pubsub.Event[proto.PromptQueue]](p.Payload)
 	case pubsub.PayloadTypeResync:
 		return decodeAs[proto.Resync](p.Payload)
 	default:
@@ -618,6 +639,7 @@ func (c *Client) SendMessage(ctx context.Context, id string, sessionID, runID, p
 		HiddenUserMessage: message.HiddenUserMessage(ctx),
 		SessionID:         sessionID,
 		RunID:             runID,
+		ClientID:          c.clientID,
 		Prompt:            prompt,
 		Attachments:       proto.AttachmentsFromMessage(attachments),
 	}), http.Header{"Content-Type": []string{"application/json"}})
@@ -773,6 +795,78 @@ func (c *Client) InitiateAgentProcessing(ctx context.Context, id string, interac
 	return nil
 }
 
+// InitiateAskingAgent is [Client.InitiateAgentProcessing] for a
+// non-interactive client that can answer the agent's questions: a new
+// agent also gets the question tool.
+func (c *Client) InitiateAskingAgent(ctx context.Context, id string) error {
+	body := jsonBody(proto.AgentInitRequest{AskQuestions: true})
+	rsp, err := c.post(ctx, fmt.Sprintf("/workspaces/%s/agent/init", id), nil, body, http.Header{"Content-Type": []string{"application/json"}})
+	if err != nil {
+		return fmt.Errorf("failed to initialize the agent: %w", err)
+	}
+	defer rsp.Body.Close()
+	if err := checkStatus(rsp); err != nil {
+		return fmt.Errorf("failed to initialize the agent: %w", err)
+	}
+	return nil
+}
+
+// SetSessionHost makes this client the host of a session's tools for ops,
+// or for nothing when ops is empty.
+func (c *Client) SetSessionHost(ctx context.Context, id, sessionID string, ops []string) error {
+	rsp, err := c.put(ctx, fmt.Sprintf("/workspaces/%s/sessions/%s/host", id, sessionID), nil,
+		jsonBody(proto.SessionHostRequest{ClientID: c.clientID, Ops: ops}), http.Header{"Content-Type": []string{"application/json"}})
+	if err != nil {
+		return fmt.Errorf("failed to set the session's host: %w", err)
+	}
+	defer rsp.Body.Close()
+	if err := checkRouteStatus(rsp); err != nil {
+		return fmt.Errorf("failed to set the session's host: %w", err)
+	}
+	return nil
+}
+
+// PendingPrompts names the permission requests and question batches of the
+// workspace still waiting for an answer.
+func (c *Client) PendingPrompts(ctx context.Context, id string) (proto.PendingPrompts, error) {
+	rsp, err := c.get(ctx, fmt.Sprintf("/workspaces/%s/prompts/pending", id), nil, nil)
+	if err != nil {
+		return proto.PendingPrompts{}, fmt.Errorf("failed to list pending prompts: %w", err)
+	}
+	defer rsp.Body.Close()
+	if err := checkStatus(rsp); err != nil {
+		return proto.PendingPrompts{}, fmt.Errorf("failed to list pending prompts: %w", err)
+	}
+	var pending proto.PendingPrompts
+	if err := json.NewDecoder(rsp.Body).Decode(&pending); err != nil {
+		return proto.PendingPrompts{}, fmt.Errorf("failed to decode pending prompts: %w", err)
+	}
+	return pending, nil
+}
+
+// HostOutput passes on output of a host call made to this client that
+// streams it.
+func (c *Client) HostOutput(ctx context.Context, id, callID, chunk string) error {
+	rsp, err := c.post(ctx, fmt.Sprintf("/workspaces/%s/host-calls/%s/output", id, callID), url.Values{"client_id": {c.clientID}},
+		jsonBody(proto.HostResult{Content: chunk}), http.Header{"Content-Type": []string{"application/json"}})
+	if err != nil {
+		return fmt.Errorf("failed to pass on a host call's output: %w", err)
+	}
+	defer rsp.Body.Close()
+	return checkStatus(rsp)
+}
+
+// RespondHost answers a host call made to this client.
+func (c *Client) RespondHost(ctx context.Context, id, callID string, res proto.HostResult) error {
+	rsp, err := c.post(ctx, fmt.Sprintf("/workspaces/%s/host-calls/%s", id, callID), url.Values{"client_id": {c.clientID}},
+		jsonBody(res), http.Header{"Content-Type": []string{"application/json"}})
+	if err != nil {
+		return fmt.Errorf("failed to answer a host call: %w", err)
+	}
+	defer rsp.Body.Close()
+	return checkStatus(rsp)
+}
+
 // ListMessages retrieves all messages for a session as proto types.
 func (c *Client) ListMessages(ctx context.Context, id string, sessionID string) ([]proto.Message, error) {
 	rsp, err := c.get(ctx, fmt.Sprintf("/workspaces/%s/sessions/%s/messages", id, sessionID), nil, nil)
@@ -797,8 +891,8 @@ func (c *Client) GetSession(ctx context.Context, id string, sessionID string) (*
 		return nil, fmt.Errorf("failed to get session: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("failed to get session: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return nil, fmt.Errorf("failed to get session: %w", err)
 	}
 	var sess proto.Session
 	if err := json.NewDecoder(rsp.Body).Decode(&sess); err != nil {
@@ -1227,7 +1321,17 @@ func (c *Client) ListAllUserMessages(ctx context.Context, id string) ([]proto.Me
 
 // CancelAgentSession cancels an ongoing agent operation for a session.
 func (c *Client) CancelAgentSession(ctx context.Context, id string, sessionID string) error {
-	rsp, err := c.post(ctx, fmt.Sprintf("/workspaces/%s/agent/sessions/%s/cancel", id, sessionID), nil, nil, nil)
+	return c.cancelAgentSession(ctx, id, sessionID, nil)
+}
+
+// CancelOwnRuns is [Client.CancelAgentSession] for only what this client
+// started in the session.
+func (c *Client) CancelOwnRuns(ctx context.Context, id string, sessionID string) error {
+	return c.cancelAgentSession(ctx, id, sessionID, url.Values{"client_id": {c.clientID}})
+}
+
+func (c *Client) cancelAgentSession(ctx context.Context, id, sessionID string, query url.Values) error {
+	rsp, err := c.post(ctx, fmt.Sprintf("/workspaces/%s/agent/sessions/%s/cancel", id, sessionID), query, nil, nil)
 	if err != nil {
 		return fmt.Errorf("failed to cancel agent session: %w", err)
 	}

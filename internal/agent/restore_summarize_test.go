@@ -66,7 +66,7 @@ func TestRestoreSummarizeWithoutACompaction(t *testing.T) {
 	require.NoError(t, err)
 	seedSizedTurns(t, env, sess.ID, 2, 10)
 
-	require.ErrorContains(t, sa.RestoreSummarize(ctx, sess.ID), "no compaction to undo")
+	require.ErrorIs(t, sa.RestoreSummarize(ctx, sess.ID), ErrNoCompaction)
 }
 
 func TestRestoreSummarizeRestoresPreviousCheckpoint(t *testing.T) {

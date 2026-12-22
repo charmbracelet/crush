@@ -8,6 +8,8 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -350,21 +352,24 @@ func TestTranslateEvent_HostTheme(t *testing.T) {
 	require.Nil(t, got.Theme)
 }
 
-// TestTranslateEvent_ClientSessionIsQuiet verifies that the events telling
-// which session each client views are dropped without a warning: the
-// server sends them to every client whenever any client switches sessions.
-func TestTranslateEvent_ClientSessionIsQuiet(t *testing.T) {
+// TestTranslateEvent_UnusedEventsAreQuiet verifies that the events the TUI
+// has no use for are dropped without a warning: the server sends them
+// whenever any client switches sessions, or a prompt is queued or started.
+func TestTranslateEvent_UnusedEventsAreQuiet(t *testing.T) {
 	var logs strings.Builder
 	prev := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
 	t.Cleanup(func() { slog.SetDefault(prev) })
 
 	w := NewClientWorkspace(nil, proto.Workspace{})
-	out := w.translateEvent(pubsub.Event[proto.ClientSession]{
+	require.Nil(t, w.translateEvent(pubsub.Event[proto.ClientSession]{
 		Type:    pubsub.UpdatedEvent,
 		Payload: proto.ClientSession{ClientID: "c1", SessionID: "s1"},
-	})
-	require.Nil(t, out)
+	}))
+	require.Nil(t, w.translateEvent(pubsub.Event[proto.PromptQueue]{
+		Type:    pubsub.UpdatedEvent,
+		Payload: proto.PromptQueue{SessionID: "s1", Count: 1, Prompts: []string{"p"}},
+	}))
 	require.Empty(t, logs.String())
 }
 
@@ -444,6 +449,62 @@ func TestClientWorkspaceListMCPPrompts(t *testing.T) {
 	}, got)
 }
 
+// TestClientWorkspaceListCustomCommands checks the custom commands come from
+// the server, and are read from this machine only for a server that predates
+// listing them.
+func TestClientWorkspaceListCustomCommands(t *testing.T) {
+	t.Parallel()
+
+	dataDir := t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(dataDir, "commands"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dataDir, "commands", "local.md"), []byte("Local."), 0o644))
+
+	list := func(t *testing.T, handler http.HandlerFunc) ([]commands.CustomCommand, error) {
+		t.Helper()
+		srv := clienttest.NewServer(handler)
+		t.Cleanup(srv.Close)
+		u, err := url.Parse(srv.URL)
+		require.NoError(t, err)
+		c, err := client.NewClient(t.TempDir(), "tcp", u.Host)
+		require.NoError(t, err)
+		workspace := NewClientWorkspace(c, proto.Workspace{
+			ID:     "ws-1",
+			Config: &config.Config{Options: &config.Options{DataDirectory: dataDir}},
+		})
+		return workspace.ListCustomCommands(t.Context())
+	}
+
+	got, err := list(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/workspaces/ws-1/commands" {
+			http.NotFound(w, r)
+			return
+		}
+		_ = json.NewEncoder(w).Encode([]proto.CustomCommand{{
+			ID:        "project:fix",
+			Content:   "Fix $ISSUE.",
+			Arguments: []proto.MCPPromptArgument{{ID: "ISSUE", Title: "ISSUE", Required: true}},
+		}})
+	})
+	require.NoError(t, err)
+	require.Equal(t, []commands.CustomCommand{{
+		ID:        "project:fix",
+		Name:      "project:fix",
+		Content:   "Fix $ISSUE.",
+		Arguments: []commands.Argument{{ID: "ISSUE", Title: "ISSUE", Required: true}},
+	}}, got)
+
+	got, err = list(t, http.NotFound)
+	require.NoError(t, err)
+	require.Equal(t, []commands.CustomCommand{{ID: "project:local", Name: "project:local", Content: "Local."}}, got)
+
+	_, err = list(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusNotFound)
+		_ = json.NewEncoder(w).Encode(proto.Error{Message: "workspace not found"})
+	})
+	require.ErrorContains(t, err, "workspace not found")
+}
+
 // A '!' command that starts a session must tell the server so, or the
 // session is never titled.
 func TestClientWorkspaceRunShellCommandSendsFirstMessage(t *testing.T) {
@@ -467,6 +528,33 @@ func TestClientWorkspaceRunShellCommandSendsFirstMessage(t *testing.T) {
 	_, err = workspace.AgentRunShellCommand(t.Context(), "s1", "ls", 80, nil, true)
 	require.NoError(t, err)
 	require.Equal(t, proto.ShellCommandRequest{Command: "ls", TermWidth: 80, IsFirstMessage: true}, <-got)
+}
+
+func TestClientWorkspaceMCPResources(t *testing.T) {
+	t.Parallel()
+
+	srv := clienttest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/workspaces/ws-1/mcp/resources" || r.URL.Query().Get("session_id") != "sess-1" {
+			http.NotFound(w, r)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string][]proto.MCPResource{
+			"docs": {{URI: "file:///a.md", Name: "a", Title: "A", Description: "First", MIMEType: "text/markdown"}},
+		})
+	}))
+	defer srv.Close()
+
+	u, err := url.Parse(srv.URL)
+	require.NoError(t, err)
+	c, err := client.NewClient(t.TempDir(), "tcp", u.Host)
+	require.NoError(t, err)
+
+	ws := NewClientWorkspace(c, proto.Workspace{ID: "ws-1"})
+	ws.lastSession = "sess-1"
+	require.Equal(t, map[string][]*mcp.Resource{
+		"docs": {{URI: "file:///a.md", Name: "a", Title: "A", Description: "First", MIMEType: "text/markdown"}},
+	}, ws.MCPResources())
+	require.Empty(t, NewClientWorkspace(c, proto.Workspace{ID: "gone"}).MCPResources())
 }
 
 func TestClientWorkspaceListMCPPromptsServerError(t *testing.T) {

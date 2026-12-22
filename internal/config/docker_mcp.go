@@ -3,6 +3,7 @@ package config
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os/exec"
 	"sync"
 	"time"
@@ -126,7 +127,12 @@ func (s *ConfigStore) DisableDockerMCP() error {
 			return nil
 		}
 		delete(c.MCP, DockerMCPName)
-		return map[string]any{"mcp": c.MCP}
+		// Servers a front end added for one session never reach the file.
+		persisted := maps.Clone(c.MCP)
+		for name := range s.overrides.SessionMCP {
+			delete(persisted, name)
+		}
+		return map[string]any{"mcp": persisted}
 	})
 }
 

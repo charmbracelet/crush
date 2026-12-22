@@ -236,13 +236,7 @@ func RunAndCapturePTY(ctx context.Context, opts RunOptions) (CaptureResult, erro
 // opts.Env are used as given, under the overrides ctx carries (see
 // [WithEnv]); opts.Logger is ignored.
 func newRunner(ctx context.Context, opts *Options, stdin io.Reader, stdout, stderr io.Writer) (*interp.Runner, error) {
-	environ := withNonInteractiveEnv(opts.Env)
-	if extra, _ := ctx.Value(envKey{}).([]string); len(extra) > 0 {
-		environ = env.Merge(environ, env.Parse(extra))
-	}
-	if opts.HardenGit {
-		environ = withGitHardening(environ)
-	}
+	environ := forcedEnv(ctx, opts.Env, opts.HardenGit)
 	return interp.New(
 		interp.StdIO(stdin, stdout, stderr),
 		interp.Interactive(false),
@@ -250,6 +244,26 @@ func newRunner(ctx context.Context, opts *Options, stdin io.Reader, stdout, stde
 		interp.Dir(opts.WorkingDir),
 		execHandlerOption(opts.BlockFuncs, opts.Coreutils),
 	)
+}
+
+// forcedEnv returns base under the variables Crush forces on every command,
+// the overrides ctx carries and, with hardenGit, the git config overrides.
+func forcedEnv(ctx context.Context, base []string, hardenGit bool) []string {
+	environ := withNonInteractiveEnv(base)
+	if extra, _ := ctx.Value(envKey{}).([]string); len(extra) > 0 {
+		environ = env.Merge(environ, env.Parse(extra))
+	}
+	if hardenGit {
+		environ = withGitHardening(environ)
+	}
+	return environ
+}
+
+// CommandEnv returns the environment a command run outside Crush's shell,
+// as in an editor's terminal, needs on top of the one it starts with to run
+// as it would in Crush: vars, under what Crush sets for its own commands.
+func CommandEnv(ctx context.Context, vars []string, hardenGit bool) []string {
+	return forcedEnv(ctx, append(slices.Clone(vars), CrushEnvMarkers()...), hardenGit)
 }
 
 // execHandlerOption returns an interp.RunnerOption that installs the

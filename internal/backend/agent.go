@@ -29,12 +29,18 @@ import (
 // ErrWorkspaceNotFound if the workspace is missing, ErrAgentNotInitialized
 // if its coordinator is nil, the structural validation errors from
 // agent.ValidateCall (ErrEmptyPrompt, ErrSessionMissing) when the prompt
-// or session is missing, and ErrWorkspaceClosing if the workspace is
-// being torn down.
+// or session is missing, ErrInvalidClientID if it names a malformed client,
+// whose runs could not be cancelled by it, and ErrWorkspaceClosing if the
+// workspace is being torn down.
 func (b *Backend) SendMessage(workspaceID string, msg proto.AgentMessage) error {
 	ws, err := b.GetWorkspace(workspaceID)
 	if err != nil {
 		return err
+	}
+	if msg.ClientID != "" {
+		if _, err := validateClientID(msg.ClientID); err != nil {
+			return err
+		}
 	}
 	return b.dispatchRun(ws, msg, "")
 }
@@ -118,6 +124,9 @@ func (b *Backend) runAgent(ws *Workspace, coord agent.Coordinator, msg proto.Age
 	if msg.RunID != "" {
 		ctx = agent.WithRunID(ctx, msg.RunID)
 	}
+	if msg.ClientID != "" {
+		ctx = agent.WithClientID(ctx, msg.ClientID)
+	}
 	ctx = agent.WithRunCompleteMarker(ctx)
 
 	if channel != "" {
@@ -184,12 +193,16 @@ func (w *Workspace) Coordinator() agent.Coordinator {
 // not exist yet and reports whether this call created it. An existing
 // coordinator is never replaced: every client of the workspace shares it,
 // and a new one would not know the runs, queues and cancels of the old one.
-// Creating it is refused once the workspace is closing, so every write of
-// the coordinator happens before [Workspace.Shutdown] reads it.
-func (w *Workspace) initAgent(ctx context.Context, b *Backend, interactive bool) (bool, error) {
+// An interactive client gives one that was built headlessly the tools it
+// lacks. Creating it is refused once the workspace is closing, so every write
+// of the coordinator happens before [Workspace.Shutdown] reads it.
+func (w *Workspace) initAgent(ctx context.Context, b *Backend, interactive, askQuestions bool) (bool, error) {
 	w.agentMu.Lock()
 	defer w.agentMu.Unlock()
 	if w.Coordinator() != nil {
+		if interactive {
+			return false, w.InitCoderAgent(ctx)
+		}
 		return false, nil
 	}
 	done, err := w.beginRun(b)
@@ -200,24 +213,38 @@ func (w *Workspace) initAgent(ctx context.Context, b *Backend, interactive bool)
 	if interactive {
 		return true, w.InitCoderAgent(ctx)
 	}
+	if askQuestions {
+		return true, w.InitCoderAgentAsking(ctx)
+	}
 	return true, w.InitCoderAgentNonInteractive(ctx)
 }
 
 // InitAgent makes the workspace's coder agent ready for a client that is
 // attaching. The agent is created, with the interactivity the client asks
 // for, only when the workspace has none yet. Otherwise the shared agent is
-// kept as it is, interactivity included, and its models and tools are
+// kept, made interactive if this client is, and its models and tools are
 // refreshed from the current config. A non-interactive client (`crush run`)
 // gets one shot at the tool palette, so for it the refresh first waits,
 // within the usual budget, for MCP initialization, as a non-interactive
 // agent's run would.
 func (b *Backend) InitAgent(ctx context.Context, workspaceID string, interactive bool) error {
+	return b.initAgent(ctx, workspaceID, interactive, false)
+}
+
+// InitAskingAgent is [Backend.InitAgent] for a non-interactive client that
+// can still answer the agent's questions, such as an ACP client with
+// elicitation: a new agent also gets the question tool.
+func (b *Backend) InitAskingAgent(ctx context.Context, workspaceID string) error {
+	return b.initAgent(ctx, workspaceID, false, true)
+}
+
+func (b *Backend) initAgent(ctx context.Context, workspaceID string, interactive, askQuestions bool) error {
 	ws, err := b.GetWorkspace(workspaceID)
 	if err != nil {
 		return err
 	}
 
-	created, err := ws.initAgent(ctx, b, interactive)
+	created, err := ws.initAgent(ctx, b, interactive, askQuestions)
 	if err != nil || created {
 		return err
 	}
@@ -255,7 +282,15 @@ func (b *Backend) SetSessionModel(ctx context.Context, workspaceID, sessionID st
 	if coord == nil {
 		return errors.New("agent configuration is missing")
 	}
-	return coord.SetSessionModel(ctx, sessionID, model)
+	if err := ws.requireSession(ctx, sessionID); err != nil {
+		return err
+	}
+	if err := coord.SetSessionModel(ctx, sessionID, model); err != nil {
+		return err
+	}
+	// Other clients showing the session hear of its new model.
+	announceConfigChanged(ws)
+	return nil
 }
 
 // SetMainAgent switches the workspace's active agent (coder or plan). It
@@ -290,6 +325,21 @@ func (b *Backend) CancelSession(workspaceID, sessionID string) error {
 
 	if coord := ws.Coordinator(); coord != nil {
 		coord.Cancel(sessionID)
+	}
+	return nil
+}
+
+// CancelClientRuns cancels only what clientID started in the session.
+func (b *Backend) CancelClientRuns(workspaceID, sessionID, clientID string) error {
+	if _, err := validateClientID(clientID); err != nil {
+		return err
+	}
+	ws, err := b.GetWorkspace(workspaceID)
+	if err != nil {
+		return err
+	}
+	if coord := ws.Coordinator(); coord != nil {
+		coord.CancelClient(sessionID, clientID)
 	}
 	return nil
 }
@@ -406,7 +456,7 @@ func (b *Backend) ClearQueue(workspaceID, sessionID string) error {
 }
 
 // AddNote keeps text for the session's next prompt. It does not start a run.
-func (b *Backend) AddNote(workspaceID, sessionID, text string) error {
+func (b *Backend) AddNote(ctx context.Context, workspaceID, sessionID, text string) error {
 	ws, err := b.GetWorkspace(workspaceID)
 	if err != nil {
 		return err
@@ -415,6 +465,9 @@ func (b *Backend) AddNote(workspaceID, sessionID, text string) error {
 	coord := ws.Coordinator()
 	if coord == nil {
 		return ErrAgentNotInitialized
+	}
+	if err := ws.requireSession(ctx, sessionID); err != nil {
+		return err
 	}
 	coord.AddNote(sessionID, text)
 	return nil

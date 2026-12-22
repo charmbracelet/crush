@@ -36,11 +36,10 @@ func wrapEvent(ev any) *pubsub.Payload {
 		return envelope(pubsub.PayloadTypeLSPEvent, pubsub.Event[proto.LSPEvent]{
 			Type: e.Type,
 			Payload: proto.LSPEvent{
-				Type:            proto.LSPEventType(e.Payload.Type),
-				Name:            e.Payload.Name,
-				State:           e.Payload.State,
-				Error:           e.Payload.Error,
-				DiagnosticCount: e.Payload.DiagnosticCount,
+				Type:  proto.LSPEventType(e.Payload.Type),
+				Name:  e.Payload.Name,
+				State: e.Payload.State,
+				Error: e.Payload.Error,
 			},
 		})
 	case pubsub.Event[mcp.Event]:
@@ -161,6 +160,8 @@ func wrapEvent(ev any) *pubsub.Payload {
 				RequestID: e.Payload.RequestID,
 			},
 		})
+	case pubsub.Event[proto.HostCall]:
+		return envelope(pubsub.PayloadTypeHostCall, e)
 	case pubsub.Event[terminal.Call]:
 		return envelope(pubsub.PayloadTypeTerminalCall, pubsub.Event[proto.TerminalCall]{
 			Type: e.Type,
@@ -264,6 +265,11 @@ func wrapEvent(ev any) *pubsub.Payload {
 			Type:    e.Type,
 			Payload: proto.ToolProgress(e.Payload),
 		})
+	case pubsub.Event[notify.QueueChanged]:
+		return envelope(pubsub.PayloadTypePromptQueueChanged, pubsub.Event[proto.PromptQueue]{
+			Type:    e.Type,
+			Payload: proto.PromptQueue(e.Payload),
+		})
 	default:
 		slog.Warn("Unrecognized event type for SSE wrapping", "type", fmt.Sprintf("%T", ev))
 		return nil
@@ -271,10 +277,10 @@ func wrapEvent(ev any) *pubsub.Payload {
 }
 
 // sessionScopedEventID extracts the session ID from events that belong to a
-// single session (interactive prompts and live tool progress). The second
-// return value reports whether the event is session-scoped at all. An event
-// whose session ID is empty is treated as unscoped: it cannot match any
-// client's current session, so scoping it would drop it for everyone.
+// single session (interactive prompts, live tool progress, and the prompt
+// queue). The second return value reports whether the event is session-scoped
+// at all. An event whose session ID is empty is treated as unscoped: it cannot
+// match any client's current session, so scoping it would drop it for everyone.
 func sessionScopedEventID(ev any) (string, bool) {
 	var id string
 	switch e := ev.(type) {
@@ -287,6 +293,8 @@ func sessionScopedEventID(ev any) (string, bool) {
 	case pubsub.Event[question.Notification]:
 		id = e.Payload.SessionID
 	case pubsub.Event[tools.ToolProgress]:
+		id = e.Payload.SessionID
+	case pubsub.Event[notify.QueueChanged]:
 		id = e.Payload.SessionID
 	default:
 		return "", false
@@ -316,10 +324,14 @@ func (c *controllerV1) deliverToClient(ctx context.Context, workspaceID, targetC
 }
 
 // eventClientID returns the one client an event is addressed to. A
-// terminal call runs on exactly one machine: the client it names.
+// terminal call runs on exactly one machine: the client it names. So does
+// a call to the client hosting a session's tools.
 func eventClientID(ev any) (string, bool) {
-	if call, ok := ev.(pubsub.Event[terminal.Call]); ok {
-		return call.Payload.ClientID, true
+	switch e := ev.(type) {
+	case pubsub.Event[terminal.Call]:
+		return e.Payload.ClientID, true
+	case pubsub.Event[proto.HostCall]:
+		return e.Payload.ClientID, true
 	}
 	return "", false
 }

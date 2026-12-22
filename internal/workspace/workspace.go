@@ -90,13 +90,13 @@ type HostThemeEvent struct {
 
 // LSPClientInfo holds information about an LSP client's state. This is
 // the frontend-facing type; implementations translate from the
-// underlying app or proto representation.
+// underlying app or proto representation. Diagnostic counts come from
+// LSPGetDiagnosticCounts, by severity.
 type LSPClientInfo struct {
-	Name            string
-	State           lsp.ServerState
-	Error           error
-	DiagnosticCount int
-	ConnectedAt     time.Time
+	Name        string
+	State       lsp.ServerState
+	Error       error
+	ConnectedAt time.Time
 }
 
 // LSPEventType represents the type of LSP event.
@@ -109,11 +109,10 @@ const (
 
 // LSPEvent represents an LSP event forwarded to the TUI.
 type LSPEvent struct {
-	Type            LSPEventType
-	Name            string
-	State           lsp.ServerState
-	Error           error
-	DiagnosticCount int
+	Type  LSPEventType
+	Name  string
+	State lsp.ServerState
+	Error error
 }
 
 // AgentStatus is the agent's readiness, busy state and model taken from a
@@ -278,6 +277,12 @@ type Workspace interface {
 	Config() *config.Config
 	ShouldOnboard() bool
 	WorkingDir() string
+	// HasLocalFiles reports whether the project is on this machine, so that
+	// this process can read its files.
+	HasLocalFiles() bool
+	// ListFiles lists the project's files and folders for completions, as
+	// [fsext.ListFiles] does.
+	ListFiles(ctx context.Context) ([]string, error)
 	GitBranch(ctx context.Context) (string, error)
 	Resolver() config.VariableResolver
 
@@ -301,6 +306,8 @@ type Workspace interface {
 	ProjectNeedsInitialization() (bool, error)
 	MarkProjectInitialized() error
 	InitializePrompt() (string, error)
+	// ListCustomCommands lists the user's and the project's custom commands.
+	ListCustomCommands(ctx context.Context) ([]commands.CustomCommand, error)
 	ListSkills(ctx context.Context) ([]skills.CatalogEntry, error)
 	ReadSkill(ctx context.Context, skillID string) ([]byte, skills.SkillReadResult, error)
 

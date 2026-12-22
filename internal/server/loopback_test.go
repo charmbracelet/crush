@@ -7,7 +7,7 @@ import (
 )
 
 // TestCheckLoopback guards against `crush server` exposing its
-// unauthenticated API beyond loopback without --allow-remote.
+// unencrypted API beyond loopback without --allow-remote.
 func TestCheckLoopback(t *testing.T) {
 	t.Parallel()
 

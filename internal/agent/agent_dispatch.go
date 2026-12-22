@@ -41,6 +41,10 @@ const (
 // interrupted instead.
 const stopForShutdown = "Crush is shutting down"
 
+// stopForDelete is the stop reason used when the parent session is being
+// deleted. A report would go into its transcript, so none is written.
+const stopForDelete = "the session was deleted"
+
 type AgentDispatchParams struct {
 	Prompt string `json:"prompt" description:"Self-contained task brief"`
 	Label  string `json:"label" description:"Short scope label"`
@@ -509,7 +513,7 @@ func (c *coordinator) runDispatched(ctx context.Context, entry *dispatchedAgent,
 		switch stopReason {
 		case "":
 			c.reportDispatchResult(entry, resp, err)
-		case stopForShutdown:
+		case stopForShutdown, stopForDelete:
 		default:
 			// A stopped subagent has nothing to report and its parent
 			// already knows it was stopped, so record the outcome

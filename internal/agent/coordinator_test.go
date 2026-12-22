@@ -39,6 +39,8 @@ func (m *mockSessionAgent) Model() Model                        { return m.model
 func (m *mockSessionAgent) SetTools(tools []fantasy.AgentTool)  {}
 func (m *mockSessionAgent) SetSystemPrompt(systemPrompt string) {}
 
+func (m *mockSessionAgent) CancelClient(string, string) {}
+
 func (m *mockSessionAgent) Cancel(sessionID string) {
 	m.cancelled = append(m.cancelled, sessionID)
 }
@@ -858,6 +860,6 @@ func TestCoordinatorSetMainAgent(t *testing.T) {
 
 		err := coord.SetMainAgent("unknown")
 		require.Error(t, err)
-		assert.ErrorIs(t, err, errMainAgentNotFound)
+		assert.ErrorIs(t, err, ErrMainAgentNotFound)
 	})
 }

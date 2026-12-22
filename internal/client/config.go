@@ -423,6 +423,25 @@ func (c *Client) ReadMCPResource(ctx context.Context, id, name, uri string) ([]M
 	return contents, nil
 }
 
+// ListMCPResources returns the resources of the workspace's MCP servers by
+// server name. With a session, the servers clients added only for other
+// sessions are left out.
+func (c *Client) ListMCPResources(ctx context.Context, id, sessionID string) (map[string][]proto.MCPResource, error) {
+	rsp, err := c.get(ctx, fmt.Sprintf("/workspaces/%s/mcp/resources", id), url.Values{"session_id": {sessionID}}, nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list MCP resources: %w", err)
+	}
+	defer rsp.Body.Close()
+	if rsp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("failed to list MCP resources: status code %d", rsp.StatusCode)
+	}
+	var resources map[string][]proto.MCPResource
+	if err := json.NewDecoder(rsp.Body).Decode(&resources); err != nil {
+		return nil, fmt.Errorf("failed to decode MCP resources: %w", err)
+	}
+	return resources, nil
+}
+
 func (c *Client) ListMCPPrompts(ctx context.Context, id string) ([]proto.MCPPrompt, error) {
 	rsp, err := c.get(ctx, fmt.Sprintf("/workspaces/%s/mcp/prompts", id), nil, nil)
 	if err != nil {

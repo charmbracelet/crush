@@ -530,6 +530,33 @@ func TestClientWorkspaceRunShellCommandSendsFirstMessage(t *testing.T) {
 	require.Equal(t, proto.ShellCommandRequest{Command: "ls", TermWidth: 80, IsFirstMessage: true}, <-got)
 }
 
+func TestClientWorkspaceMCPResources(t *testing.T) {
+	t.Parallel()
+
+	srv := clienttest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/workspaces/ws-1/mcp/resources" || r.URL.Query().Get("session_id") != "sess-1" {
+			http.NotFound(w, r)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string][]proto.MCPResource{
+			"docs": {{URI: "file:///a.md", Name: "a", Title: "A", Description: "First", MIMEType: "text/markdown"}},
+		})
+	}))
+	defer srv.Close()
+
+	u, err := url.Parse(srv.URL)
+	require.NoError(t, err)
+	c, err := client.NewClient(t.TempDir(), "tcp", u.Host)
+	require.NoError(t, err)
+
+	ws := NewClientWorkspace(c, proto.Workspace{ID: "ws-1"})
+	ws.lastSession = "sess-1"
+	require.Equal(t, map[string][]*mcp.Resource{
+		"docs": {{URI: "file:///a.md", Name: "a", Title: "A", Description: "First", MIMEType: "text/markdown"}},
+	}, ws.MCPResources())
+	require.Empty(t, NewClientWorkspace(c, proto.Workspace{ID: "gone"}).MCPResources())
+}
+
 func TestClientWorkspaceListMCPPromptsServerError(t *testing.T) {
 	t.Parallel()
 

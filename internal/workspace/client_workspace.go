@@ -1133,10 +1133,33 @@ func (w *ClientWorkspace) ReadSkill(ctx context.Context, skillID string) ([]byte
 // MCP sidebar. A var, not a const, so tests can shrink it.
 var mcpStatesTimeout = 10 * time.Second
 
-// MCPResources returns nil: the MCP clients live in the server process and
-// the protocol does not list their resources.
+// MCPResources asks the server, where the MCP clients live, for what the
+// session this client views can use. The completions wait for it before they
+// show anything, so it gives up early.
 func (w *ClientWorkspace) MCPResources() map[string][]*mcp.Resource {
-	return nil
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	w.mu.RLock()
+	sessionID := w.lastSession
+	w.mu.RUnlock()
+	listed, err := w.client.ListMCPResources(ctx, w.workspaceID(), sessionID)
+	if err != nil {
+		slog.Warn("Failed to fetch MCP resources", "error", err)
+		return nil
+	}
+	result := make(map[string][]*mcp.Resource, len(listed))
+	for name, resources := range listed {
+		for _, r := range resources {
+			result[name] = append(result[name], &mcp.Resource{
+				URI:         r.URI,
+				Name:        r.Name,
+				Title:       r.Title,
+				Description: r.Description,
+				MIMEType:    r.MIMEType,
+			})
+		}
+	}
+	return result
 }
 
 func (w *ClientWorkspace) MCPGetStates() map[string]mcp.ClientInfo {

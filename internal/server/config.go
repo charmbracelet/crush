@@ -438,6 +438,16 @@ func (c *controllerV1) handlePostWorkspaceMCPReadResource(w http.ResponseWriter,
 	jsonEncode(w, contents)
 }
 
+// handleGetWorkspaceMCPResources returns the resources of a workspace's MCP servers.
+func (c *controllerV1) handleGetWorkspaceMCPResources(w http.ResponseWriter, r *http.Request) {
+	resources, err := c.backend.ListMCPResources(r.PathValue("id"), r.URL.Query().Get("session_id"))
+	if err != nil {
+		c.handleError(w, r, err)
+		return
+	}
+	jsonEncode(w, resources)
+}
+
 // handleGetWorkspaceMCPPrompts returns the available MCP prompts for a workspace.
 func (c *controllerV1) handleGetWorkspaceMCPPrompts(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")

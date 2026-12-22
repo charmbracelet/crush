@@ -201,6 +201,7 @@ parameters are optional:
 | `POST` | `{id}/mcp/refresh-tools`     | Reloads an MCP server's tools. `409` if not connected, `500` on failure.        |
 | `POST` | `{id}/mcp/refresh-prompts`   | Reloads an MCP server's prompts. `409` if not connected, `500` on failure.      |
 | `POST` | `{id}/mcp/refresh-resources` | Reloads an MCP server's resources. `409` if not connected, `500` on failure.    |
+| `GET`  | `{id}/mcp/resources`         | Lists MCP resources. With `session_id`, leaves out other sessions' own servers. |
 | `GET`  | `{id}/mcp/prompts`           | Lists MCP prompts. With `session_id`, leaves out other sessions' own servers.   |
 | `POST` | `{id}/mcp/get-prompt`        | Fetches one MCP prompt. `409` if not connected.                                 |
 | `POST` | `{id}/mcp/read-resource`     | Reads an MCP resource. `409` if not connected.                                  |
@@ -214,6 +215,27 @@ parameters are optional:
 | `POST` | `{id}/mcp/docker/enable`     | Turns on the Docker MCP server.                                                 |
 | `POST` | `{id}/mcp/docker/disable`    | Turns off the Docker MCP server.                                                |
 | `PUT`  | `{id}/sessions/{sid}/mcp`    | Sets the MCP servers a client added for one session. Never saved to the config. |
+
+`mcp/resources` returns an object with a list for each connected server that has
+any resources:
+
+```json
+{
+  "docs": [
+    {
+      "uri": "file:///notes.md",
+      "name": "notes",
+      "title": "Project notes",
+      "description": "What we decided and why",
+      "mime_type": "text/markdown"
+    }
+  ]
+}
+```
+
+`title`, `description`, and `mime_type` are left out when the server doesn't
+give them. To get what's in a resource, send
+`{"name": "docs", "uri": "file:///notes.md"}` to `mcp/read-resource`.
 
 ### Skills
 

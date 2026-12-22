@@ -803,6 +803,20 @@ func (c *controllerV1) endpoints() []apigen.Endpoint {
 			Fails(400, 404, 409, 500).
 			Handle(c.handlePostWorkspaceMCPReadResource),
 
+		apigen.Get("/v1/workspaces/{id}/mcp/resources").
+			Summary("List MCP resources").
+			Description("Returns the resources the connected MCP servers offer, keyed by server "+
+				"name; a server without any is left out. Each has a uri and a name, and a title, "+
+				"description and mime_type when the server gives one. With session_id, the "+
+				"resources of MCP servers a client added only for other sessions are left "+
+				"out. Read one with mcp/read-resource.").
+			Tags("mcp").
+			PathParam("id", "Workspace ID").
+			QueryParam("session_id", "Session the resources are for").
+			Responds(map[string][]proto.MCPResource{}).
+			Fails(404, 500).
+			Handle(c.handleGetWorkspaceMCPResources),
+
 		apigen.Get("/v1/workspaces/{id}/mcp/prompts").
 			Summary("Get MCP prompts").
 			Description("With session_id, the prompts of MCP servers a client added only for other sessions are left out.").

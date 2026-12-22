@@ -1266,6 +1266,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// plan handoff. (Loading the session that was just created for the
 		// first plan-mode prompt is not a switch; the IDs match then.)
 		if m.session == nil || m.session.ID != msg.session.ID {
+			cmds = append(cmds, m.abandonPendingPreview())
 			if cmd := m.resetPlanModeState(); cmd != nil {
 				cmds = append(cmds, cmd)
 			}
@@ -1650,26 +1651,9 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case previewCheckpointMsg:
-		// Hold the staged checkpoint and ask about it in the foreground. A
-		// banner that expired left the decision to be remembered, and a staged
-		// checkpoint rendered in the transcript looked exactly like an applied
-		// one; the inline prompt waits for an answer instead.
-		m.pendingPreview = &msg.preview
-		cmds = append(cmds, util.ReportInfo(fmt.Sprintf(
-			"Checkpoint previewed: %d messages would be replaced, %d kept verbatim.",
-			msg.preview.Replaced, msg.preview.Kept,
-		)))
-		m.openCheckpointHandoff()
+		cmds = append(cmds, m.showCheckpointPreview(msg))
 	case discardPreviewMsg:
-		m.pendingPreview = nil
-		// Every decision - keep, discard, whatever the path - lands here, so
-		// the reload does too: the feed then reflects the session as it is,
-		// not as it was while a staged checkpoint was still a row. Skipping
-		// this left the viewport scrolled past content that had just been
-		// deleted, which read as an empty page.
-		if m.session != nil {
-			cmds = append(cmds, m.loadSession(m.session.ID))
-		}
+		cmds = append(cmds, m.closeCheckpointPreview(msg))
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
 		// Suppress the chat's full-height scan during the resize so a drag
@@ -2923,11 +2907,6 @@ func (m *UI) handleDialogAction(action dialog.Action) tea.Cmd {
 	// Session dialog messages.
 	case dialog.ActionSelectSession:
 		m.dialog.CloseDialog(dialog.SessionsID)
-		if msg.Session.ID != m.currentSessionID() {
-			if cmd := m.abandonPendingPreview(); cmd != nil {
-				cmds = append(cmds, cmd)
-			}
-		}
 		if !m.showsSession(msg.Session.ID) {
 			cmds = append(cmds, m.loadSession(msg.Session.ID))
 		}
@@ -3039,7 +3018,7 @@ func (m *UI) handleDialogAction(action dialog.Action) tea.Cmd {
 			if err != nil {
 				return util.ReportError(err)()
 			}
-			return previewCheckpointMsg{preview: preview}
+			return previewCheckpointMsg{sessionID: msg.SessionID, preview: preview}
 		})
 		m.dialog.CloseFrontDialog()
 	case dialog.ActionAcceptPreview:
@@ -7809,102 +7788,6 @@ func (m *UI) openPlanHandoff() {
 	}
 }
 
-// openCheckpointHandoff replaces the textarea with the inline prompt asking
-// what to do with a previewed checkpoint. Dismissing it keeps the staged
-// checkpoint, so the palette still offers keep and discard afterwards.
-func (m *UI) openCheckpointHandoff() {
-	if m.pendingPreview == nil || m.session == nil {
-		return
-	}
-	// Captured at open time: acceptance has to use the counters computed when
-	// this preview was written, so a later change to the staged preview cannot
-	// make the adopted checkpoint disagree with the plan that produced it.
-	preview := *m.pendingPreview
-	inline := dialog.NewCheckpointHandoffInline(m.com)
-	inline.OnKeep = func() tea.Cmd { return m.acceptCheckpoint(preview) }
-	inline.OnDiscard = func() tea.Cmd { return m.discardCheckpoint(preview.CheckpointID) }
-	inline.OnRedo = func(comments string) tea.Cmd { return m.redoCheckpoint(preview.CheckpointID, comments) }
-	m.activeInline = inline
-	m.textarea.Blur()
-	m.focus = uiFocusEditor
-	m.activeInline.SetFocused(true)
-	if m.status != nil {
-		m.updateLayoutAndSize()
-	}
-}
-
-// acceptCheckpoint adopts the staged checkpoint named by preview.
-func (m *UI) acceptCheckpoint(preview compaction.Preview) tea.Cmd {
-	if m.session == nil {
-		return nil
-	}
-	sessionID := m.session.ID
-	return func() tea.Msg {
-		if err := m.com.Workspace.AgentConfirmSummarize(context.Background(), sessionID, preview); err != nil {
-			return util.ReportError(err)()
-		}
-		return discardPreviewMsg{}
-	}
-}
-
-// abandonPendingPreview drops any staged checkpoint preview that the user left
-// unanswered when leaving the session.
-func (m *UI) abandonPendingPreview() tea.Cmd {
-	if m.pendingPreview == nil {
-		return nil
-	}
-	checkpointID := m.pendingPreview.CheckpointID
-	m.pendingPreview = nil
-	if _, ok := m.activeInline.(*dialog.CheckpointHandoffInline); ok {
-		m.activeInline = nil
-		m.textarea.Focus()
-	}
-	if m.session == nil || checkpointID == "" {
-		return nil
-	}
-	sessionID := m.session.ID
-	return func() tea.Msg {
-		_ = m.com.Workspace.AgentDiscardSummarize(context.Background(), sessionID, checkpointID)
-		return nil
-	}
-}
-
-// discardCheckpoint throws the staged checkpoint away and changes nothing.
-func (m *UI) discardCheckpoint(checkpointID string) tea.Cmd {
-	if m.session == nil {
-		return nil
-	}
-	sessionID := m.session.ID
-	return func() tea.Msg {
-		if err := m.com.Workspace.AgentDiscardSummarize(context.Background(), sessionID, checkpointID); err != nil {
-			return util.ReportError(err)()
-		}
-		return discardPreviewMsg{}
-	}
-}
-
-// redoCheckpoint discards the staged checkpoint and writes another with the
-// user's notes as the emphasis. The old one has to go first: previews are rows
-// in the transcript, so answering twice without discarding would leave the
-// session holding checkpoints nobody asked for, each rendering as a summary.
-func (m *UI) redoCheckpoint(checkpointID, comments string) tea.Cmd {
-	if m.session == nil {
-		return nil
-	}
-	sessionID := m.session.ID
-	m.pendingPreview = nil
-	return func() tea.Msg {
-		if err := m.com.Workspace.AgentDiscardSummarize(context.Background(), sessionID, checkpointID); err != nil {
-			return util.ReportError(err)()
-		}
-		fresh, err := m.com.Workspace.AgentSummarizePreview(context.Background(), sessionID, comments)
-		if err != nil {
-			return util.ReportError(err)()
-		}
-		return previewCheckpointMsg{preview: fresh}
-	}
-}
-
 // handleAgentNotification translates domain agent events into desktop
 // notifications using the UI notification backend.
 // compactionVisible reports whether the in-flight compaction note describes
@@ -8511,11 +8394,3 @@ func (m *UI) markDispatchReported(label string) {
 		}
 	}
 }
-
-// previewCheckpointMsg carries a staged checkpoint back from the workspace so
-// the model can hold it for the accept/discard commands.
-type previewCheckpointMsg struct{ preview compaction.Preview }
-
-// discardPreviewMsg clears the staged checkpoint once it has been accepted or
-// thrown away, so the palette stops offering a decision that is already made.
-type discardPreviewMsg struct{}

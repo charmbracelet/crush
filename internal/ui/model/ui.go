@@ -390,6 +390,9 @@ type UI struct {
 
 	bang bangRunner
 
+	// agentStopped closes once the last cancel or queue clear was delivered.
+	agentStopped <-chan struct{}
+
 	// interactiveBang tracks whether the bang-mode prompt is set up to run
 	// the command in the embedded interactive terminal (typed with a
 	// second leading "!", or bang mode with an empty command).
@@ -1193,6 +1196,9 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if cmd := m.dispatchBusyRefresh(); cmd != nil {
 			cmds = append(cmds, cmd)
 		}
+	case queueClearedMsg:
+		m.invalidatePromptQueue()
+		cmds = append(cmds, m.dispatchPromptQueueRefresh())
 	case agentRunSubmittedMsg:
 		// The fetch below shows the prompt if it was queued.
 		m.promptQueue.Settle(msg.pendingID)
@@ -2883,13 +2889,13 @@ func (m *UI) handleDialogAction(action dialog.Action) tea.Cmd {
 			cmds = append(cmds, util.ReportWarn("Agent is busy, please wait before summarizing session..."))
 			break
 		}
-		cmds = append(cmds, func() tea.Msg {
+		cmds = append(cmds, m.afterStop(func() tea.Msg {
 			err := m.com.Workspace.AgentSummarize(context.Background(), msg.SessionID, msg.Instructions)
 			if err != nil {
 				return util.ReportError(err)()
 			}
 			return nil
-		})
+		}))
 		// Whatever is on top is what the user submitted: from the palette
 		// that is the command list, from the arguments dialog it is that
 		// dialog, and closing the wrong one leaves the box hanging over a
@@ -2914,13 +2920,13 @@ func (m *UI) handleDialogAction(action dialog.Action) tea.Cmd {
 			cmds = append(cmds, util.ReportWarn("Agent is busy, please wait before previewing a checkpoint..."))
 			break
 		}
-		cmds = append(cmds, func() tea.Msg {
+		cmds = append(cmds, m.afterStop(func() tea.Msg {
 			preview, err := m.com.Workspace.AgentSummarizePreview(context.Background(), msg.SessionID, msg.Instructions)
 			if err != nil {
 				return util.ReportError(err)()
 			}
 			return previewCheckpointMsg{sessionID: msg.SessionID, preview: preview}
-		})
+		}))
 		m.dialog.CloseFrontDialog()
 	case dialog.ActionAcceptPreview:
 		if cmd := m.acceptCheckpoint(msg.Preview); cmd != nil {
@@ -2938,12 +2944,12 @@ func (m *UI) handleDialogAction(action dialog.Action) tea.Cmd {
 			break
 		}
 		cmds = append(cmds, tea.Sequence(
-			func() tea.Msg {
+			m.afterStop(func() tea.Msg {
 				if err := m.com.Workspace.AgentRestoreSummarize(context.Background(), msg.SessionID); err != nil {
 					return util.ReportError(err)()
 				}
 				return nil
-			},
+			}),
 			m.loadSession(msg.SessionID),
 		))
 		m.dialog.CloseDialog(dialog.CommandsID)
@@ -3246,14 +3252,18 @@ func (m *UI) handleDialogAction(action dialog.Action) tea.Cmd {
 		m.dialog.CloseDialog(dialog.ReasoningID)
 	case dialog.ActionPermissionResponse:
 		m.dialog.CloseDialog(dialog.PermissionsID)
-		switch msg.Action {
-		case dialog.PermissionAllow:
-			m.com.Workspace.PermissionGrant(msg.Permission)
-		case dialog.PermissionAllowForSession:
-			m.com.Workspace.PermissionGrantPersistent(msg.Permission)
-		case dialog.PermissionDeny:
-			m.com.Workspace.PermissionDeny(msg.Permission)
-		}
+		ws := m.com.Workspace
+		cmds = append(cmds, func() tea.Msg {
+			switch msg.Action {
+			case dialog.PermissionAllow:
+				ws.PermissionGrant(msg.Permission)
+			case dialog.PermissionAllowForSession:
+				ws.PermissionGrantPersistent(msg.Permission)
+			case dialog.PermissionDeny:
+				ws.PermissionDeny(msg.Permission)
+			}
+			return nil
+		})
 
 	case dialog.ActionPinentrySubmit:
 		m.dialog.CloseDialog(dialog.PinentryID)
@@ -6476,7 +6486,7 @@ func (m *UI) sendMessageInternal(content string, hidden bool, attachments ...mes
 		pendingID = m.promptQueue.Add(content)
 		m.updateLayoutAndSize()
 	}
-	cmds = append(cmds, func() tea.Msg {
+	cmds = append(cmds, m.afterStop(func() tea.Msg {
 		// AgentRun is fire-and-forget: it returns once the prompt has
 		// been accepted (HTTP 202) or synchronously with a validation
 		// or transport error. Run failures and cancellation surface
@@ -6490,7 +6500,7 @@ func (m *UI) sendMessageInternal(content string, hidden bool, attachments ...mes
 			err = nil
 		}
 		return agentRunSubmittedMsg{sessionID: sessionID, pendingID: pendingID, err: err}
-	})
+	}))
 	return tea.Batch(cmds...)
 }
 
@@ -6582,12 +6592,12 @@ func (m *UI) cancelAgent() tea.Cmd {
 		return nil
 	}
 
+	ws := m.com.Workspace
 	if m.isCanceling {
 		// Second escape press — actually cancel.
 		m.isCanceling = false
 
 		m.bang.cancelAll()
-		m.com.Workspace.AgentCancel(m.session.ID)
 		// Stop the spinning todo indicator and drop the memoized busy
 		// state the cancel just changed; the pill re-renders now from
 		// last-known state and again when the off-thread refresh (and
@@ -6595,25 +6605,52 @@ func (m *UI) cancelAgent() tea.Cmd {
 		m.todoIsSpinning = false
 		m.invalidateBusyCaches()
 		m.renderPills()
-		return m.dispatchBusyRefresh()
+		return tea.Sequence(m.stopAgent(ws.AgentCancel), m.dispatchBusyRefresh())
 	}
 
 	// Queued prompts pending: esc clears the queue, decided from the cached
 	// queue rather than a synchronous workspace probe.
 	if m.promptQueue.ServerQueued() {
-		m.com.Workspace.AgentClearQueue(m.session.ID)
 		m.promptQueue.ClearServer()
 		m.promptQueueCheckedAt = time.Now()
 		// Bump the queue generation so a fetch started before this clear
 		// cannot land and repopulate the pill we just emptied.
 		m.invalidatePromptQueue()
 		m.updateLayoutAndSize()
-		return nil
+		// Refetching behind the clear drops what other fetches read before it.
+		return tea.Sequence(m.stopAgent(ws.AgentClearQueue), func() tea.Msg { return queueClearedMsg{} })
 	}
 
 	// First escape press - set canceling state and start timer.
 	m.isCanceling = true
 	return cancelTimerCmd()
+}
+
+// stopAgent calls stop for the current session off the update loop. Prompts
+// sent later wait for it, so it can never cancel one of them.
+func (m *UI) stopAgent(stop func(sessionID string)) tea.Cmd {
+	sessionID, before, done := m.session.ID, m.agentStopped, make(chan struct{})
+	m.agentStopped = done
+	return func() tea.Msg {
+		defer close(done)
+		if before != nil {
+			<-before
+		}
+		stop(sessionID)
+		return nil
+	}
+}
+
+// afterStop runs cmd once every cancel sent so far has reached the agent, so
+// a late one cannot stop what cmd starts.
+func (m *UI) afterStop(cmd tea.Cmd) tea.Cmd {
+	stopped := m.agentStopped
+	return func() tea.Msg {
+		if stopped != nil {
+			<-stopped
+		}
+		return cmd()
+	}
 }
 
 // openDialog opens a dialog by its ID.

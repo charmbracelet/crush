@@ -79,12 +79,12 @@ func (m *UI) acceptCheckpoint(preview compaction.Preview) tea.Cmd {
 		return nil
 	}
 	sessionID := m.session.ID
-	return func() tea.Msg {
+	return m.afterStop(func() tea.Msg {
 		if err := m.com.Workspace.AgentConfirmSummarize(context.Background(), sessionID, preview); err != nil {
 			return util.NewErrorMsg(err)
 		}
 		return discardPreviewMsg{sessionID: sessionID}
-	}
+	})
 }
 
 // abandonPendingPreview drops any staged checkpoint preview that the user left
@@ -137,7 +137,7 @@ func (m *UI) redoCheckpoint(checkpointID, comments string) tea.Cmd {
 	}
 	sessionID := m.session.ID
 	m.pendingPreview = nil
-	return func() tea.Msg {
+	return m.afterStop(func() tea.Msg {
 		if err := m.com.Workspace.AgentDiscardSummarize(context.Background(), sessionID, checkpointID); err != nil {
 			return util.NewErrorMsg(err)
 		}
@@ -146,5 +146,5 @@ func (m *UI) redoCheckpoint(checkpointID, comments string) tea.Cmd {
 			return util.NewErrorMsg(err)
 		}
 		return previewCheckpointMsg{sessionID: sessionID, preview: fresh}
-	}
+	})
 }

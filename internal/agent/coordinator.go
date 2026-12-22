@@ -590,6 +590,7 @@ func (c *coordinator) run(ctx context.Context, accept *AcceptedRun, report *mess
 			OnAuthRefresh:     c.makeAuthRefreshCallback(providerCfg),
 		})
 	}
+	accept.awaitTurn(ctx)
 	beforeLoaded := c.skillTracker.LoadedNames()
 	result, originalErr := run()
 	logTurnSkillUsage(sessionID, prompt, c.skillsMgr.ActiveSkills(), c.skillTracker, beforeLoaded)

@@ -302,6 +302,9 @@ type sessionAgent struct {
 	// BeginAccepted increments it; only AcceptedRun.Close decrements
 	// it.
 	acceptedRuns *csync.Map[string, int]
+	// lastAccepted holds, per session, the released channel of the newest
+	// reservation, which the next one waits on. Guarded by acceptedMu.
+	lastAccepted map[string]<-chan struct{}
 	// cancelMark records, per session, a high-water accept sequence: an
 	// accepted handle is canceled by it iff the handle's sequence is at
 	// or below the mark. Cancel raises the mark to the latest sequence
@@ -401,6 +404,7 @@ func NewSessionAgent(
 		dispatchMu:             csync.NewMap[string, *sync.Mutex](),
 		observeMu:              csync.NewMap[string, *sync.Mutex](),
 		acceptedRuns:           csync.NewMap[string, int](),
+		lastAccepted:           make(map[string]<-chan struct{}),
 		cancelMark:             csync.NewMap[string, uint64](),
 		clientCancelMarks:      csync.NewMap[string, map[string]uint64](),
 	}
@@ -421,6 +425,10 @@ type AcceptedRun struct {
 	// never poisoned by it.
 	seq  uint64
 	done atomic.Bool
+	// released is closed by Close. prev is the released channel of the
+	// session's reservation before this one, or nil.
+	released chan struct{}
+	prev     <-chan struct{}
 }
 
 // Close decrements the accept counter for this reservation. It is safe
@@ -433,6 +441,20 @@ func (r *AcceptedRun) Close() {
 		return
 	}
 	r.agent.endAccepted(r.sessionID)
+	close(r.released)
+}
+
+// awaitTurn blocks until the prompt accepted for the session before this one
+// is queued or running, or ctx is done. Accepted prompts are prepared on
+// goroutines of their own, so without it a later one could get ahead.
+func (r *AcceptedRun) awaitTurn(ctx context.Context) {
+	if r == nil || r.prev == nil {
+		return
+	}
+	select {
+	case <-r.prev:
+	case <-ctx.Done():
+	}
 }
 
 // SessionID exposes the session this reservation is for so the run path
@@ -453,7 +475,15 @@ func (a *sessionAgent) BeginAccepted(sessionID string) *AcceptedRun {
 	count, _ := a.acceptedRuns.Get(sessionID)
 	a.acceptedRuns.Set(sessionID, count+1)
 	a.acceptSeqGen++
-	return &AcceptedRun{agent: a, sessionID: sessionID, seq: a.acceptSeqGen}
+	run := &AcceptedRun{
+		agent:     a,
+		sessionID: sessionID,
+		seq:       a.acceptSeqGen,
+		released:  make(chan struct{}),
+		prev:      a.lastAccepted[sessionID],
+	}
+	a.lastAccepted[sessionID] = run.released
+	return run
 }
 
 // endAccepted decrements the accept counter for sessionID. It is only
@@ -475,6 +505,7 @@ func (a *sessionAgent) endAccepted(sessionID string) {
 	count, ok := a.acceptedRuns.Get(sessionID)
 	if !ok || count <= 1 {
 		a.acceptedRuns.Del(sessionID)
+		delete(a.lastAccepted, sessionID)
 		a.cancelMark.Del(sessionID)
 		a.clientCancelMarks.Del(sessionID)
 		return
@@ -838,26 +869,15 @@ func turnFinish(largeModel Model, sessionID string, reason fantasy.FinishReason)
 	return message.FinishReasonUnknown, "", ""
 }
 
-func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *fantasy.AgentResult, retErr error) {
+func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (*fantasy.AgentResult, error) {
 	if err := ValidateCall(call); err != nil {
 		return nil, err
 	}
 	if call.Model.Model == nil {
 		call.Model = a.models().Large
 	}
-	if a.cfg != nil {
-		ctx = redact.WithEnabled(ctx, a.cfg.Config().Options.SecretsRedacted())
-	}
+	ctx = a.withRedaction(ctx)
 	call.Attachments = hideAttachmentSecrets(ctx, call.Attachments)
-
-	// genCtx/cancel are the run context and its cancel func, created under
-	// the per-session dispatch mutex below so a concurrent Cancel can observe
-	// the activeRequests entry before the assistant message exists.
-	var (
-		genCtx         context.Context
-		cancel         context.CancelFunc
-		userMsgCreated bool
-	)
 
 	// Serialize the dispatch decision (cancel-on-entry | queued | active)
 	// against a concurrent Cancel. Cancel takes the same per-session lock, so
@@ -930,32 +950,63 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	// Idle: become the active run. Register the cancel func before dropping
 	// the lock so a Cancel that arrives between here and assistant creation
 	// is not lost.
-	owner := &runOwner{clientID: call.ClientID}
-	runCtx := context.WithValue(ctx, tools.SessionIDContextKey, call.SessionID)
-	runCtx = context.WithValue(runCtx, runOwnerContextKey{}, owner)
-	if sc, ok := a.sessionContext(call.SessionID); ok && len(sc.Roots) > 0 {
-		runCtx = tools.WithRoots(runCtx, sc.Roots)
-	}
-	// A subagent's run keeps the host of the run that started it.
-	runCtx = tools.WithHost(runCtx, tools.HostOf(call.SessionID))
-	runCtx = withRefusalRetries(runCtx, refusalRetriesPerTurn)
-	runCtx = shell.WithEnv(runCtx, a.shellEnv...)
-	genCtx, cancel = context.WithCancel(runCtx)
-	ac := &activeCancel{cancel: cancel, owner: owner}
-	a.activeRequests.Set(call.SessionID, ac)
+	genCtx, ac := a.activate(ctx, call)
 	if call.Accepted != nil {
 		call.Accepted.Close()
 	}
 	sessMu.Unlock()
+	return a.runTurn(ctx, genCtx, ac, call)
+}
 
+// withRedaction tells ctx whether to hide secrets, as the config says now.
+func (a *sessionAgent) withRedaction(ctx context.Context) context.Context {
+	if a.cfg == nil {
+		return ctx
+	}
+	return redact.WithEnabled(ctx, a.cfg.Config().Options.SecretsRedacted())
+}
+
+// activate makes call's turn the session's active one and returns the turn's
+// context, which Cancel ends. The caller holds the session's dispatch mutex.
+func (a *sessionAgent) activate(ctx context.Context, call SessionAgentCall) (context.Context, *activeCancel) {
+	owner := &runOwner{clientID: call.ClientID}
+	ctx = context.WithValue(ctx, tools.SessionIDContextKey, call.SessionID)
+	ctx = context.WithValue(ctx, runOwnerContextKey{}, owner)
+	if sc, ok := a.sessionContext(call.SessionID); ok && len(sc.Roots) > 0 {
+		ctx = tools.WithRoots(ctx, sc.Roots)
+	}
+	// A subagent's run keeps the host of the run that started it.
+	ctx = tools.WithHost(ctx, tools.HostOf(call.SessionID))
+	ctx = withRefusalRetries(ctx, refusalRetriesPerTurn)
+	ctx = shell.WithEnv(ctx, a.shellEnv...)
+	ctx, cancel := context.WithCancel(ctx)
+	ac := &activeCancel{cancel: cancel, owner: owner}
+	a.activeRequests.Set(call.SessionID, ac)
+	return ctx, ac
+}
+
+// startNext takes the first of a session's queued calls and returns the func
+// that runs it. The caller holds the session's dispatch mutex, so the call's
+// turn is active the moment it leaves the queue: a prompt sent meanwhile
+// waits behind the others, and a cancel always finds one or the other.
+func (a *sessionAgent) startNext(ctx context.Context, queued []SessionAgentCall) func() (*fantasy.AgentResult, error) {
+	next := queued[0]
+	a.messageQueue.Set(next.SessionID, queued[1:])
+	ctx = a.withRedaction(ctx)
+	genCtx, ac := a.activate(ctx, next)
+	return func() (*fantasy.AgentResult, error) {
+		next.Attachments = hideAttachmentSecrets(ctx, next.Attachments)
+		return a.runTurn(ctx, genCtx, ac, next)
+	}
+}
+
+// runTurn runs call as the session's active turn, registered by activate as
+// ac with genCtx, and then the calls queued behind it.
+func (a *sessionAgent) runTurn(ctx, genCtx context.Context, ac *activeCancel, call SessionAgentCall) (result *fantasy.AgentResult, retErr error) {
+	var userMsgCreated bool
 	// Runs last, once this turn is cleaned up and reported.
-	defer a.runQueuedAfterClient(ctx, call.SessionID, owner)
-	defer cancel()
-	// Conditional cleanup: only remove our entry if it hasn't been replaced
-	// by a newer run. Without this guard, the deferred Del fires after a
-	// concurrent run registers in the completion window, silently wiping
-	// the new run's cancel and breaking cancellation.
-	defer a.activeRequests.CompareAndDelete(call.SessionID, ac)
+	defer a.endTurn(ctx, call.SessionID, ac)
+	defer ac.cancel()
 
 	// skipRunComplete is set just before the queued-recursion path so
 	// the outer Run doesn't publish a RunComplete that would race
@@ -1450,7 +1501,6 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 		!a.disableAutoSummarize && isContextOverflow(err) {
 		slog.Warn("Provider rejected the request as too large, compacting",
 			"session_id", call.SessionID, "error", err)
-		a.activeRequests.Del(call.SessionID)
 		_, summarizeErr := a.runSummarize(genCtx, largeModel, call.SessionID, compactTriggerAuto, "", call.ProviderOptions, call.OnAuthRefresh, true)
 		if summarizeErr != nil {
 			slog.Warn("Could not compact after the provider rejected the request as too large",
@@ -1525,7 +1575,6 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 		stepsTaken += len(result.Steps)
 	}
 	if shouldSummarize && (call.MaxSteps <= 0 || stepsTaken < call.MaxSteps) {
-		a.activeRequests.Del(call.SessionID)
 		_, summarizeErr := a.runSummarize(genCtx, largeModel, call.SessionID, compactTriggerAuto, "", call.ProviderOptions, call.OnAuthRefresh, true)
 		switch {
 		case errors.Is(summarizeErr, ErrCompactionBlocked):
@@ -1560,9 +1609,17 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	// Release active request before publishing the notification.
 	// TUI handlers poll IsSessionBusy() and only re-evaluate when a
 	// tea.Msg arrives, so the cleanup must precede the notify or
-	// subscribers see stale busy state at the moment of receipt.
-	a.activeRequests.Del(call.SessionID)
-	cancel()
+	// subscribers see stale busy state at the moment of receipt. With
+	// calls queued the session is not done, so it stays busy until the
+	// handoff below: a prompt sent before that waits behind them instead
+	// of finding the session idle and running first.
+	mu := a.sessionMu(call.SessionID)
+	mu.Lock()
+	if a.QueuedPrompts(call.SessionID) == 0 {
+		a.activeRequests.CompareAndDelete(call.SessionID, ac)
+	}
+	mu.Unlock()
+	ac.cancel()
 
 	if finished {
 		a.fireTurnHook(ctx, call, turnEndEvent(nil, currentAssistant))
@@ -1580,17 +1637,9 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 
 	// Hand off to the next queued prompt (if any) under dispatchMu so
 	// the transition from this finished run to the queued run is atomic
-	// against a concurrent Cancel. activeRequests for this session was
-	// just deleted above, so without the lock there is a window in
-	// which the session looks idle and a cancel becomes a no-op that
-	// fails to stop the queued prompt. Holding the lock lets us observe
-	// a pending cancel recorded against the session and drop the queue
-	// instead of running it, and (for the recursion) hand a fresh
-	// accept reservation to the dequeued call so acceptedRuns stays > 0
-	// across the recursive Run's own dispatch handoff — keeping the
-	// session observable to Cancel for the entire transition and
-	// closing the dequeue -> re-register window.
-	mu := a.sessionMu(call.SessionID)
+	// against a concurrent Cancel and against prompts being sent. Holding
+	// the lock also lets us observe a pending cancel recorded against the
+	// session and drop the queue instead of running it.
 	mu.Lock()
 	queuedMessages, _ := a.messageQueue.Get(call.SessionID)
 	if mark, ok := a.cancelMark.Get(call.SessionID); ok && mark > 0 && len(queuedMessages) > 0 {
@@ -1625,6 +1674,8 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 		if inFlight == 0 {
 			a.cancelMark.Del(call.SessionID)
 		}
+		// The queue may have been cleared since the check above.
+		a.activeRequests.CompareAndDelete(call.SessionID, ac)
 		mu.Unlock()
 		return result, err
 	}
@@ -1651,15 +1702,19 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 			}
 		}
 	}
-	firstQueuedMessage := queuedMessages[0]
-	a.messageQueue.Set(call.SessionID, queuedMessages[1:])
-	// Reserve a fresh accept for the dequeued prompt before dropping the
-	// lock so acceptedRuns > 0 across the handoff into the recursive
-	// Run. This closes the window between this dequeue and the recursive
-	// Run registering its activeRequests entry: a cancel arriving in
-	// that window now records a pending cancel (acceptedRuns > 0) that
-	// the recursive Run's accepted path observes as cancel-on-entry.
-	firstQueuedMessage.Accepted = a.BeginAccepted(call.SessionID)
+	var runNext func() (*fantasy.AgentResult, error)
+	if a.heldByOther(call.SessionID, ac) {
+		// Another turn started after this one released the session above, or
+		// compacted it. The queue is that turn's to hand on, in the order it
+		// has, and by then nobody is left to read this call's OnComplete.
+		left := slices.Clone(queuedMessages)
+		for i := range left {
+			left[i].OnComplete = nil
+		}
+		a.messageQueue.Set(call.SessionID, left)
+	} else {
+		runNext = a.startNext(ctx, queuedMessages)
+	}
 	mu.Unlock()
 	if outerOwesRunComplete {
 		complete := notify.RunComplete{SessionID: call.SessionID, RunID: call.RunID}
@@ -1672,17 +1727,20 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 		}
 		a.publishRunComplete(ctx, call, complete)
 	}
+	if runNext == nil {
+		return result, err
+	}
 	// The handoff nests the next turn inside this frame, and Go keeps a
 	// named result live while a function with defers is running. Drop this
 	// turn's step results, final message and attachments so a chain of
 	// queued turns or compaction continuations does not pin every earlier
 	// turn until the whole chain ends. Nothing reads them past this point:
 	// the deferred RunComplete is skipped, and the return value is
-	// replaced by the nested Run's.
+	// replaced by the nested turn's.
 	result = nil
 	currentAssistant = nil
 	call.Attachments = nil
-	return a.Run(ctx, firstQueuedMessage)
+	return runNext()
 }
 
 // Summarize compacts the session on the user's request with model, which
@@ -2084,19 +2142,20 @@ func (a *sessionAgent) runSummarize(ctx context.Context, largeModel Model, sessi
 	// a later checkpoint would be built from.
 	a.decayMemory(genCtx, sessionID, preview.CheckpointID, preview.DecayBudget)
 
-	// Release the active request before processing queued messages so that
-	// Run() does not see the session as busy.
-	a.activeRequests.Del(sessionID)
+	// Hand the session to the first message queued while summarizing, or
+	// release it when there is none.
+	mu := a.sessionMu(sessionID)
+	mu.Lock()
 	cancel()
-
-	// Process any messages that were queued while summarizing.
-	queuedMessages, ok := a.messageQueue.Get(sessionID)
-	if !ok || len(queuedMessages) == 0 {
+	queuedMessages, _ := a.messageQueue.Get(sessionID)
+	if len(queuedMessages) == 0 {
+		a.activeRequests.CompareAndDelete(sessionID, ac)
+		mu.Unlock()
 		return compaction.Preview{}, nil
 	}
-	firstQueuedMessage := queuedMessages[0]
-	a.messageQueue.Set(sessionID, queuedMessages[1:])
-	_, qErr := a.Run(ctx, firstQueuedMessage)
+	runNext := a.startNext(ctx, queuedMessages)
+	mu.Unlock()
+	_, qErr := runNext()
 	return compaction.Preview{}, qErr
 }
 

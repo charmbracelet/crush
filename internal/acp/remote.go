@@ -240,12 +240,9 @@ func (p *remoteProject) SetSessionMCP(ctx context.Context, sessionID string, ser
 }
 
 // supported explains an error from a server that predates what was asked
-// of it: it answers not found for a workspace it still has.
+// of it.
 func (p *remoteProject) supported(ctx context.Context, err error) error {
-	if !errors.Is(err, crushclient.ErrNotFound) {
-		return err
-	}
-	if _, gone := p.c.GetWorkspace(ctx, p.ID()); gone != nil {
+	if !errors.Is(err, crushclient.ErrUnsupported) {
 		return err
 	}
 	server := "an older version"

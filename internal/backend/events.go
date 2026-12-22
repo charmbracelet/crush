@@ -281,6 +281,10 @@ func (b *Backend) LSPStart(ctx context.Context, workspaceID, path string) error 
 		return err
 	}
 
+	if path == "" {
+		return ErrPathRequired
+	}
+
 	ws.LSPManager.Start(ctx, path)
 	return nil
 }

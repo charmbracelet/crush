@@ -2706,7 +2706,7 @@ func (a *sessionAgent) RestoreSummarize(ctx context.Context, sessionID string) e
 	}
 	checkpointID := currentSession.SummaryMessageID
 	if checkpointID == "" {
-		return errors.New("this session has no compaction to undo")
+		return ErrNoCompaction
 	}
 
 	if err := a.messages.Delete(ctx, checkpointID); err != nil {

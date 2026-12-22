@@ -40,8 +40,8 @@ func (c *controllerV1) endpoints() []apigen.Endpoint {
 			Tags("agent").
 			PathParam("id", "Workspace ID").
 			PathParam("sid", "Session ID").
-			Description("Restores the messages the session's latest checkpoint replaced and discards the checkpoint. A session with nothing to undo reports an error.").
-			Fails(400, 404, 500).
+			Description("Restores the messages the session's latest checkpoint replaced and discards the checkpoint. Fails with 400 when the session has nothing to undo, and 409 while it is busy.").
+			Fails(400, 404, 409, 500).
 			Handle(c.handleDeleteWorkspaceAgentSessionSummarize),
 		apigen.Delete("/v1/clients/{client_id}").
 			Summary("Retire a client").
@@ -75,9 +75,12 @@ func (c *controllerV1) endpoints() []apigen.Endpoint {
 
 		apigen.Delete("/v1/workspaces/{id}").
 			Summary("Delete workspace").
+			Description("Releases the client's claim on the workspace. Succeeds when "+
+				"the workspace is already gone or the client holds no claim.").
 			Tags("workspaces").
 			PathParam("id", "Workspace ID").
-			Fails(404).
+			RequiredQueryParam("client_id", "Client ID (UUID)").
+			Fails(400).
 			Handle(c.handleDeleteWorkspaces),
 
 		apigen.Post("/v1/workspaces/{id}/current-session").
@@ -88,7 +91,7 @@ func (c *controllerV1) endpoints() []apigen.Endpoint {
 			PathParam("id", "Workspace ID").
 			RequiredQueryParam("client_id", "Client ID (UUID)").
 			Accepts(proto.CurrentSession{}).
-			Fails(400, 404).
+			Fails(400, 404, 409).
 			Handle(c.handlePostWorkspaceCurrentSession),
 
 		apigen.Get("/v1/workspaces/{id}/theme").
@@ -320,7 +323,7 @@ func (c *controllerV1) endpoints() []apigen.Endpoint {
 			PathParam("id", "Workspace ID").
 			QueryParam("session_id", "Session ID").
 			RequiredQueryParam("path", "File path").
-			Fails(404, 500).
+			Fails(400, 404, 500).
 			Handle(c.handleGetWorkspaceFileTrackerLastRead),
 
 		apigen.Get("/v1/workspaces/{id}/lsps").
@@ -587,7 +590,7 @@ func (c *controllerV1) endpoints() []apigen.Endpoint {
 			PathParam("sid", "Session ID").
 			Description("The request body is optional, and so is its emphasis. A body left empty, or an instructions field left empty, keeps the default summarization.").
 			Accepts(proto.SessionSummarizeRequest{}).
-			Fails(400, 404, 500).
+			Fails(400, 404, 409, 500).
 			Handle(c.handlePostWorkspaceAgentSessionSummarize),
 
 		apigen.Post("/v1/workspaces/{id}/agent/sessions/{sid}/summarize/preview").
@@ -598,7 +601,7 @@ func (c *controllerV1) endpoints() []apigen.Endpoint {
 			Description("Writes a checkpoint without adopting it. The session keeps its full history until the preview is accepted. The request body and its instructions are optional.").
 			Accepts(proto.SessionSummarizeRequest{}).
 			Responds(proto.SummarizePreview{}).
-			Fails(400, 404, 500).
+			Fails(400, 404, 409, 500).
 			Handle(c.handlePostWorkspaceAgentSessionSummarizePreview),
 
 		apigen.Post("/v1/workspaces/{id}/agent/sessions/{sid}/summarize/preview/accept").
@@ -797,7 +800,7 @@ func (c *controllerV1) endpoints() []apigen.Endpoint {
 			Tags("mcp").
 			PathParam("id", "Workspace ID").
 			Accepts(proto.MCPReadResourceRequest{}).
-			Fails(400, 404, 500).
+			Fails(400, 404, 409, 500).
 			Handle(c.handlePostWorkspaceMCPReadResource),
 
 		apigen.Get("/v1/workspaces/{id}/mcp/prompts").
@@ -885,7 +888,7 @@ func (c *controllerV1) endpoints() []apigen.Endpoint {
 			PathParam("id", "Workspace ID").
 			Accepts(proto.MCPGetPromptRequest{}).
 			Responds(proto.MCPGetPromptResponse{}).
-			Fails(400, 404, 500).
+			Fails(400, 404, 409, 500).
 			Handle(c.handlePostWorkspaceMCPGetPrompt),
 
 		apigen.Get("/v1/workspaces/{id}/mcp/states").
@@ -925,7 +928,7 @@ func (c *controllerV1) endpoints() []apigen.Endpoint {
 			PathParam("id", "Workspace ID").
 			Accepts(proto.MCPNameRequest{}).
 			Responds(proto.MCPAuthResponse{}).
-			Fails(400, 404, 500).
+			Fails(400, 404, 409, 500).
 			Handle(c.handlePostWorkspaceMCPAuth),
 
 		apigen.Post("/v1/workspaces/{id}/mcp/refresh-prompts").

@@ -69,7 +69,7 @@ import (
 var (
 	errCoderAgentNotConfigured    = errors.New("coder agent not configured")
 	errPlanAgentNotConfigured     = errors.New("plan agent not configured")
-	errMainAgentNotFound          = errors.New("main agent not found")
+	ErrMainAgentNotFound          = errors.New("main agent not found")
 	errModelProviderNotConfigured = errors.New("model provider not configured")
 	errModelNotSelected           = errors.New("model not selected")
 	errModelNotFound              = errors.New("model not found in provider config")
@@ -451,7 +451,7 @@ func (c *coordinator) SetMainAgent(agentName string) error {
 	defer c.agentMu.Unlock()
 	agent, ok := c.agents[agentName]
 	if !ok {
-		return fmt.Errorf("%w: %s", errMainAgentNotFound, agentName)
+		return fmt.Errorf("%w: %s", ErrMainAgentNotFound, agentName)
 	}
 	c.mainAgent = agent
 	c.mainAgentName = agentName
@@ -2075,7 +2075,7 @@ func (c *coordinator) UpdateModels(ctx context.Context) error {
 func (c *coordinator) updateAgentModels(ctx context.Context, agent SessionAgent, name string, model Model) error {
 	agentCfg, ok := c.cfg.Config().Agents[name]
 	if !ok {
-		return fmt.Errorf("%w: %s", errMainAgentNotFound, name)
+		return fmt.Errorf("%s agent not configured", name)
 	}
 
 	tools, err := c.buildTools(ctx, agentCfg, false, model)

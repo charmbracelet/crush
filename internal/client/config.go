@@ -468,7 +468,7 @@ func (c *Client) SetSessionMCP(ctx context.Context, id, sessionID string, server
 		return fmt.Errorf("failed to set the session's MCP servers: %w", err)
 	}
 	defer rsp.Body.Close()
-	if err := checkStatus(rsp); err != nil {
+	if err := checkRouteStatus(rsp); err != nil {
 		return fmt.Errorf("failed to set the session's MCP servers: %w", err)
 	}
 	return nil
@@ -483,7 +483,7 @@ func (c *Client) SetSessionContext(ctx context.Context, id, sessionID string, re
 		return fmt.Errorf("failed to set the session's context: %w", err)
 	}
 	defer rsp.Body.Close()
-	if err := checkStatus(rsp); err != nil {
+	if err := checkRouteStatus(rsp); err != nil {
 		return fmt.Errorf("failed to set the session's context: %w", err)
 	}
 	return nil

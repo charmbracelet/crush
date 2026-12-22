@@ -860,6 +860,6 @@ func TestCoordinatorSetMainAgent(t *testing.T) {
 
 		err := coord.SetMainAgent("unknown")
 		require.Error(t, err)
-		assert.ErrorIs(t, err, errMainAgentNotFound)
+		assert.ErrorIs(t, err, ErrMainAgentNotFound)
 	})
 }

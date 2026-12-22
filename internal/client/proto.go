@@ -820,7 +820,7 @@ func (c *Client) SetSessionHost(ctx context.Context, id, sessionID string, ops [
 		return fmt.Errorf("failed to set the session's host: %w", err)
 	}
 	defer rsp.Body.Close()
-	if err := checkStatus(rsp); err != nil {
+	if err := checkRouteStatus(rsp); err != nil {
 		return fmt.Errorf("failed to set the session's host: %w", err)
 	}
 	return nil

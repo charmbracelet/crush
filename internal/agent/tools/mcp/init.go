@@ -415,7 +415,7 @@ func (mgr *Manager) getOrRenewClient(ctx context.Context, name string) (*ClientS
 	// server unavailable.
 	sess, ok := mgr.sessions.Get(name)
 	if !ok {
-		return nil, fmt.Errorf("mcp '%s' not available", name)
+		return nil, fmt.Errorf("%w: %s", ErrClientNotFound, name)
 	}
 
 	// A concurrent goroutine may have already renewed the session while we

@@ -322,6 +322,38 @@ func TestServer_ConcurrentSessionsDifferentDirsAreIndependent(t *testing.T) {
 	require.ErrorIs(t, err, client.ErrNotFound, "the retired client's workspace must be gone")
 }
 
+// TestClientWorkspaceListsTheProjectsFiles checks a client completes the
+// files of the server's project wherever it runs itself: a server reached
+// over TCP lists them, and one on this machine isn't needed to.
+func TestClientWorkspaceListsTheProjectsFiles(t *testing.T) {
+	xdgIsolate(t)
+	rt := newRuntimeServer(t)
+
+	project, elsewhere := t.TempDir(), t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(project, "docs"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(project, "docs", "guide.md"), nil, 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(elsewhere, "mine.txt"), nil, 0o644))
+	t.Chdir(elsewhere)
+
+	remote := rt.newClient(t, project)
+	wsProto, err := remote.CreateWorkspace(t.Context(), proto.Workspace{Path: project, DataDir: t.TempDir()})
+	require.NoError(t, err)
+	// Nothing listens at this address.
+	local, err := client.NewClient(project, "unix", filepath.Join(elsewhere, "crush.sock"))
+	require.NoError(t, err)
+
+	for _, tc := range []struct {
+		client *client.Client
+		local  bool
+	}{{remote, false}, {local, true}} {
+		ws := workspace.NewClientWorkspace(tc.client, *wsProto)
+		require.Equal(t, tc.local, ws.HasLocalFiles())
+		files, err := ws.ListFiles(t.Context())
+		require.NoError(t, err)
+		require.Equal(t, []string{"docs/", "docs/guide.md"}, files)
+	}
+}
+
 // TestServer_RefusesShutdownWhileWorkspaceLive is the invariant that keeps
 // an upgrading client from killing a running session. The refusal has to
 // come from the server: a client checking idleness itself needs a second

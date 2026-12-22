@@ -920,6 +920,17 @@ func (w *ClientWorkspace) WorkingDir() string {
 	return w.cached().Path
 }
 
+func (w *ClientWorkspace) HasLocalFiles() bool { return !w.client.Remote() }
+
+// ListFiles asks the server only when the project is on its machine, not
+// this one, since the server caps how many files it sends.
+func (w *ClientWorkspace) ListFiles(ctx context.Context) ([]string, error) {
+	if w.HasLocalFiles() {
+		return listLocalFiles(w)
+	}
+	return w.client.ListFiles(ctx, w.workspaceID(), "", proto.MaxListedFiles)
+}
+
 // GitBranch asks the server for the branch checked out in the workspace's
 // working directory. Callers keep this off the render path; the TUI polls it
 // on a ticker and renders from its own state.

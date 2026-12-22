@@ -219,3 +219,16 @@ func TestToolResultFromCallImageTypes(t *testing.T) {
 		})
 	}
 }
+
+func TestToolResultFromCallStructuredContent(t *testing.T) {
+	t.Parallel()
+
+	structured := map[string]any{"count": 2}
+	only := toolResultFromCall(&mcp.CallToolResult{StructuredContent: structured})
+	require.Equal(t, `{"count":2}`, only.Content)
+
+	both := toolResultFromCall(&mcp.CallToolResult{
+		Content: []mcp.Content{&mcp.TextContent{Text: "two"}}, StructuredContent: structured,
+	})
+	require.Equal(t, "two", both.Content)
+}

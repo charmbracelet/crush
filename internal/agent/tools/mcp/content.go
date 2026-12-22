@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -34,6 +35,13 @@ func toolResultFromCall(result *mcp.CallToolResult) ToolResult {
 			audio.offer(data, mimeType)
 		default:
 			text = append(text, blockText(block))
+		}
+	}
+
+	// Servers should repeat structured content as text, but not all do.
+	if len(result.Content) == 0 && result.StructuredContent != nil {
+		if data, err := json.Marshal(result.StructuredContent); err == nil {
+			text = append(text, string(data))
 		}
 	}
 

@@ -109,7 +109,7 @@ func CheckLoopback(ctx context.Context, u *url.URL) error {
 		}
 	}
 	if len(addrs) == 0 || slices.ContainsFunc(addrs, func(a netip.Addr) bool { return !a.IsLoopback() }) {
-		return fmt.Errorf("refusing to listen on %s beyond loopback: traffic is not encrypted, and unless %s is set anyone who connects can run commands as you; pass --allow-remote to do it anyway", u.Host, TokenEnv)
+		return fmt.Errorf("refusing to listen on %s beyond loopback: traffic is not encrypted, and unless %s is set anyone who connects can run commands as you; pass --allow-remote to do it anyway", u.Host, config.ServerTokenEnv)
 	}
 	return nil
 }

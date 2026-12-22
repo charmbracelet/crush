@@ -225,6 +225,10 @@ A token has to be at least 16 characters. The server won't start with a shorter
 or empty one, so a mistake in a script can't leave it open. To change the token,
 restart the server with a new one.
 
+Set the variable in your shell, not in your Crush config. Clients don't look for
+it there, and the config's variables reach every command the agent runs. If a
+TCP server finds the token only in the config, it won't start.
+
 Even with a token, the health check and the API reference (`/v1/docs/`) are open
 to everyone. Unix sockets and named pipes don't use tokens.
 

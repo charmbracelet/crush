@@ -20,7 +20,6 @@ import (
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/pubsub"
-	"github.com/charmbracelet/crush/internal/server"
 	"github.com/charmbracelet/x/powernap/pkg/lsp/protocol"
 )
 
@@ -46,7 +45,7 @@ func (c *Client) CreateWorkspace(ctx context.Context, ws proto.Workspace) (*prot
 	ws.ClientID = c.clientID
 	// The project's commands get this environment and have no use for the token.
 	ws.Env = slices.DeleteFunc(slices.Clone(ws.Env), func(kv string) bool {
-		return strings.HasPrefix(kv, server.TokenEnv+"=")
+		return strings.HasPrefix(kv, config.ServerTokenEnv+"=")
 	})
 	rsp, err := c.post(ctx, "/workspaces", nil, jsonBody(ws), http.Header{"Content-Type": []string{"application/json"}})
 	if err != nil {

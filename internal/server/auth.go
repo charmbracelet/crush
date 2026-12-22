@@ -6,11 +6,9 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-)
 
-// TokenEnv names the environment variable that sets the token a TCP server
-// requires and its clients send. Authentication is off unless it is set.
-const TokenEnv = "CRUSH_SERVER_AUTH_TOKEN"
+	"github.com/charmbracelet/crush/internal/config"
+)
 
 // minTokenLen rejects tokens short enough to guess over the network.
 const minTokenLen = 16
@@ -43,7 +41,7 @@ func (s *Server) authHandler(mux *http.ServeMux) http.Handler {
 			if _, pattern := mux.Handler(r); !publicRoutes[pattern] {
 				s.logError(r, "Rejected request without a valid token")
 				w.Header().Set("WWW-Authenticate", "Bearer")
-				jsonError(w, http.StatusUnauthorized, "missing or wrong token: set "+TokenEnv+" to the server's token")
+				jsonError(w, http.StatusUnauthorized, "missing or wrong token: set "+config.ServerTokenEnv+" to the server's token")
 				return
 			}
 		}

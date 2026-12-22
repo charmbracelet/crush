@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/env"
 	crushlog "github.com/charmbracelet/crush/internal/log"
 	"github.com/charmbracelet/crush/internal/server"
 	"github.com/charmbracelet/x/term"
@@ -67,6 +68,7 @@ started this way does not reap itself or its workspaces when idle.
 `,
 	RunE: func(cmd *cobra.Command, _ []string) error {
 		spawned := takeSpawnedMarker()
+		token, tokenSet := takeServerToken()
 
 		dataDir, err := cmd.Flags().GetString("data-dir")
 		if err != nil {
@@ -83,7 +85,6 @@ started this way does not reap itself or its workspaces when idle.
 		}
 		cfg.Config().Options.Experimental.ExportEnv()
 		cfg.ExportEnvToProcess() // the global config's env block, as if the starting shell exported it
-		token, tokenSet := takeServerToken()
 
 		hostURL, err := server.ParseHostURL(serverHost)
 		if err != nil {
@@ -106,12 +107,17 @@ started this way does not reap itself or its workspaces when idle.
 		srv := server.NewServer(cfg, hostURL.Scheme, hostURL.Host)
 		srv.SetLogger(slog.Default())
 		if server.IsTCP(hostURL) {
-			if tokenSet {
+			_, inConfig := env.Lookup(cfg.Config().Env, config.ServerTokenEnv)
+			switch {
+			case tokenSet:
 				if err := srv.RequireToken(token); err != nil {
-					return fmt.Errorf("invalid %s: %w", server.TokenEnv, err)
+					return fmt.Errorf("invalid %s: %w", config.ServerTokenEnv, err)
 				}
-			} else {
-				slog.Warn("Anyone who can connect can run commands as you; set " + server.TokenEnv + " to require a token")
+			case inConfig:
+				// Clients don't read it there, and ignoring it would leave the server open.
+				return fmt.Errorf("set %s in the environment, not in the Crush config", config.ServerTokenEnv)
+			default:
+				slog.Warn("Anyone who can connect can run commands as you; set " + config.ServerTokenEnv + " to require a token")
 			}
 		}
 		if !spawned {
@@ -164,8 +170,8 @@ func takeSpawnedMarker() bool {
 
 // takeServerToken returns the token clients must send and whether one is set, and unsets it so the agent's commands don't inherit it.
 func takeServerToken() (token string, set bool) {
-	token, set = os.LookupEnv(server.TokenEnv)
-	_ = os.Unsetenv(server.TokenEnv)
+	token, set = os.LookupEnv(config.ServerTokenEnv)
+	_ = os.Unsetenv(config.ServerTokenEnv)
 	return strings.TrimSpace(token), set
 }
 

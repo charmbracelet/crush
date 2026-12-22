@@ -733,7 +733,7 @@ func newClient(path string, hostURL *url.URL) (*client.Client, error) {
 		return nil, err
 	}
 	if server.IsTCP(hostURL) {
-		c.SetToken(strings.TrimSpace(os.Getenv(server.TokenEnv)))
+		c.SetToken(strings.TrimSpace(os.Getenv(config.ServerTokenEnv)))
 	}
 	return c, nil
 }

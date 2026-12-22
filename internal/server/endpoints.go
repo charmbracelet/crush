@@ -181,7 +181,9 @@ func (c *controllerV1) endpoints() []apigen.Endpoint {
 			Summary("Stream workspace events (SSE)").
 			Description("Streams workspace events as Server-Sent Events. The client must "+
 				"identify itself with the client_id query parameter; the stream attaches "+
-				"the client to the workspace until it disconnects. Permission and "+
+				"the client to the workspace until it disconnects. The stream sends a "+
+				"`: ping` comment line every 15 seconds, so a client can tell a quiet "+
+				"stream from a dead connection. Permission and "+
 				"question prompts are scoped to the session the client currently "+
 				"views (see POST current-session): they are only delivered to clients "+
 				"viewing the session that raised them, and clients viewing no session "+

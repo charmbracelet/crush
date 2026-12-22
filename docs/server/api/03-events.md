@@ -2,12 +2,12 @@
 title: Events
 summary: Consume workspace activity as structured Server-Sent Events.
 description: Understand SSE envelopes, event IDs, event types, whole-message updates, resuming a dropped stream with Last-Event-ID, resync events, active session selection, and permission or question routing across clients.
-tags: Events, Event types, When you connect, Resuming a stream, Prompts and sessions
+tags: Events, Event types, When you connect, Heartbeats, Resuming a stream, Prompts and sessions
 ---
 
 The event stream uses Server-Sent Events. Each event is an `id:` line and a
 single `data:` line, followed by a blank line. The server sends no `event:`
-lines and no keepalives, so a quiet workspace sends nothing at all.
+lines. When a workspace is quiet, all it sends is a [heartbeat](#heartbeats).
 
 This is what the server sent when a session was created:
 
@@ -68,6 +68,15 @@ tell you how things stand now. They didn't happen just now, so they have no
 
 On a fresh connection, nothing else is sent from before you connected. To get
 what you missed after a dropped connection, resume the stream.
+
+### Heartbeats
+
+Every 15 seconds the server sends `: ping` on a line of its own, followed by a
+blank line. SSE clients skip lines that start with a colon, so there's nothing
+to handle. It only tells you that the connection still works. After a laptop
+sleeps or a phone changes networks, a dead connection can look like a quiet one
+for minutes. If nothing at all arrives for 45 seconds, drop the stream and
+reconnect.
 
 ### Resuming a stream
 

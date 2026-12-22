@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"sync"
@@ -307,8 +308,15 @@ func (c *controllerV1) handleGetWorkspaceEvents(w http.ResponseWriter, r *http.R
 		return
 	}
 
+	heartbeat := time.NewTicker(eventsHeartbeat)
+	defer heartbeat.Stop()
 	for {
 		select {
+		case <-heartbeat.C:
+			if err := writeHeartbeat(w, flusher); err != nil {
+				writeFailed(err)
+				return
+			}
 		case <-r.Context().Done():
 			c.server.logDebug(r, "Stopping event stream")
 			return
@@ -441,6 +449,24 @@ func writeSSE(w http.ResponseWriter, flusher *http.ResponseController, eventID s
 		}
 	}
 	if _, err := fmt.Fprintf(w, "data: %s\n\n", data); err != nil {
+		return err
+	}
+	if err := flusher.Flush(); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		return err
+	}
+	return nil
+}
+
+// eventsHeartbeat is how often an event stream sends a comment line. Clients
+// take a few missed beats for a dead connection, so it stays well under a
+// minute, and under the idle timeouts of common proxies.
+const eventsHeartbeat = 15 * time.Second
+
+// writeHeartbeat writes an SSE comment, which clients ignore. It keeps a
+// quiet stream from looking like a dead connection to the client and to any
+// proxy between them.
+func writeHeartbeat(w http.ResponseWriter, flusher *http.ResponseController) error {
+	if _, err := io.WriteString(w, ": ping\n\n"); err != nil {
 		return err
 	}
 	if err := flusher.Flush(); err != nil && !errors.Is(err, http.ErrNotSupported) {

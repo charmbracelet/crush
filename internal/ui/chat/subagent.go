@@ -137,7 +137,7 @@ func (s *SubAgentReportItem) RawRender(width int) string {
 		return cached
 	}
 	cappedWidth := cappedMessageWidth(width)
-	header := subagentHeader(s.sty, s.status(), "Subagent Report", s.label, s.model, cappedWidth, nil)
+	header := subagentHeader(s.sty, s.status(), "Subagent Report", s.label, subagentRun{Model: s.model}, cappedWidth, nil)
 	bodyWidth := cappedWidth - toolBodyLeftPaddingTotal
 	// Already padded to sit under the header text.
 	body := toolOutputMarkdownContent(s.sty, s.output, bodyWidth, s.expandedContent)

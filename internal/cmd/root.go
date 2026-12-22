@@ -676,7 +676,7 @@ func connectToServer(cmd *cobra.Command) (*client.Client, *proto.Workspace, func
 		return nil, nil, nil, err
 	}
 
-	c, err := client.NewClient(cwd, hostURL.Scheme, hostURL.Host)
+	c, err := newClient(cwd, hostURL)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -723,6 +723,36 @@ func connectToServer(cmd *cobra.Command) (*client.Client, *proto.Workspace, func
 	// workspaces this process created but never learned the ID of.
 	cleanup := func() { sayGoodbye(c, ws.ID) }
 	return c, ws, cleanup, nil
+}
+
+// newClient returns a client for the server at hostURL that sends the
+// server's token if it needs one.
+func newClient(path string, hostURL *url.URL) (*client.Client, error) {
+	c, err := client.NewClient(path, hostURL.Scheme, hostURL.Host)
+	if err != nil {
+		return nil, err
+	}
+	if server.NeedsToken(hostURL) {
+		c.SetTokenSource(func() (string, error) { return clientToken(hostURL) })
+	}
+	return c, nil
+}
+
+// clientToken returns the token for the server at hostURL: the one in the
+// environment, or else the one a server on this machine wrote to its file.
+func clientToken(hostURL *url.URL) (string, error) {
+	if token := strings.TrimSpace(os.Getenv(server.TokenEnv)); token != "" {
+		return token, nil
+	}
+	token, err := os.ReadFile(serverTokenFile(hostURL))
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", fmt.Errorf("no token for the Crush server at %s: check that it is running with this exact --host, or set %s to its token",
+			hostURL.Host, server.TokenEnv)
+	}
+	if err != nil {
+		return "", fmt.Errorf("failed to read server token: %w", err)
+	}
+	return string(token), nil
 }
 
 // goodbyeTimeout bounds the goodbye a command sends the server on exit. The
@@ -1001,6 +1031,12 @@ func perHostServerDir(hostURL *url.URL) (string, error) {
 // server's logging.
 func serverLogFile(hostURL *url.URL) string {
 	return filepath.Join(config.GlobalCacheDir(), "server-"+safeHostName(hostURL), "crush.log")
+}
+
+// serverTokenFile returns the file the server at hostURL keeps its token in
+// while it runs.
+func serverTokenFile(hostURL *url.URL) string {
+	return filepath.Join(config.GlobalCacheDir(), "server-"+safeHostName(hostURL), "token")
 }
 
 // clientLogFile returns the log file clients of the server at hostURL write

@@ -1,12 +1,15 @@
 package cmd
 
 import (
+	"cmp"
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"log/slog"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -24,7 +27,7 @@ var (
 
 func init() {
 	serverCmd.Flags().StringVarP(&serverHost, "host", "H", server.DefaultHost(), "Server host  (HTTP, TCP or Unix socket)")
-	serverCmd.Flags().BoolVar(&serverAllowRemote, "allow-remote", false, "Allow a TCP host other machines can reach (the API is unauthenticated)")
+	serverCmd.Flags().BoolVar(&serverAllowRemote, "allow-remote", false, "Allow a TCP host other machines can reach (traffic is not encrypted)")
 	rootCmd.AddCommand(serverCmd)
 }
 
@@ -44,9 +47,13 @@ Usage:
   # Serve over a Unix socket (default)
   crush server --host unix:///tmp/crush.sock
 
-The API is unauthenticated, and whoever can connect can run commands as
-you, so a TCP host must be a loopback address unless --allow-remote is
-given.
+Only you can connect to a Unix socket or named pipe. Over TCP, clients need
+the server's token. The server makes a new one each time it starts, and
+clients you run on the same machine find it on their own. To connect from
+another machine, set the same CRUSH_SERVER_AUTH_TOKEN on both.
+
+Whoever has the token can run commands as you, and traffic isn't encrypted,
+so a TCP host must be a loopback address unless --allow-remote is given.
 
 While the server is running, browse the HTTP API docs at /v1/docs/
 (e.g. http://127.0.0.1:8080/v1/docs/). The OpenAPI 3.1 spec is served
@@ -60,6 +67,7 @@ started this way does not reap itself or its workspaces when idle.
 `,
 	RunE: func(cmd *cobra.Command, _ []string) error {
 		spawned := takeSpawnedMarker()
+		token := takeServerToken()
 
 		dataDir, err := cmd.Flags().GetString("data-dir")
 		if err != nil {
@@ -97,6 +105,16 @@ started this way does not reap itself or its workspaces when idle.
 
 		srv := server.NewServer(cfg, hostURL.Scheme, hostURL.Host)
 		srv.SetLogger(slog.Default())
+		if server.NeedsToken(hostURL) {
+			if _, err := perHostServerDir(hostURL); err != nil {
+				return err
+			}
+			tokenFile := serverTokenFile(hostURL)
+			if err := srv.RequireToken(cmp.Or(token, rand.Text()), tokenFile); err != nil {
+				return fmt.Errorf("invalid %s: %w", server.TokenEnv, err)
+			}
+			slog.Info("Clients need the server's token to connect", "token_file", tokenFile)
+		}
 		if !spawned {
 			// Started explicitly: keep running when idle and keep hosted
 			// workspaces open for headless work whose caller exits.
@@ -143,6 +161,13 @@ func takeSpawnedMarker() bool {
 	spawned := os.Getenv(spawnedServerEnv) != ""
 	_ = os.Unsetenv(spawnedServerEnv)
 	return spawned
+}
+
+// takeServerToken returns the token the user set, if any, and unsets it so the agent's commands don't inherit it.
+func takeServerToken() string {
+	token := strings.TrimSpace(os.Getenv(server.TokenEnv))
+	_ = os.Unsetenv(server.TokenEnv)
+	return token
 }
 
 // awaitStop blocks until the root context is cancelled by a termination

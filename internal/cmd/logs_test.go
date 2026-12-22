@@ -56,6 +56,7 @@ func TestConnectToServer_ClientStaysOutOfServerLog(t *testing.T) {
 		"CRUSH_CACHE_DIR="+t.TempDir(),
 		"CRUSH_TEST_DATA_DIR="+t.TempDir(),
 		"CRUSH_DISABLE_METRICS=1",
+		"CRUSH_SERVER_AUTH_TOKEN=token-of-the-fake-server",
 	)
 }
 

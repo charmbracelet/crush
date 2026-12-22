@@ -1506,7 +1506,12 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, ac *activeCancel, ca
 		slog.Warn("Provider rejected the request as too large, compacting",
 			"session_id", call.SessionID, "error", err)
 		_, summarizeErr := a.runSummarize(genCtx, largeModel, call.SessionID, compactTriggerAuto, "", call.ProviderOptions, call.OnAuthRefresh, true)
-		if summarizeErr != nil {
+		// The compaction can take longer than the final writes may.
+		cleanupCtx, cleanupCancel = context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cleanupCancel()
+		if cancelErr := genCtx.Err(); cancelErr != nil {
+			err = cancelErr
+		} else if summarizeErr != nil {
 			slog.Warn("Could not compact after the provider rejected the request as too large",
 				"session_id", call.SessionID, "error", summarizeErr)
 		} else {
@@ -1585,6 +1590,16 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, ac *activeCancel, ca
 			// Uncompacted, the next step would only hit the limit
 			// again, so the turn ends here.
 			slog.Info("PreCompact hook blocked compaction", "session_id", call.SessionID)
+		case errors.Is(genCtx.Err(), context.Canceled):
+			// Cancelled while it compacted, the turn stops here. One that
+			// has its reply only had the compaction left to do.
+			if len(currentAssistant.ToolCalls()) > 0 {
+				defer a.fireTurnHook(context.WithoutCancel(ctx), call, turnEndEvent(genCtx.Err(), currentAssistant))
+				if persistErr := a.persistCanceledTurn(ctx, call, userMsgCreated); persistErr != nil {
+					return nil, persistErr
+				}
+				return nil, genCtx.Err()
+			}
 		case summarizeErr != nil:
 			return nil, summarizeErr
 		case len(currentAssistant.ToolCalls()) > 0:
@@ -1593,7 +1608,7 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, ac *activeCancel, ca
 			continued = true
 		}
 	}
-	if !continued && !call.continuation.nudged && currentAssistant != nil &&
+	if !continued && !call.continuation.nudged && genCtx.Err() == nil && currentAssistant != nil &&
 		len(currentAssistant.ToolCalls()) == 0 && textToolCall(currentAssistant.Content().Text, toolNames(agentTools)) {
 		slog.Info("Reply was a tool call written as text; asking the model to make the call", "session_id", call.SessionID)
 		a.enqueue(call.nudge())
@@ -1807,6 +1822,9 @@ func (a *sessionAgent) runSummarize(ctx context.Context, largeModel Model, sessi
 	if pre := a.hooks.Run(ctx, hooks.Event{Name: hooks.EventPreCompact, SessionID: sessionID, Trigger: trigger}); pre.Blocked() {
 		return compaction.Preview{}, fmt.Errorf("%w: %s", ErrCompactionBlocked, pre.Reason)
 	}
+	if err := ctx.Err(); err != nil {
+		return compaction.Preview{}, err
+	}
 
 	// Merge the checkpoint already in context instead of summarizing it a
 	// second time, and measure the cut against the live transcript ahead of
@@ -1892,12 +1910,17 @@ func (a *sessionAgent) runSummarize(ctx context.Context, largeModel Model, sessi
 	}()
 
 	genCtx, cancel := context.WithCancel(ctx)
-	ac := &activeCancel{cancel: cancel, owner: runOwnerFromContext(ctx)}
-	a.activeRequests.Set(sessionID, ac)
-	defer a.activeRequests.CompareAndDelete(sessionID, ac)
+	// A turn that compacts stays the session's active request, so a cancel
+	// stops the turn and not only its compaction.
+	ac, _ := a.activeRequests.Get(sessionID)
+	if trigger == compactTriggerManual {
+		ac = &activeCancel{cancel: cancel, owner: runOwnerFromContext(ctx)}
+		a.activeRequests.Set(sessionID, ac)
+		defer a.activeRequests.CompareAndDelete(sessionID, ac)
+	}
 	defer cancel()
 	defer func() {
-		if flushErr := a.messages.FlushAll(ctx); flushErr != nil {
+		if flushErr := a.messages.FlushAll(context.WithoutCancel(ctx)); flushErr != nil {
 			slog.Error("Failed to flush pending message updates after summarize", "error", flushErr)
 		}
 	}()
@@ -2030,7 +2053,7 @@ func (a *sessionAgent) runSummarize(ctx context.Context, largeModel Model, sessi
 		if isCancelErr {
 			// User cancelled summarize we need to remove the summary message.
 			outcome = "Compaction canceled"
-			deleteErr := a.messages.Delete(ctx, summaryMessage.ID)
+			deleteErr := a.messages.Delete(context.WithoutCancel(ctx), summaryMessage.ID)
 			return compaction.Preview{}, deleteErr
 		}
 		// Mark the summary message as finished with an error so the UI
@@ -2140,6 +2163,11 @@ func (a *sessionAgent) runSummarize(ctx context.Context, largeModel Model, sessi
 
 	outcome = fmt.Sprintf("Compacted %d messages, kept %d verbatim", len(region), cut.Kept)
 	a.eventSessionCompacted(sessionID, len(region), cut.Kept)
+	if err := ctx.Err(); err != nil {
+		// The turn that compacted was cancelled. The prompts others have
+		// queued must not run under its context.
+		return compaction.Preview{}, err
+	}
 
 	// Memory decays when a checkpoint lands rather than on every turn: this is
 	// the moment that knows the window, and previewing must never mutate what

@@ -118,7 +118,11 @@ func NewPendingShellItem(sty *styles.Styles, command string) *ShellItem {
 
 // Complete transitions a pending ShellItem to a finished state with output.
 func (s *ShellItem) Complete(output string, exitCode int) {
-	s.replaceOutput(output)
+	// Over a server, a cancelled command comes back without its output. What
+	// it printed until then stays.
+	if output != "" {
+		s.replaceOutput(output)
+	}
 	s.exitCode = exitCode
 	s.pending = false
 	s.pendingBody = ""

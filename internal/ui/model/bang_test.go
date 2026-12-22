@@ -174,13 +174,14 @@ func TestWaitingBangCommandNeedsItsSession(t *testing.T) {
 type progressWorkspace struct {
 	countingWorkspace
 	outputs []string
+	err     error
 }
 
 func (w *progressWorkspace) AgentRunShellCommand(_ context.Context, _, _ string, _ int, onProgress func(string, bool), _ bool) (proto.ShellCommandResponse, error) {
 	for _, output := range w.outputs {
 		onProgress(output, true)
 	}
-	return proto.ShellCommandResponse{}, nil
+	return proto.ShellCommandResponse{}, w.err
 }
 
 // Over a server, a running '!' command shows all it printed so far, not every
@@ -202,4 +203,19 @@ func TestBangCommandShowsItsLatestOutput(t *testing.T) {
 	live := transcriptIDs(m)
 	require.Len(t, live, 1)
 	require.Contains(t, ansi.Strip(m.chat.MessageItem(live[0]).(*chat.ShellItem).RawRender(80)), "$ make\none\ntwo\n")
+}
+
+// Over a server, a cancelled command returns no output. What it printed until
+// then stays on screen.
+func TestCanceledBangCommandKeepsItsOutput(t *testing.T) {
+	t.Parallel()
+
+	m := newBusyUI(&progressWorkspace{countingWorkspace: countingWorkspace{ready: true}, outputs: []string{"one"}, err: context.Canceled})
+	cmds := m.runShellCommand("make")().(tea.BatchMsg)
+	result := cmds[0]().(shellResultMsg)
+	m.appendShellOutput(cmds[1]().(shellStreamMsg))
+	m.finishBangRun(result)
+	live := transcriptIDs(m)
+	require.Len(t, live, 1)
+	require.Equal(t, "$ make (exit 130)\none", ansi.Strip(m.chat.MessageItem(live[0]).(*chat.ShellItem).RawRender(80)))
 }

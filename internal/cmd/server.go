@@ -89,6 +89,8 @@ started this way does not reap itself or its workspaces when idle.
 
 		var hostURL *url.URL
 		dialToken := os.Getenv(server.DialTokenEnv)
+		// Commands the agent runs, and crushrc below, inherit our environment.
+		_ = os.Unsetenv(server.DialTokenEnv)
 		dialing := cmd.Flags().Changed("dial")
 		if dialing {
 			if serverDial == "" {

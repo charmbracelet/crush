@@ -363,6 +363,8 @@ func TestSessionGetIncludesAttachedClients(t *testing.T) {
 	require.Equal(t, 1, got.AttachedClients)
 }
 
+func (*stubCoordinator) SetInteractive() {}
+
 func (*stubCoordinator) ListSettledMessages(context.Context, string) ([]message.Message, error) {
 	return nil, nil
 }

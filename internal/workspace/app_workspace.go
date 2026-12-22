@@ -437,11 +437,10 @@ func (w *AppWorkspace) LSPGetStates() map[string]LSPClientInfo {
 }
 
 func (w *AppWorkspace) LSPGetDiagnosticCounts(name string) lsp.DiagnosticCounts {
-	state, ok := w.app.LSPManager.State(name)
-	if !ok || state.Client == nil {
-		return lsp.DiagnosticCounts{}
-	}
-	return state.Client.GetDiagnosticCounts()
+	// Only running servers count: a stopped client stays in the states with
+	// its last diagnostics. The server does the same for client mode.
+	client, _ := w.app.LSPManager.Clients().Get(name)
+	return client.GetDiagnosticCounts()
 }
 
 // -- Config (read-only) --

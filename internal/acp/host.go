@@ -86,11 +86,10 @@ func (h *host) RunCommand(ctx context.Context, req tools.CommandRequest) (tools.
 	if req.OutputLimit > 0 {
 		create.OutputByteLimit = new(int64(req.OutputLimit))
 	}
-	term, err := h.a.conn.CreateTerminal(ctx, create)
+	id, err := h.createTerminal(ctx, create)
 	if err != nil {
 		return tools.CommandResult{}, err
 	}
-	id := term.TerminalId
 	// The terminal goes once the command is over, even when the call was
 	// cancelled; the client keeps showing what it ran.
 	defer func() {
@@ -106,7 +105,7 @@ func (h *host) RunCommand(ctx context.Context, req tools.CommandRequest) (tools.
 	}
 	if err != nil {
 		if ctx.Err() != nil {
-			_, _ = h.a.conn.KillTerminal(h.a.ctx, acp.KillTerminalRequest{SessionId: sid, TerminalId: id})
+			h.killTerminal(id)
 		}
 		return tools.CommandResult{}, err
 	}
@@ -122,6 +121,37 @@ func (h *host) RunCommand(ctx context.Context, req tools.CommandRequest) (tools.
 		res.Signal = *exit.Signal
 	}
 	return res, nil
+}
+
+// createTerminal starts a command in a terminal of the client. The client may
+// start it although ctx has ended by the time it answers, so the answer is
+// waited for regardless, and the command killed then.
+func (h *host) createTerminal(ctx context.Context, req acp.CreateTerminalRequest) (acp.TerminalId, error) {
+	type answer struct {
+		term acp.CreateTerminalResponse
+		err  error
+	}
+	answered := make(chan answer, 1)
+	go func() {
+		term, err := h.a.conn.CreateTerminal(h.a.ctx, req)
+		answered <- answer{term, err}
+	}()
+	select {
+	case a := <-answered:
+		return a.term.TerminalId, a.err
+	case <-ctx.Done():
+		go func() {
+			if a := <-answered; a.err == nil {
+				h.killTerminal(a.term.TerminalId)
+				_, _ = h.a.conn.ReleaseTerminal(h.a.ctx, acp.ReleaseTerminalRequest{SessionId: req.SessionId, TerminalId: a.term.TerminalId})
+			}
+		}()
+		return "", ctx.Err()
+	}
+}
+
+func (h *host) killTerminal(id acp.TerminalId) {
+	_, _ = h.a.conn.KillTerminal(h.a.ctx, acp.KillTerminalRequest{SessionId: acp.SessionId(h.s.id), TerminalId: id})
 }
 
 // showTerminal shows the client's terminal in the tool call running in it,

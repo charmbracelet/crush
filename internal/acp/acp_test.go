@@ -1474,32 +1474,42 @@ func TestCommandsInTheClientsTerminal(t *testing.T) {
 		require.Contains(t, p.sent()[1].body, "CRUSH=1")
 	})
 
-	t.Run("a cancelled turn kills its command", func(t *testing.T) {
-		t.Parallel()
-		cwd := t.TempDir()
-		script(t, cwd, func(r request) reply {
-			if r.last() == "" {
-				return use(tools.BashToolName, map[string]any{"command": "sleep 300", "description": "Wait"})
+	for name, starting := range map[string]bool{
+		"a cancelled turn kills its command":          false,
+		"a cancelled turn kills a command not up yet": true,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			cwd := t.TempDir()
+			script(t, cwd, func(r request) reply {
+				if r.last() == "" {
+					return use(tools.BashToolName, map[string]any{"command": "sleep 300", "description": "Wait"})
+				}
+				return say("Done")
+			})
+			h := connect(t, cwd, proto.WorkspacePermissionModeSysadmin)
+			h.init(acp.ClientCapabilities{Terminal: true})
+			hold := make(chan struct{})
+			if starting {
+				h.client.holdTerminal = hold
 			}
-			return say("Done")
+			id := h.newSession().SessionId
+			done := promptAsync(h, id, "Wait")
+			eventually(t, func() bool {
+				h.client.mu.Lock()
+				defer h.client.mu.Unlock()
+				return len(h.client.commands) == 1
+			}, "the command never started")
+			require.NoError(t, h.conn.Cancel(h.ctx(), acp.CancelNotification{SessionId: id}))
+			requireStop(t, done, acp.StopReasonCancelled)
+			close(hold)
+			eventually(t, func() bool {
+				h.client.mu.Lock()
+				defer h.client.mu.Unlock()
+				return slices.Equal(h.client.killed, []string{"term-1"}) && slices.Equal(h.client.released, []string{"term-1"})
+			}, "the command outlived its turn")
 		})
-		h := connect(t, cwd, proto.WorkspacePermissionModeSysadmin)
-		h.init(acp.ClientCapabilities{Terminal: true})
-		id := h.newSession().SessionId
-		done := promptAsync(h, id, "Wait")
-		eventually(t, func() bool {
-			h.client.mu.Lock()
-			defer h.client.mu.Unlock()
-			return len(h.client.commands) == 1
-		}, "the command never started")
-		require.NoError(t, h.conn.Cancel(h.ctx(), acp.CancelNotification{SessionId: id}))
-		requireStop(t, done, acp.StopReasonCancelled)
-		eventually(t, func() bool {
-			h.client.mu.Lock()
-			defer h.client.mu.Unlock()
-			return slices.Equal(h.client.killed, []string{"term-1"}) && slices.Equal(h.client.released, []string{"term-1"})
-		}, "the command outlived its turn")
-	})
+	}
 }
 
 // The client hears how much of the model's context window a thread fills,

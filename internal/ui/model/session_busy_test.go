@@ -22,6 +22,7 @@ import (
 	"github.com/charmbracelet/crush/internal/ui/attachments"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/dialog"
+	"github.com/charmbracelet/crush/internal/ui/styles"
 	"github.com/charmbracelet/crush/internal/workspace"
 )
 
@@ -42,28 +43,42 @@ type countingWorkspace struct {
 	mcpStates      map[string]mcp.ClientInfo
 	mcpPendingAuth []mcp.PendingAuthServer
 
-	readyCalls      int
-	agentBusyCalls  int
-	queuedCalls     int
-	queueListCalls  int
-	permCalls       int
-	permSetCalls    int
-	clearQueueCalls int
-	cancelCalls     int
-	modelCalls      int
-	lspStateCalls   int
-	lspDiagCalls    int
-	mcpStateCalls   int
-	mcpPendingCalls int
+	// sessionBusy is the per-session busy state behind
+	// AgentIsSessionBusy, keyed by session ID.
+	sessionBusy map[string]bool
+
+	readyCalls       int
+	agentBusyCalls   int
+	queuedCalls      int
+	queueListCalls   int
+	permCalls        int
+	permSetCalls     int
+	clearQueueCalls  int
+	cancelCalls      int
+	modelCalls       int
+	lspStateCalls    int
+	lspDiagCalls     int
+	mcpStateCalls    int
+	mcpPendingCalls  int
+	sessionBusyCalls []string
 }
 
 func (w *countingWorkspace) AgentIsReady() bool { w.readyCalls++; return w.ready }
-func (w *countingWorkspace) AgentIsBusy() bool  { w.agentBusyCalls++; return w.agentBusy }
+
+func (w *countingWorkspace) AgentIsBusy() bool { w.agentBusyCalls++; return w.agentBusy }
 
 // AgentIsSessionBusy answers for the single session these tests use, and is
 // deliberately uncounted: it is asked once on session load rather than on
-// the per-keystroke paths whose probe counts the other stubs pin.
-func (w *countingWorkspace) AgentIsSessionBusy(string) bool { return w.agentBusy }
+// the per-keystroke paths whose probe counts the other stubs pin. A test
+// that sets sessionBusy gets per-session answers, recorded so session
+// scoping can be asserted.
+func (w *countingWorkspace) AgentIsSessionBusy(sessionID string) bool {
+	if w.sessionBusy == nil {
+		return w.agentBusy
+	}
+	w.sessionBusyCalls = append(w.sessionBusyCalls, sessionID)
+	return w.sessionBusy[sessionID]
+}
 
 func (w *countingWorkspace) AgentReadyErr() error {
 	w.readyCalls++
@@ -978,4 +993,70 @@ func TestRemoteYoloToggleUpdatesEditorPrompt(t *testing.T) {
 	require.Equal(t, permission.PermissionModeNormal, m.permModeCached())
 	require.Equal(t, normalPrompt, ansi.Strip(m.textarea.View()),
 		"toggling yolo off must restore the normal editor prompt")
+}
+
+// TestIsCurrentSessionBusyIsSessionScoped is the core of this change: the
+// current session's busy state must reflect only its own activity, never
+// another session's, so a paused To-Do is not shown as actively executing.
+func TestIsCurrentSessionBusyIsSessionScoped(t *testing.T) {
+	t.Parallel()
+
+	t.Run("current session busy", func(t *testing.T) {
+		t.Parallel()
+		ws := &countingWorkspace{ready: true, sessionBusy: map[string]bool{"s1": true}}
+		m := newBusyUI(ws)
+		require.True(t, m.isCurrentSessionBusy(),
+			"the viewed session's own activity must read as busy")
+	})
+
+	t.Run("another session busy does not affect current", func(t *testing.T) {
+		t.Parallel()
+		ws := &countingWorkspace{ready: true, sessionBusy: map[string]bool{"other": true}}
+		m := newBusyUI(ws)
+		require.False(t, m.isCurrentSessionBusy(),
+			"another session's activity must not mark the current session busy")
+		for _, id := range ws.sessionBusyCalls {
+			require.Equal(t, "s1", id,
+				"the busy check must be scoped to the current session ID")
+		}
+	})
+
+	t.Run("agent not ready", func(t *testing.T) {
+		t.Parallel()
+		ws := &countingWorkspace{ready: false, sessionBusy: map[string]bool{"s1": true}}
+		m := newBusyUI(ws)
+		require.False(t, m.isCurrentSessionBusy(),
+			"a not-ready agent must not read as busy")
+	})
+
+	t.Run("no active session", func(t *testing.T) {
+		t.Parallel()
+		ws := &countingWorkspace{ready: true, sessionBusy: map[string]bool{"s1": true}}
+		m := newBusyUI(ws)
+		m.session = nil
+		require.False(t, m.isCurrentSessionBusy(),
+			"no active session must not read as busy")
+	})
+}
+
+// TestPausedTodoPillUsesPauseIcon covers what the user sees: an in-progress
+// To-Do left over from an earlier run shows the pause glyph, and only takes
+// the plain icon back once the spinner is driving it.
+func TestPausedTodoPillUsesPauseIcon(t *testing.T) {
+	t.Parallel()
+
+	ws := &countingWorkspace{ready: true, sessionBusy: map[string]bool{"s1": false}}
+	m := newBusyUI(ws)
+	m.session.Todos = []session.Todo{{Content: "write tests", Status: session.TodoStatusInProgress}}
+	m.updateLayoutAndSize()
+	m.renderPills()
+	require.Contains(t, ansi.Strip(m.pillsView), styles.TodoPausedIcon,
+		"an in-progress To-Do in an idle session must look paused")
+	require.NotContains(t, ansi.Strip(m.pillsView), styles.SpinnerIcon,
+		"a paused To-Do must not look like it is executing")
+
+	ws.sessionBusy["s1"] = true
+	m.renderPills()
+	require.NotContains(t, ansi.Strip(m.pillsView), styles.TodoPausedIcon,
+		"a running session's To-Do must not look paused")
 }

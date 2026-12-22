@@ -388,6 +388,8 @@ type testWorkspace struct {
 	previewCalls []string
 	confirmCalls []string
 	discardCalls []string
+	// discardSessions are the sessions discardCalls named.
+	discardSessions []string
 }
 
 func (w *testWorkspace) Config() *config.Config {

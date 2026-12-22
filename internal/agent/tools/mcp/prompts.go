@@ -30,11 +30,8 @@ func (mgr *Manager) GetPromptMessages(ctx context.Context, clientName, promptNam
 
 	var messages []string
 	for _, msg := range result.Messages {
-		if msg.Role != "user" {
-			continue
-		}
-		if textContent, ok := msg.Content.(*mcp.TextContent); ok {
-			messages = append(messages, textContent.Text)
+		if msg.Role == "user" {
+			messages = append(messages, blockText(msg.Content))
 		}
 	}
 	return messages, nil

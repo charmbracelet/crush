@@ -76,7 +76,6 @@ const refreshCooldown = 60 * time.Second
 
 // fileSnapshot captures metadata about a config file at a point in time.
 type fileSnapshot struct {
-	Path    string
 	Exists  bool
 	Size    int64
 	ModTime int64 // UnixNano
@@ -163,8 +162,8 @@ type ConfigStore struct {
 	knownProviders     []catwalk.Provider
 	providerGens       providerGens // The catalog versions knownProviders came from.
 	overrides          RuntimeOverrides
-	trackedConfigPaths []string                // unique, normalized config file paths
-	snapshots          map[string]fileSnapshot // path -> snapshot at last capture
+	loading            bool                    // Load has yet to take writeMu; guarded by writeMu
+	snapshots          map[string]fileSnapshot // tracked path -> state at last capture; replaced whole under writeMu
 	cachedDiscovery    []discoveryJob          // providers whose models came from the discovery cache; guarded by writeMu
 
 	// configMu guards the config pointer field against concurrent
@@ -714,7 +713,7 @@ func (s *ConfigStore) updateLocked(scope Scope, mutate func(*Config) map[string]
 	// our own write as an external change. Safe to touch the snapshot map
 	// here because we hold writeMu.
 	if path, err := s.configPath(scope); err == nil {
-		s.captureStalenessSnapshot(append(slices.Clone(s.loadedPaths), path))
+		s.captureStalenessSnapshotLocked(append(slices.Clone(s.loadedPaths), path))
 	}
 	return nil
 }
@@ -1998,9 +1997,11 @@ func (s *ConfigStore) ConfigStaleness() StalenessResult {
 	var result StalenessResult
 	result.Errors = make(map[string]error)
 
-	for _, path := range s.trackedConfigPaths {
-		snapshot, hadSnapshot := s.snapshots[path]
+	s.writeMu.RLock()
+	snapshots := s.snapshots
+	s.writeMu.RUnlock()
 
+	for path, snapshot := range snapshots {
 		info, err := os.Stat(path)
 		exists := err == nil && !info.IsDir()
 
@@ -2011,7 +2012,7 @@ func (s *ConfigStore) ConfigStaleness() StalenessResult {
 		}
 
 		if !exists {
-			if hadSnapshot && snapshot.Exists {
+			if snapshot.Exists {
 				// File existed before but now missing
 				result.Missing = append(result.Missing, path)
 				result.Dirty = true
@@ -2020,7 +2021,7 @@ func (s *ConfigStore) ConfigStaleness() StalenessResult {
 		}
 
 		// File exists now
-		if !hadSnapshot || !snapshot.Exists {
+		if !snapshot.Exists {
 			// File didn't exist before but does now
 			result.Changed = append(result.Changed, path)
 			result.Dirty = true
@@ -2041,78 +2042,32 @@ func (s *ConfigStore) ConfigStaleness() StalenessResult {
 	return result
 }
 
-// RefreshStalenessSnapshot captures fresh snapshots of all tracked config files.
-// Call this after reloading config to clear dirty state.
-func (s *ConfigStore) RefreshStalenessSnapshot() error {
-	if s.snapshots == nil {
-		s.snapshots = make(map[string]fileSnapshot)
-	}
-
-	for _, path := range s.trackedConfigPaths {
-		info, err := os.Stat(path)
-		exists := err == nil && !info.IsDir()
-
-		snapshot := fileSnapshot{
-			Path:   path,
-			Exists: exists,
-		}
-
-		if exists {
-			snapshot.Size = info.Size()
-			snapshot.ModTime = info.ModTime().UnixNano()
-		}
-
-		s.snapshots[path] = snapshot
-	}
-
-	return nil
+// CaptureStalenessSnapshot tracks the given paths, plus the workspace and
+// global config, and records their current state.
+func (s *ConfigStore) CaptureStalenessSnapshot(paths []string) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	s.captureStalenessSnapshotLocked(paths)
 }
 
-// CaptureStalenessSnapshot captures snapshots for the given paths, building the
-// tracked config paths list. Paths are deduplicated and normalized.
-func (s *ConfigStore) CaptureStalenessSnapshot(paths []string) {
-	// Build unique set of normalized paths
-	seen := make(map[string]struct{})
-	for _, p := range paths {
-		if p == "" {
+// captureStalenessSnapshotLocked is CaptureStalenessSnapshot for callers that
+// hold writeMu.
+func (s *ConfigStore) captureStalenessSnapshotLocked(paths []string) {
+	snapshots := make(map[string]fileSnapshot)
+	for _, path := range slices.Concat(paths, []string{s.workspacePath, s.globalDataPath}) {
+		if path == "" {
 			continue
 		}
-		// Normalize path
-		abs, err := filepath.Abs(p)
-		if err != nil {
-			abs = p
+		if abs, err := filepath.Abs(path); err == nil {
+			path = abs
 		}
-		seen[abs] = struct{}{}
-	}
-
-	// Also track workspace and global config paths if set
-	if s.workspacePath != "" {
-		abs, err := filepath.Abs(s.workspacePath)
-		if err == nil {
-			seen[abs] = struct{}{}
+		var snapshot fileSnapshot
+		if info, err := os.Stat(path); err == nil && !info.IsDir() {
+			snapshot = fileSnapshot{Exists: true, Size: info.Size(), ModTime: info.ModTime().UnixNano()}
 		}
+		snapshots[path] = snapshot
 	}
-	if s.globalDataPath != "" {
-		abs, err := filepath.Abs(s.globalDataPath)
-		if err == nil {
-			seen[abs] = struct{}{}
-		}
-	}
-
-	// Build sorted list for deterministic ordering
-	s.trackedConfigPaths = make([]string, 0, len(seen))
-	for p := range seen {
-		s.trackedConfigPaths = append(s.trackedConfigPaths, p)
-	}
-	slices.Sort(s.trackedConfigPaths)
-
-	// Capture initial snapshots
-	s.RefreshStalenessSnapshot()
-}
-
-// captureStalenessSnapshot is an alias for CaptureStalenessSnapshot for internal use.
-func (s *ConfigStore) captureStalenessSnapshot(paths []string) {
-	s.CaptureStalenessSnapshot(paths)
+	s.snapshots = snapshots
 }
 
 // ReloadFromDisk re-runs the config load/merge flow and updates the in-memory
@@ -2245,7 +2200,7 @@ func (s *ConfigStore) reloadFromDiskLocked(ctx context.Context) error {
 	// Rebuild staleness tracking. Track every discovered config path, not
 	// just the ones that loaded, so a config file created after this reload
 	// is detected as a change on the next staleness check.
-	s.captureStalenessSnapshot(append(slices.Clone(configPaths), loadedPaths...))
+	s.captureStalenessSnapshotLocked(append(slices.Clone(configPaths), loadedPaths...))
 
 	return nil
 }
@@ -2272,5 +2227,9 @@ func (s *ConfigStore) autoReload(ctx context.Context) error {
 		return nil
 	}
 	defer s.writeMu.Unlock()
+	// Load may be holding a catalog lock that a reload needs.
+	if s.loading {
+		return nil
+	}
 	return s.reloadFromDiskLocked(ctx)
 }

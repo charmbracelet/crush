@@ -21,7 +21,10 @@ func WithRoots(ctx context.Context, roots []string) context.Context {
 
 // inRoots reports whether path lies in one of the directories [WithRoots]
 // gave ctx.
-func inRoots(ctx context.Context, path string) bool {
+func inRoots(ctx context.Context, path string) bool { return rootOf(ctx, path) != "" }
+
+// rootOf returns the directory [WithRoots] gave ctx that holds path, or "".
+func rootOf(ctx context.Context, path string) string {
 	roots, _ := ctx.Value(rootsContextKey{}).([]string)
 	for _, root := range roots {
 		if real, err := filepath.EvalSymlinks(root); err == nil {
@@ -29,10 +32,10 @@ func inRoots(ctx context.Context, path string) bool {
 		}
 		rel, err := filepath.Rel(root, path)
 		if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel) {
-			return true
+			return root
 		}
 	}
-	return false
+	return ""
 }
 
 // askOutside asks the session for permission to act on a path outside the

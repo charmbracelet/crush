@@ -69,6 +69,13 @@ type ClientWorkspace struct {
 	// runs the coder agent, so plan mode would otherwise get write tools
 	// while the UI still says plan.
 	mainAgent string
+	// unsentMode is a permission mode set while disconnected, empty when there
+	// is none. The subscription loop sends it once reconnected, so turning
+	// YOLO off meanwhile is not undone. It is never a looser mode, which must
+	// not come on later by itself.
+	unsentMode proto.WorkspacePermissionMode
+	// connected is set while the event stream is attached.
+	connected bool
 	// hyperBalance is the hypercredit balance HyperCredits last fetched.
 	hyperBalance *int
 	// usageMeters holds each provider's last fetched quota, kept when an older server lacks the route.
@@ -657,7 +664,44 @@ func (w *ClientWorkspace) PermissionMode() permission.PermissionMode {
 }
 
 func (w *ClientWorkspace) PermissionSetMode(mode permission.PermissionMode) {
-	_ = w.client.SetPermissionMode(context.Background(), w.workspaceID(), proto.PermissionModeToProto(mode))
+	want := proto.PermissionModeToProto(mode)
+	err := w.client.SetPermissionMode(context.Background(), w.workspaceID(), want)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.unsentMode = ""
+	if err == nil {
+		return // The server's event updates the cached mode.
+	}
+	slog.Error("Failed to set permission mode", "mode", want, "error", err)
+	if current, _ := proto.ProtoModeToPermission(w.ws.PermissionMode); !w.connected && mode < current {
+		w.ws.PermissionMode, w.unsentMode = want, want
+	}
+}
+
+func (w *ClientWorkspace) setConnected(connected bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.connected = connected
+}
+
+// sendUnsentMode sends the permission mode an earlier PermissionSetMode
+// could not deliver, if any.
+func (w *ClientWorkspace) sendUnsentMode(ctx context.Context) {
+	w.mu.RLock()
+	mode := w.unsentMode
+	w.mu.RUnlock()
+	if mode == "" {
+		return
+	}
+	if err := w.client.SetPermissionMode(ctx, w.workspaceID(), mode); err != nil {
+		slog.Error("Failed to restore permission mode after reconnect", "mode", mode, "error", err)
+		return
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.unsentMode == mode {
+		w.unsentMode = ""
+	}
 }
 
 // -- Host context --
@@ -1430,9 +1474,17 @@ func (w *ClientWorkspace) runSubscription(send func(tea.Msg)) {
 		}
 	}
 
+	// lastEventID is the last event seen of the workspace streamID, from which
+	// a dropped stream resumes: some events, such as a request to run a
+	// terminal, cannot be read back any other way.
+	var streamID, lastEventID string
+
 	for {
 		if w.subCtx.Err() != nil {
 			return
+		}
+		if id := w.workspaceID(); id != streamID {
+			streamID, lastEventID = id, ""
 		}
 
 		var opts []client.EventsOption
@@ -1442,7 +1494,7 @@ func (w *ClientWorkspace) runSubscription(send func(tea.Msg)) {
 		if w.terminals.Available() {
 			opts = append(opts, client.HostTerminals())
 		}
-		evc, err := w.client.SubscribeEvents(w.subCtx, w.workspaceID(), opts...)
+		stream, err := w.client.SubscribeEventStream(w.subCtx, streamID, lastEventID, opts...)
 		if err != nil {
 			if w.subCtx.Err() != nil {
 				return
@@ -1492,7 +1544,17 @@ func (w *ClientWorkspace) runSubscription(send func(tea.Msg)) {
 			}
 		}
 		backoff = sseReconnectInitialBackoff
-		w.consumeEvents(evc, send)
+		w.setConnected(true)
+		for ev := range stream {
+			// The state a resync asks to be read again was read on attaching.
+			if _, ok := ev.Payload.(proto.Resync); !ok {
+				w.handleEvent(ev.Payload, send)
+			}
+			if ev.ID != "" {
+				lastEventID = ev.ID
+			}
+		}
+		w.setConnected(false)
 
 		// The event channel closed: the server restarted, the stream was
 		// interrupted, or the workspace briefly went away. Reconnect
@@ -1620,6 +1682,8 @@ func (w *ClientWorkspace) afterReconnect(send func(tea.Msg)) {
 	// Bound the reads so a wedged server cannot pin the subscription goroutine.
 	ctx, cancel := context.WithTimeout(w.subCtx, reconnectResyncTimeout)
 	defer cancel()
+	// Sent first, so the snapshot below carries it.
+	w.sendUnsentMode(ctx)
 	// Events lost while detached (e.g. permission mode) only reach a fresh snapshot.
 	if err := w.fetchWorkspace(ctx); err != nil {
 		slog.Warn("Failed to refresh workspace after reconnect", "error", err)
@@ -1662,34 +1726,30 @@ func (w *ClientWorkspace) sleepOrDone(d time.Duration) bool {
 	}
 }
 
-// consumeEvents drives the workspace event loop. It is split out from
-// Subscribe so tests can drive it without a real *tea.Program.
-// ConfigChanged events trigger a workspace refresh; all other events
-// are translated into domain types and forwarded to send.
-func (w *ClientWorkspace) consumeEvents(evc <-chan any, send func(tea.Msg)) {
-	for ev := range evc {
-		// Forward events to herdr if running inside a herdr pane.
-		if hev := herdr.Translate(ev); hev != nil {
-			w.herdrClient.HandleEvent(hev)
-		}
+// handleEvent handles one event of the workspace's stream, handing send what
+// the UI shows of it.
+func (w *ClientWorkspace) handleEvent(ev any, send func(tea.Msg)) {
+	// Forward events to herdr if running inside a herdr pane.
+	if hev := herdr.Translate(ev); hev != nil {
+		w.herdrClient.HandleEvent(hev)
+	}
 
-		if _, ok := ev.(pubsub.Event[proto.ConfigChanged]); ok {
-			w.refreshWorkspace()
-			// A client following every session hears of it too, as what
-			// it shows of each, such as its model, may have changed.
-			if w.everySession && send != nil {
-				send(ev)
-			}
-			continue
+	if _, ok := ev.(pubsub.Event[proto.ConfigChanged]); ok {
+		w.refreshWorkspace()
+		// A client following every session hears of it too, as what
+		// it shows of each, such as its model, may have changed.
+		if w.everySession && send != nil {
+			send(ev)
 		}
-		if call, ok := ev.(pubsub.Event[proto.TerminalCall]); ok {
-			w.handleTerminalCall(call.Payload)
-			continue
-		}
-		translated := w.translateEvent(ev)
-		if translated != nil && send != nil {
-			send(translated)
-		}
+		return
+	}
+	if call, ok := ev.(pubsub.Event[proto.TerminalCall]); ok {
+		w.handleTerminalCall(call.Payload)
+		return
+	}
+	translated := w.translateEvent(ev)
+	if translated != nil && send != nil {
+		send(translated)
 	}
 }
 
@@ -1961,6 +2021,7 @@ func (w *ClientWorkspace) translateEvent(ev any) tea.Msg {
 		// stale when another client or the server changes the mode.
 		w.mu.Lock()
 		w.ws.PermissionMode = e.Payload.Mode
+		w.unsentMode = ""
 		w.mu.Unlock()
 		mode, _ := proto.ProtoModeToPermission(e.Payload.Mode)
 		return pubsub.Event[permission.ModeChangedEvent]{

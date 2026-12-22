@@ -32,6 +32,17 @@ func TestProviderPathAddressesExactlyItsProvider(t *testing.T) {
 	}
 }
 
+func TestMCPPathAddressesExactlyItsServer(t *testing.T) {
+	t.Parallel()
+
+	for _, name := range []string{"github", "my.server", "a*?|#@b"} {
+		out, err := sjson.Set(`{}`, MCPPath(name, "disabled"), true)
+		require.NoError(t, err)
+		require.True(t, gjson.Get(out, "mcp").Map()[name].Get("disabled").Bool(), out)
+		require.True(t, gjson.Get(out, MCPPath(name, "disabled")).Bool(), out)
+	}
+}
+
 func TestParseProviderPath(t *testing.T) {
 	t.Parallel()
 

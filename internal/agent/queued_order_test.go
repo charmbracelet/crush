@@ -54,7 +54,7 @@ func TestRunAccepted_QueuesInAcceptOrder(t *testing.T) {
 
 	const sessionID = "busy"
 	sa := coord.mainAgent.(*sessionAgent)
-	sa.activeRequests.Set(sessionID, &activeCancel{cancel: func() {}})
+	sa.activeRequests.Set(sessionID, &sessionLease{cancel: func() {}})
 
 	var wg sync.WaitGroup
 	send := func(ctx context.Context, prompt string) {
@@ -252,19 +252,16 @@ func TestRun_StaysBusyWhileCompacting(t *testing.T) {
 	}
 }
 
-// TestRun_CompactedTurnStillCompletes lets another prompt take the session
-// between a turn's compaction and the rest of that turn, which then runs
-// after it. Whoever waits for the first prompt must still hear of its end.
+// TestRun_CompactedTurnStillCompletes sends another prompt while a turn
+// compacts, so the rest of that turn runs after it. Whoever waits for either
+// prompt must still hear of its end.
 func TestRun_CompactedTurnStillCompletes(t *testing.T) {
 	t.Parallel()
 	env := testEnv(t)
-	late := &gatedStreamModel{text: "done", gate: make(chan struct{}), entered: make(chan struct{})}
-	lateModel := Model{Model: late, CatwalkCfg: catwalk.Model{ContextWindow: 200000, DefaultMaxTokens: 10000}}
 	var (
 		sa        *sessionAgent
 		sessionID string
 		acted     atomic.Bool
-		lateDone  = make(chan error, 1)
 	)
 	probe := fantasy.NewAgentTool("probe", "Return a test result.", func(context.Context, struct{}, fantasy.ToolCall) (fantasy.ToolResponse, error) {
 		return fantasy.NewTextResponse("ok"), nil
@@ -274,11 +271,8 @@ func TestRun_CompactedTurnStillCompletes(t *testing.T) {
 		if n.Type != notify.TypeSummarizing || !n.Done || !acted.CompareAndSwap(false, true) {
 			return
 		}
-		go func() {
-			_, err := sa.Run(t.Context(), SessionAgentCall{SessionID: sessionID, RunID: "late", Prompt: "late", Model: lateModel})
-			lateDone <- err
-		}()
-		<-late.entered
+		_, err := sa.Run(t.Context(), SessionAgentCall{SessionID: sessionID, RunID: "late", Prompt: "late"})
+		require.NoError(t, err)
 	}), probe).(*sessionAgent)
 	broker := pubsub.NewBroker[notify.RunComplete]()
 	t.Cleanup(broker.Shutdown)
@@ -293,22 +287,14 @@ func TestRun_CompactedTurnStillCompletes(t *testing.T) {
 	var ended []string
 	_, err = sa.Run(t.Context(), SessionAgentCall{
 		SessionID: sessionID, RunID: "one", Prompt: "one",
-		OnComplete: func(rc notify.RunComplete) { ended = append(ended, rc.RunID) },
+		OnComplete: func(rc notify.RunComplete) {
+			require.Equal(t, "late", (<-completions).Payload.RunID, "the late prompt goes before the rest of the first")
+			ended = append(ended, rc.RunID)
+		},
 	})
 	require.NoError(t, err)
-	require.Empty(t, ended, "the first prompt is not over yet")
-	require.Equal(t, 1, sa.QueuedPrompts(sessionID), "the rest of it waits behind the late prompt")
-
-	close(late.gate)
-	require.NoError(t, <-lateDone)
-	for _, want := range []string{"late", "one"} {
-		select {
-		case ev := <-completions:
-			require.Equal(t, want, ev.Payload.RunID)
-		case <-time.After(5 * time.Second):
-			t.Fatalf("nobody was told that prompt %q is over", want)
-		}
-	}
+	require.Equal(t, []string{"one"}, ended)
+	require.False(t, sa.IsBusy())
 }
 
 // TestCancelClient_NewPromptWaitsBehindTheQueue sends a prompt as the turn of

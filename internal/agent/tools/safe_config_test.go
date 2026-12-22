@@ -33,7 +33,7 @@ func TestUserSafeCommands(t *testing.T) {
 		"timeout 5 go build",
 	}
 	for _, c := range safe {
-		_, ok := safeCommandsIn(c, us)
+		_, ok := safeCommandsIn(c, "", us)
 		require.True(t, ok, "%q should be safe", c)
 	}
 
@@ -48,12 +48,12 @@ func TestUserSafeCommands(t *testing.T) {
 		"GOFLAGS=-x go build", // nor an environment prefix
 	}
 	for _, c := range unsafe {
-		_, ok := safeCommandsIn(c, us)
+		_, ok := safeCommandsIn(c, "", us)
 		require.False(t, ok, "%q should not be safe", c)
 	}
 
 	// Nothing configured means nothing extra is safe.
-	_, ok := safeCommandsIn("go build", nil)
+	_, ok := safeCommandsIn("go build", "", nil)
 	require.False(t, ok)
 	require.Empty(t, userSafeCommands(nil))
 }
@@ -121,7 +121,7 @@ func TestUserSafeCommandsChained(t *testing.T) {
 		"(go build && go vet)",
 	}
 	for _, c := range safe {
-		_, ok := safeCommandsIn(c, us)
+		_, ok := safeCommandsIn(c, "", us)
 		require.True(t, ok, "%q should be safe", c)
 	}
 
@@ -144,7 +144,7 @@ func TestUserSafeCommandsChained(t *testing.T) {
 		"go build ./... && go vet ./pkg/",
 	}
 	for _, c := range unsafe {
-		_, ok := safeCommandsIn(c, us)
+		_, ok := safeCommandsIn(c, "", us)
 		require.False(t, ok, "%q should not be safe", c)
 	}
 }

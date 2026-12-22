@@ -27,8 +27,13 @@ const (
 func toolResultFromCall(result *mcp.CallToolResult) ToolResult {
 	var text []string
 	var image, audio mediaPayload
+	sent := 0
 	for _, block := range result.Content {
-		switch kind, data, mimeType := blockMedia(block); kind {
+		kind, data, mimeType := blockMedia(block)
+		if len(data) > 0 {
+			sent++
+		}
+		switch kind {
 		case imageKind:
 			image.offer(data, mimeType)
 		case mediaKind:
@@ -51,6 +56,9 @@ func toolResultFromCall(result *mcp.CallToolResult) ToolResult {
 		out.Type, out.Data, out.MediaType = imageKind, image.data, image.mimeType
 	case audio.seen:
 		out.Type, out.Data, out.MediaType = mediaKind, audio.data, audio.mimeType
+	}
+	if sent > 1 {
+		out.Content = strings.TrimPrefix(fmt.Sprintf("%s\n[only 1 of the %d images and audio clips in this result is shown]", out.Content, sent), "\n")
 	}
 	return out
 }

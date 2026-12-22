@@ -2,6 +2,7 @@ package model
 
 import (
 	"context"
+	"reflect"
 	"testing"
 	"time"
 
@@ -239,6 +240,15 @@ func runCmds(m *UI, cmd tea.Cmd) {
 	}
 }
 
+// runSequence runs the commands of a tea.Sequence, an unexported slice, in
+// order.
+func runSequence(m *UI, cmd tea.Cmd) {
+	seq := reflect.ValueOf(cmd())
+	for i := range seq.Len() {
+		runCmds(m, seq.Index(i).Interface().(tea.Cmd))
+	}
+}
+
 // plainMsg is an arbitrary tea.Msg standing in for keystroke/mouse/tick
 // traffic through Update.
 type plainMsg struct{}
@@ -461,8 +471,10 @@ func TestSendMessageSetsOptimisticBusy(t *testing.T) {
 	m.cancelAgent()
 	require.True(t, m.isCanceling, "first esc press must arm cancellation")
 
-	// Second press must actually cancel.
-	m.cancelAgent()
+	// Second press must actually cancel, without blocking Update on it.
+	cmd = m.cancelAgent()
+	require.Zero(t, ws.cancelCalls)
+	runSequence(m, cmd)
 	require.Equal(t, 1, ws.cancelCalls, "second esc press must cancel the agent")
 }
 
@@ -479,13 +491,16 @@ func TestCancelAgentClearsQueueFromCachedCount(t *testing.T) {
 	ws.resetCounters()
 
 	cmd := m.cancelAgent()
-	require.Nil(t, cmd)
-	require.Equal(t, 1, ws.clearQueueCalls, "esc with a queue must clear it")
+	require.Zero(t, ws.clearQueueCalls, "the clear must not block Update")
 	require.Zero(t, ws.queuedCalls, "the decision must use the cached count, not a probe")
 	require.Zero(t, ws.queueListCalls, "the decision must use the cached count, not a probe")
 	require.Zero(t, m.promptQueue.Shown(), "the cached count must be zeroed immediately")
 	require.Empty(t, m.promptQueue.Items())
 	require.False(t, m.isCanceling, "clearing the queue must not arm cancellation")
+
+	runSequence(m, cmd)
+	require.Equal(t, 1, ws.clearQueueCalls, "esc with a queue must clear it")
+	require.Zero(t, m.promptQueue.Shown())
 }
 
 // TestBackstopRefreshesStaleCaches: when the memoized state outlives its TTL

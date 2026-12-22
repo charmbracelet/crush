@@ -39,8 +39,11 @@ func (r *remote) Open(ctx context.Context, args proto.Workspace) (project, error
 	if err != nil {
 		return nil, err
 	}
-	p := &remoteProject{c: r.c, path: ws.Path, events: make(chan any, 1024), lost: make(chan struct{}), done: make(chan struct{})}
+	p := &remoteProject{c: r.c, path: ws.Path, reconnected: func() {}, events: make(chan any, 1024), lost: make(chan struct{}), done: make(chan struct{})}
 	opts := []crushws.ClientWorkspaceOption{crushws.WithEverySession(), crushws.WithAgentInit(func(ctx context.Context) error {
+		// The workspace was made anew. No prompt runs in it before its
+		// agent is ready, so none runs without its session's setup.
+		p.reconnected()
 		return p.InitAgent(ctx, p.asking())
 	})}
 	if r.respawn != nil {
@@ -74,6 +77,9 @@ type remoteProject struct {
 	c    *crushclient.Client
 	ws   *crushws.ClientWorkspace
 	path string
+	// reconnected is called when the server may have lost what this
+	// client set for its sessions.
+	reconnected func()
 	// done is closed once the project is closed.
 	done chan struct{}
 
@@ -117,6 +123,11 @@ func (p *remoteProject) Events(ctx context.Context) (<-chan any, <-chan struct{}
 // for this client is full: that is reported as lost events.
 func (p *remoteProject) receive(msg tea.Msg) {
 	if ev, ok := msg.(crushws.ConnectionEvent); ok {
+		if ev.State == crushws.ConnectionRecovered {
+			// The server lets go of a client that stays away, so this is
+			// needed even when it did not restart.
+			p.reconnected()
+		}
 		if ev.State == crushws.ConnectionDegraded {
 			p.mu.Lock()
 			if !p.down {
@@ -132,6 +143,8 @@ func (p *remoteProject) receive(msg tea.Msg) {
 	case <-p.done:
 	}
 }
+
+func (p *remoteProject) OnReconnect(fn func()) { p.reconnected = fn }
 
 func (p *remoteProject) asking() bool {
 	p.mu.Lock()

@@ -42,6 +42,11 @@ type project interface {
 	// caller then calls Events again.
 	Events(ctx context.Context) (events <-chan any, lost <-chan struct{}, err error)
 
+	// OnReconnect has fn called when Crush may have lost what this client
+	// set for its sessions, as after a server restart. It must be called
+	// before Events.
+	OnReconnect(fn func())
+
 	Config() *config.Config
 	// Configured reports that a model provider is configured, reading
 	// the config again first when none is.
@@ -173,6 +178,9 @@ func (p *localProject) Events(ctx context.Context) (<-chan any, <-chan struct{},
 	}()
 	return out, lost, nil
 }
+
+// OnReconnect has nothing to do: Crush in this process is never lost.
+func (p *localProject) OnReconnect(func()) {}
 
 func (p *localProject) Config() *config.Config { return p.ws.Cfg.Config() }
 

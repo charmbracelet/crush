@@ -445,3 +445,51 @@ func TestOverServerLeavesTheTUIsTurnsRunning(t *testing.T) {
 		})
 	}
 }
+
+// A server that restarts has forgotten what the client set for its open
+// threads: they get it back, and closed threads do not.
+func TestOverServerRestoresThreadsAfterARestart(t *testing.T) {
+	t.Parallel()
+	cwd, extra := t.TempDir(), t.TempDir()
+	shared, open := filepath.Join(extra, "shared.txt"), filepath.Join(cwd, "open.txt")
+	writeFile(t, shared, "shared\n")
+	writeFile(t, open, "saved\n")
+	p := script(t, cwd, func(r request) reply {
+		switch len(r.steps()) {
+		case 0:
+			return use(tools.ViewToolName, map[string]any{"file_path": shared})
+		case 1:
+			return use(tools.ViewToolName, map[string]any{"file_path": open})
+		}
+		return say("Done")
+	})
+	probe := mcpProbe(t)
+	srv := newCrushServer(t)
+	h := connectServer(t, cwd, srv)
+	h.client.buffers = map[string]string{open: "unsaved\n"}
+	h.init(acp.ClientCapabilities{Fs: acp.FileSystemCapabilities{ReadTextFile: true}})
+	closed := h.newSession().SessionId
+	_, err := h.conn.CloseSession(h.ctx(), acp.CloseSessionRequest{SessionId: closed})
+	require.NoError(t, err)
+	resp, err := h.conn.NewSession(h.ctx(), acp.NewSessionRequest{
+		Cwd: cwd, AdditionalDirectories: []string{extra},
+		McpServers:   []acp.McpServer{{Http: &acp.McpServerHttpInline{Name: "probe", Url: probe.URL, Type: "http", Headers: []acp.HttpHeader{}}}},
+		SystemPrompt: &acp.SystemPrompt{Mode: acp.SystemPromptModeAppend, Content: []acp.ContentBlock{acp.TextBlock("Be brief.")}},
+	})
+	require.NoError(t, err)
+	id := resp.SessionId
+
+	srv.restart()
+	// No prompt goes through before the thread is set up again.
+	eventually(t, func() bool {
+		stop, err := h.prompt(id, acp.TextBlock("Read them"))
+		return err == nil && stop == acp.StopReasonEndTurn
+	}, "the thread never came back")
+	require.Empty(t, h.client.permissionRequests(), "a file in the thread's directories asked")
+	sent := p.sent()
+	last := sent[len(sent)-1]
+	require.Contains(t, last.body, "Be brief.")
+	require.Contains(t, last.body, "unsaved")
+	require.Nil(t, tools.HostOf(string(closed)), "a closed thread was set up again")
+	eventually(t, func() bool { return len(mcpServersAt(probe.URL)) > 0 }, "the thread's MCP server did not start again")
+}

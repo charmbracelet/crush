@@ -549,17 +549,41 @@ type crushServer struct {
 	t    *testing.T
 	host string
 	b    *backend.Backend
+	hs   *httptest.Server
+	// handler is the running server's.
+	handler atomic.Pointer[http.Handler]
 }
 
 func newCrushServer(t *testing.T) *crushServer {
 	t.Helper()
-	srv := server.NewServer(nil, "tcp", "127.0.0.1:0")
-	hs := clienttest.NewServer(srv.Handler())
-	t.Cleanup(hs.Close)
-	u, err := url.Parse(hs.URL)
+	s := &crushServer{t: t}
+	s.start()
+	s.hs = clienttest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		(*s.handler.Load()).ServeHTTP(w, r)
+	}))
+	t.Cleanup(s.hs.Close)
+	u, err := url.Parse(s.hs.URL)
 	require.NoError(t, err)
+	s.host = u.Host
+	return s
+}
+
+func (s *crushServer) start() {
+	srv := server.NewServer(nil, "tcp", "127.0.0.1:0")
 	trackBackend(srv.Backend())
-	return &crushServer{t: t, host: u.Host, b: srv.Backend()}
+	s.b = srv.Backend()
+	h := srv.Handler()
+	s.handler.Store(&h)
+}
+
+// restart replaces the server with a new one on the same address, which
+// knows nothing of what the old one had open.
+func (s *crushServer) restart() {
+	s.t.Helper()
+	old := s.b
+	s.start()
+	require.NoError(s.t, old.ShutdownWorkspaces(s.t.Context()))
+	s.hs.CloseClientConnections()
 }
 
 // client connects a new client to the server, as one more TUI or `crush

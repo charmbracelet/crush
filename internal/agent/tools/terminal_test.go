@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"charm.land/fantasy"
+	"github.com/charmbracelet/crush/internal/csync"
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/charmbracelet/crush/internal/shell"
@@ -1211,4 +1213,160 @@ func TestTerminalCallBudget(t *testing.T) {
 	require.Equal(t, 7*time.Second+terminalCallSlack, terminalCallBudget("read", TerminalParams{WaitSeconds: 7}))
 	require.Equal(t, TerminalMaxReadWait+terminalCallSlack, terminalCallBudget("read", TerminalParams{WaitSeconds: 1 << 62}), "no overflow")
 	require.Equal(t, terminalCallSlack, terminalCallBudget("write", TerminalParams{}))
+}
+
+func TestLineEditsReassemblesSplitWrites(t *testing.T) {
+	// One write leaves a half-typed line pending...
+	submitted, pending := lineEdits(typedLine{}, "cu")
+	require.Empty(t, submitted)
+	require.Equal(t, typedLine{line: "cu"}, pending)
+
+	// ...and the next write's fragment is judged against it, so the
+	// command the shell will actually run is checked whole.
+	submitted, pending = lineEdits(pending, "rl example.com\r")
+	require.Equal(t, []string{"curl example.com"}, submitted)
+	require.Equal(t, typedLine{}, pending)
+}
+
+func TestLineEditsModelsLineEditing(t *testing.T) {
+	// Backspace erases the character before the cursor.
+	_, line := lineEdits(typedLine{line: "curl"}, "\x7f\x7f")
+	require.Equal(t, typedLine{line: "cu"}, line)
+
+	// Ctrl-c and ctrl-u discard the line.
+	_, line = lineEdits(typedLine{line: "curl"}, "\x03")
+	require.Equal(t, typedLine{}, line)
+	_, line = lineEdits(typedLine{line: "curl"}, "\x15")
+	require.Equal(t, typedLine{}, line)
+
+	// Ctrl-w kills the last word and the whitespace before it.
+	_, line = lineEdits(typedLine{line: "curl example.com"}, "\x17")
+	require.Equal(t, typedLine{line: "curl "}, line)
+
+	// A newline submits the line like a carriage return.
+	submitted, _ := lineEdits(typedLine{line: "curl"}, " example.com\n")
+	require.Equal(t, []string{"curl example.com"}, submitted)
+}
+
+func TestLineEditsDropsEscapeSequences(t *testing.T) {
+	// An escape sequence never enters the line a shell reads, so a write
+	// that hides the command behind one is still checked without it.
+	submitted, line := lineEdits(typedLine{}, "\x1b[Ccurl example.com\r")
+	require.Equal(t, []string{"curl example.com"}, submitted)
+	require.Equal(t, typedLine{}, line)
+
+	// The sequence split across writes is dropped the same way.
+	_, line = lineEdits(typedLine{}, "\x1b")
+	require.Equal(t, typedLine{esc: escStart}, line)
+	submitted, line = lineEdits(line, "[Ccurl example.com\r")
+	require.Equal(t, []string{"curl example.com"}, submitted)
+	require.Equal(t, typedLine{}, line)
+
+	// An operating system command ends at BEL.
+	submitted, line = lineEdits(typedLine{line: "cu"}, "\x1b]0;title\x07rl example.com\r")
+	require.Equal(t, []string{"curl example.com"}, submitted)
+	require.Equal(t, typedLine{}, line)
+
+	// A two-byte escape drops its second byte too.
+	submitted, line = lineEdits(typedLine{line: "cu"}, "\x1bbl example.com\r")
+	require.Equal(t, []string{"cul example.com"}, submitted)
+	require.Equal(t, typedLine{}, line)
+}
+
+func TestApplyTypedKey(t *testing.T) {
+	// Enter submits the line as it stands.
+	next, submitted := applyTypedKey(typedLine{line: "cu"}, "enter")
+	require.Equal(t, typedLine{}, next)
+	require.Equal(t, "cu", submitted)
+
+	// Backspace erases, ctrl-c and ctrl-u discard, ctrl-w kills the word.
+	next, _ = applyTypedKey(typedLine{line: "cu"}, "backspace")
+	require.Equal(t, typedLine{line: "c"}, next)
+	next, _ = applyTypedKey(typedLine{line: "cu"}, "ctrl+u")
+	require.Equal(t, typedLine{}, next)
+	next, _ = applyTypedKey(typedLine{line: "curl example.com"}, "Ctrl+W")
+	require.Equal(t, typedLine{line: "curl "}, next)
+
+	// A printable key is text, with or without modifiers.
+	next, _ = applyTypedKey(typedLine{line: "cu"}, "r")
+	require.Equal(t, typedLine{line: "cur"}, next)
+	next, _ = applyTypedKey(typedLine{line: "cur"}, "space")
+	require.Equal(t, typedLine{line: "cur "}, next)
+
+	// Ctrl keys and cursor keys leave the line alone: neither can remove
+	// text from it, so the tracked line keeps erring toward blocking.
+	for _, key := range []string{"ctrl+d", "up", "tab", "delete", "f5", "shift+tab", "home"} {
+		next, _ = applyTypedKey(typedLine{line: "cu"}, key)
+		require.Equal(t, typedLine{line: "cu"}, next, key)
+	}
+}
+
+func TestCheckTypedInputBlocksAssembledCommands(t *testing.T) {
+	tool := terminalTool{
+		pendingLines: csync.NewMap[string, typedLine](),
+		pendingMu:    &sync.Mutex{},
+	}
+	funcs := blockFuncs(resolveBlockedCommands(nil))
+	key := "chat\x00session"
+
+	// A fragment is harmless on its own and stays pending.
+	require.NoError(t, tool.checkTypedInput(key, TerminalParams{Action: "write", Text: "cu"}, funcs))
+	pending, _ := tool.pendingLines.Get(key)
+	require.Equal(t, typedLine{line: "cu"}, pending)
+
+	// The fragment that completes the command is blocked whole, and the
+	// pending line is left as it was: nothing was sent.
+	require.ErrorIs(t, tool.checkTypedInput(key, TerminalParams{Action: "write", Text: "rl example.com\r"}, funcs), shell.ErrCommandBlocked)
+	pending, _ = tool.pendingLines.Get(key)
+	require.Equal(t, typedLine{line: "cu"}, pending, "a blocked write sends nothing, so the line is unchanged")
+
+	// Typing the characters as named keys is not a way around it.
+	require.ErrorIs(t, tool.checkTypedInput(key, TerminalParams{Action: "write", Keys: []string{"r", "l"}}, funcs), shell.ErrCommandBlocked)
+
+	// Backspacing the fragments away opens the line for a harmless one.
+	require.NoError(t, tool.checkTypedInput(key, TerminalParams{Action: "write", Text: "\x7f\x7f"}, funcs))
+	require.NoError(t, tool.checkTypedInput(key, TerminalParams{Action: "write", Text: "cut example.com\r"}, funcs))
+	pending, _ = tool.pendingLines.Get(key)
+	require.Equal(t, typedLine{}, pending)
+
+	// Input that does not parse as a shell command still passes, alone or
+	// reassembled: it is input for something else, like a REPL.
+	require.NoError(t, tool.checkTypedInput(key, TerminalParams{Action: "write", Text: "print('cu"}, funcs))
+	require.NoError(t, tool.checkTypedInput(key, TerminalParams{Action: "write", Text: "rl')\r"}, funcs))
+}
+
+func TestTerminalInputChecksAssembledCommands(t *testing.T) {
+	needsPOSIXShell(t)
+
+	workingDir := t.TempDir()
+	resetTerminalManager(t)
+
+	session, err := shell.GetInteractiveSessionManager().Start(shell.InteractiveSessionOptions{
+		Command:     "cat",
+		WorkingDir:  workingDir,
+		Owner:       "test-session",
+		AgentDriven: true,
+	})
+	require.NoError(t, err)
+
+	permissions := &grantingPermissionService{}
+	tool := NewTerminalTool(permissions, newFakeTerminalService(), workingDir, workingDir, nil)
+
+	// The first fragment is harmless on its own and goes through.
+	first := runTerminalTool(t, tool, TerminalParams{Action: "write", SessionID: session.ID(), Text: "cu", SettleMs: 1})
+	require.False(t, first.IsError, first.Content)
+	require.Len(t, permissions.requests, 1)
+
+	// The fragment that completes a blocked command is judged against the
+	// line the shell is already holding, before any prompt.
+	second := runTerminalTool(t, tool, TerminalParams{Action: "write", SessionID: session.ID(), Text: "rl example.com\r", SettleMs: 1})
+	require.True(t, second.IsError)
+	require.Contains(t, second.Content, "blocked")
+	require.Len(t, permissions.requests, 1, "a blocked command never reaches a prompt, so yolo mode cannot approve it")
+
+	// Typing the command one character per key is not a way around it.
+	chars := runTerminalTool(t, tool, TerminalParams{Action: "write", SessionID: session.ID(), Keys: []string{"r", "l"}, SettleMs: 1})
+	require.True(t, chars.IsError)
+	require.Contains(t, chars.Content, "blocked")
+	require.Len(t, permissions.requests, 1)
 }

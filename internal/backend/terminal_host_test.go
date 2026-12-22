@@ -324,6 +324,80 @@ func TestHostedTerminalHandoverDuringOutput(t *testing.T) {
 	require.True(t, nextTerminalEvent(t, events).Payload.UserControlled)
 }
 
+// TestClosedWorkspaceEndsHostedTerminals covers a program still running when
+// its workspace closes, whichever way that happens.
+func TestClosedWorkspaceEndsHostedTerminals(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses sh")
+	}
+	for name, leave := range map[string]func(b *Backend, workspaceID, clientID string) error{
+		"deleted": func(b *Backend, workspaceID, clientID string) error {
+			err := b.DeleteWorkspace(workspaceID, clientID)
+			b.DetachClient(workspaceID, clientID)
+			return err
+		},
+		"last client gone": func(b *Backend, workspaceID, clientID string) error {
+			b.SetDetachGrace(time.Millisecond)
+			b.DetachClient(workspaceID, clientID)
+			return nil
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b, ws := newProviderWorkspace(t, "http://127.0.0.1:1")
+			phone := attachViewer(t, b, ws)
+			session := openTerminal(t, ws, "chat", "sleep 30")
+
+			require.NoError(t, leave(b, ws.ID, phone))
+			waitDone(t, session)
+			_, running := shell.GetInteractiveSessionManager().Active()
+			require.False(t, running, "a session of another workspace could not open a terminal")
+		})
+	}
+}
+
+// attachViewer attaches the client that opened ws as one that shows
+// terminals but cannot run them.
+func attachViewer(t *testing.T, b *Backend, ws *Workspace) (clientID string) {
+	t.Helper()
+	for clientID = range ws.clients {
+	}
+	require.NoError(t, b.AttachClient(ws.ID, clientID))
+	t.Cleanup(func() { b.DetachClient(ws.ID, clientID) })
+	b.AttachTerminalViewer(ws.ID, clientID)
+	return clientID
+}
+
+// openTerminal opens a terminal as the agent's terminal tool does: through the
+// manager, which lets one run at a time in the whole process. Tests that use
+// it must not run in parallel.
+func openTerminal(t *testing.T, ws *Workspace, chat, command string) *shell.InteractiveSession {
+	t.Helper()
+	manager := shell.GetInteractiveSessionManager()
+	session, err := manager.Start(shell.InteractiveSessionOptions{
+		Command:     command,
+		WorkingDir:  t.TempDir(),
+		Owner:       chat,
+		AgentDriven: true,
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		manager.KillOwned(func(owner string) bool { return owner == chat })
+		waitDone(t, session)
+	})
+	_, err = ws.Terminal.Show(t.Context(), terminal.Request{SessionID: chat, Command: command, AgentDriven: true, Session: session})
+	require.NoError(t, err)
+	return session
+}
+
+func waitDone(t *testing.T, session *shell.InteractiveSession) {
+	t.Helper()
+	select {
+	case <-session.Done():
+	case <-time.After(10 * time.Second):
+		t.Fatal("the program is still running")
+	}
+}
+
 // showAgain asks to show a session that is open already, as the agent's
 // terminal tool does when the keyboard changes hands.
 func showAgain(t *testing.T, ws *Workspace, session *shell.InteractiveSession, req terminal.Request) {

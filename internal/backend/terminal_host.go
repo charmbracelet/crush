@@ -54,6 +54,8 @@ type hostedTerminal struct {
 	version uint64
 	// changed is closed and replaced at every change.
 	changed chan struct{}
+	// dropped is closed once the terminal's chat session is deleted.
+	dropped chan struct{}
 }
 
 func (t *hostedTerminal) bump() {
@@ -148,7 +150,7 @@ func (ws *Workspace) trackTerminal(req terminal.Request) {
 		ws.terminalBroker().Publish(pubsub.UpdatedEvent, t.proto())
 		return
 	}
-	t := &hostedTerminal{session: session, req: req, changed: make(chan struct{})}
+	t := &hostedTerminal{session: session, req: req, changed: make(chan struct{}), dropped: make(chan struct{})}
 	if ws.terminals == nil {
 		ws.terminals = make(map[string]*hostedTerminal)
 	}
@@ -158,6 +160,21 @@ func (ws *Workspace) trackTerminal(req terminal.Request) {
 	control := session.ControlChanged()
 	ws.terminalBroker().Publish(pubsub.CreatedEvent, t.proto())
 	go ws.watchTerminal(t, control)
+}
+
+// forgetDroppedTerminals stops listing the terminals that ended along with
+// their chat session, which takes them out of the session manager: nobody is
+// left to read how they ended. Their watchers announce it.
+func (ws *Workspace) forgetDroppedTerminals() {
+	manager := shell.GetInteractiveSessionManager()
+	ws.terminalsMu.Lock()
+	defer ws.terminalsMu.Unlock()
+	for id, t := range ws.terminals {
+		if _, kept := manager.Get(id); !kept {
+			delete(ws.terminals, id)
+			close(t.dropped)
+		}
+	}
 }
 
 // announceTerminal tells the event streams how a terminal is now. The lock
@@ -191,6 +208,7 @@ func (ws *Workspace) watchTerminal(t *hostedTerminal, control <-chan struct{}) {
 			ws.announceTerminal(t)
 			select {
 			case <-time.After(cmp.Or(ws.terminalLinger, hostedTerminalLinger)):
+			case <-t.dropped:
 			case <-ws.ctx.Done():
 				return
 			}

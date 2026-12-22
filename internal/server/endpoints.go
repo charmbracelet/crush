@@ -260,7 +260,8 @@ func (c *controllerV1) endpoints() []apigen.Endpoint {
 		apigen.Delete("/v1/workspaces/{id}/sessions/{sid}").
 			Summary("Delete session").
 			Description("Stops what the agent is doing in the session, its background subagents "+
-				"included, and then deletes it with its messages and subagent sessions.").
+				"included, ends the terminals the server runs for it (see GET terminals), and then "+
+				"deletes it with its messages and subagent sessions.").
 			Tags("sessions").
 			PathParam("id", "Workspace ID").
 			PathParam("sid", "Session ID").
@@ -456,9 +457,11 @@ func (c *controllerV1) endpoints() []apigen.Endpoint {
 			Summary("List hosted terminals").
 			Description("Lists the terminals the server runs for the agent on behalf of the clients "+
 				"that show terminals but cannot run them (terminal_view=1 on the event stream). "+
-				"The server runs a session's terminals when no TUI viewing it hosts them (terminal_host=1) "+
-				"and no client runs its commands (see PUT sessions/{sid}/host). "+
-				"Terminal events announce each one as it opens, changes hands or exits, and is forgotten.").
+				"The server runs a session's terminals when no TUI that views the session, or ran its last "+
+				"terminal, hosts them (terminal_host=1) and no client runs its commands (see PUT "+
+				"sessions/{sid}/host). It runs one at a time, for all its workspaces. "+
+				"Terminal events announce each one as it opens, changes hands or exits, and is forgotten: "+
+				"5 minutes after its program ended, or at once when its session is deleted.").
 			Tags("terminal").
 			PathParam("id", "Workspace ID").
 			Responds([]proto.Terminal{}).
@@ -492,6 +495,7 @@ func (c *controllerV1) endpoints() []apigen.Endpoint {
 
 		apigen.Post("/v1/workspaces/{id}/terminals/{tid}/resize").
 			Summary("Resize hosted terminal").
+			Description("Sets the size every client sees a hosted terminal at, from 20 to 500 columns by 5 to 200 rows.").
 			Tags("terminal").
 			PathParam("id", "Workspace ID").
 			PathParam("tid", "Terminal ID").

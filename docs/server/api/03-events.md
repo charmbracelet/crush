@@ -42,6 +42,7 @@ returns. A `session` event, for example, carries the same object as
 | `pinentry_prompt_notification` | That prompt was answered or cancelled.                                                                |
 | `ssh_prompt_request`           | A command the agent ran needs an SSH password or passphrase, or a yes or no.                          |
 | `ssh_prompt_notification`      | That prompt was answered or cancelled.                                                                |
+| `terminal`                     | A terminal on the server opened, changed, or is gone. See [Terminals](/server/api/prompts#terminals). |
 | `file`                         | A file the agent changed has a new version in the session's file history.                             |
 | `lsp_event`                    | An LSP server changed state, or its diagnostics changed.                                              |
 | `mcp_event`                    | An MCP server changed state, or its tools, prompts, or resources changed.                             |
@@ -148,6 +149,10 @@ an event stream opened with `terminal_host=1`, as the TUI does. If no such
 client is connected when the prompt comes up, Crush doesn't wait for one: the
 prompt fails right away, so SSH gives up on that way of authenticating and GPG
 fails or runs without Crush's prompt.
+
+`terminal_host=1` also says that you can run terminals for the agent. If you
+can't, add `terminal_view=1`, and the server runs them for you. See
+[Terminals](/server/api/prompts#terminals).
 
 To tell the server which session you're looking at:
 

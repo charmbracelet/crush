@@ -1748,3 +1748,55 @@ func TestTerminalBeforeItsToolCall(t *testing.T) {
 	require.NotNil(t, ran.content[0].Terminal)
 	require.Equal(t, "term-9", string(ran.content[0].Terminal.TerminalId))
 }
+
+// A quick command can be over, and its terminal released, before the event of
+// its tool call arrives. The client no longer knows the terminal then, so the
+// call shows what the command printed.
+func TestTerminalGoneBeforeItsToolCall(t *testing.T) {
+	t.Parallel()
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	t.Cleanup(func() {
+		_ = inW.Close()
+		_ = outW.Close()
+	})
+	c := &client{}
+	acp.NewClientSideConnection(c, inW, outR)
+	a := &agent{ctx: t.Context()}
+	a.conn = acp.NewAgentSideConnection(a, outW, inR)
+	s := &session{a: a, w: &workspace{p: pathProject{}}} // Not announced, so it holds its updates.
+	s.reset(sess.Session{}, "", false)
+	s.held = nil
+
+	_, err := (&host{a: a, s: s}).RunCommand(t.Context(), tools.CommandRequest{ToolCallID: "quick", Command: "echo it"})
+	require.NoError(t, err)
+	require.Equal(t, []string{"term-1"}, c.released)
+	s.toolCallLocked(message.ToolCall{ID: "quick", Name: tools.BashToolName, Input: `{"command":"echo it"}`, Finished: true}, false)
+	s.toolResultLocked(message.ToolResult{ToolCallID: "quick", Name: tools.BashToolName, Content: "it"})
+
+	for i := range s.held {
+		for _, shown := range callOf(s.held[:i+1], "quick").content {
+			require.Nil(t, shown.Terminal, "the client is shown a terminal it no longer has")
+		}
+	}
+	quick := callOf(s.held, "quick")
+	require.Equal(t, acp.ToolCallStatusCompleted, quick.status)
+	require.Equal(t, "it", quick.content[0].Content.Content.Text.Text)
+}
+
+// The call of a background job can be over before the client has opened its
+// terminal. The call shows the terminal, and stays over.
+func TestTerminalAfterItsToolCall(t *testing.T) {
+	t.Parallel()
+	s := &session{w: &workspace{p: pathProject{}}} // Not announced, so it holds its updates.
+	s.reset(sess.Session{}, "", false)
+	s.held = nil
+
+	s.toolCallLocked(message.ToolCall{ID: "job", Name: tools.BashToolName, Input: `{"command":"serve"}`, Finished: true}, false)
+	s.toolResultLocked(message.ToolResult{ToolCallID: "job", Name: tools.BashToolName, Content: "Background shell started"})
+	s.showTerminal("job", "term-9")
+
+	job := callOf(s.held, "job")
+	require.Equal(t, "term-9", string(job.content[0].Terminal.TerminalId))
+	require.Equal(t, acp.ToolCallStatusCompleted, job.status, "the call runs again")
+}

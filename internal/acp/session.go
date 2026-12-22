@@ -231,8 +231,8 @@ func (a *agent) setContext(ctx context.Context, s *session, sc config.SessionCon
 	return nil
 }
 
-// CloseSession frees a session the client closed: its turn is cancelled,
-// as session/cancel would, and requests naming it are refused as for an
+// CloseSession frees a session the client closed: the turns it started are
+// cancelled, but not those of other front ends on the session, and requests naming it are refused as for an
 // unknown session. Crush keeps the session, so the client can load it
 // again. Closing a session that is not open succeeds, as the spec asks.
 func (a *agent) CloseSession(ctx context.Context, p acp.CloseSessionRequest) (_ acp.CloseSessionResponse, err error) {
@@ -244,9 +244,12 @@ func (a *agent) CloseSession(ctx context.Context, p acp.CloseSessionRequest) (_ 
 	if s == nil {
 		return acp.CloseSessionResponse{}, nil
 	}
-	// Cancel finds the session open, then the run's end finds it gone, so
+	// The cancel finds the session open, then the run's end finds it gone, so
 	// the prompt answers cancelled without updates for the closed session.
-	err = a.Cancel(ctx, acp.CancelNotification{SessionId: p.SessionId})
+	s.mu.Lock()
+	s.cancels++
+	s.mu.Unlock()
+	err = s.w.p.CancelOwnRuns(a.ctx, s.id)
 	a.forget(s)
 	return acp.CloseSessionResponse{}, err
 }

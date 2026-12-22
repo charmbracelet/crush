@@ -626,6 +626,7 @@ func (c *Client) SendMessage(ctx context.Context, id string, sessionID, runID, p
 		HiddenUserMessage: message.HiddenUserMessage(ctx),
 		SessionID:         sessionID,
 		RunID:             runID,
+		ClientID:          c.clientID,
 		Prompt:            prompt,
 		Attachments:       proto.AttachmentsFromMessage(attachments),
 	}), http.Header{"Content-Type": []string{"application/json"}})
@@ -1307,7 +1308,17 @@ func (c *Client) ListAllUserMessages(ctx context.Context, id string) ([]proto.Me
 
 // CancelAgentSession cancels an ongoing agent operation for a session.
 func (c *Client) CancelAgentSession(ctx context.Context, id string, sessionID string) error {
-	rsp, err := c.post(ctx, fmt.Sprintf("/workspaces/%s/agent/sessions/%s/cancel", id, sessionID), nil, nil, nil)
+	return c.cancelAgentSession(ctx, id, sessionID, nil)
+}
+
+// CancelOwnRuns is [Client.CancelAgentSession] for only what this client
+// started in the session.
+func (c *Client) CancelOwnRuns(ctx context.Context, id string, sessionID string) error {
+	return c.cancelAgentSession(ctx, id, sessionID, url.Values{"client_id": {c.clientID}})
+}
+
+func (c *Client) cancelAgentSession(ctx context.Context, id, sessionID string, query url.Values) error {
+	rsp, err := c.post(ctx, fmt.Sprintf("/workspaces/%s/agent/sessions/%s/cancel", id, sessionID), query, nil, nil)
 	if err != nil {
 		return fmt.Errorf("failed to cancel agent session: %w", err)
 	}

@@ -118,6 +118,9 @@ func (b *Backend) runAgent(ws *Workspace, coord agent.Coordinator, msg proto.Age
 	if msg.RunID != "" {
 		ctx = agent.WithRunID(ctx, msg.RunID)
 	}
+	if msg.ClientID != "" {
+		ctx = agent.WithClientID(ctx, msg.ClientID)
+	}
 	ctx = agent.WithRunCompleteMarker(ctx)
 
 	if channel != "" {
@@ -309,6 +312,21 @@ func (b *Backend) CancelSession(workspaceID, sessionID string) error {
 
 	if coord := ws.Coordinator(); coord != nil {
 		coord.Cancel(sessionID)
+	}
+	return nil
+}
+
+// CancelClientRuns cancels only what clientID started in the session.
+func (b *Backend) CancelClientRuns(workspaceID, sessionID, clientID string) error {
+	if _, err := validateClientID(clientID); err != nil {
+		return err
+	}
+	ws, err := b.GetWorkspace(workspaceID)
+	if err != nil {
+		return err
+	}
+	if coord := ws.Coordinator(); coord != nil {
+		coord.CancelClient(sessionID, clientID)
 	}
 	return nil
 }

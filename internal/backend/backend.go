@@ -1097,7 +1097,7 @@ func forgetClient(ws *Workspace, clientID string, cs *clientState) {
 	// What the client set up for its sessions goes with it, even when it
 	// left without undoing it, as a client that crashed does.
 	if sessions := ws.disown(clientID); len(sessions) > 0 {
-		go ws.releaseSessions(sessions)
+		go ws.releaseSessions(clientID, sessions)
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/stretchr/testify/require"
@@ -384,4 +385,63 @@ func TestOverServerSharesTheProject(t *testing.T) {
 	}, "the editor's turn outlived the editor")
 	_, err = c.GetWorkspace(context.Background(), ws.ID)
 	require.NoError(t, err, "the project closed under the TUI")
+}
+
+// A TUI carries on with a thread the editor opened: closing the thread, or
+// quitting the editor with it open, leaves the TUI's turn running.
+func TestOverServerLeavesTheTUIsTurnsRunning(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct{ closeThread, crash bool }{
+		"the thread was closed": {closeThread: true},
+		"the thread is open":    {},
+		"the editor crashed":    {crash: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			cwd := t.TempDir()
+			release := make(chan struct{})
+			script(t, cwd, func(request) reply { return reply{text: "Working on it", hold: release} })
+			srv := newCrushServer(t)
+			editor := srv.client(cwd)
+			h := connectWith(t, cwd, Options{Server: editor})
+			h.init(acp.ClientCapabilities{Fs: acp.FileSystemCapabilities{ReadTextFile: true}})
+			id := h.newSession().SessionId
+
+			c := srv.client(cwd)
+			ws, err := c.CreateWorkspace(h.ctx(), proto.Workspace{Path: cwd})
+			require.NoError(t, err)
+			_, err = c.SubscribeEvents(t.Context(), ws.ID)
+			require.NoError(t, err)
+			busy := func() bool {
+				info, err := c.GetAgentSessionInfo(context.Background(), ws.ID, string(id))
+				return err == nil && info.IsBusy
+			}
+			require.NoError(t, c.SendMessage(h.ctx(), ws.ID, string(id), "", "From the TUI"))
+			eventually(t, func() bool {
+				return busy() && chunks(h.client.updates(id), "agent_message_chunk") == "Working on it"
+			}, "the TUI's turn never started")
+
+			if tc.closeThread {
+				_, err = h.conn.CloseSession(h.ctx(), acp.CloseSessionRequest{SessionId: id})
+				require.NoError(t, err)
+				require.Nil(t, tools.HostOf(string(id)))
+			}
+			if tc.crash {
+				require.NoError(t, editor.RetireClient(h.ctx()))
+			} else {
+				h.close()
+			}
+			eventually(t, func() bool { return tools.HostOf(string(id)) == nil }, "the session kept a host that left")
+			require.Never(t, func() bool { return !busy() }, 300*time.Millisecond, 20*time.Millisecond, "the TUI's turn was cancelled")
+			close(release)
+			eventually(t, func() bool { return !busy() }, "the TUI's turn never ended")
+			msgs, err := c.ListMessages(context.Background(), ws.ID, string(id))
+			require.NoError(t, err)
+			for _, part := range msgs[len(msgs)-1].Parts {
+				if f, ok := part.(proto.Finish); ok {
+					require.Equal(t, proto.FinishReasonEndTurn, f.Reason)
+				}
+			}
+		})
+	}
 }

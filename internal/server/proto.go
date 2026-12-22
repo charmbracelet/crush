@@ -831,7 +831,13 @@ func (c *controllerV1) handleGetWorkspaceAgentSession(w http.ResponseWriter, r *
 func (c *controllerV1) handlePostWorkspaceAgentSessionCancel(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	sid := r.PathValue("sid")
-	if err := c.backend.CancelSession(id, sid); err != nil {
+	var err error
+	if clientID := r.URL.Query().Get("client_id"); clientID != "" {
+		err = c.backend.CancelClientRuns(id, sid, clientID)
+	} else {
+		err = c.backend.CancelSession(id, sid)
+	}
+	if err != nil {
 		c.handleError(w, r, err)
 		return
 	}

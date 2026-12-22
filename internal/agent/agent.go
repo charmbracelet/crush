@@ -89,7 +89,9 @@ type SessionAgentCall struct {
 	// reliable completion contract (e.g. `crush run` against a
 	// session that may be busy) MUST set it; SessionID alone is
 	// ambiguous when concurrent turns share the same session.
-	RunID             string
+	RunID string
+	// ClientID names the client that sent the prompt, if one did.
+	ClientID          string
 	Channel           string
 	HiddenUserMessage bool
 	// QueueOnly delivers the call only into an active turn; on an idle
@@ -195,6 +197,7 @@ type SessionAgent interface {
 	SetTools(tools []fantasy.AgentTool)
 	SetSystemPrompt(systemPrompt string)
 	Cancel(sessionID string)
+	CancelClient(sessionID, clientID string)
 	CancelAll()
 	HasActiveTurn(sessionID string) bool
 	HasPendingWork(sessionID string) bool
@@ -238,6 +241,8 @@ type Model struct {
 // the explicit Del and the function return.
 type activeCancel struct {
 	cancel context.CancelFunc
+	// owner is the client the turn runs for; nil for work no prompt started.
+	owner *runOwner
 }
 
 type sessionAgent struct {
@@ -306,6 +311,9 @@ type sessionAgent struct {
 	// cancel. It is only raised by Cancel when acceptedRuns > 0, so an
 	// idle Escape never records a mark.
 	cancelMark *csync.Map[string, uint64]
+	// clientCancelMarks is cancelMark for one client's prompts, by client
+	// ID; see CancelClient. The inner maps are never modified once set.
+	clientCancelMarks *csync.Map[string, map[string]uint64]
 	// dispatchMuCreate guards lazy creation of per-session entries in
 	// dispatchMu so two goroutines can't race to lock different mutex
 	// instances for the same session.
@@ -394,6 +402,7 @@ func NewSessionAgent(
 		observeMu:              csync.NewMap[string, *sync.Mutex](),
 		acceptedRuns:           csync.NewMap[string, int](),
 		cancelMark:             csync.NewMap[string, uint64](),
+		clientCancelMarks:      csync.NewMap[string, map[string]uint64](),
 	}
 }
 
@@ -467,6 +476,7 @@ func (a *sessionAgent) endAccepted(sessionID string) {
 	if !ok || count <= 1 {
 		a.acceptedRuns.Del(sessionID)
 		a.cancelMark.Del(sessionID)
+		a.clientCancelMarks.Del(sessionID)
 		return
 	}
 	a.acceptedRuns.Set(sessionID, count-1)
@@ -860,7 +870,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	sessMu := a.sessionMu(call.SessionID)
 	sessMu.Lock()
 
-	if call.Accepted != nil && a.canceledBySeq(call.SessionID, call.Accepted.seq) {
+	if call.Accepted != nil && (a.canceledBySeq(call.SessionID, call.Accepted.seq) || a.canceledForClient(call)) {
 		// Cancel-on-entry: a cancel arrived while this accepted run was
 		// dispatched but not yet active, and this handle's accept sequence
 		// is at or below the session's cancel mark. The mark is left in
@@ -920,7 +930,9 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	// Idle: become the active run. Register the cancel func before dropping
 	// the lock so a Cancel that arrives between here and assistant creation
 	// is not lost.
+	owner := &runOwner{clientID: call.ClientID}
 	runCtx := context.WithValue(ctx, tools.SessionIDContextKey, call.SessionID)
+	runCtx = context.WithValue(runCtx, runOwnerContextKey{}, owner)
 	if sc, ok := a.sessionContext(call.SessionID); ok && len(sc.Roots) > 0 {
 		runCtx = tools.WithRoots(runCtx, sc.Roots)
 	}
@@ -929,13 +941,15 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	runCtx = withRefusalRetries(runCtx, refusalRetriesPerTurn)
 	runCtx = shell.WithEnv(runCtx, a.shellEnv...)
 	genCtx, cancel = context.WithCancel(runCtx)
-	ac := &activeCancel{cancel: cancel}
+	ac := &activeCancel{cancel: cancel, owner: owner}
 	a.activeRequests.Set(call.SessionID, ac)
 	if call.Accepted != nil {
 		call.Accepted.Close()
 	}
 	sessMu.Unlock()
 
+	// Runs last, once this turn is cleaned up and reported.
+	defer a.runQueuedAfterClient(ctx, call.SessionID, owner)
 	defer cancel()
 	// Conditional cleanup: only remove our entry if it hasn't been replaced
 	// by a newer run. Without this guard, the deferred Del fires after a
@@ -1816,7 +1830,7 @@ func (a *sessionAgent) runSummarize(ctx context.Context, largeModel Model, sessi
 	}()
 
 	genCtx, cancel := context.WithCancel(ctx)
-	ac := &activeCancel{cancel: cancel}
+	ac := &activeCancel{cancel: cancel, owner: runOwnerFromContext(ctx)}
 	a.activeRequests.Set(sessionID, ac)
 	defer a.activeRequests.CompareAndDelete(sessionID, ac)
 	defer cancel()

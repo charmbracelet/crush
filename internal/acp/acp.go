@@ -139,7 +139,7 @@ func (a *agent) leaving() func(context.Context) {
 	return func(ctx context.Context) {
 		for _, l := range sessions {
 			if l.running {
-				_ = l.s.w.p.CancelSession(ctx, l.s.id)
+				_ = l.s.w.p.CancelOwnRuns(ctx, l.s.id)
 			}
 			if l.servers {
 				if err := l.s.w.p.SetSessionMCP(ctx, l.s.id, nil); err != nil {

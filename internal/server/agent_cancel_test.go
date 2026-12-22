@@ -75,6 +75,8 @@ func (s *runCoordinator) BeginAccepted(sessionID string) *agent.AcceptedRun {
 	return nil
 }
 
+func (s *runCoordinator) CancelClient(string, string) {}
+
 func (s *runCoordinator) Cancel(string) {}
 
 func (s *runCoordinator) CancelAll() {}

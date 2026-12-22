@@ -138,6 +138,9 @@ type Coordinator interface {
 	RunAccepted(ctx context.Context, accept *AcceptedRun, sessionID, prompt string, attachments ...message.Attachment) (*fantasy.AgentResult, error)
 	BeginAccepted(sessionID string) *AcceptedRun
 	Cancel(sessionID string)
+	// CancelClient cancels only what one client, named with WithClientID,
+	// started in the session.
+	CancelClient(sessionID, clientID string)
 	CancelAll()
 	IsSessionBusy(sessionID string) bool
 	IsBusy() bool
@@ -567,6 +570,7 @@ func (c *coordinator) run(ctx context.Context, accept *AcceptedRun, report *mess
 		return agent.Run(ctx, SessionAgentCall{
 			SessionID:         sessionID,
 			RunID:             runID,
+			ClientID:          clientIDFromContext(ctx),
 			Channel:           channel,
 			Prompt:            prompt,
 			HostContext:       c.hostContext.Get(),
@@ -1909,6 +1913,10 @@ func (c *coordinator) Cancel(sessionID string) {
 		}
 	}
 	c.currentAgent().Cancel(sessionID)
+}
+
+func (c *coordinator) CancelClient(sessionID, clientID string) {
+	c.currentAgent().CancelClient(sessionID, clientID)
 }
 
 // CancelAll stops everything, detached subagents included. It is the

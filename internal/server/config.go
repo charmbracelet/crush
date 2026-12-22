@@ -451,14 +451,15 @@ func (c *controllerV1) handlePutWorkspaceSessionContext(w http.ResponseWriter, r
 	if !ok {
 		return
 	}
-	if !c.ownSession(w, r) {
-		return
-	}
-	err := c.backend.SetSessionContext(r.PathValue("id"), r.PathValue("sid"), config.SessionContext{
+	sc := config.SessionContext{
 		Roots:               req.Roots,
 		SystemPrompt:        req.SystemPrompt,
 		ReplaceSystemPrompt: req.ReplaceSystemPrompt,
-	})
+	}
+	if !sc.Empty() && !c.ownSession(w, r) {
+		return
+	}
+	err := c.backend.SetSessionContext(r.PathValue("id"), r.PathValue("sid"), sc)
 	if err != nil {
 		c.handleError(w, r, err)
 		return
@@ -473,7 +474,7 @@ func (c *controllerV1) handlePutWorkspaceSessionMCP(w http.ResponseWriter, r *ht
 	if !ok {
 		return
 	}
-	if !c.ownSession(w, r) {
+	if len(req.Servers) > 0 && !c.ownSession(w, r) {
 		return
 	}
 	if err := c.backend.SetSessionMCP(r.PathValue("id"), r.PathValue("sid"), req.Servers); err != nil {

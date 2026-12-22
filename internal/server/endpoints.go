@@ -521,7 +521,8 @@ func (c *controllerV1) endpoints() []apigen.Endpoint {
 			Tags("agent").
 			PathParam("id", "Workspace ID").
 			PathParam("sid", "Session ID").
-			Fails(404, 500).
+			QueryParam("client_id", "Client ID (UUID); cancels only what this client started").
+			Fails(400, 404, 500).
 			Handle(c.handlePostWorkspaceAgentSessionCancel),
 
 		apigen.Get("/v1/workspaces/{id}/agent/sessions/{sid}/prompts/queued").

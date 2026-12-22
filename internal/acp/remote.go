@@ -205,6 +205,10 @@ func (p *remoteProject) CancelSession(ctx context.Context, sessionID string) err
 	return p.c.CancelAgentSession(ctx, p.ID(), sessionID)
 }
 
+func (p *remoteProject) CancelOwnRuns(ctx context.Context, sessionID string) error {
+	return p.c.CancelOwnRuns(ctx, p.ID(), sessionID)
+}
+
 func (p *remoteProject) AgentSession(ctx context.Context, sessionID string) (proto.AgentSession, error) {
 	info, err := p.c.GetAgentSessionInfo(ctx, p.ID(), sessionID)
 	if err != nil {

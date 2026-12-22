@@ -30,7 +30,9 @@ func (c *initFakeCoordinator) Run(context.Context, string, string, ...message.At
 func (c *initFakeCoordinator) RunAccepted(context.Context, *agent.AcceptedRun, string, string, ...message.Attachment) (*fantasy.AgentResult, error) {
 	return nil, nil
 }
-func (c *initFakeCoordinator) BeginAccepted(string) *agent.AcceptedRun         { return nil }
+func (c *initFakeCoordinator) BeginAccepted(string) *agent.AcceptedRun { return nil }
+func (c *initFakeCoordinator) CancelClient(string, string)             {}
+
 func (c *initFakeCoordinator) Cancel(string)                                   {}
 func (c *initFakeCoordinator) CancelAll()                                      { c.cancelCalls++ }
 func (c *initFakeCoordinator) IsSessionBusy(string) bool                       { return false }

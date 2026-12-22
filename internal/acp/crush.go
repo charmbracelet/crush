@@ -65,6 +65,9 @@ type project interface {
 
 	SendMessage(ctx context.Context, msg proto.AgentMessage) error
 	CancelSession(ctx context.Context, sessionID string) error
+	// CancelOwnRuns cancels only the runs this client started in a
+	// session, not those of other front ends on it.
+	CancelOwnRuns(ctx context.Context, sessionID string) error
 	AgentSession(ctx context.Context, sessionID string) (proto.AgentSession, error)
 	SetSessionModel(ctx context.Context, sessionID string, model config.SelectedModel) error
 
@@ -236,6 +239,11 @@ func (p *localProject) SendMessage(_ context.Context, msg proto.AgentMessage) er
 
 func (p *localProject) CancelSession(_ context.Context, sessionID string) error {
 	return p.b.CancelSession(p.ws.ID, sessionID)
+}
+
+// CancelOwnRuns cancels the session's runs, which are all this client's.
+func (p *localProject) CancelOwnRuns(ctx context.Context, sessionID string) error {
+	return p.CancelSession(ctx, sessionID)
 }
 
 func (p *localProject) AgentSession(ctx context.Context, sessionID string) (proto.AgentSession, error) {

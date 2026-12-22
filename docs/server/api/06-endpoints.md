@@ -81,7 +81,7 @@ server just goes without the usage meter and Hyper balance.
 | `GET`    | `{id}/agent/default-small-model`                     | The default small model for a provider. Takes `provider_id`.                                    |
 | `GET`    | `{id}/agent/sessions/{sid}`                          | The session, plus whether the agent is busy in it.                                              |
 | `POST`   | `{id}/agent/sessions/{sid}/model`                    | Pins the session to a model from its next turn. Other sessions keep the default.                |
-| `POST`   | `{id}/agent/sessions/{sid}/cancel`                   | Cancels what the agent is doing in the session.                                                 |
+| `POST`   | `{id}/agent/sessions/{sid}/cancel`                   | Cancels what the agent is doing in the session. With `client_id`, only what that client started. |
 | `GET`    | `{id}/agent/sessions/{sid}/prompts/queued`           | How many prompts are waiting.                                                                   |
 | `GET`    | `{id}/agent/sessions/{sid}/jobs/running`             | How many background shells the agent is running for the session.                                |
 | `GET`    | `{id}/agent/sessions/{sid}/prompts/list`             | The waiting prompts.                                                                            |

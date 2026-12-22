@@ -228,11 +228,14 @@ func (a AgentInfo) IsZero() bool {
 // set server-side, in the backend's channel injection path, and
 // travels with the run internally rather than on the request.
 type AgentMessage struct {
-	HiddenUserMessage bool         `json:"hidden_user_message,omitempty"`
-	SessionID         string       `json:"session_id"`
-	RunID             string       `json:"run_id,omitempty"`
-	Prompt            string       `json:"prompt"`
-	Attachments       []Attachment `json:"attachments,omitempty"`
+	HiddenUserMessage bool   `json:"hidden_user_message,omitempty"`
+	SessionID         string `json:"session_id"`
+	RunID             string `json:"run_id,omitempty"`
+	// ClientID names the client that sent the prompt, so what it started
+	// can be told from other clients' work in the session.
+	ClientID    string       `json:"client_id,omitempty"`
+	Prompt      string       `json:"prompt"`
+	Attachments []Attachment `json:"attachments,omitempty"`
 }
 
 // SessionNote is something the host application tells a session's agent,

@@ -34,6 +34,7 @@ func (b *Backend) SetSessionHost(workspaceID, sessionID, clientID string, ops []
 		if h, ok := tools.HostOf(sessionID).(*hostProxy); ok && h.clientID == clientID {
 			tools.SetHost(sessionID, nil)
 		}
+		ws.disownIfClear(sessionID)
 		return nil
 	}
 	ws.ownSession(sessionID, clientID)

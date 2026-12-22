@@ -31,6 +31,7 @@ type Client struct {
 	network  string
 	addr     string
 	clientID string
+	token    func() (string, error)
 }
 
 // DefaultClient creates a new [Client] connected to the default server address.
@@ -62,6 +63,13 @@ func NewClient(path, network, address string) (*Client, error) {
 	}
 	c.h = &http.Client{Transport: tr}
 	return c, nil
+}
+
+// SetTokenSource makes the client send the token source returns with every
+// request. It is called for each one, because a restarted server may have a
+// new token, and its error fails the request before anything is sent.
+func (c *Client) SetTokenSource(source func() (string, error)) {
+	c.token = source
 }
 
 // Path returns the client's workspace filesystem path.
@@ -273,6 +281,14 @@ func (c *Client) buildReq(ctx context.Context, method, url string, body io.Reade
 
 	for k, v := range headers {
 		r.Header[http.CanonicalHeaderKey(k)] = v
+	}
+
+	if c.token != nil {
+		token, err := c.token()
+		if err != nil {
+			return nil, err
+		}
+		r.Header.Set("Authorization", "Bearer "+token)
 	}
 
 	r.URL.Scheme = "http"

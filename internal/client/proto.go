@@ -11,6 +11,8 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
+	"strings"
 	"time"
 
 	"charm.land/catwalk/v3/pkg/catwalk"
@@ -18,6 +20,7 @@ import (
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/pubsub"
+	"github.com/charmbracelet/crush/internal/server"
 	"github.com/charmbracelet/x/powernap/pkg/lsp/protocol"
 )
 
@@ -41,6 +44,10 @@ func (c *Client) ListWorkspaces(ctx context.Context) ([]proto.Workspace, error) 
 // CreateWorkspace creates a new workspace on the server.
 func (c *Client) CreateWorkspace(ctx context.Context, ws proto.Workspace) (*proto.Workspace, error) {
 	ws.ClientID = c.clientID
+	// The project's commands get this environment and have no use for the token.
+	ws.Env = slices.DeleteFunc(slices.Clone(ws.Env), func(kv string) bool {
+		return strings.HasPrefix(kv, server.TokenEnv+"=")
+	})
 	rsp, err := c.post(ctx, "/workspaces", nil, jsonBody(ws), http.Header{"Content-Type": []string{"application/json"}})
 	if err != nil {
 		return nil, fmt.Errorf("failed to create workspace: %w", err)

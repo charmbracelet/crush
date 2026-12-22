@@ -232,3 +232,17 @@ func TestToolResultFromCallStructuredContent(t *testing.T) {
 	})
 	require.Equal(t, "two", both.Content)
 }
+
+func TestToolResultFromCallCountsWhatItDrops(t *testing.T) {
+	t.Parallel()
+
+	png := &mcp.ImageContent{Data: []byte("\x89PNG\r\n\x1a\n"), MIMEType: "image/png"}
+	const note = "[only 1 of the 2 images and audio clips in this result is shown]"
+
+	got := toolResultFromCall(&mcp.CallToolResult{Content: []mcp.Content{png, png}})
+	require.Equal(t, note, got.Content)
+	require.NotEmpty(t, got.Data)
+	got = toolResultFromCall(&mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "before and after"}, png, png}})
+	require.Equal(t, "before and after\n"+note, got.Content)
+	require.Empty(t, toolResultFromCall(&mcp.CallToolResult{Content: []mcp.Content{png}}).Content)
+}

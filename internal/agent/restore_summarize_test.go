@@ -133,7 +133,7 @@ func TestRestoreSummarizeRejectsBusySession(t *testing.T) {
 
 	// Mark the session as having an active run; undo must refuse with
 	// ErrSessionBusy so it cannot race with the turn's final session save.
-	sa.activeRequests.Set(sess.ID, &activeCancel{cancel: func() {}})
+	sa.activeRequests.Set(sess.ID, &sessionLease{cancel: func() {}})
 	defer sa.activeRequests.Del(sess.ID)
 
 	require.ErrorIs(t, sa.RestoreSummarize(ctx, sess.ID), ErrSessionBusy)

@@ -470,6 +470,10 @@ func (c *coordinator) agentDispatchTool(ctx context.Context, parentAgentID strin
 					Prompt:         params.Prompt,
 					SessionTitle:   "Subagent: " + label,
 					SkipCostRollup: true,
+					Label:          label,
+					Access:         access,
+					ReadOnly:       readOnly,
+					Tool:           AgentDispatchToolName,
 				})
 			})
 
@@ -581,11 +585,12 @@ func (c *coordinator) reopen(entry *dispatchedAgent, prompt string, agent Sessio
 	}
 
 	c.runDispatched(runCtx, entry, gen, func(ctx context.Context) (fantasy.ToolResponse, error) {
-		result, err := agent.Run(ctx, agentCall)
+		turn, err := c.runSubAgentTurn(ctx, agent, agentCall)
 		if err != nil {
 			return fantasy.NewTextErrorResponse(fmt.Sprintf("Subagent failed: %s", err)), nil
 		}
-		return subAgentResponse(result), nil
+		resp, _ := c.subAgentTurnResponse(ctx, agent, entry.SessionID, entry.Label, true, turn)
+		return resp, nil
 	})
 	return true
 }
@@ -602,16 +607,11 @@ func (c *coordinator) rollUpDispatchCost(ctx context.Context, entry *dispatchedA
 	if delta <= 0 {
 		return
 	}
-	entry.rolledUpCost.Store(math.Float64bits(child.Cost))
-
-	parent, err := c.sessions.Get(ctx, entry.ParentSessionID)
-	if err != nil {
+	if _, err := c.sessions.AddCost(ctx, entry.ParentSessionID, delta); err != nil {
+		slog.Warn("Failed to roll up subagent cost", "label", entry.Label, "error", err)
 		return
 	}
-	parent.Cost += delta
-	if _, err := c.sessions.Save(ctx, parent); err != nil {
-		slog.Warn("Failed to roll up subagent cost", "label", entry.Label, "error", err)
-	}
+	entry.rolledUpCost.Store(math.Float64bits(child.Cost))
 }
 
 // reportDispatchResult delivers a finished subagent's output to the parent:

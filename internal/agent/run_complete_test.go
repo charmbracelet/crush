@@ -34,7 +34,7 @@ func TestSessionAgentRun_QueueStripsOnComplete(t *testing.T) {
 	const sessionID = "queued-session"
 	// Mark the session as busy so Run takes the queue branch
 	// without needing a real model.
-	a.activeRequests.Set(sessionID, &activeCancel{cancel: func() {}})
+	a.activeRequests.Set(sessionID, &sessionLease{cancel: func() {}})
 
 	var called bool
 	hook := func(notify.RunComplete) { called = true }
@@ -133,7 +133,7 @@ func TestDrainQueueForStep_NoMarkFoldsAllNonRunID(t *testing.T) {
 // turn. Folding it would silently absorb it into another turn and never
 // publish a RunComplete for its RunID, hanging a `crush run` caller that
 // blocks on that event. Such prompts are left in the queue so the
-// recursive run path gives each its own turn and its own RunComplete.
+// queue handoff gives each its own turn and its own RunComplete.
 // Non-RunID prompts are still folded.
 func TestDrainQueueForStep_KeepsRunIDPromptsQueued(t *testing.T) {
 	t.Parallel()
@@ -161,7 +161,7 @@ func TestDrainQueueForStep_KeepsRunIDPromptsQueued(t *testing.T) {
 	require.Empty(t, canceledWithRunID)
 
 	kept, ok := a.messageQueue.Get(sessionID)
-	require.True(t, ok, "RunID-bearing prompts must remain queued for the recursive run path")
+	require.True(t, ok, "RunID-bearing prompts must remain queued for a turn of their own")
 	require.Len(t, kept, 2)
 	require.Equal(t, "run-a", kept[0].RunID)
 	require.Equal(t, "run-b", kept[1].RunID)

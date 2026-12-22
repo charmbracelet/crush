@@ -95,7 +95,7 @@ func TestGitWrapperSharesHostCache(t *testing.T) {
 		cleanup()
 		DisableIntegration()
 	}()
-	for _, kv := range GitWrapperEnv() {
+	for _, kv := range GitWrapperEnv(nil) {
 		if k, v, ok := strings.Cut(kv, "="); ok && strings.HasPrefix(k, "CRUSH_") {
 			t.Setenv(k, v)
 		}
@@ -195,7 +195,7 @@ func TestSigningSurvivesTempCleaning(t *testing.T) {
 	// given, which asks for the passphrase over the socket.
 	sign := func() (wrapper, socket string) {
 		t.Helper()
-		for _, kv := range GitWrapperEnv() {
+		for _, kv := range GitWrapperEnv(nil) {
 			if v, ok := strings.CutPrefix(kv, "GIT_CONFIG_VALUE_0="); ok {
 				wrapper = v
 			}
@@ -227,7 +227,7 @@ func TestSigningSurvivesTempCleaning(t *testing.T) {
 	// again at the address it was given once another command has started.
 	unlock(socket, func() {
 		clean()
-		require.NotEmpty(t, GitWrapperEnv())
+		require.NotEmpty(t, GitWrapperEnv(nil))
 	})
 	unlock(socket, func() {})
 
@@ -246,7 +246,7 @@ func TestOlderHostGetsNoNewOps(t *testing.T) {
 		cleanup()
 		DisableIntegration()
 	}()
-	require.NotContains(t, strings.Join(GitWrapperEnv(), " "), envCache, "a cacheless host advertises no cache")
+	require.NotContains(t, strings.Join(GitWrapperEnv(nil), " "), envCache, "a cacheless host advertises no cache")
 
 	t.Setenv(envSocket, wrapperSocket(t))
 	t.Setenv(envCache, "")
@@ -271,7 +271,7 @@ func TestUnknownSocketOp(t *testing.T) {
 
 func wrapperSocket(t *testing.T) string {
 	t.Helper()
-	for _, kv := range GitWrapperEnv() {
+	for _, kv := range GitWrapperEnv(nil) {
 		if v, ok := strings.CutPrefix(kv, envSocket+"="); ok {
 			return v
 		}

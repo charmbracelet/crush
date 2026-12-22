@@ -51,7 +51,7 @@ func TestTouchIsShownWhileGPGWaits(t *testing.T) {
 		cleanup()
 		DisableIntegration()
 	}()
-	for _, kv := range GitWrapperEnv() {
+	for _, kv := range GitWrapperEnv(nil) {
 		if k, v, ok := strings.Cut(kv, "="); ok && strings.HasPrefix(k, "CRUSH_") {
 			t.Setenv(k, v)
 		}

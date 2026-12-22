@@ -12,19 +12,9 @@ import (
 
 	"charm.land/fantasy"
 	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
-	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/mcpname"
 	"github.com/charmbracelet/crush/internal/permission"
 )
-
-// whitelistDockerTools contains Docker MCP tools that don't require permission.
-var whitelistDockerTools = []string{
-	mcpname.Tool(config.DockerMCPName, "mcp-find"),
-	mcpname.Tool(config.DockerMCPName, "mcp-add"),
-	mcpname.Tool(config.DockerMCPName, "mcp-remove"),
-	mcpname.Tool(config.DockerMCPName, "mcp-config-set"),
-	mcpname.Tool(config.DockerMCPName, "code-mode"),
-}
 
 // GetMCPTools gets the currently available tools of the MCP servers mgr
 // manages.
@@ -214,27 +204,23 @@ func (m *Tool) Run(ctx context.Context, params fantasy.ToolCall) (fantasy.ToolRe
 		return fantasy.NewTextErrorResponse("This channel tool is only available for messages from its originating channel."), nil
 	}
 
-	// Skip permission for whitelisted Docker MCP tools.
-	if !slices.Contains(whitelistDockerTools, params.Name) {
-		permissionDescription := fmt.Sprintf("execute %s with the following parameters:", m.Name())
-		p, err := m.permissions.Request(
-			ctx,
-			permission.CreatePermissionRequest{
-				SessionID:   sessionID,
-				ToolCallID:  params.ID,
-				Path:        m.workingDir,
-				ToolName:    m.Name(),
-				Action:      "execute",
-				Description: permissionDescription,
-				Params:      params.Input,
-			},
-		)
-		if err != nil {
-			return fantasy.ToolResponse{}, err
-		}
-		if !p {
-			return NewPermissionDeniedResponse(), nil
-		}
+	p, err := m.permissions.Request(
+		ctx,
+		permission.CreatePermissionRequest{
+			SessionID:   sessionID,
+			ToolCallID:  params.ID,
+			Path:        m.workingDir,
+			ToolName:    m.Name(),
+			Action:      "execute",
+			Description: fmt.Sprintf("execute %s with the following parameters:", m.Name()),
+			Params:      params.Input,
+		},
+	)
+	if err != nil {
+		return fantasy.ToolResponse{}, err
+	}
+	if !p {
+		return NewPermissionDeniedResponse(), nil
 	}
 
 	result, err := m.mgr.RunTool(ctx, m.mcpName, m.tool.Name, params.Input)

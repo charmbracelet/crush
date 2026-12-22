@@ -1931,6 +1931,9 @@ func (w *ClientWorkspace) translateEvent(ev any) tea.Msg {
 		// Which session each client views is for host applications; the
 		// TUI does not show it.
 		return nil
+	case pubsub.Event[proto.PromptQueue]:
+		// The TUI fetches the queue itself, as it does without a server.
+		return nil
 	default:
 		slog.Warn("Unknown event type in translateEvent", "type", fmt.Sprintf("%T", ev))
 		return nil

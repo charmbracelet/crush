@@ -96,3 +96,13 @@ type RunComplete struct {
 	Error     string
 	Cancelled bool
 }
+
+// QueueChanged reports the prompts waiting for a session's agent after they
+// changed. Prompts holds those a user sees, in the order they will run. Count
+// can be higher, as it includes the ones Crush queues for itself, such as the
+// continuation after a compaction.
+type QueueChanged struct {
+	SessionID string
+	Count     int
+	Prompts   []string
+}

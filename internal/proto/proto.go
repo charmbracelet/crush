@@ -532,6 +532,16 @@ type ToolProgress struct {
 	Output     string `json:"output"`
 }
 
+// PromptQueue is the SSE payload published whenever the prompts waiting for
+// a session's agent change. Prompts holds those a user sees, in the order
+// they will run. Count can be higher, as it includes the ones Crush queues
+// for itself.
+type PromptQueue struct {
+	SessionID string   `json:"session_id"`
+	Count     int      `json:"count"`
+	Prompts   []string `json:"prompts"`
+}
+
 // LSPEvent represents an event in the LSP system.
 type LSPEvent struct {
 	Type  LSPEventType    `json:"type"`

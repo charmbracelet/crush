@@ -424,3 +424,17 @@ func TestToolProgressToProto_RoundTrip(t *testing.T) {
 	require.Equal(t, pubsub.UpdatedEvent, decoded.Type)
 	require.Equal(t, proto.ToolProgress(src.Payload), decoded.Payload)
 }
+
+func TestQueueChangedToProto(t *testing.T) {
+	t.Parallel()
+
+	env := wrapEvent(pubsub.Event[notify.QueueChanged]{
+		Type:    pubsub.UpdatedEvent,
+		Payload: notify.QueueChanged{SessionID: "s1", Count: 2, Prompts: []string{"first"}},
+	})
+	require.NotNil(t, env)
+	require.Equal(t, pubsub.PayloadTypePromptQueueChanged, env.Type)
+	require.JSONEq(t,
+		`{"type":"updated","payload":{"session_id":"s1","count":2,"prompts":["first"]}}`,
+		string(env.Payload))
+}

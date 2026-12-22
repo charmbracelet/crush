@@ -280,7 +280,7 @@ type sessionAgent struct {
 	ledger        ledger.Service
 	observeMemory bool
 
-	messageQueue   *csync.Map[string, []SessionAgentCall]
+	messageQueue   *messageQueue
 	activeRequests *csync.Map[string, *activeCancel]
 	// pendingPreviews tracks staged, unaccepted checkpoint message IDs by
 	// session so they can be removed if the user keeps chatting or quits.
@@ -360,6 +360,9 @@ type SessionAgentOptions struct {
 	Tools       []fantasy.AgentTool
 	Notify      pubsub.Publisher[notify.Notification]
 	RunComplete pubsub.Publisher[notify.RunComplete]
+	// QueueChanged is told whenever the prompts a session has waiting
+	// change. Nil reports nothing.
+	QueueChanged pubsub.Publisher[notify.QueueChanged]
 	// Ledger persists session memory for the observer and the renderer. Nil
 	// leaves observation off entirely, which is the default: this feature is
 	// opt-in until it has measured well enough to trust.
@@ -396,7 +399,7 @@ func NewSessionAgent(
 		shellEnv:               opts.ShellEnv,
 		ledger:                 opts.Ledger,
 		observeMemory:          opts.ObserveMemory,
-		messageQueue:           csync.NewMap[string, []SessionAgentCall](),
+		messageQueue:           newMessageQueue(opts.QueueChanged),
 		notes:                  csync.NewMap[string, []string](),
 		activeRequests:         csync.NewMap[string, *activeCancel](),
 		pendingPreviews:        csync.NewMap[string, string](),
@@ -3418,17 +3421,7 @@ func (a *sessionAgent) QueuedPrompts(sessionID string) int {
 // continuations are left out, as they are in the transcript, though
 // QueuedPrompts still counts them.
 func (a *sessionAgent) QueuedPromptsList(sessionID string) []string {
-	l, ok := a.messageQueue.Get(sessionID)
-	if !ok {
-		return nil
-	}
-	prompts := make([]string, 0, len(l))
-	for _, call := range l {
-		if !call.HiddenUserMessage {
-			prompts = append(prompts, call.Prompt)
-		}
-	}
-	return prompts
+	return a.messageQueue.Prompts(sessionID)
 }
 
 func (a *sessionAgent) SetTools(tools []fantasy.AgentTool) {

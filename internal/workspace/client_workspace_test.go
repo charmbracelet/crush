@@ -350,21 +350,24 @@ func TestTranslateEvent_HostTheme(t *testing.T) {
 	require.Nil(t, got.Theme)
 }
 
-// TestTranslateEvent_ClientSessionIsQuiet verifies that the events telling
-// which session each client views are dropped without a warning: the
-// server sends them to every client whenever any client switches sessions.
-func TestTranslateEvent_ClientSessionIsQuiet(t *testing.T) {
+// TestTranslateEvent_UnusedEventsAreQuiet verifies that the events the TUI
+// has no use for are dropped without a warning: the server sends them
+// whenever any client switches sessions, or a prompt is queued or started.
+func TestTranslateEvent_UnusedEventsAreQuiet(t *testing.T) {
 	var logs strings.Builder
 	prev := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
 	t.Cleanup(func() { slog.SetDefault(prev) })
 
 	w := NewClientWorkspace(nil, proto.Workspace{})
-	out := w.translateEvent(pubsub.Event[proto.ClientSession]{
+	require.Nil(t, w.translateEvent(pubsub.Event[proto.ClientSession]{
 		Type:    pubsub.UpdatedEvent,
 		Payload: proto.ClientSession{ClientID: "c1", SessionID: "s1"},
-	})
-	require.Nil(t, out)
+	}))
+	require.Nil(t, w.translateEvent(pubsub.Event[proto.PromptQueue]{
+		Type:    pubsub.UpdatedEvent,
+		Payload: proto.PromptQueue{SessionID: "s1", Count: 1, Prompts: []string{"p"}},
+	}))
 	require.Empty(t, logs.String())
 }
 

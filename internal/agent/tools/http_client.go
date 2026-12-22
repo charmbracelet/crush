@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"slices"
 	"sync"
 	"syscall"
 	"time"
@@ -33,8 +34,16 @@ func DefaultHTTPClient(timeout time.Duration) *http.Client {
 	}
 }
 
-// awsMetadataIPv6 is the one cloud metadata address that is not link-local.
-var awsMetadataIPv6 = netip.MustParseAddr("fd00:ec2::254")
+// metadataAddresses are where cloud hosts serve credentials: AWS and the
+// clouds that copied it, ECS, EKS, Alibaba, and AWS and Google over IPv6.
+var metadataAddresses = []netip.Addr{
+	netip.MustParseAddr("169.254.169.254"),
+	netip.MustParseAddr("169.254.170.2"),
+	netip.MustParseAddr("169.254.170.23"),
+	netip.MustParseAddr("100.100.100.200"),
+	netip.MustParseAddr("fd00:ec2::254"),
+	netip.MustParseAddr("fd20:ce::254"),
+}
 
 // refuseMetadata rejects the addresses cloud hosts serve credentials on. It
 // runs on each resolved address, so redirects and DNS names cannot dodge it.
@@ -43,8 +52,8 @@ func refuseMetadata(_, address string, _ syscall.RawConn) error {
 	if err != nil {
 		return err
 	}
-	if ip := addr.Addr().Unmap().WithZone(""); ip.IsLinkLocalUnicast() || ip == awsMetadataIPv6 {
-		return fmt.Errorf("refusing to connect to link-local address %s", ip)
+	if ip := addr.Addr().Unmap().WithZone(""); slices.Contains(metadataAddresses, ip) {
+		return fmt.Errorf("refusing to connect to cloud metadata address %s", ip)
 	}
 	return nil
 }

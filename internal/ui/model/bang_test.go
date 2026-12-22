@@ -1,10 +1,14 @@
 package model
 
 import (
+	"context"
 	"testing"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/crush/internal/message"
+	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/ui/chat"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/require"
 )
 
@@ -60,4 +64,40 @@ func TestBangCommandRunHereShowsOnce(t *testing.T) {
 			require.Len(t, transcriptIDs(m), 2)
 		})
 	}
+}
+
+// progressWorkspace runs '!' commands that print what a server reports of one.
+type progressWorkspace struct {
+	countingWorkspace
+	outputs []string
+}
+
+func (w *progressWorkspace) AgentRunShellCommand(_ context.Context, _, _ string, _ int, onProgress func(string, bool), _ bool) (proto.ShellCommandResponse, error) {
+	for _, output := range w.outputs {
+		onProgress(output, true)
+	}
+	return proto.ShellCommandResponse{}, nil
+}
+
+// Over a server, a running '!' command shows all it printed so far, not every
+// report of it one after the other.
+func TestBangCommandShowsItsLatestOutput(t *testing.T) {
+	t.Parallel()
+
+	m := newBusyUI(&progressWorkspace{countingWorkspace: countingWorkspace{ready: true}, outputs: []string{"one", "one\ntwo"}})
+	cmds := m.runShellCommand("make")().(tea.BatchMsg)
+	t.Cleanup(m.bangCancel)
+	require.Len(t, cmds, 2)
+	cmds[1]()
+	for next := cmds[0]; next != nil; {
+		msg, ok := next().(shellStreamMsg)
+		if !ok {
+			break
+		}
+		m.Update(msg)
+		next = nextShellStream(msg.streamCh)
+	}
+	live := transcriptIDs(m)
+	require.Len(t, live, 1)
+	require.Contains(t, ansi.Strip(m.chat.MessageItem(live[0]).(*chat.ShellItem).RawRender(80)), "$ make\none\ntwo\n")
 }

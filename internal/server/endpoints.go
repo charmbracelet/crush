@@ -626,7 +626,9 @@ func (c *controllerV1) endpoints() []apigen.Endpoint {
 
 		apigen.Post("/v1/workspaces/{id}/agent/sessions/{sid}/shell").
 			Summary("Run shell command").
-			Description("Runs a shell command in the workspace on behalf of the session.").
+			Description("Runs a shell command in the workspace on behalf of the session, and answers "+
+				"once it is done. Until then, the session's viewers get its output so far in "+
+				"shell_progress events, which echo the request's run_id.").
 			Tags("agent").
 			PathParam("id", "Workspace ID").
 			PathParam("sid", "Session ID").

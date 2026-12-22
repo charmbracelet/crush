@@ -167,11 +167,24 @@ type shellResultMsg struct {
 // bangRun identifies a bang-mode shell command by the session it ran in.
 type bangRun struct{ sessionID, command string }
 
-// shellStreamMsg carries incremental output from a streaming shell command.
+// shellStreamMsg carries output from a running shell command: what is new, or,
+// with Replace set, what takes the place of all that came before.
 type shellStreamMsg struct {
 	PendingID string
-	Chunk     string
-	streamCh  <-chan string // unexported; used to continue draining
+	Output    string
+	Replace   bool
+	streamCh  <-chan shellStreamMsg // unexported; used to continue draining
+}
+
+// nextShellStream waits for the next message on ch, until it is closed.
+func nextShellStream(ch <-chan shellStreamMsg) tea.Cmd {
+	return func() tea.Msg {
+		msg, ok := <-ch
+		if !ok {
+			return nil
+		}
+		return msg
+	}
 }
 
 type (
@@ -2011,21 +2024,17 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case shellStreamMsg:
 		if item := m.chat.MessageItem(msg.PendingID); item != nil {
 			if shellItem, ok := item.(*chat.ShellItem); ok {
-				shellItem.AppendOutput(msg.Chunk)
+				if msg.Replace {
+					shellItem.SetOutput(msg.Output)
+				} else {
+					shellItem.AppendOutput(msg.Output)
+				}
 				m.chat.ScrollToBottom()
 			}
 		}
 		// Continue draining the stream channel.
 		if msg.streamCh != nil {
-			ch := msg.streamCh
-			pid := msg.PendingID
-			cmds = append(cmds, func() tea.Msg {
-				chunk, ok := <-ch
-				if !ok {
-					return nil
-				}
-				return shellStreamMsg{PendingID: pid, Chunk: chunk, streamCh: ch}
-			})
+			cmds = append(cmds, nextShellStream(msg.streamCh))
 		}
 	case shellResultMsg:
 		// Clear the bang cancel func — command is done.
@@ -6722,27 +6731,19 @@ func (m *UI) runShellCommandInternal(command string, isFirstMessage bool) tea.Cm
 	m.chat.AppendMessages(pendingItem)
 	m.chat.ScrollToBottom()
 
-	// Stream output via channel. The progress callback writes chunks
-	// to streamCh; a reader cmd converts them to shellStreamMsg values.
-	streamCh := make(chan string, 64)
+	// Stream output via channel. The progress callback writes messages to
+	// streamCh; a reader cmd drains it until it is closed.
+	streamCh := make(chan shellStreamMsg, 64)
 	pendingID := pendingItem.ID()
 
-	onProgress := func(chunk string) {
+	onProgress := func(output string, replace bool) {
 		select {
-		case streamCh <- chunk:
+		case streamCh <- shellStreamMsg{PendingID: pendingID, Output: output, Replace: replace, streamCh: streamCh}:
 		default:
 			// Drop if UI can't keep up.
 		}
 	}
-
-	// Reader cmd: drains streamCh into shellStreamMsg until closed.
-	cmds = append(cmds, func() tea.Msg {
-		chunk, ok := <-streamCh
-		if !ok {
-			return nil
-		}
-		return shellStreamMsg{PendingID: pendingID, Chunk: chunk, streamCh: streamCh}
-	})
+	cmds = append(cmds, nextShellStream(streamCh))
 
 	ctx, cancel := context.WithCancel(context.Background())
 	m.bangCancel = cancel

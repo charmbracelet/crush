@@ -95,6 +95,9 @@ server just goes without the usage meter and Hyper balance.
 | `POST`   | `{id}/agent/sessions/{sid}/shell`                    | Runs a shell command in the project, like `!` in the TUI, and returns its output and exit code. |
 | `POST`   | `{id}/agent/sessions/{sid}/shell/record`             | Saves a shell command the user ran on their own machine as a message in the session.            |
 
+`shell` answers once the command is done. Until then, its output so far comes in
+[`shell_progress` events](/server/api/events#shell-commands).
+
 ### Permissions and prompts
 
 | Method | Path                               | What it does                                                                                                |

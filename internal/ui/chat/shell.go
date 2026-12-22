@@ -134,6 +134,18 @@ func (s *ShellItem) AppendOutput(chunk string) {
 	s.Bump()
 }
 
+// SetOutput replaces the output of a pending ShellItem with what the command
+// printed so far.
+func (s *ShellItem) SetOutput(output string) {
+	if !s.pending {
+		return
+	}
+	s.replaceOutput(output)
+	// The cached body is keyed by the output's length, which can stay as is.
+	s.pendingBody = ""
+	s.Bump()
+}
+
 func (s *ShellItem) replaceOutput(output string) {
 	s.output.Reset()
 	s.output.Grow(len(output))
@@ -249,7 +261,8 @@ func (s *ShellItem) RawRender(width int) string {
 func (s *ShellItem) renderShell(width int) string {
 	cappedWidth := cappedMessageWidth(width)
 
-	// Output only grows while pending, so its length identifies it.
+	// Output only grows while pending, or SetOutput drops the cached body, so
+	// its length identifies it.
 	bodyKey := shellBodyKey{
 		outputLen: s.output.Len(),
 		width:     cappedWidth,

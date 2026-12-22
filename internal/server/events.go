@@ -263,6 +263,11 @@ func wrapEvent(ev any) *pubsub.Payload {
 			Type:    e.Type,
 			Payload: proto.ToolProgress(e.Payload),
 		})
+	case pubsub.Event[notify.QueueChanged]:
+		return envelope(pubsub.PayloadTypePromptQueueChanged, pubsub.Event[proto.PromptQueue]{
+			Type:    e.Type,
+			Payload: proto.PromptQueue(e.Payload),
+		})
 	default:
 		slog.Warn("Unrecognized event type for SSE wrapping", "type", fmt.Sprintf("%T", ev))
 		return nil
@@ -270,10 +275,10 @@ func wrapEvent(ev any) *pubsub.Payload {
 }
 
 // sessionScopedEventID extracts the session ID from events that belong to a
-// single session (interactive prompts and live tool progress). The second
-// return value reports whether the event is session-scoped at all. An event
-// whose session ID is empty is treated as unscoped: it cannot match any
-// client's current session, so scoping it would drop it for everyone.
+// single session (interactive prompts, live tool progress, and the prompt
+// queue). The second return value reports whether the event is session-scoped
+// at all. An event whose session ID is empty is treated as unscoped: it cannot
+// match any client's current session, so scoping it would drop it for everyone.
 func sessionScopedEventID(ev any) (string, bool) {
 	var id string
 	switch e := ev.(type) {
@@ -286,6 +291,8 @@ func sessionScopedEventID(ev any) (string, bool) {
 	case pubsub.Event[question.Notification]:
 		id = e.Payload.SessionID
 	case pubsub.Event[tools.ToolProgress]:
+		id = e.Payload.SessionID
+	case pubsub.Event[notify.QueueChanged]:
 		id = e.Payload.SessionID
 	default:
 		return "", false

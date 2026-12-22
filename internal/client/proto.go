@@ -298,6 +298,8 @@ func decodeEventPayload(p pubsub.Payload) (any, bool) {
 		return decodeAs[pubsub.Event[proto.ClientSession]](p.Payload)
 	case pubsub.PayloadTypePermissionModeChanged:
 		return decodeAs[pubsub.Event[proto.PermissionModeEvent]](p.Payload)
+	case pubsub.PayloadTypePromptQueueChanged:
+		return decodeAs[pubsub.Event[proto.PromptQueue]](p.Payload)
 	case pubsub.PayloadTypeResync:
 		return decodeAs[proto.Resync](p.Payload)
 	default:

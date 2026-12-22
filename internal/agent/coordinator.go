@@ -184,6 +184,7 @@ type coordinator struct {
 	runComplete  pubsub.Publisher[notify.RunComplete]
 	planComplete pubsub.Publisher[notify.RunComplete]
 	toolProgress pubsub.Publisher[tools.ToolProgress]
+	queueChanged pubsub.Publisher[notify.QueueChanged]
 	interactive  bool
 	askQuestions bool
 	shellOwner   any
@@ -293,6 +294,7 @@ type CoordinatorOptions struct {
 	Notify       pubsub.Publisher[notify.Notification]
 	RunComplete  pubsub.Publisher[notify.RunComplete]
 	ToolProgress pubsub.Publisher[tools.ToolProgress]
+	QueueChanged pubsub.Publisher[notify.QueueChanged]
 	Skills       *skills.Manager
 	HookRunner   *hooks.Runner
 	Interactive  bool
@@ -339,6 +341,7 @@ func NewCoordinator(ctx context.Context, opts CoordinatorOptions) (Coordinator, 
 		notify:          opts.Notify,
 		runComplete:     opts.RunComplete,
 		toolProgress:    opts.ToolProgress,
+		queueChanged:    opts.QueueChanged,
 		agents:          make(map[string]SessionAgent),
 		skillsMgr:       skillsMgr,
 		skillTracker:    skillTracker,
@@ -1115,6 +1118,11 @@ func (c *coordinator) buildAgentWithModels(ctx context.Context, ready *errgroup.
 		_, err := c.slotModel(config.SelectedModelTypeLarge, isSubAgent)
 		return nil, cmp.Or(err, errModelNotFound)
 	}
+	// Clients can only list the prompts waiting for a main agent.
+	queueChanged := c.queueChanged
+	if isSubAgent {
+		queueChanged = nil
+	}
 
 	result := NewSessionAgent(SessionAgentOptions{
 		Models:                 models,
@@ -1131,6 +1139,7 @@ func (c *coordinator) buildAgentWithModels(ctx context.Context, ready *errgroup.
 		Tools:                  nil,
 		Notify:                 c.notify,
 		RunComplete:            c.completionPublisher(agent.ID),
+		QueueChanged:           queueChanged,
 		Hooks:                  c.hookRunner,
 		ShellEnv:               c.shellEnv,
 		titles:                 &c.titles,

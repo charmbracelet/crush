@@ -112,6 +112,7 @@ type App struct {
 	// instead of guessing from message finish parts.
 	runCompletions *pubsub.Broker[notify.RunComplete]
 	toolProgress   *pubsub.Broker[tools.ToolProgress]
+	queueChanges   *pubsub.Broker[notify.QueueChanged]
 
 	// herdrClient reports agent state to herdr when running inside
 	// a herdr-managed pane. Nil when not in a herdr environment.
@@ -197,6 +198,7 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 		agentNotifications: pubsub.NewBroker[notify.Notification](),
 		runCompletions:     pubsub.NewBroker[notify.RunComplete](),
 		toolProgress:       pubsub.NewCoalescingBroker(toolProgressCoalesceKey),
+		queueChanges:       pubsub.NewCoalescingBroker(queueCoalesceKey),
 	}
 
 	app.scopePrompts(promptScope)
@@ -701,6 +703,7 @@ func (app *App) setupEvents() {
 	app.subscribe(ctx, "mcp-channels", app.ChannelEvents)
 	app.subscribe(ctx, "lsp", app.LSPManager.SubscribeEvents)
 	app.subscribe(ctx, "tool-progress", app.toolProgress.Subscribe)
+	app.subscribe(ctx, "prompt-queues", app.queueChanges.Subscribe)
 	if app.Skills != nil {
 		app.subscribe(ctx, "skills", app.Skills.SubscribeEvents)
 	}
@@ -766,8 +769,8 @@ func channelRoutable(cfg *config.ConfigStore, name string) bool {
 	return declared && mcp.ChannelOptIn(m, cfg.Overrides().EnabledChannels, name)
 }
 
-// eventCoalesceKey keeps at most one pending message or tool-progress
-// update per item for each slow app.events subscriber.
+// eventCoalesceKey keeps at most one pending message, tool-progress, or
+// prompt queue update per item for each slow app.events subscriber.
 func eventCoalesceKey(ev pubsub.Event[tea.Msg]) string {
 	switch e := ev.Payload.(type) {
 	case pubsub.Event[message.Message]:
@@ -778,12 +781,20 @@ func eventCoalesceKey(ev pubsub.Event[tea.Msg]) string {
 		if k := toolProgressCoalesceKey(e); k != "" {
 			return "tool-progress:" + k
 		}
+	case pubsub.Event[notify.QueueChanged]:
+		if k := queueCoalesceKey(e); k != "" {
+			return "prompt-queue:" + k
+		}
 	}
 	return ""
 }
 
 func toolProgressCoalesceKey(ev pubsub.Event[tools.ToolProgress]) string {
 	return ev.Payload.ToolCallID
+}
+
+func queueCoalesceKey(ev pubsub.Event[notify.QueueChanged]) string {
+	return ev.Payload.SessionID
 }
 
 // subscribe fans a service's event stream into the shared app.events
@@ -920,6 +931,7 @@ func (app *App) initCoderAgentWith(ctx context.Context, interactive, askQuestion
 		Notify:       app.agentNotifications,
 		RunComplete:  app.runCompletions,
 		ToolProgress: app.toolProgress,
+		QueueChanged: app.queueChanges,
 		Skills:       app.Skills,
 		HookRunner:   app.hookRunner,
 		Interactive:  interactive,

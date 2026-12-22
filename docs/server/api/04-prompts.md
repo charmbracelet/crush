@@ -2,7 +2,7 @@
 title: Sending a prompt
 summary: Create sessions, submit runs, and answer interactive agent requests over HTTP.
 description: Send prompts with run IDs and attachments, follow asynchronous events, cancel work, inspect agent state, and resolve permission, question, GPG, and SSH prompts.
-tags: Sending a prompt, Answering prompts, Permissions, Questions, Passwords and passphrases
+tags: Sending a prompt, Waiting prompts, Answering prompts, Permissions, Questions, Passwords and passphrases
 ---
 
 If you don't have a session to add to, create one:
@@ -57,6 +57,28 @@ The agent can't do anything until a provider is configured.
 `model` is the model it uses. If you configure a provider through the API while
 the workspace is open, call `POST /v1/workspaces/{id}/agent/init` to set the
 agent up.
+
+## Waiting prompts
+
+A session works on one prompt at a time, so a prompt you send while it's busy
+waits in line. Whenever that line changes, clients looking at the session get a
+`prompt_queue_changed` event with the prompts that are waiting now, so you don't
+have to poll for them. Its payload looks like this:
+
+```json
+{
+  "session_id": "bdc714a6-84b5-4c51-af63-4bf598e526ac",
+  "count": 2,
+  "prompts": ["Now fix the other test"]
+}
+```
+
+`prompts` is the same list `GET {id}/agent/sessions/{sid}/prompts/list` returns,
+in the order the prompts will run. `count` can be higher, because it includes
+prompts Crush queues for itself, like the one that picks a turn up again after a
+compaction. Once nothing is waiting, `prompts` is empty and `count` is `0`.
+
+You only hear about changes, so fetch the list once when you open a session.
 
 ## Answering prompts
 

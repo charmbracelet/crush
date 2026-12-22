@@ -12,6 +12,9 @@ curl --unix-socket "$sock" "http://crush/v1/workspaces/$ws/sessions" \
   -d '{"title": "Fix the flaky test"}'
 ```
 
+Crush keeps a title you set. Leave `title` out, and Crush names the session
+after your first prompt.
+
 The response is the new session. Put its `id` in `$sid` and send the prompt:
 
 ```bash

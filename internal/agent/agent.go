@@ -2856,6 +2856,15 @@ func (a *sessionAgent) generateTitle(ctx context.Context, sessionID string, user
 	ctx, cancel := context.WithTimeout(ctx, titleTimeout)
 	defer cancel()
 
+	// A title the user chose stays, also when they set it while this runs.
+	userTitle := func(ctx context.Context) (string, bool) {
+		sess, err := a.sessions.Get(ctx, sessionID)
+		return sess.Title, err == nil && !a.titles.mayReplace(sess)
+	}
+	if _, chosen := userTitle(ctx); chosen {
+		return
+	}
+
 	// Ensure the session always gets a title even if every path below
 	// fails or the context is cancelled before we finish.
 	var titleSaved bool
@@ -2864,6 +2873,9 @@ func (a *sessionAgent) generateTitle(ctx context.Context, sessionID string, user
 			// WithoutCancel also drops the title timeout's deadline.
 			fallbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 			defer cancel()
+			if _, chosen := userTitle(fallbackCtx); chosen {
+				return
+			}
 			if _, err := a.sessions.Rename(fallbackCtx, sessionID, DefaultSessionName); err != nil {
 				slog.Error("Failed to save fallback session title", "error", err)
 			}
@@ -2993,6 +3005,12 @@ func (a *sessionAgent) generateTitle(ctx context.Context, sessionID string, user
 
 	promptTokens := contextTokens(resp.TotalUsage)
 	completionTokens := resp.TotalUsage.OutputTokens
+
+	if chosenTitle, chosen := userTitle(ctx); chosen {
+		title = chosenTitle
+	} else {
+		a.titles.generated.Store(sessionID, title)
+	}
 
 	// Atomically update only title and usage fields to avoid overriding other
 	// concurrent session updates.

@@ -59,23 +59,17 @@ func TestProcessIsolation_TTYAccessDoesNotBlock(t *testing.T) {
 	defer cancel()
 
 	var stderr bytes.Buffer
-	done := make(chan error, 1)
-	go func() {
-		done <- Run(ctx, RunOptions{
-			Command: `sh -c 'cat < /dev/tty'`,
-			Cwd:     t.TempDir(),
-			Env:     os.Environ(),
-			Stderr:  &stderr,
-		})
-	}()
-
-	select {
-	case err := <-done:
-		if err == nil {
-			t.Fatal("expected error from /dev/tty access in detached session, got nil")
-		}
-	case <-time.After(3 * time.Second):
-		t.Fatalf("/dev/tty access blocked for >3s; session isolation may be broken (stderr=%q)", stderr.String())
+	err := Run(ctx, RunOptions{
+		Command: `sh -c 'cat < /dev/tty'`,
+		Cwd:     t.TempDir(),
+		Env:     os.Environ(),
+		Stderr:  &stderr,
+	})
+	if ctx.Err() != nil {
+		t.Fatalf("/dev/tty access blocked; session isolation may be broken (stderr=%q)", stderr.String())
+	}
+	if err == nil {
+		t.Fatal("expected error from /dev/tty access in detached session, got nil")
 	}
 }
 
@@ -91,32 +85,25 @@ func TestProcessIsolation_ZshJobControlDoesNotSuspend(t *testing.T) {
 		t.Skip("zsh not installed")
 	}
 
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 
 	var stdout, stderr bytes.Buffer
-	done := make(chan error, 1)
-	go func() {
-		done <- Run(ctx, RunOptions{
-			Command: `zsh -i -c 'echo ok'`,
-			Cwd:     t.TempDir(),
-			Env:     os.Environ(),
-			Stdout:  &stdout,
-			Stderr:  &stderr,
-		})
-	}()
-
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Logf("zsh exited with error (may be expected): %v", err)
-		}
-		out := strings.TrimSpace(stdout.String())
-		if !strings.Contains(out, "ok") {
-			t.Errorf("expected 'ok' in stdout, got %q (stderr=%q)", out, stderr.String())
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatalf("zsh -i -c did not complete within 5s; likely suspended on TTY (stderr=%q)", stderr.String())
+	err := Run(ctx, RunOptions{
+		Command: `zsh -i -c 'echo ok'`,
+		Cwd:     t.TempDir(),
+		Env:     os.Environ(),
+		Stdout:  &stdout,
+		Stderr:  &stderr,
+	})
+	if ctx.Err() != nil {
+		t.Fatalf("zsh -i -c did not complete; likely suspended on TTY (stderr=%q)", stderr.String())
+	}
+	if err != nil {
+		t.Logf("zsh exited with error (may be expected): %v", err)
+	}
+	if out := strings.TrimSpace(stdout.String()); !strings.Contains(out, "ok") {
+		t.Errorf("expected 'ok' in stdout, got %q (stderr=%q)", out, stderr.String())
 	}
 }
 

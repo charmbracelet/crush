@@ -12,6 +12,7 @@ import (
 	"math/rand"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -5690,11 +5691,20 @@ func (m *UI) openEditor(value string) tea.Cmd {
 			_ = os.Remove(tmpPath)
 		}()
 
-		if err != nil {
-			return util.ReportError(err)
-		}
-		return editorFileMsg(tmpPath)
+		return editorClosedMsg(tmpPath, err)
 	})
+}
+
+// editorClosedMsg returns the message for an editor that ended with err. Exit
+// status 1 is how the user abandons an edit, as with vim's :cq.
+func editorClosedMsg(path string, err error) tea.Msg {
+	if exit, ok := errors.AsType[*exec.ExitError](err); ok && exit.ExitCode() == 1 {
+		return nil
+	}
+	if err != nil {
+		return util.NewErrorMsg(err)
+	}
+	return editorFileMsg(path)
 }
 
 // editorFileMsg reads the file the external editor was supposed to write and
@@ -5704,7 +5714,7 @@ func (m *UI) openEditor(value string) tea.Cmd {
 func editorFileMsg(path string) tea.Msg {
 	content, err := os.ReadFile(path)
 	if err != nil {
-		return util.ReportError(err)
+		return util.NewErrorMsg(err)
 	}
 	return openEditorMsg{
 		Text: strings.TrimSpace(string(content)),
@@ -8012,7 +8022,7 @@ func (m *UI) handlePasteMsg(msg tea.PasteMsg) tea.Cmd {
 		return func() tea.Msg {
 			content := []byte(msg.Content)
 			if int64(len(content)) > common.MaxAttachmentSize {
-				return util.ReportWarn("Paste is too big (>5mb)")
+				return util.NewWarnMsg("Paste is too big (>5mb)")
 			}
 			name := fmt.Sprintf("paste_%d.txt", m.pasteIdx())
 			mimeBufferSize := min(512, len(content))
@@ -8085,18 +8095,18 @@ func (m *UI) handleFilePathPaste(path string) tea.Cmd {
 	return func() tea.Msg {
 		fileInfo, err := os.Stat(path)
 		if err != nil {
-			return util.ReportError(err)
+			return util.NewErrorMsg(err)
 		}
 		if fileInfo.IsDir() {
-			return util.ReportWarn("Cannot attach a directory")
+			return util.NewWarnMsg("Cannot attach a directory")
 		}
 		if fileInfo.Size() > common.MaxAttachmentSize {
-			return util.ReportWarn("File is too big (>5mb)")
+			return util.NewWarnMsg("File is too big (>5mb)")
 		}
 
 		content, err := os.ReadFile(path)
 		if err != nil {
-			return util.ReportError(err)
+			return util.NewErrorMsg(err)
 		}
 
 		mimeBufferSize := min(512, len(content))

@@ -565,3 +565,31 @@ func TestDial_SecondListenAndServeFails(t *testing.T) {
 	require.ErrorContains(t, srv.ListenAndServe(), "already started")
 	require.Equal(t, int32(1), b.dials.Load())
 }
+
+// A bridge that goes silent without closing, as behind a proxy that keeps
+// the connection open, is redialed.
+func TestDial_RedialsWhenBridgeGoesSilent(t *testing.T) {
+	t.Parallel()
+	b := newFakeBridge(t)
+	cfg := fastDial
+	cfg.pingEvery = 50 * time.Millisecond
+	startDialServerWith(t, b, cfg, nil)
+
+	// Pongs are only sent while reading, so this bridge never answers.
+	connectBridge(t, b)
+	connectBridge(t, b)
+}
+
+func TestDial_KeepsBridgeThatAnswersPings(t *testing.T) {
+	t.Parallel()
+	b := newFakeBridge(t)
+	cfg := fastDial
+	cfg.pingEvery = 200 * time.Millisecond
+	startDialServerWith(t, b, cfg, nil)
+
+	c := connectBridge(t, b)
+	c.CloseRead(t.Context())
+	time.Sleep(5 * cfg.pingEvery)
+	require.Equal(t, int32(1), b.dials.Load(), "crush redialed a live bridge")
+	defer openData(t, b, c, 1).Close()
+}

@@ -85,6 +85,9 @@ type dialConfig struct {
 	// socket's reader, or one websocket write may take, before the relay
 	// is aborted.
 	relayStall time.Duration
+	// pingEvery is how often the control socket is pinged, and how long
+	// the bridge has to answer before the socket counts as dead.
+	pingEvery time.Duration
 	// closeTimeout bounds a websocket close handshake.
 	closeTimeout time.Duration
 	// sleep waits d, returning false if ctx ends first. Tests replace it.
@@ -102,6 +105,7 @@ func (c dialConfig) withDefaults() dialConfig {
 	def(&c.stableAfter, 10*time.Second)
 	def(&c.upgradeTimeout, 15*time.Second)
 	def(&c.relayStall, 30*time.Second)
+	def(&c.pingEvery, 20*time.Second)
 	def(&c.closeTimeout, 5*time.Second)
 	if c.relayBuffer <= 0 {
 		c.relayBuffer = 1 << 20
@@ -445,7 +449,7 @@ type controlFrame struct {
 // it ends. upFor is how long the socket stayed up after the hello, zero
 // if it never went out.
 func (l *dialListener) control() (outcome controlOutcome, upFor time.Duration) {
-	c, _, status, err := l.dialWS("/control")
+	c, raw, status, err := l.dialWS("/control")
 	if err != nil {
 		if l.ctx.Err() != nil {
 			return controlClosed, 0
@@ -461,6 +465,9 @@ func (l *dialListener) control() (outcome controlOutcome, upFor time.Duration) {
 	}
 	helloAt := time.Now()
 	l.logger.Info("Tunnel connected")
+	pingCtx, stopPings := context.WithCancel(l.ctx)
+	defer stopPings()
+	go l.pingControl(pingCtx, c, raw)
 
 	for {
 		typ, data, err := c.Read(l.ctx)
@@ -488,6 +495,25 @@ func (l *dialListener) control() (outcome controlOutcome, upFor time.Duration) {
 			return controlExit, time.Since(helloAt)
 		default:
 			l.logger.Warn("Ignoring unknown tunnel control op")
+		}
+	}
+}
+
+// pingControl pings the control socket until ctx ends, and cuts it off once
+// the bridge stops answering, so control redials. A proxy in between can
+// keep the connection open after the bridge is gone, which TCP keepalives
+// do not notice.
+func (l *dialListener) pingControl(ctx context.Context, c *websocket.Conn, raw net.Conn) {
+	for sleepCtx(ctx, l.cfg.pingEvery) {
+		pongCtx, cancel := context.WithTimeout(ctx, l.cfg.pingEvery)
+		err := c.Ping(pongCtx)
+		cancel()
+		if err != nil {
+			if ctx.Err() == nil {
+				l.logger.Warn("Tunnel bridge stopped answering pings")
+			}
+			_ = raw.Close()
+			return
 		}
 	}
 }

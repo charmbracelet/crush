@@ -304,7 +304,6 @@ func (q *Queries) SetSessionChannel(ctx context.Context, arg SetSessionChannelPa
 const updateSession = `-- name: UpdateSession :one
 UPDATE sessions
 SET
-    title = ?,
     prompt_tokens = ?,
     completion_tokens = ?,
     summary_message_id = ?,
@@ -318,7 +317,6 @@ RETURNING id, parent_session_id, title, message_count, prompt_tokens, completion
 `
 
 type UpdateSessionParams struct {
-	Title                   string         `json:"title"`
 	PromptTokens            int64          `json:"prompt_tokens"`
 	CompletionTokens        int64          `json:"completion_tokens"`
 	SummaryMessageID        sql.NullString `json:"summary_message_id"`
@@ -330,12 +328,11 @@ type UpdateSessionParams struct {
 	ID                      string         `json:"id"`
 }
 
-// channel is deliberately not written here: SetSessionChannel owns the
-// binding, so a load-modify-Save cycle with a stale session cannot
-// clobber the channel the coordinator just set.
+// title and channel are deliberately not written here: RenameSession and
+// SetSessionChannel own them, so a load-modify-Save cycle with a stale
+// session cannot clobber a rename or the channel the coordinator just set.
 func (q *Queries) UpdateSession(ctx context.Context, arg UpdateSessionParams) (Session, error) {
 	row := q.queryRow(ctx, q.updateSessionStmt, updateSession,
-		arg.Title,
 		arg.PromptTokens,
 		arg.CompletionTokens,
 		arg.SummaryMessageID,

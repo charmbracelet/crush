@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -16,6 +17,8 @@ func newCancelTestAgent(t *testing.T) (*sessionAgent, fakeEnv) {
 	t.Helper()
 	env := testEnv(t)
 	sa := NewSessionAgent(SessionAgentOptions{
+		MCP:      mcp.NewManager(nil),
+		Cfg:      testConfigStore(),
 		Models:   noModels,
 		Sessions: env.sessions,
 		Messages: env.messages,

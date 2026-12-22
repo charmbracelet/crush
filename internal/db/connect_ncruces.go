@@ -11,7 +11,7 @@ import (
 )
 
 func openDBReadOnly(dbPath string) (*sql.DB, error) {
-	dsn := fmt.Sprintf("file:%s?mode=ro&_txlock=immediate", dbPath)
+	dsn := fmt.Sprintf("file:%s?mode=ro&_txlock=immediate", dsnPathReplacer.Replace(dbPath))
 	db, err := driver.Open(dsn, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to open database: %w", err)
@@ -24,13 +24,13 @@ func openDB(dbPath string) (*sql.DB, error) {
 	// Use BEGIN IMMEDIATE so writers acquire the reserved lock up front,
 	// preventing deferred-to-writer upgrade deadlocks. The "file:" prefix
 	// is required for the ncruces driver to parse query parameters.
-	dsn := fmt.Sprintf("file:%s?_txlock=immediate", dbPath)
+	dsn := fmt.Sprintf("file:%s?_txlock=immediate", dsnPathReplacer.Replace(dbPath))
 	db, err := driver.Open(dsn, func(c *sqlite3.Conn) error {
 		// Set pragmas for better performance via _pragma query params.
 		// Format: PRAGMA name = value;
-		for name, value := range pragmas {
-			if err := c.Exec(fmt.Sprintf("PRAGMA %s = %s;", name, value)); err != nil {
-				return fmt.Errorf("failed to set pragma %q: %w", name, err)
+		for _, p := range pragmas {
+			if err := c.Exec(fmt.Sprintf("PRAGMA %s = %s;", p.name, p.value)); err != nil {
+				return fmt.Errorf("failed to set pragma %q: %w", p.name, err)
 			}
 		}
 		return nil

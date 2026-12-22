@@ -9,7 +9,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/crush/internal/config"
-	"github.com/charmbracelet/crush/internal/ui/anim"
+	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/ui/chat"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/list"
@@ -50,33 +50,6 @@ func scrollbarHideCmd(seq int) tea.Cmd {
 	})
 }
 
-// resizeSettleDuration is how long after the last resize event the chat
-// waits before it starts warming the message cache it skipped mid-drag.
-const resizeSettleDuration = 120 * time.Millisecond
-
-// warmBatchSize is how many messages the chat renders into the width cache
-// per warming step. Kept small so no single step blocks the UI thread for
-// more than a frame or so, even on slow-to-render items.
-const warmBatchSize = 25
-
-// chatWarmMsg drives one incremental cache-warming step. The first one is
-// delayed until the resize settles; the rest fire immediately, one per
-// batch, so warming spreads across frames instead of blocking.
-type chatWarmMsg struct {
-	seq int // guards against stale timers from superseded resizes
-}
-
-// chatWarmCmd schedules the next warming step after delay (zero fires as
-// soon as the runtime delivers it).
-func chatWarmCmd(seq int, delay time.Duration) tea.Cmd {
-	if delay <= 0 {
-		return func() tea.Msg { return chatWarmMsg{seq: seq} }
-	}
-	return tea.Tick(delay, func(_ time.Time) tea.Msg {
-		return chatWarmMsg{seq: seq}
-	})
-}
-
 // sidebarScrollbarHideCmd returns a command that sends a sidebarScrollbarHideMsg
 // after the timeout.
 func sidebarScrollbarHideCmd(seq int) tea.Cmd {
@@ -91,29 +64,6 @@ type Chat struct {
 	com      *common.Common
 	list     *list.List
 	idInxMap map[string]int // Map of message IDs to their indices in the list
-
-	// externalAnimation is set when something outside the list is animating
-	// and needs the shared clock, such as the header's subagent spinner.
-	externalAnimation bool
-
-	// animRunning is true while the shared animation clock has a tick
-	// outstanding. The clock stops itself when no visible item is spinning
-	// and is re-armed by EnsureAnimating once one is. animGen identifies
-	// the current clock: a tick carrying an older generation belongs to a
-	// clock that was superseded and is ignored, so a delayed tick can
-	// never run alongside a replacement. animArmedAt lets EnsureAnimating
-	// recover if a tick is ever lost.
-	animRunning bool
-	animGen     uint64
-	animArmedAt time.Time
-	// animNow is an injectable clock for tests (nil == real time).
-	animNow func() time.Time
-
-	// animAllowed gates the shared clock. setSessionMessages clears it when
-	// reloading a session whose agent is not busy so ghost spinners (an
-	// assistant message that never got a Finish part) stay still; the
-	// message handlers re-enable it when new work arrives.
-	animAllowed bool
 
 	// Mouse state
 	mouseDown     bool
@@ -137,12 +87,23 @@ type Chat struct {
 	// bottom on new messages.
 	follow bool
 
+	// showImages lets messages show pictures, such as images the agent
+	// viewed.
+	showImages bool
+
 	// drawCache memoizes the decoded form of the last list.Render output so
 	// repeat frames with byte-identical content skip the per-cell ANSI
 	// reparse that uv.StyledString.Draw performs every call. See F9
 	// (docs/notes/2026-05-12-chat-rendering-perf.md §4.8). Bounded to one
 	// entry; invalidated implicitly by string inequality on the next Draw.
 	drawCache *chatDrawCache
+	// drawCandidate and drawCandidateMethod remember the last rendered
+	// string that was drawn directly. The decoded cache is only built when
+	// the same string is drawn a second time: while streaming or animating
+	// the output changes every frame, and building a cache that is never
+	// hit costs several times a direct draw.
+	drawCandidate       string
+	drawCandidateMethod ansi.Method
 
 	// Scrollbar visibility state
 	scrollbarVisible bool
@@ -154,13 +115,9 @@ type Chat struct {
 	// no longer lose the auto-hide.
 	scrollbarHideArmed int
 
-	// resizing suppresses the O(N) total-height scan while a resize is in
-	// flight (and during the incremental warm afterward), so a drag only
-	// reflows the visible items. resizeSettleSeq guards stale settle/warm
-	// timers; warmNext tracks warming progress through the message list.
-	resizing        bool
-	resizeSettleSeq int
-	warmNext        int
+	// warmer caches every message's height after a resize or a session
+	// load, a step at a time.
+	warmer heightWarmer
 }
 
 // scrollbarHideDuration is how long the scrollbar remains visible after scroll activity.
@@ -192,13 +149,14 @@ func NewChat(com *common.Common, scrollbarMode string) *Chat {
 		com:           com,
 		idInxMap:      make(map[string]int),
 		scrollbarMode: scrollbarMode,
-		animAllowed:   true,
 	}
 	l := list.NewList()
 	l.SetGap(1)
 	l.RegisterRenderCallback(c.applyHighlightRange)
 	l.RegisterRenderCallback(list.FocusedRenderCallback(l))
 	c.list = l
+	c.warmer.list = l
+	c.warmer.now = time.Now
 	c.mouseDownItem = -1
 	c.mouseDragItem = -1
 	return c
@@ -217,14 +175,14 @@ func (m *Chat) Height() int {
 // rendered string and the screen's width method; area / scroll changes do not
 // invalidate it.
 func (m *Chat) Draw(scr uv.Screen, area uv.Rectangle) {
-	// Determine scrollbar visibility. Skip it entirely while resizing: the
-	// thumb needs the exact total height (O(N) after a width change), which
-	// is the dominant resize cost. It returns once the resize settles and
-	// the cache has been warmed. The needs-scrollbar test itself uses the
-	// cheap bounded overflow check.
+	// Determine scrollbar visibility. Skip it entirely while warming: the
+	// thumb needs the exact total height (O(N) after a width change or a
+	// session load), which is the dominant resize and first-scroll cost.
+	// It returns once the cache has been warmed. The needs-scrollbar test
+	// itself uses the cheap bounded overflow check.
 	listHeight := m.list.Height() - 1
 	needsScrollbar := false
-	if !m.resizing {
+	if !m.warmer.warming {
 		needsScrollbar = m.list.Overflows(m.list.Height())
 	}
 
@@ -237,18 +195,6 @@ func (m *Chat) Draw(scr uv.Screen, area uv.Rectangle) {
 		showScrollbar = needsScrollbar && m.scrollbarVisible
 	case config.ScrollbarNever:
 		showScrollbar = false
-	}
-
-	// Reserve space for scrollbar only when visible.
-	scrollbarWidth := 0
-	if showScrollbar {
-		scrollbarWidth = 1
-	}
-
-	// Adjust list width to reserve space for scrollbar.
-	listArea := area
-	if scrollbarWidth > 0 {
-		listArea.Max.X -= scrollbarWidth
 	}
 
 	rendered := m.list.Render()
@@ -269,24 +215,35 @@ func (m *Chat) Draw(scr uv.Screen, area uv.Rectangle) {
 		// Width method isn't an ansi.Method (unlikely in practice — both
 		// TerminalScreen and ScreenBuffer store ansi.Method). Fall back
 		// to the uncached path so behavior matches upstream exactly.
-		uv.NewStyledString(rendered).Draw(scr, listArea)
+		uv.NewStyledString(rendered).Draw(scr, area)
 	} else {
-		if m.drawCache == nil ||
-			m.drawCache.rendered != rendered ||
-			m.drawCache.method != method {
-			m.drawCache = newChatDrawCache(rendered, method)
+		switch {
+		case m.drawCache != nil &&
+			m.drawCache.rendered == rendered &&
+			m.drawCache.method == method:
+			drawCachedBuffer(scr, area, m.drawCache.buf)
+		case m.drawCandidate == rendered && m.drawCandidateMethod == method:
+			// Second sighting of the same output: decode it once and
+			// serve the following identical frames from the cache.
+			m.drawCache = newChatDrawCache(m.drawCache, rendered, method)
+			m.drawCandidate = ""
+			drawCachedBuffer(scr, area, m.drawCache.buf)
+		default:
+			// First sighting: the output may change on the next frame
+			// (streaming, spinners), so draw it directly and only
+			// remember it.
+			uv.NewStyledString(rendered).Draw(scr, area)
+			m.drawCandidate = rendered
+			m.drawCandidateMethod = method
 		}
-		drawCachedBuffer(scr, listArea, m.drawCache.buf)
 	}
 
-	// Draw scrollbar if visible and needed. Only reached when not resizing
-	// (showScrollbar requires it), so TotalHeight is already computed and
-	// cached above.
-	if scrollbarWidth > 0 {
+	// Never drawn while warming.
+	if showScrollbar {
 		scrollbar := common.Scrollbar(m.com.Styles, listHeight, m.list.TotalHeight()-1, listHeight, m.list.Offset())
 		if scrollbar != "" {
 			scrollbarArea := image.Rectangle{
-				Min: image.Point{X: area.Max.X - scrollbarWidth, Y: area.Min.Y},
+				Min: image.Point{X: area.Max.X - m.scrollbarCols(), Y: area.Min.Y},
 				Max: image.Point{X: area.Max.X, Y: area.Max.Y},
 			}
 			uv.NewStyledString(scrollbar).Draw(scr, scrollbarArea)
@@ -295,10 +252,11 @@ func (m *Chat) Draw(scr uv.Screen, area uv.Rectangle) {
 }
 
 // newChatDrawCache builds a chatDrawCache for the given rendered string by
-// running uv.StyledString.Draw into a fresh buffer sized to the text's
-// natural bounds under the active width method. This is the only place
-// ANSI decoding happens for cached frames — subsequent draws reuse buf
-// via drawCachedBuffer.
+// running uv.StyledString.Draw into a buffer sized to the text's natural
+// bounds under the active width method. This is the only place ANSI
+// decoding happens for cached frames — subsequent draws reuse buf via
+// drawCachedBuffer. It reuses prev's buffer, if any, to spare the GC a
+// fresh heap of cells on every scroll step.
 //
 // We can't use uv.StyledString.Bounds() here: it is hard-coded to
 // ansi.GraphemeWidth, while StyledString.Draw lays cells using the
@@ -310,7 +268,7 @@ func (m *Chat) Draw(scr uv.Screen, area uv.Rectangle) {
 // with `method.StringWidth` per line matches what printString tallies
 // cell-by-cell, since both decode ANSI sequences and use the same width
 // method.
-func newChatDrawCache(rendered string, method ansi.Method) *chatDrawCache {
+func newChatDrawCache(prev *chatDrawCache, rendered string, method ansi.Method) *chatDrawCache {
 	w, h := renderedBounds(rendered, method)
 	if w <= 0 {
 		w = 1
@@ -318,7 +276,14 @@ func newChatDrawCache(rendered string, method ansi.Method) *chatDrawCache {
 	if h <= 0 {
 		h = 1
 	}
-	buf := uv.NewScreenBuffer(w, h)
+	var buf uv.ScreenBuffer
+	if prev != nil {
+		buf = prev.buf
+		buf.Resize(w, h)
+		buf.Clear()
+	} else {
+		buf = uv.NewScreenBuffer(w, h)
+	}
 	buf.Method = method
 	uv.NewStyledString(rendered).Draw(buf, buf.Bounds())
 	return &chatDrawCache{
@@ -359,57 +324,43 @@ func drawCachedBuffer(scr uv.Screen, area uv.Rectangle, buf uv.ScreenBuffer) {
 	buf.Draw(scr, area)
 }
 
-// BeginResize marks the chat as actively resizing so the next draws skip
-// the full-height scan (and the scrollbar), reflowing only the visible
-// items. It returns a command that, once resizing settles, starts warming
-// the cache so the scrollbar can recompute without blocking.
+// BeginResize starts a warm, so the draws until the resize settles and
+// the warm finishes reflow only the visible items and skip the scrollbar.
+// It returns the command that takes the warm's first step once the resize
+// has settled.
 func (m *Chat) BeginResize() tea.Cmd {
-	m.resizing = true
-	m.resizeSettleSeq++
-	m.warmNext = 0
-	return chatWarmCmd(m.resizeSettleSeq, resizeSettleDuration)
+	return m.warmer.beginWarm(resizeSettleDuration)
 }
 
-// WarmStep renders the next batch of messages into the width cache and
-// returns a command to continue warming plus whether warming finished. On
-// completion the resize suppression is cleared so the next draw recomputes
-// the (now instant) total height and scrollbar. A stale seq — from a resize
-// that has since been superseded — is a no-op returning (nil, false).
+// WarmStep takes the next step of the warm seq, returning the command for
+// the step after and whether the warm finished.
 func (m *Chat) WarmStep(seq int) (cmd tea.Cmd, done bool) {
-	if seq != m.resizeSettleSeq {
-		return nil, false
-	}
-	m.warmNext = m.list.Prewarm(m.warmNext, warmBatchSize)
-	if m.warmNext >= m.list.Len() {
-		m.resizing = false
-		return nil, true
-	}
-	return chatWarmCmd(seq, 0), false
+	return m.warmer.step(seq)
 }
 
 // SetSize sets the size of the chat view port.
 func (m *Chat) SetSize(width, height int) {
-	// Reserve a column for the scrollbar when content overflows, decided
-	// with a cheap bounded overflow check rather than the O(N) total height.
-	// The final width is applied in a single SetSize so that an unchanged
-	// width is a no-op — critical after warming, where re-setting the same
-	// width would otherwise drop the freshly warmed cache and reintroduce
-	// the blocking full render.
 	// Capture whether we should stay pinned to the bottom *before* the size
 	// change. A width change rewraps every item, so the list's line offsets
 	// (offsetIdx/offsetLine) become stale and AtBottom() can no longer be
 	// trusted afterward. follow short-circuits the AtBottom() walk in the
 	// common streaming case.
 	wasFollowing := m.follow || m.AtBottom()
-	listWidth := width
-	if m.list.Overflows(height) {
-		listWidth = max(0, width-1)
-	}
-	m.list.SetSize(listWidth, height)
+	m.list.SetSize(max(0, width-m.scrollbarCols()), height)
 	// Re-anchor to bottom if we were pinned there before the resize.
 	if wasFollowing {
 		m.ScrollToBottom()
 	}
+}
+
+// scrollbarCols is the width reserved for the scrollbar. It does not depend
+// on overflow, so the list width (and every cached render) never flips as
+// the transcript crosses the viewport height.
+func (m *Chat) scrollbarCols() int {
+	if m.scrollbarMode == config.ScrollbarNever {
+		return 0
+	}
+	return 1
 }
 
 // Len returns the number of items in the chat list.
@@ -417,38 +368,28 @@ func (m *Chat) Len() int {
 	return m.list.Len()
 }
 
-// InvalidateRenderCaches drops cached rendered output on every message
-// item so the next draw re-renders with the current styles.
-func (m *Chat) InvalidateRenderCaches() {
-	items := make([]chat.MessageItem, 0, m.list.Len())
-	for i := range m.list.Len() {
-		if item, ok := m.list.ItemAt(i).(chat.MessageItem); ok {
-			items = append(items, item)
+// Restyle drops cached rendered output on every message item so it
+// re-renders with the current styles once drawn. Styles never change
+// layout, so the list keeps its heights and only visible items render on
+// the next frame.
+func (m *Chat) Restyle() {
+	m.list.Restyle(func(item list.Item) {
+		if msg, ok := item.(chat.MessageItem); ok {
+			chat.ClearItemCache(msg)
 		}
-	}
-	chat.ClearItemCaches(items)
-}
-
-// InvalidateVisibleRenderCaches drops cached rendered output on the
-// message items currently visible in the viewport, so the next draw
-// re-renders them with the current styles. Items outside the viewport
-// keep their cached output, which keeps theme previews fast in large
-// sessions; they are re-rendered by a later full invalidation.
-func (m *Chat) InvalidateVisibleRenderCaches() {
-	start, end := m.list.VisibleItemIndices()
-	for i := start; i <= end; i++ {
-		if item, ok := m.list.ItemAt(i).(chat.MessageItem); ok {
-			chat.ClearItemCaches([]chat.MessageItem{item})
-		}
-	}
+	})
 }
 
 // SetMessages sets the chat messages to the provided list of message items.
+// It returns the commands that decode their pictures and warm their
+// heights, so the first scroll through a long transcript does not render
+// all of it at once.
 func (m *Chat) SetMessages(msgs ...chat.MessageItem) tea.Cmd {
 	m.idInxMap = make(map[string]int)
 	m.resetScrollbar() // Reset scrollbar visibility on new session load
 
 	items := make([]list.Item, len(msgs))
+	var cmds []tea.Cmd
 	for i, msg := range msgs {
 		m.idInxMap[msg.ID()] = i
 		// Register nested tool IDs for tools that contain nested tools.
@@ -457,11 +398,16 @@ func (m *Chat) SetMessages(msgs ...chat.MessageItem) tea.Cmd {
 				m.idInxMap[nested.ID()] = i
 			}
 		}
+		m.applyShowImages(msg)
+		if item, ok := msg.(chat.ImageShower); ok {
+			cmds = append(cmds, item.DecodeImage())
+		}
 		items[i] = msg
 	}
 	m.list.SetItems(items...)
 	m.ScrollToBottom()
-	return nil
+	cmds = append(cmds, m.warmer.beginWarm(0))
+	return tea.Batch(cmds...)
 }
 
 // AppendMessages appends a new message item to the chat list.
@@ -485,9 +431,23 @@ func (m *Chat) AppendMessages(msgs ...chat.MessageItem) {
 				m.idInxMap[nested.ID()] = indexOffset + i
 			}
 		}
+		m.applyShowImages(msg)
 		items[i] = msg
 	}
 	m.list.AppendItems(items...)
+}
+
+// applyShowImages tells an item that can show pictures whether it may.
+func (m *Chat) applyShowImages(msg chat.MessageItem) {
+	if item, ok := msg.(chat.ImageShower); ok {
+		item.SetShowImages(m.showImages)
+	}
+}
+
+// Images returns the pictures of the visible messages for a chat drawn in
+// area, clipped to the list.
+func (m *Chat) Images(area image.Rectangle) []tea.Image {
+	return m.list.Images(area.Min)
 }
 
 // LastPromptID returns the id of the last stored prompt in view, or "".
@@ -532,12 +492,6 @@ func (m *Chat) UpdateNestedToolIDs(containerID string) {
 	}
 }
 
-// animTickMsg is the shared animation clock. One tick advances every
-// visible spinner by a frame; there is one live clock at a time regardless
-// of how many items are animating. gen is the clock generation the tick
-// was armed for.
-type animTickMsg struct{ gen uint64 }
-
 // hasVisibleAnimation reports whether any item in the viewport is spinning.
 func (m *Chat) hasVisibleAnimation() bool {
 	if m.list.Len() == 0 {
@@ -552,104 +506,19 @@ func (m *Chat) hasVisibleAnimation() bool {
 	return false
 }
 
-// animClockLostAfter is how long an armed clock may go without its tick
-// arriving before EnsureAnimating assumes the command was lost and arms a
-// new one. Generous enough that a slow frame never trips it.
-const animClockLostAfter = 2 * time.Second
-
-// SetAnimationsAllowed gates the shared animation clock. It is cleared
-// when a session is reloaded whose agent is not busy so ghost spinners (an
-// assistant message that never got a Finish part) stay still, and re-enabled
-// whenever new messages arrive for the current session.
-func (m *Chat) SetAnimationsAllowed(allowed bool) {
-	m.animAllowed = allowed
-}
-
-// EnsureAnimating starts the shared animation clock if a visible item is
-// spinning and no tick is outstanding. Update calls it in its tail on
-// every message so any change that puts a spinner on screen (new message,
-// tool update, scroll, session load) starts the clock without per-call-site
-// wiring. It is the only place a tick is armed apart from Tick itself.
-// SetExternalAnimation records whether something outside the transcript is
-// animating, such as the header's subagent spinner. The clock is shared, and
-// its gate otherwise only looks at items currently on screen, so an animation
-// living in the chrome would never keep it running.
-func (m *Chat) SetExternalAnimation(animating bool) {
-	m.externalAnimation = animating
-}
-
-func (m *Chat) EnsureAnimating() tea.Cmd {
-	if !m.animAllowed {
-		m.animRunning = false
-		return nil
-	}
-	if m.animRunning && m.now().Sub(m.animArmedAt) < animClockLostAfter {
-		return nil
-	}
-	if !m.hasVisibleAnimation() && !m.externalAnimation {
-		m.animRunning = false
-		return nil
-	}
-	return m.armAnimClock()
-}
-
-func (m *Chat) armAnimClock() tea.Cmd {
-	m.animRunning = true
-	m.animArmedAt = m.now()
-	m.animGen++
-	gen := m.animGen
-	return tea.Tick(anim.FrameInterval(), func(time.Time) tea.Msg {
-		return animTickMsg{gen: gen}
-	})
-}
-
-func (m *Chat) now() time.Time {
-	if m.animNow != nil {
-		return m.animNow()
-	}
-	return time.Now()
-}
-
-// stopAnimating marks the clock as stopped so the next EnsureAnimating
-// re-arms it. Called while consuming the current clock's tick; bumping
-// the generation also retires that clock in case the tick was not the
-// current one.
-func (m *Chat) stopAnimating(msg animTickMsg) {
-	if msg.gen != m.animGen {
-		return
-	}
-	m.animRunning = false
-}
-
-// Tick advances every visible spinning item by one frame. It reports
-// whether any rendered output changed and returns the next tick while a
-// visible item is still spinning; when none is, the clock stops and no
-// command is returned. Ticks from a superseded clock generation are
-// ignored so they cannot re-arm a second clock.
-func (m *Chat) Tick(msg animTickMsg) (changed bool, cmd tea.Cmd) {
-	if msg.gen != m.animGen {
-		return false, nil
-	}
-	m.animRunning = false
+// advanceVisible steps every visible spinning item by one frame and reports
+// whether any rendered output changed.
+func (m *Chat) advanceVisible() (changed bool) {
 	if m.list.Len() == 0 {
-		return false, nil
+		return false
 	}
-	spinning := false
 	startIdx, endIdx := m.list.VisibleItemIndices()
 	for idx := startIdx; idx <= endIdx; idx++ {
-		animatable, ok := m.list.ItemAt(idx).(chat.Animatable)
-		if !ok || !animatable.Spinning() {
-			continue
-		}
-		spinning = true
-		if animatable.Advance() {
+		if animatable, ok := m.list.ItemAt(idx).(chat.Animatable); ok && animatable.Spinning() && animatable.Advance() {
 			changed = true
 		}
 	}
-	if !spinning {
-		return changed, nil
-	}
-	return changed, m.armAnimClock()
+	return changed
 }
 
 // Focus sets the focus state of the chat component.
@@ -990,6 +859,33 @@ func (m *Chat) RemoveMessage(id string) {
 	}
 }
 
+// RemoveStaleToolCalls removes the tool items of message messageID whose
+// calls are not in keep, as a retried response drops what its failed attempt
+// streamed. Only the live message is retried, so only the tail is scanned.
+func (m *Chat) RemoveStaleToolCalls(messageID string, keep []message.ToolCall) {
+	var stale []string
+	for i := m.list.Len() - 1; i >= 0; i-- {
+		item, ok := m.list.ItemAt(i).(chat.MessageItem)
+		if !ok {
+			break
+		}
+		tool, isTool := item.(chat.ToolMessageItem)
+		switch {
+		case isTool && tool.MessageID() == messageID:
+			id := tool.ToolCall().ID
+			if !slices.ContainsFunc(keep, func(tc message.ToolCall) bool { return tc.ID == id }) {
+				stale = append(stale, id)
+			}
+		case item.ID() == messageID || item.ID() == chat.AssistantInfoID(messageID):
+		default:
+			i = 0
+		}
+	}
+	for _, id := range stale {
+		m.RemoveMessage(id)
+	}
+}
+
 // MessageItem returns the message item with the given ID, or nil if not found.
 func (m *Chat) MessageItem(id string) chat.MessageItem {
 	idx, ok := m.idInxMap[id]
@@ -1016,15 +912,27 @@ func (m *Chat) MessageItemAt(i int) chat.MessageItem {
 	return item
 }
 
+// lastItemBeforeTurnTimer returns the last item, ignoring the turn timer.
+func (m *Chat) lastItemBeforeTurnTimer() chat.MessageItem {
+	for i := m.list.Len() - 1; i >= 0; i-- {
+		if item := m.MessageItemAt(i); item != nil && item.ID() != chat.PendingAssistantID {
+			return item
+		}
+	}
+	return nil
+}
+
 // ToggleExpandedSelectedItem expands the selected message item if it is expandable.
 func (m *Chat) ToggleExpandedSelectedItem() {
 	if expandable, ok := m.list.SelectedItem().(chat.Expandable); ok {
-		wasFollowing := m.follow
-		expandable.ToggleExpanded()
-		if wasFollowing {
-			m.ScrollToBottom()
-		}
+		m.toggleExpanded(expandable)
 	}
+}
+
+// toggleExpanded expands or collapses an item in place. In follow mode Draw
+// re-pins the view to the bottom.
+func (m *Chat) toggleExpanded(expandable chat.Expandable) {
+	m.list.KeepScrollPosition(func() { expandable.ToggleExpanded() })
 }
 
 // IsSelectedShellItem returns true if the currently selected item is a
@@ -1126,20 +1034,33 @@ func (m *Chat) HandleMouseDown(x, y int) (bool, tea.Cmd) {
 
 // HandleDelayedClick handles a delayed single-click action (like expansion).
 // It only executes if the click ID matches (i.e., no double-click occurred)
-// and no text selection was made (drag to select).
-func (m *Chat) HandleDelayedClick(msg DelayedClickMsg) bool {
+// and no text selection was made (drag to select). A non-nil returned
+// command (e.g. opening a hyperlink) must be run by the caller.
+func (m *Chat) HandleDelayedClick(msg DelayedClickMsg) (bool, tea.Cmd) {
 	// Ignore if this click was superseded by a newer click (double/triple).
 	if msg.ClickID != m.pendingClickID {
-		return false
+		return false, nil
 	}
 
 	// Don't expand if user dragged to select text.
 	if m.HasHighlight() {
-		return false
+		return false, nil
 	}
 
 	// Execute the click action (e.g., expansion).
 	selectedItem := m.list.SelectedItem()
+	if cmdable, ok := selectedItem.(list.MouseClickCommandable); ok {
+		handled, cmd := cmdable.HandleMouseClickCmd(ansi.MouseButton1, msg.X, msg.Y)
+		// Toggle expansion only when the item signalled it handled the
+		// click and produced no command of its own, so a discrete action
+		// like opening a link never also toggles the item.
+		if handled && cmd == nil {
+			if expandable, ok := selectedItem.(chat.Expandable); ok {
+				m.toggleExpanded(expandable)
+			}
+		}
+		return handled, cmd
+	}
 	if clickable, ok := selectedItem.(list.MouseClickable); ok {
 		handled := clickable.HandleMouseClick(ansi.MouseButton1, msg.X, msg.Y)
 		// Toggle expansion only when the item signalled it handled the
@@ -1148,17 +1069,13 @@ func (m *Chat) HandleDelayedClick(msg DelayedClickMsg) bool {
 		// toggling expansion for clicks outside the clickable area.
 		if handled {
 			if expandable, ok := selectedItem.(chat.Expandable); ok {
-				wasFollowing := m.follow
-				expandable.ToggleExpanded()
-				if wasFollowing {
-					m.ScrollToBottom()
-				}
+				m.toggleExpanded(expandable)
 			}
 		}
-		return handled
+		return handled, nil
 	}
 
-	return false
+	return false, nil
 }
 
 // HandleMouseUp handles mouse up events for the chat component.

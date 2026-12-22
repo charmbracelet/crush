@@ -26,6 +26,9 @@ const (
 	ModelIcon       string = "◇"
 	HypercreditIcon string = "◆"
 
+	// GitBranchIcon is the Powerline branch glyph, shown only with Nerd Fonts.
+	GitBranchIcon string = "\ue0a0"
+
 	ArrowRightIcon string = "→"
 
 	// CodespanPadding is the padding rendered around inline code spans in
@@ -74,10 +77,17 @@ const (
 	ScrollbarThumb string = "┃"
 	ScrollbarTrack string = "│"
 
-	LSPErrorIcon   string = "E"
-	LSPWarningIcon string = "W"
-	LSPInfoIcon    string = "I"
-	LSPHintIcon    string = "H"
+	ChannelIcon string = "↳"
+
+	// LSP severity icons are Nerd Font glyphs, shown only when the terminal
+	// is expected to render them. Each glyph carries a trailing space as a
+	// separator from the count that follows it. Terminals without Nerd
+	// Font support fall back to the letters E, W, I, and H through
+	// nerdfont.Glyph at the call sites, which supply their own spacing.
+	LSPErrorIcon   string = "\U000F0159 " // nf-md-close_circle
+	LSPWarningIcon string = "\U000F0028 " // nf-md-alert
+	LSPInfoIcon    string = "\U000F02FC " // nf-md-information
+	LSPHintIcon    string = "\U000F0335 " // nf-md-bug_outline
 )
 
 const (
@@ -250,9 +260,8 @@ type Styles struct {
 	// tool-call pending, CLI generating, startup).
 	WorkingGradFromColor color.Color
 	WorkingGradToColor   color.Color
-	WorkingLabelColor    color.Color // Label text color next to the indicator
+	WorkingLabelColor    color.Color // Label text color next to every working spinner
 	WorkingTimerColor    color.Color // Elapsed timer suffix color
-	ThinkingLabelColor   color.Color // Label text color for thinking/summarizing spinners
 	CanceledLabelColor   color.Color // Label text color for canceled prompts
 
 	// Section Title
@@ -360,6 +369,11 @@ type Styles struct {
 		// Plan section styles
 		PlanBox lipgloss.Style // Border+padding for the final plan message
 
+		// Compaction section styles
+		CompactionScissors lipgloss.Style // "-- >8 --" rule above a session checkpoint
+		CompactionHeader   lipgloss.Style // "Session Summary" label
+		CompactionNote     lipgloss.Style // What the checkpoint replaced and what stayed
+
 		// Thinking section styles
 		ThinkingBox            lipgloss.Style // Background for thinking content
 		ThinkingTruncationHint lipgloss.Style // "… (N lines hidden)" hint
@@ -371,6 +385,12 @@ type Styles struct {
 		AssistantInfoDuration  lipgloss.Style
 		SubduedHypercreditIcon lipgloss.Style // Subdued ◆ for hypercredit figures within subdued text
 		AssistantCanceled      lipgloss.Style // Italic "Canceled" footer
+
+		// Channel message metadata line styles.
+		ChannelInfoIcon      lipgloss.Style // Chat-bubble glyph prefix
+		ChannelInfoSender    lipgloss.Style // Sender name in channel metadata line
+		ChannelInfoProvider  lipgloss.Style // "via <channel>" text
+		ChannelInfoTimestamp lipgloss.Style // "at <timestamp>" text
 	}
 
 	// Tool - styles for tool call rendering
@@ -404,7 +424,7 @@ type Styles struct {
 		ContentLineNumber lipgloss.Style // Line numbers in code
 
 		// State message styles
-		StateWaiting   lipgloss.Style // "Waiting for tool response..."
+		StateWaiting   lipgloss.Style // "Requesting permission..."
 		StateCancelled lipgloss.Style // "Canceled."
 
 		// Error styles
@@ -430,6 +450,15 @@ type Styles struct {
 		JobAction      lipgloss.Style // Action text (Start, Output, Kill)
 		JobPID         lipgloss.Style // PID text
 		JobDescription lipgloss.Style // Description text
+
+		// Terminal tool header styles. The action chip is colored by what
+		// the agent did to the session; keystrokes it sent get their own
+		// accent.
+		TerminalActionStart lipgloss.Style // Start (green)
+		TerminalActionWrite lipgloss.Style // Write (info blue)
+		TerminalActionRead  lipgloss.Style // Read (muted)
+		TerminalActionKill  lipgloss.Style // Kill (red)
+		TerminalKeys        lipgloss.Style // Keystrokes the agent sent
 
 		// Agent task styles
 		AgentTaskTag lipgloss.Style // Agent task tag (blue background, bold)
@@ -524,6 +553,9 @@ type Styles struct {
 		SSHMessage lipgloss.Style
 		// SSHKey styles the labeled account/key row shown under it.
 		SSHKey lipgloss.Style
+		// SSHKeyValue sets the value in that row (account, key path or
+		// host key fingerprint) apart from its label.
+		SSHKeyValue lipgloss.Style
 
 		List lipgloss.Style
 
@@ -569,6 +601,24 @@ type Styles struct {
 			Hint    lipgloss.Style // Style for quit hint
 			Warning lipgloss.Style // Style for the work-in-progress warning
 			Frame   lipgloss.Style // Outer rounded border framing the quit dialog
+		}
+
+		// ModeMenu styles the popover the mode badge opens.
+		ModeMenu struct {
+			Border     lipgloss.Style // Frame around the modes
+			Title      lipgloss.Style // "Mode" set into the top border
+			Name       lipgloss.Style // Mode name
+			Desc       lipgloss.Style // What the mode does
+			Key        lipgloss.Style // Number that picks the mode
+			DefaultTag lipgloss.Style // Note on the mode Crush starts in
+			Check      lipgloss.Style // Check mark after the name of the mode in use
+
+			// Accents tint the focus bar and the focused mode's name with
+			// the color of the mode's badge.
+			NormalAccent   color.Color
+			PlanAccent     color.Color
+			YoloAccent     color.Color
+			SysadminAccent color.Color
 		}
 
 		APIKey struct {
@@ -625,7 +675,9 @@ type Styles struct {
 	Status struct {
 		Help lipgloss.Style
 
-		// Mode badges shown before the help hints.
+		// Mode badges shown before the help hints. The normal badge only
+		// shows where the badge opens the mode menu.
+		ModeBadgeNormal   lipgloss.Style
 		ModeBadgePlan     lipgloss.Style
 		ModeBadgeYolo     lipgloss.Style
 		ModeBadgeSysadmin lipgloss.Style
@@ -637,6 +689,8 @@ type Styles struct {
 		ModeBannerYoloBadge     lipgloss.Style
 		ModeBannerSysadmin      lipgloss.Style
 		ModeBannerSysadminBadge lipgloss.Style
+		ModeBannerCode          lipgloss.Style
+		ModeBannerCodeBadge     lipgloss.Style
 
 		ErrorIndicator   lipgloss.Style
 		WarnIndicator    lipgloss.Style
@@ -678,6 +732,22 @@ type Styles struct {
 		HelpKey            lipgloss.Style // Keystroke hint style
 		HelpText           lipgloss.Style // Help action text style
 		Area               lipgloss.Style // Pills area container
+	}
+
+	// Terminal styles for the embedded interactive terminal.
+	Terminal struct {
+		Border        lipgloss.Style // Frame around the embedded terminal.
+		BorderFocused lipgloss.Style // Frame while the terminal has the keyboard.
+		Header        lipgloss.Style // Header row: the command or program title.
+		Hint          lipgloss.Style // Subtle header text, such as the TUI label.
+		Owner         lipgloss.Style // Header chip naming who owns the session.
+		Running       lipgloss.Style // Header dot for a running session.
+		RunningLabel  lipgloss.Style // Header label beside the running dot.
+		Exited        lipgloss.Style // Header chip for an exited session.
+		TooSmall      lipgloss.Style // Message shown when the window is too small.
+		Fg            color.Color    // Default terminal foreground, matching body text.
+		Bg            color.Color    // Default terminal background.
+		Cursor        color.Color    // Terminal cursor color.
 	}
 }
 
@@ -732,13 +802,16 @@ func ChromaEntries(c *ansi.Chroma) chroma.StyleEntries {
 // passed to the attachments renderer as a unit so adding a style does not
 // mean touching every construction site.
 type AttachmentStyles struct {
-	Normal   lipgloss.Style
-	Image    lipgloss.Style
-	Text     lipgloss.Style
-	Skill    lipgloss.Style
-	Remove   lipgloss.Style
-	Deleting lipgloss.Style
-	More     lipgloss.Style // "N more…" hint for chips that didn't fit
+	Normal      lipgloss.Style
+	Focused     lipgloss.Style // Name of the chip under the pointer or selected with the keyboard.
+	Image       lipgloss.Style
+	Text        lipgloss.Style
+	Skill       lipgloss.Style
+	IconFocused lipgloss.Style // Colors of a highlighted chip's icon.
+	Remove      lipgloss.Style
+	RemoveHover lipgloss.Style // Remove button under the pointer.
+	Deleting    lipgloss.Style
+	More        lipgloss.Style // "N more…" hint for chips that didn't fit
 }
 
 // DialogHelpStyles returns the styles for dialog help.

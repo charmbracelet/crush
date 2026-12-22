@@ -7,6 +7,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
+	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/charmbracelet/crush/internal/ui/dialog"
 	"github.com/charmbracelet/crush/internal/workspace"
@@ -194,6 +195,29 @@ func TestConnectionRecoveredResyncsMCPStates(t *testing.T) {
 	require.Zero(t, ws.syncProbes(), "the recovery handler must not probe synchronously")
 	require.True(t, m.mcpFetchInFlight,
 		"recovery must re-sync the MCP states: events published while the stream was down are gone")
+}
+
+// TestConnectionRecoveredReprobesPermissionMode pins the other half of the
+// reconnect recovery: a permission mode switched by another client while
+// the stream was down only reaches the workspace's refreshed snapshot, so
+// recovery must re-probe it off-thread rather than keep the memoized mode.
+func TestConnectionRecoveredReprobesPermissionMode(t *testing.T) {
+	pinTTLs(t)
+
+	ws := &countingWorkspace{ready: true, permMode: permission.PermissionModeNormal}
+	m := newBusyUI(ws)
+	// No open session, so running the commands skips the session reload.
+	m.session = nil
+	warmCaches(m, false)
+	ws.resetCounters()
+	ws.permMode = permission.PermissionModeYolo
+
+	_, cmd := m.Update(workspace.ConnectionEvent{State: workspace.ConnectionRecovered})
+	require.Zero(t, ws.syncProbes(), "the recovery handler must not probe synchronously")
+	require.True(t, m.busyFetchInFlight, "recovery must re-probe the permission mode")
+
+	runCmds(m, cmd)
+	require.Equal(t, permission.PermissionModeYolo, m.permModeCached())
 }
 
 // TestMCPAuthCompleteRefreshesStates pins the OAuth completion path: when

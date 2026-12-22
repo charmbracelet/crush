@@ -10,12 +10,16 @@ import (
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/crush/internal/commands"
+	"github.com/charmbracelet/crush/internal/compaction"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/list"
 	"github.com/charmbracelet/crush/internal/ui/styles"
 	uv "github.com/charmbracelet/ultraviolet"
 )
+
+// commandInfoMaxPercent is the most of a row shortcuts may take before they are hidden; less than timestamps get.
+const commandInfoMaxPercent = 25
 
 // CommandsID is the identifier for the commands dialog.
 const CommandsID = "commands"
@@ -60,7 +64,12 @@ type Commands struct {
 	// transparent is whether the background color is off on screen,
 	// which a host theme can make differ from the config.
 	transparent bool
-	selected    CommandType
+	// hasCheckpoint gates the undo entry: a session with no checkpoint has
+	// nothing to bring back.
+	hasCheckpoint bool
+	// pendingPreview is a staged checkpoint awaiting the user's answer.
+	pendingPreview *compaction.Preview
+	selected       CommandType
 
 	spinner spinner.Model
 	loading bool
@@ -114,10 +123,7 @@ func NewCommands(com *common.Common, sessionID string, hasSession, hasTodos, has
 		key.WithKeys("enter", "ctrl+y"),
 		key.WithHelp("enter", "confirm"),
 	)
-	c.keyMap.UpDown = key.NewBinding(
-		key.WithKeys("up", "down"),
-		key.WithHelp("↑/↓", "choose"),
-	)
+	c.keyMap.UpDown = upDownKey("choose")
 	c.keyMap.Next = key.NewBinding(
 		key.WithKeys("down"),
 		key.WithHelp("↓", "next item"),
@@ -134,9 +140,8 @@ func NewCommands(com *common.Common, sessionID string, hasSession, hasTodos, has
 		key.WithKeys("shift+tab"),
 		key.WithHelp("shift+tab", "switch selection prev"),
 	)
-	closeKey := CloseKey
-	closeKey.SetHelp("esc", "cancel")
-	c.keyMap.Close = closeKey
+	c.keyMap.Close = CloseKey
+	c.syncTabKeys()
 
 	if available, known := config.DockerMCPAvailabilityCached(); known {
 		c.dockerMCPAvailable = &available
@@ -165,21 +170,7 @@ func (c *Commands) HandleMsg(msg tea.Msg) Action {
 		c.dockerMCPAvailable = &msg.available
 		c.dockerMCPCheckInFlight = false
 		if c.selected == SystemCommands {
-			// Preserve the current selection across the rebuild to avoid reset
-			var prevID string
-			if item, ok := c.list.SelectedItem().(*CommandItem); ok && item != nil {
-				prevID = item.id
-			}
-			c.setCommandItems(c.selected)
-			if prevID != "" {
-				for i, it := range c.list.FilteredItems() {
-					if ci, ok := it.(*CommandItem); ok && ci != nil && ci.id == prevID {
-						c.list.SetSelected(i)
-						c.list.ScrollToSelected()
-						break
-					}
-				}
-			}
+			c.rebuildCommandItems()
 		}
 		return nil
 	case spinner.TickMsg:
@@ -215,15 +206,11 @@ func (c *Commands) HandleMsg(msg tea.Msg) Action {
 				}
 			}
 		case key.Matches(msg, c.keyMap.Tab):
-			if len(c.customCommands) > 0 || len(c.mcpPrompts) > 0 {
-				c.selected = c.nextCommandType()
-				c.setCommandItems(c.selected)
-			}
+			c.selected = c.nextCommandType()
+			c.setCommandItems(c.selected)
 		case key.Matches(msg, c.keyMap.ShiftTab):
-			if len(c.customCommands) > 0 || len(c.mcpPrompts) > 0 {
-				c.selected = c.previousCommandType()
-				c.setCommandItems(c.selected)
-			}
+			c.selected = c.previousCommandType()
+			c.setCommandItems(c.selected)
 		default:
 			var cmd tea.Cmd
 			for _, item := range c.list.FilteredItems() {
@@ -296,42 +283,23 @@ func commandsRadioView(sty *styles.Styles, selected CommandType, hasUserCmds boo
 // Draw implements [Dialog].
 func (c *Commands) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	t := c.com.Styles
-	width := max(0, min(defaultDialogMaxWidth, area.Dx()-t.Dialog.View.GetHorizontalBorderSize()))
-	height := max(0, min(defaultDialogHeight, area.Dy()-t.Dialog.View.GetVerticalBorderSize()))
 	if area.Dx() != c.windowWidth && c.selected == SystemCommands {
 		c.windowWidth = area.Dx()
-		// since some items in the list depend on width (e.g. toggle sidebar command),
-		// we need to reset the command items when width changes
-		c.setCommandItems(c.selected)
+		// Some items depend on the window width (e.g. toggle sidebar).
+		c.rebuildCommandItems()
 	}
 
-	innerWidth := width - c.com.Styles.Dialog.View.GetHorizontalFrameSize()
-	heightOffset := t.Dialog.Title.GetVerticalFrameSize() + titleContentHeight +
-		t.Dialog.InputPrompt.GetVerticalFrameSize() + inputContentHeight +
-		t.Dialog.HelpView.GetVerticalFrameSize() +
-		t.Dialog.View.GetVerticalFrameSize()
-
-	c.input.SetWidth(dialogInputTextWidth(t, c.input, innerWidth))
-
-	c.list.SetSize(innerWidth, max(0, height-heightOffset))
-
-	// Hide the shortcut hints uniformly when the widest would crowd names.
-	applyInfoColumnVisibility(c.list.FilteredItems(), innerWidth, commandInfoMaxPercent)
-
-	rc := NewRenderContext(t, width)
-	rc.Title = "Commands"
-	rc.TitleInfo = commandsRadioView(t, c.selected, len(c.customCommands) > 0, len(c.mcpPrompts) > 0)
-	inputView := t.Dialog.InputPrompt.Render(c.input.View())
-	rc.AddPart(inputView)
-	listView := t.Dialog.List.Height(c.list.Height()).Render(c.list.Render())
-	rc.AddPart(listView)
-	rc.Help = renderDialogHelp(t, &c.help, c, innerWidth)
-
+	f := newPickerFrame(t, area, defaultDialogMaxWidth, defaultDialogHeight, &c.input, &c.help, c)
+	f.Title = "Commands"
+	f.TitleInfo = commandsRadioView(t, c.selected, len(c.customCommands) > 0, len(c.mcpPrompts) > 0)
 	if c.loading {
-		rc.Help = t.Dialog.HelpView.Width(innerWidth).Render(c.spinner.View() + " Generating Prompt...")
+		f.Help = t.Dialog.HelpView.Width(f.innerWidth).Render(c.spinner.View() + " Generating Prompt...")
 	}
-
-	view := rc.Render()
+	f.addInput()
+	f.addList(c.list, len(c.list.FilteredItems()) == 0, emptyNoMatches, func(listWidth int) {
+		applyInfoColumnVisibility(c.list.FilteredItems(), listWidth, commandInfoMaxPercent)
+	})
+	view := f.Render()
 
 	cur := c.Cursor()
 	DrawCenterCursor(scr, area, view, cur)
@@ -340,12 +308,19 @@ func (c *Commands) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 
 // ShortHelp implements [help.KeyMap].
 func (c *Commands) ShortHelp() []key.Binding {
-	return []key.Binding{
-		c.keyMap.Tab,
-		c.keyMap.UpDown,
-		c.keyMap.Select,
-		c.keyMap.Close,
-	}
+	return dialogHelp(c.keyMap.Select, c.keyMap.Close, c.keyMap.UpDown, c.keyMap.Tab)
+}
+
+// hasCommandTypes reports whether there is more than one list of commands
+// to switch between.
+func (c *Commands) hasCommandTypes() bool {
+	return len(c.customCommands) > 0 || len(c.mcpPrompts) > 0
+}
+
+// syncTabKeys enables tab switching only when there are user commands or MCP prompts.
+func (c *Commands) syncTabKeys() {
+	c.keyMap.Tab.SetEnabled(c.hasCommandTypes())
+	c.keyMap.ShiftTab.SetEnabled(c.hasCommandTypes())
 }
 
 // FullHelp implements [help.KeyMap].
@@ -450,6 +425,31 @@ func (c *Commands) setCommandItems(commandType CommandType) {
 	c.input.SetValue("")
 }
 
+// rebuildCommandItems refreshes the current list's items (some depend on
+// the window width or on background checks) while keeping the typed filter
+// and the selected command, so the rebuild is invisible to the user.
+func (c *Commands) rebuildCommandItems() {
+	var prevID string
+	if item, ok := c.list.SelectedItem().(*CommandItem); ok && item != nil {
+		prevID = item.id
+	}
+	filter := c.input.Value()
+	c.setCommandItems(c.selected)
+	if filter != "" {
+		c.input.SetValue(filter)
+		c.list.SetFilter(filter)
+	}
+	if prevID != "" {
+		for i, it := range c.list.FilteredItems() {
+			if ci, ok := it.(*CommandItem); ok && ci != nil && ci.id == prevID {
+				c.list.SetSelected(i)
+				c.list.ScrollToSelected()
+				break
+			}
+		}
+	}
+}
+
 // defaultCommands returns the list of default system commands.
 func (c *Commands) defaultCommands() []*CommandItem {
 	commands := []*CommandItem{
@@ -460,7 +460,50 @@ func (c *Commands) defaultCommands() []*CommandItem {
 
 	// Only show compact command if there's an active session
 	if c.hasSession {
-		commands = append(commands, NewCommandItem(c.com.Styles, "summarize", "Summarize Session", "", ActionSummarize{SessionID: c.sessionID}))
+		commands = append(commands, NewCommandItem(
+			c.com.Styles, "compact", "Compact Session", "",
+			ActionSummarize{
+				SessionID: c.sessionID,
+				Arguments: compactArguments(),
+			},
+		).WithAliases("summarize", "compress"))
+	}
+	// Preview is offered next to the fast path rather than replacing it:
+	// sometimes a checkpoint should just happen.
+	if c.hasSession && c.pendingPreview == nil {
+		commands = append(commands, NewCommandItem(
+			c.com.Styles, "compact-preview", "Compact (Preview First)", "",
+			ActionPreviewSummarize{
+				SessionID: c.sessionID,
+				Arguments: compactArguments(),
+			},
+		))
+	}
+	if c.pendingPreview != nil {
+		commands = append(commands, NewCommandItem(
+			c.com.Styles, "keep-checkpoint", "Keep Checkpoint", "",
+			ActionAcceptPreview{
+				SessionID: c.sessionID,
+				Preview:   *c.pendingPreview,
+			},
+		))
+		commands = append(commands, NewCommandItem(
+			c.com.Styles, "discard-checkpoint", "Discard Checkpoint", "",
+			ActionDiscardPreview{
+				SessionID:    c.sessionID,
+				CheckpointID: c.pendingPreview.CheckpointID,
+			},
+		))
+	}
+	// Compaction never deletes what it replaced, so the way back is offered
+	// whenever a checkpoint exists rather than only just after one.
+	if c.hasSession && c.hasCheckpoint {
+		commands = append(commands, NewCommandItem(
+			c.com.Styles, "restore", "Restore Checkpoint", "",
+			ActionRestoreSummarize{
+				SessionID: c.sessionID,
+			},
+		).WithAliases("uncompact", "undo"))
 	}
 
 	// Add reasoning toggle for models that support it
@@ -550,12 +593,15 @@ func (c *Commands) defaultCommands() []*CommandItem {
 		commands = append(commands, NewCommandItem(c.com.Styles, "toggle_pills", label, "ctrl+t", ActionTogglePills{}))
 	}
 
+	commands = append(commands, NewCommandItem(c.com.Styles, "terminals", "Terminals", "", ActionOpenDialog{DialogID: TerminalsID}))
+
 	// Add a command for selecting notification style via picker dialog.
 	notificationLabel := "Notification Style"
 	commands = append(commands, NewCommandItem(c.com.Styles, "select_notifications", notificationLabel, "", ActionOpenDialog{DialogID: NotificationsID}))
 
 	commands = append(
 		commands,
+		NewCommandItem(c.com.Styles, "switch_mode", "Switch Mode", "alt+m", ActionOpenDialog{DialogID: ModeMenuID}),
 		NewCommandItem(c.com.Styles, "toggle_yolo", "Toggle Yolo Mode", "ctrl+y", ActionToggleYoloMode{}),
 		NewCommandItem(c.com.Styles, "toggle_sysadmin", "Toggle Sysadmin Mode", "", ActionToggleSysadminMode{}),
 		NewCommandItem(c.com.Styles, "toggle_help", "Toggle Help", "ctrl+g", ActionToggleHelp{}),
@@ -579,6 +625,9 @@ func (c *Commands) defaultCommands() []*CommandItem {
 	}
 	commands = append(commands, NewCommandItem(c.com.Styles, "toggle_mouse", mouseLabel, "", ActionToggleMouseSupport{}))
 
+	// Add Channels command — opens the channels management dialog.
+	commands = append(commands, NewCommandItem(c.com.Styles, "channels", "Channels", "", ActionOpenDialog{DialogID: ChannelsID}))
+
 	commands = append(
 		commands,
 		NewCommandItem(c.com.Styles, "quit", "Quit", "ctrl+c", tea.QuitMsg{}).WithAliases("exit"),
@@ -590,6 +639,7 @@ func (c *Commands) defaultCommands() []*CommandItem {
 // SetCustomCommands sets the custom commands and refreshes the view if user commands are currently displayed.
 func (c *Commands) SetCustomCommands(customCommands []commands.CustomCommand) {
 	c.customCommands = customCommands
+	c.syncTabKeys()
 	if c.selected == UserCommands {
 		c.setCommandItems(c.selected)
 	}
@@ -598,6 +648,7 @@ func (c *Commands) SetCustomCommands(customCommands []commands.CustomCommand) {
 // SetMCPPrompts sets the MCP prompts and refreshes the view if MCP prompts are currently displayed.
 func (c *Commands) SetMCPPrompts(mcpPrompts []commands.MCPPrompt) {
 	c.mcpPrompts = mcpPrompts
+	c.syncTabKeys()
 	if c.selected == MCPPrompts {
 		c.setCommandItems(c.selected)
 	}
@@ -615,4 +666,28 @@ func (c *Commands) StartLoading() tea.Cmd {
 // StopLoading implements [LoadingDialog].
 func (c *Commands) StopLoading() {
 	c.loading = false
+}
+
+// compactArguments describes what the compact dialog collects before it
+// compacts. It is a package-level function because defaultCommands shadows the
+// commands package with its own local slice of items.
+// SetHasCheckpoint records whether the current session has a checkpoint to
+// undo. The palette is built before any command runs, so the entry appears only
+// when there is something behind it to restore.
+// SetPendingPreview shows or hides the accept and discard entries. Passing nil
+// means nothing is staged, which is the normal state and the safe default.
+func (c *Commands) SetPendingPreview(preview *compaction.Preview) {
+	c.pendingPreview = preview
+}
+
+func (c *Commands) SetHasCheckpoint(has bool) {
+	c.hasCheckpoint = has
+}
+
+func compactArguments() []commands.Argument {
+	return []commands.Argument{{
+		ID:          CompactInstructionsArg,
+		Title:       "Instructions",
+		Description: `e.g. "focus on the failing tests"`,
+	}}
 }

@@ -6,6 +6,13 @@ import (
 	"time"
 )
 
+// ElapsedSince is how long a timer started at started shows at end. Both
+// ends snap to the wall-clock second so every running timer changes on the
+// same frame, and a finished timer never reads less than it last showed.
+func ElapsedSince(started, end time.Time) time.Duration {
+	return max(0, end.Truncate(time.Second).Sub(started.Truncate(time.Second)))
+}
+
 // turnClock tracks when each session's current turn started. Turns in
 // different sessions run concurrently, so one clock per session: a turn
 // finishing in one session must not reset the elapsed time shown in
@@ -19,12 +26,18 @@ var turnClock = struct {
 // StartTurn starts sessionID's turn clock from now, replacing any earlier
 // start.
 func StartTurn(sessionID string) {
+	StartTurnAt(sessionID, time.Now())
+}
+
+// StartTurnAt starts sessionID's turn clock from at, for a turn that began
+// before this client saw it.
+func StartTurnAt(sessionID string, at time.Time) {
 	if sessionID == "" {
 		return
 	}
 	turnClock.mu.Lock()
 	defer turnClock.mu.Unlock()
-	turnClock.started[sessionID] = time.Now()
+	turnClock.started[sessionID] = at
 	turnClock.current = sessionID
 }
 
@@ -62,7 +75,7 @@ func Elapsed(sessionID string) string {
 		return ""
 	}
 
-	return FormatDuration(time.Since(startTime))
+	return FormatDuration(ElapsedSince(startTime, time.Now()))
 }
 
 // FormatDuration formats a duration as a human friendly string.

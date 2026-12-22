@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -12,16 +13,21 @@ import (
 	"charm.land/fantasy"
 	"charm.land/fantasy/providers/openaicompat"
 	"charm.land/x/vcr"
+	"github.com/charmbracelet/crush/internal/agent/notify"
 	"github.com/charmbracelet/crush/internal/agent/prompt"
 	"github.com/charmbracelet/crush/internal/agent/tools"
+	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/csync"
 	"github.com/charmbracelet/crush/internal/db"
 	"github.com/charmbracelet/crush/internal/filetracker"
 	"github.com/charmbracelet/crush/internal/history"
+	"github.com/charmbracelet/crush/internal/ledger"
+	"github.com/charmbracelet/crush/internal/lock"
 	"github.com/charmbracelet/crush/internal/lsp"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/permission"
+	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/charmbracelet/crush/internal/session"
 	"github.com/stretchr/testify/require"
 
@@ -36,7 +42,10 @@ type fakeEnv struct {
 	permissions permission.Service
 	history     history.Service
 	filetracker *filetracker.Service
-	lspClients  *csync.Map[string, *lsp.Client]
+	// ledger is the session memory store; tests that exercise the render
+	// path attach it to the agent under test.
+	ledger     ledger.Service
+	lspClients *csync.Map[string, *lsp.Client]
 }
 
 type builderFunc func(t *testing.T, r *vcr.Recorder) (fantasy.LanguageModel, error)
@@ -61,8 +70,28 @@ func hyperBuilder(model string) builderFunc {
 	}
 }
 
+// heldWorkingDirs records the test dirs this process has locked, since a test may call testEnv more than once.
+var heldWorkingDirs sync.Map
+
+// lockWorkingDir holds an exclusive lock on dir for the rest of t, once per process.
+func lockWorkingDir(t *testing.T, dir string) {
+	t.Helper()
+	if _, held := heldWorkingDirs.LoadOrStore(dir, struct{}{}); held {
+		return
+	}
+	require.NoError(t, os.MkdirAll(filepath.Dir(dir), 0o755))
+	release, err := lock.File(t.Context(), dir+".lock")
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		release()
+		heldWorkingDirs.Delete(dir)
+	})
+}
+
 func testEnv(t *testing.T) fakeEnv {
+	// The path is fixed because recorded cassettes embed it, so lock it against another test process using the same one.
 	workingDir := filepath.Join("/tmp/crush-test/", t.Name())
+	lockWorkingDir(t, workingDir)
 	os.RemoveAll(workingDir)
 
 	err := os.MkdirAll(workingDir, 0o755)
@@ -74,13 +103,14 @@ func testEnv(t *testing.T) fakeEnv {
 	q := db.New(conn)
 	sessions := session.NewService(q, conn)
 	messages := message.NewService(q)
+	memory := ledger.NewService(q)
 
 	permissions := permission.NewPermissionService(workingDir, []string{}, nil)
 	// Auto-approve every tool call so headless test/record runs never block
 	// on a permission prompt.
 	permissions.SetPermissionMode(permission.PermissionModeSysadmin)
 	history := history.NewService(q, conn)
-	filetrackerService := filetracker.NewService(q)
+	filetrackerService := filetracker.NewService(q, workingDir)
 	lspClients := csync.NewMap[string, *lsp.Client]()
 
 	t.Cleanup(func() {
@@ -89,17 +119,36 @@ func testEnv(t *testing.T) fakeEnv {
 	})
 
 	return fakeEnv{
-		workingDir,
-		sessions,
-		messages,
-		permissions,
-		history,
-		&filetrackerService,
-		lspClients,
+		workingDir:  workingDir,
+		sessions:    sessions,
+		messages:    messages,
+		permissions: permissions,
+		history:     history,
+		filetracker: &filetrackerService,
+		ledger:      memory,
+		lspClients:  lspClients,
 	}
 }
 
+// testConfigStore is the minimal store a sessionAgent needs; production always
+// gets a real one.
+func testConfigStore() *config.ConfigStore {
+	return config.NewTestStore(&config.Config{Options: &config.Options{}, Providers: csync.NewMap[string, config.ProviderConfig]()})
+}
+
 func testSessionAgent(env fakeEnv, large, small fantasy.LanguageModel, systemPrompt string, tools ...fantasy.AgentTool) SessionAgent {
+	return testSessionAgentWithNotifier(env, large, small, systemPrompt, nil, tools...)
+}
+
+// testSessionAgentWithNotifier is testSessionAgent with an agent notification
+// sink, so tests can observe events such as compaction.
+func testSessionAgentWithNotifier(
+	env fakeEnv,
+	large, small fantasy.LanguageModel,
+	systemPrompt string,
+	notifier pubsub.Publisher[notify.Notification],
+	tools ...fantasy.AgentTool,
+) SessionAgent {
 	largeModel := Model{
 		Model: large,
 		CatwalkCfg: catwalk.Model{
@@ -115,11 +164,14 @@ func testSessionAgent(env fakeEnv, large, small fantasy.LanguageModel, systemPro
 		},
 	}
 	agent := NewSessionAgent(SessionAgentOptions{
+		MCP:          mcp.NewManager(nil),
 		Models:       fixedModels(largeModel, smallModel),
 		SystemPrompt: systemPrompt,
 		Sessions:     env.sessions,
 		Messages:     env.messages,
 		Tools:        tools,
+		Cfg:          testConfigStore(),
+		Notify:       notifier,
 	})
 	return agent
 }
@@ -129,15 +181,15 @@ func coderAgent(r *vcr.Recorder, env fakeEnv, large, small fantasy.LanguageModel
 		t, _ := time.Parse("1/2/2006", "1/1/2025")
 		return t
 	}
-	prompt, err := coderPrompt(
+	cfg, err := config.Init(context.Background(), env.workingDir, "", false)
+	if err != nil {
+		return nil, err
+	}
+	prompt, err := loadPrompt(cfg, "coder",
 		prompt.WithTimeFunc(fixedTime),
 		prompt.WithPlatform("linux"),
 		prompt.WithWorkingDir(filepath.ToSlash(env.workingDir)),
 	)
-	if err != nil {
-		return nil, err
-	}
-	cfg, err := config.Init(context.Background(), env.workingDir, "", false)
 	if err != nil {
 		return nil, err
 	}
@@ -155,6 +207,9 @@ func coderAgent(r *vcr.Recorder, env fakeEnv, large, small fantasy.LanguageModel
 	cfg.Config().Options.ContextPaths = nil
 	cfg.Config().Options.GlobalContextPaths = nil
 	cfg.Config().LSP = nil
+	// The working directory is not a git repository, so Load caps the ls
+	// walk. The cassettes were recorded without that cap.
+	cfg.Config().Tools.Ls = config.ToolLs{}
 
 	systemPrompt, err := prompt.Build(context.TODO(), large.Provider(), large.Model(), cfg)
 	if err != nil {
@@ -168,16 +223,14 @@ func coderAgent(r *vcr.Recorder, env fakeEnv, large, small fantasy.LanguageModel
 	}
 
 	allTools := []fantasy.AgentTool{
-		tools.NewBashTool(env.permissions, env.workingDir, cfg.Config().Options.DataDirectory, cfg.Config().Options.Attribution, modelName, cfg.Config().Options.GetMaxBackgroundJobs(), cfg.Config().Permissions),
-		tools.NewDownloadTool(env.permissions, env.workingDir, r.GetDefaultClient()),
+		tools.NewBashTool(env.permissions, env.workingDir, cfg.Config().Options.DataDirectory, cfg.Config().Options.Attribution, modelName, cfg.Config().Options.GetMaxBackgroundJobs(), cfg.Config().Options.GetCoreutils(), cfg.Config().Permissions, tools.BackgroundJobs{}, nil, os.Environ, nil, false),
 		tools.NewEditTool(nil, env.permissions, env.history, *env.filetracker, env.workingDir),
-		tools.NewMultiEditTool(nil, env.permissions, env.history, *env.filetracker, env.workingDir),
 		tools.NewFetchTool(env.permissions, env.workingDir, r.GetDefaultClient()),
-		tools.NewGlobTool(env.workingDir, cfg.Config().Tools.Glob),
-		tools.NewGrepTool(env.workingDir, cfg.Config().Tools.Grep),
+		tools.NewGlobTool(env.permissions, env.workingDir, cfg.Config().Tools.Glob),
+		tools.NewGrepTool(env.permissions, env.workingDir, cfg.Config().Tools.Grep),
 		tools.NewLsTool(env.permissions, env.workingDir, cfg.Config().Tools.Ls),
 		tools.NewSourcegraphTool(r.GetDefaultClient()),
-		tools.NewViewTool(nil, env.permissions, *env.filetracker, nil, env.workingDir),
+		tools.NewViewTool(nil, env.permissions, *env.filetracker, nil, env.workingDir, 0),
 		tools.NewWriteTool(nil, env.permissions, env.history, *env.filetracker, env.workingDir),
 	}
 

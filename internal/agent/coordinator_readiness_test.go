@@ -61,15 +61,15 @@ func TestBuildAgentReadinessSurvivesCallerCancellation(t *testing.T) {
 		permissions: env.permissions,
 		history:     env.history,
 		filetracker: *env.filetracker,
+		mcp:         mcp.NewManager(cfg),
 	}
 
 	// Arm the MCP init gate. We never complete init; the readiness goroutines
 	// must not care, since they build the tool list from the registry as it
 	// stands rather than waiting for initialization to finish.
-	mcp.ArmInit()
-	t.Cleanup(mcp.DisarmInit)
+	coord.mcp.ArmInit()
 
-	p, err := coderPrompt(prompt.WithWorkingDir(env.workingDir))
+	p, err := loadPrompt(cfg, "coder", prompt.WithWorkingDir(env.workingDir))
 	require.NoError(t, err)
 	agentCfg := cfg.Config().Agents[config.AgentCoder]
 
@@ -123,6 +123,7 @@ func TestTaskAgentsDoNotJoinCoordinatorReadiness(t *testing.T) {
 	cfg.SetupAgents()
 
 	coord := &coordinator{
+		mcp:         mcp.NewManager(cfg),
 		cfg:         cfg,
 		sessions:    env.sessions,
 		messages:    env.messages,

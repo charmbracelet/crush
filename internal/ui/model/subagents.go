@@ -6,8 +6,10 @@ import (
 
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/crush/internal/agent"
+	"github.com/charmbracelet/crush/internal/ui/anim"
 	"github.com/charmbracelet/crush/internal/ui/chat"
 	"github.com/charmbracelet/crush/internal/ui/common"
+	"github.com/charmbracelet/x/ansi"
 )
 
 // subAgentSpinnerFrames animates the running marker. The sidebar is rebuilt
@@ -15,11 +17,17 @@ import (
 // frame from the clock is enough to make it move without its own ticker.
 var subAgentSpinnerFrames = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
 
-// subAgentSpinner returns the frame for the current moment.
+// subAgentSpinner returns the frame for the given moment.
 func subAgentSpinner(now time.Time) string {
-	const frameEvery = 80 * time.Millisecond
-	i := (now.UnixNano() / int64(frameEvery)) % int64(len(subAgentSpinnerFrames))
-	return subAgentSpinnerFrames[i]
+	return subAgentSpinnerFrames[spinnerFrameIndex(now)]
+}
+
+// spinnerFrameIndex returns the index into subAgentSpinnerFrames for the
+// given moment. The glyph period is a whole number of animation frames so
+// every glyph holds equally long.
+func spinnerFrameIndex(now time.Time) int {
+	frameEvery := 2 * anim.FrameInterval()
+	return int((now.UnixNano() / int64(frameEvery)) % int64(len(subAgentSpinnerFrames)))
 }
 
 // subAgentIdleRetention is how long a finished subagent stays in the
@@ -71,14 +79,15 @@ func (m *UI) runningSubAgents() int {
 // it works; once finished, the icon's color alone says so.
 func (m *UI) subAgentRow(status chat.DispatchStatus, width int) string {
 	t := m.com.Styles
+	now := time.Now()
 
-	icon := t.Resource.WorkingIcon.Render(subAgentSpinner(time.Now()))
+	icon := t.Resource.WorkingIcon.Render(subAgentSpinner(now))
 	state := "starting"
 	switch {
 	case !status.Running:
 		icon, state = t.Resource.OfflineIcon.String(), ""
 	case !status.Started.IsZero():
-		state = time.Since(status.Started).Round(time.Second).String()
+		state = common.FormatDuration(common.ElapsedSince(status.Started, now))
 	}
 	var extra string
 	if state != "" {
@@ -109,7 +118,7 @@ func (m *UI) subAgentsInfo(statuses []chat.DispatchStatus, width, maxItems int, 
 	}
 
 	t := m.com.Styles
-	title := t.Resource.Heading.Render("Subagents")
+	title := t.Resource.Heading.Render(ansi.Truncate("Subagents", width, "…"))
 	if isSection {
 		title = common.Section(t, title, width)
 	}
@@ -118,7 +127,7 @@ func (m *UI) subAgentsInfo(statuses []chat.DispatchStatus, width, maxItems int, 
 	for _, status := range statuses {
 		rows = append(rows, m.subAgentRow(status, width))
 	}
-	rows = truncateRows(rows, maxItems, t.Resource.AdditionalText)
+	rows = truncateRows(rows, maxItems, width, t.Resource.AdditionalText)
 
 	return lipgloss.NewStyle().Width(width).Render(fmt.Sprintf(
 		"%s\n\n%s", title, lipgloss.JoinVertical(lipgloss.Left, rows...),

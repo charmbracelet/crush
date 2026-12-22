@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"charm.land/fantasy"
 
@@ -58,24 +59,26 @@ func toolResultsForCalls(m message.Message, toolResultsByCall map[string]fantasy
 
 // turnEndReason reports what to tell the model about a call its turn left
 // unanswered. Why the turn stopped decides what a retry should change.
-func turnEndReason(assistant *message.Message, runErr error) string {
+func turnEndReason(assistant *message.Message, runErr error) (string, message.ToolResultOutcome) {
 	switch {
 	case errors.Is(runErr, context.Canceled):
-		return canceledToolCallResult
+		return canceledToolCallResult, message.ToolResultOutcomeCancelled
+	case errors.Is(runErr, errRefused):
+		return refusedToolCallResult, ""
 	case runErr != nil:
-		return failedToolCallResult
+		return failedToolCallResult, ""
 	}
 	finish := assistant.FinishPart()
 	if finish == nil {
-		return abandonedToolCallResult
+		return abandonedToolCallResult, ""
 	}
 	switch finish.Reason {
 	case message.FinishReasonMaxTokens:
-		return truncatedToolCallResult
+		return truncatedToolCallResult, ""
 	case message.FinishReasonContentFilter:
-		return refusedToolCallResult
+		return refusedToolCallResult, ""
 	default:
-		return abandonedToolCallResult
+		return abandonedToolCallResult, ""
 	}
 }
 
@@ -89,14 +92,15 @@ func (a *sessionAgent) settleTurn(ctx context.Context, assistant *message.Messag
 			open = append(open, tc)
 		}
 	}
-	_, err := settleToolCalls(ctx, a.messages, assistant, open, turnEndReason(assistant, runErr))
+	reason, outcome := turnEndReason(assistant, runErr)
+	_, err := settleToolCalls(ctx, a.messages, assistant, open, reason, outcome)
 	return err
 }
 
 // settleToolCalls marks calls complete and records reason as each one's
 // reply. Partial arguments are kept as written; the send path makes them
 // valid JSON. The created replies are returned in the order written.
-func settleToolCalls(ctx context.Context, messages message.Service, assistant *message.Message, calls []message.ToolCall, reason string) ([]message.Message, error) {
+func settleToolCalls(ctx context.Context, messages message.Service, assistant *message.Message, calls []message.ToolCall, reason string, outcome message.ToolResultOutcome) ([]message.Message, error) {
 	if len(calls) == 0 {
 		return nil, nil
 	}
@@ -120,10 +124,12 @@ func settleToolCalls(ctx context.Context, messages message.Service, assistant *m
 		created, err := messages.Create(ctx, assistant.SessionID, message.CreateMessageParams{
 			Role: message.Tool,
 			Parts: []message.ContentPart{message.ToolResult{
-				ToolCallID: tc.ID,
-				Name:       tc.Name,
-				Content:    reason,
-				IsError:    true,
+				ToolCallID:   tc.ID,
+				Name:         tc.Name,
+				Content:      reason,
+				IsError:      true,
+				Outcome:      outcome,
+				FinishedAtMs: time.Now().UnixMilli(),
 			}},
 		})
 		if err != nil {
@@ -164,7 +170,7 @@ func repairInterruptedToolCalls(ctx context.Context, messages message.Service, m
 		if !msg.IsFinished() {
 			msg.AddFinishAt(message.FinishReasonError, interruptedTurnMessage, "", msg.UpdatedAt)
 		}
-		settled, err := settleToolCalls(ctx, messages, msg, orphans, interruptedToolCallResult)
+		settled, err := settleToolCalls(ctx, messages, msg, orphans, interruptedToolCallResult, message.ToolResultOutcomeInterrupted)
 		if err != nil {
 			return nil, err
 		}

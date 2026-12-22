@@ -20,7 +20,8 @@ func (s *stubDialog) HandleMsg(msg tea.Msg) Action {
 	s.received = append(s.received, msg)
 	return nil
 }
-func (s *stubDialog) Draw(_ uv.Screen, _ uv.Rectangle) *tea.Cursor { return nil }
+
+func (s *stubDialog) Draw(uv.Screen, uv.Rectangle) *tea.Cursor { return nil }
 
 func keyMsg(r rune) tea.KeyPressMsg {
 	return tea.KeyPressMsg{Code: r, Text: string(r)}
@@ -52,8 +53,8 @@ func TestOverlay_GracePeriodArmsAfterQuiet(t *testing.T) {
 	o.OpenDialogWithGrace(d)
 
 	// Backdate so both deadlines have elapsed.
-	o.graceOpenedAt = time.Now().Add(-graceMaxDelay - time.Millisecond)
-	o.graceLastInputAt = time.Now().Add(-graceQuietPeriod - time.Millisecond)
+	o.grace.openedAt = time.Now().Add(-graceMaxDelay - time.Millisecond)
+	o.grace.lastInputAt = time.Now().Add(-graceQuietPeriod - time.Millisecond)
 
 	o.Update(keyMsg('a'))
 	require.Len(t, d.received, 1, "key after grace period should reach the dialog")
@@ -72,15 +73,15 @@ func TestOverlay_GracePeriodBurstExtendsQuietWindow(t *testing.T) {
 	// Simulate keys arriving every 40ms (within graceQuietPeriod).
 	// Each one resets the quiet timer, but we stay under graceMaxDelay.
 	for range 5 {
-		o.graceLastInputAt = time.Now().Add(-40 * time.Millisecond)
+		o.grace.lastInputAt = time.Now().Add(-40 * time.Millisecond)
 		o.Update(keyMsg('a'))
 	}
 	require.Empty(t, d.received, "burst within max delay should be absorbed")
 
 	// Now exceed the max delay ceiling. Even though lastInputAt is recent,
 	// the fixed deadline forces arming.
-	o.graceOpenedAt = time.Now().Add(-graceMaxDelay - time.Millisecond)
-	o.graceLastInputAt = time.Now() // just typed, but max delay wins
+	o.grace.openedAt = time.Now().Add(-graceMaxDelay - time.Millisecond)
+	o.grace.lastInputAt = time.Now() // just typed, but max delay wins
 	o.Update(keyMsg('b'))
 	require.Len(t, d.received, 1, "key after max delay should reach dialog even during burst")
 }
@@ -115,6 +116,25 @@ func TestOverlay_GraceClearedOnClose(t *testing.T) {
 
 	o.Update(keyMsg('a'))
 	require.Len(t, d2.received, 1, "new dialog after grace close should receive keys immediately")
+}
+
+// TestOverlay_CloseReleasesDialog verifies a closed dialog is not kept
+// reachable through the stack's spare capacity.
+func TestOverlay_CloseReleasesDialog(t *testing.T) {
+	t.Parallel()
+
+	o := NewOverlay()
+	o.OpenDialog(&stubDialog{id: "first"})
+	o.OpenDialog(&stubDialog{id: "second"})
+	o.OpenDialog(&stubDialog{id: "third"})
+
+	o.CloseFrontDialog()
+	o.CloseDialog("first")
+	require.Len(t, o.dialogs, 1)
+	require.Equal(t, "second", o.dialogs[0].ID())
+	for i, d := range o.dialogs[len(o.dialogs):cap(o.dialogs)] {
+		require.Nilf(t, d, "spare slot %d still holds a closed dialog", i)
+	}
 }
 
 // TestOverlay_NonKeyMessagesPassDuringGrace verifies that non-keypress

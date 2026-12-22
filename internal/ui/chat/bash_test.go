@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/crush/internal/message"
@@ -46,6 +47,26 @@ func TestBashToolMessageItem_CommandAlwaysExpanded(t *testing.T) {
 		require.Contains(t, out, "echo two")
 		require.Contains(t, out, "echo three")
 	}
+}
+
+// Sub-second runs are noise, so the bash header only shows longer ones.
+func TestBashToolMessageItem_TookHidesSubSecond(t *testing.T) {
+	t.Parallel()
+
+	sty := styles.CharmtonePantera()
+	tc := message.ToolCall{ID: "bash-took", Name: "bash", Input: `{"command":"ls"}`, Finished: true}
+	render := func(elapsed time.Duration) string {
+		ctx := &BashToolRenderContext{}
+		return ansi.Strip(ctx.RenderTool(&sty, 120, &ToolRenderOpts{
+			ToolCall: tc,
+			Result:   &message.ToolResult{ToolCallID: "bash-took", Content: "out"},
+			Status:   ToolStatusSuccess,
+			Elapsed:  elapsed,
+		}))
+	}
+
+	require.NotContains(t, render(1500*time.Millisecond), "took", "quick commands show no duration")
+	require.Contains(t, render(3*time.Second), "took=3s")
 }
 
 // TestBashToolMessageItem_LongCommandNotTruncated verifies that a
@@ -210,6 +231,41 @@ func TestJobOutputToolMessageItem_CwdHint(t *testing.T) {
 	require.Contains(t, out, "serve (cwd=sub)")
 }
 
+// TestJobOutputToolMessageItem_ElapsedHeader verifies that a job output call
+// which waited long enough shows how long it ran, after its description, and
+// that the description yields space to it rather than pushing it off the line.
+func TestJobOutputToolMessageItem_ElapsedHeader(t *testing.T) {
+	t.Parallel()
+
+	workspace := t.TempDir()
+	ctx := &JobOutputToolRenderContext{workingDir: workspace}
+	render := func(elapsed time.Duration, description string) string {
+		sty := styles.CharmtonePantera()
+		in, err := json.Marshal(map[string]any{"shell_id": "sh-1"})
+		require.NoError(t, err)
+		meta, err := json.Marshal(map[string]any{"shell_id": "sh-1", "description": description})
+		require.NoError(t, err)
+		return ansi.Strip(ctx.RenderTool(&sty, 120, &ToolRenderOpts{
+			ToolCall: message.ToolCall{ID: "tc", Name: "job_output", Input: string(in), Finished: true},
+			Result:   &message.ToolResult{ToolCallID: "tc", Content: "ok", Metadata: string(meta)},
+			Status:   ToolStatusSuccess,
+			Elapsed:  elapsed,
+		}))
+	}
+
+	out := render(0, "serve")
+	require.NotContains(t, out, "took", "a quick read shows no duration")
+
+	out = render(3*time.Second, "serve")
+	require.Contains(t, out, "serve (took=3s)")
+
+	out = render(3*time.Second, "")
+	require.Contains(t, out, "took=3s", "a header with no description still shows the duration")
+
+	out = render(3*time.Second, strings.Repeat("d", 200))
+	require.Contains(t, out, "(took=3s)", "a long description yields space to the duration")
+}
+
 // TestBashToolMessageItem_DescriptionHeader verifies that the model's
 // description leads the header, with the command a blank line below it,
 // in the column the tool name and output start in.
@@ -269,4 +325,39 @@ func TestBashToolMessageItem_CompactCommandIsOneLine(t *testing.T) {
 
 	out = renderTool(t, ctx, "bash", map[string]any{"command": cmd}, nil, true, false)
 	require.Contains(t, out, "\n", "a top-level call still shows the command as written")
+}
+
+// A job header narrower than its label is cut to the width with an
+// ellipsis instead of spilling past the edge.
+func TestJobHeaderTruncatesToWidth(t *testing.T) {
+	t.Parallel()
+
+	sty := styles.CharmtonePantera()
+	for _, width := range []int{10, 18, 24} {
+		for _, desc := range []string{"", "run the development server"} {
+			out := ansi.Strip(jobHeader(&sty, &ToolRenderOpts{Status: ToolStatusSuccess}, "Output", "12345", desc, width))
+			require.LessOrEqualf(t, ansi.StringWidth(out), width, "width %d: %q", width, out)
+		}
+	}
+	require.Contains(t, ansi.Strip(jobHeader(&sty, &ToolRenderOpts{Status: ToolStatusSuccess}, "Output", "12345", "", 18)), "…")
+}
+
+// A pending or running bash call fits a narrow chat column.
+func TestBashInFlightFitsNarrowWidth(t *testing.T) {
+	t.Parallel()
+
+	sty := styles.CharmtonePantera()
+	calls := []message.ToolCall{
+		{ID: "p", Name: "bash", Input: `{"command":"ls"`},
+		{ID: "r", Name: "bash", Input: `{"command":"go test ./internal/ui/..."}`, Finished: true},
+		{ID: "j", Name: "job_output", Input: `{"shell_id":"12345"}`, Finished: true},
+	}
+	for _, tc := range calls {
+		for _, width := range []int{20, 24} {
+			item := NewToolMessageItem(&sty, "m", tc, nil, false, "/tmp")
+			for _, ln := range strings.Split(ansi.Strip(item.Render(width)), "\n") {
+				require.LessOrEqualf(t, ansi.StringWidth(ln), width, "%s at %d: %q", tc.Name, width, ln)
+			}
+		}
+	}
 }

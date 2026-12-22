@@ -16,12 +16,13 @@ import (
 var ErrNoSocket = errors.New("no ssh prompt socket configured (askpass unavailable)")
 
 // Answer resolves one askpass prompt: on the controlling terminal when a
-// driver such as sshpass owns it, otherwise through the Crush UI.
-func Answer(ctx context.Context, prompt, socketPath string) (string, error) {
-	return answer(ctx, prompt, socketPath, "/dev/tty")
+// driver such as sshpass owns it, otherwise through the Crush UI of the
+// app that scope names.
+func Answer(ctx context.Context, prompt, socketPath, scope string) (string, error) {
+	return answer(ctx, prompt, socketPath, scope, "/dev/tty")
 }
 
-func answer(ctx context.Context, prompt, socketPath, ttyPath string) (string, error) {
+func answer(ctx context.Context, prompt, socketPath, scope, ttyPath string) (string, error) {
 	req := ParsePrompt(prompt)
 	if tty, ok := driverTerminal(ttyPath, req.Kind); ok {
 		defer tty.Close()
@@ -30,7 +31,7 @@ func answer(ctx context.Context, prompt, socketPath, ttyPath string) (string, er
 	if socketPath == "" {
 		return "", ErrNoSocket
 	}
-	return AskCredentialOverSocket(ctx, socketPath, req)
+	return AskCredentialOverSocket(ctx, socketPath, scope, req)
 }
 
 // driverTerminal opens the controlling terminal, which a Crush-spawned

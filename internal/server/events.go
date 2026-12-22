@@ -8,10 +8,12 @@ import (
 	"log/slog"
 
 	"github.com/charmbracelet/crush/internal/agent/notify"
+	"github.com/charmbracelet/crush/internal/agent/tools"
 	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/app"
 	"github.com/charmbracelet/crush/internal/backend"
 	"github.com/charmbracelet/crush/internal/history"
+	"github.com/charmbracelet/crush/internal/lsp"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/pinentry"
@@ -21,6 +23,7 @@ import (
 	"github.com/charmbracelet/crush/internal/session"
 	"github.com/charmbracelet/crush/internal/skills"
 	"github.com/charmbracelet/crush/internal/sshaskpass"
+	"github.com/charmbracelet/crush/internal/terminal"
 )
 
 // wrapEvent converts a raw tea.Msg (a pubsub.Event[T] from the app
@@ -29,15 +32,14 @@ import (
 // proper JSON tags. Returns nil if the event type is unrecognized.
 func wrapEvent(ev any) *pubsub.Payload {
 	switch e := ev.(type) {
-	case pubsub.Event[app.LSPEvent]:
+	case pubsub.Event[lsp.Event]:
 		return envelope(pubsub.PayloadTypeLSPEvent, pubsub.Event[proto.LSPEvent]{
 			Type: e.Type,
 			Payload: proto.LSPEvent{
-				Type:            proto.LSPEventType(e.Payload.Type),
-				Name:            e.Payload.Name,
-				State:           e.Payload.State,
-				Error:           e.Payload.Error,
-				DiagnosticCount: e.Payload.DiagnosticCount,
+				Type:  proto.LSPEventType(e.Payload.Type),
+				Name:  e.Payload.Name,
+				State: e.Payload.State,
+				Error: e.Payload.Error,
 			},
 		})
 	case pubsub.Event[mcp.Event]:
@@ -158,6 +160,25 @@ func wrapEvent(ev any) *pubsub.Payload {
 				RequestID: e.Payload.RequestID,
 			},
 		})
+	case pubsub.Event[proto.HostCall]:
+		return envelope(pubsub.PayloadTypeHostCall, e)
+	case pubsub.Event[terminal.Call]:
+		return envelope(pubsub.PayloadTypeTerminalCall, pubsub.Event[proto.TerminalCall]{
+			Type: e.Type,
+			Payload: proto.TerminalCall{
+				ID:         e.Payload.ID,
+				ClientID:   e.Payload.ClientID,
+				SessionID:  e.Payload.SessionID,
+				ToolCallID: e.Payload.ToolCallID,
+				Op:         e.Payload.Op,
+				Params:     e.Payload.Params,
+			},
+		})
+	case pubsub.Event[terminal.Request]:
+		// Display requests carry an in-process session and only reach a
+		// TUI in this process; remote clients show the terminals they
+		// run themselves.
+		return nil
 	case pubsub.Event[message.Message]:
 		return envelope(pubsub.PayloadTypeMessage, pubsub.Event[proto.Message]{
 			Type:    e.Type,
@@ -182,6 +203,8 @@ func wrapEvent(ev any) *pubsub.Payload {
 			ProviderID:   e.Payload.ProviderID,
 			AWSSOCommand: e.Payload.AWSSOCommand,
 			AWSSOURL:     e.Payload.AWSSOURL,
+			Progress:     e.Payload.Progress,
+			Done:         e.Payload.Done,
 		}
 		// Carry any human-readable message across the wire; the client
 		// maps Error back into Notification.Message.
@@ -222,6 +245,9 @@ func wrapEvent(ev any) *pubsub.Payload {
 				IsDevelopment:  e.IsDevelopment,
 			},
 		})
+	case app.CatalogsRefreshedMsg:
+		// TODO: remote clients keep their catalogs until the next config change.
+		return nil
 	case pubsub.Event[skills.Event]:
 		return envelope(pubsub.PayloadTypeSkillsEvent, pubsub.Event[proto.SkillsEvent]{
 			Type:    e.Type,
@@ -232,19 +258,22 @@ func wrapEvent(ev any) *pubsub.Payload {
 		// of the host running the watcher; the pinentry dialog would not
 		// draw on a remote client's terminal.
 		return nil
+	case pubsub.Event[tools.ToolProgress]:
+		return envelope(pubsub.PayloadTypeToolProgress, pubsub.Event[proto.ToolProgress]{
+			Type:    e.Type,
+			Payload: proto.ToolProgress(e.Payload),
+		})
 	default:
 		slog.Warn("Unrecognized event type for SSE wrapping", "type", fmt.Sprintf("%T", ev))
 		return nil
 	}
 }
 
-// sessionScopedEventID extracts the session ID from events that
-// belong to a single session's interactive prompts (permission and
-// question requests and their resolution notifications). The second
-// return value reports whether the event is session-scoped at all. An
-// event whose session ID is empty is treated as unscoped: it cannot
-// match any client's current session, so scoping it would drop it for
-// everyone.
+// sessionScopedEventID extracts the session ID from events that belong to a
+// single session (interactive prompts and live tool progress). The second
+// return value reports whether the event is session-scoped at all. An event
+// whose session ID is empty is treated as unscoped: it cannot match any
+// client's current session, so scoping it would drop it for everyone.
 func sessionScopedEventID(ev any) (string, bool) {
 	var id string
 	switch e := ev.(type) {
@@ -255,6 +284,8 @@ func sessionScopedEventID(ev any) (string, bool) {
 	case pubsub.Event[question.Request]:
 		id = e.Payload.SessionID
 	case pubsub.Event[question.Notification]:
+		id = e.Payload.SessionID
+	case pubsub.Event[tools.ToolProgress]:
 		id = e.Payload.SessionID
 	default:
 		return "", false
@@ -273,10 +304,33 @@ func sessionScopedEventID(ev any) (string, bool) {
 // screen (an explicitly cleared session) receive no prompts, while
 // clients that never reported a session at all (e.g. API clients
 // predating session reporting) fail open so their prompts are not
-// stranded. All other events are delivered unfiltered.
-func (c *controllerV1) deliverToClient(ctx context.Context, workspaceID, clientID string, ev any) bool {
-	sessionID, scoped := sessionScopedEventID(ev)
-	if !scoped {
+// stranded. Terminal calls go only to the client named to run them.
+// All other events are delivered unfiltered.
+func (c *controllerV1) deliverToClient(ctx context.Context, workspaceID, targetClient string, ev any) bool {
+	if clientID, ok := eventClientID(ev); ok && clientID != targetClient {
+		return false
+	}
+	sessionID, _ := sessionScopedEventID(ev)
+	return c.deliverScoped(ctx, workspaceID, targetClient, sessionID)
+}
+
+// eventClientID returns the one client an event is addressed to. A
+// terminal call runs on exactly one machine: the client it names. So does
+// a call to the client hosting a session's tools.
+func eventClientID(ev any) (string, bool) {
+	switch e := ev.(type) {
+	case pubsub.Event[terminal.Call]:
+		return e.Payload.ClientID, true
+	case pubsub.Event[proto.HostCall]:
+		return e.Payload.ClientID, true
+	}
+	return "", false
+}
+
+// deliverScoped is [controllerV1.deliverToClient] for an event already
+// reduced to the session it is scoped to, or "" for an unscoped event.
+func (c *controllerV1) deliverScoped(ctx context.Context, workspaceID, clientID, sessionID string) bool {
+	if sessionID == "" {
 		return true
 	}
 	current, reported := c.backend.ClientCurrentSession(workspaceID, clientID)
@@ -344,6 +398,7 @@ func sessionToProto(s session.Session) proto.Session {
 		MessageCount:     s.MessageCount,
 		PromptTokens:     s.PromptTokens,
 		CompletionTokens: s.CompletionTokens,
+		EstimatedUsage:   s.EstimatedUsage,
 		Cost:             s.Cost,
 		Todos:            todosToProto(s.Todos),
 		Channel:          s.Channel,
@@ -358,10 +413,11 @@ func sessionToProto(s session.Session) proto.Session {
 // unconditionally — the workspace lookup error is already surfaced by
 // the prior ListSessions/GetSession call when relevant.
 func isSessionBusy(ws *backend.Workspace, sessionID string) bool {
-	if ws == nil || ws.App == nil || ws.AgentCoordinator == nil {
+	if ws == nil {
 		return false
 	}
-	return ws.AgentCoordinator.IsSessionBusy(sessionID)
+	coord := ws.Coordinator()
+	return coord != nil && coord.IsSessionBusy(sessionID)
 }
 
 // attachedClients returns the number of clients currently viewing
@@ -412,6 +468,8 @@ func messageToProto(m message.Message) proto.Message {
 		Provider:                m.Provider,
 		PrismModelID:            m.PrismModelID,
 		PrismModelName:          m.PrismModelName,
+		PrismModelEffortID:      m.PrismModelEffortID,
+		PrismModelEffortName:    m.PrismModelEffortName,
 		PrismHypercreditSavings: m.PrismHypercreditSavings,
 		PrismDollarSavings:      m.PrismDollarSavings,
 		CreatedAt:               m.CreatedAt,
@@ -432,20 +490,23 @@ func messageToProto(m message.Message) proto.Message {
 			})
 		case message.ToolCall:
 			msg.Parts = append(msg.Parts, proto.ToolCall{
-				ID:       v.ID,
-				Name:     v.Name,
-				Input:    v.Input,
-				Finished: v.Finished,
+				ID:          v.ID,
+				Name:        v.Name,
+				Input:       v.Input,
+				Finished:    v.Finished,
+				StartedAtMs: v.StartedAtMs,
 			})
 		case message.ToolResult:
 			msg.Parts = append(msg.Parts, proto.ToolResult{
-				ToolCallID: v.ToolCallID,
-				Name:       v.Name,
-				Content:    v.Content,
-				Data:       v.Data,
-				MIMEType:   v.MIMEType,
-				Metadata:   v.Metadata,
-				IsError:    v.IsError,
+				ToolCallID:   v.ToolCallID,
+				Name:         v.Name,
+				Content:      v.Content,
+				Data:         v.Data,
+				MIMEType:     v.MIMEType,
+				Metadata:     v.Metadata,
+				IsError:      v.IsError,
+				Outcome:      string(v.Outcome),
+				FinishedAtMs: v.FinishedAtMs,
 			})
 		case message.Finish:
 			msg.Parts = append(msg.Parts, proto.Finish{
@@ -470,6 +531,7 @@ func messageToProto(m message.Message) proto.Message {
 				Output: v.Output,
 				Failed: v.Failed,
 				Model:  v.Model,
+				Job:    v.Job,
 			})
 		}
 	}

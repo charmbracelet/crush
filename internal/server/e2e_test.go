@@ -21,6 +21,7 @@ import (
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/pubsub"
+	"github.com/charmbracelet/crush/internal/session"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 )
@@ -57,7 +58,7 @@ type e2eHarness struct {
 func (h *e2eHarness) installServer(t *testing.T) {
 	t.Helper()
 	srv := &Server{}
-	srv.backend = backend.New(context.Background(), nil, func() {
+	srv.backend = backend.New(context.Background(), nil, "", func() {
 		h.shutdownHit.Store(true)
 	})
 	srv.installHandler()
@@ -270,6 +271,12 @@ func decodeSSEEnvelope(p pubsub.Payload) (any, bool) {
 			return nil, false
 		}
 		return e, true
+	case pubsub.PayloadTypeSSHPromptRequest:
+		var e pubsub.Event[proto.SSHPromptRequest]
+		if err := json.Unmarshal(p.Payload, &e); err != nil {
+			return nil, false
+		}
+		return e, true
 	}
 	return nil, false
 }
@@ -376,8 +383,12 @@ func TestE2E_TwoClientsReceiveSameMessage(t *testing.T) {
 	// streams attach, the detach grace the window after they drop.
 	// The pooled DB connection is only released once the last hold
 	// expires, and Windows cannot remove the temp data directory
-	// while that connection is still open.
-	h.backend.SetCreateGrace(200 * time.Millisecond)
+	// while that connection is still open. The create grace only
+	// has to cover a client's own POST-to-attach gap: A attaches
+	// before B posts, so the dedupe below does not depend on it.
+	// Attaching replaces it with the detach grace, so it adds
+	// nothing to cleanup.
+	h.backend.SetCreateGrace(5 * time.Second)
 	h.backend.SetDetachGrace(200 * time.Millisecond)
 
 	ctx, cancel := context.WithCancel(t.Context())
@@ -396,13 +407,6 @@ func TestE2E_TwoClientsReceiveSameMessage(t *testing.T) {
 	argsA := args
 	argsA.ClientID = cidA
 	wsRespA := h.postWorkspace(t, argsA)
-
-	argsB := args
-	argsB.ClientID = cidB
-	wsRespB := h.postWorkspace(t, argsB)
-
-	require.Equal(t, wsRespA.ID, wsRespB.ID,
-		"POST /v1/workspaces with the same Path must return the same workspace id")
 
 	// Look up the resulting workspace on the backend so the test
 	// can publish events through its real [app.App] event broker.
@@ -431,8 +435,22 @@ func TestE2E_TwoClientsReceiveSameMessage(t *testing.T) {
 		}
 	})
 
+	// Attach A's stream before B joins. A's claim is then held by a
+	// live stream rather than its create-grace timer, so the
+	// workspace cannot be torn down while B's POST is in flight, no
+	// matter how slow the runner is. Otherwise A's hold expiring
+	// before B's POST arrives makes B create a fresh workspace.
 	evcA, cancelA := h.subscribeSSE(t, ctx, ws.ID, cidA)
 	t.Cleanup(cancelA)
+	h.waitForAttachedOn(t, ws, 1)
+
+	argsB := args
+	argsB.ClientID = cidB
+	wsRespB := h.postWorkspace(t, argsB)
+
+	require.Equal(t, wsRespA.ID, wsRespB.ID,
+		"POST /v1/workspaces with the same Path must return the same workspace id")
+
 	evcB, cancelB := h.subscribeSSE(t, ctx, ws.ID, cidB)
 	t.Cleanup(cancelB)
 
@@ -643,6 +661,75 @@ func TestE2E_PermissionScopedToViewingClients(t *testing.T) {
 		})
 		require.True(t, ok, "viewer %d must receive the granting notification", i)
 	}
+}
+
+// TestE2E_UnansweredPromptDoesNotBlockOtherSessions guards against an
+// unanswered prompt in one session holding back another session's prompt.
+func TestE2E_UnansweredPromptDoesNotBlockOtherSessions(t *testing.T) {
+	t.Parallel()
+	h := newE2EHarness(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	t.Cleanup(cancel)
+
+	var wg sync.WaitGroup
+	t.Cleanup(func() { cancel(); wg.Wait() })
+	for i, session := range []string{"s-a", "s-b"} {
+		cid := uuid.New().String()
+		evc, cancelSSE := h.subscribeSSE(t, ctx, h.workspace.ID, cid)
+		t.Cleanup(cancelSSE)
+		h.waitForAttached(t, i+1)
+		h.setCurrentSession(t, ctx, h.workspace.ID, cid, session)
+		wg.Go(func() {
+			_, _ = h.app.Permissions.Request(ctx, permission.CreatePermissionRequest{
+				SessionID:  session,
+				ToolCallID: "tc-" + session,
+				ToolName:   "bash",
+				Action:     "execute",
+				Path:       h.workspace.Path,
+			})
+		})
+		// Session A's prompt is left unanswered.
+		_, ok := drainUntil(ctx, evc, func(e pubsub.Event[proto.PermissionRequest]) bool {
+			return e.Payload.ToolCallID == "tc-"+session
+		})
+		require.True(t, ok, "session %s's prompt never reached its client", session)
+	}
+}
+
+// TestE2E_AutoApproveSession guards the endpoint `crush run` uses to grant
+// its own session's permission requests without a prompt.
+func TestE2E_AutoApproveSession(t *testing.T) {
+	t.Parallel()
+	h := newE2EHarness(t)
+
+	// The endpoint refuses unknown sessions, so back it with a real store; migrating it can be slow on CI, so it gets no deadline.
+	conn, err := db.Connect(t.Context(), t.TempDir())
+	require.NoError(t, err)
+	t.Cleanup(func() { conn.Close() })
+	h.app.Sessions = session.NewService(db.New(conn), conn)
+	sess, err := h.app.Sessions.Create(t.Context(), "run")
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	t.Cleanup(cancel)
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
+		h.httpSrv.URL+"/v1/workspaces/"+h.workspace.ID+"/sessions/"+sess.ID+"/auto-approve", nil)
+	require.NoError(t, err)
+	resp, err := h.httpSrv.Client().Do(req)
+	require.NoError(t, err)
+	resp.Body.Close()
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+
+	granted, err := h.app.Permissions.Request(ctx, permission.CreatePermissionRequest{
+		SessionID:  sess.ID,
+		ToolCallID: "tc-run",
+		ToolName:   "write",
+		Action:     "write",
+		Path:       h.workspace.Path,
+	})
+	require.NoError(t, err)
+	require.True(t, granted)
 }
 
 // TestE2E_KillingClientASSEDoesNotBreakClientB covers PLAN item 6

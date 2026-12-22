@@ -30,7 +30,7 @@ func init() {
 	serverCmd.Flags().StringVarP(&serverHost, "host", "H", server.DefaultHost(), "Server host  (HTTP, TCP or Unix socket)")
 	serverCmd.Flags().StringVar(&serverDial, "dial", "", "Dial out to a bridge tunnel URL (ws or wss) instead of listening")
 	serverCmd.MarkFlagsMutuallyExclusive("host", "dial")
-	serverCmd.Flags().BoolVar(&serverAllowRemote, "allow-remote", false, "Allow a TCP host other machines can reach (traffic is not encrypted)")
+	serverCmd.Flags().BoolVar(&serverAllowRemote, "allow-remote", false, "Allow a TCP host other machines can reach, or a ws:// bridge on another machine (traffic is not encrypted)")
 	rootCmd.AddCommand(serverCmd)
 }
 
@@ -101,6 +101,11 @@ started this way does not reap itself or its workspaces when idle.
 			}
 			if dialToken == "" {
 				return fmt.Errorf("--dial needs a bearer token in $%s", server.DialTokenEnv)
+			}
+			if !serverAllowRemote {
+				if err := server.CheckDialEncrypted(cmd.Context(), hostURL); err != nil {
+					return err
+				}
 			}
 		} else {
 			if hostURL, err = server.ParseHostURL(serverHost); err != nil {

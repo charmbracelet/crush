@@ -593,3 +593,24 @@ func TestDial_KeepsBridgeThatAnswersPings(t *testing.T) {
 	require.Equal(t, int32(1), b.dials.Load(), "crush redialed a live bridge")
 	defer openData(t, b, c, 1).Close()
 }
+
+func TestCheckDialEncrypted(t *testing.T) {
+	t.Parallel()
+	for raw, ok := range map[string]bool{
+		"wss://192.0.2.1/tunnel":     true,
+		"ws://127.0.0.1:8080/tunnel": true,
+		"ws://[::1]/tunnel":          true,
+		"ws://localhost:8080/tunnel": true,
+		"ws://192.0.2.1/tunnel":      false,
+		"ws://0.0.0.0:8080/tunnel":   false,
+	} {
+		u, err := ParseDialURL(raw)
+		require.NoError(t, err)
+		err = CheckDialEncrypted(t.Context(), u)
+		if ok {
+			require.NoError(t, err, raw)
+		} else {
+			require.ErrorContains(t, err, "unencrypted", raw)
+		}
+	}
+}

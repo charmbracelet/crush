@@ -86,6 +86,21 @@ func IsTCP(u *url.URL) bool {
 	return u.Scheme == "tcp" || u.Scheme == "tcp4" || u.Scheme == "tcp6"
 }
 
+// isLoopback reports whether host resolves only to loopback addresses.
+func isLoopback(ctx context.Context, host string) (bool, error) {
+	if host == "" {
+		return false, nil
+	}
+	if addr, err := netip.ParseAddr(host); err == nil {
+		return addr.IsLoopback(), nil
+	}
+	addrs, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+	if err != nil {
+		return false, err
+	}
+	return len(addrs) > 0 && !slices.ContainsFunc(addrs, func(a netip.Addr) bool { return !a.IsLoopback() }), nil
+}
+
 // CheckLoopback fails unless u is a unix socket, a named pipe, or a TCP
 // address whose host resolves only to loopback addresses.
 func CheckLoopback(ctx context.Context, u *url.URL) error {
@@ -99,16 +114,11 @@ func CheckLoopback(ctx context.Context, u *url.URL) error {
 	if err != nil {
 		return fmt.Errorf("invalid server host: %v", err)
 	}
-	var addrs []netip.Addr
-	if addr, err := netip.ParseAddr(host); err == nil {
-		addrs = []netip.Addr{addr}
-	} else if host != "" {
-		addrs, err = net.DefaultResolver.LookupNetIP(ctx, "ip", host)
-		if err != nil {
-			return fmt.Errorf("invalid server host: %v", err)
-		}
+	loopback, err := isLoopback(ctx, host)
+	if err != nil {
+		return fmt.Errorf("invalid server host: %v", err)
 	}
-	if len(addrs) == 0 || slices.ContainsFunc(addrs, func(a netip.Addr) bool { return !a.IsLoopback() }) {
+	if !loopback {
 		return fmt.Errorf("refusing to listen on %s beyond loopback: traffic is not encrypted, and unless %s is set anyone who connects can run commands as you; pass --allow-remote to do it anyway", u.Host, config.ServerTokenEnv)
 	}
 	return nil

@@ -68,6 +68,22 @@ func ParseDialURL(raw string) (*url.URL, error) {
 	return u, nil
 }
 
+// CheckDialEncrypted fails if dialing u would send the bearer token and
+// everything after it unencrypted to another machine.
+func CheckDialEncrypted(ctx context.Context, u *url.URL) error {
+	if u.Scheme == "wss" {
+		return nil
+	}
+	loopback, err := isLoopback(ctx, u.Hostname())
+	if err != nil {
+		return fmt.Errorf("invalid dial url: %w", err)
+	}
+	if !loopback {
+		return fmt.Errorf("refusing to dial %s over ws://: the token and all traffic would be unencrypted; use wss://, or pass --allow-remote to do it anyway", u.Host)
+	}
+	return nil
+}
+
 // dialConfig tunes a [dialListener]. Zero fields take defaults.
 type dialConfig struct {
 	// backoffMin and backoffMax bound the wait between control redials.

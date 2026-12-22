@@ -90,14 +90,12 @@ func TestSharedConfigPathHonoursEnv(t *testing.T) {
 	require.Equal(t, filepath.Join(dir, "config.json"), path)
 }
 
-func TestSharedConfigPathDefaultsToHome(t *testing.T) {
+func TestSharedConfigPathKeepsTestsOutOfHome(t *testing.T) {
 	t.Setenv("HONCHO_CONFIG_DIR", "   ")
 
-	path, err := SharedConfigPath()
-	require.NoError(t, err)
-	home, err := os.UserHomeDir()
-	require.NoError(t, err)
-	require.Equal(t, filepath.Join(home, ".honcho", "config.json"), path)
+	_, err := SharedConfigPath()
+	require.Error(t, err)
+	require.False(t, Resolve(Config{}).Enabled)
 }
 
 func TestResolveDefaults(t *testing.T) {

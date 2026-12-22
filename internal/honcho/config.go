@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"testing"
 )
 
 // HostKey identifies Crush's section inside the shared Honcho config
@@ -139,10 +140,14 @@ type hostSection struct {
 }
 
 // SharedConfigPath returns the path of the cross-harness Honcho config
-// file, honouring HONCHO_CONFIG_DIR.
+// file, honouring HONCHO_CONFIG_DIR. A test must set that: the credential
+// beside the file would sign it in and record what it says as the user's.
 func SharedConfigPath() (string, error) {
 	if dir := strings.TrimSpace(os.Getenv("HONCHO_CONFIG_DIR")); dir != "" {
 		return filepath.Join(dir, "config.json"), nil
+	}
+	if testing.Testing() {
+		return "", errors.New("honcho: set HONCHO_CONFIG_DIR to use memory in a test")
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {

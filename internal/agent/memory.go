@@ -213,8 +213,22 @@ func withMemorySnapshot(ctx context.Context, mem Memory, sessionID, prompt strin
 	return prompt + "\n\n" + block
 }
 
-// appendRecall adds a volatile memory message to the tail of the
-// conversation and reports whether it did.
+// recallBlock returns the memory message relevant to prompt, or "" when there
+// is none. A turn recalls once and sends the block with every step: it is
+// never stored, so a step sent without it would forget it.
+func recallBlock(ctx context.Context, mem Memory, sessionID, prompt string) string {
+	if mem == nil {
+		return ""
+	}
+	block := mem.Recall(ctx, sessionID, prompt)
+	if block == "" {
+		return ""
+	}
+	return "<" + memoryRecallTag + ">\n" + block + "\n</" + memoryRecallTag + ">"
+}
+
+// appendRecall adds a recalled block to the tail of the conversation and
+// reports whether it did.
 //
 // Position matters. Anthropic-style prompt caching is strictly
 // prefix-based, so text that changes every turn must sit after
@@ -224,16 +238,11 @@ func withMemorySnapshot(ctx context.Context, mem Memory, sessionID, prompt strin
 //
 // The caller must exclude the appended message from cache breakpoints
 // — see markCacheBreakpoints.
-func appendRecall(ctx context.Context, mem Memory, sessionID string, msgs []fantasy.Message, prompt string) ([]fantasy.Message, bool) {
-	if mem == nil {
-		return msgs, false
-	}
-	block := mem.Recall(ctx, sessionID, prompt)
+func appendRecall(msgs []fantasy.Message, block string) ([]fantasy.Message, bool) {
 	if block == "" {
 		return msgs, false
 	}
-	wrapped := "<" + memoryRecallTag + ">\n" + block + "\n</" + memoryRecallTag + ">"
-	return append(msgs, fantasy.NewUserMessage(wrapped)), true
+	return append(msgs, fantasy.NewUserMessage(block)), true
 }
 
 // markCacheBreakpoints attaches provider cache control to the system

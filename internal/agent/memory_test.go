@@ -195,23 +195,19 @@ func TestAppendRecall(t *testing.T) {
 
 	base := conversation(2)
 
-	t.Run("nil memory appends nothing", func(t *testing.T) {
+	t.Run("nothing recalled appends nothing", func(t *testing.T) {
 		t.Parallel()
-		got, added := appendRecall(t.Context(), nil, "s", base, "prompt")
-		require.False(t, added)
-		require.Len(t, got, len(base))
-	})
+		require.Empty(t, recallBlock(t.Context(), nil, "s", "prompt"))
+		require.Empty(t, recallBlock(t.Context(), &stubMemory{}, "s", "prompt"))
 
-	t.Run("empty recall appends nothing", func(t *testing.T) {
-		t.Parallel()
-		got, added := appendRecall(t.Context(), &stubMemory{}, "s", base, "prompt")
+		got, added := appendRecall(base, "")
 		require.False(t, added)
 		require.Len(t, got, len(base))
 	})
 
 	t.Run("recall lands at the tail", func(t *testing.T) {
 		t.Parallel()
-		got, added := appendRecall(t.Context(), &stubMemory{recall: "remembered"}, "s", base, "prompt")
+		got, added := appendRecall(base, recallBlock(t.Context(), &stubMemory{recall: "remembered"}, "s", "prompt"))
 		require.True(t, added)
 		require.Len(t, got, len(base)+1)
 
@@ -220,6 +216,66 @@ func TestAppendRecall(t *testing.T) {
 		require.Contains(t, messageText(last), "remembered")
 		require.Contains(t, messageText(last), memoryRecallTag)
 	})
+}
+
+// countingMemory recalls a block for a prompt's first lookup only, as a
+// backend with nothing new to add does.
+type countingMemory struct {
+	stubMemory
+	recalls int
+}
+
+func (m *countingMemory) Recall(context.Context, string, string) string {
+	m.recalls++
+	if m.recalls > 1 {
+		return ""
+	}
+	return "remembered fact"
+}
+
+func TestRun_RecallStaysOnEveryStep(t *testing.T) {
+	t.Parallel()
+
+	for name, usage := range map[string]int64{"tool call": 10, "compaction": 190_000} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			env := testEnv(t)
+			model := &recordingToolModel{repeatedCompactionModel: repeatedCompactionModel{
+				finishStreamModel: finishStreamModel{text: "done"}, limit: 2, inputTokens: usage,
+			}}
+			probe := fantasy.NewAgentTool("probe", "Return a test result.", func(context.Context, struct{}, fantasy.ToolCall) (fantasy.ToolResponse, error) {
+				return fantasy.NewTextResponse("ok"), nil
+			})
+			sa := testSessionAgent(env, model, &finishStreamModel{text: "title"}, "system", probe)
+			mem := &countingMemory{}
+			sa.SetMemory(mem)
+			sess, err := env.sessions.Create(t.Context(), "session")
+			require.NoError(t, err)
+			_, err = sa.Run(t.Context(), SessionAgentCall{SessionID: sess.ID, Prompt: "Inspect the workspace."})
+			require.NoError(t, err)
+
+			require.Equal(t, 1, mem.recalls)
+			require.Len(t, model.prompts, 3)
+			for i, prompt := range model.prompts {
+				last := prompt[len(prompt)-1]
+				require.Contains(t, messageText(last), "remembered fact", "step %d", i)
+				require.Nil(t, last.ProviderOptions, "recall stays outside the cache breakpoints")
+			}
+		})
+	}
+}
+
+// recordingToolModel keeps the prompt of every request that offers tools.
+type recordingToolModel struct {
+	repeatedCompactionModel
+	prompts []fantasy.Prompt
+}
+
+func (m *recordingToolModel) Stream(ctx context.Context, call fantasy.Call) (fantasy.StreamResponse, error) {
+	if len(call.Tools) > 0 {
+		m.prompts = append(m.prompts, call.Prompt)
+	}
+	return m.repeatedCompactionModel.Stream(ctx, call)
 }
 
 func TestMemoryForAgent(t *testing.T) {

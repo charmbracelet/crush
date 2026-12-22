@@ -158,23 +158,6 @@ type openEditorMsg struct {
 	Text string
 }
 
-type shellResultMsg struct {
-	PendingID string // ID of the pending ShellItem to update.
-	Command   string
-	Output    string
-	ExitCode  int
-}
-
-// bangRun identifies a bang-mode shell command by the session it ran in.
-type bangRun struct{ sessionID, command string }
-
-// shellStreamMsg carries incremental output from a streaming shell command.
-type shellStreamMsg struct {
-	PendingID string
-	Chunk     string
-	streamCh  <-chan string // unexported; used to continue draining
-}
-
 type (
 	// terminalSessionMsg delivers a freshly spawned interactive terminal
 	// session for the user's own shell ("!!").
@@ -405,17 +388,7 @@ type UI struct {
 	freeOSMemory  func()
 	memReleaseSeq uint64
 
-	// pendingBangCommand holds a shell command that was issued before
-	// the session finished loading. The loadSessionMsg handler creates
-	// the pending UI item and starts execution once the chat list is
-	// stable, eliminating races between session load and shell output.
-	pendingBangCommand string
-
-	// bangCancel cancels a running bang-mode shell command. Nil when no
-	// bang command is in progress. Set by runShellCommand, cleared by
-	// shellResultMsg. Checked by isAgentBusy and cancelAgent so that
-	// Escape works for bang commands the same way it does for agent runs.
-	bangCancel context.CancelFunc
+	bang bangRunner
 
 	// interactiveBang tracks whether the bang-mode prompt is set up to run
 	// the command in the embedded interactive terminal (typed with a
@@ -436,12 +409,6 @@ type UI struct {
 
 	// lastTerminalBell is the last child bell the status bar surfaced.
 	lastTerminalBell time.Time
-
-	// liveBangRuns counts the bang commands and user terminals this UI ran,
-	// and so shows live, whose stored copy has not arrived yet. That copy is
-	// skipped so the command shows once; any other stored one, such as a
-	// command another client ran in the session, is shown.
-	liveBangRuns map[bangRun]int
 
 	header *header
 
@@ -1317,12 +1284,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if cmd := m.autoExpandPillsIfReasonable(); cmd != nil {
 			cmds = append(cmds, cmd)
 		}
-		// If a bang command was issued before the session finished
-		// loading, start it now that the chat list is stable.
-		if m.pendingBangCommand != "" {
-			cmds = append(cmds, m.runShellCommandInternal(m.pendingBangCommand, true))
-			m.pendingBangCommand = ""
-		}
+		cmds = append(cmds, m.startWaitingBang())
 		if hasInProgressTodo(m.session.Todos) {
 			// only start spinner if there is an in-progress todo
 			if m.isAgentBusy() {
@@ -1994,47 +1956,9 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.syncBangModeFromTextarea()
 		cmds = append(cmds, m.updateTextareaWithPrevHeight(msg, prevHeight))
 	case shellStreamMsg:
-		if item := m.chat.MessageItem(msg.PendingID); item != nil {
-			if shellItem, ok := item.(*chat.ShellItem); ok {
-				shellItem.AppendOutput(msg.Chunk)
-				m.chat.ScrollToBottom()
-			}
-		}
-		// Continue draining the stream channel.
-		if msg.streamCh != nil {
-			ch := msg.streamCh
-			pid := msg.PendingID
-			cmds = append(cmds, func() tea.Msg {
-				chunk, ok := <-ch
-				if !ok {
-					return nil
-				}
-				return shellStreamMsg{PendingID: pid, Chunk: chunk, streamCh: ch}
-			})
-		}
+		cmds = append(cmds, m.appendShellOutput(msg))
 	case shellResultMsg:
-		// Clear the bang cancel func — command is done.
-		if m.bangCancel != nil {
-			m.bangCancel()
-			m.bangCancel = nil
-		}
-		// Complete the pending shell item if it exists, otherwise create a new one.
-		completed := false
-		if msg.PendingID != "" {
-			if item := m.chat.MessageItem(msg.PendingID); item != nil {
-				if shellItem, ok := item.(*chat.ShellItem); ok {
-					shellItem.Complete(msg.Output, msg.ExitCode)
-					m.chat.ScrollToBottom()
-					completed = true
-				}
-			}
-		}
-		if !completed {
-			item := chat.NewShellItem(m.com.Styles, msg.Command, msg.Output, msg.ExitCode)
-			m.chat.AppendMessages(item)
-			m.chat.ScrollToBottom()
-		}
-		cmds = append(cmds, m.loadPromptHistory())
+		cmds = append(cmds, m.finishBangRun(msg))
 	case hyperRefreshDoneMsg:
 		if cmd := m.handleSelectModel(msg.action); cmd != nil {
 			cmds = append(cmds, cmd)
@@ -2585,30 +2509,6 @@ func (m *UI) appendSessionMessage(msg message.Message) tea.Cmd {
 		}
 	}
 	return tea.Sequence(cmds...)
-}
-
-// takeLiveBangRun reports whether msg is the stored copy of a bang command
-// this UI ran, and so already shows live, and if so stops waiting for it.
-func (m *UI) takeLiveBangRun(msg message.Message) bool {
-	cmds := msg.ShellCommands()
-	if len(cmds) == 0 {
-		return false
-	}
-	run := bangRun{msg.SessionID, cmds[0].Command}
-	if m.liveBangRuns[run] == 0 {
-		return false
-	}
-	m.liveBangRuns[run]--
-	return true
-}
-
-// countLiveBangRun records that this UI shows command's result in sessionID
-// live, so takeLiveBangRun skips its stored copy.
-func (m *UI) countLiveBangRun(sessionID, command string) {
-	if m.liveBangRuns == nil {
-		m.liveBangRuns = make(map[bangRun]int)
-	}
-	m.liveBangRuns[bangRun{sessionID, command}]++
 }
 
 func (m *UI) handleClickFocus(msg tea.MouseClickMsg) (cmd tea.Cmd) {
@@ -6281,10 +6181,7 @@ func isWhitespace(b byte) bool {
 // would be an HTTP round-trip per keystroke in client/server mode); the
 // value is refreshed off-thread, see workspace_cache.go.
 func (m *UI) isAgentBusy() bool {
-	if m.bangCancel != nil {
-		return true
-	}
-	return m.agentBusyCache.val
+	return m.bang.busy() || m.agentBusyCache.val
 }
 
 // nextMessageNote tells the user a model change made mid-run skips the
@@ -6662,98 +6559,6 @@ func channelErrorCmd(channel string, err error) tea.Cmd {
 	return util.ReportError(fmt.Errorf("%s: %w", channel, err))
 }
 
-// runShellCommand executes a shell command server-side without triggering
-// the LLM. The result is displayed as a tool-style item in the chat.
-func (m *UI) runShellCommand(command string) tea.Cmd {
-	return m.runShellCommandInternal(command, false)
-}
-
-// runShellCommandInternal is the shared implementation for bang-mode shell
-// execution. isFirstMessage indicates the command is the first user message
-// in a newly created session, which triggers title generation.
-func (m *UI) runShellCommandInternal(command string, isFirstMessage bool) tea.Cmd {
-	var cmds []tea.Cmd
-	if !m.hasSession() {
-		newSession, err := m.com.Workspace.CreateSession(context.Background(), "New Session")
-		if err != nil {
-			return util.ReportError(err)
-		}
-		if m.forceCompactMode {
-			m.isCompact = true
-		}
-		if newSession.ID != "" {
-			m.session = &newSession
-			cmds = append(cmds, m.loadSession(newSession.ID))
-		}
-		m.setState(uiChat, m.focus)
-		// Defer shell execution until loadSessionMsg fires so the chat
-		// list is stable before we add items or start streaming.
-		m.pendingBangCommand = command
-		return tea.Batch(cmds...)
-	}
-
-	sessionID := m.session.ID
-	contentWidth := min(m.layout.main.Dx()-2, 120)
-
-	m.countLiveBangRun(sessionID, command)
-
-	// Append a pending shell item immediately so the user sees feedback.
-	pendingItem := chat.NewPendingShellItem(m.com.Styles, command)
-	// Bang mode runs without the agent, so re-enable the animation clock
-	// that a non-busy session reload may have frozen.
-	m.animClock.frozen = false
-	m.chat.AppendMessages(pendingItem)
-	m.chat.ScrollToBottom()
-
-	// Stream output via channel. The progress callback writes chunks
-	// to streamCh; a reader cmd converts them to shellStreamMsg values.
-	streamCh := make(chan string, 64)
-	pendingID := pendingItem.ID()
-
-	onProgress := func(chunk string) {
-		select {
-		case streamCh <- chunk:
-		default:
-			// Drop if UI can't keep up.
-		}
-	}
-
-	// Reader cmd: drains streamCh into shellStreamMsg until closed.
-	cmds = append(cmds, func() tea.Msg {
-		chunk, ok := <-streamCh
-		if !ok {
-			return nil
-		}
-		return shellStreamMsg{PendingID: pendingID, Chunk: chunk, streamCh: streamCh}
-	})
-
-	ctx, cancel := context.WithCancel(context.Background())
-	m.bangCancel = cancel
-	m.turnOutcome = ""
-
-	cmds = append(cmds, func() tea.Msg {
-		resp, err := m.com.Workspace.AgentRunShellCommand(ctx, sessionID, command, contentWidth, onProgress, isFirstMessage)
-		close(streamCh)
-		if err != nil && !errors.Is(err, context.Canceled) {
-			return util.InfoMsg{
-				Type: util.InfoTypeError,
-				Msg:  fmt.Sprintf("shell: %v", err),
-			}
-		}
-		exitCode := resp.ExitCode
-		if errors.Is(err, context.Canceled) {
-			exitCode = 130 // conventional SIGINT exit code
-		}
-		return shellResultMsg{
-			PendingID: pendingID,
-			Command:   command,
-			Output:    resp.Output,
-			ExitCode:  exitCode,
-		}
-	})
-	return tea.Batch(cmds...)
-}
-
 const cancelTimerDuration = 2 * time.Second
 
 // cancelTimerCmd creates a command that expires the cancel timer.
@@ -6781,12 +6586,7 @@ func (m *UI) cancelAgent() tea.Cmd {
 		// Second escape press — actually cancel.
 		m.isCanceling = false
 
-		// Cancel a running bang command if one is in progress.
-		if m.bangCancel != nil {
-			m.bangCancel()
-			m.bangCancel = nil
-		}
-
+		m.bang.cancelAll()
 		m.com.Workspace.AgentCancel(m.session.ID)
 		// Stop the spinning todo indicator and drop the memoized busy
 		// state the cancel just changed; the pill re-renders now from
@@ -7621,35 +7421,6 @@ func (m *UI) closeTerminalPanel(result dialog.TerminalResult) tea.Cmd {
 		cmds = append(cmds, m.textarea.Focus())
 	}
 	return tea.Batch(cmds...)
-}
-
-// persistTerminalResult stores a user-run interactive session the same way
-// bang-mode shell commands are stored: as a shell command message the
-// agent sees, plus a transcript item.
-func (m *UI) persistTerminalResult(command string, result dialog.TerminalResult) tea.Cmd {
-	var sessionID string
-	if m.hasSession() {
-		sessionID = m.session.ID
-		m.countLiveBangRun(sessionID, command)
-	}
-	return func() tea.Msg {
-		if sessionID != "" {
-			if err := m.com.Workspace.PersistShellCommand(
-				context.Background(),
-				sessionID,
-				command,
-				result.Output,
-				result.ExitCode,
-			); err != nil {
-				return util.InfoMsg{Type: util.InfoTypeError, Msg: fmt.Sprintf("shell: %v", err)}
-			}
-		}
-		return shellResultMsg{
-			Command:  command,
-			Output:   result.Output,
-			ExitCode: result.ExitCode,
-		}
-	}
 }
 
 // editorContentWidth returns the content width available to the

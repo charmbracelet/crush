@@ -1,13 +1,16 @@
 package shell
 
 import (
+	"bytes"
 	"encoding/base64"
 	"fmt"
 	"image/color"
+	"io"
 	"log/slog"
 	"strconv"
 	"strings"
 
+	"charm.land/cvt"
 	"github.com/charmbracelet/crush/internal/clipboard"
 	"github.com/charmbracelet/x/ansi"
 )
@@ -23,14 +26,35 @@ const (
 
 // registerOscHandlers teaches the emulator the OSC sequences that reach
 // outside the terminal: the color palette (4/104) and the system clipboard
-// (52). cvt leaves these unhandled, which would make programs that probe the
-// palette guess wrong, and copy operations inside the embedded terminal
-// disappear silently.
+// (52). They run instead of cvt's own, which would make copy operations inside
+// the embedded terminal disappear silently.
 func registerOscHandlers(session *InteractiveSession) {
 	emu := session.Emulator()
 	emu.RegisterOscHandler(oscSetColorPalette, session.handlePalette)
 	emu.RegisterOscHandler(oscResetPalette, session.handlePaletteReset)
 	emu.RegisterOscHandler(oscClipboard, session.handleClipboard)
+}
+
+// refuseImages keeps the emulator from telling programs that they can show
+// images, which it stores for a host that draws them. Crush only draws cells,
+// so the images would be missing. A program that knows draws them with
+// characters instead.
+func refuseImages(emu *cvt.SafeEmulator) {
+	// The kitty graphics protocol, whose queries stay unanswered.
+	emu.RegisterApcHandler(func(data []byte) bool { return bytes.HasPrefix(data, []byte("G")) })
+	// Sixel images, the query for their limits, and the device attributes:
+	// those of cvt but for sixel (4).
+	emu.RegisterDcsHandler('q', func(ansi.Params, []byte) bool { return true })
+	emu.RegisterCsiHandler(ansi.Command('?', 0, 'S'), func(ansi.Params) bool { return true })
+	emu.RegisterCsiHandler('c', func(params ansi.Params) bool {
+		if n, _, _ := params.Param(0, 0); n != 0 {
+			return false
+		}
+		// Through the pipe of cvt's other replies, as programs take this one
+		// for the last.
+		_, _ = io.WriteString(emu.InputPipe(), ansi.PrimaryDeviceAttributes(62, 1, 22, 28))
+		return true
+	})
 }
 
 // handlePalette implements OSC 4: "4;N;spec;N2;spec2..." sets palette

@@ -467,6 +467,7 @@ func NewInteractiveSession(opts InteractiveSessionOptions) (*InteractiveSession,
 		Bell:             session.ringBell,
 	})
 	registerOscHandlers(session)
+	refuseImages(emulator)
 
 	shellPath, args := interactiveShellCommand(opts.Command)
 	// The child runs for as long as the session does: the context exists so
@@ -578,6 +579,11 @@ func (s *InteractiveSession) tryEnqueue(fn func()) {
 func (s *InteractiveSession) readLoop() {
 	defer close(s.readDone)
 
+	// The emulator holds back a frame that the child does not end for this
+	// long, and then shows it with no output to tell.
+	late := time.AfterFunc(cvt.SyncTimeout, s.signalDirty)
+	defer late.Stop()
+
 	buf := make([]byte, interactiveReadBufferSize)
 	for {
 		n, err := s.pty.Read(buf)
@@ -586,6 +592,7 @@ func (s *InteractiveSession) readLoop() {
 			_, _ = s.emu.Write(buf[:n])
 			s.emuMu.Unlock()
 			s.signalDirty()
+			late.Reset(cvt.SyncTimeout)
 		}
 		if err != nil {
 			return
@@ -626,6 +633,13 @@ func (s *InteractiveSession) waitLoop() {
 	// refuses input instead of dropping it. The emulator stays readable for
 	// the transcript.
 	_ = s.Close()
+
+	// A child that died while drawing a frame did not end it, and the
+	// emulator would hold back what it printed last. This comes after Close,
+	// which frees an emulator that is stuck with replies nobody reads.
+	s.emuMu.Lock()
+	_, _ = s.emu.Write([]byte(ansi.ResetModeSynchronizedOutput))
+	s.emuMu.Unlock()
 
 	close(s.done)
 	s.signalDirty()

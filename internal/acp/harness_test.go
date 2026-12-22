@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -803,6 +804,15 @@ func followSignIn(t *testing.T, link string) {
 			resp.Body.Close()
 		}
 	}()
+}
+
+// freePort returns a port of localhost that nothing listens on.
+func freePort(t *testing.T) int {
+	t.Helper()
+	l, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "localhost:0")
+	require.NoError(t, err)
+	defer l.Close()
+	return l.Addr().(*net.TCPAddr).Port
 }
 
 // addMCP adds an MCP server to the project's config.

@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"image"
 	"image/png"
 	"io"
@@ -1543,8 +1544,11 @@ func TestMCPSignIn(t *testing.T) {
 	cwd := t.TempDir()
 	script(t, cwd, func(request) reply { return say("Hi") })
 	mcpURL := oauthMCP(t)
-	name := "signin-" + strings.ReplaceAll(t.Name(), "/", "-")
-	addMCP(t, cwd, name, map[string]any{"type": "http", "url": mcpURL, "oauth": true})
+	// Its own port: the ones Crush picks from are shared by every Crush on
+	// the machine. The name has it too, as sign-ins are kept by name.
+	port := freePort(t)
+	name := fmt.Sprintf("signin-%d", port)
+	addMCP(t, cwd, name, map[string]any{"type": "http", "url": mcpURL, "oauth": true, "oauth_callback_port": port})
 	h := connect(t, cwd, "")
 	h.client.setAnswer(func(_ context.Context, p acp.CreateElicitationRequest) acp.CreateElicitationResponse {
 		if p.Url == nil {

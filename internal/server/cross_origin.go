@@ -8,9 +8,8 @@ import (
 )
 
 // crossOriginHandler rejects requests that a web page could have made the
-// user's browser send. The API has no authentication, so over TCP any
-// page the user visits could otherwise read workspace environments and run
-// shell commands. Browsers cannot reach a Unix socket or a named pipe, so
+// user's browser send, so that over TCP no page the user visits can reach
+// the API, whatever [Server.RequireToken] asks for. Browsers cannot reach a Unix socket or a named pipe, so
 // requests over those pass through untouched, whatever Host they carry.
 //
 // The Host check defeats DNS rebinding: a page on a domain the attacker

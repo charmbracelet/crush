@@ -109,7 +109,7 @@ func CheckLoopback(ctx context.Context, u *url.URL) error {
 		}
 	}
 	if len(addrs) == 0 || slices.ContainsFunc(addrs, func(a netip.Addr) bool { return !a.IsLoopback() }) {
-		return fmt.Errorf("refusing to listen on %s beyond loopback: the server API is unauthenticated and lets anyone who connects run commands as you; pass --allow-remote to do it anyway", u.Host)
+		return fmt.Errorf("refusing to listen on %s beyond loopback: traffic, including the token that lets a client run commands as you, is not encrypted; pass --allow-remote to do it anyway", u.Host)
 	}
 	return nil
 }
@@ -119,6 +119,10 @@ type Server struct {
 	// Addr can be a TCP address, a Unix socket path, or a Windows named pipe.
 	Addr    string
 	network string
+
+	// token and tokenFile are set by [Server.RequireToken].
+	token     string
+	tokenFile string
 
 	h  *http.Server
 	ln net.Listener
@@ -244,7 +248,7 @@ func (s *Server) installHandler() {
 	s.h = &http.Server{
 		Protocols: &p,
 		Handler: bodyLimitHandler(mux,
-			s.recoverHandler(s.loggingHandler(s.crossOriginHandler(mux)))),
+			s.recoverHandler(s.loggingHandler(s.crossOriginHandler(s.authHandler(mux))))),
 		BaseContext:       func(net.Listener) context.Context { return baseCtx },
 		ReadHeaderTimeout: readHeaderTimeout,
 	}
@@ -281,6 +285,10 @@ func (s *Server) ListenAndServe() error {
 	if removedStale && s.logger != nil {
 		s.logger.Warn("Removed stale socket before binding", "address", s.Addr)
 	}
+	if err := s.publishToken(); err != nil {
+		ln.Close()
+		return err
+	}
 	// Start the idle clock now that clients can reach us: a server that
 	// never gets a workspace must not outlive the client that spawned it.
 	// A server started explicitly with `crush server` has idle shutdown
@@ -310,6 +318,7 @@ func (s *Server) Close() error {
 func (s *Server) Shutdown(ctx context.Context) error {
 	defer func() { s.closeListener() }()
 	err := s.backend.ShutdownWorkspaces(ctx)
+	s.unpublishToken()
 	// With the workspaces gone no request has work left to do, and one
 	// blocked on its context, such as a running shell command, would
 	// otherwise hold the shutdown until ctx expires and then be

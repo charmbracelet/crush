@@ -8,8 +8,9 @@ import (
 
 // apiInfo is the top-level metadata for the Crush API documentation.
 var apiInfo = apigen.Info{
-	Title:   "Crush API",
-	Version: "1.0",
+	Title:       "Crush API",
+	Version:     "1.0",
+	Description: "Over TCP, every request except to /health and /docs/ must carry the server's token as \"Authorization: Bearer <token>\".",
 }
 
 // apiBase is the base path shared by all v1 endpoints.

@@ -176,7 +176,7 @@
     {
       "id": "glm-5.4",
       "name": "GLM-5.4",
-      "pricing": { "input": 1.7, "output": 5, "cache_hit": 0.16 },
+      "pricing": { "input": 1.7, "output": 5, "cache_hit": 0.28 },
       "context_window": 1048576,
       "default_max_tokens": 128000,
       "reasoning": {
@@ -193,7 +193,7 @@
     {
       "id": "glm-5.4-economy",
       "name": "GLM-5.4 (Economy)",
-      "pricing": { "input": 1.1, "output": 3.6, "cache_hit": 0.26 },
+      "pricing": { "input": 1.1, "output": 3.6, "cache_hit": 0.24 },
       "context_window": 1000000,
       "default_max_tokens": 128000,
       "reasoning": {

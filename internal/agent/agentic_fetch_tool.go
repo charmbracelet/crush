@@ -178,7 +178,7 @@ func (c *coordinator) agenticFetchTool(_ context.Context, client *http.Client, a
 			agent := c.fetchSubAgent(validationResult.SessionID, systemPrompt, fetchTools)
 
 			started = true // The run owns the directory from here.
-			return c.runSubAgentMaybeBackground(ctx, tools.AgenticFetchToolName, accessRead, subAgentParams{
+			return c.runSubAgentMaybeBackground(ctx, tools.AgenticFetchToolName, subAgentParams{
 				Agent:          agent,
 				SessionID:      validationResult.SessionID,
 				AgentMessageID: validationResult.AgentMessageID,
@@ -186,6 +186,8 @@ func (c *coordinator) agenticFetchTool(_ context.Context, client *http.Client, a
 				Prompt:         fullPrompt,
 				SessionTitle:   "Fetch Analysis",
 				Cleanup:        cleanup,
+				Access:         accessRead,
+				Tool:           tools.AgenticFetchToolName,
 			})
 		},
 	), nil

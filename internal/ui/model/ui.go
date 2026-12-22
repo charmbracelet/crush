@@ -2296,6 +2296,9 @@ func replayDispatchReports(items []chat.MessageItem, msgs []*message.Message, bu
 		state, ok := latest[dispatch.DispatchLabel()]
 		callID := dispatch.ToolCall().ID
 		if ok && state.CallID == callID && state.Open && busy(dispatch.MessageID(), callID) {
+			// An inline continuation is built already reported; one that was
+			// reopened and is still live must spin again.
+			dispatch.MarkDispatchRunning()
 			return
 		}
 		dispatch.MarkDispatchReported()

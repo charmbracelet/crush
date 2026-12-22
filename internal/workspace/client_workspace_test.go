@@ -8,6 +8,8 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -445,6 +447,62 @@ func TestClientWorkspaceListMCPPrompts(t *testing.T) {
 			},
 		},
 	}, got)
+}
+
+// TestClientWorkspaceListCustomCommands checks the custom commands come from
+// the server, and are read from this machine only for a server that predates
+// listing them.
+func TestClientWorkspaceListCustomCommands(t *testing.T) {
+	t.Parallel()
+
+	dataDir := t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(dataDir, "commands"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dataDir, "commands", "local.md"), []byte("Local."), 0o644))
+
+	list := func(t *testing.T, handler http.HandlerFunc) ([]commands.CustomCommand, error) {
+		t.Helper()
+		srv := clienttest.NewServer(handler)
+		t.Cleanup(srv.Close)
+		u, err := url.Parse(srv.URL)
+		require.NoError(t, err)
+		c, err := client.NewClient(t.TempDir(), "tcp", u.Host)
+		require.NoError(t, err)
+		workspace := NewClientWorkspace(c, proto.Workspace{
+			ID:     "ws-1",
+			Config: &config.Config{Options: &config.Options{DataDirectory: dataDir}},
+		})
+		return workspace.ListCustomCommands(t.Context())
+	}
+
+	got, err := list(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/workspaces/ws-1/commands" {
+			http.NotFound(w, r)
+			return
+		}
+		_ = json.NewEncoder(w).Encode([]proto.CustomCommand{{
+			ID:        "project:fix",
+			Content:   "Fix $ISSUE.",
+			Arguments: []proto.MCPPromptArgument{{ID: "ISSUE", Title: "ISSUE", Required: true}},
+		}})
+	})
+	require.NoError(t, err)
+	require.Equal(t, []commands.CustomCommand{{
+		ID:        "project:fix",
+		Name:      "project:fix",
+		Content:   "Fix $ISSUE.",
+		Arguments: []commands.Argument{{ID: "ISSUE", Title: "ISSUE", Required: true}},
+	}}, got)
+
+	got, err = list(t, http.NotFound)
+	require.NoError(t, err)
+	require.Equal(t, []commands.CustomCommand{{ID: "project:local", Name: "project:local", Content: "Local."}}, got)
+
+	_, err = list(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusNotFound)
+		_ = json.NewEncoder(w).Encode(proto.Error{Message: "workspace not found"})
+	})
+	require.ErrorContains(t, err, "workspace not found")
 }
 
 // A '!' command that starts a session must tell the server so, or the

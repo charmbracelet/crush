@@ -833,7 +833,7 @@ func mcpConfig(srv acp.McpServer) (string, config.MCPConfig, bool) {
 // custom commands, user-invocable skills, then MCP prompts. A name an
 // earlier command took hides the later ones.
 func (a *agent) commandList(s *session) []command {
-	custom, err := commands.LoadCustomCommands(s.w.p.Config())
+	custom, err := s.w.p.CustomCommands(a.ctx)
 	if err != nil {
 		slog.Warn("Failed to load custom commands", "error", err)
 	}

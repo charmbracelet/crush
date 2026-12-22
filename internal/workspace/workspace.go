@@ -306,6 +306,8 @@ type Workspace interface {
 	ProjectNeedsInitialization() (bool, error)
 	MarkProjectInitialized() error
 	InitializePrompt() (string, error)
+	// ListCustomCommands lists the user's and the project's custom commands.
+	ListCustomCommands(ctx context.Context) ([]commands.CustomCommand, error)
 	ListSkills(ctx context.Context) ([]skills.CatalogEntry, error)
 	ReadSkill(ctx context.Context, skillID string) ([]byte, skills.SkillReadResult, error)
 

@@ -550,6 +550,10 @@ func (w *AppWorkspace) InitializePrompt() (string, error) {
 	return agent.InitializePrompt(w.store)
 }
 
+func (w *AppWorkspace) ListCustomCommands(context.Context) ([]commands.CustomCommand, error) {
+	return commands.LoadCustomCommands(w.store.Config())
+}
+
 func (w *AppWorkspace) ListSkills(_ context.Context) ([]skills.CatalogEntry, error) {
 	mgr := w.app.Skills
 	return skills.Catalog(mgr.ActiveSkills(), mgr.ResolvedPaths(), mgr.WorkingDir()), nil

@@ -1072,6 +1072,26 @@ func (w *ClientWorkspace) InitializePrompt() (string, error) {
 	return w.client.GetInitializePrompt(context.Background(), w.workspaceID())
 }
 
+func (w *ClientWorkspace) ListCustomCommands(ctx context.Context) ([]commands.CustomCommand, error) {
+	listed, err := w.client.ListCustomCommands(ctx, w.workspaceID())
+	if errors.Is(err, client.ErrUnsupported) {
+		// Clients of an older server read the files themselves, which finds
+		// the right ones as long as it runs on this machine.
+		return commands.LoadCustomCommands(w.Config())
+	}
+	if err != nil {
+		return nil, err
+	}
+	result := make([]commands.CustomCommand, len(listed))
+	for i, command := range listed {
+		result[i] = commands.CustomCommand{ID: command.ID, Name: command.ID, Content: command.Content}
+		for _, argument := range command.Arguments {
+			result[i].Arguments = append(result[i].Arguments, commands.Argument(argument))
+		}
+	}
+	return result, nil
+}
+
 func (w *ClientWorkspace) ListSkills(ctx context.Context) ([]skills.CatalogEntry, error) {
 	entries, err := w.client.ListSkills(ctx, w.workspaceID())
 	if err != nil {

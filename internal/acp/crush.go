@@ -9,6 +9,7 @@ import (
 
 	"github.com/charmbracelet/crush/internal/agent/tools"
 	"github.com/charmbracelet/crush/internal/backend"
+	"github.com/charmbracelet/crush/internal/commands"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/permission"
@@ -99,6 +100,8 @@ type project interface {
 	MCPAuthURL(ctx context.Context, name string) string
 	MCPPrompt(ctx context.Context, clientID, promptID string, args map[string]string) (string, error)
 	Skills(ctx context.Context) ([]skills.CatalogEntry, error)
+	// CustomCommands lists the user's and the project's custom commands.
+	CustomCommands(ctx context.Context) ([]commands.CustomCommand, error)
 
 	// PermissionPending reports whether the permission request is still
 	// waiting for an answer.
@@ -320,6 +323,10 @@ func (p *localProject) Skills(context.Context) ([]skills.CatalogEntry, error) {
 		return nil, nil
 	}
 	return skills.Catalog(mgr.ActiveSkills(), mgr.ResolvedPaths(), mgr.WorkingDir()), nil
+}
+
+func (p *localProject) CustomCommands(context.Context) ([]commands.CustomCommand, error) {
+	return commands.LoadCustomCommands(p.Config())
 }
 
 func (p *localProject) PermissionPending(id string) bool {

@@ -771,6 +771,19 @@ func (c *controllerV1) endpoints() []apigen.Endpoint {
 			Fails(400, 404, 500).
 			Handle(c.handlePostWorkspaceSkillRead),
 
+		apigen.Get("/v1/workspaces/{id}/commands").
+			Summary("List custom commands").
+			Description("Returns the custom commands kept as Markdown files in the user's and "+
+				"the project's commands folders, each with an id such as user:review or "+
+				"project:git:fix, its content, and its arguments (id, title, required). To run "+
+				"one, put the value of each argument in place of $ID in the content, and send "+
+				"the result as a prompt.").
+			Tags("commands").
+			PathParam("id", "Workspace ID").
+			Responds([]proto.CustomCommand{}).
+			Fails(404, 500).
+			Handle(c.handleGetWorkspaceCommands),
+
 		apigen.Post("/v1/workspaces/{id}/mcp/refresh-tools").
 			Summary("Refresh MCP tools").
 			Tags("mcp").

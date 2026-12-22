@@ -181,7 +181,8 @@ func TestWriteThroughSymlinkOutsideWorkingDir(t *testing.T) {
 			// The grant is keyed to the physical target outside the
 			// working directory, not to the working directory itself.
 			require.NotEqual(t, workingDir, reqs[0].Path)
-			require.Equal(t, target, reqs[0].Path)
+			require.Equal(t, outside, reqs[0].Path)
+			require.Equal(t, target, reqs[0].GrantKey)
 			// The dialog shows where the write lands, not the link.
 			require.Equal(t, target, reqs[0].Params.(WritePermissionsParams).FilePath)
 			require.Contains(t, reqs[0].Description, target)
@@ -663,10 +664,12 @@ func TestEditAndMultiEditCreateThroughDanglingSymlinkOutsideWorkingDir(t *testin
 
 	reqs := perms.Requests()
 	require.Len(t, reqs, 2)
-	require.Equal(t, target, reqs[0].Path)
+	require.Equal(t, outside, reqs[0].Path)
+	require.Equal(t, target, reqs[0].GrantKey)
 	require.Equal(t, target, reqs[0].Params.(EditPermissionsParams).FilePath)
 	require.Equal(t, "Create file "+target, reqs[0].Description)
-	require.Equal(t, target, reqs[1].Path)
+	require.Equal(t, outside, reqs[1].Path)
+	require.Equal(t, target, reqs[1].GrantKey)
 	require.Equal(t, target, reqs[1].Params.(EditPermissionsParams).FilePath)
 	require.Contains(t, reqs[1].Description, target)
 	_, err = os.Stat(target)

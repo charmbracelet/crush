@@ -208,6 +208,10 @@ func (c *Client) SubscribeEventStream(ctx context.Context, id, lastEventID strin
 				return
 			}
 			line = bytes.TrimSpace(line)
+			// A comment line is the server's heartbeat.
+			if bytes.HasPrefix(line, []byte(":")) {
+				continue
+			}
 			if len(line) == 0 {
 				eventID = ""
 				continue

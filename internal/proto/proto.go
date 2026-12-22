@@ -527,11 +527,10 @@ type ToolProgress struct {
 
 // LSPEvent represents an event in the LSP system.
 type LSPEvent struct {
-	Type            LSPEventType    `json:"type"`
-	Name            string          `json:"name"`
-	State           lsp.ServerState `json:"state"`
-	Error           error           `json:"error,omitempty"`
-	DiagnosticCount int             `json:"diagnostic_count,omitempty"`
+	Type  LSPEventType    `json:"type"`
+	Name  string          `json:"name"`
+	State lsp.ServerState `json:"state"`
+	Error error           `json:"error,omitempty"`
 }
 
 // MarshalJSON implements the [json.Marshaler] interface.
@@ -570,13 +569,13 @@ func (e *LSPEvent) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// LSPClientInfo holds information about an LSP client's state.
+// LSPClientInfo holds information about an LSP client's state. Diagnostic
+// counts are fetched separately, by severity; see LSPDiagnosticCounts.
 type LSPClientInfo struct {
-	Name            string          `json:"name"`
-	State           lsp.ServerState `json:"state"`
-	Error           error           `json:"error,omitempty"`
-	DiagnosticCount int             `json:"diagnostic_count,omitempty"`
-	ConnectedAt     time.Time       `json:"connected_at"`
+	Name        string          `json:"name"`
+	State       lsp.ServerState `json:"state"`
+	Error       error           `json:"error,omitempty"`
+	ConnectedAt time.Time       `json:"connected_at"`
 }
 
 // LSPDiagnosticCounts holds the number of diagnostics an LSP client

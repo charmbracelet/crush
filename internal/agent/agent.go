@@ -219,9 +219,11 @@ type Model struct {
 }
 
 type sessionAgent struct {
-	models       func() ModelSet
-	systemPrompt *csync.Value[string]
-	tools        *csync.Slice[fantasy.AgentTool]
+	models func() ModelSet
+	// sessionModels is models with what a session has pinned.
+	sessionModels func(sessionID string) ModelSet
+	systemPrompt  *csync.Value[string]
+	tools         *csync.Slice[fantasy.AgentTool]
 
 	isSubAgent bool
 	sessions   session.Service
@@ -315,7 +317,10 @@ type sessionAgent struct {
 type SessionAgentOptions struct {
 	// Models hands out the agent's current models on every call, so a
 	// credential refresh reaches requests already in flight.
-	Models               func() ModelSet
+	Models func() ModelSet
+	// SessionModels is Models with what a session has pinned. Nil means
+	// sessions pin nothing.
+	SessionModels        func(sessionID string) ModelSet
 	SystemPrompt         string
 	IsSubAgent           bool
 	DisableAutoSummarize bool
@@ -356,6 +361,7 @@ func NewSessionAgent(
 ) SessionAgent {
 	return &sessionAgent{
 		models:                 opts.Models,
+		sessionModels:          opts.SessionModels,
 		systemPrompt:           csync.NewValue(opts.SystemPrompt),
 		isSubAgent:             opts.IsSubAgent,
 		sessions:               opts.Sessions,
@@ -385,6 +391,14 @@ func NewSessionAgent(
 		cancelMark:             csync.NewMap[string, uint64](),
 		clientCancelMarks:      csync.NewMap[string, map[string]uint64](),
 	}
+}
+
+// modelsFor returns the models a session uses.
+func (a *sessionAgent) modelsFor(sessionID string) ModelSet {
+	if a.sessionModels == nil {
+		return a.models()
+	}
+	return a.sessionModels(sessionID)
 }
 
 // AcceptedRun owns exactly one accept reservation taken by
@@ -1799,7 +1813,7 @@ func (a *sessionAgent) generateTitle(ctx context.Context, sessionID string, user
 		}
 	}()
 
-	models := a.models()
+	models := a.modelsFor(sessionID)
 	smallModel, largeModel := models.Small, models.Large
 	// The prefix of whichever model is being tried.
 	var systemPromptPrefix string

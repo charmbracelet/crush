@@ -49,6 +49,10 @@ func (c *initFakeCoordinator) SetSessionModel(context.Context, string, config.Se
 	return nil
 }
 
+func (c *initFakeCoordinator) SetSessionSmallModel(context.Context, string, config.SelectedModel) error {
+	return nil
+}
+
 func (c *initFakeCoordinator) SessionModel(context.Context, string) (agent.Model, error) {
 	return agent.Model{}, nil
 }

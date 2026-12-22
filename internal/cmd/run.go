@@ -233,10 +233,10 @@ func runNonInteractive(
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	var largeOverride *config.SelectedModel
+	var largeOverride, smallOverride *config.SelectedModel
 	if largeModel != "" || smallModel != "" {
 		var err error
-		if largeOverride, err = overrideModels(ctx, c, ws, largeModel, smallModel); err != nil {
+		if largeOverride, smallOverride, err = overrideModels(ctx, c, ws, largeModel, smallModel); err != nil {
 			return fmt.Errorf("failed to override models: %w", err)
 		}
 	}
@@ -291,6 +291,14 @@ func runNonInteractive(
 	if largeOverride != nil {
 		if err := c.SetSessionModel(ctx, ws.ID, sess.ID, *largeOverride); err != nil {
 			return fmt.Errorf("failed to set session model: %w", err)
+		}
+	}
+	if smallOverride != nil {
+		err := c.SetSessionSmallModel(ctx, ws.ID, sess.ID, *smallOverride)
+		// A server that predates the endpoint keeps the default. That only
+		// matters to someone who asked for a small model by name.
+		if err != nil && (smallModel != "" || !errors.Is(err, client.ErrNotFound)) {
+			return fmt.Errorf("failed to set small model: %w", err)
 		}
 	}
 	if reasoningEffort != "" {
@@ -617,30 +625,27 @@ func waitForAgent(ctx context.Context, c *client.Client, wsID string) error {
 	}
 }
 
-// overrideModels resolves model strings. It returns the large model for the
-// caller to pin on its own session, since the workspace's default is shared
-// with other clients and saved to the project's config. The small model has
-// no per-session setting, so an explicit one still changes that default.
+// overrideModels resolves model strings for the caller to pin on its own
+// session, since the workspace's defaults are shared with other clients and
+// saved to the project's config. A large model given alone brings its
+// provider's small one, so the prompt does not go to the default provider.
 func overrideModels(
 	ctx context.Context,
 	c *client.Client,
 	ws *proto.Workspace,
 	largeModel, smallModel string,
-) (*config.SelectedModel, error) {
+) (large, small *config.SelectedModel, err error) {
 	cfg, err := c.GetConfig(ctx, ws.ID)
 	if err != nil {
-		return nil, fmt.Errorf("failed to get config: %w", err)
+		return nil, nil, fmt.Errorf("failed to get config: %w", err)
 	}
 
-	providers := cfg.Providers.Copy()
+	largeMatches, smallMatches := findModelMatches(cfg.Providers.Copy(), largeModel, smallModel)
 
-	largeMatches, smallMatches := findModelMatches(providers, largeModel, smallModel)
-
-	var large *config.SelectedModel
 	if largeModel != "" {
 		found, err := validateModelMatches(largeMatches, largeModel, "large")
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		slog.Info("Overriding large model", "provider", found.provider, "model", found.modelID)
 		large = &config.SelectedModel{Provider: found.provider, Model: found.modelID}
@@ -649,20 +654,19 @@ func overrideModels(
 	if smallModel != "" {
 		found, err := validateModelMatches(smallMatches, smallModel, "small")
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		slog.Info("Overriding small model", "provider", found.provider, "model", found.modelID)
-		if err := c.UpdatePreferredModel(ctx, ws.ID, config.ScopeWorkspace, config.SelectedModelTypeSmall, config.SelectedModel{
-			Provider: found.provider,
-			Model:    found.modelID,
-		}); err != nil {
-			return nil, fmt.Errorf("failed to set small model: %w", err)
-		}
-		if err := c.UpdateAgent(ctx, ws.ID); err != nil {
-			return nil, err
-		}
+		return large, &config.SelectedModel{Provider: found.provider, Model: found.modelID}, nil
 	}
-	return large, nil
+	small, err = c.GetDefaultSmallModel(ctx, ws.ID, large.Provider)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to get the small model: %w", err)
+	}
+	if small.Provider != large.Provider {
+		small = large // The provider has no small model of its own.
+	}
+	return large, small, nil
 }
 
 // overrideReasoningEffort validates the requested reasoning effort against

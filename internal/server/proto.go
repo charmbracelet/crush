@@ -852,6 +852,23 @@ func (c *controllerV1) handlePostWorkspaceSessionModel(w http.ResponseWriter, r 
 	w.WriteHeader(http.StatusOK)
 }
 
+// handlePostWorkspaceSessionSmallModel pins a session's small model.
+func (c *controllerV1) handlePostWorkspaceSessionSmallModel(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	sessionID := r.PathValue("sid")
+
+	req, ok := decodeJSON[proto.AgentSetSessionModelRequest](c, w, r)
+	if !ok {
+		return
+	}
+
+	if err := c.backend.SetSessionSmallModel(r.Context(), id, sessionID, req.Model); err != nil {
+		c.handleError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+}
+
 // handleGetWorkspaceAgentSession returns a specific agent session.
 func (c *controllerV1) handleGetWorkspaceAgentSession(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")

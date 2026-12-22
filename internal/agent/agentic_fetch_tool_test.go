@@ -132,7 +132,7 @@ func TestFetchSubAgentCarriesMCPManager(t *testing.T) {
 	env := testEnv(t)
 	coord := newTestCoordinator(t, env, "test-provider", config.ProviderConfig{})
 
-	agent, ok := coord.fetchSubAgent("prompt", nil).(*sessionAgent)
+	agent, ok := coord.fetchSubAgent("session", "prompt", nil).(*sessionAgent)
 	require.True(t, ok)
 	require.Same(t, coord.mcp, agent.mcp)
 }

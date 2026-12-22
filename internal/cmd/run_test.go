@@ -51,6 +51,9 @@ func newRunServer(t *testing.T, holdSend bool, stream func(http.ResponseWriter, 
 			"p": {ID: "p", Models: []catwalk.Model{{ID: "big"}}},
 		})})
 	})
+	mux.HandleFunc("GET /v1/workspaces/w/agent/default-small-model", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(config.SelectedModel{Provider: r.URL.Query().Get("provider_id"), Model: "tiny"})
+	})
 	mux.HandleFunc("POST /v1/workspaces/w/agent/update", func(http.ResponseWriter, *http.Request) {})
 	mux.HandleFunc("POST /v1/workspaces/w/sessions", func(w http.ResponseWriter, _ *http.Request) {
 		_ = json.NewEncoder(w).Encode(proto.Session{ID: "s"})
@@ -160,7 +163,7 @@ func TestRunNonInteractive_ModelStaysInTheSession(t *testing.T) {
 
 	c, srv := newRunServer(t, false, runComplete(proto.RunComplete{Text: "answer"}))
 	require.NoError(t, runModelAgainst(t.Context(), c, "p/big"))
-	require.Equal(t, []string{"agent/sessions/s/model", "sessions/s/auto-approve", "current-session"}, srv.requests())
+	require.Equal(t, []string{"agent/sessions/s/model", "agent/sessions/s/small-model", "sessions/s/auto-approve", "current-session"}, srv.requests())
 }
 
 // TestRunNonInteractive_InterruptCancelsServerRun guards Ctrl+C on `crush

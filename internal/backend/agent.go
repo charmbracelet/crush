@@ -293,6 +293,23 @@ func (b *Backend) SetSessionModel(ctx context.Context, workspaceID, sessionID st
 	return nil
 }
 
+// SetSessionSmallModel pins the model a session uses for titles and web pages.
+func (b *Backend) SetSessionSmallModel(ctx context.Context, workspaceID, sessionID string, model config.SelectedModel) error {
+	ws, err := b.GetWorkspace(workspaceID)
+	if err != nil {
+		return err
+	}
+
+	coord := ws.Coordinator()
+	if coord == nil {
+		return errors.New("agent configuration is missing")
+	}
+	if err := ws.requireSession(ctx, sessionID); err != nil {
+		return err
+	}
+	return coord.SetSessionSmallModel(ctx, sessionID, model)
+}
+
 // SetMainAgent switches the workspace's active agent (coder or plan). It
 // is rejected while the agent is running so a switch can never strand a
 // run's queued prompts on the previous agent — the same protection the

@@ -2472,7 +2472,7 @@ func (a *sessionAgent) preparePrompt(msgs []message.Message, supportsImages, sup
 			continue
 		}
 		// Assistant message without content or tool calls (cancelled before it returned anything).
-		if m.Role == message.Assistant && len(m.ToolCalls()) == 0 && m.Content().Text == "" && m.ReasoningContent().String() == "" {
+		if m.Role == message.Assistant && len(m.ToolCalls()) == 0 && m.Content().Text == "" {
 			continue
 		}
 		// Tool results are emitted right after their assistant message.

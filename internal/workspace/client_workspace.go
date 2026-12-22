@@ -668,8 +668,8 @@ func (w *ClientWorkspace) PermissionSetMode(mode permission.PermissionMode) {
 	err := w.client.SetPermissionMode(context.Background(), w.workspaceID(), want)
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.unsentMode = ""
 	if err == nil {
+		w.unsentMode = ""
 		return // The server's event updates the cached mode.
 	}
 	slog.Error("Failed to set permission mode", "mode", want, "error", err)

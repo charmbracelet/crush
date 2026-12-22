@@ -109,10 +109,8 @@ func readFile(ctx context.Context, path string) ([]byte, error) {
 }
 
 // readHost reads path through the session's host. It reports false when the
-// file is to be read from disk: no host reads files, or this one refused,
-// as editors do for files outside the project they have open. A host that
-// read the file before may hold unsaved changes to it, which the disk must
-// not stand in for, so its error is returned.
+// file is to be read from disk: no host reads files, or this one refused
+// (see [diskInstead]).
 func readHost(ctx context.Context, path string) (content string, ok bool, err error) {
 	h := hostFor(ctx, HostRead)
 	if h == nil {
@@ -123,18 +121,30 @@ func readHost(ctx context.Context, path string) (content string, ok bool, err er
 		noteRead(h, path)
 		return content, true, nil
 	}
-	if ctx.Err() != nil || slices.Contains(readThrough(h), path) {
+	if !diskInstead(ctx, h, path) {
 		return "", false, err
 	}
 	slog.Debug("Host did not read a file, reading it from disk", "path", path, "error", err)
 	return "", false, nil
 }
 
+// diskInstead reports whether the disk may stand in for h after it failed
+// to read or write path, as editors refuse files outside the project they
+// have open. A host that read the file before may hold unsaved changes to
+// it, which the disk would miss and a write to it clash with.
+func diskInstead(ctx context.Context, h Host, path string) bool {
+	return ctx.Err() == nil && !slices.Contains(readThrough(h), path)
+}
+
 // writeFile writes path through the session's host when it writes files,
-// so it shows the change, and to disk otherwise.
+// so it shows the change, and to disk when none does or it refused.
 func writeFile(ctx context.Context, path string, data []byte) error {
 	if h := hostFor(ctx, HostWrite); h != nil {
-		return h.WriteTextFile(ctx, path, string(data))
+		err := h.WriteTextFile(ctx, path, string(data))
+		if err == nil || !diskInstead(ctx, h, path) {
+			return err
+		}
+		slog.Debug("Host did not write a file, writing it to disk", "path", path, "error", err)
 	}
 	return os.WriteFile(path, data, 0o644)
 }

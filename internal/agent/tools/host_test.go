@@ -34,7 +34,13 @@ func (h *fakeHost) ReadTextFile(_ context.Context, path string) (string, error) 
 	return "", errors.New("not in the project")
 }
 
-func (h *fakeHost) WriteTextFile(context.Context, string, string) error { return nil }
+func (h *fakeHost) WriteTextFile(_ context.Context, path, content string) error {
+	if _, ok := h.files[path]; !ok {
+		return errors.New("not in the project")
+	}
+	h.files[path] = content
+	return nil
+}
 
 func (h *fakeHost) RunCommand(ctx context.Context, req CommandRequest) (CommandResult, error) {
 	h.commands <- req
@@ -75,6 +81,47 @@ func TestReadThroughHostFallsBackToDisk(t *testing.T) {
 	delete(h.files, open)
 	_, err = readFile(ctx, open)
 	require.ErrorContains(t, err, "not in the project")
+}
+
+func TestWriteThroughHostFallsBackToDisk(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	open, outside, created := filepath.Join(dir, "open.txt"), filepath.Join(dir, "outside.txt"), filepath.Join(dir, "new.txt")
+	require.NoError(t, os.WriteFile(open, []byte("saved\n"), 0o644))
+	require.NoError(t, os.WriteFile(outside, []byte("on disk\n"), 0o644))
+	h := &fakeHost{files: map[string]string{open: "unsaved\n"}}
+	ctx := WithHost(t.Context(), h)
+	onDisk := func(path string) string {
+		data, err := os.ReadFile(path)
+		require.NoError(t, err)
+		return string(data)
+	}
+
+	// The host writes what it can.
+	_, err := readFile(ctx, open)
+	require.NoError(t, err)
+	require.NoError(t, writeFile(ctx, open, []byte("edited\n")))
+	require.Equal(t, "edited\n", h.files[open])
+	require.Equal(t, "saved\n", onDisk(open))
+
+	// It refuses files outside the project, read first or new.
+	_, err = readFile(ctx, outside)
+	require.NoError(t, err)
+	require.NoError(t, writeFile(ctx, outside, []byte("edited\n")))
+	require.Equal(t, "edited\n", onDisk(outside))
+	require.NoError(t, writeFile(ctx, created, []byte("new\n")))
+	require.Equal(t, "new\n", onDisk(created))
+
+	// It may hold unsaved changes to a file it read before.
+	delete(h.files, open)
+	require.ErrorContains(t, writeFile(ctx, open, []byte("clobbered\n")), "not in the project")
+	require.Equal(t, "saved\n", onDisk(open))
+
+	// A cancelled call writes nothing.
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	require.Error(t, writeFile(cancelled, outside, []byte("late\n")))
+	require.Equal(t, "edited\n", onDisk(outside))
 }
 
 func TestBashOnHostMovesToTheBackground(t *testing.T) {

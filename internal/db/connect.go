@@ -11,10 +11,16 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/charmbracelet/crush/internal/dirid"
+	filelock "github.com/charmbracelet/crush/internal/lock"
 	"github.com/pressly/goose/v3"
 )
+
+// busyTimeout is how long, in milliseconds, SQLite waits for a lock another
+// process holds.
+const busyTimeout = "30000"
 
 var (
 	// pragmas are applied to every connection. auto_vacuum comes first
@@ -34,7 +40,7 @@ var (
 		{"cache_size", "-2000"},
 		{"synchronous", "NORMAL"},
 		{"secure_delete", "ON"},
-		{"busy_timeout", "30000"},
+		{"busy_timeout", busyTimeout},
 	}
 	gooseInitOnce sync.Once
 	gooseInitErr  error
@@ -143,6 +149,12 @@ func Connect(ctx context.Context, dataDir string, opts ...ConnectOption) (*sql.D
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
 		return nil, fmt.Errorf("failed to create data directory %q: %w", dataDir, err)
 	}
+	unlockMigrations, err := lockMigrations(ctx, dataDir)
+	if err != nil {
+		return nil, err
+	}
+	defer unlockMigrations()
+
 	var lock *dataDirLock
 	if cfg.lockDataDir && !skipDataDirLock() {
 		lock, err = acquireDataDirLock(dataDir, cfg.server)
@@ -201,6 +213,24 @@ func Connect(ctx context.Context, dataDir string, opts ...ConnectOption) (*sql.D
 
 	pool[absPath] = &connEntry{db: conn, refCount: 1, lock: lock}
 	return conn, nil
+}
+
+// lockMigrations serializes opening and migrating a database across
+// processes: goose reads the applied versions outside any lock, so two
+// processes starting together would both apply the same migration. A file
+// system without locking only loses that protection.
+func lockMigrations(ctx context.Context, dataDir string) (release func(), err error) {
+	lockCtx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	release, err = filelock.File(lockCtx, filepath.Join(dataDir, "migrate.lock"))
+	if err == nil {
+		return release, nil
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	slog.Warn("Failed to lock database migrations", "error", err)
+	return func() {}, nil
 }
 
 // Release decrements the reference count for the database at the given

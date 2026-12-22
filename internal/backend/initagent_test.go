@@ -50,7 +50,7 @@ func TestInitAgent_JoiningClientsShareCoordinator(t *testing.T) {
 						_, _ = b.GetAgentInfo(ws.ID)
 						_, _ = b.QueuedPrompts(ws.ID, "s")
 						_ = b.CancelSession(ws.ID, "s")
-						_ = b.AddNote(ws.ID, "s", "")
+						_ = b.AddNote(t.Context(), ws.ID, "s", "")
 						_ = b.RestoreSummarizeSession(t.Context(), ws.ID, "s")
 						ws.cancelUnwatchedRun("s")
 					}

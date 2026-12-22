@@ -90,7 +90,7 @@ func (mgr *Manager) PendingAuthMCPs() []PendingAuthServer {
 func (mgr *Manager) BeginAuth(name string) (finish func(ctx context.Context) error, cancel context.CancelFunc, err error) {
 	m, exists := mgr.cfg.Config().MCP[name]
 	if !exists {
-		return nil, nil, fmt.Errorf("mcp '%s' not found in configuration", name)
+		return nil, nil, fmt.Errorf("%w: %s", ErrClientNotFound, name)
 	}
 	if !m.OAuth || m.Type != config.MCPHttp {
 		return nil, nil, fmt.Errorf("mcp '%s' does not use OAuth authentication", name)

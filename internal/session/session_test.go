@@ -120,8 +120,8 @@ func TestRenameRejectsBlankTitles(t *testing.T) {
 	require.Equal(t, "old", fetched.Title)
 }
 
-// TestMissingSessionIsNotFound verifies that Get and Rename report a missing
-// session as ErrNotFound while still matching sql.ErrNoRows.
+// TestMissingSessionIsNotFound verifies that Get, Rename and Delete report a
+// missing session as ErrNotFound while still matching sql.ErrNoRows.
 func TestMissingSessionIsNotFound(t *testing.T) {
 	t.Parallel()
 	dataDir := t.TempDir()
@@ -136,6 +136,10 @@ func TestMissingSessionIsNotFound(t *testing.T) {
 	require.ErrorIs(t, err, sql.ErrNoRows)
 
 	_, err = sessions.Rename(t.Context(), "missing", "title")
+	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, sql.ErrNoRows)
+
+	err = sessions.Delete(t.Context(), "missing")
 	require.ErrorIs(t, err, ErrNotFound)
 	require.ErrorIs(t, err, sql.ErrNoRows)
 }

@@ -77,7 +77,7 @@ server just goes without the usage meter and Hyper balance.
 | `POST`   | `{id}/agent`                                         | Sends a prompt. Answers `202`.                                                                  |
 | `POST`   | `{id}/agent/init`                                    | Sets the agent up.                                                                              |
 | `POST`   | `{id}/agent/update`                                  | Reloads the agent's model settings.                                                             |
-| `POST`   | `{id}/agent/main`                                    | Switches between the `coder` and `plan` agents. Returns `409` while the agent is busy.          |
+| `POST`   | `{id}/agent/main`                                    | Switches to the `coder` or `plan` agent. `400` for any other, `409` while the agent is busy.    |
 | `GET`    | `{id}/agent/default-small-model`                     | The default small model for a provider. Takes `provider_id`.                                    |
 | `GET`    | `{id}/agent/sessions/{sid}`                          | The session, plus whether the agent is busy in it.                                              |
 | `POST`   | `{id}/agent/sessions/{sid}/model`                    | Pins the session to a model from its next turn. Other sessions keep the default.                |
@@ -88,7 +88,7 @@ server just goes without the usage meter and Hyper balance.
 | `POST`   | `{id}/agent/sessions/{sid}/prompts/clear`            | Throws the waiting prompts away.                                                                |
 | `POST`   | `{id}/agent/sessions/{sid}/notes`                    | Leaves a note for the next prompt.                                                              |
 | `POST`   | `{id}/agent/sessions/{sid}/summarize`                | Summarizes the session so it takes up less context.                                             |
-| `DELETE` | `{id}/agent/sessions/{sid}/summarize`                | Undoes the latest summary and brings back the messages it replaced.                             |
+| `DELETE` | `{id}/agent/sessions/{sid}/summarize`                | Undoes the latest summary and brings back the messages it replaced. `400` if there is none.     |
 | `POST`   | `{id}/agent/sessions/{sid}/summarize/preview`        | Writes a checkpoint to read before keeping it. The session is unchanged until it is accepted.   |
 | `POST`   | `{id}/agent/sessions/{sid}/summarize/preview/accept` | Keeps a previewed checkpoint. The body is the preview as the server returned it.                |
 | `DELETE` | `{id}/agent/sessions/{sid}/summarize/preview/{cid}`  | Throws a previewed checkpoint away.                                                             |
@@ -181,8 +181,8 @@ key for `my.provider` is `providers.my\.provider.api_key`.
 | `POST` | `{id}/mcp/refresh-prompts`   | Reloads an MCP server's prompts. `409` if not connected, `500` on failure.      |
 | `POST` | `{id}/mcp/refresh-resources` | Reloads an MCP server's resources. `409` if not connected, `500` on failure.    |
 | `GET`  | `{id}/mcp/prompts`           | Lists MCP prompts. With `session_id`, leaves out other sessions' own servers.   |
-| `POST` | `{id}/mcp/get-prompt`        | Fetches one MCP prompt.                                                         |
-| `POST` | `{id}/mcp/read-resource`     | Reads an MCP resource.                                                          |
+| `POST` | `{id}/mcp/get-prompt`        | Fetches one MCP prompt. `409` if not connected.                                 |
+| `POST` | `{id}/mcp/read-resource`     | Reads an MCP resource. `409` if not connected.                                  |
 | `GET`  | `{id}/mcp/pending-auth`      | MCP servers waiting for an OAuth login.                                         |
 | `GET`  | `{id}/mcp/auth-url`          | The OAuth URL for an MCP server while its login is in progress. Takes `name`.   |
 | `POST` | `{id}/mcp/auth`              | Runs the OAuth login for an MCP server. Doesn't return until the login is over. |
@@ -199,7 +199,7 @@ key for `my.provider` is `providers.my\.provider.api_key`.
 | Method | Path                          | What it does                                                    |
 | ------ | ----------------------------- | --------------------------------------------------------------- |
 | `GET`  | `{id}/skills`                 | Lists the skills the agent can see.                             |
-| `POST` | `{id}/skills/read`            | Returns a skill's content.                                      |
+| `POST` | `{id}/skills/read`            | Returns a skill's content. `400` if the skill doesn't exist.    |
 | `GET`  | `{id}/skills/disabled`        | Skills turned off for this project.                             |
 | `POST` | `{id}/skills/disabled`        | Turns a skill on or off for this project.                       |
 | `GET`  | `{id}/skills/enabled`         | Skills turned off in the config but turned on for this project. |

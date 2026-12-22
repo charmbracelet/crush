@@ -50,6 +50,7 @@ var (
 	ErrClientRetired           = errors.New("client has been retired")
 	ErrInvalidTheme            = errors.New("invalid host theme")
 	ErrInvalidSessionContext   = errors.New("invalid session context")
+	ErrInvalidModel            = errors.New("invalid model selection")
 	ErrChannelOptInMismatch    = errors.New("requested channels differ from the existing workspace; channels are an explicit opt-in and are not shared across duplicate creates")
 	ErrPromptOverrideMismatch  = errors.New("another Crush session already has this directory open with different prompts; --prompt only applies to the session that opens it, so close the others and try again")
 )

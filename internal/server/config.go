@@ -720,10 +720,24 @@ func (c *controllerV1) handlePostWorkspaceSetSkillConfigDisabled(w http.Response
 	w.WriteHeader(http.StatusOK)
 }
 
+// sessionExists reports whether the workspace has the session the request
+// names, and answers an error if not. Only setting something up asks this:
+// what was set up must be undone even for a session deleted since.
+func (c *controllerV1) sessionExists(w http.ResponseWriter, r *http.Request) bool {
+	if _, err := c.backend.GetSession(r.Context(), r.PathValue("id"), r.PathValue("sid")); err != nil {
+		c.handleError(w, r, err)
+		return false
+	}
+	return true
+}
+
 // ownSession records the client named by client_id as the one that set up
-// the session, so what it set up goes with it. It reports false once it
-// answered an error.
+// the session, which must exist, so what it set up goes with it. It reports
+// false once it answered an error.
 func (c *controllerV1) ownSession(w http.ResponseWriter, r *http.Request) bool {
+	if !c.sessionExists(w, r) {
+		return false
+	}
 	clientID := r.URL.Query().Get("client_id")
 	if clientID == "" {
 		return true
@@ -740,6 +754,9 @@ func (c *controllerV1) ownSession(w http.ResponseWriter, r *http.Request) bool {
 func (c *controllerV1) handlePutWorkspaceSessionHost(w http.ResponseWriter, r *http.Request) {
 	req, ok := decodeJSON[proto.SessionHostRequest](c, w, r)
 	if !ok {
+		return
+	}
+	if len(req.Ops) > 0 && !c.sessionExists(w, r) {
 		return
 	}
 	if err := c.backend.SetSessionHost(r.PathValue("id"), r.PathValue("sid"), req.ClientID, req.Ops); err != nil {

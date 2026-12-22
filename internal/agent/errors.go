@@ -23,6 +23,7 @@ var (
 	ErrSessionBusy      = errors.New("session is currently processing another request")
 	ErrEmptyPrompt      = errors.New("prompt is empty")
 	ErrSessionMissing   = errors.New("session id is missing")
+	ErrNoCompaction     = errors.New("this session has no compaction to undo")
 )
 
 // contextTooSmallError ends a request whose model's context window cannot

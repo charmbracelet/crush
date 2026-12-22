@@ -29,12 +29,18 @@ import (
 // ErrWorkspaceNotFound if the workspace is missing, ErrAgentNotInitialized
 // if its coordinator is nil, the structural validation errors from
 // agent.ValidateCall (ErrEmptyPrompt, ErrSessionMissing) when the prompt
-// or session is missing, and ErrWorkspaceClosing if the workspace is
-// being torn down.
+// or session is missing, ErrInvalidClientID if it names a malformed client,
+// whose runs could not be cancelled by it, and ErrWorkspaceClosing if the
+// workspace is being torn down.
 func (b *Backend) SendMessage(workspaceID string, msg proto.AgentMessage) error {
 	ws, err := b.GetWorkspace(workspaceID)
 	if err != nil {
 		return err
+	}
+	if msg.ClientID != "" {
+		if _, err := validateClientID(msg.ClientID); err != nil {
+			return err
+		}
 	}
 	return b.dispatchRun(ws, msg, "")
 }
@@ -272,6 +278,9 @@ func (b *Backend) SetSessionModel(ctx context.Context, workspaceID, sessionID st
 	if coord == nil {
 		return errors.New("agent configuration is missing")
 	}
+	if err := ws.requireSession(ctx, sessionID); err != nil {
+		return err
+	}
 	if err := coord.SetSessionModel(ctx, sessionID, model); err != nil {
 		return err
 	}
@@ -443,7 +452,7 @@ func (b *Backend) ClearQueue(workspaceID, sessionID string) error {
 }
 
 // AddNote keeps text for the session's next prompt. It does not start a run.
-func (b *Backend) AddNote(workspaceID, sessionID, text string) error {
+func (b *Backend) AddNote(ctx context.Context, workspaceID, sessionID, text string) error {
 	ws, err := b.GetWorkspace(workspaceID)
 	if err != nil {
 		return err
@@ -452,6 +461,9 @@ func (b *Backend) AddNote(workspaceID, sessionID, text string) error {
 	coord := ws.Coordinator()
 	if coord == nil {
 		return ErrAgentNotInitialized
+	}
+	if err := ws.requireSession(ctx, sessionID); err != nil {
+		return err
 	}
 	coord.AddNote(sessionID, text)
 	return nil

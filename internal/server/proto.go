@@ -10,12 +10,14 @@ import (
 	"sync"
 	"time"
 
+	"github.com/charmbracelet/crush/internal/agent"
 	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/backend"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/charmbracelet/crush/internal/session"
+	"github.com/charmbracelet/crush/internal/skills"
 	"github.com/google/uuid"
 )
 
@@ -888,7 +890,7 @@ func (c *controllerV1) handlePostWorkspaceAgentSessionNote(w http.ResponseWriter
 		jsonError(w, http.StatusBadRequest, "text is required")
 		return
 	}
-	if err := c.backend.AddNote(r.PathValue("id"), r.PathValue("sid"), note.Text); err != nil {
+	if err := c.backend.AddNote(r.Context(), r.PathValue("id"), r.PathValue("sid"), note.Text); err != nil {
 		c.handleError(w, r, err)
 		return
 	}
@@ -991,6 +993,9 @@ func (c *controllerV1) handleGetWorkspaceAgentSessionPromptList(w http.ResponseW
 	if err != nil {
 		c.handleError(w, r, err)
 		return
+	}
+	if prompts == nil {
+		prompts = []string{}
 	}
 	jsonEncode(w, prompts)
 }
@@ -1110,9 +1115,20 @@ func (c *controllerV1) handleError(w http.ResponseWriter, r *http.Request, err e
 		status = http.StatusNotFound
 	case errors.Is(err, backend.ErrLSPClientNotFound), errors.Is(err, session.ErrNotFound):
 		status = http.StatusNotFound
-	case errors.Is(err, mcp.ErrClientNotFound):
+	case errors.Is(err, mcp.ErrClientNotFound), errors.Is(err, agent.ErrSessionBusy):
 		status = http.StatusConflict
 	case errors.Is(err, backend.ErrAgentNotInitialized):
+		status = http.StatusBadRequest
+	case errors.Is(err, agent.ErrEmptyPrompt),
+		errors.Is(err, agent.ErrSessionMissing),
+		errors.Is(err, agent.ErrMainAgentNotFound),
+		errors.Is(err, skills.ErrSkillNotFound),
+		errors.Is(err, backend.ErrInvalidModel):
+		status = http.StatusBadRequest
+	case errors.Is(err, agent.ErrNoCompaction):
+		// 400, not 409: undoing answers 409 while the session is busy, and
+		// clients turn that into "wait and try again", which never helps a
+		// session with nothing to undo.
 		status = http.StatusBadRequest
 	case errors.Is(err, backend.ErrAgentBusy):
 		// Switching the main agent mid-run could strand the run's

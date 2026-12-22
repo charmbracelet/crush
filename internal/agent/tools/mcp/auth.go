@@ -170,7 +170,7 @@ func isOAuthInitErr(err error) bool {
 // server from the global config so subsequent startups don't retry
 // with a known-bad refresh token.
 func clearOAuthToken(cfg *config.ConfigStore, name string) {
-	key := fmt.Sprintf("mcp.%s.oauth_token", name)
+	key := config.MCPPath(name, "oauth_token")
 	if err := cfg.RemoveConfigField(config.ScopeGlobal, key); err != nil {
 		slog.Warn("Failed to clear stale MCP OAuth token", "name", name, "error", err)
 	}

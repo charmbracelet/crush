@@ -2,6 +2,7 @@ package backend
 
 import (
 	"context"
+	"iter"
 	"log/slog"
 
 	tea "charm.land/bubbletea/v2"
@@ -115,8 +116,8 @@ func scopeCredentialPrompts(ws *Workspace) {
 	gpg.SetCanAnswer(ws.hasPromptClient)
 }
 
-// PendingCredentialPrompts returns the workspace's waiting ssh and gpg prompts as events, for a newly attached client.
-func (b *Backend) PendingCredentialPrompts(workspaceID string) ([]any, error) {
+// PendingPromptEvents returns the workspace's prompts that wait for an answer as events, for a newly attached client.
+func (b *Backend) PendingPromptEvents(workspaceID string) ([]any, error) {
 	ws, err := b.GetWorkspace(workspaceID)
 	if err != nil {
 		return nil, err
@@ -129,7 +130,36 @@ func (b *Backend) PendingCredentialPrompts(workspaceID string) ([]any, error) {
 	for _, req := range gpg.Pending() {
 		events = append(events, pubsub.Event[pinentry.PromptRequest]{Type: pubsub.CreatedEvent, Payload: req})
 	}
+	for _, ev := range pendingSessionPrompts(ws) {
+		events = append(events, ev)
+	}
 	return events, nil
+}
+
+// pendingSessionPrompts yields the permission requests and question batches
+// that wait for an answer as events, with the session each belongs to.
+func pendingSessionPrompts(ws *Workspace) iter.Seq2[string, any] {
+	return func(yield func(string, any) bool) {
+		if ws.App == nil {
+			return
+		}
+		// The individual services are nil on workspaces with a stubbed app
+		// (tests); treat those as having no pending prompts.
+		if ws.Permissions != nil {
+			for _, req := range ws.Permissions.ActiveRequests() {
+				if !yield(req.SessionID, pubsub.Event[permission.PermissionRequest]{Type: pubsub.CreatedEvent, Payload: req}) {
+					return
+				}
+			}
+		}
+		if ws.Questions != nil {
+			for _, req := range ws.Questions.Pending() {
+				if !yield(req.SessionID, pubsub.Event[question.Request]{Type: pubsub.CreatedEvent, Payload: req}) {
+					return
+				}
+			}
+		}
+	}
 }
 
 // republishPendingPrompts re-publishes the workspace's pending
@@ -140,29 +170,9 @@ func (b *Backend) PendingCredentialPrompts(workspaceID string) ([]any, error) {
 // by the per-client SSE filter, so only the session's viewers (re)see
 // the prompt.
 func (b *Backend) republishPendingPrompts(ctx context.Context, ws *Workspace, sessionID string) {
-	if ws.App == nil {
-		return
-	}
-	// The individual services are nil on workspaces with a stubbed app
-	// (tests); treat those as having no pending prompts.
-	if ws.Permissions != nil {
-		for _, req := range ws.Permissions.ActiveRequests() {
-			if b.sessionMatches(ctx, ws, req.SessionID, sessionID) {
-				ws.SendEvent(pubsub.Event[permission.PermissionRequest]{
-					Type:    pubsub.CreatedEvent,
-					Payload: req,
-				})
-			}
-		}
-	}
-	if ws.Questions != nil {
-		for _, req := range ws.Questions.Pending() {
-			if b.sessionMatches(ctx, ws, req.SessionID, sessionID) {
-				ws.SendEvent(pubsub.Event[question.Request]{
-					Type:    pubsub.CreatedEvent,
-					Payload: req,
-				})
-			}
+	for promptSessionID, ev := range pendingSessionPrompts(ws) {
+		if b.sessionMatches(ctx, ws, promptSessionID, sessionID) {
+			ws.SendEvent(ev)
 		}
 	}
 }

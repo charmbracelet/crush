@@ -62,9 +62,10 @@ message has a `role` (`user`, `assistant`, `tool`, or `system`) and a list of
 
 Right after you connect, the server sends the current theme, if a host has set
 one, a `client_session` event for each client that's looking at a session, and
-any password or passphrase prompt that's still waiting for an answer. These
-tell you how things stand now. They didn't happen just now, so they have no
-`id:` line.
+the prompts that are still waiting for an answer: permission requests,
+questions, and password or passphrase prompts. You only get the prompts
+[meant for you](#prompts-and-sessions). These events tell you how things stand
+now. They didn't happen just now, so they have no `id:` line.
 
 On a fresh connection, nothing else is sent from before you connected. To get
 what you missed after a dropped connection, resume the stream.
@@ -147,10 +148,17 @@ curl --unix-socket "$sock" \
 ```
 
 An empty `session_id` means you aren't looking at any session, and you'll get no
-permission requests or questions. A client that never calls this endpoint gets
-all of them, which is usually what a script wants.
+permission requests or questions. A client that never names a session gets all of
+them, which is usually what a script wants.
+
+If you want the prompts of one session only, also put `session_id` in the query
+string when you open the event stream. Otherwise you'll first get the waiting
+prompts of every session, before you have a chance to name yours.
 
 You need an open event stream before you can call this endpoint. Without one, it
 returns `409`. When you pick a session that has a prompt waiting, the server
-sends that prompt out again. Other clients get a copy too, so use the prompt's
-`id` to skip ones you already have.
+sends that prompt out again. Other clients get a copy too, and a waiting prompt
+is also sent each time you connect, so use the prompt's `id` to skip ones you
+already have. To find out which of the prompts you show were answered while you
+were away, ask `GET /v1/workspaces/{id}/prompts/pending` for the `id`s of those
+still waiting.

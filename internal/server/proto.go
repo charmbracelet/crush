@@ -1158,7 +1158,8 @@ func (c *controllerV1) handleError(w http.ResponseWriter, r *http.Request, err e
 		errors.Is(err, agent.ErrSessionMissing),
 		errors.Is(err, agent.ErrMainAgentNotFound),
 		errors.Is(err, skills.ErrSkillNotFound),
-		errors.Is(err, backend.ErrInvalidModel):
+		errors.Is(err, backend.ErrInvalidModel),
+		errors.Is(err, config.ErrNoLogin):
 		status = http.StatusBadRequest
 	case errors.Is(err, agent.ErrNoCompaction):
 		// 400, not 409: undoing answers 409 while the session is busy, and

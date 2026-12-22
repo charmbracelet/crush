@@ -209,13 +209,19 @@ func (h *host) stream(ctx context.Context, sid acp.SessionId, id acp.TerminalId,
 		// follows the last line sent is found again by searching for it;
 		// output repeating that line can be passed on twice.
 		next := out.Output
+		cut := out.Truncated && sent == ""
 		if !strings.HasPrefix(next, sent) {
 			tail := sent[strings.LastIndexByte(strings.TrimSuffix(sent, "\n"), '\n')+1:]
 			if i := strings.LastIndex(next, tail); tail != "" && i >= 0 {
 				next = next[i+len(tail):]
+			} else {
+				cut = out.Truncated
 			}
 		} else {
 			next = next[len(sent):]
+		}
+		if cut {
+			next = "[earlier output was cut]\n" + next
 		}
 		if next != "" {
 			_, _ = io.WriteString(w, next)

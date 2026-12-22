@@ -365,9 +365,6 @@ func NewBashTool(permissions permission.Service, workingDir, spillDir string, at
 			if !sure {
 				host = nil
 			}
-			if host != nil && !params.RunInBackground {
-				return runOnHost(ctx, host, params, sessionID, call.ID, execWorkingDir, spillDir)
-			}
 			scope, err := jobs.Scope(ctx)
 			if err != nil {
 				return fantasy.NewTextErrorResponse(err.Error()), nil
@@ -561,48 +558,7 @@ wait:
 	return fantasy.WithResponseMetadata(fantasy.NewTextResponse(response), metadata), nil
 }
 
-// runOnHost runs a command in a terminal of the editor the session runs in
-// and waits for it to end.
-func runOnHost(ctx context.Context, host Host, params BashParams, sessionID, callID, dir, spillDir string) (fantasy.ToolResponse, error) {
-	start := time.Now()
-	res, err := host.RunCommand(ctx, CommandRequest{
-		SessionID:   sessionID,
-		ToolCallID:  callID,
-		Command:     params.Command,
-		WorkingDir:  dir,
-		OutputLimit: hostOutputLimit,
-	})
-	if err != nil {
-		if ctx.Err() != nil {
-			return fantasy.ToolResponse{}, ctx.Err()
-		}
-		return fantasy.NewTextErrorResponse("Failed to run the command in the editor's terminal: " + err.Error()), nil
-	}
-	output := truncateOutput(ctx, res.Output, spillDir)
-	if res.Truncated {
-		output = "[earlier output was cut]\n" + output
-	}
-	switch {
-	case res.Signal != "":
-		output += "\nKilled by signal " + res.Signal
-	case res.ExitCode != nil && *res.ExitCode != 0:
-		output += fmt.Sprintf("\nExit code %d", *res.ExitCode)
-	}
-	metadata := BashResponseMetadata{
-		StartTime:        start.UnixMilli(),
-		EndTime:          time.Now().UnixMilli(),
-		Output:           output,
-		Description:      params.Description,
-		WorkingDirectory: dir,
-	}
-	if strings.TrimSpace(output) == "" {
-		return fantasy.WithResponseMetadata(fantasy.NewTextResponse(BashNoOutput), metadata), nil
-	}
-	output += fmt.Sprintf("\n\n<cwd>%s</cwd>", normalizeWorkingDir(dir))
-	return fantasy.WithResponseMetadata(fantasy.NewTextResponse(output), metadata), nil
-}
-
-// hostJob runs a background job in the editor's terminal, where the user
+// hostJob runs a command in the editor's terminal, where the user
 // watches it, passing its output on as it comes.
 func hostJob(host Host, req CommandRequest) func(ctx context.Context, stdout, stderr io.Writer) error {
 	return func(ctx context.Context, stdout, _ io.Writer) error {
@@ -610,7 +566,7 @@ func hostJob(host Host, req CommandRequest) func(ctx context.Context, stdout, st
 		res, err := host.RunCommand(ctx, req)
 		switch {
 		case err != nil:
-			return err
+			return fmt.Errorf("failed to run the command in the editor's terminal: %w", err)
 		case res.Signal != "":
 			return fmt.Errorf("killed by signal %s", res.Signal)
 		case res.ExitCode != nil:

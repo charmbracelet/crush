@@ -162,6 +162,7 @@ type ConfigStore struct {
 	knownProviders     []catwalk.Provider
 	providerGens       providerGens // The catalog versions knownProviders came from.
 	overrides          RuntimeOverrides
+	loading            bool                    // Load has yet to take writeMu; guarded by writeMu
 	snapshots          map[string]fileSnapshot // tracked path -> state at last capture; replaced whole under writeMu
 	cachedDiscovery    []discoveryJob          // providers whose models came from the discovery cache; guarded by writeMu
 
@@ -2226,5 +2227,9 @@ func (s *ConfigStore) autoReload(ctx context.Context) error {
 		return nil
 	}
 	defer s.writeMu.Unlock()
+	// Load may be holding a catalog lock that a reload needs.
+	if s.loading {
+		return nil
+	}
 	return s.reloadFromDiskLocked(ctx)
 }

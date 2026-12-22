@@ -61,7 +61,7 @@ func TestQueuedReportReachesTheTranscriptOnlyWhenDeliveredOrDropped(t *testing.T
 	}).(*sessionAgent)
 	sess, err := env.sessions.Create(t.Context(), "parent")
 	require.NoError(t, err)
-	a.activeRequests.Set(sess.ID, &activeCancel{cancel: func() {}})
+	a.activeRequests.Set(sess.ID, &sessionLease{cancel: func() {}})
 
 	report := message.SubAgentReport{Label: "akiko-bugs", Output: "all good"}
 	_, err = a.Run(t.Context(), SessionAgentCall{SessionID: sess.ID, Prompt: report.PromptText(), Report: &report})
@@ -123,7 +123,7 @@ func TestQueueOnlyCallNeverStartsATurn(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, msgs, "an idle session gets no turn")
 
-	a.activeRequests.Set(sess.ID, &activeCancel{cancel: func() {}})
+	a.activeRequests.Set(sess.ID, &sessionLease{cancel: func() {}})
 	_, err = a.Run(t.Context(), SessionAgentCall{SessionID: sess.ID, Prompt: "hi", QueueOnly: true})
 	require.NoError(t, err)
 	require.Equal(t, 1, a.QueuedPrompts(sess.ID))

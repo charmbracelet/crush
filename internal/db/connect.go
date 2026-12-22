@@ -220,7 +220,10 @@ func Connect(ctx context.Context, dataDir string, opts ...ConnectOption) (*sql.D
 // processes starting together would both apply the same migration. A file
 // system without locking only loses that protection.
 func lockMigrations(ctx context.Context, dataDir string) (release func(), err error) {
-	lockCtx, cancel := context.WithTimeout(ctx, time.Minute)
+	if skipDataDirLock() {
+		return func() {}, nil
+	}
+	lockCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	release, err = filelock.File(lockCtx, filepath.Join(dataDir, "migrate.lock"))
 	if err == nil {

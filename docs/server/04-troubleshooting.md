@@ -16,6 +16,15 @@ You can also get this when a server is already running but stops answering. In
 that case, `stderr.log` may be from an older start. Stop the server and try
 again.
 
+**"no token for the Crush server" or "missing or wrong token"**
+
+TCP servers need a token. On the same machine, check that the server is running
+and that the client uses exactly the same `--host`: `localhost` and `127.0.0.1`
+count as different. For a server on another machine, set
+`CRUSH_SERVER_AUTH_TOKEN` to the same value on both. If it's set in your
+terminal, it's used for every TCP server, so unset it to go back to the
+automatic token. See [Tokens](/server/configuration#tokens).
+
 **"data directory already in use by another crush process"**
 
 Another server already has this project open. The message usually says "this

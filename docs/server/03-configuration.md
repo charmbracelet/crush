@@ -1,7 +1,7 @@
 ---
 title: Server Configuration
 summary: Configure addresses, flags, inherited environment, cache files, and server security.
-description: Choose Unix sockets, named pipes, or loopback TCP; understand server environment capture, first-client flags, timeouts, logs, locks, and the risks of unauthenticated remote access.
+description: Choose Unix sockets, named pipes, or loopback TCP; understand server environment capture, first-client flags, timeouts, logs, locks, and how clients authenticate over TCP.
 tags: The server's environment, Addresses, Options, Files, Security
 ---
 
@@ -35,7 +35,7 @@ server's.
 | ---------- | ----------------------------- | --------------------------------------------- |
 | `unix://`  | `unix:///tmp/crush.sock`      | The default on macOS and Linux                |
 | `npipe://` | `npipe:////./pipe/crush.sock` | The default on Windows                        |
-| `tcp://`   | `tcp://127.0.0.1:8080`        | No authentication; read [Security](#security) |
+| `tcp://`   | `tcp://127.0.0.1:8080`        | Needs a token; read [Security](#security)     |
 | `http://`  | `http://127.0.0.1:8080`       | Same as `tcp://`                              |
 
 Clients only start servers on their own for Unix sockets and named pipes. With
@@ -136,6 +136,7 @@ workspace keeps the settings it was opened with. See
 | `CRUSH_SERVER_READY_TIMEOUT` | `2m`, or `10s`   | client  | How long a client waits for a server: `2m` for one it just started, `10s` for one already running. Takes a duration like `30s` or `2m`. |
 | `CRUSH_SERVER_IDLE_TIMEOUT`  | `60`             | server  | Seconds the server stays up after its last workspace closes. `0` means exit right away.    |
 | `CRUSH_SERVER_DETACH_GRACE`  | `10`             | server  | Seconds the server waits for a client that dropped off to come back. `0` means don't wait. |
+| `CRUSH_SERVER_AUTH_TOKEN`    | not set          | both    | The token for a TCP server, at least 16 characters. See [Tokens](#tokens).                 |
 | `CRUSH_DATA_DIR`             | `.crush`         | server  | Where project data goes when the client doesn't pass `--data-dir`.                         |
 | `CRUSH_SKIP_DATADIR_LOCK`    | off              | server  | Turns off the project lock file. Only for filesystems that don't support file locks.       |
 | `CRUSH_CACHE_DIR`            | `~/.cache/crush` | both    | Where the server folders go. See [Files](#files).                                          |
@@ -164,6 +165,7 @@ named after the address, like `server-unix____tmp_crush-dev.sock`, and holds:
 | `client.log`               | What clients log while they connect. After that, they log to the project.   |
 | `stdout.log`, `stderr.log` | Output of a server that a client started. Check these if it fails to start. |
 | `start.lock`               | Keeps two clients from starting two servers at once.                        |
+| `token`                    | The token of a running TCP server. Only you can read it.                    |
 
 The log is JSON, one entry per line. When it reaches 10 MB, Crush starts a new
 file. To follow it:
@@ -180,8 +182,7 @@ opening the same project. Crush in local mode doesn't use this lock.
 
 ## Security
 
-The server has no authentication. Anyone who can connect can do anything you
-can do in Crush: read your config, talk to the agent, and run commands on your
+Anyone the server lets in can do anything you can do in Crush: read your config, talk to the agent, and run commands on your
 machine as you.
 
 With a Unix socket, only you can connect. On Linux, macOS and FreeBSD the server
@@ -194,11 +195,51 @@ machine (in the same network namespace) can reach it, and the user check is what
 keeps them out. On other systems `@name` is just a file name in the current
 directory.
 
-TCP has no such protection. Any process that can reach the port can connect,
-including other people's processes on the same machine. `crush server` refuses
-a TCP address that isn't loopback, like `0.0.0.0`, `:8080`, or a LAN address,
-unless you pass `--allow-remote`. Even on `127.0.0.1`, don't use TCP on shared
-machines.
+Any process that can reach a TCP port can connect to it, so over TCP clients
+have to send a token.
+
+### Tokens
+
+On one machine there's nothing to set up. Each time a TCP server starts, it
+makes a new token and saves it in a file only you can read. Clients you run on
+that machine read the file, as long as they use the same `--host` as the server:
+
+```bash
+# In one terminal
+crush server --host tcp://127.0.0.1:8080
+
+# In another
+crush --host tcp://127.0.0.1:8080
+```
+
+To connect from another machine, pick a token yourself and set it on both:
+
+```bash
+# Make a token once
+openssl rand -hex 32
+
+# On both machines
+export CRUSH_SERVER_AUTH_TOKEN=<your token>
+```
+
+To change the token, restart the server with a new one. Only the health check
+and the API reference (`/v1/docs/`) work without a token. Unix sockets and named
+pipes don't use tokens.
+
+### Other machines
+
+The token and everything else is sent without encryption, so anyone who can
+watch the network can read it. The safest way to reach a server on another
+machine is to leave it on `127.0.0.1` and use an SSH tunnel:
+
+```bash
+ssh -L 8080:127.0.0.1:8080 devbox
+crush --host tcp://127.0.0.1:8080
+```
+
+`crush server` refuses a TCP address that isn't loopback, like `0.0.0.0`,
+`:8080`, or a LAN address, unless you pass `--allow-remote`. Only do that on a
+network you trust, such as a VPN.
 
 A client can't tell whether a TCP server is really yours, and opening a project
 sends the server your environment, including any API keys you exported. Clients

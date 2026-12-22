@@ -43,6 +43,24 @@ Set `run_id` to something unique, and match `run_complete` events against it. If
 the session is busy when you send your prompt, the prompt waits in line, and the
 first `run_complete` you see may belong to the turn ahead of yours.
 
+When a request to the provider fails with an error worth another try, like a
+rate limit or a server error, Crush waits a few seconds and sends it again. You
+get an `agent_event` before each wait, so you can tell the user why nothing is
+happening. Its payload looks like this, plus an empty `message`:
+
+```json
+{
+  "type": "retrying",
+  "session_id": "bdc714a6-84b5-4c51-af63-4bf598e526ac",
+  "session_title": "Fix the flaky test",
+  "run_id": "run-1",
+  "progress": "Internal Server Error. Retrying in 10s."
+}
+```
+
+No event marks the end of the wait. It's over once the reply has text or the
+turn ends.
+
 To attach files, add an `attachments` list. Each attachment has `file_path`,
 `file_name`, `mime_type`, and `content`, with the content base64-encoded.
 

@@ -1338,6 +1338,7 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, ac *activeCancel, ca
 		},
 		OnRetry: func(err *fantasy.ProviderError, delay time.Duration) {
 			slog.Warn("Provider request failed, retrying", providerRetryLogFields(err, delay)...)
+			a.publishRetrying(call, currentSession.Title, err, delay)
 			// Reset streamed content so the retried response doesn't
 			// concatenate with partial content from the failed attempt.
 			// On the final attempt (no more retries), any partial content
@@ -3649,6 +3650,25 @@ func buildSummaryPrompt(todos []session.Todo, instructions, previousCheckpoint, 
 	}
 
 	return sb.String()
+}
+
+// publishRetrying tells observers that a failed provider request is about to
+// be sent again, so a turn that waits is not mistaken for one that hangs.
+func (a *sessionAgent) publishRetrying(call SessionAgentCall, title string, err *fantasy.ProviderError, delay time.Duration) {
+	if a.notify == nil {
+		return
+	}
+	reason := defaultFailureTitle
+	if err != nil {
+		reason = failureTitle(err.Title)
+	}
+	a.notify.Publish(pubsub.CreatedEvent, notify.Notification{
+		SessionID:    call.SessionID,
+		SessionTitle: title,
+		RunID:        call.RunID,
+		Type:         notify.TypeRetrying,
+		Progress:     fmt.Sprintf("%s. Retrying in %s.", reason, max(delay.Round(time.Second), time.Second)),
+	})
 }
 
 func providerRetryLogFields(err *fantasy.ProviderError, delay time.Duration) []any {

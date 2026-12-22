@@ -161,10 +161,17 @@ func (s *session) showTerminal(toolCallID, terminalID string) {
 	defer s.mu.Unlock()
 	call := s.calls[toolCallID]
 	if call == nil {
-		// A subagent's tool call: the client does not know it.
+		// The call's own event is still to come, or never does: a subagent's
+		// is not one the client knows.
+		s.terminals[toolCallID] = terminalID
 		return
 	}
+	s.showTerminalLocked(toolCallID, call, terminalID)
+}
+
+func (s *session) showTerminalLocked(toolCallID string, call *toolCall, terminalID string) {
 	call.terminal = terminalID
+	call.status = acp.ToolCallStatusInProgress
 	s.sendLocked(acp.UpdateToolCall(acp.ToolCallId(toolCallID),
 		acp.WithUpdateStatus(acp.ToolCallStatusInProgress),
 		acp.WithUpdateContent([]acp.ToolCallContent{acp.ToolTerminalRef(terminalID)}),

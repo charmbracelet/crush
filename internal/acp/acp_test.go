@@ -27,7 +27,9 @@ import (
 	"github.com/charmbracelet/crush/internal/agent/tools"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/mcpname"
+	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/proto"
+	sess "github.com/charmbracelet/crush/internal/session"
 )
 
 func TestPromptEndTurn(t *testing.T) {
@@ -1721,4 +1723,28 @@ func TestLinkedFilesThroughTheClient(t *testing.T) {
 	prompt := p.sent()[0].prompt()
 	require.Contains(t, prompt, "unsaved-content", "the linked file was not read through the client")
 	require.NotContains(t, prompt, "\nsaved-content")
+}
+
+type pathProject struct{ project }
+
+func (pathProject) Path() string { return "/work" }
+
+// A command can start before the event of its tool call arrives. The call
+// shows its terminal all the same.
+func TestTerminalBeforeItsToolCall(t *testing.T) {
+	t.Parallel()
+	s := &session{w: &workspace{p: pathProject{}}} // Not announced, so it holds its updates.
+	s.reset(sess.Session{}, "", false)
+	s.held = nil
+
+	s.showTerminal("early", "term-9")
+	require.Empty(t, s.held, "the client does not know the call yet")
+	s.toolCallLocked(message.ToolCall{ID: "early", Name: tools.BashToolName, Input: `{"command":"ls"}`, Finished: true}, false)
+	s.toolResultLocked(message.ToolResult{ToolCallID: "early", Name: tools.BashToolName, Content: "x"})
+
+	ran := callOf(s.held, "early")
+	require.Equal(t, acp.ToolCallStatusCompleted, ran.status)
+	require.Len(t, ran.content, 1)
+	require.NotNil(t, ran.content[0].Terminal)
+	require.Equal(t, "term-9", string(ran.content[0].Terminal.TerminalId))
 }

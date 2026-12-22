@@ -386,7 +386,7 @@ func Load(ctx context.Context, workingDir, dataDir string, debug bool) (*ConfigS
 	// Capture initial staleness snapshot. Track every discovered config path,
 	// not just the ones that loaded, so a config file created after startup
 	// (e.g. a crushrc added mid-session) is detected as a change.
-	store.captureStalenessSnapshot(append(slices.Clone(configPaths), loadedPaths...))
+	store.captureStalenessSnapshotLocked(append(slices.Clone(configPaths), loadedPaths...))
 
 	return store, nil
 }

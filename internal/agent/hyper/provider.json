@@ -51,6 +51,23 @@
       "capabilities": { "vision": true, "audio": false }
     },
     {
+      "id": "deepseek-v4.1-flash-1214-economy",
+      "name": "DeepSeek V4.1 Flash 1214 (Economy)",
+      "pricing": { "input": 0.2, "output": 0.75, "cache_hit": 0.004 },
+      "context_window": 1000000,
+      "default_max_tokens": 384000,
+      "reasoning": {
+        "thinking": "toggleable",
+        "effort_levels": [
+          { "value": "low", "display": "Low" },
+          { "value": "high", "display": "High" },
+          { "value": "max", "display": "Max" }
+        ],
+        "default_effort_level": "high"
+      },
+      "capabilities": { "vision": true, "audio": false }
+    },
+    {
       "id": "deepseek-v4.1-flash-1017",
       "name": "DeepSeek V4.1 Flash 1017",
       "pricing": { "input": 0.33, "output": 1.31, "cache_hit": 0.03 },
@@ -158,7 +175,7 @@
     },
     {
       "id": "glm-5.4",
-      "name": "GLM 5.4",
+      "name": "GLM-5.4",
       "pricing": { "input": 1.7, "output": 5, "cache_hit": 0.16 },
       "context_window": 1048576,
       "default_max_tokens": 128000,
@@ -174,8 +191,25 @@
       "capabilities": { "vision": true, "audio": false }
     },
     {
+      "id": "glm-5.4-economy",
+      "name": "GLM-5.4 (Economy)",
+      "pricing": { "input": 1.1, "output": 3.6, "cache_hit": 0.26 },
+      "context_window": 1000000,
+      "default_max_tokens": 128000,
+      "reasoning": {
+        "thinking": "toggleable",
+        "effort_levels": [
+          { "value": "low", "display": "Low" },
+          { "value": "high", "display": "High" },
+          { "value": "max", "display": "Max" }
+        ],
+        "default_effort_level": "high"
+      },
+      "capabilities": { "vision": true, "audio": false }
+    },
+    {
       "id": "glm-5.3",
-      "name": "GLM 5.3",
+      "name": "GLM-5.3",
       "pricing": { "input": 1.52432, "output": 4.79072, "cache_hit": 0.283088 },
       "context_window": 1000000,
       "default_max_tokens": 128000,
@@ -192,7 +226,7 @@
     },
     {
       "id": "glm-5.3-flash",
-      "name": "GLM 5.3 Flash",
+      "name": "GLM-5.3 Flash",
       "pricing": { "input": 0.16332, "output": 0.5444, "cache_hit": 0.031575 },
       "context_window": 1048576,
       "default_max_tokens": 131072,
@@ -209,7 +243,7 @@
     },
     {
       "id": "glm-5.3-flash-economy",
-      "name": "GLM 5.3 Flash (Economy)",
+      "name": "GLM-5.3 Flash (Economy)",
       "pricing": { "input": 0.065, "output": 0.21, "cache_hit": 0.0125 },
       "context_window": 1048576,
       "default_max_tokens": 131072,

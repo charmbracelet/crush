@@ -96,7 +96,13 @@ type Handler struct {
 	// the flow is driven remotely, e.g. by a connected client that opens
 	// the browser on its own machine.
 	suppressBrowser bool
+	// onSignIn is called when the user is sent to sign in, and what it
+	// returns once they are done.
+	onSignIn func() (done func())
 }
+
+// signInTimeout is how long the user has to sign in in the browser.
+const signInTimeout = 5 * time.Minute
 
 var _ auth.OAuthHandler = (*Handler)(nil)
 
@@ -311,6 +317,14 @@ func (h *Handler) SetBrowserSuppress(suppress bool) func() {
 		h.suppressBrowser = prev
 		h.mu.Unlock()
 	}
+}
+
+// OnSignIn has fn called whenever the user is sent to sign in, and the func it
+// returns once they are done, so a connection deadline can wait for them.
+func (h *Handler) OnSignIn(fn func() (done func())) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.onSignIn = fn
 }
 
 // Token returns the current OAuth token, or nil if not yet authorized.
@@ -633,7 +647,14 @@ func (r *callbackReceiver) fetchAuthorizationCode(ctx context.Context, args *aut
 	r.handler.authURL = authURL
 	open := r.handler.openURL
 	suppress := r.handler.suppressBrowser
+	onSignIn := r.handler.onSignIn
 	r.handler.mu.Unlock()
+
+	ctx, cancel := context.WithTimeout(ctx, signInTimeout)
+	defer cancel()
+	if onSignIn != nil {
+		defer onSignIn()()
+	}
 
 	if suppress {
 		slog.Info("Browser suppressed; remote client must open the authorization URL", "url", authURL)

@@ -628,6 +628,26 @@ func TestHandler_BackgroundAuthorizeRefused(t *testing.T) {
 // browser from opening while still recording the authorization URL, which
 // is how a remote client surfaces the flow on the user's machine. The
 // returned restore function re-enables the browser.
+// A connection deadline pauses for exactly as long as the user is signing in.
+func TestHandler_OnSignInCoversTheBrowser(t *testing.T) {
+	base, mcpURL := newFakeAS(t, fakeASOpts{clientID: "c", accessToken: "a"})
+	h, err := NewHandler("test", mcpURL, nil, nil, funcStore(func(*oauth.Token) {}), true, 0)
+	require.NoError(t, err)
+	t.Cleanup(h.Close)
+
+	var events []string
+	h.OnSignIn(func() func() {
+		events = append(events, "start")
+		return func() { events = append(events, "done") }
+	})
+	h.openURL = func(u string) error {
+		events = append(events, "browser")
+		return browserRedirect("code")(u)
+	}
+	require.NoError(t, authorizeWith401(t, h, base, mcpURL))
+	require.Equal(t, []string{"start", "browser", "done"}, events)
+}
+
 func TestHandler_BrowserSuppressed(t *testing.T) {
 	base, mcpURL := newFakeAS(t, fakeASOpts{clientID: "c", accessToken: "a"})
 	h, err := NewHandler("test", mcpURL, nil, nil, funcStore(func(*oauth.Token) {}), true, 0)

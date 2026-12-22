@@ -399,9 +399,11 @@ func (mgr *Manager) getOrRenewClient(ctx context.Context, name string) (*ClientS
 	timeout := mcpTimeout(m)
 
 	// Fast path: reuse a healthy session without taking the renewal lock.
-	if sess, ok := mgr.sessions.Get(name); ok {
-		if err := pingSession(ctx, sess, timeout); err == nil {
-			return sess, nil
+	pinged, _ := mgr.sessions.Get(name)
+	var pingErr error
+	if pinged != nil {
+		if pingErr = pingSession(ctx, pinged, timeout); pingErr == nil {
+			return pinged, nil
 		}
 	}
 
@@ -427,9 +429,10 @@ func (mgr *Manager) getOrRenewClient(ctx context.Context, name string) (*ClientS
 
 	// A concurrent goroutine may have already renewed the session while we
 	// waited for the lock. Reuse it if it is now healthy.
-	pingErr := pingSession(ctx, sess, timeout)
-	if pingErr == nil {
-		return sess, nil
+	if sess != pinged {
+		if pingErr = pingSession(ctx, sess, timeout); pingErr == nil {
+			return sess, nil
+		}
 	}
 	// A cancelled caller says nothing about the server's health.
 	if err := ctx.Err(); err != nil {
@@ -499,9 +502,13 @@ func (mgr *Manager) getOrRenewClient(ctx context.Context, name string) (*ClientS
 	return newSess, nil
 }
 
+// maxPingTimeout leaves a caller that gives up after 30 seconds, as prompts
+// and channel replies do, time to rebuild a session that hangs.
+const maxPingTimeout = 10 * time.Second
+
 // pingSession pings a session with the server's configured timeout.
 func pingSession(ctx context.Context, s *ClientSession, timeout time.Duration) error {
-	pingCtx, cancel := context.WithTimeout(ctx, timeout)
+	pingCtx, cancel := context.WithTimeout(ctx, min(timeout, maxPingTimeout))
 	defer cancel()
 	err := s.Ping(pingCtx, nil)
 	// MethodNotFound means the server answered; it just doesn't implement ping.
@@ -657,6 +664,11 @@ func (mgr *Manager) createSession(ctx context.Context, name string, m config.MCP
 	// surfaces MCPAuthURL(name) to the user on their own machine.
 	if oauthHandler != nil {
 		mgr.authURLs.Set(name, oauthHandler)
+		// The timeout is for the server, not for the user signing in.
+		oauthHandler.OnSignIn(func() func() {
+			cancelTimer.Stop()
+			return func() { cancelTimer.Reset(timeout) }
+		})
 		if suppress, _ := ctx.Value(suppressBrowserKey{}).(bool); suppress {
 			oauthHandler.SetBrowserSuppress(true)
 		}

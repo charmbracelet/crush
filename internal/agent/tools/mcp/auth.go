@@ -177,7 +177,14 @@ func (mgr *Manager) openSession(ctx context.Context, name string, m config.MCPCo
 		if err == nil || !m.OAuth || m.OAuthToken == nil || !isOAuthInitErr(err) {
 			return session, err
 		}
-		m.OAuthToken = configTokenStore{mgr.cfg, name}.Remove(m.OAuthToken, err)
+		// The attempt may have refreshed the token before it was refused.
+		rejected := m.OAuthToken
+		if h, ok := mgr.authURLs.Get(name); ok {
+			if tok := h.Token(); tok != nil {
+				rejected = &oauth.Token{AccessToken: tok.AccessToken, RefreshToken: tok.RefreshToken}
+			}
+		}
+		m.OAuthToken = configTokenStore{mgr.cfg, name}.Remove(rejected, err)
 		if !hasUsableToken(m.OAuthToken) {
 			break
 		}

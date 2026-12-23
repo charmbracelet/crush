@@ -167,6 +167,9 @@ key for `my.provider` is `providers.my\.provider.api_key`.
 `config/provider-key` and `config/refresh-oauth` take the ID as is and return
 `400` only when it is empty.
 
+A provider has a key or a login, never both. Setting one with
+`config/provider-key` removes the other.
+
 ### Project
 
 | Method | Path                       | What it does                                          |

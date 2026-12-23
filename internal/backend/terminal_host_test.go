@@ -275,7 +275,10 @@ func TestHostedTerminalShownAgainAfterItEnded(t *testing.T) {
 	ws := hostedWorkspace(t, b, 2*time.Second)
 	events := ws.terminalBroker().Subscribe(t.Context())
 	session := startHosted(t, ws, "exit 3", true)
-	for !nextTerminalEvent(t, events).Payload.Exited {
+	// It may be over already as it is announced, which is not yet the event
+	// that says so.
+	for ev := nextTerminalEvent(t, events); ev.Type == pubsub.CreatedEvent || !ev.Payload.Exited; {
+		ev = nextTerminalEvent(t, events)
 	}
 
 	showAgain(t, ws, session, terminal.Request{ToolCallID: "handover"})

@@ -510,7 +510,17 @@ const maxPingTimeout = 10 * time.Second
 func pingSession(ctx context.Context, s *ClientSession, timeout time.Duration) error {
 	pingCtx, cancel := context.WithTimeout(ctx, min(timeout, maxPingTimeout))
 	defer cancel()
-	err := s.Ping(pingCtx, nil)
+	var params *mcp.PingParams
+	if version := s.InitializeResult().ProtocolVersion; version >= "2026-07-28" {
+		// MCP has no ping since this version. Its servers answer with
+		// MethodNotFound, but only to a request that has the metadata every
+		// request must carry now.
+		params = &mcp.PingParams{Meta: mcp.Meta{
+			mcp.MetaKeyProtocolVersion:    version,
+			mcp.MetaKeyClientCapabilities: map[string]any{},
+		}}
+	}
+	err := s.Ping(pingCtx, params)
 	// MethodNotFound means the server answered; it just doesn't implement ping.
 	var wireErr *jsonrpc.Error
 	if errors.As(err, &wireErr) && wireErr.Code == jsonrpc.CodeMethodNotFound {

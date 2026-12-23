@@ -108,6 +108,16 @@ func agentDriven() *bool {
 	return &noWait
 }
 
+// awaitScreen reads the terminal until want is on its screen, whatever space
+// stands between the words.
+func awaitScreen(t *testing.T, tool fantasy.AgentTool, sessionID, want string) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		read := runTerminalTool(t, tool, TerminalParams{Action: "read", SessionID: sessionID})
+		return strings.Contains(strings.Join(strings.Fields(read.Content), " "), want)
+	}, 15*time.Second, 50*time.Millisecond, "%q is not on the screen", want)
+}
+
 func TestTerminalToolStart(t *testing.T) {
 	needsPOSIXShell(t)
 
@@ -360,10 +370,7 @@ func TestTerminalPasteUsesBracketedPaste(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(resp.Metadata), &meta))
 
 	// Paste only once the mode is on; the ready marker proves it.
-	require.Eventually(t, func() bool {
-		read := runTerminalTool(t, tool, TerminalParams{Action: "read", SessionID: meta.SessionID})
-		return strings.Contains(read.Content, "ready")
-	}, 15*time.Second, 50*time.Millisecond)
+	awaitScreen(t, tool, meta.SessionID, "ready")
 
 	paste := runTerminalTool(t, tool, TerminalParams{
 		Action:    "paste",
@@ -376,11 +383,9 @@ func TestTerminalPasteUsesBracketedPaste(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(paste.Metadata), &pasteMeta))
 	require.Equal(t, "paste", pasteMeta.Action)
 
-	require.Eventually(t, func() bool {
-		read := runTerminalTool(t, tool, TerminalParams{Action: "read", SessionID: meta.SessionID})
-		screen := strings.Join(strings.Fields(read.Content), " ")
-		return strings.Contains(screen, "1b 5b 32 30 30 7e") && strings.Contains(screen, "1b 5b 32 30 31 7e")
-	}, 15*time.Second, 50*time.Millisecond, "the pasted bytes carry the bracketed paste markers")
+	// The pasted bytes carry the bracketed paste markers.
+	awaitScreen(t, tool, meta.SessionID, "1b 5b 32 30 30 7e")
+	awaitScreen(t, tool, meta.SessionID, "1b 5b 32 30 31 7e")
 }
 
 func TestTerminalPasteNeedsText(t *testing.T) {
@@ -619,7 +624,7 @@ func TestTerminalWriteKeysNavigateTUIs(t *testing.T) {
 	// semantic key is encoded for the mode the child asked for.
 	resp := runTerminalTool(t, tool, TerminalParams{
 		Action:  "start",
-		Command: "sh -c 'stty raw -echo; printf \"\\033[?1h\"; dd bs=1 count=3 2>/dev/null | od -An -tx1; printf \"\\033[?1l\"; stty sane'",
+		Command: "sh -c 'stty raw -echo; printf \"\\033[?1hready\"; dd bs=1 count=3 2>/dev/null | od -An -tx1; printf \"\\033[?1l\"; stty sane'",
 		Wait:    agentDriven(),
 	})
 	require.False(t, resp.IsError)
@@ -627,16 +632,14 @@ func TestTerminalWriteKeysNavigateTUIs(t *testing.T) {
 	var meta TerminalResponseMetadata
 	require.NoError(t, json.Unmarshal([]byte(resp.Metadata), &meta))
 
-	// The child must have reported its mode to the emulator before the
-	// key is sent; give it a moment to write the sequence.
-	time.Sleep(300 * time.Millisecond)
+	// Send the key only once the mode is on; the ready marker proves it.
+	awaitScreen(t, tool, meta.SessionID, "ready")
 
 	write := runTerminalTool(t, tool, TerminalParams{Action: "write", SessionID: meta.SessionID, Keys: []string{"up"}})
 	require.False(t, write.IsError)
 
-	// od pads with extra spaces; normalize before matching.
-	normalized := strings.Join(strings.Fields(write.Content), " ")
-	require.Contains(t, normalized, "1b 4f 41", "application cursor keys encoding: %s", write.Content)
+	// Application cursor keys encoding.
+	awaitScreen(t, tool, meta.SessionID, "1b 4f 41")
 }
 
 func TestTerminalWriteCtrlCInterrupts(t *testing.T) {
@@ -704,7 +707,7 @@ func TestTerminalWriteMouseReachesTUIs(t *testing.T) {
 	// The child enables SGR mouse tracking and reads a click sequence.
 	resp := runTerminalTool(t, tool, TerminalParams{
 		Action:  "start",
-		Command: "sh -c 'stty raw -echo; printf \"\\033[?1000h\\033[?1006h\"; dd bs=1 count=9 2>/dev/null | od -An -tx1; stty sane'",
+		Command: "sh -c 'stty raw -echo; printf \"\\033[?1000h\\033[?1006hready\"; dd bs=1 count=9 2>/dev/null | od -An -tx1; stty sane'",
 		Wait:    agentDriven(),
 	})
 	require.False(t, resp.IsError)
@@ -712,7 +715,7 @@ func TestTerminalWriteMouseReachesTUIs(t *testing.T) {
 	var meta TerminalResponseMetadata
 	require.NoError(t, json.Unmarshal([]byte(resp.Metadata), &meta))
 
-	time.Sleep(300 * time.Millisecond)
+	awaitScreen(t, tool, meta.SessionID, "ready")
 
 	write := runTerminalTool(t, tool, TerminalParams{
 		Action:    "write",
@@ -722,8 +725,7 @@ func TestTerminalWriteMouseReachesTUIs(t *testing.T) {
 	require.False(t, write.IsError)
 
 	// SGR left click at 1,1: ESC [ < 0 ; 1 ; 1 M
-	normalized := strings.Join(strings.Fields(write.Content), " ")
-	require.Contains(t, normalized, "1b 5b 3c 30 3b 31 3b 31 4d", "mouse click encoding: %s", write.Content)
+	awaitScreen(t, tool, meta.SessionID, "1b 5b 3c 30 3b 31 3b 31 4d")
 }
 
 func TestTerminalMouseValidation(t *testing.T) {

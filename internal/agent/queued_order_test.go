@@ -253,7 +253,7 @@ func TestRun_StaysBusyWhileCompacting(t *testing.T) {
 }
 
 // TestRun_CompactedTurnStillCompletes sends another prompt while a turn
-// compacts, so the rest of that turn runs after it. Whoever waits for either
+// compacts, which waits for the rest of that turn. Whoever waits for either
 // prompt must still hear of its end.
 func TestRun_CompactedTurnStillCompletes(t *testing.T) {
 	t.Parallel()
@@ -288,12 +288,13 @@ func TestRun_CompactedTurnStillCompletes(t *testing.T) {
 	_, err = sa.Run(t.Context(), SessionAgentCall{
 		SessionID: sessionID, RunID: "one", Prompt: "one",
 		OnComplete: func(rc notify.RunComplete) {
-			require.Equal(t, "late", (<-completions).Payload.RunID, "the late prompt goes before the rest of the first")
+			require.NotContains(t, userPrompts(t, env, sessionID), "late", "the late prompt goes after the rest of the first")
 			ended = append(ended, rc.RunID)
 		},
 	})
 	require.NoError(t, err)
 	require.Equal(t, []string{"one"}, ended)
+	require.Equal(t, "late", receive(t, completions, "the late prompt's end").Payload.RunID)
 	require.False(t, sa.IsBusy())
 }
 

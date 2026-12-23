@@ -3,7 +3,6 @@ package config
 import (
 	"context"
 	"fmt"
-	"maps"
 	"os/exec"
 	"sync"
 	"time"
@@ -122,18 +121,12 @@ func (s *ConfigStore) EnableDockerMCP() error {
 
 // DisableDockerMCP removes Docker MCP configuration and persists the change.
 func (s *ConfigStore) DisableDockerMCP() error {
-	return s.update(ScopeGlobal, func(c *Config) map[string]any {
-		if c.MCP == nil {
-			return nil
-		}
-		delete(c.MCP, DockerMCPName)
-		// Servers a front end added for one session never reach the file.
-		persisted := maps.Clone(c.MCP)
-		for name := range s.overrides.SessionMCP {
-			delete(persisted, name)
-		}
-		return map[string]any{"mcp": persisted}
-	})
+	if err := s.RemoveConfigField(ScopeGlobal, "mcp."+DockerMCPName); err != nil {
+		return fmt.Errorf("failed to remove docker mcp configuration: %w", err)
+	}
+	// The reload brings it back if another config file declares it too.
+	s.RemoveDockerMCPInMemory()
+	return nil
 }
 
 // RemoveDockerMCPInMemory removes the Docker MCP entry from the in-memory

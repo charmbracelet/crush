@@ -57,6 +57,13 @@ type Workspace struct {
 	Skills []SkillState `json:"skills,omitempty"`
 }
 
+// Project is a folder Crush was used in on the server's machine.
+type Project struct {
+	Path         string    `json:"path"`
+	DataDir      string    `json:"data_dir"`
+	LastAccessed time.Time `json:"last_accessed"`
+}
+
 // MaxListedFiles is the most paths a request for the project's files gets,
 // whatever limit it sets.
 const MaxListedFiles = 10_000
@@ -252,6 +259,9 @@ type SessionNote struct {
 // ShellCommandRequest represents a request to run a shell command directly.
 type ShellCommandRequest struct {
 	SessionID string `json:"session_id"`
+	// RunID is echoed on the run's [ShellProgress] events, so the client
+	// that asked for it can tell them apart.
+	RunID     string `json:"run_id,omitempty"`
 	Command   string `json:"command"`
 	TermWidth int    `json:"term_width,omitempty"`
 	// IsFirstMessage marks the command that started the session, so the
@@ -530,6 +540,18 @@ type ToolProgress struct {
 	ToolCallID string `json:"tool_call_id"`
 	ShellID    string `json:"shell_id,omitempty"`
 	Output     string `json:"output"`
+}
+
+// ShellProgress is the SSE payload published while a shell command a user ran
+// in a session is running and prints something. Output is the end of what it
+// printed so far, not only what is new. The message with the command's result
+// replaces it. As there, secrets are hidden.
+type ShellProgress struct {
+	SessionID string `json:"session_id"`
+	// RunID echoes [ShellCommandRequest.RunID].
+	RunID   string `json:"run_id,omitempty"`
+	Command string `json:"command"`
+	Output  string `json:"output"`
 }
 
 // PromptQueue is the SSE payload published whenever the prompts waiting for

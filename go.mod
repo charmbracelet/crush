@@ -217,8 +217,8 @@ require (
 )
 
 replace (
-	charm.land/hair => ../../superjoy/hairsalon
-	charm.land/powernap => ../../superjoy/powernap
-	charm.land/rope => ../../superjoy/rope
-	charm.land/superjoy => ../../superjoy
+	charm.land/hair => ../superjoy/hairsalon
+	charm.land/powernap => ../superjoy/powernap
+	charm.land/rope => ../superjoy/rope
+	charm.land/superjoy => ../superjoy
 )

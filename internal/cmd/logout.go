@@ -3,11 +3,13 @@ package cmd
 import (
 	"cmp"
 	"fmt"
+	"log/slog"
 	"os"
 	"slices"
 	"strings"
 
 	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/keyring"
 	"github.com/charmbracelet/crush/internal/logout"
 	"github.com/charmbracelet/crush/internal/ui/keyhint"
 	"github.com/charmbracelet/crush/internal/workspace"
@@ -160,6 +162,7 @@ func logoutConfiguredProvider(ws workspace.Workspace, provider string) error {
 	if err := removeCredentials(ws, provider); err != nil {
 		return err
 	}
+	deleteKeyringSecret(provider)
 
 	fmt.Printf("Successfully logged out of %s.\n", logoutDisplayName(ws.Config(), provider))
 	return nil
@@ -178,6 +181,7 @@ func logoutHyper(ws workspace.Workspace) error {
 	if err := removeCredentials(ws, "hyper"); err != nil {
 		return err
 	}
+	deleteKeyringSecret("hyper")
 
 	fmt.Printf("Successfully logged out of %s.\n", providerDisplayNames["hyper"])
 	return nil
@@ -187,6 +191,7 @@ func logoutCopilot(ws workspace.Workspace) error {
 	if err := removeCredentials(ws, "copilot"); err != nil {
 		return err
 	}
+	deleteKeyringSecret("copilot")
 
 	fmt.Printf("Successfully logged out of %s.\n", providerDisplayNames["copilot"])
 	return nil
@@ -196,6 +201,7 @@ func logoutOpenAI(ws workspace.Workspace) error {
 	if err := removeCredentials(ws, "openai"); err != nil {
 		return err
 	}
+	deleteKeyringSecret("openai")
 
 	fmt.Printf("Successfully logged out of %s.\n", providerDisplayNames["openai"])
 	return nil
@@ -206,8 +212,22 @@ func logoutXAI(ws workspace.Workspace) error {
 		return err
 	}
 
+	deleteKeyringSecret("xai")
+
 	fmt.Printf("Successfully logged out of %s.\n", providerDisplayNames["xai"])
 	return nil
+}
+
+// deleteKeyringSecret removes the provider's system keyring entry after
+// a successful logout. Best effort: logout must succeed even when the
+// keyring is unreachable. A missing entry is not an error.
+func deleteKeyringSecret(providerID string) {
+	if !keyring.Available() {
+		return
+	}
+	if err := keyring.Delete(providerID); err != nil {
+		slog.Warn("Failed to remove API key from system keyring", "provider", providerID, "error", err)
+	}
 }
 
 // pickLoggedInProvider returns the provider to log out of and whether the

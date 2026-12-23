@@ -411,6 +411,44 @@ func TestCoordinatorReportsATurnBeforeTheQueueRuns(t *testing.T) {
 	require.Empty(t, completes)
 }
 
+// A turn that stops halfway to compact goes on before the prompts that wait
+// for it to end.
+func TestRun_FinishesACompactedTurnBeforeTheQueue(t *testing.T) {
+	t.Parallel()
+
+	for name, runID := range map[string]string{"a turn of its own": "two", "joins the turn": ""} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			entered, release := make(chan struct{}, 1), make(chan struct{})
+			model := &scriptedModel{turn: once(fullWindowToolCall)}
+			model.summary = func(context.Context) (fantasy.StreamResponse, error) {
+				entered <- struct{}{}
+				<-release
+				return nil, nil
+			}
+			sa, env, sid, completes := newLeaseTestAgent(t, model)
+
+			done := make(chan error, 1)
+			go func() {
+				_, err := sa.Run(t.Context(), SessionAgentCall{SessionID: sid, RunID: "one", Prompt: "one"})
+				done <- err
+			}()
+			receive(t, entered, "the compaction")
+			_, err := sa.Run(t.Context(), SessionAgentCall{SessionID: sid, RunID: runID, Prompt: "two"})
+			require.NoError(t, err)
+			close(release)
+			require.NoError(t, receive(t, done, "the run"))
+
+			require.Equal(t, "one", receive(t, completes, "the first prompt's end").Payload.RunID)
+			prompts := userPrompts(t, env, sid)
+			require.Len(t, prompts, 3)
+			require.Equal(t, "one", prompts[0])
+			require.Contains(t, prompts[1], "the initial user request was: `one`")
+			require.Equal(t, "two", prompts[2])
+		})
+	}
+}
+
 // A report that arrives while a cancelled turn unwinds must not keep Crush
 // from quitting.
 func TestCancelAllStopsTurnsQueuedMeanwhile(t *testing.T) {

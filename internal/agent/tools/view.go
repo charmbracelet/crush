@@ -15,7 +15,6 @@ import (
 	"io"
 	"io/fs"
 	"math"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -27,6 +26,7 @@ import (
 	"github.com/charmbracelet/crush/internal/filepathext"
 	"github.com/charmbracelet/crush/internal/filetracker"
 	"github.com/charmbracelet/crush/internal/fsext"
+	"github.com/charmbracelet/crush/internal/imagetype"
 	"github.com/charmbracelet/crush/internal/lsp"
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/redact"
@@ -232,7 +232,7 @@ func NewViewTool(
 				// media type against the base64 magic bytes and 400
 				// on mismatch, so prefer the sniffed type whenever
 				// it identifies a supported image format.
-				mimeType = sniffImageMimeType(imageData, mimeType)
+				mimeType = imagetype.Detect(imageData, mimeType)
 
 				// A corrupt image that reaches the history is rejected by
 				// the provider on every later request, so refuse it here.
@@ -258,7 +258,7 @@ func NewViewTool(
 			if isSkillFile {
 				maxContentSize = 0
 			}
-			content, hasMore, err := readTextFile(ctx, realPath, params.Offset, params.Limit, maxContentSize)
+			content, hasMore, err := readTextFile(ctx, filePath, realPath, params.Offset, params.Limit, maxContentSize)
 			if err != nil {
 				var tooLarge contentTooLargeError
 				if errors.As(err, &tooLarge) {
@@ -363,12 +363,12 @@ func addLineNumbers(content string, startLine int) string {
 	return b.String()
 }
 
-func readTextFile(ctx context.Context, filePath string, offset, limit, maxContentSize int) (string, bool, error) {
-	file, err := os.Open(filePath)
+func readTextFile(ctx context.Context, filePath, realPath string, offset, limit, maxContentSize int) (string, bool, error) {
+	file, closeFile, err := openText(ctx, filePath, realPath)
 	if err != nil {
 		return "", false, err
 	}
-	defer file.Close()
+	defer closeFile()
 
 	reader := bufio.NewReader(file)
 	var pos int64
@@ -484,7 +484,7 @@ func shownLine(ctx context.Context, line string, cut bool, whole func() (string,
 }
 
 // readLineAt reads the whole line at off in f, without its line break.
-func readLineAt(f *os.File, off int64) (string, error) {
+func readLineAt(f io.ReaderAt, off int64) (string, error) {
 	r := bufio.NewReader(io.NewSectionReader(f, off, math.MaxInt64-off))
 	line, err := readLine(r, nil)
 	if err != nil && err != io.EOF {
@@ -507,26 +507,6 @@ func getImageMimeType(filePath string) (bool, string) {
 	default:
 		return false, ""
 	}
-}
-
-// sniffImageMimeType returns the content-sniffed MIME type when it identifies
-// a supported image format. Otherwise it returns the provided fallback, which
-// is usually the extension-derived type. Providers that validate the image
-// media type against the base64 magic bytes (e.g. Anthropic) reject mismatched
-// requests with a 400, so trusting the filename alone is unsafe.
-func sniffImageMimeType(data []byte, fallback string) string {
-	sniffed := http.DetectContentType(data)
-	// http.DetectContentType may return the MIME with a ";" parameter
-	// (e.g. "image/svg+xml; charset=utf-8") although current image sniffers
-	// return bare types; strip defensively.
-	if i := strings.IndexByte(sniffed, ';'); i >= 0 {
-		sniffed = strings.TrimSpace(sniffed[:i])
-	}
-	switch sniffed {
-	case "image/jpeg", "image/png", "image/gif", "image/webp":
-		return sniffed
-	}
-	return fallback
 }
 
 // isInSkillsPath reports whether the physical filePath is inside one of the physical skillsRoots pinned at load.

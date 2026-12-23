@@ -27,10 +27,14 @@ permissions allow view ls grep edit mcp_context7_get-library-doc
 
 The `bash` tool additionally runs a small set of read-only commands (`ls`,
 `pwd`, `git status`, `git log`, …) without prompting. Crush parses the command
-to decide, so it applies only when the whole command is provably inert: a
-redirection, a variable assignment, a command substitution, a pipeline, or an
-argument that mutates state (`git branch -D`, `git remote set-url`) all fall
-back to the normal permission prompt.
+to decide, and anything it doesn't recognize as read-only falls back to the
+normal permission prompt: a redirection, a variable assignment, a command
+substitution, a pipeline, or an argument that mutates state (`git branch -D`,
+`git remote set-url`).
+
+This check is best effort. It's there to stop the agent from breaking something
+by accident, not to contain malicious code. If you don't trust a repository, run
+Crush in a container or VM.
 
 ### Disabling Built-In Tools
 

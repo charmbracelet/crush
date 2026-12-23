@@ -10,6 +10,7 @@ import (
 )
 
 type Querier interface {
+	AddSessionCost(ctx context.Context, arg AddSessionCostParams) (Session, error)
 	CountLedgerEntries(ctx context.Context, sessionID string) (int64, error)
 	CreateFile(ctx context.Context, arg CreateFileParams) (File, error)
 	CreateLedgerEntry(ctx context.Context, arg CreateLedgerEntryParams) (int64, error)
@@ -79,10 +80,13 @@ type Querier interface {
 	RecordFileRead(ctx context.Context, arg RecordFileReadParams) error
 	RenameSession(ctx context.Context, arg RenameSessionParams) (Session, error)
 	SetSessionChannel(ctx context.Context, arg SetSessionChannelParams) (Session, error)
+	// Writes only what compaction owns, so a rename or a cost added while the
+	// checkpoint was being written survives.
+	SetSessionCheckpoint(ctx context.Context, arg SetSessionCheckpointParams) (Session, error)
 	UpdateMessage(ctx context.Context, arg UpdateMessageParams) error
-	// channel is deliberately not written here: SetSessionChannel owns the
-	// binding, so a load-modify-Save cycle with a stale session cannot
-	// clobber the channel the coordinator just set.
+	// title and channel are deliberately not written here: RenameSession and
+	// SetSessionChannel own them, so a load-modify-Save cycle with a stale
+	// session cannot clobber a rename or the channel the coordinator just set.
 	UpdateSession(ctx context.Context, arg UpdateSessionParams) (Session, error)
 	UpdateSessionTitleAndUsage(ctx context.Context, arg UpdateSessionTitleAndUsageParams) error
 }

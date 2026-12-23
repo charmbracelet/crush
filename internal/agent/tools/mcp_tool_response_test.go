@@ -1,0 +1,29 @@
+package tools
+
+import (
+	"context"
+	"testing"
+
+	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
+	"github.com/stretchr/testify/require"
+)
+
+func TestMCPToolResponse(t *testing.T) {
+	t.Parallel()
+
+	shot := mcp.ToolResult{Type: "image", Content: "Page title: Home", Data: []byte("png"), MediaType: "image/png"}
+	sees := context.WithValue(t.Context(), SupportsImagesContextKey, true)
+
+	got := mcpToolResponse(sees, shot)
+	require.Equal(t, "image", got.Type)
+	require.Equal(t, shot.Content, got.Content)
+	require.Equal(t, shot.Data, got.Data)
+
+	got = mcpToolResponse(t.Context(), shot)
+	require.False(t, got.IsError)
+	require.Contains(t, got.Content, "Page title: Home")
+	require.Contains(t, got.Content, "does not support image data")
+
+	shot.Content = ""
+	require.True(t, mcpToolResponse(t.Context(), shot).IsError)
+}

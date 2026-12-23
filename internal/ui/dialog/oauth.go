@@ -20,9 +20,11 @@ import (
 
 type OAuthProvider interface {
 	name() string
-	initiateAuth() tea.Msg
-	startPolling(deviceCode string, expiresIn int) tea.Cmd
-	stopPolling() tea.Msg
+	// The dialog runs initiateAuth, startPolling and submitCode off the
+	// update loop. Their context ends with the sign-in, and whatever they
+	// return after that is dropped.
+	initiateAuth(ctx context.Context) tea.Msg
+	startPolling(ctx context.Context, deviceCode string, expiresIn int) tea.Msg
 	// supportsCodeEntry reports whether the sign-in can finish with a
 	// code pasted back from the authorization page instead of the
 	// loopback redirect — for when the user declines the browser
@@ -30,7 +32,7 @@ type OAuthProvider interface {
 	supportsCodeEntry() bool
 	// submitCode exchanges a pasted code (or full callback URL) for a
 	// token. Only called when supportsCodeEntry is true.
-	submitCode(input string) tea.Cmd
+	submitCode(ctx context.Context, input string) tea.Msg
 }
 
 // OAuthState represents the current state of the device flow.
@@ -72,7 +74,9 @@ type OAuth struct {
 	expiresIn       int
 	interval        int
 	token           *oauth.Token
-	cancelFunc      context.CancelFunc
+	// ctx lasts from the dialog opening until the sign-in ends.
+	ctx    context.Context
+	cancel context.CancelFunc
 	// codeInput is the paste field for providers whose browser flow
 	// can finish with a code entered back in the terminal.
 	codeInput textinput.Model
@@ -99,6 +103,7 @@ func newOAuth(
 	m.model = model
 	m.modelType = modelType
 	m.oAuthProvider = oAuthProvider
+	m.ctx, m.cancel = context.WithCancel(context.Background())
 	m.State = OAuthStateInitializing
 
 	m.keyMap.Copy = key.NewBinding(
@@ -126,7 +131,32 @@ func newOAuth(
 		m.codeInput.Blur()
 	}
 
-	return &m, tea.Batch(m.spinner.Tick, m.oAuthProvider.initiateAuth)
+	return &m, tea.Batch(m.spinner.Tick, m.authCmd(m.oAuthProvider.initiateAuth))
+}
+
+// oauthResultMsg ties a result to the dialog whose sign-in produced it, so
+// a dismissed sign-in cannot answer for the next one.
+type oauthResultMsg struct {
+	from   *OAuth
+	result tea.Msg
+}
+
+// ownCmd tags cmd's result as this dialog's.
+func (m *OAuth) ownCmd(cmd tea.Cmd) tea.Cmd {
+	return func() tea.Msg {
+		return oauthResultMsg{from: m, result: cmd()}
+	}
+}
+
+// authCmd runs one step of the sign-in, dropping its result once cancelled.
+func (m *OAuth) authCmd(step func(context.Context) tea.Msg) tea.Cmd {
+	return m.ownCmd(func() tea.Msg {
+		msg := step(m.ctx)
+		if m.ctx.Err() != nil {
+			return nil
+		}
+		return msg
+	})
 }
 
 // ID implements Dialog.
@@ -143,6 +173,12 @@ func (m *OAuth) Failed() bool { return m.State == OAuthStateError }
 // HandleMsg handles messages and state transitions.
 func (m *OAuth) HandleMsg(msg tea.Msg) Action {
 	switch msg := msg.(type) {
+	case oauthResultMsg:
+		if msg.from != m {
+			return nil
+		}
+		return m.HandleMsg(msg.result)
+
 	case spinner.TickMsg:
 		switch m.State {
 		case OAuthStateInitializing, OAuthStateDisplay, OAuthStateSaving:
@@ -158,7 +194,9 @@ func (m *OAuth) HandleMsg(msg tea.Msg) Action {
 			case key.Matches(msg, m.keyMap.Submit):
 				if value := m.codeInput.Value(); value != "" {
 					m.codeInput.Blur()
-					return ActionCmd{m.oAuthProvider.submitCode(value)}
+					return ActionCmd{m.authCmd(func(ctx context.Context) tea.Msg {
+						return m.oAuthProvider.submitCode(ctx, value)
+					})}
 				}
 				cmd := m.copyCodeAndOpenURL()
 				return ActionCmd{cmd}
@@ -202,7 +240,8 @@ func (m *OAuth) HandleMsg(msg tea.Msg) Action {
 			if key.Matches(msg, CloseKey) {
 				// Cancel the in-flight authorization so a dismissed dialog
 				// does not leave a poller or loopback listener behind.
-				return ActionCloseOAuth{Cmd: m.oAuthProvider.stopPolling}
+				m.cancel()
+				return ActionCloseOAuth{}
 			}
 			return ActionCmd{m.copyCodeAndOpenURL()}
 		}
@@ -214,7 +253,9 @@ func (m *OAuth) HandleMsg(msg tea.Msg) Action {
 		m.verificationURL = msg.VerificationURL
 		m.interval = msg.Interval
 		m.State = OAuthStateDisplay
-		return ActionCmd{m.oAuthProvider.startPolling(msg.DeviceCode, msg.ExpiresIn)}
+		return ActionCmd{m.authCmd(func(ctx context.Context) tea.Msg {
+			return m.oAuthProvider.startPolling(ctx, msg.DeviceCode, msg.ExpiresIn)
+		})}
 
 	case ActionCompleteOAuth:
 		// The device flow finished and we have a token. Immediately
@@ -225,17 +266,17 @@ func (m *OAuth) HandleMsg(msg tea.Msg) Action {
 		// work behind a keypress.
 		m.State = OAuthStateSaving
 		m.token = msg.Token
+		m.cancel()
 		return ActionCmd{tea.Batch(
-			m.oAuthProvider.stopPolling,
 			m.spinner.Tick,
-			m.saveCredential(),
+			m.ownCmd(m.saveCredential()),
 		)}
 
 	case ActionOAuthErrored:
 		m.State = OAuthStateError
 		m.errMsg = errText(msg.Error)
-		cmd := tea.Batch(m.oAuthProvider.stopPolling, util.ReportError(msg.Error))
-		return ActionCmd{cmd}
+		m.cancel()
+		return ActionCmd{util.ReportError(msg.Error)}
 
 	case tea.PasteMsg:
 		// Pasting into the dialog goes straight into the paste field,
@@ -485,12 +526,13 @@ func (m *OAuth) copyCodeAndOpenURL() tea.Cmd {
 	if m.State != OAuthStateDisplay {
 		return nil
 	}
-	openURL := func() tea.Msg {
-		if err := browser.OpenURL(m.verificationURL); err != nil {
+	url := m.verificationURL
+	openURL := m.ownCmd(func() tea.Msg {
+		if err := browser.OpenURL(url); err != nil {
 			return ActionOAuthErrored{fmt.Errorf("failed to open browser: %w", err)}
 		}
 		return nil
-	}
+	})
 	if !m.deviceFlow() {
 		// Browser flows have no code to copy; just open the URL.
 		return openURL

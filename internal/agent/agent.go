@@ -59,13 +59,6 @@ const (
 	DefaultSessionName = "Untitled Session"
 )
 
-// summarizeBuffer returns how many free tokens left in a context window of
-// contextWindow tokens trigger auto-summarization when the user configured
-// percent as how much of the window may fill first.
-func summarizeBuffer(contextWindow int64, percent int) int64 {
-	return contextWindow * int64(100-percent) / 100
-}
-
 var userAgent = fmt.Sprintf("Charm-Crush/%s (https://charm.land/crush)", version.Version)
 
 // providerStoppedTurnMessage is the banner title recorded when a provider
@@ -89,7 +82,9 @@ type SessionAgentCall struct {
 	// reliable completion contract (e.g. `crush run` against a
 	// session that may be busy) MUST set it; SessionID alone is
 	// ambiguous when concurrent turns share the same session.
-	RunID             string
+	RunID string
+	// ClientID names the client that sent the prompt, if one did.
+	ClientID          string
 	Channel           string
 	HiddenUserMessage bool
 	// QueueOnly delivers the call only into an active turn; on an idle
@@ -115,23 +110,18 @@ type SessionAgentCall struct {
 	// MaxSteps ends the run once it has taken this many model steps. Zero
 	// means no limit.
 	MaxSteps int
+	// DisableTools sends the request without any tools, so the model can
+	// only reply. Used for a wrap-up step after a subagent exhausts its
+	// step budget.
+	DisableTools bool
 
 	// HostContext is what the host application had in view when the
 	// prompt was sent. The model sees it with this prompt only; it is
 	// not stored with the message.
 	HostContext proto.HostContext
-	// OnComplete, when non-nil, replaces the default RunComplete
-	// publish path: the inner Run hands the terminal payload to this
-	// callback instead of emitting it on the RunComplete broker. The
-	// coordinator uses this hook to coalesce the unauthorized →
-	// re-auth → retry chain into a single user-visible terminal
-	// event, so non-interactive clients (e.g. `crush run`) don't
-	// exit on a stale failed-attempt RunComplete before the
-	// successful retry. It is intentionally stripped when queueing
-	// a busy-session call (see Run): the originating
-	// coordinator.Run has long returned by the time the queued
-	// recursion drains, so falling back to the default broker
-	// publish keeps the event visible to subscribers.
+	// OnComplete, when non-nil, is handed the call's RunComplete instead of
+	// the broker. Queueing the call drops it, since by the time the queue
+	// drains the caller may have returned.
 	OnComplete func(notify.RunComplete)
 	// Accepted, when non-nil, is the accept reservation taken by
 	// BeginAccepted before the call was dispatched onto a goroutine
@@ -156,6 +146,9 @@ type SessionAgentCall struct {
 	// fantasy retries the stream transparently. Returning an error
 	// surfaces the original auth error without retry.
 	OnAuthRefresh func(ctx context.Context, err *fantasy.ProviderError) error
+	// stepLimit, when non-nil, is set once the turn has used its MaxSteps
+	// budget. It is a pointer so it survives continuations of the call.
+	stepLimit *atomic.Bool
 	// continuation is set when Crush queued this call again on its own.
 	continuation continuation
 }
@@ -195,6 +188,7 @@ type SessionAgent interface {
 	SetTools(tools []fantasy.AgentTool)
 	SetSystemPrompt(systemPrompt string)
 	Cancel(sessionID string)
+	CancelClient(sessionID, clientID string)
 	CancelAll()
 	HasActiveTurn(sessionID string) bool
 	HasPendingWork(sessionID string) bool
@@ -231,19 +225,12 @@ type Model struct {
 	build *sharedBuild
 }
 
-// activeCancel wraps a context.CancelFunc with a unique pointer identity.
-// The pointer is used for compare-and-delete in the dispatch completion path:
-// when a finishing run's deferred cleanup fires, it must only remove its own
-// entry — not a newer run's entry that was installed in the window between
-// the explicit Del and the function return.
-type activeCancel struct {
-	cancel context.CancelFunc
-}
-
 type sessionAgent struct {
-	models       func() ModelSet
-	systemPrompt *csync.Value[string]
-	tools        *csync.Slice[fantasy.AgentTool]
+	models func() ModelSet
+	// sessionModels is models with what a session has pinned.
+	sessionModels func(sessionID string) ModelSet
+	systemPrompt  *csync.Value[string]
+	tools         *csync.Slice[fantasy.AgentTool]
 
 	isSubAgent bool
 	sessions   session.Service
@@ -275,8 +262,9 @@ type sessionAgent struct {
 	ledger        ledger.Service
 	observeMemory bool
 
-	messageQueue   *csync.Map[string, []SessionAgentCall]
-	activeRequests *csync.Map[string, *activeCancel]
+	messageQueue *messageQueue
+	// activeRequests holds the lease of every session being worked on.
+	activeRequests *csync.Map[string, *sessionLease]
 	// pendingPreviews tracks staged, unaccepted checkpoint message IDs by
 	// session so they can be removed if the user keeps chatting or quits.
 	pendingPreviews *csync.Map[string, string]
@@ -297,6 +285,9 @@ type sessionAgent struct {
 	// BeginAccepted increments it; only AcceptedRun.Close decrements
 	// it.
 	acceptedRuns *csync.Map[string, int]
+	// lastAccepted holds, per session, the released channel of the newest
+	// reservation, which the next one waits on. Guarded by acceptedMu.
+	lastAccepted map[string]<-chan struct{}
 	// cancelMark records, per session, a high-water accept sequence: an
 	// accepted handle is canceled by it iff the handle's sequence is at
 	// or below the mark. Cancel raises the mark to the latest sequence
@@ -306,6 +297,9 @@ type sessionAgent struct {
 	// cancel. It is only raised by Cancel when acceptedRuns > 0, so an
 	// idle Escape never records a mark.
 	cancelMark *csync.Map[string, uint64]
+	// clientCancelMarks is cancelMark for one client's prompts, by client
+	// ID; see CancelClient. The inner maps are never modified once set.
+	clientCancelMarks *csync.Map[string, map[string]uint64]
 	// dispatchMuCreate guards lazy creation of per-session entries in
 	// dispatchMu so two goroutines can't race to lock different mutex
 	// instances for the same session.
@@ -330,7 +324,10 @@ type sessionAgent struct {
 type SessionAgentOptions struct {
 	// Models hands out the agent's current models on every call, so a
 	// credential refresh reaches requests already in flight.
-	Models               func() ModelSet
+	Models func() ModelSet
+	// SessionModels is Models with what a session has pinned. Nil means
+	// sessions pin nothing.
+	SessionModels        func(sessionID string) ModelSet
 	SystemPrompt         string
 	IsSubAgent           bool
 	DisableAutoSummarize bool
@@ -349,6 +346,9 @@ type SessionAgentOptions struct {
 	Tools       []fantasy.AgentTool
 	Notify      pubsub.Publisher[notify.Notification]
 	RunComplete pubsub.Publisher[notify.RunComplete]
+	// QueueChanged is told whenever the prompts a session has waiting
+	// change. Nil reports nothing.
+	QueueChanged pubsub.Publisher[notify.QueueChanged]
 	// Ledger persists session memory for the observer and the renderer. Nil
 	// leaves observation off entirely, which is the default: this feature is
 	// opt-in until it has measured well enough to trust.
@@ -368,6 +368,7 @@ func NewSessionAgent(
 ) SessionAgent {
 	return &sessionAgent{
 		models:                 opts.Models,
+		sessionModels:          opts.SessionModels,
 		systemPrompt:           csync.NewValue(opts.SystemPrompt),
 		isSubAgent:             opts.IsSubAgent,
 		sessions:               opts.Sessions,
@@ -385,16 +386,26 @@ func NewSessionAgent(
 		shellEnv:               opts.ShellEnv,
 		ledger:                 opts.Ledger,
 		observeMemory:          opts.ObserveMemory,
-		messageQueue:           csync.NewMap[string, []SessionAgentCall](),
+		messageQueue:           newMessageQueue(opts.QueueChanged),
 		notes:                  csync.NewMap[string, []string](),
-		activeRequests:         csync.NewMap[string, *activeCancel](),
+		activeRequests:         csync.NewMap[string, *sessionLease](),
 		pendingPreviews:        csync.NewMap[string, string](),
 		titles:                 cmp.Or(opts.titles, new(titleTracker)),
 		dispatchMu:             csync.NewMap[string, *sync.Mutex](),
 		observeMu:              csync.NewMap[string, *sync.Mutex](),
 		acceptedRuns:           csync.NewMap[string, int](),
+		lastAccepted:           make(map[string]<-chan struct{}),
 		cancelMark:             csync.NewMap[string, uint64](),
+		clientCancelMarks:      csync.NewMap[string, map[string]uint64](),
 	}
+}
+
+// modelsFor returns the models a session uses.
+func (a *sessionAgent) modelsFor(sessionID string) ModelSet {
+	if a.sessionModels == nil {
+		return a.models()
+	}
+	return a.sessionModels(sessionID)
 }
 
 // AcceptedRun owns exactly one accept reservation taken by
@@ -412,6 +423,10 @@ type AcceptedRun struct {
 	// never poisoned by it.
 	seq  uint64
 	done atomic.Bool
+	// released is closed by Close. prev is the released channel of the
+	// session's reservation before this one, or nil.
+	released chan struct{}
+	prev     <-chan struct{}
 }
 
 // Close decrements the accept counter for this reservation. It is safe
@@ -424,6 +439,20 @@ func (r *AcceptedRun) Close() {
 		return
 	}
 	r.agent.endAccepted(r.sessionID)
+	close(r.released)
+}
+
+// awaitTurn blocks until the prompt accepted for the session before this one
+// is queued or running, or ctx is done. Accepted prompts are prepared on
+// goroutines of their own, so without it a later one could get ahead.
+func (r *AcceptedRun) awaitTurn(ctx context.Context) {
+	if r == nil || r.prev == nil {
+		return
+	}
+	select {
+	case <-r.prev:
+	case <-ctx.Done():
+	}
 }
 
 // SessionID exposes the session this reservation is for so the run path
@@ -444,7 +473,15 @@ func (a *sessionAgent) BeginAccepted(sessionID string) *AcceptedRun {
 	count, _ := a.acceptedRuns.Get(sessionID)
 	a.acceptedRuns.Set(sessionID, count+1)
 	a.acceptSeqGen++
-	return &AcceptedRun{agent: a, sessionID: sessionID, seq: a.acceptSeqGen}
+	run := &AcceptedRun{
+		agent:     a,
+		sessionID: sessionID,
+		seq:       a.acceptSeqGen,
+		released:  make(chan struct{}),
+		prev:      a.lastAccepted[sessionID],
+	}
+	a.lastAccepted[sessionID] = run.released
+	return run
 }
 
 // endAccepted decrements the accept counter for sessionID. It is only
@@ -466,7 +503,9 @@ func (a *sessionAgent) endAccepted(sessionID string) {
 	count, ok := a.acceptedRuns.Get(sessionID)
 	if !ok || count <= 1 {
 		a.acceptedRuns.Del(sessionID)
+		delete(a.lastAccepted, sessionID)
 		a.cancelMark.Del(sessionID)
+		a.clientCancelMarks.Del(sessionID)
 		return
 	}
 	a.acceptedRuns.Set(sessionID, count-1)
@@ -489,13 +528,9 @@ func (a *sessionAgent) sessionMu(sessionID string) *sync.Mutex {
 	return mu
 }
 
-// enqueueCall appends call to the session's message queue. The
-// OnComplete hook is stripped: the caller that supplied it (typically
-// coordinator.Run) has its own retry/coalesce scope that ends when it
-// returns, so by the time the queue drains nobody is left to consume the
-// buffered terminal event. The recursive Run falls back to the default
-// broker publish, which is what existing subscribers expect for queued
-// turns.
+// enqueueCall appends call to the session's message queue, without its
+// OnComplete hook: the caller that set it has returned by the time the queue
+// drains, so the queued turn publishes to the broker.
 func (a *sessionAgent) enqueueCall(call SessionAgentCall) {
 	existing, ok := a.messageQueue.Get(call.SessionID)
 	if !ok {
@@ -540,8 +575,8 @@ func insertQueued(queue []SessionAgentCall, call SessionAgentCall) []SessionAgen
 // for the caller to settle (see settleDroppedCalls). Uncanceled calls without
 // a RunID are returned in fold to be folded into the active turn,
 // preserving the existing follow-up behavior. Uncanceled calls that carry
-// a RunID are left in the queue so each runs as its own turn via the
-// recursive run path and publishes its own RunComplete, giving every
+// a RunID are left in the queue so each runs as its own turn (see
+// nextCall) and publishes its own RunComplete, giving every
 // RunID-bearing prompt an explicit lifecycle instead of being silently
 // absorbed into another turn. fold is processed by the caller without the
 // lock held.
@@ -562,12 +597,16 @@ func (a *sessionAgent) drainQueueForStep(sessionID string) (fold, canceled []Ses
 		}
 		fold = append(fold, queued)
 	}
-	if len(keep) == 0 {
-		a.messageQueue.Del(sessionID)
-	} else {
-		a.messageQueue.Set(sessionID, keep)
-	}
+	a.setQueue(sessionID, keep)
 	return fold, canceled
+}
+
+func (a *sessionAgent) setQueue(sessionID string, queue []SessionAgentCall) {
+	if len(queue) == 0 {
+		a.messageQueue.Del(sessionID)
+		return
+	}
+	a.messageQueue.Set(sessionID, queue)
 }
 
 // midTurnCall marks a queued call folded into a running turn and returns
@@ -640,7 +679,7 @@ func (a *sessionAgent) settleDroppedCalls(drops []SessionAgentCall) {
 				slog.Error("Failed to record a dropped report", "session_id", d.SessionID, "error", err)
 			}
 		}
-		if d.RunID == "" {
+		if d.RunID == "" && d.OnComplete == nil {
 			continue
 		}
 		a.publishRunComplete(ctx, d, notify.RunComplete{
@@ -700,7 +739,7 @@ func (a *sessionAgent) canceledBySeq(sessionID string, seq uint64) bool {
 // context.WithoutCancel(ctx) so workspace shutdown (which cancels the run
 // context) can't drop them.
 func (a *sessionAgent) persistCanceledTurn(ctx context.Context, call SessionAgentCall, userMsgCreated bool) error {
-	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	writeCtx, cancel := finalWrites(ctx)
 	defer cancel()
 	if !userMsgCreated {
 		if _, err := a.createUserMessage(writeCtx, call, ""); err != nil {
@@ -723,8 +762,8 @@ func (a *sessionAgent) persistCanceledTurn(ctx context.Context, call SessionAgen
 }
 
 // publishRunComplete emits the authoritative terminal event for a turn.
-// It honors the per-call OnComplete hook when set (so the coordinator can
-// coalesce retries) and otherwise falls back to the RunComplete broker.
+// It honors the per-call OnComplete hook when set and otherwise falls back to
+// the RunComplete broker.
 // ctx is used only for the bounded-blocking must-deliver publish; the
 // terminal payload is supplied by the caller. This is the single emit path
 // shared by the streaming defer and the cancel-on-entry early return so a
@@ -828,180 +867,61 @@ func turnFinish(largeModel Model, sessionID string, reason fantasy.FinishReason)
 	return message.FinishReasonUnknown, "", ""
 }
 
-func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *fantasy.AgentResult, retErr error) {
+// Run runs call as a turn, or queues it when the session is busy, and then
+// every call queued behind it.
+func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (*fantasy.AgentResult, error) {
 	if err := ValidateCall(call); err != nil {
 		return nil, err
 	}
 	if call.Model.Model == nil {
 		call.Model = a.models().Large
 	}
-	if a.cfg != nil {
-		ctx = redact.WithEnabled(ctx, a.cfg.Config().Options.SecretsRedacted())
-	}
+	ctx = a.withRedaction(ctx)
 	call.Attachments = hideAttachmentSecrets(ctx, call.Attachments)
 
-	// genCtx/cancel are the run context and its cancel func, created under
-	// the per-session dispatch mutex below so a concurrent Cancel can observe
-	// the activeRequests entry before the assistant message exists.
-	var (
-		genCtx         context.Context
-		cancel         context.CancelFunc
-		userMsgCreated bool
-	)
-
-	// Serialize the dispatch decision (cancel-on-entry | queued | active)
-	// against a concurrent Cancel. Cancel takes the same per-session lock, so
-	// every cancel observes at least one of: a cancel mark, an activeRequests
-	// entry, or a messageQueue entry it then clears. Holding the lock across
-	// the busy check and the active registration also makes them atomic, so
-	// two concurrent in-process callers — a burst of channel events, or a
-	// channel event racing a typed prompt — cannot both pass the busy check
-	// and start two runs on the same session.
-	sessMu := a.sessionMu(call.SessionID)
-	sessMu.Lock()
-
-	if call.Accepted != nil && a.canceledBySeq(call.SessionID, call.Accepted.seq) {
-		// Cancel-on-entry: a cancel arrived while this accepted run was
-		// dispatched but not yet active, and this handle's accept sequence
-		// is at or below the session's cancel mark. The mark is left in
-		// place so sibling handles it also covers observe the same cancel;
-		// release the accept reservation, drop the lock, and persist a
-		// canceled turn without entering Stream.
-		//
-		// This path returns before the streaming defer that publishes
-		// RunComplete is installed, so emit the terminal event explicitly.
-		// Without it, a caller waiting on RunComplete for this RunID (e.g.
-		// `crush run`, which ignores message events and blocks on
-		// RunComplete) would hang on an immediately-canceled accepted run.
-		call.Accepted.Close()
-		sessMu.Unlock()
-		complete := notify.RunComplete{
-			SessionID: call.SessionID,
-			RunID:     call.RunID,
-			Cancelled: true,
-		}
-		if err := a.persistCanceledTurn(ctx, call, false); err != nil {
-			complete.Error = err.Error()
-			a.publishRunComplete(ctx, call, complete)
-			return nil, err
-		}
-		a.publishRunComplete(ctx, call, complete)
-		return nil, nil
+	lease, err := a.admit(ctx, call)
+	if lease == nil {
+		return nil, err
 	}
+	defer a.release(lease)
+	return a.runTurns(ctx, lease, &call)
+}
 
-	if a.HasActiveTurn(call.SessionID) {
-		// Busy: an earlier prompt is active. Queue this call so it is
-		// folded into (or sequenced after) the active turn, and release any
-		// accept reservation. A Cancel arriving after this point sees the
-		// active entry and clears the queue.
-		//
-		// enqueueCall strips OnComplete: the caller that supplied the hook
-		// (typically coordinator.Run) has its own retry/coalesce scope that
-		// ends when it returns, so by the time the queue drains nobody is
-		// left to consume the buffered terminal event. The queued turn falls
-		// back to the default broker publish, which is what existing
-		// subscribers expect.
-		a.enqueueCall(call)
-		if call.Accepted != nil {
-			call.Accepted.Close()
-		}
-		sessMu.Unlock()
-		return nil, nil
+// runTurn runs one turn. Canceling genCtx stops it; ctx outlives that, so
+// that what the turn did is still recorded. Everything is written by the time
+// it returns.
+func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCall) turnOutcome {
+	// The setting may have changed while the call was queued.
+	ctx, genCtx = a.withRedaction(ctx), a.withRedaction(genCtx)
+	call.Attachments = hideAttachmentSecrets(ctx, call.Attachments)
+
+	sc, _ := a.sessionContext(call.SessionID)
+	genCtx = context.WithValue(genCtx, tools.SessionIDContextKey, call.SessionID)
+	if len(sc.Roots) > 0 {
+		genCtx = tools.WithRoots(genCtx, sc.Roots)
 	}
+	// A subagent's run keeps the host of the run that started it.
+	genCtx = tools.WithHost(genCtx, tools.HostOf(call.SessionID))
+	genCtx = withRefusalRetries(genCtx, refusalRetriesPerTurn)
+	genCtx = shell.WithEnv(genCtx, a.shellEnv...)
 
-	if call.QueueOnly {
-		if call.Accepted != nil {
-			call.Accepted.Close()
-		}
-		sessMu.Unlock()
-		return nil, ErrSessionIdle
-	}
-
-	// Idle: become the active run. Register the cancel func before dropping
-	// the lock so a Cancel that arrives between here and assistant creation
-	// is not lost.
-	runCtx := context.WithValue(ctx, tools.SessionIDContextKey, call.SessionID)
-	runCtx = withRefusalRetries(runCtx, refusalRetriesPerTurn)
-	runCtx = shell.WithEnv(runCtx, a.shellEnv...)
-	genCtx, cancel = context.WithCancel(runCtx)
-	ac := &activeCancel{cancel: cancel}
-	a.activeRequests.Set(call.SessionID, ac)
-	if call.Accepted != nil {
-		call.Accepted.Close()
-	}
-	sessMu.Unlock()
-
-	defer cancel()
-	// Conditional cleanup: only remove our entry if it hasn't been replaced
-	// by a newer run. Without this guard, the deferred Del fires after a
-	// concurrent run registers in the completion window, silently wiping
-	// the new run's cancel and breaking cancellation.
-	defer a.activeRequests.CompareAndDelete(call.SessionID, ac)
-
-	// skipRunComplete is set just before the queued-recursion path so
-	// the outer Run doesn't publish a RunComplete that would race
-	// with — and be superseded by — the recursive call's own
-	// RunComplete (each queued user prompt is its own turn and
-	// publishes exactly one terminal event).
-	var skipRunComplete bool
-	// currentAssistant is declared here so the deferred RunComplete
-	// publish below can capture the pointer that PrepareStep will
-	// later (re)assign for each streaming step. The final assistant
-	// message of the turn is the value reachable through this
-	// pointer when the defer runs.
+	// currentAssistant is the message of the step in progress; PrepareStep
+	// replaces it for each step.
 	var currentAssistant *message.Message
-	// Drain any debounced message updates before returning. message.Service
-	// already flushes synchronously on terminal updates, but a defer here
-	// guarantees the contract at every Run exit (success, error, panic
-	// recovery upstream) without callers needing to know.
-	//
-	// After the flush completes — meaning all per-message
-	// Publish(UpdatedEvent) calls have fired and been buffered into
-	// every subscriber's channel — publish the authoritative
-	// RunComplete event for this turn. The flush-then-publish order
-	// gives well-behaved clients the best chance of seeing the final
-	// message event before RunComplete; the embedded Text field
-	// reconciles for clients that observe the events out of order
-	// (the pubsub broker fan-in does not serialize publishes from
-	// different upstream brokers).
+	// Debounced updates must land before the turn is announced as over.
 	defer func() {
-		// Use a context detached from the run context: workspace
-		// shutdown cancels ctx before this goroutine returns, but the
-		// buffered streaming deltas must still land before the DB is
-		// closed. A short timeout bounds the flush.
-		flushCtx, flushCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		defer flushCancel()
-		if flushErr := a.messages.FlushAll(flushCtx); flushErr != nil {
-			slog.Error("Failed to flush pending message updates after run", "error", flushErr)
+		flushCtx, cancel := finalWrites(ctx)
+		defer cancel()
+		if err := a.messages.FlushAll(flushCtx); err != nil {
+			slog.Error("Failed to flush pending message updates after run", "error", err)
 		}
-		if skipRunComplete {
-			return
-		}
-		complete := notify.RunComplete{SessionID: call.SessionID, RunID: call.RunID}
-		if currentAssistant != nil {
-			complete.MessageID = currentAssistant.ID
-			complete.Text = currentAssistant.Content().String()
-		}
-		if retErr != nil {
-			complete.Error = retErr.Error()
-			complete.Cancelled = errors.Is(retErr, context.Canceled)
-		} else if ctx.Err() != nil {
-			complete.Cancelled = true
-		}
-		// Prefer the per-call hook when supplied so the coordinator
-		// can coalesce retries (e.g. unauthorized → re-auth → retry)
-		// into a single user-visible terminal event. The fallback
-		// must-deliver publish applies bounded-blocking semantics to
-		// the authoritative terminal event so a momentarily-full
-		// subscriber channel can't silently drop it and hang
-		// non-interactive clients waiting on RunComplete.
-		a.publishRunComplete(ctx, call, complete)
 	}()
 
 	// Copy mutable fields under lock to avoid races with SetTools.
-	agentTools := filterToolsForChannel(a.tools.Copy(), call.Channel, a.mcp.GetStates())
+	foreignMCP := a.foreignMCPServers(call.SessionID)
+	agentTools := withoutMCPServers(filterToolsForChannel(a.tools.Copy(), call.Channel, a.mcp.GetStates()), foreignMCP)
 	largeModel := call.Model
-	systemPrompt := a.systemPrompt.Get()
+	systemPrompt := withSessionPrompt(a.systemPrompt.Get(), sc)
 	promptPrefix := largeModel.SystemPromptPrefix
 	var cacheWarmEvery time.Duration
 	var spillDir string
@@ -1014,7 +934,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	}
 	serverInstructions := make(map[string]string)
 	for name, server := range a.mcp.GetStates() {
-		if server.State != mcp.StateConnected {
+		if server.State != mcp.StateConnected || foreignMCP[name] {
 			continue
 		}
 		serverInstructions[name] = server.Client.InitializeResult().Instructions
@@ -1035,12 +955,12 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	a.discardPendingPreview(ctx, call.SessionID)
 	currentSession, err := a.sessions.Get(ctx, call.SessionID)
 	if err != nil {
-		return nil, fmt.Errorf("failed to get session: %w", err)
+		return turnOutcome{err: fmt.Errorf("failed to get session: %w", err)}
 	}
 
 	msgs, err := a.getSessionMessages(ctx, currentSession)
 	if err != nil {
-		return nil, fmt.Errorf("failed to get session messages: %w", err)
+		return turnOutcome{err: fmt.Errorf("failed to get session messages: %w", err)}
 	}
 	// Generate title from the first real (non-shell) user prompt in the
 	// background; Run must not wait on it. CancelAll stops it.
@@ -1057,13 +977,9 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	modelContext := hostContextPrompt(call.HostContext) + notesPrompt(a.takeNotes(call.SessionID))
 	_, err = a.createUserMessage(ctx, call, modelContext)
 	if err != nil {
-		return nil, err
+		return turnOutcome{err: err}
 	}
-	userMsgCreated = true
 
-	// Add the session to the context. The run context (genCtx) and its
-	// cancel func were already created and registered under the dispatch
-	// mutex above for both the accepted and in-process paths.
 	ctx = context.WithValue(ctx, tools.SessionIDContextKey, call.SessionID)
 
 	// Stale tool output is dropped from the request rather than from storage:
@@ -1084,6 +1000,8 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	var stepMessages []fantasy.Message
 	var foldedPromptInsertions []foldedPromptInsertion
 	var shouldSummarize bool
+	// stepsSeen counts this stream's completed steps against MaxSteps.
+	var stepsSeen int
 	// compactedOnFirstStep and tooSmall describe why the stream stopped
 	// for lack of room.
 	var compactedOnFirstStep bool
@@ -1118,7 +1036,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	if call.MaxOutputTokens > 0 {
 		maxOutputTokens = &call.MaxOutputTokens
 	}
-	result, err = agent.Stream(genCtx, fantasy.AgentStreamCall{
+	result, err := agent.Stream(genCtx, fantasy.AgentStreamCall{
 		// fantasy's Stream ignores WithRepairToolCall, so set it per call.
 		RepairToolCall:   repairToolCall,
 		Prompt:           modelContext + message.PromptWithTextAttachments(call.modelPrompt(), call.Attachments),
@@ -1138,9 +1056,12 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 			// servers disabled for this repository.
 			prepared.Tools = reportToolStarts(a.filterDisabledMCPTools(
 				callContext,
-				filterToolsForChannel(a.tools.Copy(), call.Channel, a.mcp.GetStates()),
+				withoutMCPServers(filterToolsForChannel(a.tools.Copy(), call.Channel, a.mcp.GetStates()), foreignMCP),
 			), startToolCall)
 			prepared.Tools = markLastToolForCache(capToolResults(prepared.Tools, spillDir, resultLimit), a.getCacheControlOptions())
+			if call.DisableTools {
+				prepared.DisableAllTools = true
+			}
 
 			// Drain queued follow-up prompts for this step. Calls covered
 			// by a cancel recorded while they sat in the queue are dropped:
@@ -1152,7 +1073,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 			// does not hang. Uncanceled prompts without a RunID are folded
 			// into this turn; uncanceled prompts with a RunID are left
 			// queued so each runs as its own turn (with its own
-			// RunComplete) via the recursive run path below.
+			// RunComplete) after this one.
 			fold, canceled := a.drainQueueForStep(call.SessionID)
 			a.settleDroppedCalls(canceled)
 			var foldedMessages []fantasy.Message
@@ -1264,6 +1185,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 		},
 		OnRetry: func(err *fantasy.ProviderError, delay time.Duration) {
 			slog.Warn("Provider request failed, retrying", providerRetryLogFields(err, delay)...)
+			a.publishRetrying(call, currentSession.Title, err, delay)
 			// Reset streamed content so the retried response doesn't
 			// concatenate with partial content from the failed attempt.
 			// On the final attempt (no more retries), any partial content
@@ -1325,6 +1247,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 			return createMsgErr
 		},
 		OnStepFinish: func(stepResult fantasy.StepResult) error {
+			stepsSeen++
 			for _, w := range stepResult.Warnings {
 				slog.Warn("Provider warning", "type", w.Type, "message", w.Message)
 			}
@@ -1405,7 +1328,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	// Final writes use a context detached from the run: workspace shutdown
 	// cancels ctx before agent goroutines finish, and the turn's ending
 	// must still land.
-	cleanupCtx, cleanupCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	cleanupCtx, cleanupCancel := finalWrites(ctx)
 	defer cleanupCancel()
 	if currentAssistant != nil {
 		answered := func(id string) bool {
@@ -1418,774 +1341,78 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 		}
 	}
 
+	call.continuation.stepsTaken += stepsSeen
+	// next is this call queued again, when Crush has to go on by itself.
+	var next *SessionAgentCall
+
 	// A request the provider rejects as too large would be rejected again
-	// unchanged, so compact the session and retry the turn once. When
-	// compaction cannot run or fails, the provider's error is reported as
-	// for any other failure.
-	overflowRetry := false
-	if err != nil && currentAssistant != nil && !call.continuation.overflowRetried &&
-		!a.disableAutoSummarize && isContextOverflow(err) {
-		slog.Warn("Provider rejected the request as too large, compacting",
-			"session_id", call.SessionID, "error", err)
-		a.activeRequests.Del(call.SessionID)
-		_, summarizeErr := a.runSummarize(genCtx, largeModel, call.SessionID, compactTriggerAuto, "", call.ProviderOptions, call.OnAuthRefresh, true)
-		if summarizeErr != nil {
-			slog.Warn("Could not compact after the provider rejected the request as too large",
-				"session_id", call.SessionID, "error", summarizeErr)
-		} else {
-			currentAssistant.FinishThinking()
-			currentAssistant.AddFinish(message.FinishReasonEndTurn, "Context too large", "Compacted the session and retrying.")
-			if updateErr := a.messages.Update(cleanupCtx, *currentAssistant); updateErr != nil {
-				return nil, updateErr
-			}
-			call.continuation.overflowRetried = true
-			a.enqueue(call.continueAs(continuationResumed))
-			shouldSummarize = false
-			overflowRetry = true
-			err = nil
-		}
-	}
-
-	if err != nil {
-		isCancelErr := errors.Is(err, context.Canceled)
-		slog.Info("Agent stream returned error",
-			"error", err.Error(),
-			"error_type", fmt.Sprintf("%T", err),
-			"oauth", largeModel.OAuth,
-			"is_cancel", isCancelErr)
-		// Fire once the turn's final state is written, whichever return
-		// below is taken, and outlive the cancelled run context.
-		defer a.fireTurnHook(context.WithoutCancel(ctx), call, turnEndEvent(err, currentAssistant))
-		if currentAssistant == nil {
-			// Cancel-before-assistant-creation window: the run was
-			// canceled after activeRequests.Set but before PrepareStep
-			// created the assistant message. Without this, the turn
-			// would return with no FinishReasonCanceled marker and no
-			// user-visible record. The user message was already created
-			// above, so persistCanceledTurn only writes the assistant
-			// record.
-			if isCancelErr {
-				if persistErr := a.persistCanceledTurn(ctx, call, userMsgCreated); persistErr != nil {
-					return nil, persistErr
-				}
-			}
-			return result, err
-		}
-		// Ensure we finish thinking on error to close the reasoning state.
-		currentAssistant.FinishThinking()
-		reason, title, detail := turnFailure(err, largeModel, isCancelErr)
-		currentAssistant.AddFinish(reason, title, detail)
-		updateErr := a.messages.Update(cleanupCtx, *currentAssistant)
-		if updateErr != nil {
-			return nil, updateErr
-		}
-		// A channel-originated turn has no caller watching the error, so
-		// tell the channel side something went wrong instead of leaving
-		// the sender hanging. sendChannelReply detaches from the run
-		// context so the notice survives a provider error that tore it down.
-		if channelErrorReplyWanted(call.Channel, err) {
-			a.sendChannelReply(ctx, call,
-				"Something went wrong while handling your message. Please try again.",
-				completedToolCalls.Copy())
-		}
-		return nil, err
-	}
-
-	// A turn cut short for compaction with tool calls still pending is
-	// continued by a queued follow-up, which replies and fires TurnEnd
-	// when it actually finishes.
-	continued := overflowRetry
+	// unchanged, so compact the session and retry the turn once.
+	overflowed := err != nil && currentAssistant != nil && !call.continuation.overflowRetried &&
+		!a.disableAutoSummarize && isContextOverflow(err)
 	// A turn that already used its step budget ends here instead of
 	// compacting into a continuation that would exceed it.
-	stepsTaken := call.continuation.stepsTaken
-	if result != nil {
-		stepsTaken += len(result.Steps)
+	outOfSteps := call.MaxSteps > 0 && call.continuation.stepsTaken >= call.MaxSteps
+	if overflowed {
+		slog.Warn("Provider rejected the request as too large, compacting",
+			"session_id", call.SessionID, "error", err)
 	}
-	if shouldSummarize && (call.MaxSteps <= 0 || stepsTaken < call.MaxSteps) {
-		a.activeRequests.Del(call.SessionID)
-		_, summarizeErr := a.runSummarize(genCtx, largeModel, call.SessionID, compactTriggerAuto, "", call.ProviderOptions, call.OnAuthRefresh, true)
+	if overflowed || (err == nil && shouldSummarize && !outOfSteps) {
+		_, compactErr := a.runSummarize(genCtx, largeModel, call.SessionID, compactTriggerAuto, "", call.ProviderOptions, call.OnAuthRefresh, true)
 		switch {
-		case errors.Is(summarizeErr, ErrCompactionBlocked):
+		case errors.Is(compactErr, context.Canceled):
+			// A turn that has its reply only had the compaction left to do,
+			// so canceling that leaves the reply as it is.
+			if overflowed || len(currentAssistant.ToolCalls()) > 0 {
+				err = compactErr
+			}
+		case overflowed && compactErr != nil:
+			// The provider's error is reported as for any other failure.
+			slog.Warn("Could not compact after the provider rejected the request as too large",
+				"session_id", call.SessionID, "error", compactErr)
+		case overflowed:
+			err = a.finishOverflowed(ctx, currentAssistant)
+			next = new(call.retryAfterOverflow())
+		case errors.Is(compactErr, ErrCompactionBlocked):
 			// Uncompacted, the next step would only hit the limit
 			// again, so the turn ends here.
 			slog.Info("PreCompact hook blocked compaction", "session_id", call.SessionID)
-		case summarizeErr != nil:
-			return nil, summarizeErr
+		case compactErr != nil:
+			return turnOutcome{err: compactErr, assistant: currentAssistant}
 		case len(currentAssistant.ToolCalls()) > 0:
-			call.continuation.stepsTaken = stepsTaken
-			a.enqueue(call.resumeAfterCompaction(compactedOnFirstStep))
-			continued = true
+			next = new(call.resumeAfterCompaction(compactedOnFirstStep))
 		}
 	}
-	if !continued && !call.continuation.nudged && currentAssistant != nil &&
+	if err == nil && next == nil && !call.continuation.nudged && currentAssistant != nil &&
 		len(currentAssistant.ToolCalls()) == 0 && textToolCall(currentAssistant.Content().Text, toolNames(agentTools)) {
 		slog.Info("Reply was a tool call written as text; asking the model to make the call", "session_id", call.SessionID)
-		a.enqueue(call.nudge())
-		continued = true
+		next = new(call.nudge())
 	}
-	finished := currentAssistant != nil && !continued
+	if err == nil && next != nil {
+		err = a.enqueue(genCtx, *next)
+	}
 
-	// Route the finished turn's response back to the channel it came
-	// from. Runs before the busy state is released so a follow-up push
-	// queued behind this turn cannot overtake its reply. The reply text
-	// carries a closing note when the response stopped short, because a
-	// channel recipient sees only the text, never the TUI banner.
-	if finished {
+	if err != nil {
+		err = a.failTurn(ctx, call, currentAssistant, err, completedToolCalls.Copy())
+		return turnOutcome{err: err, assistant: currentAssistant}
+	}
+
+	// A continued turn replies and fires TurnEnd when it actually finishes.
+	if currentAssistant != nil && next == nil {
+		if call.stepLimit != nil && outOfSteps {
+			call.stepLimit.Store(true)
+		}
+		// Reply on the channel while the session is still busy, so a push
+		// queued behind this turn cannot overtake it. The text carries a
+		// closing note when the response stopped short, because a channel
+		// recipient never sees the TUI banner.
 		a.sendChannelReply(ctx, call, channelReplyText(currentAssistant), completedToolCalls.Copy())
 	}
-
-	// Release active request before publishing the notification.
-	// TUI handlers poll IsSessionBusy() and only re-evaluate when a
-	// tea.Msg arrives, so the cleanup must precede the notify or
-	// subscribers see stale busy state at the moment of receipt.
-	a.activeRequests.Del(call.SessionID)
-	cancel()
-
-	if finished {
-		a.fireTurnHook(ctx, call, turnEndEvent(nil, currentAssistant))
+	return turnOutcome{
+		result:       result,
+		assistant:    currentAssistant,
+		sessionTitle: currentSession.Title,
+		continued:    next != nil,
 	}
-
-	// Send notification that agent has finished its turn (skip for
-	// nested/non-interactive sessions).
-	if !call.NonInteractive && a.notify != nil {
-		a.notify.Publish(pubsub.CreatedEvent, notify.Notification{
-			SessionID:    call.SessionID,
-			SessionTitle: currentSession.Title,
-			Type:         notify.TypeAgentFinished,
-		})
-	}
-
-	// Hand off to the next queued prompt (if any) under dispatchMu so
-	// the transition from this finished run to the queued run is atomic
-	// against a concurrent Cancel. activeRequests for this session was
-	// just deleted above, so without the lock there is a window in
-	// which the session looks idle and a cancel becomes a no-op that
-	// fails to stop the queued prompt. Holding the lock lets us observe
-	// a pending cancel recorded against the session and drop the queue
-	// instead of running it, and (for the recursion) hand a fresh
-	// accept reservation to the dequeued call so acceptedRuns stays > 0
-	// across the recursive Run's own dispatch handoff — keeping the
-	// session observable to Cancel for the entire transition and
-	// closing the dequeue -> re-register window.
-	mu := a.sessionMu(call.SessionID)
-	mu.Lock()
-	queuedMessages, _ := a.messageQueue.Get(call.SessionID)
-	if mark, ok := a.cancelMark.Get(call.SessionID); ok && mark > 0 && len(queuedMessages) > 0 {
-		// A cancel was recorded for this session (e.g. it arrived while
-		// this run was active and follow-ups had been queued). Drop the
-		// queued prompts it covers (accept sequence at or below the
-		// mark, or untracked); keep any queued after the cancel (higher
-		// sequence) so they still run.
-		var kept, dropped []SessionAgentCall
-		for _, q := range queuedMessages {
-			if q.acceptSeq == 0 || q.acceptSeq <= mark {
-				dropped = append(dropped, q)
-				continue
-			}
-			kept = append(kept, q)
-		}
-		queuedMessages = kept
-		a.messageQueue.Set(call.SessionID, kept)
-		a.settleDroppedCalls(dropped)
-	}
-	if len(queuedMessages) == 0 {
-		// No queued work. Clear the cancel mark only when no accepted
-		// run remains in flight that it might still cover; otherwise a
-		// sibling prompt (sequence at or below the mark) waiting to
-		// enter Run would lose its cancellation. When accepted runs are
-		// gone, this also clears a stale mark so it can't catch a
-		// future run.
-		a.messageQueue.Del(call.SessionID)
-		a.acceptedMu.Lock()
-		inFlight, _ := a.acceptedRuns.Get(call.SessionID)
-		a.acceptedMu.Unlock()
-		if inFlight == 0 {
-			a.cancelMark.Del(call.SessionID)
-		}
-		mu.Unlock()
-		return result, err
-	}
-	// There are queued messages, restart the loop. Suppress the outer
-	// defer's emit: it would otherwise observe the recursive Run's retErr
-	// (named-return clobbering through the return below) against this
-	// turn's MessageID/Text and publish a mixed, racing event.
-	skipRunComplete = true
-	// Decide whether this turn still owes its own terminal RunComplete.
-	// Each submitted prompt with a RunID has its own lifecycle, so a turn
-	// that is finished and handing off to a *different* queued prompt must
-	// publish its own RunComplete here — leaving it to the recursive turn
-	// (which carries a different RunID) would hang a caller waiting on
-	// this turn's RunID. The exception is the summarize-continuation path,
-	// which re-queues this same call (same RunID) to resume after a
-	// summary; in that case the eventual terminal turn for this RunID
-	// publishes, so publishing now would double-emit.
-	outerOwesRunComplete := call.RunID != ""
-	if outerOwesRunComplete {
-		for _, q := range queuedMessages {
-			if q.RunID == call.RunID {
-				outerOwesRunComplete = false
-				break
-			}
-		}
-	}
-	firstQueuedMessage := queuedMessages[0]
-	a.messageQueue.Set(call.SessionID, queuedMessages[1:])
-	// Reserve a fresh accept for the dequeued prompt before dropping the
-	// lock so acceptedRuns > 0 across the handoff into the recursive
-	// Run. This closes the window between this dequeue and the recursive
-	// Run registering its activeRequests entry: a cancel arriving in
-	// that window now records a pending cancel (acceptedRuns > 0) that
-	// the recursive Run's accepted path observes as cancel-on-entry.
-	firstQueuedMessage.Accepted = a.BeginAccepted(call.SessionID)
-	mu.Unlock()
-	if outerOwesRunComplete {
-		complete := notify.RunComplete{SessionID: call.SessionID, RunID: call.RunID}
-		if currentAssistant != nil {
-			complete.MessageID = currentAssistant.ID
-			complete.Text = currentAssistant.Content().String()
-		}
-		if ctx.Err() != nil {
-			complete.Cancelled = true
-		}
-		a.publishRunComplete(ctx, call, complete)
-	}
-	// The handoff nests the next turn inside this frame, and Go keeps a
-	// named result live while a function with defers is running. Drop this
-	// turn's step results, final message and attachments so a chain of
-	// queued turns or compaction continuations does not pin every earlier
-	// turn until the whole chain ends. Nothing reads them past this point:
-	// the deferred RunComplete is skipped, and the return value is
-	// replaced by the nested Run's.
-	result = nil
-	currentAssistant = nil
-	call.Attachments = nil
-	return a.Run(ctx, firstQueuedMessage)
-}
-
-// Summarize compacts the session on the user's request with model, which
-// must be the model opts were built for, and adopts the checkpoint it writes.
-// It returns ErrCompactionBlocked when a PreCompact hook blocks it.
-func (a *sessionAgent) Summarize(ctx context.Context, sessionID string, model Model, instructions string, opts fantasy.ProviderOptions, onAuthRefresh func(context.Context, *fantasy.ProviderError) error) error {
-	if a.HasPendingWork(sessionID) {
-		return ErrSessionBusy
-	}
-	_, err := a.runSummarize(ctx, model, sessionID, compactTriggerManual, instructions, opts, onAuthRefresh, true)
-	return err
-}
-
-// SummarizePreview writes a checkpoint without adopting it. The session keeps
-// its full history until ConfirmSummarize, so a preview the user rejects or
-// abandons costs the row and nothing else.
-func (a *sessionAgent) SummarizePreview(ctx context.Context, sessionID string, model Model, instructions string, opts fantasy.ProviderOptions, onAuthRefresh func(context.Context, *fantasy.ProviderError) error) (compaction.Preview, error) {
-	if a.HasPendingWork(sessionID) {
-		return compaction.Preview{}, ErrSessionBusy
-	}
-	return a.runSummarize(ctx, model, sessionID, compactTriggerManual, instructions, opts, onAuthRefresh, false)
-}
-
-// withoutAnthropicThinking returns a copy of opts with Anthropic thinking off.
-// With its signed thinking stripped, a region cut inside a tool loop would end
-// on an assistant turn that thinking requires to open with a thinking block.
-func withoutAnthropicThinking(opts fantasy.ProviderOptions) fantasy.ProviderOptions {
-	o, ok := opts[anthropic.Name].(*anthropic.ProviderOptions)
-	if !ok || o == nil || (o.Thinking == nil && o.Effort == nil) {
-		return opts
-	}
-	off := *o
-	off.Thinking, off.Effort = nil, nil
-	opts = maps.Clone(opts)
-	opts[anthropic.Name] = &off
-	return opts
-}
-
-// runSummarize compacts the session with largeModel, which must be the model
-// opts were built for. Unless commit is set, the checkpoint is written but the
-// session does not adopt it.
-func (a *sessionAgent) runSummarize(ctx context.Context, largeModel Model, sessionID, trigger, instructions string, opts fantasy.ProviderOptions, onAuthRefresh func(context.Context, *fantasy.ProviderError) error, commit bool) (compaction.Preview, error) {
-	systemPromptPrefix := largeModel.SystemPromptPrefix
-
-	a.discardPendingPreview(ctx, sessionID)
-
-	currentSession, err := a.sessions.Get(ctx, sessionID)
-	if err != nil {
-		return compaction.Preview{}, fmt.Errorf("failed to get session: %w", err)
-	}
-	msgs, err := a.getSessionMessages(ctx, currentSession)
-	if err != nil {
-		return compaction.Preview{}, err
-	}
-	if len(msgs) == 0 {
-		// Nothing to summarize.
-		return compaction.Preview{}, nil
-	}
-
-	if pre := a.hooks.Run(ctx, hooks.Event{Name: hooks.EventPreCompact, SessionID: sessionID, Trigger: trigger}); pre.Blocked() {
-		return compaction.Preview{}, fmt.Errorf("%w: %s", ErrCompactionBlocked, pre.Reason)
-	}
-
-	// Merge the checkpoint already in context instead of summarizing it a
-	// second time, and measure the cut against the live transcript ahead of
-	// it.
-	previousCheckpoint, body := splitCheckpoint(msgs)
-
-	// Plan against what the model actually sees. Pruning has already trimmed
-	// stale tool output from every request, so sizing a tail from the unpruned
-	// transcript would budget for a session nobody receives. Indices are
-	// unaffected: pruning rewrites messages, it never removes them. The whole
-	// session is pruned, checkpoint included, as a turn prunes it, so both
-	// agree on whether the window is full enough to prune at all.
-	contextWindow := int64(largeModel.CatwalkCfg.ContextWindow)
-	sessionView, _ := compaction.Prune(msgs, a.prunePolicy(contextWindow))
-	view := sessionView[len(msgs)-len(body):]
-
-	// The system prompt and tool definitions occupy the window without
-	// appearing in any message, so a tail sized against the raw window is
-	// sized against space that is not there.
-	overhead := compaction.Overhead(
-		currentSession.PromptTokens,
-		compaction.Tokens(previousCheckpoint)+compaction.EstimateAll(view),
-		contextWindow,
-	)
-	usable := compaction.UsableWindow(contextWindow, overhead)
-	if usable != contextWindow {
-		slog.Debug("Sizing the checkpoint from the usable window",
-			"session_id", sessionID,
-			"context_window", contextWindow,
-			"estimated_overhead", overhead,
-			"usable_window", usable,
-		)
-	}
-	cut := compaction.Plan(view, a.compactionPolicy(usable))
-	region := body
-	if cut.Found {
-		// Keep the recent turns verbatim. The next model sees them as written
-		// instead of as somebody else's description of them, and this request
-		// stops re-sending a tail it is about to discard anyway.
-		region = body[:cut.Index]
-	}
-	if len(region) == 0 {
-		return compaction.Preview{}, nil
-	}
-	// The transcript keeps every word the region had, whatever the model is
-	// shown below: the checkpoint sends the model there for what pruning hid.
-	fullRegion := region
-	// A checkpoint wants the full text, because this is the last moment it is
-	// in hand. But a region larger than the request can carry is truncated by
-	// some servers rather than rejected, which would write a checkpoint that
-	// never saw most of what it replaced; when it cannot fit, summarize what
-	// the model was actually shown.
-	if limit := compaction.RegionLimit(usable); limit > 0 &&
-		compaction.EstimateAll(region) > limit {
-		slog.Debug("Summarizing the pruned view because the full region will not fit",
-			"session_id", sessionID,
-			"region_tokens", compaction.EstimateAll(region),
-			"limit", limit,
-		)
-		region = view[:len(region)]
-	}
-
-	aiMsgs, _ := a.preparePrompt(region, largeModel.CatwalkCfg.Capabilities.Vision, largeModel.CatwalkCfg.Capabilities.Audio)
-	// Anthropic binds signed thinking to the system prompt and tools it was
-	// written under, and this request has its own prompt and no tools, so it
-	// rejects the blocks. Only signed thinking goes: providers such as Kimi
-	// require plain reasoning on tool-call turns.
-	for i := range aiMsgs {
-		aiMsgs[i].Content = slices.DeleteFunc(aiMsgs[i].Content, func(part fantasy.MessagePart) bool {
-			return part.GetType() == fantasy.ContentTypeReasoning && anthropic.GetReasoningMetadata(part.Options()) != nil
-		})
-	}
-	aiMsgs = slices.DeleteFunc(aiMsgs, func(msg fantasy.Message) bool { return len(msg.Content) == 0 })
-
-	// Compaction is a visible pause, and a failed one is worse than a silent
-	// one, so observers are told when it starts and - always, including on
-	// cancel and failure - when the session is usable again. Registered
-	// before the other defers so the closing event follows the flush.
-	a.publishSummarizing(sessionID, currentSession.Title, false, fmt.Sprintf("Compacting \u00b7 %d Messages", len(region)))
-	outcome := "Compaction failed"
-	defer func() {
-		a.publishSummarizing(sessionID, currentSession.Title, true, outcome)
-	}()
-
-	genCtx, cancel := context.WithCancel(ctx)
-	ac := &activeCancel{cancel: cancel}
-	a.activeRequests.Set(sessionID, ac)
-	defer a.activeRequests.CompareAndDelete(sessionID, ac)
-	defer cancel()
-	defer func() {
-		if flushErr := a.messages.FlushAll(ctx); flushErr != nil {
-			slog.Error("Failed to flush pending message updates after summarize", "error", flushErr)
-		}
-	}()
-
-	agent := fantasy.NewAgent(
-		largeModel.Model,
-		fantasy.WithSystemPrompt(promptOrBuiltin(a.prompts, "summary")),
-		fantasy.WithUserAgent(userAgent),
-	)
-	summaryMessage, err := a.messages.Create(ctx, sessionID, message.CreateMessageParams{
-		Role:             message.Assistant,
-		Model:            largeModel.ModelCfg.Model,
-		ModelName:        a.modelDisplayName(largeModel.ModelCfg),
-		Provider:         largeModel.ModelCfg.Provider,
-		IsSummaryMessage: true,
-	})
-	if err != nil {
-		return compaction.Preview{}, err
-	}
-
-	// Move the text this checkpoint is about to replace out of the context
-	// window rather than away from it. Best-effort: when it fails the
-	// checkpoint simply carries no pointer.
-	transcriptPath := ""
-	if path, err := compaction.WriteTranscript(
-		a.compactionTranscriptDir(), sessionID, summaryMessage.ID, fullRegion,
-	); err != nil {
-		slog.Warn("Failed to preserve the pre-checkpoint transcript",
-			"session_id", sessionID, "error", err)
-	} else {
-		transcriptPath = path
-	}
-
-	// Memory renders before the prompt is built so it can do two jobs at once:
-	// guide the summary, and take part of the room the summary would have had.
-	// Its budget is what a checkpoint over this region could occupy, so prose
-	// and memory share one allocation and carrying both cannot overflow the
-	// window either was sized for.
-	appendixBase, _ := compaction.CheckpointOutputBudget(
-		int64(largeModel.CatwalkCfg.ContextWindow),
-		compaction.EstimateAll(region),
-		largeModel.CatwalkCfg.DefaultMaxTokens,
-	)
-	// Memory keeps a small share of the window that is actually usable rather
-	// than everything a checkpoint could have held, so it cannot crowd out the
-	// verbatim tail; the share is a percentage because the same session moves
-	// between models with very different windows.
-	appendixBudget := compaction.RenderBudget(compaction.MemoryBudget(usable, appendixBase))
-	appendixText, appendixCount := a.renderedCheckpoint(genCtx, sessionID, appendixBudget)
-
-	// The division of labour is fixed: the model narrates the state of the
-	// work and compresses what was never observed, memory carries the decisions
-	// that must not drift. Neither can do the other's job - a summary cannot
-	// recover a rationale that was never recorded, and a render cannot compress
-	// what it never saw - so there is no mode to choose between.
-	summaryPromptText := buildSummaryPrompt(currentSession.Todos, instructions, previousCheckpoint, transcriptPath, appendixText)
-
-	// The checkpoint request has to fit the window it is summarizing into.
-	// Left unset, the provider applies its own default, and a nearly-full
-	// session then fails as too long: the one failure compaction exists to
-	// prevent. The estimate omits tool definitions, so it runs a little
-	// optimistic rather than a little pessimistic.
-	checkpointTokens, tight := compaction.CheckpointOutputBudget(
-		int64(largeModel.CatwalkCfg.ContextWindow),
-		compaction.EstimateAll(region)+
-			compaction.Tokens(promptOrBuiltin(a.prompts, "summary"))+
-			compaction.Tokens(systemPromptPrefix)+
-			compaction.Tokens(summaryPromptText)+
-			compaction.Tokens(appendixText),
-		largeModel.CatwalkCfg.DefaultMaxTokens,
-	)
-	if tight {
-		slog.Warn("Very little room left for a session checkpoint",
-			"session_id", sessionID,
-			"context_window", largeModel.CatwalkCfg.ContextWindow,
-			"max_output_tokens", checkpointTokens,
-		)
-	}
-
-	progress := &compactionProgress{
-		replaced: len(region),
-		goal:     checkpointTokens,
-		last:     time.Now().Add(-progressInterval), // the first delta always reports
-	}
-
-	resp, err := agent.Stream(genCtx, fantasy.AgentStreamCall{
-		Prompt:          summaryPromptText,
-		MaxOutputTokens: &checkpointTokens,
-		Messages:        aiMsgs,
-		Headers:         sessionHeaders(sessionID, largeModel.SessionAffinityHeader),
-		ProviderOptions: withoutAnthropicThinking(opts),
-		OnAuthRefresh:   onAuthRefresh,
-		ModelProvider: func() fantasy.LanguageModel {
-			return largeModel.latest()
-		},
-		PrepareStep: func(callContext context.Context, options fantasy.PrepareStepFunctionOptions) (_ context.Context, prepared fantasy.PrepareStepResult, err error) {
-			prepared.Messages = options.Messages
-			if systemPromptPrefix != "" {
-				prepared.Messages = append([]fantasy.Message{fantasy.NewSystemMessage(systemPromptPrefix)}, prepared.Messages...)
-			}
-			return callContext, prepared, nil
-		},
-		OnReasoningDelta: func(id string, text string) error {
-			summaryMessage.AppendReasoningContent(text)
-			if note := progress.advance(0); note != "" {
-				a.publishSummarizing(sessionID, currentSession.Title, false, note)
-			}
-			return a.messages.Update(genCtx, summaryMessage)
-		},
-		OnReasoningEnd: func(id string, reasoning fantasy.ReasoningContent) error {
-			// Handle anthropic signature.
-			if anthropicData, ok := reasoning.ProviderMetadata["anthropic"]; ok {
-				if signature, ok := anthropicData.(*anthropic.ReasoningOptionMetadata); ok && signature.Signature != "" {
-					summaryMessage.AppendReasoningSignature(signature.Signature)
-				}
-			}
-			summaryMessage.FinishThinking()
-			return a.messages.Update(genCtx, summaryMessage)
-		},
-		OnTextDelta: func(id, text string) error {
-			summaryMessage.AppendContent(text)
-			if note := progress.advance(len(text)); note != "" {
-				a.publishSummarizing(sessionID, currentSession.Title, false, note)
-			}
-			return a.messages.Update(genCtx, summaryMessage)
-		},
-	})
-	if err != nil {
-		isCancelErr := errors.Is(err, context.Canceled)
-		if isCancelErr {
-			// User cancelled summarize we need to remove the summary message.
-			outcome = "Compaction canceled"
-			deleteErr := a.messages.Delete(ctx, summaryMessage.ID)
-			return compaction.Preview{}, deleteErr
-		}
-		// Mark the summary message as finished with an error so the UI
-		// stops spinning.
-		summaryMessage.AddFinish(message.FinishReasonError, "Summarization Error", err.Error())
-		if updateErr := a.messages.Update(ctx, summaryMessage); updateErr != nil {
-			return compaction.Preview{}, updateErr
-		}
-		return compaction.Preview{}, err
-	}
-
-	// In the default mode the appendix follows the summary: it is appended
-	// after the model finishes so deterministic text can never interleave with
-	// streaming deltas, and it rides inside the checkpoint row, which is what
-	// makes recorded memory survive every later compaction.
-	if appendixText != "" {
-		summaryMessage.AppendContent("\n\n" + appendixText)
-	}
-
-	// Say what this checkpoint stands in for and where the displaced text
-	// went. The footer is generated rather than model-written so the numbers
-	// and the path can be trusted.
-	summaryMessage.AppendContent("\n\n" + compaction.Info{
-		ReplacedMessages: len(region),
-		ReplacedTokens:   compaction.EstimateAll(region),
-		KeptMessages:     cut.Kept,
-		KeptTokens:       cut.KeptTokens,
-		TranscriptPath:   transcriptPath,
-		Observed:         appendixCount,
-	}.Render())
-
-	// A rendered checkpoint never reached a model, so it has no steps to price
-	// and no usage to bill. Either way the session's counters are set below
-	// from the request the checkpoint produces, and marked estimated.
-	var overrideCost *float64
-	if resp != nil {
-		for _, step := range resp.Steps {
-			setPrismModel(&summaryMessage, extractPrismModel(step.ProviderMetadata))
-			summaryMessage.PrismHypercreditSavings, summaryMessage.PrismDollarSavings = extractPrismSavings(step.ProviderMetadata)
-			stepCost := a.openrouterCost(step.ProviderMetadata)
-			if stepCost != nil {
-				newCost := *stepCost
-				if overrideCost != nil {
-					newCost += *overrideCost
-				}
-				overrideCost = &newCost
-			}
-		}
-		if hyperCost := a.hyperStepsCost(largeModel, resp.Steps); hyperCost != nil {
-			overrideCost = hyperCost
-		}
-
-		// A compaction summary that stopped short is the record the session
-		// goes on reading from, so record and log why it is incomplete
-		// rather than filing it under a clean end_turn. Unknown finishes
-		// (providers that never report one) keep the historical end_turn.
-		finishReason, finishMessage, finishDetails := turnFinish(largeModel, sessionID, resp.Response.FinishReason)
-		if finishReason == message.FinishReasonUnknown {
-			finishReason = message.FinishReasonEndTurn
-		}
-		summaryMessage.AddFinish(finishReason, finishMessage, finishDetails)
-	} else {
-		summaryMessage.AddFinish(message.FinishReasonEndTurn, "", "")
-	}
-	err = a.messages.Update(genCtx, summaryMessage)
-	if err != nil {
-		return compaction.Preview{}, err
-	}
-
-	if resp != nil {
-		a.updateSessionUsage(largeModel, &currentSession, resp.TotalUsage, overrideCost, false)
-	}
-	preview := compaction.Preview{
-		CheckpointID: summaryMessage.ID,
-		Text:         summaryMessage.Content().Text,
-		Replaced:     len(region),
-		Kept:         cut.Kept,
-	}
-	if a.ledger != nil && appendixText != "" {
-		preview.DecayBudget = appendixBudget
-	}
-	if cut.Found {
-		preview.CutID = cut.MessageID
-		// The next request sends this checkpoint plus the turns the cut kept,
-		// so count both. Zeroing the prompt counter used to advertise an empty
-		// context, which let a session be compacted again before it had done
-		// any work.
-		preview.PromptTokens = compaction.Tokens(summaryMessage.Content().Text) +
-			cut.KeptTokens + overhead
-	}
-
-	// A preview stops here. The row is staged for display and tracked so it
-	// is removed if the user abandons the preview; hooks, memory decay, and
-	// telemetry wait for acceptance.
-	if !commit {
-		a.pendingPreviews.Set(sessionID, summaryMessage.ID)
-		outcome = fmt.Sprintf("Previewed a checkpoint over %d messages", len(region))
-		return preview, nil
-	}
-
-	applyCheckpointCounters(&currentSession, preview)
-	_, err = a.sessions.Save(genCtx, currentSession)
-	if err != nil {
-		return compaction.Preview{}, err
-	}
-	a.hooks.Run(ctx, hooks.Event{Name: hooks.EventPostCompact, SessionID: sessionID, Trigger: trigger})
-
-	outcome = fmt.Sprintf("Compacted %d messages, kept %d verbatim", len(region), cut.Kept)
-	a.eventSessionCompacted(sessionID, len(region), cut.Kept)
-
-	// Memory decays when a checkpoint lands rather than on every turn: this is
-	// the moment that knows the window, and previewing must never mutate what
-	// a later checkpoint would be built from.
-	a.decayMemory(genCtx, sessionID, preview.CheckpointID, preview.DecayBudget)
-
-	// Release the active request before processing queued messages so that
-	// Run() does not see the session as busy.
-	a.activeRequests.Del(sessionID)
-	cancel()
-
-	// Process any messages that were queued while summarizing.
-	queuedMessages, ok := a.messageQueue.Get(sessionID)
-	if !ok || len(queuedMessages) == 0 {
-		return compaction.Preview{}, nil
-	}
-	firstQueuedMessage := queuedMessages[0]
-	a.messageQueue.Set(sessionID, queuedMessages[1:])
-	_, qErr := a.Run(ctx, firstQueuedMessage)
-	return compaction.Preview{}, qErr
-}
-
-// applyCheckpointCounters writes the session counters a checkpoint implies.
-// Both commit paths go through it so the adopted figure cannot disagree with
-// the one the preview showed.
-//
-// The prompt counter is the size of the request the session is about to make:
-// the checkpoint, the turns the cut kept, and the measured overhead. The
-// completion counter is then zero by necessity rather than neglect — the
-// checkpoint is the session's last message and already sits inside that prompt.
-// The summarizer's own output used to be recorded here as well, and because
-// every readout (the header percentage, the sidebar context line, `crush
-// session`) adds the two counters together, a compaction that freed most of the
-// window appeared to free almost none of it until the next provider report
-// overwrote the pair.
-//
-// Usage is flagged estimated because the figure describes a request that has not
-// been made, whatever the summarizer's provider reported about its own call.
-// The undo path already re-estimates the same way and marks it.
-func applyCheckpointCounters(current *session.Session, preview compaction.Preview) {
-	if current.SummaryMessageID != preview.CheckpointID {
-		current.PrevSummaryMessageID = current.SummaryMessageID
-		current.PrevSummaryCutMessageID = current.SummaryCutMessageID
-	}
-	current.SummaryMessageID = preview.CheckpointID
-	current.SummaryCutMessageID = preview.CutID
-	current.PromptTokens = preview.PromptTokens
-	current.CompletionTokens = 0
-	current.EstimatedUsage = true
-}
-
-func (a *sessionAgent) decayMemory(ctx context.Context, sessionID, checkpointID string, budget compaction.RenderBudget) {
-	if a.ledger == nil || budget <= 0 {
-		return
-	}
-	if retired, err := a.ledger.Decay(ctx, sessionID, checkpointID, budget); err != nil {
-		slog.Warn("Memory decay failed", "session_id", sessionID, "error", err)
-	} else if retired > 0 {
-		slog.Debug("Memory decayed", "session_id", sessionID, "entries", retired)
-	}
-}
-
-func (a *sessionAgent) clearPendingPreview(sessionID, checkpointID string) {
-	if a.pendingPreviews == nil {
-		return
-	}
-	if cur, ok := a.pendingPreviews.Get(sessionID); ok && cur == checkpointID {
-		a.pendingPreviews.Del(sessionID)
-	}
-}
-
-func (a *sessionAgent) discardPendingPreview(ctx context.Context, sessionID string) {
-	if a.pendingPreviews == nil {
-		return
-	}
-	checkpointID, ok := a.pendingPreviews.Take(sessionID)
-	if !ok || checkpointID == "" {
-		return
-	}
-	if err := a.messages.Delete(ctx, checkpointID); err != nil {
-		slog.Debug("Failed to clean up abandoned preview checkpoint", "session_id", sessionID, "checkpoint_id", checkpointID, "error", err)
-	}
-}
-
-// ConfirmSummarize adopts a previewed checkpoint, which is the moment the
-// session's older turns stop being sent.
-func (a *sessionAgent) ConfirmSummarize(ctx context.Context, sessionID string, preview compaction.Preview) error {
-	if preview.CheckpointID == "" {
-		return errors.New("nothing to accept")
-	}
-	currentSession, err := a.sessions.Get(ctx, sessionID)
-	if err != nil {
-		return fmt.Errorf("failed to get session: %w", err)
-	}
-	if _, err := a.messages.Get(ctx, preview.CheckpointID); err != nil {
-		return fmt.Errorf("the previewed checkpoint is gone: %w", err)
-	}
-
-	applyCheckpointCounters(&currentSession, preview)
-	if _, err := a.sessions.Save(ctx, currentSession); err != nil {
-		return fmt.Errorf("failed to save session: %w", err)
-	}
-	a.clearPendingPreview(sessionID, preview.CheckpointID)
-
-	a.hooks.Run(ctx, hooks.Event{Name: hooks.EventPostCompact, SessionID: sessionID, Trigger: compactTriggerManual})
-	a.eventSessionCompacted(sessionID, preview.Replaced, preview.Kept)
-	a.decayMemory(ctx, sessionID, preview.CheckpointID, preview.DecayBudget)
-	slog.Info("Adopted a previewed checkpoint", "session_id", sessionID,
-		"replaced", preview.Replaced, "kept", preview.Kept)
-	return nil
-}
-
-// DiscardSummarize throws away a previewed checkpoint. It refuses a checkpoint
-// the session already points at, since deleting that would silently send the
-// whole raw history again.
-func (a *sessionAgent) DiscardSummarize(ctx context.Context, sessionID, checkpointID string) error {
-	if checkpointID == "" {
-		return errors.New("nothing to discard")
-	}
-	currentSession, err := a.sessions.Get(ctx, sessionID)
-	if err != nil {
-		return fmt.Errorf("failed to get session: %w", err)
-	}
-	if checkpointID == currentSession.SummaryMessageID || checkpointID == currentSession.PrevSummaryMessageID {
-		return errors.New("the checkpoint is already in use and cannot be discarded")
-	}
-	a.clearPendingPreview(sessionID, checkpointID)
-	if err := a.messages.Delete(ctx, checkpointID); err != nil {
-		return fmt.Errorf("failed to discard the previewed checkpoint: %w", err)
-	}
-	return nil
 }
 
 func (a *sessionAgent) getCacheControlOptions() fantasy.ProviderOptions {
@@ -2430,6 +1657,61 @@ func (a *sessionAgent) preparePrompt(msgs []message.Message, supportsImages, sup
 	return history, files
 }
 
+// sessionContext returns what a front end set for the session (see
+// [config.RuntimeOverrides.SessionContext]).
+func (a *sessionAgent) sessionContext(sessionID string) (config.SessionContext, bool) {
+	if a.cfg == nil {
+		return config.SessionContext{}, false
+	}
+	return a.cfg.SessionContextOf(sessionID)
+}
+
+// withSessionPrompt applies the instructions a front end set for a session
+// to the agent's system prompt.
+func withSessionPrompt(systemPrompt string, sc config.SessionContext) string {
+	switch {
+	case sc.ReplaceSystemPrompt:
+		return sc.SystemPrompt
+	case sc.SystemPrompt != "":
+		return systemPrompt + "\n\n" + sc.SystemPrompt
+	}
+	return systemPrompt
+}
+
+// foreignMCPServers names the MCP servers a front end added only for
+// sessions other than sessionID (see [config.RuntimeOverrides.SessionMCP]).
+func (a *sessionAgent) foreignMCPServers(sessionID string) map[string]bool {
+	if a.cfg == nil {
+		return nil
+	}
+	var foreign map[string]bool
+	for name, m := range a.cfg.Overrides().SessionMCP {
+		if slices.Contains(m.Sessions, sessionID) {
+			continue
+		}
+		if foreign == nil {
+			foreign = make(map[string]bool)
+		}
+		foreign[name] = true
+	}
+	return foreign
+}
+
+// withoutMCPServers drops the tools of the given MCP servers from
+// toolList, which it may reorder in place.
+func withoutMCPServers(toolList []fantasy.AgentTool, servers map[string]bool) []fantasy.AgentTool {
+	if len(servers) == 0 {
+		return toolList
+	}
+	return slices.DeleteFunc(toolList, func(t fantasy.AgentTool) bool {
+		if h, ok := t.(*hookedTool); ok {
+			t = h.inner
+		}
+		m, ok := t.(interface{ MCP() string })
+		return ok && servers[m.MCP()]
+	})
+}
+
 // filterDisabledMCPTools removes tools from MCP servers disabled via the
 // "Toggle MCPs" dialog. The override set is repository-scoped and shared
 // by every session in the repository, including subagent sessions.
@@ -2471,263 +1753,6 @@ func filterFileParts(parts []fantasy.MessagePart) []fantasy.MessagePart {
 		filtered = append(filtered, part)
 	}
 	return filtered
-}
-
-func (a *sessionAgent) getSessionMessages(ctx context.Context, session session.Session) ([]message.Message, error) {
-	// Read only the tail a compacted session actually sends. The full
-	// transcript can be tens of megabytes on the single shared connection.
-	//
-	// A checkpoint that kept turns verbatim sits after them in creation order
-	// but must be sent before them, so the boundary read is the cut and the
-	// checkpoint is moved back to the front afterwards.
-	boundaryID := session.SummaryMessageID
-	if session.SummaryCutMessageID != "" {
-		boundaryID = session.SummaryCutMessageID
-	}
-	msgs, err := a.messages.ListFromSummary(ctx, session.ID, boundaryID)
-	if err != nil {
-		return nil, fmt.Errorf("failed to list messages: %w", err)
-	}
-	if boundaryID == "" {
-		return filterInactiveSummaries(msgs, ""), nil
-	}
-
-	summaryIndex, cutIndex := -1, -1
-	for i, msg := range msgs {
-		switch msg.ID {
-		case session.SummaryMessageID:
-			summaryIndex = i
-		case session.SummaryCutMessageID:
-			cutIndex = i
-		}
-	}
-
-	if session.SummaryCutMessageID == "" {
-		if summaryIndex != -1 {
-			msgs = filterInactiveSummaries(msgs[summaryIndex:], session.SummaryMessageID)
-			msgs[0].Role = message.User
-			return msgs, nil
-		}
-		return filterInactiveSummaries(msgs, ""), nil
-	}
-
-	if summaryIndex == -1 || cutIndex == -1 {
-		// A dangling checkpoint or cut must not silently erase history.
-		all, err := a.messages.List(ctx, session.ID)
-		if err != nil {
-			return nil, err
-		}
-		return filterInactiveSummaries(all, session.SummaryMessageID), nil
-	}
-
-	// The checkpoint is presented as the user turn carrying it, which is how
-	// every earlier summary was shown to the model.
-	checkpoint := msgs[summaryIndex]
-	checkpoint.Role = message.User
-	view := make([]message.Message, 0, len(msgs))
-	view = append(view, checkpoint)
-	for i, msg := range msgs {
-		if i < cutIndex || i == summaryIndex || msg.IsSummaryMessage {
-			continue
-		}
-		view = append(view, msg)
-	}
-	return view, nil
-}
-
-// filterInactiveSummaries drops summary rows that are not the session's active
-// checkpoint (such as abandoned previews or superseded checkpoints) so they
-// are never sent to the model.
-func filterInactiveSummaries(msgs []message.Message, activeSummaryID string) []message.Message {
-	out := make([]message.Message, 0, len(msgs))
-	for _, msg := range msgs {
-		if msg.IsSummaryMessage && msg.ID != activeSummaryID {
-			continue
-		}
-		out = append(out, msg)
-	}
-	return out
-}
-
-// RestoreSummarize undoes the session's most recent compaction.
-//
-// A checkpoint never deletes the text it replaced, so undo is a pointer write
-// rather than a recovery: when a previous checkpoint exists it is restored,
-// otherwise the full transcript comes back. The undone checkpoint row goes
-// away and the prompt counter is re-estimated from the restored view.
-func (a *sessionAgent) RestoreSummarize(ctx context.Context, sessionID string) error {
-	if a.HasPendingWork(sessionID) {
-		return ErrSessionBusy
-	}
-	currentSession, err := a.sessions.Get(ctx, sessionID)
-	if err != nil {
-		return fmt.Errorf("failed to get session: %w", err)
-	}
-	checkpointID := currentSession.SummaryMessageID
-	if checkpointID == "" {
-		return errors.New("this session has no compaction to undo")
-	}
-
-	if err := a.messages.Delete(ctx, checkpointID); err != nil {
-		return fmt.Errorf("failed to remove the checkpoint: %w", err)
-	}
-	if a.ledger != nil {
-		if _, err := a.ledger.UndoDecay(ctx, sessionID, checkpointID); err != nil {
-			return fmt.Errorf("failed to restore decayed memory: %w", err)
-		}
-	}
-
-	prevID := currentSession.PrevSummaryMessageID
-	prevCutID := currentSession.PrevSummaryCutMessageID
-	if prevID != "" {
-		if _, err := a.messages.Get(ctx, prevID); err != nil {
-			prevID = ""
-			prevCutID = ""
-		}
-	}
-
-	currentSession.SummaryMessageID = prevID
-	currentSession.SummaryCutMessageID = prevCutID
-	currentSession.PrevSummaryMessageID = ""
-	currentSession.PrevSummaryCutMessageID = ""
-
-	msgs, err := a.getSessionMessages(ctx, currentSession)
-	if err != nil {
-		return fmt.Errorf("failed to list messages: %w", err)
-	}
-
-	currentSession.PromptTokens = compaction.EstimateAll(msgs)
-	currentSession.CompletionTokens = 0
-	currentSession.EstimatedUsage = true
-	if _, err := a.sessions.Save(ctx, currentSession); err != nil {
-		return fmt.Errorf("failed to save session: %w", err)
-	}
-
-	slog.Info("Restored a session from its checkpoint",
-		"session_id", sessionID, "messages", len(msgs))
-	return nil
-}
-
-// splitCheckpoint separates a checkpoint already in the session view from the
-// live transcript ahead of it.
-func splitCheckpoint(msgs []message.Message) (previous string, body []message.Message) {
-	if len(msgs) > 0 && msgs[0].IsSummaryMessage {
-		return compaction.Body(msgs[0].Content().Text), msgs[1:]
-	}
-	return "", msgs
-}
-
-// publishSummarizing tells observers that a session is being compacted, and
-// again when it is not. Without the closing event a compaction that fails or
-// is canceled leaves observers showing "summarizing" indefinitely.
-// progressInterval is how often a streaming compaction is allowed to say
-// something. Checkpoint deltas arrive many times a second, and a status line
-// that fast reads as noise and costs a wire event each.
-const progressInterval = 750 * time.Millisecond
-
-// compactionProgress reports how much of a checkpoint has arrived, in the
-// units the budget was set in. Reasoning models spend a long moment thinking
-// before the first token of the checkpoint exists, so the report names that
-// phase rather than claiming zero progress on a job that is clearly running.
-type compactionProgress struct {
-	replaced int
-	goal     int64
-	written  int64
-	last     time.Time
-}
-
-func (p *compactionProgress) advance(n int) string {
-	p.written += int64(n)
-	if time.Since(p.last) < progressInterval {
-		return ""
-	}
-	p.last = time.Now()
-	if p.written == 0 {
-		return fmt.Sprintf("Compacting \u00b7 %d Messages \u00b7 Thinking\u2026", p.replaced)
-	}
-	return fmt.Sprintf(
-		"Compacting \u00b7 %d Messages \u00b7 Checkpoint %s/%s Tokens",
-		p.replaced,
-		humanTokens(compaction.TokensForChars(p.written)),
-		humanTokens(p.goal),
-	)
-}
-
-func humanTokens(n int64) string {
-	if n < 1000 {
-		return strconv.FormatInt(n, 10)
-	}
-	// Upper case, to match the context meter: the same number should never
-	// appear two ways on one screen.
-	return strings.Replace(fmt.Sprintf("%.1fK", float64(n)/1000), ".0K", "K", 1)
-}
-
-func (a *sessionAgent) publishSummarizing(sessionID, title string, done bool, progress string) {
-	if a.notify == nil {
-		return
-	}
-	a.notify.Publish(pubsub.CreatedEvent, notify.Notification{
-		SessionID:    sessionID,
-		SessionTitle: title,
-		Type:         notify.TypeSummarizing,
-		Done:         done,
-		Progress:     progress,
-	})
-}
-
-// compactionOptions returns the configured compaction options, or nil when
-// the agent has no config store.
-func (a *sessionAgent) compactionOptions() *config.CompactionOptions {
-	if a.cfg == nil {
-		return nil
-	}
-	cfg := a.cfg.Config()
-	if cfg == nil || cfg.Options == nil {
-		return nil
-	}
-	return cfg.Options.Compaction
-}
-
-// compactionPolicy is the checkpoint policy in force for a model with the
-// given context window. The window is a caller argument rather than agent
-// state because an agent's model can change underneath it.
-func (a *sessionAgent) compactionPolicy(contextWindow int64) compaction.Policy {
-	var configured int64
-	if opts := a.compactionOptions(); opts != nil {
-		configured = int64(opts.TailTokens)
-	}
-	p := compaction.DefaultPolicy
-	p.KeepRecentTokens = compaction.TailBudget(contextWindow, configured)
-	return p
-}
-
-// prunePolicy is the tool-output pruning policy in force for a model with the
-// given context window. Pruning is enabled unless the config says otherwise,
-// matching other tri-state options.
-func (a *sessionAgent) prunePolicy(contextWindow int64) compaction.PrunePolicy {
-	var configuredTail int64
-	if opts := a.compactionOptions(); opts != nil {
-		configuredTail = int64(opts.TailTokens)
-	}
-
-	p := compaction.PrunePolicyForWindow(contextWindow, configuredTail)
-	if opts := a.compactionOptions(); opts != nil && opts.PruneToolResults != nil {
-		p.Disabled = !*opts.PruneToolResults
-	}
-	return p
-}
-
-// compactionTranscriptDir is where displaced transcript regions are kept, or
-// "" when the session has no data directory to keep them in.
-func (a *sessionAgent) compactionTranscriptDir() string {
-	if a.cfg == nil {
-		return ""
-	}
-	cfg := a.cfg.Config()
-	if cfg == nil || cfg.Options == nil {
-		return ""
-	}
-	return compaction.TranscriptDir(cfg.Options.DataDirectory)
 }
 
 // hasUserTextMessage reports whether any user message in msgs contains
@@ -2778,6 +1803,15 @@ func (a *sessionAgent) generateTitle(ctx context.Context, sessionID string, user
 	ctx, cancel := context.WithTimeout(ctx, titleTimeout)
 	defer cancel()
 
+	// A title the user chose stays, also when they set it while this runs.
+	userTitle := func(ctx context.Context) (string, bool) {
+		sess, err := a.sessions.Get(ctx, sessionID)
+		return sess.Title, err == nil && !a.titles.mayReplace(sess)
+	}
+	if _, chosen := userTitle(ctx); chosen {
+		return
+	}
+
 	// Ensure the session always gets a title even if every path below
 	// fails or the context is cancelled before we finish.
 	var titleSaved bool
@@ -2786,13 +1820,16 @@ func (a *sessionAgent) generateTitle(ctx context.Context, sessionID string, user
 			// WithoutCancel also drops the title timeout's deadline.
 			fallbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 			defer cancel()
+			if _, chosen := userTitle(fallbackCtx); chosen {
+				return
+			}
 			if _, err := a.sessions.Rename(fallbackCtx, sessionID, DefaultSessionName); err != nil {
 				slog.Error("Failed to save fallback session title", "error", err)
 			}
 		}
 	}()
 
-	models := a.models()
+	models := a.modelsFor(sessionID)
 	smallModel, largeModel := models.Small, models.Large
 	// The prefix of whichever model is being tried.
 	var systemPromptPrefix string
@@ -2915,6 +1952,12 @@ func (a *sessionAgent) generateTitle(ctx context.Context, sessionID string, user
 
 	promptTokens := contextTokens(resp.TotalUsage)
 	completionTokens := resp.TotalUsage.OutputTokens
+
+	if chosenTitle, chosen := userTitle(ctx); chosen {
+		title = chosenTitle
+	} else {
+		a.titles.generated.Store(sessionID, title)
+	}
 
 	// Atomically update only title and usage fields to avoid overriding other
 	// concurrent session updates.
@@ -3067,29 +2110,26 @@ func (a *sessionAgent) updateSessionUsage(model Model, session *session.Session,
 	if !usageIsZero(usage) {
 		session.EstimatedUsage = estimated
 	}
+	session.Cost += a.billUsage(model, session.ID, usage, overrideCost, estimated)
+	updateSessionTokenCounters(session, usage)
+}
 
+// billUsage reports a request's usage and returns what it costs the session.
+func (a *sessionAgent) billUsage(model Model, sessionID string, usage fantasy.Usage, overrideCost *float64, estimated bool) float64 {
 	cost := usageCost(model.CatwalkCfg.Pricing, usage)
 
-	if !estimated {
-		a.eventTokensUsed(session.ID, model, usage, cost)
-	}
-
 	if estimated {
-		cost = 0
-	} else {
-		// Use override cost if available (e.g., from OpenRouter).
-		if overrideCost != nil {
-			cost = *overrideCost
-		}
-
-		// Skip cost accumulation
-		if model.FlatRate {
-			cost = 0
-		}
+		return 0
 	}
-
-	session.Cost += cost
-	updateSessionTokenCounters(session, usage)
+	a.eventTokensUsed(sessionID, model, usage, cost)
+	if model.FlatRate {
+		return 0
+	}
+	// Prefer the cost the provider reported (e.g. OpenRouter).
+	if overrideCost != nil {
+		return *overrideCost
+	}
+	return cost
 }
 
 // contextTokens returns the size of the prompt the provider processed for
@@ -3126,15 +2166,9 @@ func (a *sessionAgent) Cancel(sessionID string) {
 	// Cancel regular requests. Don't use Take() here - we need the entry to
 	// remain in activeRequests so IsBusy() returns true until the goroutine
 	// fully completes (including error handling that may access the DB).
-	// The defer in processRequest will clean up the entry.
+	// nextCall removes the entry.
 	if ac, ok := a.activeRequests.Get(sessionID); ok && ac != nil {
 		slog.Debug("Request cancellation initiated", "session_id", sessionID)
-		ac.cancel()
-	}
-
-	// Also check for summarize requests.
-	if ac, ok := a.activeRequests.Get(sessionID + "-summarize"); ok && ac != nil {
-		slog.Debug("Summarize cancellation initiated", "session_id", sessionID)
 		ac.cancel()
 	}
 
@@ -3169,6 +2203,9 @@ func (a *sessionAgent) Cancel(sessionID string) {
 }
 
 func (a *sessionAgent) ClearQueue(sessionID string) {
+	mu := a.sessionMu(sessionID)
+	mu.Lock()
+	defer mu.Unlock()
 	if a.QueuedPrompts(sessionID) > 0 {
 		slog.Debug("Clearing queued prompts", "session_id", sessionID)
 		a.clearQueueAndNotify(sessionID)
@@ -3197,14 +2234,15 @@ func (a *sessionAgent) takeNotes(sessionID string) []string {
 func (a *sessionAgent) CancelAll() {
 	deadline := time.Now().Add(5 * time.Second)
 	if a.IsBusy() {
-		for key := range a.activeRequests.Seq2() {
-			a.Cancel(key) // key is sessionID
-		}
-		for key := range a.acceptedRuns.Seq2() {
-			a.Cancel(key)
-		}
 		// Cancelled runs unwind in milliseconds; poll finely so quit is quick.
+		// Cancel each time, as a report that arrives meanwhile starts a turn.
 		for a.IsBusy() {
+			for sessionID := range a.activeRequests.Seq2() {
+				a.Cancel(sessionID)
+			}
+			for sessionID := range a.acceptedRuns.Seq2() {
+				a.Cancel(sessionID)
+			}
 			if time.Now().After(deadline) {
 				slog.Warn("Gave up waiting for agent runs to cancel; their final state may not be recorded")
 				break
@@ -3243,9 +2281,10 @@ func (a *sessionAgent) HasActiveTurn(sessionID string) bool {
 
 // HasPendingWork reports whether sessionID has an active or accepted run.
 func (a *sessionAgent) HasPendingWork(sessionID string) bool {
-	if a.HasActiveTurn(sessionID) {
-		return true
-	}
+	return a.HasActiveTurn(sessionID) || a.hasAccepted(sessionID)
+}
+
+func (a *sessionAgent) hasAccepted(sessionID string) bool {
 	accepted, _ := a.acceptedRuns.Get(sessionID)
 	return accepted > 0
 }
@@ -3262,17 +2301,7 @@ func (a *sessionAgent) QueuedPrompts(sessionID string) int {
 // continuations are left out, as they are in the transcript, though
 // QueuedPrompts still counts them.
 func (a *sessionAgent) QueuedPromptsList(sessionID string) []string {
-	l, ok := a.messageQueue.Get(sessionID)
-	if !ok {
-		return nil
-	}
-	prompts := make([]string, 0, len(l))
-	for _, call := range l {
-		if !call.HiddenUserMessage {
-			prompts = append(prompts, call.Prompt)
-		}
-	}
-	return prompts
+	return a.messageQueue.Prompts(sessionID)
 }
 
 func (a *sessionAgent) SetTools(tools []fantasy.AgentTool) {
@@ -3447,53 +2476,23 @@ func (a *sessionAgent) workaroundProviderMediaLimitations(messages []fantasy.Mes
 	return convertedMessages
 }
 
-// buildSummaryPrompt constructs the prompt text for session summarization.
-func buildSummaryPrompt(todos []session.Todo, instructions, previousCheckpoint, transcriptPath, durableMemory string) string {
-	var sb strings.Builder
-	sb.WriteString("Write the checkpoint for the conversation above.")
-
-	if durableMemory != "" {
-		sb.WriteString("\n\n<recorded_memory>\n")
-		sb.WriteString(durableMemory)
-		sb.WriteString("\n</recorded_memory>\n\n")
-		sb.WriteString("The entries above were recorded as the session happened and are attached to this checkpoint verbatim, so do not restate them. ")
-		sb.WriteString("Use them as the ground truth for decisions and constraints: narrate the current state of the work, the order it happened in, and what the conversation did that the recorded memory does not already carry. ")
-		sb.WriteString("If the conversation above contradicts a recorded entry, say so explicitly rather than quietly following either. ")
+// publishRetrying tells observers that a failed provider request is about to
+// be sent again, so a turn that waits is not mistaken for one that hangs.
+func (a *sessionAgent) publishRetrying(call SessionAgentCall, title string, err *fantasy.ProviderError, delay time.Duration) {
+	if a.notify == nil {
+		return
 	}
-
-	if instructions != "" {
-		sb.WriteString("\n\n<instructions>\n")
-		sb.WriteString(instructions)
-		sb.WriteString("\n</instructions>\n\n")
-		sb.WriteString("The user asked that this checkpoint emphasize the above. ")
-		sb.WriteString("It changes what to foreground, not what to preserve: every constraint the user stated and every rejected approach still have to survive. ")
+	reason := defaultFailureTitle
+	if err != nil {
+		reason = failureTitle(err.Title)
 	}
-
-	if previousCheckpoint != "" {
-		sb.WriteString("\n\n<previous_checkpoint>\n")
-		sb.WriteString(previousCheckpoint)
-		sb.WriteString("\n</previous_checkpoint>\n\n")
-		sb.WriteString("A model earlier in this session wrote the checkpoint above, and the messages it replaced are gone. ")
-		sb.WriteString("Carry forward everything in it that still matters, correct anything the conversation above contradicts, and drop only what has clearly been settled. ")
-		sb.WriteString("Do not compress it into a shorter restatement.")
-	}
-
-	if len(todos) > 0 {
-		sb.WriteString("\n\n## Current Todo List\n\n")
-		for _, t := range todos {
-			fmt.Fprintf(&sb, "- [%s] %s\n", t.Status, t.Content)
-		}
-		sb.WriteString("\nInclude these tasks and their statuses in your summary. ")
-		sb.WriteString("Instruct the resuming assistant to use the `todos` tool to continue tracking progress on these tasks.")
-	}
-
-	if transcriptPath != "" {
-		sb.WriteString("\n\nThe full text of the conversation being replaced is saved at:\n\n")
-		sb.WriteString(transcriptPath)
-		sb.WriteString("\n\nDo not copy that transcript into the checkpoint. Record its path so the next model can look something up verbatim, and prefer keeping exact identifiers, error strings, and file paths over paraphrasing them.")
-	}
-
-	return sb.String()
+	a.notify.Publish(pubsub.CreatedEvent, notify.Notification{
+		SessionID:    call.SessionID,
+		SessionTitle: title,
+		RunID:        call.RunID,
+		Type:         notify.TypeRetrying,
+		Progress:     fmt.Sprintf("%s. Retrying in %s.", reason, max(delay.Round(time.Second), time.Second)),
+	})
 }
 
 func providerRetryLogFields(err *fantasy.ProviderError, delay time.Duration) []any {

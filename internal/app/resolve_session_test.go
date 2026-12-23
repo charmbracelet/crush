@@ -60,6 +60,14 @@ func (m *mockSessionService) Save(_ context.Context, s session.Session) (session
 	return s, nil
 }
 
+func (m *mockSessionService) SaveCheckpoint(_ context.Context, s session.Session) (session.Session, error) {
+	return s, nil
+}
+
+func (m *mockSessionService) AddCost(context.Context, string, float64) (session.Session, error) {
+	return session.Session{}, nil
+}
+
 func (m *mockSessionService) SetChannel(_ context.Context, sessionID, channel string) (session.Session, error) {
 	return session.Session{ID: sessionID, Channel: channel}, nil
 }

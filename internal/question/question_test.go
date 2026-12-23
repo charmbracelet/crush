@@ -1,6 +1,7 @@
 package question
 
 import (
+	"context"
 	"slices"
 	"testing"
 	"time"
@@ -106,6 +107,36 @@ func TestCancelNotificationCarriesSessionID(t *testing.T) {
 
 // TestAsk_ConcurrentBatchesAreRoutedByID guards that answers and cancels
 // resolve the batch they name, not whichever batch was asked last.
+// TestAbandonedQuestionNotifiesSubscribers covers a question whose asker
+// stops waiting, as when its run is cancelled: subscribers hear of it, so
+// a form still showing it is dismissed.
+func TestAbandonedQuestionNotifiesSubscribers(t *testing.T) {
+	t.Parallel()
+	svc := NewService()
+
+	notifications := svc.SubscribeNotifications(t.Context())
+
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() {
+		_, err := svc.Ask(ctx, freeTextRequest("s-abandon"))
+		done <- err
+	}()
+
+	require.Eventually(t, func() bool { return len(svc.Pending()) == 1 },
+		2*time.Second, 5*time.Millisecond)
+	pending := svc.Pending()[0]
+
+	cancel()
+	require.ErrorIs(t, <-done, context.Canceled)
+
+	ev := <-notifications
+	assert.Equal(t, pending.ID, ev.Payload.BatchID)
+	assert.Equal(t, "s-abandon", ev.Payload.SessionID)
+	assert.Empty(t, svc.Pending())
+	assert.False(t, svc.Answer(pending.ID, nil), "an abandoned question was answered")
+}
+
 func TestAsk_ConcurrentBatchesAreRoutedByID(t *testing.T) {
 	t.Parallel()
 	svc := NewService()

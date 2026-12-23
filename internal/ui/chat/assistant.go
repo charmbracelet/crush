@@ -665,6 +665,11 @@ func (a *AssistantMessageItem) errorKey() (uint64, uint64) {
 // detection) is preserved across hits via assistantSection.aux so the
 // cached path never desyncs click detection.
 func (a *AssistantMessageItem) cachedThinking(width int) string {
+	if a.thinkingSettled() && a.streamingThinking.fence.text != "" {
+		// As in cachedContent, replace the chunked highlighting.
+		a.streamingThinking.Reset()
+		a.thinkingSec = assistantSection{}
+	}
 	srcHash, extra := a.thinkingKey()
 	if a.thinkingSec.hit(width, srcHash, extra) {
 		a.thinkingBoxHeight = a.thinkingSec.aux
@@ -696,6 +701,12 @@ func (a *AssistantMessageItem) thinkingSettled() bool {
 
 // cachedContent returns the rendered content section.
 func (a *AssistantMessageItem) cachedContent(width int) string {
+	if a.message.IsFinished() && a.streamingContent.fence.text != "" {
+		// The message ended inside a code block, so nothing else will
+		// replace the block's chunked highlighting.
+		a.streamingContent.Reset()
+		a.contentSec = assistantSection{}
+	}
 	srcHash, extra := a.contentKey()
 	if !a.contentSec.hit(width, srcHash, extra) {
 		a.contentSec.store(width, srcHash, extra, a.renderContent(width), 0)

@@ -69,7 +69,7 @@ func TestClient_SlowEndpointsOutlivePings(t *testing.T) {
 	c, err := NewClient(t.TempDir(), "tcp", u.Host)
 	require.NoError(t, err)
 
-	rsp, err := c.RunShellCommand(t.Context(), "ws", "sess", "sleep 1", 80, false)
+	rsp, err := c.RunShellCommand(t.Context(), "ws", "sess", "", "sleep 1", 80, false)
 	require.NoError(t, err)
 	require.Equal(t, "done", rsp.Output)
 }

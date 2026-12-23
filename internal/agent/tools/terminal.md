@@ -12,7 +12,7 @@ You can only write, paste, or kill while you hold the keyboard. When a waiting s
 </keyboard>
 
 <permissions>
-Each write and paste asks the user for permission, since a shell runs whatever you type. Exception: once the user approves a navigation-only write (arrows, home/end, pageup/pagedown, tab, shift+tab, esc, wheel scrolling) in a terminal, later navigation-only writes there skip the prompt. Keep navigation in writes of its own. Text, enter, and clicks always ask. The block list applies to written and pasted text.
+Each write and paste asks the user for permission, since a shell runs whatever you type. Exception: once the user approves a navigation-only write (arrows, home/end, pageup/pagedown, tab, shift+tab, esc, wheel scrolling) in a terminal, later navigation-only writes there skip the prompt. Keep navigation in writes of its own. Text, enter, and clicks always ask. The block list applies to written and pasted text, except in sysadmin mode.
 </permissions>
 
 <input>

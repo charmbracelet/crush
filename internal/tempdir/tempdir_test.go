@@ -2,12 +2,14 @@ package tempdir
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -125,4 +127,112 @@ func TestSweepLeavesOthersAlone(t *testing.T) {
 	age(t, young)
 	sweep("crush-x-", time.Now())
 	require.NoDirExists(t, young, "an old unlocked directory is a leftover")
+}
+
+// keepNote keeps a directory with one file, note, and returns how many times
+// the file was made and how many times it was given up.
+func keepNote(t *testing.T) (d *Dir, note string, made, stopped *atomic.Int32) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("nothing can remove the directory while its lock is open")
+	}
+	isolate(t)
+	made, stopped = new(atomic.Int32), new(atomic.Int32)
+	d, err := Keep("crush-x-", func(dir string) (func(), error) {
+		if made.Load() != stopped.Load() {
+			return nil, errors.New("the old file is still in use")
+		}
+		made.Add(1)
+		err := os.WriteFile(filepath.Join(dir, "note"), []byte("ours"), 0o600)
+		return func() { stopped.Add(1) }, err
+	})
+	require.NoError(t, err)
+	t.Cleanup(d.Remove)
+	return d, filepath.Join(d.path, "note"), made, stopped
+}
+
+func TestRestoreMakesMissingFilesAgain(t *testing.T) {
+	d, note, made, stopped := keepNote(t)
+	lockPath := filepath.Join(d.path, lockName)
+	require.NoError(t, d.Restore())
+	require.EqualValues(t, 1, made.Load(), "files that are all there stay as they are")
+
+	for i, clean := range []func() error{
+		func() error { return os.RemoveAll(d.path) },
+		func() error { return os.Remove(note) },
+		func() error { return os.Remove(lockPath) },
+		// Another user's directory, with files by the same names.
+		func() error {
+			return errors.Join(
+				os.RemoveAll(d.path),
+				os.Mkdir(d.path, 0o755),
+				os.WriteFile(note, []byte("theirs"), 0o600),
+				os.WriteFile(lockPath, nil, 0o600),
+			)
+		},
+	} {
+		require.NoError(t, clean())
+		require.NoError(t, d.Restore())
+
+		got, err := os.ReadFile(note)
+		require.NoError(t, err)
+		require.Equal(t, "ours", string(got))
+		require.EqualValues(t, i+2, made.Load())
+		info, err := os.Stat(d.path)
+		require.NoError(t, err)
+		require.Equal(t, os.FileMode(0o700), info.Mode().Perm())
+
+		// Another Crush that starts now takes it for what it is: in use.
+		age(t, d.path)
+		sweep("crush-x-", time.Now())
+		require.FileExists(t, note)
+	}
+
+	d.Remove()
+	require.NoError(t, d.Restore())
+	require.NoDirExists(t, d.path, "a removed directory does not come back")
+	require.EqualValues(t, made.Load(), stopped.Load())
+}
+
+// Two commands that start at once both notice.
+func TestRestoreRunsOnceForAll(t *testing.T) {
+	d, note, made, _ := keepNote(t)
+	require.NoError(t, os.RemoveAll(d.path))
+
+	const commands = 20
+	errs := make(chan error, commands)
+	for range commands {
+		go func() {
+			err := d.Restore()
+			_, statErr := os.Stat(note)
+			errs <- errors.Join(err, statErr)
+		}()
+	}
+	for range commands {
+		require.NoError(t, <-errs)
+	}
+	require.EqualValues(t, 2, made.Load())
+}
+
+// Files that someone else put in the place of the cleaned ones must not be
+// used, and the next Restore tries again.
+func TestRestoreRefusesTakenPath(t *testing.T) {
+	d, note, made, _ := keepNote(t)
+	if os.Getuid() == 0 {
+		t.Skip("root can remove any directory")
+	}
+	require.NoError(t, os.RemoveAll(d.path))
+	require.NoError(t, os.Mkdir(d.path, 0o700))
+	require.NoError(t, os.WriteFile(note, []byte("theirs"), 0o600))
+	// Like another user's directory, this one cannot be emptied or removed.
+	require.NoError(t, os.Chmod(d.path, 0o500))
+	err := d.Restore()
+	require.NoError(t, os.Chmod(d.path, 0o700))
+	require.ErrorIs(t, err, os.ErrExist)
+	require.EqualValues(t, 1, made.Load())
+
+	require.NoError(t, d.Restore())
+	got, err := os.ReadFile(note)
+	require.NoError(t, err)
+	require.Equal(t, "ours", string(got))
 }

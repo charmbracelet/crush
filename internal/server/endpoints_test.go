@@ -5,9 +5,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/charmbracelet/crush/internal/apigen"
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 )
 
@@ -59,6 +62,27 @@ func TestEndpointsHandlers(t *testing.T) {
 		require.NotNil(t, e.Handler(), "%s %s: nil handler", e.Method(), e.Path())
 		require.NotEmpty(t, e.Summary(), "%s %s: missing summary", e.Method(), e.Path())
 	}
+}
+
+// TestEndpointsDeleteWorkspace verifies the reference describes releasing a
+// workspace as the server does it: it needs a client_id, and a workspace that
+// is already gone is not a 404.
+func TestEndpointsDeleteWorkspace(t *testing.T) {
+	t.Parallel()
+	c := newTestController()
+	c.server.installHandler()
+	rec := request(t, c, http.MethodDelete, "/v1/workspaces/gone?client_id="+uuid.NewString(), "")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	endpoints := c.endpoints()
+	i := slices.IndexFunc(endpoints, func(e apigen.Endpoint) bool {
+		return e.Method() == http.MethodDelete && e.Path() == "/v1/workspaces/{id}"
+	})
+	require.GreaterOrEqual(t, i, 0)
+	require.NotContains(t, endpoints[i].Errors(), http.StatusNotFound)
+	require.True(t, slices.ContainsFunc(endpoints[i].Params(), func(p apigen.Param) bool {
+		return p.In == "query" && p.Name == "client_id" && p.Required
+	}), "client_id must be declared")
 }
 
 // TestDocsEndpoints serves the docs routes from a bare server and

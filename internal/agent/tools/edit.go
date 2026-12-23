@@ -173,13 +173,14 @@ func notFoundError(content, old string) error {
 	return errors.New(msg)
 }
 
-// commitFileChange writes newContent to filePath, updates the file history,
+// commitFileChange writes newContent to target, updates the file history,
 // and records the read in the file tracker. Callers must convert line endings
 // before calling this function.
-func commitFileChange(edit editContext, sessionID, filePath, oldContent, newContent string) error {
-	if err := os.WriteFile(filePath, []byte(newContent), 0o644); err != nil {
-		return fmt.Errorf("failed to write file: %w", err)
+func commitFileChange(edit editContext, sessionID string, target writeTarget, oldContent, newContent string) error {
+	if err := target.replace(edit.ctx, oldContent, newContent); err != nil {
+		return err
 	}
+	filePath := target.path
 
 	file, err := edit.files.GetByPathAndSession(edit.ctx, filePath, sessionID)
 	if err != nil {
@@ -235,7 +236,7 @@ func loadExistingFile(edit editContext, filePath, sessionError string) (sessionI
 		), nil
 	}
 
-	content, err := os.ReadFile(filePath)
+	content, err := readFile(edit.ctx, filePath)
 	if err != nil {
 		return "", "", "", fantasy.NewTextErrorResponse(fmt.Sprintf("Failed to read file: %s", err)), nil
 	}

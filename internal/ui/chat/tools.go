@@ -1110,9 +1110,11 @@ func renderPlainToolOutput(sty *styles.Styles, content string, width int, expand
 
 // toolOutputCodeContent renders code with syntax highlighting and line numbers.
 func toolOutputCodeContent(sty *styles.Styles, path, content string, offset, width int, expanded bool) string {
-	content = stringext.NormalizeSpace(content)
-
-	lines := strings.Split(content, "\n")
+	lines := strings.Split(stringext.NormalizeSpace(content), "\n")
+	for i, line := range lines {
+		// By line, so a control string that never ends hides no others.
+		lines[i] = ansi.Strip(line)
+	}
 	maxLines := collapsedMaxLines(len(lines))
 	if expanded {
 		maxLines = len(lines)

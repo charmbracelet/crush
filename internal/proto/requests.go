@@ -208,6 +208,13 @@ type MCPAuthResponse struct {
 	AuthURL string `json:"auth_url,omitempty"`
 }
 
+// MCPFinishAuthRequest passes on the address that the OAuth login of an MCP
+// server sent the user's browser to.
+type MCPFinishAuthRequest struct {
+	Name string `json:"name"`
+	URL  string `json:"url"`
+}
+
 // MCPReadResourceRequest represents a request to read an MCP resource.
 type MCPReadResourceRequest struct {
 	Name string `json:"name"`

@@ -220,17 +220,25 @@ func ExpandPath(path string, store *config.ConfigStore) string {
 	return path
 }
 
-// loadContextFiles loads and deduplicates context files from a list of
-// paths. The result follows the configured order, since any reordering
-// changes the system prompt and busts the provider's prompt cache.
+// loadContextFiles loads context files from a list of paths, including each
+// file once even if several paths lead to it, such as a symlink or another
+// spelling on a case-insensitive file system. The result follows the
+// configured order, since any reordering changes the system prompt and busts
+// the provider's prompt cache.
 func loadContextFiles(paths []string, store *config.ConfigStore) []ContextFile {
-	seen := map[string]bool{}
+	var seen []os.FileInfo
 	var out []ContextFile
 	for _, pth := range paths {
-		expanded := ExpandPath(pth, store)
-		if key := strings.ToLower(expanded); !seen[key] {
-			seen[key] = true
-			out = append(out, processContextPath(expanded, store)...)
+		for _, file := range processContextPath(ExpandPath(pth, store), store) {
+			info, err := os.Stat(file.Path)
+			if err != nil {
+				continue
+			}
+			sameFile := func(other os.FileInfo) bool { return os.SameFile(info, other) }
+			if !slices.ContainsFunc(seen, sameFile) {
+				seen = append(seen, info)
+				out = append(out, file)
+			}
 		}
 	}
 	return out

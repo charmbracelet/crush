@@ -373,12 +373,7 @@ func Load(ctx context.Context, workingDir, dataDir string, debug bool) (*ConfigS
 	}
 	applyResolvedModels(cfg, resolved)
 
-	// A selection that resolved to nothing usable (signed out, catalog down)
-	// must not overwrite the user's saved choice.
 	if cfg.HasUsableSelection() {
-		if err := store.persistFallbacks(resolved); err != nil {
-			return nil, err
-		}
 		store.SetupAgents()
 	} else {
 		slog.Warn("No signed-in provider yet, sign in to one of the configured providers")
@@ -390,29 +385,6 @@ func Load(ctx context.Context, workingDir, dataDir string, debug bool) (*ConfigS
 	store.captureStalenessSnapshotLocked(append(slices.Clone(configPaths), loadedPaths...))
 
 	return store, nil
-}
-
-// persistFallbacks saves selections that fell back from the configured model.
-// The caller holds writeMu.
-func (s *ConfigStore) persistFallbacks(resolved resolvedModels) error {
-	for _, f := range []struct {
-		fell bool
-		typ  SelectedModelType
-		sel  SelectedModel
-	}{
-		{resolved.LargeFallback, SelectedModelTypeLarge, resolved.Large},
-		{resolved.SmallFallback, SelectedModelTypeSmall, resolved.Small},
-	} {
-		if !f.fell {
-			continue
-		}
-		if err := s.updateLocked(ScopeGlobal, func(c *Config) map[string]any {
-			return s.updatePreferredModelFields(c, f.typ, f.sel)
-		}); err != nil {
-			return fmt.Errorf("failed to update preferred %s model: %w", f.typ, err)
-		}
-	}
-	return nil
 }
 
 // mustMarshalConfig marshals the config to JSON bytes, returning empty JSON on
@@ -534,7 +506,11 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 			// state is kept consistent by the Providers.Del call below; any
 			// concurrent reload that races with this write will also see the
 			// removal because it re-reads from disk.
-			store.RemoveConfigField(ScopeGlobal, "providers.anthropic")
+			// If the login is another file's, such as a project's, the user's
+			// own entry has to stay: it may hold their API key.
+			if store.HasConfigField(ScopeGlobal, "providers.anthropic.oauth") {
+				store.RemoveConfigField(ScopeGlobal, "providers.anthropic")
+			}
 			c.Providers.Del(string(p.ID))
 			continue
 		case p.ID == catwalk.InferenceProviderCopilot && config.OAuthToken != nil:
@@ -1177,7 +1153,6 @@ type resolvedModels struct {
 	Small           SelectedModel
 	LargeConfigured SelectedModel
 	LargeFallback   bool // true if Large was corrected to a default
-	SmallFallback   bool // true if Small was corrected to a default
 }
 
 // applyResolvedModels copies resolution results onto cfg. It does not persist.
@@ -1194,8 +1169,9 @@ func applyResolvedModels(cfg *Config, resolved resolvedModels) {
 // resolveSelectedModels validates the user's configured model selections
 // against the provider catalog, falling back to defaults when a model ID is
 // invalid. It is pure resolution logic: it does not mutate the store or
-// touch disk. The caller assigns the results to c.Models and persists any
-// fallback corrections as appropriate.
+// touch disk. The caller assigns the results to c.Models, but must not save
+// a fallback: the model may be missing only in this project or only for now,
+// and a saved one would replace the user's choice everywhere.
 func resolveSelectedModels(cfg *Config, knownProviders []catwalk.Provider) (resolvedModels, error) {
 	var result resolvedModels
 	defaultLarge, defaultSmall, err := cfg.defaultModelSelection(knownProviders)
@@ -1211,7 +1187,7 @@ func resolveSelectedModels(cfg *Config, knownProviders []catwalk.Provider) (reso
 	}
 	_, smallModelConfigured := cfg.Models[SelectedModelTypeSmall]
 	if smallModelConfigured {
-		small, result.SmallFallback = applySelection(cfg, defaultSmall, cfg.Models[SelectedModelTypeSmall])
+		small, _ = applySelection(cfg, defaultSmall, cfg.Models[SelectedModelTypeSmall])
 	}
 
 	// When small isn't explicitly configured and the provider isn't a
@@ -1245,6 +1221,9 @@ func applySelection(cfg *Config, def, sel SelectedModel) (SelectedModel, bool) {
 	out.Provider = cmp.Or(sel.Provider, def.Provider)
 	model := cfg.GetModel(out.Provider, out.Model)
 	if model == nil {
+		slog.Warn("Selected model is not available, using another one",
+			"provider", out.Provider, "model", out.Model,
+			"used_provider", def.Provider, "used_model", def.Model)
 		return def, true
 	}
 

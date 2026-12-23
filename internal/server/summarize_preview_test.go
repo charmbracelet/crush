@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/charmbracelet/crush/internal/agent"
 	"github.com/charmbracelet/crush/internal/compaction"
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/stretchr/testify/require"
@@ -17,6 +18,7 @@ import (
 type previewCoordinator struct {
 	*runCoordinator
 	preview      compaction.Preview
+	err          error
 	instructions string
 	confirmed    compaction.Preview
 	discarded    string
@@ -24,7 +26,7 @@ type previewCoordinator struct {
 
 func (p *previewCoordinator) SummarizePreview(_ context.Context, _, instructions string) (compaction.Preview, error) {
 	p.instructions = instructions
-	return p.preview, nil
+	return p.preview, p.err
 }
 
 func (p *previewCoordinator) ConfirmSummarize(_ context.Context, _ string, preview compaction.Preview) error {
@@ -92,4 +94,23 @@ func TestSummarizePreviewRoundTrip(t *testing.T) {
 	rec = httptest.NewRecorder()
 	c.handlePostWorkspaceAgentSessionSummarizePreviewAccept(rec, request(http.MethodPost, base+"/accept", proto.SummarizePreview{}))
 	require.Equal(t, http.StatusBadRequest, rec.Code)
+}
+
+// TestSummarizePreviewWithoutCheckpoint verifies that a client can tell why it
+// gets no preview, and that none of the reasons looks like a server failure.
+func TestSummarizePreviewWithoutCheckpoint(t *testing.T) {
+	t.Parallel()
+
+	for err, status := range map[error]int{
+		agent.ErrPreviewCanceled:  http.StatusConflict,
+		agent.ErrPreviewDropped:   http.StatusConflict,
+		agent.ErrNothingToCompact: http.StatusBadRequest,
+	} {
+		coord := &previewCoordinator{runCoordinator: newRunCoordinator(func(context.Context) error { return nil }), err: err}
+		c, wsID := buildAgentWorkspace(t, coord)
+		c.server.installHandler()
+		rec := request(t, c, http.MethodPost, "/v1/workspaces/"+wsID+"/agent/sessions/s-1/summarize/preview", "")
+		require.Equal(t, status, rec.Code)
+		require.Contains(t, rec.Body.String(), err.Error())
+	}
 }

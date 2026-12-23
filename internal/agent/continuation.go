@@ -99,9 +99,10 @@ func (c SessionAgentCall) continueAs(kind continuationKind) SessionAgentCall {
 	return c
 }
 
-// enqueue queues a continuation after any prompts already waiting, unless ctx,
-// the context of the turn it continues, was canceled. Cancel takes the same
-// lock, so it either stops the turn here or clears the continuation.
+// enqueue queues a continuation ahead of the prompts already waiting, as they
+// wait for the turn it continues to end, unless ctx, the context of that turn,
+// was canceled. Cancel takes the same lock, so it either stops the turn here
+// or clears the continuation.
 func (a *sessionAgent) enqueue(ctx context.Context, call SessionAgentCall) error {
 	mu := a.sessionMu(call.SessionID)
 	mu.Lock()
@@ -109,7 +110,7 @@ func (a *sessionAgent) enqueue(ctx context.Context, call SessionAgentCall) error
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	existing, _ := a.messageQueue.Get(call.SessionID)
-	a.messageQueue.Set(call.SessionID, append(existing, call))
+	waiting, _ := a.messageQueue.Get(call.SessionID)
+	a.messageQueue.Set(call.SessionID, append([]SessionAgentCall{call}, waiting...))
 	return nil
 }

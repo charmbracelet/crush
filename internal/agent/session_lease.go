@@ -92,13 +92,16 @@ func (a *sessionAgent) whileIdle(ctx context.Context, sessionID string, work fun
 	defer a.release(lease)
 
 	err := work(lease.ctx)
+	// The prompts queued meanwhile are not the caller's, so they run even
+	// when it hangs up.
+	ctx = context.WithoutCancel(ctx)
 	_, queuedErr := a.runTurns(ctx, lease, a.nextCall(ctx, lease))
 	return cmp.Or(err, queuedErr)
 }
 
 // runTurns runs call and then every call queued behind it. It returns the
-// last turn's result and the first turn's error, so a failure is reported to
-// the caller even when a queued turn succeeds after it.
+// last turn's result and the first error, as a [*TurnError], so a failure is
+// reported to the caller even when a queued turn succeeds after it.
 func (a *sessionAgent) runTurns(ctx context.Context, lease *sessionLease, call *SessionAgentCall) (result *fantasy.AgentResult, err error) {
 	for call != nil {
 		out := a.runTurn(ctx, lease.ctx, *call)
@@ -106,7 +109,10 @@ func (a *sessionAgent) runTurns(ctx context.Context, lease *sessionLease, call *
 		a.announceTurn(ctx, *call, out)
 		next := a.nextCall(ctx, lease)
 		a.completeTurn(ctx, *call, out, next != nil)
-		result, err = out.result, cmp.Or(err, out.err)
+		result = out.result
+		if err == nil && out.err != nil {
+			err = &TurnError{RunID: call.RunID, Err: out.err}
+		}
 		call = next
 	}
 	return result, err
@@ -222,6 +228,14 @@ func (a *sessionAgent) completeTurn(ctx context.Context, call SessionAgentCall, 
 		complete.Cancelled = errors.Is(out.err, context.Canceled)
 	}
 	a.publishRunComplete(ctx, call, complete)
+	if out.err != nil && !complete.Cancelled && call.RunID != "" && a.notify != nil {
+		a.notify.Publish(pubsub.CreatedEvent, notify.Notification{
+			SessionID: call.SessionID,
+			RunID:     call.RunID,
+			Type:      notify.TypeAgentError,
+			Message:   complete.Error,
+		})
+	}
 }
 
 // failTurn records how a failed or canceled turn ended and returns the error

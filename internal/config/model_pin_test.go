@@ -94,3 +94,50 @@ func TestModelSelectionYieldsToDiskWhenUnchosen(t *testing.T) {
 	require.Equal(t, "anthropic", large.Provider)
 	require.Equal(t, "claude-3", large.Model)
 }
+
+// TestFallbackModelIsNotSaved covers a selected model that is not available,
+// here or at all. Crush uses another one then, but what the user chose for
+// every project stays in their config.
+func TestFallbackModelIsNotSaved(t *testing.T) {
+	const provider = `{"base_url": "http://127.0.0.1:1", "api_key": "key", "models": [{"id": "first"}, {"id": "chosen"}]}`
+
+	for name, tt := range map[string]struct{ chosen, project, used string }{
+		"the project names a model the user does not have": {
+			chosen:  "chosen",
+			project: `{"models": {"large": {"provider": "team", "model": "m"}, "small": {"provider": "team", "model": "m"}}}`,
+			used:    "mine/first",
+		},
+		"the project turns the user's provider off": {
+			chosen:  "chosen",
+			project: `{"providers": {"mine": {"disable": true}, "team": ` + provider + `}}`,
+			used:    "team/first",
+		},
+		"the model is gone": {
+			chosen:  "gone",
+			project: `{}`,
+			used:    "mine/first",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			workDir, dataDir := isolateLoadEnv(t)
+			resetProviderState()
+			t.Cleanup(resetProviderState)
+
+			model := `{"provider": "mine", "model": "` + tt.chosen + `"}`
+			saved := `{"options": {"disable_default_providers": true}, "providers": {"mine": ` + provider + `}, "models": {"large": ` + model + `, "small": ` + model + `}}`
+			require.NoError(t, os.MkdirAll(filepath.Dir(GlobalConfigData()), 0o755))
+			require.NoError(t, os.WriteFile(GlobalConfigData(), []byte(saved), 0o600))
+			require.NoError(t, os.WriteFile(filepath.Join(workDir, "crush.json"), []byte(tt.project), 0o600))
+
+			store, err := Load(t.Context(), workDir, dataDir, false)
+			require.NoError(t, err)
+			for _, modelType := range []SelectedModelType{SelectedModelTypeLarge, SelectedModelTypeSmall} {
+				used := store.Config().Models[modelType]
+				require.Equal(t, tt.used, used.Provider+"/"+used.Model)
+			}
+			data, err := os.ReadFile(GlobalConfigData())
+			require.NoError(t, err)
+			require.JSONEq(t, saved, string(data))
+		})
+	}
+}

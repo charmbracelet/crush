@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"image/color"
+	"io"
 	"log/slog"
 	"strconv"
 	"strings"
@@ -122,15 +123,10 @@ func (s *InteractiveSession) handleClipboard(data []byte) bool {
 	return true
 }
 
-// replyToChild writes a response the child asked for back into its input.
-// It is best effort: a child that is not reading its input should not stall
-// the PTY reader.
+// replyToChild writes a response the child asked for back into its input,
+// after the emulator's own responses to what it asked before.
 func (s *InteractiveSession) replyToChild(reply string) {
-	s.tryEnqueue(func() {
-		if _, err := s.pty.Write([]byte(reply)); err != nil {
-			slog.Debug("Failed to reply to interactive session", "error", err)
-		}
-	})
+	_, _ = io.WriteString(s.emu.InputPipe(), reply)
 }
 
 // oscColorSpec formats a color the way terminals answer palette queries:

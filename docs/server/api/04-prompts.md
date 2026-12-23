@@ -2,7 +2,7 @@
 title: Sending a prompt
 summary: Create sessions, submit runs, and answer interactive agent requests over HTTP.
 description: Send prompts with run IDs and attachments, follow asynchronous events, cancel work, inspect agent state, and resolve permission, question, GPG, and SSH prompts, and show and open terminals.
-tags: Sending a prompt, Waiting prompts, Answering prompts, Permissions, Questions, Passwords and passphrases, Terminals, Opening a terminal, Showing the screen, Typing, When a terminal ends
+tags: Sending a prompt, Waiting prompts, Answering prompts, Permissions, Questions, Passwords and passphrases, Terminals, Opening a terminal, Showing the screen, Typing, Using the mouse, When a terminal ends
 ---
 
 If you don't have a session to add to, create one:
@@ -382,6 +382,40 @@ To change who holds it, send an `action` to `terminals/{tid}/control`:
 
 `terminals/{tid}/resize` takes `cols`, from 20 to 500, and `rows`, from 5 to
 200. Every client sees the terminal at the same size.
+
+### Using the mouse
+
+Some programs, like `htop` or `vim`, can use the mouse. While one wants to, its
+screen has a `mouse` that says what for:
+
+- `wheel`: only the wheel, up and down.
+- `click`: the whole wheel, clicks, and releases.
+- `drag`: movement with a button held down as well.
+- `motion`: all movement.
+
+Without `mouse`, the program wants none of it, and you can scroll or select text
+yourself.
+
+Send what happens with it to the same address as the keys. The program only gets
+what it wants:
+
+```json
+{
+  "mouse": [
+    { "action": "click", "button": "left", "x": 12, "y": 3 },
+    { "action": "motion", "button": "left", "x": 14, "y": 3, "shift": true },
+    { "action": "release", "button": "left", "x": 14, "y": 3 },
+    { "action": "wheel", "button": "wheeldown", "x": 14, "y": 3 }
+  ]
+}
+```
+
+These arrive in the order of the list, after any `text` and `keys` you send with
+them. The `button` is `left`, `middle`, or `right`, and for each step of the
+wheel `wheelup`, `wheeldown`, `wheelleft`, or `wheelright`. Leave it out when
+the mouse moves with no button held. `x` and `y` count from 0, like the cursor's
+position, and a place outside of the screen becomes the nearest one on it. Add
+`shift`, `alt`, or `ctrl` if they were held.
 
 ### When a terminal ends
 

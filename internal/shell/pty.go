@@ -164,6 +164,9 @@ type InteractiveSession struct {
 	// (a full-screen TUI is running).
 	altScreen atomic.Bool
 
+	// mouse has a bit for each of [mouseModes] that the child has set.
+	mouse atomic.Uint32
+
 	// lastBell is when the child last rang the terminal bell, zero never.
 	lastBell atomic.Int64
 
@@ -478,6 +481,8 @@ func NewInteractiveSession(opts InteractiveSessionOptions) (*InteractiveSession,
 		WorkingDirectory: session.setWorkingDir,
 		AltScreen:        session.setAltScreen,
 		Bell:             session.ringBell,
+		EnableMode:       func(mode ansi.Mode) { session.setMode(mode, true) },
+		DisableMode:      func(mode ansi.Mode) { session.setMode(mode, false) },
 	})
 	registerOscHandlers(session)
 	refuseImages(emulator)

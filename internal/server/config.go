@@ -258,6 +258,16 @@ func (c *controllerV1) handlePostWorkspaceSkillRead(w http.ResponseWriter, r *ht
 	jsonEncode(w, proto.ReadSkillResponse{Content: content, Result: result})
 }
 
+// handleGetWorkspaceCommands returns the custom commands of a workspace.
+func (c *controllerV1) handleGetWorkspaceCommands(w http.ResponseWriter, r *http.Request) {
+	commands, err := c.backend.ListCustomCommands(r.PathValue("id"))
+	if err != nil {
+		c.handleError(w, r, err)
+		return
+	}
+	jsonEncode(w, commands)
+}
+
 // handlePostWorkspaceMCPEnableDocker enables the Docker MCP server.
 func (c *controllerV1) handlePostWorkspaceMCPEnableDocker(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
@@ -444,6 +454,16 @@ func (c *controllerV1) handlePostWorkspaceMCPReadResource(w http.ResponseWriter,
 	jsonEncode(w, contents)
 }
 
+// handleGetWorkspaceMCPResources returns the resources of a workspace's MCP servers.
+func (c *controllerV1) handleGetWorkspaceMCPResources(w http.ResponseWriter, r *http.Request) {
+	resources, err := c.backend.ListMCPResources(r.PathValue("id"), r.URL.Query().Get("session_id"))
+	if err != nil {
+		c.handleError(w, r, err)
+		return
+	}
+	jsonEncode(w, resources)
+}
+
 // handleGetWorkspaceMCPPrompts returns the available MCP prompts for a workspace.
 func (c *controllerV1) handleGetWorkspaceMCPPrompts(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
@@ -467,14 +487,15 @@ func (c *controllerV1) handlePutWorkspaceSessionContext(w http.ResponseWriter, r
 	if !ok {
 		return
 	}
-	if !c.ownSession(w, r) {
-		return
-	}
-	err := c.backend.SetSessionContext(r.PathValue("id"), r.PathValue("sid"), config.SessionContext{
+	sc := config.SessionContext{
 		Roots:               req.Roots,
 		SystemPrompt:        req.SystemPrompt,
 		ReplaceSystemPrompt: req.ReplaceSystemPrompt,
-	})
+	}
+	if !sc.Empty() && !c.ownSession(w, r) {
+		return
+	}
+	err := c.backend.SetSessionContext(r.PathValue("id"), r.PathValue("sid"), sc)
 	if err != nil {
 		c.handleError(w, r, err)
 		return
@@ -489,7 +510,7 @@ func (c *controllerV1) handlePutWorkspaceSessionMCP(w http.ResponseWriter, r *ht
 	if !ok {
 		return
 	}
-	if !c.ownSession(w, r) {
+	if len(req.Servers) > 0 && !c.ownSession(w, r) {
 		return
 	}
 	if err := c.backend.SetSessionMCP(r.PathValue("id"), r.PathValue("sid"), req.Servers); err != nil {
@@ -599,6 +620,23 @@ func (c *controllerV1) handlePostWorkspaceMCPAuth(w http.ResponseWriter, r *http
 	// in-progress authorization URL to report; the client polls
 	// /mcp/auth-url for that while the flow runs.
 	jsonEncode(w, proto.MCPAuthResponse{})
+}
+
+// handlePostWorkspaceMCPFinishAuth ends the OAuth flow of a named MCP server
+// with the address the user's browser was sent to.
+func (c *controllerV1) handlePostWorkspaceMCPFinishAuth(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+
+	req, ok := decodeJSON[proto.MCPFinishAuthRequest](c, w, r)
+	if !ok {
+		return
+	}
+
+	if err := c.backend.MCPFinishAuth(id, req.Name, req.URL); err != nil {
+		c.handleError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
 }
 
 // handlePostWorkspaceMCPRefreshPrompts refreshes prompts for a named MCP server.
@@ -735,10 +773,24 @@ func (c *controllerV1) handlePostWorkspaceSetSkillConfigDisabled(w http.Response
 	w.WriteHeader(http.StatusOK)
 }
 
+// sessionExists reports whether the workspace has the session the request
+// names, and answers an error if not. Only setting something up asks this:
+// what was set up must be undone even for a session deleted since.
+func (c *controllerV1) sessionExists(w http.ResponseWriter, r *http.Request) bool {
+	if _, err := c.backend.GetSession(r.Context(), r.PathValue("id"), r.PathValue("sid")); err != nil {
+		c.handleError(w, r, err)
+		return false
+	}
+	return true
+}
+
 // ownSession records the client named by client_id as the one that set up
-// the session, so what it set up goes with it. It reports false once it
-// answered an error.
+// the session, which must exist, so what it set up goes with it. It reports
+// false once it answered an error.
 func (c *controllerV1) ownSession(w http.ResponseWriter, r *http.Request) bool {
+	if !c.sessionExists(w, r) {
+		return false
+	}
 	clientID := r.URL.Query().Get("client_id")
 	if clientID == "" {
 		return true
@@ -755,6 +807,9 @@ func (c *controllerV1) ownSession(w http.ResponseWriter, r *http.Request) bool {
 func (c *controllerV1) handlePutWorkspaceSessionHost(w http.ResponseWriter, r *http.Request) {
 	req, ok := decodeJSON[proto.SessionHostRequest](c, w, r)
 	if !ok {
+		return
+	}
+	if len(req.Ops) > 0 && !c.sessionExists(w, r) {
 		return
 	}
 	if err := c.backend.SetSessionHost(r.PathValue("id"), r.PathValue("sid"), req.ClientID, req.Ops); err != nil {

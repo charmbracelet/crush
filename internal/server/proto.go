@@ -5,17 +5,22 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"sync"
 	"time"
 
+	"github.com/charmbracelet/crush/internal/agent"
 	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/backend"
 	"github.com/charmbracelet/crush/internal/config"
+	mcpoauth "github.com/charmbracelet/crush/internal/oauth/mcp"
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/charmbracelet/crush/internal/session"
+	"github.com/charmbracelet/crush/internal/shell"
+	"github.com/charmbracelet/crush/internal/skills"
 	"github.com/google/uuid"
 )
 
@@ -68,6 +73,16 @@ func (c *controllerV1) handlePostControl(w http.ResponseWriter, r *http.Request)
 // handleGetWorkspaces lists all workspaces.
 func (c *controllerV1) handleGetWorkspaces(w http.ResponseWriter, _ *http.Request) {
 	jsonEncode(w, c.backend.ListWorkspaces())
+}
+
+// handleGetProjects lists the projects Crush was used in.
+func (c *controllerV1) handleGetProjects(w http.ResponseWriter, r *http.Request) {
+	projects, err := c.backend.ListProjects()
+	if err != nil {
+		c.handleError(w, r, err)
+		return
+	}
+	jsonEncode(w, projects)
 }
 
 // handleGetWorkspace returns a single workspace by ID.
@@ -212,10 +227,11 @@ const lastEventIDQuery = "last_event_id"
 // and re-reads its state.
 //
 // The stream is written in this order: resync (if any), replayed events,
-// the host theme and client session snapshots, then live events. The
-// snapshots are current state rather than workspace events, so they carry
-// no id and do not move the client's resume point; they follow the replay
-// so an older replayed theme or session cannot override the current one.
+// the host theme and client session snapshots, the prompts that wait for an
+// answer, then live events. The snapshots are current state rather than
+// workspace events, so they carry no id and do not move the client's resume
+// point; they follow the replay so an older replayed theme or session cannot
+// override the current one.
 func (c *controllerV1) handleGetWorkspaceEvents(w http.ResponseWriter, r *http.Request) {
 	flusher := http.NewResponseController(w)
 	id := r.PathValue("id")
@@ -242,10 +258,24 @@ func (c *controllerV1) handleGetWorkspaceEvents(w http.ResponseWriter, r *http.R
 		return
 	}
 	defer c.backend.DetachClient(id, clientID)
+	// A client that says which session it views is scoped to it before it is
+	// sent anything, so it never gets the prompts of other sessions.
+	if r.URL.Query().Has("session_id") {
+		if err := c.backend.SetCurrentSessionOnAttach(id, clientID, r.URL.Query().Get("session_id")); err != nil {
+			c.handleError(w, r, err)
+			return
+		}
+	}
 	// Only a TUI can open the agent's terminals, and it says so here.
 	if r.URL.Query().Get("terminal_host") == "1" {
 		c.backend.AttachTerminalHost(id, clientID)
 		defer c.backend.DetachTerminalHost(id, clientID)
+	}
+	// A client that shows terminals but cannot run them asks the server
+	// to run them.
+	if r.URL.Query().Get("terminal_view") == "1" {
+		c.backend.AttachTerminalViewer(id, clientID)
+		defer c.backend.DetachTerminalViewer(id, clientID)
 	}
 
 	w.Header().Set("Content-Type", "text/event-stream")
@@ -306,13 +336,20 @@ func (c *controllerV1) handleGetWorkspaceEvents(w http.ResponseWriter, r *http.R
 		writeFailed(err)
 		return
 	}
-	if err := c.replayCredentialPrompts(w, r, flusher, id); err != nil {
+	if err := c.replayPendingPrompts(w, r, flusher, id, clientID); err != nil {
 		writeFailed(err)
 		return
 	}
 
+	heartbeat := time.NewTicker(eventsHeartbeat)
+	defer heartbeat.Stop()
 	for {
 		select {
+		case <-heartbeat.C:
+			if err := writeHeartbeat(w, flusher); err != nil {
+				writeFailed(err)
+				return
+			}
 		case <-r.Context().Done():
 			c.server.logDebug(r, "Stopping event stream")
 			return
@@ -386,7 +423,7 @@ func encodeEvent(ev any) (backend.EncodedEvent, bool) {
 	}
 	sessionID, _ := sessionScopedEventID(ev)
 	clientID, _ := eventClientID(ev)
-	return backend.EncodedEvent{Data: data, SessionID: sessionID, ClientID: clientID}, true
+	return backend.EncodedEvent{Data: data, SessionID: sessionID, ClientID: clientID, CallID: eventCallID(ev)}, true
 }
 
 // writeSequenced writes a sequenced event, with its id, if it is for this
@@ -397,6 +434,10 @@ func encodeEvent(ev any) (backend.EncodedEvent, bool) {
 // which case the caller ends the stream.
 func (c *controllerV1) writeSequenced(w http.ResponseWriter, r *http.Request, flusher *http.ResponseController, workspaceID, clientID string, ev backend.SequencedEvent) error {
 	if ev.ClientID != "" && ev.ClientID != clientID {
+		return nil
+	}
+	// A call given up on while the client was away must not run late.
+	if ev.CallID != "" && !c.backend.ClientCallPending(workspaceID, ev.CallID) {
 		return nil
 	}
 	if !c.deliverScoped(r.Context(), workspaceID, clientID, ev.SessionID) {
@@ -453,6 +494,24 @@ func writeSSE(w http.ResponseWriter, flusher *http.ResponseController, eventID s
 	return nil
 }
 
+// eventsHeartbeat is how often an event stream sends a comment line. Clients
+// take a few missed beats for a dead connection, so it stays well under a
+// minute, and under the idle timeouts of common proxies.
+const eventsHeartbeat = 15 * time.Second
+
+// writeHeartbeat writes an SSE comment, which clients ignore. It keeps a
+// quiet stream from looking like a dead connection to the client and to any
+// proxy between them.
+func writeHeartbeat(w http.ResponseWriter, flusher *http.ResponseController) error {
+	if _, err := io.WriteString(w, ": ping\n\n"); err != nil {
+		return err
+	}
+	if err := flusher.Flush(); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		return err
+	}
+	return nil
+}
+
 // handleGetWorkspaceLSPs lists LSP clients for a workspace.
 func (c *controllerV1) handleGetWorkspaceLSPs(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
@@ -464,11 +523,10 @@ func (c *controllerV1) handleGetWorkspaceLSPs(w http.ResponseWriter, r *http.Req
 	result := make(map[string]proto.LSPClientInfo, len(states))
 	for k, v := range states {
 		result[k] = proto.LSPClientInfo{
-			Name:            v.Name,
-			State:           v.State,
-			Error:           v.Error,
-			DiagnosticCount: v.DiagnosticCount,
-			ConnectedAt:     v.ConnectedAt,
+			Name:        v.Name,
+			State:       v.State,
+			Error:       v.Error,
+			ConnectedAt: v.ConnectedAt,
 		}
 	}
 	jsonEncode(w, result)
@@ -820,6 +878,23 @@ func (c *controllerV1) handlePostWorkspaceSessionModel(w http.ResponseWriter, r 
 	w.WriteHeader(http.StatusOK)
 }
 
+// handlePostWorkspaceSessionSmallModel pins a session's small model.
+func (c *controllerV1) handlePostWorkspaceSessionSmallModel(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	sessionID := r.PathValue("sid")
+
+	req, ok := decodeJSON[proto.AgentSetSessionModelRequest](c, w, r)
+	if !ok {
+		return
+	}
+
+	if err := c.backend.SetSessionSmallModel(r.Context(), id, sessionID, req.Model); err != nil {
+		c.handleError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+}
+
 // handleGetWorkspaceAgentSession returns a specific agent session.
 func (c *controllerV1) handleGetWorkspaceAgentSession(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
@@ -836,7 +911,13 @@ func (c *controllerV1) handleGetWorkspaceAgentSession(w http.ResponseWriter, r *
 func (c *controllerV1) handlePostWorkspaceAgentSessionCancel(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	sid := r.PathValue("sid")
-	if err := c.backend.CancelSession(id, sid); err != nil {
+	var err error
+	if clientID := r.URL.Query().Get("client_id"); clientID != "" {
+		err = c.backend.CancelClientRuns(id, sid, clientID)
+	} else {
+		err = c.backend.CancelSession(id, sid)
+	}
+	if err != nil {
 		c.handleError(w, r, err)
 		return
 	}
@@ -903,7 +984,7 @@ func (c *controllerV1) handlePostWorkspaceAgentSessionNote(w http.ResponseWriter
 		jsonError(w, http.StatusBadRequest, "text is required")
 		return
 	}
-	if err := c.backend.AddNote(r.PathValue("id"), r.PathValue("sid"), note.Text); err != nil {
+	if err := c.backend.AddNote(r.Context(), r.PathValue("id"), r.PathValue("sid"), note.Text); err != nil {
 		c.handleError(w, r, err)
 		return
 	}
@@ -1006,6 +1087,9 @@ func (c *controllerV1) handleGetWorkspaceAgentSessionPromptList(w http.ResponseW
 	if err != nil {
 		c.handleError(w, r, err)
 		return
+	}
+	if prompts == nil {
+		prompts = []string{}
 	}
 	jsonEncode(w, prompts)
 }
@@ -1123,11 +1207,34 @@ func (c *controllerV1) handleError(w http.ResponseWriter, r *http.Request, err e
 	switch {
 	case errors.Is(err, backend.ErrWorkspaceNotFound):
 		status = http.StatusNotFound
-	case errors.Is(err, backend.ErrLSPClientNotFound), errors.Is(err, session.ErrNotFound):
+	case errors.Is(err, backend.ErrLSPClientNotFound), errors.Is(err, session.ErrNotFound),
+		errors.Is(err, backend.ErrTerminalNotFound):
 		status = http.StatusNotFound
-	case errors.Is(err, mcp.ErrClientNotFound):
+	case errors.Is(err, backend.ErrAgentHoldsKeyboard),
+		errors.Is(err, shell.ErrInteractiveActive),
+		errors.Is(err, shell.ErrInteractiveClosed):
 		status = http.StatusConflict
+	case errors.Is(err, backend.ErrInvalidTerminal):
+		status = http.StatusBadRequest
+	case errors.Is(err, mcp.ErrClientNotFound), errors.Is(err, agent.ErrSessionBusy):
+		status = http.StatusConflict
+	case errors.Is(err, mcpoauth.ErrNotWaiting):
+		status = http.StatusConflict
+	case errors.Is(err, mcpoauth.ErrOtherRedirect):
+		status = http.StatusBadRequest
 	case errors.Is(err, backend.ErrAgentNotInitialized):
+		status = http.StatusBadRequest
+	case errors.Is(err, agent.ErrEmptyPrompt),
+		errors.Is(err, agent.ErrSessionMissing),
+		errors.Is(err, agent.ErrMainAgentNotFound),
+		errors.Is(err, skills.ErrSkillNotFound),
+		errors.Is(err, backend.ErrInvalidModel),
+		errors.Is(err, config.ErrNoLogin):
+		status = http.StatusBadRequest
+	case errors.Is(err, agent.ErrNoCompaction):
+		// 400, not 409: undoing answers 409 while the session is busy, and
+		// clients turn that into "wait and try again", which never helps a
+		// session with nothing to undo.
 		status = http.StatusBadRequest
 	case errors.Is(err, backend.ErrAgentBusy):
 		// Switching the main agent mid-run could strand the run's

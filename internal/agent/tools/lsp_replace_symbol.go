@@ -223,7 +223,7 @@ func symbolLineEdit(rng protocol.Range, action, replacement string) protocol.Tex
 		end := lines.End
 		return protocol.TextEdit{Range: protocol.Range{Start: end, End: end}, NewText: "\n" + replacement}
 	case "delete":
-		// Emptied lines are dropped, not left blank.
+		lines.End = protocol.Position{Line: rng.End.Line + 1}
 		return protocol.TextEdit{Range: lines}
 	default:
 		return protocol.TextEdit{Range: lines, NewText: replacement}

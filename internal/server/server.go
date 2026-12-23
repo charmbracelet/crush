@@ -86,6 +86,21 @@ func IsTCP(u *url.URL) bool {
 	return u.Scheme == "tcp" || u.Scheme == "tcp4" || u.Scheme == "tcp6"
 }
 
+// isLoopback reports whether host resolves only to loopback addresses.
+func isLoopback(ctx context.Context, host string) (bool, error) {
+	if host == "" {
+		return false, nil
+	}
+	if addr, err := netip.ParseAddr(host); err == nil {
+		return addr.IsLoopback(), nil
+	}
+	addrs, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+	if err != nil {
+		return false, err
+	}
+	return len(addrs) > 0 && !slices.ContainsFunc(addrs, func(a netip.Addr) bool { return !a.IsLoopback() }), nil
+}
+
 // CheckLoopback fails unless u is a unix socket, a named pipe, or a TCP
 // address whose host resolves only to loopback addresses.
 func CheckLoopback(ctx context.Context, u *url.URL) error {
@@ -99,17 +114,12 @@ func CheckLoopback(ctx context.Context, u *url.URL) error {
 	if err != nil {
 		return fmt.Errorf("invalid server host: %v", err)
 	}
-	var addrs []netip.Addr
-	if addr, err := netip.ParseAddr(host); err == nil {
-		addrs = []netip.Addr{addr}
-	} else if host != "" {
-		addrs, err = net.DefaultResolver.LookupNetIP(ctx, "ip", host)
-		if err != nil {
-			return fmt.Errorf("invalid server host: %v", err)
-		}
+	loopback, err := isLoopback(ctx, host)
+	if err != nil {
+		return fmt.Errorf("invalid server host: %v", err)
 	}
-	if len(addrs) == 0 || slices.ContainsFunc(addrs, func(a netip.Addr) bool { return !a.IsLoopback() }) {
-		return fmt.Errorf("refusing to listen on %s beyond loopback: the server API is unauthenticated and lets anyone who connects run commands as you; pass --allow-remote to do it anyway", u.Host)
+	if !loopback {
+		return fmt.Errorf("refusing to listen on %s beyond loopback: traffic is not encrypted, and unless %s is set anyone who connects can run commands as you; pass --allow-remote to do it anyway", u.Host, config.ServerTokenEnv)
 	}
 	return nil
 }
@@ -119,6 +129,10 @@ type Server struct {
 	// Addr can be a TCP address, a Unix socket path, or a Windows named pipe.
 	Addr    string
 	network string
+
+	// token is what clients must send, or empty to let anyone in. See
+	// [Server.RequireToken].
+	token string
 
 	h  *http.Server
 	ln net.Listener
@@ -135,6 +149,12 @@ type Server struct {
 	selfShutdown        sync.Once
 	selfShutdownStarted atomic.Bool
 	selfShutdownDone    chan struct{}
+
+	// dialToken and dialCfg configure a server on [NetworkDial].
+	dialToken string
+	dialCfg   dialConfig
+	// dialLn is the listener of a server on [NetworkDial] once it runs.
+	dialLn atomic.Pointer[dialListener]
 }
 
 // SetLogger sets the logger for the server.
@@ -195,6 +215,22 @@ func NewServer(cfg *config.ConfigStore, network, address string) *Server {
 	return s
 }
 
+// NewDialServer creates a [Server] that dials out to the bridge at
+// tunnelURL (ws:// or wss://) instead of listening, presenting token as a
+// bearer token. See [NetworkDial].
+func NewDialServer(cfg *config.ConfigStore, tunnelURL, token string) (*Server, error) {
+	u, err := ParseDialURL(tunnelURL)
+	if err != nil {
+		return nil, err
+	}
+	if token == "" {
+		return nil, fmt.Errorf("dialing needs a token in $%s", DialTokenEnv)
+	}
+	s := NewServer(cfg, NetworkDial, u.String())
+	s.dialToken = token
+	return s, nil
+}
+
 // shutdownSelf starts the graceful shutdown the backend asks for when the
 // server has gone idle. The backend can ask more than once (a client's
 // request and the idle timer, say), so only the first call does anything.
@@ -228,6 +264,8 @@ func (s *Server) installHandler() {
 	if s.backend != nil {
 		s.backend.SetEventEncoder(encodeEvent)
 	}
+	// The bridge at the far end of a dial tunnel speaks HTTP/1.1 only.
+	p.SetUnencryptedHTTP2(s.network != NetworkDial)
 	c := &controllerV1{backend: s.backend, server: s}
 	mux := http.NewServeMux()
 	for _, e := range c.endpoints() {
@@ -244,7 +282,7 @@ func (s *Server) installHandler() {
 	s.h = &http.Server{
 		Protocols: &p,
 		Handler: bodyLimitHandler(mux,
-			s.recoverHandler(s.loggingHandler(s.crossOriginHandler(mux)))),
+			s.recoverHandler(s.loggingHandler(s.crossOriginHandler(s.authHandler(mux))))),
 		BaseContext:       func(net.Listener) context.Context { return baseCtx },
 		ReadHeaderTimeout: readHeaderTimeout,
 	}
@@ -274,6 +312,23 @@ func (s *Server) ListenAndServe() error {
 	if s.ln != nil {
 		return fmt.Errorf("server already started")
 	}
+	if s.network == NetworkDial {
+		// A bye from the bridge exits through the same graceful shutdown
+		// as going idle, which closes the listener and so stops redialing.
+		ln, err := newDialListener(s.Addr, s.dialToken, s.dialCfg, s.logger, func() {
+			s.shutdownSelf(selfShutdownTimeout)
+		})
+		if err != nil {
+			return err
+		}
+		// Publish before dialing so only one call ever owns a tunnel.
+		if !s.dialLn.CompareAndSwap(nil, ln) {
+			return fmt.Errorf("server already started")
+		}
+		ln.start()
+		s.backend.ArmIdleShutdown()
+		return s.Serve(ln)
+	}
 	ln, removedStale, err := listen(s.network, s.Addr)
 	if err != nil {
 		return fmt.Errorf("failed to listen on %s: %w", s.Addr, err)
@@ -300,7 +355,11 @@ func (s *Server) closeListener() {
 // it leaves hosted workspaces running.
 func (s *Server) Close() error {
 	defer func() { s.closeListener() }()
-	return s.h.Close()
+	err := s.h.Close()
+	if ln := s.dialLn.Load(); ln != nil {
+		ln.abortRelays()
+	}
+	return err
 }
 
 // Shutdown tears down hosted workspaces, then cancels in-flight requests
@@ -316,7 +375,13 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	// abandoned. Cancelling only now keeps event streams open to deliver
 	// the teardown's final events.
 	s.cancelRequests()
-	return errors.Join(err, s.h.Shutdown(ctx))
+	err = errors.Join(err, s.h.Shutdown(ctx))
+	// The HTTP server has closed its tunnelled connections; wait for
+	// their websockets to finish sending and close.
+	if ln := s.dialLn.Load(); ln != nil {
+		err = errors.Join(err, ln.drain(ctx))
+	}
+	return err
 }
 
 // ReloadConfig re-reads the server and hosted workspace configs from disk.

@@ -369,11 +369,13 @@ func (t *TerminalPanel) paintEmulator(scr uv.Screen) {
 	// beyond the logical screen height paint as blanks.
 	cols, rows := area.Dx(), area.Dy()
 	cells := make([]*uv.Cell, 0, cols*rows)
-	for y := range rows {
-		for x := range cols {
-			cells = append(cells, t.panelCell(emu, fg, bg, x, y))
+	t.session.View(func() {
+		for y := range rows {
+			for x := range cols {
+				cells = append(cells, t.panelCell(emu, fg, bg, x, y))
+			}
 		}
-	}
+	})
 	linkifyCells(cells, cols)
 	for i, c := range cells {
 		scr.SetCell(area.Min.X+i%cols, area.Min.Y+i/cols, c)

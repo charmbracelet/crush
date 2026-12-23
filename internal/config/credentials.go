@@ -5,15 +5,12 @@ package config
 // key that mirrors its access token, and any model catalog the sign-in
 // fetched.
 func CredentialFields(provider string) []string {
-	fields := []string{
-		ProviderPath(provider, "oauth"),
-		ProviderPath(provider, "api_key"),
-	}
+	fields := []string{ProviderPath(provider, "oauth"), ProviderPath(provider, "api_key")}
 	switch provider {
 	case "openai":
-		fields = append(fields, "providers.openai.chatgpt_models")
+		fields = append(fields, ProviderPath(provider, "chatgpt_models"))
 	case "xai":
-		fields = append(fields, "providers.xai.grok_models")
+		fields = append(fields, ProviderPath(provider, "grok_models"))
 	}
 	return fields
 }

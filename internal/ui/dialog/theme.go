@@ -292,7 +292,7 @@ func (th *Theme) HandleMsg(msg tea.Msg) Action {
 					return nil
 				}
 				if themeItem, ok := item.(*ThemeItem); ok {
-					return themeItem.HandleInput(msg)
+					return ActionCmd{themeItem.HandleInput(msg)}
 				}
 			}
 		default:

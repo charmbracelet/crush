@@ -10,6 +10,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	crushclient "github.com/charmbracelet/crush/internal/client"
+	"github.com/charmbracelet/crush/internal/commands"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/permission"
@@ -39,8 +40,11 @@ func (r *remote) Open(ctx context.Context, args proto.Workspace) (project, error
 	if err != nil {
 		return nil, err
 	}
-	p := &remoteProject{c: r.c, path: ws.Path, events: make(chan any, 1024), lost: make(chan struct{}), done: make(chan struct{})}
+	p := &remoteProject{c: r.c, path: ws.Path, reconnected: func() {}, events: make(chan any, 1024), lost: make(chan struct{}), done: make(chan struct{})}
 	opts := []crushws.ClientWorkspaceOption{crushws.WithEverySession(), crushws.WithAgentInit(func(ctx context.Context) error {
+		// The workspace was made anew. No prompt runs in it before its
+		// agent is ready, so none runs without its session's setup.
+		p.reconnected()
 		return p.InitAgent(ctx, p.asking())
 	})}
 	if r.respawn != nil {
@@ -74,6 +78,9 @@ type remoteProject struct {
 	c    *crushclient.Client
 	ws   *crushws.ClientWorkspace
 	path string
+	// reconnected is called when the server may have lost what this
+	// client set for its sessions.
+	reconnected func()
 	// done is closed once the project is closed.
 	done chan struct{}
 
@@ -117,6 +124,11 @@ func (p *remoteProject) Events(ctx context.Context) (<-chan any, <-chan struct{}
 // for this client is full: that is reported as lost events.
 func (p *remoteProject) receive(msg tea.Msg) {
 	if ev, ok := msg.(crushws.ConnectionEvent); ok {
+		if ev.State == crushws.ConnectionRecovered {
+			// The server lets go of a client that stays away, so this is
+			// needed even when it did not restart.
+			p.reconnected()
+		}
 		if ev.State == crushws.ConnectionDegraded {
 			p.mu.Lock()
 			if !p.down {
@@ -132,6 +144,8 @@ func (p *remoteProject) receive(msg tea.Msg) {
 	case <-p.done:
 	}
 }
+
+func (p *remoteProject) OnReconnect(fn func()) { p.reconnected = fn }
 
 func (p *remoteProject) asking() bool {
 	p.mu.Lock()
@@ -205,6 +219,10 @@ func (p *remoteProject) CancelSession(ctx context.Context, sessionID string) err
 	return p.c.CancelAgentSession(ctx, p.ID(), sessionID)
 }
 
+func (p *remoteProject) CancelOwnRuns(ctx context.Context, sessionID string) error {
+	return p.c.CancelOwnRuns(ctx, p.ID(), sessionID)
+}
+
 func (p *remoteProject) AgentSession(ctx context.Context, sessionID string) (proto.AgentSession, error) {
 	info, err := p.c.GetAgentSessionInfo(ctx, p.ID(), sessionID)
 	if err != nil {
@@ -222,12 +240,9 @@ func (p *remoteProject) SetSessionMCP(ctx context.Context, sessionID string, ser
 }
 
 // supported explains an error from a server that predates what was asked
-// of it: it answers not found for a workspace it still has.
+// of it.
 func (p *remoteProject) supported(ctx context.Context, err error) error {
-	if !errors.Is(err, crushclient.ErrNotFound) {
-		return err
-	}
-	if _, gone := p.c.GetWorkspace(ctx, p.ID()); gone != nil {
+	if !errors.Is(err, crushclient.ErrUnsupported) {
 		return err
 	}
 	server := "an older version"
@@ -255,6 +270,10 @@ func (p *remoteProject) MCPPrompt(ctx context.Context, clientID, promptID string
 
 func (p *remoteProject) Skills(ctx context.Context) ([]skills.CatalogEntry, error) {
 	return p.ws.ListSkills(ctx)
+}
+
+func (p *remoteProject) CustomCommands(ctx context.Context) ([]commands.CustomCommand, error) {
+	return p.ws.ListCustomCommands(ctx)
 }
 
 // PermissionPending asks the server, which may have resolved the request

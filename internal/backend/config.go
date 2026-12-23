@@ -126,6 +126,12 @@ func (b *Backend) UpdatePreferredModel(workspaceID string, scope config.Scope, m
 	if err != nil {
 		return err
 	}
+	if modelType != config.SelectedModelTypeLarge && modelType != config.SelectedModelTypeSmall {
+		return fmt.Errorf("%w: model_type must be %q or %q", ErrInvalidModel, config.SelectedModelTypeLarge, config.SelectedModelTypeSmall)
+	}
+	if model.Provider == "" || model.Model == "" {
+		return fmt.Errorf("%w: provider and model are required", ErrInvalidModel)
+	}
 	if err := ws.Cfg.UpdatePreferredModel(scope, modelType, model); err != nil {
 		return err
 	}
@@ -314,6 +320,27 @@ func (b *Backend) ListSkills(workspaceID string) ([]proto.SkillInfo, error) {
 	return result, nil
 }
 
+// ListCustomCommands returns the custom commands the workspace can run, read
+// from the commands folders on the server's machine.
+func (b *Backend) ListCustomCommands(workspaceID string) ([]proto.CustomCommand, error) {
+	ws, err := b.GetWorkspace(workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	loaded, err := commands.LoadCustomCommands(ws.Cfg.Config())
+	if err != nil {
+		return nil, err
+	}
+	result := make([]proto.CustomCommand, len(loaded))
+	for i, command := range loaded {
+		result[i] = proto.CustomCommand{ID: command.ID, Content: command.Content}
+		for _, argument := range command.Arguments {
+			result[i].Arguments = append(result[i].Arguments, proto.MCPPromptArgument(argument))
+		}
+	}
+	return result, nil
+}
+
 // EnableDockerMCP validates Docker MCP availability, stages the
 // configuration, starts the MCP client, and persists the config.
 func (b *Backend) EnableDockerMCP(ctx context.Context, workspaceID string) error {
@@ -389,6 +416,36 @@ func (b *Backend) ReadMCPResource(ctx context.Context, workspaceID, name, uri st
 			MIMEType: c.MIMEType,
 			Text:     c.Text,
 			Blob:     c.Blob,
+		}
+	}
+	return result, nil
+}
+
+// ListMCPResources returns the resources of the workspace's MCP servers by
+// server name, without the servers that have none. With a session, it leaves
+// out the servers front ends added only for other sessions.
+func (b *Backend) ListMCPResources(workspaceID, sessionID string) (map[string][]proto.MCPResource, error) {
+	ws, err := b.GetWorkspace(workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	var owners map[string]config.SessionMCP
+	if sessionID != "" {
+		owners = ws.Cfg.Overrides().SessionMCP
+	}
+	result := make(map[string][]proto.MCPResource)
+	for name, resources := range ws.MCPManager.Resources() {
+		if o, ok := owners[name]; ok && !slices.Contains(o.Sessions, sessionID) {
+			continue
+		}
+		for _, r := range resources {
+			result[name] = append(result[name], proto.MCPResource{
+				URI:         r.URI,
+				Name:        r.Name,
+				Title:       r.Title,
+				Description: r.Description,
+				MIMEType:    r.MIMEType,
+			})
 		}
 	}
 	return result, nil

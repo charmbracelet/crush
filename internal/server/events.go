@@ -36,11 +36,10 @@ func wrapEvent(ev any) *pubsub.Payload {
 		return envelope(pubsub.PayloadTypeLSPEvent, pubsub.Event[proto.LSPEvent]{
 			Type: e.Type,
 			Payload: proto.LSPEvent{
-				Type:            proto.LSPEventType(e.Payload.Type),
-				Name:            e.Payload.Name,
-				State:           e.Payload.State,
-				Error:           e.Payload.Error,
-				DiagnosticCount: e.Payload.DiagnosticCount,
+				Type:  proto.LSPEventType(e.Payload.Type),
+				Name:  e.Payload.Name,
+				State: e.Payload.State,
+				Error: e.Payload.Error,
 			},
 		})
 	case pubsub.Event[mcp.Event]:
@@ -241,6 +240,8 @@ func wrapEvent(ev any) *pubsub.Payload {
 		return envelope(pubsub.PayloadTypeClientSession, e)
 	case pubsub.Event[proto.LSPHostState]:
 		return envelope(pubsub.PayloadTypeLSPHost, e)
+	case pubsub.Event[proto.Terminal]:
+		return envelope(pubsub.PayloadTypeTerminal, e)
 	case app.UpdateAvailableMsg:
 		return envelope(pubsub.PayloadTypeUpdateAvailable, pubsub.Event[proto.UpdateAvailable]{
 			Type: pubsub.UpdatedEvent,
@@ -261,12 +262,20 @@ func wrapEvent(ev any) *pubsub.Payload {
 	case pubsub.Event[pinentry.Event]:
 		// Terminal handover for GPG passphrase prompts is a local concern
 		// of the host running the watcher; the pinentry dialog would not
-		// draw on a remote client's terminal.
+		// draw on a remote client's terminal. A security key that waits for
+		// a touch reaches clients as a prompt of kind touch instead.
 		return nil
 	case pubsub.Event[tools.ToolProgress]:
 		return envelope(pubsub.PayloadTypeToolProgress, pubsub.Event[proto.ToolProgress]{
 			Type:    e.Type,
 			Payload: proto.ToolProgress(e.Payload),
+		})
+	case pubsub.Event[proto.ShellProgress]:
+		return envelope(pubsub.PayloadTypeShellProgress, e)
+	case pubsub.Event[notify.QueueChanged]:
+		return envelope(pubsub.PayloadTypePromptQueueChanged, pubsub.Event[proto.PromptQueue]{
+			Type:    e.Type,
+			Payload: proto.PromptQueue(e.Payload),
 		})
 	default:
 		slog.Warn("Unrecognized event type for SSE wrapping", "type", fmt.Sprintf("%T", ev))
@@ -275,10 +284,10 @@ func wrapEvent(ev any) *pubsub.Payload {
 }
 
 // sessionScopedEventID extracts the session ID from events that belong to a
-// single session (interactive prompts and live tool progress). The second
-// return value reports whether the event is session-scoped at all. An event
-// whose session ID is empty is treated as unscoped: it cannot match any
-// client's current session, so scoping it would drop it for everyone.
+// single session (interactive prompts, live command output, and the prompt
+// queue). The second return value reports whether the event is session-scoped
+// at all. An event whose session ID is empty is treated as unscoped: it cannot
+// match any client's current session, so scoping it would drop it for everyone.
 func sessionScopedEventID(ev any) (string, bool) {
 	var id string
 	switch e := ev.(type) {
@@ -291,6 +300,10 @@ func sessionScopedEventID(ev any) (string, bool) {
 	case pubsub.Event[question.Notification]:
 		id = e.Payload.SessionID
 	case pubsub.Event[tools.ToolProgress]:
+		id = e.Payload.SessionID
+	case pubsub.Event[proto.ShellProgress]:
+		id = e.Payload.SessionID
+	case pubsub.Event[notify.QueueChanged]:
 		id = e.Payload.SessionID
 	default:
 		return "", false
@@ -330,6 +343,22 @@ func eventClientID(ev any) (string, bool) {
 		return e.Payload.ClientID, true
 	}
 	return "", false
+}
+
+// eventCallID returns the ID of the call a client is asked to run by an
+// event, or "" for any other event, such as one that cancels a call.
+func eventCallID(ev any) string {
+	switch e := ev.(type) {
+	case pubsub.Event[terminal.Call]:
+		if e.Payload.Op != terminal.OpCancel {
+			return e.Payload.ID
+		}
+	case pubsub.Event[proto.HostCall]:
+		if e.Payload.Op != proto.HostCallCancel {
+			return e.Payload.ID
+		}
+	}
+	return ""
 }
 
 // deliverScoped is [controllerV1.deliverToClient] for an event already

@@ -17,6 +17,9 @@ const (
 	KindPassphrase Kind = "passphrase"
 	// KindPIN is a security key (smartcard) user PIN.
 	KindPIN Kind = "pin"
+	// KindTouch is a security key that waits to be touched. The touch is the
+	// approval, so clients only show it until it is over; no answer is sent.
+	KindTouch Kind = "touch"
 )
 
 // Key describes the key a credential prompt concerns, parsed from GPG's
@@ -52,7 +55,8 @@ func (k Key) Lines() []string {
 }
 
 // PromptRequest describes a GPG credential the user must provide. It is
-// published over pubsub and rendered by the UI as a masked-input dialog.
+// published over pubsub and rendered by the UI as a masked-input dialog, or
+// shown as a touch warning.
 // The resolved secret is never carried on this type.
 type PromptRequest struct {
 	// ID identifies the request; used to correlate the response.
@@ -63,7 +67,8 @@ type PromptRequest struct {
 	Prompt string `json:"prompt"`
 	// Key identifies the key being unlocked, as far as GPG reported it.
 	Key Key `json:"key,omitempty"`
-	// Kind reports whether this is a passphrase or a security key PIN.
+	// Kind reports whether this is a passphrase, or a security key's PIN or
+	// touch.
 	Kind Kind `json:"kind"`
 	// RetryCount is the number of previous bad attempts for this operation.
 	RetryCount int `json:"retry_count,omitempty"`

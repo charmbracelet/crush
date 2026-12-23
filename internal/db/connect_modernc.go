@@ -16,6 +16,7 @@ func openDBReadOnly(dbPath string) (*sql.DB, error) {
 	// Only set safe pragmas for read-only mode - most pragmas require write access
 	params.Set("_txlock", "immediate")
 	params.Set("mode", "ro")
+	params.Set("_busy_timeout", busyTimeout)
 
 	dsn := fmt.Sprintf("file:%s?%s", dsnPathReplacer.Replace(dbPath), params.Encode())
 	return openGuarded(dbPath, dsn)
@@ -26,8 +27,10 @@ func openDB(dbPath string) (*sql.DB, error) {
 	// Format: _pragma=name(value)
 	params := url.Values{}
 	for _, p := range pragmas {
-		if p.name == "auto_vacuum" {
-			params.Set("_auto_vacuum", p.value)
+		// auto_vacuum runs before every _pragma, so busy_timeout must come
+		// earlier still or a second process fails instead of waiting.
+		if p.name == "auto_vacuum" || p.name == "busy_timeout" {
+			params.Set("_"+p.name, p.value)
 			continue
 		}
 		params.Add("_pragma", fmt.Sprintf("%s(%s)", p.name, p.value))

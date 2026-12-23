@@ -318,16 +318,29 @@ func (p *Permissions) buttonViews(padding int) []string {
 }
 
 // sessionButtonLabel returns the "allow for session" button's text and
-// underline position. When the session grant for a shell command covers
-// every call of its program, the button names the program so the user can
-// see how far the approval reaches.
+// underline position. It names what the grant covers beyond this one call, a
+// shell command's program or a site, so the user can see how far it reaches.
 func (p *Permissions) sessionButtonLabel(o permissionOption) (string, int) {
-	params, ok := p.permission.Params.(tools.BashPermissionsParams)
-	if !ok || params.SessionProgram == "" {
+	var covers string
+	switch params := p.permission.Params.(type) {
+	case tools.BashPermissionsParams:
+		covers = params.SessionProgram
+	case tools.FetchPermissionsParams:
+		covers = siteOf(params.URL)
+	case tools.AgenticFetchPermissionsParams:
+		covers = siteOf(params.URL)
+	}
+	if covers == "" {
 		return o.text, o.underlineIndex
 	}
-	prefix := "Allow " + params.SessionProgram + " for "
+	prefix := "Allow " + covers + " for "
 	return prefix + "Session", ansi.StringWidth(prefix)
+}
+
+// siteOf returns the host of a URL, cut short enough for a button.
+func siteOf(rawURL string) string {
+	_, host, _ := strings.Cut(tools.URLOrigin(rawURL), "://")
+	return ansi.Truncate(stringext.Printable(host), 30, "…")
 }
 
 // renderButtons lays the buttons out contentWidth cells wide.

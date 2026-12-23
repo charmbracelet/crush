@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -86,8 +87,7 @@ func (p *provider) sent() []request {
 func (p *provider) serve(w http.ResponseWriter, r *http.Request) {
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
-		p.t.Errorf("read request: %v", err)
-		return
+		return // The turn asking was cancelled or its server stopped.
 	}
 	req := request{body: string(body)}
 	if err := json.Unmarshal(body, &req); err != nil {
@@ -294,8 +294,10 @@ type client struct {
 	reads, writes []string
 	// terminals are the commands run for the agent, by terminal ID, and
 	// commands what each ran; killed and released name terminals.
-	terminals        map[string]*terminal
-	commands         []string
+	terminals map[string]*terminal
+	commands  []string
+	// holdTerminal, when set, delays the answer to CreateTerminal.
+	holdTerminal     chan struct{}
 	killed, released []string
 }
 
@@ -397,6 +399,10 @@ func (c *client) CreateTerminal(_ context.Context, p acp.CreateTerminalRequest) 
 	if p.Cwd != nil {
 		cmd.Dir = *p.Cwd
 	}
+	cmd.Env = os.Environ()
+	for _, e := range p.Env {
+		cmd.Env = append(cmd.Env, e.Name+"="+e.Value)
+	}
 	out := &lockedBuffer{}
 	cmd.Stdout, cmd.Stderr = out, out
 	if err := cmd.Start(); err != nil {
@@ -415,6 +421,11 @@ func (c *client) CreateTerminal(_ context.Context, p acp.CreateTerminalRequest) 
 	id := fmt.Sprintf("term-%d", len(c.terminals)+1)
 	c.terminals[id] = t
 	c.commands = append(c.commands, strings.Join(p.Args, " "))
+	if hold := c.holdTerminal; hold != nil {
+		c.mu.Unlock()
+		<-hold
+		c.mu.Lock()
+	}
 	return acp.CreateTerminalResponse{TerminalId: acp.TerminalId(id)}, nil
 }
 
@@ -545,17 +556,41 @@ type crushServer struct {
 	t    *testing.T
 	host string
 	b    *backend.Backend
+	hs   *httptest.Server
+	// handler is the running server's.
+	handler atomic.Pointer[http.Handler]
 }
 
 func newCrushServer(t *testing.T) *crushServer {
 	t.Helper()
-	srv := server.NewServer(nil, "tcp", "127.0.0.1:0")
-	watchBackend(srv.Backend())
-	hs := clienttest.NewServer(srv.Handler())
-	t.Cleanup(hs.Close)
-	u, err := url.Parse(hs.URL)
+	s := &crushServer{t: t}
+	s.start()
+	s.hs = clienttest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		(*s.handler.Load()).ServeHTTP(w, r)
+	}))
+	t.Cleanup(s.hs.Close)
+	u, err := url.Parse(s.hs.URL)
 	require.NoError(t, err)
-	return &crushServer{t: t, host: u.Host, b: srv.Backend()}
+	s.host = u.Host
+	return s
+}
+
+func (s *crushServer) start() {
+	srv := server.NewServer(nil, "tcp", "127.0.0.1:0")
+	trackBackend(srv.Backend())
+	s.b = srv.Backend()
+	h := srv.Handler()
+	s.handler.Store(&h)
+}
+
+// restart replaces the server with a new one on the same address, which
+// knows nothing of what the old one had open.
+func (s *crushServer) restart() {
+	s.t.Helper()
+	old := s.b
+	s.start()
+	require.NoError(s.t, old.ShutdownWorkspaces(s.t.Context()))
+	s.hs.CloseClientConnections()
 }
 
 // client connects a new client to the server, as one more TUI or `crush
@@ -654,32 +689,37 @@ func (h *harness) newSessionWithMCP(url string) (acp.SessionId, string) {
 	return resp.SessionId, servers[0]
 }
 
-// backends holds every backend the tests' Crush instances run.
-var (
-	backendsMu sync.Mutex
-	backends   []*backend.Backend
-)
+// mcpServersAt names the MCP servers at url that Crush is connected to.
+// backends are the Crush backends the tests started, whose projects' MCP
+// servers [mcpStates] reports.
+var backends struct {
+	mu  sync.Mutex
+	all []*backend.Backend
+}
+
+func trackBackend(b *backend.Backend) {
+	backends.mu.Lock()
+	defer backends.mu.Unlock()
+	backends.all = append(backends.all, b)
+}
 
 func init() {
-	newBackend = func(ctx context.Context, cfg *config.ConfigStore, addr string, shutdown backend.ShutdownFunc) *backend.Backend {
-		b := backend.New(ctx, cfg, addr, shutdown)
-		watchBackend(b)
+	start := newBackend
+	newBackend = func(ctx context.Context, cfg *config.ConfigStore) *backend.Backend {
+		b := start(ctx, cfg)
+		trackBackend(b)
 		return b
 	}
 }
 
-func watchBackend(b *backend.Backend) {
-	backendsMu.Lock()
-	defer backendsMu.Unlock()
-	backends = append(backends, b)
-}
-
-// mcpStates returns the MCP servers of every workspace the tests opened.
+// mcpStates are the MCP servers of every project the tests opened, by
+// name. Each test serves its own, so their names and URLs do not clash.
 func mcpStates() map[string]mcptools.ClientInfo {
-	backendsMu.Lock()
-	defer backendsMu.Unlock()
+	backends.mu.Lock()
+	all := slices.Clone(backends.all)
+	backends.mu.Unlock()
 	states := make(map[string]mcptools.ClientInfo)
-	for _, b := range backends {
+	for _, b := range all {
 		for _, w := range b.ListWorkspaces() {
 			ws, err := b.GetWorkspace(w.ID)
 			if err != nil || ws.App == nil || ws.MCPManager == nil {
@@ -691,13 +731,6 @@ func mcpStates() map[string]mcptools.ClientInfo {
 	return states
 }
 
-// mcpState returns the MCP server name of any workspace the tests opened.
-func mcpState(name string) (mcptools.ClientInfo, bool) {
-	info, ok := mcpStates()[name]
-	return info, ok
-}
-
-// mcpServersAt names the MCP servers at url that Crush is connected to.
 func mcpServersAt(url string) []string {
 	var names []string
 	for name, info := range mcpStates() {
@@ -777,6 +810,15 @@ func followSignIn(t *testing.T, link string) {
 			resp.Body.Close()
 		}
 	}()
+}
+
+// freePort returns a port of localhost that nothing listens on.
+func freePort(t *testing.T) int {
+	t.Helper()
+	l, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "localhost:0")
+	require.NoError(t, err)
+	defer l.Close()
+	return l.Addr().(*net.TCPAddr).Port
 }
 
 // addMCP adds an MCP server to the project's config.

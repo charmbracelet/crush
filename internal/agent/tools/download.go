@@ -37,7 +37,7 @@ const DownloadToolName = "download"
 const maxDownloadTimeout = 600
 
 // saveURL streams url into filePath after asking permission to write it.
-func saveURL(ctx context.Context, client *http.Client, permissions permission.Service, root fsext.Root, workingDir, callID, url, filePath string, timeout int) (fantasy.ToolResponse, error) {
+func saveURL(ctx context.Context, callID string, client *http.Client, permissions permission.Service, root fsext.Root, workingDir, url, filePath string, timeout int) (fantasy.ToolResponse, error) {
 	filePath = filepathext.SmartJoin(workingDir, filePath)
 	// Symlinks are resolved, so a link inside the working directory
 	// that points outside is shown, keyed and written as its target.
@@ -64,6 +64,7 @@ func saveURL(ctx context.Context, client *http.Client, permissions permission.Se
 			// is stable, and narrow the grant to the file itself.
 			Path:        filepath.Dir(realPath),
 			GrantKey:    realPath,
+			ToolCallID:  callID,
 			ToolName:    DownloadToolName,
 			Action:      "download",
 			Description: fmt.Sprintf("Download file from URL: %s to %s", url, shown),

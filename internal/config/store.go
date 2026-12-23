@@ -76,7 +76,6 @@ const refreshCooldown = 60 * time.Second
 
 // fileSnapshot captures metadata about a config file at a point in time.
 type fileSnapshot struct {
-	Path    string
 	Exists  bool
 	Size    int64
 	ModTime int64 // UnixNano
@@ -166,8 +165,8 @@ type ConfigStore struct {
 	knownProviders     []catwalk.Provider
 	providerGens       providerGens // The catalog versions knownProviders came from.
 	overrides          RuntimeOverrides
-	trackedConfigPaths []string                // unique, normalized config file paths
-	snapshots          map[string]fileSnapshot // path -> snapshot at last capture
+	loading            bool                    // Load has yet to take writeMu; guarded by writeMu
+	snapshots          map[string]fileSnapshot // tracked path -> state at last capture; replaced whole under writeMu
 	cachedDiscovery    []discoveryJob          // providers whose models came from the discovery cache; guarded by writeMu
 
 	// configMu guards the config pointer field against concurrent
@@ -624,7 +623,8 @@ func (s *ConfigStore) SetConfigField(scope Scope, key string, value any) error {
 }
 
 // SetConfigFields sets multiple key/value pairs in the config file for the
-// given scope in a single write, then reloads in-memory state from disk.
+// given scope in a single write, after removing the keys in remove, then
+// reloads in-memory state from disk.
 //
 // Use this for arbitrary external edits where the in-memory effect of the
 // change is not known ahead of time. The typed mutators (which know exactly
@@ -632,8 +632,8 @@ func (s *ConfigStore) SetConfigField(scope Scope, key string, value any) error {
 //
 // The write is protected by an in-process mutex and a cross-process flock
 // to prevent races between concurrent writers in different processes.
-func (s *ConfigStore) SetConfigFields(scope Scope, kv map[string]any) error {
-	if err := s.writeConfigFields(scope, kv); err != nil {
+func (s *ConfigStore) SetConfigFields(scope Scope, kv map[string]any, remove ...string) error {
+	if err := s.writeConfigFields(scope, kv, remove...); err != nil {
 		return err
 	}
 	// Auto-reload to keep in-memory state fresh after config edits.
@@ -652,7 +652,7 @@ func (s *ConfigStore) SetConfigFields(scope Scope, kv map[string]any) error {
 // already published an updated clone and capture the snapshot themselves
 // (update). Both of those run under writeMu, which is what keeps the
 // snapshot map free of concurrent writers.
-func (s *ConfigStore) writeConfigFields(scope Scope, kv map[string]any) error {
+func (s *ConfigStore) writeConfigFields(scope Scope, kv map[string]any, remove ...string) error {
 	// Sort keys for deterministic output regardless of map iteration
 	// order. This also ensures consistent results when callers pass
 	// overlapping JSONPath keys (e.g. "a" and "a.b").
@@ -664,6 +664,12 @@ func (s *ConfigStore) writeConfigFields(scope Scope, kv map[string]any) error {
 
 	return s.atomicWrite(scope, func(data []byte) ([]byte, error) {
 		v := string(data)
+		for _, key := range remove {
+			var sErr error
+			if v, sErr = sjson.Delete(v, key); sErr != nil {
+				return nil, fmt.Errorf("failed to delete config field %s: %w", key, sErr)
+			}
+		}
 		for _, key := range keys {
 			var sErr error
 			if v, sErr = sjson.Set(v, key, kv[key]); sErr != nil {
@@ -717,7 +723,7 @@ func (s *ConfigStore) updateLocked(scope Scope, mutate func(*Config) map[string]
 	// our own write as an external change. Safe to touch the snapshot map
 	// here because we hold writeMu.
 	if path, err := s.configPath(scope); err == nil {
-		s.captureStalenessSnapshot(append(slices.Clone(s.loadedPaths), path))
+		s.captureStalenessSnapshotLocked(append(slices.Clone(s.loadedPaths), path))
 	}
 	return nil
 }
@@ -898,10 +904,14 @@ func (s *ConfigStore) SetTransparentBackground(scope Scope, enabled bool) error 
 }
 
 // SetProviderAPIKey sets the API key for a provider and persists it.
-// The OpenAI provider holds exactly one credential: storing a ChatGPT
-// token removes a previously entered API key, and storing an API key
-// removes a previous ChatGPT login.
+// A provider holds exactly one credential: storing an OAuth token replaces
+// a previously entered API key, and storing an API key removes a previous
+// login.
 func (s *ConfigStore) SetProviderAPIKey(scope Scope, providerID string, apiKey any) error {
+	// Reject a bad scope before waiting for the refresh lock.
+	if _, err := s.configPath(scope); err != nil {
+		return err
+	}
 	var providerConfig ProviderConfig
 	var exists bool
 	var setKeyOrToken func()
@@ -909,44 +919,21 @@ func (s *ConfigStore) SetProviderAPIKey(scope Scope, providerID string, apiKey a
 
 	switch v := apiKey.(type) {
 	case string:
-		if err := s.SetConfigField(scope, ProviderPath(providerID, "api_key"), v); err != nil {
+		// Either OAuth or an API key, never both: the key replaces a
+		// previous login, whose refreshes would otherwise overwrite it.
+		// Hold the refresh lock so one under way cannot land on top.
+		if err := s.withRefreshLock(providerID, func() error {
+			return s.SetConfigFields(scope, map[string]any{
+				ProviderPath(providerID, "api_key"): v,
+			}, CredentialFields(providerID)...)
+		}); err != nil {
 			return fmt.Errorf("failed to save api key to config file: %w", err)
 		}
 		setKeyOrToken = func() {
 			providerConfig.APIKey = v
-			if providerID == string(catwalk.InferenceProviderOpenAI) {
-				// Either OAuth or an API key, never both: the login
-				// leaves nothing usable on the API-key side behind.
-				providerConfig.OAuthToken = nil
-				providerConfig.ChatGPTModels = nil
-			}
-			if providerID == string(catwalk.InferenceProviderXAI) {
-				// Either OAuth or an API key, never both: the key
-				// replaces a previous Grok login, whose refreshes would
-				// otherwise overwrite the key again.
-				providerConfig.OAuthToken = nil
-				providerConfig.GrokModels = nil
-			}
-		}
-		if providerID == string(catwalk.InferenceProviderOpenAI) {
-			// Either OAuth or an API key, never both: the new key
-			// leaves nothing usable on the ChatGPT side behind.
-			if err := s.RemoveConfigField(scope, ProviderPath(providerID, "oauth")); err != nil {
-				return err
-			}
-			if err := s.RemoveConfigField(scope, ProviderPath(providerID, "chatgpt_models")); err != nil {
-				return err
-			}
-		}
-		if providerID == string(catwalk.InferenceProviderXAI) {
-			// Either OAuth or an API key, never both: the new key
-			// leaves nothing usable on the Grok side behind.
-			if err := s.RemoveConfigField(scope, ProviderPath(providerID, "oauth")); err != nil {
-				return err
-			}
-			if err := s.RemoveConfigField(scope, ProviderPath(providerID, "grok_models")); err != nil {
-				return err
-			}
+			providerConfig.OAuthToken = nil
+			providerConfig.ChatGPTModels = nil
+			providerConfig.GrokModels = nil
 		}
 	case *oauth.Token:
 		isToken = true
@@ -1020,12 +1007,9 @@ func (s *ConfigStore) SetProviderAPIKey(scope Scope, providerID string, apiKey a
 		}
 		cfg.Providers.Set(providerID, providerConfig)
 	}
-	// A new sign-in, or a key that retires the OAuth login, replaces any
-	// refreshed token still waiting to be saved, so that save must not be
-	// retried over it.
-	if isToken || providerConfig.OAuthToken == nil {
-		delete(s.pendingPersist, providerID)
-	}
+	// The new credential replaces any refreshed token still waiting to be
+	// saved, so that save must not be retried over it.
+	delete(s.pendingPersist, providerID)
 	s.tokenMu.Unlock()
 
 	// After authenticating with Hyper, re-fetch the provider catalog so
@@ -1226,14 +1210,18 @@ func (s *ConfigStore) RefreshRejectedOAuthToken(ctx context.Context, scope Scope
 	return err
 }
 
+// ErrNoLogin is returned for refreshing the login of a provider that is
+// unknown or not signed in.
+var ErrNoLogin = errors.New("no login to refresh")
+
 // liveToken returns the provider's in-memory OAuth token.
 func (s *ConfigStore) liveToken(providerID string) (*oauth.Token, error) {
 	providerConfig, exists := s.Config().Providers.Get(providerID)
 	if !exists {
-		return nil, fmt.Errorf("provider %s not found", providerID)
+		return nil, fmt.Errorf("%w: provider %s not found", ErrNoLogin, providerID)
 	}
 	if providerConfig.OAuthToken == nil {
-		return nil, fmt.Errorf("provider %s does not have an OAuth token", providerID)
+		return nil, fmt.Errorf("%w: provider %s does not have an OAuth token", ErrNoLogin, providerID)
 	}
 	return providerConfig.OAuthToken, nil
 }
@@ -1319,6 +1307,18 @@ func (s *ConfigStore) refreshOAuthTokenLocked(ctx context.Context, scope Scope, 
 	diskToken, readErr := s.newerDiskToken(scope, providerID, entryToken)
 	if readErr != nil {
 		return fmt.Errorf("refresh OAuth token for provider %s: cannot tell whether another session rotated it: %w", providerID, readErr)
+	}
+	// An API key that another session saved in place of the login wins over
+	// the token we still hold, so take the key instead of overwriting it.
+	if s.HasConfigField(scope, ProviderPath(providerID, "api_key")) &&
+		!s.HasConfigField(scope, ProviderPath(providerID, "oauth")) {
+		if err := s.autoReload(ctx); err != nil {
+			return fmt.Errorf("refresh OAuth token for provider %s: load the API key that replaced it: %w", providerID, err)
+		}
+		if _, err := s.liveToken(providerID); err != nil {
+			slog.Info("Not refreshing OAuth token; an API key replaced it", "provider", providerID)
+			return nil
+		}
 	}
 	// Disk may hold the very access token the provider just refused, under
 	// a refresh token a peer rotated. Adopting it would not repair
@@ -2070,9 +2070,11 @@ func (s *ConfigStore) ConfigStaleness() StalenessResult {
 	var result StalenessResult
 	result.Errors = make(map[string]error)
 
-	for _, path := range s.trackedConfigPaths {
-		snapshot, hadSnapshot := s.snapshots[path]
+	s.writeMu.RLock()
+	snapshots := s.snapshots
+	s.writeMu.RUnlock()
 
+	for path, snapshot := range snapshots {
 		info, err := os.Stat(path)
 		exists := err == nil && !info.IsDir()
 
@@ -2083,7 +2085,7 @@ func (s *ConfigStore) ConfigStaleness() StalenessResult {
 		}
 
 		if !exists {
-			if hadSnapshot && snapshot.Exists {
+			if snapshot.Exists {
 				// File existed before but now missing
 				result.Missing = append(result.Missing, path)
 				result.Dirty = true
@@ -2092,7 +2094,7 @@ func (s *ConfigStore) ConfigStaleness() StalenessResult {
 		}
 
 		// File exists now
-		if !hadSnapshot || !snapshot.Exists {
+		if !snapshot.Exists {
 			// File didn't exist before but does now
 			result.Changed = append(result.Changed, path)
 			result.Dirty = true
@@ -2113,78 +2115,32 @@ func (s *ConfigStore) ConfigStaleness() StalenessResult {
 	return result
 }
 
-// RefreshStalenessSnapshot captures fresh snapshots of all tracked config files.
-// Call this after reloading config to clear dirty state.
-func (s *ConfigStore) RefreshStalenessSnapshot() error {
-	if s.snapshots == nil {
-		s.snapshots = make(map[string]fileSnapshot)
-	}
-
-	for _, path := range s.trackedConfigPaths {
-		info, err := os.Stat(path)
-		exists := err == nil && !info.IsDir()
-
-		snapshot := fileSnapshot{
-			Path:   path,
-			Exists: exists,
-		}
-
-		if exists {
-			snapshot.Size = info.Size()
-			snapshot.ModTime = info.ModTime().UnixNano()
-		}
-
-		s.snapshots[path] = snapshot
-	}
-
-	return nil
+// CaptureStalenessSnapshot tracks the given paths, plus the workspace and
+// global config, and records their current state.
+func (s *ConfigStore) CaptureStalenessSnapshot(paths []string) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	s.captureStalenessSnapshotLocked(paths)
 }
 
-// CaptureStalenessSnapshot captures snapshots for the given paths, building the
-// tracked config paths list. Paths are deduplicated and normalized.
-func (s *ConfigStore) CaptureStalenessSnapshot(paths []string) {
-	// Build unique set of normalized paths
-	seen := make(map[string]struct{})
-	for _, p := range paths {
-		if p == "" {
+// captureStalenessSnapshotLocked is CaptureStalenessSnapshot for callers that
+// hold writeMu.
+func (s *ConfigStore) captureStalenessSnapshotLocked(paths []string) {
+	snapshots := make(map[string]fileSnapshot)
+	for _, path := range slices.Concat(paths, []string{s.workspacePath, s.globalDataPath}) {
+		if path == "" {
 			continue
 		}
-		// Normalize path
-		abs, err := filepath.Abs(p)
-		if err != nil {
-			abs = p
+		if abs, err := filepath.Abs(path); err == nil {
+			path = abs
 		}
-		seen[abs] = struct{}{}
-	}
-
-	// Also track workspace and global config paths if set
-	if s.workspacePath != "" {
-		abs, err := filepath.Abs(s.workspacePath)
-		if err == nil {
-			seen[abs] = struct{}{}
+		var snapshot fileSnapshot
+		if info, err := os.Stat(path); err == nil && !info.IsDir() {
+			snapshot = fileSnapshot{Exists: true, Size: info.Size(), ModTime: info.ModTime().UnixNano()}
 		}
+		snapshots[path] = snapshot
 	}
-	if s.globalDataPath != "" {
-		abs, err := filepath.Abs(s.globalDataPath)
-		if err == nil {
-			seen[abs] = struct{}{}
-		}
-	}
-
-	// Build sorted list for deterministic ordering
-	s.trackedConfigPaths = make([]string, 0, len(seen))
-	for p := range seen {
-		s.trackedConfigPaths = append(s.trackedConfigPaths, p)
-	}
-	slices.Sort(s.trackedConfigPaths)
-
-	// Capture initial snapshots
-	s.RefreshStalenessSnapshot()
-}
-
-// captureStalenessSnapshot is an alias for CaptureStalenessSnapshot for internal use.
-func (s *ConfigStore) captureStalenessSnapshot(paths []string) {
-	s.CaptureStalenessSnapshot(paths)
+	s.snapshots = snapshots
 }
 
 // ReloadFromDisk re-runs the config load/merge flow and updates the in-memory
@@ -2326,7 +2282,7 @@ func (s *ConfigStore) reloadFromDiskLocked(ctx context.Context) error {
 	// Rebuild staleness tracking. Track every discovered config path, not
 	// just the ones that loaded, so a config file created after this reload
 	// is detected as a change on the next staleness check.
-	s.captureStalenessSnapshot(append(slices.Clone(configPaths), loadedPaths...))
+	s.captureStalenessSnapshotLocked(append(slices.Clone(configPaths), loadedPaths...))
 
 	return nil
 }
@@ -2353,5 +2309,9 @@ func (s *ConfigStore) autoReload(ctx context.Context) error {
 		return nil
 	}
 	defer s.writeMu.Unlock()
+	// Load may be holding a catalog lock that a reload needs.
+	if s.loading {
+		return nil
+	}
 	return s.reloadFromDiskLocked(ctx)
 }

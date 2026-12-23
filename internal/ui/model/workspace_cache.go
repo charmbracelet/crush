@@ -127,6 +127,10 @@ type promptQueueMsg struct {
 	prompts []string
 }
 
+// queueClearedMsg reports that the agent dropped its queued prompts, so a
+// queue read before then is out of date.
+type queueClearedMsg struct{}
+
 // agentRunSubmittedMsg reports whether AgentRun accepted a prompt. A
 // rejected prompt gets no RunComplete, so err must end its turn.
 type agentRunSubmittedMsg struct {

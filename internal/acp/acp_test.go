@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"image"
 	"image/png"
 	"io"
@@ -27,7 +28,9 @@ import (
 	"github.com/charmbracelet/crush/internal/agent/tools"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/mcpname"
+	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/proto"
+	sess "github.com/charmbracelet/crush/internal/session"
 )
 
 func TestPromptEndTurn(t *testing.T) {
@@ -964,7 +967,7 @@ func TestSessionMCPServers(t *testing.T) {
 	require.False(t, sent[2].offers(echo), "another session got the MCP tools")
 	require.Equal(t, []string{name}, mcpServersAt(probe.URL), "each session runs its own copy of the server")
 
-	server, _ := mcpState(name)
+	server := mcpStates()[name]
 	_, err := h.conn.CloseSession(h.ctx(), acp.CloseSessionRequest{SessionId: first})
 	require.NoError(t, err)
 	require.NoError(t, server.Client.Ping(h.ctx(), nil), "the server stopped while a session still used it")
@@ -1163,7 +1166,7 @@ func TestShutdownOnEOFLeavesNothingRunning(t *testing.T) {
 		h := connect(t, cwd, proto.WorkspacePermissionModeYolo)
 		h.init(acp.ClientCapabilities{})
 		id, name := h.newSessionWithMCP(probe.URL)
-		server, _ := mcpState(name)
+		server := mcpStates()[name]
 		stop, err := h.prompt(id, acp.TextBlock("Wait"))
 		require.NoError(t, err)
 		require.Equal(t, acp.StopReasonEndTurn, stop)
@@ -1481,32 +1484,53 @@ func TestCommandsInTheClientsTerminal(t *testing.T) {
 		})
 	}
 
-	t.Run("a cancelled turn kills its command", func(t *testing.T) {
+	t.Run("a command never waits for input", func(t *testing.T) {
 		t.Parallel()
-		cwd := t.TempDir()
-		script(t, cwd, func(r request) reply {
-			if r.last() == "" {
-				return use(tools.BashToolName, map[string]any{"command": "sleep 300", "description": "Wait"})
-			}
-			return say("Done")
-		})
-		h := connect(t, cwd, proto.WorkspacePermissionModeSysadmin)
-		h.init(acp.ClientCapabilities{Terminal: true})
-		id := h.newSession().SessionId
-		done := promptAsync(h, id, "Wait")
-		eventually(t, func() bool {
-			h.client.mu.Lock()
-			defer h.client.mu.Unlock()
-			return len(h.client.commands) == 1
-		}, "the command never started")
-		require.NoError(t, h.conn.Cancel(h.ctx(), acp.CancelNotification{SessionId: id}))
-		requireStop(t, done, acp.StopReasonCancelled)
-		eventually(t, func() bool {
-			h.client.mu.Lock()
-			defer h.client.mu.Unlock()
-			return slices.Equal(h.client.killed, []string{"term-1"}) && slices.Equal(h.client.released, []string{"term-1"})
-		}, "the command outlived its turn")
+		command := "env"
+		if runtime.GOOS == "windows" {
+			command = "set"
+		}
+		_, p, _ := run(t, "", command)
+		require.Contains(t, p.sent()[1].body, "GIT_EDITOR=false")
+		require.Contains(t, p.sent()[1].body, "CRUSH=1")
 	})
+
+	for name, starting := range map[string]bool{
+		"a cancelled turn kills its command":          false,
+		"a cancelled turn kills a command not up yet": true,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			cwd := t.TempDir()
+			script(t, cwd, func(r request) reply {
+				if r.last() == "" {
+					return use(tools.BashToolName, map[string]any{"command": "sleep 300", "description": "Wait"})
+				}
+				return say("Done")
+			})
+			h := connect(t, cwd, proto.WorkspacePermissionModeSysadmin)
+			h.init(acp.ClientCapabilities{Terminal: true})
+			hold := make(chan struct{})
+			if starting {
+				h.client.holdTerminal = hold
+			}
+			id := h.newSession().SessionId
+			done := promptAsync(h, id, "Wait")
+			eventually(t, func() bool {
+				h.client.mu.Lock()
+				defer h.client.mu.Unlock()
+				return len(h.client.commands) == 1
+			}, "the command never started")
+			require.NoError(t, h.conn.Cancel(h.ctx(), acp.CancelNotification{SessionId: id}))
+			requireStop(t, done, acp.StopReasonCancelled)
+			close(hold)
+			eventually(t, func() bool {
+				h.client.mu.Lock()
+				defer h.client.mu.Unlock()
+				return slices.Equal(h.client.killed, []string{"term-1"}) && slices.Equal(h.client.released, []string{"term-1"})
+			}, "the command outlived its turn")
+		})
+	}
 }
 
 // The client hears how much of the model's context window a thread fills,
@@ -1550,8 +1574,11 @@ func TestMCPSignIn(t *testing.T) {
 	cwd := t.TempDir()
 	script(t, cwd, func(request) reply { return say("Hi") })
 	mcpURL := oauthMCP(t)
-	name := "signin-" + strings.ReplaceAll(t.Name(), "/", "-")
-	addMCP(t, cwd, name, map[string]any{"type": "http", "url": mcpURL, "oauth": true})
+	// Its own port: the ones Crush picks from are shared by every Crush on
+	// the machine. The name has it too, as sign-ins are kept by name.
+	port := freePort(t)
+	name := fmt.Sprintf("signin-%d", port)
+	addMCP(t, cwd, name, map[string]any{"type": "http", "url": mcpURL, "oauth": true, "oauth_callback_port": port})
 	h := connect(t, cwd, "")
 	h.client.setAnswer(func(_ context.Context, p acp.CreateElicitationRequest) acp.CreateElicitationResponse {
 		if p.Url == nil {
@@ -1718,4 +1745,80 @@ func TestLinkedFilesThroughTheClient(t *testing.T) {
 	prompt := p.sent()[0].prompt()
 	require.Contains(t, prompt, "unsaved-content", "the linked file was not read through the client")
 	require.NotContains(t, prompt, "\nsaved-content")
+}
+
+type pathProject struct{ project }
+
+func (pathProject) Path() string { return "/work" }
+
+// A command can start before the event of its tool call arrives. The call
+// shows its terminal all the same.
+func TestTerminalBeforeItsToolCall(t *testing.T) {
+	t.Parallel()
+	s := &session{w: &workspace{p: pathProject{}}} // Not announced, so it holds its updates.
+	s.reset(sess.Session{}, "", false)
+	s.held = nil
+
+	s.showTerminal("early", "term-9")
+	require.Empty(t, s.held, "the client does not know the call yet")
+	s.toolCallLocked(message.ToolCall{ID: "early", Name: tools.BashToolName, Input: `{"command":"ls"}`, Finished: true}, false)
+	s.toolResultLocked(message.ToolResult{ToolCallID: "early", Name: tools.BashToolName, Content: "x"})
+
+	ran := callOf(s.held, "early")
+	require.Equal(t, acp.ToolCallStatusCompleted, ran.status)
+	require.Len(t, ran.content, 1)
+	require.NotNil(t, ran.content[0].Terminal)
+	require.Equal(t, "term-9", string(ran.content[0].Terminal.TerminalId))
+}
+
+// A quick command can be over, and its terminal released, before the event of
+// its tool call arrives. The client no longer knows the terminal then, so the
+// call shows what the command printed.
+func TestTerminalGoneBeforeItsToolCall(t *testing.T) {
+	t.Parallel()
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	t.Cleanup(func() {
+		_ = inW.Close()
+		_ = outW.Close()
+	})
+	c := &client{}
+	acp.NewClientSideConnection(c, inW, outR)
+	a := &agent{ctx: t.Context()}
+	a.conn = acp.NewAgentSideConnection(a, outW, inR)
+	s := &session{a: a, w: &workspace{p: pathProject{}}} // Not announced, so it holds its updates.
+	s.reset(sess.Session{}, "", false)
+	s.held = nil
+
+	_, err := (&host{a: a, s: s}).RunCommand(t.Context(), tools.CommandRequest{ToolCallID: "quick", Command: "echo it"})
+	require.NoError(t, err)
+	require.Equal(t, []string{"term-1"}, c.released)
+	s.toolCallLocked(message.ToolCall{ID: "quick", Name: tools.BashToolName, Input: `{"command":"echo it"}`, Finished: true}, false)
+	s.toolResultLocked(message.ToolResult{ToolCallID: "quick", Name: tools.BashToolName, Content: "it"})
+
+	for i := range s.held {
+		for _, shown := range callOf(s.held[:i+1], "quick").content {
+			require.Nil(t, shown.Terminal, "the client is shown a terminal it no longer has")
+		}
+	}
+	quick := callOf(s.held, "quick")
+	require.Equal(t, acp.ToolCallStatusCompleted, quick.status)
+	require.Equal(t, "it", quick.content[0].Content.Content.Text.Text)
+}
+
+// The call of a background job can be over before the client has opened its
+// terminal. The call shows the terminal, and stays over.
+func TestTerminalAfterItsToolCall(t *testing.T) {
+	t.Parallel()
+	s := &session{w: &workspace{p: pathProject{}}} // Not announced, so it holds its updates.
+	s.reset(sess.Session{}, "", false)
+	s.held = nil
+
+	s.toolCallLocked(message.ToolCall{ID: "job", Name: tools.BashToolName, Input: `{"command":"serve"}`, Finished: true}, false)
+	s.toolResultLocked(message.ToolResult{ToolCallID: "job", Name: tools.BashToolName, Content: "Background shell started"})
+	s.showTerminal("job", "term-9")
+
+	job := callOf(s.held, "job")
+	require.Equal(t, "term-9", string(job.content[0].Terminal.TerminalId))
+	require.Equal(t, acp.ToolCallStatusCompleted, job.status, "the call runs again")
 }

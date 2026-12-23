@@ -9,6 +9,7 @@ import (
 
 	"github.com/charmbracelet/crush/internal/agent/tools"
 	"github.com/charmbracelet/crush/internal/backend"
+	"github.com/charmbracelet/crush/internal/commands"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/permission"
@@ -42,6 +43,11 @@ type project interface {
 	// caller then calls Events again.
 	Events(ctx context.Context) (events <-chan any, lost <-chan struct{}, err error)
 
+	// OnReconnect has fn called when Crush may have lost what this client
+	// set for its sessions, as after a server restart. It must be called
+	// before Events.
+	OnReconnect(fn func())
+
 	Config() *config.Config
 	// Configured reports that a model provider is configured, reading
 	// the config again first when none is.
@@ -65,6 +71,9 @@ type project interface {
 
 	SendMessage(ctx context.Context, msg proto.AgentMessage) error
 	CancelSession(ctx context.Context, sessionID string) error
+	// CancelOwnRuns cancels only the runs this client started in a
+	// session, not those of other front ends on it.
+	CancelOwnRuns(ctx context.Context, sessionID string) error
 	AgentSession(ctx context.Context, sessionID string) (proto.AgentSession, error)
 	SetSessionModel(ctx context.Context, sessionID string, model config.SelectedModel) error
 
@@ -91,6 +100,8 @@ type project interface {
 	MCPAuthURL(ctx context.Context, name string) string
 	MCPPrompt(ctx context.Context, clientID, promptID string, args map[string]string) (string, error)
 	Skills(ctx context.Context) ([]skills.CatalogEntry, error)
+	// CustomCommands lists the user's and the project's custom commands.
+	CustomCommands(ctx context.Context) ([]commands.CustomCommand, error)
 
 	// PermissionPending reports whether the permission request is still
 	// waiting for an answer.
@@ -111,11 +122,15 @@ type local struct {
 	clientID string
 }
 
-// newBackend makes the backend of a local Crush; tests watch what it makes.
-var newBackend = backend.New
+// newBackend makes the backend a local crush runs its projects on. Tests
+// wrap it to reach the backends they start.
+var newBackend = func(ctx context.Context, cfg *config.ConfigStore) *backend.Backend {
+	// No address: this process holds its projects' data, not as a server.
+	return backend.New(ctx, cfg, "", func() {})
+}
 
 func newLocal(ctx context.Context, cfg *config.ConfigStore, clientID string) *local {
-	b := newBackend(ctx, cfg, "", func() {})
+	b := newBackend(ctx, cfg)
 	b.DisableIdleShutdown()
 	return &local{b: b, clientID: clientID}
 }
@@ -166,6 +181,9 @@ func (p *localProject) Events(ctx context.Context) (<-chan any, <-chan struct{},
 	}()
 	return out, lost, nil
 }
+
+// OnReconnect has nothing to do: Crush in this process is never lost.
+func (p *localProject) OnReconnect(func()) {}
 
 func (p *localProject) Config() *config.Config { return p.ws.Cfg.Config() }
 
@@ -234,6 +252,11 @@ func (p *localProject) CancelSession(_ context.Context, sessionID string) error 
 	return p.b.CancelSession(p.ws.ID, sessionID)
 }
 
+// CancelOwnRuns cancels the session's runs, which are all this client's.
+func (p *localProject) CancelOwnRuns(ctx context.Context, sessionID string) error {
+	return p.CancelSession(ctx, sessionID)
+}
+
 func (p *localProject) AgentSession(ctx context.Context, sessionID string) (proto.AgentSession, error) {
 	return p.b.GetAgentSession(ctx, p.ws.ID, sessionID)
 }
@@ -300,6 +323,10 @@ func (p *localProject) Skills(context.Context) ([]skills.CatalogEntry, error) {
 		return nil, nil
 	}
 	return skills.Catalog(mgr.ActiveSkills(), mgr.ResolvedPaths(), mgr.WorkingDir()), nil
+}
+
+func (p *localProject) CustomCommands(context.Context) ([]commands.CustomCommand, error) {
+	return commands.LoadCustomCommands(p.Config())
 }
 
 func (p *localProject) PermissionPending(id string) bool {

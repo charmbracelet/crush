@@ -31,6 +31,7 @@ WHERE id = ? LIMIT 1;
 -- name: GetLastSession :one
 SELECT *
 FROM sessions
+WHERE parent_session_id IS NULL
 ORDER BY updated_at DESC
 LIMIT 1;
 
@@ -41,12 +42,11 @@ WHERE parent_session_id is NULL
 ORDER BY updated_at DESC;
 
 -- name: UpdateSession :one
--- channel is deliberately not written here: SetSessionChannel owns the
--- binding, so a load-modify-Save cycle with a stale session cannot
--- clobber the channel the coordinator just set.
+-- title and channel are deliberately not written here: RenameSession and
+-- SetSessionChannel own them, so a load-modify-Save cycle with a stale
+-- session cannot clobber a rename or the channel the coordinator just set.
 UPDATE sessions
 SET
-    title = ?,
     prompt_tokens = ?,
     completion_tokens = ?,
     summary_message_id = ?,
@@ -74,6 +74,26 @@ SET
     updated_at = strftime('%s', 'now')
 WHERE id = ?;
 
+
+-- name: SetSessionCheckpoint :one
+-- Writes only what compaction owns, so a rename or a cost added while the
+-- checkpoint was being written survives.
+UPDATE sessions
+SET
+    summary_message_id = ?,
+    summary_cut_message_id = ?,
+    prev_summary_message_id = ?,
+    prev_summary_cut_message_id = ?,
+    prompt_tokens = ?,
+    completion_tokens = ?
+WHERE id = ?
+RETURNING *;
+
+-- name: AddSessionCost :one
+UPDATE sessions
+SET cost = cost + ?
+WHERE id = ?
+RETURNING *;
 
 -- name: RenameSession :one
 UPDATE sessions

@@ -277,5 +277,5 @@ func GetMCPPrompt(mgr *mcp.Manager, clientID, promptID string, args map[string]s
 	if err != nil {
 		return "", err
 	}
-	return strings.Join(result, " "), nil
+	return strings.Join(result, "\n\n"), nil
 }

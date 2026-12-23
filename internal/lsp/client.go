@@ -61,17 +61,16 @@ type Client struct {
 
 	// Diagnostic change callback. It is set from the manager callback while
 	// the server may already be publishing diagnostics, so it is atomic.
-	onDiagnosticsChanged atomic.Pointer[func(name string, count int)]
+	onDiagnosticsChanged atomic.Pointer[func(name string)]
 
 	// Diagnostic cache
 	diagnostics *csync.VersionedMap[protocol.DocumentURI, []protocol.Diagnostic]
 
-	// Running diagnostic totals, kept in step with diagnostics so that
-	// counting never needs to copy the whole map. diagMu also serializes
-	// writes to diagnostics so the totals cannot drift.
+	// Running diagnostic counts by severity, kept in step with diagnostics
+	// so that counting never needs to copy the whole map. diagMu also
+	// serializes writes to diagnostics so the counts cannot drift.
 	diagMu     sync.Mutex
 	diagCounts DiagnosticCounts
-	diagTotal  int
 
 	// published records each file's latest publishDiagnostics and
 	// publishedTotal counts them all. diagPublished is closed and replaced
@@ -596,7 +595,7 @@ func (c *Client) FileTypes() []string {
 }
 
 // SetDiagnosticsCallback sets the callback function for diagnostic changes
-func (c *Client) SetDiagnosticsCallback(callback func(name string, count int)) {
+func (c *Client) SetDiagnosticsCallback(callback func(name string)) {
 	if callback == nil {
 		c.onDiagnosticsChanged.Store(nil)
 		return
@@ -605,9 +604,9 @@ func (c *Client) SetDiagnosticsCallback(callback func(name string, count int)) {
 }
 
 // notifyDiagnosticsChanged calls the diagnostics callback, if any.
-func (c *Client) notifyDiagnosticsChanged(count int) {
+func (c *Client) notifyDiagnosticsChanged() {
 	if cb := c.onDiagnosticsChanged.Load(); cb != nil {
-		(*cb)(c.name, count)
+		(*cb)(c.name)
 	}
 }
 
@@ -855,10 +854,9 @@ func (c *Client) GetDiagnosticCounts() DiagnosticCounts {
 }
 
 // setFileDiagnostics replaces the diagnostics for a file, published for
-// document version (zero if unknown), and returns the new total number of
-// diagnostics across all files. Files without diagnostics are removed from
-// the cache.
-func (c *Client) setFileDiagnostics(uri protocol.DocumentURI, version int32, diags []protocol.Diagnostic) int {
+// document version (zero if unknown). Files without diagnostics are removed
+// from the cache.
+func (c *Client) setFileDiagnostics(uri protocol.DocumentURI, version int32, diags []protocol.Diagnostic) {
 	c.diagMu.Lock()
 	defer c.diagMu.Unlock()
 
@@ -870,10 +868,8 @@ func (c *Client) setFileDiagnostics(uri protocol.DocumentURI, version int32, dia
 	} else {
 		c.diagnostics.Set(uri, diags)
 	}
-	c.diagCounts.add(old, -1)
-	c.diagCounts.add(diags, 1)
-	c.diagTotal += len(diags) - len(old)
-	return c.diagTotal
+	c.diagCounts.Add(old, -1)
+	c.diagCounts.Add(diags, 1)
 }
 
 // clearDiagnostics removes all cached diagnostics, for a new server
@@ -884,27 +880,28 @@ func (c *Client) clearDiagnostics() {
 		c.diagnostics.Del(uri)
 	}
 	c.diagCounts = DiagnosticCounts{}
-	c.diagTotal = 0
 	// Publications from here on are the new server's. The counts stay, so
 	// marks taken before still compare.
 	c.startTotal = c.publishedTotal
 	c.diagMu.Unlock()
 
-	c.notifyDiagnosticsChanged(0)
+	c.notifyDiagnosticsChanged()
 }
 
-// add adds (sign 1) or removes (sign -1) the given diagnostics.
-func (d *DiagnosticCounts) add(diags []protocol.Diagnostic, sign int) {
+// Add counts (sign 1) or uncounts (sign -1) the given diagnostics. A
+// diagnostic without a severity counts as an error, as the protocol leaves
+// the choice to the client.
+func (d *DiagnosticCounts) Add(diags []protocol.Diagnostic, sign int) {
 	for _, diag := range diags {
 		switch diag.Severity {
-		case protocol.SeverityError:
-			d.Error += sign
 		case protocol.SeverityWarning:
 			d.Warning += sign
 		case protocol.SeverityInformation:
 			d.Information += sign
 		case protocol.SeverityHint:
 			d.Hint += sign
+		default:
+			d.Error += sign
 		}
 	}
 }

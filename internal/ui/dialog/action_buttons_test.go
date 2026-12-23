@@ -1,6 +1,7 @@
 package dialog
 
 import (
+	"context"
 	"errors"
 	"image"
 	"image/color"
@@ -103,12 +104,12 @@ func TestCredentialActionButtons(t *testing.T) {
 
 type actionOAuthProvider struct{ codeEntry bool }
 
-func (actionOAuthProvider) name() string                     { return "Synthetic" }
-func (actionOAuthProvider) initiateAuth() tea.Msg            { return nil }
-func (actionOAuthProvider) startPolling(string, int) tea.Cmd { return nil }
-func (actionOAuthProvider) stopPolling() tea.Msg             { return nil }
-func (p actionOAuthProvider) supportsCodeEntry() bool        { return p.codeEntry }
-func (actionOAuthProvider) submitCode(string) tea.Cmd        { return nil }
+func (actionOAuthProvider) name() string                                      { return "Synthetic" }
+func (actionOAuthProvider) initiateAuth(context.Context) tea.Msg              { return nil }
+func (actionOAuthProvider) startPolling(context.Context, string, int) tea.Msg { return nil }
+func (actionOAuthProvider) stopPolling() tea.Msg                              { return nil }
+func (p actionOAuthProvider) supportsCodeEntry() bool                         { return p.codeEntry }
+func (actionOAuthProvider) submitCode(context.Context, string) tea.Msg        { return nil }
 
 func TestAuthActionButtons(t *testing.T) {
 	t.Parallel()

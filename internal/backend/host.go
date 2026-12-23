@@ -34,6 +34,7 @@ func (b *Backend) SetSessionHost(workspaceID, sessionID, clientID string, ops []
 		if h, ok := tools.HostOf(sessionID).(*hostProxy); ok && h.clientID == clientID {
 			tools.SetHost(sessionID, nil)
 		}
+		ws.disownIfClear(sessionID)
 		return nil
 	}
 	ws.ownSession(sessionID, clientID)
@@ -125,7 +126,7 @@ func (h *hostProxy) callStreaming(ctx context.Context, call proto.HostCall, outp
 		return res, nil
 	case <-ctx.Done():
 		h.ws.SendEvent(pubsub.Event[proto.HostCall]{Type: pubsub.CreatedEvent, Payload: proto.HostCall{
-			ID: call.ID, ClientID: h.clientID, SessionID: h.sessionID, Op: "cancel",
+			ID: call.ID, ClientID: h.clientID, SessionID: h.sessionID, Op: proto.HostCallCancel,
 		}})
 		return proto.HostResult{}, ctx.Err()
 	}
@@ -183,6 +184,23 @@ func (s *hostCallSet) respond(id, clientID string, res proto.HostResult) bool {
 	delete(s.pending, id)
 	w.answer <- res
 	return true
+}
+
+func (s *hostCallSet) isPending(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, ok := s.pending[id]
+	return ok
+}
+
+// ClientCallPending reports whether the agent still waits for a client to
+// answer a terminal or host call.
+func (b *Backend) ClientCallPending(workspaceID, callID string) bool {
+	ws, err := b.GetWorkspace(workspaceID)
+	if err != nil {
+		return false
+	}
+	return ws.hostCalls().isPending(callID) || ws.App != nil && ws.Terminal != nil && ws.Terminal.Pending(callID)
 }
 
 // dropClient fails the calls waiting on a client that went away.

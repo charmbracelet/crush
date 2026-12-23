@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"net"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -93,7 +95,7 @@ func TestGitWrapperSharesHostCache(t *testing.T) {
 		cleanup()
 		DisableIntegration()
 	}()
-	for _, kv := range GitWrapperEnv() {
+	for _, kv := range GitWrapperEnv(nil) {
 		if k, v, ok := strings.Cut(kv, "="); ok && strings.HasPrefix(k, "CRUSH_") {
 			t.Setenv(k, v)
 		}
@@ -148,7 +150,93 @@ func TestGitWrapperSharesHostCache(t *testing.T) {
 	}
 }
 
-func TestOlderHostGetsNoCacheOps(t *testing.T) {
+// TestSigningSurvivesTempCleaning guards against commits that can no longer
+// be signed once something has cleaned the temp folder of a running Crush.
+func TestSigningSurvivesTempCleaning(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("socket wrapper uses a POSIX sh script")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+
+	// Stands in for the Crush binary: it prints what the wrapper asks of it.
+	executable := filepath.Join(t.TempDir(), "crush")
+	require.NoError(t, os.WriteFile(executable, []byte("#!/bin/sh\necho \"$@\"\n"), 0o755))
+	cleanup, err := StartIntegration(ctx, executable, 0)
+	require.NoError(t, err)
+	defer cleanup()
+
+	const scope = "temp-cleaning-test"
+	prompts := NewPrompts()
+	defer RegisterScope(scope, prompts)()
+	sub := prompts.Subscribe(ctx)
+	// unlock asks for the passphrase over the socket, as the wrapper does,
+	// and answers once meanwhile has run.
+	unlock := func(socket string, meanwhile func()) {
+		t.Helper()
+		got := make(chan string, 1)
+		go func() {
+			secret, err := AskCredentialOverSocket(ctx, socket, scope, PromptRequest{Prompt: "Unlock"})
+			if err != nil {
+				secret = "error: " + err.Error()
+			}
+			got <- secret
+		}()
+		select {
+		case ev := <-sub:
+			meanwhile()
+			require.True(t, prompts.Respond(ev.Payload.ID, "secret"))
+			require.Equal(t, "secret", <-got)
+		case secret := <-got:
+			t.Fatalf("nobody was asked, the command got %q", secret)
+		}
+	}
+	// sign does what a new git command does: it runs the wrapper it is
+	// given, which asks for the passphrase over the socket.
+	sign := func() (wrapper, socket string) {
+		t.Helper()
+		for _, kv := range GitWrapperEnv(nil) {
+			if v, ok := strings.CutPrefix(kv, "GIT_CONFIG_VALUE_0="); ok {
+				wrapper = v
+			}
+		}
+		out, err := exec.CommandContext(ctx, wrapper, "-bsau", "KEY").CombinedOutput()
+		require.NoError(t, err)
+		require.Equal(t, "__pinentry-gpg -bsau KEY\n", string(out))
+		socket = wrapperSocket(t)
+		unlock(socket, func() {})
+		return wrapper, socket
+	}
+
+	wrapper, socket := sign()
+	clean := func() {
+		t.Helper()
+		require.NoError(t, os.RemoveAll(filepath.Dir(wrapper)))
+		require.NoError(t, os.RemoveAll(filepath.Dir(socket)))
+	}
+
+	clean()
+	sign()
+
+	// systemd-tmpfiles only takes the script once it is old: it leaves
+	// sockets that are in use and files that are locked.
+	require.NoError(t, os.Remove(wrapper))
+	sign()
+
+	// A command that is waiting for its answer still gets it, and can ask
+	// again at the address it was given once another command has started.
+	unlock(socket, func() {
+		clean()
+		require.NotEmpty(t, GitWrapperEnv(nil))
+	})
+	unlock(socket, func() {})
+
+	cleanup()
+	require.NoDirExists(t, filepath.Dir(wrapper))
+	require.NoDirExists(t, filepath.Dir(socket))
+}
+
+func TestOlderHostGetsNoNewOps(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("socket wrapper uses a POSIX sh script")
 	}
@@ -158,11 +246,13 @@ func TestOlderHostGetsNoCacheOps(t *testing.T) {
 		cleanup()
 		DisableIntegration()
 	}()
-	require.NotContains(t, strings.Join(GitWrapperEnv(), " "), envCache, "a cacheless host advertises no cache")
+	require.NotContains(t, strings.Join(GitWrapperEnv(nil), " "), envCache, "a cacheless host advertises no cache")
 
 	t.Setenv(envSocket, wrapperSocket(t))
 	t.Setenv(envCache, "")
+	t.Setenv(envTouch, "")
 	require.Nil(t, WrapperRunner().store)
+	require.Nil(t, WrapperRunner().Notice, "it would ask for a passphrase instead")
 }
 
 func TestUnknownSocketOp(t *testing.T) {
@@ -181,7 +271,7 @@ func TestUnknownSocketOp(t *testing.T) {
 
 func wrapperSocket(t *testing.T) string {
 	t.Helper()
-	for _, kv := range GitWrapperEnv() {
+	for _, kv := range GitWrapperEnv(nil) {
 		if v, ok := strings.CutPrefix(kv, envSocket+"="); ok {
 			return v
 		}

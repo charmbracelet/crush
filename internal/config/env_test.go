@@ -236,3 +236,12 @@ func TestConfigStore_ReloadRunsCrushrcInAppScope(t *testing.T) {
 	require.NoError(t, store.ReloadFromDisk(t.Context()))
 	require.Equal(t, "app-scope", env.Parse(store.Env())["CRUSH_TEST_SCOPE_SEEN"])
 }
+
+// TestConfigStore_IgnoresServerToken covers a server token in an env block,
+// which would reach every command run for the workspace.
+func TestConfigStore_IgnoresServerToken(t *testing.T) {
+	t.Parallel()
+	cfg := &Config{Env: map[string]string{"A": "1", ServerTokenEnv: "a-token-for-tests-only"}}
+	store := &ConfigStore{config: cfg, envVars: cfg.resolveEnv(t.TempDir())}
+	require.Equal(t, []string{"A=1"}, store.EnvOn(nil))
+}

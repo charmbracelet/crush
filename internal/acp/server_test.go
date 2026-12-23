@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/stretchr/testify/require"
@@ -223,15 +224,20 @@ func TestOverServer(t *testing.T) {
 		require.NoError(t, err)
 		bws, err := srv.b.GetWorkspace(ws.ID)
 		require.NoError(t, err)
-		bws.AgentNotifications().Publish(pubsub.CreatedEvent, notify.Notification{Type: notify.TypeReAuthenticate, ProviderID: "mock"})
-		eventually(t, func() bool {
-			for _, u := range h.client.updates(id) {
-				if n := u.Notice; n != nil && n.Severity == acp.NoticeSeverityWarning && strings.Contains(n.Title, "mock") {
-					return true
+		noticed := func(text string) func() bool {
+			return func() bool {
+				for _, u := range h.client.updates(id) {
+					if n := u.Notice; n != nil && n.Severity == acp.NoticeSeverityWarning && strings.Contains(n.Title, text) {
+						return true
+					}
 				}
+				return false
 			}
-			return false
-		}, "the editor was not told to sign in again")
+		}
+		bws.AgentNotifications().Publish(pubsub.CreatedEvent, notify.Notification{Type: notify.TypeReAuthenticate, ProviderID: "mock"})
+		eventually(t, noticed("mock"), "the editor was not told to sign in again")
+		bws.AgentNotifications().Publish(pubsub.CreatedEvent, notify.Notification{Type: notify.TypeRetrying, SessionID: string(id), Progress: "Too Many Requests. Retrying in 5s."})
+		eventually(t, noticed("Too Many Requests. Retrying in 5s."), "the editor was not told of the retry")
 	})
 
 	t.Run("background jobs run in the editor's terminal", func(t *testing.T) {
@@ -384,4 +390,141 @@ func TestOverServerSharesTheProject(t *testing.T) {
 	}, "the editor's turn outlived the editor")
 	_, err = c.GetWorkspace(context.Background(), ws.ID)
 	require.NoError(t, err, "the project closed under the TUI")
+}
+
+// A TUI carries on with a thread the editor opened: closing the thread, or
+// quitting the editor with it open, leaves the TUI's turn running.
+func TestOverServerLeavesTheTUIsTurnsRunning(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct{ closeThread, crash bool }{
+		"the thread was closed": {closeThread: true},
+		"the thread is open":    {},
+		"the editor crashed":    {crash: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			cwd := t.TempDir()
+			release := make(chan struct{})
+			script(t, cwd, func(request) reply { return reply{text: "Working on it", hold: release} })
+			srv := newCrushServer(t)
+			editor := srv.client(cwd)
+			h := connectWith(t, cwd, Options{Server: editor})
+			h.init(acp.ClientCapabilities{Fs: acp.FileSystemCapabilities{ReadTextFile: true}})
+			id := h.newSession().SessionId
+
+			c := srv.client(cwd)
+			ws, err := c.CreateWorkspace(h.ctx(), proto.Workspace{Path: cwd})
+			require.NoError(t, err)
+			_, err = c.SubscribeEvents(t.Context(), ws.ID)
+			require.NoError(t, err)
+			busy := func() bool {
+				info, err := c.GetAgentSessionInfo(context.Background(), ws.ID, string(id))
+				return err == nil && info.IsBusy
+			}
+			require.NoError(t, c.SendMessage(h.ctx(), ws.ID, string(id), "", "From the TUI"))
+			eventually(t, func() bool {
+				return busy() && chunks(h.client.updates(id), "agent_message_chunk") == "Working on it"
+			}, "the TUI's turn never started")
+
+			if tc.closeThread {
+				_, err = h.conn.CloseSession(h.ctx(), acp.CloseSessionRequest{SessionId: id})
+				require.NoError(t, err)
+				require.Nil(t, tools.HostOf(string(id)))
+			}
+			if tc.crash {
+				require.NoError(t, editor.RetireClient(h.ctx()))
+			} else {
+				h.close()
+			}
+			eventually(t, func() bool { return tools.HostOf(string(id)) == nil }, "the session kept a host that left")
+			require.Never(t, func() bool { return !busy() }, 300*time.Millisecond, 20*time.Millisecond, "the TUI's turn was cancelled")
+			close(release)
+			eventually(t, func() bool { return !busy() }, "the TUI's turn never ended")
+			msgs, err := c.ListMessages(context.Background(), ws.ID, string(id))
+			require.NoError(t, err)
+			for _, part := range msgs[len(msgs)-1].Parts {
+				if f, ok := part.(proto.Finish); ok {
+					require.Equal(t, proto.FinishReasonEndTurn, f.Reason)
+				}
+			}
+		})
+	}
+}
+
+// Deleting a thread stops the turn a TUI runs in it too, which closing the
+// thread leaves alone.
+func TestOverServerDeletingAThreadStopsTheTUIsTurn(t *testing.T) {
+	t.Parallel()
+	cwd := t.TempDir()
+	script(t, cwd, func(request) reply {
+		return reply{text: "Working on it", hold: make(chan struct{})}
+	})
+	srv := newCrushServer(t)
+	h := connectServer(t, cwd, srv)
+	h.init(acp.ClientCapabilities{})
+	id := h.newSession().SessionId
+
+	c := srv.client(cwd)
+	ws, err := c.CreateWorkspace(h.ctx(), proto.Workspace{Path: cwd})
+	require.NoError(t, err)
+	_, err = c.SubscribeEvents(t.Context(), ws.ID)
+	require.NoError(t, err)
+	require.NoError(t, c.SendMessage(h.ctx(), ws.ID, string(id), "", "From the TUI"))
+	eventually(t, func() bool {
+		return chunks(h.client.updates(id), "agent_message_chunk") == "Working on it"
+	}, "the TUI's turn never started")
+
+	_, err = h.conn.DeleteSession(h.ctx(), acp.DeleteSessionRequest{SessionId: id})
+	require.NoError(t, err)
+	info, err := c.GetAgentInfo(h.ctx(), ws.ID)
+	require.NoError(t, err)
+	require.False(t, info.IsBusy, "the TUI's turn outlived its session")
+}
+
+// A server that restarts has forgotten what the client set for its open
+// threads: they get it back, and closed threads do not.
+func TestOverServerRestoresThreadsAfterARestart(t *testing.T) {
+	t.Parallel()
+	cwd, extra := t.TempDir(), t.TempDir()
+	shared, open := filepath.Join(extra, "shared.txt"), filepath.Join(cwd, "open.txt")
+	writeFile(t, shared, "shared\n")
+	writeFile(t, open, "saved\n")
+	p := script(t, cwd, func(r request) reply {
+		switch len(r.steps()) {
+		case 0:
+			return use(tools.ViewToolName, map[string]any{"file_path": shared})
+		case 1:
+			return use(tools.ViewToolName, map[string]any{"file_path": open})
+		}
+		return say("Done")
+	})
+	probe := mcpProbe(t)
+	srv := newCrushServer(t)
+	h := connectServer(t, cwd, srv)
+	h.client.buffers = map[string]string{open: "unsaved\n"}
+	h.init(acp.ClientCapabilities{Fs: acp.FileSystemCapabilities{ReadTextFile: true}})
+	closed := h.newSession().SessionId
+	_, err := h.conn.CloseSession(h.ctx(), acp.CloseSessionRequest{SessionId: closed})
+	require.NoError(t, err)
+	resp, err := h.conn.NewSession(h.ctx(), acp.NewSessionRequest{
+		Cwd: cwd, AdditionalDirectories: []string{extra},
+		McpServers:   []acp.McpServer{{Http: &acp.McpServerHttpInline{Name: "probe", Url: probe.URL, Type: "http", Headers: []acp.HttpHeader{}}}},
+		SystemPrompt: &acp.SystemPrompt{Mode: acp.SystemPromptModeAppend, Content: []acp.ContentBlock{acp.TextBlock("Be brief.")}},
+	})
+	require.NoError(t, err)
+	id := resp.SessionId
+
+	srv.restart()
+	// No prompt goes through before the thread is set up again.
+	eventually(t, func() bool {
+		stop, err := h.prompt(id, acp.TextBlock("Read them"))
+		return err == nil && stop == acp.StopReasonEndTurn
+	}, "the thread never came back")
+	require.Empty(t, h.client.permissionRequests(), "a file in the thread's directories asked")
+	sent := p.sent()
+	last := sent[len(sent)-1]
+	require.Contains(t, last.body, "Be brief.")
+	require.Contains(t, last.body, "unsaved")
+	require.Nil(t, tools.HostOf(string(closed)), "a closed thread was set up again")
+	eventually(t, func() bool { return len(mcpServersAt(probe.URL)) > 0 }, "the thread's MCP server did not start again")
 }

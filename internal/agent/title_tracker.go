@@ -2,8 +2,12 @@ package agent
 
 import (
 	"context"
+	"slices"
+	"strings"
 	"sync"
 	"time"
+
+	"github.com/charmbracelet/crush/internal/session"
 )
 
 // titleTimeout bounds one title generation so a stalled request ends.
@@ -56,13 +60,31 @@ func (f *inFlight) wait(timeout time.Duration) bool {
 }
 
 // titleTracker tracks in-flight title generations so shutdown can stop them
-// and wait for their last database write. The zero value is ready to use.
+// and wait for their last database write, and the titles they wrote. The zero
+// value is ready to use.
 type titleTracker struct {
 	once     sync.Once
 	stopCtx  context.Context
 	stopFunc context.CancelFunc
 
+	// generated holds the last title generated for each session ID.
+	generated sync.Map
+
 	inFlight
+}
+
+// placeholderTitles are the lowercased names a session has until it gets a
+// real one, given by Crush or by a client that had nothing better.
+var placeholderTitles = []string{"", "new session", "non-interactive", "untitled", strings.ToLower(DefaultSessionName)}
+
+// mayReplace reports whether Crush may retitle a session: its title is a
+// placeholder or a generated one, not one the user chose.
+func (t *titleTracker) mayReplace(sess session.Session) bool {
+	if slices.Contains(placeholderTitles, strings.ToLower(strings.TrimSpace(sess.Title))) {
+		return true
+	}
+	generated, ok := t.generated.Load(sess.ID)
+	return ok && generated == sess.Title
 }
 
 func (t *titleTracker) init() {

@@ -183,6 +183,8 @@ func (c *scriptedCoordinator) RunAccepted(ctx context.Context, accept *agent.Acc
 
 func (c *scriptedCoordinator) BeginAccepted(string) *agent.AcceptedRun { return nil }
 
+func (c *scriptedCoordinator) CancelClient(string, string) {}
+
 func (c *scriptedCoordinator) Cancel(sessionID string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -223,6 +225,9 @@ func (c *scriptedCoordinator) ClearQueue(string)                              {}
 func (c *scriptedCoordinator) AddNote(string, string)                         {}
 func (c *scriptedCoordinator) RestoreSummarize(context.Context, string) error { return nil }
 
+func (c *scriptedCoordinator) SetSessionSmallModel(context.Context, string, config.SelectedModel) error {
+	return nil
+}
 func (c *scriptedCoordinator) CancelQueuedPrompt(string, string, int) bool { return false }
 
 func (c *scriptedCoordinator) SummarizePreview(context.Context, string, string) (compaction.Preview, error) {
@@ -773,6 +778,10 @@ func TestE2E_CancelOfActiveRunAlsoCancelsAcceptedFollowUp(t *testing.T) {
 	require.False(t, gotEnd, "the accepted follow-up must not stream model output after the cancel")
 }
 
+func (*scriptedCoordinator) SetInteractive() {}
+
 func (*scriptedCoordinator) ListSettledMessages(context.Context, string) ([]message.Message, error) {
 	return nil, nil
 }
+
+func (*scriptedCoordinator) StopSession(context.Context, string) error { return nil }

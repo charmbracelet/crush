@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"io"
+	"log/slog"
 	"os"
 	"slices"
 	"strings"
@@ -36,6 +37,9 @@ type CommandRequest struct {
 	ToolCallID string `json:"tool_call_id"`
 	Command    string `json:"command"`
 	WorkingDir string `json:"working_dir"`
+	// Env holds the "KEY=value" entries to lay over the environment the
+	// host gives its terminals.
+	Env []string `json:"env,omitempty"`
 	// OutputLimit is the most output, in bytes, to keep: the end of it.
 	OutputLimit int `json:"output_limit,omitempty"`
 	// Output, when set, gets the command's output as it comes, for a
@@ -97,43 +101,76 @@ func hostFor(ctx context.Context, op HostOp) Host {
 // readFile reads path through the session's host when it reads files, so
 // changes the user has not saved are seen, and from disk otherwise.
 func readFile(ctx context.Context, path string) ([]byte, error) {
-	if h := hostFor(ctx, HostRead); h != nil {
-		content, err := h.ReadTextFile(ctx, path)
-		if err == nil {
-			noteRead(h, path)
-		}
+	content, ok, err := readHost(ctx, path)
+	if ok || err != nil {
 		return []byte(content), err
 	}
 	return os.ReadFile(path)
 }
 
-// writeFile writes path through the session's host when it writes files,
-// so it shows the change, and to disk otherwise.
-func writeFile(ctx context.Context, path string, data []byte) error {
-	if h := hostFor(ctx, HostWrite); h != nil {
-		return h.WriteTextFile(ctx, path, string(data))
+// readHost reads path through the session's host. It reports false when the
+// file is to be read from disk: no host reads files, or this one refused
+// (see [diskInstead]).
+func readHost(ctx context.Context, path string) (content string, ok bool, err error) {
+	h := hostFor(ctx, HostRead)
+	if h == nil {
+		return "", false, nil
 	}
-	return os.WriteFile(path, data, 0o644)
+	content, err = h.ReadTextFile(ctx, path)
+	if err == nil {
+		noteRead(h, path)
+		return content, true, nil
+	}
+	if !diskInstead(ctx, h, path) {
+		return "", false, err
+	}
+	slog.Debug("Host did not read a file, reading it from disk", "path", path, "error", err)
+	return "", false, nil
 }
 
-// textFile is a file opened for reading as text.
-type textFile interface {
+// diskInstead reports whether the disk may stand in for h after it failed
+// to read or write path, as editors refuse files outside the project they
+// have open. A host that read the file before may hold unsaved changes to
+// it, which the disk would miss and a write to it clash with.
+func diskInstead(ctx context.Context, h Host, path string) bool {
+	return ctx.Err() == nil && !slices.Contains(readThrough(h), path)
+}
+
+// writeHost writes path through the session's host, so it shows the change.
+// It reports false when the file is to be written to disk: no host writes
+// files, or this one refused (see [diskInstead]).
+func writeHost(ctx context.Context, path, content string) (ok bool, err error) {
+	h := hostFor(ctx, HostWrite)
+	if h == nil {
+		return false, nil
+	}
+	err = h.WriteTextFile(ctx, path, content)
+	if err == nil || !diskInstead(ctx, h, path) {
+		return true, err
+	}
+	slog.Debug("Host did not write a file, writing it to disk", "path", path, "error", err)
+	return false, nil
+}
+
+// textSource is a file to read as text, from the start or at an offset.
+type textSource interface {
 	io.Reader
 	io.ReaderAt
 }
 
-// openText opens path for reading as text, through the session's host when
-// it reads files.
-func openText(ctx context.Context, path string) (textFile, func() error, error) {
-	if h := hostFor(ctx, HostRead); h != nil {
-		content, err := h.ReadTextFile(ctx, path)
-		if err != nil {
-			return nil, nil, err
-		}
-		noteRead(h, path)
+// openText opens a file for reading as text: through the session's host, by
+// path, when it reads the file, and from disk, by realPath, otherwise. They
+// differ when path goes through links, as an editor knows its buffers by
+// the path it opened.
+func openText(ctx context.Context, path, realPath string) (textSource, func() error, error) {
+	content, ok, err := readHost(ctx, path)
+	if err != nil {
+		return nil, nil, err
+	}
+	if ok {
 		return strings.NewReader(content), func() error { return nil }, nil
 	}
-	f, err := os.Open(path)
+	f, err := os.Open(realPath)
 	if err != nil {
 		return nil, nil, err
 	}

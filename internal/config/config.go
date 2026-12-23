@@ -636,6 +636,7 @@ type Options struct {
 	DisabledSkills            []string     `json:"disabled_skills,omitempty" jsonschema:"description=List of skill names to disable and hide from the agent,example=crush-config"`
 	RequestTimeout            *int         `json:"request_timeout,omitempty" jsonschema:"description=Timeout in seconds for each LLM API request. Streaming responses are aborted only after this much inactivity between tokens\\, so slow but active streams are never killed; the wait for the first token gets at least five minutes for prompt prefill. 0 disables it\\, negative values are invalid.,default=60,example=120,example=300,example=0"`
 	MaxBackgroundJobs         *int         `json:"max_background_jobs,omitempty" jsonschema:"description=How many background shell jobs may run at once in each session. Jobs that have finished never count against it. Across all sessions at most 500 run at once\\, or this many if it is higher. 0 or negative restores the default.,default=50,example=10,example=200"`
+	MaxSubagentSteps          *int         `json:"max_subagent_steps,omitempty" jsonschema:"description=Maximum number of model steps a subagent may take in one turn before it must stop and report. 0 or negative restores the default.,default=350,example=100,example=300"`
 	// PinentryIntegrated renders GPG passphrase/PIN prompts as a native
 	// Crush dialog (loopback pinentry) instead of handing the terminal
 	// over to an external pinentry program. No GPG or git configuration
@@ -734,12 +735,28 @@ type ExperimentalOptions struct {
 // in each session when the user has not set max_background_jobs.
 const DefaultMaxBackgroundJobs = 50
 
+// DefaultMaxSubagentSteps is how many model steps a subagent may take in one
+// turn when the user has not set max_subagent_steps. Over 90 days of local
+// subagent sessions, about 5% passed 100 steps, 1.6% passed 150, and under 1%
+// passed 200, so 350 leaves ample headroom for long tasks while still
+// stopping a runaway subagent.
+const DefaultMaxSubagentSteps = 350
+
 // GetMaxBackgroundJobs returns the running-job ceiling, always positive.
 func (o *Options) GetMaxBackgroundJobs() int {
 	if o == nil || o.MaxBackgroundJobs == nil || *o.MaxBackgroundJobs <= 0 {
 		return DefaultMaxBackgroundJobs
 	}
 	return *o.MaxBackgroundJobs
+}
+
+// GetMaxSubagentSteps returns the per-turn step ceiling for a subagent,
+// always positive.
+func (o *Options) GetMaxSubagentSteps() int {
+	if o == nil || o.MaxSubagentSteps == nil || *o.MaxSubagentSteps <= 0 {
+		return DefaultMaxSubagentSteps
+	}
+	return *o.MaxSubagentSteps
 }
 
 // GetAutoSummarizeThreshold returns the configured auto-summarize

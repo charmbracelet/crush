@@ -57,6 +57,10 @@ const (
 	// shutdownTimeout bounds how long tearing down the workspaces may take
 	// once the client goes away.
 	shutdownTimeout = 30 * time.Second
+
+	// restoreTimeout bounds how long setting the sessions of a project up
+	// again may take after a reconnect.
+	restoreTimeout = 10 * time.Second
 )
 
 // Serve speaks ACP over in and out until in closes or ctx ends, then tears
@@ -131,7 +135,7 @@ func (a *agent) leaving() func(context.Context) {
 	a.mu.Unlock()
 	for i, l := range sessions {
 		l.s.mu.Lock()
-		sessions[i].running, sessions[i].servers = l.s.turns > 0, l.s.mcp
+		sessions[i].running, sessions[i].servers = l.s.turns > 0, len(l.s.mcp) > 0
 		sessions[i].context = !l.s.context.Empty()
 		sessions[i].hosted = l.s.hosted
 		l.s.mu.Unlock()
@@ -139,7 +143,7 @@ func (a *agent) leaving() func(context.Context) {
 	return func(ctx context.Context) {
 		for _, l := range sessions {
 			if l.running {
-				_ = l.s.w.p.CancelSession(ctx, l.s.id)
+				_ = l.s.w.p.CancelOwnRuns(ctx, l.s.id)
 			}
 			if l.servers {
 				if err := l.s.w.p.SetSessionMCP(ctx, l.s.id, nil); err != nil {
@@ -441,6 +445,7 @@ func (a *agent) workspace(cwd string) (*workspace, error) {
 	a.mu.Unlock()
 
 	w = &workspace{p: p, overflow: make(chan struct{})}
+	p.OnReconnect(func() { a.restoreSetup(w) })
 	if err := a.watch(w); err != nil {
 		return nil, err
 	}
@@ -459,7 +464,8 @@ func (a *agent) ready(ctx context.Context, w *workspace) error {
 	// and runs subagents in the background, waking sessions outside a
 	// prompt turn, so ACP gets the headless agent `crush run` uses. The
 	// question tool joins it only when the client can show questions. A
-	// project another front end opened first keeps the agent it got.
+	// project another front end opened first keeps the agent it got, and one
+	// that a TUI joins later gets the interactive agent.
 	return w.p.InitAgent(ctx, a.elicitation())
 }
 

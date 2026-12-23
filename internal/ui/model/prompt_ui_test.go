@@ -14,12 +14,13 @@ import (
 )
 
 // press sends one key to the UI, as the runtime would.
-func press(m *UI, code rune) {
+func press(m *UI, code rune) tea.Cmd {
 	msg := tea.KeyPressMsg{Code: code}
 	if unicode.IsPrint(code) {
 		msg.Text = string(code)
 	}
-	_, _ = m.Update(msg)
+	_, cmd := m.Update(msg)
+	return cmd
 }
 
 // modalUI is a busy-capable UI whose prompt is in mode.
@@ -86,7 +87,7 @@ func TestModalEscCancelsOnlyInNormalMode(t *testing.T) {
 
 			press(m, tea.KeyEscape)
 			require.True(t, m.isCanceling, "esc in normal mode arms the cancel")
-			press(m, tea.KeyEscape)
+			runSequence(m, press(m, tea.KeyEscape))
 			require.Equal(t, 1, ws.cancelCalls, "the second esc cancels")
 		})
 	}
@@ -97,7 +98,7 @@ func TestEmacsEscCancels(t *testing.T) {
 	m, ws := modalUI(t, "emacs", true)
 	press(m, tea.KeyEscape)
 	require.True(t, m.isCanceling)
-	press(m, tea.KeyEscape)
+	runSequence(m, press(m, tea.KeyEscape))
 	require.Equal(t, 1, ws.cancelCalls)
 }
 

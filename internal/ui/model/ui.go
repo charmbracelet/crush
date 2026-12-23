@@ -12,6 +12,7 @@ import (
 	"math/rand"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -156,23 +157,6 @@ type openEditorMsg struct {
 	Text string
 }
 
-type shellResultMsg struct {
-	PendingID string // ID of the pending ShellItem to update.
-	Command   string
-	Output    string
-	ExitCode  int
-}
-
-// bangRun identifies a bang-mode shell command by the session it ran in.
-type bangRun struct{ sessionID, command string }
-
-// shellStreamMsg carries incremental output from a streaming shell command.
-type shellStreamMsg struct {
-	PendingID string
-	Chunk     string
-	streamCh  <-chan string // unexported; used to continue draining
-}
-
 type (
 	// terminalSessionMsg delivers a freshly spawned interactive terminal
 	// session for the user's own shell ("!!").
@@ -196,10 +180,6 @@ var errTerminalRunning = errors.New("an interactive terminal is already running;
 // on screen. Only one exists at a time.
 type activeTerminalSession struct {
 	session *shell.InteractiveSession
-	// agentStarted marks sessions whose output returns through the
-	// terminal tools rather than being persisted: the ones a tool started
-	// and the ones the agent took over.
-	agentStarted bool
 	// agentDriven reports that the agent holds the keyboard. The panel is
 	// then read-only: user keys and mouse events never reach the command,
 	// so the user cannot interfere with the agent's work.
@@ -407,17 +387,10 @@ type UI struct {
 	freeOSMemory  func()
 	memReleaseSeq uint64
 
-	// pendingBangCommand holds a shell command that was issued before
-	// the session finished loading. The loadSessionMsg handler creates
-	// the pending UI item and starts execution once the chat list is
-	// stable, eliminating races between session load and shell output.
-	pendingBangCommand string
+	bang bangRunner
 
-	// bangCancel cancels a running bang-mode shell command. Nil when no
-	// bang command is in progress. Set by runShellCommand, cleared by
-	// shellResultMsg. Checked by isAgentBusy and cancelAgent so that
-	// Escape works for bang commands the same way it does for agent runs.
-	bangCancel context.CancelFunc
+	// agentStopped closes once the last cancel or queue clear was delivered.
+	agentStopped <-chan struct{}
 
 	// interactiveBang tracks whether the bang-mode prompt is set up to run
 	// the command in the embedded interactive terminal (typed with a
@@ -438,12 +411,6 @@ type UI struct {
 
 	// lastTerminalBell is the last child bell the status bar surfaced.
 	lastTerminalBell time.Time
-
-	// liveBangRuns counts the bang commands and user terminals this UI ran,
-	// and so shows live, whose stored copy has not arrived yet. That copy is
-	// skipped so the command shows once; any other stored one, such as a
-	// command another client ran in the session, is shown.
-	liveBangRuns map[bangRun]int
 
 	header *header
 
@@ -1086,7 +1053,7 @@ func (m *UI) setState(state uiState, focus uiFocusState) {
 // loadCustomCommands loads the custom commands asynchronously.
 func (m *UI) loadCustomCommands() tea.Cmd {
 	return func() tea.Msg {
-		customCommands, err := commands.LoadCustomCommands(m.com.Config())
+		customCommands, err := m.com.Workspace.ListCustomCommands(context.Background())
 		if err != nil {
 			slog.Error("Failed to load custom commands", "error", err)
 		}
@@ -1316,6 +1283,9 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case routersChangedMsg:
 		cmds = append(cmds, m.applyRoutersChanged(msg))
+	case queueClearedMsg:
+		m.invalidatePromptQueue()
+		cmds = append(cmds, m.dispatchPromptQueueRefresh())
 	case agentRunSubmittedMsg:
 		// The fetch below shows the prompt if it was queued.
 		m.promptQueue.Settle(msg.pendingID)
@@ -1357,6 +1327,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// plan handoff. (Loading the session that was just created for the
 		// first plan-mode prompt is not a switch; the IDs match then.)
 		if m.session == nil || m.session.ID != msg.session.ID {
+			cmds = append(cmds, m.abandonPendingPreview())
 			if cmd := m.resetPlanModeState(); cmd != nil {
 				cmds = append(cmds, cmd)
 			}
@@ -1407,12 +1378,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if cmd := m.autoExpandPillsIfReasonable(); cmd != nil {
 			cmds = append(cmds, cmd)
 		}
-		// If a bang command was issued before the session finished
-		// loading, start it now that the chat list is stable.
-		if m.pendingBangCommand != "" {
-			cmds = append(cmds, m.runShellCommandInternal(m.pendingBangCommand, true))
-			m.pendingBangCommand = ""
-		}
+		cmds = append(cmds, m.startWaitingBang())
 		if hasInProgressTodo(m.session.Todos) {
 			// only start spinner if there is an in-progress todo
 			if m.isAgentBusy() {
@@ -1658,7 +1624,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case pubsub.Event[pinentry.Event]:
 		cmds = append(cmds, m.handlePinentryEvent(msg.Payload))
 	case pubsub.Event[pinentry.PromptRequest]:
-		cmds = append(cmds, m.openPinentryDialog(msg.Payload))
+		cmds = append(cmds, m.handlePinentryPrompt(msg.Payload))
 	case pubsub.Event[pinentry.Notification]:
 		m.handlePinentryNotification(msg.Payload)
 	case pubsub.Event[question.Request]:
@@ -1698,7 +1664,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			break
 		}
 		m.chat.ScrollToBottom()
-		cmds = append(cmds, m.attachTerminalPanel(msg.Payload.Session, msg.Payload.Command, true, msg.Payload.AgentDriven, msg.Payload.SessionID))
+		cmds = append(cmds, m.attachTerminalPanel(msg.Payload.Session, msg.Payload.Command, msg.Payload.AgentDriven, msg.Payload.SessionID))
 		note := "The agent opened a terminal for you to act in"
 		if msg.Payload.AgentDriven {
 			note = "The agent is working in a terminal you can watch"
@@ -1717,7 +1683,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.session != nil {
 			chatSessionID = m.session.ID
 		}
-		cmds = append(cmds, m.attachTerminalPanel(msg.Session, msg.UserCommand, false, false, chatSessionID))
+		cmds = append(cmds, m.attachTerminalPanel(msg.Session, msg.UserCommand, false, chatSessionID))
 	case terminalSpawnErrorMsg:
 		err := fmt.Errorf("interactive terminal: %w", msg.Err)
 		if errors.Is(msg.Err, shell.ErrInteractiveActive) {
@@ -1744,26 +1710,9 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case previewCheckpointMsg:
-		// Hold the staged checkpoint and ask about it in the foreground. A
-		// banner that expired left the decision to be remembered, and a staged
-		// checkpoint rendered in the transcript looked exactly like an applied
-		// one; the inline prompt waits for an answer instead.
-		m.pendingPreview = &msg.preview
-		cmds = append(cmds, util.ReportInfo(fmt.Sprintf(
-			"Checkpoint previewed: %d messages would be replaced, %d kept verbatim.",
-			msg.preview.Replaced, msg.preview.Kept,
-		)))
-		m.openCheckpointHandoff()
+		cmds = append(cmds, m.showCheckpointPreview(msg))
 	case discardPreviewMsg:
-		m.pendingPreview = nil
-		// Every decision - keep, discard, whatever the path - lands here, so
-		// the reload does too: the feed then reflects the session as it is,
-		// not as it was while a staged checkpoint was still a row. Skipping
-		// this left the viewport scrolled past content that had just been
-		// deleted, which read as an empty page.
-		if m.session != nil {
-			cmds = append(cmds, m.loadSession(m.session.ID))
-		}
+		cmds = append(cmds, m.closeCheckpointPreview(msg))
 	case tea.WindowSizeMsg:
 		// Everything moves, so the pointer's cell no longer shows what it
 		// lit: put that out until the pointer moves again.
@@ -2280,47 +2229,9 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.syncBangModeFromTextarea()
 		cmds = append(cmds, m.updateTextareaWithPrevHeight(msg, prevHeight))
 	case shellStreamMsg:
-		if item := m.chat.MessageItem(msg.PendingID); item != nil {
-			if shellItem, ok := item.(*chat.ShellItem); ok {
-				shellItem.AppendOutput(msg.Chunk)
-				m.chat.ScrollToBottom()
-			}
-		}
-		// Continue draining the stream channel.
-		if msg.streamCh != nil {
-			ch := msg.streamCh
-			pid := msg.PendingID
-			cmds = append(cmds, func() tea.Msg {
-				chunk, ok := <-ch
-				if !ok {
-					return nil
-				}
-				return shellStreamMsg{PendingID: pid, Chunk: chunk, streamCh: ch}
-			})
-		}
+		cmds = append(cmds, m.appendShellOutput(msg))
 	case shellResultMsg:
-		// Clear the bang cancel func — command is done.
-		if m.bangCancel != nil {
-			m.bangCancel()
-			m.bangCancel = nil
-		}
-		// Complete the pending shell item if it exists, otherwise create a new one.
-		completed := false
-		if msg.PendingID != "" {
-			if item := m.chat.MessageItem(msg.PendingID); item != nil {
-				if shellItem, ok := item.(*chat.ShellItem); ok {
-					shellItem.Complete(msg.Output, msg.ExitCode)
-					m.chat.ScrollToBottom()
-					completed = true
-				}
-			}
-		}
-		if !completed {
-			item := chat.NewShellItem(m.com.Styles, msg.Command, msg.Output, msg.ExitCode)
-			m.chat.AppendMessages(item)
-			m.chat.ScrollToBottom()
-		}
-		cmds = append(cmds, m.loadPromptHistory())
+		cmds = append(cmds, m.finishBangRun(msg))
 	case hyperRefreshDoneMsg:
 		if cmd := m.handleSelectModel(msg.action); cmd != nil {
 			cmds = append(cmds, cmd)
@@ -2676,6 +2587,9 @@ func replayDispatchReports(items []chat.MessageItem, msgs []*message.Message, bu
 		state, ok := latest[dispatch.DispatchLabel()]
 		callID := dispatch.ToolCall().ID
 		if ok && state.CallID == callID && state.Open && busy(dispatch.MessageID(), callID) {
+			// An inline continuation is built already reported; one that was
+			// reopened and is still live must spin again.
+			dispatch.MarkDispatchRunning()
 			return
 		}
 		dispatch.MarkDispatchReported()
@@ -2899,30 +2813,6 @@ func (m *UI) appendSessionMessage(msg message.Message) tea.Cmd {
 		}
 	}
 	return tea.Sequence(cmds...)
-}
-
-// takeLiveBangRun reports whether msg is the stored copy of a bang command
-// this UI ran, and so already shows live, and if so stops waiting for it.
-func (m *UI) takeLiveBangRun(msg message.Message) bool {
-	cmds := msg.ShellCommands()
-	if len(cmds) == 0 {
-		return false
-	}
-	run := bangRun{msg.SessionID, cmds[0].Command}
-	if m.liveBangRuns[run] == 0 {
-		return false
-	}
-	m.liveBangRuns[run]--
-	return true
-}
-
-// countLiveBangRun records that this UI shows command's result in sessionID
-// live, so takeLiveBangRun skips its stored copy.
-func (m *UI) countLiveBangRun(sessionID, command string) {
-	if m.liveBangRuns == nil {
-		m.liveBangRuns = make(map[bangRun]int)
-	}
-	m.liveBangRuns[bangRun{sessionID, command}]++
 }
 
 func (m *UI) handleClickFocus(msg tea.MouseClickMsg) (cmd tea.Cmd) {
@@ -3400,13 +3290,7 @@ func (m *UI) handleDialogAction(action dialog.Action) tea.Cmd {
 			cmds = append(cmds, m.prompt.Focus())
 		}
 	case dialog.ActionCloseOAuth:
-		// Same as ActionClose, but with a cleanup command that cancels
-		// the in-flight authorization before the dialog goes away.
 		m.dialog.CloseFrontDialog()
-
-		if msg.Cmd != nil {
-			cmds = append(cmds, msg.Cmd)
-		}
 
 		if isOnboarding {
 			if cmd := m.openModelsDialog(); cmd != nil {
@@ -3441,11 +3325,6 @@ func (m *UI) handleDialogAction(action dialog.Action) tea.Cmd {
 	// Session dialog messages.
 	case dialog.ActionSelectSession:
 		m.dialog.CloseDialog(dialog.SessionsID)
-		if msg.Session.ID != m.currentSessionID() {
-			if cmd := m.abandonPendingPreview(); cmd != nil {
-				cmds = append(cmds, cmd)
-			}
-		}
 		if !m.showsSession(msg.Session.ID) {
 			cmds = append(cmds, m.loadSession(msg.Session.ID))
 		}
@@ -3522,13 +3401,13 @@ func (m *UI) handleDialogAction(action dialog.Action) tea.Cmd {
 			cmds = append(cmds, util.ReportWarn("Agent is busy, please wait before summarizing session..."))
 			break
 		}
-		cmds = append(cmds, func() tea.Msg {
+		cmds = append(cmds, m.afterStop(func() tea.Msg {
 			err := m.com.Workspace.AgentSummarize(context.Background(), msg.SessionID, msg.Instructions)
 			if err != nil {
 				return util.ReportError(err)()
 			}
 			return nil
-		})
+		}))
 		// Whatever is on top is what the user submitted: from the palette
 		// that is the command list, from the arguments dialog it is that
 		// dialog, and closing the wrong one leaves the box hanging over a
@@ -3553,13 +3432,13 @@ func (m *UI) handleDialogAction(action dialog.Action) tea.Cmd {
 			cmds = append(cmds, util.ReportWarn("Agent is busy, please wait before previewing a checkpoint..."))
 			break
 		}
-		cmds = append(cmds, func() tea.Msg {
+		cmds = append(cmds, m.afterStop(func() tea.Msg {
 			preview, err := m.com.Workspace.AgentSummarizePreview(context.Background(), msg.SessionID, msg.Instructions)
 			if err != nil {
 				return util.ReportError(err)()
 			}
-			return previewCheckpointMsg{preview: preview}
-		})
+			return previewCheckpointMsg{sessionID: msg.SessionID, preview: preview}
+		}))
 		m.dialog.CloseFrontDialog()
 	case dialog.ActionAcceptPreview:
 		if cmd := m.acceptCheckpoint(msg.Preview); cmd != nil {
@@ -3577,12 +3456,12 @@ func (m *UI) handleDialogAction(action dialog.Action) tea.Cmd {
 			break
 		}
 		cmds = append(cmds, tea.Sequence(
-			func() tea.Msg {
+			m.afterStop(func() tea.Msg {
 				if err := m.com.Workspace.AgentRestoreSummarize(context.Background(), msg.SessionID); err != nil {
 					return util.ReportError(err)()
 				}
 				return nil
-			},
+			}),
 			m.loadSession(msg.SessionID),
 		))
 		m.dialog.CloseDialog(dialog.CommandsID)
@@ -3885,14 +3764,18 @@ func (m *UI) handleDialogAction(action dialog.Action) tea.Cmd {
 		m.dialog.CloseDialog(dialog.ReasoningID)
 	case dialog.ActionPermissionResponse:
 		m.dialog.CloseDialog(dialog.PermissionsID)
-		switch msg.Action {
-		case dialog.PermissionAllow:
-			m.com.Workspace.PermissionGrant(msg.Permission)
-		case dialog.PermissionAllowForSession:
-			m.com.Workspace.PermissionGrantPersistent(msg.Permission)
-		case dialog.PermissionDeny:
-			m.com.Workspace.PermissionDeny(msg.Permission)
-		}
+		ws := m.com.Workspace
+		cmds = append(cmds, func() tea.Msg {
+			switch msg.Action {
+			case dialog.PermissionAllow:
+				ws.PermissionGrant(msg.Permission)
+			case dialog.PermissionAllowForSession:
+				ws.PermissionGrantPersistent(msg.Permission)
+			case dialog.PermissionDeny:
+				ws.PermissionDeny(msg.Permission)
+			}
+			return nil
+		})
 
 	case dialog.ActionPinentrySubmit:
 		m.dialog.CloseDialog(dialog.PinentryID)
@@ -4804,8 +4687,7 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 						m.completionsQuery = ""
 						m.completionsStartIndex = curIdx
 						m.completionsPositionStart = m.completionsPosition()
-						depth, limit := m.com.Config().Options.TUI.Completions.Limits()
-						cmds = append(cmds, m.completions.Open(depth, limit, hostOpenFiles(m.com.Workspace), m.com.Workspace.MCPResources))
+						cmds = append(cmds, m.completions.Open(projectFiles(m.com.Workspace), hostOpenFiles(m.com.Workspace), m.com.Workspace.MCPResources))
 					}
 				}
 
@@ -5024,7 +4906,7 @@ func (m *UI) drawHeaderWith(scr uv.Screen, area uv.Rectangle, compact, detailsTo
 		m.detailsOpen,
 		detailsToggle,
 		area.Dx(),
-		m.lspErrorCount(),
+		m.lspDiagnosticCounts(),
 		m.hyperCredits,
 		m.usageForCurrentModel(),
 		m.gitBranchLabel(),
@@ -6351,11 +6233,20 @@ func (m *UI) openEditor(value string) tea.Cmd {
 			_ = os.Remove(tmpPath)
 		}()
 
-		if err != nil {
-			return util.ReportError(err)
-		}
-		return editorFileMsg(tmpPath)
+		return editorClosedMsg(tmpPath, err)
 	})
+}
+
+// editorClosedMsg returns the message for an editor that ended with err. Exit
+// status 1 is how the user abandons an edit, as with vim's :cq.
+func editorClosedMsg(path string, err error) tea.Msg {
+	if exit, ok := errors.AsType[*exec.ExitError](err); ok && exit.ExitCode() == 1 {
+		return nil
+	}
+	if err != nil {
+		return util.NewErrorMsg(err)
+	}
+	return editorFileMsg(path)
 }
 
 // editorFileMsg reads the file the external editor was supposed to write and
@@ -6365,7 +6256,7 @@ func (m *UI) openEditor(value string) tea.Cmd {
 func editorFileMsg(path string) tea.Msg {
 	content, err := os.ReadFile(path)
 	if err != nil {
-		return util.ReportError(err)
+		return util.NewErrorMsg(err)
 	}
 	return openEditorMsg{
 		Text: strings.TrimSpace(string(content)),
@@ -6792,6 +6683,12 @@ func (m *UI) insertFileCompletion(path string) tea.Cmd {
 	}
 	heightCmd := m.handleTextareaHeightChange(prevHeight)
 
+	if !m.com.Workspace.HasLocalFiles() {
+		// This machine may have another file at that path. The agent reads
+		// the right one.
+		return heightCmd
+	}
+
 	fileCmd := func() tea.Msg {
 		if !m.currentModelSupportsImages() && common.IsImagePath(path) {
 			return util.NewWarnMsg("The current model does not support image attachments")
@@ -6852,46 +6749,38 @@ func (m *UI) insertMCPResourceCompletion(item completions.ResourceCompletionValu
 		)
 		if err != nil {
 			slog.Warn("Failed to read MCP resource", "uri", item.URI, "error", err)
-			return nil
+			return util.NewErrorMsg(fmt.Errorf("could not attach %s: %w", displayText, err))
 		}
-		if len(contents) == 0 {
-			return nil
-		}
-
-		content := contents[0]
-		var data []byte
-		if content.Text != "" {
-			data = []byte(content.Text)
-		} else if len(content.Blob) > 0 {
-			data = content.Blob
-		}
-		if len(data) == 0 {
-			return nil
-		}
-
-		mimeType := item.MIMEType
-		if mimeType == "" && content.MIMEType != "" {
-			mimeType = content.MIMEType
-		}
-		if mimeType == "" {
-			mimeType = "text/plain"
-		}
-
-		if !m.currentModelSupportsImages() && strings.HasPrefix(mimeType, "image/") {
-			return util.NewWarnMsg("The current model does not support image attachments")
-		}
-		if !m.currentModelSupportsAudio() && strings.HasPrefix(mimeType, "audio/") {
-			return util.NewWarnMsg("The current model does not support audio attachments")
-		}
-
-		return message.Attachment{
-			FilePath: item.URI,
-			FileName: displayText,
-			MimeType: mimeType,
-			Content:  data,
-		}
+		return m.attachResource(item, displayText, contents)
 	}
 	return tea.Batch(heightCmd, resourceCmd)
+}
+
+// attachResource returns the message that attaches every part of an MCP
+// resource the model can read, and says so when there is something it can't.
+func (m *UI) attachResource(item completions.ResourceCompletionValue, name string, contents []workspace.MCPResourceContents) tea.Msg {
+	var msgs tea.BatchMsg
+	add := func(msg tea.Msg) { msgs = append(msgs, func() tea.Msg { return msg }) }
+	for _, content := range contents {
+		data := content.Blob
+		if content.Text != "" {
+			data = []byte(content.Text)
+		}
+		mimeType := cmp.Or(content.MIMEType, item.MIMEType, "text/plain")
+		switch {
+		case len(data) == 0:
+		case strings.HasPrefix(mimeType, "image/") && !m.currentModelSupportsImages():
+			add(util.NewWarnMsg("The current model does not support image attachments"))
+		case strings.HasPrefix(mimeType, "audio/") && !m.currentModelSupportsAudio():
+			add(util.NewWarnMsg("The current model does not support audio attachments"))
+		default:
+			add(message.Attachment{FilePath: cmp.Or(content.URI, item.URI), FileName: name, MimeType: mimeType, Content: data})
+		}
+	}
+	if len(msgs) == 0 {
+		return util.NewWarnMsg(name + " is empty, so nothing was attached")
+	}
+	return msgs
 }
 
 // completionsPosition returns the X and Y position for the completions popup.
@@ -6980,10 +6869,7 @@ func isWhitespace(b byte) bool {
 // would be an HTTP round-trip per keystroke in client/server mode); the
 // value is refreshed off-thread, see workspace_cache.go.
 func (m *UI) isAgentBusy() bool {
-	if m.bangCancel != nil {
-		return true
-	}
-	return m.agentBusyCache.val
+	return m.bang.busy() || m.agentBusyCache.val
 }
 
 // nextMessageNote tells the user a model change made mid-run skips the
@@ -7289,7 +7175,7 @@ func (m *UI) sendMessageInternal(content string, hidden bool, attachments ...mes
 		pendingID = m.promptQueue.Add(content)
 		m.updateLayoutAndSize()
 	}
-	cmds = append(cmds, func() tea.Msg {
+	cmds = append(cmds, m.afterStop(func() tea.Msg {
 		// AgentRun is fire-and-forget: it returns once the prompt has
 		// been accepted (HTTP 202) or synchronously with a validation
 		// or transport error. Run failures and cancellation surface
@@ -7303,7 +7189,7 @@ func (m *UI) sendMessageInternal(content string, hidden bool, attachments ...mes
 			err = nil
 		}
 		return agentRunSubmittedMsg{sessionID: sessionID, pendingID: pendingID, err: err}
-	})
+	}))
 	return tea.Batch(cmds...)
 }
 
@@ -7372,98 +7258,6 @@ func channelErrorCmd(channel string, err error) tea.Cmd {
 	return util.ReportError(fmt.Errorf("%s: %w", channel, err))
 }
 
-// runShellCommand executes a shell command server-side without triggering
-// the LLM. The result is displayed as a tool-style item in the chat.
-func (m *UI) runShellCommand(command string) tea.Cmd {
-	return m.runShellCommandInternal(command, false)
-}
-
-// runShellCommandInternal is the shared implementation for bang-mode shell
-// execution. isFirstMessage indicates the command is the first user message
-// in a newly created session, which triggers title generation.
-func (m *UI) runShellCommandInternal(command string, isFirstMessage bool) tea.Cmd {
-	var cmds []tea.Cmd
-	if !m.hasSession() {
-		newSession, err := m.com.Workspace.CreateSession(context.Background(), "New Session")
-		if err != nil {
-			return util.ReportError(err)
-		}
-		if m.forceCompactMode {
-			m.isCompact = true
-		}
-		if newSession.ID != "" {
-			m.session = &newSession
-			cmds = append(cmds, m.loadSession(newSession.ID))
-		}
-		m.setState(uiChat, m.focus)
-		// Defer shell execution until loadSessionMsg fires so the chat
-		// list is stable before we add items or start streaming.
-		m.pendingBangCommand = command
-		return tea.Batch(cmds...)
-	}
-
-	sessionID := m.session.ID
-	contentWidth := min(m.layout.main.Dx()-2, 120)
-
-	m.countLiveBangRun(sessionID, command)
-
-	// Append a pending shell item immediately so the user sees feedback.
-	pendingItem := chat.NewPendingShellItem(m.com.Styles, command)
-	// Bang mode runs without the agent, so re-enable the animation clock
-	// that a non-busy session reload may have frozen.
-	m.animClock.frozen = false
-	m.chat.AppendMessages(pendingItem)
-	m.chat.ScrollToBottom()
-
-	// Stream output via channel. The progress callback writes chunks
-	// to streamCh; a reader cmd converts them to shellStreamMsg values.
-	streamCh := make(chan string, 64)
-	pendingID := pendingItem.ID()
-
-	onProgress := func(chunk string) {
-		select {
-		case streamCh <- chunk:
-		default:
-			// Drop if UI can't keep up.
-		}
-	}
-
-	// Reader cmd: drains streamCh into shellStreamMsg until closed.
-	cmds = append(cmds, func() tea.Msg {
-		chunk, ok := <-streamCh
-		if !ok {
-			return nil
-		}
-		return shellStreamMsg{PendingID: pendingID, Chunk: chunk, streamCh: streamCh}
-	})
-
-	ctx, cancel := context.WithCancel(context.Background())
-	m.bangCancel = cancel
-	m.turnOutcome = ""
-
-	cmds = append(cmds, func() tea.Msg {
-		resp, err := m.com.Workspace.AgentRunShellCommand(ctx, sessionID, command, contentWidth, onProgress, isFirstMessage)
-		close(streamCh)
-		if err != nil && !errors.Is(err, context.Canceled) {
-			return util.InfoMsg{
-				Type: util.InfoTypeError,
-				Msg:  fmt.Sprintf("shell: %v", err),
-			}
-		}
-		exitCode := resp.ExitCode
-		if errors.Is(err, context.Canceled) {
-			exitCode = 130 // conventional SIGINT exit code
-		}
-		return shellResultMsg{
-			PendingID: pendingID,
-			Command:   command,
-			Output:    resp.Output,
-			ExitCode:  exitCode,
-		}
-	})
-	return tea.Batch(cmds...)
-}
-
 const cancelTimerDuration = 2 * time.Second
 
 // cancelTimerCmd creates a command that expires the cancel timer.
@@ -7487,17 +7281,12 @@ func (m *UI) cancelAgent() tea.Cmd {
 		return nil
 	}
 
+	ws := m.com.Workspace
 	if m.isCanceling {
 		// Second escape press — actually cancel.
 		m.isCanceling = false
 
-		// Cancel a running bang command if one is in progress.
-		if m.bangCancel != nil {
-			m.bangCancel()
-			m.bangCancel = nil
-		}
-
-		m.com.Workspace.AgentCancel(m.session.ID)
+		m.bang.cancelAll()
 		// Stop the spinning todo indicator and drop the memoized busy
 		// state the cancel just changed; the pill re-renders now from
 		// last-known state and again when the off-thread refresh (and
@@ -7505,19 +7294,45 @@ func (m *UI) cancelAgent() tea.Cmd {
 		m.todoIsSpinning = false
 		m.invalidateBusyCaches()
 		m.renderPills()
-		return m.dispatchBusyRefresh()
+		return tea.Sequence(m.stopAgent(ws.AgentCancel), m.dispatchBusyRefresh())
 	}
 
 	// Queued prompts pending: esc clears the queue, decided from the cached
 	// queue rather than a synchronous workspace probe.
 	if m.promptQueue.ServerQueued() {
-		m.clearPromptQueue()
-		return nil
+		return m.clearPromptQueue()
 	}
 
 	// First escape press - set canceling state and start timer.
 	m.isCanceling = true
 	return cancelTimerCmd()
+}
+
+// stopAgent calls stop for the current session off the update loop. Prompts
+// sent later wait for it, so it can never cancel one of them.
+func (m *UI) stopAgent(stop func(sessionID string)) tea.Cmd {
+	sessionID, before, done := m.session.ID, m.agentStopped, make(chan struct{})
+	m.agentStopped = done
+	return func() tea.Msg {
+		defer close(done)
+		if before != nil {
+			<-before
+		}
+		stop(sessionID)
+		return nil
+	}
+}
+
+// afterStop runs cmd once every cancel sent so far has reached the agent, so
+// a late one cannot stop what cmd starts.
+func (m *UI) afterStop(cmd tea.Cmd) tea.Cmd {
+	stopped := m.agentStopped
+	return func() tea.Msg {
+		if stopped != nil {
+			<-stopped
+		}
+		return cmd()
+	}
 }
 
 // openDialog opens a dialog by its ID.
@@ -8037,13 +7852,11 @@ func (m *UI) terminalPanelSize() (cols, rows int) {
 }
 
 // attachTerminalPanel opens the terminal panel around an already-running
-// session and starts watching it. agentStarted marks sessions the agent
-// opened (their output returns through the terminal tools); agentDriven
-// marks sessions the agent owns: their panel is a read-only view, so the
-// terminal never takes the keyboard and stays out of the focus ring.
-// chatSessionID is the chat session the terminal belongs to, which decides
-// when the panel is hidden and restored.
-func (m *UI) attachTerminalPanel(session *shell.InteractiveSession, command string, agentStarted, agentDriven bool, chatSessionID string) tea.Cmd {
+// session and starts watching it. agentDriven marks sessions the agent owns:
+// their panel is a read-only view, so the terminal never takes the keyboard
+// and stays out of the focus ring. chatSessionID is the chat session the
+// terminal belongs to, which decides when the panel is hidden and restored.
+func (m *UI) attachTerminalPanel(session *shell.InteractiveSession, command string, agentDriven bool, chatSessionID string) tea.Cmd {
 	if session == nil {
 		return nil
 	}
@@ -8054,7 +7867,6 @@ func (m *UI) attachTerminalPanel(session *shell.InteractiveSession, command stri
 
 	m.activeTerminal = &activeTerminalSession{
 		session:       session,
-		agentStarted:  agentStarted,
 		agentDriven:   agentDriven,
 		userCommand:   command,
 		chatSessionID: chatSessionID,
@@ -8124,7 +7936,7 @@ func (m *UI) restoreDetachedTerminal(chatSessionID string) tea.Cmd {
 		return nil
 	}
 
-	cmd := m.attachTerminalPanel(t.session, t.userCommand, t.agentStarted, t.agentDriven, t.chatSessionID)
+	cmd := m.attachTerminalPanel(t.session, t.userCommand, t.agentDriven, t.chatSessionID)
 	if t.fullscreen {
 		m.setTerminalFullscreen(true)
 	}
@@ -8194,7 +8006,7 @@ func (m *UI) showTerminal(session *shell.InteractiveSession) tea.Cmd {
 	}
 
 	detach := m.detachTerminal()
-	return tea.Batch(detach, m.attachTerminalPanel(session, session.Command(), session.Owner() != "", session.AgentDriven(), session.Owner()))
+	return tea.Batch(detach, m.attachTerminalPanel(session, session.Command(), session.AgentDriven(), session.Owner()))
 }
 
 // killTerminal ends a terminal picked in the terminals dialog. A shown one
@@ -8227,7 +8039,6 @@ func (m *UI) updateTerminalControl(req terminal.Request) (tea.Cmd, bool) {
 		cmd = m.applyTerminalControl(req.AgentDriven)
 	case m.detachedTerminal != nil && m.detachedTerminal.session == req.Session:
 		m.detachedTerminal.agentDriven = req.AgentDriven
-		m.detachedTerminal.agentStarted = m.detachedTerminal.agentStarted || req.AgentDriven
 	default:
 		return nil, false
 	}
@@ -8256,9 +8067,6 @@ func (m *UI) applyTerminalControl(agentDriven bool) tea.Cmd {
 		return nil
 	}
 	t.agentDriven = agentDriven
-	// The agent reads what happens next through the terminal tools; a
-	// transcript persisted on exit would land in the middle of its turn.
-	t.agentStarted = t.agentStarted || agentDriven
 	t.view.SetAgentDriven(agentDriven)
 
 	var cmd tea.Cmd
@@ -8341,9 +8149,7 @@ func (m *UI) closeTerminalPanel(result dialog.TerminalResult) tea.Cmd {
 	m.activeTerminal = nil
 
 	var cmds []tea.Cmd
-	// A private terminal never reaches the chat the agent reads.
-	if !active.agentStarted && !active.session.Private() {
-		command := cmp.Or(active.userCommand, "interactive shell")
+	if command, ok := active.session.PersistAs(); ok {
 		cmds = append(cmds, m.persistTerminalResult(command, result))
 	}
 	// The terminal held the keyboard; hand it back to the editor.
@@ -8354,35 +8160,6 @@ func (m *UI) closeTerminalPanel(result dialog.TerminalResult) tea.Cmd {
 		cmds = append(cmds, m.prompt.Focus())
 	}
 	return tea.Batch(cmds...)
-}
-
-// persistTerminalResult stores a user-run interactive session the same way
-// bang-mode shell commands are stored: as a shell command message the
-// agent sees, plus a transcript item.
-func (m *UI) persistTerminalResult(command string, result dialog.TerminalResult) tea.Cmd {
-	var sessionID string
-	if m.hasSession() {
-		sessionID = m.session.ID
-		m.countLiveBangRun(sessionID, command)
-	}
-	return func() tea.Msg {
-		if sessionID != "" {
-			if err := m.com.Workspace.PersistShellCommand(
-				context.Background(),
-				sessionID,
-				command,
-				result.Output,
-				result.ExitCode,
-			); err != nil {
-				return util.InfoMsg{Type: util.InfoTypeError, Msg: fmt.Sprintf("shell: %v", err)}
-			}
-		}
-		return shellResultMsg{
-			Command:  command,
-			Output:   result.Output,
-			ExitCode: result.ExitCode,
-		}
-	}
 }
 
 // editorContentWidth returns the content width available to the
@@ -8540,102 +8317,6 @@ func (m *UI) openPlanHandoff() {
 	m.activeInline.SetFocused(true)
 	if m.status != nil {
 		m.updateLayoutAndSize()
-	}
-}
-
-// openCheckpointHandoff replaces the textarea with the inline prompt asking
-// what to do with a previewed checkpoint. Dismissing it keeps the staged
-// checkpoint, so the palette still offers keep and discard afterwards.
-func (m *UI) openCheckpointHandoff() {
-	if m.pendingPreview == nil || m.session == nil {
-		return
-	}
-	// Captured at open time: acceptance has to use the counters computed when
-	// this preview was written, so a later change to the staged preview cannot
-	// make the adopted checkpoint disagree with the plan that produced it.
-	preview := *m.pendingPreview
-	inline := dialog.NewCheckpointHandoffInline(m.com)
-	inline.OnKeep = func() tea.Cmd { return m.acceptCheckpoint(preview) }
-	inline.OnDiscard = func() tea.Cmd { return m.discardCheckpoint(preview.CheckpointID) }
-	inline.OnRedo = func(comments string) tea.Cmd { return m.redoCheckpoint(preview.CheckpointID, comments) }
-	m.activeInline = inline
-	m.prompt.Blur()
-	m.focus = uiFocusEditor
-	m.activeInline.SetFocused(true)
-	if m.status != nil {
-		m.updateLayoutAndSize()
-	}
-}
-
-// acceptCheckpoint adopts the staged checkpoint named by preview.
-func (m *UI) acceptCheckpoint(preview compaction.Preview) tea.Cmd {
-	if m.session == nil {
-		return nil
-	}
-	sessionID := m.session.ID
-	return func() tea.Msg {
-		if err := m.com.Workspace.AgentConfirmSummarize(context.Background(), sessionID, preview); err != nil {
-			return util.ReportError(err)()
-		}
-		return discardPreviewMsg{}
-	}
-}
-
-// abandonPendingPreview drops any staged checkpoint preview that the user left
-// unanswered when leaving the session.
-func (m *UI) abandonPendingPreview() tea.Cmd {
-	if m.pendingPreview == nil {
-		return nil
-	}
-	checkpointID := m.pendingPreview.CheckpointID
-	m.pendingPreview = nil
-	if _, ok := m.activeInline.(*dialog.CheckpointHandoffInline); ok {
-		m.activeInline = nil
-		m.prompt.Focus()
-	}
-	if m.session == nil || checkpointID == "" {
-		return nil
-	}
-	sessionID := m.session.ID
-	return func() tea.Msg {
-		_ = m.com.Workspace.AgentDiscardSummarize(context.Background(), sessionID, checkpointID)
-		return nil
-	}
-}
-
-// discardCheckpoint throws the staged checkpoint away and changes nothing.
-func (m *UI) discardCheckpoint(checkpointID string) tea.Cmd {
-	if m.session == nil {
-		return nil
-	}
-	sessionID := m.session.ID
-	return func() tea.Msg {
-		if err := m.com.Workspace.AgentDiscardSummarize(context.Background(), sessionID, checkpointID); err != nil {
-			return util.ReportError(err)()
-		}
-		return discardPreviewMsg{}
-	}
-}
-
-// redoCheckpoint discards the staged checkpoint and writes another with the
-// user's notes as the emphasis. The old one has to go first: previews are rows
-// in the transcript, so answering twice without discarding would leave the
-// session holding checkpoints nobody asked for, each rendering as a summary.
-func (m *UI) redoCheckpoint(checkpointID, comments string) tea.Cmd {
-	if m.session == nil {
-		return nil
-	}
-	sessionID := m.session.ID
-	m.pendingPreview = nil
-	return func() tea.Msg {
-		if err := m.com.Workspace.AgentDiscardSummarize(context.Background(), sessionID, checkpointID); err != nil {
-			return util.ReportError(err)()
-		}
-		fresh, err := m.com.Workspace.AgentSummarizePreview(context.Background(), sessionID, comments)
-		if err != nil {
-			return util.ReportError(err)()
-		}
-		return previewCheckpointMsg{preview: fresh}
 	}
 }
 
@@ -8864,7 +8545,7 @@ func (m *UI) handlePasteMsg(msg tea.PasteMsg) tea.Cmd {
 		return func() tea.Msg {
 			content := []byte(msg.Content)
 			if int64(len(content)) > common.MaxAttachmentSize {
-				return util.ReportWarn("Paste is too big (>5mb)")
+				return util.NewWarnMsg("Paste is too big (>5mb)")
 			}
 			name := fmt.Sprintf("paste_%d.txt", m.pasteIdx())
 			mimeBufferSize := min(512, len(content))
@@ -8937,18 +8618,18 @@ func (m *UI) handleFilePathPaste(path string) tea.Cmd {
 	return func() tea.Msg {
 		fileInfo, err := os.Stat(path)
 		if err != nil {
-			return util.ReportError(err)
+			return util.NewErrorMsg(err)
 		}
 		if fileInfo.IsDir() {
-			return util.ReportWarn("Cannot attach a directory")
+			return util.NewWarnMsg("Cannot attach a directory")
 		}
 		if fileInfo.Size() > common.MaxAttachmentSize {
-			return util.ReportWarn("File is too big (>5mb)")
+			return util.NewWarnMsg("File is too big (>5mb)")
 		}
 
 		content, err := os.ReadFile(path)
 		if err != nil {
-			return util.ReportError(err)
+			return util.NewErrorMsg(err)
 		}
 
 		mimeBufferSize := min(512, len(content))
@@ -9259,11 +8940,3 @@ func (m *UI) markDispatchReported(label string) {
 		}
 	}
 }
-
-// previewCheckpointMsg carries a staged checkpoint back from the workspace so
-// the model can hold it for the accept/discard commands.
-type previewCheckpointMsg struct{ preview compaction.Preview }
-
-// discardPreviewMsg clears the staged checkpoint once it has been accepted or
-// thrown away, so the palette stops offering a decision that is already made.
-type discardPreviewMsg struct{}

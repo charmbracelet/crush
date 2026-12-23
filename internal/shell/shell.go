@@ -90,7 +90,7 @@ type Options struct {
 	// switches off hooks, which approved commands such as `git commit`
 	// should keep.
 	HardenGit bool
-	// Run, when set, runs a background job's command in place of the
+	// Run, when set, runs a background shell's command in place of the
 	// shell, as one run somewhere else does, writing its output as it
 	// comes.
 	Run func(ctx context.Context, stdout, stderr io.Writer) error

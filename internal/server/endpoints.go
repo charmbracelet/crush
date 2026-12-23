@@ -40,8 +40,8 @@ func (c *controllerV1) endpoints() []apigen.Endpoint {
 			Tags("agent").
 			PathParam("id", "Workspace ID").
 			PathParam("sid", "Session ID").
-			Description("Restores the messages the session's latest checkpoint replaced and discards the checkpoint. A session with nothing to undo reports an error.").
-			Fails(400, 404, 500).
+			Description("Restores the messages the session's latest checkpoint replaced and discards the checkpoint. Fails with 400 when the session has nothing to undo, and 409 while it is busy.").
+			Fails(400, 404, 409, 500).
 			Handle(c.handleDeleteWorkspaceAgentSessionSummarize),
 		apigen.Delete("/v1/clients/{client_id}").
 			Summary("Retire a client").
@@ -50,6 +50,16 @@ func (c *controllerV1) endpoints() []apigen.Endpoint {
 			PathParam("client_id", "Client ID (UUID)").
 			Fails(400).
 			Handle(c.handleDeleteClient),
+
+		apigen.Get("/v1/projects").
+			Summary("List projects").
+			Description("Returns the folders Crush was used in on the server's machine, the " +
+				"latest first, whether or not a workspace is open there. A folder may be gone " +
+				"by now. To open one, create a workspace with its path.").
+			Tags("project").
+			Responds([]proto.Project{}).
+			Fails(500).
+			Handle(c.handleGetProjects),
 
 		apigen.Get("/v1/workspaces").
 			Summary("List workspaces").
@@ -75,9 +85,12 @@ func (c *controllerV1) endpoints() []apigen.Endpoint {
 
 		apigen.Delete("/v1/workspaces/{id}").
 			Summary("Delete workspace").
+			Description("Releases the client's claim on the workspace. Succeeds when "+
+				"the workspace is already gone or the client holds no claim.").
 			Tags("workspaces").
 			PathParam("id", "Workspace ID").
-			Fails(404).
+			RequiredQueryParam("client_id", "Client ID (UUID)").
+			Fails(400).
 			Handle(c.handleDeleteWorkspaces),
 
 		apigen.Post("/v1/workspaces/{id}/current-session").
@@ -88,7 +101,7 @@ func (c *controllerV1) endpoints() []apigen.Endpoint {
 			PathParam("id", "Workspace ID").
 			RequiredQueryParam("client_id", "Client ID (UUID)").
 			Accepts(proto.CurrentSession{}).
-			Fails(400, 404).
+			Fails(400, 404, 409).
 			Handle(c.handlePostWorkspaceCurrentSession),
 
 		apigen.Get("/v1/workspaces/{id}/theme").
@@ -216,15 +229,19 @@ func (c *controllerV1) endpoints() []apigen.Endpoint {
 			Summary("Stream workspace events (SSE)").
 			Description("Streams workspace events as Server-Sent Events. The client must "+
 				"identify itself with the client_id query parameter; the stream attaches "+
-				"the client to the workspace until it disconnects. Permission and "+
+				"the client to the workspace until it disconnects. The stream sends a "+
+				"`: ping` comment line every 15 seconds, so a client can tell a quiet "+
+				"stream from a dead connection. Permission and "+
 				"question prompts are scoped to the session the client currently "+
 				"views (see POST current-session): they are only delivered to clients "+
 				"viewing the session that raised them, and clients viewing no session "+
-				"receive none. Terminal calls go to one client that hosts terminals "+
+				"receive none. A client that never said which session it views receives "+
+				"all of them. Prompts that still wait for an answer are sent again when a "+
+				"client connects, to the same clients, so skip a repeated id. "+
+				"Terminal calls go to one client that hosts terminals "+
 				"(terminal_host=1), and all other events are workspace-wide. A client that "+
 				"falls so far behind that events are dropped for it has its stream "+
-				"closed; it should reconnect, re-report its current session, which "+
-				"re-delivers pending prompts, and re-read the state it shows. "+
+				"closed; it should reconnect and re-read the state it shows. "+
 				"Every workspace event carries an SSE id of the form <epoch>-<seq>: seq "+
 				"increases by one per workspace event (a client may see gaps, for "+
 				"prompts scoped to other sessions), and epoch changes whenever the "+
@@ -236,12 +253,14 @@ func (c *controllerV1) endpoints() []apigen.Endpoint {
 				"an unknown id, or one that has fallen out of the buffer), the first "+
 				"event is instead a resync event ({\"type\":\"resync\",\"payload\":"+
 				"{\"reason\",\"last_event_id\"}}), carrying the id of the latest event; "+
-				"the client must re-read the state it shows. The host theme and client "+
-				"session snapshots sent on attach carry no id.").
+				"the client must re-read the state it shows. The host theme, client "+
+				"sessions and waiting prompts sent on attach carry no id.").
 			Tags("workspaces").
 			PathParam("id", "Workspace ID").
 			RequiredQueryParam("client_id", "Client ID (UUID)").
+			QueryParam("session_id", "The session the client views, as if sent to POST current-session on connecting; empty for none").
 			QueryParam("terminal_host", "1 when the client runs a TUI that can open the agent's interactive terminals and answer its password prompts").
+			QueryParam("terminal_view", "1 when the client shows terminals but cannot run them: the server then runs the agent's terminals itself (see GET terminals)").
 			QueryParam("last_event_id", "Resume after this event id; an alternative to the Last-Event-ID header").
 			SSE().
 			Fails(400, 404, 500).
@@ -285,6 +304,9 @@ func (c *controllerV1) endpoints() []apigen.Endpoint {
 
 		apigen.Delete("/v1/workspaces/{id}/sessions/{sid}").
 			Summary("Delete session").
+			Description("Stops what the agent is doing in the session, its background subagents "+
+				"included, ends the terminals the server runs for it (see GET terminals), and then "+
+				"deletes it with its messages and subagent sessions.").
 			Tags("sessions").
 			PathParam("id", "Workspace ID").
 			PathParam("sid", "Session ID").
@@ -348,7 +370,7 @@ func (c *controllerV1) endpoints() []apigen.Endpoint {
 			PathParam("id", "Workspace ID").
 			QueryParam("session_id", "Session ID").
 			RequiredQueryParam("path", "File path").
-			Fails(404, 500).
+			Fails(400, 404, 500).
 			Handle(c.handleGetWorkspaceFileTrackerLastRead),
 
 		apigen.Get("/v1/workspaces/{id}/lsps").
@@ -476,6 +498,84 @@ func (c *controllerV1) endpoints() []apigen.Endpoint {
 			Fails(400, 404, 500).
 			Handle(c.handlePostWorkspaceSSHCancel),
 
+		apigen.Get("/v1/workspaces/{id}/terminals").
+			Summary("List hosted terminals").
+			Description("Lists the terminals the server runs: those the user opened (see POST terminals), "+
+				"and those of the agent, on behalf of the clients "+
+				"that show terminals but cannot run them (terminal_view=1 on the event stream). "+
+				"The server runs a session's terminals when no TUI that views the session, or ran its last "+
+				"terminal, hosts them (terminal_host=1) and no client runs its commands (see PUT "+
+				"sessions/{sid}/host). It runs one at a time, for all its workspaces. "+
+				"Terminal events announce each one as it opens, changes hands or exits, and is forgotten: "+
+				"5 minutes after its program ended, or at once when its session is deleted.").
+			Tags("terminal").
+			PathParam("id", "Workspace ID").
+			Responds([]proto.Terminal{}).
+			Fails(404, 500).
+			Handle(c.handleGetWorkspaceTerminals),
+
+		apigen.Post("/v1/workspaces/{id}/terminals").
+			Summary("Open terminal").
+			Description("Opens a terminal of the user in a session, as !! does in the TUI: with command, or "+
+				"their shell without one. The user has the keyboard. The session's agent can read the terminal "+
+				"and ask for the keyboard, and what it showed is stored in the session once it ends, unless the "+
+				"agent had the keyboard. A private one is hidden from the agent and stores nothing. "+
+				"The size is 80 columns by 24 rows by default, within the limits of a resize. "+
+				"Answers 409 while the server runs another terminal, in any workspace.").
+			Tags("terminal").
+			PathParam("id", "Workspace ID").
+			Accepts(proto.TerminalOpen{}).
+			Responds(proto.Terminal{}).
+			Fails(400, 404, 409, 500).
+			Handle(c.handlePostWorkspaceTerminals),
+
+		apigen.Get("/v1/workspaces/{id}/terminals/{tid}/screen").
+			Summary("Get hosted terminal screen").
+			Description("Returns what a hosted terminal shows, as runs of styled text per row, emulated on the server. "+
+				"With after and wait, the request first waits up to wait seconds (at most 30) for a version after after, "+
+				"so a client can follow the screen with one request at a time.").
+			Tags("terminal").
+			PathParam("id", "Workspace ID").
+			PathParam("tid", "Terminal ID").
+			QueryParam("after", "Wait for a version after this one").
+			QueryParam("wait", "Seconds to wait for it, at most 30").
+			Responds(proto.TerminalScreen{}).
+			Fails(400, 404, 500).
+			Handle(c.handleGetWorkspaceTerminalScreen),
+
+		apigen.Post("/v1/workspaces/{id}/terminals/{tid}/input").
+			Summary("Type into hosted terminal").
+			Description("Sends text and named keys to a hosted terminal whose keyboard the user holds. "+
+				"A terminal the agent drives answers 409; take its keyboard first. "+
+				"So does one whose program has ended.").
+			Tags("terminal").
+			PathParam("id", "Workspace ID").
+			PathParam("tid", "Terminal ID").
+			Accepts(proto.TerminalInput{}).
+			Fails(400, 404, 409, 500).
+			Handle(c.handlePostWorkspaceTerminalInput),
+
+		apigen.Post("/v1/workspaces/{id}/terminals/{tid}/resize").
+			Summary("Resize hosted terminal").
+			Description("Sets the size every client sees a hosted terminal at, from 20 to 500 columns by 5 to 200 rows.").
+			Tags("terminal").
+			PathParam("id", "Workspace ID").
+			PathParam("tid", "Terminal ID").
+			Accepts(proto.TerminalResize{}).
+			Fails(400, 404, 500).
+			Handle(c.handlePostWorkspaceTerminalResize),
+
+		apigen.Post("/v1/workspaces/{id}/terminals/{tid}/control").
+			Summary("Control hosted terminal").
+			Description("Hands the keyboard back to the agent (agent), takes it from the agent (user), "+
+				"or ends the program (kill), as the TUI's terminal panel does.").
+			Tags("terminal").
+			PathParam("id", "Workspace ID").
+			PathParam("tid", "Terminal ID").
+			Accepts(proto.TerminalControl{}).
+			Fails(400, 404, 500).
+			Handle(c.handlePostWorkspaceTerminalControl),
+
 		apigen.Post("/v1/workspaces/{id}/terminal/result").
 			Summary("Answer terminal call").
 			Description("Resolves a terminal call the agent forwarded to the calling client.").
@@ -542,6 +642,16 @@ func (c *controllerV1) endpoints() []apigen.Endpoint {
 			Fails(400, 404, 500).
 			Handle(c.handlePostWorkspaceSessionModel),
 
+		apigen.Post("/v1/workspaces/{id}/agent/sessions/{sid}/small-model").
+			Summary("Set session small model").
+			Description("Pins the model a session uses for titles and web pages, without changing the default for other sessions.").
+			Tags("agent").
+			PathParam("id", "Workspace ID").
+			PathParam("sid", "Session ID").
+			Accepts(proto.AgentSetSessionModelRequest{}).
+			Fails(400, 404, 500).
+			Handle(c.handlePostWorkspaceSessionSmallModel),
+
 		apigen.Get("/v1/workspaces/{id}/agent/sessions/{sid}").
 			Summary("Get agent session").
 			Tags("agent").
@@ -556,7 +666,8 @@ func (c *controllerV1) endpoints() []apigen.Endpoint {
 			Tags("agent").
 			PathParam("id", "Workspace ID").
 			PathParam("sid", "Session ID").
-			Fails(404, 500).
+			QueryParam("client_id", "Client ID (UUID); cancels only what this client started").
+			Fails(400, 404, 500).
 			Handle(c.handlePostWorkspaceAgentSessionCancel),
 
 		apigen.Get("/v1/workspaces/{id}/agent/sessions/{sid}/prompts/queued").
@@ -626,7 +737,7 @@ func (c *controllerV1) endpoints() []apigen.Endpoint {
 			PathParam("sid", "Session ID").
 			Description("The request body is optional, and so is its emphasis. A body left empty, or an instructions field left empty, keeps the default summarization.").
 			Accepts(proto.SessionSummarizeRequest{}).
-			Fails(400, 404, 500).
+			Fails(400, 404, 409, 500).
 			Handle(c.handlePostWorkspaceAgentSessionSummarize),
 
 		apigen.Post("/v1/workspaces/{id}/agent/sessions/{sid}/summarize/preview").
@@ -637,7 +748,7 @@ func (c *controllerV1) endpoints() []apigen.Endpoint {
 			Description("Writes a checkpoint without adopting it. The session keeps its full history until the preview is accepted. The request body and its instructions are optional.").
 			Accepts(proto.SessionSummarizeRequest{}).
 			Responds(proto.SummarizePreview{}).
-			Fails(400, 404, 500).
+			Fails(400, 404, 409, 500).
 			Handle(c.handlePostWorkspaceAgentSessionSummarizePreview),
 
 		apigen.Post("/v1/workspaces/{id}/agent/sessions/{sid}/summarize/preview/accept").
@@ -662,7 +773,9 @@ func (c *controllerV1) endpoints() []apigen.Endpoint {
 
 		apigen.Post("/v1/workspaces/{id}/agent/sessions/{sid}/shell").
 			Summary("Run shell command").
-			Description("Runs a shell command in the workspace on behalf of the session.").
+			Description("Runs a shell command in the workspace on behalf of the session, and answers "+
+				"once it is done. Until then, the session's viewers get its output so far in "+
+				"shell_progress events, which echo the request's run_id.").
 			Tags("agent").
 			PathParam("id", "Workspace ID").
 			PathParam("sid", "Session ID").
@@ -787,6 +900,20 @@ func (c *controllerV1) endpoints() []apigen.Endpoint {
 			Fails(404, 500).
 			Handle(c.handleGetWorkspaceGitBranch),
 
+		apigen.Get("/v1/workspaces/{id}/files").
+			Summary("List or search files").
+			Description("Returns the project's files and folders, as the TUI suggests them "+
+				"after an @. Paths are relative to the project and use forward slashes, and "+
+				"a folder's path ends in one. Ignored files are left out. With a query, the "+
+				"paths that match it come back, best first; without one, all of them in order.").
+			Tags("project").
+			PathParam("id", "Workspace ID").
+			QueryParam("query", "Text to search the paths for; the match is fuzzy and ignores case").
+			QueryParam("limit", "Most paths to return; defaults to 100, at most 10000").
+			Responds([]string{}).
+			Fails(400, 404, 500).
+			Handle(c.handleGetWorkspaceFiles),
+
 		apigen.Get("/v1/workspaces/{id}/skills").
 			Summary("List visible skills").
 			Tags("skills").
@@ -804,6 +931,19 @@ func (c *controllerV1) endpoints() []apigen.Endpoint {
 			Fails(400, 404, 500).
 			Handle(c.handlePostWorkspaceSkillRead),
 
+		apigen.Get("/v1/workspaces/{id}/commands").
+			Summary("List custom commands").
+			Description("Returns the custom commands kept as Markdown files in the user's and "+
+				"the project's commands folders, each with an id such as user:review or "+
+				"project:git:fix, its content, and its arguments (id, title, required). To run "+
+				"one, put the value of each argument in place of $ID in the content, and send "+
+				"the result as a prompt.").
+			Tags("commands").
+			PathParam("id", "Workspace ID").
+			Responds([]proto.CustomCommand{}).
+			Fails(404, 500).
+			Handle(c.handleGetWorkspaceCommands),
+
 		apigen.Post("/v1/workspaces/{id}/mcp/refresh-tools").
 			Summary("Refresh MCP tools").
 			Tags("mcp").
@@ -817,8 +957,22 @@ func (c *controllerV1) endpoints() []apigen.Endpoint {
 			Tags("mcp").
 			PathParam("id", "Workspace ID").
 			Accepts(proto.MCPReadResourceRequest{}).
-			Fails(400, 404, 500).
+			Fails(400, 404, 409, 500).
 			Handle(c.handlePostWorkspaceMCPReadResource),
+
+		apigen.Get("/v1/workspaces/{id}/mcp/resources").
+			Summary("List MCP resources").
+			Description("Returns the resources the connected MCP servers offer, keyed by server "+
+				"name; a server without any is left out. Each has a uri and a name, and a title, "+
+				"description and mime_type when the server gives one. With session_id, the "+
+				"resources of MCP servers a client added only for other sessions are left "+
+				"out. Read one with mcp/read-resource.").
+			Tags("mcp").
+			PathParam("id", "Workspace ID").
+			QueryParam("session_id", "Session the resources are for").
+			Responds(map[string][]proto.MCPResource{}).
+			Fails(404, 500).
+			Handle(c.handleGetWorkspaceMCPResources),
 
 		apigen.Get("/v1/workspaces/{id}/mcp/prompts").
 			Summary("Get MCP prompts").
@@ -905,7 +1059,7 @@ func (c *controllerV1) endpoints() []apigen.Endpoint {
 			PathParam("id", "Workspace ID").
 			Accepts(proto.MCPGetPromptRequest{}).
 			Responds(proto.MCPGetPromptResponse{}).
-			Fails(400, 404, 500).
+			Fails(400, 404, 409, 500).
 			Handle(c.handlePostWorkspaceMCPGetPrompt),
 
 		apigen.Get("/v1/workspaces/{id}/mcp/states").
@@ -945,8 +1099,20 @@ func (c *controllerV1) endpoints() []apigen.Endpoint {
 			PathParam("id", "Workspace ID").
 			Accepts(proto.MCPNameRequest{}).
 			Responds(proto.MCPAuthResponse{}).
-			Fails(400, 404, 500).
+			Fails(400, 404, 409, 500).
 			Handle(c.handlePostWorkspaceMCPAuth),
+
+		apigen.Post("/v1/workspaces/{id}/mcp/finish-auth").
+			Summary("Finish an MCP login from another machine").
+			Description("An MCP server's OAuth login ends by sending the browser to a "+
+				"localhost address, which only a browser on the server's own machine "+
+				"reaches. A client on another machine passes that address on here. The "+
+				"mcp/auth call that waits for the login then returns.").
+			Tags("mcp").
+			PathParam("id", "Workspace ID").
+			Accepts(proto.MCPFinishAuthRequest{}).
+			Fails(400, 404, 409, 500).
+			Handle(c.handlePostWorkspaceMCPFinishAuth),
 
 		apigen.Post("/v1/workspaces/{id}/mcp/refresh-prompts").
 			Summary("Refresh MCP prompts").

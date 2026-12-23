@@ -186,7 +186,7 @@ func (s *Session) HandleMsg(msg tea.Msg) Action {
 					return nil
 				}
 				if sessionItem, ok := item.(*SessionItem); ok {
-					return sessionItem.HandleInput(msg)
+					return ActionCmd{sessionItem.HandleInput(msg)}
 				}
 			}
 		default:
@@ -258,7 +258,7 @@ func (s *Session) HandleMsg(msg tea.Msg) Action {
 			return nil
 		}
 		if sessionItem, ok := item.(*SessionItem); ok {
-			return sessionItem.HandleInput(msg)
+			return ActionCmd{sessionItem.HandleInput(msg)}
 		}
 	}
 	return nil

@@ -78,17 +78,22 @@ func (h *host) RunCommand(ctx context.Context, req tools.CommandRequest) (tools.
 	if req.WorkingDir != "" {
 		create.Cwd = new(req.WorkingDir)
 	}
+	for _, kv := range req.Env {
+		if name, value, ok := strings.Cut(kv, "="); ok {
+			create.Env = append(create.Env, acp.EnvVariable{Name: name, Value: value})
+		}
+	}
 	if req.OutputLimit > 0 {
 		create.OutputByteLimit = new(int64(req.OutputLimit))
 	}
-	term, err := h.a.conn.CreateTerminal(ctx, create)
+	id, err := h.createTerminal(ctx, create)
 	if err != nil {
 		return tools.CommandResult{}, err
 	}
-	id := term.TerminalId
 	// The terminal goes once the command is over, even when the call was
 	// cancelled; the client keeps showing what it ran.
 	defer func() {
+		h.s.forgetTerminal(req.ToolCallID)
 		_, _ = h.a.conn.ReleaseTerminal(h.a.ctx, acp.ReleaseTerminalRequest{SessionId: sid, TerminalId: id})
 	}()
 	h.s.showTerminal(req.ToolCallID, string(id))
@@ -101,7 +106,7 @@ func (h *host) RunCommand(ctx context.Context, req tools.CommandRequest) (tools.
 	}
 	if err != nil {
 		if ctx.Err() != nil {
-			_, _ = h.a.conn.KillTerminal(h.a.ctx, acp.KillTerminalRequest{SessionId: sid, TerminalId: id})
+			h.killTerminal(id)
 		}
 		return tools.CommandResult{}, err
 	}
@@ -119,6 +124,37 @@ func (h *host) RunCommand(ctx context.Context, req tools.CommandRequest) (tools.
 	return res, nil
 }
 
+// createTerminal starts a command in a terminal of the client. The client may
+// start it although ctx has ended by the time it answers, so the answer is
+// waited for regardless, and the command killed then.
+func (h *host) createTerminal(ctx context.Context, req acp.CreateTerminalRequest) (acp.TerminalId, error) {
+	type answer struct {
+		term acp.CreateTerminalResponse
+		err  error
+	}
+	answered := make(chan answer, 1)
+	go func() {
+		term, err := h.a.conn.CreateTerminal(h.a.ctx, req)
+		answered <- answer{term, err}
+	}()
+	select {
+	case a := <-answered:
+		return a.term.TerminalId, a.err
+	case <-ctx.Done():
+		go func() {
+			if a := <-answered; a.err == nil {
+				h.killTerminal(a.term.TerminalId)
+				_, _ = h.a.conn.ReleaseTerminal(h.a.ctx, acp.ReleaseTerminalRequest{SessionId: req.SessionId, TerminalId: a.term.TerminalId})
+			}
+		}()
+		return "", ctx.Err()
+	}
+}
+
+func (h *host) killTerminal(id acp.TerminalId) {
+	_, _ = h.a.conn.KillTerminal(h.a.ctx, acp.KillTerminalRequest{SessionId: acp.SessionId(h.s.id), TerminalId: id})
+}
+
 // showTerminal shows the client's terminal in the tool call running in it,
 // in place of the output Crush would show.
 func (s *session) showTerminal(toolCallID, terminalID string) {
@@ -126,12 +162,31 @@ func (s *session) showTerminal(toolCallID, terminalID string) {
 	defer s.mu.Unlock()
 	call := s.calls[toolCallID]
 	if call == nil {
-		// A subagent's tool call: the client does not know it.
+		// The call's own event is still to come, or never does: a subagent's
+		// is not one the client knows.
+		s.terminals[toolCallID] = terminalID
 		return
 	}
+	s.showTerminalLocked(toolCallID, call, terminalID)
+}
+
+// forgetTerminal drops a terminal about to be released that its tool call has
+// not shown. The client would not know it any more, so the call shows the
+// output Crush has instead.
+func (s *session) forgetTerminal(toolCallID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.terminals, toolCallID)
+}
+
+func (s *session) showTerminalLocked(toolCallID string, call *toolCall, terminalID string) {
 	call.terminal = terminalID
+	// The call of a background job can be over by now, and stays that way.
+	if call.status == acp.ToolCallStatusPending {
+		call.status = acp.ToolCallStatusInProgress
+	}
 	s.sendLocked(acp.UpdateToolCall(acp.ToolCallId(toolCallID),
-		acp.WithUpdateStatus(acp.ToolCallStatusInProgress),
+		acp.WithUpdateStatus(call.status),
 		acp.WithUpdateContent([]acp.ToolCallContent{acp.ToolTerminalRef(terminalID)}),
 	))
 }
@@ -209,13 +264,19 @@ func (h *host) stream(ctx context.Context, sid acp.SessionId, id acp.TerminalId,
 		// follows the last line sent is found again by searching for it;
 		// output repeating that line can be passed on twice.
 		next := out.Output
+		cut := out.Truncated && sent == ""
 		if !strings.HasPrefix(next, sent) {
 			tail := sent[strings.LastIndexByte(strings.TrimSuffix(sent, "\n"), '\n')+1:]
 			if i := strings.LastIndex(next, tail); tail != "" && i >= 0 {
 				next = next[i+len(tail):]
+			} else {
+				cut = out.Truncated
 			}
 		} else {
 			next = next[len(sent):]
+		}
+		if cut {
+			next = "[earlier output was cut]\n" + next
 		}
 		if next != "" {
 			_, _ = io.WriteString(w, next)

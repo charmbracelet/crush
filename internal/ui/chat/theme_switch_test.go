@@ -101,3 +101,18 @@ func TestPendingAssistantItem_RestylesSpinner(t *testing.T) {
 	ClearItemCache(p)
 	require.NotEqual(t, before, p.RawRender(80), "spinner kept its old-theme gradient")
 }
+
+func TestUserMessageItem_RestylesAttachments(t *testing.T) {
+	t.Parallel()
+
+	atts := []message.Attachment{{FileName: "notes.md", MimeType: "text/markdown"}}
+	sty := styles.CharmtonePantera()
+	posted := NewPendingUserItem(&sty, "", atts)
+	before := posted.RawRender(80)
+
+	sty = switchedStyles(t, "#010203")
+	ClearItemCache(posted)
+	want := NewPendingUserItem(&sty, "", atts).RawRender(80)
+	require.NotEqual(t, before, want)
+	require.Equal(t, want, posted.RawRender(80), "the attachments kept their old-theme colors")
+}

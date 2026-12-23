@@ -38,6 +38,10 @@ type session struct {
 	a  *agent
 	w  *workspace
 
+	// setup serializes telling Crush what the client set for the session.
+	// It is taken before mu.
+	setup sync.Mutex
+
 	// mu guards the fields below, and keeps the updates they lead to in
 	// order. No other lock is taken while it is held, except the SDK's
 	// write lock when an update is sent.
@@ -45,13 +49,15 @@ type session struct {
 	texts    map[string]int // bytes of each message's text sent
 	thoughts map[string]int // bytes of each message's reasoning sent
 	calls    map[string]*toolCall
-	title    string
-	plan     []sess.Todo
-	mode     proto.WorkspacePermissionMode
+	// terminals holds the client terminals of calls not in calls yet.
+	terminals map[string]string
+	title     string
+	plan      []sess.Todo
+	mode      proto.WorkspacePermissionMode
 	// denied holds the requests the user rejected for the whole session.
 	denied map[string]bool
-	// mcp reports that the client added MCP servers for the session.
-	mcp bool
+	// mcp holds the MCP servers the client added for the session.
+	mcp map[string]config.MCPConfig
 	// turns counts the session's prompt turns waiting on their run.
 	turns int
 	// context is what the client set for the session beyond its working
@@ -137,6 +143,7 @@ func (s *session) reset(cs sess.Session, mode proto.WorkspacePermissionMode, kno
 	s.texts = make(map[string]int)
 	s.thoughts = make(map[string]int)
 	s.calls = make(map[string]*toolCall)
+	s.terminals = make(map[string]string)
 	s.compactions = make(map[string]int)
 	s.subagent = make(map[string]bool)
 	s.commands = nil
@@ -170,6 +177,8 @@ func (a *agent) forget(s *session) {
 // setHost makes the client the host of the session's tools for what it
 // offered to do, or stops it being one.
 func (a *agent) setHost(ctx context.Context, s *session, on bool) error {
+	s.setup.Lock()
+	defer s.setup.Unlock()
 	var h *host
 	if on {
 		h = a.newHost(s)
@@ -221,6 +230,8 @@ func sessionContext(dirs []string, prompt *acp.SystemPrompt) (config.SessionCont
 // setContext gives the session what the client asked it to have beyond
 // its working directory and Crush's own instructions.
 func (a *agent) setContext(ctx context.Context, s *session, sc config.SessionContext) error {
+	s.setup.Lock()
+	defer s.setup.Unlock()
 	s.mu.Lock()
 	had := s.context
 	s.context = sc
@@ -231,8 +242,43 @@ func (a *agent) setContext(ctx context.Context, s *session, sc config.SessionCon
 	return nil
 }
 
-// CloseSession frees a session the client closed: its turn is cancelled,
-// as session/cancel would, and requests naming it are refused as for an
+// restoreSetup tells Crush again what the client set for the sessions open
+// on w, which it may have lost.
+func (a *agent) restoreSetup(w *workspace) {
+	ctx, cancel := context.WithTimeout(a.ctx, restoreTimeout)
+	defer cancel()
+	for _, s := range a.sessionsOf(w) {
+		if err := a.restoreSession(ctx, s); err != nil {
+			slog.Warn("Failed to set up a session again after reconnecting", "session", s.id, "error", err)
+		}
+	}
+}
+
+func (a *agent) restoreSession(ctx context.Context, s *session) error {
+	s.setup.Lock()
+	defer s.setup.Unlock()
+	if a.lookup(s.id) != s {
+		// Closed meanwhile.
+		return nil
+	}
+	s.mu.Lock()
+	servers, sc, hosted := s.mcp, s.context, s.hosted
+	s.mu.Unlock()
+	var errs []error
+	if len(servers) > 0 {
+		errs = append(errs, s.w.p.SetSessionMCP(ctx, s.id, servers))
+	}
+	if !sc.Empty() {
+		errs = append(errs, s.w.p.SetSessionContext(ctx, s.id, sc))
+	}
+	if hosted {
+		errs = append(errs, s.w.p.SetSessionHost(ctx, s.id, a.newHost(s)))
+	}
+	return errors.Join(errs...)
+}
+
+// CloseSession frees a session the client closed: the turns it started are
+// cancelled, but not those of other front ends on the session, and requests naming it are refused as for an
 // unknown session. Crush keeps the session, so the client can load it
 // again. Closing a session that is not open succeeds, as the spec asks.
 func (a *agent) CloseSession(ctx context.Context, p acp.CloseSessionRequest) (_ acp.CloseSessionResponse, err error) {
@@ -244,9 +290,12 @@ func (a *agent) CloseSession(ctx context.Context, p acp.CloseSessionRequest) (_ 
 	if s == nil {
 		return acp.CloseSessionResponse{}, nil
 	}
-	// Cancel finds the session open, then the run's end finds it gone, so
+	// The cancel finds the session open, then the run's end finds it gone, so
 	// the prompt answers cancelled without updates for the closed session.
-	err = a.Cancel(ctx, acp.CancelNotification{SessionId: p.SessionId})
+	s.mu.Lock()
+	s.cancels++
+	s.mu.Unlock()
+	err = s.w.p.CancelOwnRuns(a.ctx, s.id)
 	a.forget(s)
 	return acp.CloseSessionResponse{}, err
 }
@@ -577,11 +626,11 @@ func (a *agent) SetSessionMode(ctx context.Context, p acp.SetSessionModeRequest)
 	s.mu.Lock()
 	s.mode = mode
 	s.mu.Unlock()
-	pm, err := proto.ProtoModeToPermission(mode)
+	perm, err := proto.ProtoModeToPermission(mode)
 	if err != nil {
 		return acp.SetSessionModeResponse{}, acp.NewInvalidParams(map[string]string{"error": err.Error()})
 	}
-	return acp.SetSessionModeResponse{}, s.w.p.SetPermissionMode(ctx, pm)
+	return acp.SetSessionModeResponse{}, s.w.p.SetPermissionMode(ctx, perm)
 }
 
 // configOptions lists the session's model and, when the model has effort
@@ -736,11 +785,13 @@ func (a *agent) startMCP(s *session, servers []acp.McpServer) {
 			want[name] = m
 		}
 	}
+	s.setup.Lock()
+	defer s.setup.Unlock()
 	s.mu.Lock()
 	had := s.mcp
-	s.mcp = len(want) > 0
+	s.mcp = want
 	s.mu.Unlock()
-	if !had && len(want) == 0 {
+	if len(had) == 0 && len(want) == 0 {
 		return
 	}
 	if err := s.w.p.SetSessionMCP(a.ctx, s.id, want); err != nil {
@@ -790,7 +841,7 @@ func mcpConfig(srv acp.McpServer) (string, config.MCPConfig, bool) {
 // custom commands, user-invocable skills, then MCP prompts. A name an
 // earlier command took hides the later ones.
 func (a *agent) commandList(s *session) []command {
-	custom, err := commands.LoadCustomCommands(s.w.p.Config())
+	custom, err := s.w.p.CustomCommands(a.ctx)
 	if err != nil {
 		slog.Warn("Failed to load custom commands", "error", err)
 	}

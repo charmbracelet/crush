@@ -165,12 +165,16 @@ func (h *e2eHarness) postWorkspace(t *testing.T, args proto.Workspace) proto.Wor
 // subscribeSSE opens an SSE stream against the test server for the
 // given workspace and client ID. It returns a channel of decoded
 // envelopes plus a cancel function that closes the stream. The
-// returned channel is closed when the stream ends.
-func (h *e2eHarness) subscribeSSE(t *testing.T, ctx context.Context, workspaceID, clientID string) (<-chan any, context.CancelFunc) {
+// returned channel is closed when the stream ends. Each opt may add query
+// parameters.
+func (h *e2eHarness) subscribeSSE(t *testing.T, ctx context.Context, workspaceID, clientID string, opts ...func(url.Values)) (<-chan any, context.CancelFunc) {
 	t.Helper()
 	streamCtx, cancel := context.WithCancel(ctx)
 
 	q := url.Values{"client_id": []string{clientID}}
+	for _, opt := range opts {
+		opt(q)
+	}
 	reqURL := h.httpSrv.URL + "/v1/workspaces/" + workspaceID + "/events?" + q.Encode()
 	req, err := http.NewRequestWithContext(streamCtx, http.MethodGet, reqURL, nil)
 	require.NoError(t, err)
@@ -231,6 +235,12 @@ func decodeSSEEnvelope(p pubsub.Payload) (any, bool) {
 		return e, true
 	case pubsub.PayloadTypePermissionNotification:
 		var e pubsub.Event[proto.PermissionNotification]
+		if err := json.Unmarshal(p.Payload, &e); err != nil {
+			return nil, false
+		}
+		return e, true
+	case pubsub.PayloadTypeQuestionRequest:
+		var e pubsub.Event[proto.QuestionRequest]
 		if err := json.Unmarshal(p.Payload, &e); err != nil {
 			return nil, false
 		}

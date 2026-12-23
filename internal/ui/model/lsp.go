@@ -9,7 +9,6 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
-	"charm.land/powernap/lsp/protocol"
 	"charm.land/x/nerdfont"
 	"github.com/charmbracelet/crush/internal/lsp"
 	"github.com/charmbracelet/crush/internal/ui/common"
@@ -37,7 +36,7 @@ type lspStatesMsg struct {
 // LSPInfo wraps LSP client information with diagnostic counts by severity.
 type LSPInfo struct {
 	workspace.LSPClientInfo
-	Diagnostics map[protocol.DiagnosticSeverity]int
+	Diagnostics lsp.DiagnosticCounts
 }
 
 // requestLSPRefresh schedules an off-thread refresh of the memoized LSP
@@ -89,14 +88,18 @@ func (m *UI) applyLSPStates(msg lspStatesMsg) tea.Cmd {
 	return nil
 }
 
-// lspErrorCount returns the total diagnostic count across the memoized LSP
-// states, shown in the compact header.
-func (m *UI) lspErrorCount() int {
-	count := 0
-	for _, info := range m.lspStates {
-		count += info.DiagnosticCount
+// lspDiagnosticCounts sums the per-server counts by severity over the
+// memoized state, for the compact header. Header and sidebar render through
+// the same function, so they never disagree about what a number means.
+func (m *UI) lspDiagnosticCounts() lsp.DiagnosticCounts {
+	var total lsp.DiagnosticCounts
+	for _, counts := range m.lspDiagnostics {
+		total.Error += counts.Error
+		total.Warning += counts.Warning
+		total.Information += counts.Information
+		total.Hint += counts.Hint
 	}
-	return count
+	return total
 }
 
 // lspInfo renders the LSP status section showing active LSP clients and their
@@ -113,13 +116,7 @@ func (m *UI) lspInfo(width, maxItems int, isSection bool) string {
 
 	var lsps []LSPInfo
 	for _, state := range states {
-		counts := m.lspDiagnostics[state.Name]
-		lsps = append(lsps, LSPInfo{LSPClientInfo: state, Diagnostics: map[protocol.DiagnosticSeverity]int{
-			protocol.SeverityError:       counts.Error,
-			protocol.SeverityWarning:     counts.Warning,
-			protocol.SeverityHint:        counts.Hint,
-			protocol.SeverityInformation: counts.Information,
-		}})
+		lsps = append(lsps, LSPInfo{LSPClientInfo: state, Diagnostics: m.lspDiagnostics[state.Name]})
 	}
 
 	title := t.Resource.Heading.Render(ansi.Truncate("LSPs", width, "…"))
@@ -135,19 +132,19 @@ func (m *UI) lspInfo(width, maxItems int, isSection bool) string {
 }
 
 // lspDiagnostics formats diagnostic counts with appropriate icons and colors.
-func lspDiagnostics(t *styles.Styles, diagnostics map[protocol.DiagnosticSeverity]int) string {
+func lspDiagnostics(t *styles.Styles, counts lsp.DiagnosticCounts) string {
 	var errs []string
-	if diagnostics[protocol.SeverityError] > 0 {
-		errs = append(errs, t.LSP.ErrorDiagnostic.Render(fmt.Sprintf("%s%d", nerdfont.Glyph(styles.LSPErrorIcon, "E"), diagnostics[protocol.SeverityError])))
+	if counts.Error > 0 {
+		errs = append(errs, t.LSP.ErrorDiagnostic.Render(fmt.Sprintf("%s%d", nerdfont.Glyph(styles.LSPErrorIcon, "E"), counts.Error)))
 	}
-	if diagnostics[protocol.SeverityWarning] > 0 {
-		errs = append(errs, t.LSP.WarningDiagnostic.Render(fmt.Sprintf("%s%d", nerdfont.Glyph(styles.LSPWarningIcon, "W"), diagnostics[protocol.SeverityWarning])))
+	if counts.Warning > 0 {
+		errs = append(errs, t.LSP.WarningDiagnostic.Render(fmt.Sprintf("%s%d", nerdfont.Glyph(styles.LSPWarningIcon, "W"), counts.Warning)))
 	}
-	if diagnostics[protocol.SeverityHint] > 0 {
-		errs = append(errs, t.LSP.HintDiagnostic.Render(fmt.Sprintf("%s%d", nerdfont.Glyph(styles.LSPHintIcon, "H"), diagnostics[protocol.SeverityHint])))
+	if counts.Hint > 0 {
+		errs = append(errs, t.LSP.HintDiagnostic.Render(fmt.Sprintf("%s%d", nerdfont.Glyph(styles.LSPHintIcon, "H"), counts.Hint)))
 	}
-	if diagnostics[protocol.SeverityInformation] > 0 {
-		errs = append(errs, t.LSP.InfoDiagnostic.Render(fmt.Sprintf("%s%d", nerdfont.Glyph(styles.LSPInfoIcon, "I"), diagnostics[protocol.SeverityInformation])))
+	if counts.Information > 0 {
+		errs = append(errs, t.LSP.InfoDiagnostic.Render(fmt.Sprintf("%s%d", nerdfont.Glyph(styles.LSPInfoIcon, "I"), counts.Information)))
 	}
 	return strings.Join(errs, " ")
 }

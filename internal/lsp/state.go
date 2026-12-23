@@ -18,21 +18,20 @@ const (
 
 // Event represents an event in the LSP system.
 type Event struct {
-	Type            EventType
-	Name            string
-	State           ServerState
-	Error           error
-	DiagnosticCount int
+	Type  EventType
+	Name  string
+	State ServerState
+	Error error
 }
 
-// ClientInfo holds information about an LSP client's state.
+// ClientInfo holds information about an LSP client's state. Diagnostic
+// counts live on the client itself, by severity; see GetDiagnosticCounts.
 type ClientInfo struct {
-	Name            string
-	State           ServerState
-	Error           error
-	Client          *Client
-	DiagnosticCount int
-	ConnectedAt     time.Time
+	Name        string
+	State       ServerState
+	Error       error
+	Client      *Client
+	ConnectedAt time.Time
 }
 
 // SubscribeEvents returns a channel for this manager's LSP events.
@@ -58,12 +57,11 @@ func (s *Manager) State(name string) (ClientInfo, bool) {
 }
 
 // updateState records the state of an LSP client and publishes an event.
-func (s *Manager) updateState(name string, state ServerState, client *Client, diagnosticCount int) {
+func (s *Manager) updateState(name string, state ServerState, client *Client) {
 	info := ClientInfo{
-		Name:            name,
-		State:           state,
-		Client:          client,
-		DiagnosticCount: diagnosticCount,
+		Name:   name,
+		State:  state,
+		Client: client,
 	}
 	if state == StateReady {
 		info.ConnectedAt = time.Now()
@@ -72,10 +70,9 @@ func (s *Manager) updateState(name string, state ServerState, client *Client, di
 	}
 	s.states.Set(name, info)
 	s.broker.Publish(pubsub.UpdatedEvent, Event{
-		Type:            EventStateChanged,
-		Name:            name,
-		State:           state,
-		DiagnosticCount: diagnosticCount,
+		Type:  EventStateChanged,
+		Name:  name,
+		State: state,
 	})
 }
 
@@ -88,7 +85,7 @@ func (s *Manager) handleClientUpdate(name string, client *Client) {
 	s.stateMu.Lock()
 	defer s.stateMu.Unlock()
 	if client == nil {
-		s.updateState(name, StateUnstarted, nil, 0)
+		s.updateState(name, StateUnstarted, nil)
 		return
 	}
 	state := client.GetServerState()
@@ -99,26 +96,11 @@ func (s *Manager) handleClientUpdate(name string, client *Client) {
 		if existing.State == state {
 			return
 		}
-		count := 0
-		if stateKeepsDiagnostics(state) {
-			count = existing.DiagnosticCount
-		}
-		s.updateState(name, state, client, count)
+		s.updateState(name, state, client)
 		return
 	}
 	client.SetDiagnosticsCallback(s.updateDiagnostics)
-	s.updateState(name, state, client, 0)
-}
-
-// stateKeepsDiagnostics reports whether a client in the given state may
-// still hold live diagnostics; the manager keeps errored servers running.
-func stateKeepsDiagnostics(state ServerState) bool {
-	switch state {
-	case StateStarting, StateReady, StateError:
-		return true
-	default:
-		return false
-	}
+	s.updateState(name, state, client)
 }
 
 // diagnosticsPublishInterval caps per-server diagnostics events; servers report file by file.
@@ -150,17 +132,9 @@ func (t *keyedThrottle) trigger(key string, fn func()) {
 	})
 }
 
-// updateDiagnostics stores the count now and publishes the latest one at most once per interval.
-func (s *Manager) updateDiagnostics(name string, diagnosticCount int) {
-	s.stateMu.Lock()
-	info, exists := s.states.Get(name)
-	if !exists {
-		s.stateMu.Unlock()
-		return
-	}
-	info.DiagnosticCount = diagnosticCount
-	s.states.Set(name, info)
-	s.stateMu.Unlock()
+// updateDiagnostics publishes a diagnostics-changed event at most once per
+// interval; the counts themselves stay on the client.
+func (s *Manager) updateDiagnostics(name string) {
 	s.throttle.trigger(name, func() { s.publishDiagnostics(name) })
 }
 
@@ -170,10 +144,9 @@ func (s *Manager) publishDiagnostics(name string) {
 		return
 	}
 	s.broker.Publish(pubsub.UpdatedEvent, Event{
-		Type:            EventDiagnosticsChanged,
-		Name:            name,
-		State:           info.State,
-		Error:           info.Error,
-		DiagnosticCount: info.DiagnosticCount,
+		Type:  EventDiagnosticsChanged,
+		Name:  name,
+		State: info.State,
+		Error: info.Error,
 	})
 }

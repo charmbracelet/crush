@@ -24,7 +24,11 @@ func (b *Backend) SetSessionMCP(workspaceID, sessionID string, servers map[strin
 	if err != nil {
 		return err
 	}
-	return ws.setSessionMCP(sessionID, servers)
+	if err := ws.setSessionMCP(sessionID, servers); err != nil {
+		return err
+	}
+	ws.disownIfClear(sessionID)
+	return nil
 }
 
 func (ws *Workspace) setSessionMCP(sessionID string, servers map[string]config.MCPConfig) error {
@@ -118,12 +122,14 @@ func (b *Backend) SetSessionContext(workspaceID, sessionID string, c config.Sess
 		}
 	}
 	ws.Cfg.SetSessionContext(sessionID, c)
+	ws.disownIfClear(sessionID)
 	return nil
 }
 
 // OwnSession records that clientID set up a session: when the client goes,
 // even without saying so, the MCP servers, context and tool host it set for
-// the session are released and its run is cancelled.
+// the session are released and the runs it started there are cancelled. The
+// session is the client's until it has undone all it set.
 func (b *Backend) OwnSession(workspaceID, sessionID, clientID string) error {
 	ws, err := b.GetWorkspace(workspaceID)
 	if err != nil {
@@ -145,6 +151,27 @@ func (ws *Workspace) ownSession(sessionID, clientID string) {
 	ws.owners[sessionID] = clientID
 }
 
+// disownIfClear forgets who set up a session once nothing they set is left,
+// as when the client closed it.
+func (ws *Workspace) disownIfClear(sessionID string) {
+	if _, hosted := tools.HostOf(sessionID).(*hostProxy); hosted {
+		return
+	}
+	if ws.Cfg != nil {
+		if _, ok := ws.Cfg.SessionContextOf(sessionID); ok {
+			return
+		}
+		for _, m := range ws.Cfg.Overrides().SessionMCP {
+			if slices.Contains(m.Sessions, sessionID) {
+				return
+			}
+		}
+	}
+	ws.ownersMu.Lock()
+	defer ws.ownersMu.Unlock()
+	delete(ws.owners, sessionID)
+}
+
 // disown forgets the sessions clientID set up, and returns them.
 func (ws *Workspace) disown(clientID string) []string {
 	ws.ownersMu.Lock()
@@ -160,11 +187,12 @@ func (ws *Workspace) disown(clientID string) []string {
 }
 
 // releaseSessions undoes what a client that went away set up for its
-// sessions, and cancels their runs.
-func (ws *Workspace) releaseSessions(sessions []string) {
+// sessions, and cancels the runs it started in them. Other clients' runs
+// there go on.
+func (ws *Workspace) releaseSessions(clientID string, sessions []string) {
 	for _, sid := range sessions {
 		if coord := ws.Coordinator(); coord != nil {
-			coord.Cancel(sid)
+			coord.CancelClient(sid, clientID)
 		}
 		if err := ws.setSessionMCP(sid, nil); err != nil {
 			slog.Warn("Failed to stop the MCP servers of a departed client", "session", sid, "error", err)

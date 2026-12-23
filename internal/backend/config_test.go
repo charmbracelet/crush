@@ -3,6 +3,7 @@ package backend
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"testing"
@@ -265,4 +266,29 @@ func TestPublishConfigChanged_NilWorkspaceSafe(t *testing.T) {
 	t.Parallel()
 	require.NotPanics(t, func() { publishConfigChanged(nil) })
 	require.NotPanics(t, func() { publishConfigChanged(&Workspace{}) })
+}
+
+func TestUpdatePreferredModel_RejectsIncompleteSelection(t *testing.T) {
+	b, ws, _ := newPublishingWorkspace(t)
+	// Not empty where the environment configures a provider, as AWS_PROFILE does.
+	before := maps.Clone(ws.Cfg.Config().Models)
+
+	valid := config.SelectedModel{Provider: "openai", Model: "gpt-4"}
+	tests := map[string]struct {
+		modelType config.SelectedModelType
+		model     config.SelectedModel
+	}{
+		"empty type":       {"", valid},
+		"unknown type":     {"medium", valid},
+		"empty provider":   {config.SelectedModelTypeLarge, config.SelectedModel{Model: "gpt-4"}},
+		"empty model":      {config.SelectedModelTypeSmall, config.SelectedModel{Provider: "openai"}},
+		"empty everything": {"", config.SelectedModel{}},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			err := b.UpdatePreferredModel(ws.ID, config.ScopeGlobal, tc.modelType, tc.model)
+			require.ErrorIs(t, err, ErrInvalidModel)
+		})
+	}
+	require.Equal(t, before, ws.Cfg.Config().Models)
 }

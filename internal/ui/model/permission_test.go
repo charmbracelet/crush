@@ -9,6 +9,7 @@ import (
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/charmbracelet/crush/internal/ui/dialog"
+	"github.com/charmbracelet/crush/internal/workspace"
 	"github.com/stretchr/testify/require"
 )
 
@@ -174,18 +175,67 @@ func TestPermissionButtonsActOnRelease(t *testing.T) {
 	press := tea.MouseClickMsg{X: allow.X, Y: allow.Y, Button: tea.MouseLeft}
 	release := tea.MouseReleaseMsg{X: allow.X, Y: allow.Y, Button: tea.MouseLeft}
 
-	u.Update(press)
+	// The answer is sent by the command Update returns.
+	update := func(msg tea.Msg) {
+		_, cmd := u.Update(msg)
+		runCmdSync(cmd)
+	}
+
+	update(press)
 	u.dialog.SetClock(func() time.Time { return time.Now().Add(time.Hour) })
-	u.Update(release)
+	update(release)
 	require.Empty(t, ws.granted, "the grace period swallowed the press")
 
-	u.Update(press)
-	u.Update(tea.MouseReleaseMsg{X: 0, Y: 0, Button: tea.MouseLeft})
+	update(press)
+	update(tea.MouseReleaseMsg{X: 0, Y: 0, Button: tea.MouseLeft})
 	require.Empty(t, ws.granted, "letting go off the button pressed answers nothing")
 
-	u.Update(press)
-	u.Update(release)
+	update(press)
+	update(release)
 	require.Equal(t, []string{"p"}, ws.granted)
 	require.False(t, u.dialog.ContainsDialog(dialog.PermissionsID))
 	require.True(t, u.lastActivation.repeatedBy(press), "the release guards against a second press")
+}
+
+// permissionReplyWorkspace records the permission replies it gets.
+type permissionReplyWorkspace struct {
+	workspace.Workspace
+	replies []string
+}
+
+func (w *permissionReplyWorkspace) PermissionGrant(p permission.PermissionRequest) bool {
+	w.replies = append(w.replies, "grant "+p.ID)
+	return true
+}
+
+func (w *permissionReplyWorkspace) PermissionGrantPersistent(p permission.PermissionRequest) bool {
+	w.replies = append(w.replies, "session "+p.ID)
+	return true
+}
+
+func (w *permissionReplyWorkspace) PermissionDeny(p permission.PermissionRequest) bool {
+	w.replies = append(w.replies, "deny "+p.ID)
+	return true
+}
+
+// A reply is a request to the server, so it must not run on the update loop.
+func TestPermissionReplyDoesNotBlockUpdate(t *testing.T) {
+	t.Parallel()
+
+	for action, want := range map[dialog.PermissionAction]string{
+		dialog.PermissionAllow:           "grant p1",
+		dialog.PermissionAllowForSession: "session p1",
+		dialog.PermissionDeny:            "deny p1",
+	} {
+		u := newTestUIForPermissions()
+		ws := &permissionReplyWorkspace{}
+		u.com.Workspace = ws
+		cmd := u.handleDialogAction(dialog.ActionPermissionResponse{
+			Permission: permission.PermissionRequest{ID: "p1"},
+			Action:     action,
+		})
+		require.Empty(t, ws.replies)
+		runCmdSync(cmd)
+		require.Equal(t, []string{want}, ws.replies)
+	}
 }

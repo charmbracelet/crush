@@ -36,6 +36,7 @@ import (
 //	option request-timeout 300
 //	option request-timeout 0
 //	option max-background-jobs 200
+//	option max-subagent-steps 200
 //	option pinentry-integrated false
 //	option pinentry-cache-timeout 300
 //	option coreutils turtle
@@ -206,7 +207,7 @@ func handleOption(ctx context.Context, args []string, stdin io.Reader, stdout, s
 		}
 		n, err := strconv.Atoi(val)
 		if err != nil {
-			return usage(stderr, fmt.Sprintf("option: %s expects a number of seconds, got %q", key, val))
+			return usage(stderr, fmt.Sprintf("option: %s expects a number, got %q", key, val))
 		}
 		o[spec.jsonKey] = n
 		slog.Info("Option set in shell config", "key", key, "value", n)
@@ -279,6 +280,7 @@ var optionSpecs = map[string]optionSpec{
 	// Integer fields.
 	"request-timeout":        {jsonKey: "request_timeout", kind: optInt},
 	"max-background-jobs":    {jsonKey: "max_background_jobs", kind: optInt},
+	"max-subagent-steps":     {jsonKey: "max_subagent_steps", kind: optInt},
 	"pinentry-cache-timeout": {jsonKey: "pinentry_cache_timeout", kind: optInt},
 	"cache-warming-interval": {jsonKey: "cache_warming_interval", kind: optInt},
 

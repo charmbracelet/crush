@@ -184,16 +184,17 @@ func (m *UI) cancelQueued(item *chat.QueuedUserItem) tea.Cmd {
 }
 
 // clearPromptQueue throws away every prompt waiting in the queue.
-func (m *UI) clearPromptQueue() {
+func (m *UI) clearPromptQueue() tea.Cmd {
 	if !m.hasSession() || m.com.Workspace == nil {
-		return
+		return nil
 	}
-	m.com.Workspace.AgentClearQueue(m.session.ID)
 	m.promptQueue.ClearServer()
 	m.promptQueueCheckedAt = time.Now()
 	// Bump the queue generation so a fetch started before this clear
 	// cannot land and repopulate the queue we just emptied.
 	m.invalidatePromptQueue()
+	// Refetching behind the clear drops what other fetches read before it.
+	return tea.Sequence(m.stopAgent(m.com.Workspace.AgentClearQueue), func() tea.Msg { return queueClearedMsg{} })
 }
 
 // hoverQueuedCancel lights up the cancel button of the queued prompt under

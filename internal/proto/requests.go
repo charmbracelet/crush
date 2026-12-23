@@ -215,6 +215,13 @@ type MCPAuthResponse struct {
 	AuthURL string `json:"auth_url,omitempty"`
 }
 
+// MCPFinishAuthRequest passes on the address that the OAuth login of an MCP
+// server sent the user's browser to.
+type MCPFinishAuthRequest struct {
+	Name string `json:"name"`
+	URL  string `json:"url"`
+}
+
 // MCPReadResourceRequest represents a request to read an MCP resource.
 type MCPReadResourceRequest struct {
 	Name string `json:"name"`
@@ -255,6 +262,9 @@ type SessionHostRequest struct {
 	ClientID string   `json:"client_id"`
 	Ops      []string `json:"ops,omitempty"`
 }
+
+// HostCallCancel is the Op of a [HostCall] that cancels another.
+const HostCallCancel = "cancel"
 
 // HostCall asks the client hosting a session's tools to do one thing:
 // "read" or "write" Path, "run" Command, or "cancel" the call with the

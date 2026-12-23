@@ -1180,6 +1180,15 @@
             200
           ]
         },
+        "max_subagent_steps": {
+          "type": "integer",
+          "description": "Maximum number of model steps a subagent may take in one turn before it must stop and report. 0 or negative restores the default.",
+          "default": 350,
+          "examples": [
+            100,
+            300
+          ]
+        },
         "pinentry_integrated": {
           "type": "boolean",
           "description": "Render GPG passphrase prompts as a native Crush dialog instead of an external pinentry program. Works with file-based keys and security keys and never modifies GPG or git configuration.",
@@ -1797,11 +1806,6 @@
           ],
           "description": "How much of each turn the chat shows: max shows everything, medium folds thinking and read-only tools into an expandable summary, low also folds commands and file edits, leaving your prompts and what the agent writes",
           "default": "max"
-        },
-        "images": {
-          "type": "boolean",
-          "description": "Show pictures in the TUI: images the agent views and previews of images attached to the prompt. Terminals without graphics support get colored half blocks",
-          "default": true
         },
         "timestamps": {
           "type": "string",

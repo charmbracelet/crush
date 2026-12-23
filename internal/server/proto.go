@@ -15,6 +15,7 @@ import (
 	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/backend"
 	"github.com/charmbracelet/crush/internal/config"
+	mcpoauth "github.com/charmbracelet/crush/internal/oauth/mcp"
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/charmbracelet/crush/internal/session"
@@ -1184,6 +1185,10 @@ func (c *controllerV1) handleError(w http.ResponseWriter, r *http.Request, err e
 		status = http.StatusBadRequest
 	case errors.Is(err, mcp.ErrClientNotFound), errors.Is(err, agent.ErrSessionBusy):
 		status = http.StatusConflict
+	case errors.Is(err, mcpoauth.ErrNotWaiting):
+		status = http.StatusConflict
+	case errors.Is(err, mcpoauth.ErrOtherRedirect):
+		status = http.StatusBadRequest
 	case errors.Is(err, backend.ErrAgentNotInitialized):
 		status = http.StatusBadRequest
 	case errors.Is(err, agent.ErrEmptyPrompt),

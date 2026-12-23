@@ -686,6 +686,41 @@ func TestHandler_BrowserSuppressed(t *testing.T) {
 	require.False(t, suppressed)
 }
 
+// TestHandler_RedirectedElsewhere ends a flow with the address that a browser
+// on another machine was sent to, where nobody answers on localhost. Only the
+// address of the flow that waits does it.
+func TestHandler_RedirectedElsewhere(t *testing.T) {
+	base, mcpURL := newFakeAS(t, fakeASOpts{clientID: "c", accessToken: "from-afar"})
+	h, err := NewHandler("test", mcpURL, nil, nil, funcStore(func(*oauth.Token) {}), true, 0)
+	require.NoError(t, err)
+	t.Cleanup(h.Close)
+	h.SetBrowserSuppress(true)
+
+	require.ErrorIs(t, h.Redirected("http://localhost:1/callback?code=c&state=s"), ErrNotWaiting)
+
+	done := make(chan error, 1)
+	go func() {
+		done <- authorizeWith401(t, h, base, mcpURL)
+	}()
+	require.Eventually(t, func() bool { return h.AuthURL() != "" },
+		2*time.Second, 10*time.Millisecond, "auth URL should be recorded")
+	asked, err := url.Parse(h.AuthURL())
+	require.NoError(t, err)
+	callback, state := asked.Query().Get("redirect_uri"), asked.Query().Get("state")
+
+	for _, address := range []string{
+		"", "nonsense", "http://[", h.AuthURL(),
+		callback + "?code=c", callback + "?code=c&state=older", callback + "?state=" + state,
+	} {
+		require.ErrorIs(t, h.Redirected(address), ErrOtherRedirect, address)
+	}
+
+	require.NoError(t, h.Redirected(callback+"?code=c&state="+state))
+	require.NoError(t, <-done)
+	require.Equal(t, "from-afar", h.Token().AccessToken)
+	require.ErrorIs(t, h.Redirected(callback+"?code=c&state="+state), ErrNotWaiting)
+}
+
 // TestCallbackReceiver_IgnoresNonCallbackPaths is a regression test for a
 // browser incidentally aborting the flow. The listener answered every path,
 // so a request for something like /favicon.ico could win the one-time

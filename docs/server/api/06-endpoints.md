@@ -225,6 +225,7 @@ parameters are optional:
 | `GET`  | `{id}/mcp/pending-auth`      | MCP servers waiting for an OAuth login.                                         |
 | `GET`  | `{id}/mcp/auth-url`          | The OAuth URL for an MCP server while its login is in progress. Takes `name`.   |
 | `POST` | `{id}/mcp/auth`              | Runs the OAuth login for an MCP server. Doesn't return until the login is over. |
+| `POST` | `{id}/mcp/finish-auth`       | Ends that login with the address a browser on another machine was sent to.      |
 | `GET`  | `{id}/mcp/disabled`          | MCP servers turned off for this project.                                        |
 | `POST` | `{id}/mcp/disabled`          | Turns an MCP server on or off for this project.                                 |
 | `GET`  | `{id}/mcp/enabled`           | MCP servers turned off in the config but turned on for this project.            |

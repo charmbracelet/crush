@@ -5,6 +5,7 @@ import (
 
 	"github.com/charmbracelet/crush/internal/agent/tools"
 	"github.com/charmbracelet/crush/internal/app"
+	"github.com/charmbracelet/crush/internal/shell"
 	"github.com/charmbracelet/crush/internal/terminal"
 	"github.com/stretchr/testify/require"
 )
@@ -104,6 +105,39 @@ func TestTerminalClientRoutingWithEditor(t *testing.T) {
 	got, err = ws.terminalClient(thread, "")
 	require.NoError(t, err)
 	require.Equal(t, "tui", got, "a TUI viewing the thread runs its terminals, as without a phone")
+}
+
+// TestTerminalClientRoutingToUsersTerminal guards a terminal the user opened
+// on the server from a phone while a TUI views the same session: the agent has
+// to find it, unless it is private.
+func TestTerminalClientRoutingToUsersTerminal(t *testing.T) {
+	t.Parallel()
+
+	for private, want := range map[bool]string{false: terminal.Here, true: "tui"} {
+		session, err := shell.NewInteractiveSession(shell.InteractiveSessionOptions{
+			WorkingDir: t.TempDir(), UserChat: "chat", Private: private,
+		})
+		require.NoError(t, err)
+		ws := &Workspace{
+			clients: map[string]*clientState{
+				"tui": {streams: 1, terminalStreams: 1, currentSessionID: "chat"},
+			},
+			terminals: map[string]*hostedTerminal{
+				"001": {session: session, req: terminal.Request{SessionID: "chat"}},
+			},
+		}
+		for _, preferred := range []string{"", "tui"} {
+			got, err := ws.terminalClient("chat", preferred)
+			require.NoError(t, err)
+			require.Equal(t, want, got, "private: %t, served last by %q", private, preferred)
+		}
+
+		require.NoError(t, session.Kill())
+		waitDone(t, session)
+		got, err := ws.terminalClient("chat", "")
+		require.NoError(t, err)
+		require.Equal(t, "tui", got, "it ended")
+	}
 }
 
 func TestTerminalViewersMakeTerminalsAvailable(t *testing.T) {

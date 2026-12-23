@@ -336,7 +336,7 @@ func TestTerminalEvent_RoundTrip(t *testing.T) {
 	data, err := json.Marshal(env)
 	require.NoError(t, err)
 	require.JSONEq(t,
-		`{"type":"terminal","payload":{"type":"updated","payload":{"id":"003","session_id":"chat","tool_call_id":"","command":"gh auth login","working_dir":"","user_controlled":true,"exited":false,"exit_code":0}}}`,
+		`{"type":"terminal","payload":{"type":"updated","payload":{"id":"003","session_id":"chat","tool_call_id":"","command":"gh auth login","working_dir":"","user_opened":false,"private":false,"user_controlled":true,"exited":false,"exit_code":0}}}`,
 		string(data))
 }
 

@@ -671,7 +671,7 @@ func (h terminalHost) start(ctx context.Context, params TerminalParams) (termina
 			if active, ok := manager.Active(); ok && active.Private() {
 				return terminalError("the user has a private terminal open, and only one can run at a time. You cannot see or end it; ask the user to close it, or use the bash tool instead"), nil
 			}
-			if active, ok := manager.Active(); ok && active.Owner() != "" && active.Owner() != h.chat {
+			if active, ok := manager.Active(); ok && active.Chat() != "" && active.Chat() != h.chat {
 				return terminalError("a terminal from another chat is already running, and only one can run at a time. You cannot see or end it; ask the user to close it from /terminals, or use the bash tool instead"), nil
 			}
 			return terminalError(fmt.Sprintf(
@@ -1139,14 +1139,14 @@ func (h terminalHost) kill(ctx context.Context, params TerminalParams) (terminal
 }
 
 // resolveInteractiveSession finds the session named by id, or the running
-// session (or most recent) when id is empty. Sessions another chat started
-// are invisible. With mustControl, the agent must hold the keyboard: the
+// session (or most recent) when id is empty. Sessions of another chat are
+// invisible. With mustControl, the agent must hold the keyboard: the
 // user's own terminals and the ones handed to them are readable, but the
 // agent may only type into or kill them after taking the keyboard.
 func resolveInteractiveSession(chat, id string, mustControl bool) (*shell.InteractiveSession, error) {
 	manager := shell.GetInteractiveSessionManager()
 	visible := func(s *shell.InteractiveSession) bool {
-		return !s.Private() && (s.Owner() == "" || s.Owner() == chat)
+		return !s.Private() && (s.Chat() == "" || s.Chat() == chat)
 	}
 
 	var session *shell.InteractiveSession

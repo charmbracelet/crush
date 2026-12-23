@@ -199,7 +199,6 @@ func TestTerminalRequestAttachesPanelAndClosesOnExit(t *testing.T) {
 	// The panel opens around the session that came with the request.
 	require.NotNil(t, cmd)
 	require.NotNil(t, u.activeTerminal)
-	require.True(t, u.activeTerminal.agentStarted)
 
 	// Drive the watcher until the session exits.
 	watchCmd := u.watchTerminalSession(session)
@@ -245,7 +244,6 @@ func TestUserInteractiveShellPersistsOnExit(t *testing.T) {
 	_, cmd := u.Update(terminalSessionMsg{Session: session, UserCommand: "printf 'user-shell\\n'"})
 	_ = runCmdSync(cmd)
 	require.NotNil(t, u.activeTerminal)
-	require.False(t, u.activeTerminal.agentStarted)
 
 	// The process exits; the panel resolves and the result is persisted
 	// like a bang-mode command.
@@ -492,7 +490,6 @@ func TestAgentDrivenTerminalIsReadOnly(t *testing.T) {
 
 	// Attaching leaves the current focus alone: the panel is a view.
 	require.Equal(t, uiFocusEditor, u.focus)
-	require.True(t, u.activeTerminal.agentStarted)
 
 	// The session keeps its ghost fullscreen size, which is what the agent
 	// reads, while the docked panel shows only a slice of it.
@@ -891,7 +888,8 @@ func TestAgentTakesTheUsersTerminal(t *testing.T) {
 	}))
 	_ = runCmdSync(cmd)
 	require.True(t, u.activeTerminal.agentDriven)
-	require.True(t, u.activeTerminal.agentStarted, "the agent reads it now; nothing is persisted on exit")
+	_, persisted := session.PersistAs()
+	require.False(t, persisted, "the agent reads it now; nothing is persisted on exit")
 	require.Equal(t, uiFocusEditor, u.focus)
 	requireLiveSession(t, session)
 	_, ok = u.frontTerminal().HandKey()

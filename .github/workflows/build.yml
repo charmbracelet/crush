@@ -21,10 +21,39 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      - run: go mod tidy
-      - run: git diff --exit-code
+          # setup-go saves its cache only when go.sum changes, so most of
+          # crush was rebuilt every run. The cache below is saved after every
+          # push to main instead.
+          cache: false
+      - id: go-env
+        shell: bash
+        run: |
+          echo "cache=$(go env GOCACHE)" >>"$GITHUB_OUTPUT"
+          echo "modcache=$(go env GOMODCACHE)" >>"$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ steps.go-env.outputs.cache }}
+            ${{ steps.go-env.outputs.modcache }}
+          key: go-${{ runner.os }}-${{ github.sha }}
+          restore-keys: go-${{ runner.os }}-
+      - name: Check go.mod is tidy
+        if: runner.os == 'Linux'
+        run: |
+          go mod tidy
+          git diff --exit-code
       - run: go build -race ./...
       - run: go test -race -failfast ./...
+      # The tools' differential tests skip their large cases under the
+      # race detector, which makes them several times slower.
+      - run: go test -failfast ./internal/agent/tools/
+      - if: github.event_name == 'push'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ steps.go-env.outputs.cache }}
+            ${{ steps.go-env.outputs.modcache }}
+          key: go-${{ runner.os }}-${{ github.sha }}

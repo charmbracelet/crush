@@ -66,7 +66,7 @@ func TestScrollbarHide_SettingMessagesDisarms(t *testing.T) {
 	u.chat.ScrollBy(-2)
 	require.NotNil(t, u.chat.EnsureScrollbarHide())
 
-	u.chat.SetMessages(frameTestItems("fresh")...)
+	setChatMessages(t, u.chat, frameTestItems("fresh")...)
 	require.False(t, u.chat.scrollbarVisible, "a new session starts with the scrollbar hidden")
 	require.Zero(t, u.chat.scrollbarHideArmed, "the outgoing session's timeout must be forgotten")
 	require.Nil(t, u.chat.EnsureScrollbarHide())

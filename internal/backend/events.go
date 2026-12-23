@@ -2,18 +2,21 @@ package backend
 
 import (
 	"context"
+	"iter"
 	"log/slog"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/powernap/pkg/lsp/protocol"
 
 	mcptools "github.com/charmbracelet/crush/internal/agent/tools/mcp"
-	"github.com/charmbracelet/crush/internal/app"
 	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/lsp"
 	"github.com/charmbracelet/crush/internal/permission"
+	"github.com/charmbracelet/crush/internal/pinentry"
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/charmbracelet/crush/internal/question"
+	"github.com/charmbracelet/crush/internal/sshaskpass"
 )
 
 // SubscribeClientSessions returns a per-caller channel of the session
@@ -37,11 +40,19 @@ func (b *Backend) SubscribeEvents(ctx context.Context, workspaceID string) (<-ch
 	return ws.Events(ctx), nil
 }
 
-// maxSessionAncestryDepth bounds how far [Backend.RootSessionID] walks
-// the parent chain when resolving a session to its top-level session.
-// Subagents cannot spawn subagents today, so one hop suffices in
-// practice; the extra slack guards against cycles and future nesting.
-const maxSessionAncestryDepth = 4
+// SubscribeEventsWithOverflow is like [Backend.SubscribeEvents], but also
+// returns a channel that is closed the first time an event is dropped for
+// this caller because it fell behind. Client event streams use it to end
+// the stream rather than leave a gap.
+func (b *Backend) SubscribeEventsWithOverflow(ctx context.Context, workspaceID string) (<-chan pubsub.Event[tea.Msg], <-chan struct{}, error) {
+	ws, err := b.GetWorkspace(workspaceID)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	events, overflow := ws.EventsWithOverflow(ctx)
+	return events, overflow, nil
+}
 
 // RootSessionID resolves sessionID to its top-level session by walking
 // the parent chain. Subagent sessions (created by the agent tool or
@@ -66,54 +77,102 @@ func (b *Backend) RootSessionID(ctx context.Context, workspaceID, sessionID stri
 // [Backend.RootSessionID]. Workspaces without an app (synthetic test
 // workspaces) treat every session as top-level.
 func rootSessionID(ctx context.Context, ws *Workspace, sessionID string) (string, error) {
-	if sessionID == "" || ws.App == nil || ws.Sessions == nil {
+	if sessionID == "" || ws.App == nil {
 		return sessionID, nil
 	}
-	if root, ok := ws.rootCache.Load(sessionID); ok {
-		return root.(string), nil
+	return ws.roots.Resolve(ctx, ws.Sessions, sessionID)
+}
+
+// scopePermissionPrompts makes the workspace's permission requests wait
+// only for earlier requests of the same top-level session, instead of
+// every earlier request in the workspace. A prompt only reaches the
+// clients viewing its top-level session, so one that nobody answers
+// would otherwise hold back every other session's prompts, unseen by
+// the clients waiting on them. Sub-agent prompts still wait for their
+// top-level session's, since the same viewers answer them one at a
+// time.
+func scopePermissionPrompts(ws *Workspace) {
+	if ws.App == nil || ws.Permissions == nil {
+		return
 	}
-	id := sessionID
-	for range maxSessionAncestryDepth {
-		sess, err := ws.Sessions.Get(ctx, id)
-		if err != nil {
-			return sessionID, err
-		}
-		if sess.ParentSessionID == "" || sess.ParentSessionID == id {
-			break
-		}
-		id = sess.ParentSessionID
+	ws.Permissions.SetSessionScope(func(ctx context.Context, sessionID string) string {
+		root, _ := rootSessionID(ctx, ws, sessionID)
+		return root
+	})
+}
+
+// credentialPrompts returns the workspace's ssh and gpg prompt services, nil without an app.
+func (ws *Workspace) credentialPrompts() (*sshaskpass.Prompts, *pinentry.Prompts) {
+	if ws.App == nil {
+		return nil, nil
 	}
-	ws.rootCache.Store(sessionID, id)
-	return id, nil
+	return ws.SSHPrompts, ws.PinentryPrompts
+}
+
+// scopeCredentialPrompts makes the workspace's credential prompts fail fast unless a TUI is attached.
+func scopeCredentialPrompts(ws *Workspace) {
+	ssh, gpg := ws.credentialPrompts()
+	ssh.SetCanAnswer(ws.hasPromptClient)
+	gpg.SetCanAnswer(ws.hasPromptClient)
+}
+
+// PendingPromptEvents returns the workspace's prompts that wait for an answer as events, for a newly attached client.
+func (b *Backend) PendingPromptEvents(workspaceID string) ([]any, error) {
+	ws, err := b.GetWorkspace(workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	ssh, gpg := ws.credentialPrompts()
+	var events []any
+	for _, req := range ssh.Pending() {
+		events = append(events, pubsub.Event[sshaskpass.PromptRequest]{Type: pubsub.CreatedEvent, Payload: req})
+	}
+	for _, req := range gpg.Pending() {
+		events = append(events, pubsub.Event[pinentry.PromptRequest]{Type: pubsub.CreatedEvent, Payload: req})
+	}
+	for _, ev := range pendingSessionPrompts(ws) {
+		events = append(events, ev)
+	}
+	return events, nil
+}
+
+// pendingSessionPrompts yields the permission requests and question batches
+// that wait for an answer as events, with the session each belongs to.
+func pendingSessionPrompts(ws *Workspace) iter.Seq2[string, any] {
+	return func(yield func(string, any) bool) {
+		if ws.App == nil {
+			return
+		}
+		// The individual services are nil on workspaces with a stubbed app
+		// (tests); treat those as having no pending prompts.
+		if ws.Permissions != nil {
+			for _, req := range ws.Permissions.ActiveRequests() {
+				if !yield(req.SessionID, pubsub.Event[permission.PermissionRequest]{Type: pubsub.CreatedEvent, Payload: req}) {
+					return
+				}
+			}
+		}
+		if ws.Questions != nil {
+			for _, req := range ws.Questions.Pending() {
+				if !yield(req.SessionID, pubsub.Event[question.Request]{Type: pubsub.CreatedEvent, Payload: req}) {
+					return
+				}
+			}
+		}
+	}
 }
 
 // republishPendingPrompts re-publishes the workspace's pending
-// permission request and question batch when their session matches the
-// one a client just switched to. Without this, a prompt raised while
+// permission requests and question batches when their session matches
+// the one a client just switched to. Without this, a prompt raised while
 // nobody viewed the session would remain invisible — and therefore
 // unanswerable — until the run was cancelled. Delivery is still scoped
 // by the per-client SSE filter, so only the session's viewers (re)see
 // the prompt.
 func (b *Backend) republishPendingPrompts(ctx context.Context, ws *Workspace, sessionID string) {
-	if ws.App == nil {
-		return
-	}
-	// The individual services are nil on workspaces with a stubbed app
-	// (tests); treat those as having no pending prompts.
-	if ws.Permissions != nil {
-		if req, ok := ws.Permissions.ActiveRequest(); ok && b.sessionMatches(ctx, ws, req.SessionID, sessionID) {
-			ws.SendEvent(pubsub.Event[permission.PermissionRequest]{
-				Type:    pubsub.CreatedEvent,
-				Payload: req,
-			})
-		}
-	}
-	if ws.Questions != nil {
-		if req, ok := ws.Questions.Pending(); ok && b.sessionMatches(ctx, ws, req.SessionID, sessionID) {
-			ws.SendEvent(pubsub.Event[question.Request]{
-				Type:    pubsub.CreatedEvent,
-				Payload: req,
-			})
+	for promptSessionID, ev := range pendingSessionPrompts(ws) {
+		if b.sessionMatches(ctx, ws, promptSessionID, sessionID) {
+			ws.SendEvent(ev)
 		}
 	}
 }
@@ -135,13 +194,13 @@ func (b *Backend) sessionMatches(ctx context.Context, ws *Workspace, eventSessio
 }
 
 // GetLSPStates returns the state of all LSP clients.
-func (b *Backend) GetLSPStates(workspaceID string) (map[string]app.LSPClientInfo, error) {
-	_, err := b.GetWorkspace(workspaceID)
+func (b *Backend) GetLSPStates(workspaceID string) (map[string]lsp.ClientInfo, error) {
+	ws, err := b.GetWorkspace(workspaceID)
 	if err != nil {
 		return nil, err
 	}
 
-	return app.GetLSPStates(), nil
+	return ws.LSPManager.States(), nil
 }
 
 // GetLSPDiagnostics returns diagnostics for a specific LSP client in
@@ -159,24 +218,48 @@ func (b *Backend) GetLSPDiagnostics(workspaceID, lspName string) (any, error) {
 	}
 
 	// GetLSPStates also lists servers that are no longer running (failed
-	// init, stopped, or started by another workspace), so callers iterate
-	// over names this manager does not hold. Report those as having no
-	// diagnostics, like the local workspace does, instead of a 404.
-	if _, ok := app.GetLSPState(lspName); ok {
+	// init or stopped), so callers iterate over names this manager does
+	// not hold. Report those as having no diagnostics, like the local
+	// workspace does, instead of a 404.
+	if _, ok := ws.LSPManager.State(lspName); ok {
 		return map[protocol.DocumentURI][]protocol.Diagnostic{}, nil
 	}
 
 	return nil, ErrLSPClientNotFound
 }
 
-// GetWorkspaceConfig returns the workspace-level configuration.
+// GetLSPDiagnosticCounts returns the number of diagnostics a specific LSP
+// client in the workspace reports, by severity. It answers from the
+// client's cached counts, so callers that only show totals need not copy
+// and transfer every diagnostic. Names are resolved like
+// GetLSPDiagnostics.
+func (b *Backend) GetLSPDiagnosticCounts(workspaceID, lspName string) (lsp.DiagnosticCounts, error) {
+	ws, err := b.GetWorkspace(workspaceID)
+	if err != nil {
+		return lsp.DiagnosticCounts{}, err
+	}
+
+	for name, client := range ws.LSPManager.Clients().Seq2() {
+		if name == lspName {
+			return client.GetDiagnosticCounts(), nil
+		}
+	}
+
+	if _, ok := ws.LSPManager.State(lspName); ok {
+		return lsp.DiagnosticCounts{}, nil
+	}
+
+	return lsp.DiagnosticCounts{}, ErrLSPClientNotFound
+}
+
+// GetWorkspaceConfig returns the workspace-level configuration with its secrets redacted for clients.
 func (b *Backend) GetWorkspaceConfig(workspaceID string) (*config.Config, error) {
 	ws, err := b.GetWorkspace(workspaceID)
 	if err != nil {
 		return nil, err
 	}
 
-	return ws.Cfg.Config(), nil
+	return ws.Cfg.Config().Redacted(), nil
 }
 
 // GetWorkspaceProviders returns the configured providers for a
@@ -198,6 +281,10 @@ func (b *Backend) LSPStart(ctx context.Context, workspaceID, path string) error 
 		return err
 	}
 
+	if path == "" {
+		return ErrPathRequired
+	}
+
 	ws.LSPManager.Start(ctx, path)
 	return nil
 }
@@ -213,19 +300,32 @@ func (b *Backend) LSPStopAll(ctx context.Context, workspaceID string) error {
 	return nil
 }
 
-// MCPGetStates returns the current state of all MCP clients.
-func (b *Backend) MCPGetStates(_ string) map[string]mcptools.ClientInfo {
-	return mcptools.GetStates()
+// MCPGetStates returns the current state of a workspace's MCP clients.
+func (b *Backend) MCPGetStates(workspaceID string) (map[string]mcptools.ClientInfo, error) {
+	ws, err := b.GetWorkspace(workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	return ws.MCPManager.GetStates(), nil
 }
 
-// MCPRefreshPrompts refreshes prompts for a named MCP client.
-func (b *Backend) MCPRefreshPrompts(ctx context.Context, _ string, name string) {
-	mcptools.RefreshPrompts(ctx, name)
+// MCPRefreshPrompts refreshes prompts for a workspace's named MCP client.
+func (b *Backend) MCPRefreshPrompts(ctx context.Context, workspaceID, name string) error {
+	ws, err := b.GetWorkspace(workspaceID)
+	if err != nil {
+		return err
+	}
+	return ws.MCPManager.RefreshPrompts(ctx, name)
 }
 
-// MCPRefreshResources refreshes resources for a named MCP client.
-func (b *Backend) MCPRefreshResources(ctx context.Context, _ string, name string) {
-	mcptools.RefreshResources(ctx, name)
+// MCPRefreshResources refreshes resources for a workspace's named MCP
+// client.
+func (b *Backend) MCPRefreshResources(ctx context.Context, workspaceID, name string) error {
+	ws, err := b.GetWorkspace(workspaceID)
+	if err != nil {
+		return err
+	}
+	return ws.MCPManager.RefreshResources(ctx, name)
 }
 
 // MCPPendingAuth returns the MCP servers awaiting OAuth authentication,
@@ -236,13 +336,17 @@ func (b *Backend) MCPPendingAuth(workspaceID string) ([]mcptools.PendingAuthServ
 	if err != nil {
 		return nil, err
 	}
-	return mcptools.PendingAuthMCPs(ws.Cfg), nil
+	return ws.MCPManager.PendingAuthMCPs(), nil
 }
 
-// MCPAuthURL returns the current OAuth authorization URL for a named
-// server, if a flow is in progress.
-func (b *Backend) MCPAuthURL(name string) string {
-	return mcptools.MCPAuthURL(name)
+// MCPAuthURL returns the current OAuth authorization URL for a
+// workspace's named server, if a flow is in progress.
+func (b *Backend) MCPAuthURL(workspaceID, name string) (string, error) {
+	ws, err := b.GetWorkspace(workspaceID)
+	if err != nil {
+		return "", err
+	}
+	return ws.MCPManager.MCPAuthURL(name), nil
 }
 
 // MCPAuthenticate runs the OAuth flow for a named MCP server with the
@@ -256,10 +360,21 @@ func (b *Backend) MCPAuthenticate(ctx context.Context, workspaceID, name string)
 	if err != nil {
 		return err
 	}
-	finish, cancel, err := mcptools.BeginAuth(ws.Cfg, name)
+	finish, cancel, err := ws.MCPManager.BeginAuth(name)
 	if err != nil {
 		return err
 	}
 	defer cancel()
 	return finish(ctx)
+}
+
+// MCPFinishAuth ends the OAuth flow that MCPAuthenticate runs for a named
+// MCP server with the address the user's browser was sent to. A client calls
+// it when that browser runs on another machine than this server.
+func (b *Backend) MCPFinishAuth(workspaceID, name, address string) error {
+	ws, err := b.GetWorkspace(workspaceID)
+	if err != nil {
+		return err
+	}
+	return ws.MCPManager.FinishAuth(name, address)
 }

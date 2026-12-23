@@ -16,7 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net/http"
+	"maps"
 	"os"
 	"regexp"
 	"slices"
@@ -34,32 +34,29 @@ import (
 	"charm.land/fantasy/providers/openai"
 	"charm.land/fantasy/providers/openrouter"
 	"charm.land/fantasy/providers/vercel"
-	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/crush/internal/agent/hyper"
 	"github.com/charmbracelet/crush/internal/agent/notify"
 	"github.com/charmbracelet/crush/internal/agent/tools"
 	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
+	"github.com/charmbracelet/crush/internal/compaction"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/csync"
 	"github.com/charmbracelet/crush/internal/hooks"
+	"github.com/charmbracelet/crush/internal/ledger"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/pubsub"
+	"github.com/charmbracelet/crush/internal/redact"
 	"github.com/charmbracelet/crush/internal/session"
+	"github.com/charmbracelet/crush/internal/shell"
 	"github.com/charmbracelet/crush/internal/stringext"
 	"github.com/charmbracelet/crush/internal/version"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/charmbracelet/x/exp/charmtone"
 )
 
 const (
 	DefaultSessionName = "Untitled Session"
-
-	// Constants for auto-summarization thresholds
-	largeContextWindowThreshold = 200_000
-	largeContextWindowBuffer    = 20_000
-	smallContextWindowRatio     = 0.2
 )
 
 var userAgent = fmt.Sprintf("Charm-Crush/%s (https://charm.land/crush)", version.Version)
@@ -68,12 +65,6 @@ var userAgent = fmt.Sprintf("Charm-Crush/%s (https://charm.land/crush)", version
 // ends the response on its own terms (fantasy's error/other finish
 // reasons) instead of completing it. Details are filled in per turn.
 const providerStoppedTurnMessage = "Provider stopped the response"
-
-//go:embed templates/title.md
-var titlePrompt []byte
-
-//go:embed templates/summary.md
-var summaryPrompt []byte
 
 // Used to remove <think> tags from generated titles.
 var (
@@ -91,17 +82,22 @@ type SessionAgentCall struct {
 	// reliable completion contract (e.g. `crush run` against a
 	// session that may be busy) MUST set it; SessionID alone is
 	// ambiguous when concurrent turns share the same session.
-	RunID             string
+	RunID string
+	// ClientID names the client that sent the prompt, if one did.
+	ClientID          string
 	Channel           string
 	HiddenUserMessage bool
 	// QueueOnly delivers the call only into an active turn; on an idle
 	// session Run returns ErrSessionIdle instead of starting one.
 	QueueOnly bool
 	Prompt    string
-	// Report is a subagent report this call delivers. It is written to
+	// Report is a subagent or job report this call delivers. It is written to
 	// the transcript only when delivered, so it lands where the model
 	// reads it. Prompt is still what the model reads for it.
-	Report           *message.SubAgentReport
+	Report *message.SubAgentReport
+	// Model is the large model the options below were built for. Run pins
+	// an unset one to the current model on entry.
+	Model            Model
 	ProviderOptions  fantasy.ProviderOptions
 	Attachments      []message.Attachment
 	MaxOutputTokens  int64
@@ -111,23 +107,21 @@ type SessionAgentCall struct {
 	FrequencyPenalty *float64
 	PresencePenalty  *float64
 	NonInteractive   bool
+	// MaxSteps ends the run once it has taken this many model steps. Zero
+	// means no limit.
+	MaxSteps int
+	// DisableTools sends the request without any tools, so the model can
+	// only reply. Used for a wrap-up step after a subagent exhausts its
+	// step budget.
+	DisableTools bool
 
 	// HostContext is what the host application had in view when the
 	// prompt was sent. The model sees it with this prompt only; it is
 	// not stored with the message.
 	HostContext proto.HostContext
-	// OnComplete, when non-nil, replaces the default RunComplete
-	// publish path: the inner Run hands the terminal payload to this
-	// callback instead of emitting it on the RunComplete broker. The
-	// coordinator uses this hook to coalesce the unauthorized →
-	// re-auth → retry chain into a single user-visible terminal
-	// event, so non-interactive clients (e.g. `crush run`) don't
-	// exit on a stale failed-attempt RunComplete before the
-	// successful retry. It is intentionally stripped when queueing
-	// a busy-session call (see Run): the originating
-	// coordinator.Run has long returned by the time the queued
-	// recursion drains, so falling back to the default broker
-	// publish keeps the event visible to subscribers.
+	// OnComplete, when non-nil, is handed the call's RunComplete instead of
+	// the broker. Queueing the call drops it, since by the time the queue
+	// drains the caller may have returned.
 	OnComplete func(notify.RunComplete)
 	// Accepted, when non-nil, is the accept reservation taken by
 	// BeginAccepted before the call was dispatched onto a goroutine
@@ -152,12 +146,11 @@ type SessionAgentCall struct {
 	// fantasy retries the stream transparently. Returning an error
 	// surfaces the original auth error without retry.
 	OnAuthRefresh func(ctx context.Context, err *fantasy.ProviderError) error
-	// channelMeta holds the attributes of the <channel> element a
-	// channel-originated turn was started with, parsed once at Run
-	// entry. It survives the auto-summarize continuation, whose Prompt
-	// is rewritten and no longer carries the element, so the reply
-	// target is not lost when a long channel turn is summarized.
-	channelMeta map[string]string
+	// stepLimit, when non-nil, is set once the turn has used its MaxSteps
+	// budget. It is a pointer so it survives continuations of the call.
+	stepLimit *atomic.Bool
+	// continuation is set when Crush queued this call again on its own.
+	continuation continuation
 }
 
 // filterToolsForChannel scopes the tool list for a turn. A channel-originated
@@ -195,15 +188,20 @@ type SessionAgent interface {
 	SetTools(tools []fantasy.AgentTool)
 	SetSystemPrompt(systemPrompt string)
 	Cancel(sessionID string)
+	CancelClient(sessionID, clientID string)
 	CancelAll()
-	IsSessionBusy(sessionID string) bool
+	HasActiveTurn(sessionID string) bool
+	HasPendingWork(sessionID string) bool
 	IsBusy() bool
-	ListSettledMessages(ctx context.Context, sessionID string) ([]message.Message, error)
 	QueuedPrompts(sessionID string) int
 	QueuedPromptsList(sessionID string) []string
 	ClearQueue(sessionID string)
 	AddNote(sessionID, text string)
-	Summarize(context.Context, string, fantasy.ProviderOptions, func(context.Context, *fantasy.ProviderError) error) error
+	Summarize(context.Context, string, Model, string, fantasy.ProviderOptions, func(context.Context, *fantasy.ProviderError) error) error
+	RestoreSummarize(context.Context, string) error
+	SummarizePreview(context.Context, string, Model, string, fantasy.ProviderOptions, func(context.Context, *fantasy.ProviderError) error) (compaction.Preview, error)
+	ConfirmSummarize(context.Context, string, compaction.Preview) error
+	DiscardSummarize(context.Context, string, string) error
 	Model() Model
 	GenerateTitle(ctx context.Context, sessionID, userPrompt string)
 }
@@ -218,40 +216,58 @@ type Model struct {
 	OAuth bool
 	// ProviderName is the provider's display name, such as "GitHub Copilot".
 	ProviderName string
-}
-
-// activeCancel wraps a context.CancelFunc with a unique pointer identity.
-// The pointer is used for compare-and-delete in the dispatch completion path:
-// when a finishing run's deferred cleanup fires, it must only remove its own
-// entry — not a newer run's entry that was installed in the window between
-// the explicit Del and the function return.
-type activeCancel struct {
-	cancel context.CancelFunc
+	// SystemPromptPrefix is the provider's configured system prompt prefix.
+	SystemPromptPrefix string
+	// SessionAffinityHeader is the provider's extra session header name,
+	// sent alongside the defaults; empty sends only the defaults.
+	SessionAffinityHeader string
+	// build is the shared build this model came from; nil for test doubles.
+	build *sharedBuild
 }
 
 type sessionAgent struct {
-	models             func() ModelSet
-	systemPromptPrefix *csync.Value[string]
-	systemPrompt       *csync.Value[string]
-	tools              *csync.Slice[fantasy.AgentTool]
+	models func() ModelSet
+	// sessionModels is models with what a session has pinned.
+	sessionModels func(sessionID string) ModelSet
+	systemPrompt  *csync.Value[string]
+	tools         *csync.Slice[fantasy.AgentTool]
 
 	isSubAgent bool
 	sessions   session.Service
 	messages   message.Service
 	// cfg backs channel reply routing (config lookup + MCP tool
-	// invocation). Nil in tests and subagents that never see channel
-	// turns; sendChannelReply treats nil as "routing disabled".
-	cfg                  *config.ConfigStore
+	// invocation) and cache warming settings. Nil in tests and subagents
+	// that never see channel turns; sendChannelReply treats nil as
+	// "routing disabled".
+	cfg *config.ConfigStore
+	// mcp is the app's MCP manager: the servers whose states, instructions
+	// and channel tools this agent sees. Never nil.
+	mcp                  *mcp.Manager
 	disableAutoSummarize bool
+	// autoSummarizeThreshold is the percent of the context window that may
+	// fill before auto-summarizing. 0 uses the built-in thresholds.
+	autoSummarizeThreshold int
+	// prompts is every prompt's text as read at startup; summarize and
+	// generateTitle take theirs from it. Nil falls back to the built-ins.
+	prompts map[string]string
 	// permissions answers whether the user is being asked about tool
 	// calls at all. Nil in tests and anywhere that never needs to know.
 	permissions permission.Service
 	notify      pubsub.Publisher[notify.Notification]
 	runComplete pubsub.Publisher[notify.RunComplete]
 	hooks       *hooks.Runner
+	// shellEnv is applied per run, as dispatched runs start from a fresh context.
+	shellEnv []string
+	// ledger is the session memory store; nil when observation is off.
+	ledger        ledger.Service
+	observeMemory bool
 
-	messageQueue   *csync.Map[string, []SessionAgentCall]
-	activeRequests *csync.Map[string, *activeCancel]
+	messageQueue *messageQueue
+	// activeRequests holds the lease of every session being worked on.
+	activeRequests *csync.Map[string, *sessionLease]
+	// pendingPreviews tracks staged, unaccepted checkpoint message IDs by
+	// session so they can be removed if the user keeps chatting or quits.
+	pendingPreviews *csync.Map[string, string]
 	// notes are what the host told the agent since its last turn, by
 	// session, to add to the next prompt. They are not chat messages.
 	notes *csync.Map[string, []string]
@@ -269,6 +285,9 @@ type sessionAgent struct {
 	// BeginAccepted increments it; only AcceptedRun.Close decrements
 	// it.
 	acceptedRuns *csync.Map[string, int]
+	// lastAccepted holds, per session, the released channel of the newest
+	// reservation, which the next one waits on. Guarded by acceptedMu.
+	lastAccepted map[string]<-chan struct{}
 	// cancelMark records, per session, a high-water accept sequence: an
 	// accepted handle is canceled by it iff the handle's sequence is at
 	// or below the mark. Cancel raises the mark to the latest sequence
@@ -278,10 +297,16 @@ type sessionAgent struct {
 	// cancel. It is only raised by Cancel when acceptedRuns > 0, so an
 	// idle Escape never records a mark.
 	cancelMark *csync.Map[string, uint64]
+	// clientCancelMarks is cancelMark for one client's prompts, by client
+	// ID; see CancelClient. The inner maps are never modified once set.
+	clientCancelMarks *csync.Map[string, map[string]uint64]
 	// dispatchMuCreate guards lazy creation of per-session entries in
 	// dispatchMu so two goroutines can't race to lock different mutex
 	// instances for the same session.
 	dispatchMuCreate sync.Mutex
+	// observeMu serializes background memory observation passes per session.
+	observeMu       *csync.Map[string, *sync.Mutex]
+	observeMuCreate sync.Mutex
 	// acceptedMu serializes increments/decrements of acceptedRuns and
 	// the assignment of accept sequence numbers from acceptSeqGen. It
 	// is separate from dispatchMu so AcceptedRun.Close (which may run
@@ -299,20 +324,41 @@ type sessionAgent struct {
 type SessionAgentOptions struct {
 	// Models hands out the agent's current models on every call, so a
 	// credential refresh reaches requests already in flight.
-	Models               func() ModelSet
-	SystemPromptPrefix   string
+	Models func() ModelSet
+	// SessionModels is Models with what a session has pinned. Nil means
+	// sessions pin nothing.
+	SessionModels        func(sessionID string) ModelSet
 	SystemPrompt         string
 	IsSubAgent           bool
 	DisableAutoSummarize bool
-	Sessions             session.Service
-	Messages             message.Service
-	Permissions          permission.Service
-	Cfg                  *config.ConfigStore
-	Tools                []fantasy.AgentTool
-	Notify               pubsub.Publisher[notify.Notification]
-	RunComplete          pubsub.Publisher[notify.RunComplete]
+	// AutoSummarizeThreshold is the percent of the context window that may
+	// fill before auto-summarizing. 0 uses the built-in thresholds.
+	AutoSummarizeThreshold int
+	Sessions               session.Service
+	Messages               message.Service
+	Permissions            permission.Service
+	Cfg                    *config.ConfigStore
+	// MCP is the app's MCP manager; required.
+	MCP *mcp.Manager
+	// Prompts is every prompt's text, read once at startup. Nil uses the
+	// built-ins.
+	Prompts     map[string]string
+	Tools       []fantasy.AgentTool
+	Notify      pubsub.Publisher[notify.Notification]
+	RunComplete pubsub.Publisher[notify.RunComplete]
+	// QueueChanged is told whenever the prompts a session has waiting
+	// change. Nil reports nothing.
+	QueueChanged pubsub.Publisher[notify.QueueChanged]
+	// Ledger persists session memory for the observer and the renderer. Nil
+	// leaves observation off entirely, which is the default: this feature is
+	// opt-in until it has measured well enough to trust.
+	Ledger ledger.Service
+	// ObserveMemory distills each completed turn into the ledger when true.
+	ObserveMemory bool
 	// Hooks runs lifecycle hooks for turns and compaction. Nil runs none.
 	Hooks *hooks.Runner
+	// ShellEnv overrides the environment of every command the agent's tools run.
+	ShellEnv []string
 	// titles is shared by a coordinator's agents so one drain covers all.
 	titles *titleTracker
 }
@@ -321,27 +367,45 @@ func NewSessionAgent(
 	opts SessionAgentOptions,
 ) SessionAgent {
 	return &sessionAgent{
-		models:               opts.Models,
-		systemPromptPrefix:   csync.NewValue(opts.SystemPromptPrefix),
-		systemPrompt:         csync.NewValue(opts.SystemPrompt),
-		isSubAgent:           opts.IsSubAgent,
-		sessions:             opts.Sessions,
-		messages:             opts.Messages,
-		cfg:                  opts.Cfg,
-		disableAutoSummarize: opts.DisableAutoSummarize,
-		permissions:          opts.Permissions,
-		tools:                csync.NewSliceFrom(opts.Tools),
-		notify:               opts.Notify,
-		runComplete:          opts.RunComplete,
-		hooks:                opts.Hooks,
-		messageQueue:         csync.NewMap[string, []SessionAgentCall](),
-		notes:                csync.NewMap[string, []string](),
-		activeRequests:       csync.NewMap[string, *activeCancel](),
-		titles:               cmp.Or(opts.titles, new(titleTracker)),
-		dispatchMu:           csync.NewMap[string, *sync.Mutex](),
-		acceptedRuns:         csync.NewMap[string, int](),
-		cancelMark:           csync.NewMap[string, uint64](),
+		models:                 opts.Models,
+		sessionModels:          opts.SessionModels,
+		systemPrompt:           csync.NewValue(opts.SystemPrompt),
+		isSubAgent:             opts.IsSubAgent,
+		sessions:               opts.Sessions,
+		messages:               opts.Messages,
+		cfg:                    opts.Cfg,
+		mcp:                    opts.MCP,
+		prompts:                opts.Prompts,
+		disableAutoSummarize:   opts.DisableAutoSummarize,
+		autoSummarizeThreshold: opts.AutoSummarizeThreshold,
+		permissions:            opts.Permissions,
+		tools:                  csync.NewSliceFrom(opts.Tools),
+		notify:                 opts.Notify,
+		runComplete:            opts.RunComplete,
+		hooks:                  opts.Hooks,
+		shellEnv:               opts.ShellEnv,
+		ledger:                 opts.Ledger,
+		observeMemory:          opts.ObserveMemory,
+		messageQueue:           newMessageQueue(opts.QueueChanged),
+		notes:                  csync.NewMap[string, []string](),
+		activeRequests:         csync.NewMap[string, *sessionLease](),
+		pendingPreviews:        csync.NewMap[string, string](),
+		titles:                 cmp.Or(opts.titles, new(titleTracker)),
+		dispatchMu:             csync.NewMap[string, *sync.Mutex](),
+		observeMu:              csync.NewMap[string, *sync.Mutex](),
+		acceptedRuns:           csync.NewMap[string, int](),
+		lastAccepted:           make(map[string]<-chan struct{}),
+		cancelMark:             csync.NewMap[string, uint64](),
+		clientCancelMarks:      csync.NewMap[string, map[string]uint64](),
 	}
+}
+
+// modelsFor returns the models a session uses.
+func (a *sessionAgent) modelsFor(sessionID string) ModelSet {
+	if a.sessionModels == nil {
+		return a.models()
+	}
+	return a.sessionModels(sessionID)
 }
 
 // AcceptedRun owns exactly one accept reservation taken by
@@ -359,6 +423,10 @@ type AcceptedRun struct {
 	// never poisoned by it.
 	seq  uint64
 	done atomic.Bool
+	// released is closed by Close. prev is the released channel of the
+	// session's reservation before this one, or nil.
+	released chan struct{}
+	prev     <-chan struct{}
 }
 
 // Close decrements the accept counter for this reservation. It is safe
@@ -371,6 +439,20 @@ func (r *AcceptedRun) Close() {
 		return
 	}
 	r.agent.endAccepted(r.sessionID)
+	close(r.released)
+}
+
+// awaitTurn blocks until the prompt accepted for the session before this one
+// is queued or running, or ctx is done. Accepted prompts are prepared on
+// goroutines of their own, so without it a later one could get ahead.
+func (r *AcceptedRun) awaitTurn(ctx context.Context) {
+	if r == nil || r.prev == nil {
+		return
+	}
+	select {
+	case <-r.prev:
+	case <-ctx.Done():
+	}
 }
 
 // SessionID exposes the session this reservation is for so the run path
@@ -391,7 +473,15 @@ func (a *sessionAgent) BeginAccepted(sessionID string) *AcceptedRun {
 	count, _ := a.acceptedRuns.Get(sessionID)
 	a.acceptedRuns.Set(sessionID, count+1)
 	a.acceptSeqGen++
-	return &AcceptedRun{agent: a, sessionID: sessionID, seq: a.acceptSeqGen}
+	run := &AcceptedRun{
+		agent:     a,
+		sessionID: sessionID,
+		seq:       a.acceptSeqGen,
+		released:  make(chan struct{}),
+		prev:      a.lastAccepted[sessionID],
+	}
+	a.lastAccepted[sessionID] = run.released
+	return run
 }
 
 // endAccepted decrements the accept counter for sessionID. It is only
@@ -413,7 +503,9 @@ func (a *sessionAgent) endAccepted(sessionID string) {
 	count, ok := a.acceptedRuns.Get(sessionID)
 	if !ok || count <= 1 {
 		a.acceptedRuns.Del(sessionID)
+		delete(a.lastAccepted, sessionID)
 		a.cancelMark.Del(sessionID)
+		a.clientCancelMarks.Del(sessionID)
 		return
 	}
 	a.acceptedRuns.Set(sessionID, count-1)
@@ -436,13 +528,9 @@ func (a *sessionAgent) sessionMu(sessionID string) *sync.Mutex {
 	return mu
 }
 
-// enqueueCall appends call to the session's message queue. The
-// OnComplete hook is stripped: the caller that supplied it (typically
-// coordinator.Run) has its own retry/coalesce scope that ends when it
-// returns, so by the time the queue drains nobody is left to consume the
-// buffered terminal event. The recursive Run falls back to the default
-// broker publish, which is what existing subscribers expect for queued
-// turns.
+// enqueueCall appends call to the session's message queue, without its
+// OnComplete hook: the caller that set it has returned by the time the queue
+// drains, so the queued turn publishes to the broker.
 func (a *sessionAgent) enqueueCall(call SessionAgentCall) {
 	existing, ok := a.messageQueue.Get(call.SessionID)
 	if !ok {
@@ -487,8 +575,8 @@ func insertQueued(queue []SessionAgentCall, call SessionAgentCall) []SessionAgen
 // for the caller to settle (see settleDroppedCalls). Uncanceled calls without
 // a RunID are returned in fold to be folded into the active turn,
 // preserving the existing follow-up behavior. Uncanceled calls that carry
-// a RunID are left in the queue so each runs as its own turn via the
-// recursive run path and publishes its own RunComplete, giving every
+// a RunID are left in the queue so each runs as its own turn (see
+// nextCall) and publishes its own RunComplete, giving every
 // RunID-bearing prompt an explicit lifecycle instead of being silently
 // absorbed into another turn. fold is processed by the caller without the
 // lock held.
@@ -509,12 +597,63 @@ func (a *sessionAgent) drainQueueForStep(sessionID string) (fold, canceled []Ses
 		}
 		fold = append(fold, queued)
 	}
-	if len(keep) == 0 {
-		a.messageQueue.Del(sessionID)
-	} else {
-		a.messageQueue.Set(sessionID, keep)
-	}
+	a.setQueue(sessionID, keep)
 	return fold, canceled
+}
+
+func (a *sessionAgent) setQueue(sessionID string, queue []SessionAgentCall) {
+	if len(queue) == 0 {
+		a.messageQueue.Del(sessionID)
+		return
+	}
+	a.messageQueue.Set(sessionID, queue)
+}
+
+// midTurnCall marks a queued call folded into a running turn and returns
+// the model-only note to store ahead of its prompt. Folded calls share a
+// user turn with the step's tool results, so each is framed as new input to
+// act on. Hidden prompts are harness scaffolding and stay as they are.
+func midTurnCall(call SessionAgentCall) (SessionAgentCall, string) {
+	if call.Report != nil {
+		report := *call.Report
+		report.MidTurn = true
+		call.Report = &report
+		return call, ""
+	}
+	if call.HiddenUserMessage {
+		return call, ""
+	}
+	return call, message.MidTurnUserNote
+}
+
+type foldedPromptInsertion struct {
+	index    int
+	messages []fantasy.Message
+}
+
+// applyFoldedPromptInsertions restores queued prompts that PrepareStep added
+// during an earlier autonomous step. Fantasy rebuilds each step from its
+// original prompt plus model/tool responses, so PrepareStep-only additions
+// otherwise disappear on the following step and invalidate the prompt prefix.
+func applyFoldedPromptInsertions(messages []fantasy.Message, insertions []foldedPromptInsertion) []fantasy.Message {
+	if len(insertions) == 0 {
+		return messages
+	}
+
+	extra := 0
+	for _, insertion := range insertions {
+		extra += len(insertion.messages)
+	}
+	result := make([]fantasy.Message, 0, len(messages)+extra)
+	start := 0
+	for _, insertion := range insertions {
+		index := min(max(insertion.index, start), len(messages))
+		result = append(result, messages[start:index]...)
+		result = append(result, insertion.messages...)
+		start = index
+	}
+	result = append(result, messages[start:]...)
+	return result
 }
 
 // settleDroppedCalls settles queued calls removed without running. A
@@ -536,11 +675,11 @@ func (a *sessionAgent) settleDroppedCalls(drops []SessionAgentCall) {
 	defer cancel()
 	for _, d := range drops {
 		if d.Report != nil {
-			if _, err := a.createUserMessage(ctx, d); err != nil {
-				slog.Error("Failed to record a dropped subagent report", "session_id", d.SessionID, "error", err)
+			if _, err := a.createUserMessage(ctx, d, ""); err != nil {
+				slog.Error("Failed to record a dropped report", "session_id", d.SessionID, "error", err)
 			}
 		}
-		if d.RunID == "" {
+		if d.RunID == "" && d.OnComplete == nil {
 			continue
 		}
 		a.publishRunComplete(ctx, d, notify.RunComplete{
@@ -600,19 +739,20 @@ func (a *sessionAgent) canceledBySeq(sessionID string, seq uint64) bool {
 // context.WithoutCancel(ctx) so workspace shutdown (which cancels the run
 // context) can't drop them.
 func (a *sessionAgent) persistCanceledTurn(ctx context.Context, call SessionAgentCall, userMsgCreated bool) error {
-	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	writeCtx, cancel := finalWrites(ctx)
 	defer cancel()
 	if !userMsgCreated {
-		if _, err := a.createUserMessage(writeCtx, call); err != nil {
+		if _, err := a.createUserMessage(writeCtx, call, ""); err != nil {
 			return err
 		}
 	}
-	largeModel := a.models().Large
+	largeModel := call.Model
 	assistant, err := a.messages.Create(writeCtx, call.SessionID, message.CreateMessageParams{
-		Role:     message.Assistant,
-		Parts:    []message.ContentPart{},
-		Model:    largeModel.ModelCfg.Model,
-		Provider: largeModel.ModelCfg.Provider,
+		Role:      message.Assistant,
+		Parts:     []message.ContentPart{},
+		Model:     largeModel.ModelCfg.Model,
+		ModelName: a.modelDisplayName(largeModel.ModelCfg),
+		Provider:  largeModel.ModelCfg.Provider,
 	})
 	if err != nil {
 		return err
@@ -622,8 +762,8 @@ func (a *sessionAgent) persistCanceledTurn(ctx context.Context, call SessionAgen
 }
 
 // publishRunComplete emits the authoritative terminal event for a turn.
-// It honors the per-call OnComplete hook when set (so the coordinator can
-// coalesce retries) and otherwise falls back to the RunComplete broker.
+// It honors the per-call OnComplete hook when set and otherwise falls back to
+// the RunComplete broker.
 // ctx is used only for the bounded-blocking must-deliver publish; the
 // terminal payload is supplied by the caller. This is the single emit path
 // shared by the streaming defer and the cancel-on-entry early return so a
@@ -631,6 +771,19 @@ func (a *sessionAgent) persistCanceledTurn(ctx context.Context, call SessionAgen
 // observes exactly one terminal event regardless of which Run branch ends
 // the turn.
 func (a *sessionAgent) publishRunComplete(ctx context.Context, call SessionAgentCall, complete notify.RunComplete) {
+	// Memory is distilled before either terminal path is taken. The
+	// coordinator always supplies an OnComplete hook, so a call placed after
+	// the branch below never runs for an ordinary session - which is how this
+	// feature sat inert while its own tests passed, because they drove the
+	// distillation directly rather than through the event that triggers it.
+	//
+	// Firing on both paths is safe because observation is idempotent: a
+	// retried attempt reports the same messages, entry ids are content
+	// addressed, and covered messages are not read twice.
+	if complete.Error == "" && !complete.Cancelled {
+		a.observeTurn(complete)
+	}
+
 	if call.OnComplete != nil {
 		call.OnComplete(complete)
 		return
@@ -648,7 +801,7 @@ func (a *sessionAgent) publishRunComplete(ctx context.Context, call SessionAgent
 // (e.g. backend.SendMessage) can apply the same checks and keep the error
 // contract consistent.
 func ValidateCall(call SessionAgentCall) error {
-	if call.Prompt == "" && !message.ContainsTextAttachment(call.Attachments) {
+	if strings.TrimSpace(call.Prompt) == "" && !message.ContainsTextAttachment(call.Attachments) {
 		return ErrEmptyPrompt
 	}
 	if call.SessionID == "" {
@@ -714,196 +867,82 @@ func turnFinish(largeModel Model, sessionID string, reason fantasy.FinishReason)
 	return message.FinishReasonUnknown, "", ""
 }
 
-func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *fantasy.AgentResult, retErr error) {
+// Run runs call as a turn, or queues it when the session is busy, and then
+// every call queued behind it.
+func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (*fantasy.AgentResult, error) {
 	if err := ValidateCall(call); err != nil {
 		return nil, err
 	}
-
-	if call.Channel != "" && call.channelMeta == nil {
-		call.channelMeta, _ = parseChannelMeta(call.Prompt)
+	if call.Model.Model == nil {
+		call.Model = a.models().Large
 	}
+	ctx = a.withRedaction(ctx)
+	call.Attachments = hideAttachmentSecrets(ctx, call.Attachments)
 
-	// genCtx/cancel are the run context and its cancel func, created under
-	// the per-session dispatch mutex below so a concurrent Cancel can observe
-	// the activeRequests entry before the assistant message exists.
-	var (
-		genCtx         context.Context
-		cancel         context.CancelFunc
-		userMsgCreated bool
-	)
-
-	// Serialize the dispatch decision (cancel-on-entry | queued | active)
-	// against a concurrent Cancel. Cancel takes the same per-session lock, so
-	// every cancel observes at least one of: a cancel mark, an activeRequests
-	// entry, or a messageQueue entry it then clears. Holding the lock across
-	// the busy check and the active registration also makes them atomic, so
-	// two concurrent in-process callers — a burst of channel events, or a
-	// channel event racing a typed prompt — cannot both pass the busy check
-	// and start two runs on the same session.
-	sessMu := a.sessionMu(call.SessionID)
-	sessMu.Lock()
-
-	if call.Accepted != nil && a.canceledBySeq(call.SessionID, call.Accepted.seq) {
-		// Cancel-on-entry: a cancel arrived while this accepted run was
-		// dispatched but not yet active, and this handle's accept sequence
-		// is at or below the session's cancel mark. The mark is left in
-		// place so sibling handles it also covers observe the same cancel;
-		// release the accept reservation, drop the lock, and persist a
-		// canceled turn without entering Stream.
-		//
-		// This path returns before the streaming defer that publishes
-		// RunComplete is installed, so emit the terminal event explicitly.
-		// Without it, a caller waiting on RunComplete for this RunID (e.g.
-		// `crush run`, which ignores message events and blocks on
-		// RunComplete) would hang on an immediately-canceled accepted run.
-		call.Accepted.Close()
-		sessMu.Unlock()
-		complete := notify.RunComplete{
-			SessionID: call.SessionID,
-			RunID:     call.RunID,
-			Cancelled: true,
-		}
-		if err := a.persistCanceledTurn(ctx, call, false); err != nil {
-			complete.Error = err.Error()
-			a.publishRunComplete(ctx, call, complete)
-			return nil, err
-		}
-		a.publishRunComplete(ctx, call, complete)
-		return nil, nil
+	lease, err := a.admit(ctx, call)
+	if lease == nil {
+		return nil, err
 	}
+	defer a.release(lease)
+	return a.runTurns(ctx, lease, &call)
+}
 
-	if a.IsSessionBusy(call.SessionID) {
-		// Busy: an earlier prompt is active. Queue this call so it is
-		// folded into (or sequenced after) the active turn, and release any
-		// accept reservation. A Cancel arriving after this point sees the
-		// active entry and clears the queue.
-		//
-		// enqueueCall strips OnComplete: the caller that supplied the hook
-		// (typically coordinator.Run) has its own retry/coalesce scope that
-		// ends when it returns, so by the time the queue drains nobody is
-		// left to consume the buffered terminal event. The queued turn falls
-		// back to the default broker publish, which is what existing
-		// subscribers expect.
-		a.enqueueCall(call)
-		if call.Accepted != nil {
-			call.Accepted.Close()
-		}
-		sessMu.Unlock()
-		return nil, nil
+// runTurn runs one turn. Canceling genCtx stops it; ctx outlives that, so
+// that what the turn did is still recorded. Everything is written by the time
+// it returns.
+func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCall) turnOutcome {
+	// The setting may have changed while the call was queued.
+	ctx, genCtx = a.withRedaction(ctx), a.withRedaction(genCtx)
+	call.Attachments = hideAttachmentSecrets(ctx, call.Attachments)
+
+	sc, _ := a.sessionContext(call.SessionID)
+	genCtx = context.WithValue(genCtx, tools.SessionIDContextKey, call.SessionID)
+	if len(sc.Roots) > 0 {
+		genCtx = tools.WithRoots(genCtx, sc.Roots)
 	}
+	// A subagent's run keeps the host of the run that started it.
+	genCtx = tools.WithHost(genCtx, tools.HostOf(call.SessionID))
+	genCtx = withRefusalRetries(genCtx, refusalRetriesPerTurn)
+	genCtx = shell.WithEnv(genCtx, a.shellEnv...)
 
-	if call.QueueOnly {
-		if call.Accepted != nil {
-			call.Accepted.Close()
-		}
-		sessMu.Unlock()
-		return nil, ErrSessionIdle
-	}
-
-	// Idle: become the active run. Register the cancel func before dropping
-	// the lock so a Cancel that arrives between here and assistant creation
-	// is not lost.
-	runCtx := context.WithValue(ctx, tools.SessionIDContextKey, call.SessionID)
-	genCtx, cancel = context.WithCancel(runCtx)
-	ac := &activeCancel{cancel: cancel}
-	a.activeRequests.Set(call.SessionID, ac)
-	if call.Accepted != nil {
-		call.Accepted.Close()
-	}
-	sessMu.Unlock()
-
-	defer cancel()
-	// Conditional cleanup: only remove our entry if it hasn't been replaced
-	// by a newer run. Without this guard, the deferred Del fires after a
-	// concurrent run registers in the completion window, silently wiping
-	// the new run's cancel and breaking cancellation.
-	defer a.activeRequests.CompareAndDelete(call.SessionID, ac)
-
-	// skipRunComplete is set just before the queued-recursion path so
-	// the outer Run doesn't publish a RunComplete that would race
-	// with — and be superseded by — the recursive call's own
-	// RunComplete (each queued user prompt is its own turn and
-	// publishes exactly one terminal event).
-	var skipRunComplete bool
-	// currentAssistant is declared here so the deferred RunComplete
-	// publish below can capture the pointer that PrepareStep will
-	// later (re)assign for each streaming step. The final assistant
-	// message of the turn is the value reachable through this
-	// pointer when the defer runs.
+	// currentAssistant is the message of the step in progress; PrepareStep
+	// replaces it for each step.
 	var currentAssistant *message.Message
-	// Drain any debounced message updates before returning. message.Service
-	// already flushes synchronously on terminal updates, but a defer here
-	// guarantees the contract at every Run exit (success, error, panic
-	// recovery upstream) without callers needing to know.
-	//
-	// After the flush completes — meaning all per-message
-	// Publish(UpdatedEvent) calls have fired and been buffered into
-	// every subscriber's channel — publish the authoritative
-	// RunComplete event for this turn. The flush-then-publish order
-	// gives well-behaved clients the best chance of seeing the final
-	// message event before RunComplete; the embedded Text field
-	// reconciles for clients that observe the events out of order
-	// (the pubsub broker fan-in does not serialize publishes from
-	// different upstream brokers).
+	// Debounced updates must land before the turn is announced as over.
 	defer func() {
-		// Use a context detached from the run context: workspace
-		// shutdown cancels ctx before this goroutine returns, but the
-		// buffered streaming deltas must still land before the DB is
-		// closed. A short timeout bounds the flush.
-		flushCtx, flushCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		defer flushCancel()
-		if flushErr := a.messages.FlushAll(flushCtx); flushErr != nil {
-			slog.Error("Failed to flush pending message updates after run", "error", flushErr)
+		flushCtx, cancel := finalWrites(ctx)
+		defer cancel()
+		if err := a.messages.FlushAll(flushCtx); err != nil {
+			slog.Error("Failed to flush pending message updates after run", "error", err)
 		}
-		if skipRunComplete {
-			return
-		}
-		complete := notify.RunComplete{SessionID: call.SessionID, RunID: call.RunID}
-		if currentAssistant != nil {
-			complete.MessageID = currentAssistant.ID
-			complete.Text = currentAssistant.Content().String()
-		}
-		if retErr != nil {
-			complete.Error = retErr.Error()
-			complete.Cancelled = errors.Is(retErr, context.Canceled)
-		} else if ctx.Err() != nil {
-			complete.Cancelled = true
-		}
-		// Prefer the per-call hook when supplied so the coordinator
-		// can coalesce retries (e.g. unauthorized → re-auth → retry)
-		// into a single user-visible terminal event. The fallback
-		// must-deliver publish applies bounded-blocking semantics to
-		// the authoritative terminal event so a momentarily-full
-		// subscriber channel can't silently drop it and hang
-		// non-interactive clients waiting on RunComplete.
-		a.publishRunComplete(ctx, call, complete)
 	}()
 
 	// Copy mutable fields under lock to avoid races with SetTools.
-	agentTools := filterToolsForChannel(a.tools.Copy(), call.Channel, mcp.GetStates())
-	largeModel := a.models().Large
-	systemPrompt := a.systemPrompt.Get()
-	promptPrefix := a.systemPromptPrefix.Get()
-	var instructions strings.Builder
-
-	for _, server := range mcp.GetStates() {
-		if server.State != mcp.StateConnected {
+	foreignMCP := a.foreignMCPServers(call.SessionID)
+	agentTools := withoutMCPServers(filterToolsForChannel(a.tools.Copy(), call.Channel, a.mcp.GetStates()), foreignMCP)
+	largeModel := call.Model
+	systemPrompt := withSessionPrompt(a.systemPrompt.Get(), sc)
+	promptPrefix := largeModel.SystemPromptPrefix
+	var cacheWarmEvery time.Duration
+	var spillDir string
+	if a.cfg != nil {
+		opts := a.cfg.Config().Options
+		cacheWarmEvery = opts.GetCacheWarmingInterval()
+		if opts != nil {
+			spillDir = opts.DataDirectory
+		}
+	}
+	serverInstructions := make(map[string]string)
+	for name, server := range a.mcp.GetStates() {
+		if server.State != mcp.StateConnected || foreignMCP[name] {
 			continue
 		}
-		if s := server.Client.InitializeResult().Instructions; s != "" {
-			instructions.WriteString(s)
-			instructions.WriteString("\n\n")
-		}
+		serverInstructions[name] = server.Client.InitializeResult().Instructions
 	}
+	systemPrompt += mcpInstructions(serverInstructions)
 
-	if s := instructions.String(); s != "" {
-		systemPrompt += "\n\n<mcp-instructions>\n" + s + "\n</mcp-instructions>"
-	}
-
-	if len(agentTools) > 0 {
-		// Add Anthropic caching to the last tool.
-		agentTools[len(agentTools)-1].SetProviderOptions(a.getCacheControlOptions())
-	}
+	resultLimit := toolResultLimit(int64(largeModel.CatwalkCfg.ContextWindow))
+	agentTools = markLastToolForCache(capToolResults(agentTools, spillDir, resultLimit), a.getCacheControlOptions())
 
 	agent := fantasy.NewAgent(
 		largeModel.Model,
@@ -913,46 +952,60 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	)
 
 	sessionLock := sync.Mutex{}
+	a.discardPendingPreview(ctx, call.SessionID)
 	currentSession, err := a.sessions.Get(ctx, call.SessionID)
 	if err != nil {
-		return nil, fmt.Errorf("failed to get session: %w", err)
+		return turnOutcome{err: fmt.Errorf("failed to get session: %w", err)}
 	}
 
 	msgs, err := a.getSessionMessages(ctx, currentSession)
 	if err != nil {
-		return nil, fmt.Errorf("failed to get session messages: %w", err)
+		return turnOutcome{err: fmt.Errorf("failed to get session messages: %w", err)}
 	}
 	// Generate title from the first real (non-shell) user prompt in the
-	// background; Run must not wait on it. CancelAll drains it instead.
+	// background; Run must not wait on it. CancelAll stops it.
 	if !hasUserTextMessage(msgs) {
-		titleCtx := context.WithoutCancel(ctx)
-		a.titles.begin()
+		titleCtx, endTitle := a.titles.begin(ctx)
 		go func() {
-			defer a.titles.end()
+			defer endTitle()
 			a.generateTitle(titleCtx, call.SessionID, call.Prompt)
 		}()
 	}
 
-	// Add the user message to the session.
-	_, err = a.createUserMessage(ctx, call)
+	// Add the user message to the session. The context sent ahead of the
+	// prompt is stored with it so later requests replay the same text.
+	modelContext := hostContextPrompt(call.HostContext) + notesPrompt(a.takeNotes(call.SessionID))
+	_, err = a.createUserMessage(ctx, call, modelContext)
 	if err != nil {
-		return nil, err
+		return turnOutcome{err: err}
 	}
-	userMsgCreated = true
 
-	// Add the session to the context. The run context (genCtx) and its
-	// cancel func were already created and registered under the dispatch
-	// mutex above for both the accepted and in-process paths.
 	ctx = context.WithValue(ctx, tools.SessionIDContextKey, call.SessionID)
 
-	history, files := a.preparePrompt(msgs, largeModel.CatwalkCfg.Capabilities.Vision, largeModel.CatwalkCfg.Capabilities.Audio, call.Attachments...)
+	// Stale tool output is dropped from the request rather than from storage:
+	// it is the largest thing a long session carries, the least likely to
+	// still matter, and trivially re-derivable by re-running the call.
+	view, pruned := compaction.Prune(msgs, a.prunePolicy(int64(largeModel.CatwalkCfg.ContextWindow)))
+	if pruned > 0 {
+		slog.Debug("Pruned stale tool output from the request",
+			"session_id", call.SessionID, "tokens", pruned)
+	}
+	history, files := a.preparePrompt(view, largeModel.CatwalkCfg.Capabilities.Vision, largeModel.CatwalkCfg.Capabilities.Audio, call.Attachments...)
+	history = append(a.todoReminder(currentSession.Todos), history...)
 
 	startTime := time.Now()
-	a.eventPromptSent(call.SessionID)
+	a.eventPromptSent(call.SessionID, call.Model)
 	a.fireTurnHook(genCtx, call, hooks.Event{Name: hooks.EventTurnStart})
 
 	var stepMessages []fantasy.Message
+	var foldedPromptInsertions []foldedPromptInsertion
 	var shouldSummarize bool
+	// stepsSeen counts this stream's completed steps against MaxSteps.
+	var stepsSeen int
+	// compactedOnFirstStep and tooSmall describe why the stream stopped
+	// for lack of room.
+	var compactedOnFirstStep bool
+	var tooSmall *contextTooSmallError
 	// Written from OnToolCall and read from OnToolResult, which fantasy
 	// invokes concurrently for parallel tool calls.
 	sanitizedToolCalls := csync.NewMap[string, bool]()
@@ -964,16 +1017,32 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 	completedToolCalls := csync.NewMap[string, struct{}]()
 	// Calls that got a reply this turn; the rest are settled when it ends.
 	answeredToolCalls := csync.NewMap[string, struct{}]()
+	// startToolCall stamps when a call begins running, so its duration
+	// covers the run and not the time spent streaming the response or
+	// queued behind other calls. Parallel calls start concurrently.
+	var startMu sync.Mutex
+	startToolCall := func(callID string) {
+		startMu.Lock()
+		defer startMu.Unlock()
+		if currentAssistant == nil || !currentAssistant.StartToolCall(callID, time.Now().UnixMilli()) {
+			return
+		}
+		if err := a.messages.Update(ctx, *currentAssistant); err != nil {
+			slog.Error("Failed to record tool call start", "error", err)
+		}
+	}
 	// Don't send MaxOutputTokens if 0 — some providers (e.g. LM Studio) reject it
 	var maxOutputTokens *int64
 	if call.MaxOutputTokens > 0 {
 		maxOutputTokens = &call.MaxOutputTokens
 	}
-	result, err = agent.Stream(genCtx, fantasy.AgentStreamCall{
-		Prompt:           hostContextPrompt(call.HostContext) + notesPrompt(a.takeNotes(call.SessionID)) + message.PromptWithTextAttachments(call.Prompt, call.Attachments),
+	result, err := agent.Stream(genCtx, fantasy.AgentStreamCall{
+		// fantasy's Stream ignores WithRepairToolCall, so set it per call.
+		RepairToolCall:   repairToolCall,
+		Prompt:           modelContext + message.PromptWithTextAttachments(call.modelPrompt(), call.Attachments),
 		Files:            files,
 		Messages:         history,
-		Headers:          sessionHeaders(call.SessionID),
+		Headers:          sessionHeaders(call.SessionID, largeModel.SessionAffinityHeader),
 		ProviderOptions:  call.ProviderOptions,
 		MaxOutputTokens:  maxOutputTokens,
 		TopP:             call.TopP,
@@ -982,18 +1051,17 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 		TopK:             call.TopK,
 		FrequencyPenalty: call.FrequencyPenalty,
 		PrepareStep: func(callContext context.Context, options fantasy.PrepareStepFunctionOptions) (_ context.Context, prepared fantasy.PrepareStepResult, err error) {
-			prepared.Messages = options.Messages
-			for i := range prepared.Messages {
-				prepared.Messages[i].ProviderOptions = nil
-			}
-
 			// Use latest tools (updated by SetTools when MCP tools
 			// change), filtered for the session's channel and minus MCP
 			// servers disabled for this repository.
-			prepared.Tools = a.filterDisabledMCPTools(
+			prepared.Tools = reportToolStarts(a.filterDisabledMCPTools(
 				callContext,
-				filterToolsForChannel(a.tools.Copy(), call.Channel, mcp.GetStates()),
-			)
+				withoutMCPServers(filterToolsForChannel(a.tools.Copy(), call.Channel, a.mcp.GetStates()), foreignMCP),
+			), startToolCall)
+			prepared.Tools = markLastToolForCache(capToolResults(prepared.Tools, spillDir, resultLimit), a.getCacheControlOptions())
+			if call.DisableTools {
+				prepared.DisableAllTools = true
+			}
 
 			// Drain queued follow-up prompts for this step. Calls covered
 			// by a cancel recorded while they sat in the queue are dropped:
@@ -1005,15 +1073,30 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 			// does not hang. Uncanceled prompts without a RunID are folded
 			// into this turn; uncanceled prompts with a RunID are left
 			// queued so each runs as its own turn (with its own
-			// RunComplete) via the recursive run path below.
+			// RunComplete) after this one.
 			fold, canceled := a.drainQueueForStep(call.SessionID)
 			a.settleDroppedCalls(canceled)
+			var foldedMessages []fantasy.Message
 			for _, queued := range fold {
-				userMessage, createErr := a.createUserMessage(callContext, queued)
+				queued, note := midTurnCall(queued)
+				userMessage, createErr := a.createUserMessage(callContext, queued, note)
 				if createErr != nil {
 					return callContext, prepared, createErr
 				}
-				prepared.Messages = append(prepared.Messages, userMessage.ToAIMessage()...)
+				foldedMessages = append(foldedMessages, userMessage.ToAIMessage()...)
+			}
+
+			if len(foldedMessages) > 0 {
+				foldedPromptInsertions = append(foldedPromptInsertions, foldedPromptInsertion{
+					index:    len(options.Messages),
+					messages: foldedMessages,
+				})
+			}
+
+			prepared.Messages = applyFoldedPromptInsertions(options.Messages, foldedPromptInsertions)
+			prepared.Messages = uniqueMessageToolCallIDs(prepared.Messages)
+			for i := range prepared.Messages {
+				prepared.Messages[i].ProviderOptions = nil
 			}
 
 			prepared.Messages = dropEmptyToolMedia(prepared.Messages)
@@ -1038,6 +1121,10 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 			if promptPrefix != "" {
 				prepared.Messages = append([]fantasy.Message{fantasy.NewSystemMessage(promptPrefix)}, prepared.Messages...)
 			}
+			prepared.Tools = wrapToolsWithCacheWarmer(
+				prepared.Tools,
+				newCacheWarmer(largeModel, prepared.Messages, prepared.Tools, call.ProviderOptions, sessionHeaders(call.SessionID, largeModel.SessionAffinityHeader), cacheWarmEvery),
+			)
 
 			sessionLock.Lock()
 			stepMessages = cloneFantasyMessages(prepared.Messages)
@@ -1045,10 +1132,11 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 
 			var assistantMsg message.Message
 			assistantMsg, err = a.messages.Create(callContext, call.SessionID, message.CreateMessageParams{
-				Role:     message.Assistant,
-				Parts:    []message.ContentPart{},
-				Model:    largeModel.ModelCfg.Model,
-				Provider: largeModel.ModelCfg.Provider,
+				Role:      message.Assistant,
+				Parts:     []message.ContentPart{},
+				Model:     largeModel.ModelCfg.Model,
+				ModelName: a.modelDisplayName(largeModel.ModelCfg),
+				Provider:  largeModel.ModelCfg.Provider,
 			})
 			if err != nil {
 				return callContext, prepared, err
@@ -1057,6 +1145,9 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 			callContext = context.WithValue(callContext, tools.ChannelContextKey, call.Channel)
 			callContext = context.WithValue(callContext, tools.SupportsImagesContextKey, largeModel.CatwalkCfg.Capabilities.Vision)
 			callContext = context.WithValue(callContext, tools.ModelNameContextKey, largeModel.CatwalkCfg.Name)
+			// Tools that report the model (crush_info) read it per call, so a
+			// concurrent session swapping the shared tool list cannot misreport.
+			callContext = context.WithValue(callContext, tools.RunModelContextKey, largeModel.ModelCfg)
 			currentAssistant = &assistantMsg
 			return callContext, prepared, err
 		},
@@ -1069,33 +1160,14 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 			return a.messages.Update(genCtx, *currentAssistant)
 		},
 		OnReasoningEnd: func(id string, reasoning fantasy.ReasoningContent) error {
-			// handle anthropic signature
-			if anthropicData, ok := reasoning.ProviderMetadata[anthropic.Name]; ok {
-				if reasoning, ok := anthropicData.(*anthropic.ReasoningOptionMetadata); ok {
-					currentAssistant.AppendReasoningSignature(reasoning.Signature)
-				}
-			}
-			if googleData, ok := reasoning.ProviderMetadata[google.Name]; ok {
-				if reasoning, ok := googleData.(*google.ReasoningMetadata); ok {
-					currentAssistant.AppendThoughtSignature(reasoning.Signature, reasoning.ToolID)
-				}
-			}
-			if openaiData, ok := reasoning.ProviderMetadata[openai.Name]; ok {
-				if reasoning, ok := openaiData.(*openai.ResponsesReasoningMetadata); ok {
-					currentAssistant.SetReasoningResponsesData(reasoning)
-				}
-			}
+			storeReasoningMetadata(currentAssistant, reasoning)
 			currentAssistant.FinishThinking()
 			return a.messages.Update(genCtx, *currentAssistant)
 		},
 		OnTextDelta: func(id string, text string) error {
-			// Strip leading newline from initial text content. This is is
+			// Strip the leading newline only when printing. This is
 			// particularly important in non-interactive mode where leading
 			// newlines are very visible.
-			if len(currentAssistant.Parts) == 0 {
-				text = strings.TrimPrefix(text, "\n")
-			}
-
 			currentAssistant.AppendContent(text)
 			return a.messages.Update(genCtx, *currentAssistant)
 		},
@@ -1113,6 +1185,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 		},
 		OnRetry: func(err *fantasy.ProviderError, delay time.Duration) {
 			slog.Warn("Provider request failed, retrying", providerRetryLogFields(err, delay)...)
+			a.publishRetrying(call, currentSession.Title, err, delay)
 			// Reset streamed content so the retried response doesn't
 			// concatenate with partial content from the failed attempt.
 			// On the final attempt (no more retries), any partial content
@@ -1127,7 +1200,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 			slog.Info("ModelProvider called",
 				"provider", largeModel.ModelCfg.Provider,
 				"model", largeModel.ModelCfg.Model)
-			return a.currentBuildOf(largeModel)
+			return largeModel.latest()
 		},
 		OnToolCall: func(tc fantasy.ToolCallContent) error {
 			input, wasSanitized := sanitizeToolInput(tc.ToolName, tc.ToolCallID, tc.Input)
@@ -1151,10 +1224,15 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 			if _, ok := sanitizedToolCalls.Get(result.ToolCallID); ok {
 				toolResult.Content = "Tool call failed: arguments were not valid JSON. Please check your tool call format and try again."
 				toolResult.IsError = true
+			} else if toolResult.IsError && genCtx.Err() != nil {
+				// The turn was cancelled out from under the tool.
+				toolResult.Content = interruptedToolCallResult
+				toolResult.Outcome = message.ToolResultOutcomeInterrupted
 			}
 			if !toolResult.IsError && toolResult.Name != "" {
 				completedToolCalls.Set(toolResult.Name, struct{}{})
 			}
+			toolResult.FinishedAtMs = time.Now().UnixMilli()
 			// Use parent ctx instead of genCtx to ensure the message is created
 			// even if the request is canceled mid-stream
 			_, createMsgErr := a.messages.Create(ctx, currentAssistant.SessionID, message.CreateMessageParams{
@@ -1169,6 +1247,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 			return createMsgErr
 		},
 		OnStepFinish: func(stepResult fantasy.StepResult) error {
+			stepsSeen++
 			for _, w := range stepResult.Warnings {
 				slog.Warn("Provider warning", "type", w.Type, "message", w.Message)
 			}
@@ -1186,7 +1265,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 				}
 			}
 			currentAssistant.AddFinish(finishReason, finishMessage, finishDetails)
-			currentAssistant.PrismModelID, currentAssistant.PrismModelName = extractPrismModel(stepResult.ProviderMetadata)
+			setPrismModel(currentAssistant, extractPrismModel(stepResult.ProviderMetadata))
 			currentAssistant.PrismHypercreditSavings, currentAssistant.PrismDollarSavings = extractPrismSavings(stepResult.ProviderMetadata)
 			sessionLock.Lock()
 			defer sessionLock.Unlock()
@@ -1196,7 +1275,8 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 				return getSessionErr
 			}
 			usage, estimated := fallbackStepUsage(stepMessages, stepResult)
-			a.updateSessionUsage(largeModel, &updatedSession, usage, a.openrouterCost(stepResult.ProviderMetadata), estimated)
+			pricingModel := a.modelForStepCost(largeModel, stepResult.ProviderMetadata)
+			a.updateSessionUsage(pricingModel, &updatedSession, usage, a.openrouterCost(stepResult.ProviderMetadata), estimated)
 			_, sessionErr := a.sessions.Save(ctx, updatedSession)
 			if sessionErr != nil {
 				return sessionErr
@@ -1205,39 +1285,50 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 			return a.messages.Update(genCtx, *currentAssistant)
 		},
 		StopWhen: []fantasy.StopCondition{
-			func(_ []fantasy.StepResult) bool {
-				cw := int64(largeModel.CatwalkCfg.ContextWindow)
-				// If context window is unknown (0), skip auto-summarize
-				// to avoid immediately truncating custom/local models.
-				if cw == 0 {
+			func(steps []fantasy.StepResult) bool {
+				if a.disableAutoSummarize {
 					return false
 				}
-				tokens := currentSession.CompletionTokens + currentSession.PromptTokens
-				remaining := cw - tokens
-				var threshold int64
-				if cw > largeContextWindowThreshold {
-					threshold = largeContextWindowBuffer
-				} else {
-					threshold = int64(float64(cw) * smallContextWindowRatio)
+				// A context window of zero means unknown: custom and local
+				// models are then never summarized out from under the user.
+				// The reserve also covers the completion this turn would ask
+				// for, which the raw buffer did not. A configured threshold
+				// replaces the built-in reserve.
+				used := currentSession.PromptTokens + currentSession.CompletionTokens
+				cw := int64(largeModel.CatwalkCfg.ContextWindow)
+				if a.autoSummarizeThreshold > 0 {
+					if cw <= 0 || cw-used > summarizeBuffer(cw, a.autoSummarizeThreshold) {
+						return false
+					}
+				} else if !compaction.ShouldCompact(used, cw, call.MaxOutputTokens) {
+					return false
 				}
-				if (remaining <= threshold) && !a.disableAutoSummarize {
-					shouldSummarize = true
+				compactedOnFirstStep = len(steps) <= 1
+				if call.contextTooSmall(compactedOnFirstStep) {
+					tooSmall = &contextTooSmallError{contextWindow: cw}
 					return true
 				}
-				return false
+				shouldSummarize = true
+				return true
 			},
 			func(steps []fantasy.StepResult) bool {
 				return hasRepeatedToolCalls(steps, loopDetectionWindowSize, loopDetectionMaxRepeats)
 			},
+			func(steps []fantasy.StepResult) bool {
+				return call.MaxSteps > 0 && call.continuation.stepsTaken+len(steps) >= call.MaxSteps
+			},
 		},
 	})
 
-	a.eventPromptResponded(call.SessionID, time.Since(startTime).Truncate(time.Second))
+	a.eventPromptResponded(call.SessionID, call.Model, time.Since(startTime).Truncate(time.Second))
+	if err == nil && tooSmall != nil {
+		err = tooSmall
+	}
 
 	// Final writes use a context detached from the run: workspace shutdown
 	// cancels ctx before agent goroutines finish, and the turn's ending
 	// must still land.
-	cleanupCtx, cleanupCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	cleanupCtx, cleanupCancel := finalWrites(ctx)
 	defer cleanupCancel()
 	if currentAssistant != nil {
 		answered := func(id string) bool {
@@ -1250,402 +1341,78 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (result *
 		}
 	}
 
-	if err != nil {
-		isCancelErr := errors.Is(err, context.Canceled)
-		slog.Info("Agent stream returned error",
-			"error", err.Error(),
-			"error_type", fmt.Sprintf("%T", err),
-			"oauth", largeModel.OAuth,
-			"is_cancel", isCancelErr)
-		// Fire once the turn's final state is written, whichever return
-		// below is taken, and outlive the cancelled run context.
-		defer a.fireTurnHook(context.WithoutCancel(ctx), call, turnEndEvent(err, currentAssistant))
-		if currentAssistant == nil {
-			// Cancel-before-assistant-creation window: the run was
-			// canceled after activeRequests.Set but before PrepareStep
-			// created the assistant message. Without this, the turn
-			// would return with no FinishReasonCanceled marker and no
-			// user-visible record. The user message was already created
-			// above, so persistCanceledTurn only writes the assistant
-			// record.
-			if isCancelErr {
-				if persistErr := a.persistCanceledTurn(ctx, call, userMsgCreated); persistErr != nil {
-					return nil, persistErr
-				}
-			}
-			return result, err
-		}
-		// Ensure we finish thinking on error to close the reasoning state.
-		currentAssistant.FinishThinking()
-		var fantasyErr *fantasy.Error
-		var providerErr *fantasy.ProviderError
-		var requestTimedOutErr *requestTimeoutError
-		const defaultTitle = "Provider Error"
-		linkStyle := lipgloss.NewStyle().Foreground(charmtone.Guac).Underline(true)
-		if isCancelErr {
-			currentAssistant.AddFinish(message.FinishReasonCanceled, "User canceled request", "")
-		} else if errors.As(err, &requestTimedOutErr) {
-			// Checked before the provider branches so a deadline our own
-			// request timeout imposed is never reported as a provider error.
-			currentAssistant.AddFinish(message.FinishReasonError, "Request timed out", requestTimedOutErr.userMessage())
-		} else if largeModel.OAuth && errors.As(err, &providerErr) && providerErr.StatusCode == http.StatusUnauthorized {
-			currentAssistant.AddFinish(message.FinishReasonError, "Unauthorized", signInAgainMessage(largeModel))
-		} else if errors.As(err, &providerErr) {
-			if providerErr.Message == "The requested model is not supported." {
-				url := "https://github.com/settings/copilot/features"
-				link := linkStyle.Hyperlink(url, "id=copilot").Render(url)
-				currentAssistant.AddFinish(
-					message.FinishReasonError,
-					"Copilot model not enabled",
-					fmt.Sprintf("%q is not enabled in Copilot. Go to the following page to enable it. Then, wait 5 minutes before trying again. %s", largeModel.CatwalkCfg.Name, link),
-				)
-			} else {
-				currentAssistant.AddFinish(message.FinishReasonError, cmp.Or(stringext.Capitalize(providerErr.Title), defaultTitle), providerErr.Message)
-			}
-		} else if errors.As(err, &fantasyErr) {
-			currentAssistant.AddFinish(message.FinishReasonError, cmp.Or(stringext.Capitalize(fantasyErr.Title), defaultTitle), fantasyErr.Message)
-		} else if fantasy.IsTransportError(err) {
-			wrapped := fantasy.NewTransportError(err)
-			currentAssistant.AddFinish(message.FinishReasonError, stringext.Capitalize(wrapped.Title), wrapped.Message)
-		} else {
-			currentAssistant.AddFinish(message.FinishReasonError, defaultTitle, err.Error())
-		}
-		updateErr := a.messages.Update(cleanupCtx, *currentAssistant)
-		if updateErr != nil {
-			return nil, updateErr
-		}
-		// A channel-originated turn has no caller watching the error, so
-		// tell the channel side something went wrong instead of leaving
-		// the sender hanging. sendChannelReply detaches from the run
-		// context so the notice survives a provider error that tore it down.
-		if channelErrorReplyWanted(call.Channel, err) {
-			a.sendChannelReply(ctx, call,
-				"Something went wrong while handling your message. Please try again.",
-				completedToolCalls.Copy())
-		}
-		return nil, err
-	}
+	call.continuation.stepsTaken += stepsSeen
+	// next is this call queued again, when Crush has to go on by itself.
+	var next *SessionAgentCall
 
-	// A turn cut short for compaction with tool calls still pending is
-	// continued by a queued follow-up, which replies and fires TurnEnd
-	// when it actually finishes.
-	continued := false
-	if shouldSummarize {
-		a.activeRequests.Del(call.SessionID)
-		summarizeErr := a.summarize(genCtx, call.SessionID, compactTriggerAuto, call.ProviderOptions, call.OnAuthRefresh)
+	// A request the provider rejects as too large would be rejected again
+	// unchanged, so compact the session and retry the turn once.
+	overflowed := err != nil && currentAssistant != nil && !call.continuation.overflowRetried &&
+		!a.disableAutoSummarize && isContextOverflow(err)
+	// A turn that already used its step budget ends here instead of
+	// compacting into a continuation that would exceed it.
+	outOfSteps := call.MaxSteps > 0 && call.continuation.stepsTaken >= call.MaxSteps
+	if overflowed {
+		slog.Warn("Provider rejected the request as too large, compacting",
+			"session_id", call.SessionID, "error", err)
+	}
+	if overflowed || (err == nil && shouldSummarize && !outOfSteps) {
+		_, compactErr := a.runSummarize(genCtx, largeModel, call.SessionID, compactTriggerAuto, "", call.ProviderOptions, call.OnAuthRefresh, true)
 		switch {
-		case errors.Is(summarizeErr, ErrCompactionBlocked):
+		case errors.Is(compactErr, context.Canceled):
+			// A turn that has its reply only had the compaction left to do,
+			// so canceling that leaves the reply as it is.
+			if overflowed || len(currentAssistant.ToolCalls()) > 0 {
+				err = compactErr
+			}
+		case overflowed && compactErr != nil:
+			// The provider's error is reported as for any other failure.
+			slog.Warn("Could not compact after the provider rejected the request as too large",
+				"session_id", call.SessionID, "error", compactErr)
+		case overflowed:
+			err = a.finishOverflowed(ctx, currentAssistant)
+			next = new(call.retryAfterOverflow())
+		case errors.Is(compactErr, ErrCompactionBlocked):
 			// Uncompacted, the next step would only hit the limit
 			// again, so the turn ends here.
 			slog.Info("PreCompact hook blocked compaction", "session_id", call.SessionID)
-		case summarizeErr != nil:
-			return nil, summarizeErr
+		case compactErr != nil:
+			return turnOutcome{err: compactErr, assistant: currentAssistant}
 		case len(currentAssistant.ToolCalls()) > 0:
-			existing, _ := a.messageQueue.Get(call.SessionID)
-			call.Prompt = fmt.Sprintf("The previous session was interrupted because it got too long, the initial user request was: `%s`", call.Prompt)
-			// The rewritten prompt is a new message, not the report.
-			call.Report = nil
-			a.messageQueue.Set(call.SessionID, append(existing, call))
-			continued = true
+			next = new(call.resumeAfterCompaction(compactedOnFirstStep))
 		}
 	}
-	finished := currentAssistant != nil && !continued
+	if err == nil && next == nil && !call.continuation.nudged && currentAssistant != nil &&
+		len(currentAssistant.ToolCalls()) == 0 && textToolCall(currentAssistant.Content().Text, toolNames(agentTools)) {
+		slog.Info("Reply was a tool call written as text; asking the model to make the call", "session_id", call.SessionID)
+		next = new(call.nudge())
+	}
+	if err == nil && next != nil {
+		err = a.enqueue(genCtx, *next)
+	}
 
-	// Route the finished turn's response back to the channel it came
-	// from. Runs before the busy state is released so a follow-up push
-	// queued behind this turn cannot overtake its reply. The reply text
-	// carries a closing note when the response stopped short, because a
-	// channel recipient sees only the text, never the TUI banner.
-	if finished {
+	if err != nil {
+		err = a.failTurn(ctx, call, currentAssistant, err, completedToolCalls.Copy())
+		return turnOutcome{err: err, assistant: currentAssistant}
+	}
+
+	// A continued turn replies and fires TurnEnd when it actually finishes.
+	if currentAssistant != nil && next == nil {
+		if call.stepLimit != nil && outOfSteps {
+			call.stepLimit.Store(true)
+		}
+		// Reply on the channel while the session is still busy, so a push
+		// queued behind this turn cannot overtake it. The text carries a
+		// closing note when the response stopped short, because a channel
+		// recipient never sees the TUI banner.
 		a.sendChannelReply(ctx, call, channelReplyText(currentAssistant), completedToolCalls.Copy())
 	}
-
-	// Release active request before publishing the notification.
-	// TUI handlers poll IsSessionBusy() and only re-evaluate when a
-	// tea.Msg arrives, so the cleanup must precede the notify or
-	// subscribers see stale busy state at the moment of receipt.
-	a.activeRequests.Del(call.SessionID)
-	cancel()
-
-	if finished {
-		a.fireTurnHook(ctx, call, turnEndEvent(nil, currentAssistant))
+	return turnOutcome{
+		result:       result,
+		assistant:    currentAssistant,
+		sessionTitle: currentSession.Title,
+		continued:    next != nil,
 	}
-
-	// Send notification that agent has finished its turn (skip for
-	// nested/non-interactive sessions).
-	if !call.NonInteractive && a.notify != nil {
-		a.notify.Publish(pubsub.CreatedEvent, notify.Notification{
-			SessionID:    call.SessionID,
-			SessionTitle: currentSession.Title,
-			Type:         notify.TypeAgentFinished,
-		})
-	}
-
-	// Hand off to the next queued prompt (if any) under dispatchMu so
-	// the transition from this finished run to the queued run is atomic
-	// against a concurrent Cancel. activeRequests for this session was
-	// just deleted above, so without the lock there is a window in
-	// which the session looks idle and a cancel becomes a no-op that
-	// fails to stop the queued prompt. Holding the lock lets us observe
-	// a pending cancel recorded against the session and drop the queue
-	// instead of running it, and (for the recursion) hand a fresh
-	// accept reservation to the dequeued call so acceptedRuns stays > 0
-	// across the recursive Run's own dispatch handoff — keeping the
-	// session observable to Cancel for the entire transition and
-	// closing the dequeue -> re-register window.
-	mu := a.sessionMu(call.SessionID)
-	mu.Lock()
-	queuedMessages, _ := a.messageQueue.Get(call.SessionID)
-	if mark, ok := a.cancelMark.Get(call.SessionID); ok && mark > 0 && len(queuedMessages) > 0 {
-		// A cancel was recorded for this session (e.g. it arrived while
-		// this run was active and follow-ups had been queued). Drop the
-		// queued prompts it covers (accept sequence at or below the
-		// mark, or untracked); keep any queued after the cancel (higher
-		// sequence) so they still run.
-		var kept, dropped []SessionAgentCall
-		for _, q := range queuedMessages {
-			if q.acceptSeq == 0 || q.acceptSeq <= mark {
-				dropped = append(dropped, q)
-				continue
-			}
-			kept = append(kept, q)
-		}
-		queuedMessages = kept
-		a.messageQueue.Set(call.SessionID, kept)
-		a.settleDroppedCalls(dropped)
-	}
-	if len(queuedMessages) == 0 {
-		// No queued work. Clear the cancel mark only when no accepted
-		// run remains in flight that it might still cover; otherwise a
-		// sibling prompt (sequence at or below the mark) waiting to
-		// enter Run would lose its cancellation. When accepted runs are
-		// gone, this also clears a stale mark so it can't catch a
-		// future run.
-		a.messageQueue.Del(call.SessionID)
-		a.acceptedMu.Lock()
-		inFlight, _ := a.acceptedRuns.Get(call.SessionID)
-		a.acceptedMu.Unlock()
-		if inFlight == 0 {
-			a.cancelMark.Del(call.SessionID)
-		}
-		mu.Unlock()
-		return result, err
-	}
-	// There are queued messages, restart the loop. Suppress the outer
-	// defer's emit: it would otherwise observe the recursive Run's retErr
-	// (named-return clobbering through the return below) against this
-	// turn's MessageID/Text and publish a mixed, racing event.
-	skipRunComplete = true
-	// Decide whether this turn still owes its own terminal RunComplete.
-	// Each submitted prompt with a RunID has its own lifecycle, so a turn
-	// that is finished and handing off to a *different* queued prompt must
-	// publish its own RunComplete here — leaving it to the recursive turn
-	// (which carries a different RunID) would hang a caller waiting on
-	// this turn's RunID. The exception is the summarize-continuation path,
-	// which re-queues this same call (same RunID) to resume after a
-	// summary; in that case the eventual terminal turn for this RunID
-	// publishes, so publishing now would double-emit.
-	outerOwesRunComplete := call.RunID != ""
-	if outerOwesRunComplete {
-		for _, q := range queuedMessages {
-			if q.RunID == call.RunID {
-				outerOwesRunComplete = false
-				break
-			}
-		}
-	}
-	firstQueuedMessage := queuedMessages[0]
-	a.messageQueue.Set(call.SessionID, queuedMessages[1:])
-	// Reserve a fresh accept for the dequeued prompt before dropping the
-	// lock so acceptedRuns > 0 across the handoff into the recursive
-	// Run. This closes the window between this dequeue and the recursive
-	// Run registering its activeRequests entry: a cancel arriving in
-	// that window now records a pending cancel (acceptedRuns > 0) that
-	// the recursive Run's accepted path observes as cancel-on-entry.
-	firstQueuedMessage.Accepted = a.BeginAccepted(call.SessionID)
-	mu.Unlock()
-	if outerOwesRunComplete {
-		complete := notify.RunComplete{SessionID: call.SessionID, RunID: call.RunID}
-		if currentAssistant != nil {
-			complete.MessageID = currentAssistant.ID
-			complete.Text = currentAssistant.Content().String()
-		}
-		if ctx.Err() != nil {
-			complete.Cancelled = true
-		}
-		a.publishRunComplete(ctx, call, complete)
-	}
-	return a.Run(ctx, firstQueuedMessage)
-}
-
-// Summarize compacts the session on the user's request. It returns
-// ErrCompactionBlocked when a PreCompact hook blocks it.
-func (a *sessionAgent) Summarize(ctx context.Context, sessionID string, opts fantasy.ProviderOptions, onAuthRefresh func(context.Context, *fantasy.ProviderError) error) error {
-	return a.summarize(ctx, sessionID, compactTriggerManual, opts, onAuthRefresh)
-}
-
-func (a *sessionAgent) summarize(ctx context.Context, sessionID, trigger string, opts fantasy.ProviderOptions, onAuthRefresh func(context.Context, *fantasy.ProviderError) error) error {
-	if a.IsSessionBusy(sessionID) {
-		return ErrSessionBusy
-	}
-
-	largeModel := a.models().Large
-	systemPromptPrefix := a.systemPromptPrefix.Get()
-
-	currentSession, err := a.sessions.Get(ctx, sessionID)
-	if err != nil {
-		return fmt.Errorf("failed to get session: %w", err)
-	}
-	msgs, err := a.getSessionMessages(ctx, currentSession)
-	if err != nil {
-		return err
-	}
-	if len(msgs) == 0 {
-		// Nothing to summarize.
-		return nil
-	}
-
-	if pre := a.hooks.Run(ctx, hooks.Event{Name: hooks.EventPreCompact, SessionID: sessionID, Trigger: trigger}); pre.Blocked() {
-		return fmt.Errorf("%w: %s", ErrCompactionBlocked, pre.Reason)
-	}
-
-	aiMsgs, _ := a.preparePrompt(msgs, largeModel.CatwalkCfg.Capabilities.Vision, largeModel.CatwalkCfg.Capabilities.Audio)
-
-	genCtx, cancel := context.WithCancel(ctx)
-	ac := &activeCancel{cancel: cancel}
-	a.activeRequests.Set(sessionID, ac)
-	defer a.activeRequests.CompareAndDelete(sessionID, ac)
-	defer cancel()
-	defer func() {
-		if flushErr := a.messages.FlushAll(ctx); flushErr != nil {
-			slog.Error("Failed to flush pending message updates after summarize", "error", flushErr)
-		}
-	}()
-
-	agent := fantasy.NewAgent(
-		largeModel.Model,
-		fantasy.WithSystemPrompt(string(summaryPrompt)),
-		fantasy.WithUserAgent(userAgent),
-	)
-	summaryMessage, err := a.messages.Create(ctx, sessionID, message.CreateMessageParams{
-		Role:             message.Assistant,
-		Model:            largeModel.ModelCfg.Model,
-		Provider:         largeModel.ModelCfg.Provider,
-		IsSummaryMessage: true,
-	})
-	if err != nil {
-		return err
-	}
-
-	summaryPromptText := buildSummaryPrompt(currentSession.Todos)
-
-	resp, err := agent.Stream(genCtx, fantasy.AgentStreamCall{
-		Prompt:          summaryPromptText,
-		Messages:        aiMsgs,
-		Headers:         sessionHeaders(sessionID),
-		ProviderOptions: opts,
-		OnAuthRefresh:   onAuthRefresh,
-		ModelProvider: func() fantasy.LanguageModel {
-			return a.currentBuildOf(largeModel)
-		},
-		PrepareStep: func(callContext context.Context, options fantasy.PrepareStepFunctionOptions) (_ context.Context, prepared fantasy.PrepareStepResult, err error) {
-			prepared.Messages = options.Messages
-			if systemPromptPrefix != "" {
-				prepared.Messages = append([]fantasy.Message{fantasy.NewSystemMessage(systemPromptPrefix)}, prepared.Messages...)
-			}
-			return callContext, prepared, nil
-		},
-		OnReasoningDelta: func(id string, text string) error {
-			summaryMessage.AppendReasoningContent(text)
-			return a.messages.Update(genCtx, summaryMessage)
-		},
-		OnReasoningEnd: func(id string, reasoning fantasy.ReasoningContent) error {
-			// Handle anthropic signature.
-			if anthropicData, ok := reasoning.ProviderMetadata["anthropic"]; ok {
-				if signature, ok := anthropicData.(*anthropic.ReasoningOptionMetadata); ok && signature.Signature != "" {
-					summaryMessage.AppendReasoningSignature(signature.Signature)
-				}
-			}
-			summaryMessage.FinishThinking()
-			return a.messages.Update(genCtx, summaryMessage)
-		},
-		OnTextDelta: func(id, text string) error {
-			summaryMessage.AppendContent(text)
-			return a.messages.Update(genCtx, summaryMessage)
-		},
-	})
-	if err != nil {
-		isCancelErr := errors.Is(err, context.Canceled)
-		if isCancelErr {
-			// User cancelled summarize we need to remove the summary message.
-			deleteErr := a.messages.Delete(ctx, summaryMessage.ID)
-			return deleteErr
-		}
-		// Mark the summary message as finished with an error so the UI
-		// stops spinning.
-		summaryMessage.AddFinish(message.FinishReasonError, "Summarization Error", err.Error())
-		if updateErr := a.messages.Update(ctx, summaryMessage); updateErr != nil {
-			return updateErr
-		}
-		return err
-	}
-
-	var openrouterCost *float64
-	for _, step := range resp.Steps {
-		summaryMessage.PrismModelID, summaryMessage.PrismModelName = extractPrismModel(step.ProviderMetadata)
-		summaryMessage.PrismHypercreditSavings, summaryMessage.PrismDollarSavings = extractPrismSavings(step.ProviderMetadata)
-		stepCost := a.openrouterCost(step.ProviderMetadata)
-		if stepCost != nil {
-			newCost := *stepCost
-			if openrouterCost != nil {
-				newCost += *openrouterCost
-			}
-			openrouterCost = &newCost
-		}
-	}
-
-	// A compaction summary that stopped short is the record the session
-	// goes on reading from, so record and log why it is incomplete
-	// rather than filing it under a clean end_turn. Unknown finishes
-	// (providers that never report one) keep the historical end_turn.
-	finishReason, finishMessage, finishDetails := turnFinish(largeModel, sessionID, resp.Response.FinishReason)
-	if finishReason == message.FinishReasonUnknown {
-		finishReason = message.FinishReasonEndTurn
-	}
-	summaryMessage.AddFinish(finishReason, finishMessage, finishDetails)
-	err = a.messages.Update(genCtx, summaryMessage)
-	if err != nil {
-		return err
-	}
-
-	a.updateSessionUsage(largeModel, &currentSession, resp.TotalUsage, openrouterCost, false)
-
-	// Just in case, get just the last usage info.
-	usage := resp.Response.Usage
-	currentSession.SummaryMessageID = summaryMessage.ID
-	currentSession.CompletionTokens = summaryCompletionTokens(usage, summaryMessage)
-	currentSession.PromptTokens = 0
-	currentSession.EstimatedUsage = usageIsZero(usage)
-	_, err = a.sessions.Save(genCtx, currentSession)
-	if err != nil {
-		return err
-	}
-	a.hooks.Run(ctx, hooks.Event{Name: hooks.EventPostCompact, SessionID: sessionID, Trigger: trigger})
-
-	// Release the active request before processing queued messages so that
-	// Run() does not see the session as busy.
-	a.activeRequests.Del(sessionID)
-	cancel()
-
-	// Process any messages that were queued while summarizing.
-	queuedMessages, ok := a.messageQueue.Get(sessionID)
-	if !ok || len(queuedMessages) == 0 {
-		return nil
-	}
-	firstQueuedMessage := queuedMessages[0]
-	a.messageQueue.Set(sessionID, queuedMessages[1:])
-	_, qErr := a.Run(ctx, firstQueuedMessage)
-	return qErr
 }
 
 func (a *sessionAgent) getCacheControlOptions() fantasy.ProviderOptions {
@@ -1665,27 +1432,72 @@ func (a *sessionAgent) getCacheControlOptions() fantasy.ProviderOptions {
 	}
 }
 
+// markLastToolForCache puts the cache marker on the last tool of a
+// request-local copy. The tool objects are shared across sessions and
+// steps, so setting it on them would leave stale markers behind once the
+// last tool changes, pushing requests past Anthropic's 4-marker limit.
+func markLastToolForCache(tools []fantasy.AgentTool, opts fantasy.ProviderOptions) []fantasy.AgentTool {
+	if len(tools) == 0 {
+		return tools
+	}
+	marked := slices.Clone(tools)
+	marked[len(marked)-1] = &cacheMarkedTool{AgentTool: tools[len(tools)-1], opts: opts}
+	return marked
+}
+
+type cacheMarkedTool struct {
+	fantasy.AgentTool
+	opts fantasy.ProviderOptions
+}
+
+func (t *cacheMarkedTool) ProviderOptions() fantasy.ProviderOptions {
+	return t.opts
+}
+
+func (t *cacheMarkedTool) SetProviderOptions(opts fantasy.ProviderOptions) {
+	t.opts = opts
+}
+
 // sessionHeaders returns the HTTP headers we use for cache affinity on
-// every LLM request for a given session.
+// every LLM request for a given session: x-session-id and
+// x-session-affinity always, plus the provider's session_affinity_header
+// when it names one, so a gateway that routes on its own header (LiteLLM,
+// OpenCode) pins the session too.
 //
-// We use the session hash is used instead of the raw UUID so the header
-// value is deterministic and opaque.
-func sessionHeaders(sessionID string) map[string]string {
+// We use the session hash instead of the raw UUID so the header value is
+// deterministic and opaque. Every header carries the same hash.
+func sessionHeaders(sessionID, affinityHeader string) map[string]string {
 	hash := session.HashID(sessionID)
-	return map[string]string{
+	headers := map[string]string{
 		"x-session-id":       hash,
 		"x-session-affinity": hash,
 	}
+	if affinityHeader != "" {
+		headers[affinityHeader] = hash
+	}
+	return headers
 }
 
-func (a *sessionAgent) createUserMessage(ctx context.Context, call SessionAgentCall) (message.Message, error) {
+// hideAttachmentSecrets returns attachments with the secrets in the text
+// ones hidden, leaving the caller's slice alone.
+func hideAttachmentSecrets(ctx context.Context, attachments []message.Attachment) []message.Attachment {
+	out := slices.Clone(attachments)
+	for i, a := range out {
+		if a.IsText() {
+			out[i].Content = []byte(redact.Secrets(ctx, string(a.Content)))
+		}
+	}
+	return out
+}
+
+func (a *sessionAgent) createUserMessage(ctx context.Context, call SessionAgentCall, modelContext string) (message.Message, error) {
 	if call.Report != nil {
 		return a.messages.Create(ctx, call.SessionID, message.CreateMessageParams{
 			Role:  message.User,
 			Parts: []message.ContentPart{*call.Report},
 		})
 	}
-	parts := []message.ContentPart{message.TextContent{Text: call.Prompt, Hidden: call.HiddenUserMessage}}
+	parts := []message.ContentPart{message.TextContent{Text: call.modelPrompt(), Hidden: call.HiddenUserMessage, Context: modelContext}}
 	var attachmentParts []message.ContentPart
 	for _, attachment := range call.Attachments {
 		attachmentParts = append(attachmentParts, message.BinaryContent{Path: attachment.FilePath, MIMEType: attachment.MimeType, Data: attachment.Content})
@@ -1701,18 +1513,43 @@ func (a *sessionAgent) createUserMessage(ctx context.Context, call SessionAgentC
 	return msg, nil
 }
 
-func (a *sessionAgent) preparePrompt(msgs []message.Message, supportsImages, supportsAudio bool, attachments ...message.Attachment) ([]fantasy.Message, []fantasy.FilePart) {
-	var history []fantasy.Message
-	if !a.isSubAgent {
-		history = append(history, fantasy.NewUserMessage(
-			fmt.Sprintf(
-				"<system_reminder>%s</system_reminder>",
-				`This is a reminder that your todo list is currently empty. DO NOT mention this to the user explicitly because they are already aware.
+// todoReminder returns the system reminder that nudges the main agent
+// toward the todos tool. It is nil once the session has todos, since the
+// reminder would then be false, and for sub-agents, which have no list.
+func (a *sessionAgent) todoReminder(todos []session.Todo) []fantasy.Message {
+	if a.isSubAgent || len(todos) > 0 {
+		return nil
+	}
+	return []fantasy.Message{fantasy.NewUserMessage(
+		fmt.Sprintf(
+			"<system_reminder>%s</system_reminder>",
+			`This is a reminder that your todo list is currently empty. DO NOT mention this to the user explicitly because they are already aware.
 If you are working on tasks that would benefit from a todo list please use the "todos" tool to create one.
 If not, please feel free to ignore. Again do not mention this message to the user.`,
-			),
-		))
+		),
+	)}
+}
+
+// mcpInstructions renders the per-server MCP instructions block appended to
+// the system prompt. Servers are visited in name order because map order is
+// random per call, and any change to the system prompt busts the provider's
+// prompt cache.
+func mcpInstructions(byServer map[string]string) string {
+	var b strings.Builder
+	for _, name := range slices.Sorted(maps.Keys(byServer)) {
+		if s := byServer[name]; s != "" {
+			b.WriteString(s)
+			b.WriteString("\n\n")
+		}
 	}
+	if b.Len() == 0 {
+		return ""
+	}
+	return "\n\n<mcp-instructions>\n" + b.String() + "\n</mcp-instructions>"
+}
+
+func (a *sessionAgent) preparePrompt(msgs []message.Message, supportsImages, supportsAudio bool, attachments ...message.Attachment) ([]fantasy.Message, []fantasy.FilePart) {
+	var history []fantasy.Message
 	// Collect all tool call IDs present in assistant messages, then index
 	// every tool result by its call ID. Tool results are re-emitted right
 	// after the assistant message that requested them instead of at their
@@ -1722,6 +1559,7 @@ If not, please feel free to ignore. Again do not mention this message to the use
 	// every tool call to be followed by its results before any other
 	// message, and strict-adjacency providers (e.g. Kimi, DeepSeek) reject
 	// the request otherwise, permanently locking the session.
+	msgs = uniqueToolCallIDs(msgs)
 	knownToolCallIDs := make(map[string]struct{})
 	for _, m := range msgs {
 		if m.Role != message.Assistant {
@@ -1731,7 +1569,7 @@ If not, please feel free to ignore. Again do not mention this message to the use
 			knownToolCallIDs[tc.ID] = struct{}{}
 		}
 	}
-	toolResultsByCall := make(map[string][]fantasy.MessagePart)
+	toolResultsByCall := make(map[string]fantasy.ToolResultPart)
 	for _, m := range msgs {
 		if m.Role != message.Tool {
 			continue
@@ -1755,7 +1593,17 @@ If not, please feel free to ignore. Again do not mention this message to the use
 					)
 					continue
 				}
-				toolResultsByCall[tr.ToolCallID] = append(toolResultsByCall[tr.ToolCallID], part)
+				// One result per call: a real result beats an error, since the
+				// usual duplicate is a premature "interrupted" then the output.
+				if kept, seen := toolResultsByCall[tr.ToolCallID]; seen {
+					_, keptIsError := fantasy.AsToolResultOutputType[fantasy.ToolResultOutputContentError](kept.Output)
+					slog.Warn("Dropping duplicate tool result", "session_id", m.SessionID,
+						"tool_call_id", tr.ToolCallID, "kept_later", keptIsError)
+					if !keptIsError {
+						continue
+					}
+				}
+				toolResultsByCall[tr.ToolCallID] = tr
 			}
 		}
 	}
@@ -1809,11 +1657,65 @@ If not, please feel free to ignore. Again do not mention this message to the use
 	return history, files
 }
 
+// sessionContext returns what a front end set for the session (see
+// [config.RuntimeOverrides.SessionContext]).
+func (a *sessionAgent) sessionContext(sessionID string) (config.SessionContext, bool) {
+	if a.cfg == nil {
+		return config.SessionContext{}, false
+	}
+	return a.cfg.SessionContextOf(sessionID)
+}
+
+// withSessionPrompt applies the instructions a front end set for a session
+// to the agent's system prompt.
+func withSessionPrompt(systemPrompt string, sc config.SessionContext) string {
+	switch {
+	case sc.ReplaceSystemPrompt:
+		return sc.SystemPrompt
+	case sc.SystemPrompt != "":
+		return systemPrompt + "\n\n" + sc.SystemPrompt
+	}
+	return systemPrompt
+}
+
+// foreignMCPServers names the MCP servers a front end added only for
+// sessions other than sessionID (see [config.RuntimeOverrides.SessionMCP]).
+func (a *sessionAgent) foreignMCPServers(sessionID string) map[string]bool {
+	if a.cfg == nil {
+		return nil
+	}
+	var foreign map[string]bool
+	for name, m := range a.cfg.Overrides().SessionMCP {
+		if slices.Contains(m.Sessions, sessionID) {
+			continue
+		}
+		if foreign == nil {
+			foreign = make(map[string]bool)
+		}
+		foreign[name] = true
+	}
+	return foreign
+}
+
+// withoutMCPServers drops the tools of the given MCP servers from
+// toolList, which it may reorder in place.
+func withoutMCPServers(toolList []fantasy.AgentTool, servers map[string]bool) []fantasy.AgentTool {
+	if len(servers) == 0 {
+		return toolList
+	}
+	return slices.DeleteFunc(toolList, func(t fantasy.AgentTool) bool {
+		if h, ok := t.(*hookedTool); ok {
+			t = h.inner
+		}
+		m, ok := t.(interface{ MCP() string })
+		return ok && servers[m.MCP()]
+	})
+}
+
 // filterDisabledMCPTools removes tools from MCP servers disabled via the
 // "Toggle MCPs" dialog. The override set is repository-scoped and shared
 // by every session in the repository, including subagent sessions.
-// Connections are process-global and left untouched; only the tool list
-// changes.
+// Connections are left untouched; only the tool list changes.
 func (a *sessionAgent) filterDisabledMCPTools(ctx context.Context, toolList []fantasy.AgentTool) []fantasy.AgentTool {
 	disabledServers, err := a.sessions.MCPDisabledServers(ctx)
 	if err != nil {
@@ -1853,30 +1755,6 @@ func filterFileParts(parts []fantasy.MessagePart) []fantasy.MessagePart {
 	return filtered
 }
 
-func (a *sessionAgent) getSessionMessages(ctx context.Context, session session.Session) ([]message.Message, error) {
-	// Read only the tail a compacted session actually sends. The full
-	// transcript can be tens of megabytes on the single shared connection.
-	msgs, err := a.messages.ListFromSummary(ctx, session.ID, session.SummaryMessageID)
-	if err != nil {
-		return nil, fmt.Errorf("failed to list messages: %w", err)
-	}
-
-	if session.SummaryMessageID != "" {
-		summaryMsgIndex := -1
-		for i, msg := range msgs {
-			if msg.ID == session.SummaryMessageID {
-				summaryMsgIndex = i
-				break
-			}
-		}
-		if summaryMsgIndex != -1 {
-			msgs = msgs[summaryMsgIndex:]
-			msgs[0].Role = message.User
-		}
-	}
-	return msgs, nil
-}
-
 // hasUserTextMessage reports whether any user message in msgs contains
 // text content (as opposed to only shell commands or other non-text parts).
 func hasUserTextMessage(msgs []message.Message) bool {
@@ -1893,10 +1771,26 @@ func hasUserTextMessage(msgs []message.Message) bool {
 	return false
 }
 
+// titleProviderOptions returns the provider_options the user configured for
+// model, so a title call honors them (e.g. turning thinking off) without
+// picking up the reasoning settings a normal run adds. Nil when the agent
+// has no config store.
+func (a *sessionAgent) titleProviderOptions(model Model) fantasy.ProviderOptions {
+	if a.cfg == nil {
+		return nil
+	}
+	cfg := a.cfg.Config()
+	if cfg == nil {
+		return nil
+	}
+	providerCfg, _ := cfg.Providers.Get(model.ModelCfg.Provider)
+	return userProviderOptions(model, providerCfg)
+}
+
 // GenerateTitle generates a session title based on the initial prompt.
 func (a *sessionAgent) GenerateTitle(ctx context.Context, sessionID string, userPrompt string) {
-	a.titles.begin()
-	defer a.titles.end()
+	ctx, endTitle := a.titles.begin(ctx)
+	defer endTitle()
 	a.generateTitle(ctx, sessionID, userPrompt)
 }
 
@@ -1909,6 +1803,15 @@ func (a *sessionAgent) generateTitle(ctx context.Context, sessionID string, user
 	ctx, cancel := context.WithTimeout(ctx, titleTimeout)
 	defer cancel()
 
+	// A title the user chose stays, also when they set it while this runs.
+	userTitle := func(ctx context.Context) (string, bool) {
+		sess, err := a.sessions.Get(ctx, sessionID)
+		return sess.Title, err == nil && !a.titles.mayReplace(sess)
+	}
+	if _, chosen := userTitle(ctx); chosen {
+		return
+	}
+
 	// Ensure the session always gets a title even if every path below
 	// fails or the context is cancelled before we finish.
 	var titleSaved bool
@@ -1917,28 +1820,32 @@ func (a *sessionAgent) generateTitle(ctx context.Context, sessionID string, user
 			// WithoutCancel also drops the title timeout's deadline.
 			fallbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 			defer cancel()
-			if err := a.sessions.Rename(fallbackCtx, sessionID, DefaultSessionName); err != nil {
+			if _, chosen := userTitle(fallbackCtx); chosen {
+				return
+			}
+			if _, err := a.sessions.Rename(fallbackCtx, sessionID, DefaultSessionName); err != nil {
 				slog.Error("Failed to save fallback session title", "error", err)
 			}
 		}
 	}()
 
-	models := a.models()
+	models := a.modelsFor(sessionID)
 	smallModel, largeModel := models.Small, models.Large
-	systemPromptPrefix := a.systemPromptPrefix.Get()
+	// The prefix of whichever model is being tried.
+	var systemPromptPrefix string
+	titlePrompt := promptOrBuiltin(a.prompts, "title")
 
-	newAgent := func(m fantasy.LanguageModel, p []byte, tok int64) fantasy.Agent {
+	newAgent := func(m fantasy.LanguageModel, p string, tok int64) fantasy.Agent {
 		return fantasy.NewAgent(
 			m,
-			fantasy.WithSystemPrompt(string(p)+"\n /no_think"),
+			fantasy.WithSystemPrompt(p+"\n /no_think"),
 			fantasy.WithMaxOutputTokens(tok),
 			fantasy.WithUserAgent(userAgent),
 		)
 	}
 
 	streamCall := fantasy.AgentStreamCall{
-		Prompt:  fmt.Sprintf("Generate a concise title for the following content:\n\n%s\n <think>\n\n</think>", userPrompt),
-		Headers: sessionHeaders(sessionID),
+		Prompt: fmt.Sprintf("Generate a concise title for the following content:\n\n%s\n <think>\n\n</think>", userPrompt),
 		PrepareStep: func(callCtx context.Context, opts fantasy.PrepareStepFunctionOptions) (_ context.Context, prepared fantasy.PrepareStepResult, err error) {
 			prepared.Messages = opts.Messages
 			if systemPromptPrefix != "" {
@@ -1968,8 +1875,15 @@ func (a *sessionAgent) generateTitle(ctx context.Context, sessionID string, user
 		if attempt.model.CatwalkCfg.CanReason() {
 			tok = attempt.model.CatwalkCfg.DefaultMaxTokens
 		}
+		systemPromptPrefix = attempt.model.SystemPromptPrefix
 		agent := newAgent(attempt.model.Model, titlePrompt, tok)
-		resp, err = agent.Stream(ctx, streamCall)
+		// The small and large models may sit on different providers, so
+		// each attempt carries its own provider's session headers and
+		// provider options.
+		call := streamCall
+		call.Headers = sessionHeaders(sessionID, attempt.model.SessionAffinityHeader)
+		call.ProviderOptions = a.titleProviderOptions(attempt.model)
+		resp, err = agent.Stream(ctx, call)
 		if err == nil && resp.Response.FinishReason != fantasy.FinishReasonLength {
 			model = attempt.model
 			slog.Debug("Generated title with " + attempt.name + " model")
@@ -2009,27 +1923,26 @@ func (a *sessionAgent) generateTitle(ctx context.Context, sessionID string, user
 	}
 
 	// Calculate usage and cost.
-	var openrouterCost *float64
+	var overrideCost *float64
 	for _, step := range resp.Steps {
 		stepCost := a.openrouterCost(step.ProviderMetadata)
 		if stepCost != nil {
 			newCost := *stepCost
-			if openrouterCost != nil {
-				newCost += *openrouterCost
+			if overrideCost != nil {
+				newCost += *overrideCost
 			}
-			openrouterCost = &newCost
+			overrideCost = &newCost
 		}
 	}
+	if hyperCost := a.hyperStepsCost(model, resp.Steps); hyperCost != nil {
+		overrideCost = hyperCost
+	}
 
-	modelConfig := model.CatwalkCfg
-	cost := modelConfig.Pricing.CacheCreate/1e6*float64(resp.TotalUsage.CacheCreationTokens) +
-		modelConfig.Pricing.CacheHit/1e6*float64(resp.TotalUsage.CacheReadTokens) +
-		modelConfig.Pricing.Input/1e6*float64(resp.TotalUsage.InputTokens) +
-		modelConfig.Pricing.Output/1e6*float64(resp.TotalUsage.OutputTokens)
+	cost := usageCost(model.CatwalkCfg.Pricing, resp.TotalUsage)
 
-	// Use override cost if available (e.g., from OpenRouter).
-	if openrouterCost != nil {
-		cost = *openrouterCost
+	// Use override cost if available (e.g., from OpenRouter or Hyper Prism).
+	if overrideCost != nil {
+		cost = *overrideCost
 	}
 
 	// Skip cost accumulation
@@ -2039,6 +1952,12 @@ func (a *sessionAgent) generateTitle(ctx context.Context, sessionID string, user
 
 	promptTokens := contextTokens(resp.TotalUsage)
 	completionTokens := resp.TotalUsage.OutputTokens
+
+	if chosenTitle, chosen := userTitle(ctx); chosen {
+		title = chosenTitle
+	} else {
+		a.titles.generated.Store(sessionID, title)
+	}
 
 	// Atomically update only title and usage fields to avoid overriding other
 	// concurrent session updates.
@@ -2063,21 +1982,93 @@ func (a *sessionAgent) openrouterCost(metadata fantasy.ProviderMetadata) *float6
 	return &opts.Usage.Cost
 }
 
-// extractPrismModel returns the ID and name of the model that actually
-// served the turn, as reported by the Hyper Prism model router headers,
-// or empty strings when the turn was not routed through a Prism model.
-func extractPrismModel(metadata fantasy.ProviderMetadata) (modelID, modelName string) {
+// prismModel describes the model that actually served a turn, as reported
+// by the Hyper Prism model router headers. The zero value means the turn
+// was not routed through a Prism model.
+type prismModel struct {
+	ID         string
+	Name       string
+	EffortID   string
+	EffortName string
+}
+
+// setPrismModel copies the routed model and reasoning effort reported by
+// the Prism headers onto the message.
+func setPrismModel(msg *message.Message, prism prismModel) {
+	msg.PrismModelID = prism.ID
+	msg.PrismModelName = prism.Name
+	msg.PrismModelEffortID = prism.EffortID
+	msg.PrismModelEffortName = prism.EffortName
+}
+
+// extractPrismModel returns the ID, name, and reasoning effort of the model
+// that actually served the turn, as reported by the Hyper Prism model
+// router headers, or zero values when the turn was not routed through a
+// Prism model. The effort fields are empty whenever the router did not
+// report them, even when the model ID and name are present.
+func extractPrismModel(metadata fantasy.ProviderMetadata) prismModel {
 	openaiMeta, ok := metadata[openai.Name]
 	if !ok {
-		return "", ""
+		return prismModel{}
 	}
 	pm, ok := openaiMeta.(*openai.ProviderMetadata)
 	if !ok {
-		return "", ""
+		return prismModel{}
 	}
-	_ = pm.ExtraField(hyper.PrismModelIDField, &modelID)
-	_ = pm.ExtraField(hyper.PrismModelNameField, &modelName)
-	return modelID, modelName
+	var prism prismModel
+	_ = pm.ExtraField(hyper.PrismModelIDField, &prism.ID)
+	_ = pm.ExtraField(hyper.PrismModelNameField, &prism.Name)
+	_ = pm.ExtraField(hyper.PrismModelEffortIDField, &prism.EffortID)
+	_ = pm.ExtraField(hyper.PrismModelEffortNameField, &prism.EffortName)
+	return prism
+}
+
+// modelDisplayName resolves the display name of a model from the
+// current config, falling back to the model ID when no entry exists or
+// the entry has no name. The result is persisted on assistant messages
+// so the UI keeps showing a meaningful name after the model is renamed
+// or removed from the config.
+func (a *sessionAgent) modelDisplayName(model config.SelectedModel) string {
+	if a.cfg != nil {
+		if cfg := a.cfg.Config(); cfg != nil {
+			if m := cfg.GetModel(model.Provider, model.Model); m != nil && m.Name != "" {
+				return m.Name
+			}
+		}
+	}
+	return model.Model
+}
+
+func (a *sessionAgent) modelForStepCost(model Model, metadata fantasy.ProviderMetadata) Model {
+	if model.ModelCfg.Provider != hyper.Name || a.cfg == nil {
+		return model
+	}
+	routedModelID := extractPrismModel(metadata).ID
+	if routedModelID == "" {
+		return model
+	}
+	cfg := a.cfg.Config()
+	if cfg == nil {
+		return model
+	}
+	routedModel := cfg.GetModel(hyper.Name, routedModelID)
+	if routedModel == nil {
+		return model
+	}
+	model.CatwalkCfg = *routedModel
+	return model
+}
+
+func (a *sessionAgent) hyperStepsCost(model Model, steps []fantasy.StepResult) *float64 {
+	if model.ModelCfg.Provider != hyper.Name || len(steps) == 0 {
+		return nil
+	}
+	var cost float64
+	for _, step := range steps {
+		pricingModel := a.modelForStepCost(model, step.ProviderMetadata)
+		cost += usageCost(pricingModel.CatwalkCfg.Pricing, step.Usage)
+	}
+	return &cost
 }
 
 // extractPrismSavings returns the hypercredit and dollar savings from
@@ -2108,37 +2099,37 @@ func extraFieldFloat(pm *openai.ProviderMetadata, key string) *float64 {
 	return &parsed
 }
 
+func usageCost(pricing catwalk.Pricing, usage fantasy.Usage) float64 {
+	return pricing.CacheCreate/1e6*float64(usage.CacheCreationTokens) +
+		pricing.CacheHit/1e6*float64(usage.CacheReadTokens) +
+		pricing.Input/1e6*float64(usage.InputTokens) +
+		pricing.Output/1e6*float64(usage.OutputTokens)
+}
+
 func (a *sessionAgent) updateSessionUsage(model Model, session *session.Session, usage fantasy.Usage, overrideCost *float64, estimated bool) {
 	if !usageIsZero(usage) {
 		session.EstimatedUsage = estimated
 	}
+	session.Cost += a.billUsage(model, session.ID, usage, overrideCost, estimated)
+	updateSessionTokenCounters(session, usage)
+}
 
-	modelConfig := model.CatwalkCfg
-	cost := modelConfig.Pricing.CacheCreate/1e6*float64(usage.CacheCreationTokens) +
-		modelConfig.Pricing.CacheHit/1e6*float64(usage.CacheReadTokens) +
-		modelConfig.Pricing.Input/1e6*float64(usage.InputTokens) +
-		modelConfig.Pricing.Output/1e6*float64(usage.OutputTokens)
-
-	if !estimated {
-		a.eventTokensUsed(session.ID, model, usage, cost)
-	}
+// billUsage reports a request's usage and returns what it costs the session.
+func (a *sessionAgent) billUsage(model Model, sessionID string, usage fantasy.Usage, overrideCost *float64, estimated bool) float64 {
+	cost := usageCost(model.CatwalkCfg.Pricing, usage)
 
 	if estimated {
-		cost = 0
-	} else {
-		// Use override cost if available (e.g., from OpenRouter).
-		if overrideCost != nil {
-			cost = *overrideCost
-		}
-
-		// Skip cost accumulation
-		if model.FlatRate {
-			cost = 0
-		}
+		return 0
 	}
-
-	session.Cost += cost
-	updateSessionTokenCounters(session, usage)
+	a.eventTokensUsed(sessionID, model, usage, cost)
+	if model.FlatRate {
+		return 0
+	}
+	// Prefer the cost the provider reported (e.g. OpenRouter).
+	if overrideCost != nil {
+		return *overrideCost
+	}
+	return cost
 }
 
 // contextTokens returns the size of the prompt the provider processed for
@@ -2161,13 +2152,6 @@ func updateSessionTokenCounters(session *session.Session, usage fantasy.Usage) {
 	}
 }
 
-func summaryCompletionTokens(usage fantasy.Usage, summaryMessage message.Message) int64 {
-	if usage.OutputTokens != 0 {
-		return usage.OutputTokens
-	}
-	return approxTokenCount(summaryMessage.Content().Text) + approxTokenCount(summaryMessage.ReasoningContent().String())
-}
-
 func (a *sessionAgent) Cancel(sessionID string) {
 	// Serialize against the dispatch handoff in Run so the accepted ->
 	// (cancel-on-entry | queued | active) transition is atomic against
@@ -2182,15 +2166,9 @@ func (a *sessionAgent) Cancel(sessionID string) {
 	// Cancel regular requests. Don't use Take() here - we need the entry to
 	// remain in activeRequests so IsBusy() returns true until the goroutine
 	// fully completes (including error handling that may access the DB).
-	// The defer in processRequest will clean up the entry.
+	// nextCall removes the entry.
 	if ac, ok := a.activeRequests.Get(sessionID); ok && ac != nil {
 		slog.Debug("Request cancellation initiated", "session_id", sessionID)
-		ac.cancel()
-	}
-
-	// Also check for summarize requests.
-	if ac, ok := a.activeRequests.Get(sessionID + "-summarize"); ok && ac != nil {
-		slog.Debug("Summarize cancellation initiated", "session_id", sessionID)
 		ac.cancel()
 	}
 
@@ -2225,6 +2203,9 @@ func (a *sessionAgent) Cancel(sessionID string) {
 }
 
 func (a *sessionAgent) ClearQueue(sessionID string) {
+	mu := a.sessionMu(sessionID)
+	mu.Lock()
+	defer mu.Unlock()
 	if a.QueuedPrompts(sessionID) > 0 {
 		slog.Debug("Clearing queued prompts", "session_id", sessionID)
 		a.clearQueueAndNotify(sessionID)
@@ -2253,36 +2234,59 @@ func (a *sessionAgent) takeNotes(sessionID string) []string {
 func (a *sessionAgent) CancelAll() {
 	deadline := time.Now().Add(5 * time.Second)
 	if a.IsBusy() {
-		for key := range a.activeRequests.Seq2() {
-			a.Cancel(key) // key is sessionID
-		}
+		// Cancelled runs unwind in milliseconds; poll finely so quit is quick.
+		// Cancel each time, as a report that arrives meanwhile starts a turn.
 		for a.IsBusy() {
+			for sessionID := range a.activeRequests.Seq2() {
+				a.Cancel(sessionID)
+			}
+			for sessionID := range a.acceptedRuns.Seq2() {
+				a.Cancel(sessionID)
+			}
 			if time.Now().After(deadline) {
 				slog.Warn("Gave up waiting for agent runs to cancel; their final state may not be recorded")
 				break
 			}
-			time.Sleep(200 * time.Millisecond)
+			time.Sleep(10 * time.Millisecond)
 		}
 	}
+	a.titles.shutdown() // Don't wait on the model; stopped titles save a fallback.
 	if !a.titles.wait(time.Until(deadline)) {
 		slog.Warn("Gave up waiting for session title generation to finish")
 	}
-}
-
-func (a *sessionAgent) IsBusy() bool {
-	var busy bool
-	for ac := range a.activeRequests.Seq() {
-		if ac != nil {
-			busy = true
-			break
+	if a.pendingPreviews != nil {
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		for sessionID := range a.pendingPreviews.Seq2() {
+			a.discardPendingPreview(cleanupCtx, sessionID)
 		}
 	}
+}
+
+// IsBusy reports whether any session has an active or accepted run.
+func (a *sessionAgent) IsBusy() bool {
+	for ac := range a.activeRequests.Seq() {
+		if ac != nil {
+			return true
+		}
+	}
+	return a.acceptedRuns.Len() > 0
+}
+
+// HasActiveTurn ignores accepts so Run, holding its own, doesn't queue behind itself.
+func (a *sessionAgent) HasActiveTurn(sessionID string) bool {
+	_, busy := a.activeRequests.Get(sessionID)
 	return busy
 }
 
-func (a *sessionAgent) IsSessionBusy(sessionID string) bool {
-	_, busy := a.activeRequests.Get(sessionID)
-	return busy
+// HasPendingWork reports whether sessionID has an active or accepted run.
+func (a *sessionAgent) HasPendingWork(sessionID string) bool {
+	return a.HasActiveTurn(sessionID) || a.hasAccepted(sessionID)
+}
+
+func (a *sessionAgent) hasAccepted(sessionID string) bool {
+	accepted, _ := a.acceptedRuns.Get(sessionID)
+	return accepted > 0
 }
 
 func (a *sessionAgent) QueuedPrompts(sessionID string) int {
@@ -2293,16 +2297,11 @@ func (a *sessionAgent) QueuedPrompts(sessionID string) int {
 	return len(l)
 }
 
+// QueuedPromptsList returns the queued prompts a user sees. Hidden
+// continuations are left out, as they are in the transcript, though
+// QueuedPrompts still counts them.
 func (a *sessionAgent) QueuedPromptsList(sessionID string) []string {
-	l, ok := a.messageQueue.Get(sessionID)
-	if !ok {
-		return nil
-	}
-	prompts := make([]string, len(l))
-	for i, call := range l {
-		prompts[i] = call.Prompt
-	}
-	return prompts
+	return a.messageQueue.Prompts(sessionID)
 }
 
 func (a *sessionAgent) SetTools(tools []fantasy.AgentTool) {
@@ -2324,6 +2323,11 @@ func (a *sessionAgent) convertToToolResult(result fantasy.ToolResultContent) mes
 		Name:       result.ToolName,
 		Metadata:   result.ClientMetadata,
 	}
+	var metadata struct {
+		Outcome message.ToolResultOutcome `json:"outcome"`
+	}
+	_ = json.Unmarshal([]byte(result.ClientMetadata), &metadata)
+	baseResult.Outcome = metadata.Outcome
 
 	switch result.Result.GetType() {
 	case fantasy.ToolResultContentTypeText:
@@ -2472,19 +2476,23 @@ func (a *sessionAgent) workaroundProviderMediaLimitations(messages []fantasy.Mes
 	return convertedMessages
 }
 
-// buildSummaryPrompt constructs the prompt text for session summarization.
-func buildSummaryPrompt(todos []session.Todo) string {
-	var sb strings.Builder
-	sb.WriteString("Provide a detailed summary of our conversation above.")
-	if len(todos) > 0 {
-		sb.WriteString("\n\n## Current Todo List\n\n")
-		for _, t := range todos {
-			fmt.Fprintf(&sb, "- [%s] %s\n", t.Status, t.Content)
-		}
-		sb.WriteString("\nInclude these tasks and their statuses in your summary. ")
-		sb.WriteString("Instruct the resuming assistant to use the `todos` tool to continue tracking progress on these tasks.")
+// publishRetrying tells observers that a failed provider request is about to
+// be sent again, so a turn that waits is not mistaken for one that hangs.
+func (a *sessionAgent) publishRetrying(call SessionAgentCall, title string, err *fantasy.ProviderError, delay time.Duration) {
+	if a.notify == nil {
+		return
 	}
-	return sb.String()
+	reason := defaultFailureTitle
+	if err != nil {
+		reason = failureTitle(err.Title)
+	}
+	a.notify.Publish(pubsub.CreatedEvent, notify.Notification{
+		SessionID:    call.SessionID,
+		SessionTitle: title,
+		RunID:        call.RunID,
+		Type:         notify.TypeRetrying,
+		Progress:     fmt.Sprintf("%s. Retrying in %s.", reason, max(delay.Round(time.Second), time.Second)),
+	})
 }
 
 func providerRetryLogFields(err *fantasy.ProviderError, delay time.Duration) []any {
@@ -2521,10 +2529,27 @@ func sanitizeToolInput(toolName, toolCallID, input string) (string, bool) {
 	return input, false
 }
 
-// signInAgainMessage tells the user how to replace a credential the provider
-// refused after a refresh.
-func signInAgainMessage(m Model) string {
-	name := cmp.Or(m.ProviderName, m.ModelCfg.Provider)
-	return fmt.Sprintf("Please sign in to %s again. You can also run \"crush login %s --force\".",
-		name, m.ModelCfg.Provider)
+// storeReasoningMetadata saves the provider data a finished reasoning block
+// needs to be replayed on later requests.
+func storeReasoningMetadata(msg *message.Message, reasoning fantasy.ReasoningContent) {
+	if anthropicData, ok := reasoning.ProviderMetadata[anthropic.Name]; ok {
+		if meta, ok := anthropicData.(*anthropic.ReasoningOptionMetadata); ok {
+			if meta.Signature != "" {
+				msg.AppendReasoningSignature(meta.Signature)
+			}
+			if meta.RedactedData != "" {
+				msg.AppendRedactedReasoning(meta.RedactedData)
+			}
+		}
+	}
+	if googleData, ok := reasoning.ProviderMetadata[google.Name]; ok {
+		if meta, ok := googleData.(*google.ReasoningMetadata); ok {
+			msg.AppendThoughtSignature(meta.Signature, meta.ToolID)
+		}
+	}
+	if openaiData, ok := reasoning.ProviderMetadata[openai.Name]; ok {
+		if meta, ok := openaiData.(*openai.ResponsesReasoningMetadata); ok {
+			msg.SetReasoningResponsesData(meta)
+		}
+	}
 }

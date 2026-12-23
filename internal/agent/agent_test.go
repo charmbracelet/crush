@@ -2,6 +2,7 @@ package agent
 
 import (
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -30,7 +31,7 @@ func TestMain(m *testing.M) {
 }
 
 var modelPairs = []modelPair{
-	{"deepseek-v4", hyperBuilder("deepseek-v4-pro-0813"), hyperBuilder("deepseek-v4-flash-0731")},
+	{"prism-flash", hyperBuilder("prism-flash"), hyperBuilder("prism-flash")},
 }
 
 func getModels(t *testing.T, r *vcr.Recorder, pair modelPair) (fantasy.LanguageModel, fantasy.LanguageModel) {
@@ -214,49 +215,6 @@ func TestCoderAgent(t *testing.T) {
 				require.NoError(t, err)
 				require.Contains(t, string(content), "hello bash")
 			})
-			t.Run("download tool", func(t *testing.T) {
-				agent, env := setupAgent(t, pair)
-
-				session, err := env.sessions.Create(t.Context(), "New Session")
-				require.NoError(t, err)
-
-				res, err := agent.Run(t.Context(), SessionAgentCall{
-					Prompt:          "download the file from https://example-files.online-convert.com/document/txt/example.txt and save it as example.txt",
-					SessionID:       session.ID,
-					MaxOutputTokens: 10000,
-				})
-				require.NoError(t, err)
-				assert.NotNil(t, res)
-
-				msgs, err := env.messages.List(t.Context(), session.ID)
-				require.NoError(t, err)
-
-				foundDownload := false
-				var downloadTCID string
-
-				for _, msg := range msgs {
-					if msg.Role == message.Assistant {
-						for _, tc := range msg.ToolCalls() {
-							if tc.Name == tools.DownloadToolName {
-								downloadTCID = tc.ID
-							}
-						}
-					}
-					if msg.Role == message.Tool {
-						for _, tr := range msg.ToolResults() {
-							if tr.ToolCallID == downloadTCID {
-								foundDownload = true
-							}
-						}
-					}
-				}
-
-				require.True(t, foundDownload, "Expected to find a download operation")
-
-				examplePath := filepath.Join(env.workingDir, "example.txt")
-				_, err = os.Stat(examplePath)
-				require.NoError(t, err, "Expected example.txt file to exist")
-			})
 			t.Run("fetch tool", func(t *testing.T) {
 				agent, env := setupAgent(t, pair)
 
@@ -416,50 +374,6 @@ func TestCoderAgent(t *testing.T) {
 				}
 
 				require.True(t, foundLS, "Expected to find an ls operation")
-			})
-			t.Run("multiedit tool", func(t *testing.T) {
-				agent, env := setupAgent(t, pair)
-
-				session, err := env.sessions.Create(t.Context(), "New Session")
-				require.NoError(t, err)
-
-				res, err := agent.Run(t.Context(), SessionAgentCall{
-					Prompt:          "use multiedit to change 'Hello, World!' to 'Hello, Crush!' and add a comment '// Greeting' above the fmt.Println line in main.go",
-					SessionID:       session.ID,
-					MaxOutputTokens: 10000,
-				})
-				require.NoError(t, err)
-				assert.NotNil(t, res)
-
-				msgs, err := env.messages.List(t.Context(), session.ID)
-				require.NoError(t, err)
-
-				foundMultiEdit := false
-				var multiEditTCID string
-
-				for _, msg := range msgs {
-					if msg.Role == message.Assistant {
-						for _, tc := range msg.ToolCalls() {
-							if tc.Name == tools.MultiEditToolName {
-								multiEditTCID = tc.ID
-							}
-						}
-					}
-					if msg.Role == message.Tool {
-						for _, tr := range msg.ToolResults() {
-							if tr.ToolCallID == multiEditTCID {
-								foundMultiEdit = true
-							}
-						}
-					}
-				}
-
-				require.True(t, foundMultiEdit, "Expected to find a multiedit operation")
-
-				mainGoPath := filepath.Join(env.workingDir, "main.go")
-				content, err := os.ReadFile(mainGoPath)
-				require.NoError(t, err)
-				require.Contains(t, string(content), "Hello, Crush!", "Expected file to contain 'Hello, Crush!'")
 			})
 			t.Run("sourcegraph tool", func(t *testing.T) {
 				agent, env := setupAgent(t, pair)
@@ -653,7 +567,7 @@ func BenchmarkBuildSummaryPrompt(b *testing.B) {
 		b.Run(tc.name, func(b *testing.B) {
 			b.ReportAllocs()
 			for range b.N {
-				_ = buildSummaryPrompt(todos)
+				_ = buildSummaryPrompt(todos, "", "", "", "")
 			}
 		})
 	}
@@ -692,10 +606,9 @@ func TestPreparePrompt_FiltersImageAttachments(t *testing.T) {
 	// When supportsImages is false, image attachments should be stripped
 	// from history AND from the files list.
 	history, files := agent.preparePrompt(msgs, false, false, imageAtt)
-	// First message is the system reminder, second is the user message.
-	require.Len(t, history, 2)
-	require.Len(t, history[1].Content, 1)
-	text, ok := fantasy.AsMessagePart[fantasy.TextPart](history[1].Content[0])
+	require.Len(t, history, 1)
+	require.Len(t, history[0].Content, 1)
+	text, ok := fantasy.AsMessagePart[fantasy.TextPart](history[0].Content[0])
 	require.True(t, ok)
 	require.Contains(t, text.Text, "hello world")
 	require.Contains(t, text.Text, "important notes")
@@ -704,12 +617,12 @@ func TestPreparePrompt_FiltersImageAttachments(t *testing.T) {
 	// When supportsImages is true, image attachments should remain in
 	// history and be included in the files list.
 	history, files = agent.preparePrompt(msgs, true, false, imageAtt)
-	require.Len(t, history, 2)
-	require.Len(t, history[1].Content, 2)
-	text, ok = fantasy.AsMessagePart[fantasy.TextPart](history[1].Content[0])
+	require.Len(t, history, 1)
+	require.Len(t, history[0].Content, 2)
+	text, ok = fantasy.AsMessagePart[fantasy.TextPart](history[0].Content[0])
 	require.True(t, ok)
 	require.Contains(t, text.Text, "hello world")
-	file, ok := fantasy.AsMessagePart[fantasy.FilePart](history[1].Content[1])
+	file, ok := fantasy.AsMessagePart[fantasy.FilePart](history[0].Content[1])
 	require.True(t, ok)
 	require.Equal(t, "image.png", file.Filename)
 	require.Len(t, files, 1, "new-turn image attachment should be included when model supports images")
@@ -768,7 +681,7 @@ func TestCreateUserMessage_RetainsAllAttachments(t *testing.T) {
 		},
 	}
 
-	msg, err := agent.createUserMessage(ctx, call)
+	msg, err := agent.createUserMessage(ctx, call, "")
 	require.NoError(t, err)
 
 	// All attachments should be present as BinaryContent parts.
@@ -1108,6 +1021,60 @@ func TestPreparePrompt_ResultBeforeAssistant(t *testing.T) {
 	require.Equal(t, 1, resultCount, "result must be emitted exactly once")
 }
 
+// A transcript can hold two results for one call, and providers accept one.
+// The usual cause is an "interrupted" error settled while the call still ran,
+// then its real result. Another process sharing the database can store them
+// the other way round, so a stored error never shadows a later result.
+func TestPreparePrompt_DuplicateResultsKeepTheRealOne(t *testing.T) {
+	t.Parallel()
+	stale := message.ToolResult{ToolCallID: "call_X", Name: "bash", Content: interruptedToolCallResult, IsError: true}
+	output := message.ToolResult{ToolCallID: "call_X", Name: "bash", Content: "real output"}
+	failure := message.ToolResult{ToolCallID: "call_X", Name: "bash", Content: "exit status 1", IsError: true}
+	for name, tc := range map[string]struct {
+		stored []message.ToolResult
+		want   fantasy.ToolResultOutputContent
+	}{
+		"stale then output":  {[]message.ToolResult{stale, output}, fantasy.ToolResultOutputContentText{Text: "real output"}},
+		"output then stale":  {[]message.ToolResult{output, stale}, fantasy.ToolResultOutputContentText{Text: "real output"}},
+		"stale then failure": {[]message.ToolResult{stale, failure}, fantasy.ToolResultOutputContentError{Error: errors.New("exit status 1")}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			env := testEnv(t)
+			agent := testSessionAgent(env, nil, nil, "test prompt").(*sessionAgent)
+			ctx := t.Context()
+			sess, err := env.sessions.Create(ctx, "test")
+			require.NoError(t, err)
+
+			_, err = env.messages.Create(ctx, sess.ID, message.CreateMessageParams{
+				Role:  message.Assistant,
+				Parts: []message.ContentPart{message.ToolCall{ID: "call_X", Name: "bash", Input: `{}`, Finished: true}},
+			})
+			require.NoError(t, err)
+			for _, tr := range tc.stored {
+				_, err = env.messages.Create(ctx, sess.ID, message.CreateMessageParams{Role: message.Tool, Parts: []message.ContentPart{tr}})
+				require.NoError(t, err)
+			}
+
+			msgs, err := env.messages.List(ctx, sess.ID)
+			require.NoError(t, err)
+			history, _ := agent.preparePrompt(msgs, false, false)
+			requireToolCallAdjacency(t, history)
+
+			var sent []fantasy.ToolResultPart
+			for _, msg := range history {
+				for _, part := range msg.Content {
+					if tr, ok := fantasy.AsMessagePart[fantasy.ToolResultPart](part); ok {
+						sent = append(sent, tr)
+					}
+				}
+			}
+			require.Len(t, sent, 1, "each call must get exactly one result")
+			require.Equal(t, tc.want, sent[0].Output)
+		})
+	}
+}
+
 func TestPreparePrompt_BundledResultsAcrossAssistants(t *testing.T) {
 	// A single tool message can hold results for calls issued by different
 	// assistant messages. Each assistant must be followed by its own
@@ -1174,6 +1141,87 @@ func TestPreparePrompt_BundledResultsAcrossAssistants(t *testing.T) {
 	}
 	require.Equal(t, map[string]int{"call_1": 1, "call_2": 1}, counts,
 		"each result must be emitted exactly once, next to its assistant")
+}
+
+func TestPreparePrompt_RenamesDuplicateToolCallIDs(t *testing.T) {
+	// A provider that reuses a tool call ID, within one assistant message or
+	// across turns, must keep every call and answer each exactly once under
+	// a unique ID.
+	env := testEnv(t)
+	sa := testSessionAgent(env, nil, nil, "test prompt")
+	agent := sa.(*sessionAgent)
+
+	ctx := t.Context()
+	sess, err := env.sessions.Create(ctx, "test")
+	require.NoError(t, err)
+
+	create := func(role message.MessageRole, parts ...message.ContentPart) {
+		t.Helper()
+		_, err := env.messages.Create(ctx, sess.ID, message.CreateMessageParams{Role: role, Parts: parts})
+		require.NoError(t, err)
+	}
+	create(message.Assistant,
+		message.ToolCall{ID: "call_1", Name: "bash", Input: `{"n":1}`, Finished: true},
+		message.ToolCall{ID: "call_1", Name: "bash", Input: `{"n":2}`, Finished: true},
+	)
+	create(message.Tool,
+		message.ToolResult{ToolCallID: "call_1", Name: "bash", Content: "first"},
+		message.ToolResult{ToolCallID: "call_1", Name: "bash", Content: "second"},
+	)
+	create(message.Assistant,
+		message.ToolCall{ID: "call_1", Name: "bash", Input: `{"n":3}`, Finished: true},
+	)
+	create(message.Tool,
+		message.ToolResult{ToolCallID: "call_1", Name: "bash", Content: "third"},
+	)
+
+	msgs, err := env.messages.List(ctx, sess.ID)
+	require.NoError(t, err)
+
+	history, _ := agent.preparePrompt(msgs, false, false)
+
+	requireToolCallAdjacency(t, history)
+
+	var callIDs []string
+	inputByID := make(map[string]string)
+	resultByID := make(map[string]string)
+	resultCount := make(map[string]int)
+	for _, msg := range history {
+		for _, part := range msg.Content {
+			if tc, ok := fantasy.AsMessagePart[fantasy.ToolCallPart](part); ok {
+				callIDs = append(callIDs, tc.ToolCallID)
+				inputByID[tc.ToolCallID] = tc.Input
+			}
+			if tr, ok := fantasy.AsMessagePart[fantasy.ToolResultPart](part); ok {
+				resultCount[tr.ToolCallID]++
+				if text, ok := fantasy.AsToolResultOutputType[fantasy.ToolResultOutputContentText](tr.Output); ok {
+					resultByID[tr.ToolCallID] = text.Text
+				}
+			}
+		}
+	}
+	require.Len(t, callIDs, 3, "every tool call must be kept")
+	require.Len(t, inputByID, 3, "tool call IDs must be unique")
+	require.Equal(t, "call_1", callIDs[0], "the first use keeps its ID")
+	for _, id := range callIDs {
+		require.Equal(t, 1, resultCount[id], "call %q must have exactly one result", id)
+	}
+	require.Len(t, resultCount, 3, "no result may point at an unknown call")
+	for i, want := range []struct{ input, result string }{
+		{`{"n":1}`, "first"},
+		{`{"n":2}`, "second"},
+		{`{"n":3}`, "third"},
+	} {
+		require.Equal(t, want.input, inputByID[callIDs[i]])
+		require.Equal(t, want.result, resultByID[callIDs[i]],
+			"result must be paired with its own call")
+	}
+
+	for _, m := range msgs {
+		for _, tc := range m.ToolCalls() {
+			require.Equal(t, "call_1", tc.ID, "stored messages must not be mutated")
+		}
+	}
 }
 
 func TestPreparePrompt_DropsOrphanedToolResults(t *testing.T) {
@@ -1383,4 +1431,58 @@ func TestProviderRetryLogFields(t *testing.T) {
 			"status_code", 503,
 		}, fields)
 	})
+}
+
+func TestMarkLastToolForCacheLeavesSharedToolsUntouched(t *testing.T) {
+	t.Parallel()
+
+	first, second := &sleepTool{}, &sleepTool{}
+	shared := []fantasy.AgentTool{first, second}
+	opts := fantasy.ProviderOptions{"anthropic": nil}
+
+	marked := markLastToolForCache(shared, opts)
+	require.Equal(t, opts, marked[1].ProviderOptions())
+	require.Nil(t, marked[0].ProviderOptions())
+	require.Same(t, second, shared[1])
+	require.Nil(t, second.ProviderOptions())
+
+	// After the last tool drops out, only the new last tool carries a marker.
+	marked = markLastToolForCache(shared[:1], opts)
+	require.Equal(t, opts, marked[0].ProviderOptions())
+	require.Nil(t, first.ProviderOptions())
+	require.Nil(t, second.ProviderOptions())
+}
+
+func TestTodoReminderOnlyWhenEmpty(t *testing.T) {
+	t.Parallel()
+
+	env := testEnv(t)
+	agent := testSessionAgent(env, nil, nil, "test prompt").(*sessionAgent)
+
+	reminder := agent.todoReminder(nil)
+	require.Len(t, reminder, 1)
+	text, ok := fantasy.AsMessagePart[fantasy.TextPart](reminder[0].Content[0])
+	require.True(t, ok)
+	require.Contains(t, text.Text, "todo list is currently empty")
+
+	todos := []session.Todo{{Content: "ship it", Status: session.TodoStatusPending}}
+	require.Empty(t, agent.todoReminder(todos))
+
+	agent.isSubAgent = true
+	require.Empty(t, agent.todoReminder(nil))
+}
+
+func TestMCPInstructions_StableSortedOrder(t *testing.T) {
+	t.Parallel()
+
+	byServer := map[string]string{
+		"delta":   "D",
+		"alpha":   "A",
+		"charlie": "C",
+		"bravo":   "B",
+		"empty":   "",
+	}
+	want := "\n\n<mcp-instructions>\nA\n\nB\n\nC\n\nD\n\n\n</mcp-instructions>"
+	require.Equal(t, want, mcpInstructions(byServer))
+	require.Empty(t, mcpInstructions(map[string]string{"empty": ""}))
 }

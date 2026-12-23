@@ -45,9 +45,10 @@ func newGateTestCoordinator(t *testing.T, interactive bool) *coordinator {
 		filetracker: *env.filetracker,
 		agents:      make(map[string]SessionAgent),
 		interactive: interactive,
+		mcp:         mcp.NewManager(cfg),
 	}
 
-	p, err := coderPrompt(prompt.WithWorkingDir(env.workingDir))
+	p, err := loadPrompt(cfg, "coder", prompt.WithWorkingDir(env.workingDir))
 	require.NoError(t, err)
 	agentCfg := cfg.Config().Agents[config.AgentCoder]
 
@@ -77,8 +78,7 @@ func TestRunWaitsForMCPOnlyWhenNonInteractive(t *testing.T) {
 
 		// Arm the gate and never complete initialization, standing in for an
 		// MCP server that is still connecting.
-		mcp.ArmInit()
-		t.Cleanup(mcp.DisarmInit)
+		coord.mcp.ArmInit()
 
 		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 		defer cancel()
@@ -91,8 +91,7 @@ func TestRunWaitsForMCPOnlyWhenNonInteractive(t *testing.T) {
 	t.Run("interactive does not wait", func(t *testing.T) {
 		coord := newGateTestCoordinator(t, true)
 
-		mcp.ArmInit()
-		t.Cleanup(mcp.DisarmInit)
+		coord.mcp.ArmInit()
 
 		done := make(chan error, 1)
 		go func() {
@@ -113,4 +112,27 @@ func TestRunWaitsForMCPOnlyWhenNonInteractive(t *testing.T) {
 			t.Fatal("interactive run blocked; it must not wait for MCP initialization")
 		}
 	})
+}
+
+func TestRefreshSkillPromptRebuildsOnlyAfterToggle(t *testing.T) {
+	t.Parallel()
+
+	coord := newGateTestCoordinator(t, true)
+	require.NoError(t, coord.readyWg.Wait())
+
+	p, err := loadPrompt(coord.cfg, "coder", coord.skillOverrideOptions()...)
+	require.NoError(t, err)
+	coord.prompts = map[string]*prompt.Prompt{config.AgentCoder: p}
+	coord.skillKeys = map[string]string{config.AgentCoder: coord.skillToggleKey(t.Context())}
+
+	agent := coord.mainAgent.(*sessionAgent)
+	agent.SetSystemPrompt("stale")
+
+	require.NoError(t, coord.refreshSkillPrompt(t.Context(), agent, config.AgentCoder))
+	require.Equal(t, "stale", agent.systemPrompt.Get(), "unchanged toggles must keep the prompt")
+
+	require.NoError(t, coord.sessions.SetSkillDisabled(t.Context(), "crush-config", true, false))
+	require.NoError(t, coord.refreshSkillPrompt(t.Context(), agent, config.AgentCoder))
+	require.NotEqual(t, "stale", agent.systemPrompt.Get(), "a toggle must rebuild the prompt")
+	require.NotContains(t, agent.systemPrompt.Get(), "<name>crush-config</name>")
 }

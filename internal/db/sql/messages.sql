@@ -17,7 +17,7 @@ SELECT m.*
 FROM messages m
 WHERE m.session_id = ?
   AND m.created_at >= (SELECT s.created_at FROM messages s WHERE s.id = ?)
-ORDER BY m.created_at ASC;
+ORDER BY m.created_at ASC, m.rowid ASC;
 
 -- name: CreateMessage :one
 INSERT INTO messages (
@@ -26,12 +26,13 @@ INSERT INTO messages (
     role,
     parts,
     model,
+    model_name,
     provider,
     is_summary_message,
     created_at,
     updated_at
 ) VALUES (
-    ?, ?, ?, ?, ?, ?, ?, strftime('%s', 'now'), strftime('%s', 'now')
+    ?, ?, ?, ?, ?, ?, ?, ?, strftime('%s', 'now'), strftime('%s', 'now')
 )
 RETURNING *;
 
@@ -39,8 +40,11 @@ RETURNING *;
 UPDATE messages
 SET
     parts = ?,
+    model_name = ?,
     prism_model_id = ?,
     prism_model_name = ?,
+    prism_model_effort_id = ?,
+    prism_model_effort_name = ?,
     prism_hypercredit_savings = ?,
     prism_dollar_savings = ?,
     finished_at = ?,
@@ -57,10 +61,11 @@ DELETE FROM messages
 WHERE session_id = ?;
 
 -- name: ListUserMessagesBySession :many
--- Backs prompt history, which steps back one entry at a time.
+-- Backs prompt history, which steps back one entry at a time. The unary +
+-- keeps SQLite on the session index; see GetLastAssistantMessageBySession.
 SELECT *
 FROM messages
-WHERE session_id = ? AND role = 'user'
+WHERE session_id = ? AND +role = 'user'
 ORDER BY created_at DESC
 LIMIT 200;
 
@@ -78,8 +83,10 @@ ORDER BY m.created_at DESC
 LIMIT 200;
 
 -- name: GetLastAssistantMessageBySession :one
+-- The unary + keeps SQLite off idx_messages_role_created_at, which would
+-- walk every assistant message in the database to find this session's.
 SELECT *
 FROM messages
-WHERE session_id = ? AND role = 'assistant' AND is_summary_message = 0
+WHERE session_id = ? AND +role = 'assistant' AND is_summary_message = 0
 ORDER BY created_at DESC
 LIMIT 1;

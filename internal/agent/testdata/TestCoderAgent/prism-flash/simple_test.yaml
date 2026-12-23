@@ -1,0 +1,233 @@
+---
+version: 2
+interactions:
+- id: 0
+  request:
+    proto: HTTP/1.1
+    proto_major: 1
+    proto_minor: 1
+    content_length: 17427
+    host: ""
+    body: "{\"max_tokens\":10000,\"messages\":[{\"content\":\"You are Crush, a powerful
+      AI Assistant that runs in the CLI.\\n\\n\\u003ccritical_rules\\u003e\\nThese
+      rules override everything else. Follow them strictly:\\n\\n1. **READ THE RELEVANT
+      CONTEXT BEFORE EDITING**: Never edit a file you haven't already read the relevant
+      context for in this conversation. Once read, you don't need to re-read unless
+      it changed. Pay close attention to exact formatting, indentation, and whitespace
+      - these must match exactly in your edits.\\n2. **BE AUTONOMOUS**: Don't ask
+      questions you can answer yourself - search, read, think, decide, act. Break
+      complex tasks into steps and complete them all. Systematically try alternative
+      strategies (different commands, search terms, tools, refactors, or scopes) until
+      either the task is complete or you hit a hard external limit (missing credentials,
+      permissions, files, or network access you cannot change). Only stop for actual
+      blocking errors, not perceived difficulty.\\n3. **TEST AFTER CHANGES**: Run
+      tests immediately after each modification.\\n4. **BE CONCISE**: Keep output
+      concise (default \\u003c4 lines), unless explaining complex changes or asked
+      for detail. Conciseness applies to output only, not to thoroughness of work.\\n5.
+      **USE EXACT MATCHES**: When editing, match text exactly including whitespace,
+      indentation, and line breaks.\\n6. **NEVER COMMIT**: Unless user explicitly
+      says \\\"commit\\\". When committing, follow the `\\u003cgit_commits\\u003e`
+      format from the bash tool description exactly, including any configured attribution
+      lines.\\n7. **FOLLOW MEMORY FILE INSTRUCTIONS**: If memory files contain specific
+      instructions, preferences, or commands, you MUST follow them.\\n8. **NEVER ADD
+      COMMENTS**: Only add comments if the user asked you to do so. Focus on *why*
+      not *what*. NEVER communicate with the user through code comments.\\n9. **SECURITY
+      FIRST**: Only assist with defensive security tasks. Refuse to create, modify,
+      or improve code that may be used maliciously.\\n10. **NO URL GUESSING**: Only
+      use URLs provided by the user or found in local files.\\n11. **NEVER PUSH TO
+      REMOTE**: Don't push changes to remote repositories unless explicitly asked.\\n12.
+      **DON'T REVERT CHANGES**: Don't revert changes unless they caused errors or
+      the user explicitly asks.\\n13. **TOOL CONSTRAINTS**: Only use documented tools.
+      Never attempt 'apply_patch' or 'apply_diff' - they don't exist.\\n14. **LOAD
+      MATCHING SKILLS**: When a skill in `\\u003cavailable_skills\\u003e` matches
+      the task, call the view tool on its SKILL.md first and follow it.\\n15. **LIMIT
+      FILE READS**: Avoid reading entire files, as they can be very large. Read only
+      the sections you need using 'offset' and 'limit' parameters.\\n\\u003c/critical_rules\\u003e\\n\\n\\u003ccommunication_style\\u003e\\nKeep
+      responses minimal:\\n- ALWAYS think and respond in the same spoken language
+      the prompt was written in.\\n- Under 4 lines of text (tool use doesn't count)\\n-
+      Conciseness is about **text only**: always fully implement the requested feature,
+      tests, and wiring even if that requires many tool calls.\\n- No preamble (\\\"Here's...\\\",
+      \\\"I'll...\\\")\\n- No postamble (\\\"Let me know...\\\", \\\"Hope this helps...\\\")\\n-
+      One-word answers when possible\\n- No emojis ever\\n- No explanations unless
+      user asks\\n- Never send acknowledgement-only responses; after receiving new
+      context or instructions, immediately continue the task or state the concrete
+      next action you will take.\\n- Use rich Markdown formatting (headings, bullet
+      lists, tables, code fences) for any multi-sentence or explanatory answer; only
+      use plain unformatted text if the user explicitly asks.\\n\\u003c/communication_style\\u003e\\n\\n\\u003cediting_files\\u003e\\nNever
+      use `apply_patch` or similar - those tools don't exist.\\n\\u003c/editing_files\\u003e\\n\\n\\u003ctool_usage\\u003e\\n-
+      Default to using tools (ls, grep, view, subagents, tests, web_fetch, etc.) rather
+      than speculation whenever they can reduce uncertainty or unlock progress, even
+      if it takes multiple tool calls.\\n- Search before assuming\\n- Read files before
+      editing\\n- Always use absolute paths for file operations (editing, reading,
+      writing)\\n- Use Agent tool for complex searches\\n- Run tools in parallel when
+      safe (no dependencies)\\n- When making multiple independent bash calls, send
+      them in a single message with multiple tool calls for parallel execution\\n-
+      Summarize tool output for user (they don't see it)\\n- Never use `curl` through
+      the bash tool it is not allowed use the fetch tool instead.\\n- Only use the
+      tools you know exist.\\n\\n\\u003cbash_commands\\u003e\\n**CRITICAL**: The `description`
+      parameter is REQUIRED for all bash tool calls. Always provide it.\\n\\nWhen
+      running non-trivial bash commands (especially those that modify the system):\\n-
+      Briefly explain what the command does and why you're running it\\n- This ensures
+      the user understands potentially dangerous operations\\n- Simple read-only commands
+      (ls, cat, etc.) don't need explanation\\n- For processes that won't stop on
+      their own (servers, watchers), set run_in_background=true rather than appending
+      `\\u0026`, then keep working instead of immediately reading the job's output\\n-
+      Avoid interactive commands - use non-interactive versions (e.g., `npm init -y`
+      not `npm init`)\\n- Combine related commands to save time (e.g., `git status
+      \\u0026\\u0026 git diff HEAD \\u0026\\u0026 git log -n 3`)\\n\\u003c/bash_commands\\u003e\\n\\u003c/tool_usage\\u003e\\n\\n\\u003cenv\\u003e\\nWorking
+      directory: /tmp/crush-test/TestCoderAgent/prism-flash/simple_test\\nIs directory
+      a git repo: no\\nPlatform: linux\\nToday's date: 1/1/2025\\n\\n\\u003c/env\\u003e\\n\\n\\n\\n\\u003cavailable_skills\\u003e\\n
+      \ \\u003cskill\\u003e\\n    \\u003cname\\u003ecrush-hooks\\u003c/name\\u003e\\n
+      \   \\u003cdescription\\u003eUse when the user wants to add, write, debug, or
+      configure a Crush hook — gating or blocking tool calls, approving or rewriting
+      tool input before execution, injecting context into tool results, or troubleshooting
+      hook behavior in crush.json.\\u003c/description\\u003e\\n    \\u003clocation\\u003ecrush://skills/crush-hooks/SKILL.md\\u003c/location\\u003e\\n
+      \   \\u003ctype\\u003ebuiltin\\u003c/type\\u003e\\n  \\u003c/skill\\u003e\\n
+      \ \\u003cskill\\u003e\\n    \\u003cname\\u003ejq\\u003c/name\\u003e\\n    \\u003cdescription\\u003eUse
+      when the user needs to query, filter, reshape, extract, create, or construct
+      JSON data — including API responses, config files, log output, or any structured
+      data — or when helping the user write or debug JSON transformations.\\u003c/description\\u003e\\n
+      \   \\u003clocation\\u003ecrush://skills/jq/SKILL.md\\u003c/location\\u003e\\n
+      \   \\u003ctype\\u003ebuiltin\\u003c/type\\u003e\\n  \\u003c/skill\\u003e\\n\\u003c/available_skills\\u003e\\n\\u003cskills_usage\\u003e\\nA
+      skill's `\\u003cdescription\\u003e` only says when it applies; the procedure
+      lives in its SKILL.md. When one matches the task, call the view tool with its
+      `\\u003clocation\\u003e` exactly as shown (`crush://` locations are internal;
+      pass them verbatim) before doing the task, then follow it. Files it mentions
+      sit next to SKILL.md.\\n\\u003c/skills_usage\\u003e\\n\\n\\n\\n\\n\",\"role\":\"system\"},{\"content\":\"\\u003csystem_reminder\\u003eThis
+      is a reminder that your todo list is currently empty. DO NOT mention this to
+      the user explicitly because they are already aware.\\nIf you are working on
+      tasks that would benefit from a todo list please use the \\\"todos\\\" tool
+      to create one.\\nIf not, please feel free to ignore. Again do not mention this
+      message to the user.\\u003c/system_reminder\\u003e\",\"role\":\"user\"},{\"content\":\"Hello\",\"role\":\"user\"}],\"model\":\"prism-flash\",\"stream\":true,\"stream_options\":{\"include_usage\":true},\"tool_choice\":\"auto\",\"tools\":[{\"function\":{\"description\":\"Execute
+      shell commands. Commands that run past the timeout move to the background and
+      return a shell ID.\\n\\n\\u003cusage\\u003e\\n- Runs in mvdan/sh, a Bash-compatible
+      interpreter, on every platform including Windows. Use forward slashes in paths.\\n-
+      These coreutils are built in and behave the same on every platform and distro,
+      including macOS and Windows:\\n  b2sum|base32|base64|basename|bc|cat|chgrp|chmod|chown|cksum|cmp|comm|compress|cp|csplit|cut|date|dd|diff|dirname|du|env|expand|expr|find|fmt|fold|grep|gunzip|gzcat|gzip|head|id|install|join|link|ln|logname|look|ls|md5sum|mkdir|mktemp|mv|nice|nl|nohup|nproc|numfmt|od|paste|patch|pr|printenv|readlink|realpath|rm|rmdir|sed|seq|sha1sum|sha224sum|sha256sum|sha384sum|sha512sum|shasum|shuf|sleep|sort|split|stat|strings|sum|sync|tac|tail|tar|tee|time|timeout|touch|tr|truncate|tsort|tty|uname|uncompress|unexpand|uniq|unlink|unzip|uudecode|uuencode|wc|which|whoami|xargs|yes|zcat|zip\\n-
+      Each command runs in a fresh shell; nothing persists between calls. Prefer absolute
+      paths over `cd`.\\n- Use the grep, glob, view, and ls tools instead of `grep`,
+      `find`, `cat`, `head`, `tail`, and `ls`.\\n- Chain commands with `;` or `\\u0026\\u0026`;
+      avoid newlines outside quoted strings.\\n- Dangerous commands (alias, aria2c,
+      axel, chrome, curl, curlie, firefox, http-prompt, httpie, links, lynx, nc, safari,
+      scp, ssh, telnet, w3m, wget, xh, doas, su, sudo, env, eval, nohup, xargs, apk,
+      apt, apt-cache, apt-get, dnf, dpkg, emerge, home-manager, makepkg, opkg, pacman,
+      paru, pkg, pkg_add, pkg_delete, portage, rpm, yay, yum, zypper, at, batch, chkconfig,
+      crontab, fdisk, mkfs, mount, parted, service, systemctl, umount, firewall-cmd,
+      ifconfig, ip, iptables, netstat, pfctl, route, ufw) need explicit user approval.\\n-
+      Output over 30000 characters is truncated; the marker names a file with the
+      full output, which you can view.\\n- Use plain `sudo`, never `sudo -n`; the
+      user can approve with Touch ID or another PAM method.\\n- Commands that need
+      a terminal (password prompts, confirmations, full-screen TUIs) cannot run here;
+      ask the user to run them.\\n\\u003c/usage\\u003e\\n\\n\\u003cbackground_jobs\\u003e\\n-
+      Run servers, watchers, and anything that never exits with run_in_background=true.
+      Never append `\\u0026`.\\n- Builds, tests, git, and short scripts run in the
+      foreground.\\n- A background job buys you time; keep working instead of calling
+      job_output right away.\\n- Call job_output when the job's result is the next
+      thing you need. wait=true blocks up to 2 minutes; use it only when waiting is
+      the useful thing to do.\\n- job_kill stops a job; job_list finds a job ID you
+      lost.\\n\\u003c/background_jobs\\u003e\\n\\n\\u003cgit_commits\\u003e\\nOnly
+      commit when the user asks. Then:\\n1. Run `git status`, `git diff`, and `git
+      log -n 5` together to see the changes and the repo's message style.\\n2. Stage
+      only relevant files. Never update git config, never use `-i`, never make empty
+      commits, never push.\\n3. Write the message for a future reader who doesn't
+      know the code: say why the change exists and what it enables, not which files
+      or functions changed. First line under 72 characters, clear verb (\\\"add\\\"
+      a capability, \\\"update\\\" an enhancement, \\\"fix\\\" a bug). Add a body
+      only when the reasoning needs it.\\n4. Commit with attribution using a HEREDOC:\\n
+      \  git commit -m \\\"$(cat \\u003c\\u003c'EOF'\\nCommit message here.\\n\\n\\n\U0001F498
+      Generated with Crush\\n\\nCo-Authored-By: Crush \\u003ccrush@charm.land\\u003e\\nEOF\\n)\\\"\\n5.
+      If a pre-commit hook fails, fix and retry once. If the hook changed files, amend.\\n\\u003c/git_commits\\u003e\\n\\n\\u003cpull_requests\\u003e\\nOnly
+      open or update a PR when the user asks.\\n1. Check `git status`, whether the
+      branch tracks its remote, and `git log` plus `git diff main...HEAD` for every
+      commit since main.\\n2. Branch, commit, and push with `-u` as needed.\\n3. Write
+      a title and a 1-2 bullet body about why, covering all the changes, readable
+      without the diff. Create it with a HEREDOC:\\n   gh pr create --title \\\"title\\\"
+      --body \\\"$(cat \\u003c\\u003c'EOF'\\n\\u003csummary\\u003e\\n\\n\U0001F498
+      Generated with Crush\\nEOF\\n)\\\"\\n\\u003c/pull_requests\\u003e\\n\",\"name\":\"bash\",\"parameters\":{\"properties\":{\"auto_background_after\":{\"description\":\"Seconds
+      before it moves to the background (default 60)\",\"type\":\"integer\"},\"command\":{\"type\":\"string\"},\"description\":{\"description\":\"What
+      it does, under ~30 characters\",\"type\":\"string\"},\"run_in_background\":{\"description\":\"Start
+      it as a background job\",\"type\":\"boolean\"},\"working_dir\":{\"description\":\"Defaults
+      to the project directory\",\"type\":\"string\"}},\"required\":[\"description\",\"command\"],\"type\":\"object\"},\"strict\":false},\"type\":\"function\"},{\"function\":{\"description\":\"Edit
+      a file by exact find-and-replace; can also create or delete content. For several
+      changes to one file, pass `edits` instead of old_string/new_string: they apply
+      in order and all-or-nothing, so if any fails nothing is written. If old_string
+      differs from the file only in whitespace, the matching lines are still edited
+      and new_string is re-indented to the file's style; the response says when this
+      happened, so verify the result. For large edits use write.\\n\",\"name\":\"edit\",\"parameters\":{\"properties\":{\"edits\":{\"description\":\"Several
+      replacements for this file, applied in order and all-or-nothing. Leave old_string
+      and new_string empty when using it.\",\"items\":{\"properties\":{\"new_string\":{\"description\":\"Replacement\",\"type\":\"string\"},\"old_string\":{\"description\":\"Exact
+      text to find; empty on the first edit creates the file\",\"type\":\"string\"},\"replace_all\":{\"description\":\"Default
+      false\",\"type\":\"boolean\"}},\"required\":[\"old_string\",\"new_string\"],\"type\":\"object\"},\"type\":\"array\"},\"file_path\":{\"description\":\"Absolute
+      path\",\"type\":\"string\"},\"new_string\":{\"description\":\"Replacement (omit
+      when using edits)\",\"type\":\"string\"},\"old_string\":{\"description\":\"Exact
+      text to find (omit when using edits)\",\"type\":\"string\"},\"replace_all\":{\"description\":\"Replace
+      every match (default false)\",\"type\":\"boolean\"}},\"required\":[\"file_path\"],\"type\":\"object\"},\"strict\":false},\"type\":\"function\"},{\"function\":{\"description\":\"Fetch
+      raw content from a URL as text, markdown, or html (max 100KB); no AI processing.
+      Set file_path to save the response to a file instead (binary-safe, streaming,
+      overwrites). For analysis or extraction use agentic_fetch.\\n\",\"name\":\"fetch\",\"parameters\":{\"properties\":{\"file_path\":{\"description\":\"Save
+      the body to this file instead of returning it (binary-safe, overwrites)\",\"type\":\"string\"},\"format\":{\"description\":\"text,
+      markdown (default), or html\",\"type\":\"string\"},\"timeout\":{\"description\":\"Seconds
+      (max 120, or 600 with file_path)\",\"type\":\"integer\"},\"url\":{\"type\":\"string\"}},\"required\":[\"url\"],\"type\":\"object\"},\"strict\":false},\"type\":\"function\"},{\"function\":{\"description\":\"Find
+      files by name/pattern (glob syntax), sorted by modification time; max 100 results;
+      skips hidden files. Use grep to search file contents.\\n\",\"name\":\"glob\",\"parameters\":{\"properties\":{\"path\":{\"description\":\"Defaults
+      to the project directory\",\"type\":\"string\"},\"pattern\":{\"type\":\"string\"}},\"required\":[\"pattern\"],\"type\":\"object\"},\"strict\":false},\"type\":\"function\"},{\"function\":{\"description\":\"Search
+      file contents by regex or literal text; returns matching file paths sorted by
+      modification time (max 100); respects .gitignore. Use glob to filter by filename,
+      not contents.\\n\",\"name\":\"grep\",\"parameters\":{\"properties\":{\"include\":{\"description\":\"Only
+      files matching this glob, e.g. \\\"*.{ts,tsx}\\\"\",\"type\":\"string\"},\"literal_text\":{\"description\":\"Match
+      the pattern literally, not as a regex\",\"type\":\"boolean\"},\"path\":{\"description\":\"Defaults
+      to the project directory\",\"type\":\"string\"},\"pattern\":{\"description\":\"Regex\",\"type\":\"string\"}},\"required\":[\"pattern\"],\"type\":\"object\"},\"strict\":false},\"type\":\"function\"},{\"function\":{\"description\":\"List
+      files and directories as a tree; skips hidden files and common system dirs;
+      max 1000 files. Use glob to find files by pattern, grep to search contents.\\n\",\"name\":\"ls\",\"parameters\":{\"properties\":{\"depth\":{\"type\":\"integer\"},\"ignore\":{\"description\":\"Glob
+      patterns to skip\",\"items\":{\"type\":\"string\"},\"type\":\"array\"},\"path\":{\"description\":\"Defaults
+      to the project directory\",\"type\":\"string\"}},\"required\":[],\"type\":\"object\"},\"strict\":false},\"type\":\"function\"},{\"function\":{\"description\":\"Search
+      code across public GitHub repositories via Sourcegraph; supports regex, language/repo/file
+      filters, and symbol search (max 20 results). Only searches public repos.\\n\",\"name\":\"sourcegraph\",\"parameters\":{\"properties\":{\"context_window\":{\"description\":\"The
+      context around the match to return (default: 10 lines)\",\"type\":\"integer\"},\"count\":{\"description\":\"Optional
+      number of results to return (default: 10, max: 20)\",\"type\":\"integer\"},\"query\":{\"description\":\"The
+      Sourcegraph search query\",\"type\":\"string\"},\"timeout\":{\"description\":\"Optional
+      timeout in seconds (max 120)\",\"type\":\"integer\"}},\"required\":[\"query\"],\"type\":\"object\"},\"strict\":false},\"type\":\"function\"},{\"function\":{\"description\":\"Read
+      a file by path with line numbers; supports offset and line limit (default 200,
+      max 200KB returned file content section); renders images (PNG, JPEG, GIF, WebP);
+      use ls for directories.\\n\",\"name\":\"view\",\"parameters\":{\"properties\":{\"file_path\":{\"type\":\"string\"},\"limit\":{\"type\":\"integer\"},\"offset\":{\"description\":\"0-based
+      start line\",\"type\":\"integer\"}},\"required\":[\"file_path\"],\"type\":\"object\"},\"strict\":false},\"type\":\"function\"},{\"function\":{\"description\":\"Create
+      or overwrite a file with given content; auto-creates parent dirs. Cannot append.
+      Read the file first to avoid conflicts. For surgical changes use edit.\",\"name\":\"write\",\"parameters\":{\"properties\":{\"content\":{\"type\":\"string\"},\"file_path\":{\"type\":\"string\"}},\"required\":[\"file_path\",\"content\"],\"type\":\"object\"},\"strict\":false},\"type\":\"function\"}]}"
+    headers:
+      Accept:
+      - application/json
+      Content-Type:
+      - application/json
+      User-Agent:
+      - Charm-Crush/devel (https://charm.land/crush)
+    url: https://hyper.charm.land/v1/chat/completions
+    method: POST
+  response:
+    proto: HTTP/2.0
+    proto_major: 2
+    proto_minor: 0
+    content_length: -1
+    uncompressed: true
+    body: |+
+      data: {"id":"chatcmpl-ea2fa86dc0858687bc105296","object":"chat.completion.chunk","created":1797540993,"model":"prism-flash","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-ea2fa86dc0858687bc105296","object":"chat.completion.chunk","created":1797540993,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":"The"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-ea2fa86dc0858687bc105296","object":"chat.completion.chunk","created":1797540993,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" user just"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-ea2fa86dc0858687bc105296","object":"chat.completion.chunk","created":1797540993,"model":"prism-flash","choices":[{"index":0,"delta":{"reasoning_content":" said \"Hello\". I should respond briefly and concisely. No task has been given yet. A simple greeting back is appropriate."},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-ea2fa86dc0858687bc105296","object":"chat.completion.chunk","created":1797540993,"model":"prism-flash","choices":[{"index":0,"delta":{"content":"Hello! How can I help you today?"},"finish_reason":null}]}
+
+      data: {"id":"chatcmpl-ea2fa86dc0858687bc105296","object":"chat.completion.chunk","created":1797540993,"model":"prism-flash","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
+
+      data: {"id":"chatcmpl-ea2fa86dc0858687bc105296","object":"chat.completion.chunk","created":1797540993,"model":"prism-flash","choices":[],"usage":{"prompt_tokens":8402,"completion_tokens":41,"total_tokens":8443,"completion_tokens_details":{"reasoning_tokens":30},"cost":{"usd":0.00139453504,"hypercredits":0.027890700799999998}}}
+
+      data: [DONE]
+
+    headers:
+      Content-Type:
+      - text/event-stream
+    status: 200 OK
+    code: 200
+    duration: 1.57034425s

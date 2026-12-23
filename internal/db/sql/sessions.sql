@@ -31,6 +31,7 @@ WHERE id = ? LIMIT 1;
 -- name: GetLastSession :one
 SELECT *
 FROM sessions
+WHERE parent_session_id IS NULL
 ORDER BY updated_at DESC
 LIMIT 1;
 
@@ -41,15 +42,19 @@ WHERE parent_session_id is NULL
 ORDER BY updated_at DESC;
 
 -- name: UpdateSession :one
+-- title and channel are deliberately not written here: RenameSession and
+-- SetSessionChannel own them, so a load-modify-Save cycle with a stale
+-- session cannot clobber a rename or the channel the coordinator just set.
 UPDATE sessions
 SET
-    title = ?,
     prompt_tokens = ?,
     completion_tokens = ?,
     summary_message_id = ?,
+    summary_cut_message_id = ?,
+    prev_summary_message_id = ?,
+    prev_summary_cut_message_id = ?,
     cost = ?,
-    todos = ?,
-    channel = ?
+    todos = ?
 WHERE id = ?
 RETURNING *;
 
@@ -70,12 +75,47 @@ SET
 WHERE id = ?;
 
 
--- name: RenameSession :exec
+-- name: SetSessionCheckpoint :one
+-- Writes only what compaction owns, so a rename or a cost added while the
+-- checkpoint was being written survives.
+UPDATE sessions
+SET
+    summary_message_id = ?,
+    summary_cut_message_id = ?,
+    prev_summary_message_id = ?,
+    prev_summary_cut_message_id = ?,
+    prompt_tokens = ?,
+    completion_tokens = ?
+WHERE id = ?
+RETURNING *;
+
+-- name: AddSessionCost :one
+UPDATE sessions
+SET cost = cost + ?
+WHERE id = ?
+RETURNING *;
+
+-- name: RenameSession :one
 UPDATE sessions
 SET
     title = ?
-WHERE id = ?;
+WHERE id = ?
+RETURNING *;
 
 -- name: DeleteSession :exec
 DELETE FROM sessions
 WHERE id = ?;
+
+-- name: ListDescendantSessionIDs :many
+-- Returns the IDs of every session below the given one (sub-agent and
+-- title sessions, and their own children), excluding the session itself.
+WITH RECURSIVE descendants(id) AS (
+    SELECT s.id
+    FROM sessions s
+    WHERE s.parent_session_id = ?
+    UNION
+    SELECT c.id
+    FROM sessions c
+    INNER JOIN descendants d ON c.parent_session_id = d.id
+)
+SELECT id FROM descendants;

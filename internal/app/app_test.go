@@ -29,10 +29,9 @@ func TestSetupSubscriber_NormalFlow(t *testing.T) {
 
 	var wg sync.WaitGroup
 	app := &App{serviceEventsWG: &wg, events: out}
+	// subscribe has subscribed by the time it returns, so nothing published
+	// after it is lost.
 	app.subscribe(ctx, "test", src.Subscribe)
-
-	// Yield so the subscriber goroutine can call src.Subscribe before we publish.
-	time.Sleep(10 * time.Millisecond)
 
 	src.Publish(pubsub.CreatedEvent, "hello")
 	src.Publish(pubsub.CreatedEvent, "world")

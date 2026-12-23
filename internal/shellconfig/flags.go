@@ -5,8 +5,11 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"slices"
 	"strconv"
 	"strings"
+
+	"charm.land/catwalk/v3/pkg/catwalk"
 )
 
 // flagKind is the value type a flag parses from the command line.
@@ -39,14 +42,27 @@ const (
 	// opAppend appends value to the []any at target[jsonKey].
 	opAppend
 	// opSetChild assigns childMap(target, child)[jsonKey] = value, e.g. a
-	// single --env KEY VALUE entry under an "env" object.
+	// single --env KEY VALUE entry under an "env" object. The child path
+	// may be dotted to reach a nested object.
 	opSetChild
 	// opMergeChild merges a JSON object into childMap(target, child), e.g.
 	// --provider-options '{...}'.
 	opMergeChild
+	// opSetChildValue assigns childMap(target, child)[jsonKey] = value, for a
+	// flag that sets one field of a nested object, e.g. --oauth-issuer URL
+	// writing auth.issuer.
+	opSetChildValue
+	// opAppendChild appends value to the []any at
+	// childMap(target, child)[jsonKey], e.g. --oauth-scope S writing to
+	// auth.scopes.
+	opAppendChild
 	// opSetInChild assigns childMap(target, child)[jsonKey] = value, e.g.
 	// --price-input F stored under pricing.input.
 	opSetInChild
+	// opAppendEffortLevel appends the effort level named by value to the
+	// []any at childMap(target, child)[jsonKey], e.g. --reasoning-level
+	// high stored under reasoning.effort_levels.
+	opAppendEffortLevel
 )
 
 // flagSpec declares one command-line flag: how it parses, where it writes,
@@ -58,6 +74,10 @@ type flagSpec struct {
 	kind    flagKind
 	op      flagOp
 	child   string // child map name for opSetChild / opMergeChild
+
+	// template marks fields the config loader shell-expands at use time,
+	// as in crush.json. Their values are escaped to expand to themselves.
+	template bool
 
 	// validate, if non-nil, checks the parsed value before it is stored.
 	// It receives the value as string, bool, int64, float64, or
@@ -85,10 +105,28 @@ func applyFlags(specs []flagSpec, args []string, start int, target map[string]an
 				return usage(stderr, fmt.Sprintf("%s: %s", cmd, err))
 			}
 		}
+		if spec.template {
+			val = escapeTemplateValue(val)
+		}
 		storeFlag(target, spec, val)
 		i = next
 	}
 	return nil
+}
+
+// templateEscaper escapes the characters special in a here-document word,
+// the form the config loader uses to expand template fields.
+var templateEscaper = strings.NewReplacer(`\`, `\\`, `$`, `\$`, "`", "\\`")
+
+// escapeTemplateValue escapes a parsed string or KEY VALUE flag value.
+func escapeTemplateValue(val any) any {
+	switch v := val.(type) {
+	case string:
+		return templateEscaper.Replace(v)
+	case [2]string:
+		return [2]string{v[0], templateEscaper.Replace(v[1])}
+	}
+	return val
 }
 
 func findFlag(specs []flagSpec, name string) (flagSpec, bool) {
@@ -190,6 +228,18 @@ func nextArg(args []string, i int, flag string) (string, error) {
 	return args[i+1], nil
 }
 
+// oneOf returns a validator accepting only the listed values. The flag name
+// is repeated in the message so the error says which flag was wrong.
+func oneOf(flag string, allowed ...string) func(any) error {
+	return func(v any) error {
+		s, _ := v.(string)
+		if slices.Contains(allowed, s) {
+			return nil
+		}
+		return fmt.Errorf("%s must be one of: %s", flag, strings.Join(allowed, ", "))
+	}
+}
+
 // storeFlag writes a parsed value into target according to spec.op.
 func storeFlag(target map[string]any, spec flagSpec, val any) {
 	switch spec.op {
@@ -200,13 +250,38 @@ func storeFlag(target map[string]any, spec flagSpec, val any) {
 		target[spec.jsonKey] = append(arr, val)
 	case opSetChild:
 		if kv, ok := val.([2]string); ok {
-			childMap(target, spec.child)[kv[0]] = kv[1]
+			childMapPath(target, spec.child)[kv[0]] = kv[1]
 		}
 	case opMergeChild:
 		if obj, ok := val.(map[string]any); ok {
-			maps.Copy(childMap(target, spec.child), obj)
+			maps.Copy(childMapPath(target, spec.child), obj)
 		}
+	case opSetChildValue:
+		childMapPath(target, spec.child)[spec.jsonKey] = val
+	case opAppendChild:
+		child := childMapPath(target, spec.child)
+		arr, _ := child[spec.jsonKey].([]any)
+		child[spec.jsonKey] = append(arr, val)
 	case opSetInChild:
 		childMap(target, spec.child)[spec.jsonKey] = val
+	case opAppendEffortLevel:
+		if name, ok := val.(string); ok {
+			child := childMap(target, spec.child)
+			arr, _ := child[spec.jsonKey].([]any)
+			level := catwalk.NewEffortLevels(name)[0]
+			child[spec.jsonKey] = append(arr, map[string]any{"value": level.Value, "display": level.Display})
+		}
 	}
+}
+
+// childMapPath returns the nested object at a possibly dotted path under
+// parent, creating intermediate objects as needed. A single segment is the
+// common case; two segments reach a field of a nested object, as
+// --oauth-param does with auth.extra_params.
+func childMapPath(parent map[string]any, path string) map[string]any {
+	current := parent
+	for segment := range strings.SplitSeq(path, ".") {
+		current = childMap(current, segment)
+	}
+	return current
 }

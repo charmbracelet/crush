@@ -74,8 +74,16 @@ func (t *initiatorTransport) RoundTrip(req *http.Request) (*http.Response, error
 }
 
 func (t *initiatorTransport) roundTrip(req *http.Request) (*http.Response, error) {
+	transport := http.DefaultTransport
 	if t.debug {
-		return log.NewHTTPClient().Transport.RoundTrip(req)
+		transport = log.NewHTTPClient().Transport
 	}
-	return http.DefaultTransport.RoundTrip(req)
+	resp, err := transport.RoundTrip(req)
+	// Copilot answers 403 when it stops accepting a session token. Report it
+	// as 401 so the usual refresh, retry, and sign-in prompt handle it.
+	if err == nil && resp.StatusCode == http.StatusForbidden {
+		resp.StatusCode = http.StatusUnauthorized
+		resp.Status = "401 Unauthorized"
+	}
+	return resp, err
 }

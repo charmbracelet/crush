@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -93,4 +95,59 @@ func TestFetchToolReturnsContent(t *testing.T) {
 	require.NoError(t, err)
 	require.False(t, resp.IsError)
 	require.Contains(t, resp.Content, "hello from fetch")
+}
+
+// TestFetchToolSavesToFile verifies that fetch with file_path writes the
+// raw response to disk, as the download tool it replaces did, and leaves
+// the bytes out of the model's context.
+func TestFetchToolSavesToFile(t *testing.T) {
+	t.Parallel()
+
+	payload := []byte{0x89, 'P', 'N', 'G', 0x00, 0xff, 0x10}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "image/png")
+		w.Write(payload)
+	}))
+	defer server.Close()
+
+	dir := t.TempDir()
+	tool := NewFetchTool(&mockPermissionService{}, dir, server.Client())
+	dest := filepath.Join(dir, "img.png")
+	input, err := json.Marshal(FetchParams{URL: server.URL, FilePath: dest})
+	require.NoError(t, err)
+	resp, err := tool.Run(context.WithValue(t.Context(), SessionIDContextKey, "s"),
+		fantasy.ToolCall{ID: "c", Name: FetchToolName, Input: string(input)})
+	require.NoError(t, err)
+	require.False(t, resp.IsError, resp.Content)
+	require.NotContains(t, resp.Content, "PNG")
+
+	got, err := os.ReadFile(dest)
+	require.NoError(t, err)
+	require.Equal(t, payload, got)
+}
+
+// TestFetchToolDefaultsToMarkdown verifies format is optional now.
+func TestFetchToolDefaultsToMarkdown(t *testing.T) {
+	t.Parallel()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		w.Write([]byte("<h1>Title</h1>"))
+	}))
+	defer server.Close()
+
+	tool := NewFetchTool(&mockPermissionService{}, t.TempDir(), server.Client())
+	resp, err := tool.Run(context.WithValue(t.Context(), SessionIDContextKey, "s"),
+		fantasy.ToolCall{ID: "c", Name: FetchToolName, Input: `{"url":"` + server.URL + `"}`})
+	require.NoError(t, err)
+	require.False(t, resp.IsError, resp.Content)
+	require.Contains(t, resp.Content, "# Title")
+}
+
+// TestFetchClientsSaveWithTheLongerLimit verifies saving a file does not
+// inherit the page client's 30-second limit, which covers the whole body.
+func TestFetchClientsSaveWithTheLongerLimit(t *testing.T) {
+	t.Parallel()
+	page, save := fetchClients(nil)
+	require.Equal(t, 30*time.Second, page.Timeout)
+	require.Equal(t, maxDownloadTimeout*time.Second, save.Timeout)
 }

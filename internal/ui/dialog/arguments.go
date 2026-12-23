@@ -18,6 +18,7 @@ import (
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/util"
 	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/charmbracelet/x/ansi"
 )
 
 // ArgumentsID is the identifier for the arguments dialog.
@@ -29,6 +30,12 @@ const (
 	minInputWidth        = 30
 	maxViewportHeight    = 20
 	argumentsFieldHeight = 3 // label + input + spacing per field
+	// argumentsSpareRows are rows kept free of the dialog on a short
+	// screen, given up only to keep the focused field on screen.
+	argumentsSpareRows = 2
+	// argumentsMinWidth is the narrowest the dialog content gets when
+	// the screen allows it, wide enough for the whole help line.
+	argumentsMinWidth = 50
 )
 
 // Arguments represents a dialog for collecting command arguments.
@@ -93,12 +100,9 @@ func NewArguments(com *common.Common, title, description string, arguments []com
 		input.SetVirtualCursor(false)
 		input.SetStyles(com.Styles.TextInput)
 		input.Prompt = "> "
-		// Use description as placeholder if available, otherwise title
-		if arg.Description != "" {
-			input.Placeholder = arg.Description
-		} else {
-			input.Placeholder = arg.Title
-		}
+		// Use the description as a placeholder; without one, leave it
+		// blank rather than repeat the label above the input.
+		input.Placeholder = arg.Description
 
 		if i == 0 {
 			input.Focus()
@@ -168,6 +172,21 @@ func (a *Arguments) ensureFieldVisible(fieldIndex int) {
 	}
 }
 
+// keepInputVisible scrolls the viewport, height rows tall, just enough
+// to show the focused field's input row, as after the screen shrinks.
+func (a *Arguments) keepInputVisible(height int) {
+	if height <= 0 {
+		return
+	}
+	row := a.focused*argumentsFieldHeight + 1
+	switch top := a.viewport.YOffset(); {
+	case row < top:
+		a.viewport.SetYOffset(row)
+	case row >= top+height:
+		a.viewport.SetYOffset(row - height + 1)
+	}
+}
+
 // findVisibleFieldByOffset returns the field index closest to the given viewport offset.
 func (a *Arguments) findVisibleFieldByOffset(fromTop bool) int {
 	offset := a.viewport.YOffset()
@@ -218,6 +237,14 @@ func (a *Arguments) HandleMsg(msg tea.Msg) Action {
 				case ActionRunMCPPrompt:
 					action.Args = args
 					return action
+				case ActionSummarize:
+					action.Args = args
+					action.Instructions = args[CompactInstructionsArg]
+					return action
+				case ActionPreviewSummarize:
+					action.Args = args
+					action.Instructions = args[CompactInstructionsArg]
+					return action
 				}
 			}
 			a.focusInput(a.focused + 1)
@@ -259,12 +286,22 @@ func (a *Arguments) Cursor(descriptionHeight int) *tea.Cursor {
 func (a *Arguments) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	s := a.com.Styles
 
-	dialogContentStyle := s.Dialog.Arguments.Content
+	// Each field already ends in a blank row, so drop the content's
+	// bottom padding to keep a single blank row above the help.
+	dialogContentStyle := s.Dialog.Arguments.Content.PaddingBottom(0)
 	possibleWidth := area.Dx() - s.Dialog.View.GetHorizontalFrameSize() - dialogContentStyle.GetHorizontalFrameSize()
 	// Build fields with label and input.
 	caser := cases.Title(language.English)
 
-	var fields []string
+	// The input line is the prompt, the text and the cursor cell, and the
+	// scrollbar sits beside the fields.
+	const scrollbarWidth, cursorWidth = 1, 1
+
+	// Anchor width to the longest field, capped at maxInputWidth, but keep
+	// enough room for the help line so its hints are not cut off. Every
+	// input then fills that width, so typing uses the whole dialog.
+	width := min(argumentsMinWidth, possibleWidth-scrollbarWidth)
+	labels := make([]string, len(a.arguments))
 	for i, arg := range a.arguments {
 		isFocused := i == a.focused
 
@@ -284,29 +321,34 @@ func (a *Arguments) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 			labelStyle = s.Dialog.Arguments.InputLabelFocused
 			markRequiredStyle = s.Dialog.Arguments.InputRequiredMarkFocused
 		}
+		labels[i] = labelStyle.Render(labelText)
 		if arg.Required {
-			labelText += markRequiredStyle.String()
+			labels[i] += markRequiredStyle.String()
+		} else {
+			// Required arguments are marked, so silence reads as "you must
+			// fill this in" on every field that happens to be optional.
+			labels[i] += " " + s.Dialog.Arguments.InputLabelBlurred.Render("optional")
 		}
-		label := labelStyle.Render(labelText)
 
-		labelWidth := lipgloss.Width(labelText)
-		placeholderWidth := lipgloss.Width(a.inputs[i].Placeholder)
+		promptWidth := lipgloss.Width(a.inputs[i].Prompt)
+		roomWidth := possibleWidth - scrollbarWidth - promptWidth - cursorWidth
+		inputWidth := max(lipgloss.Width(a.inputs[i].Placeholder), lipgloss.Width(labels[i]), minInputWidth)
+		inputWidth = max(1, min(inputWidth, roomWidth, maxInputWidth))
+		width = max(width, lipgloss.Width(labels[i]), promptWidth+inputWidth+cursorWidth)
+	}
 
-		inputWidth := max(placeholderWidth, labelWidth, minInputWidth)
-		inputWidth = min(inputWidth, min(possibleWidth, maxInputWidth))
-		a.inputs[i].SetWidth(inputWidth)
-
-		inputLine := a.inputs[i].View()
-
-		field := lipgloss.JoinVertical(lipgloss.Left, label, inputLine, "")
-		fields = append(fields, field)
+	fields := make([]string, len(a.arguments))
+	for i := range a.arguments {
+		inputWidth := max(1, width-lipgloss.Width(a.inputs[i].Prompt)-cursorWidth)
+		if inputWidth != a.inputs[i].Width() {
+			a.inputs[i].SetWidth(inputWidth)
+			a.inputs[i].SetCursor(a.inputs[i].Position())
+		}
+		fields[i] = lipgloss.JoinVertical(lipgloss.Left, labels[i], a.inputs[i].View(), "")
 	}
 
 	renderedFields := lipgloss.JoinVertical(lipgloss.Left, fields...)
-
-	// Anchor width to the longest field, capped at maxInputWidth.
-	const scrollbarWidth = 1
-	width := lipgloss.Width(renderedFields)
+	width = max(width, lipgloss.Width(renderedFields))
 	height := lipgloss.Height(renderedFields)
 
 	// Use standard header
@@ -316,24 +358,49 @@ func (a *Arguments) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 
 	header := common.DialogTitle(s, titleText, width, s.Dialog.TitleGradFromColor, s.Dialog.TitleGradToColor)
 
-	// Add description if available.
-	var description string
-	if a.description != "" {
-		descStyle := s.Dialog.Arguments.Description.Width(width)
-		description = descStyle.Render(a.description)
-	}
-
 	helpView := renderDialogHelp(s, &a.help, a, width)
 	if a.loading {
-		helpView = s.Dialog.HelpView.Width(width).Render(a.spinner.View() + " Generating Prompt...")
+		helpView = s.Dialog.HelpView.Width(width).Render(a.spinner.View() + "Generating prompt...")
 	}
 
-	availableHeight := area.Dy() - s.Dialog.View.GetVerticalFrameSize() - dialogContentStyle.GetVerticalFrameSize() - lipgloss.Height(header) - lipgloss.Height(description) - lipgloss.Height(helpView) - 2 // extra spacing
+	// room is the rows the frame, header, help and two rows of spacing
+	// leave for the description and the fields.
+	room := area.Dy() - s.Dialog.View.GetVerticalFrameSize() - dialogContentStyle.GetVerticalFrameSize() -
+		lipgloss.Height(header) - lipgloss.Height(helpView) - argumentsSpareRows
+
+	// Add description if available. It wraps in full when there is
+	// room; on short screens it gives way to the first field and ends
+	// in an ellipsis so the cut is visible.
+	// The focused field's label and input come first: once they would
+	// not fit beside it, the description is left out.
+	const fieldRows = argumentsFieldHeight - 1
+	var description string
+	if a.description != "" {
+		descStyle := s.Dialog.Arguments.Description
+		if room-fieldRows-descStyle.GetVerticalFrameSize() >= 1 {
+			maxLines := room - argumentsFieldHeight - descStyle.GetVerticalFrameSize()
+			description = descStyle.Render(clampDialogLines(ansi.Wrap(a.description, width, ""), max(1, maxLines)))
+		}
+	}
+
+	availableHeight := room - lipgloss.Height(description)
 	viewportHeight := min(height, maxViewportHeight, availableHeight)
+	if viewportHeight < fieldRows {
+		// Too short for the spare rows as well: give them up so the
+		// label and input still show, or just the input when only one
+		// row is left.
+		fullRoom := room + argumentsSpareRows
+		if description != "" {
+			fullRoom -= lipgloss.Height(description)
+		}
+		viewportHeight = min(height, fieldRows, fullRoom)
+	}
+	viewportHeight = max(0, viewportHeight)
 
 	a.viewport.SetWidth(width) // -1 for scrollbar
 	a.viewport.SetHeight(viewportHeight)
 	a.viewport.SetContent(renderedFields)
+	a.keepInputVisible(viewportHeight)
 
 	content := joinScrollbar(s, a.viewport.View(), viewportHeight, a.viewport.TotalLineCount(), viewportHeight, a.viewport.YOffset())
 	var contentParts []string
@@ -352,10 +419,14 @@ func (a *Arguments) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	dialog := s.Dialog.View.Render(view)
 
 	descriptionHeight := 0
-	if a.description != "" {
+	if description != "" {
 		descriptionHeight = lipgloss.Height(description)
 	}
 	cur := a.Cursor(descriptionHeight)
+	if row := a.focused*argumentsFieldHeight + 1 - a.viewport.YOffset(); row < 0 || row >= viewportHeight {
+		// The input row is scrolled out of the viewport.
+		cur = nil
+	}
 
 	DrawCenterCursor(scr, area, dialog, cur)
 	return cur
@@ -377,11 +448,7 @@ func (a *Arguments) StopLoading() {
 
 // ShortHelp implements help.KeyMap.
 func (a *Arguments) ShortHelp() []key.Binding {
-	return []key.Binding{
-		a.keyMap.Confirm,
-		a.keyMap.Next,
-		a.keyMap.Close,
-	}
+	return dialogHelp(a.keyMap.Confirm, a.keyMap.Close, a.keyMap.Next)
 }
 
 // FullHelp implements help.KeyMap.

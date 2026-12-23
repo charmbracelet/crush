@@ -71,7 +71,8 @@ func CopyLogins(ctx context.Context, from, to string) error {
 		}
 	}
 
-	out := "{}"
+	// Without the object, sjson makes a list for an ID that is a number.
+	out := `{"providers":{}}`
 	for id, def := range pluginProviders(ctx, fromPlugins) {
 		if out, err = sjson.SetRaw(out, "providers."+gjson.Escape(id), def); err != nil {
 			return err

@@ -1,10 +1,14 @@
 package tools
 
 import (
+	"context"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 	"unicode/utf8"
 
+	"github.com/charmbracelet/crush/internal/shell"
 	"github.com/stretchr/testify/require"
 )
 
@@ -107,4 +111,37 @@ func TestNilProgressReporterIsSafe(t *testing.T) {
 	var r *progressReporter
 	r.publishOutput("001", "hello", "")
 	require.Nil(t, newProgressReporter(t.Context(), nil, "s1", "call1"))
+}
+
+// TestWatchOutput checks that it passes on the end of all that was printed so
+// far, at the pace of tool progress, and only when there is more.
+func TestWatchOutput(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		output := shell.NewCappedBuffer()
+		ctx, cancel := context.WithCancel(t.Context())
+		var got []string
+		go WatchOutput(ctx, output, func(tail string) { got = append(got, tail) })
+		printed := func(s string) {
+			_, _ = output.Write([]byte(s))
+			time.Sleep(progressPollInterval)
+			synctest.Wait()
+		}
+
+		printed("1\n")
+		printed("")
+		printed("2\n")
+		require.Equal(t, []string{"1", "1\n2"}, got)
+
+		printed(strings.Repeat(strings.Repeat("a", 99)+"\n", 2000) + "last\n")
+		tail := got[len(got)-1]
+		require.LessOrEqual(t, len(tail), progressMaxBytes)
+		require.True(t, strings.HasPrefix(tail, strings.Repeat("a", 99)+"\n"), "it starts within a line")
+		require.True(t, strings.HasSuffix(tail, "\nlast"))
+
+		cancel()
+		synctest.Wait()
+		printed("late\n")
+		require.Len(t, got, 3)
+	})
 }

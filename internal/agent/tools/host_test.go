@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/fsext"
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/charmbracelet/crush/internal/shell"
@@ -97,30 +98,47 @@ func TestWriteThroughHostFallsBackToDisk(t *testing.T) {
 		return string(data)
 	}
 
+	write := func(ctx context.Context, path, seen, content string) error {
+		return newWriteTarget(ctx, fsext.NewRoot(dir), path).replace(ctx, seen, content)
+	}
+
 	// The host writes what it can.
 	_, err := readFile(ctx, open)
 	require.NoError(t, err)
-	require.NoError(t, writeFile(ctx, open, []byte("edited\n")))
+	require.NoError(t, write(ctx, open, "unsaved\n", "edited\n"))
 	require.Equal(t, "edited\n", h.files[open])
 	require.Equal(t, "saved\n", onDisk(open))
 
 	// It refuses files outside the project, read first or new.
 	_, err = readFile(ctx, outside)
 	require.NoError(t, err)
-	require.NoError(t, writeFile(ctx, outside, []byte("edited\n")))
+	require.NoError(t, write(ctx, outside, "on disk\n", "edited\n"))
 	require.Equal(t, "edited\n", onDisk(outside))
-	require.NoError(t, writeFile(ctx, created, []byte("new\n")))
+	require.NoError(t, write(ctx, created, "", "new\n"))
 	require.Equal(t, "new\n", onDisk(created))
 
 	// It may hold unsaved changes to a file it read before.
 	delete(h.files, open)
-	require.ErrorContains(t, writeFile(ctx, open, []byte("clobbered\n")), "not in the project")
+	require.ErrorContains(t, write(ctx, open, "edited\n", "clobbered\n"), "not in the project")
 	require.Equal(t, "saved\n", onDisk(open))
+
+	// A file deleted since the host read it can be made again, whatever the
+	// host still holds of it.
+	for _, buffers := range []map[string]string{{}, {open: "stale\n"}} {
+		h.files = buffers
+		require.NoError(t, os.RemoveAll(open))
+		err := write(ctx, open, "", "again\n")
+		if _, held := buffers[open]; held {
+			require.NoError(t, err)
+			require.Equal(t, "again\n", buffers[open])
+		}
+	}
+	h.files = map[string]string{}
 
 	// A cancelled call writes nothing.
 	cancelled, cancel := context.WithCancel(ctx)
 	cancel()
-	require.Error(t, writeFile(cancelled, outside, []byte("late\n")))
+	require.Error(t, write(cancelled, outside, "edited\n", "late\n"))
 	require.Equal(t, "edited\n", onDisk(outside))
 }
 

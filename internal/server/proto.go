@@ -15,6 +15,7 @@ import (
 	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/backend"
 	"github.com/charmbracelet/crush/internal/config"
+	mcpoauth "github.com/charmbracelet/crush/internal/oauth/mcp"
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/charmbracelet/crush/internal/session"
@@ -71,6 +72,16 @@ func (c *controllerV1) handlePostControl(w http.ResponseWriter, r *http.Request)
 // handleGetWorkspaces lists all workspaces.
 func (c *controllerV1) handleGetWorkspaces(w http.ResponseWriter, _ *http.Request) {
 	jsonEncode(w, c.backend.ListWorkspaces())
+}
+
+// handleGetProjects lists the projects Crush was used in.
+func (c *controllerV1) handleGetProjects(w http.ResponseWriter, r *http.Request) {
+	projects, err := c.backend.ListProjects()
+	if err != nil {
+		c.handleError(w, r, err)
+		return
+	}
+	jsonEncode(w, projects)
 }
 
 // handleGetWorkspace returns a single workspace by ID.
@@ -259,6 +270,12 @@ func (c *controllerV1) handleGetWorkspaceEvents(w http.ResponseWriter, r *http.R
 		c.backend.AttachTerminalHost(id, clientID)
 		defer c.backend.DetachTerminalHost(id, clientID)
 	}
+	// A client that shows terminals but cannot run them asks the server
+	// to run them.
+	if r.URL.Query().Get("terminal_view") == "1" {
+		c.backend.AttachTerminalViewer(id, clientID)
+		defer c.backend.DetachTerminalViewer(id, clientID)
+	}
 
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
@@ -401,7 +418,7 @@ func encodeEvent(ev any) (backend.EncodedEvent, bool) {
 	}
 	sessionID, _ := sessionScopedEventID(ev)
 	clientID, _ := eventClientID(ev)
-	return backend.EncodedEvent{Data: data, SessionID: sessionID, ClientID: clientID}, true
+	return backend.EncodedEvent{Data: data, SessionID: sessionID, ClientID: clientID, CallID: eventCallID(ev)}, true
 }
 
 // writeSequenced writes a sequenced event, with its id, if it is for this
@@ -412,6 +429,10 @@ func encodeEvent(ev any) (backend.EncodedEvent, bool) {
 // which case the caller ends the stream.
 func (c *controllerV1) writeSequenced(w http.ResponseWriter, r *http.Request, flusher *http.ResponseController, workspaceID, clientID string, ev backend.SequencedEvent) error {
 	if ev.ClientID != "" && ev.ClientID != clientID {
+		return nil
+	}
+	// A call given up on while the client was away must not run late.
+	if ev.CallID != "" && !c.backend.ClientCallPending(workspaceID, ev.CallID) {
 		return nil
 	}
 	if !c.deliverScoped(r.Context(), workspaceID, clientID, ev.SessionID) {
@@ -852,6 +873,23 @@ func (c *controllerV1) handlePostWorkspaceSessionModel(w http.ResponseWriter, r 
 	w.WriteHeader(http.StatusOK)
 }
 
+// handlePostWorkspaceSessionSmallModel pins a session's small model.
+func (c *controllerV1) handlePostWorkspaceSessionSmallModel(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	sessionID := r.PathValue("sid")
+
+	req, ok := decodeJSON[proto.AgentSetSessionModelRequest](c, w, r)
+	if !ok {
+		return
+	}
+
+	if err := c.backend.SetSessionSmallModel(r.Context(), id, sessionID, req.Model); err != nil {
+		c.handleError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+}
+
 // handleGetWorkspaceAgentSession returns a specific agent session.
 func (c *controllerV1) handleGetWorkspaceAgentSession(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
@@ -1148,17 +1186,27 @@ func (c *controllerV1) handleError(w http.ResponseWriter, r *http.Request, err e
 	switch {
 	case errors.Is(err, backend.ErrWorkspaceNotFound):
 		status = http.StatusNotFound
-	case errors.Is(err, backend.ErrLSPClientNotFound), errors.Is(err, session.ErrNotFound):
+	case errors.Is(err, backend.ErrLSPClientNotFound), errors.Is(err, session.ErrNotFound),
+		errors.Is(err, backend.ErrTerminalNotFound):
 		status = http.StatusNotFound
+	case errors.Is(err, backend.ErrAgentHoldsKeyboard):
+		status = http.StatusConflict
+	case errors.Is(err, backend.ErrInvalidTerminal):
+		status = http.StatusBadRequest
 	case errors.Is(err, mcp.ErrClientNotFound), errors.Is(err, agent.ErrSessionBusy):
 		status = http.StatusConflict
+	case errors.Is(err, mcpoauth.ErrNotWaiting):
+		status = http.StatusConflict
+	case errors.Is(err, mcpoauth.ErrOtherRedirect):
+		status = http.StatusBadRequest
 	case errors.Is(err, backend.ErrAgentNotInitialized):
 		status = http.StatusBadRequest
 	case errors.Is(err, agent.ErrEmptyPrompt),
 		errors.Is(err, agent.ErrSessionMissing),
 		errors.Is(err, agent.ErrMainAgentNotFound),
 		errors.Is(err, skills.ErrSkillNotFound),
-		errors.Is(err, backend.ErrInvalidModel):
+		errors.Is(err, backend.ErrInvalidModel),
+		errors.Is(err, config.ErrNoLogin):
 		status = http.StatusBadRequest
 	case errors.Is(err, agent.ErrNoCompaction):
 		// 400, not 409: undoing answers 409 while the session is busy, and

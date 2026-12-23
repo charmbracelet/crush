@@ -55,6 +55,23 @@ func TestSetSessionModelAppliesOnlyToThatSession(t *testing.T) {
 	require.Equal(t, "mock-reasoner", sessionModelID(t, c, "session-b"))
 }
 
+// A session's titles and web pages follow its own pins, not the defaults.
+func TestSessionSmallModelAppliesOnlyToThatSession(t *testing.T) {
+	t.Parallel()
+	c, _ := newOverrideTestCoordinator(t)
+	other := config.SelectedModel{Provider: "other", Model: "other-model"}
+	require.NoError(t, c.SetSessionModel(t.Context(), "session-a", other))
+	require.NoError(t, c.SetSessionSmallModel(t.Context(), "session-a", other))
+	require.Error(t, c.SetSessionSmallModel(t.Context(), "session-a", config.SelectedModel{Provider: "mock", Model: "no-such-model"}))
+
+	pinned, defaults := c.pinnedModels("session-a", false), c.pinnedModels("session-b", false)
+	require.Equal(t, "other-model", pinned.Large.ModelCfg.Model)
+	require.Equal(t, "other-model", pinned.Small.ModelCfg.Model)
+	require.Equal(t, "other-model", c.smallOnlyModels("session-a").Large.ModelCfg.Model)
+	require.Equal(t, "mock", defaults.Large.ModelCfg.Provider)
+	require.Equal(t, "mock", defaults.Small.ModelCfg.Provider)
+}
+
 // A model that cannot serve is refused rather than pinned.
 func TestSetSessionModelRejectsUnbuildableSelection(t *testing.T) {
 	t.Parallel()

@@ -91,6 +91,10 @@ type Service interface {
 	GetLast(ctx context.Context) (Session, error)
 	List(ctx context.Context) ([]Session, error)
 	Save(ctx context.Context, session Session) (Session, error)
+	// SaveCheckpoint writes only session's checkpoint pointers and token
+	// counters, so a rename or cost recorded meanwhile survives.
+	SaveCheckpoint(ctx context.Context, session Session) (Session, error)
+	AddCost(ctx context.Context, id string, cost float64) (Session, error)
 	SetChannel(ctx context.Context, sessionID, channel string) (Session, error)
 	UpdateTitleAndUsage(ctx context.Context, sessionID, title string, promptTokens, completionTokens int64, cost float64) error
 	Rename(ctx context.Context, id string, title string) (Session, error)
@@ -314,57 +318,69 @@ func (s *service) Save(ctx context.Context, session Session) (Session, error) {
 	}
 
 	dbSession, err := s.q.UpdateSession(ctx, db.UpdateSessionParams{
-		ID:               session.ID,
-		PromptTokens:     session.PromptTokens,
-		CompletionTokens: session.CompletionTokens,
-		SummaryMessageID: sql.NullString{
-			String: session.SummaryMessageID,
-			Valid:  session.SummaryMessageID != "",
-		},
-		SummaryCutMessageID: sql.NullString{
-			String: session.SummaryCutMessageID,
-			Valid:  session.SummaryCutMessageID != "",
-		},
-		PrevSummaryMessageID: sql.NullString{
-			String: session.PrevSummaryMessageID,
-			Valid:  session.PrevSummaryMessageID != "",
-		},
-		PrevSummaryCutMessageID: sql.NullString{
-			String: session.PrevSummaryCutMessageID,
-			Valid:  session.PrevSummaryCutMessageID != "",
-		},
-		Cost: session.Cost,
-		Todos: sql.NullString{
-			String: todosJSON,
-			Valid:  todosJSON != "",
-		},
+		ID:                      session.ID,
+		PromptTokens:            session.PromptTokens,
+		CompletionTokens:        session.CompletionTokens,
+		SummaryMessageID:        nullString(session.SummaryMessageID),
+		SummaryCutMessageID:     nullString(session.SummaryCutMessageID),
+		PrevSummaryMessageID:    nullString(session.PrevSummaryMessageID),
+		PrevSummaryCutMessageID: nullString(session.PrevSummaryCutMessageID),
+		Cost:                    session.Cost,
+		Todos:                   nullString(todosJSON),
 	})
 	if err != nil {
 		return Session{}, err
 	}
-	estimatedUsage := session.EstimatedUsage
-	s.setEstimatedUsageState(session.ID, estimatedUsage)
-	session = s.fromDBItem(dbSession)
-	session.EstimatedUsage = estimatedUsage
+	s.setEstimatedUsageState(session.ID, session.EstimatedUsage)
+	return s.publishUpdated(dbSession), nil
+}
+
+func (s *service) SaveCheckpoint(ctx context.Context, session Session) (Session, error) {
+	dbSession, err := s.q.SetSessionCheckpoint(ctx, db.SetSessionCheckpointParams{
+		ID:                      session.ID,
+		SummaryMessageID:        nullString(session.SummaryMessageID),
+		SummaryCutMessageID:     nullString(session.SummaryCutMessageID),
+		PrevSummaryMessageID:    nullString(session.PrevSummaryMessageID),
+		PrevSummaryCutMessageID: nullString(session.PrevSummaryCutMessageID),
+		PromptTokens:            session.PromptTokens,
+		CompletionTokens:        session.CompletionTokens,
+	})
+	if err != nil {
+		return Session{}, notFound(err)
+	}
+	s.setEstimatedUsageState(session.ID, session.EstimatedUsage)
+	return s.publishUpdated(dbSession), nil
+}
+
+func (s *service) AddCost(ctx context.Context, id string, cost float64) (Session, error) {
+	dbSession, err := s.q.AddSessionCost(ctx, db.AddSessionCostParams{ID: id, Cost: cost})
+	if err != nil {
+		return Session{}, notFound(err)
+	}
+	return s.publishUpdated(dbSession), nil
+}
+
+// publishUpdated announces an updated row and returns it as a Session.
+func (s *service) publishUpdated(row db.Session) Session {
+	session := s.fromDBItem(row)
+	s.applyEstimatedUsageState(&session)
 	s.Publish(pubsub.UpdatedEvent, session)
-	return session, nil
+	return session
+}
+
+func nullString(s string) sql.NullString {
+	return sql.NullString{String: s, Valid: s != ""}
 }
 
 func (s *service) SetChannel(ctx context.Context, sessionID, channel string) (Session, error) {
 	dbSession, err := s.q.SetSessionChannel(ctx, db.SetSessionChannelParams{
-		ID: sessionID,
-		Channel: sql.NullString{
-			String: channel,
-			Valid:  channel != "",
-		},
+		ID:      sessionID,
+		Channel: nullString(channel),
 	})
 	if err != nil {
 		return Session{}, err
 	}
-	session := s.fromDBItem(dbSession)
-	s.applyEstimatedUsageState(&session)
-	s.Publish(pubsub.UpdatedEvent, session)
-	return session, nil
+	return s.publishUpdated(dbSession), nil
 }
 
 // UpdateTitleAndUsage updates only the title and usage fields atomically.
@@ -404,10 +420,7 @@ func (s *service) Rename(ctx context.Context, id string, title string) (Session,
 	if err != nil {
 		return Session{}, notFound(err)
 	}
-	session := s.fromDBItem(dbSession)
-	s.applyEstimatedUsageState(&session)
-	s.Publish(pubsub.UpdatedEvent, session)
-	return session, nil
+	return s.publishUpdated(dbSession), nil
 }
 
 // notFound wraps sql.ErrNoRows so it also matches [ErrNotFound].

@@ -2,15 +2,12 @@ package mcp
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"iter"
 	"slices"
-	"strings"
 
 	"github.com/charmbracelet/crush/internal/config"
-	"github.com/charmbracelet/crush/internal/shell"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -62,54 +59,6 @@ func (mgr *Manager) RunTool(ctx context.Context, name, toolName string, input st
 	// directory that oversized text spills to.
 	tr.Content = capResult(tr.Content, mgr.cfg.Config().Options.DataDirectory)
 	return tr, nil
-}
-
-// toolResultFromCall folds the content blocks of an MCP reply into the one
-// result Crush carries, keeping at most one image and one audio payload.
-func toolResultFromCall(result *mcp.CallToolResult) ToolResult {
-	if len(result.Content) == 0 {
-		return ToolResult{Type: "text", IsError: result.IsError}
-	}
-
-	var textParts []string
-	var image, audio mediaPayload
-	for _, v := range result.Content {
-		switch content := v.(type) {
-		case *mcp.TextContent:
-			textParts = append(textParts, content.Text)
-		case *mcp.ImageContent:
-			image.offer(content.Data, content.MIMEType)
-		case *mcp.AudioContent:
-			audio.offer(content.Data, content.MIMEType)
-		default:
-			textParts = append(textParts, fmt.Sprintf("%v", v))
-		}
-	}
-	textContent := strings.Join(textParts, "\n")
-
-	switch {
-	case image.seen && (len(image.data) > 0 || !audio.seen):
-		return ToolResult{Type: "image", Content: textContent, Data: image.data, MediaType: image.mimeType, IsError: result.IsError}
-	case audio.seen:
-		return ToolResult{Type: "media", Content: textContent, Data: audio.data, MediaType: audio.mimeType, IsError: result.IsError}
-	default:
-		return ToolResult{Type: "text", Content: textContent, IsError: result.IsError}
-	}
-}
-
-// mediaPayload keeps the first non-empty payload offered, or the first one
-// if they are all empty, decoded to raw bytes.
-type mediaPayload struct {
-	data     []byte
-	mimeType string
-	seen     bool
-}
-
-func (m *mediaPayload) offer(data []byte, mimeType string) {
-	if m.seen && len(m.data) > 0 {
-		return
-	}
-	*m = mediaPayload{data: ensureRawBytes(data), mimeType: mimeType, seen: true}
 }
 
 // RefreshTools gets the updated list of tools from the MCP and updates the
@@ -173,72 +122,4 @@ func filterTools(mcpCfg config.MCPConfig, tools []*Tool) []*Tool {
 	}
 
 	return tools
-}
-
-// ensureRawBytes normalizes MCP media data into raw binary bytes.
-//
-// The MCP Go SDK's json.Unmarshal normally base64-decodes
-// ImageContent.Data into raw bytes automatically. However, some MCP
-// transports (notably Docker over stdio) can deliver data in
-// unexpected formats. This function handles both cases:
-//
-//   - If data looks like a valid base64 string (ASCII-only, decodable)
-//     it is decoded and the raw bytes are returned.
-//   - If data is already raw binary (contains bytes > 127) it is
-//     returned as-is.
-func ensureRawBytes(data []byte) []byte {
-	if len(data) == 0 {
-		return data
-	}
-
-	normalized := normalizeBase64Input(data)
-	if decoded, ok := decodeBase64(normalized); ok {
-		return decoded
-	}
-
-	// Already raw binary — return unchanged.
-	return data
-}
-
-func normalizeBase64Input(data []byte) []byte {
-	normalized := strings.Join(strings.Fields(string(data)), "")
-	return []byte(normalized)
-}
-
-func decodeBase64(data []byte) ([]byte, bool) {
-	if len(data) == 0 {
-		return data, true
-	}
-
-	for _, b := range data {
-		if b > 127 {
-			return nil, false
-		}
-	}
-
-	s := string(data)
-	decoded, err := base64.StdEncoding.DecodeString(s)
-	if err == nil {
-		return decoded, true
-	}
-	decoded, err = base64.RawStdEncoding.DecodeString(s)
-	if err == nil {
-		return decoded, true
-	}
-	return nil, false
-}
-
-// capResult bounds the text a server is allowed to place in the conversation.
-//
-// MCP servers are third-party, and nothing about their output size is ours to
-// assume: one result can be hundreds of kilobytes, and because tool results are
-// never rewritten it then rides along in every later request. The full text is
-// spilled into the data directory with a pointer left in its place, which is
-// the same bargain command output already strikes, so the data is deferred
-// rather than destroyed.
-func capResult(text, spillDir string) string {
-	if text == "" {
-		return text
-	}
-	return shell.TruncateForPersist(text, spillDir)
 }

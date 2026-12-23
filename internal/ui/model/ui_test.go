@@ -388,6 +388,8 @@ type testWorkspace struct {
 	previewCalls []string
 	confirmCalls []string
 	discardCalls []string
+	// discardSessions are the sessions discardCalls named.
+	discardSessions []string
 }
 
 func (w *testWorkspace) Config() *config.Config {
@@ -1450,7 +1452,8 @@ func TestModalPastePrecedesInlineEditor(t *testing.T) {
 }
 
 func TestModalWheelPrecedesInlineEditor(t *testing.T) {
-	t.Parallel()
+	// Not parallel: the Markdown renderers are shared, and a test that
+	// switches its theme replaces them.
 	u := newFrameTestUI(t)
 	offset := u.chat.Offset()
 	f := dialog.NewQuestionForm(u.com.Styles, question.Request{Questions: []question.Question{{

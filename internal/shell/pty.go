@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -20,6 +21,7 @@ import (
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/charmbracelet/x/xpty"
+	"mvdan.cc/sh/v3/expand"
 	"mvdan.cc/sh/v3/syntax"
 )
 
@@ -126,6 +128,11 @@ type InteractiveSession struct {
 	// the queue is full instead of blocking on a PTY write forever.
 	inputCh   chan func()
 	inputStop chan struct{}
+
+	// toChild holds all that the emulator has for the child and that writer
+	// has not taken yet, and writing is set while it writes.
+	toChild chan []byte
+	writing atomic.Bool
 
 	dirty    chan struct{}
 	done     chan struct{}
@@ -255,19 +262,20 @@ func checkScript(command string, blockFuncs []BlockFunc, depth int) error {
 	return blockErr
 }
 
-// checkCall checks one simple command. Its name must be literal; other
-// words that expand at runtime become [dynamicArg].
+// checkCall checks one simple command as the shell will run it, with quotes,
+// escapes and braces resolved. Its name must be literal; other words that
+// expand at runtime become [dynamicArg].
 func checkCall(call *syntax.CallExpr, blockFuncs []BlockFunc, depth int) error {
 	if len(call.Args) == 0 {
 		return nil
 	}
-	args := make([]string, len(call.Args))
+	var args []string
 	for i, word := range call.Args {
-		value, ok := wordValue(word)
-		if !ok {
-			value = dynamicArg
+		values, ok := wordValues(word)
+		if !ok || i == 0 && (len(values) == 0 || strings.ContainsAny(values[0], "*?[")) {
+			values = []string{dynamicArg}
 		}
-		args[i] = value
+		args = append(args, values...)
 	}
 	return checkArgs(args, blockFuncs, depth)
 }
@@ -373,17 +381,20 @@ func readsScriptFromStdin(stmt *syntax.Stmt) bool {
 	if !ok || len(call.Args) == 0 {
 		return false
 	}
-	name, ok := wordValue(call.Args[0])
-	if !ok || !shellNames[filepath.Base(name)] {
-		return false
-	}
-	for _, word := range call.Args[1:] {
-		arg, ok := wordValue(word)
-		if !ok || !strings.HasPrefix(arg, "-") || strings.Contains(strings.TrimPrefix(arg, "-"), "c") {
+	var args []string
+	for _, word := range call.Args {
+		values, ok := wordValues(word)
+		if !ok {
 			return false
 		}
+		args = append(args, values...)
 	}
-	return true
+	if len(args) == 0 || !shellNames[filepath.Base(args[0])] {
+		return false
+	}
+	return !slices.ContainsFunc(args[1:], func(arg string) bool {
+		return !strings.HasPrefix(arg, "-") || strings.Contains(arg, "c")
+	})
 }
 
 // hasInputRedirect reports whether stmt feeds its stdin from a file or a
@@ -398,36 +409,14 @@ func hasInputRedirect(stmt *syntax.Stmt) bool {
 	return false
 }
 
-// wordValue resolves a word to its literal value, or reports false when it
-// contains anything that expands at runtime.
-func wordValue(word *syntax.Word) (string, bool) {
-	if lit := word.Lit(); lit != "" {
-		return lit, true
+// wordValues returns the arguments a word becomes, or false when any of it is
+// only known at runtime. Glob patterns are left as written.
+func wordValues(word *syntax.Word) ([]string, bool) {
+	if isDynamicWord(word) {
+		return nil, false
 	}
-
-	var b strings.Builder
-	for _, part := range word.Parts {
-		switch p := part.(type) {
-		case *syntax.Lit:
-			b.WriteString(p.Value)
-		case *syntax.SglQuoted:
-			b.WriteString(p.Value)
-		case *syntax.DblQuoted:
-			if p.Dollar {
-				return "", false
-			}
-			for _, dp := range p.Parts {
-				lit, ok := dp.(*syntax.Lit)
-				if !ok {
-					return "", false
-				}
-				b.WriteString(lit.Value)
-			}
-		default:
-			return "", false
-		}
-	}
-	return b.String(), true
+	values, err := expand.Fields(&expand.Config{Env: expand.FuncEnviron(func(string) string { return "" })}, word)
+	return values, err == nil
 }
 
 // NewInteractiveSession spawns command on a new PTY with a terminal
@@ -472,6 +461,7 @@ func NewInteractiveSession(opts InteractiveSessionOptions) (*InteractiveSession,
 		readDone:       make(chan struct{}),
 		inputCh:        make(chan func(), interactiveInputQueueSize),
 		inputStop:      make(chan struct{}),
+		toChild:        make(chan []byte, 1),
 		registeredAt:   startTime,
 		overrides:      make(map[int]color.Color),
 	}
@@ -483,6 +473,7 @@ func NewInteractiveSession(opts InteractiveSessionOptions) (*InteractiveSession,
 		Bell:             session.ringBell,
 	})
 	registerOscHandlers(session)
+	refuseImages(emulator)
 
 	shellPath, args := interactiveShellCommand(opts.Command)
 	// The child runs for as long as the session does: the context exists so
@@ -509,13 +500,7 @@ func NewInteractiveSession(opts InteractiveSessionOptions) (*InteractiveSession,
 	// writer goroutine so a wedged child can never block a caller forever.
 	go session.inputLoop()
 
-	// Forward everything the emulator encodes (keys, mouse, paste) to the
-	// PTY. The emulator exposes its input as a reader, so this is the
-	// inverse of the output loop below.
-	go func() {
-		_, _ = io.Copy(pty, emulator)
-	}()
-
+	go session.forwardLoop()
 	go session.readLoop()
 	go session.waitLoop()
 
@@ -538,9 +523,43 @@ func (s *InteractiveSession) inputLoop() {
 		select {
 		case fn := <-s.inputCh:
 			fn()
+		case data := <-s.toChild:
+			s.writing.Store(true)
+			if _, err := s.pty.Write(data); err != nil {
+				slog.Debug("Failed to write to interactive session", "error", err)
+			}
+			s.writing.Store(false)
 		case <-s.inputStop:
 			return
 		}
+	}
+}
+
+// maxUnreadAnswers bounds the answers, in bytes, that wait for a child to
+// read them. A child that does read has far fewer waiting.
+const maxUnreadAnswers = 16 * 1024
+
+// forwardLoop hands inputLoop what the emulator has for the child: the user's
+// input, encoded, and answers to what the child asks. The emulator holds the
+// locks that drawing needs until this takes an answer, so it never waits for
+// the child, and drops the answers that a child leaves unread. All that comes
+// while inputLoop writes is answers, as it sends the user's input itself.
+func (s *InteractiveSession) forwardLoop() {
+	buf := make([]byte, interactiveReadBufferSize)
+	for {
+		n, err := s.emu.Read(buf)
+		if err != nil {
+			return
+		}
+		var waiting []byte
+		select {
+		case waiting = <-s.toChild:
+		default:
+		}
+		if !s.writing.Load() || len(waiting) < maxUnreadAnswers {
+			waiting = append(waiting, buf[:n]...)
+		}
+		s.toChild <- waiting
 	}
 }
 
@@ -579,8 +598,8 @@ func (s *InteractiveSession) submit(fn func(), wait time.Duration) error {
 var errInputQueueFull = errors.New("interactive session: the child is not reading input")
 
 // tryEnqueue schedules a best-effort input operation, dropping it when the
-// queue is full. Used for replies the child asked for, where silence is
-// better than stalling the PTY reader.
+// queue is full. Used for what the child asks of the emulator, where silence
+// is better than stalling the PTY reader.
 func (s *InteractiveSession) tryEnqueue(fn func()) {
 	select {
 	case s.inputCh <- fn:
@@ -594,6 +613,11 @@ func (s *InteractiveSession) tryEnqueue(fn func()) {
 func (s *InteractiveSession) readLoop() {
 	defer close(s.readDone)
 
+	// The emulator holds back a frame that the child does not end for this
+	// long, and then shows it with no output to tell.
+	late := time.AfterFunc(cvt.SyncTimeout, s.signalDirty)
+	defer late.Stop()
+
 	buf := make([]byte, interactiveReadBufferSize)
 	for {
 		n, err := s.pty.Read(buf)
@@ -602,6 +626,7 @@ func (s *InteractiveSession) readLoop() {
 			_, _ = s.emu.Write(buf[:n])
 			s.emuMu.Unlock()
 			s.signalDirty()
+			late.Reset(cvt.SyncTimeout)
 		}
 		if err != nil {
 			return
@@ -642,6 +667,13 @@ func (s *InteractiveSession) waitLoop() {
 	// refuses input instead of dropping it. The emulator stays readable for
 	// the transcript.
 	_ = s.Close()
+
+	// A child that died while drawing a frame did not end it, and the
+	// emulator would hold back what it printed last. This comes after Close,
+	// which frees an emulator that is stuck with replies nobody reads.
+	s.emuMu.Lock()
+	_, _ = s.emu.Write([]byte(ansi.ResetModeSynchronizedOutput))
+	s.emuMu.Unlock()
 
 	close(s.done)
 	s.signalDirty()
@@ -699,6 +731,15 @@ func syncWorkDir(s *InteractiveSession) {
 // for concurrent use.
 func (s *InteractiveSession) Emulator() *cvt.SafeEmulator { return s.emu }
 
+// View runs draw while the child's output waits, so a frame is of one moment
+// and does not wait for the output at every cell. draw reads the emulator, not
+// the session, whose text methods wait too.
+func (s *InteractiveSession) View(draw func()) {
+	s.emuMu.RLock()
+	defer s.emuMu.RUnlock()
+	draw()
+}
+
 // Dirty returns a coalesced signal that fires when the emulator changed.
 func (s *InteractiveSession) Dirty() <-chan struct{} { return s.dirty }
 
@@ -747,9 +788,7 @@ func InteractiveExitCode(err error) int {
 // Write sends raw bytes to the child, bypassing the emulator's encoding.
 func (s *InteractiveSession) Write(p []byte) error {
 	return s.enqueue(func() {
-		if _, err := s.pty.Write(p); err != nil {
-			slog.Debug("Failed to write to interactive session", "error", err)
-		}
+		s.emu.SendText(string(p))
 	})
 }
 
@@ -1128,6 +1167,25 @@ func (s *InteractiveSession) ScrollbackText() string {
 		}
 	}
 	return strings.TrimRight(b.String(), " \n")
+}
+
+// Screen returns a copy of the visible cells, row by row, all taken at one
+// moment so a frame never mixes two states of the screen.
+func (s *InteractiveSession) Screen() [][]uv.Cell {
+	s.emuMu.RLock()
+	defer s.emuMu.RUnlock()
+	width, height := s.emu.Width(), s.emu.Height()
+	rows := make([][]uv.Cell, height)
+	for y := range height {
+		row := make([]uv.Cell, width)
+		for x := range width {
+			if cell := s.emu.CellAt(x, y); cell != nil {
+				row[x] = *cell
+			}
+		}
+		rows[y] = row
+	}
+	return rows
 }
 
 // Cursor returns the emulator cursor position and whether it is hidden.

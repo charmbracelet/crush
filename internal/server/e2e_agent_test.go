@@ -234,6 +234,10 @@ func (c *scriptedCoordinator) SessionModel(context.Context, string) (agent.Model
 func (c *scriptedCoordinator) SetSessionModel(context.Context, string, config.SelectedModel) error {
 	return nil
 }
+
+func (c *scriptedCoordinator) SetSessionSmallModel(context.Context, string, config.SelectedModel) error {
+	return nil
+}
 func (c *scriptedCoordinator) UpdateModels(context.Context) error            { return nil }
 func (c *scriptedCoordinator) SetMainAgent(string) error                     { return nil }
 func (c *scriptedCoordinator) MainAgent() string                             { return "" }

@@ -2,20 +2,25 @@ package pinentry
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/charmbracelet/crush/internal/env"
 	"github.com/charmbracelet/crush/internal/tempdir"
 )
 
 const (
 	envSocket = "CRUSH_PINENTRY_SOCK"
 	envCache  = "CRUSH_PINENTRY_CACHE"
+
+	gpgProgramKey = "gpg.program"
 )
 
 // IntegrationConfig configures the process-wide integrated pinentry.
@@ -111,12 +116,13 @@ func DefaultRunner() *Runner {
 
 // GitWrapperEnv returns environment variables that redirect git's gpg
 // program to the Crush wrapper for Crush-spawned processes without
-// changing any configuration files. Empty when integration is disabled
-// or there is no wrapper script.
+// changing any configuration files, after any config entries base already
+// passes to git. Empty when integration is disabled or there is no wrapper
+// script.
 //
 // The wrapper and its socket are made again first if something has cleaned
 // the temp folder.
-func GitWrapperEnv() []string {
+func GitWrapperEnv(base []string) []string {
 	integrationMu.RLock()
 	defer integrationMu.RUnlock()
 	if integrationCfg == nil || integrationCfg.WrapperPath == "" {
@@ -126,18 +132,33 @@ func GitWrapperEnv() []string {
 		slog.Warn("Integrated pinentry unavailable", "error", err)
 		return nil
 	}
-	env := []string{
-		"GIT_CONFIG_COUNT=1",
-		"GIT_CONFIG_KEY_0=gpg.program",
-		"GIT_CONFIG_VALUE_0=" + integrationCfg.WrapperPath,
+	n := userGitConfigCount(env.Parse(base), integrationCfg.WrapperPath)
+	vars := []string{
+		fmt.Sprintf("GIT_CONFIG_COUNT=%d", n+1),
+		fmt.Sprintf("GIT_CONFIG_KEY_%d=%s", n, gpgProgramKey),
+		fmt.Sprintf("GIT_CONFIG_VALUE_%d=%s", n, integrationCfg.WrapperPath),
 		envSocket + "=" + integrationCfg.SocketPath,
 	}
 	// Advertised only by hosts that cache, so wrappers never send cache
 	// ops to an older host that would mistake them for prompts.
 	if integrationCache != nil {
-		env = append(env, envCache+"=1")
+		vars = append(vars, envCache+"=1")
 	}
-	return env
+	return vars
+}
+
+// userGitConfigCount returns how many GIT_CONFIG_* entries in vars were not
+// added by Crush. A shell keeps its environment between commands, so vars
+// may hold an earlier run's wrapper entry and whatever followed it.
+func userGitConfigCount(vars map[string]string, wrapperPath string) int {
+	count, _ := strconv.Atoi(vars["GIT_CONFIG_COUNT"])
+	for i := range count {
+		key, ok := vars[fmt.Sprintf("GIT_CONFIG_KEY_%d", i)]
+		if !ok || key == gpgProgramKey && vars[fmt.Sprintf("GIT_CONFIG_VALUE_%d", i)] == wrapperPath {
+			return i
+		}
+	}
+	return max(count, 0)
 }
 
 // WrapperRunner returns the git gpg wrapper's runner, which asks the host

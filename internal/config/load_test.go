@@ -13,7 +13,6 @@ import (
 	"runtime"
 	"strings"
 	"testing"
-	"time"
 
 	"charm.land/catwalk/v3/pkg/catwalk"
 	"github.com/charmbracelet/crush/internal/csync"
@@ -2124,6 +2123,55 @@ func TestConfig_setDefaultsDisableDefaultProvidersEnvVar(t *testing.T) {
 	})
 }
 
+// TestOldClaudeLoginOfAProject covers a project whose config holds a Claude
+// Code login, which is not supported anymore. Forgetting a login must only
+// ever touch the config that holds it, not what the user has for Anthropic.
+func TestOldClaudeLoginOfAProject(t *testing.T) {
+	const (
+		login = `{"providers": {"anthropic": {"api_key": "token", "oauth": {"access_token": "token", "refresh_token": "refresh"}}}}`
+		mine  = `{"providers": {"anthropic": {"api_key": "my-key", "base_url": "https://my.proxy"}, "openai": {"api_key": "other-key"}}}`
+	)
+	load := func(t *testing.T, saved, project, workspace string) (*ConfigStore, func() string) {
+		t.Helper()
+		workDir, dataDir := isolateLoadEnv(t)
+		t.Setenv("CRUSH_DISABLE_PROVIDER_AUTO_UPDATE", "1")
+		resetProviderState()
+		t.Cleanup(resetProviderState)
+		require.NoError(t, os.MkdirAll(filepath.Dir(GlobalConfigData()), 0o755))
+		require.NoError(t, os.WriteFile(GlobalConfigData(), []byte(saved), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(workDir, "crush.json"), []byte(project), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(dataDir, "crush.json"), []byte(workspace), 0o600))
+		store, err := Load(t.Context(), workDir, dataDir, false)
+		require.NoError(t, err)
+		return store, func() string {
+			data, err := os.ReadFile(GlobalConfigData())
+			require.NoError(t, err)
+			return string(data)
+		}
+	}
+
+	t.Run("in its crush.json", func(t *testing.T) {
+		_, saved := load(t, mine, login, `{}`)
+		require.JSONEq(t, mine, saved())
+	})
+	t.Run("in its data directory", func(t *testing.T) {
+		_, saved := load(t, mine, `{}`, login)
+		require.JSONEq(t, mine, saved())
+	})
+	t.Run("added while it is open", func(t *testing.T) {
+		store, saved := load(t, mine, `{}`, `{}`)
+		require.NoError(t, os.WriteFile(filepath.Join(store.WorkingDir(), "crush.json"), []byte(login), 0o600))
+		require.NoError(t, store.ReloadFromDisk(t.Context()))
+		require.JSONEq(t, mine, saved())
+	})
+	t.Run("the user's own is removed", func(t *testing.T) {
+		store, saved := load(t, login, `{}`, `{}`)
+		require.JSONEq(t, `{"providers": {}}`, saved())
+		_, ok := store.Config().Providers.Get("anthropic")
+		require.False(t, ok)
+	})
+}
+
 func TestConfig_configureSelectedModels(t *testing.T) {
 	t.Run("reload mode should not persist fallback defaults", func(t *testing.T) {
 		dir := t.TempDir()
@@ -2161,7 +2209,6 @@ func TestConfig_configureSelectedModels(t *testing.T) {
 		cfg.Models[SelectedModelTypeSmall] = resolved.Small
 
 		// In-memory falls back to default.
-		require.True(t, resolved.LargeFallback)
 		require.Equal(t, "openai", cfg.Models[SelectedModelTypeLarge].Provider)
 		require.Equal(t, "large-model", cfg.Models[SelectedModelTypeLarge].Model)
 
@@ -2384,82 +2431,6 @@ func TestConfig_configureSelectedModels(t *testing.T) {
 		require.Equal(t, "large-model", large.Model)
 		require.Equal(t, "openai", large.Provider)
 		require.Equal(t, int64(100), large.MaxTokens)
-	})
-	t.Run("resolve and persist fallback under writeMu does not deadlock", func(t *testing.T) {
-		dir := t.TempDir()
-		globalPath := filepath.Join(dir, "crush.json")
-		require.NoError(t, os.WriteFile(globalPath, []byte(`{}`), 0o600))
-
-		knownProviders := []catwalk.Provider{
-			{
-				ID:                  "openai",
-				APIKey:              "abc",
-				DefaultLargeModelID: "large-model",
-				DefaultSmallModelID: "small-model",
-				Models: []catwalk.Model{
-					{ID: "large-model", DefaultMaxTokens: 1000},
-					{ID: "small-model", DefaultMaxTokens: 500},
-				},
-			},
-		}
-
-		cfg := &Config{
-			Models: map[SelectedModelType]SelectedModel{
-				SelectedModelTypeLarge: {Provider: "openai", Model: "this-model-does-not-exist"},
-				SelectedModelTypeSmall: {Provider: "openai", Model: "also-does-not-exist"},
-			},
-		}
-		cfg.setDefaults(dir, "")
-		store := &ConfigStore{config: cfg, globalDataPath: globalPath}
-		env := env.NewFromMap(map[string]string{})
-		resolver := NewShellVariableResolver(env)
-		err := cfg.configureProviders(context.Background(), store, env, resolver, knownProviders)
-		require.NoError(t, err)
-
-		// Simulate the Load path: resolve (pure), then persist fallbacks
-		// under writeMu using updateLocked. Before the refactor, the
-		// combined configureSelectedModels(persist=true) self-deadlocked
-		// because UpdatePreferredModel re-acquired writeMu.
-		done := make(chan error, 1)
-		go func() {
-			resolved, resolveErr := resolveSelectedModels(cfg, knownProviders)
-			if resolveErr != nil {
-				done <- resolveErr
-				return
-			}
-			cfg.Models[SelectedModelTypeLarge] = resolved.Large
-			cfg.Models[SelectedModelTypeSmall] = resolved.Small
-
-			store.writeMu.Lock()
-			defer store.writeMu.Unlock()
-			if resolved.LargeFallback {
-				if err := store.updateLocked(ScopeGlobal, func(c *Config) map[string]any {
-					return store.updatePreferredModelFields(c, SelectedModelTypeLarge, resolved.Large)
-				}); err != nil {
-					done <- err
-					return
-				}
-			}
-			if resolved.SmallFallback {
-				if err := store.updateLocked(ScopeGlobal, func(c *Config) map[string]any {
-					return store.updatePreferredModelFields(c, SelectedModelTypeSmall, resolved.Small)
-				}); err != nil {
-					done <- err
-					return
-				}
-			}
-			done <- nil
-		}()
-
-		select {
-		case err := <-done:
-			require.NoError(t, err)
-			// Should have fallen back to defaults.
-			require.Equal(t, "large-model", cfg.Models[SelectedModelTypeLarge].Model)
-			require.Equal(t, "small-model", cfg.Models[SelectedModelTypeSmall].Model)
-		case <-time.After(5 * time.Second):
-			t.Fatal("resolve + persist deadlocked under writeMu")
-		}
 	})
 }
 

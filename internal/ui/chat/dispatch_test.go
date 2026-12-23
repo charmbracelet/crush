@@ -109,3 +109,34 @@ func TestBackgroundedAgentCallIsADispatch(t *testing.T) {
 	item.MarkDispatchReported()
 	require.False(t, running(t, item))
 }
+
+// A blocking call that stopped early comes back with a label and an error
+// result, but agent_send can reopen it, so the item must be able to run again.
+func TestInlineContinuationCanReopen(t *testing.T) {
+	t.Parallel()
+	sty := styles.CharmtonePantera()
+	item := NewToolMessageItem(&sty, "msg-1", message.ToolCall{
+		ID: "call-1", Name: agent.AgentToolName, Input: `{"prompt":"long"}`, Finished: true,
+	}, nil, false, "/tmp").(*AgentToolMessageItem)
+
+	item.SetResult(&message.ToolResult{
+		ToolCallID: "call-1",
+		Name:       agent.AgentToolName,
+		Content:    "stopped early",
+		IsError:    true,
+		Metadata:   `{"label":"agent-abc123","access":"read"}`,
+	})
+	require.Equal(t, "agent-abc123", item.DispatchLabel())
+	status, ok := item.DispatchStatus()
+	require.True(t, ok, "an inline continuation is listed as a finished subagent")
+	require.False(t, status.Running)
+
+	item.MarkDispatchRunning()
+	require.True(t, running(t, item), "agent_send can reopen the inline subagent")
+	require.True(t, item.Spinning())
+
+	item.MarkDispatchReported()
+	status, ok = item.DispatchStatus()
+	require.True(t, ok)
+	require.False(t, status.Running, "the new report settles it again")
+}

@@ -545,3 +545,32 @@ func TestSubscribeEventStream_Workspace(t *testing.T) {
 	_, err = b.SubscribeEventStream(t.Context(), "missing", "")
 	require.ErrorIs(t, err, ErrWorkspaceNotFound)
 }
+
+func TestMergeSourcesDeliversBoth(t *testing.T) {
+	t.Parallel()
+
+	sessions := pubsub.NewBroker[proto.ClientSession]()
+	terminals := pubsub.NewBroker[proto.Terminal]()
+	events, overflow := mergeSources(brokerSource(sessions), brokerSource(terminals))(t.Context())
+
+	sessions.Publish(pubsub.UpdatedEvent, proto.ClientSession{ClientID: "c"})
+	terminals.Publish(pubsub.CreatedEvent, proto.Terminal{ID: "001"})
+
+	got := map[string]bool{}
+	for range 2 {
+		select {
+		case ev := <-events:
+			switch payload := ev.Payload.(type) {
+			case pubsub.Event[proto.ClientSession]:
+				got[payload.Payload.ClientID] = true
+			case pubsub.Event[proto.Terminal]:
+				got[payload.Payload.ID] = true
+			}
+		case <-overflow:
+			t.Fatal("overflowed")
+		case <-time.After(5 * time.Second):
+			t.Fatal("an event was not delivered")
+		}
+	}
+	require.Equal(t, map[string]bool{"c": true, "001": true}, got)
+}

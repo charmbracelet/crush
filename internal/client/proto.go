@@ -40,6 +40,25 @@ func (c *Client) ListWorkspaces(ctx context.Context) ([]proto.Workspace, error) 
 	return workspaces, nil
 }
 
+// ListProjects retrieves the projects Crush was used in on the server's
+// machine, the latest first. A server predating the route yields
+// [ErrUnsupported].
+func (c *Client) ListProjects(ctx context.Context) ([]proto.Project, error) {
+	rsp, err := c.get(ctx, "/projects", nil, nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list projects: %w", err)
+	}
+	defer rsp.Body.Close()
+	if err := checkRouteStatus(rsp); err != nil {
+		return nil, fmt.Errorf("failed to list projects: %w", err)
+	}
+	var projects []proto.Project
+	if err := json.NewDecoder(rsp.Body).Decode(&projects); err != nil {
+		return nil, fmt.Errorf("failed to decode projects: %w", err)
+	}
+	return projects, nil
+}
+
 // CreateWorkspace creates a new workspace on the server.
 func (c *Client) CreateWorkspace(ctx context.Context, ws proto.Workspace) (*proto.Workspace, error) {
 	ws.ClientID = c.clientID

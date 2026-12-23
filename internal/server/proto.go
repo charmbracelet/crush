@@ -74,6 +74,16 @@ func (c *controllerV1) handleGetWorkspaces(w http.ResponseWriter, _ *http.Reques
 	jsonEncode(w, c.backend.ListWorkspaces())
 }
 
+// handleGetProjects lists the projects Crush was used in.
+func (c *controllerV1) handleGetProjects(w http.ResponseWriter, r *http.Request) {
+	projects, err := c.backend.ListProjects()
+	if err != nil {
+		c.handleError(w, r, err)
+		return
+	}
+	jsonEncode(w, projects)
+}
+
 // handleGetWorkspace returns a single workspace by ID.
 func (c *controllerV1) handleGetWorkspace(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")

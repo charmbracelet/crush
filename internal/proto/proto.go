@@ -57,6 +57,13 @@ type Workspace struct {
 	Skills []SkillState `json:"skills,omitempty"`
 }
 
+// Project is a folder Crush was used in on the server's machine.
+type Project struct {
+	Path         string    `json:"path"`
+	DataDir      string    `json:"data_dir"`
+	LastAccessed time.Time `json:"last_accessed"`
+}
+
 // MaxListedFiles is the most paths a request for the project's files gets,
 // whatever limit it sets.
 const MaxListedFiles = 10_000

@@ -51,6 +51,16 @@ func (c *controllerV1) endpoints() []apigen.Endpoint {
 			Fails(400).
 			Handle(c.handleDeleteClient),
 
+		apigen.Get("/v1/projects").
+			Summary("List projects").
+			Description("Returns the folders Crush was used in on the server's machine, the " +
+				"latest first, whether or not a workspace is open there. A folder may be gone " +
+				"by now. To open one, create a workspace with its path.").
+			Tags("project").
+			Responds([]proto.Project{}).
+			Fails(500).
+			Handle(c.handleGetProjects),
+
 		apigen.Get("/v1/workspaces").
 			Summary("List workspaces").
 			Tags("workspaces").

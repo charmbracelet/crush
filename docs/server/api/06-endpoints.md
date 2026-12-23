@@ -28,6 +28,7 @@ Paths that start with `{id}/` are under `/v1/workspaces/`. For example,
 | -------- | --------------------------------- | ----------------------------------------------------------------------- |
 | `GET`    | `/v1/workspaces`                  | Lists open workspaces.                                                  |
 | `POST`   | `/v1/workspaces`                  | Opens a workspace, or returns the one already open at that path.        |
+| `GET`    | `/v1/projects`                    | Lists the projects Crush was used in, open or not, the latest first.    |
 | `GET`    | `/v1/workspaces/{id}`             | Returns one workspace.                                                  |
 | `DELETE` | `/v1/workspaces/{id}`             | Releases your claim on a workspace. Needs `client_id`.                  |
 | `GET`    | `{id}/events`                     | The event stream. Needs `client_id`. Resumes from `Last-Event-ID`.      |
@@ -38,6 +39,19 @@ Paths that start with `{id}/` are under `/v1/workspaces/`. For example,
 | `GET`    | `{id}/hyper/credits`              | The remaining Hyper credits, read with the server's credential.         |
 | `GET`    | `{id}/messages/user`              | The user's messages from every session.                                 |
 | `GET`    | `{id}/git/branch`                 | The project's current Git branch.                                       |
+
+`/v1/projects` returns the list `crush projects` prints on the server's machine.
+A folder may be gone by now, so opening one can fail:
+
+```json
+[
+  {
+    "path": "/home/me/src/app",
+    "data_dir": "/home/me/src/app/.crush",
+    "last_accessed": "2026-12-22T17:22:35.204518Z"
+  }
+]
+```
 
 `providers/{provider}/usage` returns `404` when the provider is unknown,
 disabled, or declares no usage endpoint, and `502` when the provider's own

@@ -520,7 +520,8 @@ func pingSession(ctx context.Context, s *ClientSession, timeout time.Duration) e
 			mcp.MetaKeyClientCapabilities: map[string]any{},
 		}}
 	}
-	err := s.Ping(pingCtx, params)
+	// Nobody signs in that fast. Rebuilding the session asks them to.
+	err := s.Ping(mcpoauth.WithoutInteractive(pingCtx), params)
 	// MethodNotFound means the server answered; it just doesn't implement ping.
 	var wireErr *jsonrpc.Error
 	if errors.As(err, &wireErr) && wireErr.Code == jsonrpc.CodeMethodNotFound {

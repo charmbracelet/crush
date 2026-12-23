@@ -93,6 +93,7 @@ func (h *host) RunCommand(ctx context.Context, req tools.CommandRequest) (tools.
 	// The terminal goes once the command is over, even when the call was
 	// cancelled; the client keeps showing what it ran.
 	defer func() {
+		h.s.forgetTerminal(req.ToolCallID)
 		_, _ = h.a.conn.ReleaseTerminal(h.a.ctx, acp.ReleaseTerminalRequest{SessionId: sid, TerminalId: id})
 	}()
 	h.s.showTerminal(req.ToolCallID, string(id))
@@ -169,11 +170,23 @@ func (s *session) showTerminal(toolCallID, terminalID string) {
 	s.showTerminalLocked(toolCallID, call, terminalID)
 }
 
+// forgetTerminal drops a terminal about to be released that its tool call has
+// not shown. The client would not know it any more, so the call shows the
+// output Crush has instead.
+func (s *session) forgetTerminal(toolCallID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.terminals, toolCallID)
+}
+
 func (s *session) showTerminalLocked(toolCallID string, call *toolCall, terminalID string) {
 	call.terminal = terminalID
-	call.status = acp.ToolCallStatusInProgress
+	// The call of a background job can be over by now, and stays that way.
+	if call.status == acp.ToolCallStatusPending {
+		call.status = acp.ToolCallStatusInProgress
+	}
 	s.sendLocked(acp.UpdateToolCall(acp.ToolCallId(toolCallID),
-		acp.WithUpdateStatus(acp.ToolCallStatusInProgress),
+		acp.WithUpdateStatus(call.status),
 		acp.WithUpdateContent([]acp.ToolCallContent{acp.ToolTerminalRef(terminalID)}),
 	))
 }

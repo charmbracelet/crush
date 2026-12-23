@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/charmbracelet/crush/internal/config"
+	mcpoauth "github.com/charmbracelet/crush/internal/oauth/mcp"
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/require"
@@ -73,6 +74,30 @@ func TestPingSession_ClosedSessionStillFails(t *testing.T) {
 	require.NoError(t, sess.Close())
 
 	require.Error(t, pingSession(context.Background(), sess, time.Second))
+}
+
+// A server that forgot the user's login refuses a ping too. That must not open
+// a browser for the few seconds a ping has.
+func TestPingSession_DoesNotAskToSignIn(t *testing.T) {
+	serverTransport, clientTransport := mcp.NewInMemoryTransports()
+	serverSession, err := mcp.NewServer(&mcp.Implementation{Name: "server"}, nil).Connect(t.Context(), serverTransport, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = serverSession.Close() })
+
+	asks := true
+	client := mcp.NewClient(&mcp.Implementation{Name: "crush-test"}, nil)
+	client.AddSendingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
+		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+			asks = mcpoauth.IsInteractive(ctx)
+			return next(ctx, method, req)
+		}
+	})
+	sess, err := client.Connect(t.Context(), clientTransport, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = sess.Close() })
+
+	require.NoError(t, pingSession(mcpoauth.WithInteractive(t.Context()), &ClientSession{ClientSession: sess}, time.Second))
+	require.False(t, asks)
 }
 
 func TestGetOrRenewClient_KeepsSessionWhenCallerCancels(t *testing.T) {

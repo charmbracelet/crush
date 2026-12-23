@@ -1360,7 +1360,11 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCal
 		_, compactErr := a.runSummarize(genCtx, largeModel, call.SessionID, compactTriggerAuto, "", call.ProviderOptions, call.OnAuthRefresh, true)
 		switch {
 		case errors.Is(compactErr, context.Canceled):
-			err = compactErr
+			// A turn that has its reply only had the compaction left to do,
+			// so canceling that leaves the reply as it is.
+			if overflowed || len(currentAssistant.ToolCalls()) > 0 {
+				err = compactErr
+			}
 		case overflowed && compactErr != nil:
 			// The provider's error is reported as for any other failure.
 			slog.Warn("Could not compact after the provider rejected the request as too large",

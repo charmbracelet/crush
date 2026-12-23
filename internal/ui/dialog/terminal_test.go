@@ -4,6 +4,7 @@ import (
 	"image"
 	"image/color"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -624,5 +625,35 @@ func TestTerminalPanelLinksBareURLs(t *testing.T) {
 			scr, _ := drawTerminal(t, dialog, tc.cols+TerminalFrameCols, tc.rows+3)
 			require.Equal(t, tc.count, strings.Count(scr.Render(), tc.want))
 		})
+	}
+}
+
+// TestTerminalPanelDrawsOneMoment guards the frames drawn while a program
+// prints as fast as it can: each shows the screen as it was at one moment,
+// and does not wait for the program's output cell by cell.
+func TestTerminalPanelDrawsOneMoment(t *testing.T) {
+	t.Parallel()
+
+	needsPOSIXShell(t)
+
+	const width, height = 24, 20
+	panel, session := newSizedTerminalPanelForTest(t, "seq -f %.0f 1000000 99999999", width-TerminalFrameCols, height-3, TerminalPanelOptions{})
+	require.Eventually(t, func() bool {
+		return strings.Contains(session.ScreenText(), "\n")
+	}, 15*time.Second, time.Millisecond)
+	for range 50 {
+		time.Sleep(5 * time.Millisecond)
+		scr, _ := drawTerminal(t, panel, width, height)
+		var numbers []int
+		for _, row := range strings.Split(ansi.Strip(scr.Render()), "\n") {
+			// The last line may not be complete yet.
+			if n, err := strconv.Atoi(strings.Trim(row, " │")); err == nil && n >= 1000000 {
+				numbers = append(numbers, n)
+			}
+		}
+		require.NotEmpty(t, numbers)
+		for i := 1; i < len(numbers); i++ {
+			require.Equal(t, numbers[i-1]+1, numbers[i], "the frame mixes two moments: %v", numbers)
+		}
 	}
 }

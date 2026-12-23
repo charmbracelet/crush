@@ -87,6 +87,29 @@ func (r *progressReporter) publishOutput(shellID, stdout, stderr string) {
 	})
 }
 
+// WatchOutput calls publish with the end of what a command has printed so
+// far, bounded and paced as [ToolProgress] is, each time there is more of it,
+// until ctx ends.
+func WatchOutput(ctx context.Context, output *shell.CappedBuffer, publish func(tail string)) {
+	ticker := time.NewTicker(progressPollInterval)
+	defer ticker.Stop()
+	var last string
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		// Past the limit, so that tailProgressOutput cuts it on a line.
+		tail := output.Tail(progressMaxBytes + utf8.UTFMax)
+		tail = tailProgressOutput(strings.TrimRight(tail, "\r\n"))
+		if tail != last {
+			last = tail
+			publish(redact.Hide(ctx, tail))
+		}
+	}
+}
+
 // combineProgressOutput joins stdout and stderr the way the final tool
 // result shows them.
 func combineProgressOutput(stdout, stderr string) string {

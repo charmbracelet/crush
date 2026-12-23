@@ -2177,8 +2177,7 @@ func (s *ConfigStore) reloadFromDiskLocked(ctx context.Context) error {
 		if err != nil {
 			return fmt.Errorf("failed to configure selected models during reload: %w", err)
 		}
-		cfg.Models[SelectedModelTypeLarge] = resolved.Large
-		cfg.Models[SelectedModelTypeSmall] = resolved.Small
+		applyResolvedModels(cfg, resolved)
 		// Logging out of the selected provider leaves nothing usable
 		// to build an agent with; the picker still lists its models,
 		// and signing in again completes the setup.

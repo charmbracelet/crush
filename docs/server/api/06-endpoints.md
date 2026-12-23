@@ -1,8 +1,8 @@
 ---
 title: Endpoints
 summary: Find every documented Crush HTTP endpoint in one reference.
-description: Browse API routes for server control, workspaces, sessions, agent runs, permissions, host applications, configuration, projects, LSP diagnostics and counts, MCP, skills, and custom commands.
-tags: Endpoints, Server, Workspaces, Sessions, Agent, LSP, MCP, Skills, Custom commands
+description: Browse API routes for server control, workspaces, sessions, agent runs, permissions, terminals, host applications, configuration, projects, LSP diagnostics and counts, MCP, skills, and custom commands.
+tags: Endpoints, Server, Workspaces, Sessions, Agent, Terminals, LSP, MCP, Skills, Custom commands
 ---
 
 These are the endpoints, grouped by what they're for. For request and response
@@ -28,6 +28,7 @@ Paths that start with `{id}/` are under `/v1/workspaces/`. For example,
 | -------- | --------------------------------- | ----------------------------------------------------------------------- |
 | `GET`    | `/v1/workspaces`                  | Lists open workspaces.                                                  |
 | `POST`   | `/v1/workspaces`                  | Opens a workspace, or returns the one already open at that path.        |
+| `GET`    | `/v1/projects`                    | Lists the projects Crush was used in, open or not, the latest first.    |
 | `GET`    | `/v1/workspaces/{id}`             | Returns one workspace.                                                  |
 | `DELETE` | `/v1/workspaces/{id}`             | Releases your claim on a workspace. Needs `client_id`.                  |
 | `GET`    | `{id}/events`                     | The event stream. Needs `client_id`. Resumes from `Last-Event-ID`.      |
@@ -38,6 +39,19 @@ Paths that start with `{id}/` are under `/v1/workspaces/`. For example,
 | `GET`    | `{id}/hyper/credits`              | The remaining Hyper credits, read with the server's credential.         |
 | `GET`    | `{id}/messages/user`              | The user's messages from every session.                                 |
 | `GET`    | `{id}/git/branch`                 | The project's current Git branch.                                       |
+
+`/v1/projects` returns the list `crush projects` prints on the server's machine.
+A folder may be gone by now, so opening one can fail:
+
+```json
+[
+  {
+    "path": "/home/me/src/app",
+    "data_dir": "/home/me/src/app/.crush",
+    "last_accessed": "2026-12-22T17:22:35.204518Z"
+  }
+]
+```
 
 `providers/{provider}/usage` returns `404` when the provider is unknown,
 disabled, or declares no usage endpoint, and `502` when the provider's own
@@ -90,11 +104,14 @@ server just goes without the usage meter and Hyper balance.
 | `POST`   | `{id}/agent/sessions/{sid}/notes`                    | Leaves a note for the next prompt.                                                              |
 | `POST`   | `{id}/agent/sessions/{sid}/summarize`                | Summarizes the session so it takes up less context.                                             |
 | `DELETE` | `{id}/agent/sessions/{sid}/summarize`                | Undoes the latest summary and brings back the messages it replaced. `400` if there is none.     |
-| `POST`   | `{id}/agent/sessions/{sid}/summarize/preview`        | Writes a checkpoint to read before keeping it. The session is unchanged until it is accepted.   |
+| `POST`   | `{id}/agent/sessions/{sid}/summarize/preview`        | Writes a checkpoint to read before keeping it. `409` if cancelled, `400` if nothing to compact. |
 | `POST`   | `{id}/agent/sessions/{sid}/summarize/preview/accept` | Keeps a previewed checkpoint. The body is the preview as the server returned it.                |
 | `DELETE` | `{id}/agent/sessions/{sid}/summarize/preview/{cid}`  | Throws a previewed checkpoint away.                                                             |
 | `POST`   | `{id}/agent/sessions/{sid}/shell`                    | Runs a shell command in the project, like `!` in the TUI, and returns its output and exit code. |
 | `POST`   | `{id}/agent/sessions/{sid}/shell/record`             | Saves a shell command the user ran on their own machine as a message in the session.            |
+
+`shell` answers once the command is done. Until then, its output so far comes in
+[`shell_progress` events](/server/api/events#shell-commands).
 
 ### Permissions and prompts
 
@@ -110,7 +127,21 @@ server just goes without the usage meter and Hyper balance.
 | `POST` | `{id}/pinentry/cancel`             | Declines a GPG prompt.                                                                                      |
 | `POST` | `{id}/ssh/answer`                  | Answers an SSH prompt.                                                                                      |
 | `POST` | `{id}/ssh/cancel`                  | Declines an SSH prompt.                                                                                     |
-| `POST` | `{id}/terminal/result`             | Answers a terminal call the agent forwarded to your client. Needs `client_id`.                              |
+
+### Terminals
+
+| Method | Path                           | What it does                                                                   |
+| ------ | ------------------------------ | ------------------------------------------------------------------------------ |
+| `GET`  | `{id}/terminals`               | Lists the terminals the server runs.                                           |
+| `POST` | `{id}/terminals`               | Opens a terminal for the user, like `!!` in the TUI. `409` if one is running.  |
+| `GET`  | `{id}/terminals/{tid}/screen`  | What a terminal shows. With `after` and `wait`, waits for a change first.      |
+| `POST` | `{id}/terminals/{tid}/input`   | Types into a terminal. `409` if the agent has its keyboard, or it ended.       |
+| `POST` | `{id}/terminals/{tid}/resize`  | Sets the size of a terminal.                                                   |
+| `POST` | `{id}/terminals/{tid}/control` | Takes the keyboard from the agent, hands it back, or ends the program.         |
+| `POST` | `{id}/terminal/result`         | Answers a terminal call the agent forwarded to your client. Needs `client_id`. |
+
+See [Terminals](/server/api/prompts#terminals) for when the server runs one, and
+how to show it and type into it.
 
 ### Host
 
@@ -129,7 +160,7 @@ server just goes without the usage meter and Hyper balance.
 | `POST` | `{id}/config/compact`        | Turns compact mode on or off.                                          |
 | `POST` | `{id}/config/provider-key`   | Sets a provider's API key.                                             |
 | `POST` | `{id}/config/import-copilot` | Imports GitHub Copilot credentials.                                    |
-| `POST` | `{id}/config/refresh-oauth`  | Refreshes a provider's OAuth token.                                    |
+| `POST` | `{id}/config/refresh-oauth`  | Refreshes a provider's OAuth token. `400` if it has no login.          |
 
 `config/set` accepts only these keys:
 
@@ -151,8 +182,11 @@ files.
 A provider ID can hold any characters. In a `config/remove` key, put a
 backslash before any `\`, `.`, `*`, `?`, `|`, `#`, or `@` in the ID, so the
 key for `my.provider` is `providers.my\.provider.api_key`.
-`config/provider-key` and `config/refresh-oauth` take the ID as is and return
-`400` only when it is empty.
+`config/provider-key` and `config/refresh-oauth` take the ID as is. An empty
+one gets a `400`.
+
+A provider has a key or a login, never both. Setting one with
+`config/provider-key` removes the other.
 
 ### Project
 
@@ -209,6 +243,7 @@ parameters are optional:
 | `GET`  | `{id}/mcp/pending-auth`      | MCP servers waiting for an OAuth login.                                         |
 | `GET`  | `{id}/mcp/auth-url`          | The OAuth URL for an MCP server while its login is in progress. Takes `name`.   |
 | `POST` | `{id}/mcp/auth`              | Runs the OAuth login for an MCP server. Doesn't return until the login is over. |
+| `POST` | `{id}/mcp/finish-auth`       | Ends that login with the address a browser on another machine was sent to.      |
 | `GET`  | `{id}/mcp/disabled`          | MCP servers turned off for this project.                                        |
 | `POST` | `{id}/mcp/disabled`          | Turns an MCP server on or off for this project.                                 |
 | `GET`  | `{id}/mcp/enabled`           | MCP servers turned off in the config but turned on for this project.            |

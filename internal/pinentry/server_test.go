@@ -236,7 +236,7 @@ func TestSigningSurvivesTempCleaning(t *testing.T) {
 	require.NoDirExists(t, filepath.Dir(socket))
 }
 
-func TestOlderHostGetsNoCacheOps(t *testing.T) {
+func TestOlderHostGetsNoNewOps(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("socket wrapper uses a POSIX sh script")
 	}
@@ -250,7 +250,9 @@ func TestOlderHostGetsNoCacheOps(t *testing.T) {
 
 	t.Setenv(envSocket, wrapperSocket(t))
 	t.Setenv(envCache, "")
+	t.Setenv(envTouch, "")
 	require.Nil(t, WrapperRunner().store)
+	require.Nil(t, WrapperRunner().Notice, "it would ask for a passphrase instead")
 }
 
 func TestUnknownSocketOp(t *testing.T) {

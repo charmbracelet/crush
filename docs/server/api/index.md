@@ -83,15 +83,15 @@ mode. It lives in `internal/cmd/run.go`. The TUI's side is in
 
 These are the status codes you'll see:
 
-| Status | Meaning                                                                                                                                                                    |
-| ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `400`  | Something is wrong with the request: bad JSON, a missing or malformed `client_id`, a prompt with no text, a skill that doesn't exist, or an agent that isn't set up yet.   |
-| `401`  | The server was started with a token, and yours is missing or wrong.                                                                                                        |
-| `404`  | No such workspace, session, LSP server, or host call; the message says which. If your workspace is gone, it closed or the server was replaced: open it again, don't retry. |
-| `409`  | The request clashes with the current state: the agent is busy, an MCP server isn't connected, the workspace is closing, your stream isn't open, or your client is retired. |
-| `413`  | The body is too big. Bodies are capped at 64 MiB, prompts (`POST /v1/workspaces/{id}/agent`) at 1 GiB, and the theme endpoint at 64 KiB.                                   |
-| `503`  | The server is shutting down. Start a new one and try again.                                                                                                                |
-| `500`  | Anything else. Some bad requests end up here too, like starting an MCP server that isn't configured.                                                                       |
+| Status | Meaning                                                                                                                                                                                                   |
+| ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `400`  | Something is wrong with the request: bad JSON, a missing or malformed `client_id`, a prompt with no text, a skill that doesn't exist, or an agent that isn't set up yet.                                  |
+| `401`  | The server was started with a token, and yours is missing or wrong.                                                                                                                                       |
+| `404`  | No such workspace, session, terminal, LSP server, or host call; the message says which. If your workspace is gone, it closed or the server was replaced: open it again, don't retry.                      |
+| `409`  | The request clashes with the current state: the agent is busy or holds a terminal's keyboard, an MCP server isn't connected, the workspace is closing, your stream isn't open, or your client is retired. |
+| `413`  | The body is too big. Bodies are capped at 64 MiB, prompts (`POST /v1/workspaces/{id}/agent`) at 1 GiB, and the theme endpoint at 64 KiB.                                                                  |
+| `503`  | The server is shutting down. Start a new one and try again.                                                                                                                                               |
+| `500`  | Anything else. Some bad requests end up here too, like starting an MCP server that isn't configured.                                                                                                      |
 
 ## Versioning
 

@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -36,33 +37,37 @@ func summarizeBuffer(contextWindow int64, percent int) int64 {
 // when the user cancels it.
 func (a *sessionAgent) Summarize(ctx context.Context, sessionID string, model Model, instructions string, opts fantasy.ProviderOptions, onAuthRefresh func(context.Context, *fantasy.ProviderError) error) error {
 	_, err := a.summarizeManually(ctx, model, sessionID, instructions, opts, onAuthRefresh, true)
+	if errors.Is(err, context.Canceled) {
+		return nil
+	}
 	return err
 }
 
 // SummarizePreview writes a checkpoint without adopting it. The session keeps
 // its full history until ConfirmSummarize, so a preview the user rejects or
-// abandons costs the request that wrote it and nothing else.
+// abandons costs the request that wrote it and nothing else. It returns an
+// error whenever there is no checkpoint to show, also when it was canceled.
 func (a *sessionAgent) SummarizePreview(ctx context.Context, sessionID string, model Model, instructions string, opts fantasy.ProviderOptions, onAuthRefresh func(context.Context, *fantasy.ProviderError) error) (compaction.Preview, error) {
 	preview, err := a.summarizeManually(ctx, model, sessionID, instructions, opts, onAuthRefresh, false)
-	if err != nil {
-		return compaction.Preview{}, err
+	if preview.CheckpointID == "" {
+		if errors.Is(err, context.Canceled) {
+			err = ErrPreviewCanceled
+		}
+		return compaction.Preview{}, cmp.Or(err, ErrNothingToCompact)
 	}
 	// A turn queued meanwhile has run by now, and a new turn drops the preview.
 	if staged, _ := a.pendingPreviews.Get(sessionID); staged != preview.CheckpointID {
-		return compaction.Preview{}, errors.New("the preview was dropped because a queued prompt ran")
+		return compaction.Preview{}, ErrPreviewDropped
 	}
 	return preview, nil
 }
 
-// summarizeManually compacts an idle session. Canceling it is not an error.
+// summarizeManually compacts an idle session.
 func (a *sessionAgent) summarizeManually(ctx context.Context, model Model, sessionID, instructions string, opts fantasy.ProviderOptions, onAuthRefresh func(context.Context, *fantasy.ProviderError) error, commit bool) (preview compaction.Preview, err error) {
 	err = a.whileIdle(ctx, sessionID, func(ctx context.Context) error {
 		preview, err = a.runSummarize(ctx, model, sessionID, compactTriggerManual, instructions, opts, onAuthRefresh, commit)
 		return err
 	})
-	if errors.Is(err, context.Canceled) {
-		err = nil
-	}
 	return preview, err
 }
 

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/crush/internal/ui/common"
 	uv "github.com/charmbracelet/ultraviolet"
 )
 
@@ -262,7 +263,7 @@ func (f *frameRenderer) render(canvas uv.ScreenBuffer) string {
 		if same && linesEqual(line, f.last.Lines[y]) {
 			continue
 		}
-		f.lines[y] = strings.TrimRight(line.Render(), " ")
+		f.lines[y] = strings.TrimRight(common.BlankCodespanPadding(line.Render()), " ")
 		changed = true
 	}
 	f.spare, f.last = f.last, canvas

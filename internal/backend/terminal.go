@@ -156,6 +156,8 @@ func (ws *Workspace) terminalClient(sessionID, preferred string) (string, error)
 	if preferred == terminal.Here && ws.runsTerminalsOf(sessionID) {
 		return terminal.Here, nil
 	}
+	// Asked before locking: whether an editor is still there takes clientsMu.
+	inEditor := runsInEditor(sessionID)
 	ws.clientsMu.Lock()
 	defer ws.clientsMu.Unlock()
 	if cs, ok := ws.clients[preferred]; ok && runsTerminals(cs) {
@@ -170,14 +172,14 @@ func (ws *Workspace) terminalClient(sessionID, preferred string) (string, error)
 	if picked != "" {
 		return picked, nil
 	}
-	if ws.hasTerminalViewerLocked() && !runsInEditor(sessionID) {
+	if ws.hasTerminalViewerLocked() && !inEditor {
 		return terminal.Here, nil
 	}
 	return "", terminal.ErrUnavailable
 }
 
 // runsInEditor reports whether an editor runs the session's commands in its
-// own terminals.
+// own terminals. The caller must not hold clientsMu.
 func runsInEditor(sessionID string) bool {
 	host := tools.HostOf(sessionID)
 	return host != nil && host.Can(tools.HostRun)

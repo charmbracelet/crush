@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 
@@ -170,10 +171,18 @@ func isOAuthInitErr(err error) bool {
 // openSession connects to an MCP server. If the server rejects the saved OAuth
 // token, it is removed, and one another process saved since is tried once.
 func (mgr *Manager) openSession(ctx context.Context, name string, m config.MCPConfig) (*ClientSession, error) {
+	var store configTokenStore
+	m.OAuthToken, store = mgr.ownToken(name, m)
 	var err error
 	for range 2 {
 		var session *ClientSession
 		session, err = mgr.newSession(ctx, name, m, mgr.cfg.Resolver(), mgr.channelOptIn(name, m))
+		if err == nil && m.OAuthToken != nil && m.OAuthToken.ServerURL == "" {
+			// The server took a token saved before Crush kept addresses.
+			if err := mgr.cfg.SetMCPTokenAddress(name, store.address); err != nil {
+				slog.Warn("Failed to save the address of an MCP OAuth token", "name", name, "error", err)
+			}
+		}
 		if err == nil || !m.OAuth || m.OAuthToken == nil || !isOAuthInitErr(err) {
 			return session, err
 		}
@@ -184,7 +193,7 @@ func (mgr *Manager) openSession(ctx context.Context, name string, m config.MCPCo
 				rejected = &oauth.Token{AccessToken: tok.AccessToken, RefreshToken: tok.RefreshToken}
 			}
 		}
-		m.OAuthToken = configTokenStore{mgr.cfg, name}.Remove(rejected, err)
+		m.OAuthToken = store.Remove(rejected, err)
 		if !hasUsableToken(m.OAuthToken) {
 			break
 		}

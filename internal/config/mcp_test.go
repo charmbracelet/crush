@@ -50,7 +50,7 @@ func TestRemoveRejectedMCPToken(t *testing.T) {
 			store := NewTestStore(&Config{})
 			store.globalDataPath = path
 
-			saved, err := store.RemoveRejectedMCPToken("my.server", rejected)
+			saved, err := store.RemoveRejectedMCPToken("my.server", "https://mcp.example.com", rejected)
 			require.NoError(t, err)
 			if tt.newer == "" {
 				require.Nil(t, saved)
@@ -62,4 +62,56 @@ func TestRemoveRejectedMCPToken(t *testing.T) {
 			require.JSONEq(t, tt.want, string(data))
 		})
 	}
+}
+
+// TestMCPTokensOfTheSameName covers the tokens of servers that share a name.
+func TestMCPTokensOfTheSameName(t *testing.T) {
+	const (
+		name = "my.server"
+		a    = "https://a.example.com/mcp"
+		b    = "https://b.example.com/mcp"
+		c    = "https://c.example.com/mcp"
+	)
+	workDir, dataDir := isolateLoadEnv(t)
+	require.NoError(t, os.WriteFile(filepath.Join(workDir, "crush.json"), []byte(`{"options":{"disable_default_providers":true},"providers":{"p":{"type":"openai-compat","base_url":"http://localhost","api_key":"k","models":[{"id":"m"}]}},"mcp":{"my.server":{"type":"http"}}}`), 0o600))
+	store, err := Load(t.Context(), workDir, dataDir, false)
+	require.NoError(t, err)
+	save := func(token, address string) {
+		require.NoError(t, store.SaveMCPToken(name, &oauth.Token{AccessToken: token, ServerURL: address}))
+	}
+	requireTokens := func(want ...string) {
+		t.Helper()
+		var got []string
+		for _, address := range []string{a, b, c} {
+			token := ""
+			if tok := store.MCPToken(name, address); tok != nil {
+				token = tok.AccessToken
+			}
+			got = append(got, token)
+		}
+		require.Equal(t, want, got)
+	}
+
+	requireTokens("", "", "")
+	save("a1", a)
+	save("b1", b)
+	requireTokens("a1", "b1", "")
+	save("b2", b)
+	save("a2", a)
+	requireTokens("a2", "b2", "")
+
+	_, err = store.RemoveRejectedMCPToken(name, a, &oauth.Token{AccessToken: "a2"})
+	require.NoError(t, err)
+	requireTokens("", "b2", "")
+	save("b3", b)
+	save("a3", a)
+	requireTokens("a3", "b3", "")
+
+	// An older version of Crush renews the token it finds without an address.
+	require.NoError(t, store.SetConfigField(ScopeGlobal, MCPPath(name, "oauth_token"), oauth.Token{AccessToken: "a4"}))
+	requireTokens("a4", "b3", "a4")
+	require.NoError(t, store.SetMCPTokenAddress(name, a))
+	requireTokens("a4", "b3", "")
+	require.NoError(t, store.SetMCPTokenAddress(name, c))
+	requireTokens("a4", "b3", "")
 }

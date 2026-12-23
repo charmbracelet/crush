@@ -85,6 +85,10 @@ authorization-code flow instead of a static `Authorization` header. Set
 }
 ```
 
+Your login belongs to the address in `url`. If you change the address, sign in
+again. A server with the same name at another address, such as one in a project's
+config, has a login of its own.
+
 ##### Pre-registered clients
 
 Some servers (GitHub, Slack) don't support dynamic client registration.

@@ -9,6 +9,7 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -301,7 +302,8 @@ type MCPConfig struct {
 	// Crush picks the first free port from its default range.
 	OAuthCallbackPort int `json:"oauth_callback_port,omitempty" jsonschema:"description=Fixed localhost port for the OAuth callback, required by providers that enforce exact-match redirect URIs"`
 
-	// OAuthToken is the persisted OAuth token for this server. It is
+	// OAuthToken is the persisted OAuth token for this server, or for one of
+	// the same name at another address: use [ConfigStore.MCPToken]. It is
 	// managed internally and stored in the global data config.
 	OAuthToken *oauth.Token `json:"oauth_token,omitempty" jsonschema:"-"`
 
@@ -353,9 +355,10 @@ type MCPChannelReplyRoute struct {
 }
 
 // isOrphanedToken reports whether this entry is a leftover OAuth token
-// with no real server config.
+// with no real server config, or the empty entry one leaves when removed.
 func (m MCPConfig) isOrphanedToken() bool {
-	return m.Type == "" && m.Command == "" && m.URL == "" && m.OAuthToken != nil
+	return m.Type == "" && m.Command == "" && m.URL == "" &&
+		(m.OAuthToken != nil || reflect.ValueOf(m).IsZero())
 }
 
 // redacted returns a copy of m with its secrets replaced.

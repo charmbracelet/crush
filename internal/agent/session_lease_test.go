@@ -170,6 +170,46 @@ func TestRun_CancelDuringAutoCompactionEndsTurnCanceled(t *testing.T) {
 	}
 }
 
+// A turn whose reply fills the window compacts the session last. Canceling
+// that is no reason to call the reply canceled.
+func TestRun_CancelAutoCompactionKeepsTheReply(t *testing.T) {
+	t.Parallel()
+	entered := make(chan struct{}, 1)
+	model := &scriptedModel{summary: holdUntilCanceled(entered)}
+	model.turn = func(context.Context) (fantasy.StreamResponse, error) {
+		return func(yield func(fantasy.StreamPart) bool) {
+			_ = yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeTextStart, ID: "1"}) &&
+				yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeTextDelta, ID: "1", Delta: "the reply"}) &&
+				yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeTextEnd, ID: "1"}) &&
+				yield(fantasy.StreamPart{
+					Type:         fantasy.StreamPartTypeFinish,
+					FinishReason: fantasy.FinishReasonStop,
+					Usage:        fantasy.Usage{InputTokens: 190_000, OutputTokens: 1},
+				})
+		}, nil
+	}
+	sa, env, sid, completes := newLeaseTestAgent(t, model)
+	readHooks := recordingHooks(t, sa, turnEvents...)
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := sa.Run(t.Context(), SessionAgentCall{SessionID: sid, RunID: "run", Prompt: "go"})
+		done <- err
+	}()
+	receive(t, entered, "the compaction")
+	sa.Cancel(sid)
+	require.NoError(t, receive(t, done, "the run"))
+
+	require.Equal(t, []string{"TurnStart", "TurnEnd the reply"}, readHooks())
+	complete := receive(t, completes, "the turn's end").Payload
+	require.Equal(t, "the reply", complete.Text)
+	require.False(t, complete.Cancelled)
+	requireNoCheckpoint(t, env, sid)
+	msgs, err := env.messages.List(t.Context(), sid)
+	require.NoError(t, err)
+	require.Equal(t, message.FinishReasonEndTurn, msgs[len(msgs)-1].FinishReason())
+}
+
 func TestSummarize_CancelIsQuiet(t *testing.T) {
 	t.Parallel()
 	entered := make(chan struct{}, 1)

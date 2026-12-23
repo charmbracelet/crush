@@ -1,8 +1,8 @@
 ---
 title: Sending a prompt
 summary: Create sessions, submit runs, and answer interactive agent requests over HTTP.
-description: Send prompts with run IDs and attachments, follow asynchronous events, cancel work, inspect agent state, and resolve permission, question, GPG, and SSH prompts.
-tags: Sending a prompt, Waiting prompts, Answering prompts, Permissions, Questions, Passwords and passphrases
+description: Send prompts with run IDs and attachments, follow asynchronous events, cancel work, inspect agent state, and resolve permission, question, GPG, and SSH prompts, and show the agent's terminals.
+tags: Sending a prompt, Waiting prompts, Answering prompts, Permissions, Questions, Passwords and passphrases, Terminals, Showing the screen, Typing, When a terminal ends
 ---
 
 If you don't have a session to add to, create one:
@@ -219,3 +219,141 @@ with the prompt's `id` as its `request_id`. GPG doesn't say that it's waiting fo
 a touch, so Crush assumes it when a GPG command that has its passphrase or PIN
 takes longer than 0.8 seconds. Signing or decrypting a very large file can look
 the same.
+
+## Terminals
+
+Some commands need a real terminal, like a login that asks for a code or a
+program that fills the screen. The agent can open one, and either hands the user
+the keyboard or types itself while the user watches. Who runs the terminal
+depends on who's connected. The first of these that fits decides:
+
+1. The TUI that ran the session's last terminal, or else a TUI that's looking at
+   the session, runs it on its own machine.
+2. If an editor runs the session's commands in its own terminals, which it does
+   after sending `run` to `PUT {id}/sessions/{sid}/host`, there's no terminal.
+3. If a client that shows terminals but can't run them is connected, the server
+   runs it.
+4. Otherwise, there's no terminal.
+
+Without a terminal, the agent is told that none is attached, and falls back to
+running the command without one. A terminal never moves: one that the server
+runs stays there, even if a TUI opens the session later.
+
+The third case is for clients like a phone or a web page. To be one of them,
+open your event stream with `terminal_view=1`:
+
+```bash
+curl -N --unix-socket "$sock" \
+  "http://crush/v1/workspaces/$ws/events?client_id=$client_id&terminal_view=1"
+```
+
+If you can also answer [password prompts](#passwords-and-passphrases), add
+`terminal_host=1`. Don't send that one alone: it says that you run terminals
+yourself, as the TUI does.
+
+The agent can only open terminals once a client has set it up with
+`{"interactive": true}`, which is the body of
+`POST /v1/workspaces/{id}/agent/init`. The program gets the project's
+[`env` settings](/configuration/options#environment-variables), like the agent's
+other commands. The server runs one terminal at a time, for all its workspaces
+together, so give the user a way to [end one](#typing).
+
+You get a `terminal` event when the server opens a terminal (`created`), when
+the keyboard changes hands or the program ends (`updated`), and when the server
+forgets the terminal (`deleted`). Its payload looks like this:
+
+```json
+{
+  "id": "001",
+  "session_id": "bdc714a6-84b5-4c51-af63-4bf598e526ac",
+  "tool_call_id": "call_5d315f",
+  "command": "gh auth login",
+  "working_dir": "/home/me/src/app",
+  "description": "Log in to GitHub",
+  "user_controlled": true,
+  "exited": false,
+  "exit_code": 0
+}
+```
+
+`user_controlled` is `true` while the user holds the keyboard, and `false` while
+the agent does. There's also a `title` once the program has set one. The event
+goes to every client of the workspace, whatever session it's looking at. You
+only hear about changes, so call `GET /v1/workspaces/{id}/terminals` once when
+you connect to get the terminals that are already open.
+
+### Showing the screen
+
+The server keeps track of the screen for you, so you don't have to understand
+escape sequences. Ask for it with the terminal's `id` in `$tid`:
+
+```bash
+curl --unix-socket "$sock" \
+  "http://crush/v1/workspaces/$ws/terminals/$tid/screen"
+```
+
+```json
+{
+  "terminal": { "id": "001", "command": "gh auth login" },
+  "version": 1,
+  "cols": 80,
+  "rows": 24,
+  "cursor": { "x": 31, "y": 0 },
+  "lines": [
+    [{ "text": "?", "fg": "2", "bold": true }, { "text": " Where do you use GitHub?" }],
+    [{ "text": "> GitHub.com", "fg": "6" }],
+    [{ "text": "  Other" }]
+  ]
+}
+```
+
+This one is shortened: `terminal` is the whole object from the event, and
+`lines` has an entry for each row, even an empty one. A row is a list of pieces
+that each have one style: a color for the text in `fg` and behind it in `bg`,
+and `bold`, `faint`, `italic`, `underline`, `reverse`, or `strikethrough`. A
+color is `#rrggbb` or a number from `0` to `255`. Draw the first 16 with your
+theme's ANSI colors. The cursor's position counts from 0, and `hidden` is `true`
+when the program hides it.
+
+To follow the screen, send the `version` you have as `after`, and in `wait` how
+many seconds you're willing to wait, up to 30:
+
+```bash
+curl --unix-socket "$sock" \
+  "http://crush/v1/workspaces/$ws/terminals/$tid/screen?after=1&wait=25"
+```
+
+The server answers as soon as something changed after that version. If nothing
+did, you get the same version again when the time is up. A busy program changes
+its screen all the time, so take a short break between requests.
+
+### Typing
+
+While the user holds the keyboard, send what they type to
+`POST /v1/workspaces/{id}/terminals/{tid}/input`:
+
+```json
+{ "text": "123456", "keys": ["enter"] }
+```
+
+The `text` goes first, and with `"paste": true` it arrives as a paste. Then come
+the `keys`, by name: `enter`, `tab`, `esc`, `up`, `f5`, `ctrl+c`, and so on.
+Wait for the answer before you send more, so everything arrives in order. While
+the agent holds the keyboard, you get a `409`.
+
+To change who holds it, send an `action` to `terminals/{tid}/control`:
+
+- `user` takes the keyboard from the agent.
+- `agent` hands it back. An agent that handed the terminal to the user usually
+  waits for this, or for the program to end.
+- `kill` ends the program.
+
+`terminals/{tid}/resize` takes `cols`, from 20 to 500, and `rows`, from 5 to
+200. Every client sees the terminal at the same size.
+
+### When a terminal ends
+
+Once its program has ended, a terminal stays in the list for 5 minutes, so you
+can still show how it went. Deleting its session or closing its workspace ends
+the program too, and then the terminal is gone right away. After that, asking
+for it returns `404`.

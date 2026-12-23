@@ -51,6 +51,16 @@ func (c *controllerV1) endpoints() []apigen.Endpoint {
 			Fails(400).
 			Handle(c.handleDeleteClient),
 
+		apigen.Get("/v1/projects").
+			Summary("List projects").
+			Description("Returns the folders Crush was used in on the server's machine, the " +
+				"latest first, whether or not a workspace is open there. A folder may be gone " +
+				"by now. To open one, create a workspace with its path.").
+			Tags("project").
+			Responds([]proto.Project{}).
+			Fails(500).
+			Handle(c.handleGetProjects),
+
 		apigen.Get("/v1/workspaces").
 			Summary("List workspaces").
 			Tags("workspaces").
@@ -215,6 +225,7 @@ func (c *controllerV1) endpoints() []apigen.Endpoint {
 			RequiredQueryParam("client_id", "Client ID (UUID)").
 			QueryParam("session_id", "The session the client views, as if sent to POST current-session on connecting; empty for none").
 			QueryParam("terminal_host", "1 when the client runs a TUI that can open the agent's interactive terminals and answer its password prompts").
+			QueryParam("terminal_view", "1 when the client shows terminals but cannot run them: the server then runs the agent's terminals itself (see GET terminals)").
 			QueryParam("last_event_id", "Resume after this event id; an alternative to the Last-Event-ID header").
 			SSE().
 			Fails(400, 404, 500).
@@ -259,7 +270,8 @@ func (c *controllerV1) endpoints() []apigen.Endpoint {
 		apigen.Delete("/v1/workspaces/{id}/sessions/{sid}").
 			Summary("Delete session").
 			Description("Stops what the agent is doing in the session, its background subagents "+
-				"included, and then deletes it with its messages and subagent sessions.").
+				"included, ends the terminals the server runs for it (see GET terminals), and then "+
+				"deletes it with its messages and subagent sessions.").
 			Tags("sessions").
 			PathParam("id", "Workspace ID").
 			PathParam("sid", "Session ID").
@@ -451,6 +463,67 @@ func (c *controllerV1) endpoints() []apigen.Endpoint {
 			Fails(400, 404, 500).
 			Handle(c.handlePostWorkspaceSSHCancel),
 
+		apigen.Get("/v1/workspaces/{id}/terminals").
+			Summary("List hosted terminals").
+			Description("Lists the terminals the server runs for the agent on behalf of the clients "+
+				"that show terminals but cannot run them (terminal_view=1 on the event stream). "+
+				"The server runs a session's terminals when no TUI that views the session, or ran its last "+
+				"terminal, hosts them (terminal_host=1) and no client runs its commands (see PUT "+
+				"sessions/{sid}/host). It runs one at a time, for all its workspaces. "+
+				"Terminal events announce each one as it opens, changes hands or exits, and is forgotten: "+
+				"5 minutes after its program ended, or at once when its session is deleted.").
+			Tags("terminal").
+			PathParam("id", "Workspace ID").
+			Responds([]proto.Terminal{}).
+			Fails(404, 500).
+			Handle(c.handleGetWorkspaceTerminals),
+
+		apigen.Get("/v1/workspaces/{id}/terminals/{tid}/screen").
+			Summary("Get hosted terminal screen").
+			Description("Returns what a hosted terminal shows, as runs of styled text per row, emulated on the server. "+
+				"With after and wait, the request first waits up to wait seconds (at most 30) for a version after after, "+
+				"so a client can follow the screen with one request at a time.").
+			Tags("terminal").
+			PathParam("id", "Workspace ID").
+			PathParam("tid", "Terminal ID").
+			QueryParam("after", "Wait for a version after this one").
+			QueryParam("wait", "Seconds to wait for it, at most 30").
+			Responds(proto.TerminalScreen{}).
+			Fails(400, 404, 500).
+			Handle(c.handleGetWorkspaceTerminalScreen),
+
+		apigen.Post("/v1/workspaces/{id}/terminals/{tid}/input").
+			Summary("Type into hosted terminal").
+			Description("Sends text and named keys to a hosted terminal whose keyboard the user holds. "+
+				"A terminal the agent drives answers 409; take its keyboard first.").
+			Tags("terminal").
+			PathParam("id", "Workspace ID").
+			PathParam("tid", "Terminal ID").
+			Accepts(proto.TerminalInput{}).
+			Fails(400, 404, 409, 500).
+			Handle(c.handlePostWorkspaceTerminalInput),
+
+		apigen.Post("/v1/workspaces/{id}/terminals/{tid}/resize").
+			Summary("Resize hosted terminal").
+			Description("Sets the size every client sees a hosted terminal at, from 20 to 500 columns by 5 to 200 rows.").
+			Tags("terminal").
+			PathParam("id", "Workspace ID").
+			PathParam("tid", "Terminal ID").
+			Accepts(proto.TerminalResize{}).
+			Fails(400, 404, 500).
+			Handle(c.handlePostWorkspaceTerminalResize),
+
+		apigen.Post("/v1/workspaces/{id}/terminals/{tid}/control").
+			Summary("Control hosted terminal").
+			Description("Hands the keyboard back to the agent (agent), takes it from the agent (user), "+
+				"or ends the program (kill), as the TUI's terminal panel does.").
+			Tags("terminal").
+			PathParam("id", "Workspace ID").
+			PathParam("tid", "Terminal ID").
+			Accepts(proto.TerminalControl{}).
+			Fails(400, 404, 500).
+			Handle(c.handlePostWorkspaceTerminalControl),
+
 		apigen.Post("/v1/workspaces/{id}/terminal/result").
 			Summary("Answer terminal call").
 			Description("Resolves a terminal call the agent forwarded to the calling client.").
@@ -636,7 +709,9 @@ func (c *controllerV1) endpoints() []apigen.Endpoint {
 
 		apigen.Post("/v1/workspaces/{id}/agent/sessions/{sid}/shell").
 			Summary("Run shell command").
-			Description("Runs a shell command in the workspace on behalf of the session.").
+			Description("Runs a shell command in the workspace on behalf of the session, and answers "+
+				"once it is done. Until then, the session's viewers get its output so far in "+
+				"shell_progress events, which echo the request's run_id.").
 			Tags("agent").
 			PathParam("id", "Workspace ID").
 			PathParam("sid", "Session ID").
@@ -954,6 +1029,18 @@ func (c *controllerV1) endpoints() []apigen.Endpoint {
 			Responds(proto.MCPAuthResponse{}).
 			Fails(400, 404, 409, 500).
 			Handle(c.handlePostWorkspaceMCPAuth),
+
+		apigen.Post("/v1/workspaces/{id}/mcp/finish-auth").
+			Summary("Finish an MCP login from another machine").
+			Description("An MCP server's OAuth login ends by sending the browser to a "+
+				"localhost address, which only a browser on the server's own machine "+
+				"reaches. A client on another machine passes that address on here. The "+
+				"mcp/auth call that waits for the login then returns.").
+			Tags("mcp").
+			PathParam("id", "Workspace ID").
+			Accepts(proto.MCPFinishAuthRequest{}).
+			Fails(400, 404, 409, 500).
+			Handle(c.handlePostWorkspaceMCPFinishAuth),
 
 		apigen.Post("/v1/workspaces/{id}/mcp/refresh-prompts").
 			Summary("Refresh MCP prompts").

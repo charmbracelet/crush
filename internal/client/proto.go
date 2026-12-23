@@ -40,6 +40,25 @@ func (c *Client) ListWorkspaces(ctx context.Context) ([]proto.Workspace, error) 
 	return workspaces, nil
 }
 
+// ListProjects retrieves the projects Crush was used in on the server's
+// machine, the latest first. A server predating the route yields
+// [ErrUnsupported].
+func (c *Client) ListProjects(ctx context.Context) ([]proto.Project, error) {
+	rsp, err := c.get(ctx, "/projects", nil, nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list projects: %w", err)
+	}
+	defer rsp.Body.Close()
+	if err := checkRouteStatus(rsp); err != nil {
+		return nil, fmt.Errorf("failed to list projects: %w", err)
+	}
+	var projects []proto.Project
+	if err := json.NewDecoder(rsp.Body).Decode(&projects); err != nil {
+		return nil, fmt.Errorf("failed to decode projects: %w", err)
+	}
+	return projects, nil
+}
+
 // CreateWorkspace creates a new workspace on the server.
 func (c *Client) CreateWorkspace(ctx context.Context, ws proto.Workspace) (*proto.Workspace, error) {
 	ws.ClientID = c.clientID
@@ -265,6 +284,8 @@ func decodeEventPayload(p pubsub.Payload) (any, bool) {
 		return decodeAs[pubsub.Event[proto.LSPEvent]](p.Payload)
 	case pubsub.PayloadTypeToolProgress:
 		return decodeAs[pubsub.Event[proto.ToolProgress]](p.Payload)
+	case pubsub.PayloadTypeShellProgress:
+		return decodeAs[pubsub.Event[proto.ShellProgress]](p.Payload)
 	case pubsub.PayloadTypeMCPEvent:
 		return decodeAs[pubsub.Event[proto.MCPEvent]](p.Payload)
 	case pubsub.PayloadTypePermissionRequest:
@@ -287,6 +308,8 @@ func decodeEventPayload(p pubsub.Payload) (any, bool) {
 		return decodeAs[pubsub.Event[proto.HostCall]](p.Payload)
 	case pubsub.PayloadTypeTerminalCall:
 		return decodeAs[pubsub.Event[proto.TerminalCall]](p.Payload)
+	case pubsub.PayloadTypeTerminal:
+		return decodeAs[pubsub.Event[proto.Terminal]](p.Payload)
 	case pubsub.PayloadTypeMessage:
 		return decodeAs[pubsub.Event[proto.Message]](p.Payload)
 	case pubsub.PayloadTypeSession:
@@ -685,10 +708,12 @@ func decodeErrorMessage(body io.Reader) string {
 }
 
 // RunShellCommand runs a shell command in the workspace without triggering the agent.
-// isFirstMessage marks the command that started the session, so the
-// session is titled after it.
-func (c *Client) RunShellCommand(ctx context.Context, id, sessionID, command string, termWidth int, isFirstMessage bool) (proto.ShellCommandResponse, error) {
+// runID, when not empty, is echoed on the [proto.ShellProgress] events that
+// carry its output while it runs. isFirstMessage marks the command that started
+// the session, so the session is titled after it.
+func (c *Client) RunShellCommand(ctx context.Context, id, sessionID, runID, command string, termWidth int, isFirstMessage bool) (proto.ShellCommandResponse, error) {
 	rsp, err := c.post(ctx, fmt.Sprintf("/workspaces/%s/agent/sessions/%s/shell", id, sessionID), nil, jsonBody(proto.ShellCommandRequest{
+		RunID:          runID,
 		Command:        command,
 		TermWidth:      termWidth,
 		IsFirstMessage: isFirstMessage,

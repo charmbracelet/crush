@@ -1,6 +1,8 @@
 package shell
 
 import (
+	"bytes"
+	"fmt"
 	"runtime"
 	"strings"
 	"testing"
@@ -114,6 +116,92 @@ func TestInteractiveSessionResize(t *testing.T) {
 	require.Equal(t, 40, rows)
 
 	require.NoError(t, session.Kill())
+}
+
+// TestInteractiveSessionShrinkKeepsText guards what a program printed when the
+// terminal gets smaller, as with the window, or a phone's keyboard opening: the
+// newest lines stay in view, and nothing is lost of the others.
+func TestInteractiveSessionShrinkKeepsText(t *testing.T) {
+	t.Parallel()
+
+	needsPOSIXShell(t)
+
+	var lines []string
+	for i := range 20 {
+		lines = append(lines, fmt.Sprintf("line %d, %s end", i+1, strings.Repeat("long ", 10)))
+	}
+	all := strings.Join(lines, "\n")
+	session := newTestSession(t, "printf '"+strings.Join(lines, `\n`)+"'; read line")
+	require.Eventually(t, func() bool { return session.ScreenText() == all }, 15*time.Second, 20*time.Millisecond)
+
+	session.Resize(80, 8)
+	require.Equal(t, strings.Join(lines[12:], "\n"), session.ScreenText())
+	require.Equal(t, all, session.CaptureText())
+
+	session.Resize(40, 8)
+	require.Contains(t, session.ScreenText(), "line 20, ")
+	session.Resize(80, 24)
+	require.Equal(t, all, session.ScreenText())
+}
+
+// TestInteractiveSessionOffersNoImages guards programs that ask whether the
+// terminal can show images, which Crush does not draw, and otherwise draw them
+// with characters. Only the device attributes are answered, without sixel (4),
+// and an image that comes anyway leaves no gap.
+func TestInteractiveSessionOffersNoImages(t *testing.T) {
+	t.Parallel()
+
+	needsPOSIXShell(t)
+
+	const kitty, sixel = `\033_Gi=1,s=1,v=1,a=q,t=d,f=24;AAAA\033\\`, `\033[?1;1;0S\033Pq~-~-~-~-~\033\\`
+	session := newTestSession(t, "stty raw -echo; printf '"+kitty+sixel+`\033[c'; dd bs=1 count=14 2>/dev/null | cat -v`)
+	waitForExit(t, session)
+	require.Equal(t, "^[[?62;1;22;28c", session.CaptureText())
+}
+
+// TestInteractiveSessionShowsUnfinishedFrame covers a program that dies while
+// it draws a frame: what it printed last, often why it died, is not held back,
+// whether the session ends with it or goes on in a shell.
+func TestInteractiveSessionShowsUnfinishedFrame(t *testing.T) {
+	t.Parallel()
+
+	needsPOSIXShell(t)
+
+	const dies = `printf '\033[?2026hpanic: oh no'; `
+	ended := newTestSession(t, dies+"exit 1")
+	waitForExit(t, ended)
+	require.Equal(t, "panic: oh no", ended.CaptureText())
+
+	running := newTestSession(t, dies+"read line")
+	for running.ScreenText() != "panic: oh no" {
+		select {
+		case <-running.Dirty():
+		case <-time.After(5 * time.Second):
+			t.Fatal("nothing says that the screen changed")
+		}
+	}
+}
+
+// TestInteractiveSessionEndsWithUnreadAnswers covers a program that ends
+// before it read what the terminal answered, which holds up the emulator: the
+// session ends with it.
+func TestInteractiveSessionEndsWithUnreadAnswers(t *testing.T) {
+	t.Parallel()
+
+	needsPOSIXShell(t)
+
+	session := newTestSession(t, "stty raw -echo; echo ready; sleep 60")
+	waitForScreen(t, session, "ready")
+	go func() {
+		// As readLoop does with what a program asks. The program itself prints
+		// nothing more, because macOS lets it end only once that is read.
+		session.emuMu.Lock()
+		defer session.emuMu.Unlock()
+		_, _ = session.emu.Write(bytes.Repeat([]byte("\x1b[c"), 10_000))
+	}()
+	time.Sleep(200 * time.Millisecond)
+	require.NoError(t, session.Kill())
+	waitForExit(t, session)
 }
 
 func TestInteractiveSessionMinimumSize(t *testing.T) {

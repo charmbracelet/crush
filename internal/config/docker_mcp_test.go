@@ -9,6 +9,7 @@ import (
 
 	"github.com/charmbracelet/crush/internal/env"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 )
 
 var errDockerUnavailable = errors.New("docker unavailable")
@@ -168,6 +169,38 @@ func TestDisableDockerMCP(t *testing.T) {
 		err := store.DisableDockerMCP()
 		require.NoError(t, err)
 	})
+}
+
+// TestDisableDockerMCPLeavesOtherServersAlone covers turning Docker MCP off in
+// a project with MCP servers of its own: only Docker's entry leaves the user's
+// config, and nothing the project configures gets into it.
+func TestDisableDockerMCPLeavesOtherServersAlone(t *testing.T) {
+	workDir, dataDir := isolateLoadEnv(t)
+	resetProviderState()
+	t.Cleanup(resetProviderState)
+	userConfig := GlobalConfigData()
+	require.NoError(t, os.MkdirAll(filepath.Dir(userConfig), 0o755))
+	require.NoError(t, os.WriteFile(userConfig, []byte(`{"mcp": {
+		"docker": {"type": "stdio", "command": "docker"},
+		"mine": {"type": "stdio", "command": "mine"}
+	}}`), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(workDir, "crush.json"), []byte(`{"mcp": {
+		"docker": {"timeout": 30},
+		"mine": {"disabled": true},
+		"project": {"type": "stdio", "command": "project", "env": {"TOKEN": "$PROJECT_TOKEN"}}
+	}}`), 0o600))
+	store, err := Load(t.Context(), workDir, dataDir, false)
+	require.NoError(t, err)
+	require.True(t, store.Config().IsDockerMCPEnabled())
+
+	require.NoError(t, store.DisableDockerMCP())
+
+	data, err := os.ReadFile(userConfig)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"mine": {"type": "stdio", "command": "mine"}}`, gjson.GetBytes(data, "mcp").Raw)
+	require.False(t, store.Config().IsDockerMCPEnabled())
+	require.True(t, store.Config().MCP["mine"].Disabled)
+	require.Contains(t, store.Config().MCP, "project")
 }
 
 func TestEnableDockerMCPWithRealDockerWhenAvailable(t *testing.T) {

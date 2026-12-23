@@ -236,6 +236,8 @@ func wrapEvent(ev any) *pubsub.Payload {
 		return envelope(pubsub.PayloadTypeHostTheme, e)
 	case pubsub.Event[proto.ClientSession]:
 		return envelope(pubsub.PayloadTypeClientSession, e)
+	case pubsub.Event[proto.Terminal]:
+		return envelope(pubsub.PayloadTypeTerminal, e)
 	case app.UpdateAvailableMsg:
 		return envelope(pubsub.PayloadTypeUpdateAvailable, pubsub.Event[proto.UpdateAvailable]{
 			Type: pubsub.UpdatedEvent,
@@ -264,6 +266,8 @@ func wrapEvent(ev any) *pubsub.Payload {
 			Type:    e.Type,
 			Payload: proto.ToolProgress(e.Payload),
 		})
+	case pubsub.Event[proto.ShellProgress]:
+		return envelope(pubsub.PayloadTypeShellProgress, e)
 	case pubsub.Event[notify.QueueChanged]:
 		return envelope(pubsub.PayloadTypePromptQueueChanged, pubsub.Event[proto.PromptQueue]{
 			Type:    e.Type,
@@ -276,7 +280,7 @@ func wrapEvent(ev any) *pubsub.Payload {
 }
 
 // sessionScopedEventID extracts the session ID from events that belong to a
-// single session (interactive prompts, live tool progress, and the prompt
+// single session (interactive prompts, live command output, and the prompt
 // queue). The second return value reports whether the event is session-scoped
 // at all. An event whose session ID is empty is treated as unscoped: it cannot
 // match any client's current session, so scoping it would drop it for everyone.
@@ -292,6 +296,8 @@ func sessionScopedEventID(ev any) (string, bool) {
 	case pubsub.Event[question.Notification]:
 		id = e.Payload.SessionID
 	case pubsub.Event[tools.ToolProgress]:
+		id = e.Payload.SessionID
+	case pubsub.Event[proto.ShellProgress]:
 		id = e.Payload.SessionID
 	case pubsub.Event[notify.QueueChanged]:
 		id = e.Payload.SessionID

@@ -49,9 +49,11 @@ type session struct {
 	texts    map[string]int // bytes of each message's text sent
 	thoughts map[string]int // bytes of each message's reasoning sent
 	calls    map[string]*toolCall
-	title    string
-	plan     []sess.Todo
-	mode     proto.WorkspacePermissionMode
+	// terminals holds the client terminals of calls not in calls yet.
+	terminals map[string]string
+	title     string
+	plan      []sess.Todo
+	mode      proto.WorkspacePermissionMode
 	// denied holds the requests the user rejected for the whole session.
 	denied map[string]bool
 	// mcp holds the MCP servers the client added for the session.
@@ -141,6 +143,7 @@ func (s *session) reset(cs sess.Session, mode proto.WorkspacePermissionMode, kno
 	s.texts = make(map[string]int)
 	s.thoughts = make(map[string]int)
 	s.calls = make(map[string]*toolCall)
+	s.terminals = make(map[string]string)
 	s.compactions = make(map[string]int)
 	s.subagent = make(map[string]bool)
 	s.commands = nil
@@ -833,7 +836,7 @@ func mcpConfig(srv acp.McpServer) (string, config.MCPConfig, bool) {
 // custom commands, user-invocable skills, then MCP prompts. A name an
 // earlier command took hides the later ones.
 func (a *agent) commandList(s *session) []command {
-	custom, err := commands.LoadCustomCommands(s.w.p.Config())
+	custom, err := s.w.p.CustomCommands(a.ctx)
 	if err != nil {
 		slog.Warn("Failed to load custom commands", "error", err)
 	}

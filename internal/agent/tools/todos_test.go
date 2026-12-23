@@ -52,6 +52,14 @@ func (m *mockSessionService) Save(ctx context.Context, s session.Session) (sessi
 	return s, nil
 }
 
+func (m *mockSessionService) SaveCheckpoint(_ context.Context, s session.Session) (session.Session, error) {
+	return s, nil
+}
+
+func (m *mockSessionService) AddCost(context.Context, string, float64) (session.Session, error) {
+	return session.Session{}, nil
+}
+
 func (m *mockSessionService) SetChannel(ctx context.Context, sessionID, channel string) (session.Session, error) {
 	return session.Session{}, nil
 }

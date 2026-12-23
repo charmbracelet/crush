@@ -215,20 +215,20 @@ func TestRunSubAgent(t *testing.T) {
 			{fantasy.FinishReasonContentFilter, subAgentRefused},
 			{fantasy.FinishReasonLength, subAgentTruncated},
 		} {
-			resp := subAgentResponse(&fantasy.AgentResult{
+			resp := subAgentResponse(subAgentTurn{result: &fantasy.AgentResult{
 				Steps: []fantasy.StepResult{
 					{Response: fantasy.Response{Content: narration, FinishReason: fantasy.FinishReasonToolCalls}},
 					{Response: fantasy.Response{FinishReason: tc.reason}},
 				},
 				Response: fantasy.Response{Content: narration},
-			})
+			}})
 			assert.True(t, resp.IsError, tc.reason)
 			assert.Equal(t, tc.want, resp.Content, "earlier narration must not pass for a report")
 		}
 
-		resp := subAgentResponse(&fantasy.AgentResult{
+		resp := subAgentResponse(subAgentTurn{result: &fantasy.AgentResult{
 			Steps: []fantasy.StepResult{{Response: fantasy.Response{Content: narration, FinishReason: fantasy.FinishReasonContentFilter}}},
-		})
+		}})
 		assert.Equal(t, subAgentRefused+"\n\nIts last output before stopping:\n\n"+narration.Text(), resp.Content)
 	})
 
@@ -245,17 +245,39 @@ func TestRunSubAgent(t *testing.T) {
 			}}
 		}
 		for _, tc := range []struct {
-			name     string
-			stopTurn bool
-			want     string
+			name        string
+			stopTurn    bool
+			stepLimited bool
+			want        string
 		}{
-			{"step limit or loop", false, subAgentUnfinished},
-			{"denied or halted", true, subAgentHalted},
+			{"step limit the run reported", false, true, subAgentStepLimit},
+			{"cut short without a step limit", false, false, subAgentStoppedMessage(subAgentStopCutShort, "")},
+			{"denied or halted", true, false, subAgentHalted},
 		} {
-			resp := subAgentResponse(&fantasy.AgentResult{Steps: []fantasy.StepResult{toolStep(tc.stopTurn)}})
+			resp := subAgentResponse(subAgentTurn{
+				result:      &fantasy.AgentResult{Steps: []fantasy.StepResult{toolStep(tc.stopTurn)}},
+				stepLimited: tc.stepLimited,
+			})
 			assert.True(t, resp.IsError, tc.name)
 			assert.Equal(t, tc.want, resp.Content, tc.name)
 		}
+
+		loopStep := func() fantasy.StepResult {
+			return fantasy.StepResult{Response: fantasy.Response{
+				FinishReason: fantasy.FinishReasonToolCalls,
+				Content: fantasy.ResponseContent{
+					fantasy.ToolCallContent{ToolCallID: "call-1", ToolName: "bash", Input: `{"command":"ls"}`},
+					fantasy.ToolResultContent{ToolCallID: "call-1", ToolName: "bash", Result: fantasy.ToolResultOutputContentText{Text: "same"}},
+				},
+			}}
+		}
+		steps := make([]fantasy.StepResult, loopDetectionWindowSize)
+		for i := range steps {
+			steps[i] = loopStep()
+		}
+		resp := subAgentResponse(subAgentTurn{result: &fantasy.AgentResult{Steps: steps}, stepLimited: true})
+		assert.True(t, resp.IsError)
+		assert.Equal(t, subAgentStoppedMessage(subAgentStopLoop, ""), resp.Content, "a loop is a loop even on the last step")
 	})
 
 	t.Run("empty result returns error response", func(t *testing.T) {
@@ -509,7 +531,7 @@ func TestUpdateParentSessionCost(t *testing.T) {
 
 		err = coord.updateParentSessionCost(t.Context(), child.ID, "non-existent")
 		require.Error(t, err)
-		assert.Contains(t, err.Error(), "get parent session")
+		assert.Contains(t, err.Error(), "add cost to parent session")
 	})
 
 	t.Run("zero cost handled correctly", func(t *testing.T) {
@@ -860,6 +882,6 @@ func TestCoordinatorSetMainAgent(t *testing.T) {
 
 		err := coord.SetMainAgent("unknown")
 		require.Error(t, err)
-		assert.ErrorIs(t, err, errMainAgentNotFound)
+		assert.ErrorIs(t, err, ErrMainAgentNotFound)
 	})
 }

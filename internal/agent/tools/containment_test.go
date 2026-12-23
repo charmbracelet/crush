@@ -181,7 +181,8 @@ func TestWriteThroughSymlinkOutsideWorkingDir(t *testing.T) {
 			// The grant is keyed to the physical target outside the
 			// working directory, not to the working directory itself.
 			require.NotEqual(t, workingDir, reqs[0].Path)
-			require.Equal(t, target, reqs[0].Path)
+			require.Equal(t, outside, reqs[0].Path)
+			require.Equal(t, target, reqs[0].GrantKey)
 			// The dialog shows where the write lands, not the link.
 			require.Equal(t, target, reqs[0].Params.(WritePermissionsParams).FilePath)
 			require.Contains(t, reqs[0].Description, target)
@@ -663,10 +664,12 @@ func TestEditAndMultiEditCreateThroughDanglingSymlinkOutsideWorkingDir(t *testin
 
 	reqs := perms.Requests()
 	require.Len(t, reqs, 2)
-	require.Equal(t, target, reqs[0].Path)
+	require.Equal(t, outside, reqs[0].Path)
+	require.Equal(t, target, reqs[0].GrantKey)
 	require.Equal(t, target, reqs[0].Params.(EditPermissionsParams).FilePath)
 	require.Equal(t, "Create file "+target, reqs[0].Description)
-	require.Equal(t, target, reqs[1].Path)
+	require.Equal(t, outside, reqs[1].Path)
+	require.Equal(t, target, reqs[1].GrantKey)
 	require.Equal(t, target, reqs[1].Params.(EditPermissionsParams).FilePath)
 	require.Contains(t, reqs[1].Description, target)
 	_, err = os.Stat(target)
@@ -715,7 +718,7 @@ func TestGrepRegexFallbackSkipsSymlinks(t *testing.T) {
 	require.NoError(t, os.WriteFile(secret, []byte("PRIVATE KEY\n"), 0o644))
 	require.NoError(t, os.Symlink(secret, filepath.Join(workingDir, "leak.txt")))
 
-	matches, err := searchFilesWithRegex("PRIVATE KEY", workingDir, "")
+	matches, err := searchFilesWithRegex(t.Context(), "PRIVATE KEY", workingDir, "")
 	require.NoError(t, err)
 	require.Empty(t, matches)
 }
@@ -772,4 +775,22 @@ func TestGrepAndGlobSearchApprovedSymlinkedRoot(t *testing.T) {
 	glob := NewGlobTool(testutil.NewRecordingPermissionService(true), workingDir, config.ToolGlob{})
 	resp = runToolForTest(t, glob, GlobToolName, GlobParams{Pattern: "link/*.txt"})
 	require.Equal(t, shown, resp.Content)
+}
+
+func TestFetchSessionGrantCoversOnlyTheApprovedHost(t *testing.T) {
+	t.Parallel()
+
+	workingDir, _ := containmentDirs(t)
+	approved, other := downloadServer(t, "AAA"), downloadServer(t, "BBB")
+	svc := permission.NewPermissionService(workingDir, nil, nil)
+	tool := NewFetchTool(svc, workingDir, approved.Client())
+
+	prompted, resp := runWithPrompt(t, svc, tool, FetchToolName, FetchParams{URL: approved.URL}, true)
+	require.True(t, prompted)
+	require.Contains(t, resp.Content, "AAA")
+	prompted, _ = runWithPrompt(t, svc, tool, FetchToolName, FetchParams{URL: approved.URL + "/page"}, false)
+	require.False(t, prompted, "approved host prompted again")
+	prompted, resp = runWithPrompt(t, svc, tool, FetchToolName, FetchParams{URL: other.URL}, false)
+	require.True(t, prompted, "grant covered another host")
+	require.NotContains(t, resp.Content, "BBB")
 }

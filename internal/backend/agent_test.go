@@ -81,6 +81,10 @@ func (c *blockingCoordinator) SetSessionModel(context.Context, string, config.Se
 	return nil
 }
 
+func (c *blockingCoordinator) SetSessionSmallModel(context.Context, string, config.SelectedModel) error {
+	return nil
+}
+
 func (c *blockingCoordinator) SummarizePreview(context.Context, string, string) (compaction.Preview, error) {
 	return compaction.Preview{}, nil
 }
@@ -258,6 +262,10 @@ func TestSetMainAgent_PropagatesCoordinatorError(t *testing.T) {
 	require.ErrorIs(t, err, wantErr)
 }
 
+func (*blockingCoordinator) SetInteractive() {}
+
 func (*blockingCoordinator) ListSettledMessages(context.Context, string) ([]message.Message, error) {
 	return nil, nil
 }
+
+func (*blockingCoordinator) StopSession(context.Context, string) error { return nil }

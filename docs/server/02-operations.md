@@ -107,3 +107,29 @@ workspace there closes only when the last client holding it releases it with
 `DELETE /v1/workspaces/{id}` (see [Leaving](/server/api/workspaces#leaving)), or
 when the server stops.
 
+### Dialing out to a bridge
+
+In a sandbox that accepts no incoming connections, the server can connect out
+instead. It dials a bridge, a program you run elsewhere that passes API requests
+back to it over websockets:
+
+```bash
+export CRUSH_SERVER_DIAL_TOKEN=<your token>
+crush server --dial wss://bridge.example.com/tunnel/team/key
+```
+
+The bridge gets the token as a bearer token. Crush doesn't check who sends
+requests through the tunnel, and whoever does can run commands as you, so the
+bridge has to do that.
+
+Crush only dials `ws://` addresses on your own machine, because nothing sent
+over `ws://` is encrypted, not even the token. Use `wss://` for any other
+machine. `--allow-remote` turns this check off.
+
+If the connection drops, or the bridge doesn't answer a ping within 20 seconds,
+Crush dials again, waiting up to 30 seconds between tries. The bridge has to
+keep reading the control socket to answer those pings, which most websocket
+libraries do by themselves. The server exits when the bridge tells it to, or
+when another Crush takes over the tunnel.
+
+You can't combine `--dial` with `--host`.

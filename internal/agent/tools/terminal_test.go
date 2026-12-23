@@ -98,7 +98,7 @@ func newTerminalToolForTest(t *testing.T) (fantasy.AgentTool, *fakeTerminalServi
 	permissions := &mockBashPermissionService{Broker: pubsub.NewBroker[permission.PermissionRequest]()}
 	terminals := newFakeTerminalService()
 
-	return NewTerminalTool(permissions, terminals, workingDir, workingDir, nil), terminals
+	return NewTerminalTool(permissions, terminals, workingDir, workingDir, nil, nil), terminals
 }
 
 // agentDriven marks a start the agent intends to drive itself, which must
@@ -106,6 +106,16 @@ func newTerminalToolForTest(t *testing.T) (fantasy.AgentTool, *fakeTerminalServi
 func agentDriven() *bool {
 	noWait := false
 	return &noWait
+}
+
+// awaitScreen reads the terminal until want is on its screen, whatever space
+// stands between the words.
+func awaitScreen(t *testing.T, tool fantasy.AgentTool, sessionID, want string) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		read := runTerminalTool(t, tool, TerminalParams{Action: "read", SessionID: sessionID})
+		return strings.Contains(strings.Join(strings.Fields(read.Content), " "), want)
+	}, 15*time.Second, 50*time.Millisecond, "%q is not on the screen", want)
 }
 
 func TestTerminalToolStart(t *testing.T) {
@@ -360,10 +370,7 @@ func TestTerminalPasteUsesBracketedPaste(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(resp.Metadata), &meta))
 
 	// Paste only once the mode is on; the ready marker proves it.
-	require.Eventually(t, func() bool {
-		read := runTerminalTool(t, tool, TerminalParams{Action: "read", SessionID: meta.SessionID})
-		return strings.Contains(read.Content, "ready")
-	}, 15*time.Second, 50*time.Millisecond)
+	awaitScreen(t, tool, meta.SessionID, "ready")
 
 	paste := runTerminalTool(t, tool, TerminalParams{
 		Action:    "paste",
@@ -376,11 +383,9 @@ func TestTerminalPasteUsesBracketedPaste(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(paste.Metadata), &pasteMeta))
 	require.Equal(t, "paste", pasteMeta.Action)
 
-	require.Eventually(t, func() bool {
-		read := runTerminalTool(t, tool, TerminalParams{Action: "read", SessionID: meta.SessionID})
-		screen := strings.Join(strings.Fields(read.Content), " ")
-		return strings.Contains(screen, "1b 5b 32 30 30 7e") && strings.Contains(screen, "1b 5b 32 30 31 7e")
-	}, 15*time.Second, 50*time.Millisecond, "the pasted bytes carry the bracketed paste markers")
+	// The pasted bytes carry the bracketed paste markers.
+	awaitScreen(t, tool, meta.SessionID, "1b 5b 32 30 30 7e")
+	awaitScreen(t, tool, meta.SessionID, "1b 5b 32 30 31 7e")
 }
 
 func TestTerminalPasteNeedsText(t *testing.T) {
@@ -619,7 +624,7 @@ func TestTerminalWriteKeysNavigateTUIs(t *testing.T) {
 	// semantic key is encoded for the mode the child asked for.
 	resp := runTerminalTool(t, tool, TerminalParams{
 		Action:  "start",
-		Command: "sh -c 'stty raw -echo; printf \"\\033[?1h\"; dd bs=1 count=3 2>/dev/null | od -An -tx1; printf \"\\033[?1l\"; stty sane'",
+		Command: "sh -c 'stty raw -echo; printf \"\\033[?1hready\"; dd bs=1 count=3 2>/dev/null | od -An -tx1; printf \"\\033[?1l\"; stty sane'",
 		Wait:    agentDriven(),
 	})
 	require.False(t, resp.IsError)
@@ -627,16 +632,14 @@ func TestTerminalWriteKeysNavigateTUIs(t *testing.T) {
 	var meta TerminalResponseMetadata
 	require.NoError(t, json.Unmarshal([]byte(resp.Metadata), &meta))
 
-	// The child must have reported its mode to the emulator before the
-	// key is sent; give it a moment to write the sequence.
-	time.Sleep(300 * time.Millisecond)
+	// Send the key only once the mode is on; the ready marker proves it.
+	awaitScreen(t, tool, meta.SessionID, "ready")
 
 	write := runTerminalTool(t, tool, TerminalParams{Action: "write", SessionID: meta.SessionID, Keys: []string{"up"}})
 	require.False(t, write.IsError)
 
-	// od pads with extra spaces; normalize before matching.
-	normalized := strings.Join(strings.Fields(write.Content), " ")
-	require.Contains(t, normalized, "1b 4f 41", "application cursor keys encoding: %s", write.Content)
+	// Application cursor keys encoding.
+	awaitScreen(t, tool, meta.SessionID, "1b 4f 41")
 }
 
 func TestTerminalWriteCtrlCInterrupts(t *testing.T) {
@@ -704,7 +707,7 @@ func TestTerminalWriteMouseReachesTUIs(t *testing.T) {
 	// The child enables SGR mouse tracking and reads a click sequence.
 	resp := runTerminalTool(t, tool, TerminalParams{
 		Action:  "start",
-		Command: "sh -c 'stty raw -echo; printf \"\\033[?1000h\\033[?1006h\"; dd bs=1 count=9 2>/dev/null | od -An -tx1; stty sane'",
+		Command: "sh -c 'stty raw -echo; printf \"\\033[?1000h\\033[?1006hready\"; dd bs=1 count=9 2>/dev/null | od -An -tx1; stty sane'",
 		Wait:    agentDriven(),
 	})
 	require.False(t, resp.IsError)
@@ -712,7 +715,7 @@ func TestTerminalWriteMouseReachesTUIs(t *testing.T) {
 	var meta TerminalResponseMetadata
 	require.NoError(t, json.Unmarshal([]byte(resp.Metadata), &meta))
 
-	time.Sleep(300 * time.Millisecond)
+	awaitScreen(t, tool, meta.SessionID, "ready")
 
 	write := runTerminalTool(t, tool, TerminalParams{
 		Action:    "write",
@@ -722,8 +725,7 @@ func TestTerminalWriteMouseReachesTUIs(t *testing.T) {
 	require.False(t, write.IsError)
 
 	// SGR left click at 1,1: ESC [ < 0 ; 1 ; 1 M
-	normalized := strings.Join(strings.Fields(write.Content), " ")
-	require.Contains(t, normalized, "1b 5b 3c 30 3b 31 3b 31 4d", "mouse click encoding: %s", write.Content)
+	awaitScreen(t, tool, meta.SessionID, "1b 5b 3c 30 3b 31 3b 31 4d")
 }
 
 func TestTerminalMouseValidation(t *testing.T) {
@@ -789,7 +791,7 @@ func TestTerminalWriteAsksPermission(t *testing.T) {
 	require.NoError(t, err)
 
 	permissions := &denyingPermissionService{}
-	tool := NewTerminalTool(permissions, newFakeTerminalService(), workingDir, workingDir, nil)
+	tool := NewTerminalTool(permissions, newFakeTerminalService(), workingDir, workingDir, nil, nil)
 
 	for _, action := range []string{"write", "paste"} {
 		resp := runTerminalTool(t, tool, TerminalParams{Action: action, SessionID: session.ID(), Text: "rm -rf ~\r"})
@@ -807,7 +809,7 @@ func TestTerminalStartGrantCoversOnlyThatCommand(t *testing.T) {
 	workingDir := t.TempDir()
 
 	permissions := &denyingPermissionService{}
-	tool := NewTerminalTool(permissions, newFakeTerminalService(), workingDir, workingDir, nil)
+	tool := NewTerminalTool(permissions, newFakeTerminalService(), workingDir, workingDir, nil, nil)
 
 	resp := runTerminalTool(t, tool, TerminalParams{Action: "start", Command: "git commit"})
 	require.True(t, resp.IsError)
@@ -841,7 +843,7 @@ func TestTerminalNavigationAsksOnce(t *testing.T) {
 	require.NoError(t, err)
 
 	permissions := &grantingPermissionService{}
-	tool := NewTerminalTool(permissions, newFakeTerminalService(), workingDir, workingDir, nil)
+	tool := NewTerminalTool(permissions, newFakeTerminalService(), workingDir, workingDir, nil, nil)
 	write := func(params TerminalParams) {
 		t.Helper()
 		params.Action, params.SessionID, params.SettleMs = "write", session.ID(), 1
@@ -876,7 +878,7 @@ func TestTerminalInputChecksBlockedCommands(t *testing.T) {
 	require.NoError(t, err)
 
 	permissions := &denyingPermissionService{}
-	tool := NewTerminalTool(permissions, newFakeTerminalService(), workingDir, workingDir, nil)
+	tool := NewTerminalTool(permissions, newFakeTerminalService(), workingDir, workingDir, nil, nil)
 
 	for _, action := range []string{"write", "paste"} {
 		resp := runTerminalTool(t, tool, TerminalParams{Action: action, SessionID: session.ID(), Text: "ls\rsudo shutdown now\r"})
@@ -914,7 +916,7 @@ func TestTerminalSysadminSkipsBlockList(t *testing.T) {
 	require.NoError(t, err)
 
 	permissions := &sysadminPermissionService{}
-	tool := NewTerminalTool(permissions, newFakeTerminalService(), workingDir, workingDir, nil)
+	tool := NewTerminalTool(permissions, newFakeTerminalService(), workingDir, workingDir, nil, nil)
 
 	for _, params := range []TerminalParams{
 		{Action: "start", Command: "sudo mount /dev/sda1 /mnt"},
@@ -988,7 +990,7 @@ func TestTerminalToolRunsOnRemoteClient(t *testing.T) {
 				continue
 			}
 			go func() {
-				result, err := ExecTerminal(t.Context(), client, workingDir, call)
+				result, err := ExecTerminal(t.Context(), client, workingDir, nil, call)
 				if err != nil {
 					result = terminal.Result{Content: err.Error(), IsError: true}
 				}
@@ -998,7 +1000,7 @@ func TestTerminalToolRunsOnRemoteClient(t *testing.T) {
 	}()
 
 	permissions := &mockBashPermissionService{Broker: pubsub.NewBroker[permission.PermissionRequest]()}
-	tool := NewTerminalTool(permissions, server, workingDir, workingDir, nil)
+	tool := NewTerminalTool(permissions, server, workingDir, workingDir, nil, nil)
 
 	start := runTerminalTool(t, tool, TerminalParams{Action: "start", Command: "cat", Wait: agentDriven()})
 	require.False(t, start.IsError, start.Content)
@@ -1016,13 +1018,38 @@ func TestTerminalToolRunsOnRemoteClient(t *testing.T) {
 	require.Contains(t, kill.Content, "Session terminated")
 }
 
+func TestTerminalToolRunsHereForViewers(t *testing.T) {
+	resetTerminalManager(t)
+
+	// A server whose only client shows terminals but cannot run them runs
+	// them itself.
+	server := terminal.NewService()
+	server.SetAvailable(true)
+	server.SetRouter(func(string, string) (string, error) { return terminal.Here, nil })
+	shown := server.Subscribe(t.Context())
+	permissions := &mockBashPermissionService{Broker: pubsub.NewBroker[permission.PermissionRequest]()}
+	tool := NewTerminalTool(permissions, server, t.TempDir(), t.TempDir(), nil, nil)
+
+	session := startAgentDriven(t, tool, "printf here; sleep 30")
+	select {
+	case ev := <-shown:
+		require.Equal(t, session, ev.Payload.Session, "the session opened in this process is shown")
+	case <-time.After(5 * time.Second):
+		t.Fatal("the session was not shown")
+	}
+
+	read := runTerminalTool(t, tool, TerminalParams{Action: "read", SessionID: session.ID(), WaitFor: "here", WaitSeconds: 5})
+	require.False(t, read.IsError, read.Content)
+	require.Contains(t, read.Content, "here")
+}
+
 func TestTerminalToolRemoteWithoutClient(t *testing.T) {
 	resetTerminalManager(t)
 
 	server := terminal.NewService()
 	server.SetRouter(func(string, string) (string, error) { return "", terminal.ErrUnavailable })
 	permissions := &mockBashPermissionService{Broker: pubsub.NewBroker[permission.PermissionRequest]()}
-	tool := NewTerminalTool(permissions, server, t.TempDir(), t.TempDir(), nil)
+	tool := NewTerminalTool(permissions, server, t.TempDir(), t.TempDir(), nil, nil)
 
 	resp := runTerminalTool(t, tool, TerminalParams{Action: "start", Command: "printf hi"})
 	require.True(t, resp.IsError)
@@ -1146,7 +1173,7 @@ func TestTerminalTakeAsksTheUser(t *testing.T) {
 	require.NoError(t, shell.GetInteractiveSessionManager().Register(user))
 
 	denying := &denyingPermissionService{}
-	resp := runTerminalTool(t, NewTerminalTool(denying, newFakeTerminalService(), workingDir, workingDir, nil),
+	resp := runTerminalTool(t, NewTerminalTool(denying, newFakeTerminalService(), workingDir, workingDir, nil, nil),
 		TerminalParams{Action: "take", SessionID: user.ID()})
 	require.True(t, resp.IsError)
 	require.Len(t, denying.requests, 1)
@@ -1156,7 +1183,7 @@ func TestTerminalTakeAsksTheUser(t *testing.T) {
 
 	terminals := newFakeTerminalService()
 	permissions := &mockBashPermissionService{Broker: pubsub.NewBroker[permission.PermissionRequest]()}
-	tool := NewTerminalTool(permissions, terminals, workingDir, workingDir, nil)
+	tool := NewTerminalTool(permissions, terminals, workingDir, workingDir, nil, nil)
 	resp = runTerminalTool(t, tool, TerminalParams{Action: "take", SessionID: user.ID()})
 	require.False(t, resp.IsError, resp.Content)
 	require.Equal(t, "test-session", user.Owner())
@@ -1185,7 +1212,7 @@ func TestTerminalToolGivesUpOnALostCall(t *testing.T) {
 	server.SetRouter(func(string, string) (string, error) { return "client", nil })
 	calls := server.SubscribeCalls(t.Context())
 	permissions := &mockBashPermissionService{Broker: pubsub.NewBroker[permission.PermissionRequest]()}
-	tool := NewTerminalTool(permissions, server, t.TempDir(), t.TempDir(), nil)
+	tool := NewTerminalTool(permissions, server, t.TempDir(), t.TempDir(), nil, nil)
 
 	resp := runTerminalTool(t, tool, TerminalParams{Action: "read"})
 	require.True(t, resp.IsError)

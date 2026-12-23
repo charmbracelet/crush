@@ -399,7 +399,7 @@ func NewBashTool(permissions permission.Service, workingDir, spillDir string, at
 // read-only, the block list doesn't name it, and any git it runs sees only
 // inert repository config. gitReason says why git config stopped it.
 func autoApproved(ctx context.Context, command, dir string, check shell.CommandCheck, userSafe []safeCommand) (ok bool, gitReason string) {
-	programs, safe := safeCommandsIn(command, userSafe)
+	programs, safe := safeCommandsIn(command, dir, userSafe)
 	if !safe || check.Matched {
 		return false, ""
 	}

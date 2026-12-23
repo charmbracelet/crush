@@ -56,3 +56,19 @@ func TestPendingShellItemCachesBodyAcrossFrames(t *testing.T) {
 	require.Empty(t, item.pendingBody)
 	require.Contains(t, ansi.Strip(item.RawRender(80)), "done")
 }
+
+// Output that replaces what a running command showed is drawn, also when it is
+// just as long, and no longer once the command is done.
+func TestPendingShellItemReplacesOutput(t *testing.T) {
+	t.Parallel()
+
+	sty := styles.CharmtonePantera()
+	item := NewPendingShellItem(&sty, "make")
+	for _, output := range []string{"10%", "20%", "30%\ndone"} {
+		item.SetOutput(output)
+		require.Equal(t, "$ make\n"+output, strings.Join(strings.Split(ansi.Strip(item.RawRender(80)), "\n")[:1+strings.Count(output, "\n")+1], "\n"))
+	}
+	item.Complete("all\n", 0)
+	item.SetOutput("late")
+	require.Equal(t, "$ make\nall", ansi.Strip(item.RawRender(80)))
+}

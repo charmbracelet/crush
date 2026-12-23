@@ -136,17 +136,20 @@ func diskInstead(ctx context.Context, h Host, path string) bool {
 	return ctx.Err() == nil && !slices.Contains(readThrough(h), path)
 }
 
-// writeFile writes path through the session's host when it writes files,
-// so it shows the change, and to disk when none does or it refused.
-func writeFile(ctx context.Context, path string, data []byte) error {
-	if h := hostFor(ctx, HostWrite); h != nil {
-		err := h.WriteTextFile(ctx, path, string(data))
-		if err == nil || !diskInstead(ctx, h, path) {
-			return err
-		}
-		slog.Debug("Host did not write a file, writing it to disk", "path", path, "error", err)
+// writeHost writes path through the session's host, so it shows the change.
+// It reports false when the file is to be written to disk: no host writes
+// files, or this one refused (see [diskInstead]).
+func writeHost(ctx context.Context, path, content string) (ok bool, err error) {
+	h := hostFor(ctx, HostWrite)
+	if h == nil {
+		return false, nil
 	}
-	return os.WriteFile(path, data, 0o644)
+	err = h.WriteTextFile(ctx, path, content)
+	if err == nil || !diskInstead(ctx, h, path) {
+		return true, err
+	}
+	slog.Debug("Host did not write a file, writing it to disk", "path", path, "error", err)
+	return false, nil
 }
 
 // textSource is a file to read as text, from the start or at an offset.

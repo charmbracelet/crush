@@ -77,6 +77,10 @@ func (s *stubCoordinator) SessionModel(context.Context, string) (agent.Model, er
 func (s *stubCoordinator) SetSessionModel(context.Context, string, config.SelectedModel) error {
 	return nil
 }
+
+func (s *stubCoordinator) SetSessionSmallModel(context.Context, string, config.SelectedModel) error {
+	return nil
+}
 func (s *stubCoordinator) UpdateModels(context.Context) error            { return nil }
 func (s *stubCoordinator) SetMainAgent(string) error                     { return nil }
 func (s *stubCoordinator) MainAgent() string                             { return "" }
@@ -363,6 +367,10 @@ func TestSessionGetIncludesAttachedClients(t *testing.T) {
 	require.Equal(t, 1, got.AttachedClients)
 }
 
+func (*stubCoordinator) SetInteractive() {}
+
 func (*stubCoordinator) ListSettledMessages(context.Context, string) ([]message.Message, error) {
 	return nil, nil
 }
+
+func (*stubCoordinator) StopSession(context.Context, string) error { return nil }

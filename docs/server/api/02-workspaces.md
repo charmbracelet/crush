@@ -15,10 +15,13 @@ curl --unix-socket "$sock" http://crush/v1/workspaces \
 ```
 
 `path` and `client_id` are required, and `path` must be an existing directory
-on the server's machine, or the request fails with a `400`. The response is the workspace. Here's one
-without its `config` and `skills` fields, which are long. API keys, tokens,
-headers, and environment values in `config` read `[redacted]`, so they never
-leave the server:
+on the server's machine, or the request fails with a `400`. To let the user pick
+a project, list the ones Crush was used in with
+[`GET /v1/projects`](/server/api/endpoints#workspaces).
+
+The response is the workspace. Here's one without its `config` and `skills`
+fields, which are long. API keys, tokens, headers, and environment values in
+`config` read `[redacted]`, so they never leave the server:
 
 ```json
 {
@@ -76,9 +79,9 @@ Besides carrying events, the stream tells the server you're still around:
 - Once nobody is left, the workspace closes, and that cancels whatever the agent
   is doing in it.
 
-If a call returns `404` for your workspace, it's gone. Maybe the server
-restarted. Send the same `POST /v1/workspaces` again and switch to the ID you
-get back. That's what the Crush TUI does.
+If a call returns `404` with the message `workspace not found`, your workspace
+is gone. Maybe the server restarted. Send the same `POST /v1/workspaces` again
+and switch to the ID you get back. That's what the Crush TUI does.
 
 ### Leaving
 

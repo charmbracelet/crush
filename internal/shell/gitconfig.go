@@ -53,8 +53,8 @@ var gitHardeningVars = []string{"GIT_NO_LAZY_FETCH=1"}
 
 // withGitHardening returns env with [gitHardeningConfig] appended to any
 // GIT_CONFIG_COUNT entries already present and [gitHardeningVars] forced.
-// It must run after [withNonInteractiveEnv], which resets GIT_CONFIG_COUNT
-// for the pinentry wrapper.
+// It must run after [withNonInteractiveEnv], which drops an earlier run's
+// entries and adds the pinentry wrapper's.
 func withGitHardening(env []string) []string {
 	count := 0
 	for _, kv := range env {

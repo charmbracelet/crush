@@ -110,6 +110,10 @@ func (s *runCoordinator) SessionModel(context.Context, string) (agent.Model, err
 func (s *runCoordinator) SetSessionModel(context.Context, string, config.SelectedModel) error {
 	return nil
 }
+
+func (s *runCoordinator) SetSessionSmallModel(context.Context, string, config.SelectedModel) error {
+	return nil
+}
 func (s *runCoordinator) UpdateModels(context.Context) error            { return nil }
 func (s *runCoordinator) GenerateTitle(context.Context, string, string) {}
 func (s *runCoordinator) SetHostContext(proto.HostContext)              {}
@@ -268,6 +272,10 @@ func TestPostAgent_DetachesRequestContext(t *testing.T) {
 	}, 2*time.Second, 10*time.Millisecond)
 }
 
+func (*runCoordinator) SetInteractive() {}
+
 func (*runCoordinator) ListSettledMessages(context.Context, string) ([]message.Message, error) {
 	return nil, nil
 }
+
+func (*runCoordinator) StopSession(context.Context, string) error { return nil }

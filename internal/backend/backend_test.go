@@ -1676,6 +1676,57 @@ func TestDisableWorkspaceAutoClose_KeepsHeadlessWork(t *testing.T) {
 		"deleting the last workspace must not shut down an explicitly started server")
 }
 
+// TestDisableWorkspaceAutoClose_DeleteWithOpenStream covers a client that
+// deletes its workspace before the server has noticed its event stream
+// closing. The stream still holds the workspace then, so the delete must
+// take effect once the client's claim ends, even on a server that keeps
+// workspaces open for headless work.
+func TestDisableWorkspaceAutoClose_DeleteWithOpenStream(t *testing.T) {
+	t.Parallel()
+
+	departures := map[string]func(b *Backend, clientID string, held ...*Workspace){
+		"stream ends": func(b *Backend, clientID string, held ...*Workspace) {
+			for _, ws := range held {
+				b.DetachClient(ws.ID, clientID)
+			}
+		},
+		"client retires": func(b *Backend, clientID string, _ ...*Workspace) {
+			_ = b.RetireClient(clientID)
+		},
+	}
+	for name, depart := range departures {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			b, _ := newTestBackend(t)
+			b.DisableIdleShutdown()
+			b.DisableWorkspaceAutoClose()
+			b.SetDetachGrace(time.Hour)
+			alone, aloneShutdowns := insertTestWorkspace(t, b, "/tmp/delete-alone")
+			shared, sharedShutdowns := insertTestWorkspace(t, b, "/tmp/delete-shared")
+
+			cid, other := newClientID(t), newClientID(t)
+			require.NoError(t, b.AttachClient(shared.ID, other))
+			for _, ws := range []*Workspace{alone, shared} {
+				require.NoError(t, b.AttachClient(ws.ID, cid))
+				require.NoError(t, b.DeleteWorkspace(ws.ID, cid))
+			}
+			require.Zero(t, aloneShutdowns.Load(), "the open stream still holds the workspace")
+
+			depart(b, cid, alone, shared)
+			require.Equal(t, int32(1), aloneShutdowns.Load(),
+				"a deleted workspace must close with its last claim")
+			_, err := b.GetWorkspace(alone.ID)
+			require.ErrorIs(t, err, ErrWorkspaceNotFound)
+
+			// The other client leaves without deleting the workspace they
+			// shared, so that one stays open for headless work.
+			require.NoError(t, b.RetireClient(other))
+			require.Zero(t, sharedShutdowns.Load(),
+				"a workspace its last client did not delete must stay open")
+		})
+	}
+}
+
 // -- Detach grace --
 //
 // The SSE stream is a client's refcount claim, so a stream that drops

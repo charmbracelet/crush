@@ -11,6 +11,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	crushclient "github.com/charmbracelet/crush/internal/client"
+	"github.com/charmbracelet/crush/internal/commands"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/permission"
@@ -241,12 +242,9 @@ func (p *remoteProject) SetSessionMCP(ctx context.Context, sessionID string, ser
 }
 
 // supported explains an error from a server that predates what was asked
-// of it: it answers not found for a workspace it still has.
+// of it.
 func (p *remoteProject) supported(ctx context.Context, err error) error {
-	if !errors.Is(err, crushclient.ErrNotFound) {
-		return err
-	}
-	if _, gone := p.c.GetWorkspace(ctx, p.ID()); gone != nil {
+	if !errors.Is(err, crushclient.ErrUnsupported) {
 		return err
 	}
 	server := "an older version"
@@ -274,6 +272,10 @@ func (p *remoteProject) MCPPrompt(ctx context.Context, clientID, promptID string
 
 func (p *remoteProject) Skills(ctx context.Context) ([]skills.CatalogEntry, error) {
 	return p.ws.ListSkills(ctx)
+}
+
+func (p *remoteProject) CustomCommands(ctx context.Context) ([]commands.CustomCommand, error) {
+	return p.ws.ListCustomCommands(ctx)
 }
 
 // PermissionPending asks the server, which may have resolved the request

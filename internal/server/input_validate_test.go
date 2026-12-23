@@ -12,6 +12,9 @@ import (
 	"github.com/charmbracelet/crush/internal/backend"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/db"
+	"github.com/charmbracelet/crush/internal/filetracker"
+	"github.com/charmbracelet/crush/internal/history"
+	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/session"
@@ -19,7 +22,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// newValidateWorkspace hosts a synthetic workspace with real permission and session services.
+// newValidateWorkspace hosts a synthetic workspace with a real permission
+// service and real sessions, with everything that is stored for them.
 func newValidateWorkspace(t *testing.T) (*controllerV1, *backend.Workspace) {
 	t.Helper()
 
@@ -28,12 +32,16 @@ func newValidateWorkspace(t *testing.T) (*controllerV1, *backend.Workspace) {
 	conn, err := db.Connect(t.Context(), t.TempDir())
 	require.NoError(t, err)
 	t.Cleanup(func() { conn.Close() })
-	a.Sessions = session.NewService(db.New(conn), conn)
+	q, dir := db.New(conn), t.TempDir()
+	a.Sessions = session.NewService(q, conn)
+	a.Messages = message.NewService(q)
+	a.History = history.NewService(q, conn)
+	a.FileTracker = filetracker.NewService(q, dir)
 
 	b := backend.New(context.Background(), nil, "", nil)
 	ws := &backend.Workspace{
 		ID:   uuid.New().String(),
-		Path: t.TempDir(),
+		Path: dir,
 		App:  a,
 	}
 	backend.SetWorkspaceShutdownFnForTest(ws, func() {})
@@ -73,7 +81,7 @@ func TestConfigHandlersRejectUnknownScope(t *testing.T) {
 			return proto.ConfigRemoveRequest{Scope: s, Key: "options.tui.mouse"}
 		}},
 		"model": {c.handlePostWorkspaceConfigModel, func(s config.Scope) any {
-			return proto.ConfigModelRequest{Scope: s, ModelType: config.SelectedModelTypeLarge}
+			return proto.ConfigModelRequest{Scope: s, ModelType: config.SelectedModelTypeLarge, Model: config.SelectedModel{Provider: "p", Model: "m"}}
 		}},
 		"compact": {c.handlePostWorkspaceConfigCompact, func(s config.Scope) any {
 			return proto.ConfigCompactRequest{Scope: s, Enabled: true}

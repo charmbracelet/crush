@@ -234,6 +234,10 @@ func (c *scriptedCoordinator) SessionModel(context.Context, string) (agent.Model
 func (c *scriptedCoordinator) SetSessionModel(context.Context, string, config.SelectedModel) error {
 	return nil
 }
+
+func (c *scriptedCoordinator) SetSessionSmallModel(context.Context, string, config.SelectedModel) error {
+	return nil
+}
 func (c *scriptedCoordinator) UpdateModels(context.Context) error            { return nil }
 func (c *scriptedCoordinator) SetMainAgent(string) error                     { return nil }
 func (c *scriptedCoordinator) MainAgent() string                             { return "" }
@@ -773,6 +777,10 @@ func TestE2E_CancelOfActiveRunAlsoCancelsAcceptedFollowUp(t *testing.T) {
 	require.False(t, gotEnd, "the accepted follow-up must not stream model output after the cancel")
 }
 
+func (*scriptedCoordinator) SetInteractive() {}
+
 func (*scriptedCoordinator) ListSettledMessages(context.Context, string) ([]message.Message, error) {
 	return nil, nil
 }
+
+func (*scriptedCoordinator) StopSession(context.Context, string) error { return nil }

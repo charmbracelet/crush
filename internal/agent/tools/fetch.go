@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"text/template"
 	"time"
@@ -71,7 +72,7 @@ func NewFetchTool(permissions permission.Service, workingDir string, client *htt
 				if !strings.HasPrefix(params.URL, "http://") && !strings.HasPrefix(params.URL, "https://") {
 					return fantasy.NewTextErrorResponse("URL must start with http:// or https://"), nil
 				}
-				return saveURL(ctx, saveClient, permissions, root, workingDir, params.URL, params.FilePath, params.Timeout)
+				return saveURL(ctx, call.ID, saveClient, permissions, root, workingDir, params.URL, params.FilePath, params.Timeout)
 			}
 
 			format := strings.ToLower(cmp.Or(params.Format, "markdown"))
@@ -93,6 +94,7 @@ func NewFetchTool(permissions permission.Service, workingDir string, client *htt
 				permission.CreatePermissionRequest{
 					SessionID:   sessionID,
 					Path:        workingDir,
+					GrantKey:    URLOrigin(params.URL),
 					ToolCallID:  call.ID,
 					ToolName:    FetchToolName,
 					Action:      "fetch",
@@ -249,4 +251,21 @@ func tokenBoundary(b []byte) int {
 // tokenByte reports whether r can appear in a key or token.
 func tokenByte(r rune) bool {
 	return r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("_-+/=.~", r)
+}
+
+// URLOrigin returns a URL's scheme and host, which a session grant covers. A
+// URL that does not parse covers only itself.
+func URLOrigin(rawURL string) string {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return rawURL
+	}
+	scheme, host := strings.ToLower(u.Scheme), strings.ToLower(u.Host)
+	switch scheme {
+	case "http":
+		host = strings.TrimSuffix(host, ":80")
+	case "https":
+		host = strings.TrimSuffix(host, ":443")
+	}
+	return scheme + "://" + host
 }

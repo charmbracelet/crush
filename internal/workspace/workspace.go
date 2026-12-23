@@ -170,7 +170,10 @@ type Workspace interface {
 	// Agent
 	AgentRun(ctx context.Context, sessionID, prompt string, attachments ...message.Attachment) error
 	AgentRunChannel(ctx context.Context, channel, sessionID, prompt string, attachments ...message.Attachment) error
-	AgentRunShellCommand(ctx context.Context, sessionID, command string, termWidth int, onProgress func(string), isFirstMessage bool) (proto.ShellCommandResponse, error)
+	// AgentRunShellCommand runs a '!' command in the session. While it runs,
+	// onProgress, unless nil, gets what it prints: each part as it comes, or,
+	// with replace set, all of it so far or the end of that.
+	AgentRunShellCommand(ctx context.Context, sessionID, command string, termWidth int, onProgress func(output string, replace bool), isFirstMessage bool) (proto.ShellCommandResponse, error)
 	AgentCancel(sessionID string)
 	AgentIsBusy() bool
 	AgentIsSessionBusy(sessionID string) bool
@@ -277,6 +280,12 @@ type Workspace interface {
 	Config() *config.Config
 	ShouldOnboard() bool
 	WorkingDir() string
+	// HasLocalFiles reports whether the project is on this machine, so that
+	// this process can read its files.
+	HasLocalFiles() bool
+	// ListFiles lists the project's files and folders for completions, as
+	// [fsext.ListFiles] does.
+	ListFiles(ctx context.Context) ([]string, error)
 	GitBranch(ctx context.Context) (string, error)
 	Resolver() config.VariableResolver
 
@@ -300,6 +309,8 @@ type Workspace interface {
 	ProjectNeedsInitialization() (bool, error)
 	MarkProjectInitialized() error
 	InitializePrompt() (string, error)
+	// ListCustomCommands lists the user's and the project's custom commands.
+	ListCustomCommands(ctx context.Context) ([]commands.CustomCommand, error)
 	ListSkills(ctx context.Context) ([]skills.CatalogEntry, error)
 	ReadSkill(ctx context.Context, skillID string) ([]byte, skills.SkillReadResult, error)
 

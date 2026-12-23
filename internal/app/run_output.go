@@ -11,6 +11,7 @@ import (
 	"github.com/charmbracelet/crush/internal/agent"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/pubsub"
+	"github.com/charmbracelet/crush/internal/stringext"
 )
 
 // messageLister lists the stored messages of a session.
@@ -44,7 +45,7 @@ type replyState struct {
 // are not repeated. A new session has no stored replies, so the store is
 // not read.
 func newAnswerPrinter(ctx context.Context, out io.Writer, sessionID string, messages messageLister, continued bool) (*answerPrinter, error) {
-	p := &answerPrinter{out: out, sessionID: sessionID, replies: make(map[string]replyState)}
+	p := &answerPrinter{out: stringext.PrintableWriter(out), sessionID: sessionID, replies: make(map[string]replyState)}
 	if !continued {
 		return p, nil
 	}

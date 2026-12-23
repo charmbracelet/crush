@@ -180,6 +180,10 @@ func (c *recordingCoordinator) SessionModel(context.Context, string) (agent.Mode
 func (c *recordingCoordinator) SetSessionModel(context.Context, string, config.SelectedModel) error {
 	return nil
 }
+
+func (c *recordingCoordinator) SetSessionSmallModel(context.Context, string, config.SelectedModel) error {
+	return nil
+}
 func (c *recordingCoordinator) UpdateModels(context.Context) error            { return nil }
 func (c *recordingCoordinator) SetMainAgent(string) error                     { return nil }
 func (c *recordingCoordinator) MainAgent() string                             { return "" }
@@ -317,6 +321,10 @@ func TestInjectChannelMessage_PrefersViewedSession(t *testing.T) {
 	ws.runWG.Wait()
 }
 
+func (*recordingCoordinator) SetInteractive() {}
+
 func (*recordingCoordinator) ListSettledMessages(context.Context, string) ([]message.Message, error) {
 	return nil, nil
 }
+
+func (*recordingCoordinator) StopSession(context.Context, string) error { return nil }

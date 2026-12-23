@@ -76,6 +76,10 @@ func (c *errorCoordinator) SetSessionModel(context.Context, string, config.Selec
 	return nil
 }
 
+func (c *errorCoordinator) SetSessionSmallModel(context.Context, string, config.SelectedModel) error {
+	return nil
+}
+
 // insertRunCompleteWorkspace installs a workspace backed by a real
 // app.App (so the runCompletions broker exists) with the given
 // coordinator and a workspace run context derived from base.
@@ -189,6 +193,10 @@ func TestRunAgent_CancellationPublishesNoErrorTerminal(t *testing.T) {
 	}
 }
 
+func (*errorCoordinator) SetInteractive() {}
+
 func (*errorCoordinator) ListSettledMessages(context.Context, string) ([]message.Message, error) {
 	return nil, nil
 }
+
+func (*errorCoordinator) StopSession(context.Context, string) error { return nil }

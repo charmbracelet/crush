@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
@@ -86,8 +87,7 @@ func (p *provider) sent() []request {
 func (p *provider) serve(w http.ResponseWriter, r *http.Request) {
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
-		p.t.Errorf("read request: %v", err)
-		return
+		return // The turn asking was cancelled or its server stopped.
 	}
 	req := request{body: string(body)}
 	if err := json.Unmarshal(body, &req); err != nil {
@@ -294,8 +294,10 @@ type client struct {
 	reads, writes []string
 	// terminals are the commands run for the agent, by terminal ID, and
 	// commands what each ran; killed and released name terminals.
-	terminals        map[string]*terminal
-	commands         []string
+	terminals map[string]*terminal
+	commands  []string
+	// holdTerminal, when set, delays the answer to CreateTerminal.
+	holdTerminal     chan struct{}
 	killed, released []string
 }
 
@@ -419,6 +421,11 @@ func (c *client) CreateTerminal(_ context.Context, p acp.CreateTerminalRequest) 
 	id := fmt.Sprintf("term-%d", len(c.terminals)+1)
 	c.terminals[id] = t
 	c.commands = append(c.commands, strings.Join(p.Args, " "))
+	if hold := c.holdTerminal; hold != nil {
+		c.mu.Unlock()
+		<-hold
+		c.mu.Lock()
+	}
 	return acp.CreateTerminalResponse{TerminalId: acp.TerminalId(id)}, nil
 }
 
@@ -803,6 +810,15 @@ func followSignIn(t *testing.T, link string) {
 			resp.Body.Close()
 		}
 	}()
+}
+
+// freePort returns a port of localhost that nothing listens on.
+func freePort(t *testing.T) int {
+	t.Helper()
+	l, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "localhost:0")
+	require.NoError(t, err)
+	defer l.Close()
+	return l.Addr().(*net.TCPAddr).Port
 }
 
 // addMCP adds an MCP server to the project's config.

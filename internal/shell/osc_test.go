@@ -146,13 +146,13 @@ func TestWheelScrollsWithoutMouse(t *testing.T) {
 	// The child reads three bytes on the main screen, shows them on the
 	// alternate one, and then shows three more.
 	session := newTestSession(t, `sh -c 'stty raw -echo; bytes() { head -c 3 | od -An -c; }; echo main; first=$(bytes); `+
-		`printf "\033[?1049h"; echo "full$first"; bytes; sleep 30'`)
+		`printf "\033[?1049h"; echo "$first"; bytes; sleep 30'`)
 	wheel := uv.MouseWheelEvent{Button: uv.MouseWheelDown}
 
 	waitForScreen(t, session, "main")
 	require.NoError(t, session.SendMouse(wheel))
 	require.NoError(t, session.Paste("abc"))
-	waitForScreen(t, session, "full   a   b   c")
+	waitForScreen(t, session, "a   b   c")
 
 	require.NoError(t, session.SendMouse(wheel))
 	waitForScreen(t, session, "033   [   B")

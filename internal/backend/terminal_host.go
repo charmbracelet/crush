@@ -6,12 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"image/color"
+	"log/slog"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/charmbracelet/crush/internal/agent"
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/charmbracelet/crush/internal/shell"
@@ -49,7 +51,8 @@ type hostedTerminal struct {
 	session *shell.InteractiveSession
 
 	mu sync.Mutex
-	// req is how the agent last asked to show the session.
+	// req is how the user opened the session, or the agent last asked to
+	// show it.
 	req     terminal.Request
 	version uint64
 	// changed is closed and replaced at every change.
@@ -111,6 +114,8 @@ func (t *hostedTerminal) proto() proto.Terminal {
 		WorkingDir:     req.WorkingDir,
 		Description:    req.Description,
 		Title:          t.session.Title(),
+		UserOpened:     t.session.UserChat() != "",
+		Private:        t.session.Private(),
 		UserControlled: !t.session.AgentDriven(),
 		Exited:         t.session.Exited(),
 		ExitCode:       t.session.ExitCode(),
@@ -138,17 +143,17 @@ func (ws *Workspace) hostTerminals() {
 	}()
 }
 
-// trackTerminal follows a session the agent asked to show. It asks again
-// whenever it hands the keyboard over or takes it back; the session is then
-// followed already, and only the request is new.
-func (ws *Workspace) trackTerminal(req terminal.Request) {
+// trackTerminal follows a session the user opened or the agent asked to show.
+// The agent asks again whenever it hands the keyboard over or takes it back;
+// the session is then followed already, and only the request is new.
+func (ws *Workspace) trackTerminal(req terminal.Request) *hostedTerminal {
 	session := req.Session
 	ws.terminalsMu.Lock()
 	defer ws.terminalsMu.Unlock()
 	if t, ok := ws.terminals[session.ID()]; ok {
 		t.show(req)
 		ws.terminalBroker().Publish(pubsub.UpdatedEvent, t.proto())
-		return
+		return t
 	}
 	t := &hostedTerminal{session: session, req: req, changed: make(chan struct{}), dropped: make(chan struct{})}
 	if ws.terminals == nil {
@@ -160,6 +165,85 @@ func (ws *Workspace) trackTerminal(req terminal.Request) {
 	control := session.ControlChanged()
 	ws.terminalBroker().Publish(pubsub.CreatedEvent, t.proto())
 	go ws.watchTerminal(t, control)
+	return t
+}
+
+// OpenTerminal opens a terminal of the user in a chat session, as "!!" does in
+// the TUI: with their shell, or a command, which is their own and so needs no
+// permission.
+func (b *Backend) OpenTerminal(ctx context.Context, workspaceID string, req proto.TerminalOpen) (proto.Terminal, error) {
+	ws, err := b.GetWorkspace(workspaceID)
+	if err != nil {
+		return proto.Terminal{}, err
+	}
+	if req.SessionID == "" {
+		return proto.Terminal{}, agent.ErrSessionMissing
+	}
+	size := proto.TerminalResize{
+		Cols: cmp.Or(req.Cols, shell.DefaultInteractiveCols),
+		Rows: cmp.Or(req.Rows, shell.DefaultInteractiveRows),
+	}
+	if err := checkTerminalSize(size); err != nil {
+		return proto.Terminal{}, err
+	}
+	if err := ws.requireSession(ctx, req.SessionID); err != nil {
+		return proto.Terminal{}, err
+	}
+
+	// Held until the terminal ends, which teardown sees to: the database is
+	// then still open for what the chat keeps.
+	done, err := ws.beginRun(b)
+	if err != nil {
+		return proto.Terminal{}, err
+	}
+	command := strings.TrimSpace(req.Command)
+	session, err := shell.GetInteractiveSessionManager().Start(shell.InteractiveSessionOptions{
+		Command:    command,
+		WorkingDir: ws.Path,
+		Env:        ws.commandEnv(""),
+		Cols:       size.Cols,
+		Rows:       size.Rows,
+		UserChat:   req.SessionID,
+		Private:    req.Private,
+	})
+	if err != nil {
+		done()
+		return proto.Terminal{}, err
+	}
+	t := ws.trackTerminal(terminal.Request{
+		SessionID:  req.SessionID,
+		Command:    command,
+		WorkingDir: ws.Path,
+		Session:    session,
+	})
+	go b.followUserTerminal(ws, session, done)
+	return t.proto(), nil
+}
+
+// followUserTerminal waits for the program of a terminal the user opened to
+// end, and then keeps in the chat what the TUI would. If the workspace closes
+// first, it ends the program. It owns the run registration's done.
+func (b *Backend) followUserTerminal(ws *Workspace, session *shell.InteractiveSession, done func()) {
+	defer done()
+	select {
+	case <-session.Done():
+	case <-ws.ctx.Done():
+		shell.GetInteractiveSessionManager().Remove(session.ID())
+		_ = session.Kill()
+		_ = session.Close()
+		return
+	}
+	command, ok := session.PersistAs()
+	if !ok {
+		return
+	}
+	if err := b.RecordShellCommand(context.WithoutCancel(ws.ctx), ws.ID, session.UserChat(), proto.ShellCommandRecord{
+		Command:  command,
+		Output:   session.CaptureText(),
+		ExitCode: session.ExitCode(),
+	}); err != nil {
+		slog.Error("Failed to record what a terminal showed", "error", err)
+	}
 }
 
 // forgetDroppedTerminals stops listing the terminals that ended along with
@@ -408,12 +492,19 @@ func (b *Backend) ResizeTerminal(workspaceID, terminalID string, size proto.Term
 	if err != nil {
 		return err
 	}
+	if err := checkTerminalSize(size); err != nil {
+		return err
+	}
+	t.session.Resize(size.Cols, size.Rows)
+	t.bump()
+	return nil
+}
+
+func checkTerminalSize(size proto.TerminalResize) error {
 	if size.Cols < minTerminalCols || size.Cols > maxTerminalCols || size.Rows < minTerminalRows || size.Rows > maxTerminalRows {
 		return fmt.Errorf("%w: %dx%d is outside %dx%d to %dx%d", ErrInvalidTerminal,
 			size.Cols, size.Rows, minTerminalCols, minTerminalRows, maxTerminalCols, maxTerminalRows)
 	}
-	t.session.Resize(size.Cols, size.Rows)
-	t.bump()
 	return nil
 }
 
@@ -427,7 +518,10 @@ func (b *Backend) ControlTerminal(workspaceID, terminalID string, control proto.
 	session := t.session
 	switch control.Action {
 	case proto.TerminalControlAgent:
-		session.HandToAgent(session.Owner())
+		if session.Private() {
+			return fmt.Errorf("%w: a private terminal is hidden from the agent", ErrInvalidTerminal)
+		}
+		session.HandToAgent(session.Chat())
 	case proto.TerminalControlUser:
 		session.HandToUser()
 	case proto.TerminalControlKill:

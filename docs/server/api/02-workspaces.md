@@ -45,7 +45,7 @@ fields below are ignored, except for `channels` and an `env` sent with
 | `permission_mode` | `normal` asks before anything risky. `yolo` never asks, but blocks dangerous commands. `sysadmin` never asks and blocks nothing. Anything else returns `400`. |
 | `data_dir`        | Where the project's data goes. Defaults to the `data-directory` config option, or `.crush` in the project.                                                    |
 | `debug`           | Turns on the workspace's `debug` option.                                                                                                                      |
-| `env`             | A list of `KEY=value` strings for commands run through the `shell` endpoint. The project's `env` config block overrides them.                                 |
+| `env`             | A list of `KEY=value` strings for the `shell` endpoint and the terminals the user opens. The project's `env` config block overrides them.                     |
 | `full_env`        | Says that `env` is your whole environment, and that you run on the server's machine. See below.                                                               |
 | `version`         | Your Crush version. The server logs a warning if it doesn't match its own.                                                                                    |
 | `channels`        | MCP servers to use as channels. If the directory is already open, this must match its list, or the request fails with a `500`.                                |
@@ -53,9 +53,9 @@ fields below are ignored, except for `channels` and an `env` sent with
 With `full_env`, commands that the agent runs for your prompts, and those you send
 to the `shell` endpoint, start from your `env` instead of the server's
 environment. Put your `client_id` in those requests so the server knows they're
-yours. If you're the one opening the workspace, its config, LSPs, and MCP servers
-use your `env` too. Leave `full_env` out if you run on another machine, since your
-`PATH` and `HOME` would be wrong there.
+yours. If you're the one opening the workspace, its config, LSPs, MCP servers, and
+the terminals the user opens use your `env` too. Leave `full_env` out if you run on
+another machine, since your `PATH` and `HOME` would be wrong there.
 
 ### Staying connected
 

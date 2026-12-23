@@ -1,8 +1,8 @@
 ---
 title: Sending a prompt
 summary: Create sessions, submit runs, and answer interactive agent requests over HTTP.
-description: Send prompts with run IDs and attachments, follow asynchronous events, cancel work, inspect agent state, and resolve permission, question, GPG, and SSH prompts, and show the agent's terminals.
-tags: Sending a prompt, Waiting prompts, Answering prompts, Permissions, Questions, Passwords and passphrases, Terminals, Showing the screen, Typing, When a terminal ends
+description: Send prompts with run IDs and attachments, follow asynchronous events, cancel work, inspect agent state, and resolve permission, question, GPG, and SSH prompts, and show and open terminals.
+tags: Sending a prompt, Waiting prompts, Answering prompts, Permissions, Questions, Passwords and passphrases, Terminals, Opening a terminal, Showing the screen, Typing, When a terminal ends
 ---
 
 If you don't have a session to add to, create one:
@@ -264,6 +264,8 @@ forgets the terminal (`deleted`). Its payload looks like this:
   "command": "gh auth login",
   "working_dir": "/home/me/src/app",
   "description": "Log in to GitHub",
+  "user_opened": false,
+  "private": false,
   "user_controlled": true,
   "exited": false,
   "exit_code": 0
@@ -275,6 +277,36 @@ the agent does. There's also a `title` once the program has set one. The event
 goes to every client of the workspace, whatever session it's looking at. You
 only hear about changes, so call `GET /v1/workspaces/{id}/terminals` once when
 you connect to get the terminals that are already open.
+
+### Opening a terminal
+
+The user can also have a terminal of their own, like with `!!` in the TUI. Open
+it in a session with `POST /v1/workspaces/{id}/terminals`:
+
+```json
+{
+  "session_id": "bdc714a6-84b5-4c51-af63-4bf598e526ac",
+  "command": "vim main.go",
+  "cols": 100,
+  "rows": 30
+}
+```
+
+Without a `command`, you get the user's shell. Without `cols` and `rows`, the
+size is 80 by 24. The answer is the terminal, just like in the event, with
+`user_opened` set to `true`. The server runs it no matter who's connected, and
+the user has the keyboard, so you can [show it](#showing-the-screen) and
+[type into it](#typing) right away. While another terminal is running, you get a
+`409`.
+
+The agent of that session can read the terminal and ask the user for the
+keyboard. To keep it out, send `"private": true`.
+
+When the program ends, the server saves what the terminal showed as a message in
+the session, like the output of a shell command. For a shell, the command in
+that message is `interactive shell`. Nothing is saved if the terminal was
+private, or if the agent had the keyboard, because then it has seen the output
+already.
 
 ### Showing the screen
 
@@ -333,7 +365,7 @@ While the user holds the keyboard, send what they type to
 The `text` goes first, and with `"paste": true` it arrives as a paste. Then come
 the `keys`, by name: `enter`, `tab`, `esc`, `up`, `f5`, `ctrl+c`, and so on.
 Wait for the answer before you send more, so everything arrives in order. While
-the agent holds the keyboard, you get a `409`.
+the agent holds the keyboard, and once the program has ended, you get a `409`.
 
 To change who holds it, send an `action` to `terminals/{tid}/control`:
 

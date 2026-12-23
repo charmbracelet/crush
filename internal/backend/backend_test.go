@@ -762,6 +762,8 @@ func TestCreateWorkspace_FullEnv(t *testing.T) {
 	require.Equal(t, []string{"WHO=opener"}, ws.environ(opener))
 	require.Equal(t, []string{"WHO=second"}, ws.environ(second))
 	require.Empty(t, ws.environ(older))
+	require.Equal(t, []string{"WHO=second"}, ws.commandEnv(second))
+	require.Equal(t, []string{"WHO=opener"}, ws.commandEnv(""), "a terminal of no client in particular")
 
 	// A client whose stream comes back too late takes its claim again
 	// without sending its environment again.

@@ -589,17 +589,10 @@ func (b *Backend) RunShellCommand(ctx context.Context, workspaceID string, req p
 	if ws.App != nil {
 		ctx = shell.WithEnv(ctx, ws.ShellEnv()...)
 	}
-	// The client's environment (its SSH_AUTH_SOCK, say) sits under the config's env block.
-	environ := ws.Cfg.Env()
-	if client := ws.environ(req.ClientID); len(client) > 0 {
-		environ = ws.Cfg.EnvOn(client)
-	} else if len(ws.Env) > 0 {
-		environ = ws.Cfg.EnvOn(append(os.Environ(), ws.Env...))
-	}
 	result, err := shell.RunAndPersist(ctx, shell.RunOptions{
 		Command:   req.Command,
 		Cwd:       ws.Path,
-		Env:       environ,
+		Env:       ws.commandEnv(req.ClientID),
 		TermWidth: req.TermWidth,
 		Coreutils: wsCoreutils(ws),
 		Live:      live,
@@ -624,6 +617,19 @@ func (b *Backend) RunShellCommand(ctx context.Context, workspaceID string, req p
 		Output:   result.Output,
 		ExitCode: result.ExitCode,
 	}, nil
+}
+
+// commandEnv returns the environment of a command the user runs from a client:
+// the client's own (its SSH_AUTH_SOCK, say) if it sent a full one, else the
+// workspace's, with the config's env block over it.
+func (w *Workspace) commandEnv(clientID string) []string {
+	if client := w.environ(clientID); len(client) > 0 {
+		return w.Cfg.EnvOn(client)
+	}
+	if len(w.Env) > 0 {
+		return w.Cfg.EnvOn(append(os.Environ(), w.Env...))
+	}
+	return w.Cfg.Env()
 }
 
 // workspaceClosingErr reports why a workspace is being torn down: the

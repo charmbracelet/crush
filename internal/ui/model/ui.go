@@ -368,6 +368,9 @@ type UI struct {
 	// accepted. The session still has its full history while it is set.
 	pendingPreview         *compaction.Preview
 	summarizingNoteSession string
+	// previewCanceled is set once the user canceled since the last preview
+	// was asked for.
+	previewCanceled bool
 
 	// bangMode tracks whether the editor is in bang (!) shell mode.
 	bangMode     bool
@@ -2919,12 +2922,9 @@ func (m *UI) handleDialogAction(action dialog.Action) tea.Cmd {
 			cmds = append(cmds, util.ReportWarn("Agent is busy, please wait before previewing a checkpoint..."))
 			break
 		}
+		m.previewCanceled = false
 		cmds = append(cmds, m.afterStop(func() tea.Msg {
-			preview, err := m.com.Workspace.AgentSummarizePreview(context.Background(), msg.SessionID, msg.Instructions)
-			if err != nil {
-				return util.ReportError(err)()
-			}
-			return previewCheckpointMsg{sessionID: msg.SessionID, preview: preview}
+			return m.previewCheckpoint(msg.SessionID, msg.Instructions)
 		}))
 		m.dialog.CloseFrontDialog()
 	case dialog.ActionAcceptPreview:
@@ -6587,6 +6587,7 @@ func (m *UI) cancelAgent() tea.Cmd {
 	if m.isCanceling {
 		// Second escape press — actually cancel.
 		m.isCanceling = false
+		m.previewCanceled = true
 
 		m.bang.cancelAll()
 		// Stop the spinning todo indicator and drop the memoized busy

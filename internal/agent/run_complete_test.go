@@ -2,9 +2,11 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
+	"charm.land/fantasy"
 	"github.com/charmbracelet/crush/internal/agent/notify"
 	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/pubsub"
@@ -362,4 +364,46 @@ func TestQueuedPromptsList_SkipsHidden(t *testing.T) {
 
 	require.Equal(t, 2, a.QueuedPrompts(sessionID))
 	require.Equal(t, []string{"visible"}, a.QueuedPromptsList(sessionID))
+}
+
+// TestRun_ReportsEachFailureUnderItsRunID queues prompts that fail behind one
+// that does not. Their errors used to go to the caller of the first, who
+// reported one of them as its own.
+func TestRun_ReportsEachFailureUnderItsRunID(t *testing.T) {
+	t.Parallel()
+	entered, release := make(chan struct{}, 1), make(chan struct{})
+	first := true
+	model := &scriptedModel{turn: func(context.Context) (fantasy.StreamResponse, error) {
+		if first {
+			first = false
+			entered <- struct{}{}
+			<-release
+			return nil, nil
+		}
+		return nil, errors.New("the provider fell over")
+	}}
+	sa, _, sid, _ := newLeaseTestAgent(t, model)
+	var reported []string
+	sa.notify = publishFunc(func(n notify.Notification) {
+		if n.Type == notify.TypeAgentError {
+			reported = append(reported, n.RunID)
+		}
+	})
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := sa.Run(t.Context(), SessionAgentCall{SessionID: sid, RunID: "one", Prompt: "one"})
+		done <- err
+	}()
+	receive(t, entered, "the first prompt")
+	for _, id := range []string{"two", "three"} {
+		_, err := sa.Run(t.Context(), SessionAgentCall{SessionID: sid, RunID: id, Prompt: id})
+		require.NoError(t, err)
+	}
+	close(release)
+
+	var failed *TurnError
+	require.ErrorAs(t, receive(t, done, "the run"), &failed)
+	require.Equal(t, "two", failed.RunID)
+	require.Equal(t, []string{"two", "three"}, reported)
 }

@@ -166,6 +166,43 @@ func TestRunAgent_NoFallbackWhenCoordinatorPublished(t *testing.T) {
 	}
 }
 
+// TestRunAgent_ReportsAFailureUnderItsRunID verifies that the error of a
+// prompt queued behind the run is not reported as the run's own. The agent has
+// reported it already when the prompt has a RunID.
+func TestRunAgent_ReportsAFailureUnderItsRunID(t *testing.T) {
+	t.Parallel()
+	failure := errors.New("the provider fell over")
+	for name, tc := range map[string]struct {
+		err  error
+		want []string
+	}{
+		"before a turn":                 {failure, []string{"run-1"}},
+		"a prompt with a RunID":         {&agent.TurnError{RunID: "run-2", Err: failure}, nil},
+		"a prompt sent without a RunID": {&agent.TurnError{Err: failure}, []string{""}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			b, _ := newTestBackend(t)
+			ws := insertRunCompleteWorkspace(t, b, context.Background(), &errorCoordinator{err: tc.err, markPublished: true})
+			ch := ws.AgentNotifications().Subscribe(t.Context())
+			require.NoError(t, b.SendMessage(ws.ID, proto.AgentMessage{SessionID: "S1", RunID: "run-1", Prompt: "hi"}))
+			ws.runWG.Wait()
+
+			var got []string
+			for wait := time.After(200 * time.Millisecond); wait != nil; {
+				select {
+				case ev := <-ch:
+					require.Equal(t, failure.Error(), ev.Payload.Message)
+					got = append(got, ev.Payload.RunID)
+				case <-wait:
+					wait = nil
+				}
+			}
+			require.Equal(t, tc.want, got)
+		})
+	}
+}
+
 // TestRunAgent_CancellationPublishesNoErrorTerminal verifies that a
 // context.Canceled result from RunAccepted produces no errored terminal
 // RunComplete from runAgent: cancellation is sessionAgent.Run's

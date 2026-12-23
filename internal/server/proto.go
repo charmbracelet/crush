@@ -1171,7 +1171,10 @@ func (c *controllerV1) handleError(w http.ResponseWriter, r *http.Request, err e
 		status = http.StatusNotFound
 	case errors.Is(err, backend.ErrLSPClientNotFound), errors.Is(err, session.ErrNotFound):
 		status = http.StatusNotFound
-	case errors.Is(err, mcp.ErrClientNotFound), errors.Is(err, agent.ErrSessionBusy):
+	case errors.Is(err, mcp.ErrClientNotFound),
+		errors.Is(err, agent.ErrSessionBusy),
+		errors.Is(err, agent.ErrPreviewCanceled),
+		errors.Is(err, agent.ErrPreviewDropped):
 		status = http.StatusConflict
 	case errors.Is(err, backend.ErrAgentNotInitialized):
 		status = http.StatusBadRequest
@@ -1181,10 +1184,10 @@ func (c *controllerV1) handleError(w http.ResponseWriter, r *http.Request, err e
 		errors.Is(err, skills.ErrSkillNotFound),
 		errors.Is(err, backend.ErrInvalidModel):
 		status = http.StatusBadRequest
-	case errors.Is(err, agent.ErrNoCompaction):
+	case errors.Is(err, agent.ErrNoCompaction), errors.Is(err, agent.ErrNothingToCompact):
 		// 400, not 409: undoing answers 409 while the session is busy, and
 		// clients turn that into "wait and try again", which never helps a
-		// session with nothing to undo.
+		// session with nothing to undo or to compact.
 		status = http.StatusBadRequest
 	case errors.Is(err, backend.ErrAgentBusy):
 		// Switching the main agent mid-run could strand the run's

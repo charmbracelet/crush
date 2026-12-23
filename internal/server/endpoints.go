@@ -608,7 +608,7 @@ func (c *controllerV1) endpoints() []apigen.Endpoint {
 			Tags("agent").
 			PathParam("id", "Workspace ID").
 			PathParam("sid", "Session ID").
-			Description("Writes a checkpoint without adopting it. The session keeps its full history until the preview is accepted. The request body and its instructions are optional.").
+			Description("Writes a checkpoint without adopting it. The session keeps its full history until the preview is accepted. The request body and its instructions are optional. Answers 409 when the preview was cancelled or a prompt sent meanwhile took its place, and 400 when there is nothing to compact.").
 			Accepts(proto.SessionSummarizeRequest{}).
 			Responds(proto.SummarizePreview{}).
 			Fails(400, 404, 409, 500).

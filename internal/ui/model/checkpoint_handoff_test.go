@@ -2,12 +2,14 @@ package model
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/crush/internal/compaction"
 	"github.com/charmbracelet/crush/internal/session"
 	"github.com/charmbracelet/crush/internal/ui/dialog"
+	"github.com/charmbracelet/crush/internal/ui/util"
 	"github.com/stretchr/testify/require"
 )
 
@@ -157,6 +159,32 @@ func TestPreviewMessageOpensTheHandoff(t *testing.T) {
 	require.True(t, ok, "the previewed checkpoint asks in the foreground")
 	require.NotNil(t, u.pendingPreview)
 	require.Equal(t, preview.CheckpointID, u.pendingPreview.CheckpointID)
+}
+
+// TestCanceledPreviewAsksNothing: without a checkpoint there is nothing to
+// decide, and the user who canceled it needs no error about that.
+func TestCanceledPreviewAsksNothing(t *testing.T) {
+	t.Parallel()
+
+	for _, canceled := range []bool{false, true} {
+		u, _, _ := newPreviewUI(t)
+		u.pendingPreview = nil
+		u.agentReady = true
+		if canceled {
+			u.cancelAgent()
+			u.cancelAgent()
+		}
+
+		_, cmd := u.Update(previewCheckpointMsg{sessionID: "sess-1", err: errors.New("no preview")})
+		require.Nil(t, u.pendingPreview)
+		require.Nil(t, u.activeInline)
+		reported := false
+		for _, msg := range runCmdSync(cmd) {
+			info, ok := msg.(util.InfoMsg)
+			reported = reported || ok && info.Type == util.InfoTypeError
+		}
+		require.Equal(t, !canceled, reported)
+	}
 }
 
 // TestDiscardMessageClosesTheDecision, so accepting or discarding removes the

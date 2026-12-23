@@ -55,6 +55,9 @@ type RunOptions struct {
 	// TermWidth is the terminal width in columns for PTY execution.
 	// Zero uses a default of 200.
 	TermWidth int
+	// Live, if set, gets a copy of what [RunAndCapture] captures: both
+	// outputs, in the order they are written.
+	Live io.Writer
 	// Exports, if set, is called after a successful run for each variable
 	// the command exported or changed while exported.
 	Exports func(name, value string)
@@ -182,6 +185,10 @@ func RunAndCapture(ctx context.Context, opts RunOptions) (CaptureResult, error) 
 	stdout, stderr := newCappedBuffer(maxKeptOutput), newCappedBuffer(maxKeptOutput)
 	opts.Stdout = stdout
 	opts.Stderr = stderr
+	if opts.Live != nil {
+		opts.Stdout = io.MultiWriter(stdout, opts.Live)
+		opts.Stderr = io.MultiWriter(stderr, opts.Live)
+	}
 
 	runErr := Run(ctx, opts)
 

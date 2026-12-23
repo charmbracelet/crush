@@ -38,6 +38,7 @@ const (
 	PayloadTypeSSHNotification        PayloadType = "ssh_prompt_notification"
 	PayloadTypePermissionModeChanged  PayloadType = "permission_mode_changed"
 	PayloadTypeToolProgress           PayloadType = "tool_progress"
+	PayloadTypeShellProgress          PayloadType = "shell_progress"
 	PayloadTypePromptQueueChanged     PayloadType = "prompt_queue_changed"
 	PayloadTypeTerminalCall           PayloadType = "terminal_call"
 	PayloadTypeHostCall               PayloadType = "host_call"

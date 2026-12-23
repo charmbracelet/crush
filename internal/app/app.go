@@ -38,6 +38,7 @@ import (
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/pinentry"
+	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/charmbracelet/crush/internal/question"
 	"github.com/charmbracelet/crush/internal/session"
@@ -770,8 +771,8 @@ func channelRoutable(cfg *config.ConfigStore, name string) bool {
 	return declared && mcp.ChannelOptIn(m, cfg.Overrides().EnabledChannels, name)
 }
 
-// eventCoalesceKey keeps at most one pending message, tool-progress, or
-// prompt queue update per item for each slow app.events subscriber.
+// eventCoalesceKey keeps at most one pending message, tool or shell progress,
+// or prompt queue update per item for each slow app.events subscriber.
 func eventCoalesceKey(ev pubsub.Event[tea.Msg]) string {
 	switch e := ev.Payload.(type) {
 	case pubsub.Event[message.Message]:
@@ -782,6 +783,9 @@ func eventCoalesceKey(ev pubsub.Event[tea.Msg]) string {
 		if k := toolProgressCoalesceKey(e); k != "" {
 			return "tool-progress:" + k
 		}
+	case pubsub.Event[proto.ShellProgress]:
+		p := e.Payload
+		return "shell-progress:" + p.SessionID + "\x00" + p.RunID + "\x00" + p.Command
 	case pubsub.Event[notify.QueueChanged]:
 		if k := queueCoalesceKey(e); k != "" {
 			return "prompt-queue:" + k

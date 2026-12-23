@@ -284,6 +284,8 @@ func decodeEventPayload(p pubsub.Payload) (any, bool) {
 		return decodeAs[pubsub.Event[proto.LSPEvent]](p.Payload)
 	case pubsub.PayloadTypeToolProgress:
 		return decodeAs[pubsub.Event[proto.ToolProgress]](p.Payload)
+	case pubsub.PayloadTypeShellProgress:
+		return decodeAs[pubsub.Event[proto.ShellProgress]](p.Payload)
 	case pubsub.PayloadTypeMCPEvent:
 		return decodeAs[pubsub.Event[proto.MCPEvent]](p.Payload)
 	case pubsub.PayloadTypePermissionRequest:
@@ -706,10 +708,12 @@ func decodeErrorMessage(body io.Reader) string {
 }
 
 // RunShellCommand runs a shell command in the workspace without triggering the agent.
-// isFirstMessage marks the command that started the session, so the
-// session is titled after it.
-func (c *Client) RunShellCommand(ctx context.Context, id, sessionID, command string, termWidth int, isFirstMessage bool) (proto.ShellCommandResponse, error) {
+// runID, when not empty, is echoed on the [proto.ShellProgress] events that
+// carry its output while it runs. isFirstMessage marks the command that started
+// the session, so the session is titled after it.
+func (c *Client) RunShellCommand(ctx context.Context, id, sessionID, runID, command string, termWidth int, isFirstMessage bool) (proto.ShellCommandResponse, error) {
 	rsp, err := c.post(ctx, fmt.Sprintf("/workspaces/%s/agent/sessions/%s/shell", id, sessionID), nil, jsonBody(proto.ShellCommandRequest{
+		RunID:          runID,
 		Command:        command,
 		TermWidth:      termWidth,
 		IsFirstMessage: isFirstMessage,

@@ -511,7 +511,8 @@ const maxPingTimeout = 10 * time.Second
 func pingSession(ctx context.Context, s *ClientSession, timeout time.Duration) error {
 	pingCtx, cancel := context.WithTimeout(ctx, min(timeout, maxPingTimeout))
 	defer cancel()
-	err := s.Ping(pingCtx, nil)
+	// Nobody signs in that fast. Rebuilding the session asks them to.
+	err := s.Ping(mcpoauth.WithoutInteractive(pingCtx), nil)
 	// MethodNotFound means the server answered; it just doesn't implement ping.
 	var wireErr *jsonrpc.Error
 	if errors.As(err, &wireErr) && wireErr.Code == jsonrpc.CodeMethodNotFound {

@@ -41,6 +41,7 @@ import (
 	"github.com/charmbracelet/crush/internal/ui/util"
 	"github.com/charmbracelet/crush/internal/usage"
 	"github.com/charmbracelet/crush/internal/version"
+	"github.com/google/uuid"
 	"github.com/pkg/browser"
 )
 
@@ -116,6 +117,11 @@ type ClientWorkspace struct {
 	// server's.
 	terminals     terminal.Service
 	terminalCalls *csync.Map[string, context.CancelFunc]
+
+	// shellRuns gets the output of the '!' commands this client is running,
+	// by run ID, from the event stream. shellRunsMu is held during the call.
+	shellRunsMu sync.Mutex
+	shellRuns   map[string]func(output string, replace bool)
 }
 
 // ClientWorkspaceOption configures a ClientWorkspace at construction time.
@@ -183,6 +189,7 @@ func NewClientWorkspace(c *client.Client, ws proto.Workspace, opts ...ClientWork
 		herdrClient:   herdr.Init(),
 		terminals:     terminal.NewService(),
 		terminalCalls: csync.NewMap[string, context.CancelFunc](),
+		shellRuns:     make(map[string]func(string, bool)),
 	}
 	for _, opt := range opts {
 		opt(w)
@@ -425,8 +432,34 @@ func (w *ClientWorkspace) AgentRunChannel(ctx context.Context, channel, sessionI
 	return errors.New("channel-originated runs are injected server-side in client/server mode")
 }
 
-func (w *ClientWorkspace) AgentRunShellCommand(ctx context.Context, sessionID, command string, termWidth int, _ func(string), isFirstMessage bool) (proto.ShellCommandResponse, error) {
-	return w.client.RunShellCommand(ctx, w.workspaceID(), sessionID, command, termWidth, isFirstMessage)
+func (w *ClientWorkspace) AgentRunShellCommand(ctx context.Context, sessionID, command string, termWidth int, onProgress func(output string, replace bool), isFirstMessage bool) (proto.ShellCommandResponse, error) {
+	var runID string
+	if onProgress != nil {
+		runID = uuid.NewString()
+		w.watchShellRun(runID, onProgress)
+		defer w.watchShellRun(runID, nil)
+	}
+	return w.client.RunShellCommand(ctx, w.workspaceID(), sessionID, runID, command, termWidth, isFirstMessage)
+}
+
+// watchShellRun has onProgress called with the output of the '!' command that
+// runID names. A nil one ends that: once it is set, no call is made any more.
+func (w *ClientWorkspace) watchShellRun(runID string, onProgress func(output string, replace bool)) {
+	w.shellRunsMu.Lock()
+	defer w.shellRunsMu.Unlock()
+	if onProgress == nil {
+		delete(w.shellRuns, runID)
+		return
+	}
+	w.shellRuns[runID] = onProgress
+}
+
+func (w *ClientWorkspace) handleShellProgress(p proto.ShellProgress) {
+	w.shellRunsMu.Lock()
+	defer w.shellRunsMu.Unlock()
+	if onProgress := w.shellRuns[p.RunID]; onProgress != nil {
+		onProgress(p.Output, true)
+	}
 }
 
 func (w *ClientWorkspace) AgentCancel(sessionID string) {
@@ -833,7 +866,7 @@ func (w *ClientWorkspace) handleTerminalCall(call proto.TerminalCall) {
 		defer cancel()
 		defer w.terminalCalls.Del(call.ID)
 
-		result, err := tools.ExecTerminal(ctx, w.terminals, w.WorkingDir(), terminal.Call{
+		result, err := tools.ExecTerminal(ctx, w.terminals, w.WorkingDir(), nil, terminal.Call{
 			ID:         call.ID,
 			ClientID:   call.ClientID,
 			SessionID:  call.SessionID,
@@ -1747,6 +1780,10 @@ func (w *ClientWorkspace) handleEvent(ev any, send func(tea.Msg)) {
 		w.handleTerminalCall(call.Payload)
 		return
 	}
+	if progress, ok := ev.(pubsub.Event[proto.ShellProgress]); ok {
+		w.handleShellProgress(progress.Payload)
+		return
+	}
 	translated := w.translateEvent(ev)
 	if translated != nil && send != nil {
 		send(translated)
@@ -2037,6 +2074,10 @@ func (w *ClientWorkspace) translateEvent(ev any) tea.Msg {
 		return nil
 	case pubsub.Event[proto.PromptQueue]:
 		// The TUI fetches the queue itself, as it does without a server.
+		return nil
+	case pubsub.Event[proto.Terminal]:
+		// The server runs terminals for clients that cannot; the TUI shows
+		// the ones it runs itself.
 		return nil
 	default:
 		slog.Warn("Unknown event type in translateEvent", "type", fmt.Sprintf("%T", ev))

@@ -113,7 +113,10 @@ const terminalOpInspect = "inspect"
 
 const terminalUnavailableMessage = "the terminal tool is unavailable in this environment: no terminal is attached. Run the command with bash instead, or ask the user to run it themselves"
 
-func NewTerminalTool(permissions permission.Service, terminals terminal.Service, workingDir, spillDir string, perms *config.Permissions) fantasy.AgentTool {
+// NewTerminalTool returns the terminal tool. env returns the environment
+// programs start with when they run in this process, as for the bash tool; a
+// client a call is forwarded to uses its own.
+func NewTerminalTool(permissions permission.Service, terminals terminal.Service, workingDir, spillDir string, perms *config.Permissions, env func() []string) fantasy.AgentTool {
 	blocked := resolveBlockedCommands(perms)
 	navApproved := csync.NewMap[string, struct{}]()
 	return fantasy.NewAgentTool(
@@ -125,6 +128,7 @@ func NewTerminalTool(permissions permission.Service, terminals terminal.Service,
 				terminals:   terminals,
 				workingDir:  workingDir,
 				spillDir:    spillDir,
+				env:         env,
 				call:        call,
 				navApproved: navApproved,
 			}
@@ -162,6 +166,7 @@ type terminalTool struct {
 	terminals   terminal.Service
 	workingDir  string
 	spillDir    string
+	env         func() []string
 	call        fantasy.ToolCall
 	// navApproved holds the terminals, per chat, where the user approved
 	// a navigation-only write; later ones there go through unasked.
@@ -447,7 +452,7 @@ func (t terminalTool) run(ctx context.Context, op string, params TerminalParams)
 	result, remote, err := t.terminals.Exec(execCtx, call)
 	switch {
 	case !remote:
-		return ExecTerminal(ctx, t.terminals, t.workingDir, call)
+		return ExecTerminal(ctx, t.terminals, t.workingDir, t.env, call)
 	case err == nil:
 		return result, nil
 	case ctx.Err() != nil:
@@ -545,9 +550,10 @@ func (t terminalTool) response(ctx context.Context, result terminal.Result, err 
 // ExecTerminal runs a terminal call against this process's interactive
 // sessions. It is the half of the terminal tool that runs where the PTYs
 // live, after the agent's half validated the call and got permission.
-// workingDir is the default directory for new sessions, and terminals
-// shows them to the TUI of this process.
-func ExecTerminal(ctx context.Context, terminals terminal.Service, workingDir string, call terminal.Call) (terminal.Result, error) {
+// workingDir is the default directory for new sessions, env returns their
+// environment, or is nil for the one of this process, and terminals shows them
+// to the TUI of this process.
+func ExecTerminal(ctx context.Context, terminals terminal.Service, workingDir string, env func() []string, call terminal.Call) (terminal.Result, error) {
 	var params TerminalParams
 	if err := json.Unmarshal(call.Params, &params); err != nil {
 		return terminalError(fmt.Sprintf("invalid terminal parameters: %v", err)), nil
@@ -556,6 +562,7 @@ func ExecTerminal(ctx context.Context, terminals terminal.Service, workingDir st
 	host := terminalHost{
 		terminals:  terminals,
 		workingDir: workingDir,
+		env:        env,
 		chat:       call.SessionID,
 		toolCallID: call.ToolCallID,
 	}
@@ -586,6 +593,7 @@ func ExecTerminal(ctx context.Context, terminals terminal.Service, workingDir st
 type terminalHost struct {
 	terminals  terminal.Service
 	workingDir string
+	env        func() []string
 	chat       string
 	toolCallID string
 }
@@ -642,10 +650,16 @@ func (h terminalHost) start(ctx context.Context, params TerminalParams) (termina
 
 	execWorkingDir := cmp.Or(params.WorkingDir, h.workingDir)
 
+	var env []string
+	if h.env != nil {
+		env = h.env()
+	}
+
 	manager := shell.GetInteractiveSessionManager()
 	session, err := manager.Start(shell.InteractiveSessionOptions{
 		Command:    params.Command,
 		WorkingDir: execWorkingDir,
+		Env:        env,
 		Cols:       shell.DefaultInteractiveCols,
 		Rows:       shell.DefaultInteractiveRows,
 		Owner:      h.chat,

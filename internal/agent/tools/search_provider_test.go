@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -116,6 +117,33 @@ func TestSearchProviderStatusErrors(t *testing.T) {
 			require.NotContains(t, err.Error(), "kagi-key")
 		})
 	}
+}
+
+// TestSearchProviderHidesKeyInAddress covers requests that fail before an
+// answer: Go's errors for those quote the whole address.
+func TestSearchProviderHidesKeyInAddress(t *testing.T) {
+	t.Parallel()
+
+	closed := httptest.NewServer(http.NotFoundHandler())
+	closed.Close()
+	for name, tt := range map[string]struct{ url, key string }{
+		"cannot connect":     {closed.URL + "/?q={query}&key={api_key}", "secret/key+1"},
+		"key not in api_key": {closed.URL + "/?q={query}&key=secret", ""},
+		"invalid address":    {"http://exa mple/?q={query}&key={api_key}", "secret"},
+		"key in the port":    {"http://localhost:{api_key}/?q={query}", "secret"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, err := searchProvider(t.Context(), http.DefaultClient, config.WebSearchProvider{Name: "custom", URL: tt.url, APIKey: tt.key, Results: "."}, "q", 3)
+			require.Error(t, err)
+			require.NotContains(t, err.Error(), "secret")
+		})
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err := searchProvider(ctx, http.DefaultClient, config.WebSearchProvider{URL: closed.URL + "?key={api_key}", APIKey: "secret"}, "q", 3)
+	require.ErrorIs(t, err, context.Canceled)
 }
 
 // TestSearchProviderDoesNotFollowRedirects keeps the API key with the

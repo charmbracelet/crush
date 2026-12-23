@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html"
 	"io"
@@ -45,7 +46,7 @@ func searchProvider(ctx context.Context, client *http.Client, p config.WebSearch
 
 	req, err := http.NewRequestWithContext(ctx, method, reqURL, body)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create request: %w", err)
+		return nil, fmt.Errorf("failed to create request: %w", searchRequestError(p, err))
 	}
 	req.Header.Set("Accept", "application/json")
 	if body != nil {
@@ -62,7 +63,7 @@ func searchProvider(ctx context.Context, client *http.Client, p config.WebSearch
 	noRedirect.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	resp, err := noRedirect.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("failed to execute search: %w", err)
+		return nil, fmt.Errorf("failed to execute search: %w", searchRequestError(p, err))
 	}
 	defer resp.Body.Close()
 
@@ -117,6 +118,28 @@ func runSearchProgram(ctx context.Context, source string, input any) (any, error
 	return program.Run(ctx, input)
 }
 
+// searchRequestError returns err without the request's address, which can
+// contain the API key: the error reaches the model and the log.
+func searchRequestError(p config.WebSearchProvider, err error) error {
+	if urlErr, ok := errors.AsType[*url.Error](err); ok {
+		err = urlErr.Err
+	}
+	// What is left can still quote a part of the address, like the host.
+	if text := hideSearchKey(p, err.Error()); text != err.Error() {
+		return errors.New(text)
+	}
+	return err
+}
+
+// hideSearchKey replaces the API key in text, as it is and as it is written
+// in an address.
+func hideSearchKey(p config.WebSearchProvider, text string) string {
+	if p.APIKey == "" {
+		return text
+	}
+	return strings.NewReplacer(p.APIKey, "[redacted]", url.QueryEscape(p.APIKey), "[redacted]").Replace(text)
+}
+
 // searchStatusError turns a non-2xx response into an error the model can
 // act on. Auth, billing, and quota failures say not to retry, because a
 // retry against a paid provider cannot succeed and may be billed.
@@ -133,10 +156,6 @@ func searchStatusError(p config.WebSearchProvider, status int, body []byte) erro
 	case status >= 300 && status < 400:
 		return fmt.Errorf("%s redirected the search (HTTP %d); redirects are not followed so the API key stays with the provider", p.Name, status)
 	}
-	text := string(body)
-	if p.APIKey != "" {
-		text = strings.ReplaceAll(text, p.APIKey, "[redacted]")
-	}
-	excerpt := strings.Join(strings.Fields(TruncateUTF8(text, 200)), " ")
+	excerpt := strings.Join(strings.Fields(TruncateUTF8(hideSearchKey(p, string(body)), 200)), " ")
 	return fmt.Errorf("%s search failed with HTTP %d: %s", p.Name, status, excerpt)
 }

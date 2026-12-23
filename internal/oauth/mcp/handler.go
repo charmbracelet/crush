@@ -47,6 +47,12 @@ func IsInteractive(ctx context.Context) bool {
 	return v
 }
 
+// WithoutInteractive returns a context that withholds the browser flow from a
+// request that gives up before anyone could sign in, like a ping.
+func WithoutInteractive(ctx context.Context) context.Context {
+	return context.WithValue(ctx, interactiveKey{}, false)
+}
+
 // callbackPath is the path the authorization server redirects back to. It
 // is part of the registered redirect URI, so it must not change without
 // re-registering clients.
@@ -384,7 +390,7 @@ func (h *Handler) Authorize(ctx context.Context, req *http.Request, resp *http.R
 	// Never open a browser for a background connection (e.g. startup). The
 	// caller surfaces a needs-auth state and the user triggers the
 	// interactive flow via a handler created with interactive=true.
-	if !h.interactive {
+	if !h.interactive || !h.someoneAnswers(ctx) {
 		return ErrInteractiveAuthRequired
 	}
 	if err := h.inner.Authorize(ctx, req, resp); err != nil {
@@ -412,6 +418,18 @@ func (h *Handler) Authorize(ctx context.Context, req *http.Request, resp *http.R
 	}
 	slog.Info("MCP OAuth token captured")
 	return nil
+}
+
+// someoneAnswers reports whether the user would see the browser flow of a
+// request. The session goes on after the sign-in they started, and by then a
+// remote client no longer waits for a URL to open.
+func (h *Handler) someoneAnswers(ctx context.Context) bool {
+	if v, ok := ctx.Value(interactiveKey{}).(bool); ok {
+		return v
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return !h.suppressBrowser
 }
 
 // persist records the latest token in memory and hands a serialisable
@@ -483,6 +501,8 @@ type callbackReceiver struct {
 	// single flight rather than each opening their own browser tab and
 	// racing for one redirect.
 	flight *authFlight
+	// failed is why the last flight failed, if it did.
+	failed error
 	// server and port describe the live listener. They are set only while
 	// an authorization is in flight and cleared the moment it settles.
 	server *http.Server
@@ -553,6 +573,7 @@ func (r *callbackReceiver) begin() (*authFlight, bool, error) {
 func (r *callbackReceiver) end(flight *authFlight) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.failed = flight.err
 	if r.flight == flight {
 		r.flight = nil
 	}
@@ -667,6 +688,15 @@ func (r *callbackReceiver) handleCallback(w http.ResponseWriter, req *http.Reque
 }
 
 func (r *callbackReceiver) fetchAuthorizationCode(ctx context.Context, args *auth.AuthorizationArgs) (*auth.AuthorizationResult, error) {
+	// When a sign-in fails, the SDK connects another way, which needs one as
+	// well. The user who declined or left the first is not asked again.
+	r.mu.Lock()
+	failed := r.failed
+	r.mu.Unlock()
+	if failed != nil && IsInteractive(ctx) {
+		return nil, failed
+	}
+
 	flight, owned, err := r.begin()
 	if err != nil {
 		return nil, err

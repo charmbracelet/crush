@@ -107,7 +107,11 @@ type Backend struct {
 	// eventEncoder encodes workspace events for client event streams;
 	// see [Backend.SetEventEncoder].
 	eventEncoder EventEncoder
-	workspaces   *csync.Map[string, *Workspace]
+	// eventSink receives every sequenced workspace event in order; see
+	// [Backend.SetEventSink].
+	eventSinkMu sync.RWMutex
+	eventSink   EventSink
+	workspaces  *csync.Map[string, *Workspace]
 	// pathIndex maps a resolved absolute workspace path to its
 	// workspace ID. Reads and writes are serialised via mu so
 	// concurrent CreateWorkspace calls at the same path deduplicate

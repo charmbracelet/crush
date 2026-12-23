@@ -56,6 +56,13 @@ type EncodedEvent struct {
 	CallID string
 }
 
+// EventSink receives every sequenced workspace event in order, right
+// after it is assigned an id and recorded. workspaceID identifies the
+// workspace the event belongs to. It runs on the workspace's event
+// sequencer goroutine, so it should be fast and must not call back into
+// the sequencer.
+type EventSink func(workspaceID string, ev SequencedEvent)
+
 // EventEncoder encodes a workspace event for client event streams. It
 // reports false for events that have no wire form; those are not
 // sequenced at all.
@@ -75,6 +82,48 @@ func defaultEventEncoder(msg any) (EncodedEvent, bool) {
 // streams. It must be called before any stream subscribes.
 func (b *Backend) SetEventEncoder(enc EventEncoder) {
 	b.eventEncoder = enc
+}
+
+// SetEventSink installs an ordered hook that receives every sequenced
+// workspace event. It must be called before workspaces start their event
+// sequencer (for example before the first SubscribeEventStream or
+// StartEventPipeline call).
+func (b *Backend) SetEventSink(sink EventSink) {
+	b.eventSinkMu.Lock()
+	b.eventSink = sink
+	b.eventSinkMu.Unlock()
+}
+
+func (b *Backend) getEventSink() EventSink {
+	b.eventSinkMu.RLock()
+	defer b.eventSinkMu.RUnlock()
+	return b.eventSink
+}
+
+func (b *Backend) eventSequencerFor(ws *Workspace) *eventSequencer {
+	enc := b.eventEncoder
+	if enc == nil {
+		enc = defaultEventEncoder
+	}
+	sink := b.getEventSink()
+	var wsSink func(SequencedEvent)
+	if sink != nil {
+		workspaceID := ws.ID
+		wsSink = func(ev SequencedEvent) { sink(workspaceID, ev) }
+	}
+	return ws.eventSequencer(enc, wsSink)
+}
+
+// StartEventPipeline starts a workspace's ordered event pipeline without
+// subscribing a client stream, so an installed EventSink receives events
+// from the first one onward.
+func (b *Backend) StartEventPipeline(workspaceID string) error {
+	ws, err := b.GetWorkspace(workspaceID)
+	if err != nil {
+		return err
+	}
+	_ = b.eventSequencerFor(ws)
+	return nil
 }
 
 // SequencedEvent is an encoded workspace event with the id the workspace
@@ -122,20 +171,18 @@ func (b *Backend) SubscribeEventStream(ctx context.Context, workspaceID, lastEve
 	if err != nil {
 		return EventStream{}, err
 	}
-	enc := b.eventEncoder
-	if enc == nil {
-		enc = defaultEventEncoder
-	}
-	return ws.eventSequencer(enc).subscribe(ctx, lastEventID), nil
+	return b.eventSequencerFor(ws).subscribe(ctx, lastEventID), nil
 }
 
 // eventSequencer returns the workspace's event sequencer, starting it on
 // first use. It lives as long as the workspace's event broker: it is not
 // bound to the workspace run context, which is cancelled at the start of
 // teardown, before the events that the cancelled runs publish.
-func (w *Workspace) eventSequencer(enc EventEncoder) *eventSequencer {
+func (w *Workspace) eventSequencer(enc EventEncoder, sink func(SequencedEvent)) *eventSequencer {
 	w.sequencerOnce.Do(func() {
-		w.sequencer = newEventSequencer(enc)
+		seq := newEventSequencer(enc)
+		seq.sink = sink
+		w.sequencer = seq
 		if w.App == nil {
 			// Synthetic test workspaces have no event broker: their
 			// streams end at once, as they would on a stopped workspace.
@@ -227,6 +274,7 @@ func (u *upstream) close() {
 type eventSequencer struct {
 	epoch         string
 	encode        EventEncoder
+	sink          func(SequencedEvent)
 	now           func() time.Time
 	maxAge        time.Duration
 	pruneInterval time.Duration
@@ -342,6 +390,9 @@ func (s *eventSequencer) publish(ev pubsub.Event[tea.Msg]) {
 	s.mu.Unlock()
 
 	out := SequencedEvent{ID: formatEventID(s.epoch, seq), Seq: seq, EncodedEvent: enc}
+	if s.sink != nil {
+		s.sink(out)
+	}
 	for _, sub := range subs {
 		if sub.send(out) {
 			continue

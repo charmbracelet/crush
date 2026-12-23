@@ -166,6 +166,26 @@ type Notification struct {
 	SessionID string `json:"session_id"`
 }
 
+// Observer hears about every question batch shown to a user and how it
+// was resolved, in that order. It lets an embedding control plane mirror
+// pending questions into its own approval inbox without subscribing to
+// the UI event bus.
+type Observer interface {
+	QuestionShown(ctx context.Context, req Request)
+	QuestionResolved(ctx context.Context, req Request, answered bool)
+}
+
+// SetObserver registers an observer on the service. Non-service test
+// doubles are ignored.
+func SetObserver(svc Service, observer Observer) {
+	if observer == nil {
+		return
+	}
+	if impl, ok := svc.(interface{ setObserver(Observer) }); ok {
+		impl.setObserver(observer)
+	}
+}
+
 // Service manages the lifecycle of question requests. Several
 // sessions can each have a batch pending at once, so answers and
 // cancellations name the batch they resolve.
@@ -200,6 +220,19 @@ type questionService struct {
 	notificationBroker *pubsub.Broker[Notification]
 	mu                 sync.Mutex
 	pending            map[string]*pendingBatch
+	observer           Observer
+}
+
+func (s *questionService) setObserver(observer Observer) {
+	s.mu.Lock()
+	s.observer = observer
+	s.mu.Unlock()
+}
+
+func (s *questionService) getObserver() Observer {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.observer
 }
 
 // pendingBatch is a request awaiting an answer, with the channels its
@@ -262,6 +295,9 @@ func (s *questionService) Ask(ctx context.Context, req Request) ([]Answer, error
 		}
 		s.mu.Unlock()
 		if abandoned {
+			if obs := s.getObserver(); obs != nil {
+				obs.QuestionResolved(context.WithoutCancel(ctx), req, false)
+			}
 			s.notificationBroker.Publish(pubsub.CreatedEvent, Notification{
 				BatchID:   req.ID,
 				SessionID: req.SessionID,
@@ -269,6 +305,9 @@ func (s *questionService) Ask(ctx context.Context, req Request) ([]Answer, error
 		}
 	}()
 
+	if obs := s.getObserver(); obs != nil {
+		obs.QuestionShown(context.WithoutCancel(ctx), req)
+	}
 	s.broker.Publish(pubsub.CreatedEvent, req)
 
 	select {
@@ -311,6 +350,9 @@ func (s *questionService) Answer(batchID string, answers []Answer) bool {
 	// this never blocks.
 	p.answers <- answers
 
+	if obs := s.getObserver(); obs != nil {
+		obs.QuestionResolved(context.Background(), p.req, true)
+	}
 	// Publish a notification so non-answering clients can dismiss
 	// their open question forms.
 	s.notificationBroker.Publish(pubsub.CreatedEvent, Notification{
@@ -329,6 +371,9 @@ func (s *questionService) Cancel(batchID string) bool {
 	}
 	close(p.cancelled)
 
+	if obs := s.getObserver(); obs != nil {
+		obs.QuestionResolved(context.Background(), p.req, false)
+	}
 	// Publish a notification so non-answering clients can dismiss
 	// their open question forms.
 	s.notificationBroker.Publish(pubsub.CreatedEvent, Notification{

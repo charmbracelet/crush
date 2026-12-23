@@ -215,7 +215,8 @@ type permissionService struct {
 	autoApproveSessions   map[string]bool
 	autoApproveSessionsMu sync.RWMutex
 	allowedTools          []string
-	observer              PromptObserver
+	observers             []PromptObserver
+	observersMu           sync.RWMutex
 	mode                  PermissionMode
 	modeMu                sync.RWMutex
 
@@ -462,19 +463,46 @@ func (s *permissionService) lockScope(ctx context.Context, sessionID string) fun
 	}
 }
 
+// AddPromptObserver registers an additional observer beside the one
+// the service was constructed with. It is safe to call before or during
+// service use; observers snapshot at prompt time and hear events in
+// order. Non-service test doubles are ignored.
+func AddPromptObserver(svc Service, observer PromptObserver) {
+	if observer == nil {
+		return
+	}
+	if impl, ok := svc.(interface{ addPromptObserver(PromptObserver) }); ok {
+		impl.addPromptObserver(observer)
+	}
+}
+
+func (s *permissionService) addPromptObserver(observer PromptObserver) {
+	s.observersMu.Lock()
+	s.observers = append(s.observers, observer)
+	s.observersMu.Unlock()
+}
+
 // observe reports the prompt to the observer and returns the function
 // that reports its outcome. Both run on one goroutine so the observer
 // always hears them in order, and outlive ctx so a cancelled turn still
 // reports the cancellation.
 func (s *permissionService) observe(ctx context.Context, req PermissionRequest) func(Outcome) {
-	if s.observer == nil {
+	s.observersMu.RLock()
+	observers := append([]PromptObserver(nil), s.observers...)
+	s.observersMu.RUnlock()
+	if len(observers) == 0 {
 		return func(Outcome) {}
 	}
 	ctx = context.WithoutCancel(ctx)
 	outcome := make(chan Outcome, 1)
 	go func() {
-		s.observer.PromptShown(ctx, req)
-		s.observer.PromptResolved(ctx, req, <-outcome)
+		for _, observer := range observers {
+			observer.PromptShown(ctx, req)
+		}
+		resolved := <-outcome
+		for _, observer := range observers {
+			observer.PromptResolved(ctx, req, resolved)
+		}
 	}()
 	return func(o Outcome) { outcome <- o }
 }
@@ -545,6 +573,10 @@ func (s *permissionService) PermissionMode() PermissionMode {
 }
 
 func NewPermissionService(workingDir string, allowedTools []string, observer PromptObserver) Service {
+	observers := []PromptObserver{}
+	if observer != nil {
+		observers = append(observers, observer)
+	}
 	return &permissionService{
 		Broker:              pubsub.NewBroker[PermissionRequest](),
 		notificationBroker:  pubsub.NewBroker[PermissionNotification](),
@@ -555,7 +587,7 @@ func NewPermissionService(workingDir string, allowedTools []string, observer Pro
 		mode:                PermissionModeNormal,
 		allowedTools:        allowedTools,
 		pendingRequests:     csync.NewMap[string, pendingRequest](),
-		observer:            observer,
+		observers:           observers,
 		requestLocks:        make(map[string]*requestLock),
 		activeRequests:      csync.NewMap[string, PermissionRequest](),
 	}

@@ -3,6 +3,7 @@ package backend
 import (
 	"context"
 
+	"github.com/charmbracelet/crush/internal/agent/tools"
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/redact"
 	"github.com/charmbracelet/crush/internal/shell"
@@ -71,6 +72,62 @@ func (b *Backend) addTerminalStreams(workspaceID, clientID string, delta int) {
 	}
 }
 
+// AttachTerminalViewer records that an event stream of clientID comes from
+// a client that shows terminals but cannot run them. While one is attached,
+// the server runs the agent's terminals itself when no TUI can.
+func (b *Backend) AttachTerminalViewer(workspaceID, clientID string) {
+	b.addViewStreams(workspaceID, clientID, 1)
+}
+
+// DetachTerminalViewer undoes [Backend.AttachTerminalViewer] when the
+// stream ends.
+func (b *Backend) DetachTerminalViewer(workspaceID, clientID string) {
+	b.addViewStreams(workspaceID, clientID, -1)
+}
+
+func (b *Backend) addViewStreams(workspaceID, clientID string, delta int) {
+	ws, ok := b.workspaces.Get(workspaceID)
+	if !ok {
+		return
+	}
+	ws.clientsMu.Lock()
+	defer ws.clientsMu.Unlock()
+	if cs, ok := ws.clients[clientID]; ok {
+		cs.viewStreams = max(cs.viewStreams+delta, 0)
+	}
+	ws.updateTerminalViewersLocked()
+}
+
+// updateTerminalViewersLocked lets the agent's terminals open in this process
+// while a viewer can show them. It is called with clientsMu held.
+func (ws *Workspace) updateTerminalViewersLocked() {
+	if ws.App != nil && ws.Terminal != nil {
+		ws.Terminal.SetAvailable(ws.hasTerminalViewerLocked())
+	}
+}
+
+func (ws *Workspace) hasTerminalViewerLocked() bool {
+	for _, cs := range ws.clients {
+		if cs.streams > 0 && cs.viewStreams > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// runsTerminalsOf reports whether a terminal the server opened for the chat
+// session is still running here.
+func (ws *Workspace) runsTerminalsOf(sessionID string) bool {
+	ws.terminalsMu.Lock()
+	defer ws.terminalsMu.Unlock()
+	for _, t := range ws.terminals {
+		if p := t.proto(); p.SessionID == sessionID && !p.Exited {
+			return true
+		}
+	}
+	return false
+}
+
 // hasPromptClient reports whether a TUI, the only client that answers ssh and gpg prompts, is attached.
 func (ws *Workspace) hasPromptClient() bool {
 	ws.clientsMu.Lock()
@@ -89,20 +146,45 @@ func (ws *Workspace) hasPromptClient() bool {
 // else a client viewing the session. Only TUIs qualify: an API client that
 // follows the session, such as an editor plugin, would never answer. Ties
 // go to the lowest client ID so the pick is stable.
+//
+// When no TUI can, the server runs the calls itself ([terminal.Here]) for
+// the clients that show terminals but cannot run them. It keeps doing so
+// for a session whose terminal it still runs, or while such a client is
+// attached. A session whose commands run in an editor's terminals stays in
+// that editor: the agent is refused, and turns to bash, which runs there.
 func (ws *Workspace) terminalClient(sessionID, preferred string) (string, error) {
+	if preferred == terminal.Here && ws.runsTerminalsOf(sessionID) {
+		return terminal.Here, nil
+	}
 	ws.clientsMu.Lock()
 	defer ws.clientsMu.Unlock()
-	if cs, ok := ws.clients[preferred]; ok && cs.terminalStreams > 0 {
+	if cs, ok := ws.clients[preferred]; ok && runsTerminals(cs) {
 		return preferred, nil
 	}
 	var picked string
 	for id, cs := range ws.clients {
-		if cs.terminalStreams > 0 && cs.currentSessionID == sessionID && (picked == "" || id < picked) {
+		if runsTerminals(cs) && cs.currentSessionID == sessionID && (picked == "" || id < picked) {
 			picked = id
 		}
 	}
-	if picked == "" {
-		return "", terminal.ErrUnavailable
+	if picked != "" {
+		return picked, nil
 	}
-	return picked, nil
+	if ws.hasTerminalViewerLocked() && !runsInEditor(sessionID) {
+		return terminal.Here, nil
+	}
+	return "", terminal.ErrUnavailable
+}
+
+// runsInEditor reports whether an editor runs the session's commands in its
+// own terminals.
+func runsInEditor(sessionID string) bool {
+	host := tools.HostOf(sessionID)
+	return host != nil && host.Can(tools.HostRun)
+}
+
+// runsTerminals reports whether a client runs the agent's terminals on its
+// machine: a TUI that did not ask the server to run them for it.
+func runsTerminals(cs *clientState) bool {
+	return cs.terminalStreams > 0 && cs.viewStreams == 0
 }

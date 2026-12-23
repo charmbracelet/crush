@@ -41,6 +41,9 @@ const (
 	PayloadTypePromptQueueChanged     PayloadType = "prompt_queue_changed"
 	PayloadTypeTerminalCall           PayloadType = "terminal_call"
 	PayloadTypeHostCall               PayloadType = "host_call"
+	// PayloadTypeTerminal announces a terminal the server runs for the
+	// clients that only show terminals: opened, changed, or gone.
+	PayloadTypeTerminal PayloadType = "terminal"
 	// PayloadTypeResync tells a client resuming its event stream that the
 	// events it missed cannot be replayed, so it must re-read its state.
 	PayloadTypeResync PayloadType = "resync"

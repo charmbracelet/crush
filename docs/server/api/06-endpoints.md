@@ -1,8 +1,8 @@
 ---
 title: Endpoints
 summary: Find every documented Crush HTTP endpoint in one reference.
-description: Browse API routes for server control, workspaces, sessions, agent runs, permissions, host applications, configuration, projects, LSP diagnostics and counts, MCP, skills, and custom commands.
-tags: Endpoints, Server, Workspaces, Sessions, Agent, LSP, MCP, Skills, Custom commands
+description: Browse API routes for server control, workspaces, sessions, agent runs, permissions, terminals, host applications, configuration, projects, LSP diagnostics and counts, MCP, skills, and custom commands.
+tags: Endpoints, Server, Workspaces, Sessions, Agent, Terminals, LSP, MCP, Skills, Custom commands
 ---
 
 These are the endpoints, grouped by what they're for. For request and response
@@ -110,7 +110,20 @@ server just goes without the usage meter and Hyper balance.
 | `POST` | `{id}/pinentry/cancel`             | Declines a GPG prompt.                                                                                      |
 | `POST` | `{id}/ssh/answer`                  | Answers an SSH prompt.                                                                                      |
 | `POST` | `{id}/ssh/cancel`                  | Declines an SSH prompt.                                                                                     |
-| `POST` | `{id}/terminal/result`             | Answers a terminal call the agent forwarded to your client. Needs `client_id`.                              |
+
+### Terminals
+
+| Method | Path                           | What it does                                                                   |
+| ------ | ------------------------------ | ------------------------------------------------------------------------------ |
+| `GET`  | `{id}/terminals`               | Lists the terminals the server runs for the agent.                             |
+| `GET`  | `{id}/terminals/{tid}/screen`  | What a terminal shows. With `after` and `wait`, waits for a change first.      |
+| `POST` | `{id}/terminals/{tid}/input`   | Types into a terminal. `409` while the agent holds its keyboard.               |
+| `POST` | `{id}/terminals/{tid}/resize`  | Sets the size of a terminal.                                                   |
+| `POST` | `{id}/terminals/{tid}/control` | Takes the keyboard from the agent, hands it back, or ends the program.         |
+| `POST` | `{id}/terminal/result`         | Answers a terminal call the agent forwarded to your client. Needs `client_id`. |
+
+See [Terminals](/server/api/prompts#terminals) for when the server runs one, and
+how to show it and type into it.
 
 ### Host
 

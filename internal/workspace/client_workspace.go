@@ -833,7 +833,7 @@ func (w *ClientWorkspace) handleTerminalCall(call proto.TerminalCall) {
 		defer cancel()
 		defer w.terminalCalls.Del(call.ID)
 
-		result, err := tools.ExecTerminal(ctx, w.terminals, w.WorkingDir(), terminal.Call{
+		result, err := tools.ExecTerminal(ctx, w.terminals, w.WorkingDir(), nil, terminal.Call{
 			ID:         call.ID,
 			ClientID:   call.ClientID,
 			SessionID:  call.SessionID,
@@ -2037,6 +2037,10 @@ func (w *ClientWorkspace) translateEvent(ev any) tea.Msg {
 		return nil
 	case pubsub.Event[proto.PromptQueue]:
 		// The TUI fetches the queue itself, as it does without a server.
+		return nil
+	case pubsub.Event[proto.Terminal]:
+		// The server runs terminals for clients that cannot; the TUI shows
+		// the ones it runs itself.
 		return nil
 	default:
 		slog.Warn("Unknown event type in translateEvent", "type", fmt.Sprintf("%T", ev))

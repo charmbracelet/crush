@@ -99,6 +99,9 @@ type App struct {
 	eventsCtx       context.Context
 	events          *pubsub.Broker[tea.Msg]
 	tuiWG           *sync.WaitGroup
+	// hostsTUI is set once a TUI in this process subscribes; its terminals
+	// are then all this process's.
+	hostsTUI atomic.Bool
 
 	// global context and cleanup functions
 	globalCtx          context.Context
@@ -987,6 +990,7 @@ func (app *App) Subscribe(program *tea.Program) {
 
 	// An interactive UI is attached: interactive terminal sessions can now
 	// be driven by a person instead of failing fast.
+	app.hostsTUI.Store(true)
 	if app.Terminal != nil {
 		app.Terminal.SetAvailable(true)
 	}
@@ -1054,9 +1058,15 @@ func (app *App) Shutdown() {
 		shell.GetBackgroundShellManager().KillOwned(shutdownCtx, app)
 	})
 
-	// Kill all interactive terminal sessions.
+	// Kill the interactive terminal sessions. A TUI in this process owns
+	// every one of them; a server hosts one app per workspace, so other
+	// workspaces' terminals must keep running.
 	wg.Go(func() {
-		shell.GetInteractiveSessionManager().KillAll()
+		if app.hostsTUI.Load() {
+			shell.GetInteractiveSessionManager().KillAll()
+		} else if app.Terminal != nil {
+			app.Terminal.KillShown()
+		}
 	})
 
 	// Close herdr client to stop its background writer.

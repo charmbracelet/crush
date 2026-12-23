@@ -287,6 +287,8 @@ func decodeEventPayload(p pubsub.Payload) (any, bool) {
 		return decodeAs[pubsub.Event[proto.HostCall]](p.Payload)
 	case pubsub.PayloadTypeTerminalCall:
 		return decodeAs[pubsub.Event[proto.TerminalCall]](p.Payload)
+	case pubsub.PayloadTypeTerminal:
+		return decodeAs[pubsub.Event[proto.Terminal]](p.Payload)
 	case pubsub.PayloadTypeMessage:
 		return decodeAs[pubsub.Event[proto.Message]](p.Payload)
 	case pubsub.PayloadTypeSession:

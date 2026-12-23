@@ -98,7 +98,7 @@ func newTerminalToolForTest(t *testing.T) (fantasy.AgentTool, *fakeTerminalServi
 	permissions := &mockBashPermissionService{Broker: pubsub.NewBroker[permission.PermissionRequest]()}
 	terminals := newFakeTerminalService()
 
-	return NewTerminalTool(permissions, terminals, workingDir, workingDir, nil), terminals
+	return NewTerminalTool(permissions, terminals, workingDir, workingDir, nil, nil), terminals
 }
 
 // agentDriven marks a start the agent intends to drive itself, which must
@@ -789,7 +789,7 @@ func TestTerminalWriteAsksPermission(t *testing.T) {
 	require.NoError(t, err)
 
 	permissions := &denyingPermissionService{}
-	tool := NewTerminalTool(permissions, newFakeTerminalService(), workingDir, workingDir, nil)
+	tool := NewTerminalTool(permissions, newFakeTerminalService(), workingDir, workingDir, nil, nil)
 
 	for _, action := range []string{"write", "paste"} {
 		resp := runTerminalTool(t, tool, TerminalParams{Action: action, SessionID: session.ID(), Text: "rm -rf ~\r"})
@@ -807,7 +807,7 @@ func TestTerminalStartGrantCoversOnlyThatCommand(t *testing.T) {
 	workingDir := t.TempDir()
 
 	permissions := &denyingPermissionService{}
-	tool := NewTerminalTool(permissions, newFakeTerminalService(), workingDir, workingDir, nil)
+	tool := NewTerminalTool(permissions, newFakeTerminalService(), workingDir, workingDir, nil, nil)
 
 	resp := runTerminalTool(t, tool, TerminalParams{Action: "start", Command: "git commit"})
 	require.True(t, resp.IsError)
@@ -841,7 +841,7 @@ func TestTerminalNavigationAsksOnce(t *testing.T) {
 	require.NoError(t, err)
 
 	permissions := &grantingPermissionService{}
-	tool := NewTerminalTool(permissions, newFakeTerminalService(), workingDir, workingDir, nil)
+	tool := NewTerminalTool(permissions, newFakeTerminalService(), workingDir, workingDir, nil, nil)
 	write := func(params TerminalParams) {
 		t.Helper()
 		params.Action, params.SessionID, params.SettleMs = "write", session.ID(), 1
@@ -876,7 +876,7 @@ func TestTerminalInputChecksBlockedCommands(t *testing.T) {
 	require.NoError(t, err)
 
 	permissions := &denyingPermissionService{}
-	tool := NewTerminalTool(permissions, newFakeTerminalService(), workingDir, workingDir, nil)
+	tool := NewTerminalTool(permissions, newFakeTerminalService(), workingDir, workingDir, nil, nil)
 
 	for _, action := range []string{"write", "paste"} {
 		resp := runTerminalTool(t, tool, TerminalParams{Action: action, SessionID: session.ID(), Text: "ls\rsudo shutdown now\r"})
@@ -914,7 +914,7 @@ func TestTerminalSysadminSkipsBlockList(t *testing.T) {
 	require.NoError(t, err)
 
 	permissions := &sysadminPermissionService{}
-	tool := NewTerminalTool(permissions, newFakeTerminalService(), workingDir, workingDir, nil)
+	tool := NewTerminalTool(permissions, newFakeTerminalService(), workingDir, workingDir, nil, nil)
 
 	for _, params := range []TerminalParams{
 		{Action: "start", Command: "sudo mount /dev/sda1 /mnt"},
@@ -988,7 +988,7 @@ func TestTerminalToolRunsOnRemoteClient(t *testing.T) {
 				continue
 			}
 			go func() {
-				result, err := ExecTerminal(t.Context(), client, workingDir, call)
+				result, err := ExecTerminal(t.Context(), client, workingDir, nil, call)
 				if err != nil {
 					result = terminal.Result{Content: err.Error(), IsError: true}
 				}
@@ -998,7 +998,7 @@ func TestTerminalToolRunsOnRemoteClient(t *testing.T) {
 	}()
 
 	permissions := &mockBashPermissionService{Broker: pubsub.NewBroker[permission.PermissionRequest]()}
-	tool := NewTerminalTool(permissions, server, workingDir, workingDir, nil)
+	tool := NewTerminalTool(permissions, server, workingDir, workingDir, nil, nil)
 
 	start := runTerminalTool(t, tool, TerminalParams{Action: "start", Command: "cat", Wait: agentDriven()})
 	require.False(t, start.IsError, start.Content)
@@ -1016,13 +1016,38 @@ func TestTerminalToolRunsOnRemoteClient(t *testing.T) {
 	require.Contains(t, kill.Content, "Session terminated")
 }
 
+func TestTerminalToolRunsHereForViewers(t *testing.T) {
+	resetTerminalManager(t)
+
+	// A server whose only client shows terminals but cannot run them runs
+	// them itself.
+	server := terminal.NewService()
+	server.SetAvailable(true)
+	server.SetRouter(func(string, string) (string, error) { return terminal.Here, nil })
+	shown := server.Subscribe(t.Context())
+	permissions := &mockBashPermissionService{Broker: pubsub.NewBroker[permission.PermissionRequest]()}
+	tool := NewTerminalTool(permissions, server, t.TempDir(), t.TempDir(), nil, nil)
+
+	session := startAgentDriven(t, tool, "printf here; sleep 30")
+	select {
+	case ev := <-shown:
+		require.Equal(t, session, ev.Payload.Session, "the session opened in this process is shown")
+	case <-time.After(5 * time.Second):
+		t.Fatal("the session was not shown")
+	}
+
+	read := runTerminalTool(t, tool, TerminalParams{Action: "read", SessionID: session.ID(), WaitFor: "here", WaitSeconds: 5})
+	require.False(t, read.IsError, read.Content)
+	require.Contains(t, read.Content, "here")
+}
+
 func TestTerminalToolRemoteWithoutClient(t *testing.T) {
 	resetTerminalManager(t)
 
 	server := terminal.NewService()
 	server.SetRouter(func(string, string) (string, error) { return "", terminal.ErrUnavailable })
 	permissions := &mockBashPermissionService{Broker: pubsub.NewBroker[permission.PermissionRequest]()}
-	tool := NewTerminalTool(permissions, server, t.TempDir(), t.TempDir(), nil)
+	tool := NewTerminalTool(permissions, server, t.TempDir(), t.TempDir(), nil, nil)
 
 	resp := runTerminalTool(t, tool, TerminalParams{Action: "start", Command: "printf hi"})
 	require.True(t, resp.IsError)
@@ -1146,7 +1171,7 @@ func TestTerminalTakeAsksTheUser(t *testing.T) {
 	require.NoError(t, shell.GetInteractiveSessionManager().Register(user))
 
 	denying := &denyingPermissionService{}
-	resp := runTerminalTool(t, NewTerminalTool(denying, newFakeTerminalService(), workingDir, workingDir, nil),
+	resp := runTerminalTool(t, NewTerminalTool(denying, newFakeTerminalService(), workingDir, workingDir, nil, nil),
 		TerminalParams{Action: "take", SessionID: user.ID()})
 	require.True(t, resp.IsError)
 	require.Len(t, denying.requests, 1)
@@ -1156,7 +1181,7 @@ func TestTerminalTakeAsksTheUser(t *testing.T) {
 
 	terminals := newFakeTerminalService()
 	permissions := &mockBashPermissionService{Broker: pubsub.NewBroker[permission.PermissionRequest]()}
-	tool := NewTerminalTool(permissions, terminals, workingDir, workingDir, nil)
+	tool := NewTerminalTool(permissions, terminals, workingDir, workingDir, nil, nil)
 	resp = runTerminalTool(t, tool, TerminalParams{Action: "take", SessionID: user.ID()})
 	require.False(t, resp.IsError, resp.Content)
 	require.Equal(t, "test-session", user.Owner())
@@ -1185,7 +1210,7 @@ func TestTerminalToolGivesUpOnALostCall(t *testing.T) {
 	server.SetRouter(func(string, string) (string, error) { return "client", nil })
 	calls := server.SubscribeCalls(t.Context())
 	permissions := &mockBashPermissionService{Broker: pubsub.NewBroker[permission.PermissionRequest]()}
-	tool := NewTerminalTool(permissions, server, t.TempDir(), t.TempDir(), nil)
+	tool := NewTerminalTool(permissions, server, t.TempDir(), t.TempDir(), nil, nil)
 
 	resp := runTerminalTool(t, tool, TerminalParams{Action: "read"})
 	require.True(t, resp.IsError)

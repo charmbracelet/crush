@@ -14,6 +14,7 @@ import (
 	"github.com/charmbracelet/crush/internal/csync"
 	"github.com/charmbracelet/crush/internal/oauth"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 )
 
 // TestRefreshOAuthToken_DeclaredProvider proves the plugin path end to
@@ -93,6 +94,89 @@ func TestRefreshOAuthToken_DeclaredProvider(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, string(onDisk), "fresh-access")
 	require.NotContains(t, string(onDisk), "old-access")
+}
+
+// TestSetProviderAPIKey_ReplacesLogin covers entering an API key for a
+// provider that is signed in. The login goes, in memory and in the config
+// file, or its next refresh would overwrite the key.
+func TestSetProviderAPIKey_ReplacesLogin(t *testing.T) {
+	workDir, dataDir := isolateLoadEnv(t)
+	resetProviderState()
+	t.Cleanup(resetProviderState)
+	signedIn := func(t *testing.T, providerID string) *ConfigStore {
+		t.Helper()
+		require.NoError(t, os.MkdirAll(filepath.Dir(GlobalConfigData()), 0o755))
+		require.NoError(t, os.WriteFile(GlobalConfigData(), fmt.Appendf(nil, `{
+			"options": {"disable_default_providers": true},
+			"providers": {%q: {
+				"base_url": "http://127.0.0.1:1",
+				"models": [{"id": "model"}],
+				"api_key": "old-access",
+				"oauth": {"access_token": "old-access", "refresh_token": "old-refresh", "expires_at": 1}
+			}}
+		}`, providerID), 0o600))
+		store, err := Load(t.Context(), workDir, dataDir, false)
+		require.NoError(t, err)
+		return store
+	}
+	requireOnlyKey := func(t *testing.T, store *ConfigStore, providerID string) {
+		t.Helper()
+		data, err := os.ReadFile(GlobalConfigData())
+		require.NoError(t, err)
+		require.Equal(t, "new-key", gjson.GetBytes(data, ProviderPath(providerID, "api_key")).String())
+		require.False(t, gjson.GetBytes(data, ProviderPath(providerID, "oauth")).Exists(), "the login is still in the config file")
+		pc, ok := store.Config().Providers.Get(providerID)
+		require.True(t, ok)
+		require.Equal(t, "new-key", pc.APIKey)
+		require.Nil(t, pc.OAuthToken, "the login is still in memory")
+	}
+
+	for _, providerID := range []string{"copilot", "my.plugin"} {
+		t.Run(providerID, func(t *testing.T) {
+			store := signedIn(t, providerID)
+			store.exchangeToken = func(context.Context, string, string) (*oauth.Token, error) {
+				return freshToken("fresh-access", "fresh-refresh"), nil
+			}
+
+			require.NoError(t, store.SetProviderAPIKey(ScopeGlobal, providerID, "new-key"))
+			refreshErr := store.RefreshOAuthToken(t.Context(), ScopeGlobal, providerID)
+			requireOnlyKey(t, store, providerID)
+			require.ErrorContains(t, refreshErr, "does not have an OAuth token")
+		})
+	}
+
+	t.Run("in another project", func(t *testing.T) {
+		store := signedIn(t, "copilot")
+		other, err := Load(t.Context(), t.TempDir(), t.TempDir(), false)
+		require.NoError(t, err)
+		other.exchangeToken = func(context.Context, string, string) (*oauth.Token, error) {
+			return freshToken("fresh-access", "fresh-refresh"), nil
+		}
+
+		require.NoError(t, store.SetProviderAPIKey(ScopeGlobal, "copilot", "new-key"))
+		require.NoError(t, other.RefreshOAuthToken(t.Context(), ScopeGlobal, "copilot"))
+		requireOnlyKey(t, other, "copilot")
+	})
+
+	t.Run("while the login is being refreshed", func(t *testing.T) {
+		store := signedIn(t, "copilot")
+		exchanging, finish := make(chan struct{}), make(chan struct{})
+		store.exchangeToken = func(context.Context, string, string) (*oauth.Token, error) {
+			close(exchanging)
+			<-finish
+			return freshToken("fresh-access", "fresh-refresh"), nil
+		}
+		refreshed, saved := make(chan error, 1), make(chan error, 1)
+		go func() { refreshed <- store.RefreshOAuthToken(context.Background(), ScopeGlobal, "copilot") }()
+		<-exchanging
+		go func() { saved <- store.SetProviderAPIKey(ScopeGlobal, "copilot", "new-key") }()
+		// Long enough for a save that does not wait for the refresh.
+		time.Sleep(100 * time.Millisecond)
+		close(finish)
+		require.NoError(t, <-refreshed)
+		require.NoError(t, <-saved)
+		requireOnlyKey(t, store, "copilot")
+	})
 }
 
 // TestRefreshOAuthToken_UnknownProviderStillRefuses keeps the old failure

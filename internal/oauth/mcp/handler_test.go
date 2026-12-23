@@ -2,6 +2,7 @@ package mcpoauth
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -157,7 +158,14 @@ func browserRedirectIss(code, iss string) func(string) error {
 // so callers don't need to worry about bodyclose.
 func authorizeWith401(t *testing.T, h *Handler, base, mcpURL string) error {
 	t.Helper()
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, mcpURL, nil)
+	return authorizeRequest(WithInteractive(t.Context()), t, h, base, mcpURL)
+}
+
+// authorizeRequest is authorizeWith401 for a request that is not part of a
+// sign-in the user started.
+func authorizeRequest(ctx context.Context, t *testing.T, h *Handler, base, mcpURL string) error {
+	t.Helper()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, mcpURL, nil)
 	require.NoError(t, err)
 	resp := &http.Response{
 		StatusCode: http.StatusUnauthorized,
@@ -169,7 +177,7 @@ func authorizeWith401(t *testing.T, h *Handler, base, mcpURL string) error {
 		Body: io.NopCloser(bytes.NewReader(nil)),
 	}
 	defer resp.Body.Close()
-	return h.Authorize(t.Context(), req, resp)
+	return h.Authorize(ctx, req, resp)
 }
 
 // TestHandler_FreshAuthorize drives the whole authorization-code flow and
@@ -577,6 +585,24 @@ func TestSavingTokenSource_InvalidatesOnce(t *testing.T) {
 	require.Equal(t, 1, calls)
 }
 
+// browserDeclines simulates the user denying consent: the authorization
+// server redirects back with an error.
+func browserDeclines(rawAuthURL string) error {
+	u, _ := url.Parse(rawAuthURL)
+	cb, _ := url.Parse(u.Query().Get("redirect_uri"))
+	q := cb.Query()
+	q.Set("error", "access_denied")
+	q.Set("error_description", "user said no")
+	cb.RawQuery = q.Encode()
+	go func() {
+		resp, gerr := http.Get(cb.String()) //nolint:noctx
+		if gerr == nil {
+			resp.Body.Close()
+		}
+	}()
+	return nil
+}
+
 // TestHandler_AuthorizeError proves an OAuth error in the callback surfaces
 // as an authorization failure rather than a captured token.
 func TestHandler_AuthorizeError(t *testing.T) {
@@ -585,22 +611,7 @@ func TestHandler_AuthorizeError(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(h.Close)
 
-	// Simulate the user denying consent: redirect back with an error.
-	h.openURL = func(rawAuthURL string) error {
-		u, _ := url.Parse(rawAuthURL)
-		cb, _ := url.Parse(u.Query().Get("redirect_uri"))
-		q := cb.Query()
-		q.Set("error", "access_denied")
-		q.Set("error_description", "user said no")
-		cb.RawQuery = q.Encode()
-		go func() {
-			resp, gerr := http.Get(cb.String()) //nolint:noctx
-			if gerr == nil {
-				resp.Body.Close()
-			}
-		}()
-		return nil
-	}
+	h.openURL = browserDeclines
 
 	authErr := authorizeWith401(t, h, base, mcpURL)
 	require.Error(t, authErr)
@@ -622,6 +633,32 @@ func TestHandler_BackgroundAuthorizeRefused(t *testing.T) {
 
 	err = authorizeWith401(t, h, base, mcpURL)
 	require.ErrorIs(t, err, ErrInteractiveAuthRequired)
+}
+
+// TestHandler_NobodyToAsk covers a session the user signed in to. Its later
+// requests must fail at once where nobody would answer a new sign-in.
+func TestHandler_NobodyToAsk(t *testing.T) {
+	for name, tt := range map[string]struct {
+		remote bool
+		ctx    context.Context
+	}{
+		"ping":                        {false, WithoutInteractive(t.Context())},
+		"after a remote client is in": {true, t.Context()},
+	} {
+		t.Run(name, func(t *testing.T) {
+			base, mcpURL := newFakeAS(t, fakeASOpts{clientID: "c", accessToken: "a"})
+			h, err := NewHandler("test", mcpURL, nil, nil, funcStore(func(*oauth.Token) {}), true, 0)
+			require.NoError(t, err)
+			t.Cleanup(h.Close)
+			h.openURL = browserDeclines
+			h.SetBrowserSuppress(tt.remote)
+
+			ctx, cancel := context.WithTimeout(tt.ctx, 5*time.Second)
+			defer cancel()
+			require.ErrorIs(t, authorizeRequest(ctx, t, h, base, mcpURL), ErrInteractiveAuthRequired)
+			require.Empty(t, h.AuthURL())
+		})
+	}
 }
 
 // TestHandler_BrowserSuppressed proves SetBrowserSuppress prevents the
@@ -684,6 +721,41 @@ func TestHandler_BrowserSuppressed(t *testing.T) {
 	suppressed := h.suppressBrowser
 	h.mu.Unlock()
 	require.False(t, suppressed)
+}
+
+// TestHandler_RedirectedElsewhere ends a flow with the address that a browser
+// on another machine was sent to, where nobody answers on localhost. Only the
+// address of the flow that waits does it.
+func TestHandler_RedirectedElsewhere(t *testing.T) {
+	base, mcpURL := newFakeAS(t, fakeASOpts{clientID: "c", accessToken: "from-afar"})
+	h, err := NewHandler("test", mcpURL, nil, nil, funcStore(func(*oauth.Token) {}), true, 0)
+	require.NoError(t, err)
+	t.Cleanup(h.Close)
+	h.SetBrowserSuppress(true)
+
+	require.ErrorIs(t, h.Redirected("http://localhost:1/callback?code=c&state=s"), ErrNotWaiting)
+
+	done := make(chan error, 1)
+	go func() {
+		done <- authorizeWith401(t, h, base, mcpURL)
+	}()
+	require.Eventually(t, func() bool { return h.AuthURL() != "" },
+		2*time.Second, 10*time.Millisecond, "auth URL should be recorded")
+	asked, err := url.Parse(h.AuthURL())
+	require.NoError(t, err)
+	callback, state := asked.Query().Get("redirect_uri"), asked.Query().Get("state")
+
+	for _, address := range []string{
+		"", "nonsense", "http://[", h.AuthURL(),
+		callback + "?code=c", callback + "?code=c&state=older", callback + "?state=" + state,
+	} {
+		require.ErrorIs(t, h.Redirected(address), ErrOtherRedirect, address)
+	}
+
+	require.NoError(t, h.Redirected(callback+"?code=c&state="+state))
+	require.NoError(t, <-done)
+	require.Equal(t, "from-afar", h.Token().AccessToken)
+	require.ErrorIs(t, h.Redirected(callback+"?code=c&state="+state), ErrNotWaiting)
 }
 
 // TestCallbackReceiver_IgnoresNonCallbackPaths is a regression test for a
@@ -987,4 +1059,29 @@ func TestConnect_OneLoginOpensOneTab(t *testing.T) {
 
 	require.Equal(t, int64(1), opens.Load(), "one login must open exactly one browser tab")
 	require.NotNil(t, h.Token(), "the login must yield a usable token")
+}
+
+// TestConnect_DeclinedLoginIsNotRepeated guards that a user who declines a
+// login is not asked again. The SDK connects another way when one fails, and
+// needs a login for that as well.
+func TestConnect_DeclinedLoginIsNotRepeated(t *testing.T) {
+	authServer, _ := newFakeAS(t, fakeASOpts{clientID: "c"})
+	endpoint := newFakeMCP(t, authServer)
+	h, err := NewHandler("test", endpoint, nil, nil, funcStore(func(*oauth.Token) {}), true, 0)
+	require.NoError(t, err)
+	t.Cleanup(h.Close)
+
+	var opens atomic.Int64
+	h.openURL = func(u string) error {
+		opens.Add(1)
+		return browserDeclines(u)
+	}
+
+	client := mcp.NewClient(&mcp.Implementation{Name: "crush", Version: "test"}, nil)
+	_, err = client.Connect(WithInteractive(t.Context()), &mcp.StreamableClientTransport{
+		Endpoint:     endpoint,
+		OAuthHandler: h,
+	}, nil)
+	require.ErrorContains(t, err, "access_denied")
+	require.Equal(t, int64(1), opens.Load())
 }

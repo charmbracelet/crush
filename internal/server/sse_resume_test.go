@@ -99,6 +99,18 @@ func nextOfType(t *testing.T, evc <-chan rawSSEEvent, typ pubsub.PayloadType) ra
 	}
 }
 
+// nextNumbered returns the next event of the given payload type that has an
+// id. The snapshot a stream gets on attach has none, and it may already hold a
+// change made right after attaching, ahead of the numbered event for it.
+func nextNumbered(t *testing.T, evc <-chan rawSSEEvent, typ pubsub.PayloadType) rawSSEEvent {
+	t.Helper()
+	for {
+		if ev := nextOfType(t, evc, typ); ev.ID != "" {
+			return ev
+		}
+	}
+}
+
 // configChanged publishes a numbered workspace event.
 func (h *e2eHarness) configChanged(n string) {
 	h.app.SendEvent(pubsub.Event[proto.ConfigChanged]{Payload: proto.ConfigChanged{WorkspaceID: n}})
@@ -161,8 +173,7 @@ func TestE2E_ResumeReplaysMissedFiltered(t *testing.T) {
 			h.setCurrentSession(t, ctx, h.workspace.ID, cid, "S1")
 			// Wait for the numbered S1 update, so it is sequenced before
 			// "seen" and the ids below are deterministic.
-			s1Update := nextOfType(t, first, pubsub.PayloadTypeClientSession)
-			require.NotEmpty(t, s1Update.ID)
+			nextNumbered(t, first, pubsub.PayloadTypeClientSession)
 
 			h.configChanged("seen")
 			last := nextOfType(t, first, pubsub.PayloadTypeConfigChanged)
@@ -309,19 +320,17 @@ func TestE2E_ClientSessionChangesSequenced(t *testing.T) {
 	h.waitForAttached(t, 2)
 
 	h.postCurrentSession(t, ctx, h.workspace.ID, tui, "S1")
-	live := nextOfType(t, watch, pubsub.PayloadTypeClientSession)
-	require.NotEmpty(t, live.ID, "a live client session change carries an id")
+	live := nextNumbered(t, watch, pubsub.PayloadTypeClientSession)
 	cancelWatch()
 
 	h.postCurrentSession(t, ctx, h.workspace.ID, tui, "S2")
 	// The still-connected client sees the numbered S2 update, so it is
 	// sequenced, and buffered, before the watcher resumes.
 	for {
-		ev := nextOfType(t, tuiEvents, pubsub.PayloadTypeClientSession)
+		ev := nextNumbered(t, tuiEvents, pubsub.PayloadTypeClientSession)
 		var cs pubsub.Event[proto.ClientSession]
 		require.NoError(t, json.Unmarshal(ev.Payload.Payload, &cs))
 		if cs.Payload.SessionID == "S2" {
-			require.NotEmpty(t, ev.ID)
 			break
 		}
 	}

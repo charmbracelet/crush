@@ -337,3 +337,17 @@ func TestSubscribeEventsDecodesPromptQueue(t *testing.T) {
 		Payload: proto.PromptQueue{SessionID: "s1", Count: 2, Prompts: []string{"first"}},
 	}, <-events)
 }
+
+func TestDecodeEventPayloadTerminal(t *testing.T) {
+	t.Parallel()
+
+	ev, ok := decodeEventPayload(pubsub.Payload{
+		Type:    pubsub.PayloadTypeTerminal,
+		Payload: []byte(`{"type":"deleted","payload":{"id":"001","session_id":"s1","exited":true,"exit_code":137}}`),
+	})
+	require.True(t, ok)
+	require.Equal(t, pubsub.Event[proto.Terminal]{
+		Type:    pubsub.DeletedEvent,
+		Payload: proto.Terminal{ID: "001", SessionID: "s1", Exited: true, ExitCode: 137},
+	}, ev)
+}

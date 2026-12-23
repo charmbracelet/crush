@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/stretchr/testify/require"
 )
 
@@ -133,6 +134,28 @@ func TestSessionStatesAreVisible(t *testing.T) {
 	require.Eventually(t, func() bool {
 		return !session.LastBell().IsZero()
 	}, 15*time.Second, 20*time.Millisecond, "bells are tracked")
+}
+
+// TestWheelScrollsWithoutMouse checks that the wheel presses the arrow keys in
+// a full-screen program that does not ask for the mouse, and nowhere else.
+func TestWheelScrollsWithoutMouse(t *testing.T) {
+	t.Parallel()
+
+	needsPOSIXShell(t)
+
+	// The child reads three bytes on the main screen, shows them on the
+	// alternate one, and then shows three more.
+	session := newTestSession(t, `sh -c 'stty raw -echo; bytes() { head -c 3 | od -An -c; }; echo main; first=$(bytes); `+
+		`printf "\033[?1049h"; echo "full$first"; bytes; sleep 30'`)
+	wheel := uv.MouseWheelEvent{Button: uv.MouseWheelDown}
+
+	waitForScreen(t, session, "main")
+	require.NoError(t, session.SendMouse(wheel))
+	require.NoError(t, session.Paste("abc"))
+	waitForScreen(t, session, "full   a   b   c")
+
+	require.NoError(t, session.SendMouse(wheel))
+	waitForScreen(t, session, "033   [   B")
 }
 
 // TestWriteDoesNotBlockOnWedgedChild checks that input writes fail instead

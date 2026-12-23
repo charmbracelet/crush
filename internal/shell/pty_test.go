@@ -1,6 +1,7 @@
 package shell
 
 import (
+	"bytes"
 	"fmt"
 	"runtime"
 	"strings"
@@ -181,16 +182,24 @@ func TestInteractiveSessionShowsUnfinishedFrame(t *testing.T) {
 	}
 }
 
-// TestInteractiveSessionEndsWithUnreadAnswers covers a program that asks the
-// terminal more than it reads the answers to, which holds up the emulator: it
-// can still be ended.
+// TestInteractiveSessionEndsWithUnreadAnswers covers a program that ends
+// before it read what the terminal answered, which holds up the emulator: the
+// session ends with it.
 func TestInteractiveSessionEndsWithUnreadAnswers(t *testing.T) {
 	t.Parallel()
 
 	needsPOSIXShell(t)
 
-	session := newTestSession(t, `stty raw -echo; while :; do printf '\033[c'; done`)
-	time.Sleep(time.Second)
+	session := newTestSession(t, "stty raw -echo; echo ready; sleep 60")
+	waitForScreen(t, session, "ready")
+	go func() {
+		// As readLoop does with what a program asks. The program itself prints
+		// nothing more, because macOS lets it end only once that is read.
+		session.emuMu.Lock()
+		defer session.emuMu.Unlock()
+		_, _ = session.emu.Write(bytes.Repeat([]byte("\x1b[c"), 10_000))
+	}()
+	time.Sleep(200 * time.Millisecond)
 	require.NoError(t, session.Kill())
 	waitForExit(t, session)
 }

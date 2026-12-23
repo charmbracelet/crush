@@ -643,7 +643,7 @@ func outputSessionHuman(ctx context.Context, cfg *config.Config, sess session.Se
 	w, cleanup, usingPager := sessionWriter(ctx, contentHeight)
 	defer cleanup()
 
-	_, err := io.WriteString(w, buf.String())
+	_, err := io.WriteString(w, common.BlankCodespanPadding(buf.String()))
 	// Ignore broken pipe errors when using a pager. This happens when the user
 	// exits the pager early (e.g., pressing 'q' in less), which closes the pipe
 	// and causes subsequent writes to fail. These errors are expected user behavior.

@@ -34,7 +34,8 @@ const (
 	// CodespanPadding is the padding rendered around inline code spans in
 	// markdown. It displays identically to the blank padding it replaced,
 	// but selection copies recognize it and turn it back into the original
-	// backticks (see list.HighlightContent).
+	// backticks (see list.HighlightContent). It never reaches the terminal,
+	// which gets plain spaces instead (see common.BlankCodespanPadding).
 	//
 	// It is a no-break space tagged with the text-presentation variation
 	// selector (U+FE0E): the pair is a single one-cell grapheme that

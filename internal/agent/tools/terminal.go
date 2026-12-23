@@ -9,7 +9,9 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
+	"unicode"
 
 	"charm.land/fantasy"
 	"github.com/charmbracelet/crush/internal/config"
@@ -116,17 +118,21 @@ const terminalUnavailableMessage = "the terminal tool is unavailable in this env
 func NewTerminalTool(permissions permission.Service, terminals terminal.Service, workingDir, spillDir string, perms *config.Permissions) fantasy.AgentTool {
 	blocked := resolveBlockedCommands(perms)
 	navApproved := csync.NewMap[string, struct{}]()
+	pendingLines := csync.NewMap[string, typedLine]()
+	pendingMu := &sync.Mutex{}
 	return fantasy.NewAgentTool(
 		TerminalToolName,
 		terminalDescription,
 		func(ctx context.Context, params TerminalParams, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
 			tool := terminalTool{
-				permissions: permissions,
-				terminals:   terminals,
-				workingDir:  workingDir,
-				spillDir:    spillDir,
-				call:        call,
-				navApproved: navApproved,
+				permissions:  permissions,
+				terminals:    terminals,
+				workingDir:   workingDir,
+				spillDir:     spillDir,
+				call:         call,
+				navApproved:  navApproved,
+				pendingLines: pendingLines,
+				pendingMu:    pendingMu,
 			}
 			switch params.Action {
 			case terminalActionStart:
@@ -166,6 +172,14 @@ type terminalTool struct {
 	// navApproved holds the terminals, per chat, where the user approved
 	// a navigation-only write; later ones there go through unasked.
 	navApproved *csync.Map[string, struct{}]
+	// pendingLines holds, per terminal session, the line the session's
+	// shell is still reading, so the deny-list sees a command split across
+	// several writes whole (see [terminalTool.checkTypedInput]).
+	pendingLines *csync.Map[string, typedLine]
+	// pendingMu makes reading, checking, and updating a session's line one
+	// step, so parallel tool calls cannot each check their text against the
+	// same stale line.
+	pendingMu *sync.Mutex
 }
 
 // blockFuncs returns the deny-list for blocked, or none in sysadmin mode,
@@ -265,6 +279,16 @@ func (t terminalTool) input(ctx context.Context, params TerminalParams, blocked 
 		)), nil
 	}
 
+	// The check above sees only this write's text in isolation. Reassemble
+	// it with the line the session's shell is already holding, so a command
+	// sent a fragment at a time is checked whole before anything is sent.
+	if err := t.checkTypedInput(GetSessionFromContext(ctx)+"\x00"+session.SessionID, params, t.blockFuncs(blocked)); err != nil {
+		return fantasy.NewTextErrorResponse(fmt.Sprintf(
+			"%v. This command is blocked for safety; nothing was sent",
+			err,
+		)), nil
+	}
+
 	input := params.Text
 	if params.Action == terminalActionPaste {
 		if params.Text == "" {
@@ -354,8 +378,9 @@ func navigationOnly(params TerminalParams) bool {
 // as a shell command. Lines that do not parse are input for something
 // other than a shell (a REPL, an editor) and pass.
 //
-// ponytail: per write; a command split across several writes is not
-// reassembled. Track the shell's pending line if that becomes a problem.
+// It sees one write's text in isolation; [terminalTool.checkTypedInput]
+// reassembles it with the line the session's shell is already holding, so
+// a command split across several writes is checked whole.
 func checkTypedLines(text string, funcs []shell.BlockFunc) error {
 	for line := range strings.FieldsFuncSeq(text, func(r rune) bool { return r == '\r' || r == '\n' }) {
 		if _, err := syntax.NewParser().Parse(strings.NewReader(line), ""); err != nil {
@@ -366,6 +391,204 @@ func checkTypedLines(text string, funcs []shell.BlockFunc) error {
 		}
 	}
 	return nil
+}
+
+// maxPendingLine bounds how much unassembled input is tracked per session.
+// A terminal's own line buffer is far shorter (4 KiB), so this only keeps a
+// runaway write stream from growing the tracked line without end. The head
+// is kept, since the command name the deny-list matches sits there.
+const maxPendingLine = 64 * 1024
+
+// typedLine is the state of the line a session's shell is reading: the text
+// accumulated since the last Enter, and whether an escape sequence split
+// across writes is still waiting for the bytes that finish it.
+type typedLine struct {
+	line string
+	esc  escapeState
+}
+
+// escapeState tracks how far through an escape sequence in the typed text
+// the line model has read.
+type escapeState uint8
+
+const (
+	// escNone: no escape sequence is in progress.
+	escNone escapeState = iota
+	// escStart: an escape byte was read; the next rune classifies it.
+	escStart
+	// escCSI: ESC [ was read; bytes are dropped until the final byte
+	// (0x40-0x7e) of the control sequence.
+	escCSI
+	// escOSC: ESC ] was read; bytes are dropped until BEL or ST ends the
+	// operating system command.
+	escOSC
+)
+
+// checkTypedInput runs the deny-list over what a write or paste will add
+// to the line the session's shell is still reading. Without that line, a
+// blocked command could be sent a fragment at a time ("cu", then
+// "rl example.com\r") and never appear whole in any single checked write.
+//
+// The tracked line holds what the shell will read once the input arrives:
+// a blocked write leaves it untouched, and one that is later denied or
+// fails to send leaves it ahead of the real line — which only ever checks
+// more, never less.
+func (t terminalTool) checkTypedInput(key string, params TerminalParams, funcs []shell.BlockFunc) error {
+	t.pendingMu.Lock()
+	defer t.pendingMu.Unlock()
+
+	pending, _ := t.pendingLines.Get(key)
+	submitted, next := lineEdits(pending, params.Text)
+	for _, name := range params.Keys {
+		edited, sent := applyTypedKey(next, name)
+		if sent != "" {
+			submitted = append(submitted, sent)
+		}
+		next = edited
+	}
+	// The line left pending is checked too: a write without an Enter still
+	// runs as soon as the next one supplies it.
+	for _, line := range append(submitted, next.line) {
+		if line == "" {
+			continue
+		}
+		if _, err := syntax.NewParser().Parse(strings.NewReader(line), ""); err != nil {
+			continue
+		}
+		if err := shell.CheckBlocked(line, funcs); err != nil {
+			return err
+		}
+	}
+	if r := []rune(next.line); len(r) > maxPendingLine {
+		next.line = string(r[:maxPendingLine])
+	}
+	t.pendingLines.Set(key, next)
+	return nil
+}
+
+// lineEdits applies the bytes of text to the line a shell is reading and
+// returns the lines the text submits (on Enter, or an end-of-file that
+// hands the line over) and the line it leaves pending. The controls the
+// common line editors apply are modeled: backspace erases, ctrl-c and
+// ctrl-u discard the line, ctrl-w kills the last word.
+//
+// Other control bytes are dropped from the model. Escape sequences never
+// enter the line a shell reads: a program with its own line editor
+// (readline, zle) consumes them to move the cursor, and one without leaves
+// their bytes on the line as garbage that matches no deny-list entry.
+// Dropping them models the first and over-approximates the second, so both
+// stay on the blocking side. Tab stays as whitespace.
+//
+// ponytail: tab completion can expand the line into text no byte-level
+// model sees, and the user's own typing while they hold the keyboard is
+// not tracked at all; the deny-list is a guardrail, not a sandbox.
+func lineEdits(line typedLine, text string) (submitted []string, next typedLine) {
+	buf := []rune(line.line)
+	for _, r := range text {
+		if line.esc != escNone {
+			switch line.esc {
+			case escStart:
+				switch {
+				case r == '[':
+					line.esc = escCSI
+				case r == ']':
+					line.esc = escOSC
+				case r >= 0x20 && r <= 0x2f: // intermediate bytes, one final follows
+					line.esc = escCSI
+				default: // a two-byte escape: both are dropped
+					line.esc = escNone
+				}
+			case escCSI:
+				if r >= 0x40 && r <= 0x7e { // final byte of the control sequence
+					line.esc = escNone
+				}
+			case escOSC:
+				if r == 0x07 { // BEL ends the command
+					line.esc = escNone
+				} else if r == 0x1b { // ST starts with an escape, dropped above
+					line.esc = escStart
+				}
+			}
+			continue
+		}
+		switch r {
+		case '\r', '\n', 0x04: // Enter, and an end-of-file on a non-empty line
+			submitted = append(submitted, string(buf))
+			buf = buf[:0]
+		case 0x7f, '\b':
+			if n := len(buf); n > 0 {
+				buf = buf[:n-1]
+			}
+		case 0x03, 0x15: // ctrl-c, ctrl-u: discard the line
+			buf = buf[:0]
+		case 0x17: // ctrl-w: kill the last word
+			buf = killWord(buf)
+		case 0x1b:
+			line.esc = escStart
+		default:
+			if r < 0x20 && r != '\t' {
+				continue
+			}
+			buf = append(buf, r)
+		}
+	}
+	return submitted, typedLine{line: string(buf), esc: line.esc}
+}
+
+// killWord drops the last word of line and the whitespace before it, like
+// ctrl-w in the common shells.
+func killWord(line []rune) []rune {
+	n := len(line)
+	for n > 0 && unicode.IsSpace(line[n-1]) {
+		n--
+	}
+	for n > 0 && !unicode.IsSpace(line[n-1]) {
+		n--
+	}
+	return line[:n]
+}
+
+// applyTypedKey folds one named key into the line a shell is reading and
+// returns the line as it now stands and, when the key submits it, the line
+// as it was submitted. Enter submits, backspace erases, ctrl-c and ctrl-u
+// discard, ctrl-w kills the last word. Other ctrl keys encode control
+// bytes rather than text, and keys whose effect depends on the cursor or
+// on the program reading the line (arrows, tab, delete) cannot remove text
+// from it, so they leave the tracked line alone — which, like dropping
+// escape bytes in [lineEdits], only errs toward blocking.
+func applyTypedKey(line typedLine, name string) (next typedLine, submitted string) {
+	switch key := strings.ToLower(strings.TrimSpace(name)); key {
+	case "enter", "return":
+		return typedLine{line: "", esc: line.esc}, line.line
+	case "esc", "escape":
+		return typedLine{line: line.line, esc: escStart}, ""
+	case "backspace":
+		if r := []rune(line.line); len(r) > 0 {
+			return typedLine{line: string(r[:len(r)-1]), esc: line.esc}, ""
+		}
+		return line, ""
+	case "ctrl+c", "ctrl+u":
+		return typedLine{line: "", esc: line.esc}, ""
+	case "ctrl+w":
+		return typedLine{line: string(killWord([]rune(line.line))), esc: line.esc}, ""
+	case "space":
+		return typedLine{line: line.line + " ", esc: line.esc}, ""
+	default:
+		// A single printable character for a name ("a", "!"), with no ctrl
+		// modifier — ctrl keys encode control bytes instead of text — is
+		// text: the emulator sends the character itself. Anything else
+		// moves a cursor or reaches the program, so the line stands.
+		parts := strings.Split(key, "+")
+		for _, part := range parts[:len(parts)-1] {
+			if part == "ctrl" || part == "control" {
+				return line, ""
+			}
+		}
+		if r := []rune(parts[len(parts)-1]); len(r) == 1 && r[0] >= 0x20 && r[0] != 0x7f {
+			return typedLine{line: line.line + string(r[0]), esc: line.esc}, ""
+		}
+		return line, ""
+	}
 }
 
 // take asks for the keyboard of a terminal the user holds: one they opened

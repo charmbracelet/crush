@@ -2123,6 +2123,55 @@ func TestConfig_setDefaultsDisableDefaultProvidersEnvVar(t *testing.T) {
 	})
 }
 
+// TestOldClaudeLoginOfAProject covers a project whose config holds a Claude
+// Code login, which is not supported anymore. Forgetting a login must only
+// ever touch the config that holds it, not what the user has for Anthropic.
+func TestOldClaudeLoginOfAProject(t *testing.T) {
+	const (
+		login = `{"providers": {"anthropic": {"api_key": "token", "oauth": {"access_token": "token", "refresh_token": "refresh"}}}}`
+		mine  = `{"providers": {"anthropic": {"api_key": "my-key", "base_url": "https://my.proxy"}, "openai": {"api_key": "other-key"}}}`
+	)
+	load := func(t *testing.T, saved, project, workspace string) (*ConfigStore, func() string) {
+		t.Helper()
+		workDir, dataDir := isolateLoadEnv(t)
+		t.Setenv("CRUSH_DISABLE_PROVIDER_AUTO_UPDATE", "1")
+		resetProviderState()
+		t.Cleanup(resetProviderState)
+		require.NoError(t, os.MkdirAll(filepath.Dir(GlobalConfigData()), 0o755))
+		require.NoError(t, os.WriteFile(GlobalConfigData(), []byte(saved), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(workDir, "crush.json"), []byte(project), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(dataDir, "crush.json"), []byte(workspace), 0o600))
+		store, err := Load(t.Context(), workDir, dataDir, false)
+		require.NoError(t, err)
+		return store, func() string {
+			data, err := os.ReadFile(GlobalConfigData())
+			require.NoError(t, err)
+			return string(data)
+		}
+	}
+
+	t.Run("in its crush.json", func(t *testing.T) {
+		_, saved := load(t, mine, login, `{}`)
+		require.JSONEq(t, mine, saved())
+	})
+	t.Run("in its data directory", func(t *testing.T) {
+		_, saved := load(t, mine, `{}`, login)
+		require.JSONEq(t, mine, saved())
+	})
+	t.Run("added while it is open", func(t *testing.T) {
+		store, saved := load(t, mine, `{}`, `{}`)
+		require.NoError(t, os.WriteFile(filepath.Join(store.WorkingDir(), "crush.json"), []byte(login), 0o600))
+		require.NoError(t, store.ReloadFromDisk(t.Context()))
+		require.JSONEq(t, mine, saved())
+	})
+	t.Run("the user's own is removed", func(t *testing.T) {
+		store, saved := load(t, login, `{}`, `{}`)
+		require.JSONEq(t, `{"providers": {}}`, saved())
+		_, ok := store.Config().Providers.Get("anthropic")
+		require.False(t, ok)
+	})
+}
+
 func TestConfig_configureSelectedModels(t *testing.T) {
 	t.Run("reload mode should not persist fallback defaults", func(t *testing.T) {
 		dir := t.TempDir()

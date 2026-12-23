@@ -1138,14 +1138,18 @@ func (s *ConfigStore) RefreshRejectedOAuthToken(ctx context.Context, scope Scope
 	return err
 }
 
+// ErrNoLogin is returned for refreshing the login of a provider that is
+// unknown or not signed in.
+var ErrNoLogin = errors.New("no login to refresh")
+
 // liveToken returns the provider's in-memory OAuth token.
 func (s *ConfigStore) liveToken(providerID string) (*oauth.Token, error) {
 	providerConfig, exists := s.Config().Providers.Get(providerID)
 	if !exists {
-		return nil, fmt.Errorf("provider %s not found", providerID)
+		return nil, fmt.Errorf("%w: provider %s not found", ErrNoLogin, providerID)
 	}
 	if providerConfig.OAuthToken == nil {
-		return nil, fmt.Errorf("provider %s does not have an OAuth token", providerID)
+		return nil, fmt.Errorf("%w: provider %s does not have an OAuth token", ErrNoLogin, providerID)
 	}
 	return providerConfig.OAuthToken, nil
 }

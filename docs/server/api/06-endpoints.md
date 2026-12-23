@@ -142,7 +142,7 @@ how to show it and type into it.
 | `POST` | `{id}/config/compact`        | Turns compact mode on or off.                                          |
 | `POST` | `{id}/config/provider-key`   | Sets a provider's API key.                                             |
 | `POST` | `{id}/config/import-copilot` | Imports GitHub Copilot credentials.                                    |
-| `POST` | `{id}/config/refresh-oauth`  | Refreshes a provider's OAuth token.                                    |
+| `POST` | `{id}/config/refresh-oauth`  | Refreshes a provider's OAuth token. `400` if it has no login.          |
 
 `config/set` accepts only these keys:
 
@@ -164,8 +164,8 @@ files.
 A provider ID can hold any characters. In a `config/remove` key, put a
 backslash before any `\`, `.`, `*`, `?`, `|`, `#`, or `@` in the ID, so the
 key for `my.provider` is `providers.my\.provider.api_key`.
-`config/provider-key` and `config/refresh-oauth` take the ID as is and return
-`400` only when it is empty.
+`config/provider-key` and `config/refresh-oauth` take the ID as is. An empty
+one gets a `400`.
 
 A provider has a key or a login, never both. Setting one with
 `config/provider-key` removes the other.

@@ -39,8 +39,8 @@ returns. A `session` event, for example, carries the same object as
 | `permission_mode_changed`      | Someone switched the workspace's permission mode.                                                     |
 | `question_batch_request`       | The agent has questions for the user. See [Questions](/server/api/prompts#questions).                |
 | `question_batch_notification`  | A batch of questions was answered or cancelled.                                                       |
-| `pinentry_prompt_request`      | A command the agent ran needs a GPG passphrase or a security key PIN.                                 |
-| `pinentry_prompt_notification` | That prompt was answered or cancelled.                                                                |
+| `pinentry_prompt_request`      | A command the agent ran needs a GPG passphrase, or a security key's PIN or touch.                     |
+| `pinentry_prompt_notification` | That prompt was answered or cancelled, or the touch is over.                                          |
 | `ssh_prompt_request`           | A command the agent ran needs an SSH password or passphrase, or a yes or no.                          |
 | `ssh_prompt_notification`      | That prompt was answered or cancelled.                                                                |
 | `terminal`                     | A terminal on the server opened, changed, or is gone. See [Terminals](/server/api/prompts#terminals). |
@@ -91,8 +91,8 @@ follows, and no more progress. As in that message, secrets in `command` and
 
 Right after you connect, the server sends the current theme, if a host has set
 one, a `client_session` event for each client that's looking at a session, and
-the prompts that are still waiting for an answer: permission requests,
-questions, and password or passphrase prompts. You only get the prompts
+the prompts that are still waiting: permission requests, questions, password or
+passphrase prompts, and security keys to touch. You only get the prompts
 [meant for you](#prompts-and-sessions). These events tell you how things stand
 now. They didn't happen just now, so they have no `id:` line.
 
@@ -175,7 +175,8 @@ A password or passphrase prompt needs a client that can answer it, which means
 an event stream opened with `terminal_host=1`, as the TUI does. If no such
 client is connected when the prompt comes up, Crush doesn't wait for one: the
 prompt fails right away, so SSH gives up on that way of authenticating and GPG
-fails or runs without Crush's prompt.
+fails or runs without Crush's prompt. A GPG command that waits for a security key
+to be touched waits anyway, so the next such client to connect is still told.
 
 `terminal_host=1` also says that you can run terminals for the agent. If you
 can't, add `terminal_view=1`, and the server runs them for you. See

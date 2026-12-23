@@ -194,7 +194,8 @@ already over. To dismiss a batch instead, call
 When a command the agent runs asks for a GPG passphrase, a security key PIN, or
 an SSH password, Crush catches the prompt and sends it to clients:
 
-- `pinentry_prompt_request` is for GPG. Its `kind` is `passphrase` or `pin`.
+- `pinentry_prompt_request` is for GPG. Its `kind` is `passphrase`, `pin`, or
+  `touch`.
 - `ssh_prompt_request` is for SSH. Its `kind` is `password`, `confirm`, or
   `touch`.
 
@@ -209,10 +210,15 @@ GPG prompts go to `pinentry/answer` instead. To decline either kind, send
 `{"request_id": "<id>"}` to `ssh/cancel` or `pinentry/cancel`.
 
 A `confirm` prompt is a yes or no question, like whether to trust a new host
-key. Send `yes` as the secret to accept it, or cancel to decline. A `touch`
-prompt means the user needs to touch their security key. The TUI answers those
-with `yes` right away and shows the user a notice, and your client should do the
-same.
+key. Send `yes` as the secret to accept it, or cancel to decline.
+
+A `touch` prompt means the user needs to touch their security key, which is
+plugged into the server's machine. There's nothing to answer. Show the user a
+notice until a `pinentry_prompt_notification` or `ssh_prompt_notification` comes
+with the prompt's `id` as its `request_id`. GPG doesn't say that it's waiting for
+a touch, so Crush assumes it when a GPG command that has its passphrase or PIN
+takes longer than 0.8 seconds. Signing or decrypting a very large file can look
+the same.
 
 ## Terminals
 

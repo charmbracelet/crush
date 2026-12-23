@@ -4,6 +4,7 @@ import (
 	"image"
 	"image/color"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -580,4 +581,79 @@ func TestTerminalPanelHandKey(t *testing.T) {
 	require.Equal(t, ActionTerminalHandover{ToAgent: true}, dialog.HandleMsg(ctrlT))
 	require.IsType(t, ActionTerminalInput{}, dialog.HandleMsg(tea.KeyPressMsg{Code: 'a', Text: "a"}),
 		"the user types into the terminal they hold")
+}
+
+func TestTerminalPanelLinksBareURLs(t *testing.T) {
+	t.Parallel()
+	needsPOSIXShell(t)
+
+	long := "https://accounts.google.com/o/oauth2/auth?response_type=code&client_id=32555940559.apps"
+	tests := []struct {
+		name, command string
+		cols, rows    int
+		want          string
+		count         int
+	}{
+		{
+			"bare", `printf 'see https://example.com/path today\n'`, 40, 10,
+			"\x1b]8;;https://example.com/path\ahttps://example.com/path\x1b]8;;\a", 1,
+		},
+		{
+			"trailing punctuation", `printf 'visit https://example.com.\n'`, 40, 10,
+			"\x1b]8;;https://example.com\ahttps://example.com.\x1b]8;;\a", 1,
+		},
+		{"wrapped left alone", `printf '` + long + `\n'`, 36, 7, "\x1b]8;;", 0},
+		{"edge not joined", `printf 'https://example.com/abcdefghijklmnopqrst\nnext\n'`, 40, 10, "\x1b]8;;", 0},
+		{
+			"box border", `printf '\342\224\202https://example.com/x\342\224\202\n'`, 40, 10,
+			"\x1b]8;;https://example.com/x\ahttps://example.com/x\x1b]8;;\a", 1,
+		},
+		{
+			"child link kept", `printf '\033]8;;https://a.test\ahttps://a.test\033]8;;\a\n'`, 40, 10,
+			"\x1b]8;;https://a.test\a", 1,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dialog, session := newSizedTerminalPanelForTest(t, tc.command, tc.cols, tc.rows, TerminalPanelOptions{Command: "printf"})
+			select {
+			case <-session.Done():
+			case <-time.After(15 * time.Second):
+				t.Fatal("session did not exit in time")
+			}
+			scr, _ := drawTerminal(t, dialog, tc.cols+TerminalFrameCols, tc.rows+3)
+			require.Equal(t, tc.count, strings.Count(scr.Render(), tc.want))
+		})
+	}
+}
+
+// TestTerminalPanelDrawsOneMoment guards the frames drawn while a program
+// prints as fast as it can: each shows the screen as it was at one moment,
+// and does not wait for the program's output cell by cell.
+func TestTerminalPanelDrawsOneMoment(t *testing.T) {
+	t.Parallel()
+
+	needsPOSIXShell(t)
+
+	const width, height = 24, 20
+	panel, session := newSizedTerminalPanelForTest(t, "seq -f %.0f 1000000 99999999", width-TerminalFrameCols, height-3, TerminalPanelOptions{})
+	require.Eventually(t, func() bool {
+		return strings.Contains(session.ScreenText(), "\n")
+	}, 15*time.Second, time.Millisecond)
+	for range 50 {
+		time.Sleep(5 * time.Millisecond)
+		scr, _ := drawTerminal(t, panel, width, height)
+		var numbers []int
+		for _, row := range strings.Split(ansi.Strip(scr.Render()), "\n") {
+			// The last line may not be complete yet.
+			if n, err := strconv.Atoi(strings.Trim(row, " │")); err == nil && n >= 1000000 {
+				numbers = append(numbers, n)
+			}
+		}
+		require.NotEmpty(t, numbers)
+		for i := 1; i < len(numbers); i++ {
+			require.Equal(t, numbers[i-1]+1, numbers[i], "the frame mixes two moments: %v", numbers)
+		}
+	}
 }

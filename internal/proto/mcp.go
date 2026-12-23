@@ -169,6 +169,15 @@ type MCPPrompt struct {
 	Arguments   []MCPPromptArgument `json:"arguments,omitempty"`
 }
 
+// MCPResource describes a resource an MCP server offers.
+type MCPResource struct {
+	URI         string `json:"uri"`
+	Name        string `json:"name"`
+	Title       string `json:"title,omitempty"`
+	Description string `json:"description,omitempty"`
+	MIMEType    string `json:"mime_type,omitempty"`
+}
+
 // MarshalJSON implements the [json.Marshaler] interface.
 func (i MCPClientInfo) MarshalJSON() ([]byte, error) {
 	type Alias MCPClientInfo

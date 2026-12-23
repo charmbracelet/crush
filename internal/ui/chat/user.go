@@ -265,6 +265,8 @@ func (m *UserMessageItem) attachmentList() []message.Attachment {
 
 // renderAttachments renders attachments.
 func (m *UserMessageItem) renderAttachments(width int) string {
+	// The renderer copied the styles, and the theme may have changed since.
+	m.attachments.SetStyles(m.sty.Attachments)
 	// This message is already posted, so the attachment can't be removed;
 	// don't render the remove button.
 	return m.attachments.Render(m.attachmentList(), false, false, width)

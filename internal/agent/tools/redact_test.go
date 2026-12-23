@@ -128,7 +128,7 @@ func TestViewNeverSplitsASecretInALongLine(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "min.js")
 	require.NoError(t, os.WriteFile(path, []byte(strings.Repeat("x", MaxLineLength-10)+`"`+token+`"`+"\n"), 0o600))
 
-	got, _, err := readTextFile(t.Context(), path, 0, 10, MaxViewSize)
+	got, _, err := readTextFile(t.Context(), path, path, 0, 10, MaxViewSize)
 	require.NoError(t, err)
 	require.NotContains(t, got, token[:8])
 }

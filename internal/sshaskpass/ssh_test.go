@@ -3,10 +3,12 @@ package sshaskpass
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -207,9 +209,8 @@ func TestDescribeFillsInParsedCopy(t *testing.T) {
 func TestWriteAskpassWrapper(t *testing.T) {
 	t.Parallel()
 
-	path, cleanup, err := WriteAskpassWrapper("/path/to/crush app")
+	path, err := WriteAskpassWrapper(t.TempDir(), "/path/to/crush app")
 	require.NoError(t, err)
-	defer cleanup()
 
 	data, err := os.ReadFile(path)
 	require.NoError(t, err)
@@ -305,6 +306,68 @@ func TestStartIntegrationAndSocketRoundTrip(t *testing.T) {
 	cleanup()
 	require.False(t, IntegrationEnabled(), "cleanup disables integration")
 	require.NoFileExists(t, socketPath, "socket is removed on cleanup")
+}
+
+// TestPromptsSurviveTempCleaning guards against ssh prompts that no longer
+// reach the user once something has cleaned the temp folder of a running
+// Crush.
+func TestPromptsSurviveTempCleaning(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("askpass wrapper uses a POSIX sh script")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+
+	// Stands in for the Crush binary: it prints what the wrapper asks of it.
+	executable := filepath.Join(t.TempDir(), "crush")
+	require.NoError(t, os.WriteFile(executable, []byte("#!/bin/sh\necho \"$@\"\n"), 0o755))
+	cleanup, err := StartIntegration(ctx, executable)
+	require.NoError(t, err)
+	defer cleanup()
+
+	const scope = "temp-cleaning-test"
+	prompts := NewPrompts()
+	defer RegisterScope(scope, prompts)()
+	sub := prompts.Subscribe(ctx)
+	go func() {
+		for ev := range sub {
+			prompts.Respond(ev.Payload.ID, "secret")
+		}
+	}()
+	// connect does what a new ssh command does: it runs the wrapper it is
+	// given, which asks for the password over the socket.
+	connect := func() (wrapper, socket string) {
+		t.Helper()
+		for _, kv := range AskpassEnv() {
+			if v, ok := strings.CutPrefix(kv, "SSH_ASKPASS="); ok {
+				wrapper = v
+			}
+			if v, ok := strings.CutPrefix(kv, "CRUSH_SSH_SOCK="); ok {
+				socket = v
+			}
+		}
+		out, err := exec.CommandContext(ctx, wrapper, "password: ").CombinedOutput()
+		require.NoError(t, err)
+		require.Equal(t, "__ssh-askpass password: \n", string(out))
+		secret, err := AskCredentialOverSocket(ctx, socket, scope, PromptRequest{Prompt: "password: "})
+		require.NoError(t, err)
+		require.Equal(t, "secret", secret)
+		return wrapper, socket
+	}
+
+	wrapper, socket := connect()
+	require.NoError(t, os.RemoveAll(filepath.Dir(wrapper)))
+	require.NoError(t, os.RemoveAll(filepath.Dir(socket)))
+	connect()
+
+	// systemd-tmpfiles only takes the script once it is old: it leaves
+	// sockets that are in use and files that are locked.
+	require.NoError(t, os.Remove(wrapper))
+	connect()
+
+	cleanup()
+	require.NoDirExists(t, filepath.Dir(wrapper))
+	require.NoDirExists(t, filepath.Dir(socket))
 }
 
 // fakeAskpassShim installs a fake askpass program that echoes a fixed

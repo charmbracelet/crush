@@ -31,6 +31,13 @@ func (b *Backend) GetSession(ctx context.Context, workspaceID, sessionID string)
 	return ws.Sessions.Get(ctx, sessionID)
 }
 
+// requireSession fails with [session.ErrNotFound] unless the workspace has the
+// session.
+func (w *Workspace) requireSession(ctx context.Context, sessionID string) error {
+	_, err := w.Sessions.Get(ctx, sessionID)
+	return err
+}
+
 // ListSessions returns all sessions in the given workspace.
 func (b *Backend) ListSessions(ctx context.Context, workspaceID string) ([]session.Session, error) {
 	ws, err := b.GetWorkspace(workspaceID)
@@ -83,6 +90,10 @@ func (b *Backend) ListSessionMessages(ctx context.Context, workspaceID, sessionI
 		return nil, err
 	}
 
+	if err := ws.requireSession(ctx, sessionID); err != nil {
+		return nil, err
+	}
+
 	// Every remote client reads through here, so this is where interrupted
 	// calls get settled for them.
 	if coord := ws.Coordinator(); coord != nil {
@@ -99,6 +110,10 @@ func (b *Backend) ListSessionMessages(ctx context.Context, workspaceID, sessionI
 func (b *Backend) ListSessionHistory(ctx context.Context, workspaceID, sessionID string) ([]history.File, error) {
 	ws, err := b.GetWorkspace(workspaceID)
 	if err != nil {
+		return nil, err
+	}
+
+	if err := ws.requireSession(ctx, sessionID); err != nil {
 		return nil, err
 	}
 
@@ -231,20 +246,29 @@ func (b *Backend) StartMCPServer(ctx context.Context, workspaceID, name string) 
 	return ws.MCPManager.InitializeSingleForced(ctx, name)
 }
 
-// DeleteSession deletes a session from the given workspace.
+// DeleteSession deletes a session from the given workspace, stopping its
+// run and ending the terminals the server hosts for it first.
 func (b *Backend) DeleteSession(ctx context.Context, workspaceID, sessionID string) error {
 	ws, err := b.GetWorkspace(workspaceID)
 	if err != nil {
 		return err
 	}
 
-	return ws.Sessions.Delete(ctx, sessionID)
+	if err := ws.DeleteSession(ctx, sessionID); err != nil {
+		return err
+	}
+	ws.forgetDroppedTerminals()
+	return nil
 }
 
 // ListUserMessages returns user-role messages for a session.
 func (b *Backend) ListUserMessages(ctx context.Context, workspaceID, sessionID string) ([]message.Message, error) {
 	ws, err := b.GetWorkspace(workspaceID)
 	if err != nil {
+		return nil, err
+	}
+
+	if err := ws.requireSession(ctx, sessionID); err != nil {
 		return nil, err
 	}
 

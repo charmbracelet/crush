@@ -57,6 +57,17 @@ type Workspace struct {
 	Skills []SkillState `json:"skills,omitempty"`
 }
 
+// Project is a folder Crush was used in on the server's machine.
+type Project struct {
+	Path         string    `json:"path"`
+	DataDir      string    `json:"data_dir"`
+	LastAccessed time.Time `json:"last_accessed"`
+}
+
+// MaxListedFiles is the most paths a request for the project's files gets,
+// whatever limit it sets.
+const MaxListedFiles = 10_000
+
 // Error represents an error response.
 type Error struct {
 	Message string `json:"message"`
@@ -228,11 +239,14 @@ func (a AgentInfo) IsZero() bool {
 // set server-side, in the backend's channel injection path, and
 // travels with the run internally rather than on the request.
 type AgentMessage struct {
-	HiddenUserMessage bool         `json:"hidden_user_message,omitempty"`
-	SessionID         string       `json:"session_id"`
-	RunID             string       `json:"run_id,omitempty"`
-	Prompt            string       `json:"prompt"`
-	Attachments       []Attachment `json:"attachments,omitempty"`
+	HiddenUserMessage bool   `json:"hidden_user_message,omitempty"`
+	SessionID         string `json:"session_id"`
+	RunID             string `json:"run_id,omitempty"`
+	// ClientID names the client that sent the prompt, so what it started
+	// can be told from other clients' work in the session.
+	ClientID    string       `json:"client_id,omitempty"`
+	Prompt      string       `json:"prompt"`
+	Attachments []Attachment `json:"attachments,omitempty"`
 }
 
 // SessionNote is something the host application tells a session's agent,
@@ -245,6 +259,9 @@ type SessionNote struct {
 // ShellCommandRequest represents a request to run a shell command directly.
 type ShellCommandRequest struct {
 	SessionID string `json:"session_id"`
+	// RunID is echoed on the run's [ShellProgress] events, so the client
+	// that asked for it can tell them apart.
+	RunID     string `json:"run_id,omitempty"`
 	Command   string `json:"command"`
 	TermWidth int    `json:"term_width,omitempty"`
 	// IsFirstMessage marks the command that started the session, so the
@@ -525,13 +542,34 @@ type ToolProgress struct {
 	Output     string `json:"output"`
 }
 
+// ShellProgress is the SSE payload published while a shell command a user ran
+// in a session is running and prints something. Output is the end of what it
+// printed so far, not only what is new. The message with the command's result
+// replaces it. As there, secrets are hidden.
+type ShellProgress struct {
+	SessionID string `json:"session_id"`
+	// RunID echoes [ShellCommandRequest.RunID].
+	RunID   string `json:"run_id,omitempty"`
+	Command string `json:"command"`
+	Output  string `json:"output"`
+}
+
+// PromptQueue is the SSE payload published whenever the prompts waiting for
+// a session's agent change. Prompts holds those a user sees, in the order
+// they will run. Count can be higher, as it includes the ones Crush queues
+// for itself.
+type PromptQueue struct {
+	SessionID string   `json:"session_id"`
+	Count     int      `json:"count"`
+	Prompts   []string `json:"prompts"`
+}
+
 // LSPEvent represents an event in the LSP system.
 type LSPEvent struct {
-	Type            LSPEventType    `json:"type"`
-	Name            string          `json:"name"`
-	State           lsp.ServerState `json:"state"`
-	Error           error           `json:"error,omitempty"`
-	DiagnosticCount int             `json:"diagnostic_count,omitempty"`
+	Type  LSPEventType    `json:"type"`
+	Name  string          `json:"name"`
+	State lsp.ServerState `json:"state"`
+	Error error           `json:"error,omitempty"`
 }
 
 // MarshalJSON implements the [json.Marshaler] interface.
@@ -570,13 +608,13 @@ func (e *LSPEvent) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// LSPClientInfo holds information about an LSP client's state.
+// LSPClientInfo holds information about an LSP client's state. Diagnostic
+// counts are fetched separately, by severity; see LSPDiagnosticCounts.
 type LSPClientInfo struct {
-	Name            string          `json:"name"`
-	State           lsp.ServerState `json:"state"`
-	Error           error           `json:"error,omitempty"`
-	DiagnosticCount int             `json:"diagnostic_count,omitempty"`
-	ConnectedAt     time.Time       `json:"connected_at"`
+	Name        string          `json:"name"`
+	State       lsp.ServerState `json:"state"`
+	Error       error           `json:"error,omitempty"`
+	ConnectedAt time.Time       `json:"connected_at"`
 }
 
 // LSPDiagnosticCounts holds the number of diagnostics an LSP client

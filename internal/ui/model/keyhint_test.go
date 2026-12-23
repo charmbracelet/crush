@@ -7,6 +7,7 @@ import (
 	"charm.land/bubbles/v2/help"
 	"charm.land/bubbles/v2/key"
 	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/lsp"
 	"github.com/charmbracelet/crush/internal/session"
 	"github.com/charmbracelet/crush/internal/ui/attachments"
 	"github.com/charmbracelet/crush/internal/ui/keyhint"
@@ -76,7 +77,7 @@ func TestHintSurfacesFollowKeyGlyphsOption(t *testing.T) {
 			t.Run("header", func(t *testing.T) {
 				u := newPrismTestUI()
 
-				got := renderHeaderDetails(u.com, u.session, 0, false, true, 120, nil, nil, "", 0, 0, 0)
+				got := renderHeaderDetails(u.com, u.session, lsp.DiagnosticCounts{}, false, true, 120, nil, nil, "", 0, 0, 0)
 
 				require.Contains(t, ansi.Strip(got), tt.header)
 			})

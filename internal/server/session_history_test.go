@@ -11,6 +11,7 @@ import (
 	"github.com/charmbracelet/crush/internal/backend"
 	"github.com/charmbracelet/crush/internal/history"
 	"github.com/charmbracelet/crush/internal/proto"
+	"github.com/charmbracelet/crush/internal/session"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 )
@@ -44,7 +45,10 @@ func TestSessionHistoryKeepsEveryField(t *testing.T) {
 	ws := &backend.Workspace{
 		ID:   uuid.New().String(),
 		Path: t.TempDir(),
-		App:  &app.App{History: &fixedHistory{files: []history.File{file}}},
+		App: &app.App{
+			History:  &fixedHistory{files: []history.File{file}},
+			Sessions: &stubSessions{all: []session.Session{{ID: "s1"}}},
+		},
 	}
 	backend.InsertWorkspaceForTest(b, ws)
 	c := &controllerV1{backend: b, server: &Server{backend: b}}

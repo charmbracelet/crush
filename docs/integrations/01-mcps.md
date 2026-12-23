@@ -125,6 +125,9 @@ For other sessionless servers, mark them explicitly with
 tradeoff is that a sessionless server won't push live
 tool/prompt/resource list-changed notifications.
 
+A server that never answers the request for that stream still works, but
+takes 5 seconds longer to start. Marking it as sessionless skips the wait.
+
 #### Channels (experimental)
 
 MCP servers can also act as channels, pushing events like webhooks, CI

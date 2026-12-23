@@ -677,7 +677,10 @@ func (mgr *Manager) createSession(ctx context.Context, name string, m config.MCP
 		mgr.authURLs.Set(name, oauthHandler)
 		// The timeout is for the server, not for the user signing in.
 		oauthHandler.OnSignIn(func() func() {
-			cancelTimer.Stop()
+			if !cancelTimer.Stop() {
+				// Nothing waits for the server any more.
+				return func() {}
+			}
 			return func() { cancelTimer.Reset(timeout) }
 		})
 		if suppress, _ := ctx.Value(suppressBrowserKey{}).(bool); suppress {
@@ -736,6 +739,25 @@ func (mgr *Manager) createSession(ctx context.Context, name string, m config.MCP
 		},
 		opts,
 	)
+	// The SDK waits without a limit for the answer to its request to hear of
+	// changes to the lists. A server that never gives one works without, so
+	// only that request ends, early enough for a waiting turn to get the
+	// server's tools.
+	client.AddSendingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
+		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+			if method == "subscriptions/listen" {
+				var giveUp context.CancelFunc
+				ctx, giveUp = context.WithCancel(ctx)
+				context.AfterFunc(mcpCtx, giveUp)
+				cancelTimer.Stop()
+				cancelTimer = time.AfterFunc(min(timeout, InitWaitBudget/2), func() {
+					slog.Warn("MCP server does not say when its lists change", "name", name)
+					giveUp()
+				})
+			}
+			return next(ctx, method, req)
+		}
+	})
 
 	session, err := client.Connect(mcpCtx, transport, nil)
 	if err != nil {

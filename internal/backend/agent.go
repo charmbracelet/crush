@@ -138,9 +138,18 @@ func (b *Backend) runAgent(ws *Workspace, coord agent.Coordinator, msg proto.Age
 		return
 	}
 
+	// The turn that failed may be one queued behind msg's. The agent reports
+	// those with a RunID itself, as soon as they fail.
+	runID := msg.RunID
+	if turn, ok := errors.AsType[*agent.TurnError](err); ok {
+		if turn.RunID != "" {
+			return
+		}
+		runID = ""
+	}
 	ws.AgentNotifications().Publish(pubsub.CreatedEvent, notify.Notification{
 		SessionID: msg.SessionID,
-		RunID:     msg.RunID,
+		RunID:     runID,
 		Type:      notify.TypeAgentError,
 		Message:   err.Error(),
 	})

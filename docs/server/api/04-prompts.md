@@ -37,7 +37,8 @@ this:
 ```
 
 `error` is set when the turn failed, and `cancelled` is `true` when someone
-cancelled it.
+cancelled it. A turn that failed also sends an `agent_event` with the type
+`error` and the same `run_id`.
 
 Set `run_id` to something unique, and match `run_complete` events against it. If
 the session is busy when you send your prompt, the prompt waits in line, and the

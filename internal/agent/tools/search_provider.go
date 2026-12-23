@@ -137,7 +137,8 @@ func hideSearchKey(p config.WebSearchProvider, text string) string {
 	if p.APIKey == "" {
 		return text
 	}
-	return strings.NewReplacer(p.APIKey, "[redacted]", url.QueryEscape(p.APIKey), "[redacted]").Replace(text)
+	text = strings.ReplaceAll(text, p.APIKey, "[redacted]")
+	return strings.ReplaceAll(text, url.QueryEscape(p.APIKey), "[redacted]")
 }
 
 // searchStatusError turns a non-2xx response into an error the model can

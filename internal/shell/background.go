@@ -45,6 +45,7 @@ type BackgroundShell struct {
 	Shell       *Shell
 	WorkingDir  string
 	StartedAt   time.Time
+	seq         uint64 // start order; StartedAt can tie on a coarse clock
 	scope       JobScope
 	ctx         context.Context
 	cancel      context.CancelFunc
@@ -115,7 +116,8 @@ func (m *BackgroundShellManager) Start(ctx context.Context, scope JobScope, opts
 		return nil, fmt.Errorf("maximum number of running background jobs across all sessions (%d) reached. Please terminate or wait for some jobs to complete", total)
 	}
 
-	id := fmt.Sprintf("%03X", idCounter.Add(1))
+	seq := idCounter.Add(1)
+	id := fmt.Sprintf("%03X", seq)
 
 	shell := NewShell(opts)
 
@@ -128,6 +130,7 @@ func (m *BackgroundShellManager) Start(ctx context.Context, scope JobScope, opts
 		WorkingDir:  shell.cwd,
 		Shell:       shell,
 		StartedAt:   time.Now(),
+		seq:         seq,
 		scope:       scope,
 		ctx:         shellCtx,
 		cancel:      cancel,
@@ -147,7 +150,12 @@ func (m *BackgroundShellManager) Start(ctx context.Context, scope JobScope, opts
 			}
 		}()
 
-		err := shell.ExecStream(shellCtx, command, bgShell.stdout, bgShell.stderr)
+		var err error
+		if opts != nil && opts.Run != nil {
+			err = opts.Run(shellCtx, bgShell.stdout, bgShell.stderr)
+		} else {
+			err = shell.ExecStream(shellCtx, command, bgShell.stdout, bgShell.stderr)
+		}
 
 		bgShell.exitErr = err
 		bgShell.completedAt.Store(time.Now().UnixNano())
@@ -279,7 +287,7 @@ func (m *BackgroundShellManager) Jobs(scope JobScope) []*BackgroundShell {
 		}
 	}
 	slices.SortFunc(jobs, func(a, b *BackgroundShell) int {
-		return a.StartedAt.Compare(b.StartedAt)
+		return cmp.Or(a.StartedAt.Compare(b.StartedAt), cmp.Compare(a.seq, b.seq))
 	})
 	return jobs
 }

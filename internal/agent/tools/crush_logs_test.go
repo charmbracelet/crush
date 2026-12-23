@@ -49,13 +49,6 @@ func makeLogEntry(level, msg, source string, line int, extra map[string]any) map
 	return entry
 }
 
-func TestNewCrushLogsTool(t *testing.T) {
-	t.Parallel()
-	tool := NewCrushLogsTool("/tmp/test.log")
-	require.NotNil(t, tool)
-	require.Equal(t, CrushLogsToolName, tool.Info().Name)
-}
-
 func TestCrushLogs_HappyPath(t *testing.T) {
 	t.Parallel()
 	entries := []map[string]any{
@@ -66,7 +59,7 @@ func TestCrushLogs_HappyPath(t *testing.T) {
 
 	logFile := createTestLogFile(t, entries)
 
-	result := runCrushLogs(logFile, CrushLogsParams{Lines: 3})
+	result := runCrushLogs(logFile, 3)
 
 	lines := strings.Split(result, "\n")
 	require.Len(t, lines, 3)
@@ -95,7 +88,7 @@ func TestCrushLogs_DefaultLines(t *testing.T) {
 	logFile := createTestLogFile(t, entries)
 
 	// Call with Lines: 0 should default to 50.
-	result := runCrushLogs(logFile, CrushLogsParams{Lines: 0})
+	result := runCrushLogs(logFile, 0)
 
 	lines := strings.Split(result, "\n")
 	require.Len(t, lines, 50)
@@ -116,7 +109,7 @@ func TestCrushLogs_MaxCap(t *testing.T) {
 	logFile := createTestLogFile(t, entries)
 
 	// Request 200 lines, but should only get 100 (max cap).
-	result := runCrushLogs(logFile, CrushLogsParams{Lines: 200})
+	result := runCrushLogs(logFile, 200)
 
 	lines := strings.Split(result, "\n")
 	require.Len(t, lines, 100)
@@ -124,7 +117,7 @@ func TestCrushLogs_MaxCap(t *testing.T) {
 
 func TestCrushLogs_MissingFile(t *testing.T) {
 	t.Parallel()
-	result := runCrushLogs("/nonexistent/path/crush.log", CrushLogsParams{Lines: 50})
+	result := runCrushLogs("/nonexistent/path/crush.log", 50)
 	require.Contains(t, result, "No log file found")
 }
 
@@ -132,10 +125,10 @@ func TestCrushLogs_EmptyFile(t *testing.T) {
 	t.Parallel()
 	tempDir := t.TempDir()
 	logFile := filepath.Join(tempDir, "crush.log")
-	_, err := os.Create(logFile)
-	require.NoError(t, err)
+	// Don't leave a handle open: Windows can't remove an open file on cleanup.
+	require.NoError(t, os.WriteFile(logFile, nil, 0o644))
 
-	result := runCrushLogs(logFile, CrushLogsParams{Lines: 50})
+	result := runCrushLogs(logFile, 50)
 	require.Contains(t, result, "Log file is empty")
 }
 
@@ -160,7 +153,7 @@ func TestCrushLogs_MalformedLines(t *testing.T) {
 
 	file.Close()
 
-	result := runCrushLogs(logFile, CrushLogsParams{Lines: 10})
+	result := runCrushLogs(logFile, 10)
 
 	lines := strings.Split(result, "\n")
 	// Only 2 valid lines should be returned.
@@ -181,7 +174,7 @@ func TestCrushLogs_ExtraFieldsSorted(t *testing.T) {
 
 	logFile := createTestLogFile(t, entries)
 
-	result := runCrushLogs(logFile, CrushLogsParams{Lines: 1})
+	result := runCrushLogs(logFile, 1)
 
 	// Fields should be sorted alphabetically.
 	idxA := strings.Index(result, "a_field=first")
@@ -209,7 +202,7 @@ func TestCrushLogs_NonStringValues(t *testing.T) {
 
 	logFile := createTestLogFile(t, []map[string]any{entry})
 
-	result := runCrushLogs(logFile, CrushLogsParams{Lines: 1})
+	result := runCrushLogs(logFile, 1)
 
 	// Numbers should be bare (not quoted).
 	require.Contains(t, result, "count=42")
@@ -246,7 +239,7 @@ func TestCrushLogs_Redaction(t *testing.T) {
 
 	logFile := createTestLogFile(t, entries)
 
-	result := runCrushLogs(logFile, CrushLogsParams{Lines: 1})
+	result := runCrushLogs(logFile, 1)
 
 	// All sensitive fields should be redacted.
 	require.Contains(t, result, "authorization=[REDACTED]")
@@ -285,7 +278,7 @@ func TestCrushLogs_ReservedFields(t *testing.T) {
 
 	logFile := createTestLogFile(t, entries)
 
-	result := runCrushLogs(logFile, CrushLogsParams{Lines: 1})
+	result := runCrushLogs(logFile, 1)
 
 	// Reserved fields (case-insensitive) should not appear in extra fields.
 	require.NotContains(t, result, "Time=")
@@ -331,7 +324,7 @@ func TestCrushLogs_OversizedLines(t *testing.T) {
 
 	file.Close()
 
-	result := runCrushLogs(logFile, CrushLogsParams{Lines: 10})
+	result := runCrushLogs(logFile, 10)
 
 	lines := strings.Split(result, "\n")
 
@@ -360,7 +353,7 @@ func TestCrushLogs_PartialTrailingLine(t *testing.T) {
 	file.WriteString(`{"time": "2024-01-15T10:00:00Z", "level": "INFO", "msg": "Truncated`)
 	file.Close()
 
-	result := runCrushLogs(logFile, CrushLogsParams{Lines: 10})
+	result := runCrushLogs(logFile, 10)
 
 	lines := strings.Split(result, "\n")
 
@@ -387,7 +380,7 @@ func TestCrushLogs_ValueQuoting(t *testing.T) {
 
 	logFile := createTestLogFile(t, entries)
 
-	result := runCrushLogs(logFile, CrushLogsParams{Lines: 1})
+	result := runCrushLogs(logFile, 1)
 
 	// Empty strings should be quoted.
 	require.Contains(t, result, `empty=""`)
@@ -438,7 +431,7 @@ func TestCrushLogs_ChronologicalOrder(t *testing.T) {
 
 	logFile := createTestLogFile(t, entries)
 
-	result := runCrushLogs(logFile, CrushLogsParams{Lines: 3})
+	result := runCrushLogs(logFile, 3)
 
 	lines := strings.Split(result, "\n")
 
@@ -460,7 +453,7 @@ func TestCrushLogs_TimeOnlyFormat(t *testing.T) {
 
 	logFile := createTestLogFile(t, []map[string]any{entry})
 
-	result := runCrushLogs(logFile, CrushLogsParams{Lines: 1})
+	result := runCrushLogs(logFile, 1)
 
 	// Should show time-only format.
 	require.True(t, strings.HasPrefix(result, "15:04:05"), "Expected time-only format, got: %s", result)
@@ -478,7 +471,7 @@ func TestCrushLogs_LevelVariations(t *testing.T) {
 
 	logFile := createTestLogFile(t, entries)
 
-	result := runCrushLogs(logFile, CrushLogsParams{Lines: 5})
+	result := runCrushLogs(logFile, 5)
 
 	lines := strings.Split(result, "\n")
 	require.Len(t, lines, 5)
@@ -518,7 +511,7 @@ func TestCrushLogs_SourceVariations(t *testing.T) {
 
 	logFile := createTestLogFile(t, entries)
 
-	result := runCrushLogs(logFile, CrushLogsParams{Lines: 3})
+	result := runCrushLogs(logFile, 3)
 
 	lines := strings.Split(result, "\n")
 	require.Len(t, lines, 3)

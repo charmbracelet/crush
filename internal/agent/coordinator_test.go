@@ -12,6 +12,7 @@ import (
 	"charm.land/fantasy/providers/anthropic"
 	"charm.land/fantasy/providers/bedrock"
 	"charm.land/fantasy/providers/openaicompat"
+	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/compaction"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/discover"
@@ -37,6 +38,8 @@ func (m *mockSessionAgent) BeginAccepted(sessionID string) *AcceptedRun {
 func (m *mockSessionAgent) Model() Model                        { return m.model }
 func (m *mockSessionAgent) SetTools(tools []fantasy.AgentTool)  {}
 func (m *mockSessionAgent) SetSystemPrompt(systemPrompt string) {}
+
+func (m *mockSessionAgent) CancelClient(string, string) {}
 
 func (m *mockSessionAgent) Cancel(sessionID string) {
 	m.cancelled = append(m.cancelled, sessionID)
@@ -70,6 +73,7 @@ func newTestCoordinator(t *testing.T, env fakeEnv, providerID string, providerCf
 	require.NoError(t, err)
 	cfg.Config().Providers.Set(providerID, providerCfg)
 	return &coordinator{
+		mcp:         mcp.NewManager(cfg),
 		cfg:         cfg,
 		sessions:    env.sessions,
 		messages:    env.messages,
@@ -211,21 +215,69 @@ func TestRunSubAgent(t *testing.T) {
 			{fantasy.FinishReasonContentFilter, subAgentRefused},
 			{fantasy.FinishReasonLength, subAgentTruncated},
 		} {
-			resp := subAgentResponse(&fantasy.AgentResult{
+			resp := subAgentResponse(subAgentTurn{result: &fantasy.AgentResult{
 				Steps: []fantasy.StepResult{
 					{Response: fantasy.Response{Content: narration, FinishReason: fantasy.FinishReasonToolCalls}},
 					{Response: fantasy.Response{FinishReason: tc.reason}},
 				},
 				Response: fantasy.Response{Content: narration},
-			})
+			}})
 			assert.True(t, resp.IsError, tc.reason)
 			assert.Equal(t, tc.want, resp.Content, "earlier narration must not pass for a report")
 		}
 
-		resp := subAgentResponse(&fantasy.AgentResult{
+		resp := subAgentResponse(subAgentTurn{result: &fantasy.AgentResult{
 			Steps: []fantasy.StepResult{{Response: fantasy.Response{Content: narration, FinishReason: fantasy.FinishReasonContentFilter}}},
-		})
+		}})
 		assert.Equal(t, subAgentRefused+"\n\nIts last output before stopping:\n\n"+narration.Text(), resp.Content)
+	})
+
+	t.Run("tool-call finish says whether a tool halted the turn", func(t *testing.T) {
+		toolStep := func(stopTurn bool) fantasy.StepResult {
+			return fantasy.StepResult{Response: fantasy.Response{
+				FinishReason: fantasy.FinishReasonToolCalls,
+				Content: fantasy.ResponseContent{fantasy.ToolResultContent{
+					ToolCallID: "call-1",
+					ToolName:   "bash",
+					Result:     fantasy.ToolResultOutputContentError{Error: errors.New("denied")},
+					StopTurn:   stopTurn,
+				}},
+			}}
+		}
+		for _, tc := range []struct {
+			name        string
+			stopTurn    bool
+			stepLimited bool
+			want        string
+		}{
+			{"step limit the run reported", false, true, subAgentStepLimit},
+			{"cut short without a step limit", false, false, subAgentStoppedMessage(subAgentStopCutShort, "")},
+			{"denied or halted", true, false, subAgentHalted},
+		} {
+			resp := subAgentResponse(subAgentTurn{
+				result:      &fantasy.AgentResult{Steps: []fantasy.StepResult{toolStep(tc.stopTurn)}},
+				stepLimited: tc.stepLimited,
+			})
+			assert.True(t, resp.IsError, tc.name)
+			assert.Equal(t, tc.want, resp.Content, tc.name)
+		}
+
+		loopStep := func() fantasy.StepResult {
+			return fantasy.StepResult{Response: fantasy.Response{
+				FinishReason: fantasy.FinishReasonToolCalls,
+				Content: fantasy.ResponseContent{
+					fantasy.ToolCallContent{ToolCallID: "call-1", ToolName: "bash", Input: `{"command":"ls"}`},
+					fantasy.ToolResultContent{ToolCallID: "call-1", ToolName: "bash", Result: fantasy.ToolResultOutputContentText{Text: "same"}},
+				},
+			}}
+		}
+		steps := make([]fantasy.StepResult, loopDetectionWindowSize)
+		for i := range steps {
+			steps[i] = loopStep()
+		}
+		resp := subAgentResponse(subAgentTurn{result: &fantasy.AgentResult{Steps: steps}, stepLimited: true})
+		assert.True(t, resp.IsError)
+		assert.Equal(t, subAgentStoppedMessage(subAgentStopLoop, ""), resp.Content, "a loop is a loop even on the last step")
 	})
 
 	t.Run("empty result returns error response", func(t *testing.T) {
@@ -479,7 +531,7 @@ func TestUpdateParentSessionCost(t *testing.T) {
 
 		err = coord.updateParentSessionCost(t.Context(), child.ID, "non-existent")
 		require.Error(t, err)
-		assert.Contains(t, err.Error(), "get parent session")
+		assert.Contains(t, err.Error(), "add cost to parent session")
 	})
 
 	t.Run("zero cost handled correctly", func(t *testing.T) {
@@ -830,6 +882,6 @@ func TestCoordinatorSetMainAgent(t *testing.T) {
 
 		err := coord.SetMainAgent("unknown")
 		require.Error(t, err)
-		assert.ErrorIs(t, err, errMainAgentNotFound)
+		assert.ErrorIs(t, err, ErrMainAgentNotFound)
 	})
 }

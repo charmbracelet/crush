@@ -64,18 +64,6 @@ func TestRoot(t *testing.T) {
 		require.False(t, inside)
 	})
 
-	t.Run("permission scope", func(t *testing.T) {
-		t.Parallel()
-		shown, scope, inside := wsRoot.Scope(filepath.Join(ws, "file"))
-		require.Equal(t, filepath.Join(ws, "file"), shown)
-		require.Equal(t, ws, scope)
-		require.True(t, inside)
-		shown, scope, inside = wsRoot.Scope(filepath.Join(ws, "dangling"))
-		require.Equal(t, filepath.Join(outside, "missing"), shown)
-		require.Equal(t, filepath.Join(outside, "missing"), scope)
-		require.False(t, inside)
-	})
-
 	t.Run("lexical and physical names", func(t *testing.T) {
 		t.Parallel()
 		link := filepath.Join(root, "wslink")

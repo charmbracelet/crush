@@ -13,7 +13,6 @@ import (
 type stubDialog struct {
 	id       string
 	received []tea.Msg
-	areas    []uv.Rectangle
 }
 
 func (s *stubDialog) ID() string { return s.id }
@@ -22,10 +21,7 @@ func (s *stubDialog) HandleMsg(msg tea.Msg) Action {
 	return nil
 }
 
-func (s *stubDialog) Draw(_ uv.Screen, area uv.Rectangle) *tea.Cursor {
-	s.areas = append(s.areas, area)
-	return nil
-}
+func (s *stubDialog) Draw(uv.Screen, uv.Rectangle) *tea.Cursor { return nil }
 
 func keyMsg(r rune) tea.KeyPressMsg {
 	return tea.KeyPressMsg{Code: r, Text: string(r)}
@@ -57,8 +53,8 @@ func TestOverlay_GracePeriodArmsAfterQuiet(t *testing.T) {
 	o.OpenDialogWithGrace(d)
 
 	// Backdate so both deadlines have elapsed.
-	o.graceOpenedAt = time.Now().Add(-graceMaxDelay - time.Millisecond)
-	o.graceLastInputAt = time.Now().Add(-graceQuietPeriod - time.Millisecond)
+	o.grace.openedAt = time.Now().Add(-graceMaxDelay - time.Millisecond)
+	o.grace.lastInputAt = time.Now().Add(-graceQuietPeriod - time.Millisecond)
 
 	o.Update(keyMsg('a'))
 	require.Len(t, d.received, 1, "key after grace period should reach the dialog")
@@ -77,15 +73,15 @@ func TestOverlay_GracePeriodBurstExtendsQuietWindow(t *testing.T) {
 	// Simulate keys arriving every 40ms (within graceQuietPeriod).
 	// Each one resets the quiet timer, but we stay under graceMaxDelay.
 	for range 5 {
-		o.graceLastInputAt = time.Now().Add(-40 * time.Millisecond)
+		o.grace.lastInputAt = time.Now().Add(-40 * time.Millisecond)
 		o.Update(keyMsg('a'))
 	}
 	require.Empty(t, d.received, "burst within max delay should be absorbed")
 
 	// Now exceed the max delay ceiling. Even though lastInputAt is recent,
 	// the fixed deadline forces arming.
-	o.graceOpenedAt = time.Now().Add(-graceMaxDelay - time.Millisecond)
-	o.graceLastInputAt = time.Now() // just typed, but max delay wins
+	o.grace.openedAt = time.Now().Add(-graceMaxDelay - time.Millisecond)
+	o.grace.lastInputAt = time.Now() // just typed, but max delay wins
 	o.Update(keyMsg('b'))
 	require.Len(t, d.received, 1, "key after max delay should reach dialog even during burst")
 }
@@ -210,38 +206,4 @@ func TestOverlay_ReopenAfterWindowExpiresKeepsGrace(t *testing.T) {
 
 	o.Update(keyMsg('a'))
 	require.Empty(t, d2.received, "reopened dialog after window expires should have grace")
-}
-
-// TestOverlay_DrawDockedRoutesRectPerDialog verifies that DrawDocked draws
-// the dialog matching the docked ID into the docked area and every other
-// dialog into the full area.
-func TestOverlay_DrawDockedRoutesRectPerDialog(t *testing.T) {
-	t.Parallel()
-
-	docked := &stubDialog{id: "terminal"}
-	other := &stubDialog{id: "permissions"}
-	o := NewOverlay()
-	o.OpenDialog(docked)
-	o.OpenDialog(other)
-
-	full := uv.Rect(0, 0, 100, 40)
-	dockArea := uv.Rect(0, 28, 100, 40)
-	o.DrawDocked(mustScreen(t), full, dockArea, "terminal")
-
-	require.Equal(t, []uv.Rectangle{dockArea}, docked.areas)
-	require.Equal(t, []uv.Rectangle{full}, other.areas)
-}
-
-// TestOverlay_DrawUnchanged verifies the plain Draw still uses one area for
-// every dialog.
-func TestOverlay_DrawUnchanged(t *testing.T) {
-	t.Parallel()
-
-	d := &stubDialog{id: "terminal"}
-	o := NewOverlay()
-	o.OpenDialog(d)
-
-	full := uv.Rect(0, 0, 100, 40)
-	o.Draw(mustScreen(t), full)
-	require.Equal(t, []uv.Rectangle{full}, d.areas)
 }

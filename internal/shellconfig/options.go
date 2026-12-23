@@ -36,11 +36,13 @@ import (
 //	option request-timeout 300
 //	option request-timeout 0
 //	option max-background-jobs 200
+//	option max-subagent-steps 200
 //	option pinentry-integrated false
 //	option pinentry-cache-timeout 300
 //	option coreutils turtle
 //	option default-mode plan
 //	option save-plans false
+//	option compact-prompt true
 //	option auto-summarize-threshold 90
 //	option compaction tail-tokens 40000
 //	option experimental client-server true
@@ -205,7 +207,7 @@ func handleOption(ctx context.Context, args []string, stdin io.Reader, stdout, s
 		}
 		n, err := strconv.Atoi(val)
 		if err != nil {
-			return usage(stderr, fmt.Sprintf("option: %s expects a number of seconds, got %q", key, val))
+			return usage(stderr, fmt.Sprintf("option: %s expects a number, got %q", key, val))
 		}
 		o[spec.jsonKey] = n
 		slog.Info("Option set in shell config", "key", key, "value", n)
@@ -258,6 +260,8 @@ var optionSpecs = map[string]optionSpec{
 	"progress":            {jsonKey: "progress", kind: optBool},
 	"pinentry-integrated": {jsonKey: "pinentry_integrated", kind: optBool},
 	"save-plans":          {jsonKey: "save_plans", kind: optBool},
+	"compact-prompt":      {jsonKey: "compact_prompt", kind: optBool},
+	"redact-secrets":      {jsonKey: "redact_secrets", kind: optBool},
 
 	"cache-warming": {jsonKey: "cache_warming", kind: optBool},
 
@@ -276,6 +280,7 @@ var optionSpecs = map[string]optionSpec{
 	// Integer fields.
 	"request-timeout":        {jsonKey: "request_timeout", kind: optInt},
 	"max-background-jobs":    {jsonKey: "max_background_jobs", kind: optInt},
+	"max-subagent-steps":     {jsonKey: "max_subagent_steps", kind: optInt},
 	"pinentry-cache-timeout": {jsonKey: "pinentry_cache_timeout", kind: optInt},
 	"cache-warming-interval": {jsonKey: "cache_warming_interval", kind: optInt},
 
@@ -285,6 +290,7 @@ var optionSpecs = map[string]optionSpec{
 	"skill-path":          {jsonKey: "skills_paths", kind: optList},
 	"global-skill-path":   {jsonKey: "global_skills_paths", kind: optList},
 	"disable-skill":       {jsonKey: "disabled_skills", kind: optList},
+	"enable-tool":         {jsonKey: "enabled_tools", kind: optList},
 }
 
 // uiBoolKeys maps boolean "option ui" keys to their options.tui JSON keys.
@@ -294,6 +300,7 @@ var uiBoolKeys = map[string]string{
 	"transparent": "transparent",
 	"mouse":       "mouse",
 	"nerd-fonts":  "nerd_fonts",
+	"images":      "images",
 }
 
 // optionPrompt implements "option prompt <name> <path>", pointing a built-in
@@ -315,7 +322,7 @@ func optionPrompt(options map[string]any, args []string, stderr io.Writer) error
 // that live under options.tui rather than as top-level options.
 func optionUI(options map[string]any, args []string, stderr io.Writer) error {
 	if len(args) != 4 {
-		return usage(stderr, "usage: option ui <compact|diff|transparent|mouse|nerd-fonts|key-glyphs|scrollbar|completions-max-depth|completions-max-items|exit-banner|timestamps> <value>")
+		return usage(stderr, "usage: option ui <compact|diff|transparent|mouse|nerd-fonts|key-glyphs|images|scrollbar|completions-max-depth|completions-max-items|exit-banner|timestamps> <value>")
 	}
 
 	key := args[2]

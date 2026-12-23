@@ -41,7 +41,7 @@ func (r *ReferencesToolRenderContext) RenderTool(sty *styles.Styles, width int, 
 
 	toolParams := []string{params.Symbol}
 	if params.Path != "" {
-		toolParams = append(toolParams, "path", fsext.PrettyPath(params.Path))
+		toolParams = append(toolParams, "path", fsext.PrettyPathIn(params.Path, opts.WorkingDir))
 	}
 
 	header := toolHeader(sty, opts.Status, "Find References", cappedWidth, opts, toolParams...)

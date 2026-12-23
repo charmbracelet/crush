@@ -2,6 +2,9 @@ package backend
 
 import (
 	"context"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -60,6 +63,22 @@ func TestRunShellCommand_SkipsPersistenceForMissingSession(t *testing.T) {
 	stored, err := ws.Messages.List(t.Context(), missingSessionID)
 	require.NoError(t, err)
 	require.Empty(t, stored)
+}
+
+// A '!' command runs with the environment of the client that opened the
+// workspace, such as its SSH agent socket.
+func TestRunShellCommand_UsesClientEnv(t *testing.T) {
+	t.Parallel()
+
+	b, _ := newTestBackend(t)
+	ws := insertShellWorkspace(t, b, nil)
+	ws.Env = []string{"CRUSH_TEST_CLIENT_VAR=client"}
+
+	resp, err := b.RunShellCommand(t.Context(), ws.ID, proto.ShellCommandRequest{
+		Command: `echo "$CRUSH_TEST_CLIENT_VAR"`,
+	})
+	require.NoError(t, err)
+	require.Equal(t, "client\n", resp.Output)
 }
 
 // titleCoordinator reports the titles it is asked to generate on titles,
@@ -148,4 +167,88 @@ func TestRunShellCommand_TitlesTheSessionItStarted(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestRunShellCommand_ShutdownWaitsAndRecords guards a '!' command running
+// while its workspace shuts down: the database used to be closed under it,
+// losing its record, and the client got an empty exit-1 result as if the
+// command had failed.
+func TestRunShellCommand_ShutdownWaitsAndRecords(t *testing.T) {
+	t.Parallel()
+
+	b, _ := newTestBackend(t)
+	ws := insertShellWorkspace(t, b, nil)
+	// The synthetic workspace cannot run the app cleanup, so shut down
+	// only its runs; the database must still be usable afterwards.
+	ws.shutdownFn = ws.stopRuns
+	sess, err := ws.Sessions.Create(t.Context(), "New Session")
+	require.NoError(t, err)
+
+	marker := filepath.Join(t.TempDir(), "started")
+	done := make(chan error, 1)
+	go func() {
+		_, err := b.RunShellCommand(t.Context(), ws.ID, proto.ShellCommandRequest{
+			SessionID: sess.ID,
+			Command:   "touch " + shellQuote(marker) + " && sleep 30",
+		})
+		done <- err
+	}()
+	require.Eventually(t, func() bool {
+		_, err := os.Stat(marker)
+		return err == nil
+	}, 5*time.Second, 10*time.Millisecond, "the command never started")
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	require.NoError(t, b.ShutdownWorkspaces(ctx))
+
+	// The record is written before the run ticket is released, so it must exist the moment shutdown returns.
+	stored, err := ws.Messages.List(t.Context(), sess.ID)
+	require.NoError(t, err)
+	require.Len(t, stored, 1, "the workspace shut down without waiting for the command to be recorded")
+
+	select {
+	case err := <-done:
+		require.ErrorIs(t, err, ErrServerShuttingDown)
+	case <-time.After(5 * time.Second):
+		t.Fatal("the interrupted command never returned")
+	}
+}
+
+// shellQuote single-quotes s for the shell.
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// teardownOnCreate starts workspace teardown as soon as a message is recorded.
+type teardownOnCreate struct {
+	message.Service
+	cancel context.CancelFunc
+}
+
+func (s teardownOnCreate) Create(ctx context.Context, sessionID string, params message.CreateMessageParams) (message.Message, error) {
+	msg, err := s.Service.Create(ctx, sessionID, params)
+	s.cancel()
+	return msg, err
+}
+
+// TestRunShellCommand_FinishedBeforeTeardownKeepsResult guards discarding
+// the result of a '!' command that finished and was recorded just before
+// its workspace began tearing down.
+func TestRunShellCommand_FinishedBeforeTeardownKeepsResult(t *testing.T) {
+	t.Parallel()
+
+	b, _ := newTestBackend(t)
+	ws := insertShellWorkspace(t, b, nil)
+	sess, err := ws.Sessions.Create(t.Context(), "New Session")
+	require.NoError(t, err)
+	ws.Messages = teardownOnCreate{Service: ws.Messages, cancel: ws.cancel}
+
+	rsp, err := b.RunShellCommand(t.Context(), ws.ID, proto.ShellCommandRequest{
+		SessionID: sess.ID,
+		Command:   "echo done",
+	})
+	require.NoError(t, err)
+	require.Contains(t, rsp.Output, "done")
+	require.Error(t, ws.ctx.Err(), "teardown must have begun before the command returned")
 }

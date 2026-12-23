@@ -61,10 +61,11 @@ DELETE FROM messages
 WHERE session_id = ?;
 
 -- name: ListUserMessagesBySession :many
--- Backs prompt history, which steps back one entry at a time.
+-- Backs prompt history, which steps back one entry at a time. The unary +
+-- keeps SQLite on the session index; see GetLastAssistantMessageBySession.
 SELECT *
 FROM messages
-WHERE session_id = ? AND role = 'user'
+WHERE session_id = ? AND +role = 'user'
 ORDER BY created_at DESC
 LIMIT 200;
 
@@ -82,8 +83,10 @@ ORDER BY m.created_at DESC
 LIMIT 200;
 
 -- name: GetLastAssistantMessageBySession :one
+-- The unary + keeps SQLite off idx_messages_role_created_at, which would
+-- walk every assistant message in the database to find this session's.
 SELECT *
 FROM messages
-WHERE session_id = ? AND role = 'assistant' AND is_summary_message = 0
+WHERE session_id = ? AND +role = 'assistant' AND is_summary_message = 0
 ORDER BY created_at DESC
 LIMIT 1;

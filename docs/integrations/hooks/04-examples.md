@@ -167,7 +167,7 @@ Add a reminder to the model whenever it writes a Go file:
 
 ```bash title="crushrc"
 hook add PreToolUse \
-  --matcher '^(edit|write|multiedit)$' \
+  --matcher '^(edit|write)$' \
   --command "./hooks/go-context.sh"
 ```
 
@@ -176,7 +176,7 @@ hook add PreToolUse \
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "^(edit|write|multiedit)$",
+        "matcher": "^(edit|write)$",
         "command": "./hooks/go-context.sh"
       }
     ]
@@ -418,6 +418,9 @@ Claude Code run under Crush unchanged:
 
 Where Crush differs:
 
+- **`on_error`** is a Crush-only, opt-in field: a `PreToolUse` hook with
+  `"on_error": "deny"` blocks the tool call when the hook itself fails.
+  Without it, failures behave as in Claude Code.
 - **Config shape** is flat: a list of `{matcher, command}` per event, not
   Claude Code's nested `matcher` groups with `hooks` arrays. Only `command`
   hooks exist; there are no `http`, `prompt`, or `agent` hooks.

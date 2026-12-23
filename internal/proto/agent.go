@@ -12,6 +12,7 @@ const (
 	AgentEventTypeError     AgentEventType = "error"
 	AgentEventTypeResponse  AgentEventType = "response"
 	AgentEventTypeSummarize AgentEventType = "summarize"
+	AgentEventTypeRetrying  AgentEventType = "retrying"
 )
 
 // MarshalText implements the [encoding.TextMarshaler] interface.
@@ -83,7 +84,7 @@ func (e *AgentEvent) UnmarshalJSON(data []byte) error {
 	}{
 		Alias: Alias(*e),
 	}
-	if err := json.Unmarshal(data, &aux); err != nil {
+	if err := json.Unmarshal(data, aux); err != nil {
 		return err
 	}
 	*e = AgentEvent(aux.Alias)

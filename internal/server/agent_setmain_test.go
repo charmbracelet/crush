@@ -13,8 +13,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-var errUnknownAgentForTest = errors.New("main agent not found: bogus")
-
 func postAgentMain(t *testing.T, c *controllerV1, wsID, agentID string) *httptest.ResponseRecorder {
 	t.Helper()
 	body, err := json.Marshal(proto.AgentSetMainRequest{AgentID: agentID})
@@ -63,10 +61,10 @@ func TestPostAgentMain_CoordinatorError(t *testing.T) {
 	t.Parallel()
 
 	coord := newRunCoordinator(func(context.Context) error { return nil })
-	coord.setMainAgentErr = errUnknownAgentForTest
+	coord.setMainAgentErr = errors.New("boom")
 	c, wsID := buildAgentWorkspace(t, coord)
 
-	rec := postAgentMain(t, c, wsID, "bogus")
+	rec := postAgentMain(t, c, wsID, "plan")
 	require.Equal(t, http.StatusInternalServerError, rec.Code)
 }
 

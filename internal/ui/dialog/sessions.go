@@ -42,6 +42,7 @@ type Session struct {
 	list     *list.FilterableList
 	input    textinput.Model
 	sessions []session.Session
+	loading  bool
 
 	sessionsMode        sessionsMode
 	bodyArea            image.Rectangle
@@ -66,32 +67,20 @@ type Session struct {
 
 var _ Dialog = (*Session)(nil)
 
-// NewSessions creates a new Session dialog.
-func NewSessions(com *common.Common, selectedSessionID string) (*Session, error) {
+// NewSessionsLoading creates a Session dialog that shows it is loading
+// until [Session.Load] fills it.
+func NewSessionsLoading(com *common.Common) *Session {
 	s := new(Session)
 	s.sessionsMode = sessionsModeNormal
 	s.com = com
-	sessions, err := com.Workspace.ListSessions(context.TODO())
-	if err != nil {
-		return nil, err
-	}
-
-	s.sessions = sessions
-	var selectedInx int
-	for i, sess := range sessions {
-		if sess.ID == selectedSessionID {
-			selectedInx = i
-			break
-		}
-	}
+	s.loading = true
 
 	help := help.New()
 	help.Styles = com.Styles.DialogHelpStyles()
 
 	s.help = help
-	s.list = list.NewFilterableList(sessionItems(com.Styles, sessionsModeNormal, sessions...)...)
+	s.list = list.NewFilterableList()
 	s.list.Focus()
-	s.list.SetSelected(selectedInx)
 
 	s.input = textinput.New()
 	s.input.SetVirtualCursor(false)
@@ -135,7 +124,31 @@ func NewSessions(com *common.Common, selectedSessionID string) (*Session, error)
 	)
 	s.keyMap.Close = CloseKey
 
-	return s, nil
+	return s
+}
+
+// Load shows sessions, with the cursor on the selected one, and keeps any
+// filter typed while they loaded.
+func (s *Session) Load(sessions []session.Session, selectedSessionID string) {
+	s.loading = false
+	s.sessions = sessions
+	s.list.SetItems(sessionItems(s.com.Styles, s.sessionsMode, sessions...)...)
+	// Draw scrolls the selected session into view from the top.
+	s.list.ScrollToTop()
+	s.scrolledToSelection = false
+	if query := s.input.Value(); query != "" {
+		s.list.SetFilter(query)
+		s.list.SetSelected(0)
+		return
+	}
+	selected := 0
+	for i, sess := range sessions {
+		if sess.ID == selectedSessionID {
+			selected = i
+			break
+		}
+	}
+	s.list.SetSelected(selected)
 }
 
 // ID implements Dialog.
@@ -174,7 +187,7 @@ func (s *Session) HandleMsg(msg tea.Msg) Action {
 					return nil
 				}
 				if sessionItem, ok := item.(*SessionItem); ok {
-					return sessionItem.HandleInput(msg)
+					return ActionCmd{sessionItem.HandleInput(msg)}
 				}
 			}
 		default:
@@ -189,6 +202,9 @@ func (s *Session) HandleMsg(msg tea.Msg) Action {
 				s.sessionsMode = sessionsModeUpdating
 				s.list.SetItems(sessionItems(s.com.Styles, sessionsModeUpdating, s.sessions...)...)
 			case key.Matches(msg, s.keyMap.Delete):
+				if s.selectedSessionItem() == nil {
+					break
+				}
 				if s.isCurrentSessionBusy() {
 					return ActionCmd{util.ReportWarn("Agent is busy, please wait...")}
 				}
@@ -234,6 +250,19 @@ func (s *Session) HandleMsg(msg tea.Msg) Action {
 		}
 	case tea.MouseClickMsg:
 		return s.handleMouseClick(msg)
+	case tea.PasteMsg:
+		// Pasting only lands in the rename input; outside rename mode the
+		// paste is not this dialog's to handle.
+		if s.sessionsMode != sessionsModeUpdating {
+			break
+		}
+		item := s.list.SelectedItem()
+		if item == nil {
+			return nil
+		}
+		if sessionItem, ok := item.(*SessionItem); ok {
+			return ActionCmd{sessionItem.HandleInput(msg)}
+		}
 	}
 	return nil
 }
@@ -311,7 +340,10 @@ func (s *Session) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		cur = s.Cursor()
 	}
 	msg := emptyNoMatches
-	if len(s.sessions) == 0 {
+	switch {
+	case s.loading:
+		msg = "Loading sessions…"
+	case len(s.sessions) == 0:
 		msg = "No sessions yet."
 	}
 	f.addList(s.list, len(s.list.FilteredItems()) == 0, msg, func(listWidth int) {
@@ -389,7 +421,7 @@ func (s *Session) confirmRenameSession() Action {
 	session := sessionItem.Session
 	session.Title = newTitle
 	s.updateSession(session)
-	return ActionCmd{s.updateSessionCmd(session)}
+	return ActionCmd{s.renameSessionCmd(session.ID, newTitle)}
 }
 
 func (s *Session) updateSession(session session.Session) {
@@ -401,9 +433,9 @@ func (s *Session) updateSession(session session.Session) {
 	}
 }
 
-func (s *Session) updateSessionCmd(session session.Session) tea.Cmd {
+func (s *Session) renameSessionCmd(id, title string) tea.Cmd {
 	return func() tea.Msg {
-		_, err := s.com.Workspace.SaveSession(context.TODO(), session)
+		_, err := s.com.Workspace.RenameSession(context.TODO(), id, title)
 		if err != nil {
 			return util.NewErrorMsg(err)
 		}

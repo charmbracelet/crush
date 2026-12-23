@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -42,24 +43,24 @@ func TestGetOrRenewClient_KeepsSessionWhenPingUnsupported(t *testing.T) {
 	const name = "test-no-ping"
 
 	sess := noPingSession(t)
-	sessions.Set(name, sess)
+	cfg := config.NewTestStore(&config.Config{MCP: config.MCPs{name: {Type: config.MCPStdio}}})
+	mgr := NewManager(cfg)
+
+	mgr.sessions.Set(name, sess)
 	t.Cleanup(func() {
-		if s, ok := sessions.Take(name); ok {
+		if s, ok := mgr.sessions.Take(name); ok {
 			_ = s.Close()
 		}
-		states.Del(name)
+		mgr.states.Del(name)
 	})
 
-	origNewSession := newSession
-	newSession = func(context.Context, *config.ConfigStore, string, config.MCPConfig, config.VariableResolver, bool) (*ClientSession, error) {
+	mgr.newSession = func(context.Context, string, config.MCPConfig, config.VariableResolver, bool) (*ClientSession, error) {
 		t.Fatal("a server that answers ping with MethodNotFound must not be rebuilt")
 		return nil, nil
 	}
-	t.Cleanup(func() { newSession = origNewSession })
 
-	cfg := config.NewTestStore(&config.Config{MCP: config.MCPs{name: {Type: config.MCPStdio}}})
 	for range 3 {
-		got, err := getOrRenewClient(context.Background(), cfg, name)
+		got, err := mgr.getOrRenewClient(context.Background(), name)
 		require.NoError(t, err)
 		require.Same(t, sess, got)
 	}
@@ -70,4 +71,64 @@ func TestPingSession_ClosedSessionStillFails(t *testing.T) {
 	require.NoError(t, sess.Close())
 
 	require.Error(t, pingSession(context.Background(), sess, time.Second))
+}
+
+func TestGetOrRenewClient_KeepsSessionWhenCallerCancels(t *testing.T) {
+	const name = "test-cancelled"
+
+	sess := noPingSession(t)
+	cfg := config.NewTestStore(&config.Config{MCP: config.MCPs{name: {Type: config.MCPStdio}}})
+	mgr := NewManager(cfg)
+	mgr.sessions.Set(name, sess)
+	t.Cleanup(func() { _ = sess.Close() })
+	mgr.newSession = func(context.Context, string, config.MCPConfig, config.VariableResolver, bool) (*ClientSession, error) {
+		t.Fatal("a cancelled caller must not rebuild the session")
+		return nil, nil
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err := mgr.getOrRenewClient(ctx, name)
+	require.ErrorIs(t, err, context.Canceled)
+
+	got, err := mgr.getOrRenewClient(context.Background(), name)
+	require.NoError(t, err)
+	require.Same(t, sess, got)
+}
+
+// One ping that goes unanswered is enough to rebuild a session.
+func TestGetOrRenewClient_PingsADeadSessionOnce(t *testing.T) {
+	const name = "test-hung"
+
+	var pings atomic.Int32
+	serverTransport, clientTransport := mcp.NewInMemoryTransports()
+	server := mcp.NewServer(&mcp.Implementation{Name: "hung"}, nil)
+	server.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
+		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+			if method == "ping" {
+				pings.Add(1)
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}
+			return next(ctx, method, req)
+		}
+	})
+	serverSession, err := server.Connect(context.Background(), serverTransport, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = serverSession.Close() })
+	ctx, cancel := context.WithCancel(context.Background())
+	hung, err := mcp.NewClient(&mcp.Implementation{Name: "crush-test"}, nil).Connect(ctx, clientTransport, nil)
+	require.NoError(t, err)
+
+	mgr := NewManager(config.NewTestStore(&config.Config{MCP: config.MCPs{name: {Type: config.MCPStdio, Timeout: 1}}}))
+	mgr.sessions.Set(name, &ClientSession{ClientSession: hung, cancel: cancel})
+	fresh, _ := liveSession(t, "a_tool")
+	mgr.newSession = func(context.Context, string, config.MCPConfig, config.VariableResolver, bool) (*ClientSession, error) {
+		return fresh, nil
+	}
+	got, err := mgr.getOrRenewClient(t.Context(), name)
+	require.NoError(t, err)
+	require.Same(t, fresh, got)
+	require.EqualValues(t, 1, pings.Load())
+	require.NoError(t, got.Close())
 }

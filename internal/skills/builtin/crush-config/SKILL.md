@@ -212,7 +212,7 @@ lsp add typescript --command typescript-language-server --args --stdio
 ### hooks
 
 ```bash
-hook add <event> --command CMD [--name NAME] [--matcher REGEX] [--timeout N]
+hook add <event> --command CMD [--name NAME] [--matcher REGEX] [--timeout N] [--on-error allow|deny]
 hook remove <event> [--name NAME]    # alias: rm; without --name clears the event
 ```
 
@@ -242,7 +242,8 @@ option reset <list-key>    # clear a list option back to empty
 ```
 
 - **Boolean keys** (value optional, defaults `true`): `debug`, `debug-lsp`,
-  `auto-lsp`, `progress`.
+  `auto-lsp`, `progress`, `redact-secrets`. `option redact-secrets false`
+  stops hiding API keys, tokens, and passwords from the model.
 - **Boolean keys phrased positively** (stored as the negated field): `metrics`,
   `auto-summarize`, `provider-auto-update`,
   `default-providers`, `subagents`. Example: `option metrics false` disables
@@ -288,7 +289,10 @@ option reset <list-key>    # clear a list option back to empty
   `CRUSH_SERVER_READY_TIMEOUT`, `CRUSH_SERVER_IDLE_TIMEOUT`, and
   `CRUSH_SERVER_DETACH_GRACE` take priority when set.
 - **List keys** (singular, one value per call, repeatable): `context-path`,
-  `global-context-path`, `skill-path`, `global-skill-path`, `disable-skill`.
+  `global-context-path`, `skill-path`, `global-skill-path`, `disable-skill`,
+  `enable-tool`. The LSP refactoring and lookup tools (`lsp_rename`,
+  `lsp_replace_symbol`, `lsp_definition`, `lsp_references`, `lsp_symbols`,
+  `lsp_call_hierarchy`, `lsp_restart`) are opt-in through `enable-tool`.
   `global-skill-path` replaces the default global skill dirs (e.g. to skip
   `~/.claude/skills`). Use `option reset <key>`
   to wipe inherited values (e.g. after `source`).
@@ -473,11 +477,13 @@ The `$schema` property enables IDE autocomplete but is optional.
 | `permissions deny bash`              | `options.disabled_tools = ["bash"]`                    |
 | `option skill-path ./skills`         | `options.skills_paths = ["./skills"]`                  |
 | `option metrics false`               | `options.disable_metrics = true`                       |
+| `option redact-secrets false`        | `options.redact_secrets = false`                       |
 | `option request-timeout 300`          | `options.request_timeout = 300`                        |
 | `option max-background-jobs 200`     | `options.max_background_jobs = 200`                    |
 | `export AWS_PROFILE=work`            | `env.AWS_PROFILE = "work"`                             |
 | `option prompt coder ./coder.md.tpl` | `options.prompts.coder = "./coder.md.tpl"`             |
 | `option save-plans false`             | `options.save_plans = false`                           |
+| `option compact-prompt false`         | `options.compact_prompt = false`                       |
 | `option cache-warming`                | `options.cache_warming = true`                         |
 | `option cache-warming-interval 240`   | `options.cache_warming_interval = 240`                 |
 | `option auto-summarize-threshold 90`  | `options.auto_summarize_threshold = 90`                |

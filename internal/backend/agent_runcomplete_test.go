@@ -39,23 +39,25 @@ func (c *errorCoordinator) RunAccepted(ctx context.Context, accept *agent.Accept
 }
 
 func (c *errorCoordinator) BeginAccepted(sessionID string) *agent.AcceptedRun { return nil }
-func (c *errorCoordinator) Cancel(string)                                     {}
-func (c *errorCoordinator) CancelAll()                                        {}
-func (c *errorCoordinator) IsBusy() bool                                      { return false }
-func (c *errorCoordinator) IsSessionBusy(string) bool                         { return false }
-func (c *errorCoordinator) QueuedPrompts(string) int                          { return 0 }
-func (c *errorCoordinator) QueuedPromptsList(string) []string                 { return nil }
-func (c *errorCoordinator) ClearQueue(string)                                 {}
-func (c *errorCoordinator) AddNote(string, string)                            {}
-func (c *errorCoordinator) Summarize(context.Context, string, string) error   { return nil }
-func (c *errorCoordinator) RestoreSummarize(context.Context, string) error    { return nil }
-func (c *errorCoordinator) Model() agent.Model                                { return agent.Model{} }
-func (c *errorCoordinator) UpdateModels(context.Context) error                { return nil }
-func (c *errorCoordinator) SetMainAgent(string) error                         { return nil }
-func (c *errorCoordinator) MainAgent() string                                 { return "" }
-func (c *errorCoordinator) GenerateTitle(context.Context, string, string)     {}
-func (c *errorCoordinator) SetHostContext(proto.HostContext)                  {}
-func (c *errorCoordinator) HostContext() proto.HostContext                    { return proto.HostContext{} }
+func (c *errorCoordinator) CancelClient(string, string)                       {}
+
+func (c *errorCoordinator) Cancel(string)                                   {}
+func (c *errorCoordinator) CancelAll()                                      {}
+func (c *errorCoordinator) IsBusy() bool                                    { return false }
+func (c *errorCoordinator) IsSessionBusy(string) bool                       { return false }
+func (c *errorCoordinator) QueuedPrompts(string) int                        { return 0 }
+func (c *errorCoordinator) QueuedPromptsList(string) []string               { return nil }
+func (c *errorCoordinator) ClearQueue(string)                               {}
+func (c *errorCoordinator) AddNote(string, string)                          {}
+func (c *errorCoordinator) Summarize(context.Context, string, string) error { return nil }
+func (c *errorCoordinator) RestoreSummarize(context.Context, string) error  { return nil }
+func (c *errorCoordinator) Model() agent.Model                              { return agent.Model{} }
+func (c *errorCoordinator) UpdateModels(context.Context) error              { return nil }
+func (c *errorCoordinator) SetMainAgent(string) error                       { return nil }
+func (c *errorCoordinator) MainAgent() string                               { return "" }
+func (c *errorCoordinator) GenerateTitle(context.Context, string, string)   {}
+func (c *errorCoordinator) SetHostContext(proto.HostContext)                {}
+func (c *errorCoordinator) HostContext() proto.HostContext                  { return proto.HostContext{} }
 
 func (c *errorCoordinator) SummarizePreview(context.Context, string, string) (compaction.Preview, error) {
 	return compaction.Preview{}, nil
@@ -71,6 +73,10 @@ func (c *errorCoordinator) SessionModel(context.Context, string) (agent.Model, e
 }
 
 func (c *errorCoordinator) SetSessionModel(context.Context, string, config.SelectedModel) error {
+	return nil
+}
+
+func (c *errorCoordinator) SetSessionSmallModel(context.Context, string, config.SelectedModel) error {
 	return nil
 }
 
@@ -187,6 +193,10 @@ func TestRunAgent_CancellationPublishesNoErrorTerminal(t *testing.T) {
 	}
 }
 
+func (*errorCoordinator) SetInteractive() {}
+
 func (*errorCoordinator) ListSettledMessages(context.Context, string) ([]message.Message, error) {
 	return nil, nil
 }
+
+func (*errorCoordinator) StopSession(context.Context, string) error { return nil }

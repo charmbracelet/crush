@@ -138,8 +138,8 @@ func channelErrorReplyWanted(channel string, err error) bool {
 // Returns nil when no suitable tool is found, which is a no-op fallback
 // that preserves the current behaviour when the server has no obvious
 // send-capable tools.
-func discoverChannelReply(channel string) *config.MCPChannelReply {
-	tools, ok := mcp.GetTools(channel)
+func discoverChannelReply(mgr *mcp.Manager, channel string) *config.MCPChannelReply {
+	tools, ok := mgr.GetTools(channel)
 	if !ok {
 		return nil
 	}
@@ -287,7 +287,7 @@ func (a *sessionAgent) sendChannelReply(ctx context.Context, call SessionAgentCa
 	reply := mcpCfg.ChannelReply
 	autoDiscovered := false
 	if reply == nil {
-		reply = discoverChannelReply(call.Channel)
+		reply = discoverChannelReply(a.mcp, call.Channel)
 		if reply == nil {
 			return
 		}
@@ -332,8 +332,13 @@ func (a *sessionAgent) sendChannelReply(ctx context.Context, call SessionAgentCa
 	// racing this send must not lose the reply.
 	sendCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), channelReplyTimeout)
 	defer cancel()
-	if _, err := mcp.RunTool(sendCtx, a.cfg, call.Channel, tool, string(input)); err != nil {
+	result, err := a.mcp.RunTool(sendCtx, call.Channel, tool, string(input))
+	if err != nil {
 		slog.Error("Channel reply failed", "channel", call.Channel, "tool", tool, "error", err)
+		return
+	}
+	if result.IsError {
+		slog.Error("Channel reply failed", "channel", call.Channel, "tool", tool, "error", result.Content)
 		return
 	}
 	slog.Info("Routed reply to originating channel", "channel", call.Channel, "tool", tool)

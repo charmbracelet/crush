@@ -29,7 +29,8 @@ What this means in practice:
   `PATH` lookup of the base name (`bash`) before giving up. A debug-level
   log records the fallback. If the interpreter isn't on `PATH` either, the
   hook fails cleanly as a non-blocking warning and the agent proceeds as
-  "no opinion".
+  "no opinion" (or, for a `PreToolUse` hook with `on_error` set to `deny`,
+  the tool call is denied; see [Failure handling](#failure-handling)).
 - **Environment**: every hook sees `CRUSH=1`, `AGENT=crush`, and
   `AI_AGENT=crush` on top of the `CRUSH_*` hook-specific variables. These
   three markers are guaranteed and match what the `bash` tool sets, so
@@ -38,7 +39,9 @@ What this means in practice:
 - **Timeout behavior**: when a hook exceeds its timeout, Crush cancels the
   context and waits a short grace period (~1s) for the interpreter to
   yield. If the hook still hasn't returned, Crush abandons it, logs a
-  warning, and treats the result as "no opinion" so the agent can proceed.
+  warning, and treats the result as "no opinion" so the agent can proceed
+  (unless the hook sets `on_error` to `deny`; see
+  [Failure handling](#failure-handling)).
   Long-running work should honor context cancellation or run in a
   subprocess via a shebang.
 
@@ -52,12 +55,14 @@ project level, with project level hooks taking precedence. Each hook is one
 
 ```bash title="crushrc"
 # name: friendly name shown in the TUI; matcher: regex tested against the
-# tool name; timeout: seconds, default 30.
+# tool name; timeout: seconds, default 30; on-error: allow (default) or
+# deny, see "Failure handling".
 hook add PreToolUse \
   --name "no-rm-rf" \
   --matcher '^bash$' \
   --command "./hooks/my-hot-hook.sh" \
-  --timeout 10
+  --timeout 10 \
+  --on-error deny
 hook add TurnEnd \
   --name "ding" \
   --command 'afplay /System/Library/Sounds/Glass.aiff'
@@ -71,7 +76,8 @@ hook add TurnEnd \
         "name": "no-rm-rf",
         "matcher": "^bash$",
         "command": "./hooks/my-hot-hook.sh",
-        "timeout": 10
+        "timeout": 10,
+        "on_error": "deny"
       }
     ],
     "TurnEnd": [
@@ -155,10 +161,11 @@ becomes something like `mcp__docker_io__list__1a2b3c`). Earlier releases used
 tools whose names didn't need cleaning. `tool_name` and `CRUSH_TOOL_NAME` carry
 only the new name.
 
-**Scope**: tool and turn events only fire for the **top-level agent**.
-Subagents (the task tool, `agentic_fetch`, and friends) fire none of them,
-so a notification hook on `TurnEnd` speaks once per prompt rather than once
-per delegated turn. The outer subagent tool call itself _is_ hooked.
+**Scope**: tool events fire for every agent, subagents (the task tool,
+`agentic_fetch`, and friends) included, so a guard hook cannot be sidestepped
+by delegating the call. Turn events only fire for the **top-level agent**, so
+a notification hook on `TurnEnd` speaks once per prompt rather than once per
+delegated turn.
 
 **Permission events** fire only when a prompt is actually shown. Calls that a
 `PreToolUse` hook allowed, that are on the allow-list, or that run in YOLO
@@ -262,3 +269,15 @@ timeout is 30 seconds. Shebang-dispatched subprocesses are killed through
 `exec.CommandContext`; in-process hooks get a short grace period to yield
 and are then abandoned (the agent moves on regardless). Long-running work
 should honor context cancellation or run out-of-process via a shebang.
+
+### Failure handling
+
+A hook fails when it times out, when its command is missing or cannot run, or
+when it exits with a code other than 0, 2, and 49 without a JSON verdict on
+stdout. By default a failure is a logged, non-blocking error and the tool call
+proceeds, as in Claude Code.
+
+A `PreToolUse` hook that is a security guard can opt in to failing closed with
+`on_error`: `"deny"` (crushrc: `--on-error deny`) denies the tool call whenever
+the hook fails, with a reason starting `hook failed:`. `"allow"` (or omitting
+the field) keeps the default. `on_error` has no effect on other events.

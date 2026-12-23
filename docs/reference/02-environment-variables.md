@@ -23,6 +23,11 @@ Values support the same `$VAR` and `$(command)` expansion as other config
 fields, so you can reference existing environment variables or shell out for
 a value.
 
+In client/server mode one server process hosts every project, so a
+project's `env` reaches only that project's commands, hooks, and MCP and LSP
+servers, not the server itself. Set variables that Crush reads in-process,
+such as `AWS_PROFILE` for the AWS SDK, in your global config there.
+
 ## API Keys
 
 Provider credentials are picked up automatically from these environment
@@ -91,6 +96,8 @@ variables:
 | `CRUSH_DISABLE_PROVIDER_AUTO_UPDATE` | Set to `1` to disable [provider auto-updates](/advanced/provider-updates)                               |
 | `CATWALK_URL`                        | Override the [Catwalk](/advanced/provider-updates) provider catalog URL                                 |
 | `NERDFONT`                           | Force Nerd Font glyphs on or off, overriding [`option ui nerd-fonts`](/configuration/options#option-ui) |
+| `GOMEMLIMIT`                         | Go soft memory limit; the TUI and server default to 64MiB, raised with the heap. Set a size or `off`    |
+| `GOGC`                               | Go GC target percentage; setting it also turns off the TUI and server default memory limit              |
 
 ## In crushrc
 

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -28,6 +29,7 @@ import (
 	"github.com/charmbracelet/crush/internal/oauth/hyper"
 	"github.com/charmbracelet/crush/internal/oauth/openai"
 	"github.com/charmbracelet/crush/internal/permission"
+	"github.com/charmbracelet/crush/internal/shell"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 	"golang.org/x/sync/singleflight"
@@ -74,7 +76,6 @@ const refreshCooldown = 60 * time.Second
 
 // fileSnapshot captures metadata about a config file at a point in time.
 type fileSnapshot struct {
-	Path    string
 	Exists  bool
 	Size    int64
 	ModTime int64 // UnixNano
@@ -99,6 +100,38 @@ type RuntimeOverrides struct {
 	// --prompt flag). Entries win over options.prompts and hold absolute
 	// paths, since they were resolved against the invoking shell's cwd.
 	Prompts PromptPaths
+	// SessionMCP holds the MCP servers a front end added for some of its
+	// sessions, keyed by server name. They join the MCP config and survive
+	// reloads, but are never written to disk, and the agent hides their
+	// tools from every other session.
+	SessionMCP map[string]SessionMCP
+	// SessionContext holds what a front end set for some of its sessions,
+	// keyed by session ID. Like SessionMCP it is never written to disk.
+	SessionContext map[string]SessionContext
+}
+
+// SessionContext is what a front end set for one session: directories the
+// agent may read as freely as the working directory, and instructions it
+// adds to the system prompt, or replaces it with.
+type SessionContext struct {
+	// Roots are absolute directories the session's tools read without
+	// asking, as they read the working directory.
+	Roots []string
+	// SystemPrompt is added to the system prompt, or replaces it when
+	// ReplaceSystemPrompt is set.
+	SystemPrompt        string
+	ReplaceSystemPrompt bool
+}
+
+// Empty reports that the session has nothing set.
+func (c SessionContext) Empty() bool {
+	return len(c.Roots) == 0 && c.SystemPrompt == "" && !c.ReplaceSystemPrompt
+}
+
+// SessionMCP is an MCP server that belongs to the sessions that added it.
+type SessionMCP struct {
+	Sessions []string
+	Config   MCPConfig
 }
 
 // ConfigStore is the single entry point for all config access. It owns the
@@ -129,8 +162,8 @@ type ConfigStore struct {
 	knownProviders     []catwalk.Provider
 	providerGens       providerGens // The catalog versions knownProviders came from.
 	overrides          RuntimeOverrides
-	trackedConfigPaths []string                // unique, normalized config file paths
-	snapshots          map[string]fileSnapshot // path -> snapshot at last capture
+	loading            bool                    // Load has yet to take writeMu; guarded by writeMu
+	snapshots          map[string]fileSnapshot // tracked path -> state at last capture; replaced whole under writeMu
 	cachedDiscovery    []discoveryJob          // providers whose models came from the discovery cache; guarded by writeMu
 
 	// configMu guards the config pointer field against concurrent
@@ -139,6 +172,10 @@ type ConfigStore struct {
 	// as immutable once published, since both reloads and typed mutators
 	// build a fresh Config rather than mutating the live one.
 	configMu sync.RWMutex
+
+	envVars   map[string]string // resolved env block; guarded by configMu
+	exportEnv bool              // see [ConfigStore.ExportEnvToProcess]; guarded by configMu
+	shellEnv  []string          // see [ConfigStore.SetShellEnv]; guarded by configMu
 
 	mu      sync.Mutex   // serialises config file writes
 	writeMu sync.RWMutex // serialises in-memory config production (mutators + reload); RLock for readers
@@ -211,6 +248,27 @@ func (s *ConfigStore) setConfig(cfg *Config) {
 	s.config = cfg
 }
 
+// publish swaps in a reloaded config with its env block and resolver in one
+// step, exporting the env block when [ConfigStore.ExportEnvToProcess] asked.
+func (s *ConfigStore) publish(cfg *Config, envVars map[string]string, resolver VariableResolver) {
+	s.configMu.Lock()
+	defer s.configMu.Unlock()
+	s.config = cfg
+	s.envVars = envVars
+	s.resolver = resolver
+	if s.exportEnv {
+		exportToProcess(envVars)
+	}
+}
+
+// SetShellEnv sets the entries, from the app's ShellEnv, that tag crushrc
+// runs on reload so their ssh and gpg prompts reach the app.
+func (s *ConfigStore) SetShellEnv(entries []string) {
+	s.configMu.Lock()
+	defer s.configMu.Unlock()
+	s.shellEnv = slices.Clone(entries)
+}
+
 // WorkingDir returns the current working directory.
 func (s *ConfigStore) WorkingDir() string {
 	return s.workingDir
@@ -218,16 +276,14 @@ func (s *ConfigStore) WorkingDir() string {
 
 // Resolver returns the variable resolver.
 func (s *ConfigStore) Resolver() VariableResolver {
-	s.writeMu.RLock()
-	defer s.writeMu.RUnlock()
+	s.configMu.RLock()
+	defer s.configMu.RUnlock()
 	return s.resolver
 }
 
 // Resolve resolves a variable reference using the configured resolver.
 func (s *ConfigStore) Resolve(key string) (string, error) {
-	s.writeMu.RLock()
-	r := s.resolver
-	s.writeMu.RUnlock()
+	r := s.Resolver()
 	if r == nil {
 		return "", fmt.Errorf("no variable resolver configured")
 	}
@@ -368,7 +424,33 @@ func (s *ConfigStore) Overrides() RuntimeOverrides {
 	o.EnabledChannels = slices.Clone(o.EnabledChannels)
 	o.Models = maps.Clone(o.Models)
 	o.Prompts = maps.Clone(o.Prompts)
+	o.SessionMCP = maps.Clone(o.SessionMCP)
+	o.SessionContext = maps.Clone(o.SessionContext)
 	return o
+}
+
+// SetSessionContext sets what a front end set for a session, in place of
+// what it set before. The zero SessionContext removes it.
+func (s *ConfigStore) SetSessionContext(sessionID string, c SessionContext) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	if c.Empty() {
+		delete(s.overrides.SessionContext, sessionID)
+		return
+	}
+	if s.overrides.SessionContext == nil {
+		s.overrides.SessionContext = make(map[string]SessionContext)
+	}
+	c.Roots = slices.Clone(c.Roots)
+	s.overrides.SessionContext[sessionID] = c
+}
+
+// SessionContextOf returns what a front end set for a session.
+func (s *ConfigStore) SessionContextOf(sessionID string) (SessionContext, bool) {
+	s.writeMu.RLock()
+	defer s.writeMu.RUnlock()
+	c, ok := s.overrides.SessionContext[sessionID]
+	return c, ok
 }
 
 // UpdateOverrides changes the runtime overrides for this store under
@@ -377,6 +459,56 @@ func (s *ConfigStore) UpdateOverrides(fn func(*RuntimeOverrides)) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	fn(&s.overrides)
+}
+
+// AddSessionMCP adds an MCP server for a session. Sessions adding a server
+// under the same name share it, so the name must stand for its config. It
+// reports whether the server is new, and lives in memory only: see
+// [RuntimeOverrides.SessionMCP].
+func (s *ConfigStore) AddSessionMCP(name, sessionID string, m MCPConfig) bool {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	if cur, ok := s.overrides.SessionMCP[name]; ok {
+		if !slices.Contains(cur.Sessions, sessionID) {
+			// Readers of the overrides share the old slice.
+			cur.Sessions = append(slices.Clip(cur.Sessions), sessionID)
+			s.overrides.SessionMCP[name] = cur
+		}
+		return false
+	}
+	if s.overrides.SessionMCP == nil {
+		s.overrides.SessionMCP = make(map[string]SessionMCP)
+	}
+	s.overrides.SessionMCP[name] = SessionMCP{Sessions: []string{sessionID}, Config: m}
+	nc := s.Config().cloneForWrite()
+	if nc.MCP == nil {
+		nc.MCP = MCPs{}
+	}
+	nc.MCP[name] = m
+	s.setConfig(nc)
+	return true
+}
+
+// RemoveSessionMCP takes a session off an MCP server added with
+// [ConfigStore.AddSessionMCP], and removes the server once no session has
+// it. It reports whether the server was removed.
+func (s *ConfigStore) RemoveSessionMCP(name, sessionID string) bool {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	cur, ok := s.overrides.SessionMCP[name]
+	if !ok || !slices.Contains(cur.Sessions, sessionID) {
+		return false
+	}
+	if len(cur.Sessions) > 1 {
+		cur.Sessions = slices.DeleteFunc(slices.Clone(cur.Sessions), func(id string) bool { return id == sessionID })
+		s.overrides.SessionMCP[name] = cur
+		return false
+	}
+	delete(s.overrides.SessionMCP, name)
+	nc := s.Config().cloneForWrite()
+	delete(nc.MCP, name)
+	s.setConfig(nc)
+	return true
 }
 
 // LoadedPaths returns the config file paths that were successfully loaded.
@@ -459,8 +591,10 @@ func (s *ConfigStore) configPath(scope Scope) (string, error) {
 			return "", ErrNoWorkspaceConfig
 		}
 		return s.workspacePath, nil
-	default:
+	case ScopeGlobal:
 		return s.globalDataPath, nil
+	default:
+		return "", fmt.Errorf("%w: %v", ErrInvalidScope, scope)
 	}
 }
 
@@ -562,6 +696,10 @@ func (s *ConfigStore) update(scope Scope, mutate func(*Config) map[string]any) e
 
 // updateLocked is the lock-free core of update. Caller must hold writeMu.
 func (s *ConfigStore) updateLocked(scope Scope, mutate func(*Config) map[string]any) error {
+	// Reject a bad scope before the in-memory change is published.
+	if _, err := s.configPath(scope); errors.Is(err, ErrInvalidScope) {
+		return err
+	}
 	nc := s.Config().cloneForWrite()
 	fields := mutate(nc)
 	s.setConfig(nc)
@@ -575,7 +713,7 @@ func (s *ConfigStore) updateLocked(scope Scope, mutate func(*Config) map[string]
 	// our own write as an external change. Safe to touch the snapshot map
 	// here because we hold writeMu.
 	if path, err := s.configPath(scope); err == nil {
-		s.captureStalenessSnapshot(append(slices.Clone(s.loadedPaths), path))
+		s.captureStalenessSnapshotLocked(append(slices.Clone(s.loadedPaths), path))
 	}
 	return nil
 }
@@ -698,7 +836,7 @@ func (s *ConfigStore) SetProviderAPIKey(scope Scope, providerID string, apiKey a
 
 	switch v := apiKey.(type) {
 	case string:
-		if err := s.SetConfigField(scope, fmt.Sprintf("providers.%s.api_key", providerID), v); err != nil {
+		if err := s.SetConfigField(scope, ProviderPath(providerID, "api_key"), v); err != nil {
 			return fmt.Errorf("failed to save api key to config file: %w", err)
 		}
 		setKeyOrToken = func() {
@@ -720,20 +858,20 @@ func (s *ConfigStore) SetProviderAPIKey(scope Scope, providerID string, apiKey a
 		if providerID == string(catwalk.InferenceProviderOpenAI) {
 			// Either OAuth or an API key, never both: the new key
 			// leaves nothing usable on the ChatGPT side behind.
-			if err := s.RemoveConfigField(scope, fmt.Sprintf("providers.%s.oauth", providerID)); err != nil {
+			if err := s.RemoveConfigField(scope, ProviderPath(providerID, "oauth")); err != nil {
 				return err
 			}
-			if err := s.RemoveConfigField(scope, fmt.Sprintf("providers.%s.chatgpt_models", providerID)); err != nil {
+			if err := s.RemoveConfigField(scope, ProviderPath(providerID, "chatgpt_models")); err != nil {
 				return err
 			}
 		}
 		if providerID == string(catwalk.InferenceProviderXAI) {
 			// Either OAuth or an API key, never both: the new key
 			// leaves nothing usable on the Grok side behind.
-			if err := s.RemoveConfigField(scope, fmt.Sprintf("providers.%s.oauth", providerID)); err != nil {
+			if err := s.RemoveConfigField(scope, ProviderPath(providerID, "oauth")); err != nil {
 				return err
 			}
-			if err := s.RemoveConfigField(scope, fmt.Sprintf("providers.%s.grok_models", providerID)); err != nil {
+			if err := s.RemoveConfigField(scope, ProviderPath(providerID, "grok_models")); err != nil {
 				return err
 			}
 		}
@@ -744,10 +882,10 @@ func (s *ConfigStore) SetProviderAPIKey(scope Scope, providerID string, apiKey a
 		// obtained interactively — which would silently invalidate the
 		// login they only just completed.
 		fields := map[string]any{
-			fmt.Sprintf("providers.%s.oauth", providerID): v,
+			ProviderPath(providerID, "oauth"): v,
 		}
 		if providerID != string(catwalk.InferenceProviderOpenAI) {
-			fields[fmt.Sprintf("providers.%s.api_key", providerID)] = v.AccessToken
+			fields[ProviderPath(providerID, "api_key")] = v.AccessToken
 		}
 		if err := s.withRefreshLock(providerID, func() error {
 			return s.SetConfigFields(scope, fields)
@@ -757,7 +895,7 @@ func (s *ConfigStore) SetProviderAPIKey(scope Scope, providerID string, apiKey a
 		if providerID == string(catwalk.InferenceProviderOpenAI) {
 			// Either OAuth or an API key, never both: the login retires
 			// any key that came before it.
-			if err := s.RemoveConfigField(scope, fmt.Sprintf("providers.%s.api_key", providerID)); err != nil {
+			if err := s.RemoveConfigField(scope, ProviderPath(providerID, "api_key")); err != nil {
 				return err
 			}
 		}
@@ -856,7 +994,7 @@ func (s *ConfigStore) refetchCatalog(providerID string, pc ProviderConfig) {
 		Bearer:   pc.OAuthToken.AccessToken,
 		Headers:  pc.ExtraHeaders,
 		Existing: pc.Models,
-	}, s.resolver)
+	}, s.Resolver())
 	if err != nil {
 		slog.Warn("Failed to fetch provider model catalog after sign-in", "provider", providerID, "error", err)
 		return
@@ -1031,6 +1169,9 @@ func (s *ConfigStore) liveToken(providerID string) (*oauth.Token, error) {
 // refresh. It is invoked through refreshSF. When rejected is set, the
 // refresh answers a refused request; see RefreshRejectedOAuthToken.
 func (s *ConfigStore) refreshOAuthTokenLocked(ctx context.Context, scope Scope, providerID string, rejected *oauth.Token) error {
+	if _, err := s.configPath(scope); errors.Is(err, ErrInvalidScope) {
+		return err
+	}
 	entryToken, err := s.liveToken(providerID)
 	if err != nil {
 		return err
@@ -1300,10 +1441,10 @@ func (s *ConfigStore) writeTokenFields(scope Scope, providerID string, token *oa
 // manually entered API key can coexist with the ChatGPT login.
 func tokenFields(providerID string, token *oauth.Token) map[string]any {
 	fields := map[string]any{
-		fmt.Sprintf("providers.%s.oauth", providerID): token,
+		ProviderPath(providerID, "oauth"): token,
 	}
 	if providerID != string(catwalk.InferenceProviderOpenAI) {
-		fields[fmt.Sprintf("providers.%s.api_key", providerID)] = token.AccessToken
+		fields[ProviderPath(providerID, "api_key")] = token.AccessToken
 	}
 	return fields
 }
@@ -1635,7 +1776,8 @@ func (s *ConfigStore) refreshLockPath(providerID string) string {
 	// A --clean start shares the lock of the sessions its logins came from.
 	dir := filepath.Join(filepath.Dir(cmp.Or(cleanLoginsPath(), s.globalDataPath)), "locks")
 	_ = os.MkdirAll(dir, 0o755)
-	return filepath.Join(dir, fmt.Sprintf("%s.refresh.lock", providerID))
+	// Escaped so an ID with a slash, colon, or dots stays one valid file name in dir.
+	return filepath.Join(dir, url.QueryEscape(providerID)+".refresh.lock")
 }
 
 // applyToken installs token as the provider's live credential.
@@ -1735,7 +1877,7 @@ func (s *ConfigStore) loadTokenFromDisk(scope Scope, providerID string) (*oauth.
 		return nil, fmt.Errorf("config file %s is not valid JSON", path)
 	}
 
-	oauthKey := fmt.Sprintf("providers.%s.oauth", providerID)
+	oauthKey := ProviderPath(providerID, "oauth")
 	oauthResult := gjson.Get(string(data), oauthKey)
 	if !oauthResult.Exists() {
 		return nil, nil
@@ -1798,6 +1940,14 @@ func NewTestStore(cfg *Config, loadedPaths ...string) *ConfigStore {
 	}
 }
 
+// NewTestStoreAt is [NewTestStore] for a store whose working directory is
+// dir.
+func NewTestStoreAt(dir string, cfg *Config) *ConfigStore {
+	s := NewTestStore(cfg)
+	s.workingDir = dir
+	return s
+}
+
 // ImportCopilot attempts to import a GitHub Copilot token from disk.
 func (s *ConfigStore) ImportCopilot() (*oauth.Token, bool) {
 	if s.HasConfigField(ScopeGlobal, "providers.copilot.api_key") || s.HasConfigField(ScopeGlobal, "providers.copilot.oauth") {
@@ -1847,9 +1997,11 @@ func (s *ConfigStore) ConfigStaleness() StalenessResult {
 	var result StalenessResult
 	result.Errors = make(map[string]error)
 
-	for _, path := range s.trackedConfigPaths {
-		snapshot, hadSnapshot := s.snapshots[path]
+	s.writeMu.RLock()
+	snapshots := s.snapshots
+	s.writeMu.RUnlock()
 
+	for path, snapshot := range snapshots {
 		info, err := os.Stat(path)
 		exists := err == nil && !info.IsDir()
 
@@ -1860,7 +2012,7 @@ func (s *ConfigStore) ConfigStaleness() StalenessResult {
 		}
 
 		if !exists {
-			if hadSnapshot && snapshot.Exists {
+			if snapshot.Exists {
 				// File existed before but now missing
 				result.Missing = append(result.Missing, path)
 				result.Dirty = true
@@ -1869,7 +2021,7 @@ func (s *ConfigStore) ConfigStaleness() StalenessResult {
 		}
 
 		// File exists now
-		if !hadSnapshot || !snapshot.Exists {
+		if !snapshot.Exists {
 			// File didn't exist before but does now
 			result.Changed = append(result.Changed, path)
 			result.Dirty = true
@@ -1890,78 +2042,32 @@ func (s *ConfigStore) ConfigStaleness() StalenessResult {
 	return result
 }
 
-// RefreshStalenessSnapshot captures fresh snapshots of all tracked config files.
-// Call this after reloading config to clear dirty state.
-func (s *ConfigStore) RefreshStalenessSnapshot() error {
-	if s.snapshots == nil {
-		s.snapshots = make(map[string]fileSnapshot)
-	}
-
-	for _, path := range s.trackedConfigPaths {
-		info, err := os.Stat(path)
-		exists := err == nil && !info.IsDir()
-
-		snapshot := fileSnapshot{
-			Path:   path,
-			Exists: exists,
-		}
-
-		if exists {
-			snapshot.Size = info.Size()
-			snapshot.ModTime = info.ModTime().UnixNano()
-		}
-
-		s.snapshots[path] = snapshot
-	}
-
-	return nil
+// CaptureStalenessSnapshot tracks the given paths, plus the workspace and
+// global config, and records their current state.
+func (s *ConfigStore) CaptureStalenessSnapshot(paths []string) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	s.captureStalenessSnapshotLocked(paths)
 }
 
-// CaptureStalenessSnapshot captures snapshots for the given paths, building the
-// tracked config paths list. Paths are deduplicated and normalized.
-func (s *ConfigStore) CaptureStalenessSnapshot(paths []string) {
-	// Build unique set of normalized paths
-	seen := make(map[string]struct{})
-	for _, p := range paths {
-		if p == "" {
+// captureStalenessSnapshotLocked is CaptureStalenessSnapshot for callers that
+// hold writeMu.
+func (s *ConfigStore) captureStalenessSnapshotLocked(paths []string) {
+	snapshots := make(map[string]fileSnapshot)
+	for _, path := range slices.Concat(paths, []string{s.workspacePath, s.globalDataPath}) {
+		if path == "" {
 			continue
 		}
-		// Normalize path
-		abs, err := filepath.Abs(p)
-		if err != nil {
-			abs = p
+		if abs, err := filepath.Abs(path); err == nil {
+			path = abs
 		}
-		seen[abs] = struct{}{}
-	}
-
-	// Also track workspace and global config paths if set
-	if s.workspacePath != "" {
-		abs, err := filepath.Abs(s.workspacePath)
-		if err == nil {
-			seen[abs] = struct{}{}
+		var snapshot fileSnapshot
+		if info, err := os.Stat(path); err == nil && !info.IsDir() {
+			snapshot = fileSnapshot{Exists: true, Size: info.Size(), ModTime: info.ModTime().UnixNano()}
 		}
+		snapshots[path] = snapshot
 	}
-	if s.globalDataPath != "" {
-		abs, err := filepath.Abs(s.globalDataPath)
-		if err == nil {
-			seen[abs] = struct{}{}
-		}
-	}
-
-	// Build sorted list for deterministic ordering
-	s.trackedConfigPaths = make([]string, 0, len(seen))
-	for p := range seen {
-		s.trackedConfigPaths = append(s.trackedConfigPaths, p)
-	}
-	slices.Sort(s.trackedConfigPaths)
-
-	// Capture initial snapshots
-	s.RefreshStalenessSnapshot()
-}
-
-// captureStalenessSnapshot is an alias for CaptureStalenessSnapshot for internal use.
-func (s *ConfigStore) captureStalenessSnapshot(paths []string) {
-	s.CaptureStalenessSnapshot(paths)
+	s.snapshots = snapshots
 }
 
 // ReloadFromDisk re-runs the config load/merge flow and updates the in-memory
@@ -1982,8 +2088,11 @@ func (s *ConfigStore) reloadFromDiskLocked(ctx context.Context) error {
 	// Migrate deprecated disable_notifications before reloading config.
 	migrateDisableNotifications()
 
+	s.configMu.RLock()
+	shellEnv := s.shellEnv
+	s.configMu.RUnlock()
 	configPaths := lookupConfigs(s.workingDir)
-	cfg, loadedPaths, err := loadFromConfigPaths(ctx, configPaths)
+	cfg, loadedPaths, err := loadFromConfigPaths(shell.WithEnv(ctx, shellEnv...), configPaths)
 	if err != nil {
 		return fmt.Errorf("failed to reload config: %w", err)
 	}
@@ -2033,14 +2142,14 @@ func (s *ConfigStore) reloadFromDiskLocked(ctx context.Context) error {
 	// mid-session. An external edit to the config still takes effect for any
 	// model type this instance never chose.
 	maps.Copy(cfg.Models, overrides.Models)
+	for name, m := range overrides.SessionMCP {
+		if cfg.MCP == nil {
+			cfg.MCP = MCPs{}
+		}
+		cfg.MCP[name] = m.Config
+	}
 
-	// Reconfigure providers
-	env := env.New()
-	resolver := NewShellVariableResolver(env, WithWorkingDir(s.workingDir))
-
-	// Apply top-level env vars before configuring providers so variables
-	// like AWS_PROFILE are visible to the AWS SDK credential chain.
-	cfg.applyEnv(resolver)
+	envVars, resolver, providerEnv, providerResolver := cfg.resolveEnvironment(s.workingDir)
 
 	gens := currentProviderGens()
 	providers, err := Providers(cfg)
@@ -2051,7 +2160,7 @@ func (s *ConfigStore) reloadFromDiskLocked(ctx context.Context) error {
 		slog.Warn("Reload continuing with the previously known providers", "error", err)
 	}
 
-	if err := cfg.configureProviders(ctx, s, env, resolver, providers); err != nil {
+	if err := cfg.configureProviders(ctx, s, providerEnv, providerResolver, providers); err != nil {
 		return fmt.Errorf("failed to configure providers during reload: %w", err)
 	}
 
@@ -2080,10 +2189,9 @@ func (s *ConfigStore) reloadFromDiskLocked(ctx context.Context) error {
 		}
 	}
 
-	s.setConfig(cfg)
+	s.publish(cfg, envVars, resolver)
 	s.loadedPaths = loadedPaths
 	s.configuredFromFile = configuredFromFile
-	s.resolver = resolver
 	s.knownProviders = providers
 	s.providerGens = gens
 	s.overrides = overrides
@@ -2092,7 +2200,7 @@ func (s *ConfigStore) reloadFromDiskLocked(ctx context.Context) error {
 	// Rebuild staleness tracking. Track every discovered config path, not
 	// just the ones that loaded, so a config file created after this reload
 	// is detected as a change on the next staleness check.
-	s.captureStalenessSnapshot(append(slices.Clone(configPaths), loadedPaths...))
+	s.captureStalenessSnapshotLocked(append(slices.Clone(configPaths), loadedPaths...))
 
 	return nil
 }
@@ -2119,5 +2227,9 @@ func (s *ConfigStore) autoReload(ctx context.Context) error {
 		return nil
 	}
 	defer s.writeMu.Unlock()
+	// Load may be holding a catalog lock that a reload needs.
+	if s.loading {
+		return nil
+	}
 	return s.reloadFromDiskLocked(ctx)
 }

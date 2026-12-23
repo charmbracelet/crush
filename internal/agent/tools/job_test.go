@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"runtime"
 	"strings"
 	"testing"
@@ -387,8 +388,9 @@ func TestJobTools_ScopedToSessionTree(t *testing.T) {
 	t.Cleanup(func() { _ = bgManager.Kill(context.Background(), foreign.ID) })
 	foreign.MarkBackground()
 
-	list := NewJobListTool(jobs)
-	resp, err := list.Run(sessionCtx(t, "parent"), fantasy.ToolCall{ID: "1", Name: JobListToolName, Input: "{}"})
+	// job_output without a shell_id lists the session's jobs.
+	list := NewJobOutputTool(t.TempDir(), jobs, nil)
+	resp, err := list.Run(sessionCtx(t, "parent"), fantasy.ToolCall{ID: "1", Name: JobOutputToolName, Input: "{}"})
 	require.NoError(t, err)
 	require.Contains(t, resp.Content, started.ID)
 	require.Contains(t, resp.Content, "running for")
@@ -448,7 +450,7 @@ func TestBackgroundJobs_ScopeRefusesToGuess(t *testing.T) {
 	_, err = jobs.Scope(sessionCtx(t, "missing"))
 	require.ErrorContains(t, err, "could not find the session")
 
-	resp, err := NewBashTool(&mockBashPermissionService{Broker: pubsub.NewBroker[permission.PermissionRequest]()}, t.TempDir(), t.TempDir(), &config.Attribution{TrailerStyle: config.TrailerStyleNone}, "test-model", testMaxJobs, shell.CoreutilsTurtle, nil, jobs, nil).
+	resp, err := NewBashTool(&mockBashPermissionService{Broker: pubsub.NewBroker[permission.PermissionRequest]()}, t.TempDir(), t.TempDir(), &config.Attribution{TrailerStyle: config.TrailerStyleNone}, "test-model", testMaxJobs, shell.CoreutilsTurtle, nil, jobs, nil, os.Environ, nil, false).
 		Run(sessionCtx(t, "missing"), fantasy.ToolCall{ID: "1", Name: BashToolName, Input: `{"command":"echo hi","description":"hi"}`})
 	require.NoError(t, err)
 	require.True(t, resp.IsError)
@@ -476,7 +478,7 @@ func (r jobReports) next(wait time.Duration) string {
 // returns the tool's reply and the job's ID.
 func startBackground(t *testing.T, jobs BackgroundJobs, command string) (string, string) {
 	t.Helper()
-	tool := NewBashTool(&mockBashPermissionService{Broker: pubsub.NewBroker[permission.PermissionRequest]()}, t.TempDir(), t.TempDir(), &config.Attribution{TrailerStyle: config.TrailerStyleNone}, "test-model", testMaxJobs, shell.CoreutilsTurtle, nil, jobs, nil)
+	tool := NewBashTool(&mockBashPermissionService{Broker: pubsub.NewBroker[permission.PermissionRequest]()}, t.TempDir(), t.TempDir(), &config.Attribution{TrailerStyle: config.TrailerStyleNone}, "test-model", testMaxJobs, shell.CoreutilsTurtle, nil, jobs, nil, os.Environ, nil, false)
 	input, err := json.Marshal(BashParams{Command: command, Description: "d", RunInBackground: true})
 	require.NoError(t, err)
 	resp, err := tool.Run(sessionCtx(t, "s"), fantasy.ToolCall{ID: "1", Name: BashToolName, Input: string(input)})
@@ -562,9 +564,9 @@ func TestJobReports(t *testing.T) {
 		jobs := NewBackgroundJobs(new(int), nil, nil)
 		reply, _ := startBackground(t, jobs, slowJob)
 		require.NotContains(t, reply, "job-report")
-		require.NotContains(t, bashDescription(&config.Attribution{}, "m", nil, false, shell.CoreutilsTurtle), "job-report")
+		require.NotContains(t, bashDescription(&config.Attribution{}, "m", nil, false, shell.CoreutilsTurtle, false), "job-report")
 		require.NotContains(t, jobOutputToolDescription(false), "job-report")
-		require.Contains(t, bashDescription(&config.Attribution{}, "m", nil, true, shell.CoreutilsTurtle), "job-report")
+		require.Contains(t, bashDescription(&config.Attribution{}, "m", nil, true, shell.CoreutilsTurtle, false), "job-report")
 		require.Contains(t, jobOutputToolDescription(true), "job-report")
 		require.NotContains(t, jobOutputToolDescription(true), "when you need the job's result", "the two descriptions do not mix")
 	})
@@ -637,4 +639,11 @@ func TestJobOutput_WaitLimit(t *testing.T) {
 		require.Contains(t, resp.Content, "Status: running")
 		require.NotContains(t, resp.Content, "Stopped waiting")
 	})
+}
+
+// TestJobOutputSchemaAllowsNoArguments verifies the listing call, which
+// passes nothing, survives schema validation.
+func TestJobOutputSchemaAllowsNoArguments(t *testing.T) {
+	t.Parallel()
+	require.Empty(t, NewJobOutputTool(t.TempDir(), BackgroundJobs{}, nil).Info().Required)
 }

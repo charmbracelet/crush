@@ -141,10 +141,12 @@ func (h *highlightableMessageItem) Highlight() (startLine int, startCol int, end
 }
 
 func defaultHighlighter(sty *styles.Styles, v *list.Versioned) *highlightableMessageItem {
+	// No highlight as SetHighlight stores it, so drawing an unselected
+	// item for the first time does not bump its version.
 	return &highlightableMessageItem{
 		version:   v,
 		startLine: -1,
-		startCol:  -1,
+		startCol:  0,
 		endLine:   -1,
 		endCol:    -1,
 		sty:       sty,

@@ -239,11 +239,12 @@ func (m *APIKeyInput) verifyAPIKey() tea.Msg {
 	start := time.Now()
 
 	providerConfig := config.ProviderConfig{
-		ID:      string(m.provider.ID),
-		Name:    m.provider.Name,
-		APIKey:  m.input.Value(),
-		Type:    m.provider.Type,
-		BaseURL: m.provider.APIEndpoint,
+		ID:           string(m.provider.ID),
+		Name:         m.provider.Name,
+		APIKey:       m.input.Value(),
+		Type:         m.provider.Type,
+		BaseURL:      m.provider.APIEndpoint,
+		ExtraHeaders: m.provider.DefaultHeaders,
 	}
 	err := providerConfig.TestConnection(m.com.Workspace.Resolver())
 

@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -15,12 +16,14 @@ import (
 	"github.com/charmbracelet/crush/internal/agent/notify"
 	"github.com/charmbracelet/crush/internal/agent/prompt"
 	"github.com/charmbracelet/crush/internal/agent/tools"
+	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/csync"
 	"github.com/charmbracelet/crush/internal/db"
 	"github.com/charmbracelet/crush/internal/filetracker"
 	"github.com/charmbracelet/crush/internal/history"
 	"github.com/charmbracelet/crush/internal/ledger"
+	"github.com/charmbracelet/crush/internal/lock"
 	"github.com/charmbracelet/crush/internal/lsp"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/permission"
@@ -67,8 +70,28 @@ func hyperBuilder(model string) builderFunc {
 	}
 }
 
+// heldWorkingDirs records the test dirs this process has locked, since a test may call testEnv more than once.
+var heldWorkingDirs sync.Map
+
+// lockWorkingDir holds an exclusive lock on dir for the rest of t, once per process.
+func lockWorkingDir(t *testing.T, dir string) {
+	t.Helper()
+	if _, held := heldWorkingDirs.LoadOrStore(dir, struct{}{}); held {
+		return
+	}
+	require.NoError(t, os.MkdirAll(filepath.Dir(dir), 0o755))
+	release, err := lock.File(t.Context(), dir+".lock")
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		release()
+		heldWorkingDirs.Delete(dir)
+	})
+}
+
 func testEnv(t *testing.T) fakeEnv {
+	// The path is fixed because recorded cassettes embed it, so lock it against another test process using the same one.
 	workingDir := filepath.Join("/tmp/crush-test/", t.Name())
+	lockWorkingDir(t, workingDir)
 	os.RemoveAll(workingDir)
 
 	err := os.MkdirAll(workingDir, 0o755)
@@ -141,6 +164,7 @@ func testSessionAgentWithNotifier(
 		},
 	}
 	agent := NewSessionAgent(SessionAgentOptions{
+		MCP:          mcp.NewManager(nil),
 		Models:       fixedModels(largeModel, smallModel),
 		SystemPrompt: systemPrompt,
 		Sessions:     env.sessions,
@@ -199,16 +223,14 @@ func coderAgent(r *vcr.Recorder, env fakeEnv, large, small fantasy.LanguageModel
 	}
 
 	allTools := []fantasy.AgentTool{
-		tools.NewBashTool(env.permissions, env.workingDir, cfg.Config().Options.DataDirectory, cfg.Config().Options.Attribution, modelName, cfg.Config().Options.GetMaxBackgroundJobs(), cfg.Config().Options.GetCoreutils(), cfg.Config().Permissions, tools.BackgroundJobs{}, nil),
-		tools.NewDownloadTool(env.permissions, env.workingDir, r.GetDefaultClient()),
+		tools.NewBashTool(env.permissions, env.workingDir, cfg.Config().Options.DataDirectory, cfg.Config().Options.Attribution, modelName, cfg.Config().Options.GetMaxBackgroundJobs(), cfg.Config().Options.GetCoreutils(), cfg.Config().Permissions, tools.BackgroundJobs{}, nil, os.Environ, nil, false),
 		tools.NewEditTool(nil, env.permissions, env.history, *env.filetracker, env.workingDir),
-		tools.NewMultiEditTool(nil, env.permissions, env.history, *env.filetracker, env.workingDir),
 		tools.NewFetchTool(env.permissions, env.workingDir, r.GetDefaultClient()),
 		tools.NewGlobTool(env.permissions, env.workingDir, cfg.Config().Tools.Glob),
 		tools.NewGrepTool(env.permissions, env.workingDir, cfg.Config().Tools.Grep),
 		tools.NewLsTool(env.permissions, env.workingDir, cfg.Config().Tools.Ls),
 		tools.NewSourcegraphTool(r.GetDefaultClient()),
-		tools.NewViewTool(nil, env.permissions, *env.filetracker, nil, env.workingDir),
+		tools.NewViewTool(nil, env.permissions, *env.filetracker, nil, env.workingDir, 0),
 		tools.NewWriteTool(nil, env.permissions, env.history, *env.filetracker, env.workingDir),
 	}
 

@@ -10,6 +10,7 @@ import (
 )
 
 type Querier interface {
+	AddSessionCost(ctx context.Context, arg AddSessionCostParams) (Session, error)
 	CountLedgerEntries(ctx context.Context, sessionID string) (int64, error)
 	CreateFile(ctx context.Context, arg CreateFileParams) (File, error)
 	CreateLedgerEntry(ctx context.Context, arg CreateLedgerEntryParams) (int64, error)
@@ -30,6 +31,8 @@ type Querier interface {
 	GetFileByPathAndSession(ctx context.Context, arg GetFileByPathAndSessionParams) (File, error)
 	GetFileRead(ctx context.Context, arg GetFileReadParams) (ReadFile, error)
 	GetHourDayHeatmap(ctx context.Context) ([]GetHourDayHeatmapRow, error)
+	// The unary + keeps SQLite off idx_messages_role_created_at, which would
+	// walk every assistant message in the database to find this session's.
 	GetLastAssistantMessageBySession(ctx context.Context, sessionID string) (Message, error)
 	GetLastSession(ctx context.Context) (Session, error)
 	GetLatestFileVersionByPath(ctx context.Context, path string) (int64, error)
@@ -70,16 +73,20 @@ type Querier interface {
 	ListSessions(ctx context.Context) ([]Session, error)
 	ListSkillsDisabled(ctx context.Context) ([]string, error)
 	ListSkillsEnabled(ctx context.Context) ([]string, error)
-	// Backs prompt history, which steps back one entry at a time.
+	// Backs prompt history, which steps back one entry at a time. The unary +
+	// keeps SQLite on the session index; see GetLastAssistantMessageBySession.
 	ListUserMessagesBySession(ctx context.Context, sessionID string) ([]Message, error)
 	MaxLedgerSeq(ctx context.Context, sessionID string) (int64, error)
 	RecordFileRead(ctx context.Context, arg RecordFileReadParams) error
-	RenameSession(ctx context.Context, arg RenameSessionParams) error
+	RenameSession(ctx context.Context, arg RenameSessionParams) (Session, error)
 	SetSessionChannel(ctx context.Context, arg SetSessionChannelParams) (Session, error)
+	// Writes only what compaction owns, so a rename or a cost added while the
+	// checkpoint was being written survives.
+	SetSessionCheckpoint(ctx context.Context, arg SetSessionCheckpointParams) (Session, error)
 	UpdateMessage(ctx context.Context, arg UpdateMessageParams) error
-	// channel is deliberately not written here: SetSessionChannel owns the
-	// binding, so a load-modify-Save cycle with a stale session cannot
-	// clobber the channel the coordinator just set.
+	// title and channel are deliberately not written here: RenameSession and
+	// SetSessionChannel own them, so a load-modify-Save cycle with a stale
+	// session cannot clobber a rename or the channel the coordinator just set.
 	UpdateSession(ctx context.Context, arg UpdateSessionParams) (Session, error)
 	UpdateSessionTitleAndUsage(ctx context.Context, arg UpdateSessionTitleAndUsageParams) error
 }

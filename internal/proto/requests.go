@@ -4,8 +4,10 @@ import (
 	"encoding/json"
 	"fmt"
 
+	"github.com/charmbracelet/crush/internal/agent/tools"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/oauth"
+	"github.com/charmbracelet/crush/internal/usage"
 )
 
 // ConfigSetRequest represents a request to set a config field.
@@ -86,9 +88,9 @@ type ConfigRefreshOAuthRequest struct {
 	ProviderID string       `json:"provider_id"`
 }
 
-// ImportCopilotResponse represents the response from importing Copilot credentials.
+// ImportCopilotResponse represents the response from importing Copilot
+// credentials. The imported token stays on the server.
 type ImportCopilotResponse struct {
-	Token   any  `json:"token"`
 	Success bool `json:"success"`
 }
 
@@ -107,6 +109,18 @@ type ProjectInitPromptResponse struct {
 // repository or HEAD is detached.
 type GitBranchResponse struct {
 	Branch string `json:"branch"`
+}
+
+// ProviderUsageResponse carries the quota a provider's plan reports, read
+// by the server with its own credential.
+type ProviderUsageResponse struct {
+	Meters []usage.Meter `json:"meters"`
+}
+
+// HyperCreditsResponse carries the hypercredit balance; Available is false without a Hyper credential, and nil Credits means display is off.
+type HyperCreditsResponse struct {
+	Credits   *int `json:"credits,omitempty"`
+	Available bool `json:"available"`
 }
 
 // SessionSummarizeRequest represents a request to compact a session.
@@ -132,6 +146,9 @@ type SummarizePreview struct {
 // AgentInitRequest represents a request to initialize the agent.
 type AgentInitRequest struct {
 	Interactive bool `json:"interactive"`
+	// AskQuestions gives a new non-interactive agent the question tool,
+	// for a client that can answer the agent's questions.
+	AskQuestions bool `json:"ask_questions,omitempty"`
 }
 
 // AgentSetMainRequest requests switching the workspace's active agent
@@ -197,6 +214,21 @@ type MCPReadResourceRequest struct {
 	URI  string `json:"uri"`
 }
 
+// SessionMCPRequest sets the MCP servers a client added for one session,
+// keyed by the names the client gave them.
+type SessionMCPRequest struct {
+	Servers map[string]config.MCPConfig `json:"servers"`
+}
+
+// SessionContextRequest sets what a client set for one session: absolute
+// directories its tools read without asking, as they read the working
+// directory, and instructions added to its system prompt, or replacing it.
+type SessionContextRequest struct {
+	Roots               []string `json:"roots,omitempty"`
+	SystemPrompt        string   `json:"system_prompt,omitempty"`
+	ReplaceSystemPrompt bool     `json:"replace_system_prompt,omitempty"`
+}
+
 // MCPGetPromptRequest represents a request to get an MCP prompt.
 type MCPGetPromptRequest struct {
 	ClientID string            `json:"client_id"`
@@ -207,4 +239,45 @@ type MCPGetPromptRequest struct {
 // MCPGetPromptResponse represents the response from getting an MCP prompt.
 type MCPGetPromptResponse struct {
 	Prompt string `json:"prompt"`
+}
+
+// SessionHostRequest makes the calling client the host of a session's
+// tools for what it does (see [HostCall]), or for nothing when Ops is
+// empty.
+type SessionHostRequest struct {
+	ClientID string   `json:"client_id"`
+	Ops      []string `json:"ops,omitempty"`
+}
+
+// HostCallCancel is the Op of a [HostCall] that cancels another.
+const HostCallCancel = "cancel"
+
+// HostCall asks the client hosting a session's tools to do one thing:
+// "read" or "write" Path, "run" Command, or "cancel" the call with the
+// same ID.
+type HostCall struct {
+	ID        string `json:"id"`
+	ClientID  string `json:"client_id"`
+	SessionID string `json:"session_id"`
+	Op        string `json:"op"`
+	Path      string `json:"path,omitempty"`
+	Content   string `json:"content,omitempty"`
+	// Command is what "run" runs. Stream asks for its output as it comes,
+	// sent to POST host-calls/{id}/output.
+	Command *tools.CommandRequest `json:"command,omitempty"`
+	Stream  bool                  `json:"stream,omitempty"`
+}
+
+// HostResult answers a [HostCall].
+type HostResult struct {
+	Content string               `json:"content,omitempty"`
+	Command *tools.CommandResult `json:"command,omitempty"`
+	Error   string               `json:"error,omitempty"`
+}
+
+// PendingPrompts names the permission requests and question batches of a
+// workspace still waiting for an answer.
+type PendingPrompts struct {
+	Permissions []string `json:"permissions"`
+	Questions   []string `json:"questions"`
 }

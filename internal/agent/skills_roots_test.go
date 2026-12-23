@@ -11,6 +11,7 @@ import (
 
 	"charm.land/fantasy"
 	"github.com/charmbracelet/crush/internal/agent/tools"
+	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/permission/testutil"
 	"github.com/charmbracelet/crush/internal/skills"
@@ -35,7 +36,7 @@ func viewThroughCoordinator(t *testing.T, workingDir string, roots []string, fil
 	mgr := skills.NewManager(nil, nil, nil, skills.WithResolvedPaths(roots))
 
 	perms := testutil.NewRecordingPermissionService(false)
-	c := &coordinator{cfg: cfg, permissions: perms, filetracker: noopFileTracker{}, skillTracker: skills.NewTracker(nil), skillsMgr: mgr}
+	c := &coordinator{cfg: cfg, permissions: perms, filetracker: noopFileTracker{}, skillTracker: skills.NewTracker(nil), skillsMgr: mgr, mcp: mcp.NewManager(cfg)}
 	built, err := c.buildTools(t.Context(), config.Agent{AllowedTools: []string{tools.ViewToolName}}, false, Model{})
 	require.NoError(t, err)
 	require.Len(t, built, 1)

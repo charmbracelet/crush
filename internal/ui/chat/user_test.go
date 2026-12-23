@@ -292,3 +292,32 @@ func TestFormatChannelTime(t *testing.T) {
 	require.Equal(t, "1430", formatChannelTime("1430", 0), "short numbers are not treated as epochs")
 	require.Equal(t, "yesterday", formatChannelTime(" yesterday ", 0))
 }
+
+func TestClickOnPostedAttachmentPreviewsIt(t *testing.T) {
+	t.Parallel()
+
+	sty := styles.CharmtonePantera()
+	msg := &message.Message{
+		ID:   "test-id",
+		Role: message.User,
+		Parts: []message.ContentPart{
+			message.TextContent{Text: "look"},
+			message.BinaryContent{Path: "notes.txt", MIMEType: "text/plain", Data: []byte("hi")},
+		},
+	}
+	item := NewUserMessageItem(&sty, msg, attachments.NewRenderer(sty.Attachments)).(*UserMessageItem)
+	rows := strings.Split(ansi.Strip(item.Render(80)), "\n")
+	last := len(rows) - 1
+	x := strings.Index(rows[last], "notes.txt")
+	require.GreaterOrEqual(t, x, 0)
+	x = ansi.StringWidth(rows[last][:x])
+
+	handled, cmd := item.HandleMouseClickCmd(ansi.MouseLeft, x, last)
+	require.True(t, handled)
+	require.Equal(t, attachments.PreviewMsg{Attachment: message.Attachment{
+		FilePath: "notes.txt", FileName: "notes.txt", MimeType: "text/plain", Content: []byte("hi"),
+	}}, cmd())
+
+	handled, _ = item.HandleMouseClickCmd(ansi.MouseLeft, x, 0)
+	require.False(t, handled, "the text above the chips is not a chip")
+}

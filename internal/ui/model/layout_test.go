@@ -67,15 +67,19 @@ func newTestUI() *UI {
 	ta.Focus()
 
 	u := &UI{
-		com:      com,
-		status:   NewStatus(com, nil),
-		chat:     NewChat(com, config.ScrollbarDefault),
-		textarea: ta,
-		dialog:   dialog.NewOverlay(),
-		state:    uiChat,
-		focus:    uiFocusEditor,
-		width:    140,
-		height:   45,
+		com:         com,
+		status:      NewStatus(com, nil),
+		chat:        NewChat(com, config.ScrollbarDefault),
+		textarea:    ta,
+		attachments: attachments.New(nil, attachments.Keymap{}),
+		dialog:      dialog.NewOverlay(),
+		state:       uiChat,
+		focus:       uiFocusEditor,
+		width:       140,
+		height:      45,
+		// Returning memory to the OS forces a full collection, which tests
+		// have no use for.
+		freeOSMemory: func() {},
 	}
 
 	return u
@@ -152,7 +156,7 @@ func TestHandleTextareaHeightChange_FollowModeStaysAtBottom(t *testing.T) {
 			text: "message " + strconv.Itoa(i),
 		})
 	}
-	u.chat.SetMessages(msgs...)
+	setChatMessages(t, u.chat, msgs...)
 	u.updateLayoutAndSize()
 
 	// Enter follow mode and verify we're anchored at the bottom first.
@@ -190,7 +194,7 @@ func TestScrollByDown_EnablesFollowAtBottom(t *testing.T) {
 			text: "message " + strconv.Itoa(i),
 		})
 	}
-	u.chat.SetMessages(msgs...)
+	setChatMessages(t, u.chat, msgs...)
 	u.updateLayoutAndSize()
 
 	// Start at the top with follow disabled, simulating a user that
@@ -234,7 +238,7 @@ func TestFollowStaysAtBottomWhenContentGrows(t *testing.T) {
 	}
 	streaming := &mutableMessageItem{id: "streaming", lines: 1, version: 1}
 	msgs = append(msgs, streaming)
-	u.chat.SetMessages(msgs...)
+	setChatMessages(t, u.chat, msgs...)
 	u.updateLayoutAndSize()
 
 	// Start at the bottom in follow mode.

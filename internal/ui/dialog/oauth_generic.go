@@ -3,7 +3,6 @@ package dialog
 import (
 	"context"
 	"errors"
-	"sync"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -30,32 +29,16 @@ func NewOAuthGeneric(
 }
 
 // OAuthGeneric drives a spec-declared flow through the shared OAuth dialog.
-// The dialog's lifetime is one context, made with the dialog: cancelling it
-// aborts discovery, polling and pasted-code exchange, and closes the flow
-// however far along it got. No command writes a field another one reads.
 type OAuthGeneric struct {
 	spec    *oauth.AuthSpec
 	display string
-	ctx     context.Context
-	cancel  context.CancelFunc
-	// start runs the flow once; every command that needs the flow calls it
-	// and gets the same result.
-	start func() (*startedFlow, error)
-}
-
-// startedFlow is a running flow with the prompt that opened it.
-type startedFlow struct {
-	flow   generic.Flow
-	prompt generic.Prompt
+	flow    generic.Flow
 }
 
 var _ OAuthProvider = (*OAuthGeneric)(nil)
 
 func newOAuthGeneric(spec *oauth.AuthSpec, display string) *OAuthGeneric {
-	m := &OAuthGeneric{spec: spec, display: display}
-	m.ctx, m.cancel = context.WithCancel(context.Background())
-	m.start = sync.OnceValues(m.startFlow)
-	return m
+	return &OAuthGeneric{spec: spec, display: display}
 }
 
 func (m *OAuthGeneric) name() string {
@@ -65,28 +48,17 @@ func (m *OAuthGeneric) name() string {
 	return "the provider"
 }
 
-// startFlow starts the grant the spec selects; generic owns the fallback.
-func (m *OAuthGeneric) startFlow() (*startedFlow, error) {
-	ctx, cancel := context.WithTimeout(m.ctx, 30*time.Second)
+// initiateAuth starts the grant the spec selects; generic owns the fallback.
+func (m *OAuthGeneric) initiateAuth(ctx context.Context) tea.Msg {
+	startCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	flow, prompt, err := generic.StartFlow(ctx, m.spec, m.name())
+	flow, prompt, err := generic.StartFlow(startCtx, m.spec, m.name())
 	if err != nil {
-		return nil, err
-	}
-	// A flow outliving its dialog would keep serving its callback port.
-	context.AfterFunc(m.ctx, flow.Close)
-	return &startedFlow{flow: flow, prompt: prompt}, nil
-}
-
-func (m *OAuthGeneric) initiateAuth() tea.Msg {
-	started, err := m.start()
-	if err != nil {
-		if m.ctx.Err() != nil {
-			return nil // dismissed, don't report error.
-		}
 		return ActionOAuthErrored{Error: err}
 	}
-	prompt := started.prompt
+	m.flow = flow
+	// A flow outliving its dialog would keep serving its callback port.
+	context.AfterFunc(ctx, flow.Close)
 	return ActionInitiateOAuth{
 		DeviceCode:      prompt.DeviceCode,
 		UserCode:        prompt.UserCode,
@@ -96,26 +68,12 @@ func (m *OAuthGeneric) initiateAuth() tea.Msg {
 	}
 }
 
-func (m *OAuthGeneric) startPolling(string, int) tea.Cmd {
-	return func() tea.Msg {
-		started, err := m.start()
-		if err != nil {
-			return ActionOAuthErrored{Error: err}
-		}
-		token, err := started.flow.Wait(m.ctx)
-		if err != nil {
-			if m.ctx.Err() != nil || errors.Is(err, generic.ErrFlowClosed) {
-				return nil // cancelled, don't report error.
-			}
-			return ActionOAuthErrored{Error: err}
-		}
-		return ActionCompleteOAuth{Token: token}
+func (m *OAuthGeneric) startPolling(ctx context.Context, _ string, _ int) tea.Msg {
+	token, err := m.flow.Wait(ctx)
+	if err != nil {
+		return ActionOAuthErrored{Error: err}
 	}
-}
-
-func (m *OAuthGeneric) stopPolling() tea.Msg {
-	m.cancel()
-	return nil
+	return ActionCompleteOAuth{Token: token}
 }
 
 func (m *OAuthGeneric) supportsCodeEntry() bool {
@@ -124,23 +82,14 @@ func (m *OAuthGeneric) supportsCodeEntry() bool {
 	return m.spec.FlowMode() != oauth.AuthFlowDevice
 }
 
-func (m *OAuthGeneric) submitCode(input string) tea.Cmd {
-	return func() tea.Msg {
-		started, err := m.start()
-		if err != nil {
-			return ActionOAuthErrored{Error: err}
-		}
-		completer, ok := started.flow.(generic.CodeCompleter)
-		if !ok {
-			return ActionOAuthErrored{Error: errors.New("this sign-in has no code to paste")}
-		}
-		token, err := completer.CompleteWithCode(m.ctx, input)
-		if err != nil {
-			if m.ctx.Err() != nil {
-				return nil // cancelled, don't report error.
-			}
-			return ActionOAuthErrored{Error: err}
-		}
-		return ActionCompleteOAuth{Token: token}
+func (m *OAuthGeneric) submitCode(ctx context.Context, input string) tea.Msg {
+	completer, ok := m.flow.(generic.CodeCompleter)
+	if !ok {
+		return ActionOAuthErrored{Error: errors.New("this sign-in has no code to paste")}
 	}
+	token, err := completer.CompleteWithCode(ctx, input)
+	if err != nil {
+		return ActionOAuthErrored{Error: err}
+	}
+	return ActionCompleteOAuth{Token: token}
 }

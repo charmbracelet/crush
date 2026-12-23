@@ -244,6 +244,7 @@ func Load(ctx context.Context, workingDir, dataDir string, debug bool) (*ConfigS
 	// The CRUSH_DATA_DIR env var overrides the per-project data directory
 	// when no --data-dir flag is given. Relative paths resolve against the
 	// working directory, like the data_directory config option.
+	// Config env blocks never set it, so one project can't move another's.
 	dataDir = cmp.Or(dataDir, os.Getenv("CRUSH_DATA_DIR"))
 
 	// Migrate deprecated disable_notifications before loading config.
@@ -264,6 +265,7 @@ func Load(ctx context.Context, workingDir, dataDir string, debug bool) (*ConfigS
 		globalDataPath: GlobalConfigData(),
 		workspacePath:  filepath.Join(cfg.Options.DataDirectory, fmt.Sprintf("%s.json", appName)),
 		loadedPaths:    loadedPaths,
+		loading:        true,
 	}
 
 	if debug {
@@ -343,22 +345,17 @@ func Load(ctx context.Context, workingDir, dataDir string, debug bool) (*ConfigS
 	}
 	store.knownProviders, store.providerGens = providers, gens
 
-	env := env.New()
-	// Configure providers
-	valueResolver := NewShellVariableResolver(env, WithWorkingDir(workingDir))
-	store.resolver = valueResolver
+	envVars, resolver, providerEnv, providerResolver := cfg.resolveEnvironment(workingDir)
+	store.envVars, store.resolver = envVars, resolver
 	store.configuredFromFile = configuredFromFiles(cfg)
 
 	// Hold writeMu during initial load to prevent configureProviders
 	// from triggering auto-reload via RemoveConfigField.
 	store.writeMu.Lock()
 	defer store.writeMu.Unlock()
+	store.loading = false
 
-	// Apply top-level env vars before configuring providers so variables
-	// like AWS_PROFILE are visible to the AWS SDK credential chain.
-	cfg.applyEnv(valueResolver)
-
-	if err := cfg.configureProviders(ctx, store, env, valueResolver, store.knownProviders); err != nil {
+	if err := cfg.configureProviders(ctx, store, providerEnv, providerResolver, store.knownProviders); err != nil {
 		return nil, fmt.Errorf("failed to configure providers: %w", err)
 	}
 	if err := ctx.Err(); err != nil {
@@ -391,7 +388,7 @@ func Load(ctx context.Context, workingDir, dataDir string, debug bool) (*ConfigS
 	// Capture initial staleness snapshot. Track every discovered config path,
 	// not just the ones that loaded, so a config file created after startup
 	// (e.g. a crushrc added mid-session) is detected as a change.
-	store.captureStalenessSnapshot(append(slices.Clone(configPaths), loadedPaths...))
+	store.captureStalenessSnapshotLocked(append(slices.Clone(configPaths), loadedPaths...))
 
 	return store, nil
 }
@@ -429,38 +426,8 @@ func mustMarshalConfig(cfg *Config) []byte {
 	return data
 }
 
-func PushPopCrushEnv() func() {
-	var found []string
-	for _, ev := range os.Environ() {
-		if strings.HasPrefix(ev, "CRUSH_") {
-			pair := strings.SplitN(ev, "=", 2)
-			if len(pair) != 2 {
-				continue
-			}
-			found = append(found, strings.TrimPrefix(pair[0], "CRUSH_"))
-		}
-	}
-	backups := make(map[string]string)
-	for _, ev := range found {
-		backups[ev] = os.Getenv(ev)
-	}
-
-	for _, ev := range found {
-		os.Setenv(ev, os.Getenv("CRUSH_"+ev))
-	}
-
-	restore := func() {
-		for k, v := range backups {
-			os.Setenv(k, v)
-		}
-	}
-	return restore
-}
-
 func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env env.Env, resolver VariableResolver, knownProviders []catwalk.Provider) error {
 	knownProviderNames := make(map[string]bool)
-	restore := PushPopCrushEnv()
-	defer restore()
 
 	// When disable_default_providers is enabled, skip all default/embedded
 	// providers entirely. Users must fully specify any providers they want.
@@ -484,12 +451,19 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 			if len(config.Models) > 0 {
 				models := []catwalk.Model{}
 				seen := make(map[string]bool)
+				catalog := make(map[string]catwalk.Model, len(p.Models))
+				for _, model := range p.Models {
+					catalog[model.ID] = model
+				}
 
 				for _, model := range config.Models {
 					if seen[model.ID] {
 						continue
 					}
 					seen[model.ID] = true
+					if known, ok := catalog[model.ID]; ok {
+						model = inheritCatalogModel(model, known)
+					}
 					if model.Name == "" {
 						model.Name = model.ID
 					}
@@ -602,6 +576,9 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 					c.Providers.Del(string(p.ID))
 				}
 				continue
+			}
+			if prepared.APIKey == "" {
+				prepared.APIKey = env.Get("AWS_BEARER_TOKEN_BEDROCK")
 			}
 		case catwalk.InferenceProvider("hyper"):
 			if apiKey := env.Get("HYPER_API_KEY"); apiKey != "" {
@@ -806,6 +783,52 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 	return nil
 }
 
+// inheritCatalogModel fills the fields a user model leaves unset from the
+// catalog model with the same ID, so a partial override (a crushrc
+// `model add` that only sets a name or a default effort, say) doesn't drop
+// the catalog's effort levels, context window, pricing, or capabilities.
+// Fields the user did set always win.
+func inheritCatalogModel(user, known catwalk.Model) catwalk.Model {
+	user.Type = cmp.Or(user.Type, known.Type)
+	user.Name = cmp.Or(user.Name, known.Name)
+	user.Pricing.Input = cmp.Or(user.Pricing.Input, known.Pricing.Input)
+	user.Pricing.Output = cmp.Or(user.Pricing.Output, known.Pricing.Output)
+	user.Pricing.CacheCreate = cmp.Or(user.Pricing.CacheCreate, known.Pricing.CacheCreate)
+	user.Pricing.CacheHit = cmp.Or(user.Pricing.CacheHit, known.Pricing.CacheHit)
+	user.ContextWindow = cmp.Or(user.ContextWindow, known.ContextWindow)
+	user.DefaultMaxTokens = cmp.Or(user.DefaultMaxTokens, known.DefaultMaxTokens)
+	user.MaxAttachments = cmp.Or(user.MaxAttachments, known.MaxAttachments)
+	if user.Capabilities == (catwalk.Capabilities{}) {
+		user.Capabilities = known.Capabilities
+	}
+
+	// Effort levels only carry over while the user keeps the catalog's
+	// thinking mode: they make no sense on a model marked as never
+	// thinking, and a user's own levels replace the catalog's outright.
+	if user.Reasoning.Thinking == "" {
+		user.Reasoning.Thinking = known.Reasoning.Thinking
+	}
+	if len(user.Reasoning.EffortLevels) == 0 && user.Reasoning.Thinking == known.Reasoning.Thinking {
+		user.Reasoning.EffortLevels = slices.Clone(known.Reasoning.EffortLevels)
+	}
+	if user.Reasoning.DefaultEffortLevel == "" && slices.Contains(user.ReasoningEffortLevels(), known.Reasoning.DefaultEffortLevel) {
+		user.Reasoning.DefaultEffortLevel = known.Reasoning.DefaultEffortLevel
+	}
+
+	opts := &user.Options
+	opts.Temperature = cmp.Or(opts.Temperature, known.Options.Temperature)
+	opts.TopP = cmp.Or(opts.TopP, known.Options.TopP)
+	opts.TopK = cmp.Or(opts.TopK, known.Options.TopK)
+	opts.FrequencyPenalty = cmp.Or(opts.FrequencyPenalty, known.Options.FrequencyPenalty)
+	opts.PresencePenalty = cmp.Or(opts.PresencePenalty, known.Options.PresencePenalty)
+	if len(known.Options.ProviderOptions) > 0 {
+		merged := maps.Clone(known.Options.ProviderOptions)
+		maps.Copy(merged, opts.ProviderOptions)
+		opts.ProviderOptions = merged
+	}
+	return user
+}
+
 // prepareDeclaredSpecs expands OAuth and usage values and validates the gateway.
 func prepareDeclaredSpecs(id string, pc *ProviderConfig, resolver VariableResolver) error {
 	resolve := func(spec string, fields ...*string) error {
@@ -878,25 +901,6 @@ func prepareGateway(id string, pc *ProviderConfig) error {
 	return nil
 }
 
-// applyEnv sets top-level env vars from the config. Keys are sorted for
-// deterministic ordering so that vars referencing other vars via the
-// value resolver produce consistent results.
-func (c *Config) applyEnv(resolver VariableResolver) {
-	keys := make([]string, 0, len(c.Env))
-	for k := range c.Env {
-		keys = append(keys, k)
-	}
-	slices.Sort(keys)
-	for _, k := range keys {
-		resolved, err := resolver.ResolveValue(c.Env[k])
-		if err != nil {
-			slog.Warn("Skipping env var due to resolution failure.", "key", k, "value", c.Env[k], "error", err)
-			continue
-		}
-		os.Setenv(k, resolved)
-	}
-}
-
 // NormalizeOptions allocates Options and Options.TUI and fills in the option
 // defaults the UI relies on, so readers can dereference them without guarding.
 // Configs loaded from disk get this via setDefaults; configs arriving over the
@@ -924,6 +928,7 @@ func (c *Config) NormalizeOptions() {
 
 func (c *Config) setDefaults(workingDir, dataDir string) {
 	c.NormalizeOptions()
+	c.upgradeRetiredToolNames()
 	if len(c.Options.GlobalContextPaths) == 0 {
 		crushConfigDir := filepath.Dir(GlobalConfig())
 		c.Options.GlobalContextPaths = []string{
@@ -1374,7 +1379,8 @@ func loadFromConfigPaths(ctx context.Context, configPaths []string) (*Config, []
 		dir := filepath.Dir(path)
 		before := len(configs)
 		if isShellConfig(path) {
-			jsonBytes, err := shellconfig.LoadShellConfig(ctx, path, data)
+			// Without Crush's exports, or a reload would not see them as exports.
+			jsonBytes, err := shellconfig.LoadShellConfig(ctx, path, data, startEnviron())
 			if err != nil {
 				return nil, nil, fmt.Errorf("failed to load shell config %s: %w", path, err)
 			}
@@ -1926,6 +1932,11 @@ var customToolParam = regexp.MustCompile(`^[a-z_][a-z0-9_]*$`)
 // A tool that only carries overrides, such as a crushrc turning off a tool
 // whose plugin is gone, is dropped with a warning instead.
 func (c *Config) ValidateCustomTools() error {
+	for _, name := range c.Options.EnabledTools {
+		if !slices.Contains(optInToolNames, name) {
+			slog.Warn("Ignoring enabled_tools entry that is not an opt-in tool", "tool", name, "opt_in", strings.Join(optInToolNames, ", "))
+		}
+	}
 	builtin := allToolNames()
 	for name, t := range c.CustomTools {
 		if overridesOnly(t) {

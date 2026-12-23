@@ -12,8 +12,11 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/crush/internal/app"
 	"github.com/charmbracelet/crush/internal/client"
+	"github.com/charmbracelet/crush/internal/client/clienttest"
 	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/charmbracelet/crush/internal/server"
@@ -42,7 +45,7 @@ type runtimeServer struct {
 func newRuntimeServer(t *testing.T) *runtimeServer {
 	t.Helper()
 	s := server.NewServer(nil, "tcp", "127.0.0.1:0")
-	hs := httptest.NewServer(s.Handler())
+	hs := clienttest.NewServer(s.Handler())
 	t.Cleanup(hs.Close)
 
 	u, err := url.Parse(hs.URL)
@@ -95,7 +98,7 @@ func TestClientWorkspace_ConfigChangedRefreshesSiblingCache(t *testing.T) {
 
 	// Both clients attach event streams. They run for the
 	// lifetime of the test; cancelling via context tears them
-	// down. consumeEvents is exercised by Subscribe in production;
+	// down. the event loop is exercised by Subscribe in production;
 	// here we run it inline so we don't need a real *tea.Program.
 	evcA, err := cA.SubscribeEvents(ctx, wsProto.ID)
 	require.NoError(t, err)
@@ -165,7 +168,7 @@ func TestClientWorkspace_ConfigChangedSignalArrives(t *testing.T) {
 	evc, err := c.SubscribeEvents(ctx, wsProto.ID)
 	require.NoError(t, err)
 
-	require.NoError(t, c.SetConfigField(ctx, wsProto.ID, config.ScopeGlobal, "options.debug", true))
+	require.NoError(t, c.SetConfigField(ctx, wsProto.ID, config.ScopeGlobal, "options.tui.mouse", true))
 
 	gotConfigChanged := false
 	deadline := time.After(3 * time.Second)
@@ -319,6 +322,38 @@ func TestServer_ConcurrentSessionsDifferentDirsAreIndependent(t *testing.T) {
 	require.ErrorIs(t, err, client.ErrNotFound, "the retired client's workspace must be gone")
 }
 
+// TestClientWorkspaceListsTheProjectsFiles checks a client completes the
+// files of the server's project wherever it runs itself: a server reached
+// over TCP lists them, and one on this machine isn't needed to.
+func TestClientWorkspaceListsTheProjectsFiles(t *testing.T) {
+	xdgIsolate(t)
+	rt := newRuntimeServer(t)
+
+	project, elsewhere := t.TempDir(), t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(project, "docs"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(project, "docs", "guide.md"), nil, 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(elsewhere, "mine.txt"), nil, 0o644))
+	t.Chdir(elsewhere)
+
+	remote := rt.newClient(t, project)
+	wsProto, err := remote.CreateWorkspace(t.Context(), proto.Workspace{Path: project, DataDir: t.TempDir()})
+	require.NoError(t, err)
+	// Nothing listens at this address.
+	local, err := client.NewClient(project, "unix", filepath.Join(elsewhere, "crush.sock"))
+	require.NoError(t, err)
+
+	for _, tc := range []struct {
+		client *client.Client
+		local  bool
+	}{{remote, false}, {local, true}} {
+		ws := workspace.NewClientWorkspace(tc.client, *wsProto)
+		require.Equal(t, tc.local, ws.HasLocalFiles())
+		files, err := ws.ListFiles(t.Context())
+		require.NoError(t, err)
+		require.Equal(t, []string{"docs/", "docs/guide.md"}, files)
+	}
+}
+
 // TestServer_RefusesShutdownWhileWorkspaceLive is the invariant that keeps
 // an upgrading client from killing a running session. The refusal has to
 // come from the server: a client checking idleness itself needs a second
@@ -436,6 +471,86 @@ func TestClientWorkspace_RecoversAfterServerSideTeardown(t *testing.T) {
 	case <-done:
 	case <-time.After(5 * time.Second):
 		t.Fatal("the subscription loop did not stop after Shutdown")
+	}
+}
+
+// TestClientWorkspace_NewWindowGetsOnlyItsSessionsPrompts checks a window
+// that opens while a permission request waits is asked it only when it shows
+// the session that raised it.
+func TestClientWorkspace_NewWindowGetsOnlyItsSessionsPrompts(t *testing.T) {
+	xdgIsolate(t)
+	rt := newRuntimeServer(t)
+
+	cwd, dataDir := t.TempDir(), t.TempDir()
+	first := rt.newClient(t, cwd)
+	wsProto, err := first.CreateWorkspace(t.Context(), proto.Workspace{Path: cwd, DataDir: dataDir})
+	require.NoError(t, err)
+	asking, err := first.CreateSession(t.Context(), wsProto.ID, "asking")
+	require.NoError(t, err)
+	other, err := first.CreateSession(t.Context(), wsProto.ID, "other")
+	require.NoError(t, err)
+
+	hosted, err := rt.srv.Backend().GetWorkspace(wsProto.ID)
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(t.Context())
+	t.Cleanup(cancel)
+	go func() {
+		_, _ = hosted.Permissions.Request(ctx, permission.CreatePermissionRequest{
+			SessionID: asking.ID, ToolCallID: "call", ToolName: "bash", Action: "execute", Path: cwd,
+		})
+	}()
+	require.Eventually(t, func() bool {
+		return len(hosted.Permissions.ActiveRequests()) == 1
+	}, 5*time.Second, 5*time.Millisecond)
+
+	for name, tc := range map[string]struct {
+		session string
+		asked   bool
+	}{
+		"the asking session": {asking.ID, true},
+		"another session":    {other.ID, false},
+		"the landing screen": {"", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := rt.newClient(t, cwd)
+			joined, err := c.CreateWorkspace(t.Context(), proto.Workspace{Path: cwd, DataDir: dataDir})
+			require.NoError(t, err)
+			window := workspace.NewClientWorkspace(c, *joined)
+			// Refused until the event stream attaches, but remembered for it.
+			_ = window.SetCurrentSession(t.Context(), tc.session)
+
+			msgs := make(chan tea.Msg, 100)
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				window.RunSubscriptionForTest(func(msg tea.Msg) { msgs <- msg })
+			}()
+			t.Cleanup(func() { window.Shutdown(); <-done })
+			require.Eventually(t, func() bool {
+				_, reported := rt.srv.Backend().ClientCurrentSession(joined.ID, c.ClientID())
+				return reported
+			}, 5*time.Second, 5*time.Millisecond)
+			// Whatever connecting brought arrives ahead of this.
+			hosted.SendEvent(app.UpdateAvailableMsg{LatestVersion: name})
+
+			asked := false
+			for {
+				select {
+				case msg := <-msgs:
+					switch msg := msg.(type) {
+					case pubsub.Event[permission.PermissionRequest]:
+						asked = true
+					case app.UpdateAvailableMsg:
+						if msg.LatestVersion == name {
+							require.Equal(t, tc.asked, asked)
+							return
+						}
+					}
+				case <-time.After(10 * time.Second):
+					require.FailNow(t, "timed out waiting for the window's events")
+				}
+			}
+		})
 	}
 }
 

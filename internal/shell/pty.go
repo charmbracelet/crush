@@ -10,15 +10,18 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"charm.land/cvt"
+	"github.com/charmbracelet/crush/internal/env"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/charmbracelet/x/xpty"
+	"mvdan.cc/sh/v3/expand"
 	"mvdan.cc/sh/v3/syntax"
 )
 
@@ -254,19 +257,20 @@ func checkScript(command string, blockFuncs []BlockFunc, depth int) error {
 	return blockErr
 }
 
-// checkCall checks one simple command. Its name must be literal; other
-// words that expand at runtime become [dynamicArg].
+// checkCall checks one simple command as the shell will run it, with quotes,
+// escapes and braces resolved. Its name must be literal; other words that
+// expand at runtime become [dynamicArg].
 func checkCall(call *syntax.CallExpr, blockFuncs []BlockFunc, depth int) error {
 	if len(call.Args) == 0 {
 		return nil
 	}
-	args := make([]string, len(call.Args))
+	var args []string
 	for i, word := range call.Args {
-		value, ok := wordValue(word)
-		if !ok {
-			value = dynamicArg
+		values, ok := wordValues(word)
+		if !ok || i == 0 && (len(values) == 0 || strings.ContainsAny(values[0], "*?[")) {
+			values = []string{dynamicArg}
 		}
-		args[i] = value
+		args = append(args, values...)
 	}
 	return checkArgs(args, blockFuncs, depth)
 }
@@ -304,6 +308,29 @@ func checkArgs(args []string, blockFuncs []BlockFunc, depth int) error {
 				return err
 			}
 		}
+	}
+	return nil
+}
+
+// checkShellBody applies blockFuncs to the script a shell interpreter runs,
+// looking through wrappers, so `sh -c 'curl x'` is refused like `curl x`.
+// The script is judged by [CheckCommand], the rules the static check uses,
+// so the two agree and approving a command waives it in both. It is a no-op
+// for any other command.
+func checkShellBody(args []string, blockFuncs []BlockFunc) error {
+	if len(blockFuncs) == 0 {
+		return nil
+	}
+	inner, _, _ := ResolveArgv(args)
+	if len(inner) == 0 {
+		return nil
+	}
+	body, ok := shellBody(inner)
+	if !ok {
+		return nil
+	}
+	if c := CheckCommand(body, blockFuncs); c.Matched {
+		return blockedErr(c.Reason)
 	}
 	return nil
 }
@@ -349,17 +376,20 @@ func readsScriptFromStdin(stmt *syntax.Stmt) bool {
 	if !ok || len(call.Args) == 0 {
 		return false
 	}
-	name, ok := wordValue(call.Args[0])
-	if !ok || !shellNames[filepath.Base(name)] {
-		return false
-	}
-	for _, word := range call.Args[1:] {
-		arg, ok := wordValue(word)
-		if !ok || !strings.HasPrefix(arg, "-") || strings.Contains(strings.TrimPrefix(arg, "-"), "c") {
+	var args []string
+	for _, word := range call.Args {
+		values, ok := wordValues(word)
+		if !ok {
 			return false
 		}
+		args = append(args, values...)
 	}
-	return true
+	if len(args) == 0 || !shellNames[filepath.Base(args[0])] {
+		return false
+	}
+	return !slices.ContainsFunc(args[1:], func(arg string) bool {
+		return !strings.HasPrefix(arg, "-") || strings.Contains(arg, "c")
+	})
 }
 
 // hasInputRedirect reports whether stmt feeds its stdin from a file or a
@@ -374,36 +404,14 @@ func hasInputRedirect(stmt *syntax.Stmt) bool {
 	return false
 }
 
-// wordValue resolves a word to its literal value, or reports false when it
-// contains anything that expands at runtime.
-func wordValue(word *syntax.Word) (string, bool) {
-	if lit := word.Lit(); lit != "" {
-		return lit, true
+// wordValues returns the arguments a word becomes, or false when any of it is
+// only known at runtime. Glob patterns are left as written.
+func wordValues(word *syntax.Word) ([]string, bool) {
+	if isDynamicWord(word) {
+		return nil, false
 	}
-
-	var b strings.Builder
-	for _, part := range word.Parts {
-		switch p := part.(type) {
-		case *syntax.Lit:
-			b.WriteString(p.Value)
-		case *syntax.SglQuoted:
-			b.WriteString(p.Value)
-		case *syntax.DblQuoted:
-			if p.Dollar {
-				return "", false
-			}
-			for _, dp := range p.Parts {
-				lit, ok := dp.(*syntax.Lit)
-				if !ok {
-					return "", false
-				}
-				b.WriteString(lit.Value)
-			}
-		default:
-			return "", false
-		}
-	}
-	return b.String(), true
+	values, err := expand.Fields(&expand.Config{Env: expand.FuncEnviron(func(string) string { return "" })}, word)
+	return values, err == nil
 }
 
 // NewInteractiveSession spawns command on a new PTY with a terminal
@@ -613,12 +621,14 @@ func (s *InteractiveSession) waitLoop() {
 		s.cancel()
 	}
 
+	// Nothing can be sent to an exited child: release the PTY and the
+	// input goroutines before reporting the exit, so a session that is done
+	// refuses input instead of dropping it. The emulator stays readable for
+	// the transcript.
+	_ = s.Close()
+
 	close(s.done)
 	s.signalDirty()
-
-	// Nothing can be sent to an exited child: release the PTY and the
-	// input goroutines. The emulator stays readable for the transcript.
-	_ = s.Close()
 }
 
 // signalDirty wakes the UI without blocking the PTY reader: renderable
@@ -1125,34 +1135,11 @@ func InteractiveShellName() string {
 }
 
 // interactiveEnv builds the environment for an interactive session.
-func interactiveEnv(env []string) []string {
-	if env == nil {
-		env = os.Environ()
+func interactiveEnv(base []string) []string {
+	if base == nil {
+		base = os.Environ()
 	}
-	env = withoutHerdrEnv(env)
-	env = withEnvOverrides(env, CrushEnvMarkers())
-	return withEnvOverrides(env, interactiveEnvVars)
-}
-
-// withEnvOverrides returns env with overrides forced in, replacing any
-// existing values for the same keys. The returned slice is a new allocation
-// safe to use concurrently with the input.
-func withEnvOverrides(env, overrides []string) []string {
-	overrideKeys := make(map[string]bool, len(overrides))
-	for _, kv := range overrides {
-		if key, _, ok := strings.Cut(kv, "="); ok {
-			overrideKeys[key] = true
-		}
-	}
-
-	result := make([]string, 0, len(env)+len(overrides))
-	for _, e := range env {
-		if key, _, ok := strings.Cut(e, "="); ok && overrideKeys[key] {
-			continue
-		}
-		result = append(result, e)
-	}
-	return append(result, overrides...)
+	return env.Merge(withoutHerdrEnv(base), env.Parse(append(CrushEnvMarkers(), interactiveEnvVars...)))
 }
 
 // cmpOr returns fallback when value is the zero value.

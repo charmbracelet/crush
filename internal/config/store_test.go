@@ -54,6 +54,27 @@ func TestConfigStore_ConfigPath_WorkspaceErrorsWhenEmpty(t *testing.T) {
 	require.True(t, errors.Is(err, ErrNoWorkspaceConfig))
 }
 
+func TestConfigStore_ConfigPath_RejectsUnknownScope(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	globalPath := filepath.Join(dir, "global.json")
+	store := &ConfigStore{
+		config:         &Config{},
+		globalDataPath: globalPath,
+		workspacePath:  filepath.Join(dir, "workspace.json"),
+	}
+
+	for _, scope := range []Scope{-1, 2, 99} {
+		_, err := store.configPath(scope)
+		require.ErrorIs(t, err, ErrInvalidScope)
+		require.ErrorIs(t, store.SetConfigField(scope, "foo", "bar"), ErrInvalidScope)
+		require.ErrorIs(t, store.SetCompactMode(scope, true), ErrInvalidScope)
+		require.Nil(t, store.Config().Options, "in-memory config changed for scope %d", scope)
+	}
+	require.NoFileExists(t, globalPath)
+}
+
 func TestConfigStore_SetConfigField_WorkspaceScopeGuard(t *testing.T) {
 	t.Parallel()
 
@@ -276,7 +297,7 @@ func TestConfigStaleness_CleanImmediatelyAfterSnapshot(t *testing.T) {
 		config:         &Config{},
 		globalDataPath: configPath,
 	}
-	store.captureStalenessSnapshot([]string{configPath})
+	store.CaptureStalenessSnapshot([]string{configPath})
 
 	result := store.ConfigStaleness()
 	require.False(t, result.Dirty)
@@ -297,7 +318,7 @@ func TestConfigStaleness_DetectsFileContentChange(t *testing.T) {
 		config:         &Config{},
 		globalDataPath: configPath,
 	}
-	store.captureStalenessSnapshot([]string{configPath})
+	store.CaptureStalenessSnapshot([]string{configPath})
 
 	// Modify the file
 	time.Sleep(10 * time.Millisecond) // Ensure different mtime
@@ -322,7 +343,7 @@ func TestConfigStaleness_DetectsFileDeletion(t *testing.T) {
 		config:         &Config{},
 		globalDataPath: configPath,
 	}
-	store.captureStalenessSnapshot([]string{configPath})
+	store.CaptureStalenessSnapshot([]string{configPath})
 
 	// Delete the file
 	require.NoError(t, os.Remove(configPath))
@@ -344,7 +365,7 @@ func TestConfigStaleness_DetectsNewFile(t *testing.T) {
 		config:         &Config{},
 		globalDataPath: configPath,
 	}
-	store.captureStalenessSnapshot([]string{configPath})
+	store.CaptureStalenessSnapshot([]string{configPath})
 
 	// Now create the file
 	time.Sleep(10 * time.Millisecond)
@@ -374,7 +395,7 @@ func TestConfigStaleness_SortedOutput(t *testing.T) {
 		globalDataPath: pathA,
 	}
 	// Add in reverse order to test sorting
-	store.captureStalenessSnapshot([]string{pathC, pathA, pathB})
+	store.CaptureStalenessSnapshot([]string{pathC, pathA, pathB})
 
 	// Modify all files
 	time.Sleep(10 * time.Millisecond)
@@ -386,6 +407,28 @@ func TestConfigStaleness_SortedOutput(t *testing.T) {
 	require.True(t, result.Dirty)
 	// Should be sorted alphabetically
 	require.Equal(t, []string{pathA, pathB, pathC}, result.Changed)
+}
+
+func TestConfigStaleness_ConcurrentWithCapture(t *testing.T) {
+	t.Parallel()
+
+	configPath := filepath.Join(t.TempDir(), "crush.json")
+	require.NoError(t, os.WriteFile(configPath, []byte(`{}`), 0o600))
+	store := &ConfigStore{config: &Config{}, globalDataPath: configPath}
+
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for range 100 {
+			store.CaptureStalenessSnapshot([]string{configPath})
+		}
+	})
+	wg.Go(func() {
+		for range 100 {
+			store.ConfigStaleness()
+		}
+	})
+	wg.Wait()
+	require.False(t, store.ConfigStaleness().Dirty)
 }
 
 func TestConfigStaleness_RefreshClearsDirtyState(t *testing.T) {
@@ -401,7 +444,7 @@ func TestConfigStaleness_RefreshClearsDirtyState(t *testing.T) {
 		config:         &Config{},
 		globalDataPath: configPath,
 	}
-	store.captureStalenessSnapshot([]string{configPath})
+	store.CaptureStalenessSnapshot([]string{configPath})
 
 	// Modify the file
 	time.Sleep(10 * time.Millisecond)
@@ -412,7 +455,7 @@ func TestConfigStaleness_RefreshClearsDirtyState(t *testing.T) {
 	require.True(t, result.Dirty)
 
 	// Refresh snapshot
-	require.NoError(t, store.RefreshStalenessSnapshot())
+	store.CaptureStalenessSnapshot([]string{configPath})
 
 	// Verify clean now
 	result = store.ConfigStaleness()

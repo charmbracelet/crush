@@ -28,6 +28,18 @@ func (app *App) CreateSession(ctx context.Context, title string) (session.Sessio
 	return sess, nil
 }
 
+// DeleteSession deletes a session after stopping whatever the agent is doing
+// in it, which would otherwise carry on for a session that is gone. If that
+// does not stop before ctx ends, the session is left in place.
+func (app *App) DeleteSession(ctx context.Context, sessionID string) error {
+	if coord := app.Agent(); coord != nil {
+		if err := coord.StopSession(ctx, sessionID); err != nil {
+			return fmt.Errorf("failed to stop the session's run: %w", err)
+		}
+	}
+	return app.Sessions.Delete(ctx, sessionID)
+}
+
 // resolveSession resolves which session to use for a non-interactive
 // run: the given session, the most recent top-level one, or a new one.
 // Resumed sessions fire SessionStart with source "resume".

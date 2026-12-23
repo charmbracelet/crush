@@ -283,24 +283,13 @@ func NewAssistantMessageItem(sty *styles.Styles, message *message.Message) Messa
 		sty:                      sty,
 	}
 
-	// Summary messages are generated outside a regular turn, so the turn
-	// timer is not active while they stream; give them their own elapsed
-	// timer anchored at item creation instead.
+	// A summary streams outside a turn, so it times itself from creation.
+	timer := a.turnTimer.text
 	if message.IsSummaryMessage {
 		startedAt := time.Now()
-		a.anim = anim.New(anim.Settings{
-			ID:          a.ID(),
-			Size:        15,
-			GradColorA:  sty.WorkingGradFromColor,
-			GradColorB:  sty.WorkingGradToColor,
-			LabelColor:  sty.WorkingLabelColor,
-			CycleColors: true,
-			Suffix:      func() string { return common.FormatDuration(common.ElapsedSince(startedAt, time.Now())) },
-			SuffixColor: sty.WorkingTimerColor,
-		})
-	} else {
-		a.anim = newTurnAnim(sty, a.ID(), a.turnTimer.text)
+		timer = func() string { return common.FormatDuration(common.ElapsedSince(startedAt, time.Now())) }
 	}
+	a.anim = newTurnAnim(sty, a.ID(), timer)
 	return a
 }
 
@@ -321,14 +310,7 @@ func (a *AssistantMessageItem) SetTurnTimer(sessionID string) {
 }
 
 // restyleAnim implements [animRestyler].
-func (a *AssistantMessageItem) restyleAnim() {
-	a.anim.SetColors(
-		a.sty.ThinkingLabelColor,
-		a.sty.WorkingGradFromColor,
-		a.sty.WorkingGradToColor,
-		a.sty.WorkingTimerColor,
-	)
-}
+func (a *AssistantMessageItem) restyleAnim() { restyleWorkingAnim(a.anim, a.sty) }
 
 // Advance implements [Animatable].
 func (a *AssistantMessageItem) Advance() bool {
@@ -390,20 +372,43 @@ func (a *AssistantMessageItem) Render(width int) string {
 	useCache := !a.isSpinning() && !a.isHighlighted()
 	cappedWidth := cappedMessageWidth(width)
 	key := a.prefixCacheKey(cappedWidth)
-	if useCache {
-		if cached, ok := a.getCachedPrefixedRender(width, key); ok {
-			return cached
+	prefix := a.sty.Messages.AssistantBlurred.Render()
+	oldPrefix := a.sty.Messages.AssistantFocused.Render()
+	if a.focused {
+		prefix, oldPrefix = oldPrefix, prefix
+	}
+	if !useCache {
+		return prefixLines(a.RawRender(width), prefix)
+	}
+	// Every cached path releases the content: a highlighted render refills
+	// it around the cache.
+	defer a.releaseFinishedContent()
+	if cached, ok := a.getCachedPrefixedRender(width, key); ok {
+		return cached
+	}
+	// A focus flip changes nothing but the prefix, and the content section
+	// is dropped once prefixed, so swap the prefix on every line rather
+	// than re-rendering the markdown.
+	if cached, ok := a.getCachedPrefixedRender(width, a.prefixCacheKeyFor(cappedWidth, !a.focused)); ok {
+		if rest, ok := strings.CutPrefix(cached, oldPrefix); ok {
+			out := prefix + strings.ReplaceAll(rest, "\n"+oldPrefix, "\n"+prefix)
+			a.setCachedPrefixedRender(out, width, key)
+			return out
 		}
 	}
-	prefix := a.sty.Messages.AssistantBlurred.Render()
-	if a.focused {
-		prefix = a.sty.Messages.AssistantFocused.Render()
-	}
 	out := prefixLines(a.RawRender(width), prefix)
-	if useCache {
-		a.setCachedPrefixedRender(out, width, key)
-	}
+	a.setCachedPrefixedRender(out, width, key)
 	return out
+}
+
+// releaseFinishedContent drops the content section and the link index's
+// copy of the unprefixed output once the message is finished: the prefixed
+// render already holds the content, which no longer changes.
+func (a *AssistantMessageItem) releaseFinishedContent() {
+	if a.message.IsFinished() {
+		a.contentSec.reset()
+		a.links.source = ""
+	}
 }
 
 // prefixCacheKey builds the F3 prefixed-render cache key. We pack the
@@ -416,6 +421,11 @@ func (a *AssistantMessageItem) Render(width int) string {
 // renderMessageContent (e.g. appending the constant "Canceled"
 // string) — that decision lives outside any section's own hash.
 func (a *AssistantMessageItem) prefixCacheKey(cappedWidth int) uint64 {
+	return a.prefixCacheKeyFor(cappedWidth, a.focused)
+}
+
+// prefixCacheKeyFor is prefixCacheKey as it would be with the given focus.
+func (a *AssistantMessageItem) prefixCacheKeyFor(cappedWidth int, focused bool) uint64 {
 	thinkSrc, thinkExtra := a.thinkingKey()
 	contentSrc, contentExtra := a.contentKey()
 	errSrc, errExtra := a.errorKey()
@@ -437,7 +447,7 @@ func (a *AssistantMessageItem) prefixCacheKey(cappedWidth int) uint64 {
 	writeU64(a.compositionKey())
 	fingerprint := h.Sum64()
 	var focusBit uint64
-	if a.focused {
+	if focused {
 		focusBit = 1
 	}
 	return (fingerprint &^ 1) | focusBit
@@ -655,6 +665,11 @@ func (a *AssistantMessageItem) errorKey() (uint64, uint64) {
 // detection) is preserved across hits via assistantSection.aux so the
 // cached path never desyncs click detection.
 func (a *AssistantMessageItem) cachedThinking(width int) string {
+	if a.thinkingSettled() && a.streamingThinking.fence.text != "" {
+		// As in cachedContent, replace the chunked highlighting.
+		a.streamingThinking.Reset()
+		a.thinkingSec = assistantSection{}
+	}
 	srcHash, extra := a.thinkingKey()
 	if a.thinkingSec.hit(width, srcHash, extra) {
 		a.thinkingBoxHeight = a.thinkingSec.aux
@@ -686,6 +701,12 @@ func (a *AssistantMessageItem) thinkingSettled() bool {
 
 // cachedContent returns the rendered content section.
 func (a *AssistantMessageItem) cachedContent(width int) string {
+	if a.message.IsFinished() && a.streamingContent.fence.text != "" {
+		// The message ended inside a code block, so nothing else will
+		// replace the block's chunked highlighting.
+		a.streamingContent.Reset()
+		a.contentSec = assistantSection{}
+	}
 	srcHash, extra := a.contentKey()
 	if !a.contentSec.hit(width, srcHash, extra) {
 		a.contentSec.store(width, srcHash, extra, a.renderContent(width), 0)

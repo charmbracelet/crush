@@ -29,6 +29,10 @@ Boolean Keys:
                                  git configuration (default true)
   save-plans                     save finished plans to .crush/plans
                                  (default true)
+  compact-prompt                 use the compact coder prompt; false restores
+                                 the full one (default true)
+  redact-secrets                 hide API keys, tokens, and passwords from
+                                 the model (default true)
   cache-warming                  keep the prompt cache warm during long tool
                                  runs (default false)
   metrics                        send anonymous usage metrics
@@ -62,6 +66,9 @@ Integer Keys:
   max-background-jobs int          background shell jobs allowed to run at
                                    once; finished jobs never count against it
                                    (default 50)
+  max-subagent-steps int           model steps a subagent may take in one
+                                   turn before it must wrap up and report
+                                   (default 350)
   pinentry-cache-timeout int       seconds Crush keeps an entered GPG
                                    passphrase in memory so repeated signing
                                    does not re-prompt; 0 disables it
@@ -80,6 +87,8 @@ List Keys:
   global-skill-path string        replace the default global skill
                                    directories (repeatable)
   disable-skill string            hide a skill from the agent
+  enable-tool string              give the agent an opt-in tool (the LSP
+                                   refactoring and lookup tools)
 ```
 
 <code-group>
@@ -109,6 +118,9 @@ A few details worth knowing:
 - `subagents false` removes the tools agents use to start and manage other
   agents (`agent`, `agent_dispatch`, `agent_send`, `agent_status`,
   `agent_stop`, and `agentic_fetch`).
+- `redact-secrets false` sends tool output, `!` commands, and attachments to
+  the model without hiding the secrets in them. See
+  [Secret Redaction](/advanced/secret-redaction).
 - `default-providers false` ignores every built-in provider, so each provider
   must be fully defined in your config, with its base URL, models, and API key.
 - `data-directory` is resolved against the working directory when it's
@@ -116,6 +128,9 @@ A few details worth knowing:
   the root of the Git repository, or creates one in the working directory.
 - `max-background-jobs` applies per session. Across all sessions, at most 500
   jobs run at once, or this many if it is higher.
+- `max-subagent-steps` caps one subagent turn. A subagent that reaches the cap
+  gets one final tool-free step to report progress, and the parent can continue
+  it with `agent_send`. Zero or negative restores the default.
 - `auto-summarize-threshold` sets how full the model's context window may get,
   in percent, before Crush summarizes the conversation. `option
   auto-summarize-threshold 90` summarizes once 90% of the window is used.
@@ -139,6 +154,8 @@ Option keys are kebab-case in `crushrc` and snake_case under `options` in
 | `option progress`                    | `options.progress`                          |
 | `option pinentry-integrated`         | `options.pinentry_integrated`               |
 | `option save-plans`                 | `options.save_plans`                        |
+| `option redact-secrets`              | `options.redact_secrets`                    |
+| `option compact-prompt`             | `options.compact_prompt`                    |
 | `option cache-warming`               | `options.cache_warming`                     |
 | `option metrics false`               | `options.disable_metrics: true`             |
 | `option auto-summarize false`        | `options.disable_auto_summarize: true`      |
@@ -154,6 +171,7 @@ Option keys are kebab-case in `crushrc` and snake_case under `options` in
 | `option default-mode`                | `options.default_mode`                      |
 | `option request-timeout`             | `options.request_timeout`                   |
 | `option max-background-jobs`         | `options.max_background_jobs`               |
+| `option max-subagent-steps`          | `options.max_subagent_steps`                |
 | `option pinentry-cache-timeout`      | `options.pinentry_cache_timeout`            |
 | `option cache-warming-interval`      | `options.cache_warming_interval`            |
 | `option auto-summarize-threshold`    | `options.auto_summarize_threshold`          |
@@ -165,6 +183,7 @@ Option keys are kebab-case in `crushrc` and snake_case under `options` in
 | `option skill-path`                  | `options.skills_paths`                      |
 | `option global-skill-path`           | `options.global_skills_paths`               |
 | `option disable-skill`               | `options.disabled_skills`                   |
+| `option enable-tool`                 | `options.enabled_tools`                     |
 | `option prompt <name> <path>`        | `options.prompts.<name>`                    |
 | `option ui compact`                  | `options.tui.compact_mode`                  |
 | `option ui diff`                     | `options.tui.diff_mode`                     |
@@ -172,6 +191,7 @@ Option keys are kebab-case in `crushrc` and snake_case under `options` in
 | `option ui mouse`                    | `options.tui.mouse`                         |
 | `option ui nerd-fonts`               | `options.tui.nerd_fonts`                    |
 | `option ui key-glyphs`               | `options.tui.key_glyphs`                    |
+| `option ui images`                   | `options.tui.images`                        |
 | `option ui scrollbar`                | `options.tui.scrollbar`                     |
 | `option ui exit-banner`              | `options.tui.exit_banner`                   |
 | `option ui timestamps`               | `options.tui.timestamps`                    |
@@ -260,6 +280,7 @@ Available Keys:
   skill-path            clear additional skill directories
   global-skill-path     restore the default global skill directories
   disable-skill         clear disabled skill names
+  enable-tool           clear enabled opt-in tools
 ```
 
 `option reset` is most useful after a `source`, to drop values a shared base
@@ -368,6 +389,9 @@ Available Keys:
                                 Font is installed but not used by the terminal
   key-glyphs bool               show ctrl, alt, and shift as glyphs (⌃ ⌥ ⇧)
                                 in key hints (default: false)
+  images bool                   show pictures the agent views (default
+                                true); terminals without graphics get
+                                colored half blocks
   scrollbar string              control chat scrollbar visibility: default,
                                 always, or never
   exit-banner default|compact|none
@@ -391,6 +415,7 @@ option ui transparent true
 option ui mouse false
 option ui nerd-fonts false
 option ui key-glyphs false
+option ui images false
 option ui scrollbar always
 option ui exit-banner compact
 option ui timestamps 12h
@@ -408,6 +433,7 @@ option ui completions-max-items 200
       "mouse": false,
       "nerd_fonts": false,
       "key_glyphs": false,
+      "images": false,
       "scrollbar": "always",
       "exit_banner": "compact",
       "timestamps": "12h",

@@ -197,12 +197,12 @@ func (p *Permissions) renderHeader(contentWidth int) string {
 
 	// Show generic Path only for tools that don't render their own file/path line.
 	switch p.permission.ToolName {
-	case tools.EditToolName, tools.WriteToolName, tools.MultiEditToolName,
+	case tools.EditToolName, tools.WriteToolName,
 		tools.ViewToolName, tools.ReplaceSymbolToolName,
 		tools.DownloadToolName, tools.LSToolName:
 		// These tools show their own File/Directory line below.
 	default:
-		lines = append(lines, p.renderKeyValue("Path", fsext.PrettyPath(p.permission.Path), contentWidth))
+		lines = append(lines, p.renderKeyValue("Path", fsext.PrettyPathIn(p.permission.Path, p.workingDir()), contentWidth))
 	}
 
 	// Add tool-specific header info.
@@ -226,16 +226,14 @@ func (p *Permissions) renderHeader(contentWidth int) string {
 	case tools.DownloadToolName:
 		if params, ok := p.permission.Params.(tools.DownloadPermissionsParams); ok {
 			lines = append(lines, p.renderKeyValue("URL", params.URL, contentWidth))
-			lines = append(lines, p.renderKeyValue("File", fsext.PrettyPath(params.FilePath), contentWidth))
+			lines = append(lines, p.renderKeyValue("File", fsext.PrettyPathIn(params.FilePath, p.workingDir()), contentWidth))
 		}
-	case tools.EditToolName, tools.WriteToolName, tools.MultiEditToolName, tools.ViewToolName, tools.ReplaceSymbolToolName:
+	case tools.EditToolName, tools.WriteToolName, tools.ViewToolName, tools.ReplaceSymbolToolName:
 		var filePath string
 		switch params := p.permission.Params.(type) {
 		case tools.EditPermissionsParams:
 			filePath = params.FilePath
 		case tools.WritePermissionsParams:
-			filePath = params.FilePath
-		case tools.MultiEditPermissionsParams:
 			filePath = params.FilePath
 		case tools.ViewPermissionsParams:
 			filePath = params.FilePath
@@ -243,11 +241,11 @@ func (p *Permissions) renderHeader(contentWidth int) string {
 			filePath = params.FilePath
 		}
 		if filePath != "" {
-			lines = append(lines, p.renderKeyValue("File", fsext.PrettyPath(filePath), contentWidth))
+			lines = append(lines, p.renderKeyValue("File", fsext.PrettyPathIn(filePath, p.workingDir()), contentWidth))
 		}
 	case tools.LSToolName:
 		if params, ok := p.permission.Params.(tools.LSPermissionsParams); ok {
-			lines = append(lines, p.renderKeyValue("Directory", fsext.PrettyPath(params.Path), contentWidth))
+			lines = append(lines, p.renderKeyValue("Directory", fsext.PrettyPathIn(params.Path, p.workingDir()), contentWidth))
 		}
 	}
 
@@ -318,16 +316,29 @@ func (p *Permissions) renderButtonGroup(spacing string, padding int) string {
 }
 
 // sessionButtonLabel returns the "allow for session" button's text and
-// underline position. When the session grant for a shell command covers
-// every call of its program, the button names the program so the user can
-// see how far the approval reaches.
+// underline position. It names what the grant covers beyond this one call, a
+// shell command's program or a site, so the user can see how far it reaches.
 func (p *Permissions) sessionButtonLabel(o permissionOption) (string, int) {
-	params, ok := p.permission.Params.(tools.BashPermissionsParams)
-	if !ok || params.SessionProgram == "" {
+	var covers string
+	switch params := p.permission.Params.(type) {
+	case tools.BashPermissionsParams:
+		covers = params.SessionProgram
+	case tools.FetchPermissionsParams:
+		covers = siteOf(params.URL)
+	case tools.AgenticFetchPermissionsParams:
+		covers = siteOf(params.URL)
+	}
+	if covers == "" {
 		return o.text, o.underlineIndex
 	}
-	prefix := "Allow " + params.SessionProgram + " for "
+	prefix := "Allow " + covers + " for "
 	return prefix + "Session", ansi.StringWidth(prefix)
+}
+
+// siteOf returns the host of a URL, cut short enough for a button.
+func siteOf(rawURL string) string {
+	_, host, _ := strings.Cut(tools.URLOrigin(rawURL), "://")
+	return ansi.Truncate(stringext.Printable(host), 30, "…")
 }
 
 func (p *Permissions) renderButtons(contentWidth int, fullscreen bool) string {

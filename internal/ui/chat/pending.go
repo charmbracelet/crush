@@ -48,11 +48,16 @@ func newTurnAnim(sty *styles.Styles, id string, suffix func() string) *anim.Anim
 		Size:        15,
 		GradColorA:  sty.WorkingGradFromColor,
 		GradColorB:  sty.WorkingGradToColor,
-		LabelColor:  sty.ThinkingLabelColor,
+		LabelColor:  sty.WorkingLabelColor,
 		CycleColors: true,
 		Suffix:      suffix,
 		SuffixColor: sty.WorkingTimerColor,
 	})
+}
+
+// restyleWorkingAnim gives a working spinner the theme's current colors.
+func restyleWorkingAnim(a *anim.Anim, sty *styles.Styles) {
+	a.SetColors(sty.WorkingLabelColor, sty.WorkingGradFromColor, sty.WorkingGradToColor, sty.WorkingTimerColor)
 }
 
 // turnTimerSlot lets an item's spinner show a session's turn time while the
@@ -127,16 +132,8 @@ func (p *PendingAssistantItem) FilterValue() string { return "" }
 // Spinning implements [Animatable].
 func (p *PendingAssistantItem) Spinning() bool { return true }
 
-// restyleAnim implements [animRestyler]. It mirrors
-// [AssistantMessageItem.restyleAnim], which takes the spinner over.
-func (p *PendingAssistantItem) restyleAnim() {
-	p.anim.SetColors(
-		p.sty.ThinkingLabelColor,
-		p.sty.WorkingGradFromColor,
-		p.sty.WorkingGradToColor,
-		p.sty.WorkingTimerColor,
-	)
-}
+// restyleAnim implements [animRestyler].
+func (p *PendingAssistantItem) restyleAnim() { restyleWorkingAnim(p.anim, p.sty) }
 
 // Advance implements [Animatable]. While not live it only changes when its
 // timer text does.

@@ -105,10 +105,7 @@ func (b *BashToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *
 		return header
 	}
 
-	output := meta.Output
-	if output == "" && opts.Result.Content != tools.BashNoOutput {
-		output = opts.Result.Content
-	}
+	output := tools.BashDisplayOutput(opts.Result.Content, meta)
 	if output == "" {
 		return header
 	}

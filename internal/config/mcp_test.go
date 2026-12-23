@@ -38,10 +38,10 @@ func TestRemoveRejectedMCPToken(t *testing.T) {
 		disk, want string
 		newer      string
 	}{
-		"still rejected":       {`{"mcp":{"my.server":{"type":"http","oauth_token":{"access_token":"old","refresh_token":"r1"}}}}`, `{"mcp":{"my.server":{"type":"http"}}}`, ""},
-		"replaced by a peer":   {`{"mcp":{"my.server":{"oauth_token":{"access_token":"new","refresh_token":"r2"}}}}`, `{"mcp":{"my.server":{"oauth_token":{"access_token":"new","refresh_token":"r2"}}}}`, "new"},
+		"still rejected":       {`{"mcp":{"my.server":{"type":"http","oauth_token":{"access_token":"old","refresh_token":"r1","server_url":"https://mcp.example.com"}}}}`, `{"mcp":{"my.server":{"type":"http"}}}`, ""},
+		"replaced by a peer":   {`{"mcp":{"my.server":{"oauth_token":{"access_token":"new","refresh_token":"r2","server_url":"https://mcp.example.com"}}}}`, `{"mcp":{"my.server":{"oauth_token":{"access_token":"new","refresh_token":"r2","server_url":"https://mcp.example.com"}}}}`, "new"},
 		"already removed":      {`{"mcp":{"my.server":{}}}`, `{"mcp":{"my.server":{}}}`, ""},
-		"only access replaced": {`{"mcp":{"my.server":{"oauth_token":{"access_token":"new","refresh_token":"r1"}}}}`, `{"mcp":{"my.server":{"oauth_token":{"access_token":"new","refresh_token":"r1"}}}}`, "new"},
+		"only access replaced": {`{"mcp":{"my.server":{"oauth_token":{"access_token":"new","refresh_token":"r1","server_url":"https://mcp.example.com"}}}}`, `{"mcp":{"my.server":{"oauth_token":{"access_token":"new","refresh_token":"r1","server_url":"https://mcp.example.com"}}}}`, "new"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -107,11 +107,15 @@ func TestMCPTokensOfTheSameName(t *testing.T) {
 	save("a3", a)
 	requireTokens("a3", "b3", "")
 
-	// An older version of Crush renews the token it finds without an address.
-	require.NoError(t, store.SetConfigField(ScopeGlobal, MCPPath(name, "oauth_token"), oauth.Token{AccessToken: "a4"}))
-	requireTokens("a4", "b3", "a4")
-	require.NoError(t, store.SetMCPTokenAddress(name, a))
+	// One that an older version of Crush saved could be for any address: it is
+	// not used, and stays there for that version.
+	old := oauth.Token{AccessToken: "old"}
+	require.NoError(t, store.SetConfigField(ScopeGlobal, MCPPath(name, "oauth_token"), old))
+	requireTokens("", "b3", "")
+	save("a4", a)
 	requireTokens("a4", "b3", "")
-	require.NoError(t, store.SetMCPTokenAddress(name, c))
-	requireTokens("a4", "b3", "")
+	require.Equal(t, old, *store.Config().MCP[name].OAuthToken)
+	_, err = store.RemoveRejectedMCPToken(name, c, &old)
+	require.NoError(t, err)
+	require.Equal(t, old, *store.Config().MCP[name].OAuthToken)
 }

@@ -81,7 +81,7 @@ type Token struct {
 	NoExpiry  bool         `json:"no_expiry,omitempty"`
 	Client    *OAuthClient `json:"client,omitempty"`
 	// ServerURL is the address of the MCP server the token is for. It is
-	// empty for a token saved before Crush kept it.
+	// empty for a token saved before Crush kept it, which is not used.
 	ServerURL string `json:"server_url,omitempty"`
 }
 

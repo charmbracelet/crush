@@ -25,7 +25,7 @@ import (
 func TestInitClient_RejectedToken(t *testing.T) {
 	const name = "my.server"
 	savedConfig := func(token string) []byte {
-		return fmt.Appendf(nil, `{"mcp":{%q:{"type":"http","url":"https://mcp.example","oauth":true,"oauth_token":{"access_token":%q,"refresh_token":"r"}}}}`, name, token)
+		return fmt.Appendf(nil, `{"mcp":{%q:{"type":"http","url":"https://mcp.example","oauth":true,"oauth_token":{"access_token":%q,"refresh_token":"r","server_url":"https://mcp.example"}}}}`, name, token)
 	}
 
 	for _, tt := range []struct {
@@ -211,13 +211,16 @@ func TestOAuthTokenGoesOnlyToItsServer(t *testing.T) {
 		require.Equal(t, "mine", mgr.cfg.MCPToken(name, mine.URL).AccessToken)
 	})
 
-	t.Run("one without an address gets that of the server that takes it", func(t *testing.T) {
+	t.Run("one without an address goes to no server", func(t *testing.T) {
 		mine, other := newLoginServer(t, "mine"), newLoginServer(t, "other")
 		open := setup(t, mine, mine.login("mine", ""))
-		open("", StateConnected)
-		open(other.URL, StateNeedsAuth)
-		open("", StateConnected)
+		signIn(open(other.URL, StateNeedsAuth), other.login("other", ""))
+		open(other.URL, StateConnected)
+		mgr := open("", StateNeedsAuth)
 		require.False(t, other.received("mine"))
+		require.Equal(t, "mine", mgr.cfg.Config().MCP[name].OAuthToken.AccessToken, "the old login was overwritten")
+		signIn(mgr, mine.login("mine", ""))
+		open("", StateConnected)
 	})
 }
 

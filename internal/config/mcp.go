@@ -37,17 +37,14 @@ func otherMCPTokenPath(name, address string) string {
 }
 
 // mcpTokenPath returns the config path where data has the OAuth token of an MCP
-// server at address, or where it is to be saved. A token without an address
-// counts for every address that has none of its own.
+// server at address, or where it is to be saved. A token without an address,
+// saved before Crush kept it, can be for any server of the name, so it is
+// neither used nor overwritten.
 func mcpTokenPath(data []byte, name, address string) string {
 	entry, other := MCPPath(name, "oauth_token"), otherMCPTokenPath(name, address)
-	switch gjson.GetBytes(data, entry+".server_url").String() {
-	case address:
+	saved := gjson.GetBytes(data, entry)
+	if saved.Get("server_url").String() == address || !saved.Exists() && !gjson.GetBytes(data, other).Exists() {
 		return entry
-	case "":
-		if !gjson.GetBytes(data, other).Exists() {
-			return entry
-		}
 	}
 	return other
 }
@@ -59,15 +56,13 @@ func (s *ConfigStore) MCPToken(name, address string) *oauth.Token {
 		return tok
 	}
 	data, _ := fsext.ReadFile(s.globalDataPath)
-	if other := gjson.GetBytes(data, otherMCPTokenPath(name, address)); other.Exists() {
-		tok = new(oauth.Token)
-		if err := json.Unmarshal([]byte(other.Raw), tok); err != nil {
-			slog.Warn("Failed to read saved MCP OAuth token", "name", name, "error", err)
-			return nil
-		}
-		return tok
+	other := gjson.GetBytes(data, otherMCPTokenPath(name, address))
+	if !other.Exists() {
+		return nil
 	}
-	if tok != nil && tok.ServerURL != "" {
+	tok = new(oauth.Token)
+	if err := json.Unmarshal([]byte(other.Raw), tok); err != nil {
+		slog.Warn("Failed to read saved MCP OAuth token", "name", name, "error", err)
 		return nil
 	}
 	return tok
@@ -77,18 +72,6 @@ func (s *ConfigStore) MCPToken(name, address string) *oauth.Token {
 func (s *ConfigStore) SaveMCPToken(name string, tok *oauth.Token) error {
 	return s.editMCPTokens(func(data []byte) ([]byte, error) {
 		return sjson.SetBytes(data, mcpTokenPath(data, name, tok.ServerURL), tok)
-	})
-}
-
-// SetMCPTokenAddress adds address to a server's saved OAuth token if it has
-// none yet.
-func (s *ConfigStore) SetMCPTokenAddress(name, address string) error {
-	return s.editMCPTokens(func(data []byte) ([]byte, error) {
-		key := MCPPath(name, "oauth_token")
-		if tok := gjson.GetBytes(data, key); !tok.Exists() || tok.Get("server_url").Exists() {
-			return data, nil
-		}
-		return sjson.SetBytes(data, key+".server_url", address)
 	})
 }
 

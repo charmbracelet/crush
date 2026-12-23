@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"slices"
 	"strings"
 
@@ -187,12 +186,6 @@ func (mgr *Manager) openSession(ctx context.Context, name string, m config.MCPCo
 	for range 2 {
 		var session *ClientSession
 		session, err = mgr.newSession(ctx, name, m, mgr.cfg.Resolver(), mgr.channelOptIn(name, m))
-		if err == nil && m.OAuthToken != nil && m.OAuthToken.ServerURL == "" {
-			// The server took a token saved before Crush kept addresses.
-			if err := mgr.cfg.SetMCPTokenAddress(name, store.address); err != nil {
-				slog.Warn("Failed to save the address of an MCP OAuth token", "name", name, "error", err)
-			}
-		}
 		if err == nil || !m.OAuth || m.OAuthToken == nil || !isOAuthInitErr(err) {
 			return session, err
 		}

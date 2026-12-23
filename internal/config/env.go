@@ -121,24 +121,31 @@ func (s *ConfigStore) Env() []string {
 	return s.EnvOn(baseEnviron(s.environ))
 }
 
-// SessionEnv is [ConfigStore.Env] for the commands of one session, which
-// start from the environment [ConfigStore.SetSessionEnviron] gave it.
-func (s *ConfigStore) SessionEnv(sessionID string) []string {
+// SessionEnv returns [ConfigStore.Env] for the commands of one session, which
+// start from the environment [ConfigStore.SetSessionEnviron] gave it. What it
+// returns keeps to the one the session has now.
+func (s *ConfigStore) SessionEnv(sessionID string) func() []string {
 	if s == nil {
-		return os.Environ()
+		return os.Environ
 	}
-	s.configMu.RLock()
-	environ := s.sessionEnviron[sessionID]
-	s.configMu.RUnlock()
+	environ := s.SessionEnviron(sessionID)
 	if len(environ) == 0 {
-		return s.Env()
+		return s.Env
 	}
-	return s.EnvOn(environ)
+	return func() []string { return s.EnvOn(environ) }
+}
+
+// SessionEnviron returns what [ConfigStore.SetSessionEnviron] last set for a
+// session, if anything.
+func (s *ConfigStore) SessionEnviron(sessionID string) []string {
+	s.configMu.RLock()
+	defer s.configMu.RUnlock()
+	return s.sessionEnviron[sessionID]
 }
 
 // SetSessionEnviron makes the commands of a session start from environ, the
-// environment of the client that last prompted it. Without one they start
-// from the workspace's.
+// environment of the client whose prompt it is working on. Without one they
+// start from the workspace's.
 func (s *ConfigStore) SetSessionEnviron(sessionID string, environ []string) {
 	if s == nil {
 		return

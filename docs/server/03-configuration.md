@@ -13,6 +13,7 @@ server keeps them apart:
 - The commands and hooks the agent runs for a prompt get the environment of the
   window you sent it from. So do the commands you run with `!`. When you carry
   on with a session in another window, it switches to that window's environment.
+  If the agent is still busy with another window's prompt, yours waits its turn.
 - Your config (including any `$VARIABLES` in your [`crushrc`](/configuration)),
   LSPs, and MCP servers get the environment of the window that opened the
   project, because all of its windows share them.

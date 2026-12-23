@@ -652,7 +652,7 @@ func (h terminalHost) start(ctx context.Context, params TerminalParams) (termina
 
 	var env []string
 	if h.env != nil {
-		env = h.env()
+		env = shell.BaseEnv(ctx, h.env)
 	}
 
 	manager := shell.GetInteractiveSessionManager()

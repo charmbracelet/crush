@@ -141,7 +141,7 @@ func TestConfigStore_EnvNilStore(t *testing.T) {
 
 	var store *ConfigStore
 	require.Equal(t, os.Environ(), store.Env())
-	require.Equal(t, os.Environ(), store.SessionEnv("s"))
+	require.Equal(t, os.Environ(), store.SessionEnv("s")())
 	require.Equal(t, []string{"A=1"}, store.EnvOn([]string{"A=1"}))
 }
 
@@ -196,14 +196,16 @@ func TestConfigStore_SessionEnv(t *testing.T) {
 	store := NewTestStore(&Config{})
 	store.environ = []string{"WHERE=opener"}
 	store.envVars = map[string]string{"A": "config"}
-	require.Equal(t, []string{"WHERE=opener", "A=config"}, store.SessionEnv("s"))
+	require.Equal(t, []string{"WHERE=opener", "A=config"}, store.SessionEnv("s")())
 
+	before := store.SessionEnv("s")
 	store.SetSessionEnviron("s", []string{"A=other", "WHERE=other"})
-	require.Equal(t, []string{"WHERE=other", "A=config"}, store.SessionEnv("s"))
-	require.Equal(t, []string{"WHERE=opener", "A=config"}, store.SessionEnv("another"))
+	require.Equal(t, []string{"WHERE=opener", "A=config"}, before(), "a running turn keeps its environment")
+	require.Equal(t, []string{"WHERE=other", "A=config"}, store.SessionEnv("s")())
+	require.Equal(t, []string{"WHERE=opener", "A=config"}, store.SessionEnv("another")())
 
 	store.SetSessionEnviron("s", nil)
-	require.Equal(t, []string{"WHERE=opener", "A=config"}, store.SessionEnv("s"))
+	require.Equal(t, []string{"WHERE=opener", "A=config"}, store.SessionEnv("s")())
 }
 
 func TestResolveEnv_SeesEarlierKeys(t *testing.T) {

@@ -121,6 +121,9 @@ type Service interface {
 	// DropClient fails the calls waiting on a client that went away.
 	DropClient(clientID string)
 
+	// Pending reports whether a call still waits for its result.
+	Pending(callID string) bool
+
 	// KillShown ends the sessions [Service.Show] published, for an app
 	// that shares its process with others that keep theirs running.
 	KillShown()
@@ -282,6 +285,14 @@ func (s *terminalService) Respond(callID, clientID string, result Result) bool {
 	delete(s.pending, callID)
 	pending.done <- result
 	return true
+}
+
+// Pending implements [Service].
+func (s *terminalService) Pending(callID string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, ok := s.pending[callID]
+	return ok
 }
 
 // DropClient implements [Service].

@@ -27,10 +27,36 @@ var ErrPathChanged = errors.New("path changed since it was approved")
 // directory it can open, and checks by path that the way there has no links.
 // Past two or more consecutive such directories that check is not pinned to
 // a handle, so a writer inside them who swaps a component with precise
-// timing could still redirect the walk. The directory the file, or a missing
-// parent, is created in must be readable: one that is only writable and
-// searchable (0o311) fails closed, where [os.Create] would succeed.
+// timing could still redirect the walk. When the file's own directory, or the
+// root as on Android, cannot be opened, the file is opened by path after the
+// same check.
 func CreateNoFollow(physical string, perm os.FileMode) (*os.File, error) {
+	f, err := createNoFollow(physical, perm)
+	if !errors.Is(err, os.ErrPermission) {
+		return f, err
+	}
+	if resolved, resolveErr := ResolvePath(physical); resolveErr != nil || resolved != filepath.Clean(physical) {
+		return nil, err
+	}
+	return openChildFile(byPath{}, physical, perm)
+}
+
+// fileOpener is what openChildFile needs of a directory.
+type fileOpener interface {
+	OpenFile(name string, flag int, perm os.FileMode) (*os.File, error)
+	Lstat(name string) (os.FileInfo, error)
+}
+
+// byPath opens files by their whole path rather than in a held directory.
+type byPath struct{}
+
+func (byPath) OpenFile(name string, flag int, perm os.FileMode) (*os.File, error) {
+	return os.OpenFile(name, flag, perm)
+}
+
+func (byPath) Lstat(name string) (os.FileInfo, error) { return os.Lstat(name) }
+
+func createNoFollow(physical string, perm os.FileMode) (*os.File, error) {
 	physical = filepath.Clean(physical)
 	if !filepath.IsAbs(physical) {
 		return nil, fmt.Errorf("%s: path is not absolute", physical)
@@ -161,7 +187,7 @@ func sameDir(dir *os.Root, entry os.FileInfo, name string) error {
 
 // openChildFile creates or truncates the file name inside dir, refusing a
 // symlink in its place.
-func openChildFile(dir *os.Root, name string, perm os.FileMode) (*os.File, error) {
+func openChildFile(dir fileOpener, name string, perm os.FileMode) (*os.File, error) {
 	// O_EXCL never follows a link, so a new file is created only where asked.
 	f, err := dir.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
 	if err == nil || !errors.Is(err, os.ErrExist) {

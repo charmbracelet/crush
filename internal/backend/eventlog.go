@@ -52,6 +52,8 @@ type EncodedEvent struct {
 	// ClientID is the only client the event goes to, such as the client
 	// named to run a terminal call, or empty for events any client may get.
 	ClientID string
+	// CallID is the call to that client the event carries, if it does.
+	CallID string
 }
 
 // EventEncoder encodes a workspace event for client event streams. It

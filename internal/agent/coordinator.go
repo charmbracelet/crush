@@ -169,6 +169,9 @@ type Coordinator interface {
 	UpdateModels(ctx context.Context) error
 	// SetSessionModel pins a session's model from its next turn on.
 	SetSessionModel(ctx context.Context, sessionID string, model config.SelectedModel) error
+	// SetSessionSmallModel pins the model a session uses for titles and web
+	// pages, which otherwise is the default small model.
+	SetSessionSmallModel(ctx context.Context, sessionID string, model config.SelectedModel) error
 	// SessionModel reports the model a session runs on.
 	SessionModel(ctx context.Context, sessionID string) (Model, error)
 	GenerateTitle(ctx context.Context, sessionID, prompt string)
@@ -226,6 +229,9 @@ type coordinator struct {
 	// sessionModels is the selection each session is pinned to.
 	sessionModelsMu sync.Mutex
 	sessionModels   map[string]config.SelectedModel
+	// sessionSmallModels is the same for the small model, for sessions that
+	// do not use the default. Guarded by sessionModelsMu.
+	sessionSmallModels map[string]config.SelectedModel
 
 	// dispatched tracks detached subagents by parent session and label.
 	dispatched *csync.Map[string, *dispatchedAgent]
@@ -582,22 +588,15 @@ func (c *coordinator) run(ctx context.Context, accept *AcceptedRun, report *mess
 		slog.Error("Failed to refresh OAuth2 token. Proceeding with existing token.", "error", err)
 	}
 
-	// Coalesce per-attempt RunComplete payloads so only the final
-	// outcome reaches subscribers. Without this, the first attempt's
-	// failed RunComplete (unauthorized) would race ahead of the
-	// retry's success, and `crush run` would exit on the stale error
-	// before ever seeing the retry result. Each attempt's
-	// SessionAgentCall.OnComplete hook overwrites latest; we publish
-	// exactly once after retries resolve, via PublishMustDeliver, so
-	// a momentarily-full subscriber buffer can't silently drop the
-	// terminal event.
-	var (
-		latest    notify.RunComplete
-		hasLatest bool
-	)
+	// Report the end of this turn when it ends: agent.Run returns only after
+	// the turns queued behind it too. The mark keeps the dispatcher
+	// (backend.runAgent) from publishing a duplicate for the error it gets.
+	completions := c.completionPublisher(agentName)
 	onComplete := func(rc notify.RunComplete) {
-		latest = rc
-		hasLatest = true
+		if completions != nil {
+			completions.PublishMustDeliver(ctx, pubsub.UpdatedEvent, rc)
+			MarkRunCompletePublished(ctx)
+		}
 	}
 	// Before the first turn on a session, tell it about any subagent a
 	// previous process left without a report.
@@ -606,9 +605,7 @@ func (c *coordinator) run(ctx context.Context, accept *AcceptedRun, report *mess
 	// Propagate the caller-supplied RunID (set via agent.WithRunID
 	// at the HTTP boundary in backend.SendMessage) onto the
 	// SessionAgentCall so the terminal RunComplete event echoes it
-	// back. Both attempts in the retry chain reuse the same RunID;
-	// the coalesce closure publishes the final outcome under that
-	// same correlator.
+	// back.
 	runID := RunIDFromContext(ctx)
 	channel := ChannelFromContext(ctx)
 	c.syncSessionChannel(ctx, sessionID, channel)
@@ -642,16 +639,6 @@ func (c *coordinator) run(ctx context.Context, accept *AcceptedRun, report *mess
 	logTurnSkillUsage(sessionID, prompt, c.skillsMgr.ActiveSkills(), c.skillTracker, beforeLoaded)
 
 	c.askToSignInAgain(originalErr, model)
-
-	completionPublisher := c.completionPublisher(agentName)
-	if hasLatest && completionPublisher != nil {
-		completionPublisher.PublishMustDeliver(ctx, pubsub.UpdatedEvent, latest)
-		// Signal to the dispatcher (backend.runAgent) that the
-		// authoritative terminal RunComplete for this run was already
-		// emitted, so it does not publish a duplicate fallback for the
-		// error it is about to receive.
-		MarkRunCompletePublished(ctx)
-	}
 	return result, originalErr
 }
 
@@ -1177,8 +1164,14 @@ func (c *coordinator) buildAgentWithModels(ctx context.Context, ready *errgroup.
 		queueChanged = nil
 	}
 
+	sessionModels := func(sessionID string) ModelSet { return c.pinnedModels(sessionID, isSubAgent) }
+	if modelsFn != nil {
+		sessionModels = nil
+	}
+
 	result := NewSessionAgent(SessionAgentOptions{
 		Models:                 models,
+		SessionModels:          sessionModels,
 		SystemPrompt:           "",
 		IsSubAgent:             isSubAgent,
 		DisableAutoSummarize:   c.cfg.Config().Options.DisableAutoSummarize,
@@ -2469,186 +2462,6 @@ func (c *coordinator) askToSignInAgain(err error, model Model) {
 		Type:       notify.TypeReAuthenticate,
 		ProviderID: model.ModelCfg.Provider,
 	})
-}
-
-// subAgentParams holds the parameters for running a subagent.
-type subAgentParams struct {
-	Agent          SessionAgent
-	SessionID      string
-	AgentMessageID string
-	ToolCallID     string
-	Prompt         string
-	SessionTitle   string
-	// SkipCostRollup leaves billing the parent to the caller. Detached
-	// subagents roll their cost up themselves after every run, including
-	// runs that fail or are stopped part-way.
-	SkipCostRollup bool
-}
-
-// callTopK returns topK for use on fantasy.Call.TopK, suppressing it for
-// known custom providers: getProviderOptions already carries top_k for
-// them via extra_body, and passing it here too makes Fantasy emit a
-// spurious "top_k unsupported" warning for every turn.
-func callTopK(providerCfg config.ProviderConfig, topK *int64) *int64 {
-	if discover.IsKnownCustomProvider(string(providerCfg.Type)) {
-		return nil
-	}
-	return topK
-}
-
-// subAgentCall assembles the call a subagent turn runs under: the model
-// settings for the subagent's own model, not the parent's. Both the initial
-// task and any message sent to a running subagent go through it, so a
-// mid-flight message cannot start a turn with an unconfigured model.
-func (c *coordinator) subAgentCall(agent SessionAgent, sessionID, prompt string) (SessionAgentCall, error) {
-	model := agent.Model()
-	maxTokens := model.CatwalkCfg.DefaultMaxTokens
-	if model.ModelCfg.MaxTokens != 0 {
-		maxTokens = model.ModelCfg.MaxTokens
-	}
-
-	providerCfg, ok := c.cfg.Config().Providers.Get(model.ModelCfg.Provider)
-	if !ok {
-		return SessionAgentCall{}, errModelProviderNotConfigured
-	}
-
-	opts := getProviderOptions(model, providerCfg)
-	injectOpenrouterSessionID(opts, sessionID)
-
-	return SessionAgentCall{
-		SessionID:        sessionID,
-		Prompt:           prompt,
-		Model:            model,
-		MaxOutputTokens:  maxTokens,
-		ProviderOptions:  opts,
-		Temperature:      model.ModelCfg.Temperature,
-		TopP:             model.ModelCfg.TopP,
-		TopK:             callTopK(providerCfg, model.ModelCfg.TopK),
-		FrequencyPenalty: model.ModelCfg.FrequencyPenalty,
-		PresencePenalty:  model.ModelCfg.PresencePenalty,
-		NonInteractive:   true,
-		MaxSteps:         subAgentMaxSteps,
-		OnAuthRefresh:    c.makeAuthRefreshCallback(providerCfg),
-	}, nil
-}
-
-// runSubAgent runs a subagent and handles session management and cost accumulation.
-// It creates a sub-session, runs the agent with the given prompt, and propagates
-// the cost to the parent session.
-func (c *coordinator) runSubAgent(ctx context.Context, params subAgentParams) (fantasy.ToolResponse, error) {
-	// Create sub-session
-	agentToolSessionID := c.sessions.CreateAgentToolSessionID(params.AgentMessageID, params.ToolCallID)
-	session, err := c.sessions.CreateTaskSession(ctx, agentToolSessionID, params.SessionID, params.SessionTitle)
-	if err != nil {
-		return fantasy.ToolResponse{}, fmt.Errorf("create session: %w", err)
-	}
-
-	// A subagent works on its parent's behalf, so it inherits the parent's
-	// automatic approval. crush run approves its own session that way, and
-	// nobody would be there to answer the subagent's prompts otherwise.
-	c.permissions.InheritAutoApproval(params.SessionID, session.ID)
-
-	call, err := c.subAgentCall(params.Agent, session.ID, params.Prompt)
-	if err != nil {
-		return fantasy.ToolResponse{}, err
-	}
-
-	done := c.trackSubSession(session.ID)
-	result, err := params.Agent.Run(ctx, call)
-	done()
-	c.askToSignInAgain(err, call.Model)
-	if err != nil {
-		return fantasy.NewTextErrorResponse(fmt.Sprintf("Failed to generate response: %s", err)), nil
-	}
-
-	// Update parent session cost on a best-effort basis. A failure here must
-	// not discard the subagent output that was already produced.
-	if !params.SkipCostRollup {
-		if err := c.updateParentSessionCost(ctx, session.ID, params.SessionID); err != nil {
-			slog.Warn(
-				"Failed to update parent session cost",
-				"child_session", session.ID,
-				"parent_session", params.SessionID,
-				"error", err,
-			)
-		}
-	}
-
-	return subAgentResponse(result), nil
-}
-
-// subAgentMaxSteps bounds how many model steps a subagent turn may take, so
-// a subagent that ignores its prompt and keeps calling tools still ends and
-// reports back.
-const subAgentMaxSteps = 100
-
-const (
-	subAgentNoOutput   = "Subagent completed but produced no text output."
-	subAgentUnfinished = "Subagent stopped early: it hit its step limit or kept repeating the same tool calls, so it never finished the task. It cannot be continued; dispatch a new subagent with a narrower task."
-	subAgentHalted     = "Subagent stopped early: a tool call was denied or a hook halted its turn, so it never finished the task. Do not retry the denied action without asking the user."
-	subAgentRefused    = "Subagent stopped early: the provider's safety classifier refused its response, so it never finished the task. The same task on the same model will likely be refused again; rephrase it or dispatch a new subagent on a different model."
-	subAgentTruncated  = "Subagent stopped early: it ran out of output tokens mid-response, so it never finished the task. Ask it to continue in smaller steps."
-)
-
-// subAgentResponse turns a finished subagent run into the parent's tool
-// result. The run's last step decides: fantasy falls back to an earlier
-// step's text when the last one has none, which after a cut-short step is
-// narration, not a report.
-func subAgentResponse(result *fantasy.AgentResult) fantasy.ToolResponse {
-	if result == nil {
-		return fantasy.NewTextErrorResponse(subAgentNoOutput)
-	}
-	var last fantasy.StepResult
-	if n := len(result.Steps); n > 0 {
-		last = result.Steps[n-1]
-	}
-	switch last.FinishReason {
-	case fantasy.FinishReasonContentFilter:
-		return fantasy.NewTextErrorResponse(withLastWords(subAgentRefused, last))
-	case fantasy.FinishReasonLength:
-		return fantasy.NewTextErrorResponse(withLastWords(subAgentTruncated, last))
-	case fantasy.FinishReasonToolCalls:
-		for _, tr := range last.Content.ToolResults() {
-			if tr.StopTurn {
-				return fantasy.NewTextErrorResponse(withLastWords(subAgentHalted, last))
-			}
-		}
-		return fantasy.NewTextErrorResponse(withLastWords(subAgentUnfinished, last))
-	}
-	if output := result.Response.Content.Text(); output != "" {
-		return fantasy.NewTextResponse(output)
-	}
-	return fantasy.NewTextErrorResponse(subAgentNoOutput)
-}
-
-// withLastWords appends whatever text the cut-short step did produce.
-func withLastWords(reason string, step fantasy.StepResult) string {
-	text := strings.TrimSpace(step.Content.Text())
-	if text == "" {
-		return reason
-	}
-	return reason + "\n\nIts last output before stopping:\n\n" + text
-}
-
-// updateParentSessionCost accumulates the cost from a child session to its parent session.
-func (c *coordinator) updateParentSessionCost(ctx context.Context, childSessionID, parentSessionID string) error {
-	childSession, err := c.sessions.Get(ctx, childSessionID)
-	if err != nil {
-		return fmt.Errorf("get child session: %w", err)
-	}
-
-	parentSession, err := c.sessions.Get(ctx, parentSessionID)
-	if err != nil {
-		return fmt.Errorf("get parent session: %w", err)
-	}
-
-	parentSession.Cost += childSession.Cost
-
-	if _, err := c.sessions.Save(ctx, parentSession); err != nil {
-		return fmt.Errorf("save parent session: %w", err)
-	}
-
-	return nil
 }
 
 // discoverSkills is a thin fallback wrapper used only when no

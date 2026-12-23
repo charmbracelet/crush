@@ -1,6 +1,9 @@
 package agent
 
-import "fmt"
+import (
+	"context"
+	"fmt"
+)
 
 // continuationKind says why Crush queued a call again on its own, rather
 // than the user sending it.
@@ -60,6 +63,14 @@ func (c SessionAgentCall) resumeAfterCompaction(firstStep bool) SessionAgentCall
 	return next
 }
 
+// retryAfterOverflow returns the call to queue after compacting a session
+// whose request the provider rejected as too large.
+func (c SessionAgentCall) retryAfterOverflow() SessionAgentCall {
+	next := c.continueAs(continuationResumed)
+	next.continuation.overflowRetried = true
+	return next
+}
+
 // contextTooSmall reports whether a resumed request that overflowed on its
 // first step should stop instead of compacting yet again.
 func (c SessionAgentCall) contextTooSmall(firstStep bool) bool {
@@ -88,8 +99,17 @@ func (c SessionAgentCall) continueAs(kind continuationKind) SessionAgentCall {
 	return c
 }
 
-// enqueue queues call after any prompts already waiting for its session.
-func (a *sessionAgent) enqueue(call SessionAgentCall) {
+// enqueue queues a continuation after any prompts already waiting, unless ctx,
+// the context of the turn it continues, was canceled. Cancel takes the same
+// lock, so it either stops the turn here or clears the continuation.
+func (a *sessionAgent) enqueue(ctx context.Context, call SessionAgentCall) error {
+	mu := a.sessionMu(call.SessionID)
+	mu.Lock()
+	defer mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	existing, _ := a.messageQueue.Get(call.SessionID)
 	a.messageQueue.Set(call.SessionID, append(existing, call))
+	return nil
 }

@@ -580,6 +580,16 @@ func (c *controllerV1) endpoints() []apigen.Endpoint {
 			Fails(400, 404, 500).
 			Handle(c.handlePostWorkspaceSessionModel),
 
+		apigen.Post("/v1/workspaces/{id}/agent/sessions/{sid}/small-model").
+			Summary("Set session small model").
+			Description("Pins the model a session uses for titles and web pages, without changing the default for other sessions.").
+			Tags("agent").
+			PathParam("id", "Workspace ID").
+			PathParam("sid", "Session ID").
+			Accepts(proto.AgentSetSessionModelRequest{}).
+			Fails(400, 404, 500).
+			Handle(c.handlePostWorkspaceSessionSmallModel),
+
 		apigen.Get("/v1/workspaces/{id}/agent/sessions/{sid}").
 			Summary("Get agent session").
 			Tags("agent").

@@ -214,6 +214,27 @@ func TestCheckBlocked(t *testing.T) {
 		}
 	})
 
+	t.Run("blocks names spelled with quotes, escapes or patterns", func(t *testing.T) {
+		t.Parallel()
+		for _, cmd := range []string{
+			`\curl x`,
+			`c\url x`,
+			`c"ur"l x`,
+			`$'\x63url' x`,
+			`{curl,x}`,
+			`/usr/bin/cur? x`,
+			`/usr/bin/[c]url x`,
+			`env c\url x`,
+			`s\h -c 'curl x'`,
+			`echo 'curl x' | s\h`,
+		} {
+			require.ErrorIs(t, CheckBlocked(cmd, blockFuncs), ErrCommandBlocked, cmd)
+		}
+		for _, cmd := range []string{`vim my\ file.txt`, `ls *.go`, `git log --format='%h {x}'`, `~/bin/tool x`, `echo {a,b}`} {
+			require.NoError(t, CheckBlocked(cmd, blockFuncs), cmd)
+		}
+	})
+
 	t.Run("allows dynamic arguments", func(t *testing.T) {
 		t.Parallel()
 		require.NoError(t, CheckBlocked(`vim "$HOME/notes.txt"`, blockFuncs))

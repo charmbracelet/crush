@@ -137,7 +137,7 @@ func (a *agent) handle(w *workspace, payload any) {
 		}
 	case pubsub.Event[proto.HostCall]:
 		call := e.Payload
-		if call.Op == "cancel" {
+		if call.Op == proto.HostCallCancel {
 			a.resolved(call.ID)
 			return
 		}
@@ -430,6 +430,10 @@ func (s *session) toolCallLocked(tc message.ToolCall, replay bool) {
 			u.ToolCall.RawInput = rawJSON(tc.Input)
 		}
 		s.sendLocked(u)
+		if terminal, ok := s.terminals[tc.ID]; ok {
+			delete(s.terminals, tc.ID)
+			s.showTerminalLocked(tc.ID, call, terminal)
+		}
 	} else if tc.Finished && (!call.finished || call.input != tc.Input) {
 		call.input, call.finished = tc.Input, true
 		kind, title, locations := toolInfo(s.w.p.Path(), tc.Name, tc.Input)

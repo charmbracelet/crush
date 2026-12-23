@@ -98,7 +98,7 @@ func TestClientWorkspace_ConfigChangedRefreshesSiblingCache(t *testing.T) {
 
 	// Both clients attach event streams. They run for the
 	// lifetime of the test; cancelling via context tears them
-	// down. consumeEvents is exercised by Subscribe in production;
+	// down. the event loop is exercised by Subscribe in production;
 	// here we run it inline so we don't need a real *tea.Program.
 	evcA, err := cA.SubscribeEvents(ctx, wsProto.ID)
 	require.NoError(t, err)

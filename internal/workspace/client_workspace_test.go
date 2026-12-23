@@ -3,6 +3,7 @@ package workspace
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -908,6 +909,8 @@ type recoveryServer struct {
 	config *config.Config
 	// permissionMode is the permission mode workspace reads report.
 	permissionMode proto.WorkspacePermissionMode
+	// refuseMode fails requests to set the permission mode.
+	refuseMode bool
 
 	creates      int
 	createReqs   []proto.Workspace
@@ -983,6 +986,14 @@ func (s *recoveryServer) handler(t *testing.T) http.Handler {
 			require.NoError(t, json.NewEncoder(w).Encode(proto.HostThemeState{
 				WorkspaceID: id, Theme: s.hostTheme,
 			}))
+		case strings.HasSuffix(r.URL.Path, "/permissions/mode"):
+			if s.refuseMode {
+				http.Error(w, "no", http.StatusInternalServerError)
+				return
+			}
+			var req proto.PermissionSetModeRequest
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+			s.permissionMode = req.Mode
 		case strings.Contains(r.URL.Path, "/agent/"):
 			id, call, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/v1/workspaces/"), "/")
 			if id != s.liveID {
@@ -1970,4 +1981,96 @@ func TestClientWorkspace_RenameSession(t *testing.T) {
 			require.Len(t, body, 1)
 		})
 	}
+}
+
+// A mode the server refused is not claimed, nor sent later, unless it is a
+// stricter one set while disconnected.
+func TestClientWorkspace_RefusedPermissionMode(t *testing.T) {
+	normal, yolo := proto.WorkspacePermissionModeNormal, proto.WorkspacePermissionModeYolo
+	for name, tt := range map[string]struct {
+		from         proto.WorkspacePermissionMode
+		to           permission.PermissionMode
+		connected    bool
+		want, unsent proto.WorkspacePermissionMode
+	}{
+		"looser while disconnected":   {normal, permission.PermissionModeYolo, false, normal, ""},
+		"stricter while connected":    {yolo, permission.PermissionModeNormal, true, yolo, ""},
+		"stricter while disconnected": {yolo, permission.PermissionModeNormal, false, normal, normal},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := &recoveryServer{liveID: "ws-1", permissionMode: tt.from, refuseMode: true}
+			ws := NewClientWorkspace(srv.start(t), proto.Workspace{ID: "ws-1", PermissionMode: tt.from})
+			ws.setConnected(tt.connected)
+			ws.PermissionSetMode(tt.to)
+			require.Equal(t, tt.want, ws.cached().PermissionMode)
+			require.Equal(t, tt.unsent, ws.unsentMode)
+		})
+	}
+}
+
+// Turning YOLO off while the server is unreachable must survive the
+// reconnect, both on the live workspace and on one recovery re-creates.
+func TestClientWorkspace_KeepsPermissionModeSetWhileDisconnected(t *testing.T) {
+	t.Cleanup(SetSSEBackoffForTest(time.Millisecond, 5*time.Millisecond))
+
+	srv := &recoveryServer{liveID: "ws-1", permissionMode: proto.WorkspacePermissionModeYolo, refuseMode: true}
+	ws := NewClientWorkspace(srv.start(t), proto.Workspace{
+		ID: "ws-1", Path: "/tmp/recover", PermissionMode: proto.WorkspacePermissionModeYolo,
+	})
+	ws.PermissionSetMode(permission.PermissionModeNormal)
+	require.Equal(t, proto.WorkspacePermissionModeNormal, ws.recreateArgs().PermissionMode)
+
+	srv.snapshot(func(s *recoveryServer) { s.refuseMode = false })
+	done := make(chan struct{})
+	go func() {
+		ws.runSubscription(func(tea.Msg) {})
+		close(done)
+	}()
+	require.Eventually(t, func() bool {
+		var mode proto.WorkspacePermissionMode
+		srv.snapshot(func(s *recoveryServer) { mode = s.permissionMode })
+		return mode == proto.WorkspacePermissionModeNormal
+	}, 3*time.Second, 5*time.Millisecond)
+	ws.Shutdown()
+	<-done
+	require.Equal(t, permission.PermissionModeNormal, ws.PermissionMode())
+}
+
+// A dropped stream resumes after the last event it delivered, so events that
+// cannot be read back, such as a request to run a terminal, are not lost.
+func TestClientWorkspace_ResumesADroppedStream(t *testing.T) {
+	t.Cleanup(SetSSEBackoffForTest(time.Millisecond, 5*time.Millisecond))
+
+	resumes := make(chan string, 8)
+	srv := clienttest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/events") {
+			http.NotFound(w, r)
+			return
+		}
+		resumes <- r.Header.Get("Last-Event-ID")
+		w.Header().Set("Content-Type", "text/event-stream")
+		if len(resumes) == 1 {
+			fmt.Fprint(w, "id: e-7\ndata: {\"type\":\"update_available\",\"payload\":{}}\n\n")
+			return
+		}
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}))
+	t.Cleanup(srv.Close)
+	u, err := url.Parse(srv.URL)
+	require.NoError(t, err)
+	c, err := client.NewClient(t.TempDir(), "tcp", u.Host)
+	require.NoError(t, err)
+
+	ws := NewClientWorkspace(c, proto.Workspace{ID: "ws-1"})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ws.runSubscription(func(tea.Msg) {})
+	}()
+	require.Eventually(t, func() bool { return len(resumes) == 2 }, 5*time.Second, 5*time.Millisecond)
+	require.Empty(t, <-resumes)
+	require.Equal(t, "e-7", <-resumes)
+	ws.Shutdown()
+	<-done
 }

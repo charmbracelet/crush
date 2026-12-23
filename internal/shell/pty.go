@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -20,6 +21,7 @@ import (
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/charmbracelet/x/xpty"
+	"mvdan.cc/sh/v3/expand"
 	"mvdan.cc/sh/v3/syntax"
 )
 
@@ -255,19 +257,20 @@ func checkScript(command string, blockFuncs []BlockFunc, depth int) error {
 	return blockErr
 }
 
-// checkCall checks one simple command. Its name must be literal; other
-// words that expand at runtime become [dynamicArg].
+// checkCall checks one simple command as the shell will run it, with quotes,
+// escapes and braces resolved. Its name must be literal; other words that
+// expand at runtime become [dynamicArg].
 func checkCall(call *syntax.CallExpr, blockFuncs []BlockFunc, depth int) error {
 	if len(call.Args) == 0 {
 		return nil
 	}
-	args := make([]string, len(call.Args))
+	var args []string
 	for i, word := range call.Args {
-		value, ok := wordValue(word)
-		if !ok {
-			value = dynamicArg
+		values, ok := wordValues(word)
+		if !ok || i == 0 && (len(values) == 0 || strings.ContainsAny(values[0], "*?[")) {
+			values = []string{dynamicArg}
 		}
-		args[i] = value
+		args = append(args, values...)
 	}
 	return checkArgs(args, blockFuncs, depth)
 }
@@ -373,17 +376,20 @@ func readsScriptFromStdin(stmt *syntax.Stmt) bool {
 	if !ok || len(call.Args) == 0 {
 		return false
 	}
-	name, ok := wordValue(call.Args[0])
-	if !ok || !shellNames[filepath.Base(name)] {
-		return false
-	}
-	for _, word := range call.Args[1:] {
-		arg, ok := wordValue(word)
-		if !ok || !strings.HasPrefix(arg, "-") || strings.Contains(strings.TrimPrefix(arg, "-"), "c") {
+	var args []string
+	for _, word := range call.Args {
+		values, ok := wordValues(word)
+		if !ok {
 			return false
 		}
+		args = append(args, values...)
 	}
-	return true
+	if len(args) == 0 || !shellNames[filepath.Base(args[0])] {
+		return false
+	}
+	return !slices.ContainsFunc(args[1:], func(arg string) bool {
+		return !strings.HasPrefix(arg, "-") || strings.Contains(arg, "c")
+	})
 }
 
 // hasInputRedirect reports whether stmt feeds its stdin from a file or a
@@ -398,36 +404,14 @@ func hasInputRedirect(stmt *syntax.Stmt) bool {
 	return false
 }
 
-// wordValue resolves a word to its literal value, or reports false when it
-// contains anything that expands at runtime.
-func wordValue(word *syntax.Word) (string, bool) {
-	if lit := word.Lit(); lit != "" {
-		return lit, true
+// wordValues returns the arguments a word becomes, or false when any of it is
+// only known at runtime. Glob patterns are left as written.
+func wordValues(word *syntax.Word) ([]string, bool) {
+	if isDynamicWord(word) {
+		return nil, false
 	}
-
-	var b strings.Builder
-	for _, part := range word.Parts {
-		switch p := part.(type) {
-		case *syntax.Lit:
-			b.WriteString(p.Value)
-		case *syntax.SglQuoted:
-			b.WriteString(p.Value)
-		case *syntax.DblQuoted:
-			if p.Dollar {
-				return "", false
-			}
-			for _, dp := range p.Parts {
-				lit, ok := dp.(*syntax.Lit)
-				if !ok {
-					return "", false
-				}
-				b.WriteString(lit.Value)
-			}
-		default:
-			return "", false
-		}
-	}
-	return b.String(), true
+	values, err := expand.Fields(&expand.Config{Env: expand.FuncEnviron(func(string) string { return "" })}, word)
+	return values, err == nil
 }
 
 // NewInteractiveSession spawns command on a new PTY with a terminal

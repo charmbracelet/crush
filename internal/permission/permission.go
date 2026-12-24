@@ -58,7 +58,8 @@ type PermissionMode int
 const (
 	// PermissionModeNormal prompts for all non-safe commands.
 	PermissionModeNormal PermissionMode = iota
-	// PermissionModeYolo never prompts and refuses dangerous commands.
+	// PermissionModeYolo runs everything but dangerous commands, which it
+	// refuses. It only asks about one that waited since before the switch.
 	PermissionModeYolo
 	// PermissionModeSysadmin never prompts and refuses nothing.
 	PermissionModeSysadmin
@@ -83,6 +84,8 @@ type CreatePermissionRequest struct {
 	Params      any    `json:"params"`
 	Path        string `json:"path"`
 	Danger      string `json:"danger,omitempty"`
+	// Blocked marks a dangerous command that yolo mode refuses to run.
+	Blocked bool `json:"blocked,omitempty"`
 	// GrantKey narrows what "allow for this session" covers. Leave it empty
 	// when Path already says what is being acted on; set it when it does
 	// not, as for a shell command, where Path is only the directory.
@@ -224,8 +227,7 @@ type permissionService struct {
 	// turns holds whose turn it is in each scope, and activeRequests the
 	// request each scope is showing, by ID.
 	scope          atomic.Pointer[SessionScope]
-	turns          map[string]*semaphore.Weighted
-	turnsMu        sync.Mutex
+	turns          *csync.Map[string, *semaphore.Weighted]
 	activeRequests *csync.Map[string, PermissionRequest]
 }
 
@@ -306,11 +308,7 @@ func (s *permissionService) Deny(permission PermissionRequest) bool {
 }
 
 func (s *permissionService) Request(ctx context.Context, opts CreatePermissionRequest) (bool, error) {
-	s.modeMu.RLock()
-	mode := s.mode
-	s.modeMu.RUnlock()
-
-	if mode.SkipsPrompts() {
+	if s.modeApproves(opts) {
 		return true, nil
 	}
 
@@ -325,11 +323,7 @@ func (s *permissionService) Request(ctx context.Context, opts CreatePermissionRe
 	// prompt entirely. We still publish a granted notification so the UI
 	// and audit subscribers see the outcome.
 	if hookApproved(ctx, opts.ToolCallID) {
-		s.notificationBroker.Publish(pubsub.CreatedEvent, PermissionNotification{
-			SessionID:  opts.SessionID,
-			ToolCallID: opts.ToolCallID,
-			Granted:    true,
-		})
+		s.notifyGranted(opts.SessionID, opts.ToolCallID)
 		return true, nil
 	}
 
@@ -355,7 +349,7 @@ func (s *permissionService) Request(ctx context.Context, opts CreatePermissionRe
 
 	// What is already approved does not wait behind another prompt.
 	if s.isApproved(permission) {
-		s.notifyGranted(permission)
+		s.notifyGranted(opts.SessionID, opts.ToolCallID)
 		return true, nil
 	}
 	endTurn, err := s.awaitTurn(ctx, opts.SessionID)
@@ -363,10 +357,11 @@ func (s *permissionService) Request(ctx context.Context, opts CreatePermissionRe
 		return false, err
 	}
 	defer endTurn()
-	// The prompt this waited for may have approved this one as well.
-	if s.isApproved(permission) {
+	// The prompt this waited for may have approved this one as well, and the
+	// mode may have changed.
+	if s.isApproved(permission) || s.modeApproves(opts) {
 		promptGranted(ctx)
-		s.notifyGranted(permission)
+		s.notifyGranted(opts.SessionID, opts.ToolCallID)
 		return true, nil
 	}
 
@@ -412,6 +407,14 @@ func (s *permissionService) Request(ctx context.Context, opts CreatePermissionRe
 	}
 }
 
+// modeApproves reports whether the mode alone lets a request through. Tools
+// refuse blocked commands themselves in yolo mode, so one only gets here when
+// the mode changed since, and must then be asked about.
+func (s *permissionService) modeApproves(opts CreatePermissionRequest) bool {
+	mode := s.PermissionMode()
+	return mode.SkipsPrompts() && (!opts.Blocked || !mode.RefusesDangerous())
+}
+
 // isApproved reports whether req needs no prompt, because its session is
 // approved automatically or already granted it.
 func (s *permissionService) isApproved(req PermissionRequest) bool {
@@ -424,10 +427,10 @@ func (s *permissionService) isApproved(req PermissionRequest) bool {
 	return granted
 }
 
-func (s *permissionService) notifyGranted(req PermissionRequest) {
+func (s *permissionService) notifyGranted(sessionID, toolCallID string) {
 	s.notificationBroker.Publish(pubsub.CreatedEvent, PermissionNotification{
-		SessionID:  req.SessionID,
-		ToolCallID: req.ToolCallID,
+		SessionID:  sessionID,
+		ToolCallID: toolCallID,
 		Granted:    true,
 	})
 }
@@ -440,14 +443,7 @@ func (s *permissionService) awaitTurn(ctx context.Context, sessionID string) (fu
 		key = (*scope)(ctx, sessionID)
 	}
 
-	s.turnsMu.Lock()
-	turn, ok := s.turns[key]
-	if !ok {
-		turn = semaphore.NewWeighted(1)
-		s.turns[key] = turn
-	}
-	s.turnsMu.Unlock()
-
+	turn, _ := s.turns.LoadOrStore(key, semaphore.NewWeighted(1))
 	if err := turn.Acquire(ctx, 1); err != nil {
 		return nil, err
 	}
@@ -548,7 +544,7 @@ func NewPermissionService(workingDir string, allowedTools []string, observer Pro
 		allowedTools:        allowedTools,
 		pendingRequests:     csync.NewMap[string, pendingRequest](),
 		observer:            observer,
-		turns:               make(map[string]*semaphore.Weighted),
+		turns:               csync.NewMap[string, *semaphore.Weighted](),
 		activeRequests:      csync.NewMap[string, PermissionRequest](),
 	}
 }

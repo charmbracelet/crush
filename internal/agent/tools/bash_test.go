@@ -655,6 +655,55 @@ func TestBashTool_YoloModeBlocksDangerousCommandsInShellScripts(t *testing.T) {
 	}
 }
 
+// A call that waited for its turn runs by the mode that let it through.
+func TestBashTool_QueuedCommandFollowsTheMode(t *testing.T) {
+	tool, perms, ctx, workingDir := newModeBashTool(t, permission.PermissionModeNormal)
+	require.NoError(t, os.WriteFile(filepath.Join(workingDir, "curl"), []byte("#!/bin/sh\necho ran\n"), 0o755))
+	prompts := perms.Subscribe(t.Context())
+	go func() {
+		_, _ = perms.Request(t.Context(), permission.CreatePermissionRequest{SessionID: "other", ToolCallID: "open"})
+	}()
+	open := (<-prompts).Payload
+
+	done := make(chan fantasy.ToolResponse, 1)
+	go func() {
+		done <- runBashTool(t, tool, ctx, BashParams{Description: "blocked at run time", Command: "X=./curl; $X"})
+	}()
+	time.Sleep(200 * time.Millisecond) // Let it wait in line.
+	perms.SetPermissionMode(permission.PermissionModeSysadmin)
+	perms.Deny(open)
+
+	resp := <-done
+	require.False(t, resp.IsError, resp.Content)
+	require.Contains(t, resp.Content, "ran")
+}
+
+func TestBashTool_QueuedDangerousCommandStillAsksInYoloMode(t *testing.T) {
+	tool, perms, ctx, _ := newModeBashTool(t, permission.PermissionModeNormal)
+	prompts := perms.Subscribe(t.Context())
+	go func() {
+		_, _ = perms.Request(t.Context(), permission.CreatePermissionRequest{SessionID: "other", ToolCallID: "open"})
+	}()
+	open := (<-prompts).Payload
+
+	done := make(chan fantasy.ToolResponse, 1)
+	go func() {
+		done <- runBashTool(t, tool, ctx, BashParams{Description: "dangerous", Command: "ifconfig --help"})
+	}()
+	time.Sleep(200 * time.Millisecond) // Let it wait in line.
+	perms.SetPermissionMode(permission.PermissionModeYolo)
+	perms.Deny(open)
+
+	select {
+	case prompt := <-prompts:
+		require.Equal(t, "ifconfig", prompt.Payload.Danger)
+		perms.Deny(prompt.Payload)
+	case resp := <-done:
+		require.Fail(t, "it ran without a prompt", resp.Content)
+	}
+	<-done
+}
+
 func TestBashTool_YoloModeRunsOrdinaryCommands(t *testing.T) {
 	tool, _, ctx, workingDir := newModeBashTool(t, permission.PermissionModeYolo)
 

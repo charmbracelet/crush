@@ -338,6 +338,7 @@ func NewBashTool(permissions permission.Service, workingDir, spillDir string, at
 						Description: description,
 						Params:      permParams,
 						Danger:      cmp.Or(check.Reason, gitReason),
+						Blocked:     check.Matched,
 						GrantKey:    grantKey,
 					},
 				)
@@ -347,10 +348,12 @@ func NewBashTool(permissions permission.Service, workingDir, spillDir string, at
 				if !p {
 					return NewPermissionDeniedResponse(), nil
 				}
+				// It may have changed while the call waited.
+				mode = permissions.PermissionMode()
 			}
 
-			// A match reaching here was approved at a prompt. Waive exactly
-			// what the prompt showed and keep the block list for
+			// A match reaching here was approved at a prompt, or sysadmin mode
+			// allows it. Waive exactly what was checked and keep the block list for
 			// everything else, so approving one command cannot carry
 			// another on the line past it.
 			var blocksToUse []shell.BlockFunc

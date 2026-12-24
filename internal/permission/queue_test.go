@@ -16,6 +16,7 @@ type queueTest struct {
 	Service
 	prompts []PermissionRequest
 	notes   []PermissionNotification
+	blocked bool // Of the next requests.
 }
 
 func testQueue(t *testing.T, test func(q *queueTest)) {
@@ -51,7 +52,7 @@ func (q *queueTest) ask(ctx context.Context, sessionID, command string) *answer 
 	go func() {
 		granted, err := q.Request(ctx, CreatePermissionRequest{
 			SessionID: sessionID, ToolCallID: sessionID + " " + command, ToolName: "bash",
-			Action: "execute", Path: "/tmp", GrantKey: command,
+			Action: "execute", Path: "/tmp", GrantKey: command, Blocked: q.blocked,
 		})
 		*got = answer{granted, err}
 	}()
@@ -121,5 +122,38 @@ func TestQueuedRequestTakesTheGrantItWaitedFor(t *testing.T) {
 		require.Equal(q, answer{granted: true}, *queued)
 		require.Len(q, q.prompts, 1)
 		require.True(q, restarted, "the wait does not count as running")
+		require.Equal(q, PermissionNotification{SessionID: "a", ToolCallID: "a git", Granted: true}, q.notes[len(q.notes)-1])
+	})
+}
+
+func TestQueuedRequestsFollowTheMode(t *testing.T) {
+	testQueue(t, func(q *queueTest) {
+		q.ask(q.Context(), "a", "git")
+		harmless := q.ask(q.Context(), "b", "ls")
+		q.blocked = true
+		blocked := q.ask(q.Context(), "c", "rm x")
+		everything := q.ask(q.Context(), "d", "rm y")
+
+		q.SetPermissionMode(PermissionModeYolo)
+		q.Deny(q.prompts[0])
+		synctest.Wait()
+		require.Equal(q, answer{granted: true}, *harmless)
+		require.ErrorIs(q, blocked.err, errWaiting, "yolo does not run blocked commands")
+		require.Len(q, q.prompts, 2)
+
+		q.SetPermissionMode(PermissionModeSysadmin)
+		q.Deny(q.prompts[1])
+		synctest.Wait()
+		require.Equal(q, answer{granted: true}, *everything, "sysadmin does")
+	})
+}
+
+func TestYoloAsksAboutABlockedCommand(t *testing.T) {
+	testQueue(t, func(q *queueTest) {
+		q.SetPermissionMode(PermissionModeYolo)
+		q.blocked = true
+		late := q.ask(q.Context(), "a", "rm x")
+		require.ErrorIs(q, late.err, errWaiting, "the tool saw another mode")
+		q.Deny(q.prompts[0])
 	})
 }

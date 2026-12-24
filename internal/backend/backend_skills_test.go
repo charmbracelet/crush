@@ -44,7 +44,7 @@ func TestBackend_WorkspaceSkillsIsolation(t *testing.T) {
 
 	srvCfg, err := config.Init(t.Context(), wdA, "", false)
 	require.NoError(t, err)
-	b := backend.New(t.Context(), srvCfg, nil)
+	b := backend.New(t.Context(), srvCfg, "", nil)
 
 	cidA := uuid.New().String()
 	cidB := uuid.New().String()

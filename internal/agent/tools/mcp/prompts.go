@@ -3,25 +3,20 @@ package mcp
 import (
 	"context"
 	"iter"
-	"log/slog"
 
-	"github.com/charmbracelet/crush/internal/config"
-	"github.com/charmbracelet/crush/internal/csync"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 type Prompt = mcp.Prompt
 
-var allPrompts = csync.NewMap[string, []*Prompt]()
-
 // Prompts returns all available MCP prompts.
-func Prompts() iter.Seq2[string, []*Prompt] {
-	return allPrompts.Seq2()
+func (mgr *Manager) Prompts() iter.Seq2[string, []*Prompt] {
+	return mgr.prompts.Seq2()
 }
 
 // GetPromptMessages retrieves the content of an MCP prompt with the given arguments.
-func GetPromptMessages(ctx context.Context, cfg *config.ConfigStore, clientName, promptName string, args map[string]string) ([]string, error) {
-	c, err := getOrRenewClient(ctx, cfg, clientName)
+func (mgr *Manager) GetPromptMessages(ctx context.Context, clientName, promptName string, args map[string]string) ([]string, error) {
+	c, err := mgr.getOrRenewClient(ctx, clientName)
 	if err != nil {
 		return nil, err
 	}
@@ -35,43 +30,23 @@ func GetPromptMessages(ctx context.Context, cfg *config.ConfigStore, clientName,
 
 	var messages []string
 	for _, msg := range result.Messages {
-		if msg.Role != "user" {
-			continue
-		}
-		if textContent, ok := msg.Content.(*mcp.TextContent); ok {
-			messages = append(messages, textContent.Text)
+		if msg.Role == "user" {
+			messages = append(messages, blockText(msg.Content))
 		}
 	}
 	return messages, nil
 }
 
 // RefreshPrompts gets the updated list of prompts from the MCP and updates the
-// global state.
-func RefreshPrompts(ctx context.Context, name string) {
-	// Serialize with session renewal so the registered session can't be
-	// swapped between the Get and the state update below — a stale error
-	// transition would otherwise tear down the healthy replacement.
-	mu := renewLock(name)
-	mu.Lock()
-	defer mu.Unlock()
-
-	session, ok := sessions.Get(name)
-	if !ok {
-		slog.Warn("Refresh prompts: no session", "name", name)
-		return
-	}
-
-	prompts, err := getPrompts(ctx, session)
-	if err != nil {
-		updateState(name, StateError, err, session, Counts{})
-		return
-	}
-
-	updatePrompts(name, prompts)
-
-	prev, _ := states.Get(name)
-	prev.Counts.Prompts = len(prompts)
-	updateState(name, StateConnected, nil, session, prev.Counts)
+// Manager's registry.
+func (mgr *Manager) RefreshPrompts(ctx context.Context, name string) error {
+	return mgr.refresh(name, "prompts", func(c *Counts) *int { return &c.Prompts }, func(session *ClientSession) (int, error) {
+		prompts, err := getPrompts(ctx, session)
+		if err != nil {
+			return 0, err
+		}
+		return mgr.updatePrompts(name, prompts), nil
+	})
 }
 
 func getPrompts(ctx context.Context, c *ClientSession) ([]*Prompt, error) {
@@ -85,11 +60,12 @@ func getPrompts(ctx context.Context, c *ClientSession) ([]*Prompt, error) {
 	return result.Prompts, nil
 }
 
-// updatePrompts updates the global mcpPrompts and mcpClient2Prompts maps
-func updatePrompts(mcpName string, prompts []*Prompt) {
+// updatePrompts records a server's prompts and returns how many there are.
+func (mgr *Manager) updatePrompts(mcpName string, prompts []*Prompt) int {
 	if len(prompts) == 0 {
-		allPrompts.Del(mcpName)
-		return
+		mgr.prompts.Del(mcpName)
+		return 0
 	}
-	allPrompts.Set(mcpName, prompts)
+	mgr.prompts.Set(mcpName, prompts)
+	return len(prompts)
 }

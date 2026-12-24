@@ -970,3 +970,50 @@ func TestPermissionService_InheritAutoApproval(t *testing.T) {
 		}
 	})
 }
+
+// A granted prompt tells the caller, so it can restart the call's clock once
+// the wait is over. Requests that never prompt, and denials, do not.
+func TestPermissionService_PromptGranted(t *testing.T) {
+	t.Parallel()
+
+	ask := func(t *testing.T, service Service, ctx context.Context) <-chan bool {
+		done := make(chan bool, 1)
+		go func() {
+			ok, _ := service.Request(ctx, CreatePermissionRequest{
+				SessionID: "s", ToolCallID: "c", ToolName: "bash", Action: "execute", Path: "/tmp",
+			})
+			done <- ok
+		}()
+		return done
+	}
+
+	t.Run("granted prompt calls back", func(t *testing.T) {
+		t.Parallel()
+		service := NewPermissionService("/tmp", nil, nil)
+		events := service.Subscribe(t.Context())
+		var called int
+		done := ask(t, service, WithPromptGranted(t.Context(), func() { called++ }))
+		service.Grant((<-events).Payload)
+		require.True(t, <-done)
+		require.Equal(t, 1, called)
+	})
+
+	t.Run("denied prompt does not", func(t *testing.T) {
+		t.Parallel()
+		service := NewPermissionService("/tmp", nil, nil)
+		events := service.Subscribe(t.Context())
+		var called int
+		done := ask(t, service, WithPromptGranted(t.Context(), func() { called++ }))
+		service.Deny((<-events).Payload)
+		require.False(t, <-done)
+		require.Zero(t, called)
+	})
+
+	t.Run("no prompt, no callback", func(t *testing.T) {
+		t.Parallel()
+		service := NewPermissionService("/tmp", []string{"bash"}, nil)
+		var called int
+		require.True(t, <-ask(t, service, WithPromptGranted(t.Context(), func() { called++ })))
+		require.Zero(t, called)
+	})
+}

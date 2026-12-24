@@ -1,6 +1,8 @@
 package backend
 
 import (
+	"context"
+
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/proto"
 )
@@ -39,12 +41,14 @@ func (b *Backend) GrantPermission(workspaceID string, req proto.PermissionGrant)
 	}
 }
 
-// AutoApproveSession grants every permission request the session raises
-// from now on without prompting, as a non-interactive run does for its own
-// session. Other sessions keep prompting.
-func (b *Backend) AutoApproveSession(workspaceID, sessionID string) error {
+// AutoApproveSession grants every future permission request of an existing session.
+func (b *Backend) AutoApproveSession(ctx context.Context, workspaceID, sessionID string) error {
 	ws, err := b.GetWorkspace(workspaceID)
 	if err != nil {
+		return err
+	}
+
+	if _, err := ws.Sessions.Get(ctx, sessionID); err != nil {
 		return err
 	}
 
@@ -56,11 +60,10 @@ func (b *Backend) AutoApproveSession(workspaceID, sessionID string) error {
 //
 // Only the permission service is updated; the config override is left
 // holding the startup flag on purpose. The override is a seed that
-// app.New reads once at construction, and config.Overrides() hands
-// back a bare pointer with no locking, so writing it here would race
-// the readers on the CreateWorkspace path for no benefit. Leaving the
-// service as the single writable source of truth is what keeps the
-// enforced mode and the mode reported to clients from drifting apart.
+// app.New reads once at construction, so writing it here would have no
+// effect. Leaving the service as the single writable source of truth is
+// what keeps the enforced mode and the mode reported to clients from
+// drifting apart.
 func (b *Backend) SetPermissionMode(workspaceID string, mode permission.PermissionMode) error {
 	ws, err := b.GetWorkspace(workspaceID)
 	if err != nil {
@@ -69,4 +72,26 @@ func (b *Backend) SetPermissionMode(workspaceID string, mode permission.Permissi
 
 	ws.Permissions.SetPermissionMode(mode)
 	return nil
+}
+
+// PendingPrompts names the permission requests and question batches of the
+// workspace still waiting for an answer, so a client that heard of one late
+// can tell whether it is still open.
+func (b *Backend) PendingPrompts(workspaceID string) (proto.PendingPrompts, error) {
+	ws, err := b.GetWorkspace(workspaceID)
+	if err != nil {
+		return proto.PendingPrompts{}, err
+	}
+	pending := proto.PendingPrompts{Permissions: []string{}, Questions: []string{}}
+	if ws.Permissions != nil {
+		for _, req := range ws.Permissions.ActiveRequests() {
+			pending.Permissions = append(pending.Permissions, req.ID)
+		}
+	}
+	if ws.Questions != nil {
+		for _, req := range ws.Questions.Pending() {
+			pending.Questions = append(pending.Questions, req.ID)
+		}
+	}
+	return pending, nil
 }

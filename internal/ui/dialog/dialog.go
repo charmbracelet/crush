@@ -1,6 +1,7 @@
 package dialog
 
 import (
+	"slices"
 	"time"
 
 	"charm.land/bubbles/v2/key"
@@ -18,18 +19,56 @@ const (
 	defaultDialogHeight = 20
 	// titleContentHeight is the height of the title content line.
 	titleContentHeight = 1
-	// inputContentHeight is the height of the input content line.
-	inputContentHeight = 1
 )
 
-// CloseKey is the default key binding to close dialogs.
-var CloseKey = key.NewBinding(
-	key.WithKeys("esc", "alt+esc"),
-	key.WithHelp("esc", "exit"),
+// dialogHelp orders short help as main action, esc, then the rest, so a narrow help line drops optional hints first.
+func dialogHelp(action, esc key.Binding, rest ...key.Binding) []key.Binding {
+	return append([]key.Binding{action, esc}, rest...)
+}
+
+// upDownKey is the help entry for moving through a list. Lists match
+// their own up and down keys; this only describes them, the same way in
+// every dialog.
+func upDownKey(label string) key.Binding {
+	return key.NewBinding(
+		key.WithKeys("up", "down"),
+		key.WithHelp("↑/↓", label),
+	)
+}
+
+// escKey binds esc, and alt+esc which some terminals send for it, with a
+// help label saying what esc does at that point. Every dialog builds its
+// esc binding here so the keys cannot drift apart between dialogs.
+func escKey(label string) key.Binding {
+	return key.NewBinding(
+		key.WithKeys("esc", "alt+esc"),
+		key.WithHelp("esc", label),
+	)
+}
+
+var (
+	// CloseKey closes a dialog when nothing is lost by leaving.
+	CloseKey = escKey("exit")
+	// cancelKey is esc where leaving abandons something in progress,
+	// such as a sign-in, a rename or unsaved edits.
+	cancelKey = escKey("cancel")
+	// backKey is esc where it returns to the previous step rather than
+	// leaving the dialog.
+	backKey = escKey("back")
 )
 
 // Action represents an action taken in a dialog after handling a message.
 type Action any
+
+// Activates reports whether a click that returned action acted on
+// something.
+func Activates(action Action) bool {
+	switch action.(type) {
+	case nil:
+		return false
+	}
+	return true
+}
 
 // Dialog is a component that can be displayed on top of the UI.
 type Dialog interface {
@@ -71,10 +110,8 @@ const (
 type Overlay struct {
 	dialogs []Dialog
 
-	// Grace period state for the front dialog. Only active when the
-	// dialog was opened via OpenDialogWithGrace.
-	graceOpenedAt    time.Time
-	graceLastInputAt time.Time
+	// grace guards the front dialog when it opened via OpenDialogWithGrace.
+	grace inputGrace
 
 	// Track recently closed dialog IDs so that reopening the same
 	// dialog type can skip the grace period. This prevents rapid
@@ -82,6 +119,9 @@ type Overlay struct {
 	// each eating a keystroke.
 	lastClosedID string
 	lastClosedAt time.Time
+
+	// now is the clock the grace period reads; nil means time.Now.
+	now func() time.Time
 }
 
 // NewOverlay creates a new [Overlay] instance.
@@ -89,6 +129,20 @@ func NewOverlay(dialogs ...Dialog) *Overlay {
 	return &Overlay{
 		dialogs: dialogs,
 	}
+}
+
+// SetClock replaces the clock the input grace period reads, so tests can
+// move past the grace period without sleeping through it.
+func (d *Overlay) SetClock(now func() time.Time) {
+	d.now = now
+}
+
+// clock returns the current time on the overlay's clock.
+func (d *Overlay) clock() time.Time {
+	if d.now != nil {
+		return d.now()
+	}
+	return time.Now()
 }
 
 // HasDialogs checks if there are any active dialogs.
@@ -120,8 +174,7 @@ func (d *Overlay) ContainsDialog(dialogID string) bool {
 // OpenDialog opens a new dialog to the stack.
 func (d *Overlay) OpenDialog(dialog Dialog) {
 	d.dialogs = append(d.dialogs, dialog)
-	d.graceOpenedAt = time.Time{}
-	d.graceLastInputAt = time.Time{}
+	d.grace.stop()
 }
 
 // OpenDialogWithGrace opens a dialog with an input grace period. All
@@ -135,33 +188,15 @@ func (d *Overlay) OpenDialog(dialog Dialog) {
 // the grace period is skipped — the user is already focused on this
 // dialog type and rapid successive prompts should not eat keystrokes.
 func (d *Overlay) OpenDialogWithGrace(dialog Dialog) {
-	now := time.Now()
+	now := d.clock()
 	d.dialogs = append(d.dialogs, dialog)
 
 	// Skip grace when reopening the same dialog type immediately.
 	if dialog.ID() == d.lastClosedID && now.Sub(d.lastClosedAt) < reopenGraceWindow {
-		d.graceOpenedAt = time.Time{}
-		d.graceLastInputAt = time.Time{}
+		d.grace.stop()
 		return
 	}
-
-	d.graceOpenedAt = now
-	d.graceLastInputAt = now
-}
-
-// inGracePeriod reports whether the front dialog is still within its
-// input grace period. Returns false if no grace period is active.
-func (d *Overlay) inGracePeriod() bool {
-	if d.graceOpenedAt.IsZero() {
-		return false
-	}
-	if time.Since(d.graceOpenedAt) >= graceMaxDelay {
-		return false
-	}
-	if time.Since(d.graceLastInputAt) >= graceQuietPeriod {
-		return false
-	}
-	return true
+	d.grace.start(now)
 }
 
 // CloseDialog closes the dialog with the specified ID from the stack.
@@ -189,13 +224,14 @@ const reopenGraceWindow = 500 * time.Millisecond
 func (d *Overlay) removeDialog(idx int) {
 	if idx == len(d.dialogs)-1 {
 		d.lastClosedID = d.dialogs[idx].ID()
-		d.lastClosedAt = time.Now()
+		d.lastClosedAt = d.clock()
 	}
-	d.dialogs = append(d.dialogs[:idx], d.dialogs[idx+1:]...)
+	// slices.Delete zeroes the vacated slot, so the closed dialog is not
+	// kept reachable through the backing array.
+	d.dialogs = slices.Delete(d.dialogs, idx, idx+1)
 	// Clear grace state when the front dialog changes.
 	if idx == len(d.dialogs) {
-		d.graceOpenedAt = time.Time{}
-		d.graceLastInputAt = time.Time{}
+		d.grace.stop()
 	}
 }
 
@@ -236,8 +272,7 @@ func (d *Overlay) Update(msg tea.Msg) tea.Msg {
 	}
 
 	// Absorb keystrokes during the grace period for async dialogs.
-	if _, ok := msg.(tea.KeyPressMsg); ok && d.inGracePeriod() {
-		d.graceLastInputAt = time.Now()
+	if _, ok := msg.(tea.KeyPressMsg); ok && d.grace.absorb(d.clock()) {
 		return nil
 	}
 

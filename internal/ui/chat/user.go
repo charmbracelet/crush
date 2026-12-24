@@ -11,6 +11,7 @@ import (
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/list"
 	"github.com/charmbracelet/crush/internal/ui/styles"
+	"github.com/charmbracelet/x/ansi"
 )
 
 // skillInvocation represents the XML structure for a loaded skill.
@@ -42,6 +43,12 @@ type UserMessageItem struct {
 	attachments *attachments.Renderer
 	message     *message.Message
 	sty         *styles.Styles
+
+	// links indexes the OSC 8 hyperlink spans in the last rendered
+	// content, so a plain click on a link opens it in the browser
+	// (terminals defer link clicks to the app under mouse reporting;
+	// see parseHyperlinkSpans).
+	links hyperlinkIndex
 }
 
 // newAttachmentRenderer builds the renderer user messages use to draw their
@@ -76,6 +83,7 @@ func (m *UserMessageItem) RawRender(width int) string {
 	content, height, ok := m.getCachedRender(cappedWidth)
 	// cache hit
 	if ok {
+		m.links.index(content)
 		return m.renderHighlighted(content, cappedWidth, height)
 	}
 
@@ -86,6 +94,7 @@ func (m *UserMessageItem) RawRender(width int) string {
 		content = m.renderSkillInvocation(msgContent, cappedWidth)
 		height = lipgloss.Height(content)
 		m.setCachedRender(content, cappedWidth, height)
+		m.links.index(content)
 		return m.renderHighlighted(content, cappedWidth, height)
 	}
 
@@ -121,6 +130,7 @@ func (m *UserMessageItem) RawRender(width int) string {
 
 	height = lipgloss.Height(content)
 	m.setCachedRender(content, cappedWidth, height)
+	m.links.index(content)
 	return m.renderHighlighted(content, cappedWidth, height)
 }
 
@@ -185,6 +195,26 @@ func (m *UserMessageItem) fallbackRender(content string, width int) string {
 	return strings.TrimSuffix(result, "\n")
 }
 
+// HandleMouseClickCmd implements [list.MouseClickCommandable]. A plain
+// click on a hyperlink span opens the URL in the system browser; all
+// other clicks fall through unhandled.
+func (m *UserMessageItem) HandleMouseClickCmd(btn ansi.MouseButton, x, y int) (bool, tea.Cmd) {
+	if btn != ansi.MouseLeft {
+		return false, nil
+	}
+	if url := spanAt(m.links.spans, y, x-MessageLeftPaddingTotal); url != "" {
+		return true, openURL(url)
+	}
+	// The attachment chips are the last line of the message.
+	if y == m.height-1 {
+		atts := m.attachmentList()
+		if i, _ := m.attachments.HitTest(x - MessageLeftPaddingTotal); i >= 0 && i < len(atts) {
+			return true, attachments.Preview(atts[i])
+		}
+	}
+	return false, nil
+}
+
 // Render implements MessageItem.
 func (m *UserMessageItem) Render(width int) string {
 	// Bypass the prefix cache while a highlight range is active so
@@ -207,11 +237,7 @@ func (m *UserMessageItem) Render(width int) string {
 	} else {
 		prefix = m.sty.Messages.UserBlurred.Render()
 	}
-	lines := strings.Split(m.RawRender(width), "\n")
-	for i, line := range lines {
-		lines[i] = prefix + line
-	}
-	out := strings.Join(lines, "\n")
+	out := prefixLines(m.RawRender(width), prefix)
 	if useCache {
 		m.setCachedPrefixedRender(out, width, key)
 	}
@@ -223,18 +249,27 @@ func (m *UserMessageItem) ID() string {
 	return m.message.ID
 }
 
-// renderAttachments renders attachments.
-func (m *UserMessageItem) renderAttachments(width int) string {
-	var attachments []message.Attachment
+// attachmentList returns the files attached to the message.
+func (m *UserMessageItem) attachmentList() []message.Attachment {
+	var atts []message.Attachment
 	for _, at := range m.message.BinaryContent() {
-		attachments = append(attachments, message.Attachment{
+		atts = append(atts, message.Attachment{
+			FilePath: at.Path,
 			FileName: at.Path,
 			MimeType: at.MIMEType,
+			Content:  at.Data,
 		})
 	}
+	return atts
+}
+
+// renderAttachments renders attachments.
+func (m *UserMessageItem) renderAttachments(width int) string {
+	// The renderer copied the styles, and the theme may have changed since.
+	m.attachments.SetStyles(m.sty.Attachments)
 	// This message is already posted, so the attachment can't be removed;
 	// don't render the remove button.
-	return m.attachments.Render(attachments, false, false, width)
+	return m.attachments.Render(m.attachmentList(), false, false, width)
 }
 
 // HandleKeyEvent implements KeyEventHandler.

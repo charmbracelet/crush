@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/Microsoft/go-winio"
+	"github.com/charmbracelet/crush/internal/client/clienttest"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/windows"
@@ -18,7 +19,7 @@ func serveLocal(t *testing.T, h http.Handler) (network, addr string) {
 	addr = `\\.\pipe\crush-test-` + uuid.NewString()
 	ln, err := winio.ListenPipe(addr, nil)
 	require.NoError(t, err)
-	srv := &http.Server{Handler: h}
+	srv := &http.Server{Handler: h, Protocols: clienttest.Protocols()}
 	go func() { _ = srv.Serve(ln) }()
 	t.Cleanup(func() { _ = srv.Close() })
 	return "npipe", addr

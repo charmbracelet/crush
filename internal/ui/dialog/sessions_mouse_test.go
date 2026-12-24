@@ -1,9 +1,9 @@
 package dialog
 
 import (
-	"context"
 	"fmt"
 	"image"
+	"strings"
 	"testing"
 	"time"
 
@@ -21,10 +21,6 @@ type sessionMouseWorkspace struct {
 	sessions []session.Session
 }
 
-func (w *sessionMouseWorkspace) ListSessions(context.Context) ([]session.Session, error) {
-	return w.sessions, nil
-}
-
 func (w *sessionMouseWorkspace) AgentIsReady() bool {
 	return false
 }
@@ -33,11 +29,11 @@ func newSessionMouseDialog(t *testing.T, sessions []session.Session, selectedSes
 	t.Helper()
 
 	sty := styles.CharmtonePantera()
-	dialog, err := NewSessions(&common.Common{
+	dialog := NewSessionsLoading(&common.Common{
 		Workspace: &sessionMouseWorkspace{sessions: sessions},
 		Styles:    &sty,
-	}, selectedSessionID)
-	require.NoError(t, err)
+	})
+	dialog.Load(sessions, selectedSessionID)
 	return dialog
 }
 
@@ -296,4 +292,17 @@ func TestSessionDeleteAfterWheelScrollsSelectionBackIntoView(t *testing.T) {
 
 	require.True(t, dialog.list.SelectedItemInView(), "deleting off-screen must show what it landed on")
 	require.Equal(t, "s01", dialog.selectedSessionItem().ID())
+}
+
+// TestSessionFitsShortTerminal verifies that when there is no room for any
+// list rows the dialog skips the empty list body, which used to add a line
+// plus its margin and push the help and bottom border off-screen.
+func TestSessionFitsShortTerminal(t *testing.T) {
+	t.Parallel()
+
+	for _, h := range []int{7, 8, 9} {
+		dialog := newSessionMouseDialog(t, testSessions(5), "")
+		lines := drawFits(t, dialog, 40, h)
+		require.Contains(t, strings.Join(lines, "\n"), "esc exit", "help visible at 40x%d", h)
+	}
 }

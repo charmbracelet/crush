@@ -31,6 +31,21 @@ func NewTracker(activeSkills []*Skill) *Tracker {
 	}
 }
 
+// SetActive replaces the set of skills that can be marked as loaded.
+// Skills already marked stay loaded.
+func (t *Tracker) SetActive(activeSkills []*Skill) {
+	if t == nil {
+		return
+	}
+	activeNames := make(map[string]bool, len(activeSkills))
+	for _, s := range activeSkills {
+		activeNames[s.Name] = true
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.activeNames = activeNames
+}
+
 // MarkLoaded marks a skill as having been loaded.
 // Only marks as loaded if the skill is in the active set (not overridden/disabled).
 func (t *Tracker) MarkLoaded(name string) {

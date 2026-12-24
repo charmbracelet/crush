@@ -63,6 +63,18 @@ func (m *Map[K, V]) Swap(key K, value V) (previous V, loaded bool) {
 	return previous, loaded
 }
 
+// LoadOrStore returns the value for key if there is one, and otherwise
+// stores value and returns it, in one atomic step. loaded reports which.
+func (m *Map[K, V]) LoadOrStore(key K, value V) (actual V, loaded bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if v, ok := m.inner[key]; ok {
+		return v, true
+	}
+	m.inner[key] = value
+	return value, false
+}
+
 // Del deletes the specified key from the map.
 func (m *Map[K, V]) Del(key K) {
 	m.mu.Lock()

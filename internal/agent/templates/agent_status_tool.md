@@ -1,7 +1,3 @@
-Check on subagents started with `agent_dispatch`.
+Inspect subagents started with `agent_dispatch`. Without `label` it lists all of them with state, runtime, and latest tool call. With `label` it shows one in detail.
 
-With no `label`, it lists every subagent in this session: state (running, finished, failed, stopped, or interrupted by a restart), how long it has run, how many tool calls it has made, and its latest call.
-
-With a `label`, it shows that subagent in detail: its task, recent tool calls, latest output, and last report.
-
-Use it to answer a question about a subagent: whether it is stuck, what it is doing, why it stopped. It is not a way to wait for one. Reports arrive on their own and wake you, so once you have nothing else to do, end your turn rather than checking again.
+Use it to diagnose a stuck or stopped subagent, not to wait. Reports wake you on their own, so end your turn instead of checking again.

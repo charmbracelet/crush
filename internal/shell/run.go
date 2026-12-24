@@ -5,10 +5,14 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"os"
+	"runtime/debug"
 	"slices"
 	"strings"
 
+	"github.com/charmbracelet/crush/internal/credprompt"
+	"github.com/charmbracelet/crush/internal/env"
 	"github.com/charmbracelet/crush/internal/sshaskpass"
 	"mvdan.cc/sh/v3/expand"
 	"mvdan.cc/sh/v3/interp"
@@ -45,14 +49,23 @@ type RunOptions struct {
 	// BlockFuncs is an optional list of deny-list matchers applied before
 	// each command reaches the exec layer. nil disables blocking entirely.
 	BlockFuncs []BlockFunc
+	// Coreutils selects how core utilities execute. The zero value runs
+	// Turtle, used where no workspace configuration is available.
+	Coreutils CoreutilsMode
 	// TermWidth is the terminal width in columns for PTY execution.
 	// Zero uses a default of 200.
 	TermWidth int
+	// Live, if set, gets a copy of what [RunAndCapture] captures: both
+	// outputs, in the order they are written.
+	Live io.Writer
+	// Exports, if set, is called after a successful run for each variable
+	// the command exported or changed while exported.
+	Exports func(name, value string)
 }
 
 // Run parses and executes a shell command using the same mvdan.cc/sh
 // interpreter stack that the stateful [Shell] type uses (builtins,
-// optional block list, optional Go coreutils). It is safe to call
+// optional block list, optional Turtle coreutils). It is safe to call
 // concurrently from multiple goroutines: each call builds its own
 // [interp.Runner] and shares no state with other callers or with any
 // [Shell] instance.
@@ -63,7 +76,7 @@ type RunOptions struct {
 func Run(ctx context.Context, opts RunOptions) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			err = fmt.Errorf("command execution panic: %v", r)
+			err = panicError("", r)
 		}
 	}()
 
@@ -89,12 +102,47 @@ func Run(ctx context.Context, opts RunOptions) (err error) {
 		return fmt.Errorf("could not parse command: %w", err)
 	}
 
-	runner, err := newRunner(opts.Cwd, opts.Env, opts.Stdin, stdout, stderr, opts.BlockFuncs)
+	runner, err := newRunner(ctx, &Options{
+		WorkingDir: opts.Cwd,
+		Env:        opts.Env,
+		BlockFuncs: opts.BlockFuncs,
+		Coreutils:  opts.Coreutils,
+	}, opts.Stdin, stdout, stderr)
 	if err != nil {
 		return fmt.Errorf("could not run command: %w", err)
 	}
 
-	return runner.Run(ctx, line)
+	if opts.Exports == nil {
+		return runner.Run(ctx, line)
+	}
+
+	// Reset seeds interpreter defaults (IFS, OPTIND, ...) so they land in
+	// the snapshot and are not mistaken for the script's own exports.
+	runner.Reset()
+	before := maps.Collect(runner.Env.Each)
+	maps.Copy(before, runner.Vars)
+
+	if err := runner.Run(ctx, line); err != nil {
+		return err
+	}
+	reportExports(before, runner.Vars, opts.Exports)
+	return nil
+}
+
+// reportExports calls report for each exported string variable in after
+// that is new or changed relative to before. PWD and OLDPWD are skipped
+// because cd changes them as a side effect, not as an export.
+func reportExports(before, after map[string]expand.Variable, report func(name, value string)) {
+	for _, name := range slices.Sorted(maps.Keys(after)) {
+		v := after[name]
+		if name == "PWD" || name == "OLDPWD" || !v.Exported || !v.IsSet() || v.Kind != expand.String {
+			continue
+		}
+		if prev, ok := before[name]; ok && prev.Exported && prev.Str == v.Str {
+			continue
+		}
+		report(name, v.Str)
+	}
 }
 
 // CaptureResult holds the combined output and exit code from a
@@ -137,6 +185,10 @@ func RunAndCapture(ctx context.Context, opts RunOptions) (CaptureResult, error) 
 	stdout, stderr := newCappedBuffer(maxKeptOutput), newCappedBuffer(maxKeptOutput)
 	opts.Stdout = stdout
 	opts.Stderr = stderr
+	if opts.Live != nil {
+		opts.Stdout = io.MultiWriter(stdout, opts.Live)
+		opts.Stderr = io.MultiWriter(stderr, opts.Live)
+	}
 
 	runErr := Run(ctx, opts)
 
@@ -187,16 +239,38 @@ func RunAndCapturePTY(ctx context.Context, opts RunOptions) (CaptureResult, erro
 
 // newRunner constructs an [interp.Runner] configured with the standard
 // Crush handler stack. Shared by the stateless [Run] entrypoint and the
-// stateful [Shell] so the two surfaces cannot drift.
-func newRunner(cwd string, env []string, stdin io.Reader, stdout, stderr io.Writer, blockFuncs []BlockFunc) (*interp.Runner, error) {
-	env = withNonInteractiveEnv(env)
+// stateful [Shell] so the two surfaces cannot drift. opts.WorkingDir and
+// opts.Env are used as given, under the overrides ctx carries (see
+// [WithEnv]); opts.Logger is ignored.
+func newRunner(ctx context.Context, opts *Options, stdin io.Reader, stdout, stderr io.Writer) (*interp.Runner, error) {
+	environ := forcedEnv(ctx, opts.Env, opts.HardenGit)
 	return interp.New(
 		interp.StdIO(stdin, stdout, stderr),
 		interp.Interactive(false),
-		interp.Env(expand.ListEnviron(env...)),
-		interp.Dir(cwd),
-		execHandlerOption(blockFuncs),
+		interp.Env(expand.ListEnviron(environ...)),
+		interp.Dir(opts.WorkingDir),
+		execHandlerOption(opts.BlockFuncs, opts.Coreutils),
 	)
+}
+
+// forcedEnv returns base under the variables Crush forces on every command,
+// the overrides ctx carries and, with hardenGit, the git config overrides.
+func forcedEnv(ctx context.Context, base []string, hardenGit bool) []string {
+	environ := withNonInteractiveEnv(base)
+	if extra, _ := ctx.Value(envKey{}).([]string); len(extra) > 0 {
+		environ = env.Merge(environ, env.Parse(extra))
+	}
+	if hardenGit {
+		environ = withGitHardening(environ)
+	}
+	return environ
+}
+
+// CommandEnv returns the environment a command run outside Crush's shell,
+// as in an editor's terminal, needs on top of the one it starts with to run
+// as it would in Crush: vars, under what Crush sets for its own commands.
+func CommandEnv(ctx context.Context, vars []string, hardenGit bool) []string {
+	return forcedEnv(ctx, append(slices.Clone(vars), CrushEnvMarkers()...), hardenGit)
 }
 
 // execHandlerOption returns an interp.RunnerOption that installs the
@@ -209,15 +283,43 @@ func newRunner(cwd string, env []string, stdin io.Reader, stdout, stderr io.Writ
 // isolation. Without isolation, shells like zsh that set up job control
 // when sourcing framework files can send SIGINT/SIGTERM to Crush's process
 // group and crash the parent.
-func execHandlerOption(blockFuncs []BlockFunc) interp.RunnerOption {
+func execHandlerOption(blockFuncs []BlockFunc, coreutils CoreutilsMode) interp.RunnerOption {
 	base := processGroupExecHandler(defaultKillTimeout)
 	handler := base
-	for _, mw := range slices.Backward(standardHandlers(blockFuncs)) {
+	for _, mw := range slices.Backward(standardHandlers(base, blockFuncs, coreutils)) {
 		handler = mw(handler)
 	}
 	// ExecHandlers always appends DefaultExecHandler which lacks process
 	// group isolation, so we use the deprecated ExecHandler instead.
-	return interp.ExecHandler(handler)
+	return interp.ExecHandler(recoverExecPanic(handler))
+}
+
+// recoverExecPanic turns a panic on the goroutine invoking the exec-handler
+// chain into a plain error (which mvdan treats as fatal) so panics inside
+// mvdan worker goroutines (pipelines, `&`, process substitutions) abort the
+// shell or subshell instead of crashing.
+func recoverExecPanic(next interp.ExecHandlerFunc) interp.ExecHandlerFunc {
+	return func(ctx context.Context, args []string) (err error) {
+		defer func() {
+			if r := recover(); r != nil {
+				var cmd string
+				if len(args) > 0 {
+					cmd = args[0]
+				}
+				err = panicError(cmd, r)
+			}
+		}()
+		return next(ctx, args)
+	}
+}
+
+func panicError(cmd string, r any) error {
+	attrs := []any{"panic", r, "stack", string(debug.Stack())}
+	if cmd != "" {
+		attrs = append(attrs, "cmd", cmd)
+	}
+	slog.Error("Shell command panic", attrs...)
+	return fmt.Errorf("command execution panic: %v", r)
 }
 
 // nonInteractiveEnvVars are forced on every shell execution to prevent
@@ -238,41 +340,27 @@ var nonInteractiveEnvVars = []string{
 
 // withNonInteractiveEnv returns env with nonInteractiveEnvVars forced in,
 // replacing any existing values for those keys. The integrated pinentry
-// and ssh askpass vars are also replaced so stale values from a parent
-// process never leak through. The returned slice is a new allocation
-// safe to use concurrently with the input.
-func withNonInteractiveEnv(env []string) []string {
-	// Build a set of override keys for fast lookup.
-	overrideKeys := make(map[string]bool, len(nonInteractiveEnvVars)+4)
-	for _, kv := range nonInteractiveEnvVars {
-		if key, _, ok := strings.Cut(kv, "="); ok {
-			overrideKeys[key] = true
-		}
-	}
-	for _, kv := range pinentry.GitWrapperEnv() {
-		if key, _, ok := strings.Cut(kv, "="); ok {
-			overrideKeys[key] = true
-		}
-	}
-	for _, kv := range sshaskpass.AskpassEnv() {
-		if key, _, ok := strings.Cut(kv, "="); ok {
-			overrideKeys[key] = true
-		}
-	}
+// and ssh askpass vars, and the prompt scope, are also replaced so stale
+// values from a parent process never leak through. The returned slice is
+// a new allocation safe to use concurrently with the input.
+func withNonInteractiveEnv(base []string) []string {
+	overrides := append(slices.Clone(nonInteractiveEnvVars), credprompt.ScopeEnv+"=")
+	overrides = append(overrides, pinentry.GitWrapperEnv(base)...)
+	overrides = append(overrides, sshaskpass.AskpassEnv()...)
+	return env.Merge(base, env.Parse(overrides))
+}
 
-	// Copy env, filtering out any keys we will override.
-	result := make([]string, 0, len(env)+len(nonInteractiveEnvVars)+4)
-	for _, e := range env {
-		if key, _, ok := strings.Cut(e, "="); ok && overrideKeys[key] {
-			continue
-		}
-		result = append(result, e)
-	}
+type envKey struct{}
 
-	result = append(result, nonInteractiveEnvVars...)
-	result = append(result, pinentry.GitWrapperEnv()...)
-	result = append(result, sshaskpass.AskpassEnv()...)
-	return result
+// WithEnv returns ctx carrying "KEY=value" entries that override the environment of every command run under it.
+func WithEnv(ctx context.Context, env ...string) context.Context {
+	if len(env) == 0 {
+		return ctx
+	}
+	if prev, _ := ctx.Value(envKey{}).([]string); len(prev) > 0 {
+		env = append(slices.Clone(prev), env...)
+	}
+	return context.WithValue(ctx, envKey{}, env)
 }
 
 // herdrEnvVars are the environment variables herdr injects into panes
@@ -311,7 +399,8 @@ func withoutHerdrEnv(env []string) []string {
 type execMiddleware = func(next interp.ExecHandlerFunc) interp.ExecHandlerFunc
 
 // standardHandlers returns the exec-handler middleware chain used by both
-// [Run] and [Shell]. Order matters:
+// [Run] and [Shell]. base is the handler the chain ends in; script dispatch
+// also runs shebang interpreters on it directly. Order matters:
 //  1. block list first, so nothing downstream can route around it. A
 //     builtin, a shebang script, and a binary are all subject to the same
 //     rules, and a script named after a denied command is caught by the
@@ -325,23 +414,24 @@ type execMiddleware = func(next interp.ExecHandlerFunc) interp.ExecHandlerFunc
 //     invocations through loopback pinentry (the TUI prompts for the
 //     passphrase/PIN) instead of an external terminal pinentry. It runs
 //     after the block list so deny rules still apply to gpg;
-//  5. optional Go coreutils (only when useGoCoreUtils is on).
+//  5. optional Turtle coreutils (skipped when coreutils is off).
 //
 // What this chain can and cannot see is worth stating plainly, because it
 // is easy to assume more: it observes commands this interpreter dispatches
-// itself. A command that runs inside a *child process* — a shebang script's
-// interpreter, `sh -c`, make, a language runtime — is invisible to it. The
-// block list is a guardrail against invoking something dangerous by
-// accident, not a sandbox.
-func standardHandlers(blockFuncs []BlockFunc) []execMiddleware {
+// itself. The script an `sh -c` or `bash -c` is handed is parsed and
+// checked against the block list too, but a command that runs inside any
+// other *child process* — a shebang script's interpreter, make, a language
+// runtime — is invisible to it. The block list is a guardrail against
+// invoking something dangerous by accident, not a sandbox.
+func standardHandlers(base interp.ExecHandlerFunc, blockFuncs []BlockFunc, coreutils CoreutilsMode) []execMiddleware {
 	handlers := []execMiddleware{
 		blockHandler(blockFuncs),
 		builtinHandler(),
-		scriptDispatchHandler(blockFuncs),
+		scriptDispatchHandler(base, blockFuncs, coreutils),
 		gpgHandler(),
 	}
-	if useGoCoreUtils && coreUtilsExecHandler != nil {
-		handlers = append(handlers, coreUtilsExecHandler)
+	if mw := coreutilsHandler(coreutils); mw != nil {
+		handlers = append(handlers, mw)
 	}
 	return handlers
 }
@@ -376,11 +466,12 @@ func blockHandler(blockFuncs []BlockFunc) execMiddleware {
 			}
 			for _, blockFunc := range blockFuncs {
 				if blockFunc(args) {
-					// Name the command that was recognised, not the wrapper
-					// in front of it, so this agrees with the warning the
-					// static check would have shown for the same command.
-					return fmt.Errorf("blocked: %s is a dangerous command", normalizeCommand(ResolveArgv(args)[0]))
+					// Name what the static check would have named.
+					return fmt.Errorf("blocked: %s", blockSentence(blockedName(args, blockFunc)))
 				}
+			}
+			if err := checkShellBody(args, blockFuncs); err != nil {
+				return err
 			}
 			return next(ctx, args)
 		}

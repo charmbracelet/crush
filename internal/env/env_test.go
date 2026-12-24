@@ -140,3 +140,47 @@ func TestMapEnv_EnvFormat(t *testing.T) {
 	require.True(t, found["equals"], "Should handle values with equals signs")
 	require.True(t, found["spaces"], "Should handle values with spaces")
 }
+
+func TestMerge(t *testing.T) {
+	t.Parallel()
+
+	base := []string{"A=base", "B=base", "=C:=C:\\"}
+	require.Equal(t, []string{"B=base", "=C:=C:\\", "A=over", "D=over"}, Merge(base, map[string]string{"D": "over", "A": "over"}))
+	require.Equal(t, []string{"A=base", "B=base", "=C:=C:\\"}, base, "Merge must not modify base")
+	require.Equal(t, base, Merge(base, nil))
+}
+
+func TestParse(t *testing.T) {
+	t.Parallel()
+
+	require.Equal(t, map[string]string{"A": "2", "B": "x=y"}, Parse([]string{"A=1", "B=x=y", "A=2", "=C:=C:\\", "junk"}))
+}
+
+// TestMergeFoldCase covers Windows, where Path and PATH are one variable.
+func TestMergeFoldCase(t *testing.T) {
+	t.Parallel()
+
+	base := []string{"Path=stale", "B=base"}
+	require.Equal(t, []string{"B=base", "PATH=fresh"}, merge(base, map[string]string{"PATH": "fresh"}, true))
+	require.Equal(t, []string{"Path=stale", "B=base", "PATH=fresh"}, merge(base, map[string]string{"PATH": "fresh"}, false))
+}
+
+func TestParseFoldCase(t *testing.T) {
+	t.Parallel()
+
+	require.Equal(t, map[string]string{"PATH": "fresh", "B": "1"}, parse([]string{"Path=stale", "B=1", "PATH=fresh"}, true))
+	require.Equal(t, map[string]string{"Path": "stale", "PATH": "fresh"}, parse([]string{"Path=stale", "PATH=fresh"}, false))
+}
+
+func TestLookupFoldCase(t *testing.T) {
+	t.Parallel()
+
+	m := map[string]string{"openai_api_key": "k"}
+	v, ok := lookup(m, "OPENAI_API_KEY", true)
+	require.True(t, ok)
+	require.Equal(t, "k", v)
+	_, ok = lookup(m, "OPENAI_API_KEY", false)
+	require.False(t, ok)
+	_, ok = lookup(m, "OTHER", true)
+	require.False(t, ok)
+}

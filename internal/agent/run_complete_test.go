@@ -2,10 +2,13 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
+	"charm.land/fantasy"
 	"github.com/charmbracelet/crush/internal/agent/notify"
+	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/stretchr/testify/require"
 )
@@ -23,6 +26,7 @@ func TestSessionAgentRun_QueueStripsOnComplete(t *testing.T) {
 
 	env := testEnv(t)
 	a := NewSessionAgent(SessionAgentOptions{
+		MCP:      mcp.NewManager(nil),
 		Cfg:      testConfigStore(),
 		Models:   noModels,
 		Sessions: env.sessions,
@@ -32,7 +36,7 @@ func TestSessionAgentRun_QueueStripsOnComplete(t *testing.T) {
 	const sessionID = "queued-session"
 	// Mark the session as busy so Run takes the queue branch
 	// without needing a real model.
-	a.activeRequests.Set(sessionID, &activeCancel{cancel: func() {}})
+	a.activeRequests.Set(sessionID, &sessionLease{cancel: func() {}})
 
 	var called bool
 	hook := func(notify.RunComplete) { called = true }
@@ -73,6 +77,7 @@ func TestDrainQueueForStep_FiltersUnderDispatchLock(t *testing.T) {
 
 	env := testEnv(t)
 	a := NewSessionAgent(SessionAgentOptions{
+		MCP:      mcp.NewManager(nil),
 		Cfg:      testConfigStore(),
 		Models:   noModels,
 		Sessions: env.sessions,
@@ -107,6 +112,7 @@ func TestDrainQueueForStep_NoMarkFoldsAllNonRunID(t *testing.T) {
 
 	env := testEnv(t)
 	a := NewSessionAgent(SessionAgentOptions{
+		MCP:      mcp.NewManager(nil),
 		Cfg:      testConfigStore(),
 		Models:   noModels,
 		Sessions: env.sessions,
@@ -129,13 +135,14 @@ func TestDrainQueueForStep_NoMarkFoldsAllNonRunID(t *testing.T) {
 // turn. Folding it would silently absorb it into another turn and never
 // publish a RunComplete for its RunID, hanging a `crush run` caller that
 // blocks on that event. Such prompts are left in the queue so the
-// recursive run path gives each its own turn and its own RunComplete.
+// queue handoff gives each its own turn and its own RunComplete.
 // Non-RunID prompts are still folded.
 func TestDrainQueueForStep_KeepsRunIDPromptsQueued(t *testing.T) {
 	t.Parallel()
 
 	env := testEnv(t)
 	a := NewSessionAgent(SessionAgentOptions{
+		MCP:      mcp.NewManager(nil),
 		Cfg:      testConfigStore(),
 		Models:   noModels,
 		Sessions: env.sessions,
@@ -156,7 +163,7 @@ func TestDrainQueueForStep_KeepsRunIDPromptsQueued(t *testing.T) {
 	require.Empty(t, canceledWithRunID)
 
 	kept, ok := a.messageQueue.Get(sessionID)
-	require.True(t, ok, "RunID-bearing prompts must remain queued for the recursive run path")
+	require.True(t, ok, "RunID-bearing prompts must remain queued for a turn of their own")
 	require.Len(t, kept, 2)
 	require.Equal(t, "run-a", kept[0].RunID)
 	require.Equal(t, "run-b", kept[1].RunID)
@@ -172,6 +179,7 @@ func TestDrainQueueForStep_ReportsCanceledRunIDDrops(t *testing.T) {
 
 	env := testEnv(t)
 	a := NewSessionAgent(SessionAgentOptions{
+		MCP:      mcp.NewManager(nil),
 		Cfg:      testConfigStore(),
 		Models:   noModels,
 		Sessions: env.sessions,
@@ -268,6 +276,7 @@ func TestCancel_QueuedRunIDPromptPublishesCancelledRunComplete(t *testing.T) {
 	t.Cleanup(broker.Shutdown)
 
 	a := NewSessionAgent(SessionAgentOptions{
+		MCP:         mcp.NewManager(nil),
 		Cfg:         testConfigStore(),
 		Models:      noModels,
 		Sessions:    env.sessions,
@@ -308,6 +317,7 @@ func TestDrainQueueForStep_DroppedRunIDPublishesCancelledRunComplete(t *testing.
 	t.Cleanup(broker.Shutdown)
 
 	a := NewSessionAgent(SessionAgentOptions{
+		MCP:         mcp.NewManager(nil),
 		Cfg:         testConfigStore(),
 		Models:      noModels,
 		Sessions:    env.sessions,
@@ -340,6 +350,7 @@ func TestQueuedPromptsList_SkipsHidden(t *testing.T) {
 
 	env := testEnv(t)
 	a := NewSessionAgent(SessionAgentOptions{
+		MCP:      mcp.NewManager(nil),
 		Models:   noModels,
 		Sessions: env.sessions,
 		Messages: env.messages,
@@ -353,4 +364,46 @@ func TestQueuedPromptsList_SkipsHidden(t *testing.T) {
 
 	require.Equal(t, 2, a.QueuedPrompts(sessionID))
 	require.Equal(t, []string{"visible"}, a.QueuedPromptsList(sessionID))
+}
+
+// TestRun_ReportsEachFailureUnderItsRunID queues prompts that fail behind one
+// that does not. Their errors used to go to the caller of the first, who
+// reported one of them as its own.
+func TestRun_ReportsEachFailureUnderItsRunID(t *testing.T) {
+	t.Parallel()
+	entered, release := make(chan struct{}, 1), make(chan struct{})
+	first := true
+	model := &scriptedModel{turn: func(context.Context) (fantasy.StreamResponse, error) {
+		if first {
+			first = false
+			entered <- struct{}{}
+			<-release
+			return nil, nil
+		}
+		return nil, errors.New("the provider fell over")
+	}}
+	sa, _, sid, _ := newLeaseTestAgent(t, model)
+	var reported []string
+	sa.notify = publishFunc(func(n notify.Notification) {
+		if n.Type == notify.TypeAgentError {
+			reported = append(reported, n.RunID)
+		}
+	})
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := sa.Run(t.Context(), SessionAgentCall{SessionID: sid, RunID: "one", Prompt: "one"})
+		done <- err
+	}()
+	receive(t, entered, "the first prompt")
+	for _, id := range []string{"two", "three"} {
+		_, err := sa.Run(t.Context(), SessionAgentCall{SessionID: sid, RunID: id, Prompt: id})
+		require.NoError(t, err)
+	}
+	close(release)
+
+	var failed *TurnError
+	require.ErrorAs(t, receive(t, done, "the run"), &failed)
+	require.Equal(t, "two", failed.RunID)
+	require.Equal(t, []string{"two", "three"}, reported)
 }

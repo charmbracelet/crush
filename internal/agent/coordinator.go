@@ -12,7 +12,6 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -27,13 +26,17 @@ import (
 	"github.com/charmbracelet/crush/internal/agent/prompt"
 	"github.com/charmbracelet/crush/internal/agent/tools"
 	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
+	"github.com/charmbracelet/crush/internal/compaction"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/csync"
 	"github.com/charmbracelet/crush/internal/discover"
 	"github.com/charmbracelet/crush/internal/event"
 	"github.com/charmbracelet/crush/internal/filetracker"
+	"github.com/charmbracelet/crush/internal/gateway"
 	"github.com/charmbracelet/crush/internal/history"
 	"github.com/charmbracelet/crush/internal/hooks"
+	"github.com/charmbracelet/crush/internal/httpx"
+	"github.com/charmbracelet/crush/internal/ledger"
 	"github.com/charmbracelet/crush/internal/log"
 	"github.com/charmbracelet/crush/internal/lsp"
 	"github.com/charmbracelet/crush/internal/message"
@@ -46,6 +49,7 @@ import (
 	"github.com/charmbracelet/crush/internal/question"
 	"github.com/charmbracelet/crush/internal/session"
 	"github.com/charmbracelet/crush/internal/skills"
+	"github.com/charmbracelet/crush/internal/terminal"
 	"golang.org/x/sync/errgroup"
 	"golang.org/x/sync/singleflight"
 
@@ -65,11 +69,22 @@ import (
 var (
 	errCoderAgentNotConfigured    = errors.New("coder agent not configured")
 	errPlanAgentNotConfigured     = errors.New("plan agent not configured")
-	errMainAgentNotFound          = errors.New("main agent not found")
+	ErrMainAgentNotFound          = errors.New("main agent not found")
 	errModelProviderNotConfigured = errors.New("model provider not configured")
 	errModelNotSelected           = errors.New("model not selected")
 	errModelNotFound              = errors.New("model not found in provider config")
 )
+
+// aheadRefreshTimeout bounds an OAuth renewal that runs ahead of expiry.
+// It is detached from the turn, so nothing else would ever stop it.
+const aheadRefreshTimeout = 2 * time.Minute
+
+// backgroundRefreshShutdownWait bounds how long shutdown waits for an
+// ahead-of-time OAuth renewal to save its result. Shutdown cancels a
+// renewal that has not reached the provider yet, so the wait only matters
+// for one whose exchange is already in flight, and it has to cover that
+// exchange plus the write to disk.
+const backgroundRefreshShutdownWait = config.TokenExchangeTimeout + 5*time.Second
 
 // servingProvider returns the fantasy provider package that serves the
 // given provider and model. Providers with bespoke SDKs (Bedrock, Azure,
@@ -110,6 +125,13 @@ func servingProvider(providerCfg config.ProviderConfig, model catwalk.Model) str
 
 type Coordinator interface {
 	SetMainAgent(agentName string) error
+	// MainAgent names the current main agent, as last set by SetMainAgent.
+	MainAgent() string
+	// SetInteractive gives the agents of a coordinator built headlessly the
+	// interactive-only tools they lack. A headless run in flight keeps the
+	// tools it has, so while one is, this waits for a prompt that finds the
+	// agent idle.
+	SetInteractive()
 	Run(ctx context.Context, sessionID, prompt string, attachments ...message.Attachment) (*fantasy.AgentResult, error)
 	// RunAccepted runs a call that was already accepted via
 	// BeginAccepted on the fire-and-forget dispatch path. The handle is
@@ -121,7 +143,14 @@ type Coordinator interface {
 	RunAccepted(ctx context.Context, accept *AcceptedRun, sessionID, prompt string, attachments ...message.Attachment) (*fantasy.AgentResult, error)
 	BeginAccepted(sessionID string) *AcceptedRun
 	Cancel(sessionID string)
+	// CancelClient cancels only what one client, named with WithClientID,
+	// started in the session.
+	CancelClient(sessionID, clientID string)
 	CancelAll()
+	// StopSession cancels everything working on a session that is about to
+	// be deleted, detached subagents included, and waits for it to stop. It
+	// fails with ctx's error if that takes too long.
+	StopSession(ctx context.Context, sessionID string) error
 	IsSessionBusy(sessionID string) bool
 	IsBusy() bool
 	// ListSettledMessages reads a session's transcript, first settling any
@@ -131,9 +160,20 @@ type Coordinator interface {
 	QueuedPromptsList(sessionID string) []string
 	ClearQueue(sessionID string)
 	AddNote(sessionID, text string)
-	Summarize(context.Context, string) error
+	Summarize(context.Context, string, string) error
+	RestoreSummarize(context.Context, string) error
+	SummarizePreview(context.Context, string, string) (compaction.Preview, error)
+	ConfirmSummarize(context.Context, string, compaction.Preview) error
+	DiscardSummarize(context.Context, string, string) error
 	Model() Model
 	UpdateModels(ctx context.Context) error
+	// SetSessionModel pins a session's model from its next turn on.
+	SetSessionModel(ctx context.Context, sessionID string, model config.SelectedModel) error
+	// SetSessionSmallModel pins the model a session uses for titles and web
+	// pages, which otherwise is the default small model.
+	SetSessionSmallModel(ctx context.Context, sessionID string, model config.SelectedModel) error
+	// SessionModel reports the model a session runs on.
+	SessionModel(ctx context.Context, sessionID string) (Model, error)
 	GenerateTitle(ctx context.Context, sessionID, prompt string)
 	// SetHostContext records what the host application has in view;
 	// each run from then on tells the model about it.
@@ -142,18 +182,27 @@ type Coordinator interface {
 }
 
 type coordinator struct {
-	cfg         *config.ConfigStore
-	sessions    session.Service
-	messages    message.Service
-	permissions permission.Service
-	questions   question.Service
-	history     history.Service
-	filetracker filetracker.Service
-	lspManager  *lsp.Manager
-	notify      pubsub.Publisher[notify.Notification]
-	runComplete pubsub.Publisher[notify.RunComplete]
-	interactive bool
-	shellOwner  any
+	cfg          *config.ConfigStore
+	sessions     session.Service
+	messages     message.Service
+	permissions  permission.Service
+	questions    question.Service
+	terminal     terminal.Service
+	history      history.Service
+	filetracker  filetracker.Service
+	lspManager   *lsp.Manager
+	mcp          *mcp.Manager
+	notify       pubsub.Publisher[notify.Notification]
+	runComplete  pubsub.Publisher[notify.RunComplete]
+	planComplete pubsub.Publisher[notify.RunComplete]
+	toolProgress pubsub.Publisher[tools.ToolProgress]
+	queueChanged pubsub.Publisher[notify.QueueChanged]
+	interactive  bool
+	askQuestions bool
+	shellOwner   any
+	shellEnv     []string
+	roots        *session.Roots
+	ledger       ledger.Service
 
 	// agentMu guards mainAgent and mainAgentName: SetMainAgent runs on
 	// HTTP handler goroutines while runs, cancels, and probes read the
@@ -164,22 +213,34 @@ type coordinator struct {
 	agents        map[string]SessionAgent
 	hookRunner    *hooks.Runner
 
-	// models is shared by every agent; rebuildMu serializes rebuilds of it.
-	models    csync.Value[coordinatorModels]
-	rebuildMu sync.Mutex
+	// upgradeWanted records a SetInteractive on a headless coordinator, and
+	// upgraded that it took effect.
+	upgradeWanted atomic.Bool
+	upgraded      atomic.Bool
 
 	// awsRefresh shares one AWS SSO login among requests that need it.
 	awsRefresh singleflight.Group
-	// modelsGen counts rebuilds; override models rebuild when it moves.
+	// modelsGen counts rebuilds; shared builds refresh when it moves.
 	modelsGen atomic.Uint64
-	// overrideModels shares builds of per-dispatch model overrides.
-	overrideModelsMu sync.Mutex
-	overrideModels   map[overrideModelKey]*overrideModel
+	// builds shares provider clients across every agent and session.
+	buildsMu sync.Mutex
+	builds   map[buildKey]*sharedBuild
+
+	// sessionModels is the selection each session is pinned to.
+	sessionModelsMu sync.Mutex
+	sessionModels   map[string]config.SelectedModel
+	// sessionSmallModels is the same for the small model, for sessions that
+	// do not use the default. Guarded by sessionModelsMu.
+	sessionSmallModels map[string]config.SelectedModel
 
 	// dispatched tracks detached subagents by parent session and label.
 	dispatched *csync.Map[string, *dispatchedAgent]
 	// dispatchMu makes checking a label and registering it one step.
 	dispatchMu sync.Mutex
+	// dispatchRuns counts subagent run goroutines. They outlive settling
+	// to record or deliver a report, so shutdown waits on this rather than
+	// on the entries for their last database write.
+	dispatchRuns inFlight
 	// names hands each new subagent its first name.
 	names subagentNamer
 	// backgroundAfter is how long a blocking subagent runs before it is
@@ -198,8 +259,9 @@ type coordinator struct {
 	settleMu sync.Mutex
 
 	// Skills discovery results (session-start snapshot).
-	allSkills    []*skills.Skill // Pre-filter: all discovered after dedup.
-	activeSkills []*skills.Skill // Post-filter: active skills only.
+	// skillsMgr holds the discovered skills and the physical skills roots
+	// pinned when the workspace loaded.
+	skillsMgr    *skills.Manager
 	skillTracker *skills.Tracker
 
 	// prompts holds each main agent's prompt template, and skillKeys the
@@ -219,6 +281,19 @@ type coordinator struct {
 	// titles is shared by every agent built here, sub-agents included, so
 	// CancelAll on the current agent drains all title generation.
 	titles titleTracker
+
+	// bgRefreshMu guards bgRefreshClosed and bgRefreshInFlight, and makes
+	// checking them and registering with bgRefreshes one step, so shutdown
+	// cannot miss a renewal that starts just as it begins.
+	bgRefreshMu       sync.Mutex
+	bgRefreshClosed   bool
+	bgRefreshCtx      context.Context // cancelled when shutdown begins
+	bgRefreshCancel   context.CancelFunc
+	bgRefreshInFlight map[string]bool // provider ID -> ahead-of-time renewal running
+	bgRefreshes       sync.WaitGroup
+	// refreshAhead performs an ahead-of-time renewal. Nil means the
+	// config store's RefreshOAuthToken; tests substitute their own.
+	refreshAhead func(ctx context.Context, providerID string) error
 }
 
 // CoordinatorOptions holds the dependencies for NewCoordinator. Using a
@@ -230,17 +305,35 @@ type CoordinatorOptions struct {
 	Messages    message.Service
 	Permissions permission.Service
 	Questions   question.Service
+	Terminal    terminal.Service
 	History     history.Service
 	FileTracker filetracker.Service
 	LSPManager  *lsp.Manager
-	Notify      pubsub.Publisher[notify.Notification]
-	RunComplete pubsub.Publisher[notify.RunComplete]
-	Skills      *skills.Manager
-	HookRunner  *hooks.Runner
-	Interactive bool
+	// MCP is the app's MCP manager, whose servers the agents call; required.
+	MCP          *mcp.Manager
+	Notify       pubsub.Publisher[notify.Notification]
+	RunComplete  pubsub.Publisher[notify.RunComplete]
+	ToolProgress pubsub.Publisher[tools.ToolProgress]
+	QueueChanged pubsub.Publisher[notify.QueueChanged]
+	Skills       *skills.Manager
+	HookRunner   *hooks.Runner
+	Interactive  bool
+	// AskQuestions offers the question tool to a non-interactive agent, for
+	// a front end that can ask the user but hosts none of the other
+	// interactive tools.
+	AskQuestions bool
 	// ShellOwner tags the background shells the bash tool starts, so the
 	// owner can stop its own shells without touching anyone else's.
 	ShellOwner any
+	// SessionRoots resolves subagent sessions to their top-level session,
+	// so a subagent's background jobs belong to the session it serves.
+	// Nil gives the coordinator its own.
+	SessionRoots *session.Roots
+	// Ledger persists session memory. Nil disables observation and leaves
+	// compaction summarizing with a model, which is the default.
+	Ledger ledger.Service
+	// ShellEnv overrides the environment of every command the agents' tools run.
+	ShellEnv []string
 }
 
 func NewCoordinator(ctx context.Context, opts CoordinatorOptions) (Coordinator, error) {
@@ -248,14 +341,11 @@ func NewCoordinator(ctx context.Context, opts CoordinatorOptions) (Coordinator, 
 	// backend.CreateWorkspace) and passed in via the manager. If no
 	// manager was provided (legacy callers), fall back to an in-line
 	// discovery so the coordinator still works.
-	var allSkills, activeSkills []*skills.Skill
-	if opts.Skills != nil {
-		allSkills = opts.Skills.AllSkills()
-		activeSkills = opts.Skills.ActiveSkills()
-	} else {
-		allSkills, activeSkills = discoverSkills(opts.Config)
+	skillsMgr := opts.Skills
+	if skillsMgr == nil {
+		skillsMgr = discoverSkills(opts.Config)
 	}
-	skillTracker := skills.NewTracker(activeSkills)
+	skillTracker := skillsMgr.NewTracker()
 
 	c := &coordinator{
 		cfg:             opts.Config,
@@ -263,20 +353,34 @@ func NewCoordinator(ctx context.Context, opts CoordinatorOptions) (Coordinator, 
 		messages:        opts.Messages,
 		permissions:     opts.Permissions,
 		questions:       opts.Questions,
+		terminal:        opts.Terminal,
 		history:         opts.History,
 		filetracker:     opts.FileTracker,
 		lspManager:      opts.LSPManager,
+		mcp:             opts.MCP,
 		notify:          opts.Notify,
 		runComplete:     opts.RunComplete,
+		toolProgress:    opts.ToolProgress,
+		queueChanged:    opts.QueueChanged,
 		agents:          make(map[string]SessionAgent),
-		allSkills:       allSkills,
-		activeSkills:    activeSkills,
+		skillsMgr:       skillsMgr,
 		skillTracker:    skillTracker,
 		interactive:     opts.Interactive,
+		askQuestions:    opts.AskQuestions,
 		hookRunner:      opts.HookRunner,
 		shellOwner:      opts.ShellOwner,
+		shellEnv:        opts.ShellEnv,
+		roots:           cmp.Or(opts.SessionRoots, new(session.Roots)),
 		dispatched:      csync.NewMap[string, *dispatchedAgent](),
 		backgroundAfter: subAgentBackgroundAfter,
+		ledger:          opts.Ledger,
+	}
+	if c.runComplete != nil {
+		c.planComplete = &planRunCompletePublisher{
+			workingDir: c.cfg.WorkingDir(),
+			downstream: c.runComplete,
+			enabled:    func() bool { return c.cfg.Config().Options.GetSavePlans() },
+		}
 	}
 
 	agentCfg, ok := opts.Config.Config().Agents[config.AgentCoder]
@@ -290,7 +394,7 @@ func NewCoordinator(ctx context.Context, opts CoordinatorOptions) (Coordinator, 
 	}
 	c.promptTexts = promptTexts
 
-	coderPrompt, err := c.newPrompt("coder", c.skillOverrideOptions()...)
+	coderPrompt, err := c.mainPrompt(agentCfg)
 	if err != nil {
 		return nil, err
 	}
@@ -306,10 +410,7 @@ func NewCoordinator(ctx context.Context, opts CoordinatorOptions) (Coordinator, 
 		return nil, errPlanAgentNotConfigured
 	}
 
-	planSystemPrompt, err := c.newPrompt("plan", append(
-		c.skillOverrideOptions(),
-		prompt.WithToolNames(c.effectiveToolNames(planCfg, false)),
-	)...)
+	planSystemPrompt, err := c.mainPrompt(planCfg)
 	if err != nil {
 		return nil, err
 	}
@@ -356,11 +457,52 @@ func (c *coordinator) SetMainAgent(agentName string) error {
 	defer c.agentMu.Unlock()
 	agent, ok := c.agents[agentName]
 	if !ok {
-		return fmt.Errorf("%w: %s", errMainAgentNotFound, agentName)
+		return fmt.Errorf("%w: %s", ErrMainAgentNotFound, agentName)
 	}
 	c.mainAgent = agent
 	c.mainAgentName = agentName
 	return nil
+}
+
+// MainAgent implements Coordinator.
+func (c *coordinator) MainAgent() string {
+	_, name := c.activeAgent()
+	return name
+}
+
+// SetInteractive implements Coordinator.
+func (c *coordinator) SetInteractive() {
+	c.upgradeWanted.Store(true)
+	c.upgradeIfIdle()
+}
+
+// isInteractive reports whether a user is there for the agents to ask, and to
+// report to in a later turn.
+func (c *coordinator) isInteractive() bool {
+	return c.interactive || c.upgraded.Load()
+}
+
+// upgradeIfIdle carries out a SetInteractive unless a run is in flight. A run
+// reads its tools anew at every step, so it would be handed some that nobody
+// is there to answer.
+func (c *coordinator) upgradeIfIdle() {
+	if !c.upgradeWanted.Load() || c.isInteractive() || c.IsBusy() {
+		return
+	}
+	// Every run rebuilds its tools, but not the system prompt that names
+	// them. A run that finds the new tools waits here for the new prompt.
+	c.skillKeysMu.Lock()
+	defer c.skillKeysMu.Unlock()
+	c.upgraded.Store(true)
+	for name := range c.prompts {
+		p, err := c.mainPrompt(c.cfg.Config().Agents[name])
+		if err != nil {
+			slog.Error("Failed to rebuild system prompt for interactive use", "agent", name, "error", err)
+			continue
+		}
+		c.prompts[name] = p
+		delete(c.skillKeys, name)
+	}
 }
 
 // Run implements Coordinator.
@@ -378,7 +520,7 @@ func (c *coordinator) RunAccepted(ctx context.Context, accept *AcceptedRun, sess
 // Accepted so sessionAgent.Run can consume the accept reservation under
 // dispatchMu; when nil (the in-process/local path) no accept tracking
 // applies.
-// runReport delivers a subagent report: it folds into a turn in progress, or
+// runReport delivers a subagent or job report: it folds into a turn in progress, or
 // starts one.
 func (c *coordinator) runReport(ctx context.Context, sessionID string, report message.SubAgentReport) (*fantasy.AgentResult, error) {
 	return c.run(ctx, nil, &report, sessionID, report.PromptText())
@@ -405,8 +547,8 @@ func (c *coordinator) run(ctx context.Context, accept *AcceptedRun, report *mess
 	// mid-handshake cannot stall a headless run for minutes. Past the
 	// budget the turn proceeds without the stragglers; their tools simply
 	// stay absent from this run.
-	if !c.interactive {
-		if err := mcp.WaitForInitBudget(ctx, mcp.InitWaitBudget); err != nil {
+	if !c.isInteractive() {
+		if err := c.mcp.WaitForInitBudget(ctx, mcp.InitWaitBudget); err != nil {
 			return nil, fmt.Errorf("failed to wait for MCP initialization: %w", err)
 		}
 	}
@@ -415,14 +557,16 @@ func (c *coordinator) run(ctx context.Context, accept *AcceptedRun, report *mess
 	// its model settings, and the model refresh below must all target the
 	// same agent even if SetMainAgent swaps the main agent mid-flight.
 	agent, agentName := c.activeAgent()
-	if err := c.updateAgentModels(ctx, agent, agentName); err != nil {
+	model, err := c.modelForSession(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	if err := c.updateAgentModels(ctx, agent, agentName, model); err != nil {
 		return nil, fmt.Errorf("failed to update models: %w", err)
 	}
 	if err := c.refreshSkillPrompt(ctx, agent, agentName); err != nil {
 		slog.Error("Failed to rebuild system prompt after skill toggle", "error", err)
 	}
-
-	model := agent.Model()
 	maxTokens := model.CatwalkCfg.DefaultMaxTokens
 	if model.ModelCfg.MaxTokens != 0 {
 		maxTokens = model.ModelCfg.MaxTokens
@@ -444,22 +588,15 @@ func (c *coordinator) run(ctx context.Context, accept *AcceptedRun, report *mess
 		slog.Error("Failed to refresh OAuth2 token. Proceeding with existing token.", "error", err)
 	}
 
-	// Coalesce per-attempt RunComplete payloads so only the final
-	// outcome reaches subscribers. Without this, the first attempt's
-	// failed RunComplete (unauthorized) would race ahead of the
-	// retry's success, and `crush run` would exit on the stale error
-	// before ever seeing the retry result. Each attempt's
-	// SessionAgentCall.OnComplete hook overwrites latest; we publish
-	// exactly once after retries resolve, via PublishMustDeliver, so
-	// a momentarily-full subscriber buffer can't silently drop the
-	// terminal event.
-	var (
-		latest    notify.RunComplete
-		hasLatest bool
-	)
+	// Report the end of this turn when it ends: agent.Run returns only after
+	// the turns queued behind it too. The mark keeps the dispatcher
+	// (backend.runAgent) from publishing a duplicate for the error it gets.
+	completions := c.completionPublisher(agentName)
 	onComplete := func(rc notify.RunComplete) {
-		latest = rc
-		hasLatest = true
+		if completions != nil {
+			completions.PublishMustDeliver(ctx, pubsub.UpdatedEvent, rc)
+			MarkRunCompletePublished(ctx)
+		}
 	}
 	// Before the first turn on a session, tell it about any subagent a
 	// previous process left without a report.
@@ -468,9 +605,7 @@ func (c *coordinator) run(ctx context.Context, accept *AcceptedRun, report *mess
 	// Propagate the caller-supplied RunID (set via agent.WithRunID
 	// at the HTTP boundary in backend.SendMessage) onto the
 	// SessionAgentCall so the terminal RunComplete event echoes it
-	// back. Both attempts in the retry chain reuse the same RunID;
-	// the coalesce closure publishes the final outcome under that
-	// same correlator.
+	// back.
 	runID := RunIDFromContext(ctx)
 	channel := ChannelFromContext(ctx)
 	c.syncSessionChannel(ctx, sessionID, channel)
@@ -478,12 +613,14 @@ func (c *coordinator) run(ctx context.Context, accept *AcceptedRun, report *mess
 		return agent.Run(ctx, SessionAgentCall{
 			SessionID:         sessionID,
 			RunID:             runID,
+			ClientID:          clientIDFromContext(ctx),
 			Channel:           channel,
 			Prompt:            prompt,
 			HostContext:       c.hostContext.Get(),
 			Report:            report,
 			HiddenUserMessage: message.HiddenUserMessage(ctx),
 			Attachments:       attachments,
+			Model:             model,
 			MaxOutputTokens:   maxTokens,
 			ProviderOptions:   mergedOptions,
 			Temperature:       temp,
@@ -496,20 +633,12 @@ func (c *coordinator) run(ctx context.Context, accept *AcceptedRun, report *mess
 			OnAuthRefresh:     c.makeAuthRefreshCallback(providerCfg),
 		})
 	}
+	accept.awaitTurn(ctx)
 	beforeLoaded := c.skillTracker.LoadedNames()
 	result, originalErr := run()
-	logTurnSkillUsage(sessionID, prompt, c.activeSkills, c.skillTracker, beforeLoaded)
+	logTurnSkillUsage(sessionID, prompt, c.skillsMgr.ActiveSkills(), c.skillTracker, beforeLoaded)
 
 	c.askToSignInAgain(originalErr, model)
-
-	if hasLatest && c.runComplete != nil {
-		c.runComplete.PublishMustDeliver(ctx, pubsub.UpdatedEvent, latest)
-		// Signal to the dispatcher (backend.runAgent) that the
-		// authoritative terminal RunComplete for this run was already
-		// emitted, so it does not publish a duplicate fallback for the
-		// error it is about to receive.
-		MarkRunCompletePublished(ctx)
-	}
 	return result, originalErr
 }
 
@@ -566,6 +695,17 @@ func effectiveReasoningEffort(model Model) string {
 }
 
 func getProviderOptions(model Model, providerCfg config.ProviderConfig) fantasy.ProviderOptions {
+	return buildProviderOptions(model, providerCfg, true)
+}
+
+// userProviderOptions returns only the provider_options the user configured
+// on the model and its provider, without catwalk's provider_options or any
+// reasoning settings derived from the model.
+func userProviderOptions(model Model, providerCfg config.ProviderConfig) fantasy.ProviderOptions {
+	return buildProviderOptions(model, providerCfg, false)
+}
+
+func buildProviderOptions(model Model, providerCfg config.ProviderConfig, withDefaults bool) fantasy.ProviderOptions {
 	options := fantasy.ProviderOptions{}
 
 	cfgOpts := []byte("{}")
@@ -586,7 +726,7 @@ func getProviderOptions(model Model, providerCfg config.ProviderConfig) fantasy.
 		}
 	}
 
-	if model.CatwalkCfg.Options.ProviderOptions != nil {
+	if withDefaults && model.CatwalkCfg.Options.ProviderOptions != nil {
 		data, err := json.Marshal(model.CatwalkCfg.Options.ProviderOptions)
 		if err == nil {
 			catwalkOpts = data
@@ -615,7 +755,7 @@ func getProviderOptions(model Model, providerCfg config.ProviderConfig) fantasy.
 
 	reasoningEffort := effectiveReasoningEffort(model)
 	levels := model.CatwalkCfg.ReasoningEffortLevels()
-	shouldSetEffort := model.CatwalkCfg.CanReason() &&
+	shouldSetEffort := withDefaults && model.CatwalkCfg.CanReason() &&
 		reasoningEffort != "" &&
 		slices.Contains(levels, reasoningEffort)
 
@@ -626,7 +766,7 @@ func getProviderOptions(model Model, providerCfg config.ProviderConfig) fantasy.
 			mergedOptions["reasoning_effort"] = reasoningEffort
 		}
 		if model.CatwalkCfg.EffectiveType(providerCfg.Type) == catwalk.TypeResponses {
-			if openai.IsResponsesReasoningModel(model.CatwalkCfg.ID) {
+			if withDefaults && openai.IsResponsesReasoningModel(model.CatwalkCfg.ID) {
 				mergedOptions["reasoning_summary"] = "auto"
 				mergedOptions["include"] = []openai.IncludeType{openai.IncludeReasoningEncryptedContent}
 			}
@@ -650,7 +790,7 @@ func getProviderOptions(model Model, providerCfg config.ProviderConfig) fantasy.
 			mergedOptions["reasoning_effort"] = reasoningEffort
 		}
 		if openai.IsResponsesModel(model.CatwalkCfg.ID) {
-			if openai.IsResponsesReasoningModel(model.CatwalkCfg.ID) {
+			if withDefaults && openai.IsResponsesReasoningModel(model.CatwalkCfg.ID) {
 				mergedOptions["reasoning_summary"] = "auto"
 				mergedOptions["include"] = []openai.IncludeType{openai.IncludeReasoningEncryptedContent}
 			}
@@ -672,8 +812,10 @@ func getProviderOptions(model Model, providerCfg config.ProviderConfig) fantasy.
 			extraBody    = make(map[string]any)
 		)
 
-		switch providerCfg.ID {
-		case string(catwalk.InferenceProviderAlibabaSingapore), string(catwalk.InferenceProviderAlibabaUS):
+		switch {
+		case !withDefaults:
+		case providerCfg.ID == string(catwalk.InferenceProviderAlibabaSingapore),
+			providerCfg.ID == string(catwalk.InferenceProviderAlibabaUS):
 			switch {
 			case !hasEffort && shouldSetEffort:
 				extraBody["reasoning_effort"] = reasoningEffort
@@ -728,7 +870,7 @@ func getProviderOptions(model Model, providerCfg config.ProviderConfig) fantasy.
 
 	case google.Name:
 		_, hasReasoning := mergedOptions["thinking_config"]
-		if !hasReasoning {
+		if withDefaults && !hasReasoning {
 			if strings.HasPrefix(model.CatwalkCfg.ID, "gemini-2") {
 				mergedOptions["thinking_config"] = map[string]any{
 					"thinking_budget":  2000,
@@ -782,7 +924,7 @@ func getProviderOptions(model Model, providerCfg config.ProviderConfig) fantasy.
 				}
 			}
 
-		case string(catwalk.InferenceProviderZAI), string(catwalk.InferenceProviderDeepSeek):
+		case string(catwalk.InferenceProviderZAI), string(catwalk.InferenceProviderDeepSeek), string(catwalk.InferenceProviderXiaomiMimo):
 			if model.ModelCfg.Think || reasoningEffort != "" {
 				extraBody["thinking"] = map[string]any{"type": "enabled"}
 			} else {
@@ -823,7 +965,10 @@ func getProviderOptions(model Model, providerCfg config.ProviderConfig) fantasy.
 			}
 		}
 
-		mergedOptions["extra_body"] = extraBody
+		// Without defaults the user's own extra_body is sent as is.
+		if withDefaults {
+			mergedOptions["extra_body"] = extraBody
+		}
 
 		parsed, err := openaicompat.ParseOptions(mergedOptions)
 		if err == nil {
@@ -935,6 +1080,15 @@ func (c *coordinator) skillOverrideOptions() []prompt.Option {
 	}
 }
 
+// mainPrompt returns a main agent's system prompt template, which names the
+// tools the agent has.
+func (c *coordinator) mainPrompt(agentCfg config.Agent) (*prompt.Prompt, error) {
+	return c.newPrompt(agentCfg.ID, append(
+		c.skillOverrideOptions(),
+		prompt.WithToolNames(c.effectiveToolNames(agentCfg, false)),
+	)...)
+}
+
 // skillToggleKey fingerprints everything that decides which skills the
 // system prompt lists: the config's disabled list and the repository
 // overrides.
@@ -953,25 +1107,32 @@ func (c *coordinator) skillToggleKey(ctx context.Context) string {
 // next turn. Otherwise the prompt is left alone, keeping the provider's
 // prompt cache warm.
 func (c *coordinator) refreshSkillPrompt(ctx context.Context, agent SessionAgent, name string) error {
-	p, ok := c.prompts[name]
-	if !ok {
-		return nil
-	}
 	key := c.skillToggleKey(ctx)
 
 	c.skillKeysMu.Lock()
 	defer c.skillKeysMu.Unlock()
+	p, ok := c.prompts[name]
+	if !ok {
+		return nil
+	}
 	if c.skillKeys[name] == key {
 		return nil
 	}
-	model := agent.Model().Model
-	systemPrompt, err := p.Build(ctx, model.Provider(), model.Model(), c.cfg)
+	model := agent.Model()
+	systemPrompt, err := p.Build(ctx, model.Model.Provider(), model.Model.Model(), c.cfg, c.omittedTools(model)...)
 	if err != nil {
 		return err
 	}
 	agent.SetSystemPrompt(systemPrompt)
 	c.skillKeys[name] = key
 	return nil
+}
+
+func (c *coordinator) completionPublisher(agentID string) pubsub.Publisher[notify.RunComplete] {
+	if agentID == config.AgentPlan {
+		return c.planComplete
+	}
+	return c.runComplete
 }
 
 func (c *coordinator) buildAgent(ctx context.Context, ready *errgroup.Group, prompt *prompt.Prompt, agent config.Agent, isSubAgent bool) (SessionAgent, error) {
@@ -984,11 +1145,6 @@ func (c *coordinator) buildAgent(ctx context.Context, ready *errgroup.Group, pro
 // a model override passes a function serving that override, so every
 // per-turn model read picks it up.
 func (c *coordinator) buildAgentWithModels(ctx context.Context, ready *errgroup.Group, prompt *prompt.Prompt, agent config.Agent, isSubAgent bool, modelsFn func() ModelSet) (SessionAgent, error) {
-	if c.models.Get().large.Model == nil {
-		if err := c.rebuildModels(ctx); err != nil {
-			return nil, err
-		}
-	}
 	models := c.mainModels
 	if isSubAgent {
 		models = c.subAgentModels
@@ -997,24 +1153,44 @@ func (c *coordinator) buildAgentWithModels(ctx context.Context, ready *errgroup.
 		models = modelsFn
 	}
 	large := models().Large
+	if large.Model == nil {
+		// Surface why the configured model does not build.
+		_, err := c.slotModel(config.SelectedModelTypeLarge, isSubAgent)
+		return nil, cmp.Or(err, errModelNotFound)
+	}
+	// Clients can only list the prompts waiting for a main agent.
+	queueChanged := c.queueChanged
+	if isSubAgent {
+		queueChanged = nil
+	}
 
-	largeProviderCfg, _ := c.cfg.Config().Providers.Get(large.ModelCfg.Provider)
+	sessionModels := func(sessionID string) ModelSet { return c.pinnedModels(sessionID, isSubAgent) }
+	if modelsFn != nil {
+		sessionModels = nil
+	}
+
 	result := NewSessionAgent(SessionAgentOptions{
-		Models:               models,
-		SystemPromptPrefix:   largeProviderCfg.SystemPromptPrefix,
-		SystemPrompt:         "",
-		IsSubAgent:           isSubAgent,
-		DisableAutoSummarize: c.cfg.Config().Options.DisableAutoSummarize,
-		Sessions:             c.sessions,
-		Messages:             c.messages,
-		Permissions:          c.permissions,
-		Cfg:                  c.cfg,
-		Prompts:              c.promptTexts,
-		Tools:                nil,
-		Notify:               c.notify,
-		RunComplete:          c.runComplete,
-		Hooks:                c.hookRunner,
-		titles:               &c.titles,
+		Models:                 models,
+		SessionModels:          sessionModels,
+		SystemPrompt:           "",
+		IsSubAgent:             isSubAgent,
+		DisableAutoSummarize:   c.cfg.Config().Options.DisableAutoSummarize,
+		AutoSummarizeThreshold: c.cfg.Config().Options.GetAutoSummarizeThreshold(),
+		Sessions:               c.sessions,
+		Messages:               c.messages,
+		Permissions:            c.permissions,
+		Cfg:                    c.cfg,
+		MCP:                    c.mcp,
+		Prompts:                c.promptTexts,
+		Tools:                  nil,
+		Notify:                 c.notify,
+		RunComplete:            c.completionPublisher(agent.ID),
+		QueueChanged:           queueChanged,
+		Hooks:                  c.hookRunner,
+		ShellEnv:               c.shellEnv,
+		titles:                 &c.titles,
+		Ledger:                 c.ledger,
+		ObserveMemory:          c.observesMemory(isSubAgent),
 	})
 
 	// The readiness goroutines below perform one-time setup — building the
@@ -1035,7 +1211,7 @@ func (c *coordinator) buildAgentWithModels(ctx context.Context, ready *errgroup.
 	initCtx := context.WithoutCancel(ctx)
 
 	ready.Go(func() error {
-		systemPrompt, err := prompt.Build(initCtx, large.Model.Provider(), large.Model.Model(), c.cfg)
+		systemPrompt, err := prompt.Build(initCtx, large.Model.Provider(), large.Model.Model(), c.cfg, c.omittedTools(large)...)
 		if err != nil {
 			return err
 		}
@@ -1044,7 +1220,7 @@ func (c *coordinator) buildAgentWithModels(ctx context.Context, ready *errgroup.
 	})
 
 	ready.Go(func() error {
-		tools, err := c.buildTools(initCtx, agent, isSubAgent, func() Model { return models().Large })
+		tools, err := c.buildTools(initCtx, agent, isSubAgent, large)
 		if err != nil {
 			return err
 		}
@@ -1060,25 +1236,38 @@ func (c *coordinator) buildAgentWithModels(ctx context.Context, ready *errgroup.
 // reports back: a TUI can receive a subagent's report as a later turn, a
 // headless run exits before one could arrive, so delegation blocks there and
 // detaches here. Subagents get neither, since they can neither fan out nor
-// ask questions.
+// ask questions. LSP tools exist only while LSP is configured or automatic.
 func (c *coordinator) effectiveToolNames(agentCfg config.Agent, isSubAgent bool) []string {
 	return slices.DeleteFunc(slices.Clone(agentCfg.AllowedTools), func(name string) bool {
 		switch name {
+		case tools.DiagnosticsToolName, tools.ReferencesToolName, tools.LSPRestartToolName,
+			tools.SymbolsToolName, tools.DefinitionToolName, tools.CallHierarchyToolName,
+			tools.RenameToolName, tools.ReplaceSymbolToolName:
+			return !c.lspEnabled()
 		case tools.QuestionToolName:
-			return isSubAgent || !c.interactive
+			return isSubAgent || !c.isInteractive() && !c.askQuestions
+		case tools.TerminalToolName:
+			return isSubAgent || !c.isInteractive()
 		case AgentToolName:
-			return isSubAgent || c.interactive
+			return isSubAgent || c.isInteractive()
 		case AgentDispatchToolName, AgentSendToolName, AgentStatusToolName, AgentStopToolName:
-			return isSubAgent || !c.interactive
+			return isSubAgent || !c.isInteractive()
 		}
 		return false
 	})
 }
 
-// buildTools builds an agent's tools. parentModel reports the model the
-// agent runs on, which a dispatched subagent inherits.
-func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubAgent bool, parentModel func() Model) ([]fantasy.AgentTool, error) {
+// lspEnabled reports whether LSPs are configured or auto_lsp is on (nil or true).
+func (c *coordinator) lspEnabled() bool {
+	cfg := c.cfg.Config()
+	return len(cfg.LSP) > 0 || cfg.Options.AutoLSP == nil || *cfg.Options.AutoLSP
+}
+
+// buildTools builds an agent's tools. The bash tool's attribution trailer
+// names the supplied model, the one the agent runs on.
+func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubAgent bool, model Model) ([]fantasy.AgentTool, error) {
 	allowed := c.effectiveToolNames(agent, isSubAgent)
+	omitted := c.omittedTools(model)
 
 	var allTools []fantasy.AgentTool
 	if slices.Contains(allowed, AgentToolName) {
@@ -1089,14 +1278,14 @@ func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubA
 		allTools = append(allTools, agentTool)
 	}
 	if slices.Contains(allowed, AgentDispatchToolName) {
-		dispatchTool, err := c.agentDispatchTool(ctx, agent.ID, parentModel)
+		dispatchTool, err := c.agentDispatchTool(ctx, agent.ID)
 		if err != nil {
 			return nil, err
 		}
 		allTools = append(allTools, dispatchTool)
 	}
 	if slices.Contains(allowed, AgentSendToolName) {
-		allTools = append(allTools, c.agentSendTool(parentModel))
+		allTools = append(allTools, c.agentSendTool(agent.ID))
 	}
 	if slices.Contains(allowed, AgentStatusToolName) {
 		allTools = append(allTools, c.agentStatusTool())
@@ -1106,80 +1295,95 @@ func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubA
 	}
 
 	if slices.Contains(allowed, tools.AgenticFetchToolName) {
-		agenticFetchTool, err := c.agenticFetchTool(ctx, nil)
+		agenticFetchTool, err := c.agenticFetchTool(ctx, nil, allowed)
 		if err != nil {
 			return nil, err
 		}
 		allTools = append(allTools, agenticFetchTool)
 	}
 
-	// Get the model name for the agent
-	modelID := ""
-	if modelCfg, ok := c.cfg.Config().Models[agent.Model]; ok {
-		if model := c.cfg.Config().GetModel(modelCfg.Provider, modelCfg.Model); model != nil {
-			modelID = model.ID
-		}
-	}
-
 	logFile := filepath.Join(c.cfg.Config().Options.DataDirectory, "logs", "crush.log")
 
+	crushInfoSources := tools.CrushInfoSources{
+		MCP:          c.mcp,
+		LSP:          c.lspManager,
+		Skills:       c.skillsMgr,
+		SkillTracker: c.skillTracker,
+		LogFile:      logFile,
+	}
+	if slices.Contains(allowed, AgentDispatchToolName) {
+		crushInfoSources.ModelCatalog = func() string { return dispatchModelCatalog(c.cfg.Config()) }
+	}
+	jobs := tools.NewBackgroundJobs(c.shellOwner, c.sessions, c.roots)
+	if c.isInteractive() && !isSubAgent {
+		jobs = jobs.WithReports(c.reportJob)
+	}
 	allTools = append(
 		allTools,
-		tools.NewBashTool(c.permissions, c.cfg.WorkingDir(), c.cfg.Config().Options.DataDirectory, c.cfg.Config().Options.Attribution, modelID, c.cfg.Config().Options.GetMaxBackgroundJobs(), c.cfg.Config().Permissions, c.shellOwner),
-		tools.NewCrushInfoTool(c.cfg, c.lspManager, c.allSkills, c.activeSkills, c.skillTracker),
-		tools.NewCrushLogsTool(logFile),
-		tools.NewJobOutputTool(c.cfg.Config().Options.DataDirectory),
-		tools.NewJobKillTool(),
-		tools.NewDownloadTool(c.permissions, c.cfg.WorkingDir(), nil),
+		tools.NewBashTool(c.permissions, c.cfg.WorkingDir(), c.cfg.Config().Options.DataDirectory, c.cfg.Config().Options.Attribution, model.ModelCfg.Model, c.cfg.Config().Options.GetMaxBackgroundJobs(), c.cfg.Config().Options.GetCoreutils(), c.cfg.Config().Permissions, jobs, c.toolProgress, c.cfg.Env, func() []string { return c.cfg.EnvOn(nil) },
+			slices.Contains(allowed, tools.TerminalToolName) && !slices.Contains(omitted, tools.TerminalToolName)),
+		tools.NewCrushInfoTool(c.cfg, crushInfoSources),
+		tools.NewJobOutputTool(c.cfg.Config().Options.DataDirectory, jobs, c.toolProgress),
+		tools.NewJobKillTool(jobs),
 		tools.NewEditTool(c.lspManager, c.permissions, c.history, c.filetracker, c.cfg.WorkingDir()),
-		tools.NewMultiEditTool(c.lspManager, c.permissions, c.history, c.filetracker, c.cfg.WorkingDir()),
 		tools.NewFetchTool(c.permissions, c.cfg.WorkingDir(), nil),
-		tools.NewGlobTool(c.cfg.WorkingDir(), c.cfg.Config().Tools.Glob),
-		tools.NewGrepTool(c.cfg.WorkingDir(), c.cfg.Config().Tools.Grep),
 		tools.NewLsTool(c.permissions, c.cfg.WorkingDir(), c.cfg.Config().Tools.Ls),
 		tools.NewSourcegraphTool(nil),
 		tools.NewTodosTool(c.sessions),
-		tools.NewViewTool(c.lspManager, c.permissions, c.filetracker, c.skillTracker, c.cfg.WorkingDir(), c.cfg.Config().Options.SkillsPaths...),
 		tools.NewWriteTool(c.lspManager, c.permissions, c.history, c.filetracker, c.cfg.WorkingDir()),
 	)
+	allTools = append(allTools, c.readTools(c.cfg.WorkingDir(), true, model)...)
+
+	// Memory recall is only offered where memory exists. A session that records
+	// nothing has nothing to recall, and the tool's description would be prompt
+	// weight paid on every request for no capability.
+	if c.ledger != nil && c.observesMemory(isSubAgent) {
+		allTools = append(allTools, tools.NewRecallTool(c.ledger, c.messages))
+	}
 
 	// Interactive-only, and never given to subagents; effectiveToolNames
 	// is what decides both.
 	if slices.Contains(allowed, tools.QuestionToolName) {
 		allTools = append(allTools, tools.NewQuestionTool(c.questions))
 	}
-
-	// Add LSP tools if user has configured LSPs or auto_lsp is enabled (nil or true).
-	if len(c.cfg.Config().LSP) > 0 || c.cfg.Config().Options.AutoLSP == nil || *c.cfg.Config().Options.AutoLSP {
-		allTools = append(
-			allTools,
-			tools.NewDiagnosticsTool(c.lspManager),
-			tools.NewReferencesTool(c.lspManager),
-			tools.NewLSPRestartTool(c.lspManager),
-			tools.NewSymbolsTool(c.lspManager),
-			tools.NewDefinitionTool(c.lspManager),
-			tools.NewCallHierarchyTool(c.lspManager),
-			tools.NewRenameTool(c.lspManager, c.permissions, c.history, c.filetracker),
-			tools.NewReplaceSymbolTool(c.lspManager, c.permissions, c.history, c.filetracker),
-		)
+	if slices.Contains(allowed, tools.TerminalToolName) {
+		allTools = append(allTools, tools.NewTerminalTool(c.permissions, c.terminal, c.cfg.WorkingDir(), c.cfg.Config().Options.DataDirectory, c.cfg.Config().Permissions, c.cfg.Env))
 	}
+
+	allTools = append(
+		allTools,
+		tools.NewDiagnosticsTool(c.lspManager),
+		tools.NewReferencesTool(c.lspManager, c.cfg.WorkingDir()),
+		tools.NewLSPRestartTool(c.lspManager),
+		tools.NewSymbolsTool(c.lspManager),
+		tools.NewDefinitionTool(c.lspManager, c.cfg.WorkingDir()),
+		tools.NewCallHierarchyTool(c.lspManager, c.cfg.WorkingDir()),
+		tools.NewRenameTool(c.lspManager, c.permissions, c.history, c.filetracker, c.cfg.WorkingDir()),
+		tools.NewReplaceSymbolTool(c.lspManager, c.permissions, c.history, c.filetracker, c.cfg.WorkingDir()),
+	)
 
 	if len(c.cfg.Config().MCP) > 0 {
 		allTools = append(
 			allTools,
-			tools.NewListMCPResourcesTool(c.cfg, c.permissions),
-			tools.NewReadMCPResourceTool(c.cfg, c.permissions),
+			tools.NewListMCPResourcesTool(c.mcp, c.permissions, c.cfg.WorkingDir()),
+			tools.NewReadMCPResourceTool(c.mcp, c.permissions, c.cfg.WorkingDir(), c.cfg.Config().Options.DataDirectory),
 		)
 	}
 
+	allTools = append(allTools, tools.GetCustomTools(c.permissions, c.cfg, c.cfg.WorkingDir(), c.cfg.Config().Options.DataDirectory)...)
+
 	var filteredTools []fantasy.AgentTool
 	for _, tool := range allTools {
-		if slices.Contains(allowed, tool.Info().Name) {
+		name := tool.Info().Name
+		if slices.Contains(omitted, name) {
+			continue
+		}
+		if slices.Contains(allowed, name) {
 			filteredTools = append(filteredTools, tool)
 		}
 	}
 
-	for _, tool := range tools.GetMCPTools(c.permissions, c.cfg, c.cfg.WorkingDir()) {
+	for _, tool := range tools.GetMCPTools(c.mcp, c.permissions, c.cfg.WorkingDir()) {
 		if agent.AllowedMCP == nil {
 			// No MCP restrictions
 			filteredTools = append(filteredTools, tool)
@@ -1206,24 +1410,40 @@ func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubA
 		return strings.Compare(a.Info().Name, b.Info().Name)
 	})
 
-	// Wrap tools with hook interception for the top-level agent only.
-	// Subagents (the `agent` task tool, `agentic_fetch`, etc.) run
-	// without hook interception to avoid firing the user's hook N times
-	// per delegated turn. The top-level invocation of the subagent tool
-	// itself is still wrapped from the coder's side.
-	filteredTools = wrapToolsWithHooks(filteredTools, c.hookRunner, isSubAgent)
+	// Wrap tools with hook interception for every agent, subagents
+	// included, so a guard hook cannot be sidestepped by delegating.
+	filteredTools = wrapToolsWithHooks(filteredTools, c.hookRunner)
 
 	return filteredTools, nil
 }
 
-// buildModel builds the model selected for one slot from the live config.
-// isSubAgent marks requests as agent-initiated for providers that bill on it.
-func (c *coordinator) buildModel(ctx context.Context, slot config.SelectedModelType, isSubAgent bool) (Model, error) {
-	modelCfg, ok := c.cfg.Config().Models[slot]
-	if !ok {
-		return Model{}, fmt.Errorf("%s %w", slot, errModelNotSelected)
+// readTools returns the glob, grep and view tools rooted at workingDir.
+// withSkills lets view read the configured skills too.
+// The view tool's default read is sized to model's context window.
+func (c *coordinator) readTools(workingDir string, withSkills bool, model Model) []fantasy.AgentTool {
+	tracker, skillsPaths := (*skills.Tracker)(nil), []string(nil)
+	if withSkills {
+		tracker, skillsPaths = c.skillTracker, c.skillsMgr.ResolvedPaths()
 	}
-	return c.buildModelFromSelection(ctx, modelCfg, isSubAgent)
+	return []fantasy.AgentTool{
+		tools.NewGlobTool(c.permissions, workingDir, c.cfg.Config().Tools.Glob),
+		tools.NewGrepTool(c.permissions, workingDir, c.cfg.Config().Tools.Grep),
+		tools.NewViewTool(c.lspManager, c.permissions, c.filetracker, tracker, workingDir, viewReadLimit(model), skillsPaths...),
+	}
+}
+
+// observesMemory reports whether this agent should distill its turns into the
+// memory ledger. Sub-agents never do: they are the compaction's own machinery
+// and a memory of a memory is the erosion the ledger exists to prevent. The
+// ledger service being absent also disables it, so a build without one keeps
+// working unchanged. Recording is opt-in because it makes an extra small-model
+// call after turns with enough new material.
+func (c *coordinator) observesMemory(isSubAgent bool) bool {
+	if isSubAgent || c.ledger == nil {
+		return false
+	}
+	co := c.cfg.Config().Options.Compaction
+	return co != nil && co.ObserveMemory != nil && *co.ObserveMemory
 }
 
 // buildModelFromSelection builds the model for an explicit selection,
@@ -1265,6 +1485,8 @@ func (c *coordinator) buildModelFromSelection(ctx context.Context, modelCfg conf
 	// blocking a session forever. Retries get a fresh budget each attempt.
 	languageModel = newRequestGuardModel(languageModel, c.cfg.Config().Options.GetRequestTimeout())
 	languageModel = newRefusalRetryModel(languageModel)
+	languageModel = newThinkingReplayModel(languageModel)
+	languageModel = newToolCallFinishModel(languageModel)
 
 	// Hyper completions no longer report the hypercredit balance, so wrap
 	// the Hyper models to fetch it from /v1/credits on every request.
@@ -1279,6 +1501,9 @@ func (c *coordinator) buildModelFromSelection(ctx context.Context, modelCfg conf
 		FlatRate:     providerCfg.FlatRate,
 		OAuth:        providerCfg.OAuthToken != nil,
 		ProviderName: providerCfg.Name,
+
+		SystemPromptPrefix:    providerCfg.SystemPromptPrefix,
+		SessionAffinityHeader: providerCfg.SessionAffinityHeader,
 	}, nil
 }
 
@@ -1289,21 +1514,33 @@ func (c *coordinator) hyperAPIKey() string {
 	return config.ResolveHyperAPIKey(c.cfg.Config())
 }
 
-func (c *coordinator) buildAnthropicProvider(baseURL, apiKey string, headers map[string]string, providerID string) (fantasy.Provider, error) {
+func (c *coordinator) buildAnthropicProvider(baseURL, apiKey string, headers map[string]string, providerID string, isSubAgent bool, token *oauth.Token, gw *oauth.GatewaySpec) (fantasy.Provider, error) {
 	var opts []anthropic.Option
+	var httpClient *http.Client
+	var bearer string
 
 	switch {
+	case providerID == string(catwalk.InferenceProviderCopilot):
+		// Copilot's Messages endpoint authenticates with a bearer token and
+		// derives billing from the X-Initiator header, which the Copilot
+		// client sets.
+		bearer = "Bearer " + apiKey
+		httpClient = copilot.NewClient(isSubAgent, c.cfg.Config().Options.Debug)
+	case token != nil:
+		// A subscription login: the OAuth access token is the credential,
+		// carried as a bearer header, with no API key at all. Sending
+		// x-api-key too would make the API answer 401.
+		bearer = "Bearer " + token.AccessToken
 	case strings.HasPrefix(apiKey, "Bearer "):
-		// NOTE: Prevent the SDK from picking up the API key from env.
-		os.Setenv("ANTHROPIC_API_KEY", "")
-		headers["Authorization"] = apiKey
+		bearer = apiKey
 	case providerID == string(catwalk.InferenceProviderMiniMax) || providerID == string(catwalk.InferenceProviderMiniMaxChina):
-		// NOTE: Prevent the SDK from picking up the API key from env.
-		os.Setenv("ANTHROPIC_API_KEY", "")
-		headers["Authorization"] = "Bearer " + apiKey
+		bearer = "Bearer " + apiKey
 	case apiKey != "":
 		// X-Api-Key header
 		opts = append(opts, anthropic.WithAPIKey(apiKey))
+	}
+	if bearer != "" {
+		headers["Authorization"] = bearer
 	}
 
 	if len(headers) > 0 {
@@ -1314,11 +1551,45 @@ func (c *coordinator) buildAnthropicProvider(baseURL, apiKey string, headers map
 		opts = append(opts, anthropic.WithBaseURL(baseURL))
 	}
 
-	if c.cfg.Config().Options.Debug {
-		httpClient := log.NewHTTPClient()
+	if httpClient == nil && c.cfg.Config().Options.Debug {
+		httpClient = log.NewHTTPClient()
+	}
+	if gw != nil {
+		gatewayToken := apiKey
+		if token != nil {
+			gatewayToken = token.AccessToken
+		}
+		adapter, err := gatewayTransport(gw, gatewayToken, c.cfg.Config().Options.Debug)
+		if err != nil {
+			return nil, fmt.Errorf("gateway adapter for provider %s: %w", providerID, err)
+		}
+		httpClient = &http.Client{Transport: adapter}
+	}
+	// The SDK reads ANTHROPIC_API_KEY from env; strip x-api-key per client for bearer auth.
+	if bearer != "" {
+		if httpClient == nil {
+			httpClient = &http.Client{}
+		}
+		httpClient.Transport = stripAPIKeyTransport{base: httpClient.Transport}
+	}
+	if httpClient != nil {
 		opts = append(opts, anthropic.WithHTTPClient(httpClient))
 	}
 	return anthropic.New(opts...)
+}
+
+type stripAPIKeyTransport struct {
+	base http.RoundTripper
+}
+
+func (t stripAPIKeyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	clone := req.Clone(req.Context())
+	clone.Header.Del("X-Api-Key")
+	base := t.base
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	return base.RoundTrip(clone)
 }
 
 func (c *coordinator) buildOpenaiProvider(baseURL, apiKey string, headers map[string]string, token *oauth.Token, wireType catwalk.Type) (fantasy.Provider, error) {
@@ -1489,13 +1760,10 @@ func (c *coordinator) buildBedrockProvider(apiKey string, headers map[string]str
 		opts = append(opts, bedrock.WithHeaders(headers))
 	}
 
-	switch {
-	case apiKey != "":
+	// Without a key, which configureProviders fills from
+	// AWS_BEARER_TOKEN_BEDROCK, the SDK authenticates.
+	if apiKey != "" {
 		opts = append(opts, bedrock.WithAPIKey(apiKey))
-	case os.Getenv("AWS_BEARER_TOKEN_BEDROCK") != "":
-		opts = append(opts, bedrock.WithAPIKey(os.Getenv("AWS_BEARER_TOKEN_BEDROCK")))
-	default:
-		// Skip, let the SDK do authentication.
 	}
 
 	switch providerID {
@@ -1508,13 +1776,27 @@ func (c *coordinator) buildBedrockProvider(apiKey string, headers map[string]str
 	return bedrock.New(opts...)
 }
 
-func (c *coordinator) buildGoogleProvider(baseURL, apiKey string, headers map[string]string) (fantasy.Provider, error) {
+func (c *coordinator) buildGoogleProvider(baseURL, apiKey string, headers map[string]string, providerCfg config.ProviderConfig) (fantasy.Provider, error) {
 	opts := []google.Option{
 		google.WithBaseURL(baseURL),
 		google.WithGeminiAPIKey(apiKey),
 	}
+	var httpClient *http.Client
 	if c.cfg.Config().Options.Debug {
-		httpClient := log.NewHTTPClient()
+		httpClient = log.NewHTTPClient()
+	}
+	if providerCfg.Gateway != nil {
+		token := apiKey
+		if providerCfg.OAuthToken != nil {
+			token = providerCfg.OAuthToken.AccessToken
+		}
+		adapter, err := gatewayTransport(providerCfg.Gateway, token, c.cfg.Config().Options.Debug)
+		if err != nil {
+			return nil, fmt.Errorf("gateway adapter for provider %s: %w", providerCfg.ID, err)
+		}
+		httpClient = &http.Client{Transport: adapter}
+	}
+	if httpClient != nil {
 		opts = append(opts, google.WithHTTPClient(httpClient))
 	}
 	if len(headers) > 0 {
@@ -1539,6 +1821,19 @@ func (c *coordinator) buildGoogleVertexProvider(headers map[string]string, optio
 	opts = append(opts, google.WithVertex(project, location))
 
 	return google.New(opts...)
+}
+
+// gatewayTransport puts the adapter under the SDK client so it sees the
+// requests the SDK built, on an HTTP/1.1 base when the gateway pins it.
+func gatewayTransport(gw *oauth.GatewaySpec, token string, debug bool) (*gateway.Adapter, error) {
+	base := http.DefaultTransport
+	if gw.HTTP1 {
+		base = httpx.HTTP1Transport()
+	}
+	if debug {
+		base = &log.HTTPRoundTripLogger{Transport: base}
+	}
+	return gateway.New(gw, token, base)
 }
 
 func (c *coordinator) isAnthropicThinking(model config.SelectedModel) bool {
@@ -1576,7 +1871,7 @@ func (c *coordinator) buildProvider(providerCfg config.ProviderConfig, model con
 	case string(catwalk.InferenceProviderVertexAI):
 		return c.buildGoogleVertexProvider(headers, providerCfg.ExtraParams)
 	case string(catwalk.InferenceProviderGemini):
-		return c.buildGoogleProvider(baseURL, apiKey, headers)
+		return c.buildGoogleProvider(baseURL, apiKey, headers, providerCfg)
 	case string(catwalk.InferenceProviderOpenRouter):
 		return c.buildOpenrouterProvider(baseURL, apiKey, headers)
 	case string(catwalk.InferenceProviderVercel):
@@ -1588,7 +1883,7 @@ func (c *coordinator) buildProvider(providerCfg config.ProviderConfig, model con
 		// prefix the chat completions and responses endpoints use.
 		if wireType == catwalk.TypeMessages {
 			baseURL = strings.TrimSuffix(baseURL, "/v1")
-			return c.buildAnthropicProvider(baseURL, apiKey, headers, providerCfg.ID)
+			return c.buildAnthropicProvider(baseURL, apiKey, headers, providerCfg.ID, isSubAgent, nil, providerCfg.Gateway)
 		}
 		return c.buildOpenaiCompatProvider(baseURL, apiKey, headers, providerCfg.ExtraBody, providerCfg.ID, isSubAgent, wireType)
 	case string(catwalk.InferenceProviderOpenAI):
@@ -1608,7 +1903,14 @@ func (c *coordinator) buildProvider(providerCfg config.ProviderConfig, model con
 
 	switch wireType {
 	case catwalk.TypeMessages:
-		return c.buildAnthropicProvider(baseURL, apiKey, headers, providerCfg.ID)
+		// A provider that declares its own OAuth flow authenticates with the
+		// login's bearer token rather than an API key; Claude Pro and Max
+		// subscriptions work this way.
+		var token *oauth.Token
+		if providerCfg.UsesOAuth() {
+			token = providerCfg.OAuthToken
+		}
+		return c.buildAnthropicProvider(baseURL, apiKey, headers, providerCfg.ID, isSubAgent, token, providerCfg.Gateway)
 	case catwalk.TypeResponses:
 		return c.buildOpenaiProvider(baseURL, apiKey, headers, providerCfg.OAuthToken, wireType)
 	case catwalk.TypeCompletions, catwalk.Type(hyper.Name):
@@ -1652,6 +1954,7 @@ func isExactoSupported(modelID string) bool {
 // so a cancel arriving before the run registers in activeRequests is not
 // lost.
 func (c *coordinator) BeginAccepted(sessionID string) *AcceptedRun {
+	c.upgradeIfIdle()
 	return c.currentAgent().BeginAccepted(sessionID)
 }
 
@@ -1668,6 +1971,32 @@ func (c *coordinator) Cancel(sessionID string) {
 	c.currentAgent().Cancel(sessionID)
 }
 
+func (c *coordinator) CancelClient(sessionID, clientID string) {
+	c.currentAgent().CancelClient(sessionID, clientID)
+}
+
+// StopSession implements Coordinator. It keeps cancelling while it waits, so
+// a prompt that arrives meanwhile does not hold it up.
+func (c *coordinator) StopSession(ctx context.Context, sessionID string) error {
+	for {
+		c.Cancel(sessionID)
+		busy := c.IsSessionBusy(sessionID)
+		for _, entry := range c.dispatched.Seq2() {
+			if entry.ParentSessionID == sessionID && entry.stop(stopForDelete) {
+				busy = true
+			}
+		}
+		if !busy {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+}
+
 // CancelAll stops everything, detached subagents included. It is the
 // shutdown path, so the subagents are stopped without reporting: nobody is
 // left to read a report, and the next run on each parent session reports
@@ -1675,6 +2004,7 @@ func (c *coordinator) Cancel(sessionID string) {
 func (c *coordinator) CancelAll() {
 	c.currentAgent().CancelAll()
 	c.stopAllDispatched(stopForShutdown, 5*time.Second)
+	c.stopBackgroundRefreshes(backgroundRefreshShutdownWait)
 }
 
 func (c *coordinator) ClearQueue(sessionID string) {
@@ -1718,23 +2048,30 @@ func (c *coordinator) UpdateModels(ctx context.Context) error {
 	c.cfg.RefetchOpenAIChatGPTModels(ctx)
 	c.cfg.RefetchGrokModels(ctx)
 
-	agent, name := c.activeAgent()
-	return c.updateAgentModels(ctx, agent, name)
-}
-
-// updateAgentModels rebuilds the shared models and the given agent's tools
-// from the current config.
-func (c *coordinator) updateAgentModels(ctx context.Context, agent SessionAgent, name string) error {
+	// Callers may have changed a credential in place.
 	if err := c.rebuildModels(ctx); err != nil {
 		return err
 	}
+	agent, name := c.activeAgent()
+	model, err := c.slotModel(config.SelectedModelTypeLarge, false)
+	if err != nil {
+		return err
+	}
+	return c.updateAgentModels(ctx, agent, name, model)
+}
 
+// updateAgentModels rebuilds the given agent's tools from the current
+// config, crediting model in the bash attribution trailer. The trailer is
+// last-writer-wins on the shared tool list: a turn continued outside a
+// run, such as a queued follow-up, reports whatever model was built last.
+// crush_info reads the running call's selection and is unaffected.
+func (c *coordinator) updateAgentModels(ctx context.Context, agent SessionAgent, name string, model Model) error {
 	agentCfg, ok := c.cfg.Config().Agents[name]
 	if !ok {
-		return fmt.Errorf("%w: %s", errMainAgentNotFound, name)
+		return fmt.Errorf("%s agent not configured", name)
 	}
 
-	tools, err := c.buildTools(ctx, agentCfg, false, agent.Model)
+	tools, err := c.buildTools(ctx, agentCfg, false, model)
 	if err != nil {
 		return err
 	}
@@ -1750,9 +2087,13 @@ func (c *coordinator) QueuedPromptsList(sessionID string) []string {
 	return c.currentAgent().QueuedPromptsList(sessionID)
 }
 
-func (c *coordinator) Summarize(ctx context.Context, sessionID string) error {
+func (c *coordinator) Summarize(ctx context.Context, sessionID, instructions string) error {
 	agent := c.currentAgent()
-	providerCfg, ok := c.cfg.Config().Providers.Get(agent.Model().ModelCfg.Provider)
+	model, err := c.modelForSession(ctx, sessionID)
+	if err != nil {
+		return err
+	}
+	providerCfg, ok := c.cfg.Config().Providers.Get(model.ModelCfg.Provider)
 	if !ok {
 		return errModelProviderNotConfigured
 	}
@@ -1763,9 +2104,49 @@ func (c *coordinator) Summarize(ctx context.Context, sessionID string) error {
 
 	// Auth failures during summarize flow through fantasy's OnAuthRefresh,
 	// the same path used by regular turns.
-	opts := getProviderOptions(agent.Model(), providerCfg)
+	opts := getProviderOptions(model, providerCfg)
 	injectOpenrouterSessionID(opts, sessionID)
-	return agent.Summarize(ctx, sessionID, opts, c.makeAuthRefreshCallback(providerCfg))
+	err = agent.Summarize(ctx, sessionID, model, instructions, opts, c.makeAuthRefreshCallback(providerCfg))
+	c.askToSignInAgain(err, model)
+	return err
+}
+
+// SummarizePreview writes a checkpoint for a session without adopting it,
+// with the model Summarize would use, so the preview is the compaction.
+func (c *coordinator) SummarizePreview(ctx context.Context, sessionID, instructions string) (compaction.Preview, error) {
+	agent := c.currentAgent()
+	model, err := c.modelForSession(ctx, sessionID)
+	if err != nil {
+		return compaction.Preview{}, err
+	}
+	providerCfg, ok := c.cfg.Config().Providers.Get(model.ModelCfg.Provider)
+	if !ok {
+		return compaction.Preview{}, errModelProviderNotConfigured
+	}
+	if err := c.refreshTokenIfExpired(ctx, providerCfg); err != nil {
+		slog.Error("Failed to refresh OAuth2 token before summarize preview. Proceeding with existing token.", "error", err)
+	}
+	opts := getProviderOptions(model, providerCfg)
+	injectOpenrouterSessionID(opts, sessionID)
+	preview, err := agent.SummarizePreview(ctx, sessionID, model, instructions, opts, c.makeAuthRefreshCallback(providerCfg))
+	c.askToSignInAgain(err, model)
+	return preview, err
+}
+
+// ConfirmSummarize adopts a previewed checkpoint.
+func (c *coordinator) ConfirmSummarize(ctx context.Context, sessionID string, preview compaction.Preview) error {
+	return c.currentAgent().ConfirmSummarize(ctx, sessionID, preview)
+}
+
+// DiscardSummarize throws away a previewed checkpoint.
+func (c *coordinator) DiscardSummarize(ctx context.Context, sessionID, checkpointID string) error {
+	return c.currentAgent().DiscardSummarize(ctx, sessionID, checkpointID)
+}
+
+// RestoreSummarize undoes the last compaction of a session. No model is
+// involved, so no token refresh is either.
+func (c *coordinator) RestoreSummarize(ctx context.Context, sessionID string) error {
+	return c.currentAgent().RestoreSummarize(ctx, sessionID)
 }
 
 // GenerateTitle generates a session title using the current agent.
@@ -1777,13 +2158,154 @@ func (c *coordinator) GenerateTitle(ctx context.Context, sessionID, prompt strin
 	agent.GenerateTitle(ctx, sessionID, prompt)
 }
 
-// refreshTokenIfExpired proactively refreshes the OAuth token if it has expired.
+// refreshTokenIfExpired brings the OAuth credential up to date before a
+// turn uses it.
+//
+// It reconciles with disk first, then renews: early and in the background
+// when the token is merely nearing its deadline, and inline only once it
+// has crossed it.
+//
+// Every outcome is logged. A turn that should have refreshed and did not
+// looks exactly like one that had nothing to do, so without the skip line
+// there is no way to tell a broken expiry check from a healthy token.
 func (c *coordinator) refreshTokenIfExpired(ctx context.Context, providerCfg config.ProviderConfig) error {
-	if providerCfg.OAuthToken == nil || !providerCfg.OAuthToken.IsExpired() {
+	if providerCfg.OAuthToken == nil {
 		return nil
 	}
-	slog.Debug("Token needs to be refreshed", "provider", providerCfg.ID)
-	return c.refreshOAuth2Token(ctx, providerCfg)
+
+	// Disk is the authority on which credential is current, since a peer
+	// may have rotated ours away while this session sat idle. Reconcile
+	// before judging expiry so the decision is made against the live
+	// token rather than against a snapshot from hours ago.
+	if adopted, err := c.cfg.AdoptNewerDiskToken(config.ScopeGlobal, providerCfg.ID); err != nil {
+		slog.Warn("Failed to reconcile the OAuth token with disk",
+			"provider", providerCfg.ID, "error", err)
+	} else if adopted {
+		if current, ok := c.cfg.Config().Providers.Get(providerCfg.ID); ok {
+			providerCfg = current
+		}
+		if err := c.rebuildModels(ctx); err != nil {
+			return err
+		}
+	}
+
+	token := providerCfg.OAuthToken
+	if token.IsExpired() {
+		slog.Info("OAuth token expired, refreshing before the turn",
+			"provider", providerCfg.ID,
+			"refresh_token", token.Fingerprint(),
+			"expires_in_s", token.ExpiresInSeconds())
+		return c.refreshOAuth2Token(ctx, providerCfg)
+	}
+
+	if token.ShouldRefreshAhead() {
+		c.refreshOAuth2TokenAhead(ctx, providerCfg)
+		return nil
+	}
+
+	slog.Debug("OAuth token still valid, not refreshing",
+		"provider", providerCfg.ID,
+		"refresh_token", token.Fingerprint(),
+		"expires_in_s", token.ExpiresInSeconds())
+	return nil
+}
+
+// refreshOAuth2TokenAhead renews a credential that is nearing its deadline
+// without making the turn wait for it. The current token is still good, so
+// a failure here costs nothing: the turn proceeds, and if the renewal never
+// lands the inline path picks it up once the token actually expires.
+//
+// The work is detached from the turn's context so that finishing or
+// cancelling the turn does not abort an exchange already in flight, since
+// abandoning one halfway is how a rotated token gets lost. At most one
+// renewal per provider runs at a time, none start once shutdown has begun,
+// and shutdown waits for the ones running to save their result.
+func (c *coordinator) refreshOAuth2TokenAhead(ctx context.Context, providerCfg config.ProviderConfig) {
+	c.bgRefreshMu.Lock()
+	if c.bgRefreshClosed || c.bgRefreshInFlight[providerCfg.ID] {
+		c.bgRefreshMu.Unlock()
+		return
+	}
+	if c.bgRefreshInFlight == nil {
+		c.bgRefreshInFlight = make(map[string]bool)
+	}
+	if c.bgRefreshCtx == nil {
+		c.bgRefreshCtx, c.bgRefreshCancel = context.WithCancel(context.Background())
+	}
+	shutdownCtx := c.bgRefreshCtx
+	c.bgRefreshInFlight[providerCfg.ID] = true
+	c.bgRefreshes.Add(1)
+	c.bgRefreshMu.Unlock()
+
+	token := providerCfg.OAuthToken
+	slog.Info("OAuth token nearing expiry, refreshing ahead of the turn",
+		"provider", providerCfg.ID,
+		"refresh_token", token.Fingerprint(),
+		"expires_in_s", token.ExpiresInSeconds())
+
+	// Detached from the turn, but cancelled when shutdown begins. The store
+	// checks this context while waiting for the refresh lock and right
+	// before the exchange; once an exchange has started it runs to
+	// completion regardless, and shutdown waits for it.
+	detached, cancel := context.WithTimeout(context.WithoutCancel(ctx), aheadRefreshTimeout)
+	stopOnShutdown := context.AfterFunc(shutdownCtx, cancel)
+	go func() {
+		defer func() {
+			stopOnShutdown()
+			cancel()
+			c.bgRefreshMu.Lock()
+			delete(c.bgRefreshInFlight, providerCfg.ID)
+			c.bgRefreshMu.Unlock()
+			c.bgRefreshes.Done()
+		}()
+		refresh := c.refreshAhead
+		if refresh == nil {
+			refresh = func(ctx context.Context, providerID string) error {
+				return c.cfg.RefreshOAuthToken(ctx, config.ScopeGlobal, providerID)
+			}
+		}
+		if err := refresh(detached, providerCfg.ID); err != nil {
+			slog.Warn("Ahead-of-time OAuth refresh failed; continuing with the current token",
+				"provider", providerCfg.ID, "error", err)
+			return
+		}
+		// Rebuild only when the credential actually changed. A refresh
+		// that found the token just issued leaves it as it was.
+		if live, ok := c.cfg.Config().Providers.Get(providerCfg.ID); ok &&
+			live.OAuthToken != nil && live.OAuthToken.AccessToken == token.AccessToken {
+			return
+		}
+		if err := c.rebuildModels(detached); err != nil {
+			slog.Warn("Failed to rebuild models after ahead-of-time OAuth refresh",
+				"provider", providerCfg.ID, "error", err)
+		}
+	}()
+}
+
+// stopBackgroundRefreshes stops new ahead-of-time OAuth renewals from
+// starting, cancels those that have not reached the provider yet, and
+// waits up to timeout for those whose exchange is in flight. An exchange that
+// has reached the provider has already retired the refresh token it
+// spent, so exiting before its replacement is saved would leave the next
+// start holding a credential the provider has forgotten.
+func (c *coordinator) stopBackgroundRefreshes(timeout time.Duration) {
+	c.bgRefreshMu.Lock()
+	c.bgRefreshClosed = true
+	if c.bgRefreshCancel != nil {
+		c.bgRefreshCancel()
+	}
+	c.bgRefreshMu.Unlock()
+
+	done := make(chan struct{})
+	go func() {
+		c.bgRefreshes.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(timeout):
+		slog.Warn("Shutting down with an OAuth refresh still in flight", "waited", timeout)
+	}
 }
 
 // retryAfterUnauthorized attempts to refresh credentials after an auth error
@@ -1791,21 +2313,35 @@ func (c *coordinator) refreshTokenIfExpired(ctx context.Context, providerCfg con
 // refresh token is revoked, and for Bedrock providers whose AWS SSO session
 // has expired, it triggers interactive re-authentication and blocks until the
 // user completes it (or the context is cancelled).
-func (c *coordinator) retryAfterUnauthorized(ctx context.Context, providerCfg config.ProviderConfig) error {
+//
+// rejected is the OAuth token the refused request was sent with, if known.
+func (c *coordinator) retryAfterUnauthorized(ctx context.Context, providerCfg config.ProviderConfig, rejected *oauth.Token) error {
 	switch {
 	case providerCfg.OAuthToken != nil:
 		slog.Debug("Received 401. Refreshing token and retrying", "provider", providerCfg.ID)
-		if err := c.refreshOAuth2Token(ctx, providerCfg); err != nil {
+		if err := c.refreshRejectedOAuth2Token(ctx, providerCfg, rejected); err != nil {
 			// If the refresh token was revoked, trigger interactive
 			// re-auth and wait for the user to complete it.
 			var exchangeErr *oauth.TokenExchangeError
-			if c.notify != nil && errors.As(err, &exchangeErr) && exchangeErr.IsRefreshTokenRevoked() {
-				slog.Info("Refresh token revoked, waiting for re-authentication", "provider", providerCfg.ID)
-				c.notify.Publish(pubsub.CreatedEvent, notify.Notification{
-					Type:       notify.TypeReAuthenticate,
-					ProviderID: providerCfg.ID,
-				})
-				return c.waitForInteractiveReauth(ctx, providerCfg.ID)
+			if errors.As(err, &exchangeErr) && exchangeErr.IsRefreshTokenRevoked() {
+				// A rejected exchange also happens when a peer rotated
+				// the family and its replacement had not reached disk
+				// yet, which is indistinguishable from revocation here.
+				// Look once more before spending the user's attention.
+				if adopted, adoptErr := c.cfg.AdoptPeerRefreshedToken(ctx, config.ScopeGlobal, providerCfg.ID); adoptErr != nil {
+					slog.Warn("Failed to look for a token refreshed by another session",
+						"provider", providerCfg.ID, "error", adoptErr)
+				} else if adopted {
+					return c.rebuildModels(ctx)
+				}
+				if c.notify != nil {
+					slog.Info("Refresh token revoked, waiting for re-authentication", "provider", providerCfg.ID)
+					c.notify.Publish(pubsub.CreatedEvent, notify.Notification{
+						Type:       notify.TypeReAuthenticate,
+						ProviderID: providerCfg.ID,
+					})
+					return c.waitForInteractiveReauth(ctx, providerCfg.ID)
+				}
 			}
 			return err
 		}
@@ -1872,13 +2408,32 @@ func (c *coordinator) makeAuthRefreshCallback(providerCfg config.ProviderConfig)
 		providerCfg.AWSAuthRefresh == "" {
 		return nil
 	}
+	// The callback is built just before the request goes out, so the live
+	// token now is the one a 401 will have refused. Remembering it lets a
+	// burst of refusals renew once instead of once each.
+	var rejected *oauth.Token
+	if live, ok := c.cfg.Config().Providers.Get(providerCfg.ID); ok {
+		rejected = live.OAuthToken
+	}
 	return func(ctx context.Context, _ *fantasy.ProviderError) error {
-		return c.retryAfterUnauthorized(ctx, providerCfg)
+		return c.retryAfterUnauthorized(ctx, providerCfg, rejected)
 	}
 }
 
+// refreshOAuth2Token renews an expired OAuth credential and rebuilds the
+// models so the next request carries it.
 func (c *coordinator) refreshOAuth2Token(ctx context.Context, providerCfg config.ProviderConfig) error {
 	if err := c.cfg.RefreshOAuthToken(ctx, config.ScopeGlobal, providerCfg.ID); err != nil {
+		slog.Error("Failed to refresh expired OAuth token", "provider", providerCfg.ID, "error", err)
+		return err
+	}
+	return c.rebuildModels(ctx)
+}
+
+// refreshRejectedOAuth2Token renews an OAuth credential the provider just
+// refused, unless it was already replaced since, and rebuilds the models.
+func (c *coordinator) refreshRejectedOAuth2Token(ctx context.Context, providerCfg config.ProviderConfig, rejected *oauth.Token) error {
+	if err := c.cfg.RefreshRejectedOAuthToken(ctx, config.ScopeGlobal, providerCfg.ID, rejected); err != nil {
 		slog.Error("Failed to refresh OAuth token after 401 error", "provider", providerCfg.ID, "error", err)
 		return err
 	}
@@ -1909,178 +2464,6 @@ func (c *coordinator) askToSignInAgain(err error, model Model) {
 	})
 }
 
-// subAgentParams holds the parameters for running a subagent.
-type subAgentParams struct {
-	Agent          SessionAgent
-	SessionID      string
-	AgentMessageID string
-	ToolCallID     string
-	Prompt         string
-	SessionTitle   string
-	// SessionSetup is an optional callback invoked after session creation
-	// but before agent execution, for custom session configuration.
-	SessionSetup func(sessionID string)
-	// SkipCostRollup leaves billing the parent to the caller. Detached
-	// subagents roll their cost up themselves after every run, including
-	// runs that fail or are stopped part-way.
-	SkipCostRollup bool
-}
-
-// callTopK returns topK for use on fantasy.Call.TopK, suppressing it for
-// known custom providers: getProviderOptions already carries top_k for
-// them via extra_body, and passing it here too makes Fantasy emit a
-// spurious "top_k unsupported" warning for every turn.
-func callTopK(providerCfg config.ProviderConfig, topK *int64) *int64 {
-	if discover.IsKnownCustomProvider(string(providerCfg.Type)) {
-		return nil
-	}
-	return topK
-}
-
-// subAgentCall assembles the call a subagent turn runs under: the model
-// settings for the subagent's own model, not the parent's. Both the initial
-// task and any message sent to a running subagent go through it, so a
-// mid-flight message cannot start a turn with an unconfigured model.
-func (c *coordinator) subAgentCall(agent SessionAgent, sessionID, prompt string) (SessionAgentCall, Model, error) {
-	model := agent.Model()
-	maxTokens := model.CatwalkCfg.DefaultMaxTokens
-	if model.ModelCfg.MaxTokens != 0 {
-		maxTokens = model.ModelCfg.MaxTokens
-	}
-
-	providerCfg, ok := c.cfg.Config().Providers.Get(model.ModelCfg.Provider)
-	if !ok {
-		return SessionAgentCall{}, Model{}, errModelProviderNotConfigured
-	}
-
-	opts := getProviderOptions(model, providerCfg)
-	injectOpenrouterSessionID(opts, sessionID)
-
-	return SessionAgentCall{
-		SessionID:        sessionID,
-		Prompt:           prompt,
-		MaxOutputTokens:  maxTokens,
-		ProviderOptions:  opts,
-		Temperature:      model.ModelCfg.Temperature,
-		TopP:             model.ModelCfg.TopP,
-		TopK:             callTopK(providerCfg, model.ModelCfg.TopK),
-		FrequencyPenalty: model.ModelCfg.FrequencyPenalty,
-		PresencePenalty:  model.ModelCfg.PresencePenalty,
-		NonInteractive:   true,
-		OnAuthRefresh:    c.makeAuthRefreshCallback(providerCfg),
-	}, model, nil
-}
-
-// runSubAgent runs a subagent and handles session management and cost accumulation.
-// It creates a sub-session, runs the agent with the given prompt, and propagates
-// the cost to the parent session.
-func (c *coordinator) runSubAgent(ctx context.Context, params subAgentParams) (fantasy.ToolResponse, error) {
-	// Create sub-session
-	agentToolSessionID := c.sessions.CreateAgentToolSessionID(params.AgentMessageID, params.ToolCallID)
-	session, err := c.sessions.CreateTaskSession(ctx, agentToolSessionID, params.SessionID, params.SessionTitle)
-	if err != nil {
-		return fantasy.ToolResponse{}, fmt.Errorf("create session: %w", err)
-	}
-
-	// A subagent works on its parent's behalf, so it inherits the parent's
-	// automatic approval. crush run approves its own session that way, and
-	// nobody would be there to answer the subagent's prompts otherwise.
-	c.permissions.InheritAutoApproval(params.SessionID, session.ID)
-
-	// Call session setup function if provided
-	if params.SessionSetup != nil {
-		params.SessionSetup(session.ID)
-	}
-
-	call, model, err := c.subAgentCall(params.Agent, session.ID, params.Prompt)
-	if err != nil {
-		return fantasy.ToolResponse{}, err
-	}
-
-	done := c.trackSubSession(session.ID)
-	result, err := params.Agent.Run(ctx, call)
-	done()
-	c.askToSignInAgain(err, model)
-	if err != nil {
-		return fantasy.NewTextErrorResponse(fmt.Sprintf("Failed to generate response: %s", err)), nil
-	}
-
-	// Update parent session cost on a best-effort basis. A failure here must
-	// not discard the subagent output that was already produced.
-	if !params.SkipCostRollup {
-		if err := c.updateParentSessionCost(ctx, session.ID, params.SessionID); err != nil {
-			slog.Warn(
-				"Failed to update parent session cost",
-				"child_session", session.ID,
-				"parent_session", params.SessionID,
-				"error", err,
-			)
-		}
-	}
-
-	return subAgentResponse(result), nil
-}
-
-const (
-	subAgentNoOutput  = "Subagent completed but produced no text output."
-	subAgentRefused   = "Subagent stopped early: the provider's safety classifier refused its response, so it never finished the task. The same task on the same model will likely be refused again; rephrase it or dispatch a new subagent on a different model."
-	subAgentTruncated = "Subagent stopped early: it ran out of output tokens mid-response, so it never finished the task. Ask it to continue in smaller steps."
-)
-
-// subAgentResponse turns a finished subagent run into the parent's tool
-// result. The run's last step decides: fantasy falls back to an earlier
-// step's text when the last one has none, which after a cut-short step is
-// narration, not a report.
-func subAgentResponse(result *fantasy.AgentResult) fantasy.ToolResponse {
-	if result == nil {
-		return fantasy.NewTextErrorResponse(subAgentNoOutput)
-	}
-	var last fantasy.StepResult
-	if n := len(result.Steps); n > 0 {
-		last = result.Steps[n-1]
-	}
-	switch last.FinishReason {
-	case fantasy.FinishReasonContentFilter:
-		return fantasy.NewTextErrorResponse(withLastWords(subAgentRefused, last))
-	case fantasy.FinishReasonLength:
-		return fantasy.NewTextErrorResponse(withLastWords(subAgentTruncated, last))
-	}
-	if output := result.Response.Content.Text(); output != "" {
-		return fantasy.NewTextResponse(output)
-	}
-	return fantasy.NewTextErrorResponse(subAgentNoOutput)
-}
-
-// withLastWords appends whatever text the cut-short step did produce.
-func withLastWords(reason string, step fantasy.StepResult) string {
-	text := strings.TrimSpace(step.Content.Text())
-	if text == "" {
-		return reason
-	}
-	return reason + "\n\nIts last output before stopping:\n\n" + text
-}
-
-// updateParentSessionCost accumulates the cost from a child session to its parent session.
-func (c *coordinator) updateParentSessionCost(ctx context.Context, childSessionID, parentSessionID string) error {
-	childSession, err := c.sessions.Get(ctx, childSessionID)
-	if err != nil {
-		return fmt.Errorf("get child session: %w", err)
-	}
-
-	parentSession, err := c.sessions.Get(ctx, parentSessionID)
-	if err != nil {
-		return fmt.Errorf("get parent session: %w", err)
-	}
-
-	parentSession.Cost += childSession.Cost
-
-	if _, err := c.sessions.Save(ctx, parentSession); err != nil {
-		return fmt.Errorf("save parent session: %w", err)
-	}
-
-	return nil
-}
-
 // discoverSkills is a thin fallback wrapper used only when no
 // skills.Manager has been threaded through to the coordinator. All
 // production call sites (backend.CreateWorkspace, setupLocalWorkspace)
@@ -2089,7 +2472,7 @@ func (c *coordinator) updateParentSessionCost(ctx context.Context, childSessionI
 // NOT publish to the package-level broker — there are no subscribers in
 // that case, so doing so would be misleading without delivering the
 // snapshot anywhere useful.
-func discoverSkills(cfg *config.ConfigStore) (allSkills, activeSkills []*skills.Skill) {
+func discoverSkills(cfg *config.ConfigStore) *skills.Manager {
 	opts := cfg.Config().Options
 	var paths, disabled []string
 	if opts != nil {
@@ -2100,13 +2483,14 @@ func discoverSkills(cfg *config.ConfigStore) (allSkills, activeSkills []*skills.
 	if r := cfg.Resolver(); r != nil {
 		resolver = r.ResolveValue
 	}
-	allSkills, activeSkills, states := skills.DiscoverFromConfig(skills.DiscoveryConfig{
+	mgr := skills.NewManagerFromConfig(skills.DiscoveryConfig{
 		SkillsPaths:    paths,
 		DisabledSkills: disabled,
+		WorkingDir:     cfg.WorkingDir(),
 		Resolver:       resolver,
-	})
-	logDiscoveryStats(states, paths, allSkills, activeSkills, disabled)
-	return allSkills, activeSkills
+	}, config.ProjectBoundary(cfg.WorkingDir()))
+	logDiscoveryStats(mgr.States(), paths, mgr.AllSkills(), mgr.ActiveSkills(), disabled)
+	return mgr
 }
 
 // logTurnSkillUsage emits a per-turn diagnostic line showing which skills

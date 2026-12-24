@@ -35,6 +35,22 @@ func TestValidateHooksEmptyCommand(t *testing.T) {
 	require.Contains(t, err.Error(), "command is required")
 }
 
+func TestValidateHooksOnError(t *testing.T) {
+	t.Parallel()
+	for _, onError := range []string{"", "allow", "deny"} {
+		cfg := &Config{Hooks: map[string][]HookConfig{
+			hooks.EventPreToolUse: {{Command: "true", OnError: onError}},
+		}}
+		require.NoError(t, cfg.ValidateHooks(), onError)
+	}
+
+	cfg := &Config{Hooks: map[string][]HookConfig{
+		hooks.EventPreToolUse: {{Command: "true", OnError: "deney"}},
+	}}
+	err := cfg.ValidateHooks()
+	require.ErrorContains(t, err, `invalid on_error "deney"`)
+}
+
 func TestValidateHooksNormalizesEventNames(t *testing.T) {
 	t.Parallel()
 

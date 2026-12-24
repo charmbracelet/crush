@@ -421,9 +421,8 @@ func TestBroker_ShutdownDrainIsOneDeadline(t *testing.T) {
 }
 
 // TestBroker_ConcurrentShutdown verifies that Shutdown is idempotent when
-// several goroutines call it at once, as workspaces sharing the
-// process-global MCP broker do when they shut down in parallel. Closing the
-// done channel twice would panic and crash the server.
+// several goroutines call it at once. Closing the done channel twice would
+// panic and crash the server.
 func TestBroker_ConcurrentShutdown(t *testing.T) {
 	t.Parallel()
 

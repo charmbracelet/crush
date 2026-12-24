@@ -1,11 +1,13 @@
 package tools
 
 import (
+	"context"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"github.com/charmbracelet/crush/internal/pubsub"
+	"github.com/charmbracelet/crush/internal/redact"
 	"github.com/charmbracelet/crush/internal/shell"
 )
 
@@ -39,7 +41,7 @@ type progressReporter struct {
 	lastOutput string
 }
 
-func newProgressReporter(pub pubsub.Publisher[ToolProgress], sessionID, toolCallID string) *progressReporter {
+func newProgressReporter(ctx context.Context, pub pubsub.Publisher[ToolProgress], sessionID, toolCallID string) *progressReporter {
 	if pub == nil || toolCallID == "" {
 		return nil
 	}
@@ -47,6 +49,7 @@ func newProgressReporter(pub pubsub.Publisher[ToolProgress], sessionID, toolCall
 		sessionID:  sessionID,
 		toolCallID: toolCallID,
 		publish: func(p ToolProgress) {
+			p.Output = redact.Hide(ctx, p.Output)
 			pub.Publish(pubsub.UpdatedEvent, p)
 		},
 	}
@@ -82,6 +85,29 @@ func (r *progressReporter) publishOutput(shellID, stdout, stderr string) {
 		ShellID:    shellID,
 		Output:     tail,
 	})
+}
+
+// WatchOutput calls publish with the end of what a command has printed so
+// far, bounded and paced as [ToolProgress] is, each time there is more of it,
+// until ctx ends.
+func WatchOutput(ctx context.Context, output *shell.CappedBuffer, publish func(tail string)) {
+	ticker := time.NewTicker(progressPollInterval)
+	defer ticker.Stop()
+	var last string
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		// Past the limit, so that tailProgressOutput cuts it on a line.
+		tail := output.Tail(progressMaxBytes + utf8.UTFMax)
+		tail = tailProgressOutput(strings.TrimRight(tail, "\r\n"))
+		if tail != last {
+			last = tail
+			publish(redact.Hide(ctx, tail))
+		}
+	}
 }
 
 // combineProgressOutput joins stdout and stderr the way the final tool

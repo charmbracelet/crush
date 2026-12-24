@@ -9,6 +9,7 @@ import (
 	"charm.land/lipgloss/v2"
 	"charm.land/lipgloss/v2/tree"
 	"github.com/charmbracelet/crush/internal/agent"
+	"github.com/charmbracelet/crush/internal/agent/tools"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/ui/styles"
 	"github.com/charmbracelet/x/ansi"
@@ -25,6 +26,18 @@ type NestedToolContainer interface {
 	AddNestedTool(tool ToolMessageItem)
 }
 
+// HasNestedTools reports whether calls of the named tool render as a
+// [NestedToolContainer], showing the tool calls of the agent session they
+// started. Loading a transcript uses it to know which nested sessions to
+// read before the items are built.
+func HasNestedTools(toolName string) bool {
+	switch toolName {
+	case agent.AgentToolName, agent.AgentDispatchToolName, tools.AgenticFetchToolName:
+		return true
+	}
+	return false
+}
+
 // AgentToolMessageItem is a message item that represents an agent tool call.
 type AgentToolMessageItem struct {
 	*baseToolMessageItem
@@ -37,7 +50,10 @@ type AgentToolMessageItem struct {
 	// landing says only that the subagent launched, not that it is done.
 	dispatchLabel    string
 	dispatchReported bool
-	dispatchStarted  time.Time
+	// dispatchInline marks a blocking call whose inline result carried a
+	// continuation label: its error result is a report, not a refusal.
+	dispatchInline  bool
+	dispatchStarted time.Time
 	// dispatchReportedAt is when the report landed. The sidebar retires a
 	// subagent that has been finished a while, so the section does not
 	// grow for the whole session.
@@ -88,7 +104,8 @@ func (a *AgentToolMessageItem) parseDispatchLabel(toolCall message.ToolCall) {
 
 // adoptDispatchName takes the subagent name the result gave, which is the
 // name the report arrives under. A blocking agent call that moved to the
-// background becomes a dispatched subagent here.
+// background becomes a dispatched subagent here; one that stopped early
+// keeps its label as a finished subagent until agent_send reopens it.
 func (a *AgentToolMessageItem) adoptDispatchName(result *message.ToolResult) {
 	if result == nil || result.Metadata == "" {
 		return
@@ -103,8 +120,13 @@ func (a *AgentToolMessageItem) adoptDispatchName(result *message.ToolResult) {
 	if a.dispatchLabel == "" && meta.Backgrounded {
 		a.dispatchStarted = time.Now()
 	}
-	if a.dispatchLabel != "" || meta.Backgrounded {
-		a.dispatchLabel = meta.Label
+	a.dispatchLabel = meta.Label
+	// An inline continuation result is already a report: mark it so a later
+	// agent_send can reopen the item instead of being ignored.
+	if !meta.Backgrounded && result.Name != agent.AgentDispatchToolName && !a.dispatchInline {
+		a.dispatchInline = true
+		a.dispatchReported = true
+		a.dispatchReportedAt = time.Now()
 	}
 }
 
@@ -153,7 +175,26 @@ func (a *AgentToolMessageItem) MarkDispatchReported() {
 // dispatchSettled reports whether a dispatched subagent is done: it reported
 // back, or the dispatch was refused and nothing ever started.
 func (a *AgentToolMessageItem) dispatchSettled() bool {
-	return a.dispatchReported || (a.result != nil && a.result.IsError)
+	return a.dispatchReported || a.dispatchRefused()
+}
+
+// dispatchRefused reports whether the call failed without starting a
+// subagent. An inline continuation's error result is its report instead.
+func (a *AgentToolMessageItem) dispatchRefused() bool {
+	return !a.dispatchInline && a.result != nil && a.result.IsError
+}
+
+// CarriesTurnTimer reports whether the subagent's spinner is showing: until
+// its result lands, or for a dispatch, until its report does.
+func (a *AgentToolMessageItem) CarriesTurnTimer() bool {
+	switch {
+	case a.Status() == ToolStatusCanceled:
+		return false
+	case a.dispatchLabel != "":
+		return !a.dispatchSettled()
+	default:
+		return a.result == nil
+	}
 }
 
 // Advance implements [Animatable].
@@ -166,15 +207,7 @@ func (a *AgentToolMessageItem) dispatchSettled() bool {
 // Without the bump, the list cache would serve the previously rendered
 // frame indefinitely and the spinner would appear frozen.
 func (a *AgentToolMessageItem) Advance() bool {
-	if a.Status() == ToolStatusCanceled {
-		return false
-	}
-	// A dispatched subagent keeps working after its tool result lands, so
-	// its animation runs until the report arrives.
-	if a.dispatchLabel == "" && a.result != nil {
-		return false
-	}
-	if a.dispatchLabel != "" && a.dispatchSettled() {
+	if !a.CarriesTurnTimer() {
 		return false
 	}
 	changed := a.anim.Advance()
@@ -248,7 +281,7 @@ func (a *AgentToolMessageItem) AddNestedTool(tool ToolMessageItem) {
 // DispatchStatus reports what a dispatched subagent is up to. The second
 // return is false for a synchronous agent call or a refused dispatch.
 func (a *AgentToolMessageItem) DispatchStatus() (DispatchStatus, bool) {
-	if a.dispatchLabel == "" || (a.result != nil && a.result.IsError) {
+	if a.dispatchLabel == "" || a.dispatchRefused() {
 		return DispatchStatus{}, false
 	}
 	status := DispatchStatus{
@@ -345,8 +378,9 @@ func (r *AgentToolRenderContext) RenderTool(sty *styles.Styles, width int, opts 
 
 	// Add body content when completed. A dispatch result only says the
 	// subagent started, which is bookkeeping rather than output; its real
-	// output arrives later as its own report item.
-	if r.agent.dispatchLabel != "" {
+	// output arrives later as its own report item. An inline continuation is
+	// a real result and keeps its body.
+	if r.agent.dispatchLabel != "" && !r.agent.dispatchInline {
 		return result
 	}
 	if opts.HasResult() && opts.Result.Content != "" {
@@ -389,11 +423,17 @@ func NewAgenticFetchToolMessageItem(
 	return t
 }
 
+// CarriesTurnTimer reports whether the fetch's spinner is showing, which is
+// until its result lands.
+func (a *AgenticFetchToolMessageItem) CarriesTurnTimer() bool {
+	return a.result == nil && a.Status() != ToolStatusCanceled
+}
+
 // Advance implements [Animatable]. See [AgentToolMessageItem.Advance]
 // for the parent-bump rationale; without an override the embedded base
 // Advance would never advance the nested children.
 func (a *AgenticFetchToolMessageItem) Advance() bool {
-	if a.result != nil || a.Status() == ToolStatusCanceled {
+	if !a.CarriesTurnTimer() {
 		return false
 	}
 	changed := a.anim.Advance()
@@ -553,10 +593,23 @@ func subagentHeader(sty *styles.Styles, status ToolStatus, name, label, model st
 	return header + " " + sty.Tool.ParamMain.Render(ansi.Truncate("(model="+model+")", room, "…)"))
 }
 
-// SubagentReportTitle renders "Subagent Report → Name label" as a report's
-// header does, for places that show a report without its status icon.
-func SubagentReportTitle(sty *styles.Styles, label string) string {
-	return sty.Tool.NameNormal.Render("Subagent Report") + " " + subagentTarget(sty, label)
+// jobReportName heads the report a finished background job sends.
+const jobReportName = "Job Report"
+
+// ReportTitle renders "Subagent Report → Name label", or "Job Report →
+// label" for a background job, as a report's header does, for places that
+// show a report without its status icon.
+func ReportTitle(sty *styles.Styles, report message.SubAgentReport) string {
+	if report.IsJob() {
+		return sty.Tool.NameNormal.Render(jobReportName) + " " + jobTarget(sty, report.Label)
+	}
+	return sty.Tool.NameNormal.Render("Subagent Report") + " " + subagentTarget(sty, report.Label)
+}
+
+// jobTarget renders "→ label" for a background job, whose label is a
+// command or description rather than a subagent's name.
+func jobTarget(sty *styles.Styles, label string) string {
+	return sty.Tool.MCPArrow.String() + " " + sty.Tool.AgentLabel.Render(label)
 }
 
 // subagentTarget renders "→ Name label", how every subagent header names one.

@@ -18,7 +18,6 @@ import (
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/csync"
 	"github.com/charmbracelet/crush/internal/hooks"
-	"github.com/charmbracelet/crush/internal/message"
 	"github.com/stretchr/testify/require"
 )
 
@@ -156,18 +155,19 @@ func TestPreModelUseReceivesSessionIDForTitleAndCompaction(t *testing.T) {
 		model:         "test",
 	}
 	agent := newPrismCostTestAgent(env, model)
-	session, err := env.sessions.Create(t.Context(), "test")
+	session, err := env.sessions.Create(t.Context(), "Untitled")
 	require.NoError(t, err)
 
 	agent.GenerateTitle(t.Context(), session.ID, "hello")
-	_, err = env.messages.Create(t.Context(), session.ID, message.CreateMessageParams{
-		Role:  message.User,
-		Parts: []message.ContentPart{message.TextContent{Text: "hello"}},
-	})
-	require.NoError(t, err)
-	require.NoError(t, agent.Summarize(t.Context(), session.ID, agent.Model(), nil, nil))
-
 	ids, err := os.ReadFile(filepath.Join(dir, "sessions"))
+	require.NoError(t, err)
+	require.Equal(t, session.ID+"\n", string(ids))
+	// Compaction now retains a recent tail, so seed enough completed turns
+	// to ensure the model actually receives a checkpoint request.
+	seedSizedTurns(t, env, session.ID, 8, 5_000)
+	require.NoError(t, agent.Summarize(t.Context(), session.ID, agent.Model(), "", nil, nil))
+
+	ids, err = os.ReadFile(filepath.Join(dir, "sessions"))
 	require.NoError(t, err)
 	require.Equal(t, strings.Repeat(session.ID+"\n", 2), string(ids))
 }
@@ -180,7 +180,7 @@ func TestPreModelUseReceivesChildSessionID(t *testing.T) {
 	model := &preModelHook{
 		LanguageModel: &fakePrismLanguageModel{},
 		runner: hooks.NewRunner(hooks.Static(map[string][]hooks.HookConfig{
-			hooks.EventPreModelUse: {{Command: `printf '%s\n' "$CRUSH_SESSION_ID" > session`}},
+			hooks.EventPreModelUse: {{Command: `printf '%s\n' "$CRUSH_SESSION_ID" >> session`}},
 		}), dir, dir),
 		provider: "local",
 		model:    "test",
@@ -196,7 +196,7 @@ func TestPreModelUseReceivesChildSessionID(t *testing.T) {
 	require.NoError(t, err)
 	ctx := context.WithValue(t.Context(), tools.SessionIDContextKey, parent.ID)
 
-	var childID string
+	childID := env.sessions.CreateAgentToolSessionID("message", "call")
 	response, err := coord.runSubAgent(ctx, subAgentParams{
 		Agent:          sub,
 		SessionID:      parent.ID,
@@ -205,15 +205,6 @@ func TestPreModelUseReceivesChildSessionID(t *testing.T) {
 		Prompt:         "continue",
 		SessionTitle:   "child",
 		SkipCostRollup: true,
-		SessionSetup: func(sessionID string) {
-			childID = sessionID
-			// Seed a prior turn so this test only records the subagent's request.
-			_, err := env.messages.Create(ctx, sessionID, message.CreateMessageParams{
-				Role:  message.User,
-				Parts: []message.ContentPart{message.TextContent{Text: "hello"}},
-			})
-			require.NoError(t, err)
-		},
 	})
 	require.NoError(t, err)
 	require.False(t, response.IsError, response.Content)
@@ -221,5 +212,8 @@ func TestPreModelUseReceivesChildSessionID(t *testing.T) {
 	require.NotEqual(t, parent.ID, childID)
 	id, err := os.ReadFile(filepath.Join(dir, "session"))
 	require.NoError(t, err)
-	require.Equal(t, childID+"\n", string(id))
+	require.NotEmpty(t, id)
+	for _, got := range strings.Split(strings.TrimSpace(string(id)), "\n") {
+		require.Equal(t, childID, got)
+	}
 }

@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -26,7 +27,10 @@ import (
 	"github.com/charmbracelet/crush/internal/env"
 	"github.com/charmbracelet/crush/internal/filepathext"
 	"github.com/charmbracelet/crush/internal/fsext"
+	"github.com/charmbracelet/crush/internal/gateway"
 	"github.com/charmbracelet/crush/internal/home"
+	"github.com/charmbracelet/crush/internal/jq"
+	"github.com/charmbracelet/crush/internal/plugins"
 	"github.com/charmbracelet/crush/internal/shellconfig"
 	powernapConfig "github.com/charmbracelet/x/powernap/pkg/config"
 	"github.com/qjebbs/go-jsons"
@@ -240,6 +244,7 @@ func Load(ctx context.Context, workingDir, dataDir string, debug bool) (*ConfigS
 	// The CRUSH_DATA_DIR env var overrides the per-project data directory
 	// when no --data-dir flag is given. Relative paths resolve against the
 	// working directory, like the data_directory config option.
+	// Config env blocks never set it, so one project can't move another's.
 	dataDir = cmp.Or(dataDir, os.Getenv("CRUSH_DATA_DIR"))
 
 	// Migrate deprecated disable_notifications before loading config.
@@ -260,6 +265,7 @@ func Load(ctx context.Context, workingDir, dataDir string, debug bool) (*ConfigS
 		globalDataPath: GlobalConfigData(),
 		workspacePath:  filepath.Join(cfg.Options.DataDirectory, fmt.Sprintf("%s.json", appName)),
 		loadedPaths:    loadedPaths,
+		loading:        true,
 	}
 
 	if debug {
@@ -267,7 +273,7 @@ func Load(ctx context.Context, workingDir, dataDir string, debug bool) (*ConfigS
 	}
 
 	// Load workspace config last so it has highest priority.
-	if wsData, err := readFile(store.workspacePath); err == nil && len(wsData) > 0 {
+	if wsData, err := fsext.ReadFile(store.workspacePath); err == nil && len(wsData) > 0 {
 		if !json.Valid(wsData) {
 			return nil, fmt.Errorf("invalid JSON in config file %s", store.workspacePath)
 		}
@@ -288,6 +294,9 @@ func Load(ctx context.Context, workingDir, dataDir string, debug bool) (*ConfigS
 	if err := cfg.ValidateHooks(); err != nil {
 		return nil, fmt.Errorf("invalid hook configuration: %w", err)
 	}
+	if err := cfg.ValidateCustomTools(); err != nil {
+		return nil, fmt.Errorf("invalid tool configuration: %w", err)
+	}
 
 	if err := cfg.ValidatePrompts(); err != nil {
 		return nil, fmt.Errorf("invalid prompt configuration: %w", err)
@@ -295,6 +304,14 @@ func Load(ctx context.Context, workingDir, dataDir string, debug bool) (*ConfigS
 
 	if err := cfg.ValidateCoreutils(); err != nil {
 		return nil, fmt.Errorf("invalid coreutils configuration: %w", err)
+	}
+
+	if err := cfg.ValidateDefaultMode(); err != nil {
+		return nil, fmt.Errorf("invalid default mode configuration: %w", err)
+	}
+
+	if err := cfg.ValidateAutoSummarizeThreshold(); err != nil {
+		return nil, fmt.Errorf("invalid auto-summarize configuration: %w", err)
 	}
 
 	if !isInsideWorktree(workingDir) {
@@ -312,14 +329,11 @@ func Load(ctx context.Context, workingDir, dataDir string, debug bool) (*ConfigS
 		assignIfNil(&cfg.Options.TUI.Transparent, true)
 	}
 
-	// Load known providers, this loads the config from catwalk. A failed
-	// refresh still yields the cached or embedded catalog, so only an empty
-	// list is fatal: starting up without providers is worse than starting
-	// up with slightly stale ones. Pass a Hyper token refresher so the
-	// catalog fetch can retry on 401.
-	providers, err := LoadProviders(ctx, cfg, func(ctx context.Context) error {
-		return store.RefreshOAuthToken(ctx, ScopeGlobal, "hyper")
-	})
+	// Only an empty list is fatal: stale providers beat none.
+	gens := currentProviderGens()
+	initSyncers(cfg)
+	hyperSyncer.SetFetch(store.hyperClient().Get)
+	providers, err := loadProviders(ctx, cfg)
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return nil, ctxErr
 	}
@@ -329,40 +343,19 @@ func Load(ctx context.Context, workingDir, dataDir string, debug bool) (*ConfigS
 		}
 		slog.Warn("Continuing with the previously known providers", "error", err)
 	}
-	store.knownProviders = providers
+	store.knownProviders, store.providerGens = providers, gens
 
-	// When Catwalk refreshed its catalog this run, give the model
-	// catalogs that shadow Catwalk's the same treatment: the ChatGPT and
-	// Grok catalogs are otherwise only fetched at login and would freeze
-	// there while Catwalk keeps moving. Best effort; a failed fetch keeps
-	// the catalog loaded from config.
-	//
-	// The refetches publish a copy-on-write config, so re-read it
-	// afterwards: the mutations below must land on the live config rather
-	// than a snapshot the store has already replaced.
-	if CatwalkUpdated() {
-		fetchCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-		store.refetchOpenAIModels(fetchCtx, ScopeGlobal)
-		store.refetchGrokModels(fetchCtx, ScopeGlobal)
-		cancel()
-		cfg = store.Config()
-	}
-
-	env := env.New()
-	// Configure providers
-	valueResolver := NewShellVariableResolver(env, WithWorkingDir(workingDir))
-	store.resolver = valueResolver
+	envVars, resolver, providerEnv, providerResolver := cfg.resolveEnvironment(workingDir)
+	store.envVars, store.resolver = envVars, resolver
+	store.configuredFromFile = configuredFromFiles(cfg)
 
 	// Hold writeMu during initial load to prevent configureProviders
 	// from triggering auto-reload via RemoveConfigField.
 	store.writeMu.Lock()
 	defer store.writeMu.Unlock()
+	store.loading = false
 
-	// Apply top-level env vars before configuring providers so variables
-	// like AWS_PROFILE are visible to the AWS SDK credential chain.
-	cfg.applyEnv(valueResolver)
-
-	if err := cfg.configureProviders(ctx, store, env, valueResolver, store.knownProviders); err != nil {
+	if err := cfg.configureProviders(ctx, store, providerEnv, providerResolver, store.knownProviders); err != nil {
 		return nil, fmt.Errorf("failed to configure providers: %w", err)
 	}
 	if err := ctx.Err(); err != nil {
@@ -381,27 +374,16 @@ func Load(ctx context.Context, workingDir, dataDir string, debug bool) (*ConfigS
 	cfg.Models[SelectedModelTypeLarge] = resolved.Large
 	cfg.Models[SelectedModelTypeSmall] = resolved.Small
 
-	// Persist any fallback corrections while we still hold writeMu.
-	if resolved.LargeFallback {
-		if err := store.updateLocked(ScopeGlobal, func(c *Config) map[string]any {
-			return store.updatePreferredModelFields(c, SelectedModelTypeLarge, resolved.Large)
-		}); err != nil {
-			return nil, fmt.Errorf("failed to update preferred large model: %w", err)
-		}
+	if cfg.HasUsableSelection() {
+		store.SetupAgents()
+	} else {
+		slog.Warn("No signed-in provider yet, sign in to one of the configured providers")
 	}
-	if resolved.SmallFallback {
-		if err := store.updateLocked(ScopeGlobal, func(c *Config) map[string]any {
-			return store.updatePreferredModelFields(c, SelectedModelTypeSmall, resolved.Small)
-		}); err != nil {
-			return nil, fmt.Errorf("failed to update preferred small model: %w", err)
-		}
-	}
-	store.SetupAgents()
 
 	// Capture initial staleness snapshot. Track every discovered config path,
 	// not just the ones that loaded, so a config file created after startup
 	// (e.g. a crushrc added mid-session) is detected as a change.
-	store.captureStalenessSnapshot(append(slices.Clone(configPaths), loadedPaths...))
+	store.captureStalenessSnapshotLocked(append(slices.Clone(configPaths), loadedPaths...))
 
 	return store, nil
 }
@@ -416,38 +398,8 @@ func mustMarshalConfig(cfg *Config) []byte {
 	return data
 }
 
-func PushPopCrushEnv() func() {
-	var found []string
-	for _, ev := range os.Environ() {
-		if strings.HasPrefix(ev, "CRUSH_") {
-			pair := strings.SplitN(ev, "=", 2)
-			if len(pair) != 2 {
-				continue
-			}
-			found = append(found, strings.TrimPrefix(pair[0], "CRUSH_"))
-		}
-	}
-	backups := make(map[string]string)
-	for _, ev := range found {
-		backups[ev] = os.Getenv(ev)
-	}
-
-	for _, ev := range found {
-		os.Setenv(ev, os.Getenv("CRUSH_"+ev))
-	}
-
-	restore := func() {
-		for k, v := range backups {
-			os.Setenv(k, v)
-		}
-	}
-	return restore
-}
-
 func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env env.Env, resolver VariableResolver, knownProviders []catwalk.Provider) error {
 	knownProviderNames := make(map[string]bool)
-	restore := PushPopCrushEnv()
-	defer restore()
 
 	// When disable_default_providers is enabled, skip all default/embedded
 	// providers entirely. Users must fully specify any providers they want.
@@ -471,12 +423,19 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 			if len(config.Models) > 0 {
 				models := []catwalk.Model{}
 				seen := make(map[string]bool)
+				catalog := make(map[string]catwalk.Model, len(p.Models))
+				for _, model := range p.Models {
+					catalog[model.ID] = model
+				}
 
 				for _, model := range config.Models {
 					if seen[model.ID] {
 						continue
 					}
 					seen[model.ID] = true
+					if known, ok := catalog[model.ID]; ok {
+						model = inheritCatalogModel(model, known)
+					}
 					if model.Name == "" {
 						model.Name = model.ID
 					}
@@ -532,6 +491,11 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 		prepared.Type = p.Type
 		prepared.Models = p.Models
 		prepared.ExtraHeaders = headers
+		affinityHeader, err := resolveSessionAffinityHeader(string(p.ID), config.SessionAffinityHeader, p.SessionAffinityHeader)
+		if err != nil {
+			return err
+		}
+		prepared.SessionAffinityHeader = affinityHeader
 		if prepared.ExtraParams == nil {
 			prepared.ExtraParams = make(map[string]string)
 		}
@@ -543,7 +507,11 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 			// state is kept consistent by the Providers.Del call below; any
 			// concurrent reload that races with this write will also see the
 			// removal because it re-reads from disk.
-			store.RemoveConfigField(ScopeGlobal, "providers.anthropic")
+			// If the login is another file's, such as a project's, the user's
+			// own entry has to stay: it may hold their API key.
+			if store.HasConfigField(ScopeGlobal, "providers.anthropic.oauth") {
+				store.RemoveConfigField(ScopeGlobal, "providers.anthropic")
+			}
 			c.Providers.Del(string(p.ID))
 			continue
 		case p.ID == catwalk.InferenceProviderCopilot && config.OAuthToken != nil:
@@ -585,6 +553,9 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 				}
 				continue
 			}
+			if prepared.APIKey == "" {
+				prepared.APIKey = env.Get("AWS_BEARER_TOKEN_BEDROCK")
+			}
 		case catwalk.InferenceProvider("hyper"):
 			if apiKey := env.Get("HYPER_API_KEY"); apiKey != "" {
 				prepared.APIKey = apiKey
@@ -616,8 +587,64 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 				continue
 			}
 		}
+		if err := prepareGateway(string(p.ID), &prepared); err != nil {
+			return err
+		}
 		c.Providers.Set(string(p.ID), prepared)
 	}
+
+	// A declared catalog is discovery in its own right: the provider publishes
+	// a listing whose shape only the plugin understands. Its program is
+	// compiled before any fetching starts, so a jq typo is a load error naming
+	// the provider rather than a provider quietly left without models.
+	for id, pc := range c.Providers.Seq2() {
+		if pc.Catalog == nil {
+			continue
+		}
+		if !pc.Catalog.Usable() {
+			return fmt.Errorf("invalid catalog for provider %s: a catalog needs both a url and a program", id)
+		}
+		if _, err := jq.Compile(pc.Catalog.Program); err != nil {
+			return fmt.Errorf("invalid catalog for provider %s: %w", id, err)
+		}
+	}
+
+	// A provider with a declared catalog reads its models from there; the
+	// standard listing is OpenAI-shaped and would report ids alone, so
+	// discoveryJobs leaves these providers out.
+	type catalogResult struct {
+		models []catwalk.Model
+		err    error
+	}
+	catalogResults := make(map[string]catalogResult)
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	catalogCtx, catalogCancel := context.WithTimeout(ctx, 3*time.Second)
+	for id, pc := range c.Providers.Seq2() {
+		if knownProviderNames[id] || pc.Disable || pc.BaseURL == "" || pc.Catalog == nil {
+			continue
+		}
+		bearer := pc.APIKey
+		if pc.OAuthToken != nil && pc.OAuthToken.AccessToken != "" {
+			bearer = pc.OAuthToken.AccessToken
+		}
+		cfg := discover.CatalogConfig{
+			ID:       cmp.Or(pc.ID, id),
+			Spec:     pc.Catalog,
+			BaseURL:  pc.BaseURL,
+			Bearer:   bearer,
+			Headers:  pc.ExtraHeaders,
+			Existing: pc.Models,
+		}
+		wg.Go(func() {
+			models, err := discover.Catalog(catalogCtx, cfg, resolver)
+			mu.Lock()
+			catalogResults[id] = catalogResult{models: models, err: err}
+			mu.Unlock()
+		})
+	}
+	wg.Wait()
+	catalogCancel()
 
 	discovered := store.resolveDiscoveredModels(ctx, discoveryJobs(c, knownProviderNames), resolver)
 
@@ -647,8 +674,17 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 			c.Providers.Del(id)
 			continue
 		}
+		if providerConfig.UsesOAuth() && !providerConfig.Auth.Usable() {
+			slog.Warn(
+				"Skipping custom provider whose OAuth configuration names no authorization server",
+				"provider", id,
+				"hint", "set auth.issuer, or auth.token_url together with auth.authorize_url or auth.device_auth_url",
+			)
+			c.Providers.Del(id)
+			continue
+		}
 		apiKey, err := resolver.ResolveValue(providerConfig.APIKey)
-		if apiKey == "" || err != nil {
+		if (apiKey == "" || err != nil) && !providerConfig.UsesOAuth() {
 			slog.Warn("Provider is missing API key, this might be OK for local providers", "provider", id)
 		}
 		baseURL, err := resolver.ResolveValue(providerConfig.BaseURL)
@@ -661,11 +697,32 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 		if models, ok := discovered[id]; ok {
 			providerConfig.Models = mergeModels(providerConfig.Models, models)
 		}
+		if result, ok := catalogResults[id]; ok {
+			if result.err != nil {
+				// The provider is kept even with no models to show for it: a
+				// catalog is usually behind the credential, so a failure here
+				// is often "not signed in yet", and dropping the provider
+				// would drop the sign-in that would fix it. The branch below
+				// keeps an OAuth provider that has yet to list models.
+				slog.Warn("Model discovery failed", "provider", id, "error", result.err)
+			} else if len(result.models) > 0 {
+				providerConfig.Models = result.models
+				slog.Info("Discovered models for provider", "provider", id, "count", len(result.models))
+			}
+		}
 
 		if len(providerConfig.Models) == 0 {
-			slog.Warn("Skipping custom provider because the provider has no models", "provider", id)
-			c.Providers.Del(id)
-			continue
+			if providerConfig.UsesOAuth() {
+				// An unsigned-in provider cannot list its models: the
+				// catalog is behind the credential. Keeping it is what
+				// makes the sign-in reachable, and the reload after a
+				// successful login discovers the models.
+				slog.Info("Keeping OAuth provider with no models until it is signed in", "provider", id)
+			} else {
+				slog.Warn("Skipping custom provider because the provider has no models", "provider", id)
+				c.Providers.Del(id)
+				continue
+			}
 		}
 
 		// Custom-provider headers share the MCP error contract; see
@@ -682,6 +739,16 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 			providerConfig.ExtraHeaders[k] = resolved
 		}
 
+		affinityHeader, err := resolveSessionAffinityHeader(id, providerConfig.SessionAffinityHeader, "")
+		if err != nil {
+			return err
+		}
+		providerConfig.SessionAffinityHeader = affinityHeader
+
+		if err := prepareDeclaredSpecs(id, &providerConfig, resolver); err != nil {
+			return err
+		}
+
 		c.Providers.Set(id, providerConfig)
 	}
 
@@ -692,23 +759,122 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 	return nil
 }
 
-// applyEnv sets top-level env vars from the config. Keys are sorted for
-// deterministic ordering so that vars referencing other vars via the
-// value resolver produce consistent results.
-func (c *Config) applyEnv(resolver VariableResolver) {
-	keys := make([]string, 0, len(c.Env))
-	for k := range c.Env {
-		keys = append(keys, k)
+// inheritCatalogModel fills the fields a user model leaves unset from the
+// catalog model with the same ID, so a partial override (a crushrc
+// `model add` that only sets a name or a default effort, say) doesn't drop
+// the catalog's effort levels, context window, pricing, or capabilities.
+// Fields the user did set always win.
+func inheritCatalogModel(user, known catwalk.Model) catwalk.Model {
+	user.Type = cmp.Or(user.Type, known.Type)
+	user.Name = cmp.Or(user.Name, known.Name)
+	user.Pricing.Input = cmp.Or(user.Pricing.Input, known.Pricing.Input)
+	user.Pricing.Output = cmp.Or(user.Pricing.Output, known.Pricing.Output)
+	user.Pricing.CacheCreate = cmp.Or(user.Pricing.CacheCreate, known.Pricing.CacheCreate)
+	user.Pricing.CacheHit = cmp.Or(user.Pricing.CacheHit, known.Pricing.CacheHit)
+	user.ContextWindow = cmp.Or(user.ContextWindow, known.ContextWindow)
+	user.DefaultMaxTokens = cmp.Or(user.DefaultMaxTokens, known.DefaultMaxTokens)
+	user.MaxAttachments = cmp.Or(user.MaxAttachments, known.MaxAttachments)
+	if user.Capabilities == (catwalk.Capabilities{}) {
+		user.Capabilities = known.Capabilities
 	}
-	slices.Sort(keys)
-	for _, k := range keys {
-		resolved, err := resolver.ResolveValue(c.Env[k])
-		if err != nil {
-			slog.Warn("Skipping env var due to resolution failure.", "key", k, "value", c.Env[k], "error", err)
-			continue
+
+	// Effort levels only carry over while the user keeps the catalog's
+	// thinking mode: they make no sense on a model marked as never
+	// thinking, and a user's own levels replace the catalog's outright.
+	if user.Reasoning.Thinking == "" {
+		user.Reasoning.Thinking = known.Reasoning.Thinking
+	}
+	if len(user.Reasoning.EffortLevels) == 0 && user.Reasoning.Thinking == known.Reasoning.Thinking {
+		user.Reasoning.EffortLevels = slices.Clone(known.Reasoning.EffortLevels)
+	}
+	if user.Reasoning.DefaultEffortLevel == "" && slices.Contains(user.ReasoningEffortLevels(), known.Reasoning.DefaultEffortLevel) {
+		user.Reasoning.DefaultEffortLevel = known.Reasoning.DefaultEffortLevel
+	}
+
+	opts := &user.Options
+	opts.Temperature = cmp.Or(opts.Temperature, known.Options.Temperature)
+	opts.TopP = cmp.Or(opts.TopP, known.Options.TopP)
+	opts.TopK = cmp.Or(opts.TopK, known.Options.TopK)
+	opts.FrequencyPenalty = cmp.Or(opts.FrequencyPenalty, known.Options.FrequencyPenalty)
+	opts.PresencePenalty = cmp.Or(opts.PresencePenalty, known.Options.PresencePenalty)
+	if len(known.Options.ProviderOptions) > 0 {
+		merged := maps.Clone(known.Options.ProviderOptions)
+		maps.Copy(merged, opts.ProviderOptions)
+		opts.ProviderOptions = merged
+	}
+	return user
+}
+
+// prepareDeclaredSpecs expands OAuth and usage values and validates the gateway.
+func prepareDeclaredSpecs(id string, pc *ProviderConfig, resolver VariableResolver) error {
+	resolve := func(spec string, fields ...*string) error {
+		for _, field := range fields {
+			if *field == "" {
+				continue
+			}
+			value, err := resolver.ResolveValue(*field)
+			if err != nil {
+				return fmt.Errorf("resolving provider %s %s value: %w", id, spec, err)
+			}
+			*field = value
 		}
-		os.Setenv(k, resolved)
+		return nil
 	}
+
+	// Resolve OAuth references without requiring plugins to embed secrets.
+	if auth := pc.Auth; auth != nil {
+		if err := resolve("OAuth", &auth.Issuer, &auth.ClientID, &auth.ClientSecret,
+			&auth.AuthorizeURL, &auth.TokenURL, &auth.DeviceAuthURL, &auth.RedirectURI); err != nil {
+			return err
+		}
+		for _, values := range []map[string]string{auth.ExtraParams, auth.TokenHeaders} {
+			for k, v := range values {
+				resolved, err := resolver.ResolveValue(v)
+				if err != nil {
+					return fmt.Errorf("resolving provider %s OAuth value %q: %w", id, k, err)
+				}
+				values[k] = resolved
+			}
+		}
+	}
+
+	if err := prepareGateway(id, pc); err != nil {
+		return err
+	}
+
+	if usage := pc.Usage; usage != nil {
+		if err := resolve("usage", &usage.URL, &usage.Body); err != nil {
+			return err
+		}
+		if usage.URL == "" {
+			slog.Warn("Skipping provider usage report with no endpoint", "provider", id,
+				"hint", "set usage.url to the endpoint that reports remaining quota")
+			pc.Usage = nil
+		}
+	}
+	return nil
+}
+
+// prepareGateway reports invalid jq at load time rather than during a request.
+func prepareGateway(id string, pc *ProviderConfig) error {
+	switch {
+	case pc.Gateway == nil:
+		return nil
+	case !pc.Gateway.Usable():
+		slog.Warn("Skipping provider gateway adapter with incomplete programs",
+			"provider", id,
+			"hint", "a gateway needs both a request and a response jq program")
+		pc.Gateway = nil
+		return nil
+	case id != string(catwalk.InferenceProviderGemini) && pc.Type != catwalk.TypeMessages:
+		// Only google and anthropic SDKs take the adapter's client.
+		slog.Warn("Gateway adapter is only applied to google- and anthropic-type providers",
+			"provider", id, "type", string(pc.Type))
+	}
+	if _, err := gateway.New(pc.Gateway, "", nil); err != nil {
+		return fmt.Errorf("invalid gateway adapter for provider %s: %w", id, err)
+	}
+	return nil
 }
 
 // NormalizeOptions allocates Options and Options.TUI and fills in the option
@@ -731,10 +897,14 @@ func (c *Config) NormalizeOptions() {
 	if c.Options.TUI.ExitBanner == "" {
 		c.Options.TUI.ExitBanner = ExitBannerDefault
 	}
+	if c.Options.TUI.Timestamps == "" {
+		c.Options.TUI.Timestamps = TimestampFormat24Hour
+	}
 }
 
 func (c *Config) setDefaults(workingDir, dataDir string) {
 	c.NormalizeOptions()
+	c.upgradeRetiredToolNames()
 	if len(c.Options.GlobalContextPaths) == 0 {
 		crushConfigDir := filepath.Dir(GlobalConfig())
 		c.Options.GlobalContextPaths = []string{
@@ -748,7 +918,7 @@ func (c *Config) setDefaults(workingDir, dataDir string) {
 	if dataDir != "" {
 		c.Options.DataDirectory = dataDir
 	} else if c.Options.DataDirectory == "" {
-		if path, ok := fsext.LookupClosestBounded(workingDir, projectBoundary(workingDir), defaultDataDirectory); ok {
+		if path, ok := fsext.LookupClosestBounded(workingDir, ProjectBoundary(workingDir), defaultDataDirectory); ok {
 			c.Options.DataDirectory = path
 		} else {
 			c.Options.DataDirectory = filepath.Join(workingDir, defaultDataDirectory)
@@ -781,21 +951,31 @@ func (c *Config) setDefaults(workingDir, dataDir string) {
 	// Apply defaults to LSP configurations
 	c.applyLSPDefaults()
 
+	// A clean start reads none of the project's files on its own.
+	clean := IsClean()
+	if clean && c.Options.AutoLSP == nil {
+		c.Options.AutoLSP = new(false)
+	}
+
 	// Add the default context paths if they are not already present
-	c.Options.ContextPaths = append(slices.Clone(defaultContextPaths), c.Options.ContextPaths...)
+	if !clean {
+		c.Options.ContextPaths = append(slices.Clone(defaultContextPaths), c.Options.ContextPaths...)
+	}
 
 	slices.Sort(c.Options.ContextPaths)
 	c.Options.ContextPaths = slices.Compact(c.Options.ContextPaths)
 
-	// Add the default skills directories if not already present.
-	for _, dir := range GlobalSkillsDirs() {
+	// Add the global skills directories if not already present.
+	for _, dir := range GlobalSkillsDirs(c.Options.GlobalSkillsPaths) {
 		if !slices.Contains(c.Options.SkillsPaths, dir) {
 			c.Options.SkillsPaths = append(c.Options.SkillsPaths, dir)
 		}
 	}
 
 	// Project specific skills dirs.
-	c.Options.SkillsPaths = append(c.Options.SkillsPaths, ProjectSkillsDir(workingDir)...)
+	if !clean {
+		c.Options.SkillsPaths = append(c.Options.SkillsPaths, ProjectSkillsDir(workingDir)...)
+	}
 
 	if str, ok := os.LookupEnv("CRUSH_DISABLE_PROVIDER_AUTO_UPDATE"); ok {
 		c.Options.DisableProviderAutoUpdate, _ = strconv.ParseBool(str)
@@ -898,7 +1078,7 @@ func (c *Config) defaultModelSelection(knownProviders []catwalk.Provider) (large
 	// if no provider found that is known use the first provider configured
 	for _, p := range knownProviders {
 		providerConfig, ok := c.Providers.Get(string(p.ID))
-		if !ok || providerConfig.Disable {
+		if !ok || providerConfig.Disable || providerConfig.NeedsSignIn() {
 			continue
 		}
 		defaultLargeModel := c.GetModel(string(p.ID), p.DefaultLargeModelID)
@@ -933,21 +1113,25 @@ func (c *Config) defaultModelSelection(knownProviders []catwalk.Provider) (large
 		return largeModel, smallModel, err
 	}
 
-	enabledProviders := c.EnabledProviders()
+	enabledProviders := slices.DeleteFunc(c.UsableProviders(), func(p ProviderConfig) bool {
+		return len(p.Models) == 0
+	})
 	slices.SortFunc(enabledProviders, func(a, b ProviderConfig) int {
 		return strings.Compare(a.ID, b.ID)
 	})
 
 	if len(enabledProviders) == 0 {
+		if c.Providers.Len() > 0 {
+			// Every provider declared either still needs a sign-in or could
+			// not load its catalog yet. Leave selection empty so Crush still
+			// starts and the user can sign in or retry.
+			return largeModel, smallModel, nil
+		}
 		err = fmt.Errorf("no providers configured, please configure at least one provider")
 		return largeModel, smallModel, err
 	}
 
 	providerConfig := enabledProviders[0]
-	if len(providerConfig.Models) == 0 {
-		err = fmt.Errorf("provider %s has no models configured", providerConfig.ID)
-		return largeModel, smallModel, err
-	}
 	defaultLargeModel := c.GetModel(providerConfig.ID, providerConfig.Models[0].ID)
 	largeModel = SelectedModel{
 		Provider:  providerConfig.ID,
@@ -966,17 +1150,16 @@ func (c *Config) defaultModelSelection(knownProviders []catwalk.Provider) (large
 // resolvedModels holds the result of resolving user-configured model
 // selections against the provider catalog.
 type resolvedModels struct {
-	Large         SelectedModel
-	Small         SelectedModel
-	LargeFallback bool // true if Large was corrected to a default
-	SmallFallback bool // true if Small was corrected to a default
+	Large SelectedModel
+	Small SelectedModel
 }
 
 // resolveSelectedModels validates the user's configured model selections
 // against the provider catalog, falling back to defaults when a model ID is
 // invalid. It is pure resolution logic: it does not mutate the store or
-// touch disk. The caller assigns the results to c.Models and persists any
-// fallback corrections as appropriate.
+// touch disk. The caller assigns the results to c.Models, but must not save
+// a fallback: the model may be missing only in this project or only for now,
+// and a saved one would replace the user's choice everywhere.
 func resolveSelectedModels(cfg *Config, knownProviders []catwalk.Provider) (resolvedModels, error) {
 	var result resolvedModels
 	defaultLarge, defaultSmall, err := cfg.defaultModelSelection(knownProviders)
@@ -987,11 +1170,11 @@ func resolveSelectedModels(cfg *Config, knownProviders []catwalk.Provider) (reso
 
 	largeModelSelected, largeModelConfigured := cfg.Models[SelectedModelTypeLarge]
 	if largeModelConfigured {
-		large, result.LargeFallback = applySelection(cfg, defaultLarge, largeModelSelected)
+		large = applySelection(cfg, defaultLarge, largeModelSelected)
 	}
 	_, smallModelConfigured := cfg.Models[SelectedModelTypeSmall]
 	if smallModelConfigured {
-		small, result.SmallFallback = applySelection(cfg, defaultSmall, cfg.Models[SelectedModelTypeSmall])
+		small = applySelection(cfg, defaultSmall, cfg.Models[SelectedModelTypeSmall])
 	}
 
 	// When small isn't explicitly configured and the provider isn't a
@@ -1017,15 +1200,18 @@ func resolveSelectedModels(cfg *Config, knownProviders []catwalk.Provider) (reso
 	return result, nil
 }
 
-// applySelection overlays a configured selection onto def. It reports a
-// fallback, returning def unchanged, when the selection names no known model.
-func applySelection(cfg *Config, def, sel SelectedModel) (SelectedModel, bool) {
+// applySelection overlays a configured selection onto def. It returns def
+// unchanged when the selection names no known model.
+func applySelection(cfg *Config, def, sel SelectedModel) SelectedModel {
 	out := def
 	out.Model = cmp.Or(sel.Model, def.Model)
 	out.Provider = cmp.Or(sel.Provider, def.Provider)
 	model := cfg.GetModel(out.Provider, out.Model)
 	if model == nil {
-		return def, true
+		slog.Warn("Selected model is not available, using another one",
+			"provider", out.Provider, "model", out.Model,
+			"used_provider", def.Provider, "used_model", def.Model)
+		return def
 	}
 
 	out.MaxTokens = model.DefaultMaxTokens
@@ -1056,7 +1242,7 @@ func applySelection(cfg *Config, def, sel SelectedModel) (SelectedModel, bool) {
 	if sel.ProviderOptions != nil {
 		out.ProviderOptions = maps.Clone(sel.ProviderOptions)
 	}
-	return out, false
+	return out
 }
 
 // lookupConfigs searches config files starting at cwd and walking up
@@ -1066,6 +1252,12 @@ func applySelection(cfg *Config, def, sel SelectedModel) (SelectedModel, bool) {
 // up. Global user-level config locations are always included
 // regardless of the boundary.
 func lookupConfigs(cwd string) []string {
+	// A clean start reads only the global configs, which live in its
+	// scratch directory: what onboarding writes there still applies.
+	if IsClean() {
+		return []string{GlobalConfig(), shellConfigSibling(GlobalConfig()), GlobalConfigData()}
+	}
+
 	// Prepend global user config and machine-owned data JSON. Only the user
 	// config directory contributes a crushrc; the data directory is writable
 	// machine state and must never be executed as Bash. Missing files are
@@ -1088,7 +1280,7 @@ func lookupConfigs(cwd string) []string {
 		appName + ".json",
 	}
 
-	foundConfigs, err := fsext.LookupBounded(cwd, projectBoundary(cwd), configNames...)
+	foundConfigs, err := fsext.LookupBounded(cwd, ProjectBoundary(cwd), configNames...)
 	if err != nil {
 		// returns at least default configs
 		return configPaths
@@ -1097,12 +1289,49 @@ func lookupConfigs(cwd string) []string {
 	// reverse order so last config has more priority
 	slices.Reverse(foundConfigs)
 
-	return append(configPaths, foundConfigs...)
+	// Plugins come before the project configs so a project's own crushrc can
+	// still override anything a plugin declares, while a plugin can still
+	// override the user's global config. Custom tools are the exception; see
+	// loadFromConfigPaths.
+	return append(append(configPaths, lookupPlugins(cwd)...), foundConfigs...)
+}
+
+// ProjectPluginsDir returns the project's .crush/plugins directory, walking up
+// to ProjectBoundary(cwd) to find the nearest existing .crush directory and
+// falling back to ProjectBoundary(cwd)/.crush/plugins when none exists yet.
+func ProjectPluginsDir(cwd string) string {
+	boundary := ProjectBoundary(cwd)
+	if dir, ok := fsext.LookupClosestBounded(cwd, boundary, defaultDataDirectory); ok {
+		return filepath.Join(dir, plugins.PluginDirName)
+	}
+	return plugins.ProjectRoot(boundary)
+}
+
+// lookupPlugins returns plugin scripts in load order: global first, then the
+// project's.
+func lookupPlugins(cwd string) []string {
+	return plugins.Scripts(plugins.GlobalRoot(GlobalConfig()), ProjectPluginsDir(cwd))
+}
+
+// isShellConfig reports whether a config path is executed as Bash rather
+// than parsed as JSON: a crushrc, the hidden .crushrc, or a plugin script.
+func isShellConfig(path string) bool {
+	base := filepath.Base(path)
+	return base == appName+"rc" ||
+		base == "."+appName+"rc" ||
+		strings.HasSuffix(base, ".sh")
 }
 
 func loadFromConfigPaths(ctx context.Context, configPaths []string) (*Config, []string, error) {
 	var configs [][]byte
 	var loaded []string
+
+	// The user's global tool settings are applied again after the plugins,
+	// so turning off a plugin's tool or its prompt skipping in the global
+	// crushrc holds, as it does in a project's.
+	globalUser := []string{GlobalConfig(), shellConfigSibling(GlobalConfig())}
+	var globalTools [][]byte
+	afterPlugins := -1
 
 	// Track directories that have both crush.json and crushrc to warn
 	// about potential confusion, along with the top-level keys each
@@ -1114,7 +1343,7 @@ func loadFromConfigPaths(ctx context.Context, configPaths []string) (*Config, []
 		if path == "" {
 			continue
 		}
-		data, err := readFile(path)
+		data, err := fsext.ReadFile(path)
 		if err != nil {
 			if os.IsNotExist(err) {
 				continue
@@ -1126,8 +1355,10 @@ func loadFromConfigPaths(ctx context.Context, configPaths []string) (*Config, []
 		}
 
 		dir := filepath.Dir(path)
+		before := len(configs)
 		if isShellConfig(path) {
-			jsonBytes, err := shellconfig.LoadShellConfig(ctx, path, data)
+			// Without Crush's exports, or a reload would not see them as exports.
+			jsonBytes, err := shellconfig.LoadShellConfig(ctx, path, data, startEnviron())
 			if err != nil {
 				return nil, nil, fmt.Errorf("failed to load shell config %s: %w", path, err)
 			}
@@ -1139,6 +1370,9 @@ func loadFromConfigPaths(ctx context.Context, configPaths []string) (*Config, []
 				addTopLevelKeys(shDirKeys, dir, jsonBytes)
 				configs = append(configs, jsonBytes)
 				loaded = append(loaded, path)
+				if strings.HasSuffix(path, ".sh") {
+					afterPlugins = len(configs)
+				}
 			}
 		} else {
 			if !json.Valid(data) {
@@ -1150,6 +1384,14 @@ func loadFromConfigPaths(ctx context.Context, configPaths []string) (*Config, []
 			configs = append(configs, data)
 			loaded = append(loaded, path)
 		}
+		if len(configs) > before && slices.Contains(globalUser, path) {
+			if tools := gjson.GetBytes(configs[len(configs)-1], "custom_tools"); tools.Exists() {
+				globalTools = append(globalTools, []byte(`{"custom_tools":`+tools.Raw+`}`))
+			}
+		}
+	}
+	if afterPlugins >= 0 {
+		configs = slices.Insert(configs, afterPlugins, globalTools...)
 	}
 
 	// Warn if both a JSON config and a crushrc exist in the same directory
@@ -1293,7 +1535,7 @@ func migrateDisableNotifications() {
 	filesToClean := []string{}
 
 	for _, path := range []string{globalConfig, dataConfig} {
-		data, err := readFile(path)
+		data, err := fsext.ReadFile(path)
 		if err != nil {
 			continue
 		}
@@ -1327,7 +1569,7 @@ func migrateDisableNotifications() {
 	}
 
 	if migratedValue != "" {
-		data, err := readFile(dataConfig)
+		data, err := fsext.ReadFile(dataConfig)
 		if err == nil {
 			if !gjson.Get(string(data), "options.notifications").Exists() {
 				updated, err := sjson.Set(string(data), "options.notifications", migratedValue)
@@ -1344,7 +1586,7 @@ func migrateDisableNotifications() {
 
 	// Remove deprecated fields from all files that contain them.
 	for _, path := range filesToClean {
-		data, err := readFile(path)
+		data, err := fsext.ReadFile(path)
 		if err != nil {
 			continue
 		}
@@ -1360,6 +1602,14 @@ func migrateDisableNotifications() {
 	}
 }
 
+// IsClean reports whether Crush was started with --clean, which keeps its
+// config and data in a scratch directory and reads no system or project
+// config, plugins, skills, context files, or custom commands.
+func IsClean() bool {
+	clean, _ := strconv.ParseBool(os.Getenv("CRUSH_CLEAN"))
+	return clean
+}
+
 // GlobalConfig returns the global configuration file path for the application.
 func GlobalConfig() string {
 	if crushGlobal := os.Getenv("CRUSH_GLOBAL_CONFIG"); crushGlobal != "" {
@@ -1373,13 +1623,6 @@ func GlobalConfig() string {
 // shell config, not just JSON.
 func shellConfigSibling(jsonPath string) string {
 	return filepath.Join(filepath.Dir(jsonPath), appName+"rc")
-}
-
-// isShellConfig reports whether a config path is a shell config (crushrc or
-// the hidden .crushrc), as opposed to a JSON config.
-func isShellConfig(path string) bool {
-	base := filepath.Base(path)
-	return base == appName+"rc" || base == "."+appName+"rc"
 }
 
 // GlobalCacheDir returns the path to the global cache directory for the
@@ -1447,16 +1690,10 @@ func assignIfNil[T any](ptr **T, val T) {
 
 // isInsideWorktree reports whether dir is inside a git working tree. It
 // checks dir rather than the process working directory, which a server
-// shares across every workspace it hosts.
+// shares across every workspace it hosts. It shares worktreeRoot's memoized
+// lookup, since git only reports a top level from inside a working tree.
 func isInsideWorktree(dir string) bool {
-	cmd := exec.CommandContext(
-		context.Background(),
-		"git", "rev-parse",
-		"--is-inside-work-tree",
-	)
-	cmd.Dir = dir
-	bts, err := cmd.CombinedOutput()
-	return err == nil && strings.TrimSpace(string(bts)) == "true"
+	return worktreeRoot(dir) != ""
 }
 
 // worktreeRoot returns the absolute path of the git working tree root for
@@ -1500,12 +1737,12 @@ func computeWorktreeRoot(dir string) string {
 	return abs
 }
 
-// projectBoundary returns the directory at which an upward configuration
+// ProjectBoundary returns the directory at which an upward configuration
 // search rooted at dir should stop. It is the git working tree root when
 // one can be detected, otherwise dir itself. Returning dir as a
 // fallback keeps Crush from silently adopting state files placed above
 // the current project.
-func projectBoundary(dir string) string {
+func ProjectBoundary(dir string) string {
 	if root := worktreeRoot(dir); root != "" {
 		return root
 	}
@@ -1516,12 +1753,16 @@ func projectBoundary(dir string) string {
 	return abs
 }
 
-// GlobalSkillsDirs returns the default directories for Agent Skills.
+// GlobalSkillsDirs returns the global directories for Agent Skills:
+// CRUSH_SKILLS_DIR if set, else configured if non-empty, else the defaults.
 // Skills in these directories are auto-discovered and their files can be read
 // without permission prompts.
-func GlobalSkillsDirs() []string {
+func GlobalSkillsDirs(configured []string) []string {
 	if crushSkills := os.Getenv("CRUSH_SKILLS_DIR"); crushSkills != "" {
 		return []string{crushSkills}
+	}
+	if len(configured) > 0 {
+		return configured
 	}
 
 	paths := []string{
@@ -1607,12 +1848,206 @@ func (c *Config) ValidateCoreutils() error {
 	}
 }
 
+// ValidateDefaultMode rejects unknown default modes, so a typo fails at
+// startup instead of silently starting in normal mode.
+func (c *Config) ValidateDefaultMode() error {
+	if c.Options == nil {
+		return nil
+	}
+	switch c.Options.DefaultMode {
+	case "", DefaultModeNormal, DefaultModeYolo, DefaultModeSysadmin, DefaultModePlan:
+		return nil
+	default:
+		return fmt.Errorf("unknown default mode %q, expected normal, yolo, sysadmin, or plan", string(c.Options.DefaultMode))
+	}
+}
+
+// ValidateAutoSummarizeThreshold rejects thresholds outside 1-99 percent, so
+// a typo fails at startup instead of summarizing every turn or never.
+func (c *Config) ValidateAutoSummarizeThreshold() error {
+	if c.Options == nil || c.Options.AutoSummarizeThreshold == nil {
+		return nil
+	}
+	if p := *c.Options.AutoSummarizeThreshold; p < 1 || p > 99 {
+		return fmt.Errorf("auto_summarize_threshold %d is out of range, expected a percentage between 1 and 99", p)
+	}
+	return nil
+}
+
 // ValidatePromptNames rejects any key in prompts that is not a built-in
 // prompt name. Config files and the --prompt flag both go through it.
 func ValidatePromptNames(prompts PromptPaths) error {
 	for _, name := range slices.Sorted(maps.Keys(prompts)) {
 		if !slices.Contains(PromptNames, name) {
 			return fmt.Errorf("unknown prompt %q, expected one of %s", name, strings.Join(PromptNames, ", "))
+		}
+	}
+	return nil
+}
+
+// customToolName is what a tool name may look like on the wire: Anthropic
+// caps the length and characters, Gemini wants a leading letter or
+// underscore, and either rejects a whole request over one bad name.
+var customToolName = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_-]{0,63}$`)
+
+// customToolProperty is what a schema property name may look like on the
+// wire, per Anthropic's rule for input schema keys.
+var customToolProperty = regexp.MustCompile(`^[a-zA-Z0-9_.-]{1,64}$`)
+
+// schemaTypes are the JSON Schema type names.
+var schemaTypes = []string{"string", "number", "integer", "boolean", "object", "array", "null"}
+
+// customToolParam is what a parameter name may look like: it becomes a shell
+// variable in the command, so it has to be a lowercase identifier.
+//
+// ponytail: lowercase keeps clear of the uppercase environment on Unix, but
+// Windows env names are case-insensitive, so "path" there would shadow PATH.
+// Add a reserved-name list if Windows plugins hit it.
+var customToolParam = regexp.MustCompile(`^[a-z_][a-z0-9_]*$`)
+
+// ValidateCustomTools checks every declared custom tool so a broken plugin
+// fails the load naming the tool, rather than failing the first request.
+// A tool that only carries overrides, such as a crushrc turning off a tool
+// whose plugin is gone, is dropped with a warning instead.
+func (c *Config) ValidateCustomTools() error {
+	for _, name := range c.Options.EnabledTools {
+		if !slices.Contains(optInToolNames, name) {
+			slog.Warn("Ignoring enabled_tools entry that is not an opt-in tool", "tool", name, "opt_in", strings.Join(optInToolNames, ", "))
+		}
+	}
+	builtin := allToolNames()
+	for name, t := range c.CustomTools {
+		if overridesOnly(t) {
+			slog.Warn("Ignoring settings for a tool nothing declares", "tool", name)
+			delete(c.CustomTools, name)
+			continue
+		}
+		switch {
+		case !customToolName.MatchString(name):
+			return fmt.Errorf("tool %q: name must match %s", name, customToolName)
+		case slices.Contains(builtin, name):
+			return fmt.Errorf("tool %q: name is taken by a built-in tool", name)
+		case strings.HasPrefix(name, "mcp_"):
+			return fmt.Errorf("tool %q: the mcp_ prefix is reserved for MCP tools", name)
+		case t.Description == "":
+			return fmt.Errorf("tool %q: description is required", name)
+		case t.Schema != nil && len(t.Params) > 0:
+			return fmt.Errorf("tool %q: use either a schema or params, not both", name)
+		case t.Schema != nil && len(t.Actions) > 0:
+			return fmt.Errorf("tool %q: use either a schema or actions, not both", name)
+		case t.Command == "" && len(t.Actions) == 0:
+			return fmt.Errorf("tool %q: command is required", name)
+		}
+		if t.Schema != nil {
+			props, ok := t.Schema["properties"].(map[string]any)
+			if !ok {
+				return fmt.Errorf("tool %q: schema must have a properties object", name)
+			}
+			for p, v := range props {
+				def, ok := v.(map[string]any)
+				switch {
+				case !customToolProperty.MatchString(p):
+					return fmt.Errorf("tool %q: schema property %q must match %s", name, p, customToolProperty)
+				case !ok:
+					return fmt.Errorf("tool %q: schema property %q must be an object", name, p)
+				case !validSchemaType(def["type"]):
+					return fmt.Errorf("tool %q: schema property %q has an invalid type %v", name, p, def["type"])
+				}
+			}
+			for _, r := range t.Required {
+				if _, ok := props[r]; !ok {
+					return fmt.Errorf("tool %q: required parameter %q is not declared", name, r)
+				}
+			}
+		} else if err := validateToolParams(t.Params, t.Required, nil); err != nil {
+			return fmt.Errorf("tool %q: %w", name, err)
+		}
+		if _, ok := t.Params["action"]; ok && len(t.Actions) > 0 {
+			return fmt.Errorf("tool %q: \"action\" is reserved for picking an action", name)
+		}
+		if err := validateToolTemplates(t.Title, t.Summary); err != nil {
+			return fmt.Errorf("tool %q: %w", name, err)
+		}
+		for action, a := range t.Actions {
+			switch {
+			case !customToolParam.MatchString(action):
+				return fmt.Errorf("tool %q action %q: name must match %s", name, action, customToolParam)
+			case a.Description == "":
+				return fmt.Errorf("tool %q action %q: description is required", name, action)
+			case a.Command == "" && t.Command == "":
+				return fmt.Errorf("tool %q action %q: command is required", name, action)
+			}
+			if _, ok := a.Params["action"]; ok {
+				return fmt.Errorf("tool %q action %q: \"action\" is reserved for picking an action", name, action)
+			}
+			if err := validateToolParams(a.Params, a.Required, t.Params); err != nil {
+				return fmt.Errorf("tool %q action %q: %w", name, action, err)
+			}
+			if err := validateToolTemplates(a.Title, a.Summary); err != nil {
+				return fmt.Errorf("tool %q action %q: %w", name, action, err)
+			}
+		}
+	}
+	return nil
+}
+
+// overridesOnly reports whether a tool has no description or command of its
+// own or in any action, so it only adjusts a tool declared elsewhere.
+func overridesOnly(t CustomToolConfig) bool {
+	if t.Description != "" || t.Command != "" {
+		return false
+	}
+	for _, a := range t.Actions {
+		if a.Description != "" || a.Command != "" {
+			return false
+		}
+	}
+	return true
+}
+
+// validSchemaType reports whether a property's "type" is absent, a JSON
+// Schema type name, or a non-empty list of them.
+func validSchemaType(v any) bool {
+	switch v := v.(type) {
+	case nil:
+		return true
+	case string:
+		return slices.Contains(schemaTypes, v)
+	case []any:
+		for _, t := range v {
+			if s, ok := t.(string); !ok || !slices.Contains(schemaTypes, s) {
+				return false
+			}
+		}
+		return len(v) > 0
+	}
+	return false
+}
+
+// validateToolTemplates parses the display templates so a typo fails the
+// load instead of quietly falling back to the plain rendering.
+func validateToolTemplates(title, summary string) error {
+	for field, text := range map[string]string{"title": title, "summary": summary} {
+		if _, err := CustomToolTemplate(text); err != nil {
+			return fmt.Errorf("invalid %s template: %w", field, err)
+		}
+	}
+	return nil
+}
+
+// validateToolParams checks parameter names and that every required one is
+// declared, either here or in shared.
+func validateToolParams(params map[string]string, required []string, shared map[string]string) error {
+	for p := range params {
+		if !customToolParam.MatchString(p) {
+			return fmt.Errorf("parameter %q must match %s", p, customToolParam)
+		}
+	}
+	for _, r := range required {
+		_, own := params[r]
+		_, common := shared[r]
+		if !own && !common {
+			return fmt.Errorf("required parameter %q is not declared", r)
 		}
 	}
 	return nil

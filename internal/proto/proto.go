@@ -35,6 +35,8 @@ type Workspace struct {
 	Version        string                  `json:"version,omitempty"`
 	ClientID       string                  `json:"client_id,omitempty"`
 	Config         *config.Config          `json:"config,omitempty"`
+	// ProtocolVersion is the server's [ProtocolVersion]; older servers omit it.
+	ProtocolVersion int `json:"protocol_version,omitempty"`
 	// ShouldOnboard reports whether the client should show the
 	// interactive onboarding flow. It stays true for a fresh install even
 	// when environment credentials already make a provider usable.
@@ -54,6 +56,17 @@ type Workspace struct {
 	// stream.
 	Skills []SkillState `json:"skills,omitempty"`
 }
+
+// Project is a folder Crush was used in on the server's machine.
+type Project struct {
+	Path         string    `json:"path"`
+	DataDir      string    `json:"data_dir"`
+	LastAccessed time.Time `json:"last_accessed"`
+}
+
+// MaxListedFiles is the most paths a request for the project's files gets,
+// whatever limit it sets.
+const MaxListedFiles = 10_000
 
 // Error represents an error response.
 type Error struct {
@@ -84,6 +97,37 @@ type UpdateAvailable struct {
 type ClientSession struct {
 	ClientID  string `json:"client_id"`
 	SessionID string `json:"session_id"`
+}
+
+// ResyncReason says why a resumed event stream could not replay the
+// events a client missed.
+type ResyncReason string
+
+const (
+	// ResyncReasonInvalidID means the resume id is not an event id.
+	ResyncReasonInvalidID ResyncReason = "invalid_id"
+	// ResyncReasonEpochMismatch means the resume id was issued by
+	// another workspace instance, such as before the server restarted.
+	ResyncReasonEpochMismatch ResyncReason = "epoch_mismatch"
+	// ResyncReasonUnknownID means the resume id is ahead of every event
+	// of this workspace instance.
+	ResyncReasonUnknownID ResyncReason = "unknown_id"
+	// ResyncReasonExpired means events after the resume id have fallen
+	// out of the server's buffer.
+	ResyncReasonExpired ResyncReason = "expired"
+	// ResyncReasonGap means the server lost events after the resume id.
+	ResyncReasonGap ResyncReason = "gap"
+)
+
+// Resync is the payload of a resync event, the first event of a resumed
+// stream whose missed events cannot be replayed. The client must re-read
+// the state it shows; live events follow. LastEventID is the id of the
+// latest workspace event when the stream attached, or empty if there was
+// none: the client is positioned there, and its next live event follows
+// it.
+type Resync struct {
+	Reason      ResyncReason `json:"reason"`
+	LastEventID string       `json:"last_event_id,omitempty"`
 }
 
 // CurrentSession is the request body for the per-client
@@ -195,11 +239,14 @@ func (a AgentInfo) IsZero() bool {
 // set server-side, in the backend's channel injection path, and
 // travels with the run internally rather than on the request.
 type AgentMessage struct {
-	HiddenUserMessage bool         `json:"hidden_user_message,omitempty"`
-	SessionID         string       `json:"session_id"`
-	RunID             string       `json:"run_id,omitempty"`
-	Prompt            string       `json:"prompt"`
-	Attachments       []Attachment `json:"attachments,omitempty"`
+	HiddenUserMessage bool   `json:"hidden_user_message,omitempty"`
+	SessionID         string `json:"session_id"`
+	RunID             string `json:"run_id,omitempty"`
+	// ClientID names the client that sent the prompt, so what it started
+	// can be told from other clients' work in the session.
+	ClientID    string       `json:"client_id,omitempty"`
+	Prompt      string       `json:"prompt"`
+	Attachments []Attachment `json:"attachments,omitempty"`
 }
 
 // SessionNote is something the host application tells a session's agent,
@@ -212,6 +259,9 @@ type SessionNote struct {
 // ShellCommandRequest represents a request to run a shell command directly.
 type ShellCommandRequest struct {
 	SessionID string `json:"session_id"`
+	// RunID is echoed on the run's [ShellProgress] events, so the client
+	// that asked for it can tell them apart.
+	RunID     string `json:"run_id,omitempty"`
 	Command   string `json:"command"`
 	TermWidth int    `json:"term_width,omitempty"`
 	// IsFirstMessage marks the command that started the session, so the
@@ -225,10 +275,13 @@ type ShellCommandResponse struct {
 	ExitCode int    `json:"exit_code"`
 }
 
-// AgentSession represents a session with its busy status.
+// AgentSession represents a session with its busy status and the model its
+// turns run on, which may differ from the workspace default.
 type AgentSession struct {
 	Session
-	IsBusy bool `json:"is_busy"`
+	IsBusy   bool                 `json:"is_busy"`
+	Model    catwalk.Model        `json:"model"`
+	ModelCfg config.SelectedModel `json:"model_cfg"`
 }
 
 // IsZero checks if the AgentSession is zero-valued.
@@ -344,7 +397,9 @@ type PinentryKey struct {
 }
 
 // PinentryPromptRequest is the SSE wire format for an integrated
-// pinentry credential prompt (a GPG passphrase or security key PIN).
+// pinentry credential prompt (a GPG passphrase or security key PIN), or, of
+// kind "touch", for a security key that waits to be touched. That one takes no
+// answer: a PinentryNotification says when it is over.
 // The resolved secret is never carried on this type.
 type PinentryPromptRequest struct {
 	ID         string      `json:"id"`
@@ -415,6 +470,42 @@ type SSHNotification struct {
 	RequestID string `json:"request_id"`
 }
 
+// TerminalCall is the SSE wire format for an interactive terminal action
+// the agent asks a client to run: terminals open on the machine of the
+// user's TUI, not the server's. Only the client named by ClientID
+// receives it. A call with Op "cancel" withdraws the call with its ID.
+type TerminalCall struct {
+	ID         string          `json:"id"`
+	ClientID   string          `json:"client_id"`
+	SessionID  string          `json:"session_id"`
+	ToolCallID string          `json:"tool_call_id"`
+	Op         string          `json:"op"`
+	Params     json.RawMessage `json:"params,omitempty"`
+}
+
+// TerminalResult is the wire format for a client's answer to a
+// TerminalCall, sent from client to server via REST.
+type TerminalResult struct {
+	CallID   string `json:"call_id"`
+	Content  string `json:"content"`
+	Metadata string `json:"metadata,omitempty"`
+	IsError  bool   `json:"is_error,omitempty"`
+}
+
+// TerminalResponse is the server's response to a TerminalResult.
+type TerminalResponse struct {
+	Resolved bool `json:"resolved"`
+}
+
+// ShellCommandRecord is the wire format for storing a shell command the
+// user ran on the client's machine, such as an interactive terminal
+// session, as a message in the session.
+type ShellCommandRecord struct {
+	Command  string `json:"command"`
+	Output   string `json:"output"`
+	ExitCode int    `json:"exit_code"`
+}
+
 // PermissionSetModeRequest represents a request to set the permission mode.
 type PermissionSetModeRequest struct {
 	Mode WorkspacePermissionMode `json:"mode"`
@@ -453,13 +544,34 @@ type ToolProgress struct {
 	Output     string `json:"output"`
 }
 
+// ShellProgress is the SSE payload published while a shell command a user ran
+// in a session is running and prints something. Output is the end of what it
+// printed so far, not only what is new. The message with the command's result
+// replaces it. As there, secrets are hidden.
+type ShellProgress struct {
+	SessionID string `json:"session_id"`
+	// RunID echoes [ShellCommandRequest.RunID].
+	RunID   string `json:"run_id,omitempty"`
+	Command string `json:"command"`
+	Output  string `json:"output"`
+}
+
+// PromptQueue is the SSE payload published whenever the prompts waiting for
+// a session's agent change. Prompts holds those a user sees, in the order
+// they will run. Count can be higher, as it includes the ones Crush queues
+// for itself.
+type PromptQueue struct {
+	SessionID string   `json:"session_id"`
+	Count     int      `json:"count"`
+	Prompts   []string `json:"prompts"`
+}
+
 // LSPEvent represents an event in the LSP system.
 type LSPEvent struct {
-	Type            LSPEventType    `json:"type"`
-	Name            string          `json:"name"`
-	State           lsp.ServerState `json:"state"`
-	Error           error           `json:"error,omitempty"`
-	DiagnosticCount int             `json:"diagnostic_count,omitempty"`
+	Type  LSPEventType    `json:"type"`
+	Name  string          `json:"name"`
+	State lsp.ServerState `json:"state"`
+	Error error           `json:"error,omitempty"`
 }
 
 // MarshalJSON implements the [json.Marshaler] interface.
@@ -488,7 +600,7 @@ func (e *LSPEvent) UnmarshalJSON(data []byte) error {
 	}{
 		Alias: Alias(*e),
 	}
-	if err := json.Unmarshal(data, &aux); err != nil {
+	if err := json.Unmarshal(data, aux); err != nil {
 		return err
 	}
 	*e = LSPEvent(aux.Alias)
@@ -498,13 +610,22 @@ func (e *LSPEvent) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// LSPClientInfo holds information about an LSP client's state.
+// LSPClientInfo holds information about an LSP client's state. Diagnostic
+// counts are fetched separately, by severity; see LSPDiagnosticCounts.
 type LSPClientInfo struct {
-	Name            string          `json:"name"`
-	State           lsp.ServerState `json:"state"`
-	Error           error           `json:"error,omitempty"`
-	DiagnosticCount int             `json:"diagnostic_count,omitempty"`
-	ConnectedAt     time.Time       `json:"connected_at"`
+	Name        string          `json:"name"`
+	State       lsp.ServerState `json:"state"`
+	Error       error           `json:"error,omitempty"`
+	ConnectedAt time.Time       `json:"connected_at"`
+}
+
+// LSPDiagnosticCounts holds the number of diagnostics an LSP client
+// reports, by severity.
+type LSPDiagnosticCounts struct {
+	Error       int `json:"error"`
+	Warning     int `json:"warning"`
+	Information int `json:"information"`
+	Hint        int `json:"hint"`
 }
 
 // MarshalJSON implements the [json.Marshaler] interface.
@@ -533,7 +654,7 @@ func (i *LSPClientInfo) UnmarshalJSON(data []byte) error {
 	}{
 		Alias: Alias(*i),
 	}
-	if err := json.Unmarshal(data, &aux); err != nil {
+	if err := json.Unmarshal(data, aux); err != nil {
 		return err
 	}
 	*i = LSPClientInfo(aux.Alias)

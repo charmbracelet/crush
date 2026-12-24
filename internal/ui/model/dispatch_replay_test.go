@@ -81,3 +81,37 @@ func TestQueuedReportSettlesItsDispatch(t *testing.T) {
 	require.True(t, ok)
 	require.True(t, status.Running, "only the reported subagent settles")
 }
+
+// A blocking call that stopped early is built already reported. Once
+// agent_send reopened it and it is still live, reloading the session must
+// show it working again.
+func TestReplayDispatchReportsResumesReopenedInlineSubAgent(t *testing.T) {
+	t.Parallel()
+	sty := styles.CharmtonePantera()
+
+	call := message.ToolCall{ID: "c1", Name: agent.AgentToolName, Input: `{"prompt":"go"}`, Finished: true}
+	meta, err := json.Marshal(agent.AgentBackgroundMetadata{Label: "agent-abc123", Access: "read"})
+	require.NoError(t, err)
+	result := message.ToolResult{ToolCallID: "c1", Name: agent.AgentToolName, Content: "stopped early", IsError: true, Metadata: string(meta)}
+	reopen, err := json.Marshal(agent.AgentSendResponseMetadata{Label: "agent-abc123", Reopened: true})
+	require.NoError(t, err)
+
+	item, ok := chat.NewToolMessageItem(&sty, "m1", call, &result, false, "").(*chat.AgentToolMessageItem)
+	require.True(t, ok)
+	msgs := []*message.Message{
+		{ID: "m1", Role: message.Assistant, Parts: []message.ContentPart{call}},
+		{ID: "t1", Role: message.Tool, Parts: []message.ContentPart{result}},
+		{ID: "t2", Role: message.Tool, Parts: []message.ContentPart{
+			message.ToolResult{ToolCallID: "s1", Name: agent.AgentSendToolName, Metadata: string(reopen)},
+		}},
+	}
+
+	replayDispatchReports([]chat.MessageItem{item}, msgs, func(string, string) bool { return true })
+	status, ok := item.DispatchStatus()
+	require.True(t, ok)
+	require.True(t, status.Running, "a reopened inline subagent that is still live keeps spinning")
+
+	replayDispatchReports([]chat.MessageItem{item}, msgs, func(string, string) bool { return false })
+	status, _ = item.DispatchStatus()
+	require.False(t, status.Running, "once its session is dead it settles")
+}

@@ -167,7 +167,7 @@ func TestQueuedPrompt_EscWithOnlyPendingCancels(t *testing.T) {
 	m.cancelAgent()
 	require.True(t, m.isCanceling, "first esc arms the cancel")
 	require.Zero(t, ws.clearQueueCalls)
-	m.cancelAgent()
+	runSequence(m, m.cancelAgent())
 	require.Equal(t, 1, ws.cancelCalls, "second esc cancels the turn")
 }
 

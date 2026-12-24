@@ -354,26 +354,6 @@ func (a *sessionAgent) runSummarize(ctx context.Context, largeModel Model, sessi
 		return compaction.Preview{}, err
 	}
 
-	// In the default mode the appendix follows the summary: it is appended
-	// after the model finishes so deterministic text can never interleave with
-	// streaming deltas, and it rides inside the checkpoint row, which is what
-	// makes recorded memory survive every later compaction.
-	if appendixText != "" {
-		summaryMessage.AppendContent("\n\n" + appendixText)
-	}
-
-	// Say what this checkpoint stands in for and where the displaced text
-	// went. The footer is generated rather than model-written so the numbers
-	// and the path can be trusted.
-	summaryMessage.AppendContent("\n\n" + compaction.Info{
-		ReplacedMessages: len(region),
-		ReplacedTokens:   compaction.EstimateAll(region),
-		KeptMessages:     cut.Kept,
-		KeptTokens:       cut.KeptTokens,
-		TranscriptPath:   transcriptPath,
-		Observed:         appendixCount,
-	}.Render())
-
 	var overrideCost *float64
 	for _, step := range resp.Steps {
 		setPrismModel(&summaryMessage, extractPrismModel(step.ProviderMetadata))
@@ -402,6 +382,42 @@ func (a *sessionAgent) runSummarize(ctx context.Context, largeModel Model, sessi
 	if finishReason == message.FinishReasonUnknown {
 		finishReason = message.FinishReasonEndTurn
 	}
+	// A summary cut off by the output limit is still adopted when it has text:
+	// refusing it would fail every later turn of a full session the same way.
+	empty := strings.TrimSpace(summaryMessage.Content().Text) == ""
+	failed := finishReason == message.FinishReasonError || finishReason == message.FinishReasonContentFilter
+	if empty || failed {
+		if !failed {
+			finishDetails = fmt.Sprintf("The model wrote no summary (finish_reason=%s). The original conversation is unchanged.", finishReason)
+			finishReason, finishMessage = message.FinishReasonError, "Summarization Error"
+		}
+		summaryMessage.AddFinish(finishReason, finishMessage, finishDetails)
+		if err := a.messages.Update(ctx, summaryMessage); err != nil {
+			return compaction.Preview{}, err
+		}
+		return compaction.Preview{}, fmt.Errorf("%w (finish_reason=%s)", ErrSummaryFailed, resp.Response.FinishReason)
+	}
+
+	// In the default mode the appendix follows the summary: it is appended
+	// after the model finishes so deterministic text can never interleave with
+	// streaming deltas, and it rides inside the checkpoint row, which is what
+	// makes recorded memory survive every later compaction.
+	if appendixText != "" {
+		summaryMessage.AppendContent("\n\n" + appendixText)
+	}
+
+	// Say what this checkpoint stands in for and where the displaced text
+	// went. The footer is generated rather than model-written so the numbers
+	// and the path can be trusted.
+	summaryMessage.AppendContent("\n\n" + compaction.Info{
+		ReplacedMessages: len(region),
+		ReplacedTokens:   compaction.EstimateAll(region),
+		KeptMessages:     cut.Kept,
+		KeptTokens:       cut.KeptTokens,
+		TranscriptPath:   transcriptPath,
+		Observed:         appendixCount,
+	}.Render())
+
 	summaryMessage.AddFinish(finishReason, finishMessage, finishDetails)
 	if err := a.messages.Update(ctx, summaryMessage); err != nil {
 		return compaction.Preview{}, err

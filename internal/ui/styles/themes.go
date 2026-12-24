@@ -790,9 +790,9 @@ func cyberpunkOpts() quickStyleOpts {
 		info:              lipgloss.Color("#00d9ff"), // sky cyan
 		infoMoreSubtle:    lipgloss.Color("#008fb3"), // mid cyan
 		infoMostSubtle:    lipgloss.Color("#14566e"), // deep cyan
-		success:           lipgloss.Color("#39ff88"), // neon mint
-		successMoreSubtle: lipgloss.Color("#00c96b"), // mid green
-		successMostSubtle: lipgloss.Color("#087847"), // deep green
+		success:           lipgloss.Color("#53ffc0"), // neon mint
+		successMoreSubtle: lipgloss.Color("#00fcc1"), // mid aqua green
+		successMostSubtle: lipgloss.Color("#0cad8c"), // deep aqua green
 
 		yolo:           lipgloss.Color("#fcee0a"), // electric yellow
 		plan:           lipgloss.Color("#9662ff"), // neon violet

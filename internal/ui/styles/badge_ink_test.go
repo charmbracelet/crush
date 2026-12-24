@@ -79,11 +79,6 @@ var badgeInkExceptions = map[string]map[string]string{
 		"Status.ModeBannerYolo":        "#575279",
 		"Editor.PromptYoloIconFocused": "#575279",
 	},
-	"cyberpunk": {
-		"Status.SuccessMessage": "#e8f7ff",
-		"Status.InfoMessage":    "#e8f7ff",
-		"Status.UpdateMessage":  "#e8f7ff",
-	},
 }
 
 // TestBadgeInk_BuiltinsKeepTheirInk pins the built-in themes' look: each

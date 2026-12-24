@@ -390,7 +390,7 @@ func (h *Handler) Authorize(ctx context.Context, req *http.Request, resp *http.R
 	// Never open a browser for a background connection (e.g. startup). The
 	// caller surfaces a needs-auth state and the user triggers the
 	// interactive flow via a handler created with interactive=true.
-	if !h.interactive || !h.someoneAnswers(ctx) {
+	if !h.MaySignIn(ctx) {
 		return ErrInteractiveAuthRequired
 	}
 	if err := h.inner.Authorize(ctx, req, resp); err != nil {
@@ -418,6 +418,12 @@ func (h *Handler) Authorize(ctx context.Context, req *http.Request, resp *http.R
 	}
 	slog.Info("MCP OAuth token captured")
 	return nil
+}
+
+// MaySignIn reports whether a request may send the user to sign in. A nil
+// Handler never does.
+func (h *Handler) MaySignIn(ctx context.Context) bool {
+	return h != nil && h.interactive && h.someoneAnswers(ctx)
 }
 
 // someoneAnswers reports whether the user would see the browser flow of a

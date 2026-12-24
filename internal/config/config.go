@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"net/http"
 	"net/url"
 	"slices"
@@ -255,6 +256,7 @@ type MCPConfig struct {
 	DisabledTools []string          `json:"disabled_tools,omitempty" jsonschema:"description=List of tools from this MCP server to disable,example=get-library-doc"`
 	EnabledTools  []string          `json:"enabled_tools,omitempty" jsonschema:"description=Allow list of tools from this MCP server,example=get-library-doc"`
 	Timeout       int               `json:"timeout,omitempty" jsonschema:"description=Timeout in seconds for MCP server connections,default=10,example=30,example=60,example=120"`
+	ToolTimeout   *int              `json:"tool_timeout,omitempty" jsonschema:"description=Timeout in seconds for one tool call\\, resource read or prompt. 0 or less disables it.,default=600,example=60,example=1800,example=0"`
 
 	// Sessionless marks a server that does not maintain an MCP session (it
 	// never issues a Mcp-Session-Id). When true, Crush omits the
@@ -731,6 +733,18 @@ type PromptPaths map[string]string
 // PromptNames are the built-in prompts that options.prompts can replace. The
 // agent package owns the templates themselves and asserts it covers this list.
 var PromptNames = []string{"coder", "task", "plan", "summary", "title", "initialize"}
+
+// DefaultMCPToolTimeout is long because tools can be slow on purpose.
+const DefaultMCPToolTimeout = 10 * time.Minute
+
+// GetToolTimeout returns how long one request may take, or zero for no limit.
+func (m MCPConfig) GetToolTimeout() time.Duration {
+	if m.ToolTimeout == nil {
+		return DefaultMCPToolTimeout
+	}
+	const most = int64(math.MaxInt64 / time.Second)
+	return time.Duration(min(max(int64(*m.ToolTimeout), 0), most)) * time.Second
+}
 
 // DefaultRequestTimeout bounds each LLM API request when the user has not
 // configured a timeout. Slow or unreachable providers fail after it instead

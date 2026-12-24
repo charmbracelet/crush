@@ -727,6 +727,16 @@
             120
           ]
         },
+        "tool_timeout": {
+          "type": "integer",
+          "description": "Timeout in seconds for one tool call, resource read or prompt. 0 or less disables it.",
+          "default": 600,
+          "examples": [
+            60,
+            1800,
+            0
+          ]
+        },
         "sessionless": {
           "type": "boolean",
           "description": "Mark a sessionless MCP server (no Mcp-Session-Id) so Crush skips the subscriptions/listen stream it would otherwise reject. Leave unset to auto-detect known sessionless servers (e.g. GitHub MCP)",

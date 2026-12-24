@@ -46,6 +46,9 @@ var logsCmd = &cobra.Command{
 		if err != nil {
 			return fmt.Errorf("failed to get tail flag: %v", err)
 		}
+		if tailLines < 0 {
+			return fmt.Errorf("--tail must be non-negative")
+		}
 
 		log.SetLevel(log.DebugLevel)
 		log.SetOutput(os.Stdout)

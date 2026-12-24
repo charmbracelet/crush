@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -37,34 +38,89 @@ func (m *finishReasonModel) Stream(context.Context, fantasy.Call) (fantasy.Strea
 	}, nil
 }
 
-// TestSummarizeRecordsTruncatedSummary covers the compaction path:
-// a summary cut off by the token limit becomes the record the session
-// reads from afterwards, so it must not be filed under a clean
-// end_turn.
-func TestSummarizeRecordsTruncatedSummary(t *testing.T) {
+// TestSummarizeAdoptsOnlyUsableSummaries covers the compaction path: a summary
+// that failed or has no text is kept for diagnosis but never replaces the
+// conversation or reaches the model, while one cut off by the token limit is
+// adopted under its real finish reason.
+func TestSummarizeAdoptsOnlyUsableSummaries(t *testing.T) {
 	t.Parallel()
-	env := testEnv(t)
-	large := &finishReasonModel{finishStreamModel: finishStreamModel{text: "a summary that stops"}, reason: fantasy.FinishReasonLength}
-	small := &finishStreamModel{text: "title"}
-	sa := testSessionAgent(env, large, small, "system").(*sessionAgent)
+	for _, tc := range []struct {
+		name    string
+		text    string
+		reason  fantasy.FinishReason
+		want    message.FinishReason
+		adopted bool
+	}{
+		{"complete", "NEW_SUMMARY", fantasy.FinishReasonStop, message.FinishReasonEndTurn, true},
+		{"truncated with text", "NEW_SUMMARY", fantasy.FinishReasonLength, message.FinishReasonMaxTokens, true},
+		{"truncated and empty", "", fantasy.FinishReasonLength, message.FinishReasonError, false},
+		{"complete but blank", " \n", fantasy.FinishReasonStop, message.FinishReasonError, false},
+		{"error", "NEW_SUMMARY", fantasy.FinishReasonError, message.FinishReasonError, false},
+		{"refused", "NEW_SUMMARY", fantasy.FinishReasonContentFilter, message.FinishReasonContentFilter, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			env := testEnv(t)
+			good := &recordingModel{text: "PRIOR_SUMMARY"}
+			sa := testSessionAgent(env, good, &finishStreamModel{text: "title"}, "system").(*sessionAgent)
+			sess, err := env.sessions.Create(t.Context(), "session")
+			require.NoError(t, err)
+			seedSizedTurns(t, env, sess.ID, 8, 5_000)
+			require.NoError(t, sa.Summarize(t.Context(), sess.ID, sa.Model(), "", nil, nil))
+			before, err := env.sessions.Get(t.Context(), sess.ID)
+			require.NoError(t, err)
+			seedSizedTurns(t, env, sess.ID, 2, 5_000)
 
-	sess, err := env.sessions.Create(t.Context(), "session")
-	require.NoError(t, err)
-	_, err = sa.Run(t.Context(), SessionAgentCall{SessionID: sess.ID, Prompt: "hi"})
-	require.NoError(t, err)
-	require.NoError(t, sa.Summarize(t.Context(), sess.ID, sa.Model(), nil, nil))
+			model := sa.Model()
+			model.Model = &finishReasonModel{finishStreamModel: finishStreamModel{text: tc.text}, reason: tc.reason}
+			err = sa.Summarize(t.Context(), sess.ID, model, "", nil, nil)
+			if tc.adopted {
+				require.NoError(t, err)
+			} else {
+				require.ErrorIs(t, err, ErrSummaryFailed)
+			}
 
-	msgs, err := env.messages.List(t.Context(), sess.ID)
-	require.NoError(t, err)
-	var summary *message.Message
-	for i := range msgs {
-		if msgs[i].IsSummaryMessage {
-			summary = &msgs[i]
-		}
+			msgs, err := env.messages.List(t.Context(), sess.ID)
+			require.NoError(t, err)
+			summary := msgs[len(msgs)-1]
+			require.True(t, summary.IsSummaryMessage)
+			require.Equal(t, tc.want, summary.FinishReason())
+
+			after, err := env.sessions.Get(t.Context(), sess.ID)
+			require.NoError(t, err)
+			require.Equal(t, tc.adopted, after.SummaryMessageID == summary.ID)
+			if !tc.adopted {
+				require.Equal(t, before.SummaryMessageID, after.SummaryMessageID)
+			}
+
+			_, err = sa.Run(t.Context(), SessionAgentCall{SessionID: sess.ID, Prompt: "next"})
+			require.NoError(t, err)
+			next := good.calls[len(good.calls)-1]
+			require.Equal(t, tc.adopted, strings.Contains(next, "NEW_SUMMARY"))
+			require.Equal(t, !tc.adopted, strings.Contains(next, "PRIOR_SUMMARY"))
+		})
 	}
-	require.NotNil(t, summary, "compaction must leave a summary message")
-	require.Equal(t, message.FinishReasonMaxTokens, summary.FinishReason(),
-		"a truncated summary says so instead of pretending the turn ended")
+}
+
+// TestFailedSummaryIsBilled checks that a refused summary still costs what the
+// provider charged for it.
+func TestFailedSummaryIsBilled(t *testing.T) {
+	t.Parallel()
+	sa, env, sid, _ := newLeaseTestAgent(t, &scriptedModel{summary: func(context.Context) (fantasy.StreamResponse, error) {
+		return func(yield func(fantasy.StreamPart) bool) {
+			yield(fantasy.StreamPart{
+				Type:         fantasy.StreamPartTypeFinish,
+				FinishReason: fantasy.FinishReasonStop,
+				Usage:        fantasy.Usage{InputTokens: 1_000_000},
+			})
+		}, nil
+	}})
+	seedSizedTurns(t, env, sid, 6, 5_000)
+
+	require.ErrorIs(t, sa.Summarize(t.Context(), sid, pricedModel(sa), "", nil, nil), ErrSummaryFailed)
+	sess, err := env.sessions.Get(t.Context(), sid)
+	require.NoError(t, err)
+	require.InDelta(t, 1, sess.Cost, 1e-9)
 }
 
 // TestFinishReasonMapping locks in the OnStepFinish mapping: the

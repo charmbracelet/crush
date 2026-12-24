@@ -52,6 +52,14 @@ func (m *mockSessionService) Save(ctx context.Context, s session.Session) (sessi
 	return s, nil
 }
 
+func (m *mockSessionService) SaveCheckpoint(_ context.Context, s session.Session) (session.Session, error) {
+	return s, nil
+}
+
+func (m *mockSessionService) AddCost(context.Context, string, float64) (session.Session, error) {
+	return session.Session{}, nil
+}
+
 func (m *mockSessionService) SetChannel(ctx context.Context, sessionID, channel string) (session.Session, error) {
 	return session.Session{}, nil
 }
@@ -60,13 +68,15 @@ func (m *mockSessionService) UpdateTitleAndUsage(ctx context.Context, sessionID,
 	return nil
 }
 
-func (m *mockSessionService) Rename(ctx context.Context, id string, title string) error {
-	return nil
+func (m *mockSessionService) Rename(ctx context.Context, id string, title string) (session.Session, error) {
+	return session.Session{}, nil
 }
 
 func (m *mockSessionService) Delete(ctx context.Context, id string) error {
 	return nil
 }
+
+func (m *mockSessionService) Close() {}
 
 func (m *mockSessionService) MCPDisabledServers(ctx context.Context) ([]string, error) {
 	return nil, nil

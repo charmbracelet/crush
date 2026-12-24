@@ -11,8 +11,8 @@ import (
 
 	"charm.land/fantasy"
 	"github.com/charmbracelet/crush/internal/agent"
-	mcptools "github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/app"
+	"github.com/charmbracelet/crush/internal/compaction"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/proto"
@@ -158,23 +158,48 @@ func (c *recordingCoordinator) RunAccepted(ctx context.Context, _ *agent.Accepte
 	return nil, nil
 }
 
-func (c *recordingCoordinator) BeginAccepted(string) *agent.AcceptedRun       { return nil }
-func (c *recordingCoordinator) Cancel(string)                                 {}
-func (c *recordingCoordinator) CancelAll()                                    {}
-func (c *recordingCoordinator) IsBusy() bool                                  { return false }
-func (c *recordingCoordinator) IsSessionBusy(string) bool                     { return false }
-func (c *recordingCoordinator) QueuedPrompts(string) int                      { return 0 }
-func (c *recordingCoordinator) QueuedPromptsList(string) []string             { return nil }
-func (c *recordingCoordinator) ClearQueue(string)                             {}
-func (c *recordingCoordinator) AddNote(string, string)                        {}
-func (c *recordingCoordinator) Summarize(context.Context, string) error       { return nil }
-func (c *recordingCoordinator) Model() agent.Model                            { return agent.Model{} }
+func (c *recordingCoordinator) BeginAccepted(string) *agent.AcceptedRun { return nil }
+func (c *recordingCoordinator) CancelClient(string, string)             {}
+
+func (c *recordingCoordinator) Cancel(string)                                   {}
+func (c *recordingCoordinator) CancelAll()                                      {}
+func (c *recordingCoordinator) IsBusy() bool                                    { return false }
+func (c *recordingCoordinator) IsSessionBusy(string) bool                       { return false }
+func (c *recordingCoordinator) QueuedPrompts(string) int                        { return 0 }
+func (c *recordingCoordinator) QueuedPromptsList(string) []string               { return nil }
+func (c *recordingCoordinator) ClearQueue(string)                               {}
+func (c *recordingCoordinator) AddNote(string, string)                          {}
+func (c *recordingCoordinator) Summarize(context.Context, string, string) error { return nil }
+func (c *recordingCoordinator) RestoreSummarize(context.Context, string) error  { return nil }
+func (c *recordingCoordinator) Model() agent.Model                              { return agent.Model{} }
+
+func (c *recordingCoordinator) SessionModel(context.Context, string) (agent.Model, error) {
+	return agent.Model{}, nil
+}
+
+func (c *recordingCoordinator) SetSessionModel(context.Context, string, config.SelectedModel) error {
+	return nil
+}
+
+func (c *recordingCoordinator) SetSessionSmallModel(context.Context, string, config.SelectedModel) error {
+	return nil
+}
 func (c *recordingCoordinator) UpdateModels(context.Context) error            { return nil }
 func (c *recordingCoordinator) SetMainAgent(string) error                     { return nil }
 func (c *recordingCoordinator) MainAgent() string                             { return "" }
 func (c *recordingCoordinator) GenerateTitle(context.Context, string, string) {}
 func (c *recordingCoordinator) SetHostContext(proto.HostContext)              {}
 func (c *recordingCoordinator) HostContext() proto.HostContext                { return proto.HostContext{} }
+
+func (c *recordingCoordinator) SummarizePreview(context.Context, string, string) (compaction.Preview, error) {
+	return compaction.Preview{}, nil
+}
+
+func (c *recordingCoordinator) ConfirmSummarize(context.Context, string, compaction.Preview) error {
+	return nil
+}
+
+func (c *recordingCoordinator) DiscardSummarize(context.Context, string, string) error { return nil }
 
 // fullFakeSessions adapts fakeChannelSessions to the full session.Service
 // interface by embedding it; only the channelSessionStore subset is
@@ -224,7 +249,7 @@ func insertChannelWorkspaceCfg(t *testing.T, b *Backend, srvName string, enabled
 	cfg, err := config.Init(t.Context(), wd, "", false)
 	require.NoError(t, err)
 	if enabled {
-		cfg.Overrides().EnabledChannels = []string{srvName}
+		cfg.UpdateOverrides(func(o *config.RuntimeOverrides) { o.EnabledChannels = []string{srvName} })
 	}
 
 	ws := &Workspace{
@@ -244,52 +269,37 @@ func insertChannelWorkspaceCfg(t *testing.T, b *Backend, srvName string, enabled
 	return ws
 }
 
-// TestRouteChannelMessage_InjectsOncePerOptedInWorkspace is the core
-// exactly-once contract: a channel push is injected into the workspace
-// that declares AND opted in the server (even with zero attached
-// clients), and skipped for workspaces that only declare it or that
-// don't know the server at all.
-func TestRouteChannelMessage_InjectsOncePerOptedInWorkspace(t *testing.T) {
+// TestInjectChannelMessage_LandsOnce verifies a channel push is injected
+// exactly once, even with zero attached clients, into the most recent
+// session, carrying its originating channel. Which servers may push is
+// filtered upstream by app.ChannelEvents.
+func TestInjectChannelMessage_LandsOnce(t *testing.T) {
 	xdgIsolated(t)
 	b, _ := newTestBackend(t)
 
-	optedIn := newRecordingCoordinator()
-	declaredOnly := newRecordingCoordinator()
-	unrelated := newRecordingCoordinator()
-
-	wsIn := insertChannelWorkspace(t, b, "webhook", true, optedIn,
+	coord := newRecordingCoordinator()
+	ws := insertChannelWorkspace(t, b, "webhook", true, coord,
 		&fullFakeSessions{fakeChannelSessions: &fakeChannelSessions{listed: []session.Session{{ID: "recent"}}}})
-	insertChannelWorkspace(t, b, "webhook", false, declaredOnly,
-		&fullFakeSessions{fakeChannelSessions: &fakeChannelSessions{}})
-	insertChannelWorkspace(t, b, "other", true, unrelated,
-		&fullFakeSessions{fakeChannelSessions: &fakeChannelSessions{}})
 
 	const content = `<channel source="webhook">build failed</channel>`
-	b.routeChannelMessage(mcptools.Event{
-		Type:           mcptools.EventChannelMessage,
-		Name:           "webhook",
-		ChannelMessage: content,
-	})
+	b.injectChannelMessage(ws, "webhook", content)
 
 	select {
-	case run := <-optedIn.runs:
+	case run := <-coord.runs:
 		require.Equal(t, "recent", run[0], "should land in the most recent session")
 		require.Equal(t, content, run[1])
-		require.Equal(t, "webhook", <-optedIn.channels, "the server-routed turn must carry its originating channel")
+		require.Equal(t, "webhook", <-coord.channels, "the server-routed turn must carry its originating channel")
 	case <-time.After(5 * time.Second):
-		t.Fatal("expected the opted-in workspace to receive the channel push")
+		t.Fatal("expected the workspace to receive the channel push")
 	}
-	wsIn.runWG.Wait()
-
-	require.Empty(t, optedIn.runs, "exactly one injection for the opted-in workspace")
-	require.Empty(t, declaredOnly.runs, "declared-but-not-opted-in workspace must not receive the push")
-	require.Empty(t, unrelated.runs, "workspace without the server must not receive the push")
+	ws.runWG.Wait()
+	require.Empty(t, coord.runs, "exactly one injection")
 }
 
-// TestRouteChannelMessage_PrefersViewedSession verifies the presence map
+// TestInjectChannelMessage_PrefersViewedSession verifies the presence map
 // drives targeting: with a client viewing a session, the push lands
 // there instead of the most recently updated session.
-func TestRouteChannelMessage_PrefersViewedSession(t *testing.T) {
+func TestInjectChannelMessage_PrefersViewedSession(t *testing.T) {
 	xdgIsolated(t)
 	b, _ := newTestBackend(t)
 
@@ -300,11 +310,7 @@ func TestRouteChannelMessage_PrefersViewedSession(t *testing.T) {
 	ws.clients["client-1"] = &clientState{streams: 1, currentSessionID: "viewed"}
 	ws.clientsMu.Unlock()
 
-	b.routeChannelMessage(mcptools.Event{
-		Type:           mcptools.EventChannelMessage,
-		Name:           "webhook",
-		ChannelMessage: `<channel source="webhook">hi</channel>`,
-	})
+	b.injectChannelMessage(ws, "webhook", `<channel source="webhook">hi</channel>`)
 
 	select {
 	case run := <-coord.runs:
@@ -315,35 +321,10 @@ func TestRouteChannelMessage_PrefersViewedSession(t *testing.T) {
 	ws.runWG.Wait()
 }
 
-// TestRouteChannelMessage_ConfigEnabled verifies that a server with
-// channel_enabled: true in crush.json receives channel pushes without
-// needing --channels on the CLI.
-func TestRouteChannelMessage_ConfigEnabled(t *testing.T) {
-	xdgIsolated(t)
-	b, _ := newTestBackend(t)
-
-	coord := newRecordingCoordinator()
-	sessions := &fullFakeSessions{fakeChannelSessions: &fakeChannelSessions{listed: []session.Session{{ID: "recent"}}}}
-	// channel_enabled in config, deliberately no --channels override.
-	ws := insertChannelWorkspaceCfg(t, b, "webhook", false, true, coord, sessions)
-
-	const content = `<channel source="webhook">config-enabled push</channel>`
-	b.routeChannelMessage(mcptools.Event{
-		Type:           mcptools.EventChannelMessage,
-		Name:           "webhook",
-		ChannelMessage: content,
-	})
-
-	select {
-	case run := <-coord.runs:
-		require.Equal(t, "recent", run[0])
-		require.Equal(t, content, run[1])
-	case <-time.After(5 * time.Second):
-		t.Fatal("expected the config-enabled workspace to receive the channel push")
-	}
-	ws.runWG.Wait()
-}
+func (*recordingCoordinator) SetInteractive() {}
 
 func (*recordingCoordinator) ListSettledMessages(context.Context, string) ([]message.Message, error) {
 	return nil, nil
 }
+
+func (*recordingCoordinator) StopSession(context.Context, string) error { return nil }

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"strings"
@@ -48,13 +49,6 @@ func makeLogEntry(level, msg, source string, line int, extra map[string]any) map
 	return entry
 }
 
-func TestNewCrushLogsTool(t *testing.T) {
-	t.Parallel()
-	tool := NewCrushLogsTool("/tmp/test.log")
-	require.NotNil(t, tool)
-	require.Equal(t, CrushLogsToolName, tool.Info().Name)
-}
-
 func TestCrushLogs_HappyPath(t *testing.T) {
 	t.Parallel()
 	entries := []map[string]any{
@@ -65,7 +59,7 @@ func TestCrushLogs_HappyPath(t *testing.T) {
 
 	logFile := createTestLogFile(t, entries)
 
-	result := runCrushLogs(logFile, CrushLogsParams{Lines: 3})
+	result := runCrushLogs(logFile, 3)
 
 	lines := strings.Split(result, "\n")
 	require.Len(t, lines, 3)
@@ -94,7 +88,7 @@ func TestCrushLogs_DefaultLines(t *testing.T) {
 	logFile := createTestLogFile(t, entries)
 
 	// Call with Lines: 0 should default to 50.
-	result := runCrushLogs(logFile, CrushLogsParams{Lines: 0})
+	result := runCrushLogs(logFile, 0)
 
 	lines := strings.Split(result, "\n")
 	require.Len(t, lines, 50)
@@ -115,7 +109,7 @@ func TestCrushLogs_MaxCap(t *testing.T) {
 	logFile := createTestLogFile(t, entries)
 
 	// Request 200 lines, but should only get 100 (max cap).
-	result := runCrushLogs(logFile, CrushLogsParams{Lines: 200})
+	result := runCrushLogs(logFile, 200)
 
 	lines := strings.Split(result, "\n")
 	require.Len(t, lines, 100)
@@ -123,7 +117,7 @@ func TestCrushLogs_MaxCap(t *testing.T) {
 
 func TestCrushLogs_MissingFile(t *testing.T) {
 	t.Parallel()
-	result := runCrushLogs("/nonexistent/path/crush.log", CrushLogsParams{Lines: 50})
+	result := runCrushLogs("/nonexistent/path/crush.log", 50)
 	require.Contains(t, result, "No log file found")
 }
 
@@ -131,10 +125,10 @@ func TestCrushLogs_EmptyFile(t *testing.T) {
 	t.Parallel()
 	tempDir := t.TempDir()
 	logFile := filepath.Join(tempDir, "crush.log")
-	_, err := os.Create(logFile)
-	require.NoError(t, err)
+	// Don't leave a handle open: Windows can't remove an open file on cleanup.
+	require.NoError(t, os.WriteFile(logFile, nil, 0o644))
 
-	result := runCrushLogs(logFile, CrushLogsParams{Lines: 50})
+	result := runCrushLogs(logFile, 50)
 	require.Contains(t, result, "Log file is empty")
 }
 
@@ -159,7 +153,7 @@ func TestCrushLogs_MalformedLines(t *testing.T) {
 
 	file.Close()
 
-	result := runCrushLogs(logFile, CrushLogsParams{Lines: 10})
+	result := runCrushLogs(logFile, 10)
 
 	lines := strings.Split(result, "\n")
 	// Only 2 valid lines should be returned.
@@ -180,7 +174,7 @@ func TestCrushLogs_ExtraFieldsSorted(t *testing.T) {
 
 	logFile := createTestLogFile(t, entries)
 
-	result := runCrushLogs(logFile, CrushLogsParams{Lines: 1})
+	result := runCrushLogs(logFile, 1)
 
 	// Fields should be sorted alphabetically.
 	idxA := strings.Index(result, "a_field=first")
@@ -208,7 +202,7 @@ func TestCrushLogs_NonStringValues(t *testing.T) {
 
 	logFile := createTestLogFile(t, []map[string]any{entry})
 
-	result := runCrushLogs(logFile, CrushLogsParams{Lines: 1})
+	result := runCrushLogs(logFile, 1)
 
 	// Numbers should be bare (not quoted).
 	require.Contains(t, result, "count=42")
@@ -245,7 +239,7 @@ func TestCrushLogs_Redaction(t *testing.T) {
 
 	logFile := createTestLogFile(t, entries)
 
-	result := runCrushLogs(logFile, CrushLogsParams{Lines: 1})
+	result := runCrushLogs(logFile, 1)
 
 	// All sensitive fields should be redacted.
 	require.Contains(t, result, "authorization=[REDACTED]")
@@ -284,7 +278,7 @@ func TestCrushLogs_ReservedFields(t *testing.T) {
 
 	logFile := createTestLogFile(t, entries)
 
-	result := runCrushLogs(logFile, CrushLogsParams{Lines: 1})
+	result := runCrushLogs(logFile, 1)
 
 	// Reserved fields (case-insensitive) should not appear in extra fields.
 	require.NotContains(t, result, "Time=")
@@ -330,7 +324,7 @@ func TestCrushLogs_OversizedLines(t *testing.T) {
 
 	file.Close()
 
-	result := runCrushLogs(logFile, CrushLogsParams{Lines: 10})
+	result := runCrushLogs(logFile, 10)
 
 	lines := strings.Split(result, "\n")
 
@@ -359,7 +353,7 @@ func TestCrushLogs_PartialTrailingLine(t *testing.T) {
 	file.WriteString(`{"time": "2024-01-15T10:00:00Z", "level": "INFO", "msg": "Truncated`)
 	file.Close()
 
-	result := runCrushLogs(logFile, CrushLogsParams{Lines: 10})
+	result := runCrushLogs(logFile, 10)
 
 	lines := strings.Split(result, "\n")
 
@@ -386,7 +380,7 @@ func TestCrushLogs_ValueQuoting(t *testing.T) {
 
 	logFile := createTestLogFile(t, entries)
 
-	result := runCrushLogs(logFile, CrushLogsParams{Lines: 1})
+	result := runCrushLogs(logFile, 1)
 
 	// Empty strings should be quoted.
 	require.Contains(t, result, `empty=""`)
@@ -437,7 +431,7 @@ func TestCrushLogs_ChronologicalOrder(t *testing.T) {
 
 	logFile := createTestLogFile(t, entries)
 
-	result := runCrushLogs(logFile, CrushLogsParams{Lines: 3})
+	result := runCrushLogs(logFile, 3)
 
 	lines := strings.Split(result, "\n")
 
@@ -459,7 +453,7 @@ func TestCrushLogs_TimeOnlyFormat(t *testing.T) {
 
 	logFile := createTestLogFile(t, []map[string]any{entry})
 
-	result := runCrushLogs(logFile, CrushLogsParams{Lines: 1})
+	result := runCrushLogs(logFile, 1)
 
 	// Should show time-only format.
 	require.True(t, strings.HasPrefix(result, "15:04:05"), "Expected time-only format, got: %s", result)
@@ -477,7 +471,7 @@ func TestCrushLogs_LevelVariations(t *testing.T) {
 
 	logFile := createTestLogFile(t, entries)
 
-	result := runCrushLogs(logFile, CrushLogsParams{Lines: 5})
+	result := runCrushLogs(logFile, 5)
 
 	lines := strings.Split(result, "\n")
 	require.Len(t, lines, 5)
@@ -517,7 +511,7 @@ func TestCrushLogs_SourceVariations(t *testing.T) {
 
 	logFile := createTestLogFile(t, entries)
 
-	result := runCrushLogs(logFile, CrushLogsParams{Lines: 3})
+	result := runCrushLogs(logFile, 3)
 
 	lines := strings.Split(result, "\n")
 	require.Len(t, lines, 3)
@@ -526,4 +520,128 @@ func TestCrushLogs_SourceVariations(t *testing.T) {
 	require.Contains(t, lines[0], "app.go:42")
 	require.Contains(t, lines[1], "handler.go") // String source gets basename too
 	require.Contains(t, lines[2], "unknown:0")  // Missing source
+}
+
+func TestReadLastLines_LinesAcrossChunkBoundaries(t *testing.T) {
+	t.Parallel()
+
+	// Lines of uneven length so that many of them straddle the 8KB chunks
+	// the file is read in.
+	var entries []map[string]any
+	for i := range 300 {
+		msg := fmt.Sprintf("Entry %d %s", i, strings.Repeat("y", 100+i*7%300))
+		entries = append(entries, makeLogEntry("INFO", msg, "app.go", i, nil))
+	}
+	logFile := createTestLogFile(t, entries)
+
+	for _, n := range []int{1, 50, 100, 300} {
+		got, err := readLastLines(logFile, n)
+		require.NoError(t, err)
+		require.Len(t, got, n)
+		for i, entry := range got {
+			require.Equal(t, entries[len(entries)-n+i]["msg"], entry["msg"])
+		}
+	}
+}
+
+func TestReadLastLines_SkipsHugeLines(t *testing.T) {
+	t.Parallel()
+	logFile := filepath.Join(t.TempDir(), "crush.log")
+
+	var want []string
+	var buf strings.Builder
+	writeEntry := func(entry map[string]any) {
+		line, err := json.Marshal(entry)
+		require.NoError(t, err)
+		buf.Write(line)
+		buf.WriteByte('\n')
+	}
+	for i := range 20 {
+		msg := fmt.Sprintf("Before %d", i)
+		want = append(want, msg)
+		writeEntry(makeLogEntry("INFO", msg, "app.go", i, nil))
+	}
+	// Debug logging puts whole request bodies on one line.
+	writeEntry(makeLogEntry("DEBUG", "HTTP Request", "http.go", 1, map[string]any{
+		"body": strings.Repeat("z", 5*maxLogLineSize),
+	}))
+	for i := range 10 {
+		msg := fmt.Sprintf("After %d", i)
+		want = append(want, msg)
+		writeEntry(makeLogEntry("INFO", msg, "app.go", i, nil))
+	}
+	require.NoError(t, os.WriteFile(logFile, []byte(buf.String()), 0o644))
+
+	got, err := readLastLines(logFile, 50)
+	require.NoError(t, err)
+	msgs := make([]string, len(got))
+	for i, entry := range got {
+		msgs[i], _ = entry["msg"].(string)
+	}
+	require.Equal(t, want, msgs)
+}
+
+func TestReadLastLines_MatchesWholeFileSplit(t *testing.T) {
+	t.Parallel()
+
+	// Line sizes around the chunk size and the line size limit.
+	sizes := []int{
+		0, 10, 8000, 8192, 9000, 20000,
+		maxLogLineSize - 200, maxLogLineSize + 200, 3 * maxLogLineSize,
+	}
+	for seed := range uint64(8) {
+		rng := rand.New(rand.NewPCG(seed, 1))
+		var buf strings.Builder
+		for i := range 40 {
+			size := sizes[rng.IntN(len(sizes))]
+			line, err := json.Marshal(makeLogEntry("INFO", fmt.Sprintf("Entry %d", i), "app.go", i,
+				map[string]any{"pad": strings.Repeat("p", size)}))
+			require.NoError(t, err)
+			buf.Write(line)
+			buf.WriteByte('\n')
+		}
+		content := buf.String()
+		if rng.IntN(2) == 0 {
+			content += `{"msg": "Truncated`
+		}
+		logFile := filepath.Join(t.TempDir(), "crush.log")
+		require.NoError(t, os.WriteFile(logFile, []byte(content), 0o644))
+
+		var want []any
+		for line := range strings.SplitSeq(content, "\n") {
+			var entry map[string]any
+			if len(line) <= maxLogLineSize && json.Unmarshal([]byte(line), &entry) == nil {
+				want = append(want, entry["msg"])
+			}
+		}
+
+		for _, n := range []int{1, 10, 100} {
+			got, err := readLastLines(logFile, n)
+			require.NoError(t, err)
+			msgs := make([]any, len(got))
+			for i, entry := range got {
+				msgs[i] = entry["msg"]
+			}
+			require.Equal(t, want[max(len(want)-n, 0):], msgs, "seed %d, n %d", seed, n)
+		}
+	}
+}
+
+func TestReadLastLines_HugeLineAtFileStart(t *testing.T) {
+	t.Parallel()
+	logFile := filepath.Join(t.TempDir(), "crush.log")
+
+	big, err := json.Marshal(makeLogEntry("DEBUG", "Big", "http.go", 1, map[string]any{
+		"body": strings.Repeat("z", 2*maxLogLineSize),
+	}))
+	require.NoError(t, err)
+	small, err := json.Marshal(makeLogEntry("INFO", "Small", "app.go", 1, nil))
+	require.NoError(t, err)
+	content := string(big) + "\n" + string(small) + "\n"
+	require.NoError(t, os.WriteFile(logFile, []byte(content), 0o644))
+
+	got, err := readLastLines(logFile, 10)
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	require.Equal(t, "Small", got[0]["msg"])
 }

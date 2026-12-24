@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/charmbracelet/crush/internal/shell"
@@ -30,20 +31,26 @@ const loadTimeout = 30 * time.Second
 //
 // Execution is bounded by loadTimeout on top of any deadline already present
 // on ctx, so a misbehaving script cannot block config loading indefinitely.
-func LoadShellConfig(ctx context.Context, path string, src []byte) ([]byte, error) {
+//
+// The script starts from environ (os.Environ() when nil) and reports every
+// export that differs from it.
+func LoadShellConfig(ctx context.Context, path string, src []byte, environ []string) ([]byte, error) {
 	slog.Info("Loading shell config", "path", path)
 
 	ctx, cancel := context.WithTimeout(ctx, loadTimeout)
 	defer cancel()
 
-	builder := newConfigBuilder()
+	builder := newConfigBuilder(path)
 	runCtx := withConfigBuilder(ctx, builder)
 
 	cwd := filepath.Dir(path)
 
+	if environ == nil {
+		environ = os.Environ()
+	}
 	// Expose the running Crush version so scripts can feature-detect, e.g.
 	// [[ "$CRUSH_VERSION" == "devel" ]] or branch on the release.
-	env := append(os.Environ(), "CRUSH_VERSION="+version.Version)
+	env := append(slices.Clone(environ), "CRUSH_VERSION="+version.Version)
 
 	err := shell.Run(runCtx, shell.RunOptions{
 		Command: string(src),

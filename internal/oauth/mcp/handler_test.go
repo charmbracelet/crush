@@ -2,7 +2,9 @@ package mcpoauth
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -13,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/charmbracelet/crush/internal/oauth"
@@ -31,6 +34,7 @@ type fakeASOpts struct {
 	refreshedToken string // access_token returned by /token for a refresh grant
 	refreshToken   string // refresh_token returned by /token
 	tokenExpiresIn int    // expires_in returned by /token (0 => 3600)
+	noExpiresIn    bool   // omit expires_in from /token
 	failRegister   bool   // make /register return 500 (server has no DCR)
 	// issSupported advertises RFC 9207: the server promises to name itself
 	// in the authorization response, and the SDK rejects the authorization
@@ -92,12 +96,15 @@ func newFakeAS(t *testing.T, opts fakeASOpts) (base, mcpURL string) {
 		if r.Form.Get("grant_type") == "refresh_token" && opts.refreshedToken != "" {
 			access = opts.refreshedToken
 		}
-		writeJSON(w, map[string]any{
+		resp := map[string]any{
 			"access_token":  access,
 			"refresh_token": opts.refreshToken,
 			"token_type":    "Bearer",
-			"expires_in":    expiresIn,
-		})
+		}
+		if !opts.noExpiresIn {
+			resp["expires_in"] = expiresIn
+		}
+		writeJSON(w, resp)
 	})
 
 	srv := httptest.NewServer(mux)
@@ -151,7 +158,14 @@ func browserRedirectIss(code, iss string) func(string) error {
 // so callers don't need to worry about bodyclose.
 func authorizeWith401(t *testing.T, h *Handler, base, mcpURL string) error {
 	t.Helper()
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, mcpURL, nil)
+	return authorizeRequest(WithInteractive(t.Context()), t, h, base, mcpURL)
+}
+
+// authorizeRequest is authorizeWith401 for a request that is not part of a
+// sign-in the user started.
+func authorizeRequest(ctx context.Context, t *testing.T, h *Handler, base, mcpURL string) error {
+	t.Helper()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, mcpURL, nil)
 	require.NoError(t, err)
 	resp := &http.Response{
 		StatusCode: http.StatusUnauthorized,
@@ -163,7 +177,7 @@ func authorizeWith401(t *testing.T, h *Handler, base, mcpURL string) error {
 		Body: io.NopCloser(bytes.NewReader(nil)),
 	}
 	defer resp.Body.Close()
-	return h.Authorize(t.Context(), req, resp)
+	return h.Authorize(ctx, req, resp)
 }
 
 // TestHandler_FreshAuthorize drives the whole authorization-code flow and
@@ -180,11 +194,11 @@ func TestHandler_FreshAuthorize(t *testing.T) {
 		mu    sync.Mutex
 		saved *oauth.Token
 	)
-	h, err := NewHandler("test", mcpURL, nil, nil, func(tok *oauth.Token) {
+	h, err := NewHandler("test", mcpURL, nil, nil, funcStore(func(tok *oauth.Token) {
 		mu.Lock()
 		saved = tok
 		mu.Unlock()
-	}, true, 0)
+	}), true, 0)
 	require.NoError(t, err)
 	t.Cleanup(h.Close)
 	h.openURL = browserRedirect("fresh-code")
@@ -221,9 +235,9 @@ func TestHandler_PreregisteredClientSkipsDCR(t *testing.T) {
 
 	preregistered := &oauth.OAuthClient{ClientID: "configured-client"}
 	var saved *oauth.Token
-	h, err := NewHandler("test", mcpURL, nil, preregistered, func(tok *oauth.Token) {
+	h, err := NewHandler("test", mcpURL, nil, preregistered, funcStore(func(tok *oauth.Token) {
 		saved = tok
-	}, true, 0)
+	}), true, 0)
 	require.NoError(t, err)
 	t.Cleanup(h.Close)
 	h.openURL = browserRedirect("prereg-code")
@@ -255,7 +269,7 @@ func TestHandler_RestoreSkipsBrowser(t *testing.T) {
 		},
 	}
 
-	h, err := NewHandler("test", mcpURL, saved, nil, func(*oauth.Token) {}, false, 0)
+	h, err := NewHandler("test", mcpURL, saved, nil, funcStore(func(*oauth.Token) {}), false, 0)
 	require.NoError(t, err)
 	t.Cleanup(h.Close)
 	h.openURL = func(string) error {
@@ -269,6 +283,75 @@ func TestHandler_RestoreSkipsBrowser(t *testing.T) {
 	tok, err := ts.Token()
 	require.NoError(t, err)
 	require.Equal(t, "restored-access", tok.AccessToken)
+}
+
+// TestHandler_TokenWithoutExpirySurvivesRestart covers servers that omit
+// expires_in: the saved token never expires, including one saved as a bare
+// zero before NoExpiry was recorded.
+func TestHandler_TokenWithoutExpirySurvivesRestart(t *testing.T) {
+	base, mcpURL := newFakeAS(t, fakeASOpts{clientID: "c", accessToken: "forever", refreshedToken: "renewed", noExpiresIn: true})
+
+	var saved oauth.Token
+	h, err := NewHandler("test", mcpURL, nil, nil, funcStore(func(tok *oauth.Token) { saved = *tok }), true, 0)
+	require.NoError(t, err)
+	t.Cleanup(h.Close)
+	h.openURL = browserRedirect("code")
+	require.NoError(t, authorizeWith401(t, h, base, mcpURL))
+	require.True(t, saved.NoExpiry)
+
+	legacy := saved
+	legacy.NoExpiry = false
+	renewable := saved
+	renewable.RefreshToken = "refresh"
+	for name, tok := range map[string]oauth.Token{"saved": saved, "legacy": legacy, "renewable": renewable} {
+		t.Run(name, func(t *testing.T) {
+			restarted, err := NewHandler("test", mcpURL, &tok, nil, funcStore(func(*oauth.Token) {}), false, 0)
+			require.NoError(t, err)
+			t.Cleanup(restarted.Close)
+			ts, err := restarted.TokenSource(t.Context())
+			require.NoError(t, err)
+			got, err := ts.Token()
+			require.NoError(t, err)
+			if tok.RefreshToken != "" {
+				require.Equal(t, "renewed", got.AccessToken, "an access token of unknown age is renewed on start")
+				return
+			}
+			require.Equal(t, "forever", got.AccessToken)
+		})
+	}
+}
+
+// hangingTransport never answers, like a server that accepts and goes silent.
+type hangingTransport struct{}
+
+func (hangingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	<-req.Context().Done()
+	return nil, req.Context().Err()
+}
+
+func TestHandler_RestoredTokenRefreshTimesOut(t *testing.T) {
+	// Not parallel: replaces http.DefaultTransport.
+	original := http.DefaultTransport
+	http.DefaultTransport = hangingTransport{}
+	t.Cleanup(func() { http.DefaultTransport = original })
+
+	synctest.Test(t, func(t *testing.T) {
+		saved := &oauth.Token{
+			AccessToken:  "stale",
+			RefreshToken: "refresh",
+			ExpiresAt:    time.Now().Add(-time.Hour).Unix(),
+			Client:       &oauth.OAuthClient{ClientID: "c", TokenURL: "https://as.example/token", AuthStyle: int(oauth2.AuthStyleInParams)},
+		}
+		h, err := NewHandler("test", "https://mcp.example/mcp", saved, nil, funcStore(func(*oauth.Token) {}), false, 40704)
+		require.NoError(t, err)
+		ts, err := h.TokenSource(t.Context())
+		require.NoError(t, err)
+
+		start := time.Now()
+		_, err = ts.Token()
+		require.Error(t, err)
+		require.Equal(t, oauthRequestTimeout, time.Since(start))
+	})
 }
 
 // TestHandler_RefreshPersists proves an expired restored token is refreshed
@@ -296,11 +379,11 @@ func TestHandler_RefreshPersists(t *testing.T) {
 		mu    sync.Mutex
 		saver *oauth.Token
 	)
-	h, err := NewHandler("test", mcpURL, saved, nil, func(tok *oauth.Token) {
+	h, err := NewHandler("test", mcpURL, saved, nil, funcStore(func(tok *oauth.Token) {
 		mu.Lock()
 		saver = tok
 		mu.Unlock()
-	}, false, 0)
+	}), false, 0)
 	require.NoError(t, err)
 	t.Cleanup(h.Close)
 	h.openURL = func(string) error {
@@ -318,6 +401,47 @@ func TestHandler_RefreshPersists(t *testing.T) {
 	defer mu.Unlock()
 	require.NotNil(t, saver, "refreshed token must be persisted")
 	require.Equal(t, "refreshed-access", saver.AccessToken)
+}
+
+// TestHandler_RejectedRefreshRemovesToken proves a refresh the server
+// rejects with invalid_grant removes the saved token from the store and
+// from memory, so the next start asks for authorization instead of
+// replaying the dead grant.
+func TestHandler_RejectedRefreshRemovesToken(t *testing.T) {
+	t.Parallel()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = io.WriteString(w, `{"error":"invalid_grant"}`)
+	}))
+	t.Cleanup(srv.Close)
+
+	saved := &oauth.Token{
+		AccessToken:  "dead-access",
+		RefreshToken: "dead-refresh",
+		ExpiresAt:    time.Now().Add(-time.Hour).Unix(),
+		Client: &oauth.OAuthClient{
+			ClientID: "saved-client",
+			TokenURL: srv.URL + "/token",
+		},
+	}
+	store := &recordingStore{}
+	h, err := NewHandler("test", srv.URL+"/mcp", saved, nil, store, false, 0)
+	require.NoError(t, err)
+	t.Cleanup(h.Close)
+	require.NotNil(t, h.Token())
+
+	ts, err := h.TokenSource(t.Context())
+	require.NoError(t, err)
+	_, err = ts.Token()
+	require.Error(t, err)
+
+	var re *oauth2.RetrieveError
+	require.ErrorAs(t, store.removed, &re)
+	require.Equal(t, "invalid_grant", re.ErrorCode)
+	require.Equal(t, &oauth.Token{AccessToken: "dead-access", RefreshToken: "dead-refresh"}, store.rejected)
+	require.Nil(t, h.Token(), "rejected token must be dropped from memory")
 }
 
 func TestHasRefreshableToken(t *testing.T) {
@@ -348,61 +472,146 @@ type staticSource struct{ tok *oauth2.Token }
 
 func (s staticSource) Token() (*oauth2.Token, error) { return s.tok, nil }
 
+// funcStore adapts a save callback to TokenStore.
+type funcStore func(*oauth.Token)
+
+func (f funcStore) Save(tok *oauth.Token) { f(tok) }
+
+func (funcStore) Remove(*oauth.Token, error) *oauth.Token { return nil }
+
+// recordingStore remembers which token was removed and why.
+type recordingStore struct {
+	rejected *oauth.Token
+	removed  error
+}
+
+func (*recordingStore) Save(*oauth.Token) {}
+
+func (s *recordingStore) Remove(rejected *oauth.Token, reason error) *oauth.Token {
+	s.rejected, s.removed = rejected, reason
+	return nil
+}
+
+func noSave(*oauth2.Config, *oauth2.Token) {}
+
+func noInvalidate(*oauth2.Token, error) {}
+
 func TestSavingTokenSource_FiresOnChangeOnly(t *testing.T) {
 	t.Parallel()
 
 	tok := &oauth2.Token{AccessToken: "same"}
 	var calls int
-	ts := NewSavingTokenSource(staticSource{tok}, nil, tok, func(*oauth2.Config, *oauth2.Token) {
-		calls++
-	})
+	save := func(*oauth2.Config, *oauth2.Token) { calls++ }
 
+	ts := newSavingTokenSource(staticSource{tok}, nil, tok, save, noInvalidate)
 	_, err := ts.Token()
 	require.NoError(t, err)
 	_, err = ts.Token()
 	require.NoError(t, err)
 	require.Zero(t, calls, "unchanged token must not trigger the saver")
 
-	changing := &oauth2.Token{AccessToken: "new"}
-	ts2 := NewSavingTokenSource(staticSource{changing}, nil, tok, func(*oauth2.Config, *oauth2.Token) {
-		calls++
-	})
-	_, err = ts2.Token()
+	ts = newSavingTokenSource(staticSource{&oauth2.Token{AccessToken: "new"}}, nil, tok, save, noInvalidate)
+	_, err = ts.Token()
 	require.NoError(t, err)
 	require.Equal(t, 1, calls, "changed token must trigger the saver once")
 }
 
-func TestSavingTokenSource_NilInputs(t *testing.T) {
+// erroringSource always fails, simulating a refresh the server rejected.
+type erroringSource struct{ err error }
+
+func (s erroringSource) Token() (*oauth2.Token, error) { return nil, s.err }
+
+// retrieveErr builds an oauth2.RetrieveError like the one the oauth2 library
+// returns when the token endpoint rejects a refresh grant.
+func retrieveErr(status int, code string) *oauth2.RetrieveError {
+	return &oauth2.RetrieveError{
+		Response:  &http.Response{StatusCode: status},
+		ErrorCode: code,
+		Body:      []byte(`{"error":"` + code + `"}`),
+	}
+}
+
+// TestSavingTokenSource_InvalidatesOnRejection proves only a definitive
+// rejection drops the token; outages and offline machines keep it.
+func TestSavingTokenSource_InvalidatesOnRejection(t *testing.T) {
 	t.Parallel()
-	require.Nil(t, NewSavingTokenSource(nil, nil, nil, func(*oauth2.Config, *oauth2.Token) {}))
-	src := staticSource{&oauth2.Token{AccessToken: "x"}}
-	require.Equal(t, oauth2.TokenSource(src), NewSavingTokenSource(src, nil, nil, nil))
+
+	tests := []struct {
+		name     string
+		err      error
+		wantDrop bool
+	}{
+		{"400 invalid_grant", retrieveErr(400, "invalid_grant"), true},
+		{"401 response", retrieveErr(401, ""), true},
+		{"invalid_grant body on 500", retrieveErr(500, "invalid_grant"), true},
+		{"invalid_client body on 500", retrieveErr(500, "invalid_client"), true},
+		{"unauthorized_client", retrieveErr(400, "unauthorized_client"), true},
+		{"bare 400", retrieveErr(400, ""), false},
+		{"400 rate limit", retrieveErr(400, "slow_down"), false},
+		{"403", retrieveErr(403, ""), false},
+		{"500 server_error", retrieveErr(500, "server_error"), false},
+		{"network error", errors.New("connection refused"), false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			var dropped error
+			ts := newSavingTokenSource(erroringSource{tt.err}, nil, &oauth2.Token{AccessToken: "a"}, noSave, func(_ *oauth2.Token, err error) {
+				dropped = err
+			})
+			_, err := ts.Token()
+			require.ErrorIs(t, err, tt.err)
+			if tt.wantDrop {
+				require.ErrorIs(t, dropped, tt.err)
+			} else {
+				require.Nil(t, dropped)
+			}
+		})
+	}
+}
+
+func TestSavingTokenSource_InvalidatesOnce(t *testing.T) {
+	t.Parallel()
+
+	wantErr := retrieveErr(400, "invalid_grant")
+	var calls int
+	ts := newSavingTokenSource(erroringSource{wantErr}, nil, &oauth2.Token{AccessToken: "a"}, noSave, func(*oauth2.Token, error) {
+		calls++
+	})
+	for range 3 {
+		_, err := ts.Token()
+		require.ErrorIs(t, err, wantErr)
+	}
+	require.Equal(t, 1, calls)
+}
+
+// browserDeclines simulates the user denying consent: the authorization
+// server redirects back with an error.
+func browserDeclines(rawAuthURL string) error {
+	u, _ := url.Parse(rawAuthURL)
+	cb, _ := url.Parse(u.Query().Get("redirect_uri"))
+	q := cb.Query()
+	q.Set("error", "access_denied")
+	q.Set("error_description", "user said no")
+	cb.RawQuery = q.Encode()
+	go func() {
+		resp, gerr := http.Get(cb.String()) //nolint:noctx
+		if gerr == nil {
+			resp.Body.Close()
+		}
+	}()
+	return nil
 }
 
 // TestHandler_AuthorizeError proves an OAuth error in the callback surfaces
 // as an authorization failure rather than a captured token.
 func TestHandler_AuthorizeError(t *testing.T) {
 	base, mcpURL := newFakeAS(t, fakeASOpts{clientID: "c", accessToken: "a"})
-	h, err := NewHandler("test", mcpURL, nil, nil, func(*oauth.Token) {}, true, 0)
+	h, err := NewHandler("test", mcpURL, nil, nil, funcStore(func(*oauth.Token) {}), true, 0)
 	require.NoError(t, err)
 	t.Cleanup(h.Close)
 
-	// Simulate the user denying consent: redirect back with an error.
-	h.openURL = func(rawAuthURL string) error {
-		u, _ := url.Parse(rawAuthURL)
-		cb, _ := url.Parse(u.Query().Get("redirect_uri"))
-		q := cb.Query()
-		q.Set("error", "access_denied")
-		q.Set("error_description", "user said no")
-		cb.RawQuery = q.Encode()
-		go func() {
-			resp, gerr := http.Get(cb.String()) //nolint:noctx
-			if gerr == nil {
-				resp.Body.Close()
-			}
-		}()
-		return nil
-	}
+	h.openURL = browserDeclines
 
 	authErr := authorizeWith401(t, h, base, mcpURL)
 	require.Error(t, authErr)
@@ -414,7 +623,7 @@ func TestHandler_AuthorizeError(t *testing.T) {
 // ErrInteractiveAuthRequired so the caller can surface a needs-auth state.
 func TestHandler_BackgroundAuthorizeRefused(t *testing.T) {
 	base, mcpURL := newFakeAS(t, fakeASOpts{clientID: "c", accessToken: "a"})
-	h, err := NewHandler("test", mcpURL, nil, nil, func(*oauth.Token) {}, false, 0)
+	h, err := NewHandler("test", mcpURL, nil, nil, funcStore(func(*oauth.Token) {}), false, 0)
 	require.NoError(t, err)
 	t.Cleanup(h.Close)
 	h.openURL = func(string) error {
@@ -426,13 +635,59 @@ func TestHandler_BackgroundAuthorizeRefused(t *testing.T) {
 	require.ErrorIs(t, err, ErrInteractiveAuthRequired)
 }
 
+// TestHandler_NobodyToAsk covers a session the user signed in to. Its later
+// requests must fail at once where nobody would answer a new sign-in.
+func TestHandler_NobodyToAsk(t *testing.T) {
+	for name, tt := range map[string]struct {
+		remote bool
+		ctx    context.Context
+	}{
+		"ping":                        {false, WithoutInteractive(t.Context())},
+		"after a remote client is in": {true, t.Context()},
+	} {
+		t.Run(name, func(t *testing.T) {
+			base, mcpURL := newFakeAS(t, fakeASOpts{clientID: "c", accessToken: "a"})
+			h, err := NewHandler("test", mcpURL, nil, nil, funcStore(func(*oauth.Token) {}), true, 0)
+			require.NoError(t, err)
+			t.Cleanup(h.Close)
+			h.openURL = browserDeclines
+			h.SetBrowserSuppress(tt.remote)
+
+			ctx, cancel := context.WithTimeout(tt.ctx, 5*time.Second)
+			defer cancel()
+			require.ErrorIs(t, authorizeRequest(ctx, t, h, base, mcpURL), ErrInteractiveAuthRequired)
+			require.Empty(t, h.AuthURL())
+		})
+	}
+}
+
 // TestHandler_BrowserSuppressed proves SetBrowserSuppress prevents the
 // browser from opening while still recording the authorization URL, which
 // is how a remote client surfaces the flow on the user's machine. The
 // returned restore function re-enables the browser.
+// A connection deadline pauses for exactly as long as the user is signing in.
+func TestHandler_OnSignInCoversTheBrowser(t *testing.T) {
+	base, mcpURL := newFakeAS(t, fakeASOpts{clientID: "c", accessToken: "a"})
+	h, err := NewHandler("test", mcpURL, nil, nil, funcStore(func(*oauth.Token) {}), true, 0)
+	require.NoError(t, err)
+	t.Cleanup(h.Close)
+
+	var events []string
+	h.OnSignIn(func() func() {
+		events = append(events, "start")
+		return func() { events = append(events, "done") }
+	})
+	h.openURL = func(u string) error {
+		events = append(events, "browser")
+		return browserRedirect("code")(u)
+	}
+	require.NoError(t, authorizeWith401(t, h, base, mcpURL))
+	require.Equal(t, []string{"start", "browser", "done"}, events)
+}
+
 func TestHandler_BrowserSuppressed(t *testing.T) {
 	base, mcpURL := newFakeAS(t, fakeASOpts{clientID: "c", accessToken: "a"})
-	h, err := NewHandler("test", mcpURL, nil, nil, func(*oauth.Token) {}, true, 0)
+	h, err := NewHandler("test", mcpURL, nil, nil, funcStore(func(*oauth.Token) {}), true, 0)
 	require.NoError(t, err)
 	t.Cleanup(h.Close)
 
@@ -466,6 +721,41 @@ func TestHandler_BrowserSuppressed(t *testing.T) {
 	suppressed := h.suppressBrowser
 	h.mu.Unlock()
 	require.False(t, suppressed)
+}
+
+// TestHandler_RedirectedElsewhere ends a flow with the address that a browser
+// on another machine was sent to, where nobody answers on localhost. Only the
+// address of the flow that waits does it.
+func TestHandler_RedirectedElsewhere(t *testing.T) {
+	base, mcpURL := newFakeAS(t, fakeASOpts{clientID: "c", accessToken: "from-afar"})
+	h, err := NewHandler("test", mcpURL, nil, nil, funcStore(func(*oauth.Token) {}), true, 0)
+	require.NoError(t, err)
+	t.Cleanup(h.Close)
+	h.SetBrowserSuppress(true)
+
+	require.ErrorIs(t, h.Redirected("http://localhost:1/callback?code=c&state=s"), ErrNotWaiting)
+
+	done := make(chan error, 1)
+	go func() {
+		done <- authorizeWith401(t, h, base, mcpURL)
+	}()
+	require.Eventually(t, func() bool { return h.AuthURL() != "" },
+		2*time.Second, 10*time.Millisecond, "auth URL should be recorded")
+	asked, err := url.Parse(h.AuthURL())
+	require.NoError(t, err)
+	callback, state := asked.Query().Get("redirect_uri"), asked.Query().Get("state")
+
+	for _, address := range []string{
+		"", "nonsense", "http://[", h.AuthURL(),
+		callback + "?code=c", callback + "?code=c&state=older", callback + "?state=" + state,
+	} {
+		require.ErrorIs(t, h.Redirected(address), ErrOtherRedirect, address)
+	}
+
+	require.NoError(t, h.Redirected(callback+"?code=c&state="+state))
+	require.NoError(t, <-done)
+	require.Equal(t, "from-afar", h.Token().AccessToken)
+	require.ErrorIs(t, h.Redirected(callback+"?code=c&state="+state), ErrNotWaiting)
 }
 
 // TestCallbackReceiver_IgnoresNonCallbackPaths is a regression test for a
@@ -668,7 +958,7 @@ func TestHandler_PassesIssuerThrough(t *testing.T) {
 		accessToken:  "a",
 		issSupported: true,
 	})
-	h, err := NewHandler("test", mcpURL, nil, nil, func(*oauth.Token) {}, true, 0)
+	h, err := NewHandler("test", mcpURL, nil, nil, funcStore(func(*oauth.Token) {}), true, 0)
 	require.NoError(t, err)
 	t.Cleanup(h.Close)
 
@@ -694,7 +984,7 @@ func TestHandler_RejectsWrongIssuer(t *testing.T) {
 		accessToken:  "a",
 		issSupported: true,
 	})
-	h, err := NewHandler("test", mcpURL, nil, nil, func(*oauth.Token) {}, true, 0)
+	h, err := NewHandler("test", mcpURL, nil, nil, funcStore(func(*oauth.Token) {}), true, 0)
 	require.NoError(t, err)
 	t.Cleanup(h.Close)
 
@@ -749,7 +1039,7 @@ func TestConnect_OneLoginOpensOneTab(t *testing.T) {
 	})
 	endpoint := newFakeMCP(t, authServer)
 
-	h, err := NewHandler("test", endpoint, nil, nil, func(*oauth.Token) {}, true, 0)
+	h, err := NewHandler("test", endpoint, nil, nil, funcStore(func(*oauth.Token) {}), true, 0)
 	require.NoError(t, err)
 	t.Cleanup(h.Close)
 
@@ -769,4 +1059,29 @@ func TestConnect_OneLoginOpensOneTab(t *testing.T) {
 
 	require.Equal(t, int64(1), opens.Load(), "one login must open exactly one browser tab")
 	require.NotNil(t, h.Token(), "the login must yield a usable token")
+}
+
+// TestConnect_DeclinedLoginIsNotRepeated guards that a user who declines a
+// login is not asked again. The SDK connects another way when one fails, and
+// needs a login for that as well.
+func TestConnect_DeclinedLoginIsNotRepeated(t *testing.T) {
+	authServer, _ := newFakeAS(t, fakeASOpts{clientID: "c"})
+	endpoint := newFakeMCP(t, authServer)
+	h, err := NewHandler("test", endpoint, nil, nil, funcStore(func(*oauth.Token) {}), true, 0)
+	require.NoError(t, err)
+	t.Cleanup(h.Close)
+
+	var opens atomic.Int64
+	h.openURL = func(u string) error {
+		opens.Add(1)
+		return browserDeclines(u)
+	}
+
+	client := mcp.NewClient(&mcp.Implementation{Name: "crush", Version: "test"}, nil)
+	_, err = client.Connect(WithInteractive(t.Context()), &mcp.StreamableClientTransport{
+		Endpoint:     endpoint,
+		OAuthHandler: h,
+	}, nil)
+	require.ErrorContains(t, err, "access_denied")
+	require.Equal(t, int64(1), opens.Load())
 }

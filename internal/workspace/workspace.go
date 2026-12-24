@@ -13,16 +13,17 @@ import (
 	"charm.land/catwalk/v3/pkg/catwalk"
 	mcptools "github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/commands"
+	"github.com/charmbracelet/crush/internal/compaction"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/history"
 	"github.com/charmbracelet/crush/internal/lsp"
 	"github.com/charmbracelet/crush/internal/message"
-	"github.com/charmbracelet/crush/internal/oauth"
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/question"
 	"github.com/charmbracelet/crush/internal/session"
 	"github.com/charmbracelet/crush/internal/skills"
+	"github.com/charmbracelet/crush/internal/usage"
 )
 
 // Reasons the coder agent may be unavailable, returned by
@@ -89,13 +90,13 @@ type HostThemeEvent struct {
 
 // LSPClientInfo holds information about an LSP client's state. This is
 // the frontend-facing type; implementations translate from the
-// underlying app or proto representation.
+// underlying app or proto representation. Diagnostic counts come from
+// LSPGetDiagnosticCounts, by severity.
 type LSPClientInfo struct {
-	Name            string
-	State           lsp.ServerState
-	Error           error
-	DiagnosticCount int
-	ConnectedAt     time.Time
+	Name        string
+	State       lsp.ServerState
+	Error       error
+	ConnectedAt time.Time
 }
 
 // LSPEventType represents the type of LSP event.
@@ -108,11 +109,18 @@ const (
 
 // LSPEvent represents an LSP event forwarded to the TUI.
 type LSPEvent struct {
-	Type            LSPEventType
-	Name            string
-	State           lsp.ServerState
-	Error           error
-	DiagnosticCount int
+	Type  LSPEventType
+	Name  string
+	State lsp.ServerState
+	Error error
+}
+
+// AgentStatus is the agent's readiness, busy state and model taken from a
+// single snapshot. Busy and Model are only set when ReadyErr is nil.
+type AgentStatus struct {
+	ReadyErr error
+	Busy     bool
+	Model    AgentModel
 }
 
 // AgentModel holds the active agent and its model, as exposed to the UI.
@@ -134,7 +142,7 @@ type Workspace interface {
 	CreateSession(ctx context.Context, title string) (session.Session, error)
 	GetSession(ctx context.Context, sessionID string) (session.Session, error)
 	ListSessions(ctx context.Context) ([]session.Session, error)
-	SaveSession(ctx context.Context, sess session.Session) (session.Session, error)
+	RenameSession(ctx context.Context, sessionID, title string) (session.Session, error)
 	DeleteSession(ctx context.Context, sessionID string) error
 	CreateAgentToolSessionID(messageID, toolCallID string) string
 	ParseAgentToolSessionID(sessionID string) (messageID string, toolCallID string, ok bool)
@@ -162,7 +170,10 @@ type Workspace interface {
 	// Agent
 	AgentRun(ctx context.Context, sessionID, prompt string, attachments ...message.Attachment) error
 	AgentRunChannel(ctx context.Context, channel, sessionID, prompt string, attachments ...message.Attachment) error
-	AgentRunShellCommand(ctx context.Context, sessionID, command string, termWidth int, onProgress func(string), isFirstMessage bool) (proto.ShellCommandResponse, error)
+	// AgentRunShellCommand runs a '!' command in the session. While it runs,
+	// onProgress, unless nil, gets what it prints: each part as it comes, or,
+	// with replace set, all of it so far or the end of that.
+	AgentRunShellCommand(ctx context.Context, sessionID, command string, termWidth int, onProgress func(output string, replace bool), isFirstMessage bool) (proto.ShellCommandResponse, error)
 	AgentCancel(sessionID string)
 	AgentIsBusy() bool
 	AgentIsSessionBusy(sessionID string) bool
@@ -177,10 +188,25 @@ type Workspace interface {
 	AgentReadyErr() error
 	AgentQueuedPrompts(sessionID string) int
 	AgentQueuedPromptsList(sessionID string) []string
+	// AgentRunningBackgroundJobs reports how many background shells the
+	// agent has running for the session's tree.
+	AgentRunningBackgroundJobs(sessionID string) int
 	AgentClearQueue(sessionID string)
 	AgentSetMain(agentID string) error
-	AgentSummarize(ctx context.Context, sessionID string) error
+	AgentSummarize(ctx context.Context, sessionID, instructions string) error
+	// AgentRestoreSummarize undoes the session's most recent compaction,
+	// bringing back the messages its checkpoint replaced.
+	AgentRestoreSummarize(ctx context.Context, sessionID string) error
+	// AgentSummarizePreview writes a checkpoint the user can accept or discard.
+	AgentSummarizePreview(ctx context.Context, sessionID, instructions string) (compaction.Preview, error)
+	AgentConfirmSummarize(ctx context.Context, sessionID string, preview compaction.Preview) error
+	AgentDiscardSummarize(ctx context.Context, sessionID, checkpointID string) error
 	UpdateAgentModel(ctx context.Context) error
+	SetSessionModel(ctx context.Context, sessionID string, model config.SelectedModel) error
+	// AgentSessionStatus reports whether a session is busy and the model
+	// it runs on, which may differ from AgentModel's default. The model is
+	// zero when unknown.
+	AgentSessionStatus(sessionID string) (busy bool, model AgentModel)
 	InitCoderAgent(ctx context.Context) error
 	InitCoderAgentNonInteractive(ctx context.Context) error
 	GetDefaultSmallModel(providerID string) config.SelectedModel
@@ -229,6 +255,12 @@ type Workspace interface {
 	// is pending.
 	SSHRespond(id, secret string) bool
 	SSHCancel(id string) bool
+	// Terminal
+	//
+	// PersistShellCommand stores a user-run shell command result as a user
+	// message, like bang-mode commands. Remote workspaces send it to the
+	// server, where the session database lives.
+	PersistShellCommand(ctx context.Context, sessionID, command, output string, exitCode int) error
 
 	// FileTracker
 	FileTrackerRecordRead(ctx context.Context, sessionID, path string)
@@ -246,7 +278,14 @@ type Workspace interface {
 
 	// Config (read-only data)
 	Config() *config.Config
+	ShouldOnboard() bool
 	WorkingDir() string
+	// HasLocalFiles reports whether the project is on this machine, so that
+	// this process can read its files.
+	HasLocalFiles() bool
+	// ListFiles lists the project's files and folders for completions, as
+	// [fsext.ListFiles] does.
+	ListFiles(ctx context.Context) ([]string, error)
 	GitBranch(ctx context.Context) (string, error)
 	Resolver() config.VariableResolver
 
@@ -257,21 +296,31 @@ type Workspace interface {
 	SetConfigField(scope config.Scope, key string, value any) error
 	SetConfigFields(scope config.Scope, fields map[string]any) error
 	RemoveConfigField(scope config.Scope, key string) error
-	ImportCopilot() (*oauth.Token, bool)
+	ImportCopilot() bool
 	RefreshOAuthToken(ctx context.Context, scope config.Scope, providerID string) error
+
+	// Reads that need the real credential, which a client's config has redacted; in client mode the server does them.
+	ProviderUsage(ctx context.Context, providerID string) ([]usage.Meter, error)
+	HyperCredits(ctx context.Context) (credits *int, ok bool, err error)
+	HyperBalance() *int
+	KnownProviders() ([]catwalk.Provider, error)
 
 	// Project lifecycle
 	ProjectNeedsInitialization() (bool, error)
 	MarkProjectInitialized() error
 	InitializePrompt() (string, error)
+	// ListCustomCommands lists the user's and the project's custom commands.
+	ListCustomCommands(ctx context.Context) ([]commands.CustomCommand, error)
 	ListSkills(ctx context.Context) ([]skills.CatalogEntry, error)
 	ReadSkill(ctx context.Context, skillID string) ([]byte, skills.SkillReadResult, error)
 
 	// MCP operations (server-side in client mode)
 	MCPGetStates() map[string]mcptools.ClientInfo
-	MCPRefreshPrompts(ctx context.Context, name string)
-	MCPRefreshResources(ctx context.Context, name string)
-	RefreshMCPTools(ctx context.Context, name string)
+	// MCPResources lists the MCP resources by server, for completions.
+	MCPResources() map[string][]*mcptools.Resource
+	MCPRefreshPrompts(ctx context.Context, name string) error
+	MCPRefreshResources(ctx context.Context, name string) error
+	RefreshMCPTools(ctx context.Context, name string) error
 	ReadMCPResource(ctx context.Context, name, uri string) ([]MCPResourceContents, error)
 	ListMCPPrompts(ctx context.Context) ([]commands.MCPPrompt, error)
 	GetMCPPrompt(clientID, promptID string, args map[string]string) (string, error)

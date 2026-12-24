@@ -12,6 +12,13 @@ func (b *Backend) FileTrackerRecordRead(ctx context.Context, workspaceID, sessio
 		return err
 	}
 
+	if path == "" {
+		return ErrPathRequired
+	}
+	if err := ws.requireSession(ctx, sessionID); err != nil {
+		return err
+	}
+
 	ws.FileTracker.RecordRead(ctx, sessionID, path)
 	return nil
 }
@@ -23,6 +30,15 @@ func (b *Backend) FileTrackerLastReadTime(ctx context.Context, workspaceID, sess
 		return time.Time{}, err
 	}
 
+	if path == "" {
+		return time.Time{}, ErrPathRequired
+	}
+	if sessionID != "" {
+		if err := ws.requireSession(ctx, sessionID); err != nil {
+			return time.Time{}, err
+		}
+	}
+
 	return ws.FileTracker.LastReadTime(ctx, sessionID, path), nil
 }
 
@@ -30,6 +46,10 @@ func (b *Backend) FileTrackerLastReadTime(ctx context.Context, workspaceID, sess
 func (b *Backend) FileTrackerListReadFiles(ctx context.Context, workspaceID, sessionID string) ([]string, error) {
 	ws, err := b.GetWorkspace(workspaceID)
 	if err != nil {
+		return nil, err
+	}
+
+	if err := ws.requireSession(ctx, sessionID); err != nil {
 		return nil, err
 	}
 

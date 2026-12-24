@@ -3,6 +3,7 @@ package dialog
 import (
 	"fmt"
 	"image"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -57,6 +58,8 @@ type choiceList struct {
 	lastViewport int           // last viewport height from drawContent
 	fillInTop    int           // first fill-in row index, or -1
 	fillInBottom int           // last fill-in row index, or -1
+	headerRows   int           // rows of the question header in the last build
+	regionSkip   int           // rows before the scroll region (header and its spacer)
 
 	keyUp    key.Binding
 	keyDown  key.Binding
@@ -75,6 +78,42 @@ func (c *choiceList) numberKeyIndex(msg tea.KeyPressMsg) int {
 		return -1
 	}
 	return n - 1
+}
+
+// clickedItem moves the cursor to the choice or fill-in at x, y, and gives
+// the fill-in focus only when it is the one clicked. A choice's hit area
+// covers its open note, so a click there keeps that note open; any other
+// note closes. ok is false when the click hits neither.
+func (c *choiceList) clickedItem(x, y int) (idx int, ok bool) {
+	if c.choiceCompositor == nil {
+		return 0, false
+	}
+	hit := c.choiceCompositor.Hit(x, y)
+	if hit.Empty() {
+		return 0, false
+	}
+	if _, err := fmt.Sscanf(hit.ID(), "choice_%d", &idx); err != nil {
+		return 0, false
+	}
+	if idx < 0 {
+		return 0, false
+	}
+	if idx > len(c.Request.Choices) {
+		return 0, false
+	}
+	if idx == len(c.Request.Choices) {
+		c.closeNote()
+		c.fillIn.Focus()
+	} else {
+		if c.activeNoteKey != c.Request.Choices[idx].ID {
+			c.closeNote()
+		}
+		c.fillIn.Blur()
+	}
+	c.cursorIdx = idx
+	c.mouseActive = false
+	c.suppressScroll = true
+	return idx, true
 }
 
 // newChoiceList creates a choiceList with a configured fill-in
@@ -116,7 +155,7 @@ func (c *choiceList) moveUp() {
 	c.mouseActive = false
 	c.fillIn.Blur()
 	if c.activeNoteKey != "" {
-		c.closeNote(c.noteKey())
+		c.closeNote()
 	}
 	c.cursorIdx--
 	if c.cursorIdx < 0 {
@@ -137,7 +176,7 @@ func (c *choiceList) moveDown() {
 	c.mouseActive = false
 	c.fillIn.Blur()
 	if c.activeNoteKey != "" {
-		c.closeNote(c.noteKey())
+		c.closeNote()
 	}
 	c.cursorIdx++
 	if c.cursorIdx >= c.itemCount() {
@@ -168,21 +207,13 @@ func (c *choiceList) handleFillInKey(msg tea.KeyPressMsg) (tea.Cmd, bool) {
 	case key.Matches(msg, c.navUp):
 		// Arrows move relative to the fill-in the user is editing,
 		// not a choice the mouse happens to hover, so drop hover mode
-		// before navigating.
+		// before navigating. Leaving the editor returns to selection.
 		c.mouseActive = false
 		c.moveUp()
-		if c.isFillIn() {
-			c.fillIn.Focus()
-			return c.fillIn.Focus(), true
-		}
 		return nil, true
 	case key.Matches(msg, c.navDown):
 		c.mouseActive = false
 		c.moveDown()
-		if c.isFillIn() {
-			c.fillIn.Focus()
-			return c.fillIn.Focus(), true
-		}
 		return nil, true
 	default:
 		// Typing is keyboard input, so leave hover mode: the fill-in
@@ -196,20 +227,16 @@ func (c *choiceList) handleFillInKey(msg tea.KeyPressMsg) (tea.Cmd, bool) {
 }
 
 // handleNavKey processes up/down navigation keys when the
-// fill-in is NOT focused. Returns true if the key was consumed.
+// fill-in is NOT focused. Navigation only moves the highlight;
+// it never focuses the fill-in, so typing requires an explicit
+// enter first. Returns true if the key was consumed.
 func (c *choiceList) handleNavKey(msg tea.KeyPressMsg) bool {
 	switch {
 	case key.Matches(msg, c.keyUp):
 		c.moveUp()
-		if c.isFillIn() {
-			c.fillIn.Focus()
-		}
 		return true
 	case key.Matches(msg, c.keyDown):
 		c.moveDown()
-		if c.isFillIn() {
-			c.fillIn.Focus()
-		}
 		return true
 	}
 	return false
@@ -243,23 +270,34 @@ func newContentLine(text string) contentLine {
 	return contentLine{text: text, choiceIdx: -1}
 }
 
-// sectionHeight returns the visual line count of a text block
-// wrapped at width.
-func sectionHeight(text string, width int) int {
-	if text == "" {
-		return 0
-	}
-	return strings.Count(ansi.Wrap(text, width, ""), "\n") + 1
+// questionGutter is the indent of everything under a question's
+// header (descriptions, choices, editors), matching the choice bar.
+const questionGutter = "  "
+
+// questionHeader renders the question icon and text, wrapping the
+// text with a hanging indent so continuation lines sit under the
+// first word rather than back at the left edge.
+func questionHeader(sty *styles.Styles, focused bool, text string, width int) string {
+	icon := questionIconPrompt(sty, focused)
+	return strings.Join(wrapHanging(text, width, icon, sty.Editor.QuestionUnselected), "\n")
 }
 
-// wrapIndent wraps text at width and prefixes every continuation
-// line with indent so multi-line content aligns under the first
-// line's content rather than flush left.
-func wrapIndent(text string, width int, indent string) string {
-	wrapped := ansi.Wrap(text, width, "")
-	lines := strings.Split(wrapped, "\n")
-	for i := 1; i < len(lines); i++ {
-		lines[i] = indent + lines[i]
+// questionDescription renders a question's markdown description at
+// width, indented to the gutter so it lines up with the choices and
+// editors below it.
+func questionDescription(sty *styles.Styles, desc string, width int) string {
+	inner := max(1, width-len(questionGutter))
+	r := common.MarkdownRenderer(sty, inner)
+	mu := common.LockMarkdownRenderer(r)
+	mu.Lock()
+	out, err := r.Render(desc)
+	mu.Unlock()
+	if err != nil {
+		out = ansi.Wrap(desc, inner, "")
+	}
+	lines := strings.Split(strings.TrimSuffix(out, "\n"), "\n")
+	for i, l := range lines {
+		lines[i] = questionGutter + l
 	}
 	return strings.Join(lines, "\n")
 }
@@ -271,7 +309,7 @@ func drawStyledText(scr uv.Screen, area uv.Rectangle, text string) int {
 		return 0
 	}
 	uv.NewStyledString(text).Draw(scr, area)
-	return strings.Count(text, "\n") + 1
+	return blockHeight(text)
 }
 
 // buildLines renders the entire choice list into a flat slice of
@@ -296,15 +334,13 @@ func (c *choiceList) buildLines(innerWidth int, fillInPrefix string, itemFn choi
 	}
 
 	// Question header + blank separator.
-	icon := c.iconPrompt()
-	iconWidth := lipgloss.Width(icon)
-	qIndent := strings.Repeat(" ", iconWidth)
-	push(icon + c.Styles.Editor.QuestionUnselected.Render(wrapIndent(c.Request.Text, innerWidth-iconWidth, qIndent)))
+	push(questionHeader(c.Styles, c.focused, c.Request.Text, innerWidth))
+	c.headerRows = len(lines)
 	push("")
 
 	// Optional markdown description + blank separator.
 	if c.Request.Description != "" {
-		push(c.renderDescription(innerWidth))
+		push(questionDescription(c.Styles, c.Request.Description, innerWidth))
 		push("")
 	}
 
@@ -326,7 +362,7 @@ func (c *choiceList) buildLines(innerWidth int, fillInPrefix string, itemFn choi
 		}
 		hang(itemFn(i, ch, active, innerWidth))
 		if ch.Description != "" {
-			hang(bodyStyle.Render(wrapIndent(ch.Description, innerWidth-lipgloss.Width(bar), "")))
+			hang(bodyStyle.Render(ansi.Wrap(ch.Description, innerWidth-lipgloss.Width(bar), "")))
 		}
 
 		// Inline note editor or saved note for this choice.
@@ -374,19 +410,6 @@ func (c *choiceList) buildLines(innerWidth int, fillInPrefix string, itemFn choi
 	return lines
 }
 
-// renderDescription renders the markdown description at width.
-func (c *choiceList) renderDescription(width int) string {
-	r := common.MarkdownRenderer(c.Styles, width)
-	mu := common.LockMarkdownRenderer(r)
-	mu.Lock()
-	out, err := r.Render(c.Request.Description)
-	mu.Unlock()
-	if err != nil {
-		return c.Request.Description
-	}
-	return strings.TrimSuffix(out, "\n")
-}
-
 // choiceItemRenderer renders a choice's label content as a string.
 // The bar prefix is applied by buildLines so that continuation
 // lines also receive it. innerWidth is the available content
@@ -397,15 +420,15 @@ type choiceItemRenderer func(index int, choice question.Choice, active bool, inn
 // height returns the total visual height at the given width. It is
 // len(buildLines), the single source of truth for layout, and a
 // pure function of the width passed in so it always agrees with
-// the width drawContent will use this frame.
-func (c *choiceList) height(width int) int {
+// the width drawContent will use this frame. itemFn must be the
+// renderer the component draws with so wrapped labels are counted
+// at their real height.
+func (c *choiceList) height(width int, itemFn choiceItemRenderer) int {
 	if width <= 0 {
 		width = c.lastWidth
 	}
 	innerWidth := min(width-4, choiceListMaxWidth)
-	return len(c.buildLines(innerWidth, "> ", func(int, question.Choice, bool, int) string {
-		return "x" // single-line placeholder; only count matters
-	}))
+	return len(c.buildLines(innerWidth, "> ", itemFn))
 }
 
 func (c *choiceList) heightChanged() bool {
@@ -470,20 +493,49 @@ func (c *choiceList) drawContent(scr uv.Screen, area uv.Rectangle, fillInPrefix 
 	}
 
 	if overflow {
-		contentWidth--
+		contentWidth = max(0, contentWidth-1)
 	}
-	c.lastLines = lines
-	c.lastViewport = viewport
-	c.clampScroll(lines, viewport)
+
+	// The question header is pinned above a scroll region holding the
+	// rest, so scrolling never leaves a fragment of the question. When
+	// rows run short the spacer below the header goes first, then the
+	// header's trailing lines; the region always keeps a row for the
+	// cursor item.
+	headerRows := min(c.headerRows, len(lines))
+	skip := min(headerRows+1, len(lines))
+	pinned, spacer := headerRows, skip-headerRows
+	if overflow {
+		if viewport-headerRows-spacer < 2 {
+			spacer = 0
+		}
+		pinned = min(headerRows, max(0, viewport-spacer-1))
+	}
+	region := lines[skip:]
+	regionTop := min(viewport, pinned+spacer)
+	regionViewport := viewport - regionTop
+	regionArea := image.Rect(area.Min.X, area.Min.Y+regionTop, area.Max.X, area.Max.Y)
+
+	c.regionSkip = skip
+	c.lastLines = region
+	c.lastViewport = regionViewport
+	c.clampScroll(region, regionViewport)
+
+	for row := range min(pinned, viewport) {
+		if ln := lines[row]; ln.text != "" {
+			y := area.Min.Y + row
+			uv.NewStyledString(ln.text).Draw(scr, image.Rect(area.Min.X, y, area.Min.X+contentWidth, y+1))
+		}
+	}
 
 	// Blit the visible window.
 	var cur *tea.Cursor
-	for screenRow := range viewport {
-		idx := c.scrollOffset + screenRow
-		if idx >= len(lines) {
+	for regionRow := range regionViewport {
+		idx := c.scrollOffset + regionRow
+		if idx >= len(region) {
 			break
 		}
-		ln := lines[idx]
+		ln := region[idx]
+		screenRow := regionTop + regionRow
 		y := area.Min.Y + screenRow
 		if ln.text != "" {
 			uv.NewStyledString(ln.text).Draw(scr, image.Rect(area.Min.X, y, area.Min.X+contentWidth, y+1))
@@ -502,31 +554,27 @@ func (c *choiceList) drawContent(scr uv.Screen, area uv.Rectangle, fillInPrefix 
 		}
 	}
 
-	// Clamp cursor to visible area to prevent overflow.
+	// Clamp cursor to the scroll region to prevent overflow.
 	if cur != nil {
-		if cur.Y < 0 {
-			cur.Y = 0
-		} else if cur.Y >= viewport {
-			cur.Y = viewport - 1
-		}
-		if cur.X < 0 {
-			cur.X = 0
-		} else if cur.X >= area.Dx() {
-			cur.X = area.Dx() - 1
+		if regionViewport <= 0 || area.Dx() <= 0 {
+			cur = nil
+		} else {
+			cur.Y = min(max(cur.Y, regionTop), viewport-1)
+			cur.X = min(max(cur.X, 0), area.Dx()-1)
 		}
 	}
 
-	// Scrollbar.
-	if overflow {
-		sb := common.Scrollbar(c.Styles, viewport, len(lines), viewport, c.scrollOffset)
+	// Scrollbar, beside the scroll region.
+	if overflow && regionViewport > 0 {
+		sb := common.Scrollbar(c.Styles, regionViewport, len(region), regionViewport, c.scrollOffset)
 		if sb != "" {
 			x := area.Max.X - 1
-			uv.NewStyledString(sb).Draw(scr, image.Rect(x, area.Min.Y, x+1, area.Min.Y+viewport))
+			uv.NewStyledString(sb).Draw(scr, image.Rect(x, regionArea.Min.Y, x+1, regionArea.Min.Y+regionViewport))
 		}
 	}
 
 	// Build hit layers for choice rows.
-	c.buildChoiceCompositor(lines, area, contentWidth)
+	c.buildChoiceCompositor(region, regionArea, contentWidth)
 
 	return cur
 }
@@ -561,6 +609,7 @@ func (c *choiceList) buildChoiceCompositor(lines []contentLine, area uv.Rectangl
 		}
 	}
 
+	contentWidth = max(0, contentWidth)
 	var layers []*lipgloss.Layer
 	for choiceIdx, r := range ranges {
 		height := r.max - r.min + 1
@@ -598,10 +647,11 @@ func (c *choiceList) clampToBounds(lines []contentLine, viewport int) {
 	c.scrollOffset = min(max(0, c.scrollOffset), limit)
 	// When fill-in is active, ensure at least one fill-in line
 	// remains visible in the viewport.
-	if c.isFillIn() && c.fillInTop >= 0 {
-		fillInBottom := c.fillInBottom
-		if fillInBottom < 0 {
-			fillInBottom = c.fillInTop
+	if c.isFillIn() && c.fillInTop >= c.regionSkip {
+		fillInTop := c.fillInTop - c.regionSkip
+		fillInBottom := c.fillInBottom - c.regionSkip
+		if fillInBottom < fillInTop {
+			fillInBottom = fillInTop
 		}
 		// If scrolled past the fill-in entirely, pull back so
 		// the last fill-in line is at the bottom of the viewport.
@@ -610,8 +660,8 @@ func (c *choiceList) clampToBounds(lines []contentLine, viewport int) {
 		}
 		// If scrolled above the fill-in start while fill-in is
 		// taller than the viewport, pin to fill-in start.
-		if c.scrollOffset+viewport <= c.fillInTop && fillInBottom-c.fillInTop+1 >= viewport {
-			c.scrollOffset = c.fillInTop
+		if c.scrollOffset+viewport <= fillInTop && fillInBottom-fillInTop+1 >= viewport {
+			c.scrollOffset = fillInTop
 		}
 	}
 }
@@ -668,16 +718,22 @@ func (c *choiceList) clampScroll(lines []contentLine, viewport int) {
 		return
 	}
 
-	// Keep one line below the cursor visible (trailing pad on the
-	// last item, a separator otherwise) so the selection is never
-	// flush against the bottom edge.
-	below := min(cursorBottom+1, len(lines)-1)
-
-	// On the first selectable item, prefer the top so the header
-	// and description (nothing selectable sits above them) come
-	// into view.
+	// On the first selectable item, prefer the top so the
+	// description (nothing selectable sits above it) comes into view.
 	if c.cursorIdx == 0 {
 		c.scrollOffset = 0
+	}
+
+	// Keep one line below the cursor visible (trailing pad on the
+	// last item, a separator otherwise) so the selection is never
+	// flush against the bottom edge. The pad is the first thing to
+	// go: it never scrolls away description rows that would
+	// otherwise still show.
+	below := min(cursorBottom+1, len(lines)-1)
+	introRows := slices.IndexFunc(lines, func(ln contentLine) bool { return ln.choiceIdx >= 0 })
+	withoutPad := max(c.scrollOffset, cursorBottom-viewport+1)
+	if below-viewport+1 > withoutPad && withoutPad < introRows {
+		below = cursorBottom
 	}
 	// Push the window down if the cursor's bottom fell below it.
 	if below >= c.scrollOffset+viewport {

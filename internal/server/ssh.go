@@ -1,7 +1,6 @@
 package server
 
 import (
-	"encoding/json"
 	"net/http"
 
 	"github.com/charmbracelet/crush/internal/proto"
@@ -22,10 +21,8 @@ import (
 func (c *controllerV1) handlePostWorkspaceSSHAnswer(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 
-	var req proto.SSHAnswer
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		c.server.logError(r, "Failed to decode request", "error", err)
-		jsonError(w, http.StatusBadRequest, "failed to decode request")
+	req, ok := decodeJSON[proto.SSHAnswer](c, w, r)
+	if !ok {
 		return
 	}
 
@@ -52,10 +49,8 @@ func (c *controllerV1) handlePostWorkspaceSSHAnswer(w http.ResponseWriter, r *ht
 func (c *controllerV1) handlePostWorkspaceSSHCancel(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 
-	var req proto.SSHCancel
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		c.server.logError(r, "Failed to decode request", "error", err)
-		jsonError(w, http.StatusBadRequest, "failed to decode request")
+	req, ok := decodeJSON[proto.SSHCancel](c, w, r)
+	if !ok {
 		return
 	}
 

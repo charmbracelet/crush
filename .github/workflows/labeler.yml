@@ -39,22 +39,25 @@ jobs:
         run: |
           set -euo pipefail
 
+          trim='{number, title, labels: [.labels[].name]}'
+
           if [ -n "${NUMBER:-}" ]; then
             [[ "$NUMBER" =~ ^[0-9]+$ ]] || { echo "::error::issue-number must be numeric"; exit 1; }
-            items=$(gh api "repos/$REPO/issues/$NUMBER" | jq -s .)
+            items=$(gh api "repos/$REPO/issues/$NUMBER" --jq "$trim")
           else
             since=$(gh run list -R "$REPO" -w labeler.yml -e schedule -s success -L 1 --json createdAt -q '.[0].createdAt')
             since=${since:-$(date -u -d '-30 min' +%Y-%m-%dT%H:%M:%SZ)}
             items=$(gh api --paginate "repos/$REPO/issues?state=all&since=$since&per_page=100" \
-              --jq ".[] | select(.created_at >= \"$since\")" | jq -s .)
+              --jq ".[] | select(.created_at >= \"$since\") | $trim")
           fi
+          [ -n "$items" ] || exit 0
 
-          yq -o=json .github/labeler.yml \
-            | jq -r --argjson items "$items" '
-                to_entries as $rules
-                | $items[]
+          rules=$(yq -o=json .github/labeler.yml)
+          printf '%s\n' "$items" \
+            | jq -r --argjson rules "$rules" '
+                ($rules | to_entries) as $rules
                 | .title as $title
-                | [.labels[].name] as $have
+                | .labels as $have
                 | [ $rules[]
                     | select(any(.value[];
                         capture("^/(?<re>.*)/(?<fl>[a-z]*)$") as $p | $title | test($p.re; $p.fl)))

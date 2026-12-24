@@ -25,7 +25,9 @@ func TestGlobFilesScopedPrefixMatchesUnscoped(t *testing.T) {
 	mkfile("a/other.txt")
 	mkfile("z/three.go")
 
-	got, _, err := globFiles(context.Background(), "a/**/*.go", root, 100)
+	walkRoot, walkPattern := globWalkRoot("a/**/*.go", root)
+	require.Equal(t, filepath.Join(root, "a"), walkRoot)
+	got, _, err := globFiles(context.Background(), walkPattern, walkRoot, 100)
 	require.NoError(t, err)
 	require.Len(t, got, 2)
 	for _, p := range got {
@@ -106,7 +108,10 @@ func testGlobFilesAbsolutePattern(t *testing.T) {
 	}
 
 	pattern := filepath.Join(target, "*.conf")
-	got, _, err := globFiles(context.Background(), pattern, here, 100)
+	walkRoot, walkPattern := globWalkRoot(pattern, here)
+	require.Equal(t, target, walkRoot)
+	require.Equal(t, "*.conf", walkPattern)
+	got, _, err := globFiles(context.Background(), walkPattern, walkRoot, 100)
 	require.NoError(t, err)
 	require.Len(t, got, 1)
 	require.Equal(t, realFile, filepath.Clean(got[0]))

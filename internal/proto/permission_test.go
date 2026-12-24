@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/charmbracelet/crush/internal/agent/tools"
+	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/stretchr/testify/require"
 )
@@ -42,6 +43,21 @@ func TestPermissionRequestParamsTypeAssertable(t *testing.T) {
 			},
 		},
 		{
+			name:     "terminal",
+			toolName: tools.TerminalToolName,
+			params: tools.TerminalPermissionsParams{
+				Description: "Hand your terminal to the agent",
+				Command:     "htop",
+				WorkingDir:  "/tmp",
+			},
+			assert: func(t *testing.T, got any) {
+				v, ok := got.(tools.TerminalPermissionsParams)
+				require.True(t, ok, "params must decode as tools.TerminalPermissionsParams, got %T", got)
+				require.Equal(t, "htop", v.Command)
+				require.Equal(t, "/tmp", v.WorkingDir)
+			},
+		},
+		{
 			name:     "edit",
 			toolName: tools.EditToolName,
 			params: tools.EditPermissionsParams{
@@ -69,20 +85,6 @@ func TestPermissionRequestParamsTypeAssertable(t *testing.T) {
 				require.True(t, ok, "params must decode as tools.WritePermissionsParams, got %T", got)
 				require.Equal(t, "/tmp/x.go", v.FilePath)
 				require.Equal(t, "new", v.NewContent)
-			},
-		},
-		{
-			name:     "multiedit",
-			toolName: tools.MultiEditToolName,
-			params: tools.MultiEditPermissionsParams{
-				FilePath:   "/tmp/x.go",
-				OldContent: "old",
-				NewContent: "new",
-			},
-			assert: func(t *testing.T, got any) {
-				v, ok := got.(tools.MultiEditPermissionsParams)
-				require.True(t, ok, "params must decode as tools.MultiEditPermissionsParams, got %T", got)
-				require.Equal(t, "/tmp/x.go", v.FilePath)
 			},
 		},
 		{
@@ -200,5 +202,22 @@ func TestPermissionRequestParamsTypeAssertable(t *testing.T) {
 
 			tc.assert(t, inbound.Params)
 		})
+	}
+}
+
+func TestProtoModeToPermissionRejectsUnknown(t *testing.T) {
+	t.Parallel()
+
+	for _, mode := range []proto.WorkspacePermissionMode{"", "bogus", "YOLO"} {
+		got, err := proto.ProtoModeToPermission(mode)
+		require.ErrorIs(t, err, proto.ErrInvalidPermissionMode, "mode %q", mode)
+		require.Equal(t, permission.PermissionModeNormal, got)
+	}
+	for _, mode := range []permission.PermissionMode{
+		permission.PermissionModeNormal, permission.PermissionModeYolo, permission.PermissionModeSysadmin,
+	} {
+		got, err := proto.ProtoModeToPermission(proto.PermissionModeToProto(mode))
+		require.NoError(t, err)
+		require.Equal(t, mode, got)
 	}
 }

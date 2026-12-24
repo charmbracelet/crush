@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/charmbracelet/crush/internal/credprompt"
 	"github.com/stretchr/testify/require"
 )
 
@@ -45,13 +46,15 @@ func testOptions(mode string, stdin string, args ...string) RunOptions {
 // recordingPrompter records requests and returns a fixed secret.
 type recordingPrompter struct {
 	calls   int
+	scopes  []string
 	reqs    []PromptRequest
 	secrets []string
 }
 
 func (r *recordingPrompter) prompter() Prompter {
-	return func(ctx context.Context, req PromptRequest) (string, error) {
+	return func(ctx context.Context, scope string, req PromptRequest) (string, error) {
 		r.calls++
+		r.scopes = append(r.scopes, scope)
 		r.reqs = append(r.reqs, req)
 		secret := "secret"
 		if len(r.secrets) > r.calls-1 {
@@ -132,22 +135,78 @@ func TestRunnerRetriesBadPassphraseThenGivesUp(t *testing.T) {
 	require.NotEmpty(t, rec.reqs[2].Error)
 }
 
-func TestRunnerCachesAndForgetsRejectedSecret(t *testing.T) {
-	rec := &recordingPrompter{}
+func TestRunnerCachesOnlyAcceptedSecrets(t *testing.T) {
+	// An untagged command has the empty scope, even inside a Crush that
+	// tags its shell.
+	t.Setenv(credprompt.ScopeEnv, "")
+	cache := newPassphraseCache(time.Minute)
+	key := scopedCacheKey("", PromptRequest{Kind: KindPassphrase, Key: Key{KeyID: "ABC123"}}.cacheKey())
+	rec := &recordingPrompter{secrets: []string{"wrong", "secret"}}
 	r := testRunner(writeFakeGPG(t), rec.prompter())
-	r.CacheTimeout = time.Minute
+	r.store = cache
 
 	require.NoError(t, r.Run(context.Background(), testOptions("locked", "data")))
-	require.NoError(t, r.Run(context.Background(), testOptions("locked", "data")))
-	require.Equal(t, 1, rec.calls, "the second run reuses the cached secret")
+	got, ok := cache.get(key)
+	require.True(t, ok)
+	require.Equal(t, "secret", got, "only the answer GPG accepted is stored")
 
-	// A cached secret GPG rejects is dropped even if the user then
-	// cancels: replaying a stale PIN would burn the card's retries.
-	r.cache.set("ABC123", "stale")
-	r.Prompter = func(context.Context, PromptRequest) (string, error) { return "", ErrCancelled }
+	// A secret GPG rejects is dropped even if the user then cancels:
+	// replaying a stale PIN would burn the card's retries.
+	cache.set(context.Background(), key, "stale")
+	r.Prompter = func(_ context.Context, _ string, req PromptRequest) (string, error) {
+		if req.RetryCount == 0 {
+			return "stale", nil
+		}
+		return "", ErrCancelled
+	}
 	require.ErrorIs(t, r.Run(context.Background(), testOptions("locked", "data")), ErrCancelled)
-	_, ok := r.cache.get("ABC123")
+	_, ok = cache.get(key)
 	require.False(t, ok)
+}
+
+func TestCacheKey(t *testing.T) {
+	t.Parallel()
+	key := Key{Fingerprint: "FPR", KeyID: "ID", CardNumber: "CARD"}
+	require.Equal(t, "passphrase:FPR", PromptRequest{Kind: KindPassphrase, Key: key}.cacheKey())
+	require.Equal(t, "pin:CARD", PromptRequest{Kind: KindPIN, Key: key}.cacheKey(), "a PIN belongs to the card")
+	require.Equal(t, "pin:FPR", PromptRequest{Kind: KindPIN, Key: Key{Fingerprint: "FPR"}}.cacheKey())
+	require.Empty(t, PromptRequest{Kind: KindPassphrase}.cacheKey(), "no key, no caching")
+	require.Equal(t, "a\x00passphrase:FPR", scopedCacheKey("a", "passphrase:FPR"))
+	require.Empty(t, scopedCacheKey("a", ""), "no key, no caching")
+}
+
+// TestRunnerCacheIsPerScope guards against one app reusing a credential
+// another app's user typed for the same key.
+func TestRunnerCacheIsPerScope(t *testing.T) {
+	gpg := writeFakeGPG(t)
+	ConfigureIntegration(IntegrationConfig{CacheTimeout: time.Minute, GPGPath: gpg})
+	defer DisableIntegration()
+
+	asked := make(chan string, 4)
+	for _, scope := range []string{"cache-scope-a", "cache-scope-b"} {
+		prompts := NewPrompts()
+		defer RegisterScope(scope, prompts)()
+		sub := prompts.Subscribe(t.Context())
+		go func() {
+			for ev := range sub {
+				asked <- scope
+				prompts.Respond(ev.Payload.ID, "secret")
+			}
+		}()
+	}
+	run := func(scope string) error {
+		opts := testOptions("locked", "data")
+		opts.Env = append(opts.Env, credprompt.ScopeEnv+"="+scope)
+		return DefaultRunner().Run(t.Context(), opts)
+	}
+
+	require.NoError(t, run("cache-scope-a"))
+	require.Equal(t, "cache-scope-a", <-asked)
+	require.NoError(t, run("cache-scope-a"))
+	require.Empty(t, asked, "the same app reuses its cached secret")
+	require.NoError(t, run("cache-scope-b"))
+	require.Equal(t, "cache-scope-b", <-asked, "each app's own prompts are asked")
+	require.Empty(t, asked)
 }
 
 func TestRunnerFallsBackWhenLoopbackUnsupported(t *testing.T) {
@@ -197,7 +256,7 @@ func TestStatusKey(t *testing.T) {
 	require.Equal(t, "ABC1234567890DEF", key.KeyID)
 	require.Equal(t, "0123456789ABCDEF0123456789ABCDEF01234567", key.Fingerprint)
 	require.Equal(t, "Test Key <test@example.com>", key.Holder)
-	require.Equal(t, key.Fingerprint, st.cacheKey(), "the fingerprint is the cache identity")
+	require.Equal(t, "passphrase:"+key.Fingerprint, credentialRequest(st, 1, nil, nil).cacheKey(), "the fingerprint is the cache identity")
 
 	// GPG 2.1+ omits USERID_HINT when the passphrase comes from a file
 	// descriptor; the key must still be identifiable for the cache.
@@ -207,7 +266,7 @@ func TestStatusKey(t *testing.T) {
 		"[GNUPG:] BEGIN_SIGNING H10",
 		"gpg: signing failed: No passphrase given",
 	}, "\n")))
-	require.Equal(t, "2C9A1667F88CD79D387E6BF7DAAE8DA632952425", modern.cacheKey())
+	require.Equal(t, "passphrase:2C9A1667F88CD79D387E6BF7DAAE8DA632952425", credentialRequest(modern, 1, nil, nil).cacheKey())
 }
 
 func TestLocalUser(t *testing.T) {
@@ -256,9 +315,6 @@ func TestHasCredentialOperation(t *testing.T) {
 func TestShouldInterceptAndWrapperEnv(t *testing.T) {
 	defer DisableIntegration()
 	ConfigureIntegration(IntegrationConfig{
-		Prompter: func(ctx context.Context, req PromptRequest) (string, error) {
-			return defaultPrompts.Prompt(ctx, req)
-		},
 		WrapperPath: "/tmp/x/gpg-wrapper",
 		SocketPath:  "/tmp/x/pinentry.sock",
 	})
@@ -271,7 +327,7 @@ func TestShouldInterceptAndWrapperEnv(t *testing.T) {
 	require.False(t, ShouldIntercept([]string{"gpg", "--passphrase-fd", "0", "-s"}))
 	require.False(t, ShouldIntercept([]string{"gpg", "--pinentry-mode", "loopback", "-s"}))
 
-	env := GitWrapperEnv()
+	env := GitWrapperEnv(nil)
 	require.Contains(t, env, "GIT_CONFIG_COUNT=1")
 	require.Contains(t, env, "GIT_CONFIG_KEY_0=gpg.program")
 	require.Contains(t, env, "GIT_CONFIG_VALUE_0=/tmp/x/gpg-wrapper")
@@ -279,20 +335,18 @@ func TestShouldInterceptAndWrapperEnv(t *testing.T) {
 
 	DisableIntegration()
 	require.False(t, IntegrationEnabled())
-	require.Nil(t, GitWrapperEnv())
+	require.Nil(t, GitWrapperEnv(nil))
 }
 
 func TestWriteGPGWrapper(t *testing.T) {
-	path, cleanup, err := WriteGPGWrapper("/path/to/crush app")
+	path, err := WriteGPGWrapper(t.TempDir(), "/path/to/crush app")
 	require.NoError(t, err)
 
 	// Windows has no POSIX sh, so no wrapper is written there.
 	if runtime.GOOS == "windows" {
 		require.Empty(t, path)
-		require.Nil(t, cleanup)
 		return
 	}
-	defer cleanup()
 
 	data, err := os.ReadFile(path)
 	require.NoError(t, err)
@@ -309,13 +363,13 @@ func TestPassphraseCache(t *testing.T) {
 	require.False(t, ok)
 	require.Empty(t, got)
 
-	c.set("key", "secret")
+	c.set(context.Background(), "key", "secret")
 	got, ok = c.get("key")
 	require.True(t, ok)
 	require.Equal(t, "secret", got)
 
 	// Overwrites replace and drop the timed entry.
-	c.set("key", "newsecret")
+	c.set(context.Background(), "key", "newsecret")
 	got, ok = c.get("key")
 	require.True(t, ok)
 	require.Equal(t, "newsecret", got)

@@ -40,6 +40,9 @@ type fakeASOpts struct {
 	// in the authorization response, and the SDK rejects the authorization
 	// if no issuer comes back.
 	issSupported bool
+	// issuerSuffix is appended to the metadata issuer, for servers that
+	// publish it with a trailing slash.
+	issuerSuffix string
 }
 
 // newFakeAS starts an httptest server speaking enough of the OAuth
@@ -68,7 +71,7 @@ func newFakeAS(t *testing.T, opts fakeASOpts) (base, mcpURL string) {
 	})
 	mux.HandleFunc("/.well-known/oauth-authorization-server", func(w http.ResponseWriter, r *http.Request) {
 		meta := map[string]any{
-			"issuer":                           baseURL,
+			"issuer":                           baseURL + opts.issuerSuffix,
 			"authorization_endpoint":           baseURL + "/authorize",
 			"token_endpoint":                   baseURL + "/token",
 			"registration_endpoint":            baseURL + "/register",
@@ -991,6 +994,49 @@ func TestHandler_RejectsWrongIssuer(t *testing.T) {
 	h.openURL = browserRedirectIss("code123", "https://attacker.example.com")
 
 	require.ErrorContains(t, authorizeWith401(t, h, base, mcpURL), "issuer")
+}
+
+// TestHandler_TrailingSlashIssuer covers servers whose issuer ends in "/".
+// RFC 9207 compares the redirect's iss with the metadata issuer as a plain
+// string, so the metadata issuer has to reach the SDK unmodified.
+func TestHandler_TrailingSlashIssuer(t *testing.T) {
+	tests := []struct {
+		name         string
+		issuerSuffix string
+		issSuffix    string
+		issSupported bool
+		wantErr      string
+	}{
+		{name: "advertised iss", issuerSuffix: "/", issSuffix: "/", issSupported: true},
+		{name: "unadvertised iss", issuerSuffix: "/", issSuffix: "/"},
+		{name: "iss adds a slash", issSuffix: "/", issSupported: true, wantErr: "does not match expected issuer"},
+		{name: "iss drops the slash", issuerSuffix: "/", issSupported: true, wantErr: "does not match expected issuer"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			base, mcpURL := newFakeAS(t, fakeASOpts{
+				clientID:     "c",
+				accessToken:  "a",
+				issSupported: tt.issSupported,
+				issuerSuffix: tt.issuerSuffix,
+			})
+			h, err := NewHandler("test", mcpURL, nil, nil, funcStore(func(*oauth.Token) {}), true, 0)
+			require.NoError(t, err)
+			t.Cleanup(h.Close)
+
+			h.openURL = browserRedirectIss("code123", base+tt.issSuffix)
+
+			err = authorizeWith401(t, h, base, mcpURL)
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+				require.Nil(t, h.Token())
+				return
+			}
+			require.NoError(t, err)
+			require.NotNil(t, h.Token())
+			require.Equal(t, "a", h.Token().AccessToken)
+		})
+	}
 }
 
 // newFakeMCP starts a server that refuses requests until a bearer token is

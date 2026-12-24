@@ -795,7 +795,7 @@ func cyberpunkOpts() quickStyleOpts {
 		successMostSubtle: lipgloss.Color("#087847"), // deep green
 
 		yolo:           lipgloss.Color("#fcee0a"), // electric yellow
-		plan:           lipgloss.Color("#bd5cff"), // neon violet
+		plan:           lipgloss.Color("#9662ff"), // neon violet
 		planMoreSubtle: lipgloss.Color("#47266e"), // deep violet
 
 		diffInsertFg:       lipgloss.Color("#67ffa2"), // bright mint
@@ -851,6 +851,16 @@ func cyberpunkOverrides(s Styles) Styles {
 	s.Status.ModeBadgePlan = s.Status.ModeBadgePlan.Foreground(ink).Background(planViolet)
 	s.Status.ModeBannerPlanBadge = s.Status.ModeBadgePlan
 	s.Dialog.ModeMenu.PlanAccent = planViolet
+
+	// Sysadmin mode gets its own crimson, kept apart from the destructive
+	// token so error and delete colors stay as they were.
+	sysadminCrimson := lipgloss.Color("#ff2e7b")
+	sysInk := badgeInk(sysadminCrimson, opts.bgBase, opts.fgBase)
+	s.Editor.PromptSysadminIconFocused = s.Editor.PromptSysadminIconFocused.Background(sysadminCrimson)
+	s.Editor.PromptSysadminDotsFocused = s.Editor.PromptSysadminDotsFocused.Foreground(sysadminCrimson)
+	s.Status.ModeBadgeSysadmin = s.Status.ModeBadgeSysadmin.Foreground(sysInk).Background(sysadminCrimson)
+	s.Status.ModeBannerSysadminBadge = s.Status.ModeBadgeSysadmin
+	s.Dialog.ModeMenu.SysadminAccent = sysadminCrimson
 
 	return s
 }

@@ -2,6 +2,7 @@ package model
 
 import (
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/charmbracelet/crush/internal/agent/notify"
@@ -600,9 +601,10 @@ func TestIdleProbeLeavesASentTurn(t *testing.T) {
 	require.True(t, hasPending(m))
 }
 
-// While a call waits on a permission prompt, the prompt is its only status:
-// no took= counting the wait and no Running line under it.
-func TestPermissionWaitShowsOneStatus(t *testing.T) {
+// waitingPromptUI returns a UI whose turn holds one bash call that has
+// been waiting on a permission prompt for five seconds.
+func waitingPromptUI(t *testing.T) (*UI, chat.ToolMessageItem) {
+	t.Helper()
 	m := newPendingUI(t)
 	m.sendMessage("go")
 	created(m, userMessage("u1", "s1", "go"))
@@ -617,13 +619,33 @@ func TestPermissionWaitShowsOneStatus(t *testing.T) {
 	tool := m.chat.MessageItem("tc1").(chat.ToolMessageItem)
 	tool.SetStatus(chat.ToolStatusAwaitingPermission)
 	m.Update(neutralMsg{})
+	return m, tool
+}
+
+// While a call waits on a permission prompt, the prompt is its only status:
+// it counts the wait, and there is no took= and no Running line under it.
+func TestPermissionWaitShowsOneStatus(t *testing.T) {
+	m, tool := waitingPromptUI(t)
 
 	out := ansi.Strip(tool.Render(100))
-	require.Contains(t, out, "Requesting permission...")
+	require.Regexp(t, `Requesting permission\.\.\. [56]s`, out, "the prompt line counts the wait")
 	require.NotContains(t, out, "took", "the wait is not run time")
 	require.Nil(t, m.chat.MessageItem(chat.PendingAssistantID), "no Running line under the prompt")
 
 	tool.SetStatus(chat.ToolStatusRunning)
 	m.Update(neutralMsg{})
 	require.True(t, hasTurnTimer(m), "once granted the call runs and the Running line returns")
+}
+
+// Every animation tick redraws the prompt line with a longer wait, so the
+// wait keeps counting for as long as the prompt stays open.
+func TestPermissionWaitCountsOnEachTick(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m, tool := waitingPromptUI(t)
+		require.True(t, m.chat.hasVisibleAnimation(), "the clock stays armed for the prompt")
+
+		time.Sleep(time.Second)
+		require.True(t, m.chat.advanceVisible(), "the tick changed the line")
+		require.Contains(t, ansi.Strip(tool.Render(100)), "Requesting permission... 6s")
+	})
 }

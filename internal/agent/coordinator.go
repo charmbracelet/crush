@@ -388,7 +388,9 @@ func NewCoordinator(ctx context.Context, opts CoordinatorOptions) (Coordinator, 
 			enabled:    func() bool { return c.cfg.Config().Options.GetSavePlans() },
 		}
 	}
-	c.goalRuntime = goal.NewRuntime(opts.GoalService, c, opts.Notify)
+	if opts.GoalService != nil {
+		c.goalRuntime = goal.NewRuntime(opts.GoalService, c, opts.Notify)
+	}
 
 	agentCfg, ok := opts.Config.Config().Agents[config.AgentCoder]
 	if !ok {

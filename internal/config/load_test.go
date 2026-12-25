@@ -1071,7 +1071,7 @@ func TestConfig_setupAgentsWithSubagentsDisabled(t *testing.T) {
 	cfg.SetupAgents()
 	coderAgent, ok := cfg.Agents[AgentCoder]
 	require.True(t, ok)
-	assert.Equal(t, []string{"bash", "crush_info", "job_output", "job_kill", "terminal", "lsp_diagnostics", "fetch", "glob", "grep", "ls", "question", "sourcegraph", "todos", "view", "write", "list_mcp_resources", "read_mcp_resource"}, coderAgent.AllowedTools)
+	assert.Equal(t, []string{"bash", "crush_info", "job_output", "job_kill", "terminal", "update_goal", "lsp_diagnostics", "fetch", "glob", "grep", "ls", "question", "sourcegraph", "todos", "view", "write", "list_mcp_resources", "read_mcp_resource"}, coderAgent.AllowedTools)
 	assert.Equal(t, []string{"edit"}, cfg.Options.DisabledTools)
 
 	planAgent, ok := cfg.Agents[AgentPlan]

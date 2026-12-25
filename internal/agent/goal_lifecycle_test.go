@@ -5,6 +5,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/charmbracelet/crush/internal/csync"
 	"github.com/charmbracelet/crush/internal/db"
 	"github.com/charmbracelet/crush/internal/goal"
 	"github.com/charmbracelet/crush/internal/session"
@@ -24,7 +25,7 @@ func coordinatorWithGoal(t *testing.T) (*coordinator, goal.Service, string, *moc
 	_, err = store.Create(t.Context(), s.ID, "Fix tests")
 	require.NoError(t, err)
 	a := &mockSessionAgent{}
-	c := &coordinator{mainAgent: a, goalService: store}
+	c := &coordinator{mainAgent: a, goalService: store, dispatched: csync.NewMap[string, *dispatchedAgent]()}
 	c.goalRuntime = goal.NewRuntime(store, c, nil)
 	return c, store, s.ID, a
 }

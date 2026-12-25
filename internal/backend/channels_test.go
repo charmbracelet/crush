@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/charmbracelet/crush/internal/goal"
+
 	"charm.land/fantasy"
 	"github.com/charmbracelet/crush/internal/agent"
 	"github.com/charmbracelet/crush/internal/app"
@@ -328,3 +330,5 @@ func (*recordingCoordinator) ListSettledMessages(context.Context, string) ([]mes
 }
 
 func (*recordingCoordinator) StopSession(context.Context, string) error { return nil }
+
+func (*recordingCoordinator) GoalRuntime() *goal.Runtime { return nil }

@@ -314,7 +314,7 @@ func TestRun_CancelledContextOnEntryLeavesNoMessages(t *testing.T) {
 	})
 	require.ErrorIs(t, err, context.Canceled)
 	require.Nil(t, result)
-	require.False(t, sa.IsSessionBusy(sess.ID))
+	require.False(t, sa.HasActiveTurn(sess.ID))
 
 	msgs, err := env.messages.List(t.Context(), sess.ID)
 	require.NoError(t, err)
@@ -339,7 +339,7 @@ func TestRun_IdleOnlyNeverQueues(t *testing.T) {
 		work func(sa *sessionAgent, sid string)
 	}{
 		{name: "active", work: func(sa *sessionAgent, sid string) {
-			sa.activeRequests.Set(sid, &activeCancel{cancel: func() {}})
+			sa.activeRequests.Set(sid, &sessionLease{cancel: func() {}})
 		}},
 		{name: "queued", work: func(sa *sessionAgent, sid string) {
 			sa.enqueueCall(SessionAgentCall{SessionID: sid, Prompt: "queued"})

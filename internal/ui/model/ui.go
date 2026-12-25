@@ -1441,7 +1441,6 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if !prevHasInProgress && hasInProgressGoal(m.currentGoal) {
 				if m.isAgentBusy() {
 					m.todoIsSpinning = true
-					cmds = append(cmds, m.todoSpinner.Tick)
 				}
 			}
 			m.randomizePlaceholders()

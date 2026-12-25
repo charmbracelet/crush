@@ -892,6 +892,12 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (*fantasy
 		return nil, err
 	}
 	defer a.release(lease)
+	if err := ctx.Err(); err != nil {
+		a.publishRunComplete(context.WithoutCancel(ctx), call, notify.RunComplete{
+			SessionID: call.SessionID, RunID: call.RunID, Cancelled: true,
+		})
+		return nil, err
+	}
 	return a.runTurns(ctx, lease, &call)
 }
 

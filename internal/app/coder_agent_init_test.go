@@ -4,6 +4,8 @@ import (
 	"context"
 	"testing"
 
+	"github.com/charmbracelet/crush/internal/goal"
+
 	"charm.land/fantasy"
 	"github.com/charmbracelet/crush/internal/agent"
 	"github.com/charmbracelet/crush/internal/compaction"
@@ -94,3 +96,5 @@ func TestInitCoderAgentCreateOnly(t *testing.T) {
 	require.Same(t, existing, a.AgentCoordinator)
 	require.Zero(t, existing.cancelCalls)
 }
+
+func (*initFakeCoordinator) GoalRuntime() *goal.Runtime { return nil }

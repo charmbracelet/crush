@@ -399,6 +399,10 @@ type testWorkspace struct {
 	discardSessions []string
 }
 
+func (w *testWorkspace) GoalGet(context.Context, string) (*goal.Goal, error) {
+	return w.goal, w.goalErr
+}
+
 func (w *testWorkspace) Config() *config.Config {
 	return w.cfg
 }
@@ -492,7 +496,7 @@ func TestToggleInputMode(t *testing.T) {
 	t.Parallel()
 	ui, ws := newPlanUI(t, "sess-1")
 	ui.mode = uiInputModeCode
-	// The Shift+Tab cycle: code -> plan -> YOLO -> code. Only the input-mode
+	// The Shift+Tab cycle: code -> plan -> YOLO -> goal -> code. Only the input-mode
 	// changes switch agents, which is what the update count tracks.
 	for _, want := range []struct {
 		mode    uiInputMode
@@ -1159,7 +1163,7 @@ func TestPlanHandoffExplicitPermissionMode(t *testing.T) {
 		require.Equal(t, yolo, ws.permMode != permission.PermissionModeNormal)
 		require.Empty(t, ws.runPrompts, "wait for the coder model to finish switching")
 		switched := cmd().(modeSwitchedMsg)
-		require.Equal(t, yolo, ws.yolo)
+		require.Equal(t, yolo, ws.permMode != permission.PermissionModeNormal)
 		require.NoError(t, switched.err)
 		require.Equal(t, "sess-1", switched.continueSessionID)
 	}
@@ -1199,6 +1203,11 @@ func TestToggleInputModeCycleCompletesFromExplicitMode(t *testing.T) {
 		u, ws := newPlanUI(t, "sess-1")
 		u.mode = uiInputModeCode
 		u.setPermissionMode(start)
+		if start == permission.PermissionModeYolo {
+			applyModeSwitchMsg(u, u.toggleInputMode())
+			require.Equal(t, uiInputModeGoal, u.mode)
+			require.Equal(t, start, ws.permMode)
+		}
 
 		for _, want := range []struct {
 			mode uiInputMode

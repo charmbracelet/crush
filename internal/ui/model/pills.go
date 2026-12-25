@@ -77,9 +77,7 @@ func goalPill(g *goal.Goal, spinnerView string, focused, panelFocused bool, t *s
 		content = fmt.Sprintf("%s %s %s", label, progress, elapsed)
 	} else {
 		taskText := g.Objective
-		if len(taskText) > maxTaskDisplayLength {
-			taskText = taskText[:maxTaskDisplayLength-1] + "…"
-		}
+		taskText = ansi.Truncate(taskText, maxTaskDisplayLength, "…")
 		task := t.Pills.TodoCurrentTask.Render(taskText)
 		if g.Status == goal.GoalActive {
 			content = fmt.Sprintf("%s %s %s %s %s", spinnerView, label, progress, task, elapsed)
@@ -311,7 +309,7 @@ func (m *UI) switchPillSection(dir int) tea.Cmd {
 
 	currentIndex := -1
 	for i, s := range sections {
-		if s == m.focusedPillSection {
+		if s == m.effectiveFocusedSection() {
 			currentIndex = i
 			break
 		}
@@ -335,6 +333,9 @@ func (m *UI) switchPillSection(dir int) tea.Cmd {
 func (m *UI) effectiveFocusedSection() pillSection {
 	hasIncomplete := hasIncompleteTodos(m.session.Todos)
 	hasQueue := m.promptQueue.Shown() > 0
+	if m.currentGoal != nil && (m.focusedPillSection == pillSectionGoal || (!hasIncomplete && !hasQueue)) {
+		return pillSectionGoal
+	}
 	switch m.focusedPillSection {
 	case pillSectionQueue:
 		if hasQueue {

@@ -385,14 +385,8 @@ func tellAfterTool(ctx context.Context, plugins *lua.Manager, call fantasy.ToolC
 		"output":  resp.Content,
 		"seconds": ran.Seconds(),
 	}
-	// A plugin's tool keeps its data in a field of its own there, next to
-	// what Crush adds.
-	var metadata map[string]json.RawMessage
-	if json.Unmarshal([]byte(resp.Metadata), &metadata) == nil {
-		fields["data"] = json.RawMessage(resp.Metadata)
-		if own, ok := metadata["data"]; ok {
-			fields["data"] = own
-		}
+	if data := lua.ResultData(resp.Metadata); data != nil {
+		fields["data"] = data
 	}
 	if failure != nil {
 		// Nothing goes on from here that a handler could change.

@@ -506,7 +506,7 @@ func (c *Completions) Render() string {
 		parts = append(parts, c.normalStyle.Faint(true).Padding(0, 1).Width(c.width).Render("Loading…"))
 	}
 	if c.HasItems() {
-		parts = append(parts, c.list.List.Render())
+		parts = append(parts, c.list.Render())
 	}
 	return strings.Join(parts, "\n")
 }

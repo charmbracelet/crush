@@ -150,7 +150,7 @@ func (c ChatCall) args(L *glua.LState, seen *seenJSON) []glua.LValue {
 		"status":   c.Status,
 		"input":    seen.input.get(c.Input, drawnInput),
 		"output":   c.Output,
-		"data":     seen.data.get(c.Metadata, drawnData),
+		"data":     seen.data.get(c.Metadata, ResultData),
 		"expanded": c.Expanded,
 		"seconds":  c.Elapsed.Seconds(),
 	})}
@@ -164,24 +164,6 @@ func drawnInput(text string) any {
 		return input
 	}
 	return map[string]any{}
-}
-
-// drawnData is what a tool attached to its result for whoever shows it: the
-// data of a plugin's tool, or the metadata of any other. Crush keeps what
-// hooks did in the metadata too, which is not the tool's.
-func drawnData(metadata string) any {
-	var fields map[string]any
-	if json.Unmarshal([]byte(metadata), &fields) != nil {
-		return nil
-	}
-	if data, ok := fields["data"]; ok {
-		return data
-	}
-	delete(fields, "hook")
-	if len(fields) == 0 {
-		return nil
-	}
-	return fields
 }
 
 // ChatCard is a card that a plugin added to the chat.

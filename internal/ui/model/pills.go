@@ -327,7 +327,7 @@ func (m *UI) renderPills() {
 	area := m.layout.pills
 	// Suppress pills when an inline editor (e.g. question form) is active.
 	compacting := m.compactionVisible()
-	if !(m.hasTodoPill() || compacting) || m.activeInline != nil || area.Dx() <= 0 || area.Dy() <= 0 {
+	if !m.hasTodoPill() && !compacting || m.activeInline != nil || area.Dx() <= 0 || area.Dy() <= 0 {
 		return
 	}
 

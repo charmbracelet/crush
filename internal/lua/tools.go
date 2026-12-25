@@ -267,6 +267,24 @@ type Toolbox interface {
 	CallTool(ctx context.Context, call CallTool) (ToolOutput, error)
 }
 
+// ResultData returns what a tool attached to its result, which has it in its
+// metadata: the data of a plugin's tool, or all of it for any other. Crush keeps
+// what hooks did there too, but that is not the tool's.
+func ResultData(metadata string) any {
+	var fields map[string]any
+	if json.Unmarshal([]byte(metadata), &fields) != nil {
+		return nil
+	}
+	if data, ok := fields["data"]; ok {
+		return data
+	}
+	delete(fields, "hook")
+	if len(fields) == 0 {
+		return nil
+	}
+	return fields
+}
+
 // toolsModule adds tools for the model, crush.tool, and what a plugin can do
 // with all of them, crush.tools.
 func toolsModule(p *Plugin, L *glua.LState, crush *glua.LTable) {

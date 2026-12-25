@@ -346,7 +346,7 @@ func (t *LuaTool) respond(ctx context.Context, call *luaCall, result lua.ToolRes
 	var data any
 	_ = json.Unmarshal(result.Data, &data)
 	// What the original returned is there already.
-	if data != nil && !reflect.DeepEqual(data, luaData(resp.Metadata)) {
+	if data != nil && !reflect.DeepEqual(data, lua.ResultData(resp.Metadata)) {
 		var fields map[string]json.RawMessage
 		_ = json.Unmarshal([]byte(resp.Metadata), &fields)
 		if fields == nil {
@@ -477,25 +477,7 @@ func CallFromLua(ctx context.Context, call lua.CallTool, find func(ctx context.C
 			current.stopped = &resp
 		}
 	}
-	return lua.ToolOutput{Text: resp.Content, Data: luaData(resp.Metadata), Failed: resp.IsError}, nil
-}
-
-// luaData is what a tool recorded about a call as plugins see it: the data
-// that a plugin's tool returned, or the metadata of any other.
-func luaData(metadata string) any {
-	var fields map[string]any
-	if json.Unmarshal([]byte(metadata), &fields) != nil {
-		return nil
-	}
-	if data, ok := fields["data"]; ok {
-		return data
-	}
-	// What hooks did is no business of the tool.
-	delete(fields, "hook")
-	if len(fields) == 0 {
-		return nil
-	}
-	return fields
+	return lua.ToolOutput{Text: resp.Content, Data: lua.ResultData(resp.Metadata), Failed: resp.IsError}, nil
 }
 
 // pacedProgress shows the latest text of a call, no more often than the

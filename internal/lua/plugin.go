@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/charmbracelet/crush/internal/plugins"
 	glua "github.com/yuin/gopher-lua"
 	"github.com/yuin/gopher-lua/parse"
 )
@@ -94,7 +95,7 @@ type Plugin struct {
 func newPlugin(m *Manager, file string) *Plugin {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &Plugin{
-		name:     pluginName(file),
+		name:     plugins.LuaName(file),
 		file:     file,
 		dir:      filepath.Dir(file),
 		m:        m,
@@ -107,16 +108,6 @@ func newPlugin(m *Manager, file string) *Plugin {
 		views:    make(map[*View]struct{}),
 		reported: make(map[string]time.Time),
 	}
-}
-
-// pluginName is what a plugin is called: its file's name, or its folder's
-// for an init.lua.
-func pluginName(file string) string {
-	name := strings.TrimSuffix(filepath.Base(file), ".lua")
-	if name == "init" {
-		return filepath.Base(filepath.Dir(file))
-	}
-	return name
 }
 
 // Name returns the plugin's name.

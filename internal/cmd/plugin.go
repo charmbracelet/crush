@@ -26,14 +26,14 @@ var newGitHubClient = plugins.DefaultGitHub
 var pluginCmd = &cobra.Command{
 	Use:     "plugin",
 	Aliases: []string{"plugins"},
-	Short:   "Manage plugins (providers and tools)",
+	Short:   "Manage plugins",
 	Long: `Install plugins from GitHub.
 
-A plugin is a Bash script that declares providers and agent tools with the
-same builtins a crushrc uses, so either can ship without a Crush release.
-Installing a repository writes every *.sh at its root into a plugins directory
-and records the exact commit each file came from, which is what an update
-compares against.`,
+A plugin is a Lua file that can change and extend anything about Crush, its UI
+included, or a Bash script that declares providers and agent tools with the
+same builtins a crushrc uses. Installing a repository writes the plugins at its
+root into a plugins directory and records the exact commit each file came from,
+which is what an update compares against.`,
 	Example: `
 # Install every plugin in a repository, user-wide
 crush plugin install example/crush-plugins
@@ -65,10 +65,12 @@ var pluginInstallCmd = &cobra.Command{
 	Short: "Install plugins from a GitHub repository",
 	Long: `Install every plugin in a GitHub repository.
 
-The plugins are the non-hidden *.sh files at the repository root; the rest of
-the repository is its own business. A ref may be a branch, tag, or commit, and
-defaults to the repository's default branch. The resolved commit is recorded
-beside the files, so an update can tell whether anything moved.
+The plugins are the non-hidden *.lua and *.sh files at the repository root, or
+one plugin if there is an init.lua. What Lua plugins need besides, such as
+modules, goes in a folder called lua; the rest of the repository is its own
+business. A ref may be a branch, tag, or commit, and defaults to the
+repository's default branch. The resolved commit is recorded beside the files,
+so an update can tell whether anything moved.
 
 Installing a repository again refreshes it, and an install under .crush/plugins
 can be committed so a team shares one pinned version. A private repository needs
@@ -118,8 +120,8 @@ var pluginTrustCmd = &cobra.Command{
 
 This is for a plugin you edited after installing it: without it,
 crush plugin list keeps reporting the install as modified and
-crush plugin update refuses to overwrite your changes. A plugin is Bash either
-way, and what it does is what it does.`,
+crush plugin update refuses to overwrite your changes. Either way it is code
+that runs as you, and what it does is what it does.`,
 	Args: cobra.ExactArgs(1),
 	RunE: runPluginTrust,
 }
@@ -315,9 +317,9 @@ func runPluginList(cmd *cobra.Command, args []string) error {
 			unreadable = append(unreadable, fmt.Sprintf("%s: %v", home.Short(install.Dir), install.Err))
 		case install.Modified:
 			drifted++
-			row.cells[5] = fmt.Sprintf("%d (modified)", len(install.Manifest.Files))
+			row.cells[5] = fmt.Sprintf("%d (modified)", len(install.Manifest.Plugins()))
 		default:
-			row.cells[5] = fmt.Sprintf("%d", len(install.Manifest.Files))
+			row.cells[5] = fmt.Sprintf("%d", len(install.Manifest.Plugins()))
 		}
 		rows = append(rows, row)
 	}
@@ -334,7 +336,7 @@ func runPluginList(cmd *cobra.Command, args []string) error {
 			drifted, len(installs))
 	}
 	if styled {
-		fmt.Fprintln(out, dimStyle().Render("Every plugin above runs as Bash at config load. crush plugin update follows the ref it lists."))
+		fmt.Fprintln(out, dimStyle().Render("Every plugin above runs as you whenever Crush starts. crush plugin update follows the ref it lists."))
 	}
 	return nil
 }
@@ -448,9 +450,9 @@ func printFileChanges(out io.Writer, res plugins.Result) {
 	}
 }
 
-// printTrustNote is the whole trust model for an installed plugin: it is Bash
-// that runs with the user's shell privileges at config load, so the note points
-// at the commits to read and says nothing else.
+// printTrustNote is the whole trust model for an installed plugin: it is code
+// that runs with the user's privileges whenever Crush starts, so the note
+// points at the commits to read and says nothing else.
 func printTrustNote(out io.Writer, commits []string) {
 	fmt.Fprintf(out, "\n%s\n", warnStyle().Render(plugins.TrustNote))
 	for _, url := range commits {

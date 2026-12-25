@@ -442,6 +442,6 @@ func TestModelsKeepTheirOrderWhenReloaded(t *testing.T) {
 		for _, group := range m.list.groups {
 			order = append(order, group.Title)
 		}
-		require.Equal(t, ids, order)
+		require.Equal(t, append([]string{"Routers"}, ids...), order)
 	}
 }

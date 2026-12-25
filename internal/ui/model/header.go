@@ -72,15 +72,15 @@ func (h *header) refresh() {
 // drawHeader draws the header for the given session. diagnostics comes
 // from the UI's memoized LSP state: drawing runs on every frame and must not
 // probe the workspace (a synchronous HTTP round-trip in client/server mode).
-// detailsToggle shows the keystroke that opens the details panel; views
-// without that panel leave it out.
+// detailsKey is the key that opens the details panel, "" in views without
+// that panel.
 func (h *header) drawHeader(
 	scr uv.Screen,
 	area uv.Rectangle,
 	session *session.Session,
 	compact bool,
 	detailsOpen bool,
-	detailsToggle bool,
+	detailsKey string,
 	width int,
 	diagnostics lsp.DiagnosticCounts,
 	hyperCredits *int,
@@ -117,7 +117,7 @@ func (h *header) drawHeader(
 		session,
 		diagnostics,
 		detailsOpen,
-		detailsToggle,
+		detailsKey,
 		availDetailWidth,
 		hyperCredits,
 		usageMeters,
@@ -162,7 +162,7 @@ func renderHeaderDetails(
 	session *session.Session,
 	diagnostics lsp.DiagnosticCounts,
 	detailsOpen bool,
-	detailsToggle bool,
+	detailsKey string,
 	availWidth int,
 	hyperCredits *int,
 	usageMeters []usage.Meter,
@@ -225,11 +225,10 @@ func renderHeaderDetails(
 		parts = append(parts, quota)
 	}
 
-	const keystroke = "ctrl+d"
-	keystrokeLabel := keyhint.Label(keystroke)
+	keystrokeLabel := keyhint.Label(detailsKey)
 	var hint string
 	switch {
-	case !detailsToggle:
+	case detailsKey == "":
 	case detailsOpen:
 		hint = t.Header.Keystroke.Render(keystrokeLabel) + t.Header.KeystrokeTip.Render(" close")
 	default:

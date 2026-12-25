@@ -360,7 +360,10 @@ func (m *UI) renderPills() {
 	if m.pillsExpanded {
 		helpDesc = "close"
 	}
-	helpHint := t.Pills.HelpKey.Render(keyhint.Label("ctrl+t")) + " " + t.Pills.HelpText.Render(helpDesc)
+	var helpHint string
+	if toggle := m.keyMap.Chat.TogglePills.Help().Key; toggle != "" {
+		helpHint = t.Pills.HelpKey.Render(keyhint.Label(toggle)) + " " + t.Pills.HelpText.Render(helpDesc)
+	}
 
 	pill := todoPill(m.session.Todos, inProgressIcon, m.pillsExpanded, glow, t, contentWidth-lipgloss.Width(helpHint)-1)
 	pillsRow := lipgloss.JoinHorizontal(lipgloss.Center, pill, " ", helpHint)

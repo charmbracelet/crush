@@ -73,6 +73,7 @@ func newTestUI() *UI {
 		// Returning memory to the OS forces a full collection, which tests
 		// have no use for.
 		freeOSMemory: func() {},
+		keyMap:       DefaultKeyMap(),
 	}
 
 	return u

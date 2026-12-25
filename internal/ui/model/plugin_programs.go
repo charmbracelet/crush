@@ -83,7 +83,7 @@ func (m *UI) closePluginProgram(view *dialog.PluginProgram) tea.Cmd {
 		m.updateLayoutAndSize()
 	}
 	if m.focus == uiFocusEditor && !m.attachments.Focused() {
-		return m.textarea.Focus()
+		return m.prompt.Focus()
 	}
 	return nil
 }
@@ -217,7 +217,7 @@ func (m *UI) showProgramInEditor() {
 		}
 		if m.activeInline != p.view {
 			m.activeInline = p.view
-			m.textarea.Blur()
+			m.prompt.Blur()
 			m.focus = uiFocusEditor
 			m.updateLayoutAndSize()
 		}

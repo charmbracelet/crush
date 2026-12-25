@@ -188,6 +188,35 @@ func TestProgramMessagesKeepTheirOrder(t *testing.T) {
 	s.WaitMessages(t, "resize20 own own too move4 press5 drag7 release7 press8 drag9 wheel_down9 wheel_down9 resize40 a a q")
 }
 
+// A program that has yet to load something can't be drawn or handle a key.
+func TestProgramWaitsForInit(t *testing.T) {
+	t.Parallel()
+	m, stage := playPrograms(t, `
+		crush.command("open", function()
+			crush.ui.run {
+				init = function(self)
+					self.keys = nil
+					while not loaded do crush.sleep(0.001) end
+					self.keys = {}
+				end,
+				update = function(self, msg) table.insert(self.keys, msg.key or msg.type) end,
+				view = function(self) return table.concat(self.keys, " ") end,
+			}
+		end)
+		crush.command("load", function() loaded = true end)
+	`)
+	m.RunCommand("open", "", nil)
+	program := stage.next(t)
+	pressKeys(program, "a", "b")
+	require.Never(t, func() bool { return program.View().Node(20, 10) != nil || program.Drawn() }, 50*time.Millisecond, time.Millisecond)
+	m.RunCommand("load", "", nil)
+	require.Eventually(t, func() bool {
+		node := program.View().Node(20, 10)
+		return node != nil && node.Text == "resize a b"
+	}, 30*time.Second, time.Millisecond)
+	require.Empty(t, stage.Messages())
+}
+
 func TestProgramGoesOnWhileUpdateWaits(t *testing.T) {
 	t.Parallel()
 	_, s := playPrograms(t, `

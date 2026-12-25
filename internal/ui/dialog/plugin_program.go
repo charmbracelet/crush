@@ -89,8 +89,12 @@ func (p *PluginProgram) pluginName() string { return p.program.Plugin() }
 // RefreshStyles implements [StyleRefresher].
 func (p *PluginProgram) RefreshStyles() { p.help.Styles = p.com.Styles.DialogHelpStyles() }
 
-// HandlesHover implements [HoverDialog].
-func (*PluginProgram) HandlesHover() bool { return true }
+// Hover implements [HoverDialog]. What the program makes of it is drawn once
+// it says so.
+func (p *PluginProgram) Hover(x, y int) bool {
+	p.sendMouse(tea.Mouse{X: x, Y: y}, "move")
+	return false
+}
 
 // SetKeyboard tells the program whether it gets the user's keys.
 func (p *PluginProgram) SetKeyboard(keyboard bool) {

@@ -584,6 +584,10 @@ func (c *coordinator) run(ctx context.Context, accept *AcceptedRun, report *mess
 		}
 	}
 
+	// A turn that starts while plugins are being reloaded needs their tools
+	// too.
+	c.plugins.Settle(ctx)
+
 	// refresh models before each run. Snapshot the agent first: the run,
 	// its model settings, and the model refresh below must all target the
 	// same agent even if SetMainAgent swaps the main agent mid-flight.
@@ -2157,6 +2161,7 @@ func (c *coordinator) updateAgentModels(ctx context.Context, agent SessionAgent,
 		return fmt.Errorf("%s agent not configured", name)
 	}
 
+	c.plugins.Settle(ctx)
 	own, err := c.ownTools(ctx, c.withSpareTools(agentCfg), false, model)
 	if err != nil {
 		return err

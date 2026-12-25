@@ -3,6 +3,7 @@ package lua_test
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -272,6 +273,47 @@ func TestFilesThatAreNotLua(t *testing.T) {
 		m := luatest.Start(t, lua.Options{Files: func() []string { return []string{file} }}, &luatest.Fake{})
 		require.EqualError(t, m.Plugins()[0].Err, want)
 	}
+}
+
+// Nothing can end some functions of Lua's library. A plugin that hangs in one
+// is given up on, so that nobody waits for it anymore. A new instance takes its
+// place, unless that hangs soon as well.
+func TestStuckPluginIsTurnedOff(t *testing.T) {
+	t.Parallel()
+	m, ui := load(t, `
+		crush.on("tool.check", function(ev)
+			if ev.command == "stick" then stuck() end
+			ev.denied = true
+		end)`)
+	until := make(chan struct{})
+	t.Cleanup(func() { close(until) })
+	m.SetBusyLimit(500 * time.Millisecond)
+	denied := func(command string) bool {
+		var ev lua.Event
+		within(t, func() { ev = m.Emit(context.Background(), "tool.check", "", lua.Event{"command": command}) })
+		return ev["denied"] == true
+	}
+	hang := func(message string) {
+		t.Helper()
+		m.AddStuck("test", until)
+		require.True(t, denied("ls"))
+		require.False(t, denied("stick"))
+		require.Eventually(t, func() bool { return slices.Contains(ui.Messages(), message) }, 30*time.Second, time.Millisecond)
+	}
+
+	hang("Plugin test hung, so Crush loaded it again")
+	require.Eventually(t, func() bool { return denied("ls") }, 30*time.Second, time.Millisecond)
+	require.NoError(t, m.Plugins()[0].Err)
+
+	hang("Plugin test hung again, so Crush turned it off. Load it again in Plugins")
+	require.Eventually(t, func() bool { return !m.HandlesEvent("tool.check") }, 30*time.Second, time.Millisecond)
+	require.Error(t, m.Plugins()[0].Err)
+	require.False(t, denied("ls"))
+
+	m.Reload(t.Context())
+	require.NoError(t, m.Plugins()[0].Err)
+	require.True(t, denied("ls"))
+	within(t, m.Close)
 }
 
 func TestPostedEventsKeepTheirOrder(t *testing.T) {

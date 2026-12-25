@@ -30,7 +30,7 @@ func newRouterCommon(routers map[string]config.RouterConfig, active string) *com
 	return &common.Common{Styles: &s, Workspace: &routerWorkspace{cfg: cfg}}
 }
 
-func press(s string) tea.KeyPressMsg {
+func routerKey(s string) tea.KeyPressMsg {
 	switch s {
 	case "enter":
 		return tea.KeyPressMsg{Code: tea.KeyEnter}
@@ -45,7 +45,7 @@ func press(s string) tea.KeyPressMsg {
 	return tea.KeyPressMsg{Code: r, Text: s}
 }
 
-func typeText(e *RouterEditor, s string) {
+func typeInRouter(e *RouterEditor, s string) {
 	for _, r := range s {
 		e.HandleMsg(tea.KeyPressMsg{Code: r, Text: string(r)})
 	}
@@ -56,29 +56,29 @@ func TestRouterEditorCreatesRouter(t *testing.T) {
 	e := NewRouterEditor(newRouterCommon(nil, ""), "", config.RouterConfig{}, nil)
 
 	// Empty form fails validation and stays open.
-	require.Nil(t, e.HandleMsg(press("ctrl+s")))
+	require.Nil(t, e.HandleMsg(routerKey("ctrl+s")))
 	require.NotEmpty(t, e.Err())
 
-	typeText(e, "auto")
-	e.HandleMsg(press("down"))
-	act := e.HandleMsg(press("enter"))
+	typeInRouter(e, "auto")
+	e.HandleMsg(routerKey("down"))
+	act := e.HandleMsg(routerKey("enter"))
 	require.Equal(t, ActionPickRouterModel{Target: "classifier"}, act)
 	e.SetPickedModel("classifier", config.SelectedModel{Provider: "p", Model: "cls"})
 
 	// Move to the "+ Add route" row and add a route.
-	e.HandleMsg(press("down"))
-	e.HandleMsg(press("down"))
-	e.HandleMsg(press("enter"))
-	typeText(e, "simple")
-	e.HandleMsg(press("down"))
-	typeText(e, "easy stuff")
-	e.HandleMsg(press("down"))
-	act = e.HandleMsg(press("enter"))
+	e.HandleMsg(routerKey("down"))
+	e.HandleMsg(routerKey("down"))
+	e.HandleMsg(routerKey("enter"))
+	typeInRouter(e, "simple")
+	e.HandleMsg(routerKey("down"))
+	typeInRouter(e, "easy stuff")
+	e.HandleMsg(routerKey("down"))
+	act = e.HandleMsg(routerKey("enter"))
 	require.Equal(t, ActionPickRouterModel{Target: "route:0"}, act)
 	e.SetPickedModel("route:0", config.SelectedModel{Provider: "p", Model: "m"})
-	e.HandleMsg(press("esc"))
+	e.HandleMsg(routerKey("esc"))
 
-	act = e.HandleMsg(press("ctrl+s"))
+	act = e.HandleMsg(routerKey("ctrl+s"))
 	save, ok := act.(ActionSaveRouter)
 	require.True(t, ok, "got %#v, err %q", act, e.Err())
 	require.Equal(t, "auto", save.Name)
@@ -99,13 +99,13 @@ func TestRouterEditorRejectsDuplicateName(t *testing.T) {
 		Routes:     []config.RouterRoute{{Name: "a", Description: "d", Model: config.SelectedModel{Provider: "p", Model: "m"}}},
 	}
 	e := NewRouterEditor(newRouterCommon(nil, ""), "", r, []string{"auto"})
-	typeText(e, "auto")
-	require.Nil(t, e.HandleMsg(press("ctrl+s")))
+	typeInRouter(e, "auto")
+	require.Nil(t, e.HandleMsg(routerKey("ctrl+s")))
 	require.Contains(t, e.Err(), "already exists")
 
 	// Editing an existing router may keep its own name.
 	e = NewRouterEditor(newRouterCommon(nil, ""), "auto", r, []string{"auto"})
-	_, ok := e.HandleMsg(press("ctrl+s")).(ActionSaveRouter)
+	_, ok := e.HandleMsg(routerKey("ctrl+s")).(ActionSaveRouter)
 	require.True(t, ok, e.Err())
 }
 
@@ -121,13 +121,13 @@ func TestRouterEditorDefaultAndDelete(t *testing.T) {
 	}
 	e := NewRouterEditor(newRouterCommon(nil, ""), "auto", r, nil)
 	for range rowRoutesStart + 1 {
-		e.HandleMsg(press("down"))
+		e.HandleMsg(routerKey("down"))
 	}
-	e.HandleMsg(press("*"))
+	e.HandleMsg(routerKey("*"))
 	_, got := e.Router()
 	require.Equal(t, "b", got.Default)
 
-	e.HandleMsg(press("d"))
+	e.HandleMsg(routerKey("d"))
 	_, got = e.Router()
 	require.Len(t, got.Routes, 1)
 	require.Empty(t, got.Default)
@@ -135,7 +135,7 @@ func TestRouterEditorDefaultAndDelete(t *testing.T) {
 	// Drawing both the main form and the route form must not panic.
 	scr := uv.NewScreenBuffer(100, 30)
 	e.Draw(scr, scr.Bounds())
-	e.HandleMsg(press("enter"))
+	e.HandleMsg(routerKey("enter"))
 	e.Draw(scr, scr.Bounds())
 	small := uv.NewScreenBuffer(10, 5)
 	e.Draw(small, small.Bounds())
@@ -146,16 +146,16 @@ func TestRoutersDialog(t *testing.T) {
 	routers := map[string]config.RouterConfig{"auto": {}, "cheap": {}}
 	d := NewRouters(newRouterCommon(routers, "auto"))
 
-	require.Equal(t, ActionSelectRouter{Name: "auto"}, d.HandleMsg(press("enter")))
-	d.HandleMsg(press("down"))
-	require.Equal(t, ActionEditRouter{Name: "cheap"}, d.HandleMsg(press("e")))
-	require.Equal(t, ActionEditRouter{}, d.HandleMsg(press("n")))
+	require.Equal(t, ActionSelectRouter{Name: "auto"}, d.HandleMsg(routerKey("enter")))
+	d.HandleMsg(routerKey("down"))
+	require.Equal(t, ActionEditRouter{Name: "cheap"}, d.HandleMsg(routerKey("e")))
+	require.Equal(t, ActionEditRouter{}, d.HandleMsg(routerKey("n")))
 
 	// Delete asks for confirmation first.
-	require.Nil(t, d.HandleMsg(press("d")))
-	require.Equal(t, ActionDeleteRouter{Name: "cheap"}, d.HandleMsg(press("y")))
-	require.Nil(t, d.HandleMsg(press("d")))
-	require.Nil(t, d.HandleMsg(press("n")), "any other key cancels the delete")
+	require.Nil(t, d.HandleMsg(routerKey("d")))
+	require.Equal(t, ActionDeleteRouter{Name: "cheap"}, d.HandleMsg(routerKey("y")))
+	require.Nil(t, d.HandleMsg(routerKey("d")))
+	require.Nil(t, d.HandleMsg(routerKey("n")), "any other key cancels the delete")
 
 	// Drawing must not panic.
 	scr := uv.NewScreenBuffer(100, 30)

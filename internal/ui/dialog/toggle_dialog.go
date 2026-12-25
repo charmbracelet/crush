@@ -1,7 +1,6 @@
 package dialog
 
 import (
-	"image"
 	"strings"
 
 	"charm.land/bubbles/v2/help"
@@ -162,17 +161,8 @@ func (d *toggleDialog) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 // place records where view, drawn centered in area, put the rows and the
 // scope radios, which switch the scope while it can be switched.
 func (d *toggleDialog) place(area uv.Rectangle, view string) {
-	t := d.com.Styles
-	v, ts := t.Dialog.View, t.Dialog.Title
-	w, h := lipgloss.Size(view)
-	box := common.CenterRect(area, min(w, area.Dx()), min(h, area.Dy()))
-	x := box.Min.X + v.GetMarginLeft() + v.GetBorderLeftSize() + v.GetPaddingLeft()
-	y := box.Min.Y + v.GetMarginTop() + v.GetBorderTopSize() + v.GetPaddingTop()
-	// The rows sit below the title and a blank line.
-	top := y + ts.GetVerticalFrameSize() + titleContentHeight + 1
-	d.pointer.box = box
-	d.pointer.rows = image.Rect(x, top, x+d.rows.width+1, top+d.rows.height).Intersect(box)
-	d.radios.place(d.rc, box, d.keyMap.Scope.Enabled())
+	d.pointer.placeToggles(d.com.Styles, d.rows, area, view)
+	d.radios.place(d.rc, d.pointer.box, d.keyMap.Scope.Enabled())
 }
 
 // requiredWidth fits the widest row (mark, name, a space and status) on one line, plus row padding and the frame.

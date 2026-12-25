@@ -52,7 +52,7 @@ func TestPluginProgramIsModal(t *testing.T) {
 	p.click(60, 22, tea.MouseRight)
 	p.shows("paste text right press right release")
 	require.Equal(t, uiFocusEditor, p.focus)
-	require.Empty(t, p.textarea.Value())
+	require.Empty(t, p.prompt.Value())
 
 	// The second press of a double click that opened the program is not for it.
 	click := tea.MouseClickMsg{X: 60, Y: 22, Button: tea.MouseLeft}
@@ -67,7 +67,7 @@ func TestPluginProgramIsModal(t *testing.T) {
 	require.False(t, p.dialog.HasDialogs())
 	require.Empty(t, p.programs.open)
 	p.press("y")
-	require.Equal(t, "y", p.textarea.Value())
+	require.Equal(t, "y", p.prompt.Value())
 }
 
 func TestUserLeavesAPluginProgram(t *testing.T) {
@@ -109,7 +109,7 @@ func TestPluginProgramEndsWithItsPlugin(t *testing.T) {
 	p.until("closing the programs", func() bool { return len(p.programs.open) == 0 })
 	require.False(t, p.dialog.HasDialogs())
 	require.Nil(t, p.activeInline)
-	require.True(t, p.textarea.Focused())
+	require.True(t, p.prompt.Focused())
 }
 
 // Parts of the UI close whatever dialog is in front.
@@ -194,8 +194,8 @@ func TestPluginProgramInTheEditor(t *testing.T) {
 	p.press("ctrl+c")
 	p.shows("returned nil")
 	require.False(t, p.dialog.HasDialogs())
-	require.Equal(t, "d", p.textarea.Value(), "the draft is still there")
-	require.True(t, p.textarea.Focused())
+	require.Equal(t, "d", p.prompt.Value(), "the draft is still there")
+	require.True(t, p.prompt.Focused())
 }
 
 // What does not fit is not drawn, but what is selected shows wherever it is.
@@ -249,7 +249,7 @@ func TestPluginProgramsShareTheEditor(t *testing.T) {
 	p.press("q")
 	p.showsNo("first:")
 	require.Nil(t, p.activeInline)
-	require.True(t, p.textarea.Focused())
+	require.True(t, p.prompt.Focused())
 }
 
 // Programs that nobody can see do not tick.

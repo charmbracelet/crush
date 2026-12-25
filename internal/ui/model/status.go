@@ -140,6 +140,10 @@ func NewStatus(com *common.Common, km help.KeyMap) *Status {
 // Show puts msg on screen and returns the command that retires it once its
 // TTL, or [DefaultStatusTTL] if unset, has passed.
 func (s *Status) Show(msg util.InfoMsg) tea.Cmd {
+	if msg.Type == util.InfoTypeUpdate && s.msg.Type == util.InfoTypeError {
+		// Both show up while Crush starts, and the update can wait.
+		return nil
+	}
 	ttl := msg.TTL
 	if ttl <= 0 {
 		ttl = DefaultStatusTTL

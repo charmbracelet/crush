@@ -34,8 +34,8 @@ const (
 	// pattern. Those are left behind, so that nobody has to wait for them.
 	stuckGrace = 250 * time.Millisecond
 
-	// closeTimeout bounds how long unloading a plugin waits for its code and
-	// the commands it runs to end.
+	// closeTimeout bounds how long Crush waits, when it exits, for the code
+	// of plugins and the commands they run to end.
 	closeTimeout = 5 * time.Second
 
 	// drawTimeout bounds one call of a view. A view only turns state into
@@ -51,6 +51,8 @@ var (
 	errClosed = errors.New("the plugin was unloaded")
 
 	errBusy = errors.New("it ran for too long without a pause and was stopped")
+
+	errStuck = errors.New("it hung in a function that can't be stopped, so it was turned off")
 
 	// errLoading is raised when a plugin's file asks for something that is
 	// not there yet.
@@ -74,12 +76,14 @@ type Plugin struct {
 	m    *Manager
 
 	lock    gate
-	state   *glua.LState          // guarded by lock, as are the next two
+	state   *glua.LState          // guarded by lock, as is resumed
 	resumed map[*glua.LState]bool // the coroutines that are running
-	closed  bool
 
-	ctx    context.Context
+	ctx    context.Context // ends when the plugin is unloaded
 	cancel context.CancelFunc
+	gone   context.Context // ends when it must not run at all anymore
+	kill   context.CancelFunc
+	over   chan struct{} // closed once nothing of it runs anymore
 	queue  *taskQueue
 	stores stores
 
@@ -89,13 +93,20 @@ type Plugin struct {
 	views    map[*View]struct{} // redrawn whenever the plugin's code ran
 	lost     []string           // see Manager.LostTools
 	reported map[string]time.Time
+	added    map[string]int // see Info.Added
 	started  bool
+	unloaded bool
+	held     int // see hold; being loaded is one
 	onStart  []func()
-	err      error
+	err      error // see Info.Err
+	stuck    bool  // see giveUp
+
+	disabled bool // by the user, so its file did not run
 }
 
 func newPlugin(m *Manager, file string) *Plugin {
-	ctx, cancel := context.WithCancel(context.Background())
+	gone, kill := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(gone)
 	return &Plugin{
 		name:     plugins.LuaName(file),
 		file:     file,
@@ -103,6 +114,10 @@ func newPlugin(m *Manager, file string) *Plugin {
 		m:        m,
 		ctx:      ctx,
 		cancel:   cancel,
+		gone:     gone,
+		kill:     kill,
+		over:     make(chan struct{}),
+		held:     1,
 		lock:     make(gate, 1),
 		resumed:  make(map[*glua.LState]bool),
 		queue:    newTaskQueue(),
@@ -152,13 +167,20 @@ func (p *Plugin) call(ctx context.Context, fn *glua.LFunction, args func(L *glua
 
 // exec is call for code that leaves the plugin's state as it is.
 func (p *Plugin) exec(ctx context.Context, fn *glua.LFunction, args func(L *glua.LState) []glua.LValue, ret func(L *glua.LState, results []glua.LValue) error) error {
+	if !p.hold() {
+		return errClosed
+	}
 	// The call ends with whoever asked for it and with the plugin.
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
-	defer context.AfterFunc(p.ctx, func() { cancel(errClosed) })()
+	defer context.AfterFunc(p.gone, func() { cancel(errClosed) })()
 
 	done := make(chan error, 1)
-	go func() { done <- p.run(ctx, cancel, fn, args, ret) }()
+	go func() {
+		// Even one that is left behind needs the interpreter.
+		defer p.letGo()
+		done <- p.run(ctx, cancel, fn, args, ret)
+	}()
 	select {
 	case err := <-done:
 		return err
@@ -184,21 +206,28 @@ func (p *Plugin) run(ctx context.Context, cancel context.CancelCauseFunc, fn *gl
 		return err
 	}
 	defer p.lock.open()
-	if p.closed {
-		return errClosed
-	}
 	ctx, leave, err := nested(ctx)
 	if err != nil {
 		return err
 	}
 	defer leave()
-	busy := time.AfterFunc(p.m.busyLimit, func() { cancel(errBusy) })
+	returned := make(chan struct{})
+	defer close(returned)
+	busy := time.AfterFunc(p.m.busyLimit, func() {
+		cancel(errBusy)
+		select {
+		case <-returned:
+		case <-time.After(2 * stuckGrace):
+			p.giveUp()
+		}
+	})
 	defer busy.Stop()
 	if isDrawing(ctx) {
 		// The time that other code held the lock is not the view's.
 		defer time.AfterFunc(drawTimeout, func() { cancel(context.DeadlineExceeded) }).Stop()
 	}
 	ctx = context.WithValue(ctx, busyKey{}, busy)
+	ctx = context.WithValue(ctx, endKey{}, cancel)
 
 	thread, stop := p.state.NewThread()
 	if stop != nil {
@@ -357,50 +386,115 @@ func (p *Plugin) loop() {
 	}
 }
 
-// close unloads the plugin: whatever it runs is canceled and whatever it
-// registered goes away.
+// close unloads the plugin: whatever it registered goes away, and its timers
+// and what else runs in its queue are canceled. Calls that someone outside
+// waits for, such as those of a running tool, still finish.
 func (p *Plugin) close() {
-	p.mu.Lock()
-	// What ends by itself on this has to wait for the lock before it takes itself
-	// off the list, so nothing that still runs is missing from it.
 	p.cancel()
+	p.mu.Lock()
+	if p.unloaded {
+		p.mu.Unlock()
+		return
+	}
+	p.unloaded = true
+	stuck := p.stuck
 	removers := slices.Collect(maps.Values(p.removers))
 	clear(p.removers)
 	clear(p.views)
 	p.mu.Unlock()
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		var wg sync.WaitGroup
-		for _, remove := range removers {
-			wg.Go(remove)
-		}
-		wg.Wait()
-		p.lock.close()
-		defer p.lock.open()
-		if !p.closed && p.state != nil {
-			p.state.Close()
-		}
-		p.closed = true
-	}()
-	select {
-	case <-done:
-	case <-time.After(closeTimeout):
-		slog.Warn("Leaving behind a plugin that does not stop", "plugin", p.name)
+	if !p.disabled {
+		// If the file no longer loads, its next plugin has lost them.
+		replaced := p.replacedTools()
+		p.m.mu.Lock()
+		p.m.replaced[p.file] = replaced
+		p.m.mu.Unlock()
+	}
+	for _, remove := range removers {
+		remove()
+	}
+	// When this is a reload, the plugin reads them again in a moment. One that
+	// hangs has them locked away.
+	if !stuck {
+		p.saveStores()
+	}
+	p.letGo()
+}
+
+// giveUp unloads a plugin whose code hangs with the interpreter, which happens
+// in functions of Lua's library: a search with a bad pattern can take longer
+// than anyone lives. The plugin can't do anything anymore, and whoever needs
+// it would wait forever.
+func (p *Plugin) giveUp() {
+	p.mu.Lock()
+	p.stuck = true
+	unloaded := p.unloaded
+	if !unloaded {
+		p.err = errStuck
+	}
+	p.mu.Unlock()
+	p.kill()
+	if !unloaded {
+		p.m.swap.renew(p)
+	}
+}
+
+// hold keeps the plugin's interpreter alive until letGo is called, even if
+// the plugin is unloaded meanwhile. It fails if that has already happened.
+func (p *Plugin) hold() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.held == 0 {
+		return false
+	}
+	p.held++
+	return true
+}
+
+func (p *Plugin) letGo() {
+	p.mu.Lock()
+	p.held--
+	last := p.held == 0
+	p.mu.Unlock()
+	if last {
+		p.shut()
+	}
+}
+
+// shut ends the interpreter, which nothing uses anymore.
+func (p *Plugin) shut() {
+	defer close(p.over)
+	p.kill()
+	p.saveStores()
+	p.lock.close()
+	defer p.lock.open()
+	if p.state != nil {
+		p.state.Close()
+	}
+}
+
+// whileLoaded runs fn, unless the plugin has been unloaded. A call that
+// outlived it must not change what its successor does under the same name.
+func (p *Plugin) whileLoaded(fn func()) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !p.unloaded {
+		fn()
 	}
 }
 
 // keep remembers how to undo something the plugin registered, for when it
-// unloads. The function it returns undoes it now, at most once.
+// unloads. The function it returns undoes it now, at most once. remove must
+// not wait for the plugin's lock, which the caller may hold.
 func (p *Plugin) keep(remove func()) func() {
-	p.mu.Lock()
-	defer p.mu.Unlock()
 	remove = sync.OnceFunc(remove)
-	if p.ctx.Err() != nil {
-		// The plugin has been unloaded while its code was at it.
-		go remove()
+	p.mu.Lock()
+	if p.unloaded {
+		p.mu.Unlock()
+		// A call that outlived the plugin must not leave anything behind.
+		remove()
 		return remove
 	}
+	defer p.mu.Unlock()
 	id := p.nextID
 	p.nextID++
 	p.removers[id] = remove
@@ -503,10 +597,12 @@ func cleanError(err error) error {
 
 // Keys of what the context of a running call carries.
 type (
-	turnKey    struct{} // *turn
-	busyKey    struct{} // *time.Timer that ends the call at busyLimit
-	drawingKey struct{} // set for a view
-	loadingKey struct{} // set while the plugin's file runs
+	turnKey     struct{} // *turn
+	busyKey     struct{} // *time.Timer that ends the call at busyLimit
+	endKey      struct{} // context.CancelCauseFunc that ends the call
+	drawingKey  struct{} // set for a view
+	loadingKey  struct{} // set while the plugin's file runs
+	stoppingKey struct{} // set for a stop handler
 )
 
 // gate is a lock that a waiting goroutine can give up on. Whoever closed it

@@ -21,7 +21,7 @@ func TestHeaderShowsDiagnosticSeverity(t *testing.T) {
 	u := newPrismTestUI()
 
 	render := func(counts lsp.DiagnosticCounts) string {
-		details, _ := renderHeaderDetails(u.com, u.session, counts, false, true, 120, nil, nil, "", 0, 0, 0)
+		details, _ := renderHeaderDetails(u.com, u.session, counts, false, "ctrl+d", 120, nil, nil, "", 0, 0, 0)
 		return ansi.Strip(details)
 	}
 

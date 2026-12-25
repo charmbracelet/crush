@@ -45,6 +45,7 @@ type Arguments struct {
 	title     string
 	arguments []commands.Argument
 	inputs    []textinput.Model
+	choices   []*argumentChoices // by field, see argument_choices.go
 	focused   int
 	spinner   spinner.Model
 	loading   bool
@@ -133,8 +134,9 @@ func (a *Arguments) ID() string {
 	return ArgumentsID
 }
 
-// focusInput changes focus to a new input by index with wrap-around.
-func (a *Arguments) focusInput(newIndex int) {
+// focusInput changes focus to a new input by index with wrap-around. The
+// command it returns looks for choices.
+func (a *Arguments) focusInput(newIndex int) tea.Cmd {
 	a.inputs[a.focused].Blur()
 
 	// Wrap around: Go's modulo can return negative, so add len first.
@@ -142,14 +144,16 @@ func (a *Arguments) focusInput(newIndex int) {
 	a.focused = ((newIndex % n) + n) % n
 
 	a.inputs[a.focused].Focus()
+	cmd := a.choicesAt(a.focused).refresh(a.inputs[a.focused].Value())
 
 	// Ensure the newly focused field is visible in the viewport
 	a.ensureFieldVisible(a.focused)
+	return cmd
 }
 
 // isFieldVisible checks if a field at the given index is visible in the viewport.
 func (a *Arguments) isFieldVisible(fieldIndex int) bool {
-	fieldStart := fieldIndex * argumentsFieldHeight
+	fieldStart := a.fieldTop(fieldIndex)
 	fieldEnd := fieldStart + argumentsFieldHeight - 1
 	viewportTop := a.viewport.YOffset()
 	viewportBottom := viewportTop + a.viewport.Height() - 1
@@ -163,7 +167,7 @@ func (a *Arguments) ensureFieldVisible(fieldIndex int) {
 		return
 	}
 
-	fieldStart := fieldIndex * argumentsFieldHeight
+	fieldStart := a.fieldTop(fieldIndex)
 	fieldEnd := fieldStart + argumentsFieldHeight - 1
 	viewportTop := a.viewport.YOffset()
 	viewportHeight := a.viewport.Height()
@@ -202,15 +206,18 @@ func (a *Arguments) findVisibleFieldByOffset(fromTop bool) int {
 		offset += a.viewport.Height() - 1
 	}
 
-	fieldIndex := offset / argumentsFieldHeight
-	if fieldIndex >= len(a.inputs) {
-		return len(a.inputs) - 1
+	fieldIndex := len(a.inputs) - 1
+	for fieldIndex > 0 && a.fieldTop(fieldIndex) > offset {
+		fieldIndex--
 	}
 	return fieldIndex
 }
 
 // HandleMsg implements Dialog.
 func (a *Arguments) HandleMsg(msg tea.Msg) Action {
+	if a.handleChoices(msg) {
+		return nil
+	}
 	switch msg := msg.(type) {
 	case spinner.TickMsg:
 		if a.loading {
@@ -232,6 +239,9 @@ func (a *Arguments) HandleMsg(msg tea.Msg) Action {
 					args[arg.ID] = a.inputs[i].Value()
 					if arg.Required && strings.TrimSpace(a.inputs[i].Value()) == "" {
 						warning = util.ReportWarn("Required argument '" + arg.Title + "' is missing.")
+						break
+					}
+					if warning = a.checkChoice(i); warning != nil {
 						break
 					}
 				}
@@ -257,17 +267,18 @@ func (a *Arguments) HandleMsg(msg tea.Msg) Action {
 				case ActionRunPluginCommand:
 					action.Args = args
 					return action
+				case ActionRunLuaCommand:
+					action.Args = args
+					return action
 				}
 			}
-			a.focusInput(a.focused + 1)
+			return ActionCmd{Cmd: a.focusInput(a.focused + 1)}
 		case key.Matches(msg, a.keyMap.Next):
-			a.focusInput(a.focused + 1)
+			return ActionCmd{Cmd: a.focusInput(a.focused + 1)}
 		case key.Matches(msg, a.keyMap.Previous):
-			a.focusInput(a.focused - 1)
+			return ActionCmd{Cmd: a.focusInput(a.focused - 1)}
 		default:
-			var cmd tea.Cmd
-			a.inputs[a.focused], cmd = a.inputs[a.focused].Update(msg)
-			return ActionCmd{Cmd: cmd}
+			return ActionCmd{Cmd: a.updateInput(msg)}
 		}
 	case common.CoalescedWheelMsg:
 		// The wheel scrolls the fields as far as it turned, while the
@@ -278,7 +289,7 @@ func (a *Arguments) HandleMsg(msg tea.Msg) Action {
 		a.viewport.SetYOffset(a.viewport.YOffset() + int(msg.DeltaY))
 		// If focused field scrolled out of view, focus the visible field
 		if !a.isFieldVisible(a.focused) {
-			a.focusInput(a.findVisibleFieldByOffset(msg.DeltaY > 0))
+			return ActionCmd{Cmd: a.focusInput(a.findVisibleFieldByOffset(msg.DeltaY > 0))}
 		}
 	case tea.MouseClickMsg, tea.MouseMotionMsg, tea.MouseReleaseMsg:
 		if top, ok := a.bar.update(msg, a.viewport.YOffset(), a.viewport.TotalLineCount()); ok {
@@ -292,9 +303,7 @@ func (a *Arguments) HandleMsg(msg tea.Msg) Action {
 		}
 	case tea.PasteMsg:
 		a.scrolled = false
-		var cmd tea.Cmd
-		a.inputs[a.focused], cmd = a.inputs[a.focused].Update(msg)
-		return ActionCmd{Cmd: cmd}
+		return ActionCmd{Cmd: a.updateInput(msg)}
 	}
 	return nil
 }
@@ -309,10 +318,24 @@ func (a *Arguments) fieldAt(x, y int) int {
 		return -1
 	}
 	row := y - a.rows.Min.Y + a.viewport.YOffset()
-	if row%argumentsFieldHeight == argumentsFieldHeight-1 || row/argumentsFieldHeight >= len(a.inputs) {
-		return -1
+	for i := range a.inputs {
+		if top := a.fieldTop(i); row >= top && row < top+argumentsFieldHeight-1 {
+			return i
+		}
 	}
-	return row / argumentsFieldHeight
+	return -1
+}
+
+// updateInput passes msg to the focused input.
+func (a *Arguments) updateInput(msg tea.Msg) tea.Cmd {
+	input := &a.inputs[a.focused]
+	before := input.Value()
+	var cmd tea.Cmd
+	*input, cmd = input.Update(msg)
+	if input.Value() != before {
+		cmd = tea.Batch(cmd, a.choicesAt(a.focused).refresh(input.Value()))
+	}
+	return cmd
 }
 
 // Cursor returns the cursor position relative to the dialog.
@@ -388,7 +411,7 @@ func (a *Arguments) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 			a.inputs[i].SetWidth(inputWidth)
 			a.inputs[i].SetCursor(a.inputs[i].Position())
 		}
-		fields[i] = lipgloss.JoinVertical(lipgloss.Left, labels[i], a.inputs[i].View(), "")
+		fields[i] = a.fieldView(i, labels[i], width)
 	}
 
 	renderedFields := lipgloss.JoinVertical(lipgloss.Left, fields...)
@@ -511,6 +534,9 @@ func (a *Arguments) StopLoading() {
 
 // ShortHelp implements help.KeyMap.
 func (a *Arguments) ShortHelp() []key.Binding {
+	if a.choiceRows() > 0 {
+		return dialogHelp(a.keyMap.Confirm, a.keyMap.Close, upDownKey("choose"))
+	}
 	return dialogHelp(a.keyMap.Confirm, a.keyMap.Close, a.keyMap.Next)
 }
 

@@ -1,11 +1,13 @@
 package dialog
 
 import (
+	"image"
 	"strings"
 
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/styles"
+	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -112,6 +114,19 @@ func joinToggleRows(t *styles.Styles, bar *common.ScrollBar, rows []string, cont
 	}
 	// Blank spacer lines above and below, matching the unscrolled layout.
 	return lipgloss.JoinVertical(lipgloss.Left, "", b.String(), "")
+}
+
+// placeToggles records where view, drawn centered in area, put the rows of a
+// toggles dialog.
+func (p *pickerPointer) placeToggles(t *styles.Styles, rows rowWindow, area uv.Rectangle, view string) {
+	v, ts := t.Dialog.View, t.Dialog.Title
+	w, h := lipgloss.Size(view)
+	p.box = common.CenterRect(area, min(w, area.Dx()), min(h, area.Dy()))
+	x := p.box.Min.X + v.GetMarginLeft() + v.GetBorderLeftSize() + v.GetPaddingLeft()
+	y := p.box.Min.Y + v.GetMarginTop() + v.GetBorderTopSize() + v.GetPaddingTop()
+	// The rows sit below the title and a blank line.
+	top := y + ts.GetVerticalFrameSize() + titleContentHeight + 1
+	p.rows = image.Rect(x, top, x+rows.width+1, top+rows.height).Intersect(p.box)
 }
 
 // toggleEmptyState renders msg between the same blank lines as a populated list.

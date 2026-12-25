@@ -54,7 +54,7 @@ func (mgr *Manager) ReadResource(ctx context.Context, name, uri string) ([]*Reso
 // RefreshResources gets the updated list of resources from the MCP and updates the
 // Manager's registry.
 func (mgr *Manager) RefreshResources(ctx context.Context, name string) error {
-	return mgr.refresh(name, "resources", func(c *Counts) *int { return &c.Resources }, func(session *ClientSession) (int, error) {
+	return mgr.refresh(ctx, name, "resources", func(c *Counts) *int { return &c.Resources }, func(ctx context.Context, session *ClientSession) (int, error) {
 		resources, err := getResources(ctx, session)
 		if err != nil {
 			return 0, err

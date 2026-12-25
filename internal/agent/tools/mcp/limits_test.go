@@ -115,8 +115,66 @@ func TestRefreshTimesOut(t *testing.T) {
 	mgr := startBreakable(t, config.MCPConfig{Timeout: 2}, "tools/list")
 	err := endsSoon(t, func() error { return mgr.RefreshTools(t.Context(), "srv") })
 	require.ErrorContains(t, err, "did not answer tools/list within 2s")
+	require.True(t, IsRequestTimeout(err))
 	_, err = mgr.RunTool(t.Context(), "srv", "whoami", "{}")
 	require.NoError(t, err, "a slow answer does not close the session")
+}
+
+func TestStaleListIsRefreshedOnceMore(t *testing.T) {
+	t.Parallel()
+	mgr := startBreakable(t, config.MCPConfig{}, "")
+	var lists atomic.Int32
+	slow := func(context.Context, *ClientSession) (int, error) {
+		lists.Add(1)
+		return 0, context.DeadlineExceeded
+	}
+	require.Error(t, mgr.refresh(t.Context(), "srv", "tools", func(c *Counts) *int { return &c.Tools }, slow))
+	require.EqualValues(t, 1, lists.Load())
+	for range 3 {
+		_, err := mgr.RunTool(t.Context(), "srv", "whoami", "{}")
+		require.NoError(t, err)
+		require.Eventually(t, func() bool { return lists.Load() == 2 }, 10*time.Second, 5*time.Millisecond)
+	}
+	time.Sleep(100 * time.Millisecond)
+	require.EqualValues(t, 2, lists.Load(), "a slow server is not asked after every call")
+}
+
+func TestRefreshThatNeedsASignInKeepsTheSession(t *testing.T) {
+	t.Parallel()
+	mgr := startBreakable(t, config.MCPConfig{}, "")
+	require.Error(t, mgr.refresh(t.Context(), "srv", "tools", func(c *Counts) *int { return &c.Tools }, func(context.Context, *ClientSession) (int, error) {
+		return 0, mcpoauth.ErrInteractiveAuthRequired
+	}))
+	_, ok := mgr.sessions.Get("srv")
+	require.True(t, ok, "the next call renews it, and asks the user to sign in")
+}
+
+func TestStoppedRefreshSparesTheServer(t *testing.T) {
+	t.Parallel()
+	mgr := startBreakable(t, config.MCPConfig{}, "tools/list")
+	session, _ := mgr.sessions.Get("srv")
+	ctx, cancel := context.WithCancel(t.Context())
+	time.AfterFunc(200*time.Millisecond, cancel)
+	require.ErrorIs(t, endsSoon(t, func() error { return mgr.RefreshTools(ctx, "srv") }), context.Canceled)
+	after, _ := mgr.sessions.Get("srv")
+	require.Same(t, session, after)
+}
+
+func TestStoppedCallDoesNotWaitForARefresh(t *testing.T) {
+	t.Parallel()
+	mgr := startBreakable(t, config.MCPConfig{}, "")
+	session, _ := mgr.sessions.Get("srv")
+	closeSession("srv", session) // So that the call has to renew it.
+	refreshed, err := mgr.lockRenewal(t.Context(), "srv")
+	require.NoError(t, err)
+	defer refreshed()
+
+	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+	defer cancel()
+	require.ErrorIs(t, endsSoon(t, func() error {
+		_, err := mgr.RunTool(ctx, "srv", "whoami", "{}")
+		return err
+	}), context.DeadlineExceeded)
 }
 
 // Ending a request must not end a server that is still reading it.
@@ -157,7 +215,9 @@ func TestStdioWritesEndWithTheirContext(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), limit)
 			defer cancel()
 			started := time.Now()
-			err := conn.Write(ctx, &jsonrpc.Request{Method: method})
+			id, err := jsonrpc.MakeID(method)
+			require.NoError(t, err)
+			err = conn.Write(ctx, &jsonrpc.Request{ID: id, Method: method})
 			return time.Since(started), err
 		}
 
@@ -177,7 +237,7 @@ func TestStdioWritesEndWithTheirContext(t *testing.T) {
 		require.Equal(t, time.Second, took)
 		_, err = write("next", time.Minute)
 		require.NoError(t, err)
-		require.Equal(t, []string{"patient", "gives up while written", "next"}, slow.wrote)
+		require.Equal(t, []string{"patient", "gives up while written", "notifications/cancelled", "next"}, slow.wrote)
 	})
 }
 

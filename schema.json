@@ -719,7 +719,7 @@
         },
         "timeout": {
           "type": "integer",
-          "description": "Timeout in seconds for MCP server connections",
+          "description": "Timeout in seconds for an MCP server to connect, and to list its tools, prompts and resources",
           "default": 10,
           "examples": [
             30,

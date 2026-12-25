@@ -64,7 +64,7 @@ func (mgr *Manager) RunTool(ctx context.Context, name, toolName string, input st
 // RefreshTools gets the updated list of tools from the MCP and updates the
 // Manager's registry.
 func (mgr *Manager) RefreshTools(ctx context.Context, name string) error {
-	return mgr.refresh(name, "tools", func(c *Counts) *int { return &c.Tools }, func(session *ClientSession) (int, error) {
+	return mgr.refresh(ctx, name, "tools", func(c *Counts) *int { return &c.Tools }, func(ctx context.Context, session *ClientSession) (int, error) {
 		tools, err := getTools(ctx, session)
 		if err != nil {
 			return 0, err

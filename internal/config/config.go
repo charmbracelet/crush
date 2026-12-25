@@ -255,7 +255,7 @@ type MCPConfig struct {
 	Disabled      bool              `json:"disabled,omitempty" jsonschema:"description=Whether this MCP server is disabled,default=false"`
 	DisabledTools []string          `json:"disabled_tools,omitempty" jsonschema:"description=List of tools from this MCP server to disable,example=get-library-doc"`
 	EnabledTools  []string          `json:"enabled_tools,omitempty" jsonschema:"description=Allow list of tools from this MCP server,example=get-library-doc"`
-	Timeout       int               `json:"timeout,omitempty" jsonschema:"description=Timeout in seconds for MCP server connections,default=10,example=30,example=60,example=120"`
+	Timeout       int               `json:"timeout,omitempty" jsonschema:"description=Timeout in seconds for an MCP server to connect\\, and to list its tools\\, prompts and resources,default=10,example=30,example=60,example=120"`
 	ToolTimeout   *int              `json:"tool_timeout,omitempty" jsonschema:"description=Timeout in seconds for one tool call\\, resource read or prompt. 0 or less disables it.,default=600,example=60,example=1800,example=0"`
 
 	// Sessionless marks a server that does not maintain an MCP session (it

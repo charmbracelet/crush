@@ -416,9 +416,11 @@ func (mgr *Manager) getOrRenewClient(ctx context.Context, name string) (*ClientS
 	// session the other just registered, or overwrite and leak a live
 	// replacement. Under this lock only the first arrival rebuilds; later
 	// arrivals re-check and reuse the healthy result.
-	mu := mgr.renewMus.Get(name)
-	mu.Lock()
-	defer mu.Unlock()
+	renewed, err := mgr.lockRenewal(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	defer renewed()
 
 	// Under the lock the map is stable: any in-flight renewal has finished and
 	// either re-registered its session or failed and left none. A renewal
@@ -705,7 +707,7 @@ func (mgr *Manager) createSession(ctx context.Context, name string, m config.MCP
 		opts,
 	)
 
-	client.AddSendingMiddleware(limitRequests(name, m, oauthHandler))
+	client.AddSendingMiddleware(limitRequests(name, m, oauthHandler), mgr.retryStaleLists(name))
 
 	session, err := client.Connect(mcpCtx, transport, nil)
 	if err != nil {

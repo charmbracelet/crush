@@ -12,6 +12,7 @@ import (
 	"github.com/charmbracelet/crush/internal/csync"
 	mcpoauth "github.com/charmbracelet/crush/internal/oauth/mcp"
 	"github.com/charmbracelet/crush/internal/pubsub"
+	"golang.org/x/sync/semaphore"
 )
 
 // ErrClientNotFound reports that a Manager has no live session for the
@@ -31,8 +32,11 @@ type Manager struct {
 	broker    *pubsub.Broker[Event]
 	init      *initGate
 
-	// renewMus serializes session renewals per server.
-	renewMus keyedMutex
+	// renewals serialize session renewals per server.
+	renewals *csync.Map[string, *semaphore.Weighted]
+	// stale holds how to refresh the lists that failed, for when their server
+	// answers again.
+	stale *csync.Map[staleList, func()]
 	// suppressMus allows one browser-suppressed OAuth flow per server.
 	suppressMus keyedMutex
 	reinit      coalescer
@@ -58,6 +62,8 @@ func NewManager(cfg *config.ConfigStore) *Manager {
 		tools:     csync.NewMap[string, []*Tool](),
 		prompts:   csync.NewMap[string, []*Prompt](),
 		resources: csync.NewMap[string, []*Resource](),
+		renewals:  csync.NewMap[string, *semaphore.Weighted](),
+		stale:     csync.NewMap[staleList, func()](),
 		broker:    pubsub.NewBroker[Event](),
 		init:      newInitGate(),
 		gens:      map[string]uint64{},
@@ -174,35 +180,76 @@ func (mgr *Manager) commit(name string, gen uint64, s *ClientSession, publish fu
 	if old, ok := mgr.sessions.Swap(name, s); ok && old != s {
 		go closeSession(name, old)
 	}
+	mgr.clearStale(name)
 	publish()
 	return true
 }
 
-// refresh re-lists one kind of a server's capabilities under the renew lock,
-// so a stale error cannot tear down a replacement session. list returns the
-// new count, which is merged into the server's existing counts.
-func (mgr *Manager) refresh(name, kind string, count func(*Counts) *int, list func(*ClientSession) (int, error)) error {
-	mu := mgr.renewMus.Get(name)
-	mu.Lock()
-	defer mu.Unlock()
+// lockRenewal waits until no renewal or refresh of a server is under way, or
+// ctx ends. The returned func lets the next one in.
+func (mgr *Manager) lockRenewal(ctx context.Context, name string) (func(), error) {
+	mu, _ := mgr.renewals.LoadOrStore(name, semaphore.NewWeighted(1))
+	if err := mu.Acquire(ctx, 1); err != nil {
+		return nil, err
+	}
+	return func() { mu.Release(1) }, nil
+}
+
+// listKinds are the kinds of lists a server has.
+var listKinds = []string{"tools", "prompts", "resources"}
+
+// refresh re-lists one kind of a server's capabilities. If the server does not
+// answer in time, it tries once more after the next call the server finishes.
+func (mgr *Manager) refresh(ctx context.Context, name, kind string, count func(*Counts) *int, list func(context.Context, *ClientSession) (int, error)) error {
+	err := mgr.refreshOnce(ctx, name, kind, count, list)
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		mgr.stale.Set(staleList{name, kind}, func() {
+			if err := mgr.refreshOnce(context.WithoutCancel(ctx), name, kind, count, list); err != nil {
+				slog.Warn("Failed to refresh MCP list again", "error", err)
+			}
+		})
+	}
+	return err
+}
+
+// refreshOnce re-lists under the renewal lock, so a stale error cannot tear
+// down a replacement session. list returns the new count, which is merged into
+// the server's existing counts.
+func (mgr *Manager) refreshOnce(ctx context.Context, name, kind string, count func(*Counts) *int, list func(context.Context, *ClientSession) (int, error)) error {
+	refreshed, err := mgr.lockRenewal(ctx, name)
+	if err != nil {
+		return err
+	}
+	defer refreshed()
 
 	session, ok := mgr.sessions.Get(name)
 	if !ok {
 		return fmt.Errorf("%w: %s", ErrClientNotFound, name)
 	}
-	n, err := list(session)
+	// The server asked for this, so it is no time to open a browser.
+	n, err := list(mcpoauth.WithoutInteractive(ctx), session)
 	if err != nil {
-		// A server busy with a tool call can be too slow to answer, and an
-		// error state would close its session and end the call.
-		if !errors.Is(err, context.DeadlineExceeded) {
+		// An error state closes the session. That would end the calls of a
+		// server that is only busy, and keep the next call from asking the
+		// user to sign in again.
+		current, _ := mgr.sessions.Get(name)
+		if current == session && !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled) && !isOAuthInitErr(err) {
 			mgr.updateState(name, StateError, err, session, Counts{})
 		}
 		return fmt.Errorf("refresh %s for MCP %s: %w", kind, name, err)
 	}
+	mgr.stale.Del(staleList{name, kind})
 	prev, _ := mgr.states.Get(name)
 	*count(&prev.Counts) = n
 	mgr.updateState(name, StateConnected, nil, session, prev.Counts)
 	return nil
+}
+
+// clearStale forgets the lists of a server that were to be refreshed.
+func (mgr *Manager) clearStale(name string) {
+	for _, kind := range listKinds {
+		mgr.stale.Del(staleList{name, kind})
+	}
 }
 
 // currentGen returns a server's current generation without bumping it.
@@ -230,6 +277,7 @@ func (mgr *Manager) clearMCPData(name string) {
 	mgr.tools.Del(name)
 	mgr.prompts.Del(name)
 	mgr.resources.Del(name)
+	mgr.clearStale(name)
 	if h, ok := mgr.authURLs.Take(name); ok {
 		h.Close()
 	}

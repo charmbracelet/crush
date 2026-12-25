@@ -11,6 +11,7 @@ import (
 	"github.com/charmbracelet/crush/internal/csync"
 	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/google/uuid"
+	"golang.org/x/sync/semaphore"
 )
 
 // hookApprovalKey is the unexported context key used to mark a tool call as
@@ -258,19 +259,12 @@ type permissionService struct {
 	modeMu                sync.RWMutex
 
 	// Requests are processed one at a time per scope (see SessionScope).
-	// activeRequests holds the request each scope is showing, by ID.
+	// turns holds whose turn it is in each scope, and activeRequests the
+	// request each scope is showing, by ID.
 	scope          atomic.Pointer[SessionScope]
-	requestLocks   map[string]*requestLock
-	requestLocksMu sync.Mutex
+	turns          map[string]*semaphore.Weighted
+	turnsMu        sync.Mutex
 	activeRequests *csync.Map[string, PermissionRequest]
-}
-
-// requestLock serializes the requests of one scope. refs counts the
-// requests holding or waiting for it, so it is dropped once its scope
-// has no requests left.
-type requestLock struct {
-	sync.Mutex
-	refs int
 }
 
 // resolve atomically removes the pending request entry for the given
@@ -390,32 +384,10 @@ func (s *permissionService) Request(ctx context.Context, opts CreatePermissionRe
 		return true, nil
 	}
 
-	unlock := s.lockScope(ctx, opts.SessionID)
-	defer unlock()
-
-	s.autoApproveSessionsMu.RLock()
-	autoApprove := s.autoApproveSessions[opts.SessionID]
-	s.autoApproveSessionsMu.RUnlock()
-
-	if autoApprove {
-		s.notificationBroker.Publish(pubsub.CreatedEvent, PermissionNotification{
-			SessionID:  opts.SessionID,
-			ToolCallID: opts.ToolCallID,
-			Granted:    true,
-		})
-		return true, nil
-	}
-
-	fileInfo, err := os.Stat(opts.Path)
 	dir := opts.Path
-	if err == nil {
-		if fileInfo.IsDir() {
-			dir = opts.Path
-		} else {
-			dir = filepath.Dir(opts.Path)
-		}
+	if info, err := os.Stat(opts.Path); err == nil && !info.IsDir() {
+		dir = filepath.Dir(opts.Path)
 	}
-
 	if dir == "." {
 		dir = s.workingDir
 	}
@@ -432,21 +404,29 @@ func (s *permissionService) Request(ctx context.Context, opts CreatePermissionRe
 		GrantKey:    opts.GrantKey,
 	}
 
-	if _, ok := s.sessionPermissions.Get(permissionKeyFor(permission)); ok {
-		s.notificationBroker.Publish(pubsub.CreatedEvent, PermissionNotification{
-			SessionID:  opts.SessionID,
-			ToolCallID: opts.ToolCallID,
-			Granted:    true,
-		})
+	// What is already approved does not wait behind another prompt.
+	if s.isApproved(permission) {
+		s.notifyGranted(permission)
+		return true, nil
+	}
+	endTurn, err := s.awaitTurn(ctx, opts.SessionID)
+	if err != nil {
+		return false, err
+	}
+	defer endTurn()
+	// The prompt this waited for may have approved this one as well.
+	if s.isApproved(permission) {
+		promptGranted(ctx)
+		s.notifyGranted(permission)
 		return true, nil
 	}
 
 	// Policy hooks decide only when a prompt would actually happen: the
 	// allowlists, hook approvals, session auto-approvals and previous
 	// grants have all been exhausted at this point. The native auto mode
-	// installs here. They run while holding the scope lock, so a slow hook
-	// delays the prompts behind it; hooks that classify should keep a short
-	// timeout.
+	// installs here. They run while it is this request's turn, so a slow
+	// hook delays the prompts behind it; hooks that classify should keep a
+	// short timeout.
 	if h := s.currentHooks(); h != nil {
 		// Tell hosts the decision is being worked out: a classifier can take
 		// a second or two, and a prompt that appears out of nowhere after
@@ -469,11 +449,7 @@ func (s *permissionService) Request(ctx context.Context, opts CreatePermissionRe
 		}
 		switch res.Decision {
 		case HookDecisionAllow:
-			s.notificationBroker.Publish(pubsub.CreatedEvent, PermissionNotification{
-				SessionID:  opts.SessionID,
-				ToolCallID: opts.ToolCallID,
-				Granted:    true,
-			})
+			s.notifyGranted(permission)
 			return true, nil
 		case HookDecisionDeny:
 			s.recordDenial(opts.ToolCallID, res.Reason)
@@ -501,10 +477,11 @@ func (s *permissionService) Request(ctx context.Context, opts CreatePermissionRe
 		s.noteEscalation(permission.ToolCallID)
 	}
 
-	respCh := make(chan bool, 1)
-	s.pendingRequests.Set(permission.ID, pendingRequest{req: permission, respCh: respCh})
 	s.activeRequests.Set(permission.ID, permission)
 	defer s.activeRequests.Del(permission.ID)
+
+	respCh := make(chan bool, 1)
+	s.pendingRequests.Set(permission.ID, pendingRequest{req: permission, respCh: respCh})
 	defer s.pendingRequests.Del(permission.ID)
 
 	// Publish the request
@@ -561,34 +538,46 @@ func outcomeOf(granted bool) Outcome {
 	return OutcomeDenied
 }
 
-// lockScope waits until no earlier request in the scope of sessionID is
-// awaiting a decision, and returns the function that lets the next
-// request in that scope through.
-func (s *permissionService) lockScope(ctx context.Context, sessionID string) func() {
+// isApproved reports whether req needs no prompt, because its session is
+// approved automatically or already granted it.
+func (s *permissionService) isApproved(req PermissionRequest) bool {
+	s.autoApproveSessionsMu.RLock()
+	defer s.autoApproveSessionsMu.RUnlock()
+	if s.autoApproveSessions[req.SessionID] {
+		return true
+	}
+	_, granted := s.sessionPermissions.Get(permissionKeyFor(req))
+	return granted
+}
+
+func (s *permissionService) notifyGranted(req PermissionRequest) {
+	s.notificationBroker.Publish(pubsub.CreatedEvent, PermissionNotification{
+		SessionID:  req.SessionID,
+		ToolCallID: req.ToolCallID,
+		Granted:    true,
+	})
+}
+
+// awaitTurn waits until no earlier request in the scope of sessionID is
+// awaiting a decision, or ctx ends. The returned func lets the next one in.
+func (s *permissionService) awaitTurn(ctx context.Context, sessionID string) (func(), error) {
 	var key string
 	if scope := s.scope.Load(); scope != nil {
 		key = (*scope)(ctx, sessionID)
 	}
 
-	s.requestLocksMu.Lock()
-	l, ok := s.requestLocks[key]
+	s.turnsMu.Lock()
+	turn, ok := s.turns[key]
 	if !ok {
-		l = &requestLock{}
-		s.requestLocks[key] = l
+		turn = semaphore.NewWeighted(1)
+		s.turns[key] = turn
 	}
-	l.refs++
-	s.requestLocksMu.Unlock()
+	s.turnsMu.Unlock()
 
-	l.Lock()
-	return func() {
-		l.Unlock()
-		s.requestLocksMu.Lock()
-		l.refs--
-		if l.refs == 0 {
-			delete(s.requestLocks, key)
-		}
-		s.requestLocksMu.Unlock()
+	if err := turn.Acquire(ctx, 1); err != nil {
+		return nil, err
 	}
+	return func() { turn.Release(1) }, nil
 }
 
 // ActiveRequests returns the requests that are currently awaiting a
@@ -669,7 +658,7 @@ func NewPermissionService(workingDir string, allowedTools []string, observer Pro
 		allowedTools:        allowedTools,
 		pendingRequests:     csync.NewMap[string, pendingRequest](),
 		observer:            observer,
-		requestLocks:        make(map[string]*requestLock),
+		turns:               make(map[string]*semaphore.Weighted),
 		activeRequests:      csync.NewMap[string, PermissionRequest](),
 		denialReasons:       csync.NewMap[string, string](),
 		escalatedCalls:      csync.NewMap[string, bool](),

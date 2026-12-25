@@ -52,17 +52,19 @@ func TestTranslateDomainRunComplete(t *testing.T) {
 func TestTranslateDomainPermissionRequest(t *testing.T) {
 	t.Parallel()
 	ev := pubsub.Event[permission.PermissionRequest]{
-		Payload: permission.PermissionRequest{ToolName: "bash"},
+		Payload: permission.PermissionRequest{ToolCallID: "c1", ToolName: "bash"},
 	}
-	assert.Equal(t, PermissionRequested{}, Translate(ev))
+	assert.Equal(t, PermissionRequested{ToolCallID: "c1"}, Translate(ev))
 }
 
 func TestTranslateDomainPermissionNotification(t *testing.T) {
 	t.Parallel()
 	ev := pubsub.Event[permission.PermissionNotification]{
-		Payload: permission.PermissionNotification{Granted: true},
+		Payload: permission.PermissionNotification{ToolCallID: "c1", Granted: true},
 	}
-	assert.Equal(t, PermissionResolved{}, Translate(ev))
+	assert.Equal(t, PermissionResolved{ToolCallID: "c1"}, Translate(ev))
+	ev.Payload.Granted = false
+	assert.Nil(t, Translate(ev), "a prompt that only opened is not resolved")
 }
 
 // Proto type translation.
@@ -94,17 +96,19 @@ func TestTranslateProtoRunComplete(t *testing.T) {
 func TestTranslateProtoPermissionRequest(t *testing.T) {
 	t.Parallel()
 	ev := pubsub.Event[proto.PermissionRequest]{
-		Payload: proto.PermissionRequest{ToolName: "bash"},
+		Payload: proto.PermissionRequest{ToolCallID: "c1", ToolName: "bash"},
 	}
-	assert.Equal(t, PermissionRequested{}, Translate(ev))
+	assert.Equal(t, PermissionRequested{ToolCallID: "c1"}, Translate(ev))
 }
 
 func TestTranslateProtoPermissionNotification(t *testing.T) {
 	t.Parallel()
 	ev := pubsub.Event[proto.PermissionNotification]{
-		Payload: proto.PermissionNotification{Granted: true},
+		Payload: proto.PermissionNotification{ToolCallID: "c1", Granted: true},
 	}
-	assert.Equal(t, PermissionResolved{}, Translate(ev))
+	assert.Equal(t, PermissionResolved{ToolCallID: "c1"}, Translate(ev))
+	ev.Payload.Granted = false
+	assert.Nil(t, Translate(ev), "a prompt that only opened is not resolved")
 }
 
 func TestTranslateProtoSummarizing(t *testing.T) {

@@ -16,6 +16,7 @@ import (
 	"charm.land/fantasy/providers/anthropic"
 
 	"github.com/charmbracelet/crush/internal/agent/notify"
+	"github.com/charmbracelet/crush/internal/agent/tools"
 	"github.com/charmbracelet/crush/internal/compaction"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/hooks"
@@ -85,6 +86,7 @@ func withoutAnthropicThinking(opts fantasy.ProviderOptions) fantasy.ProviderOpti
 // ctx leaves no checkpoint behind and returns context.Canceled.
 func (a *sessionAgent) runSummarize(ctx context.Context, largeModel Model, sessionID, trigger, instructions string, opts fantasy.ProviderOptions, onAuthRefresh func(context.Context, *fantasy.ProviderError) error, commit bool) (_ compaction.Preview, retErr error) {
 	systemPromptPrefix := largeModel.SystemPromptPrefix
+	ctx = context.WithValue(ctx, tools.SessionIDContextKey, sessionID)
 
 	a.discardPendingPreview(ctx, sessionID)
 

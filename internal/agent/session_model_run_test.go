@@ -74,10 +74,16 @@ func TestPinnedRunUsesSessionModelInTools(t *testing.T) {
 }
 
 // newProviderCoordinator returns a coordinator whose models are all served by
-// the OpenAI-compatible server at url.
-func newProviderCoordinator(t *testing.T, url string) (*coordinator, fakeEnv) {
+// the OpenAI-compatible server at url. The project has the given Lua plugins,
+// called plugin1 and so on.
+func newProviderCoordinator(t *testing.T, url string, plugins ...string) (*coordinator, fakeEnv) {
 	t.Helper()
 	env := testEnv(t)
+	for i, source := range plugins {
+		file := filepath.Join(env.workingDir, ".crush", "plugins", fmt.Sprintf("plugin%d.lua", i+1))
+		require.NoError(t, os.MkdirAll(filepath.Dir(file), 0o755))
+		require.NoError(t, os.WriteFile(file, []byte(source), 0o644))
+	}
 	crushJSON := fmt.Sprintf(`{
   "options": {"disable_default_providers": true, "disable_provider_auto_update": true},
   "providers": {

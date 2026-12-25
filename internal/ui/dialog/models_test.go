@@ -402,3 +402,46 @@ func TestModelsNarrowShowsEverySlot(t *testing.T) {
 	wide := strings.Join(drawFits(t, newPickerTestModels(), 110, 30), "\n")
 	require.Contains(t, wide, "Auto Mode")
 }
+
+// A provider that a Lua plugin serves needs no key, so there is none to edit.
+func TestModelsOfAPluginHaveNoCredentialToEdit(t *testing.T) {
+	t.Parallel()
+
+	m := newModelsTestDialog(t, false)
+	echo := NewModelGroup(m.com.Styles, "Echo", true)
+	echo.AppendItems(NewModelItem(m.com.Styles, catwalk.Provider{ID: "echo", Name: "Echo"}, catwalk.Model{ID: "echo-1", Name: "Echo 1"}, ModelTypeLarge, false))
+	m.list.SetGroups(echo)
+	m.list.SelectFirst()
+	m.keyMap.Select = key.NewBinding(key.WithKeys("enter"))
+	m.keyMap.Edit = key.NewBinding(key.WithKeys("ctrl+e"))
+	edit := tea.KeyPressMsg{Code: 'e', Mod: tea.ModCtrl}
+
+	m.com.Config().Providers.Set("echo", config.ProviderConfig{ID: "echo"})
+	require.True(t, m.isSelectedConfigured())
+	require.Equal(t, true, m.HandleMsg(edit).(ActionSelectModel).ReAuthenticate)
+
+	m.com.Config().Providers.Set("echo", config.ProviderConfig{ID: "echo", Type: config.TypeLua})
+	require.False(t, m.isSelectedConfigured())
+	require.Nil(t, m.HandleMsg(edit))
+	require.Equal(t, "echo-1", m.HandleMsg(tea.KeyPressMsg{Code: tea.KeyEnter}).(ActionSelectModel).Model.Model)
+}
+
+// Plugins can add providers while the dialog is open. The others must stay
+// where they are.
+func TestModelsKeepTheirOrderWhenReloaded(t *testing.T) {
+	t.Parallel()
+
+	m := newModelsTestDialog(t, false)
+	ids := []string{"alpha", "beta", "delta", "gamma", "omega"}
+	for _, id := range ids {
+		m.com.Config().Providers.Set(id, config.ProviderConfig{ID: id, Models: []catwalk.Model{{ID: "m"}}})
+	}
+	for range 10 {
+		require.NoError(t, m.ReloadProviders())
+		var order []string
+		for _, group := range m.list.groups {
+			order = append(order, group.Title)
+		}
+		require.Equal(t, ids, order)
+	}
+}

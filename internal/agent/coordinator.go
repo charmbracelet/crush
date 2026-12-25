@@ -995,6 +995,11 @@ func buildProviderOptions(model Model, providerCfg config.ProviderConfig, withDe
 			options[openaicompat.Name] = parsed
 		}
 
+	case luaName:
+		if withDefaults {
+			options[luaName] = luaOptions{effort: reasoningEffort}
+		}
+
 	default:
 		// Known custom providers (litellm, llamacpp, lmstudio, ollama,
 		// omlx) are openai-compat under the hood.
@@ -1605,6 +1610,7 @@ func (c *coordinator) buildAnthropicProvider(baseURL, apiKey string, headers map
 		}
 		httpClient.Transport = stripAPIKeyTransport{base: httpClient.Transport}
 	}
+	httpClient = c.httpEvents(providerID).client(httpClient)
 	if httpClient != nil {
 		opts = append(opts, anthropic.WithHTTPClient(httpClient))
 	}
@@ -1625,7 +1631,7 @@ func (t stripAPIKeyTransport) RoundTrip(req *http.Request) (*http.Response, erro
 	return base.RoundTrip(clone)
 }
 
-func (c *coordinator) buildOpenaiProvider(baseURL, apiKey string, headers map[string]string, token *oauth.Token, wireType catwalk.Type) (fantasy.Provider, error) {
+func (c *coordinator) buildOpenaiProvider(baseURL, apiKey string, headers map[string]string, providerID string, token *oauth.Token, wireType catwalk.Type) (fantasy.Provider, error) {
 	opts := []openai.Option{
 		openai.WithAPIKey(apiKey),
 		openai.WithUseResponsesAPI(),
@@ -1651,6 +1657,7 @@ func (c *coordinator) buildOpenaiProvider(baseURL, apiKey string, headers map[st
 			Token: token,
 		}
 	}
+	httpClient = c.httpEvents(providerID).client(httpClient)
 	if httpClient != nil {
 		opts = append(opts, openai.WithHTTPClient(httpClient))
 	}
@@ -1676,8 +1683,7 @@ func (c *coordinator) buildOpenrouterProvider(_, apiKey string, headers map[stri
 	opts := []openrouter.Option{
 		openrouter.WithAPIKey(apiKey),
 	}
-	if c.cfg.Config().Options.Debug {
-		httpClient := log.NewHTTPClient()
+	if httpClient := c.httpClient(string(catwalk.InferenceProviderOpenRouter)); httpClient != nil {
 		opts = append(opts, openrouter.WithHTTPClient(httpClient))
 	}
 	if len(headers) > 0 {
@@ -1690,8 +1696,7 @@ func (c *coordinator) buildVercelProvider(_, apiKey string, headers map[string]s
 	opts := []vercel.Option{
 		vercel.WithAPIKey(apiKey),
 	}
-	if c.cfg.Config().Options.Debug {
-		httpClient := log.NewHTTPClient()
+	if httpClient := c.httpClient(string(catwalk.InferenceProviderVercel)); httpClient != nil {
 		opts = append(opts, vercel.WithHTTPClient(httpClient))
 	}
 	if len(headers) > 0 {
@@ -1704,6 +1709,9 @@ func (c *coordinator) buildOpenaiCompatProvider(baseURL, apiKey string, headers 
 	opts := []openaicompat.Option{
 		openaicompat.WithBaseURL(baseURL),
 		openaicompat.WithAPIKey(apiKey),
+		// Not at the client, as for others: requests to Hyper are compressed
+		// by then, and plugins could not read them.
+		openaicompat.WithSDKOptions(openaisdk.WithMiddleware(c.httpEvents(providerID).do)),
 	}
 
 	// Set HTTP client based on provider and debug mode.
@@ -1766,8 +1774,7 @@ func (c *coordinator) buildAzureProvider(baseURL, apiKey string, headers map[str
 		azure.WithAPIKey(apiKey),
 		azure.WithUseResponsesAPI(),
 	}
-	if c.cfg.Config().Options.Debug {
-		httpClient := log.NewHTTPClient()
+	if httpClient := c.httpClient(string(catwalk.InferenceProviderAzure)); httpClient != nil {
 		opts = append(opts, azure.WithHTTPClient(httpClient))
 	}
 	if options == nil {
@@ -1785,8 +1792,7 @@ func (c *coordinator) buildAzureProvider(baseURL, apiKey string, headers map[str
 
 func (c *coordinator) buildBedrockProvider(apiKey string, headers map[string]string, providerID string) (fantasy.Provider, error) {
 	var opts []bedrock.Option
-	if c.cfg.Config().Options.Debug {
-		httpClient := log.NewHTTPClient()
+	if httpClient := c.httpClient(providerID); httpClient != nil {
 		opts = append(opts, bedrock.WithHTTPClient(httpClient))
 	}
 	if len(headers) > 0 {
@@ -1829,6 +1835,7 @@ func (c *coordinator) buildGoogleProvider(baseURL, apiKey string, headers map[st
 		}
 		httpClient = &http.Client{Transport: adapter}
 	}
+	httpClient = c.httpEvents(providerCfg.ID).client(httpClient)
 	if httpClient != nil {
 		opts = append(opts, google.WithHTTPClient(httpClient))
 	}
@@ -1840,8 +1847,7 @@ func (c *coordinator) buildGoogleProvider(baseURL, apiKey string, headers map[st
 
 func (c *coordinator) buildGoogleVertexProvider(headers map[string]string, options map[string]string) (fantasy.Provider, error) {
 	opts := []google.Option{}
-	if c.cfg.Config().Options.Debug {
-		httpClient := log.NewHTTPClient()
+	if httpClient := c.httpClient(string(catwalk.InferenceProviderVertexAI)); httpClient != nil {
 		opts = append(opts, google.WithHTTPClient(httpClient))
 	}
 	if len(headers) > 0 {
@@ -1890,6 +1896,9 @@ func (c *coordinator) isAnthropicThinking(model config.SelectedModel) bool {
 }
 
 func (c *coordinator) buildProvider(providerCfg config.ProviderConfig, model config.SelectedModel, isSubAgent bool, wireType catwalk.Type) (fantasy.Provider, error) {
+	if providerCfg.Type == config.TypeLua {
+		return luaProvider{c: c, id: providerCfg.ID, subAgent: isSubAgent}, nil
+	}
 	wireType = config.NormalizeProviderType(wireType)
 	headers := maps.Clone(providerCfg.ExtraHeaders)
 	if headers == nil {
@@ -1943,7 +1952,7 @@ func (c *coordinator) buildProvider(providerCfg config.ProviderConfig, model con
 				headers["chatgpt-account-id"] = token.AccountID
 			}
 		}
-		return c.buildOpenaiProvider(baseURL, apiKey, headers, token, wireType)
+		return c.buildOpenaiProvider(baseURL, apiKey, headers, providerCfg.ID, token, wireType)
 	}
 
 	if providerCfg.Gateway != nil && wireType == catwalk.TypeCompletions {
@@ -1961,7 +1970,7 @@ func (c *coordinator) buildProvider(providerCfg config.ProviderConfig, model con
 		}
 		return c.buildAnthropicProvider(baseURL, apiKey, headers, providerCfg.ID, isSubAgent, token, providerCfg.Gateway)
 	case catwalk.TypeResponses:
-		return c.buildOpenaiProvider(baseURL, apiKey, headers, providerCfg.OAuthToken, wireType)
+		return c.buildOpenaiProvider(baseURL, apiKey, headers, providerCfg.ID, providerCfg.OAuthToken, wireType)
 	case catwalk.TypeCompletions, catwalk.Type(hyper.Name):
 		// Hyper's provider advertises its own type rather than a wire
 		// type; it speaks chat completions.
@@ -2456,6 +2465,9 @@ func isUnauthorized(err error) bool {
 // delegates to the coordinator's existing credential refresh logic. Returns
 // nil if no refresh mechanism is configured for the provider.
 func (c *coordinator) makeAuthRefreshCallback(providerCfg config.ProviderConfig) func(context.Context, *fantasy.ProviderError) error {
+	if providerCfg.Type == config.TypeLua {
+		return c.refreshRouted
+	}
 	if providerCfg.OAuthToken == nil &&
 		!strings.Contains(providerCfg.APIKeyTemplate, "$") &&
 		providerCfg.AWSAuthRefresh == "" {
@@ -2508,6 +2520,7 @@ func (c *coordinator) refreshApiKeyTemplate(ctx context.Context, providerCfg con
 // askToSignInAgain asks the user to sign in again when an OAuth credential
 // is still refused after the refresh-and-retry.
 func (c *coordinator) askToSignInAgain(err error, model Model) {
+	model = answeringModel(err, model)
 	if err == nil || !isUnauthorized(err) || c.notify == nil ||
 		(!model.OAuth && !c.notifiesOnRevokedToken(model.ModelCfg.Provider)) {
 		return

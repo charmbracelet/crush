@@ -266,6 +266,9 @@ func (e *pluginEnv) subagentResults(t *testing.T) (results []string) {
 }
 
 func isLua(tool fantasy.AgentTool) bool {
+	if noted, ok := tool.(*notedTool); ok {
+		tool = noted.inner
+	}
 	_, ok := tool.(*tools.LuaTool)
 	return ok
 }

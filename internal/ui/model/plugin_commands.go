@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"os/exec"
 	"reflect"
@@ -14,6 +15,7 @@ import (
 
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/home"
 	"github.com/charmbracelet/crush/internal/lua"
 	"github.com/charmbracelet/crush/internal/ui/dialog"
@@ -385,14 +387,24 @@ func (m *UI) openPluginsDialog() {
 }
 
 // pluginsLoadedMsg says that what the user picked in the list of plugins is
-// done.
-type pluginsLoadedMsg struct{}
+// done, and why it could not be saved, if so.
+type pluginsLoadedMsg struct {
+	reloaded bool
+	err      error
+}
 
 // showLoadedPlugins updates the list of plugins after that.
-func (m *UI) showLoadedPlugins() {
+func (m *UI) showLoadedPlugins(msg pluginsLoadedMsg) tea.Cmd {
 	if d, ok := m.dialog.Dialog(dialog.PluginsID).(*dialog.Plugins); ok {
 		d.SetLoaded(m.luaPlugins().Plugins())
 	}
+	switch {
+	case msg.err != nil:
+		return util.ReportError(fmt.Errorf("the choice is only for now: %w", msg.err))
+	case msg.reloaded:
+		return util.ReportInfo("Plugins reloaded")
+	}
+	return nil
 }
 
 // handlePluginsAction does what the user picked in the list of plugins.
@@ -412,14 +424,16 @@ func (m *UI) handlePluginsAction(action dialog.Action) tea.Cmd {
 			return util.NewErrorMsg(err)
 		})
 	case dialog.ActionTogglePlugin:
+		ws := m.com.Workspace
 		return func() tea.Msg {
+			err := ws.SetConfigField(config.ScopeGlobal, config.SettingPath("plugins", action.Name, "disabled"), !action.On)
+			// The plugin follows for now even if that can't be saved.
 			manager.SetEnabled(context.Background(), action.Name, action.On)
-			return pluginsLoadedMsg{}
+			return pluginsLoadedMsg{err: err}
 		}
 	case dialog.ActionReloadPlugins:
 		return func() tea.Msg {
-			manager.Reload(context.Background())
-			return pluginsLoadedMsg{}
+			return pluginsLoadedMsg{reloaded: manager.Reload(context.Background())}
 		}
 	}
 	return nil

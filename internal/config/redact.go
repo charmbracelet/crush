@@ -39,6 +39,13 @@ func (c *Config) Redacted() *Config {
 	nc.Widgets = redactEnvs(c.Widgets, func(w *WidgetConfig) *map[string]string { return &w.Env })
 	nc.Schedules = redactEnvs(c.Schedules, func(s *ScheduleConfig) *map[string]string { return &s.Env })
 	nc.PaletteCommands = redactEnvs(c.PaletteCommands, func(p *PaletteCommandConfig) *map[string]string { return &p.Env })
+	if c.Plugins != nil {
+		nc.Plugins = make(map[string]PluginConfig, len(c.Plugins))
+		for name, p := range c.Plugins {
+			// Any setting can be a secret, and only the plugin needs them.
+			nc.Plugins[name] = PluginConfig{Disabled: p.Disabled}
+		}
+	}
 	nc.Env = redactMap(c.Env)
 	return &nc
 }

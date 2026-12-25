@@ -48,6 +48,9 @@ crush plugin update
 # See what is installed and which commit it pins
 crush plugin list
 
+# See if a plugin that you are writing loads
+crush plugin check ./hello.lua
+
 # Delete an install
 crush plugin uninstall example/crush-plugins`,
 }
@@ -137,6 +140,7 @@ func init() {
 	pluginListCmd.Flags().BoolVar(&pluginListJSON, "json", false, "output in JSON format")
 
 	pluginCmd.AddCommand(
+		pluginCheckCmd,
 		pluginInstallCmd,
 		pluginUpdateCmd,
 		pluginListCmd,

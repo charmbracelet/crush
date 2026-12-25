@@ -200,7 +200,7 @@ func (s *Manager) reconcile(h *Host) {
 		default:
 			continue
 		}
-		server, ok := s.manager.GetServer(name)
+		server, ok := s.servers()[name]
 		if !ok {
 			continue
 		}

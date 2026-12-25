@@ -1302,6 +1302,9 @@ type Config struct {
 
 	PaletteCommands map[string]PaletteCommandConfig `json:"palette_commands,omitempty" jsonschema:"description=Command palette entries that run a shell command or send a prompt"`
 
+	// Plugins has what the user set for the Lua plugins, by name.
+	Plugins map[string]PluginConfig `json:"plugins,omitempty" jsonschema:"description=Settings of the Lua plugins by their names"`
+
 	// Env is a map of environment variables set on startup.
 	Env map[string]string `json:"env,omitempty" jsonschema:"description=Environment variables to set on startup"`
 
@@ -1372,10 +1375,10 @@ func (c *Config) ActiveRouterConfig() (string, RouterConfig, bool) {
 // mutator must never write through the live pointer. Instead it clones,
 // mutates the clone, and atomically swaps it in. The clone gives fresh
 // copies of every field a typed mutator touches in place — Models,
-// RecentModels, AutoMode (with its nested classifier), MCP, and Options
-// (with its nested TUI pointer). Providers is a *csync.Map (internally
-// synchronized) and is shared by reference; the remaining fields are
-// immutable after load from the mutators' standpoint and are likewise
+// RecentModels, AutoMode (with its nested classifier), MCP, missing, and
+// Options (with its nested TUI pointer). Providers is a *csync.Map
+// (internally synchronized) and is shared by reference; the remaining fields
+// are immutable after load from the mutators' standpoint and are likewise
 // shared.
 func (c *Config) cloneForWrite() *Config {
 	nc := *c
@@ -1391,6 +1394,7 @@ func (c *Config) cloneForWrite() *Config {
 		}
 		nc.AutoMode = &autoMode
 	}
+	nc.missing = maps.Clone(c.missing)
 	if c.Options != nil {
 		opts := *c.Options
 		if c.Options.TUI != nil {
@@ -1560,6 +1564,15 @@ func (p ProviderConfig) SubscriptionModels() ([]catwalk.Model, bool) {
 		return p.GrokModels, true
 	}
 	return nil, false
+}
+
+// MissingModel returns the model that was selected for a slot while another
+// one stands in for it because no Lua plugin has added it yet. Whoever saves
+// or announces the one in Models must not take it for the user's choice.
+// Without plugins there is nothing to wait for, and the one in Models counts.
+func (c *Config) MissingModel(modelType SelectedModelType) (SelectedModel, bool) {
+	model, ok := c.missing[modelType]
+	return model, ok
 }
 
 func (c *Config) GetProviderForModel(modelType SelectedModelType) *ProviderConfig {

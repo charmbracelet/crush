@@ -117,6 +117,7 @@ func pluginEnv(t *testing.T) (globalRoot, projectRoot string) {
 	t.Setenv("CRUSH_GLOBAL_DATA", filepath.Join(home, "data"))
 	t.Setenv("GITHUB_TOKEN", "")
 	t.Setenv("GH_TOKEN", "")
+	t.Setenv("CRUSH_DISABLE_PROVIDER_AUTO_UPDATE", "1")
 
 	cwd := mustSymlinkFree(t, t.TempDir())
 	t.Chdir(cwd)
@@ -332,7 +333,7 @@ func TestPluginCommandsAreRegistered(t *testing.T) {
 	for _, c := range pluginCmd.Commands() {
 		names = append(names, c.Name())
 	}
-	require.ElementsMatch(t, []string{"install", "update", "list", "uninstall", "trust"}, names)
+	require.ElementsMatch(t, []string{"check", "install", "update", "list", "uninstall", "trust"}, names)
 	require.Contains(t, rootCmd.Commands(), pluginCmd, "crush plugin must reach the user")
 }
 

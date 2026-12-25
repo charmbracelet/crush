@@ -96,6 +96,28 @@ func TestSettleDuringAStop(t *testing.T) {
 	require.True(t, <-settled)
 }
 
+// Whoever misses something can wait for the start handlers, but not for those
+// of a plugin that is gone.
+func TestAwaitStart(t *testing.T) {
+	t.Parallel()
+	(*lua.Manager)(nil).AwaitStart(t.Context())
+	m, _ := load(t, `
+		crush.on("start", function() crush.sleep(0.05) crush.command("late", print) end)
+		crush.on("start", function() crush.sleep(0.01) error("no") end)`)
+	m.AwaitStart(t.Context())
+	require.Equal(t, []string{"late"}, names(m.Commands()))
+	within(t, func() { m.AwaitStart(t.Context()) })
+
+	m, ui := load(t, `crush.on("start", function() crush.notify("starting") while true do crush.sleep(1) end end)`)
+	ui.WaitMessages(t, "starting")
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	within(t, func() { m.AwaitStart(ctx) })
+	require.Error(t, ctx.Err())
+	time.AfterFunc(20*time.Millisecond, m.Close)
+	within(t, func() { m.AwaitStart(context.Background()) })
+}
+
 // What happens during a reload is for the new plugins, or a tool call could
 // slip past one that guards it.
 func TestReloadHoldsBackEvents(t *testing.T) {

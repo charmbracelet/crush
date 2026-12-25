@@ -82,6 +82,9 @@ type Error struct {
 // workspace snapshot so cached config stays in sync across subscribers.
 type ConfigChanged struct {
 	WorkspaceID string `json:"workspace_id"`
+	// Plugins reports that Lua plugins made the change, so a UI has yet to
+	// show it, unlike one that its own user made.
+	Plugins bool `json:"plugins,omitempty"`
 }
 
 // UpdateAvailable is published when a newer Crush release is detected

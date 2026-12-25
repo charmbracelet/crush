@@ -134,6 +134,7 @@ func (m *UI) handleHostThemeStyles(msg hostThemeStylesMsg) tea.Cmd {
 // are dropped. It wins over a plugin's theme the same way.
 func (m *UI) userAppliedTheme() {
 	m.pluginTheme.name = ""
+	m.com.Theme = common.ThemeNameFromConfig(m.com.Config())
 	m.hostTheme.active = false
 	m.hostTheme.seq++
 	m.restoreConfigTransparency()

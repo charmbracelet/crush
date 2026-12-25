@@ -136,12 +136,12 @@ func TestHTTPBodiesWhileTheyComeIn(t *testing.T) {
 	go func() {
 		for i := range 3 {
 			assert.Eventually(t, func() bool { return len(ui.Messages()) > i }, 30*time.Second, time.Millisecond)
-			time.Sleep(800 * time.Millisecond)
+			time.Sleep(time.Second)
 			more <- struct{}{}
 		}
 	}()
-	ev := get(lua.Event{"path": "/", "timeout": 2})
-	require.Equal(t, lua.Event{"path": "/", "timeout": 2, "ok": true, "body": ""}, ev)
+	ev := get(lua.Event{"path": "/", "timeout": 2.5})
+	require.Equal(t, lua.Event{"path": "/", "timeout": 2.5, "ok": true, "body": ""}, ev)
 	require.Equal(t, []string{"data: 0", "data: 1", "data: 2"}, ui.Messages())
 
 	require.Contains(t, get(lua.Event{"path": "/", "timeout": 0.1})["err"], "took longer than 100ms to answer")

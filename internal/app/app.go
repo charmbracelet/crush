@@ -3,14 +3,13 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"fmt"
 	"io"
 	"log/slog"
-	"maps"
 	"os"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -35,7 +34,6 @@ import (
 	"github.com/charmbracelet/crush/internal/log"
 	"github.com/charmbracelet/crush/internal/lsp"
 	"github.com/charmbracelet/crush/internal/lua"
-	"github.com/charmbracelet/crush/internal/mcpname"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/pinentry"
@@ -100,6 +98,8 @@ type App struct {
 
 	config *config.ConfigStore
 
+	followMu sync.Mutex // held by followConfig
+
 	serviceEventsWG *sync.WaitGroup
 	eventsCtx       context.Context
 	events          *pubsub.Broker[tea.Msg]
@@ -157,11 +157,6 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 	messages := message.NewService(q)
 	files := history.NewService(q, conn)
 	cfg := store.Config()
-	var allowedTools []string
-	if cfg.Permissions != nil && cfg.Permissions.AllowedTools != nil {
-		servers := append(slices.Collect(maps.Keys(cfg.MCP)), config.DockerMCPName)
-		allowedTools = mcpname.UpgradeAllowList(cfg.Permissions.AllowedTools, servers)
-	}
 
 	promptScope := uuid.NewString()
 	shellEnv := promptShellEnv(promptScope)
@@ -172,7 +167,7 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 		return store.Config().Options.GetCoreutils()
 	}), hooks.WithShellEnv(shellEnv...), hooks.WithBaseEnv(store.Env))
 
-	permSvc := permission.NewPermissionService(store.WorkingDir(), allowedTools, permissionHooks{hookRunner})
+	permSvc := permission.NewPermissionService(store.WorkingDir(), allowedTools(cfg), permissionHooks{hookRunner})
 	if store.Overrides().PermissionMode != permission.PermissionModeNormal {
 		permSvc.SetPermissionMode(store.Overrides().PermissionMode)
 	}
@@ -281,6 +276,7 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 	app.Plugins.AttachHost(pluginHost{app})
 	app.watchPluginProviders()
 	styles.UsePluginThemes(app.Plugins.Themes)
+	store.OnPluginChange(func(before *config.Config) { go app.followConfig(before) })
 	app.Plugins.Start()
 
 	// TODO: remove the concept of agent config, most likely. A provider
@@ -435,6 +431,12 @@ func (app *App) RunNonInteractive(ctx context.Context, output io.Writer, prompt,
 
 	defer stopSpinner()
 
+	if largeModel == "" && continueSessionID == "" && !useLast {
+		// Before there is a session, or --continue would find an empty one.
+		if err := app.awaitModel(ctx, ""); err != nil {
+			return err
+		}
+	}
 	sess, err := app.resolveSession(ctx, continueSessionID, useLast)
 	if err != nil {
 		return fmt.Errorf("failed to create session for non-interactive mode: %w", err)
@@ -452,6 +454,8 @@ func (app *App) RunNonInteractive(ctx context.Context, output io.Writer, prompt,
 		if err := app.Agent().SetSessionModel(ctx, sess.ID, app.config.Config().Models[config.SelectedModelTypeLarge]); err != nil {
 			return fmt.Errorf("failed to set session model: %w", err)
 		}
+	} else if err := app.awaitModel(ctx, sess.ID); err != nil {
+		return err
 	}
 	if reasoningEffort != "" {
 		if err := app.overrideReasoningEffort(ctx, sess.ID, reasoningEffort); err != nil {
@@ -522,10 +526,14 @@ func (app *App) UpdateAgentModel(ctx context.Context) error {
 // If largeModel is provided but smallModel is not, the small model defaults to
 // the provider's default small model.
 func (app *App) overrideModelsForNonInteractive(ctx context.Context, largeModel, smallModel string) error {
-	providers := app.config.Config().Providers.Copy()
-
-	largeMatches, smallMatches, err := findModels(providers, largeModel, smallModel)
-	if err != nil {
+	var largeMatches, smallMatches []modelMatch
+	var err error
+	app.awaitPlugins(ctx, func() bool {
+		providers := app.config.Config().Providers.Copy()
+		largeMatches, smallMatches, err = findModels(providers, largeModel, smallModel)
+		return err == nil && (largeModel == "" || len(largeMatches) > 0) && (smallModel == "" || len(smallMatches) > 0)
+	})
+	if err := cmp.Or(ctx.Err(), err); err != nil {
 		return err
 	}
 
@@ -1012,6 +1020,8 @@ func (app *App) Subscribe(program *tea.Program) {
 	}
 
 	events := app.events.Subscribe(tuiCtx)
+	// Plugins may have changed the config since the TUI first read it.
+	program.Send(pluginsChangedConfig)
 	for {
 		select {
 		case <-tuiCtx.Done():

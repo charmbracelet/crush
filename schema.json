@@ -386,6 +386,13 @@
           "type": "object",
           "description": "Command palette entries that run a shell command or send a prompt"
         },
+        "plugins": {
+          "additionalProperties": {
+            "$ref": "#/$defs/PluginConfig"
+          },
+          "type": "object",
+          "description": "Settings of the Lua plugins by their names"
+        },
         "env": {
           "additionalProperties": {
             "type": "string"
@@ -1358,6 +1365,21 @@
           },
           "type": "array",
           "description": "Exact command lines that skip the permission prompt. Matched literally with no extra arguments"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
+    "PluginConfig": {
+      "properties": {
+        "disabled": {
+          "type": "boolean",
+          "description": "Whether this plugin is disabled",
+          "default": false
+        },
+        "settings": {
+          "type": "object",
+          "description": "Settings of the plugin by name"
         }
       },
       "additionalProperties": false,

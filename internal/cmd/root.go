@@ -83,6 +83,7 @@ func init() {
 	rootCmd.PersistentFlags().StringSlice("channels", nil, "MCP servers to enable as channels (repeatable), e.g. --channels server:webhook")
 	_ = rootCmd.PersistentFlags().MarkHidden("channels")
 	addPromptFlag(rootCmd.PersistentFlags())
+	addPluginFlags(rootCmd.Flags())
 	rootCmd.Flags().StringP("session", "s", "", "Continue a previous session by ID")
 	rootCmd.Flags().BoolP("continue", "C", false, "Continue the most recent session")
 	rootCmd.MarkFlagsMutuallyExclusive("session", "continue")
@@ -153,6 +154,9 @@ crush --data-dir /path/to/custom/.crush
 
 # Start fresh, without reading any config, plugins, skills, or sessions
 crush --clean
+
+# Try out a Lua plugin, with one of its settings changed
+crush --plugin ./hello.lua --set hello.greeting=Yo
 
 # Continue a previous session
 crush --session {session-id}
@@ -271,10 +275,10 @@ func takeResumeToken() string {
 // resumeCommand returns the command a terminal runs to bring Crush back after
 // it restarts, without the session, which the UI adds. It keeps the flags
 // that say where sessions live, so the session is found again, and the
-// prompt overrides, so the agent behaves the same. It drops --yolo,
-// --sysadmin, and --channels on purpose: a terminal resumes without asking
-// the user, so a resumed Crush must not skip permission prompts or act on
-// outside events unless the user opts in again.
+// prompt overrides and plugins, so the agent behaves the same. It drops
+// --yolo, --sysadmin, and --channels on purpose: a terminal resumes without
+// asking the user, so a resumed Crush must not skip permission prompts or act
+// on outside events unless the user opts in again.
 func resumeCommand(cmd *cobra.Command) []string {
 	exe := os.Args[0]
 	if !filepath.IsAbs(exe) && filepath.Base(exe) != exe {
@@ -300,6 +304,12 @@ func resumeCommand(cmd *cobra.Command) []string {
 	prompts, _ := cmd.Flags().GetStringArray("prompt")
 	for _, p := range prompts {
 		args = append(args, "--prompt", p)
+	}
+	for _, name := range []string{"plugin", "set"} {
+		values, _ := cmd.Flags().GetStringArray(name)
+		for _, value := range values {
+			args = append(args, "--"+name, value)
+		}
 	}
 	return args
 }
@@ -440,7 +450,7 @@ func loadLocalConfig(cmd *cobra.Command) (*config.ConfigStore, error) {
 	if err != nil {
 		return nil, err
 	}
-	return config.Init(cmd.Context(), cwd, dataDir, debug)
+	return config.Init(withPluginFlags(cmd), cwd, dataDir, debug)
 }
 
 // setupWorkspaceWithProgressBar wraps setupWorkspace with an optional
@@ -689,6 +699,7 @@ func connectToServer(cmd *cobra.Command) (*client.Client, *proto.Workspace, func
 	if server.IsTCP(hostURL) {
 		fmt.Fprintf(os.Stderr, "Warning: the server at %s cannot be verified over TCP, and it will be sent your environment.\n", hostURL.Host)
 	}
+	warnPluginFlags(cmd, os.Stderr)
 
 	// When the command line names no mode it is left unset, so the server
 	// starts the project in the default mode its configuration names.
@@ -1477,7 +1488,7 @@ func ResolveCwd(cmd *cobra.Command) (string, error) {
 	return cwd, nil
 }
 
-// resolveFlagPaths makes the relative paths in --host and --prompt
+// resolveFlagPaths makes the relative paths in --host, --plugin and --prompt
 // absolute against the directory crush was started in, which is what they
 // mean on the command line. It runs before anything changes into --cwd.
 func resolveFlagPaths(cmd *cobra.Command) error {
@@ -1485,6 +1496,9 @@ func resolveFlagPaths(cmd *cobra.Command) error {
 		if hostURL, err := server.ParseHostURL(clientHost); err == nil {
 			clientHost = "unix://" + hostURL.Host
 		}
+	}
+	if err := resolvePluginPaths(cmd); err != nil {
+		return err
 	}
 	prompts, err := promptOverrides(cmd)
 	if err != nil || len(prompts) == 0 {

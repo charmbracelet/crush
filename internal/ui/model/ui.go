@@ -49,6 +49,7 @@ import (
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/pinentry"
 	"github.com/charmbracelet/crush/internal/plan"
+	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/charmbracelet/crush/internal/question"
 	"github.com/charmbracelet/crush/internal/session"
@@ -291,6 +292,9 @@ type UI struct {
 	width  int
 	height int
 	layout uiLayout
+
+	// options are the ones that readOptions last took over.
+	options *config.Options
 
 	isTransparent bool
 
@@ -845,8 +849,7 @@ func New(com *common.Common, initialSessionID string, continueLast bool) *UI {
 	ui.promptHistory.index = -1
 	ui.status = status
 
-	// Initialize compact mode from config
-	ui.forceCompactMode = com.Config().Options.TUI.CompactMode
+	ui.readOptions()
 
 	// set onboarding state defaults
 	ui.onboarding.yesInitializeSelected = true
@@ -864,18 +867,6 @@ func New(com *common.Common, initialSessionID string, continueLast bool) *UI {
 
 	// set initial state
 	ui.setState(desiredState, desiredFocus)
-
-	opts := com.Config().Options
-
-	// disable indeterminate progress bar
-	ui.progressBarEnabled = opts.Progress == nil || *opts.Progress
-	// enable transparent mode
-	ui.isTransparent = opts.TUI.IsTransparent()
-	// enable mouse support (default on)
-	ui.mouseEnabled = opts.TUI.Mouse == nil || *opts.TUI.Mouse
-	// show pictures (default on)
-	ui.imagesEnabled = opts.TUI.ImagesEnabled()
-	ui.chat.showImages = ui.imagesEnabled
 
 	return ui
 }
@@ -2365,6 +2356,9 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			status = "enabled"
 		}
 		cmds = append(cmds, util.ReportInfo("Transparent background "+status))
+	case compactModeToggledMsg:
+		m.forceCompactMode = msg.compact
+		cmds = append(cmds, m.applyCompactMode())
 	case util.ClearStatusMsg:
 		m.status.ClearInfoMsg(msg.Seq)
 	case ClassifierTick:
@@ -2385,6 +2379,8 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		pluginGoneMsg, pluginAnsweredMsg, dialog.PluginDialogMsg,
 		pluginKeyMsg, pluginLoadingMsg, pluginCompletionsMsg, pluginThemeMsg:
 		cmds = append(cmds, m.handlePluginMsg(msg))
+	case pubsub.Event[proto.ConfigChanged]:
+		cmds = append(cmds, m.followConfig())
 	case dialog.ActionMCPAuthStarted:
 		cmds = append(cmds, m.authenticateMCP(msg.Ctx, msg.Name))
 	case dialog.ActionMCPAuthComplete, dialog.ActionMCPAuthErrored:
@@ -4036,6 +4032,13 @@ func (m *UI) updateCoderModel(change func(*config.SelectedModel) string) tea.Cmd
 	}
 
 	model := current.ModelCfg
+	if cfg := m.com.Config(); cfg != nil {
+		// Saving a stand-in would make it the user's choice.
+		used := cfg.Models[config.SelectedModelTypeLarge]
+		if missing, ok := cfg.MissingModel(config.SelectedModelTypeLarge); ok && model.Provider == used.Provider && model.Model == used.Model {
+			return util.ReportWarn(fmt.Sprintf("%s stands in for %s/%s, which is not available. To change its settings, choose it as your model first.", model.Model, missing.Provider, missing.Model))
+		}
+	}
 	info := change(&model)
 	if err := saveModelPick(m.com.Workspace, m.currentSessionID(), config.SelectedModelTypeLarge, model); err != nil {
 		return util.ReportError(err)
@@ -5664,15 +5667,27 @@ func (m *UI) attachmentsLimitReached() bool {
 	return max > 0 && len(m.attachments.List()) >= max
 }
 
-// toggleCompactMode toggles compact mode between uiChat and uiChatCompact states.
+// compactModeToggledMsg reports that the user's toggle of compact mode reached
+// the config.
+type compactModeToggledMsg struct {
+	compact bool
+}
+
+// toggleCompactMode toggles compact mode between uiChat and uiChatCompact
+// states. The config may be busy with what a plugin changed, so saving it is
+// left to a command, and the UI follows once that is done.
 func (m *UI) toggleCompactMode() tea.Cmd {
-	m.forceCompactMode = !m.forceCompactMode
-
-	err := m.com.Workspace.SetCompactMode(config.ScopeGlobal, m.forceCompactMode)
-	if err != nil {
-		return util.ReportError(err)
+	ws, compact := m.com.Workspace, !m.forceCompactMode
+	return func() tea.Msg {
+		if err := ws.SetCompactMode(config.ScopeGlobal, compact); err != nil {
+			return util.ReportError(err)()
+		}
+		return compactModeToggledMsg{compact: compact}
 	}
+}
 
+// applyCompactMode lays the UI out again after forceCompactMode changed.
+func (m *UI) applyCompactMode() tea.Cmd {
 	var cmds []tea.Cmd
 	if m.forceCompactMode && m.focus == uiFocusSidebar {
 		// The sidebar is going away, so focus the editor again to keep key

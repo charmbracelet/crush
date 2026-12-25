@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/charmbracelet/crush/internal/lua"
@@ -181,6 +182,11 @@ type ConfigStore struct {
 	// luaPlugins holds the project's Lua plugins. They are loaded with the
 	// config, and it outlives config reloads.
 	luaPlugins *lua.Manager
+	// pluginLayer is what those set in the config, and pluginFlags what the
+	// command line says about them.
+	pluginLayer pluginLayer
+	pluginFlags PluginFlags
+	hadPlugins  atomic.Bool // there was a Lua plugin at some time
 
 	envVars   map[string]string // resolved env block; guarded by configMu
 	exportEnv bool              // see [ConfigStore.ExportEnvToProcess]; guarded by configMu
@@ -601,7 +607,11 @@ func (s *ConfigStore) atomicWrite(scope Scope, fn func(current []byte) ([]byte, 
 		return err
 	}
 
-	return atomicWriteFile(path, newData, 0o600)
+	if err := atomicWriteFile(path, newData, 0o600); err != nil {
+		return err
+	}
+	s.pluginLayer.writes(1)
+	return nil
 }
 
 // configPath returns the file path for the given scope.
@@ -680,7 +690,7 @@ func (s *ConfigStore) writeConfigFields(scope Scope, kv map[string]any, remove .
 	}
 	slices.Sort(keys)
 
-	return s.atomicWrite(scope, func(data []byte) ([]byte, error) {
+	edit := func(data []byte) ([]byte, error) {
 		v := string(data)
 		for _, key := range remove {
 			var sErr error
@@ -695,7 +705,12 @@ func (s *ConfigStore) writeConfigFields(scope Scope, kv map[string]any, remove .
 			}
 		}
 		return []byte(v), nil
-	})
+	}
+	if err := s.atomicWrite(scope, edit); err != nil {
+		return err
+	}
+	s.pluginLayer.yield(edit, append(keys, remove...)...)
+	return nil
 }
 
 // mutateInMemory applies a copy-on-write change to the config without
@@ -756,11 +771,14 @@ func (s *ConfigStore) OverridePreferredModel(modelType SelectedModelType, model 
 			c.Models = make(map[SelectedModelType]SelectedModel)
 		}
 		c.Models[modelType] = model
+		delete(c.missing, modelType)
 		s.pinPreferredModelLocked(modelType, model)
 		if modelType == SelectedModelTypeLarge && c.ActiveRouter != "" {
 			c.ActiveRouter = ""
 			s.pinActiveRouterLocked("")
+			s.pluginLayer.yield(nil, "active_router")
 		}
+		s.pluginLayer.yield(nil, SettingPath("models", string(modelType)))
 	})
 }
 
@@ -806,16 +824,17 @@ func (s *ConfigStore) pinPreferredModelLocked(modelType SelectedModelType, model
 //
 // The write is protected by an in-process mutex and a cross-process flock.
 func (s *ConfigStore) RemoveConfigField(scope Scope, key string) error {
-	err := s.atomicWrite(scope, func(data []byte) ([]byte, error) {
+	edit := func(data []byte) ([]byte, error) {
 		v, sErr := sjson.Delete(string(data), key)
 		if sErr != nil {
 			return nil, fmt.Errorf("failed to delete config field %s: %w", key, sErr)
 		}
 		return []byte(v), nil
-	})
-	if err != nil {
+	}
+	if err := s.atomicWrite(scope, edit); err != nil {
 		return err
 	}
+	s.pluginLayer.yield(edit, key)
 
 	if err := s.autoReload(context.Background()); err != nil {
 		slog.Warn("Config file updated but failed to reload in-memory state", "error", err)
@@ -858,6 +877,7 @@ func (s *ConfigStore) updatePreferredModelFields(c *Config, modelType SelectedMo
 		c.Models = make(map[SelectedModelType]SelectedModel)
 	}
 	c.Models[modelType] = model
+	delete(c.missing, modelType)
 	s.pinPreferredModelLocked(modelType, model)
 
 	fields := map[string]any{
@@ -1892,6 +1912,9 @@ func (s *ConfigStore) applyTokenIfUnchanged(providerID string, observed, token *
 		return false
 	}
 	s.setTokenLocked(providerConfig, providerID, token)
+	// Another Crush wrote the file it is from. That counts as a write, or the
+	// next change of a plugin would bring the old token back.
+	s.pluginLayer.writes(1)
 	return true
 }
 
@@ -2171,11 +2194,14 @@ func (s *ConfigStore) ReloadFromDisk(ctx context.Context) error {
 	}
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	return s.reloadFromDiskLocked(ctx)
+	return s.reloadFromDiskLocked(ctx, s.pluginValues())
 }
 
-// reloadFromDiskLocked performs the actual reload. Caller must hold writeMu.
-func (s *ConfigStore) reloadFromDiskLocked(ctx context.Context) error {
+// reloadFromDiskLocked performs the actual reload, with values of plugins over
+// what the files say. Caller must hold writeMu.
+func (s *ConfigStore) reloadFromDiskLocked(ctx context.Context, values []*pluginValue) error {
+	writes := s.pluginLayer.writes(0)
+
 	// Migrate deprecated disable_notifications before reloading config.
 	migrateDisableNotifications()
 
@@ -2210,14 +2236,9 @@ func (s *ConfigStore) reloadFromDiskLocked(ctx context.Context) error {
 			loadedPaths = append(loadedPaths, workspacePath)
 		}
 	}
-
-	// Validate hooks after all config merging is complete so matcher
-	// regexes are recompiled on the reloaded config (mirrors Load).
-	if err := cfg.ValidateHooks(); err != nil {
-		return fmt.Errorf("invalid hook configuration on reload: %w", err)
-	}
-	if err := cfg.ValidateCustomTools(); err != nil {
-		return fmt.Errorf("invalid tool configuration on reload: %w", err)
+	cfg.setHostDefaults(s.workingDir)
+	if err := s.applyPluginFlags(cfg); err != nil {
+		slog.Warn("Failed to follow the command line for a plugin", "error", err)
 	}
 	if err := cfg.ValidateRouters(); err != nil {
 		return fmt.Errorf("invalid router configuration on reload: %w", err)
@@ -2226,22 +2247,35 @@ func (s *ConfigStore) reloadFromDiskLocked(ctx context.Context) error {
 		return fmt.Errorf("invalid plugin configuration on reload: %w", err)
 	}
 
+	if err := s.rebuildLocked(ctx, cfg, writes, values, false); err != nil {
+		return err
+	}
+	s.loadedPaths = loadedPaths
+	s.workspacePath = workspacePath
+
+	// Rebuild staleness tracking. Track every discovered config path, not
+	// just the ones that loaded, so a config file created after this reload
+	// is detected as a change on the next staleness check.
+	s.captureStalenessSnapshotLocked(append(slices.Clone(configPaths), loadedPaths...))
+
+	return nil
+}
+
+// prepareLocked sets up the providers, models and agents of cfg, which has
+// everything that files and plugins say. For keepProviders see that. publish
+// makes cfg the current config. Caller must hold writeMu.
+func (s *ConfigStore) prepareLocked(ctx context.Context, cfg *Config, keepProviders bool) (publish func(), err error) {
 	// Preserve runtime overrides
 	overrides := s.overrides
 
+	if err := cfg.ValidateCustomTools(); err != nil {
+		return nil, fmt.Errorf("invalid tool configuration: %w", err)
+	}
+
 	// Capture explicit provider/model setup before environment discovery
-	// and this instance's runtime overrides are layered on (mirrors Load).
+	// (mirrors Load).
 	configuredFromFile := configuredFromFiles(cfg)
 
-	// Reapply model choices made in this instance. The global config file is
-	// shared, so it may now name a model a sibling instance selected; a
-	// reload triggered by an unrelated write must not swap the user's model
-	// mid-session. An external edit to the config still takes effect for any
-	// model type this instance never chose.
-	maps.Copy(cfg.Models, overrides.Models)
-	if overrides.ActiveRouter != nil {
-		cfg.ActiveRouter = *overrides.ActiveRouter
-	}
 	for name, m := range overrides.SessionMCP {
 		if cfg.MCP == nil {
 			cfg.MCP = MCPs{}
@@ -2255,13 +2289,18 @@ func (s *ConfigStore) reloadFromDiskLocked(ctx context.Context) error {
 	providers, err := Providers(cfg)
 	if err != nil {
 		if len(providers) == 0 {
-			return fmt.Errorf("failed to load providers during reload: %w", err)
+			return nil, fmt.Errorf("failed to load providers: %w", err)
 		}
 		slog.Warn("Reload continuing with the previously known providers", "error", err)
 	}
 
-	if err := cfg.configureProviders(ctx, s, providerEnv, providerResolver, providers); err != nil {
-		return fmt.Errorf("failed to configure providers during reload: %w", err)
+	if keepProviders {
+		err = s.keepProviders(cfg)
+	} else {
+		err = cfg.configureProviders(ctx, s, providerEnv, providerResolver, providers)
+	}
+	if err != nil {
+		return nil, err // It names the provider.
 	}
 
 	// A refreshed token that could not be saved is newer than what the
@@ -2275,10 +2314,9 @@ func (s *ConfigStore) reloadFromDiskLocked(ctx context.Context) error {
 	} else {
 		resolved, err := resolveSelectedModels(cfg, providers)
 		if err != nil {
-			return fmt.Errorf("failed to configure selected models during reload: %w", err)
+			return nil, fmt.Errorf("failed to configure selected models: %w", err)
 		}
-		cfg.Models[SelectedModelTypeLarge] = resolved.Large
-		cfg.Models[SelectedModelTypeSmall] = resolved.Small
+		cfg.useModels(resolved, s.hadPlugins.Load())
 		// Logging out of the selected provider leaves nothing usable
 		// to build an agent with; the picker still lists its models,
 		// and signing in again completes the setup.
@@ -2289,20 +2327,13 @@ func (s *ConfigStore) reloadFromDiskLocked(ctx context.Context) error {
 		}
 	}
 
-	s.publish(cfg, envVars, resolver)
-	s.loadedPaths = loadedPaths
-	s.configuredFromFile = configuredFromFile
-	s.knownProviders = providers
-	s.providerGens = gens
-	s.overrides = overrides
-	s.workspacePath = workspacePath
-
-	// Rebuild staleness tracking. Track every discovered config path, not
-	// just the ones that loaded, so a config file created after this reload
-	// is detected as a change on the next staleness check.
-	s.captureStalenessSnapshotLocked(append(slices.Clone(configPaths), loadedPaths...))
-
-	return nil
+	return func() {
+		s.publish(cfg, envVars, resolver)
+		s.configuredFromFile = configuredFromFile
+		s.knownProviders = providers
+		s.providerGens = gens
+		s.overrides = overrides
+	}, nil
 }
 
 // autoReload conditionally reloads config from disk after writes.
@@ -2331,5 +2362,5 @@ func (s *ConfigStore) autoReload(ctx context.Context) error {
 	if s.loading {
 		return nil
 	}
-	return s.reloadFromDiskLocked(ctx)
+	return s.reloadFromDiskLocked(ctx, s.pluginValues())
 }

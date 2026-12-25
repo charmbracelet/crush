@@ -108,6 +108,7 @@ crush logout grok
 			// A provider whose OAuth flow comes from config, which is how a
 			// plugin provider signs in, is logged out like any other.
 			if p, ok := cfg.Providers.Get(provider); !ok || !p.UsesOAuth() {
+				warnPlugins(os.Stderr, ws.Plugins())
 				return fmt.Errorf("unknown platform: %s", provider)
 			}
 		}

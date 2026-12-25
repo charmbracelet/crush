@@ -174,6 +174,7 @@ func Load(ctx context.Context, workingDir, dataDir string, debug bool) (*ConfigS
 		loadedPaths:    loadedPaths,
 		loading:        true,
 	}
+	store.pluginFlags, _ = ctx.Value(pluginFlagsKey{}).(PluginFlags)
 
 	if debug {
 		cfg.Options.Debug = true
@@ -227,20 +228,21 @@ func Load(ctx context.Context, workingDir, dataDir string, debug bool) (*ConfigS
 		return nil, fmt.Errorf("invalid auto-summarize configuration: %w", err)
 	}
 
-	if !isInsideWorktree(workingDir) {
-		const depth = 2
-		const items = 100
-		slog.Warn("No git repository detected in working directory, will limit file walk operations", "depth", depth, "items", items)
-		assignIfNil(&cfg.Tools.Ls.MaxDepth, depth)
-		assignIfNil(&cfg.Tools.Ls.MaxItems, items)
-		assignIfNil(&cfg.Options.TUI.Completions.MaxDepth, depth)
-		assignIfNil(&cfg.Options.TUI.Completions.MaxItems, items)
+	cfg.setHostDefaults(workingDir)
+	if err := store.applyPluginFlags(cfg); err != nil {
+		return nil, err
 	}
 
-	if isAppleTerminal() {
-		slog.Warn("Detected Apple Terminal, enabling transparent mode")
-		assignIfNil(&cfg.Options.TUI.Transparent, true)
+	// Plugins can change anything, so they run before any of it is used.
+	envVars, resolver, providerEnv, providerResolver := cfg.resolveEnvironment(workingDir)
+	store.envVars, store.resolver = envVars, resolver
+	envBlock := cfg.Env
+	files, pluginErr := store.loadPlugins(ctx, cfg)
+	if !maps.Equal(envBlock, cfg.Env) {
+		envVars, resolver, providerEnv, providerResolver = cfg.resolveEnvironment(workingDir)
+		store.publish(cfg, envVars, resolver)
 	}
+	store.configuredFromFile = configuredFromFiles(cfg)
 
 	// Only an empty list is fatal: stale providers beat none.
 	gens := currentProviderGens()
@@ -257,12 +259,6 @@ func Load(ctx context.Context, workingDir, dataDir string, debug bool) (*ConfigS
 		slog.Warn("Continuing with the previously known providers", "error", err)
 	}
 	store.knownProviders, store.providerGens = providers, gens
-
-	envVars, resolver, providerEnv, providerResolver := cfg.resolveEnvironment(workingDir)
-	store.envVars, store.resolver = envVars, resolver
-	store.configuredFromFile = configuredFromFiles(cfg)
-	store.luaPlugins = newLuaPlugins(ctx, store)
-	store.luaPlugins.Load(ctx)
 
 	// Renew catalog credentials before taking writeMu: refreshing persists
 	// the token through the same config-write path.
@@ -282,7 +278,18 @@ func Load(ctx context.Context, workingDir, dataDir string, debug bool) (*ConfigS
 	defer store.writeMu.Unlock()
 	store.loading = false
 
-	if err := cfg.configureProviders(ctx, store, providerEnv, providerResolver, store.knownProviders); err != nil {
+	err = cfg.configureProviders(ctx, store, providerEnv, providerResolver, store.knownProviders)
+	if values := store.pluginValues(); len(values) > 0 && cmp.Or(err, pluginErr) != nil {
+		// A plugin's mistake is no reason not to start, nor to go without
+		// what the others set.
+		if cfg, err = store.layPlugins(files, nil); err == nil {
+			err = store.rebuildLocked(ctx, cfg, 0, values, false)
+			cfg, store.pluginLayer.before = store.Config(), nil
+		}
+	} else if err == nil {
+		store.pluginLayer.commit(nil, values, values, files, 0)
+	}
+	if err != nil {
 		return nil, fmt.Errorf("failed to configure providers: %w", err)
 	}
 	if err := ctx.Err(); err != nil {
@@ -298,8 +305,7 @@ func Load(ctx context.Context, workingDir, dataDir string, debug bool) (*ConfigS
 	if err != nil {
 		return nil, fmt.Errorf("failed to configure selected models: %w", err)
 	}
-	cfg.Models[SelectedModelTypeLarge] = resolved.Large
-	cfg.Models[SelectedModelTypeSmall] = resolved.Small
+	cfg.useModels(resolved, store.hadPlugins.Load())
 
 	if cfg.HasUsableSelection() {
 		store.SetupAgents()
@@ -682,7 +688,9 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 		c.Providers.Set(id, providerConfig)
 	}
 
-	if c.Providers.Len() == 0 && c.Options.DisableDefaultProviders {
+	// With plugins it may be one of them that was to add the only provider.
+	// The user can fix that only once Crush runs and says what is wrong.
+	if c.Providers.Len() == 0 && c.Options.DisableDefaultProviders && !store.hadPlugins.Load() {
 		return fmt.Errorf("default providers are disabled and there are no custom providers are configured")
 	}
 
@@ -836,6 +844,25 @@ func (c *Config) NormalizeOptions() {
 	}
 }
 
+// setHostDefaults fills in the defaults that depend on the project's folder
+// and the terminal.
+func (c *Config) setHostDefaults(workingDir string) {
+	if !isInsideWorktree(workingDir) {
+		const depth = 2
+		const items = 100
+		slog.Warn("No git repository detected in working directory, will limit file walk operations", "depth", depth, "items", items)
+		assignIfNil(&c.Tools.Ls.MaxDepth, depth)
+		assignIfNil(&c.Tools.Ls.MaxItems, items)
+		assignIfNil(&c.Options.TUI.Completions.MaxDepth, depth)
+		assignIfNil(&c.Options.TUI.Completions.MaxItems, items)
+	}
+
+	if isAppleTerminal() {
+		slog.Warn("Detected Apple Terminal, enabling transparent mode")
+		assignIfNil(&c.Options.TUI.Transparent, true)
+	}
+}
+
 func (c *Config) setDefaults(workingDir, dataDir string) {
 	c.NormalizeOptions()
 	c.upgradeRetiredToolNames()
@@ -906,9 +933,11 @@ func (c *Config) setDefaults(workingDir, dataDir string) {
 		}
 	}
 
-	// Project specific skills dirs.
+	// Project specific skills dirs, once and at the end, where they win.
 	if !clean {
-		c.Options.SkillsPaths = append(c.Options.SkillsPaths, ProjectSkillsDir(workingDir)...)
+		dirs := ProjectSkillsDir(workingDir)
+		c.Options.SkillsPaths = slices.DeleteFunc(c.Options.SkillsPaths, func(path string) bool { return slices.Contains(dirs, path) })
+		c.Options.SkillsPaths = append(c.Options.SkillsPaths, dirs...)
 	}
 
 	if str, ok := os.LookupEnv("CRUSH_DISABLE_PROVIDER_AUTO_UPDATE"); ok {
@@ -1134,6 +1163,22 @@ func resolveSelectedModels(cfg *Config, knownProviders []catwalk.Provider) (reso
 	return result, nil
 }
 
+// useModels makes models the ones in use, and keeps in mind which of them only
+// stand in for the selected ones, if there are plugins that may add those.
+func (c *Config) useModels(models resolvedModels, plugins bool) {
+	for slot, model := range map[SelectedModelType]SelectedModel{SelectedModelTypeLarge: models.Large, SelectedModelTypeSmall: models.Small} {
+		selected, ok := c.Models[slot]
+		selected.Provider, selected.Model = cmp.Or(selected.Provider, model.Provider), cmp.Or(selected.Model, model.Model)
+		if ok && plugins && c.GetModel(selected.Provider, selected.Model) == nil {
+			if c.missing == nil {
+				c.missing = make(map[SelectedModelType]SelectedModel)
+			}
+			c.missing[slot] = selected
+		}
+		c.Models[slot] = model
+	}
+}
+
 // applySelection overlays a configured selection onto def. It returns def
 // unchanged when the selection names no known model.
 func applySelection(cfg *Config, def, sel SelectedModel) SelectedModel {
@@ -1248,15 +1293,13 @@ func lookupPlugins(cwd string) []string {
 }
 
 // newLuaPlugins returns the manager for the project's Lua plugins, or nil for
-// a clean start, which runs none.
+// a clean start, which runs none but those named on the command line.
 func newLuaPlugins(ctx context.Context, store *ConfigStore) *lua.Manager {
-	if IsClean() {
+	if IsClean() && len(store.pluginFlags.Paths) == 0 {
 		return nil
 	}
 	return lua.NewManager(lua.Options{
-		Files: func() []string {
-			return plugins.LuaPlugins(plugins.GlobalRoot(GlobalConfig()), ProjectPluginsDir(store.workingDir))
-		},
+		Files:       store.pluginFiles,
 		WorkingDir:  store.workingDir,
 		Interactive: lua.IsInteractive(ctx),
 		Env:         store.Env,
@@ -1265,6 +1308,7 @@ func newLuaPlugins(ctx context.Context, store *ConfigStore) *lua.Manager {
 		Coreutils:     func() CoreutilsMode { return store.Config().Options.GetCoreutils() },
 		DataDir:       filepath.Join(store.Config().Options.DataDirectory, pluginDataDir),
 		GlobalDataDir: filepath.Join(filepath.Dir(GlobalConfigData()), pluginDataDir),
+		Config:        pluginConfig{store},
 	})
 }
 
@@ -1446,7 +1490,9 @@ func loadFromBytes(configs [][]byte) (*Config, error) {
 		return &Config{}, nil
 	}
 
-	data, err := jsons.Merge(configs)
+	// The last value wins whatever its type. Decoding finds the wrong ones,
+	// except in the settings of a plugin, which only the plugin can judge.
+	data, err := jsons.NewMerger(jsons.WithTypeOverride(true)).Merge(configs)
 	if err != nil {
 		return nil, err
 	}

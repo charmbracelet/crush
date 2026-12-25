@@ -268,7 +268,7 @@ type permissionService struct {
 	escalationNotes       *csync.Map[string, string]
 	reevalWG              sync.WaitGroup
 	mode                  PermissionMode
-	modeMu                sync.RWMutex
+	modeMu                sync.RWMutex // guards mode and allowedTools
 
 	// Requests are processed one at a time per scope (see SessionScope).
 	// turns holds whose turn it is in each scope, and activeRequests the
@@ -371,7 +371,7 @@ func (s *permissionService) Deny(permission PermissionRequest) bool {
 
 func (s *permissionService) Request(ctx context.Context, opts CreatePermissionRequest) (bool, error) {
 	s.modeMu.RLock()
-	mode := s.mode
+	mode, allowedTools := s.mode, s.allowedTools
 	s.modeMu.RUnlock()
 
 	if mode.SkipsPrompts() {
@@ -380,7 +380,7 @@ func (s *permissionService) Request(ctx context.Context, opts CreatePermissionRe
 
 	// Check if the tool/action combination is in the allowlist
 	commandKey := opts.ToolName + ":" + opts.Action
-	if slices.Contains(s.allowedTools, commandKey) || slices.Contains(s.allowedTools, opts.ToolName) {
+	if slices.Contains(allowedTools, commandKey) || slices.Contains(allowedTools, opts.ToolName) {
 		return true, nil
 	}
 
@@ -654,6 +654,13 @@ func (s *permissionService) SetPermissionMode(mode PermissionMode) {
 	// prompts already open: entering auto mode lets the classifier answer
 	// them, leaving it hands them back to the human.
 	s.reevaluateOpenRequests()
+}
+
+// SetAllowedTools replaces the tools that never ask.
+func (s *permissionService) SetAllowedTools(tools []string) {
+	s.modeMu.Lock()
+	defer s.modeMu.Unlock()
+	s.allowedTools = tools
 }
 
 func (s *permissionService) SubscribeModeChanges(ctx context.Context) <-chan pubsub.Event[ModeChangedEvent] {

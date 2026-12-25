@@ -1,6 +1,8 @@
 package plugins
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -52,6 +54,27 @@ func LuaPlugins(roots ...string) []string {
 		all = slices.Concat(all, installed, own)
 	}
 	return all
+}
+
+// LuaPluginsAt lists the entry files of the plugins at path, which is a Lua
+// file, or a folder like those in a plugins directory.
+func LuaPluginsAt(path string) ([]string, error) {
+	info, err := os.Stat(path)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil, errors.New("there is no such file or folder")
+	case err != nil:
+		return nil, err
+	case !info.IsDir() && !strings.HasSuffix(path, LuaExt):
+		return nil, errors.New("not a Lua plugin, whose name ends in .lua")
+	case !info.IsDir():
+		return []string{path}, nil
+	}
+	files := luaEntries(path)
+	if len(files) == 0 {
+		return nil, errors.New("there is no Lua file in this folder")
+	}
+	return files, nil
 }
 
 // luaEntries lists the plugins of a folder: its init.lua, or without one

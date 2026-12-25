@@ -7,6 +7,8 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/charmbracelet/crush/internal/agent"
+	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/log"
 	"github.com/charmbracelet/crush/internal/lua"
 )
@@ -86,6 +88,48 @@ func (app *App) watchPluginProviders() {
 		timer.Stop()
 		return nil
 	})
+}
+
+// awaitPlugins waits until there is true, for as long as plugins are starting
+// and may see to that. It returns what there is in the end.
+func (app *App) awaitPlugins(ctx context.Context, there func() bool) bool {
+	if there() {
+		return true
+	}
+	started := make(chan struct{})
+	go func() {
+		defer close(started)
+		app.Plugins.AwaitStart(ctx)
+	}()
+	for {
+		select {
+		case <-started:
+			return there()
+		case <-time.After(20 * time.Millisecond):
+			if there() {
+				return true
+			}
+		}
+	}
+}
+
+// AwaitProvider reports whether there is a provider, if only once the plugins
+// have started.
+func (app *App) AwaitProvider(ctx context.Context) bool {
+	return app.awaitPlugins(ctx, func() bool { return app.Config().IsConfigured() })
+}
+
+// awaitModel waits for plugins to add the model that a run needs, in the given
+// session or a new one. If they don't, another model must not take the place
+// of the one that the user selected without them knowing.
+func (app *App) awaitModel(ctx context.Context, sessionID string) error {
+	if app.awaitPlugins(ctx, func() bool { return !agent.MissesModel(ctx, app.Agent(), sessionID) }) {
+		return nil
+	}
+	if missing, ok := app.Config().MissingModel(config.SelectedModelTypeLarge); ok && ctx.Err() == nil {
+		return fmt.Errorf("the selected model %s/%s is not available, and no plugin added it; choose another one with --model, or see why with crush logs", missing.Provider, missing.Model)
+	}
+	return ctx.Err()
 }
 
 func (app *App) refreshPluginProviders() {

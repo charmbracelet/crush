@@ -5,6 +5,7 @@ import (
 	"errors"
 	"image"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -457,6 +458,37 @@ func TestModelSettingsChangeWhileAgentBusy(t *testing.T) {
 	require.Equal(t, " (applies to your next message)", u.nextMessageNote())
 }
 
+// Changing how a model thinks makes it the user's choice, which a model that
+// only stands in for theirs must not become by accident.
+func TestModelSettingsOfAStandIn(t *testing.T) {
+	dir := t.TempDir()
+	for _, key := range []string{"HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "CRUSH_GLOBAL_CONFIG", "CRUSH_GLOBAL_DATA"} {
+		t.Setenv(key, filepath.Join(dir, "home"))
+	}
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "crush.json"), []byte(`{
+		"options": {"disable_default_providers": true},
+		"providers": {"demo": {"type": "openai-compat", "base_url": "http://127.0.0.1:1/v1", "api_key": "k", "models": [{"id": "demo-1"}]}},
+		"models": {"large": {"provider": "late", "model": "late-1"}}
+	}`), 0o644))
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, ".crush", "plugins"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, ".crush", "plugins", "late.lua"), nil, 0o644))
+	store, err := config.Load(t.Context(), dir, "", false)
+	require.NoError(t, err)
+	t.Cleanup(store.Plugins().Close)
+
+	u, ws := newPlanUI(t, "sess-1")
+	ws.cfg = store.Config()
+	require.Equal(t, "demo-1", ws.cfg.Models[config.SelectedModelTypeLarge].Model)
+	msgs := runCmd(u.updateCoderModel(func(model *config.SelectedModel) string {
+		model.Think = true
+		return "Thinking mode enabled"
+	}))
+	require.Len(t, msgs, 1)
+	require.Equal(t, util.InfoTypeWarn, msgs[0].(util.InfoMsg).Type)
+	require.Contains(t, msgs[0].(util.InfoMsg).Msg, "demo-1 stands in for late/late-1")
+	require.False(t, ws.cfg.Models[config.SelectedModelTypeLarge].Think)
+}
+
 func TestDefaultKeyMapHasShiftTab(t *testing.T) {
 	t.Parallel()
 
@@ -586,15 +618,23 @@ func TestToggleSidebarKeyBinding(t *testing.T) {
 	u.status = NewStatus(com, u)
 
 	// Ctrl+b hides the sidebar and moves focus off it, persisting compact
-	// mode.
-	u.handleKeyPressMsg(tea.KeyPressMsg{Code: 'b', Mod: tea.ModCtrl})
+	// mode. A plugin may hold up the config, so the UI does not wait for that.
+	toggle := func() {
+		cmd := u.handleKeyPressMsg(tea.KeyPressMsg{Code: 'b', Mod: tea.ModCtrl})
+		saved := len(ws.compactCalls)
+		msgs := runCmd(cmd)
+		require.Len(t, ws.compactCalls, saved+1)
+		require.Len(t, msgs, 1)
+		u.Update(msgs[0])
+	}
+	toggle()
 	require.True(t, u.forceCompactMode)
 	require.True(t, u.isCompact)
 	require.Equal(t, uiFocusEditor, u.focus)
 	require.Equal(t, []bool{true}, ws.compactCalls)
 
 	// Ctrl+b again shows the sidebar.
-	u.handleKeyPressMsg(tea.KeyPressMsg{Code: 'b', Mod: tea.ModCtrl})
+	toggle()
 	require.False(t, u.forceCompactMode)
 	require.False(t, u.isCompact)
 	require.Equal(t, []bool{true, false}, ws.compactCalls)

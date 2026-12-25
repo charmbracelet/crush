@@ -94,6 +94,7 @@ func loginDeclaredProvider(ws workspace.Workspace, provider string, force bool) 
 	cfg := ws.Config()
 	pc, ok := cfg.Providers.Get(provider)
 	if !ok {
+		warnPlugins(os.Stderr, ws.Plugins())
 		return fmt.Errorf("unknown platform: %s", provider)
 	}
 	if !pc.UsesOAuth() {

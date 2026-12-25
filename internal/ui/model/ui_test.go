@@ -496,7 +496,7 @@ func TestToggleInputMode(t *testing.T) {
 	t.Parallel()
 	ui, ws := newPlanUI(t, "sess-1")
 	ui.mode = uiInputModeCode
-	// The Shift+Tab cycle: code -> plan -> YOLO -> goal -> code. Only the input-mode
+	// The Shift+Tab cycle: code -> plan -> YOLO -> code. Only the input-mode
 	// changes switch agents, which is what the update count tracks.
 	for _, want := range []struct {
 		mode    uiInputMode
@@ -505,7 +505,6 @@ func TestToggleInputMode(t *testing.T) {
 	}{
 		{uiInputModePlan, permission.PermissionModeNormal, 1},
 		{uiInputModeCode, permission.PermissionModeYolo, 2},
-		{uiInputModeGoal, permission.PermissionModeYolo, 2},
 		{uiInputModeCode, permission.PermissionModeNormal, 2},
 		{uiInputModePlan, permission.PermissionModeNormal, 3},
 	} {
@@ -1203,12 +1202,6 @@ func TestToggleInputModeCycleCompletesFromExplicitMode(t *testing.T) {
 		u, ws := newPlanUI(t, "sess-1")
 		u.mode = uiInputModeCode
 		u.setPermissionMode(start)
-		if start == permission.PermissionModeYolo {
-			applyModeSwitchMsg(u, u.toggleInputMode())
-			require.Equal(t, uiInputModeGoal, u.mode)
-			require.Equal(t, start, ws.permMode)
-		}
-
 		for _, want := range []struct {
 			mode uiInputMode
 			perm permission.PermissionMode

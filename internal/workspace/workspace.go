@@ -214,6 +214,7 @@ type Workspace interface {
 
 	// Goals
 	GoalGet(ctx context.Context, sessionID string) (*goal.Goal, error)
+	GoalEdit(ctx context.Context, sessionID, goalID, objective string, resume bool) (*goal.Goal, error)
 	GoalSet(ctx context.Context, sessionID, objective string) (*goal.Goal, error)
 	GoalPause(ctx context.Context, sessionID string) (*goal.Goal, error)
 	GoalResume(ctx context.Context, sessionID string) (*goal.Goal, error)

@@ -3,6 +3,7 @@ package goal
 import (
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/charmbracelet/crush/internal/db"
 	"github.com/charmbracelet/crush/internal/session"
@@ -143,4 +144,37 @@ func TestContinuationContext(t *testing.T) {
 	goalID, ok := ContinuationOf(WithContinuation(t.Context(), "goal"))
 	require.True(t, ok)
 	require.Equal(t, "goal", goalID)
+}
+
+func TestEditPausedGoal(t *testing.T) {
+	t.Parallel()
+	store, id := newTestService(t)
+	ctx := t.Context()
+	g, err := store.Create(ctx, id, "initial")
+	require.NoError(t, err)
+	r, a := newRuntime(store, blockUntilCancelled)
+	defer r.Stop(ctx)
+	_, err = r.Edit(ctx, id, g.GoalID, "new", true)
+	require.Error(t, err)
+	paused, err := r.Pause(ctx, id)
+	require.NoError(t, err)
+	for _, text := range []string{"", "   "} {
+		_, err = r.Edit(ctx, id, g.GoalID, text, true)
+		require.Error(t, err)
+	}
+	edited, err := r.Edit(ctx, id, g.GoalID, " updated ", false)
+	require.NoError(t, err)
+	require.Equal(t, "updated", edited.Objective)
+	require.Equal(t, paused.ActiveSeconds, edited.ActiveSeconds)
+	require.Equal(t, g.GoalID, edited.GoalID)
+	require.Equal(t, GoalPaused, edited.Status)
+	require.Zero(t, a.continuations.Load())
+	resumed, err := r.Edit(ctx, id, g.GoalID, "final", true)
+	require.NoError(t, err)
+	require.Equal(t, GoalActive, resumed.Status)
+	require.Eventually(t, func() bool { return a.continuations.Load() == 1 }, waitFor, time.Millisecond)
+	_, err = store.UpdateStatus(ctx, id, g.GoalID, GoalComplete)
+	require.NoError(t, err)
+	_, err = r.Edit(ctx, id, g.GoalID, "stale", true)
+	require.Error(t, err)
 }

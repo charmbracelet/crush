@@ -55,38 +55,21 @@ func hasInProgressTodo(todos []session.Todo) bool {
 }
 
 // goalPill renders the goal status pill.
-func goalPill(g *goal.Goal, spinnerView string, focused, panelFocused bool, t *styles.Styles) string {
-	if g == nil {
-		return ""
+func goalPill(g *goal.Goal, spinner string, t *styles.Styles, width int) string {
+	icon := spinner
+	switch g.Status {
+	case goal.GoalPaused:
+		icon = t.Pills.TodoProgress.Render("Ⅱ")
+	case goal.GoalComplete:
+		icon = t.Tool.TodoCompletedIcon.Render(styles.TodoCompletedIcon)
 	}
-
-	label := t.Pills.TodoLabel.Render("Goal")
-	status := string(g.Status)
-	progress := t.Pills.TodoProgress.Render(status)
-
-	var elapsedSeconds int64
-	if g.Status == goal.GoalActive {
-		elapsedSeconds = g.ActiveSeconds + int64(time.Since(g.UpdatedAt).Seconds())
-	} else {
-		elapsedSeconds = g.ActiveSeconds
+	label := icon + " " + t.Pills.TodoLabel.Render("Goal")
+	available := width - t.Pills.Focused.GetHorizontalFrameSize() - lipgloss.Width(label) - 2
+	if available > 2 {
+		text := strings.Join(strings.Fields(ansi.Strip(g.Objective)), " ")
+		label += ": " + t.Pills.TodoCurrentTask.Render(ansi.Truncate(text, min(available, maxTaskDisplayLength), "…"))
 	}
-	elapsed := t.Pills.GoalElapsedTime.Render((time.Duration(elapsedSeconds) * time.Second).String())
-
-	var content string
-	if panelFocused {
-		content = fmt.Sprintf("%s %s %s", label, progress, elapsed)
-	} else {
-		taskText := g.Objective
-		taskText = ansi.Truncate(taskText, maxTaskDisplayLength, "…")
-		task := t.Pills.TodoCurrentTask.Render(taskText)
-		if g.Status == goal.GoalActive {
-			content = fmt.Sprintf("%s %s %s %s %s", spinnerView, label, progress, task, elapsed)
-		} else {
-			content = fmt.Sprintf("%s %s %s %s", label, progress, task, elapsed)
-		}
-	}
-
-	return t.Pills.Focused.Render(content)
+	return t.Pills.Focused.Render(label)
 }
 
 // queuePill renders the queue count pill with gradient triangles. Pills always
@@ -442,7 +425,7 @@ func (m *UI) pillsAreaHeight() int {
 func (m *UI) todoSpinnerVisible() bool {
 	return m.state == uiChat &&
 		m.hasSession() &&
-		(m.compactionVisible() || m.todoIsSpinning && hasInProgressTodo(m.session.Todos)) &&
+		(m.compactionVisible() || hasInProgressGoal(m.currentGoal) || m.todoIsSpinning && hasInProgressTodo(m.session.Todos)) &&
 		m.activeInline == nil &&
 		m.layout.pills.Dx() > 0
 }
@@ -492,7 +475,7 @@ func (m *UI) renderPills() {
 	goalFocused := m.pillsExpanded && effective == pillSectionGoal
 
 	inProgressIcon := t.Tool.TodoInProgressIcon.Render(styles.SpinnerIcon)
-	if m.todoIsSpinning {
+	if m.todoIsSpinning || hasInProgressGoal(m.currentGoal) {
 		m.lastTodoSpinnerFrame = spinnerFrameIndex(m.animClock.clock())
 		inProgressIcon = t.Pills.TodoSpinner.Render(subAgentSpinnerFrames[m.lastTodoSpinnerFrame])
 	}
@@ -511,11 +494,17 @@ func (m *UI) renderPills() {
 	}
 
 	var pills []string
+	todoWidth := contentWidth - lipgloss.Width(queue) - lipgloss.Width(helpHint) - 1
 	if hasGoal {
-		pills = append(pills, goalPill(m.currentGoal, inProgressIcon, goalFocused, m.pillsExpanded, t))
+		budget := todoWidth
+		if hasIncomplete {
+			budget -= lipgloss.Width(todoPill(m.session.Todos, inProgressIcon, m.pillsExpanded, t, 0))
+		}
+		pill := goalPill(m.currentGoal, inProgressIcon, t, budget)
+		pills = append(pills, pill)
+		todoWidth -= lipgloss.Width(pill)
 	}
 	if hasIncomplete {
-		todoWidth := contentWidth - lipgloss.Width(queue) - lipgloss.Width(helpHint) - 1
 		pills = append(pills, todoPill(m.session.Todos, inProgressIcon, m.pillsExpanded, t, todoWidth))
 	}
 	if hasQueue {
@@ -525,7 +514,12 @@ func (m *UI) renderPills() {
 	var expandedList string
 	if m.pillsExpanded {
 		if goalFocused && hasGoal {
-			expandedList = t.Sidebar.WorkingDir.Render(m.currentGoal.Objective)
+			g := m.currentGoal
+			elapsed := time.Duration(g.ActiveSeconds) * time.Second
+			if g.Status == goal.GoalActive {
+				elapsed += max(0, time.Since(g.UpdatedAt))
+			}
+			expandedList = t.Sidebar.WorkingDir.Render(ansi.Truncate(fmt.Sprintf("%s · %s · /goal", g.Status, elapsed.Truncate(time.Second)), contentWidth, "…"))
 		} else if todosFocused && hasIncomplete {
 			expandedList = todoList(m.session.Todos, inProgressIcon, t, contentWidth)
 		} else if queueFocused && hasQueue {

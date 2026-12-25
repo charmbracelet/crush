@@ -210,6 +210,9 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	if q.setSessionCheckpointStmt, err = db.PrepareContext(ctx, setSessionCheckpoint); err != nil {
 		return nil, fmt.Errorf("error preparing query SetSessionCheckpoint: %w", err)
 	}
+	if q.updateGoalObjectiveStmt, err = db.PrepareContext(ctx, updateGoalObjective); err != nil {
+		return nil, fmt.Errorf("error preparing query UpdateGoalObjective: %w", err)
+	}
 	if q.updateGoalStatusStmt, err = db.PrepareContext(ctx, updateGoalStatus); err != nil {
 		return nil, fmt.Errorf("error preparing query UpdateGoalStatus: %w", err)
 	}
@@ -537,6 +540,11 @@ func (q *Queries) Close() error {
 			err = fmt.Errorf("error closing setSessionCheckpointStmt: %w", cerr)
 		}
 	}
+	if q.updateGoalObjectiveStmt != nil {
+		if cerr := q.updateGoalObjectiveStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing updateGoalObjectiveStmt: %w", cerr)
+		}
+	}
 	if q.updateGoalStatusStmt != nil {
 		if cerr := q.updateGoalStatusStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing updateGoalStatusStmt: %w", cerr)
@@ -658,6 +666,7 @@ type Queries struct {
 	renameSessionStmt                    *sql.Stmt
 	setSessionChannelStmt                *sql.Stmt
 	setSessionCheckpointStmt             *sql.Stmt
+	updateGoalObjectiveStmt              *sql.Stmt
 	updateGoalStatusStmt                 *sql.Stmt
 	updateMessageStmt                    *sql.Stmt
 	updateSessionStmt                    *sql.Stmt
@@ -730,6 +739,7 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		renameSessionStmt:                    q.renameSessionStmt,
 		setSessionChannelStmt:                q.setSessionChannelStmt,
 		setSessionCheckpointStmt:             q.setSessionCheckpointStmt,
+		updateGoalObjectiveStmt:              q.updateGoalObjectiveStmt,
 		updateGoalStatusStmt:                 q.updateGoalStatusStmt,
 		updateMessageStmt:                    q.updateMessageStmt,
 		updateSessionStmt:                    q.updateSessionStmt,

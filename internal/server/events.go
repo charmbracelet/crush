@@ -12,6 +12,7 @@ import (
 	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/app"
 	"github.com/charmbracelet/crush/internal/backend"
+	"github.com/charmbracelet/crush/internal/goal"
 	"github.com/charmbracelet/crush/internal/history"
 	"github.com/charmbracelet/crush/internal/lsp"
 	"github.com/charmbracelet/crush/internal/message"
@@ -184,6 +185,8 @@ func wrapEvent(ev any) *pubsub.Payload {
 			Type:    e.Type,
 			Payload: messageToProto(e.Payload),
 		})
+	case pubsub.Event[goal.Goal]:
+		return envelope(pubsub.PayloadTypeGoal, e)
 	case pubsub.Event[session.Session]:
 		return envelope(pubsub.PayloadTypeSession, pubsub.Event[proto.Session]{
 			Type:    e.Type,
@@ -287,6 +290,8 @@ func wrapEvent(ev any) *pubsub.Payload {
 func sessionScopedEventID(ev any) (string, bool) {
 	var id string
 	switch e := ev.(type) {
+	case pubsub.Event[goal.Goal]:
+		id = e.Payload.SessionID
 	case pubsub.Event[permission.PermissionRequest]:
 		id = e.Payload.SessionID
 	case pubsub.Event[permission.PermissionNotification]:

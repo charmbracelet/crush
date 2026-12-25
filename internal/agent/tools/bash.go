@@ -305,7 +305,7 @@ func NewBashTool(permissions permission.Service, workingDir, spillDir string, at
 			if sessionID == "" {
 				return fantasy.ToolResponse{}, fmt.Errorf("session ID is required for executing shell command")
 			}
-			mode := permissions.PermissionMode()
+			mode := permission.ModeForSession(ctx, permissions, sessionID)
 			if !auto {
 				if check.Matched && mode.RefusesDangerous() {
 					return fantasy.NewTextErrorResponse(yoloBlockedMessage(check, blocked)), nil

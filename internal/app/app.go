@@ -180,7 +180,10 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 		return store.Config().Options.GetCoreutils()
 	}), hooks.WithShellEnv(shellEnv...), hooks.WithBaseEnv(store.Env))
 
-	permSvc := permission.NewPermissionService(store.WorkingDir(), allowedTools, permissionHooks{hookRunner})
+	permSvc := permission.NewSessionPermissionService(store.WorkingDir(), allowedTools, permissionHooks{hookRunner}, func(ctx context.Context, id string) bool {
+		g, err := goalService.Get(ctx, id)
+		return err == nil && g != nil && g.Status == goal.GoalActive
+	})
 	if store.Overrides().PermissionMode != permission.PermissionModeNormal {
 		permSvc.SetPermissionMode(store.Overrides().PermissionMode)
 	}

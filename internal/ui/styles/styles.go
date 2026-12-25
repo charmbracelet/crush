@@ -181,12 +181,6 @@ type Styles struct {
 		PromptPlanDotsFocused lipgloss.Style
 		PromptPlanDotsBlurred lipgloss.Style
 
-		// Goal mode prompt.
-		PromptGoalIconFocused lipgloss.Style
-		PromptGoalIconBlurred lipgloss.Style
-		PromptGoalDotsFocused lipgloss.Style
-		PromptGoalDotsBlurred lipgloss.Style
-
 		// YOLO mode prompt.
 		PromptYoloIconFocused lipgloss.Style
 		PromptYoloIconBlurred lipgloss.Style
@@ -699,9 +693,6 @@ type Styles struct {
 		ModeBannerSysadminBadge lipgloss.Style
 		ModeBannerCode          lipgloss.Style
 		ModeBannerCodeBadge     lipgloss.Style
-		ModeBadgeGoal           lipgloss.Style
-		ModeBannerGoal          lipgloss.Style
-		ModeBannerGoalBadge     lipgloss.Style
 
 		ErrorIndicator   lipgloss.Style
 		WarnIndicator    lipgloss.Style

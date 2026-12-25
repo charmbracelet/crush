@@ -48,3 +48,8 @@ WHERE session_id = ? AND status = 'active';
 -- name: DeleteGoal :execrows
 DELETE FROM goals
 WHERE session_id = ? AND goal_id = ?;
+
+-- name: UpdateGoalObjective :one
+UPDATE goals SET objective = ?, updated_at = strftime('%s', 'now')
+WHERE session_id = ? AND goal_id = ? AND status = 'paused'
+RETURNING *;

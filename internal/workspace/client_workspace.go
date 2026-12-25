@@ -630,32 +630,32 @@ func (w *ClientWorkspace) InitCoderAgentNonInteractive(ctx context.Context) erro
 }
 
 func (w *ClientWorkspace) GoalGet(ctx context.Context, sessionID string) (*goal.Goal, error) {
-	// TODO: Implement API call in client
-	return nil, errors.New("GoalGet not implemented for client workspace")
+	return w.client.SessionGoal(ctx, w.workspaceID(), sessionID, proto.GoalRequest{Action: "get"})
 }
 
 func (w *ClientWorkspace) GoalSet(ctx context.Context, sessionID, objective string) (*goal.Goal, error) {
-	// TODO: Implement API call in client
-	return nil, errors.New("GoalSet not implemented for client workspace")
+	return w.client.SessionGoal(ctx, w.workspaceID(), sessionID, proto.GoalRequest{Action: "set", Objective: objective})
+}
+
+func (w *ClientWorkspace) GoalEdit(ctx context.Context, sessionID, goalID, objective string, resume bool) (*goal.Goal, error) {
+	return w.client.SessionGoal(ctx, w.workspaceID(), sessionID, proto.GoalRequest{Action: "edit", GoalID: goalID, Objective: objective, Resume: resume})
 }
 
 func (w *ClientWorkspace) GoalPause(ctx context.Context, sessionID string) (*goal.Goal, error) {
-	// TODO: Implement API call in client
-	return nil, errors.New("GoalPause not implemented for client workspace")
+	return w.client.SessionGoal(ctx, w.workspaceID(), sessionID, proto.GoalRequest{Action: "pause"})
 }
 
 func (w *ClientWorkspace) GoalResume(ctx context.Context, sessionID string) (*goal.Goal, error) {
-	// TODO: Implement API call in client
-	return nil, errors.New("GoalResume not implemented for client workspace")
+	return w.client.SessionGoal(ctx, w.workspaceID(), sessionID, proto.GoalRequest{Action: "resume"})
 }
 
 func (w *ClientWorkspace) GoalStart(ctx context.Context, sessionID string) error {
-	return errors.New("GoalStart not implemented for client workspace")
+	_, err := w.client.SessionGoal(ctx, w.workspaceID(), sessionID, proto.GoalRequest{Action: "start"})
+	return err
 }
 
 func (w *ClientWorkspace) GoalClear(ctx context.Context, sessionID, goalID string) (*goal.Goal, error) {
-	// TODO: Implement API call in client
-	return nil, errors.New("GoalClear not implemented for client workspace")
+	return w.client.SessionGoal(ctx, w.workspaceID(), sessionID, proto.GoalRequest{Action: "clear", GoalID: goalID})
 }
 
 func (w *ClientWorkspace) GetDefaultSmallModel(providerID string) config.SelectedModel {
@@ -2018,6 +2018,8 @@ func (w *ClientWorkspace) translateEvent(ev any) tea.Msg {
 			Type:    e.Type,
 			Payload: protoToMessage(e.Payload),
 		}
+	case pubsub.Event[goal.Goal]:
+		return e
 	case pubsub.Event[proto.Session]:
 		return pubsub.Event[session.Session]{
 			Type:    e.Type,

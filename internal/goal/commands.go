@@ -94,3 +94,22 @@ func (r *Runtime) pauseLocked(ctx context.Context, sessionID string) (*Goal, err
 	r.cancelRunning(sessionID)
 	return g, err
 }
+
+// Edit preserves elapsed time and never restarts a replaced goal.
+func (r *Runtime) Edit(ctx context.Context, sessionID, goalID, objective string, resume bool) (*Goal, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.stopped.Load() {
+		return nil, errStopped
+	}
+	g, err := r.goals.Edit(ctx, sessionID, goalID, objective)
+	if err != nil || !resume {
+		return g, err
+	}
+	g, err = r.goals.UpdateStatus(ctx, sessionID, goalID, GoalActive)
+	if err == nil {
+		r.session(sessionID).suppressed = false
+		r.TryContinueGoal(sessionID)
+	}
+	return g, err
+}

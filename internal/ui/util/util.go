@@ -37,7 +37,6 @@ const (
 	InfoTypeYolo
 	InfoTypeSysadmin
 	InfoTypeCode
-	InfoTypeGoal
 )
 
 func NewInfoMsg(info string) InfoMsg {

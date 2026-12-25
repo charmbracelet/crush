@@ -334,6 +334,10 @@ func (w *AppWorkspace) GoalSet(ctx context.Context, sessionID, objective string)
 	return w.app.GoalRuntime.Set(ctx, sessionID, objective)
 }
 
+func (w *AppWorkspace) GoalEdit(ctx context.Context, sessionID, goalID, objective string, resume bool) (*goal.Goal, error) {
+	return w.app.GoalRuntime.Edit(ctx, sessionID, goalID, objective, resume)
+}
+
 func (w *AppWorkspace) GoalPause(ctx context.Context, sessionID string) (*goal.Goal, error) {
 	g, err := w.app.GoalRuntime.Pause(ctx, sessionID)
 	if g != nil {

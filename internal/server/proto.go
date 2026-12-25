@@ -1269,3 +1269,22 @@ func jsonError(w http.ResponseWriter, status int, message string) {
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(proto.Error{Message: message})
 }
+
+func (c *controllerV1) handleSessionGoal(w http.ResponseWriter, r *http.Request) {
+	req, ok := decodeJSON[proto.GoalRequest](c, w, r)
+	if !ok {
+		return
+	}
+	switch req.Action {
+	case "get", "set", "edit", "resume", "start", "pause", "clear":
+	default:
+		jsonError(w, http.StatusBadRequest, "unknown goal action")
+		return
+	}
+	g, err := c.backend.SessionGoal(r.Context(), r.PathValue("id"), r.PathValue("sid"), req)
+	if err != nil {
+		c.handleError(w, r, err)
+		return
+	}
+	jsonEncode(w, proto.GoalResponse{Goal: g})
+}

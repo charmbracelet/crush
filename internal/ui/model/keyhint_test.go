@@ -77,7 +77,7 @@ func TestHintSurfacesFollowKeyGlyphsOption(t *testing.T) {
 			t.Run("header", func(t *testing.T) {
 				u := newPrismTestUI()
 
-				got := renderHeaderDetails(u.com, u.session, lsp.DiagnosticCounts{}, false, true, 120, nil, nil, "", 0, 0, 0, nil)
+				got := renderHeaderDetails(u.com, u.session, lsp.DiagnosticCounts{}, false, true, 120, nil, nil, "", 0, 0, 0)
 
 				require.Contains(t, ansi.Strip(got), tt.header)
 			})

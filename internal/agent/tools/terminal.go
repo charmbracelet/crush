@@ -175,8 +175,8 @@ type terminalTool struct {
 
 // blockFuncs returns the deny-list for blocked, or none in sysadmin mode,
 // which refuses nothing, as the bash tool does.
-func (t terminalTool) blockFuncs(blocked []string) []shell.BlockFunc {
-	if t.permissions.PermissionMode() == permission.PermissionModeSysadmin {
+func (t terminalTool) blockFuncs(ctx context.Context, blocked []string) []shell.BlockFunc {
+	if permission.ModeForSession(ctx, t.permissions, GetSessionFromContext(ctx)) == permission.PermissionModeSysadmin {
 		return nil
 	}
 	return blockFuncs(blocked)
@@ -192,7 +192,7 @@ func (t terminalTool) start(ctx context.Context, params TerminalParams, blocked 
 	// The interactive session spawns a real shell, so the deny-list that
 	// normally runs inside the interpreter never sees this command; check
 	// it here instead.
-	if err := shell.CheckBlocked(params.Command, t.blockFuncs(blocked)); err != nil {
+	if err := shell.CheckBlocked(params.Command, t.blockFuncs(ctx, blocked)); err != nil {
 		return fantasy.NewTextErrorResponse(fmt.Sprintf(
 			"%v. This command is blocked for safety; run a non-interactive alternative instead",
 			err,
@@ -244,7 +244,7 @@ func (t terminalTool) input(ctx context.Context, params TerminalParams, blocked 
 	// A shell running in the session executes typed lines with no
 	// deny-list of its own, so check them here, before any prompt: yolo
 	// mode would approve them without asking.
-	if err := checkTypedLines(params.Text, t.blockFuncs(blocked)); err != nil {
+	if err := checkTypedLines(params.Text, t.blockFuncs(ctx, blocked)); err != nil {
 		return fantasy.NewTextErrorResponse(fmt.Sprintf(
 			"%v. This command is blocked for safety; nothing was sent",
 			err,

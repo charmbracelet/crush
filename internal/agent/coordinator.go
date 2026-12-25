@@ -455,6 +455,38 @@ func (c *coordinator) activeAgent() (SessionAgent, string) {
 	return c.mainAgent, c.mainAgentName
 }
 
+// agentForSession lets a goal use coding tools even when the workspace
+// is planning. Keep an accepted turn on its owner until it drains.
+func (c *coordinator) agentForSession(ctx context.Context, id string) (SessionAgent, string) {
+	main, name := c.activeAgent()
+	if name != config.AgentPlan || c.goalService == nil {
+		return main, name
+	}
+	coder := c.agents[config.AgentCoder]
+	if coder == nil || main.HasPendingWork(id) {
+		return main, name
+	}
+	if coder.HasPendingWork(id) {
+		return coder, config.AgentCoder
+	}
+	g, err := c.goalService.Get(ctx, id)
+	if err == nil && g != nil && g.Status == goal.GoalActive {
+		return coder, config.AgentCoder
+	}
+	return main, name
+}
+
+// runningAgent routes queue and cancellation calls without database I/O.
+func (c *coordinator) runningAgent(id string) SessionAgent {
+	main, name := c.activeAgent()
+	if name == config.AgentPlan {
+		if coder := c.agents[config.AgentCoder]; coder != nil && coder.HasPendingWork(id) {
+			return coder
+		}
+	}
+	return main
+}
+
 // currentAgent returns the current main agent.
 func (c *coordinator) currentAgent() SessionAgent {
 	agent, _ := c.activeAgent()
@@ -577,7 +609,7 @@ func (c *coordinator) runTurn(ctx context.Context, accept *AcceptedRun, report *
 	// refresh models before each run. Snapshot the agent first: the run,
 	// its model settings, and the model refresh below must all target the
 	// same agent even if SetMainAgent swaps the main agent mid-flight.
-	agent, agentName := c.activeAgent()
+	agent, agentName := c.agentForSession(ctx, sessionID)
 	model, err := c.modelForSession(ctx, sessionID)
 	if err != nil {
 		return nil, err
@@ -1980,7 +2012,8 @@ func isExactoSupported(modelID string) bool {
 // lost.
 func (c *coordinator) BeginAccepted(sessionID string) *AcceptedRun {
 	c.upgradeIfIdle()
-	return c.currentAgent().BeginAccepted(sessionID)
+	a, _ := c.agentForSession(context.Background(), sessionID)
+	return a.BeginAccepted(sessionID)
 }
 
 // goalStoreTimeout bounds the goal persistence performed on the cancel
@@ -2006,11 +2039,11 @@ func (c *coordinator) Cancel(sessionID string) {
 			entry.stop("cancelled by the user")
 		}
 	}
-	c.currentAgent().Cancel(sessionID)
+	c.runningAgent(sessionID).Cancel(sessionID)
 }
 
 func (c *coordinator) CancelClient(sessionID, clientID string) {
-	c.currentAgent().CancelClient(sessionID, clientID)
+	c.runningAgent(sessionID).CancelClient(sessionID, clientID)
 }
 
 // StopSession implements Coordinator. It keeps cancelling while it waits, so
@@ -2045,21 +2078,27 @@ func (c *coordinator) CancelAll() {
 		c.goalRuntime.Stop(ctx)
 		cancel()
 	}
-	c.currentAgent().CancelAll()
+	main, name := c.activeAgent()
+	main.CancelAll()
+	if coder := c.agents[config.AgentCoder]; name == config.AgentPlan && coder != nil {
+		coder.CancelAll()
+	}
 	c.stopAllDispatched(stopForShutdown, 5*time.Second)
 	c.stopBackgroundRefreshes(backgroundRefreshShutdownWait)
 }
 
 func (c *coordinator) ClearQueue(sessionID string) {
-	c.currentAgent().ClearQueue(sessionID)
+	c.runningAgent(sessionID).ClearQueue(sessionID)
 }
 
 func (c *coordinator) AddNote(sessionID, text string) {
-	c.currentAgent().AddNote(sessionID, text)
+	c.runningAgent(sessionID).AddNote(sessionID, text)
 }
 
 func (c *coordinator) IsBusy() bool {
-	return c.currentAgent().IsBusy()
+	main, name := c.activeAgent()
+	coder := c.agents[config.AgentCoder]
+	return main.IsBusy() || (name == config.AgentPlan && coder != nil && coder.IsBusy())
 }
 
 // IsSessionBusy reports whether anything is working on sessionID, subagents
@@ -2127,11 +2166,11 @@ func (c *coordinator) updateAgentModels(ctx context.Context, agent SessionAgent,
 }
 
 func (c *coordinator) QueuedPrompts(sessionID string) int {
-	return c.currentAgent().QueuedPrompts(sessionID)
+	return c.runningAgent(sessionID).QueuedPrompts(sessionID)
 }
 
 func (c *coordinator) QueuedPromptsList(sessionID string) []string {
-	return c.currentAgent().QueuedPromptsList(sessionID)
+	return c.runningAgent(sessionID).QueuedPromptsList(sessionID)
 }
 
 func (c *coordinator) Summarize(ctx context.Context, sessionID, instructions string) error {

@@ -139,9 +139,6 @@ func (s *Status) ModeBadgeContains(x, y int) bool {
 // has none, unless the badge opens the mode menu.
 func (s *Status) modeBadge() string {
 	t := s.com.Styles
-	if s.inputMode == uiInputModeGoal {
-		return t.Status.ModeBadgeGoal.String()
-	}
 	// Mirror the editor prompt precedence: planning wins over YOLO, which
 	// can be carried into plan mode.
 	switch {
@@ -234,8 +231,6 @@ func (s *Status) Draw(scr uv.Screen, area uv.Rectangle) {
 	switch s.msg.Type {
 	case util.InfoTypePlan:
 		indStyle, msgStyle, modeBanner = t.Status.ModeBannerPlanBadge, t.Status.ModeBannerPlan, true
-	case util.InfoTypeGoal:
-		indStyle, msgStyle, modeBanner = t.Status.ModeBannerGoalBadge, t.Status.ModeBannerGoal, true
 	case util.InfoTypeYolo:
 		indStyle, msgStyle, modeBanner = t.Status.ModeBannerYoloBadge, t.Status.ModeBannerYolo, true
 	case util.InfoTypeSysadmin:

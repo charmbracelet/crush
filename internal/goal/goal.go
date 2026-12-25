@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/charmbracelet/crush/internal/db"
@@ -60,6 +61,7 @@ var transitions = map[GoalStatus][]GoalStatus{
 type Service interface {
 	pubsub.Subscriber[Goal]
 	Get(ctx context.Context, sessionID string) (*Goal, error)
+	Edit(ctx context.Context, sessionID, goalID, objective string) (*Goal, error)
 	Create(ctx context.Context, sessionID string, objective string) (*Goal, error)
 	// UpdateStatus atomically moves the goal to status. It succeeds only
 	// when the goal currently holds a status listed in transitions; when
@@ -100,6 +102,10 @@ func (s *service) Get(ctx context.Context, sessionID string) (*Goal, error) {
 }
 
 func (s *service) Create(ctx context.Context, sessionID string, objective string) (*Goal, error) {
+	objective = strings.TrimSpace(objective)
+	if objective == "" {
+		return nil, errors.New("goal objective is required")
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, fmt.Errorf("beginning transaction: %w", err)
@@ -255,4 +261,18 @@ func (s *service) fromDBItem(item db.Goal) *Goal {
 		UpdatedAt:     time.Unix(item.UpdatedAt, 0),
 		ActiveSeconds: item.ActiveSeconds,
 	}
+}
+
+func (s *service) Edit(ctx context.Context, sessionID, goalID, objective string) (*Goal, error) {
+	objective = strings.TrimSpace(objective)
+	if objective == "" {
+		return nil, errors.New("goal objective is required")
+	}
+	row, err := s.q.UpdateGoalObjective(ctx, db.UpdateGoalObjectiveParams{SessionID: sessionID, GoalID: goalID, Objective: objective})
+	if err != nil {
+		return nil, fmt.Errorf("editing paused goal: %w", err)
+	}
+	g := s.fromDBItem(row)
+	s.Publish(pubsub.UpdatedEvent, *g)
+	return g, nil
 }

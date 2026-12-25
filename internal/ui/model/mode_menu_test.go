@@ -207,11 +207,6 @@ func TestModeMenuKeysThroughUpdate(t *testing.T) {
 	_, cmd := u.Update(shiftTab)
 	runCmds(u, cmd)
 	require.False(t, u.dialog.ContainsDialog(dialog.ModeMenuID))
-	require.Equal(t, uiInputModeGoal, u.mode)
-	require.Equal(t, permission.PermissionModeYolo, ws.permMode)
-
-	_, cmd = u.Update(shiftTab)
-	runCmds(u, cmd)
 	require.Equal(t, uiInputModeCode, u.mode)
 	require.Equal(t, permission.PermissionModeNormal, ws.permMode)
 

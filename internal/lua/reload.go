@@ -36,6 +36,9 @@ const (
 // [Plugin.hold].
 type swap struct {
 	busy sync.Mutex // held during a swap
+	// steady is held for reading in [Manager.Steady], and for a moment for
+	// writing when a swap begins.
+	steady sync.RWMutex
 
 	mu    sync.Mutex
 	done  chan struct{} // closed at the end of the swap, nil without one
@@ -55,9 +58,11 @@ type swap struct {
 func (s *swap) begin() (end func()) {
 	s.busy.Lock()
 	done := make(chan struct{})
+	s.steady.Lock()
 	s.mu.Lock()
 	s.done = done
 	s.mu.Unlock()
+	s.steady.Unlock()
 	return func() {
 		s.mu.Lock()
 		// What comes in meanwhile waits for the lock, so it can't overtake
@@ -151,6 +156,21 @@ func (m *Manager) Reload(ctx context.Context) bool {
 // what they add may be missing for the moment. Whoever listens with
 // [Manager.OnChange] hears when that is over.
 func (m *Manager) Reloading() bool { return m != nil && m.swap.running() }
+
+// Steady runs read, which looks at what plugins add, unless they are being
+// loaded or unloaded: some of it would be missing. Until read returns, that
+// can't begin either, so read must not wait for a plugin. Whoever listens with
+// [Manager.OnChange] hears when there is something to read again.
+func (m *Manager) Steady(read func()) {
+	if m != nil {
+		m.swap.steady.RLock()
+		defer m.swap.steady.RUnlock()
+		if m.swap.running() {
+			return
+		}
+	}
+	read()
+}
 
 // Settle waits until plugins are neither being loaded nor unloaded, for those
 // who can't do with less than everything they add. It must not be called on

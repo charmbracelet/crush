@@ -78,9 +78,7 @@ func (c *coordinator) refreshTools() {
 // unloaded. Then the agent keeps those it has, or it would get tools without
 // what guards them by taking their place, until refreshTools follows.
 func (c *coordinator) offerTools(set toolset) {
-	if !c.plugins.Reloading() {
-		set.agent.SetTools(c.offeredTools(set))
-	}
+	c.plugins.Steady(func() { set.agent.SetTools(c.offeredTools(set)) })
 }
 
 func (c *coordinator) offeredTools(set toolset) []fantasy.AgentTool {

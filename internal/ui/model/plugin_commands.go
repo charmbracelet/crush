@@ -46,9 +46,11 @@ const (
 )
 
 // syncPluginCommands picks up which commands and keys plugins have.
-func (m *UI) syncPluginCommands() {
+func (m *UI) syncPluginCommands() { m.luaPlugins().Steady(m.readPluginCommands) }
+
+func (m *UI) readPluginCommands() {
 	p := &m.pluginCommands
-	if m.luaPlugins() == nil || m.luaPlugins().Reloading() {
+	if m.luaPlugins() == nil {
 		return
 	}
 	commands, shortcuts, bindings := m.luaPlugins().Commands(), m.luaPlugins().Shortcuts(), m.luaPlugins().Bindings()

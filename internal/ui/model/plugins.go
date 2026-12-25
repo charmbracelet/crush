@@ -128,17 +128,17 @@ func (m *UI) luaPlugins() *lua.Manager {
 	return m.pluginHost.plugins
 }
 
-// syncPlugins takes over what the plugins registered and removed.
-func (m *UI) syncPlugins() tea.Cmd {
-	if m.luaPlugins().Reloading() {
-		// Nothing must go away that comes back at once. Another message
-		// comes when the reload is over.
-		return nil
-	}
-	m.syncPluginCommands()
-	m.syncPluginScreen()
-	m.updateLayoutAndSize()
-	return tea.Batch(m.syncPluginThemes(), m.chat.RefreshPlugins())
+// syncPlugins takes over what the plugins registered and removed. During a
+// reload it does nothing, as nothing must go away that comes back at once.
+// Another message comes when that is over.
+func (m *UI) syncPlugins() (cmd tea.Cmd) {
+	m.luaPlugins().Steady(func() {
+		m.readPluginCommands()
+		m.syncPluginScreen()
+		m.updateLayoutAndSize()
+		cmd = tea.Batch(m.syncPluginThemes(), m.chat.RefreshPlugins())
+	})
+	return cmd
 }
 
 // handlePluginMsg handles the messages of the Lua plugins.

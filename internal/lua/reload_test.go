@@ -2,6 +2,7 @@ package lua_test
 
 import (
 	"context"
+	"os"
 	"runtime"
 	"sync"
 	"sync/atomic"
@@ -78,6 +79,41 @@ func TestSettleWaitsForAReload(t *testing.T) {
 	require.Empty(t, m.Commands())
 	m.Settle(t.Context())
 	require.Equal(t, []string{"a"}, names(m.Commands()))
+}
+
+// Who reads what plugins add finds all of it, however close a reload is.
+func TestSteady(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	write(t, dir+"/go", "")
+	write(t, dir+"/a.lua", `
+		crush.notify("loading")
+		while not crush.fs.stat(crush.plugin.dir .. "/go") do crush.sleep(0.001) end
+		crush.command("a", function() end)`)
+	m, ui := loadFile(t, dir+"/a.lua")
+	require.NoError(t, os.Remove(dir+"/go"))
+	reloaded := make(chan struct{})
+	m.Steady(func() {
+		go func() {
+			defer close(reloaded)
+			m.Reload(context.Background())
+		}()
+		for range 50 {
+			require.Equal(t, []string{"a"}, names(m.Commands()))
+			time.Sleep(tick)
+		}
+	})
+	ui.WaitMessages(t, "loading", "loading")
+	m.Steady(func() { t.Error("read what is only there in part") })
+	write(t, dir+"/go", "")
+	<-reloaded
+	read := false
+	m.Steady(func() { read = true })
+	require.True(t, read)
+
+	read = false
+	(*lua.Manager)(nil).Steady(func() { read = true })
+	require.True(t, read, "there is nothing to wait for without plugins")
 }
 
 // Code that a reload waits for must not wait for the reload.

@@ -11,6 +11,7 @@ import (
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/log"
 	"github.com/charmbracelet/crush/internal/lua"
+	"github.com/charmbracelet/crush/internal/pubsub"
 )
 
 // pluginHost carries out what the Lua plugins ask of Crush.
@@ -23,6 +24,12 @@ var _ lua.Host = pluginHost{}
 // Do implements [lua.Host].
 func (h pluginHost) Do(ctx context.Context, request any) (any, error) {
 	switch request := request.(type) {
+	case lua.Notify:
+		// Without a UI of its own, this is a server whose clients have one,
+		// or crush run, where only the log has a use for it.
+		slog.Info("Plugin message", "plugin", request.Plugin, "level", request.Level, "message", request.Text)
+		h.app.SendEvent(pubsub.Event[lua.Notify]{Type: pubsub.CreatedEvent, Payload: request})
+		return nil, nil
 	case lua.ProvidersChanged:
 		h.app.refreshPluginProviders()
 		return nil, nil
@@ -68,6 +75,8 @@ func (h pluginHost) Do(ctx context.Context, request any) (any, error) {
 		return nil, h.deleteSession(ctx, request.ID)
 	case lua.ForkSession:
 		return h.forkSession(ctx, request)
+	case lua.RootSession:
+		return h.app.SessionRoots.Resolve(ctx, h.app.Sessions, request.ID)
 	}
 	return nil, fmt.Errorf("the app can't handle a %T", request)
 }

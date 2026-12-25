@@ -263,7 +263,7 @@ func (t *LuaTool) Run(ctx context.Context, params fantasy.ToolCall) (fantasy.Too
 	newCall := func() *luaCall {
 		return &luaCall{id: params.ID, session: sessionID, tool: t, input: json.RawMessage(fitted), outer: outer}
 	}
-	ask, question, err := t.tool.Asks(context.WithValue(ctx, luaCallKey{}, newCall()), input)
+	ask, question, err := t.tool.Asks(context.WithValue(ctx, luaCallKey{}, newCall()), sessionID, input)
 	if err != nil {
 		return fantasy.NewTextErrorResponse(fmt.Sprintf("%s failed: %s", t.name, err)), nil
 	}

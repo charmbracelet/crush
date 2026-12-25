@@ -329,4 +329,19 @@ func TestFailuresAreShown(t *testing.T) {
 	ui = &luatest.Fake{}
 	luatest.LoadFiles(t, map[string]string{"a.lua": `error("no good")`, "b.lua": `x =`, "c.lua": `x()`}, lua.Options{}, ui)
 	ui.WaitMessages(t, `Plugins a, b and c did not load, see Plugins in the palette`)
+
+	// The clients of a server hear of it when they connect, and right away if
+	// it happens after that.
+	host := &luatest.Fake{NoUI: true}
+	m := luatest.LoadFiles(t, map[string]string{"a.lua": `error("no good")`}, lua.Options{}, host)
+	n, failed := m.Failure()
+	require.True(t, failed)
+	require.Equal(t, "Plugin a did not load, see crush plugin check: a.lua:1: no good", n.Text)
+	m.Reload(t.Context())
+	host.WaitMessages(t, n.Text)
+
+	_, failed = luatest.Load(t, ``, nil).Failure()
+	require.False(t, failed)
+	_, failed = (*lua.Manager)(nil).Failure()
+	require.False(t, failed)
 }

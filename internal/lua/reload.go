@@ -329,9 +329,11 @@ func (p *Plugin) retire() {
 	p.close()
 }
 
-// sayFailed tells the user which plugins did not load.
-func (m *Manager) sayFailed(plugins []*Plugin) {
-	const hint = "see Plugins in the palette"
+// Failure is what to tell the user about plugins that did not load, if there
+// are any.
+func (m *Manager) Failure() (n Notify, failed bool) { return m.failure(m.all()) }
+
+func (m *Manager) failure(plugins []*Plugin) (n Notify, failed bool) {
 	var names []string
 	var err error
 	for _, p := range plugins {
@@ -339,13 +341,21 @@ func (m *Manager) sayFailed(plugins []*Plugin) {
 			names, err = append(names, p.name), failure
 		}
 	}
-	switch len(names) {
-	case 0:
-	case 1:
-		m.notify(Notify{Plugin: names[0], Text: fmt.Sprintf("Plugin %s did not load, %s: %v", names[0], hint, err), Level: LevelError, TTL: failureTTL})
-	default:
-		m.notify(Notify{Text: fmt.Sprintf("Plugins %s did not load, %s", joinWords(names), hint), Level: LevelError, TTL: failureTTL})
+	if len(names) == 0 {
+		return Notify{}, false
 	}
+	hint := "see Plugins in the palette"
+	if !m.opts.Interactive {
+		// The clients of a server have no such list.
+		hint = "see crush plugin check"
+	}
+	n = Notify{Level: LevelError, TTL: failureTTL}
+	if len(names) == 1 {
+		n.Plugin, n.Text = names[0], fmt.Sprintf("Plugin %s did not load, %s: %v", names[0], hint, err)
+	} else {
+		n.Text = fmt.Sprintf("Plugins %s did not load, %s", joinWords(names), hint)
+	}
+	return n, true
 }
 
 // addedKind is what the user is told that a plugin adds with a registration, ""

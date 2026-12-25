@@ -418,13 +418,13 @@ func (t *Tool) readPermission(value glua.LValue) error {
 	return errors.New(`permission must be "ask", "allow" or a function that decides`)
 }
 
-// Asks reports whether to ask the user before a call, and with which words,
-// "" for the usual ones.
-func (t *Tool) Asks(ctx context.Context, input map[string]any) (ask bool, question string, err error) {
+// Asks reports whether to ask the user before a call in a session, and with
+// which words, "" for the usual ones.
+func (t *Tool) Asks(ctx context.Context, session string, input map[string]any) (ask bool, question string, err error) {
 	if t.asks == nil {
 		return t.ask, "", nil
 	}
-	err = t.p.call(ctx, t.asks, func(L *glua.LState) []glua.LValue {
+	err = t.p.call(t.p.m.inSession(ctx, session), t.asks, func(L *glua.LState) []glua.LValue {
 		return []glua.LValue{toLua(L, input)}
 	}, func(_ *glua.LState, results []glua.LValue) error {
 		switch v := valueAt(results, 0).(type) {
@@ -477,7 +477,7 @@ type ToolImage struct {
 // Run carries out a call. The error says how the plugin failed. If that is
 // its own fault, the user hears of it too.
 func (t *Tool) Run(ctx context.Context, call ToolCall) (ToolResult, error) {
-	ctx, cancel := context.WithCancelCause(ctx)
+	ctx, cancel := context.WithCancelCause(t.p.m.inSession(ctx, call.Session))
 	defer cancel(nil)
 	limit := &timeLimit{
 		limit: t.timeout,

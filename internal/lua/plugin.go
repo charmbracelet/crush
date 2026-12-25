@@ -231,6 +231,8 @@ func (p *Plugin) run(ctx context.Context, cancel context.CancelCauseFunc, fn *gl
 	}
 	ctx = context.WithValue(ctx, busyKey{}, busy)
 	ctx = context.WithValue(ctx, endKey{}, cancel)
+	// Of its own, as the code can go to another session, see [goTo].
+	ctx = context.WithValue(ctx, sessionKey{}, new(sessionIn(ctx)))
 
 	thread, stop := p.state.NewThread()
 	if stop != nil {

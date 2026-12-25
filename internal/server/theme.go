@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 
+	"github.com/charmbracelet/crush/internal/lua"
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/pubsub"
 )
@@ -90,6 +91,16 @@ func (c *controllerV1) replayClientSessions(w http.ResponseWriter, r *http.Reque
 		}
 	}
 	return nil
+}
+
+// replayPluginFailure tells a client that just attached its event stream
+// which plugins of the workspace did not load.
+func (c *controllerV1) replayPluginFailure(w http.ResponseWriter, r *http.Request, flusher *http.ResponseController, workspaceID string) error {
+	n, failed := c.backend.PluginFailure(workspaceID)
+	if !failed {
+		return nil
+	}
+	return c.writeEvent(w, r, flusher, pubsub.Event[lua.Notify]{Type: pubsub.CreatedEvent, Payload: n})
 }
 
 // replayPendingPrompts sends a newly attached client the prompts still

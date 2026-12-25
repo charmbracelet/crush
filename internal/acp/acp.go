@@ -397,6 +397,10 @@ type workspace struct {
 	overflow chan struct{}
 	// signingIn names the MCP servers the user is being signed in to.
 	signingIn map[string]bool
+
+	// early holds the notices of plugins for the first session, and is nil
+	// once there was one. It is guarded by the agent's lock.
+	early []*acp.SessionUpdateNotice
 }
 
 func (w *workspace) overflowed() <-chan struct{} {
@@ -444,7 +448,7 @@ func (a *agent) workspace(cwd string) (*workspace, error) {
 	}
 	a.mu.Unlock()
 
-	w = &workspace{p: p, overflow: make(chan struct{})}
+	w = &workspace{p: p, overflow: make(chan struct{}), early: []*acp.SessionUpdateNotice{}}
 	p.OnReconnect(func() { a.restoreSetup(w) })
 	if err := a.watch(w); err != nil {
 		return nil, err

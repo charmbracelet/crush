@@ -141,7 +141,8 @@ type App struct {
 	shellEnv []string
 
 	// currentSessionID is the session the user is working in, reported
-	// by the TUI and the non-interactive runner, for SessionEnd.
+	// by the TUI, the clients of a server and the non-interactive runner,
+	// for SessionEnd.
 	currentSessionID atomic.Value
 
 	// agentInitMu guards AgentCoordinator creation so concurrent
@@ -158,6 +159,7 @@ type App struct {
 // caller's pooled database reference, which App.Shutdown releases. The
 // coder agent is not built here: only the caller knows whether the app is
 // interactive, so it calls InitCoderAgent or InitCoderAgentNonInteractive.
+// For the same reason it starts the Lua plugins, if they are of use.
 func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr *skills.Manager) *App {
 	q := db.New(conn)
 	sessions := session.NewService(q, conn)
@@ -284,7 +286,6 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 	app.watchPluginProviders()
 	styles.UsePluginThemes(app.Plugins.Themes)
 	store.OnPluginChange(func(before *config.Config) { go app.followConfig(before) })
-	app.Plugins.Start()
 
 	// TODO: remove the concept of agent config, most likely. A provider
 	// that is configured but waiting on a sign-in has no credential to
@@ -362,8 +363,15 @@ func (app *App) RunCompletions() *pubsub.Broker[notify.RunComplete] {
 // is nil-safe. Call this whenever the active session changes (load,
 // new, or select).
 func (app *App) ReportCurrentSession(sessionID string) {
-	app.currentSessionID.Store(sessionID)
 	app.herdrClient.SetSessionID(sessionID)
+	app.SetCurrentSession(sessionID)
+}
+
+// SetCurrentSession is [App.ReportCurrentSession] without herdr, for a
+// server: it may be in the pane of one of its clients, and those report
+// their sessions themselves.
+func (app *App) SetCurrentSession(sessionID string) {
+	app.currentSessionID.Store(sessionID)
 	app.Plugins.SetSession(sessionID)
 	if coord := app.Agent(); coord != nil {
 		agent.PostModel(app.globalCtx, app.Plugins, coord)

@@ -531,6 +531,113 @@ func TestStopReasons(t *testing.T) {
 	})
 }
 
+// withPlugins runs a test in a project with the given plugins, once with Crush
+// in the agent's process and once over a server. The model repeats prompts in
+// brackets.
+func withPlugins(t *testing.T, plugins map[string]string, test func(t *testing.T, h *harness)) {
+	for name, open := range map[string]func(t *testing.T, cwd string) *harness{
+		"in this process": func(t *testing.T, cwd string) *harness { return connect(t, cwd, "") },
+		"over a server":   func(t *testing.T, cwd string) *harness { return connectServer(t, cwd, newCrushServer(t)) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			cwd := t.TempDir()
+			script(t, cwd, func(r request) reply { return say("[" + r.prompt() + "]") })
+			dir := filepath.Join(cwd, ".crush", "plugins")
+			require.NoError(t, os.MkdirAll(dir, 0o755))
+			for name, source := range plugins {
+				writeFile(t, filepath.Join(dir, name+".lua"), source)
+			}
+			test(t, open(t, cwd))
+		})
+	}
+}
+
+// What a plugin does with a prompt is between it and the user, and no error of
+// the agent. The prompts it sends itself go to the thread they are about.
+func TestPluginsAndPrompts(t *testing.T) {
+	t.Parallel()
+	withPlugins(t, map[string]string{
+		"test": `
+		crush.on("prompt", function(ev)
+			if ev.prompt == "handled" then ev:deny() end
+			if ev.prompt == "secret" then ev:deny("That has a secret in it.") end
+		end)
+		crush.on("turn_end", function(ev)
+			if ev.text == "[test]" then assert(crush.agent.send("fix")) end
+			later = ev.text == "[later]"
+		end)
+		crush.every(0.02, function()
+			-- No event says which thread this is about.
+			if later then later = false assert(crush.agent.send("now")) end
+		end)`,
+	}, func(t *testing.T, h *harness) {
+		h.init(acp.ClientCapabilities{})
+		first, second := h.newSession().SessionId, h.newSession().SessionId
+		says := func(id acp.SessionId, want string) {
+			t.Helper()
+			eventually(t, func() bool { return chunks(h.client.updates(id), "agent_message_chunk") == want },
+				"the thread does not say "+want)
+		}
+		for _, prompt := range []string{"handled", "secret", "test"} {
+			stop, err := h.prompt(first, acp.TextBlock(prompt))
+			require.NoError(t, err)
+			require.Equal(t, acp.StopReasonEndTurn, stop)
+		}
+		says(first, "That has a secret in it.[test][fix]")
+		_, err := h.prompt(second, acp.TextBlock("later"))
+		require.NoError(t, err)
+		says(second, "[later][now]")
+		says(first, "That has a secret in it.[test][fix]")
+	})
+}
+
+// The plugins start before the editor opens a thread, and what they say until
+// then must not be lost: that is when it turns out that one does not load.
+func TestPluginNotices(t *testing.T) {
+	t.Parallel()
+	plugins := map[string]string{
+		"broken": `error("no good")`,
+		"test": `
+			crush.notify("Loading.")
+			crush.on("start", function() crush.notify("Ready.", "success") end)
+			crush.on("turn_end", function() crush.notify("") crush.notify("Look at this.", "warn") end)`,
+	}
+	noticesOf := func(h *harness, id acp.SessionId) (notices []string) {
+		for _, u := range h.client.updates(id) {
+			if u.Notice != nil {
+				notices = append(notices, string(u.Notice.Severity)+": "+u.Notice.Title)
+			}
+		}
+		return notices
+	}
+	withPlugins(t, plugins, func(t *testing.T, h *harness) {
+		h.init(acp.ClientCapabilities{Session: &acp.ClientSessionCapabilities{Notices: &acp.NoticeCapabilities{}}})
+		first := h.newSession().SessionId
+		eventually(t, func() bool { return len(noticesOf(h, first)) == 3 }, "the thread did not get the early notices")
+		require.ElementsMatch(t, []string{
+			"info: Loading.",
+			"info: Ready.",
+			"error: Plugin broken did not load, see crush plugin check: broken.lua:1: no good",
+		}, noticesOf(h, first))
+
+		second := h.newSession().SessionId
+		_, err := h.prompt(second, acp.TextBlock("hi"))
+		require.NoError(t, err)
+		eventually(t, func() bool { return len(noticesOf(h, second)) == 1 }, "the thread did not get the notice")
+		require.Equal(t, []string{"warning: Look at this."}, noticesOf(h, second))
+	})
+	withPlugins(t, plugins, func(t *testing.T, h *harness) {
+		h.init(acp.ClientCapabilities{})
+		id := h.newSession().SessionId
+		for range 2 {
+			_, err := h.prompt(id, acp.TextBlock("hi"))
+			require.NoError(t, err)
+		}
+		require.Empty(t, noticesOf(h, id), "the editor never said that it shows notices")
+	})
+}
+
 func TestLoadSessionReplaysHistory(t *testing.T) {
 	t.Parallel()
 	cwd := t.TempDir()

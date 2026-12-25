@@ -584,7 +584,7 @@ func (b *Backend) CreateWorkspace(args proto.Workspace) (*Workspace, proto.Works
 			logFirstWinsMismatch(ws, args)
 			b.registerClient(ws, clientID)
 			b.mu.Unlock()
-			return ws, workspaceToProto(ws), nil
+			return ws, b.opened(ws, args), nil
 		}
 		// pathIndex referenced a workspace that has since been
 		// removed; clean the stale entry and fall through.
@@ -713,7 +713,7 @@ func (b *Backend) CreateWorkspace(args proto.Workspace) (*Workspace, proto.Works
 			b.registerClient(existing, clientID)
 			b.mu.Unlock()
 			ws.invokeShutdown()
-			return existing, workspaceToProto(existing), nil
+			return existing, b.opened(existing, args), nil
 		}
 		delete(b.pathIndex, key)
 	}
@@ -735,7 +735,22 @@ func (b *Backend) CreateWorkspace(args proto.Workspace) (*Workspace, proto.Works
 		)
 	}
 
-	return ws, workspaceToProto(ws), nil
+	return ws, b.opened(ws, args), nil
+}
+
+// opened returns the workspace for the client that opened it with args. The
+// first one that is there for more than the configuration starts the Lua
+// plugins.
+func (b *Backend) opened(ws *Workspace, args proto.Workspace) proto.Workspace {
+	if !args.IdlePlugins && ws.App != nil {
+		if b.eventEncoder != nil {
+			// The client connects in a moment, and should not miss what the
+			// plugins tell it until then.
+			ws.eventSequencer(b.eventEncoder)
+		}
+		ws.Plugins.Start()
+	}
+	return workspaceToProto(ws)
 }
 
 // skillsDiscoveryConfig adapts a *config.ConfigStore to the
@@ -1417,7 +1432,20 @@ func (b *Backend) SetCurrentSessionOnAttach(workspaceID, clientID, sessionID str
 	}
 	ws.clientsMu.Unlock()
 	unlockSession()
+	if changed {
+		ws.setCurrentSession(sessionID)
+	}
 	return nil
+}
+
+// setCurrentSession tells the Lua plugins that a client went to a session,
+// which is the current one for them until another client does. A client that
+// goes back to the landing screen changes nothing: a prompt that a plugin
+// sends then would start a session that nobody sees.
+func (w *Workspace) setCurrentSession(sessionID string) {
+	if sessionID != "" && w.App != nil {
+		w.SetCurrentSession(sessionID)
+	}
 }
 
 // ClientCurrentSession returns the session the given client is

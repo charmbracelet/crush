@@ -8,6 +8,7 @@ import (
 
 	"charm.land/fantasy"
 	"github.com/charmbracelet/crush/internal/agent"
+	"github.com/charmbracelet/crush/internal/agent/notify"
 	"github.com/charmbracelet/crush/internal/app"
 	"github.com/charmbracelet/crush/internal/compaction"
 	"github.com/charmbracelet/crush/internal/config"
@@ -202,6 +203,29 @@ func TestRunAgent_ReportsAFailureUnderItsRunID(t *testing.T) {
 			}
 			require.Equal(t, tc.want, got)
 		})
+	}
+}
+
+// TestRunAgent_DeniedPromptIsOver verifies that a prompt a plugin held back
+// ends for everyone who waits for it, with a RunID or without, and that this
+// is no failure of the agent.
+func TestRunAgent_DeniedPromptIsOver(t *testing.T) {
+	t.Parallel()
+	for _, reason := range []string{"", "Not today."} {
+		for _, runID := range []string{"", "run-1"} {
+			b, _ := newTestBackend(t)
+			ws := insertRunCompleteWorkspace(t, b, t.Context(), &errorCoordinator{err: &agent.PromptDeniedError{Plugin: "p", Prompt: "hi", Reason: reason}})
+			completions := ws.RunCompletions().Subscribe(t.Context())
+			notifications := ws.AgentNotifications().Subscribe(t.Context())
+			clientID := uuid.NewString()
+			require.NoError(t, b.SendMessage(ws.ID, proto.AgentMessage{SessionID: "S1", RunID: runID, ClientID: clientID, Prompt: "hi"}))
+			ws.runWG.Wait()
+			require.Equal(t, notify.RunComplete{
+				SessionID: "S1", RunID: runID, Error: reason,
+				Denied: &notify.DeniedPrompt{ClientID: clientID, Prompt: "hi"},
+			}, (<-completions).Payload)
+			require.Empty(t, notifications)
+		}
 	}
 }
 

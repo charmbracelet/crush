@@ -74,6 +74,9 @@ func (app *App) DeleteSession(ctx context.Context, sessionID string) error {
 		return err
 	}
 	app.Plugins.ForgetSession(sessionID)
+	if app.Plugins.Session() == sessionID {
+		app.SetCurrentSession("")
+	}
 	return nil
 }
 
@@ -118,6 +121,9 @@ func (app *App) fireSessionEnd() {
 		SessionID: sessionID,
 		Reason:    "exit",
 	})
+	if !app.Plugins.Started() {
+		return
+	}
 	// A slow script does not take the plugins' time.
 	ctx, cancel = context.WithTimeout(context.Background(), sessionEndTimeout)
 	defer cancel()

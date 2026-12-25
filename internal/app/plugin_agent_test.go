@@ -427,12 +427,14 @@ func TestPluginAndSessions(t *testing.T) {
 		require.Contains(t, why, want, code)
 	}
 
-	result, _ = p.eval(t, `
+	_, _ = p.eval(t, `
 		local new = assert(crush.session.new("  Coffee "))
 		assert(new.title == "Coffee" and new.messages == 0)
-		assert(crush.session.delete(new.id))
-		return started`)
-	require.Equal(t, 3.0, result)
+		assert(crush.session.delete(new.id))`)
+	require.Eventually(t, func() bool {
+		result, _ = p.eval(t, `return started`)
+		return result == 3.0
+	}, 30*time.Second, 5*time.Millisecond)
 	_, err = p.Sessions.Get(t.Context(), id)
 	require.NoError(t, err)
 }
@@ -496,6 +498,40 @@ func TestPluginOpensSessionsInTheUI(t *testing.T) {
 	require.Contains(t, ui.Requests(), lua.UseModel{Name: "mock-model", Session: id})
 }
 
+// On a server there is no UI that shows a new session. A prompt that starts
+// one each time costs money for what nobody ever sees.
+func TestPluginPromptsWithoutAUI(t *testing.T) {
+	p := newPluginApp(t, `
+		crush.on("turn_end", function(ev)
+			round = (round or 0) + 1
+			if round < 3 then assert(crush.agent.send("round " .. round)) end
+		end)`)
+	require.NoError(t, p.InitCoderAgent(t.Context()))
+	sess, err := p.CreateSession(t.Context(), "New Session")
+	require.NoError(t, err)
+	_, err = p.Agent().Run(t.Context(), sess.ID, "go")
+	require.NoError(t, err)
+	require.Eventually(t, func() bool { return strings.Contains(p.chat(t, sess.ID), "re: round 2") }, 30*time.Second, 5*time.Millisecond)
+
+	// Nothing says which session this is for, so it gets a new one, and what
+	// comes after that goes there too.
+	result, _ := p.eval(t, `
+		assert(crush.session.current() == nil)
+		assert(crush.agent.send("one") and crush.agent.wait())
+		assert(crush.agent.send("two") and crush.agent.wait())
+		return crush.session.current().id`)
+	id := result.(string)
+	require.Equal(t, "user:one\nassistant:re: one\nuser:two\nassistant:re: two", p.chat(t, id))
+	sessions, err := p.Sessions.List(t.Context())
+	require.NoError(t, err)
+	require.Len(t, sessions, 2)
+
+	// Once that is gone, it is no place for a prompt anymore.
+	require.NoError(t, p.DeleteSession(t.Context(), id))
+	result, _ = p.eval(t, `return crush.session.current()`)
+	require.Equal(t, "nil", result)
+}
+
 // A plugin that a turn waits for can work the agent and the sessions, and
 // what would wait for that same turn fails rather than hang.
 func TestHandlersThatHoldUpTheAgent(t *testing.T) {
@@ -552,7 +588,6 @@ func TestPluginsHearOfSubagents(t *testing.T) {
 	require.NoError(t, p.InitCoderAgentNonInteractive(t.Context()))
 	sess, err := p.CreateSession(t.Context(), "New Session")
 	require.NoError(t, err)
-	p.ReportCurrentSession(sess.ID)
 	_, err = p.Agent().Run(t.Context(), sess.ID, "agent:bash:echo tea")
 	require.NoError(t, err)
 	result, held := p.eval(t, `return table.concat(log, "\n"), held`)

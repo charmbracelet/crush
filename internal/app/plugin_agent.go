@@ -175,6 +175,8 @@ func (h pluginHost) startSession(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	// Without a UI nobody goes there, but the next prompt does.
+	h.app.SetCurrentSession(sess.ID)
 	return sess.ID, nil
 }
 
@@ -532,13 +534,7 @@ func (h pluginHost) deleteSession(ctx context.Context, id string) error {
 	if h.holdsUp(ctx, id) {
 		return errHeldUp
 	}
-	if err := h.app.DeleteSession(ctx, id); err != nil {
-		return err
-	}
-	if h.app.Plugins.Session() == id {
-		h.app.ReportCurrentSession("")
-	}
-	return nil
+	return h.app.DeleteSession(ctx, id)
 }
 
 func (h pluginHost) forkSession(ctx context.Context, request lua.ForkSession) (*lua.Session, error) {

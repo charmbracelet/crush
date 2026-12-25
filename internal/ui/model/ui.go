@@ -1289,6 +1289,14 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if cmd := m.handlePlanHandoff(msg.Payload); cmd != nil {
 			cmds = append(cmds, cmd)
 		}
+		if denied := msg.Payload.Denied; denied != nil {
+			// Without a server, it is AgentRun that says so.
+			err := &agent.PromptDeniedError{Prompt: denied.Prompt, Attachments: denied.Attachments, Reason: msg.Payload.Error}
+			cmds = append(cmds, m.showSubmitError(msg.Payload.SessionID, err))
+		}
+	case pubsub.Event[lua.Notify]:
+		// The plugins run on a server.
+		cmds = append(cmds, m.showPluginNotice(msg.Payload))
 	case busyStateMsg:
 		cmds = append(cmds, m.applyBusyState(msg)...)
 	case promptQueueMsg:

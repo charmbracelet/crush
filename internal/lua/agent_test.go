@@ -3,6 +3,7 @@ package lua_test
 import (
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -49,7 +50,19 @@ func TestAgentRequests(t *testing.T) {
 		results, requests := evaluate(t, "open", expression, nil)
 		require.Equal(t, []any{true, true, "nil"}, results, expression)
 		require.Equal(t, []any{want}, requests, expression)
+		requireInEvent(t, "open", expression, want)
 	}
+}
+
+// requireInEvent checks what an expression asks for in the handler of an event
+// in a session, while the user is in another.
+func requireInEvent(t *testing.T, session, expression string, want any) {
+	t.Helper()
+	fake := &luatest.Fake{}
+	m := luatest.Load(t, `crush.on("turn_end", function() local _ = `+expression+` end)`, fake)
+	m.SetSession("elsewhere")
+	m.Emit(t.Context(), lua.EventTurnEnd, "", lua.Event{"session": session})
+	require.Equal(t, []any{lua.RootSession{ID: session}, want}, fake.Requests()[:2], expression)
 }
 
 func TestAgentAnswers(t *testing.T) {
@@ -120,7 +133,87 @@ func TestAgentAnswers(t *testing.T) {
 		results, requests := evaluate(t, "open", expression, func(any) (any, error) { return test.answer, nil })
 		require.Equal(t, []any{true, test.want, "nil"}, results, expression)
 		require.Equal(t, []any{test.request}, requests, expression)
+		requireInEvent(t, "open", expression, test.request)
 	}
+}
+
+// Code is about the session that it runs for, and the user need not be there:
+// a turn may end in a session that they have left, and a server works in
+// several at once.
+func TestCurrentSessionOfTheCode(t *testing.T) {
+	t.Parallel()
+	fake := &luatest.Fake{Answer: func(request any) (any, error) {
+		switch request := request.(type) {
+		case lua.RootSession:
+			return strings.TrimPrefix(request.ID, "subagent of "), nil
+		case lua.GetSession:
+			return &lua.Session{ID: request.ID}, nil
+		case lua.NewSession:
+			return &lua.Session{ID: "new"}, nil
+		case lua.OpenSession:
+			if request.ID == "missing" {
+				return nil, errors.New("there is no session missing")
+			}
+		}
+		return nil, nil
+	}}
+	m := luatest.Load(t, `
+		local function say(where) crush.notify(where .. ": " .. crush.session.current().id) end
+		crush.on("turn_end", function()
+			say("event")
+			pcall(say, "pcall")
+			coroutine.wrap(say)("coroutine")
+			crush.emit("my.event", { session = "up to the plugin" })
+			crush.spawn(function() say("spawned") crush.after(0.01, function() say("later") end) end)
+		end)
+		crush.on("my.event", function() say("event of a plugin") end)
+		crush.on("post_tool_use", function()
+			say("subagent")
+			crush.session.open("missing")
+			say("not opened")
+			pcall(crush.session.new)
+			say("created")
+			crush.session.open("other")
+			say("opened")
+		end)
+		crush.on({ "session_change", "pre_session_change" }, function(ev) say("going to " .. ev.session) end)
+		crush.tool("t", {
+			description = "d",
+			permission = function() say("permission") return false end,
+			run = function() say("tool") return "" end,
+		})
+		crush.provider("p", { models = { { id = "m" } }, route = function() say("provider") return "a/b" end })
+		crush.on("my.command", function()
+			say("nothing in particular")
+			crush.spawn(function() say("spawned") end)
+		end)`, fake)
+	var said []string
+	says := func(texts ...string) {
+		t.Helper()
+		said = append(said, texts...)
+		fake.WaitMessages(t, said...)
+	}
+	m.SetSession("elsewhere")
+	says("going to elsewhere: elsewhere")
+	m.Emit(t.Context(), lua.EventTurnEnd, "", lua.Event{"session": "a"})
+	says("event: a", "pcall: a", "coroutine: a", "event of a plugin: a", "spawned: a", "later: a")
+	m.Emit(t.Context(), lua.EventPostToolUse, "bash", lua.Event{"session": "subagent of a"})
+	says("subagent: a", "not opened: a", "created: new", "opened: other")
+	_, _, err := m.Tool("t").Asks(t.Context(), "a", nil)
+	require.NoError(t, err)
+	_, err = m.Tool("t").Run(t.Context(), lua.ToolCall{Session: "a"})
+	require.NoError(t, err)
+	_, _, err = m.Provider("p").Route(t.Context(), lua.ModelRequest{Session: "a"})
+	require.NoError(t, err)
+	says("permission: a", "tool: a", "provider: a")
+	m.Emit(t.Context(), "my.command", "", lua.Event{})
+	says("nothing in particular: elsewhere", "spawned: elsewhere")
+
+	// The user is still where they are while plugins may hold them back.
+	m.Emit(t.Context(), lua.EventPreSessionChange, "", lua.Event{"session": "b", "previous": "elsewhere"})
+	says("going to b: elsewhere")
+	m.SetSession("b")
+	says("going to b: b")
 }
 
 func TestNoOpenSessionIsNil(t *testing.T) {

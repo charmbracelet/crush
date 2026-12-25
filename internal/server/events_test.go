@@ -4,11 +4,13 @@ import (
 	"encoding/json"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/charmbracelet/crush/internal/agent/notify"
 	"github.com/charmbracelet/crush/internal/agent/tools"
 	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/app"
+	"github.com/charmbracelet/crush/internal/lua"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/pubsub"
@@ -166,6 +168,19 @@ func TestRunCompleteToProto_RoundTrip(t *testing.T) {
 	require.False(t, decoded.Payload.Cancelled)
 }
 
+func TestPluginNoticeToProto(t *testing.T) {
+	t.Parallel()
+
+	ev := pubsub.Event[lua.Notify]{Type: pubsub.CreatedEvent, Payload: lua.Notify{Plugin: "ci", Text: "Deployed.", Level: lua.LevelSuccess}}
+	require.JSONEq(t, `{"type": "created", "payload": {"plugin": "ci", "text": "Deployed.", "level": "success"}}`, string(wrapEvent(ev).Payload))
+	ev.Payload.TTL, ev.Payload.Desktop = 1500*time.Millisecond, true
+	encoded, ok := encodeEvent(ev)
+	require.True(t, ok)
+	require.True(t, encoded.Notice, "a client that connects a moment later has to get it")
+	require.JSONEq(t, `{"type": "plugin_notice", "payload": {"type": "created", "payload":
+		{"plugin": "ci", "text": "Deployed.", "level": "success", "duration_ms": 1500, "desktop": true}}}`, string(encoded.Data))
+}
+
 func TestReauthenticateEventIncludesProvider(t *testing.T) {
 	t.Parallel()
 
@@ -259,6 +274,11 @@ func TestRunCompleteToProto_Error(t *testing.T) {
 	require.NoError(t, json.Unmarshal(env.Payload, &decoded))
 	require.Equal(t, "context canceled", decoded.Payload.Error)
 	require.True(t, decoded.Payload.Cancelled)
+	require.Nil(t, decoded.Payload.Denied)
+
+	src.Payload = notify.RunComplete{SessionID: "S", Error: "Not today.", Denied: &notify.DeniedPrompt{ClientID: "C", Prompt: "hi"}}
+	require.JSONEq(t, `{"type": "updated", "payload": {"session_id": "S", "message_id": "", "error": "Not today.",
+		"denied": {"client_id": "C", "prompt": "hi"}}}`, string(wrapEvent(src).Payload))
 }
 
 // TestUpdateAvailableMsgToProto_RoundTrip verifies that an

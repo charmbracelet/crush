@@ -242,6 +242,7 @@ func timerModule(p *Plugin, L *glua.LState, crush *glua.LTable) {
 		// ends fn wherever it waits, and closes a dialog that it waits for.
 		"spawn": func(L *glua.LState) int {
 			fn := L.CheckFunction(1)
+			session := sessionIn(contextOf(L))
 			caller := Caller(contextOf(L))
 			running, stop := context.WithCancel(p.ctx)
 			p.post("", func(ctx context.Context) {
@@ -249,7 +250,7 @@ func timerModule(p *Plugin, L *glua.LState, crush *glua.LTable) {
 				if running.Err() != nil {
 					return
 				}
-				ctx, cancel := context.WithCancel(WithCaller(ctx, caller))
+				ctx, cancel := context.WithCancel(WithCaller(context.WithValue(ctx, sessionKey{}, &session), caller))
 				defer cancel()
 				defer context.AfterFunc(running, cancel)()
 				p.report("a spawned function", p.call(ctx, fn, nil, nil))
@@ -279,6 +280,7 @@ const minTick = 10 * time.Millisecond
 func (p *Plugin) timer(L *glua.LState, repeat bool) int {
 	d := max(seconds(float64(L.CheckNumber(1))), minTick)
 	fn := L.CheckFunction(2)
+	session := sessionIn(contextOf(L))
 	ctx, stop := context.WithCancel(p.ctx)
 	remove := p.keep(stop)
 	// A tick is skipped while the one before is queued or still at work, such
@@ -293,7 +295,7 @@ func (p *Plugin) timer(L *glua.LState, repeat bool) int {
 		if !repeat {
 			remove()
 		}
-		p.report("a timer", p.call(taskCtx, fn, nil, nil))
+		p.report("a timer", p.call(context.WithValue(taskCtx, sessionKey{}, &session), fn, nil, nil))
 	}
 	p.whenStarted(func() {
 		go func() {

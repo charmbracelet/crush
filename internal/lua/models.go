@@ -232,7 +232,7 @@ func (pr *Provider) Route(ctx context.Context, request ModelRequest) (string, st
 // ask calls one of the provider's functions with a request, and with reply if
 // there is one. ret gets at least two results.
 func (pr *Provider) ask(ctx context.Context, fn *glua.LFunction, request ModelRequest, reply ModelReply, ret func(results []glua.LValue) error) error {
-	return pr.p.call(ctx, fn, func(L *glua.LState) []glua.LValue {
+	return pr.p.call(pr.p.m.inSession(ctx, request.Session), fn, func(L *glua.LState) []glua.LValue {
 		args := []glua.LValue{toLua(L, request)}
 		if reply != nil {
 			args = append(args, pr.p.replyToLua(L, reply))

@@ -55,6 +55,10 @@ type Workspace struct {
 	// Prompts replaces built-in prompts for this workspace (from the
 	// --prompt flag), keyed by prompt name. Paths are absolute.
 	Prompts config.PromptPaths `json:"prompts,omitempty"`
+	// IdlePlugins is set on creation requests by a client that only looks
+	// something up or changes the configuration: the workspace's Lua plugins
+	// do not start until another client opens it too.
+	IdlePlugins bool `json:"idle_plugins,omitempty"`
 	// Skills carries the snapshot of skill discovery state at workspace
 	// creation time. Subsequent updates flow through the SSE event
 	// stream.
@@ -85,6 +89,18 @@ type ConfigChanged struct {
 	// Plugins reports that Lua plugins made the change, so a UI has yet to
 	// show it, unlike one that its own user made.
 	Plugins bool `json:"plugins,omitempty"`
+}
+
+// PluginNotice is a short message for the user, from a Lua plugin or about
+// the plugins, which run on the server.
+type PluginNotice struct {
+	Plugin string `json:"plugin,omitempty"`
+	Text   string `json:"text"`
+	Level  string `json:"level"` // info, success, warn or error
+	// DurationMs is how long to show it, 0 for as long as other messages.
+	DurationMs int64 `json:"duration_ms,omitempty"`
+	// Desktop asks for a desktop notification too.
+	Desktop bool `json:"desktop,omitempty"`
 }
 
 // UpdateAvailable is published when a newer Crush release is detected
@@ -169,13 +185,24 @@ type HostContext struct {
 // behind a busy session: another turn's RunComplete for the same
 // SessionID may arrive first, and filtering by SessionID alone
 // would terminate the caller before its own turn ran.
+//
+// Denied is set when a plugin held the prompt back, so no turn ran. Error is
+// then the plugin's reason, if it gave one.
 type RunComplete struct {
-	SessionID string `json:"session_id"`
-	RunID     string `json:"run_id,omitempty"`
-	MessageID string `json:"message_id"`
-	Text      string `json:"text,omitempty"`
-	Error     string `json:"error,omitempty"`
-	Cancelled bool   `json:"cancelled,omitempty"`
+	SessionID string        `json:"session_id"`
+	RunID     string        `json:"run_id,omitempty"`
+	MessageID string        `json:"message_id"`
+	Text      string        `json:"text,omitempty"`
+	Error     string        `json:"error,omitempty"`
+	Cancelled bool          `json:"cancelled,omitempty"`
+	Denied    *DeniedPrompt `json:"denied,omitempty"`
+}
+
+// DeniedPrompt is a prompt that never ran, for the client that sent it to give
+// back to its user.
+type DeniedPrompt struct {
+	ClientID string `json:"client_id,omitempty"`
+	Prompt   string `json:"prompt"`
 }
 
 // SkillInfo describes a visible skill exposed to a frontend.

@@ -19,7 +19,7 @@ import (
 // AskModel answers a plugin's crush.llm: one reply of a model, outside of any
 // conversation. The session it was asked for pays.
 func (c *coordinator) AskModel(ctx context.Context, request lua.LLM) (string, error) {
-	sessionID := cmp.Or(request.Session, tools.GetSessionFromContext(ctx), c.cfg.Plugins().Session())
+	sessionID := cmp.Or(request.Session, tools.GetSessionFromContext(ctx), c.cfg.Plugins().SessionOf(ctx))
 	if n := len(request.Messages); n == 0 || strings.TrimSpace(request.Messages[n-1].Text) == "" {
 		return "", ErrEmptyPrompt
 	}

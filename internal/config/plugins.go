@@ -49,6 +49,21 @@ func WithPluginFlags(ctx context.Context, flags PluginFlags) context.Context {
 	return context.WithValue(ctx, pluginFlagsKey{}, flags)
 }
 
+type pluginsWantedKey struct{}
+
+// WithPluginsIf has the [Load] that gets ctx run the files of the Lua plugins
+// only if wanted says so, given what the config files say. A plugin's file can
+// do anything, so it is not to run for a configuration that never starts the
+// plugins, unless what they add to the configuration is of use.
+func WithPluginsIf(ctx context.Context, wanted func(*Config) bool) context.Context {
+	return context.WithValue(ctx, pluginsWantedKey{}, wanted)
+}
+
+// WithoutPlugins has the [Load] that gets ctx leave the Lua plugins out.
+func WithoutPlugins(ctx context.Context) context.Context {
+	return WithPluginsIf(ctx, func(*Config) bool { return false })
+}
+
 // pluginFiles lists the project's Lua plugins in load order. A clean start
 // has only those of the command line.
 func (s *ConfigStore) pluginFiles() []string {
@@ -418,6 +433,11 @@ func (c *Config) validate() (wrong []error) {
 func (s *ConfigStore) loadPlugins(ctx context.Context, cfg *Config) (files []byte, err error) {
 	s.luaPlugins = newLuaPlugins(ctx, s)
 	if s.luaPlugins == nil {
+		return nil, nil
+	}
+	if wanted, ok := ctx.Value(pluginsWantedKey{}).(func(*Config) bool); ok && !wanted(cfg) {
+		// It may be one of them that has what seems to be missing.
+		s.hadPlugins.Store(true)
 		return nil, nil
 	}
 	s.luaPlugins.Load(ctx)

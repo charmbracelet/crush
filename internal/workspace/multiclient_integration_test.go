@@ -12,10 +12,13 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/crush/internal/agent/notify"
 	"github.com/charmbracelet/crush/internal/app"
 	"github.com/charmbracelet/crush/internal/client"
 	"github.com/charmbracelet/crush/internal/client/clienttest"
 	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/lua"
+	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/pubsub"
@@ -138,6 +141,185 @@ func TestClientWorkspace_ConfigChangedRefreshesSiblingCache(t *testing.T) {
 		"client B cache must reflect A's compact-mode mutation via SSE")
 }
 
+// writePlugin puts a Lua plugin into the project in cwd.
+func writePlugin(t *testing.T, cwd, name, source string) {
+	t.Helper()
+	file := filepath.Join(cwd, ".crush", "plugins", name+".lua")
+	require.NoError(t, os.MkdirAll(filepath.Dir(file), 0o755))
+	require.NoError(t, os.WriteFile(file, []byte(source), 0o644))
+}
+
+// attach opens the project in cwd for a client that looks at a session, or a
+// new one if that is "". What its UI hears goes to the channel.
+func (r *runtimeServer) attach(t *testing.T, cwd, sessionID string) (*workspace.ClientWorkspace, string, <-chan tea.Msg) {
+	t.Helper()
+	c := r.newClient(t, cwd)
+	opened, err := c.CreateWorkspace(t.Context(), proto.Workspace{Path: cwd})
+	require.NoError(t, err)
+	ws := workspace.NewClientWorkspace(c, *opened)
+	require.NoError(t, ws.InitCoderAgent(t.Context()))
+	if sessionID == "" {
+		sess, err := ws.CreateSession(t.Context(), "New Session")
+		require.NoError(t, err)
+		sessionID = sess.ID
+	}
+	events, err := c.SubscribeEvents(t.Context(), opened.ID, client.ViewingSession(sessionID))
+	require.NoError(t, err)
+	heard := make(chan tea.Msg, 1000)
+	go ws.ConsumeEventsForTest(events, func(msg tea.Msg) { heard <- msg })
+	return ws, sessionID, heard
+}
+
+// next waits for the next of a client's events that is a T.
+func next[T any](t *testing.T, heard <-chan tea.Msg) T {
+	t.Helper()
+	timeout := time.After(30 * time.Second)
+	for {
+		select {
+		case msg := <-heard:
+			if ev, ok := msg.(pubsub.Event[T]); ok {
+				return ev.Payload
+			}
+		case <-timeout:
+			t.Fatalf("there was no %T", *new(T))
+		}
+	}
+}
+
+// echoProvider is a plugin whose model says "re: " and the prompt, or runs a
+// command for "bash command".
+const echoProvider = `
+	crush.config.options.disable_default_providers = true
+	crush.provider("echo", { models = { { id = "echo-1" } }, run = function(request, reply)
+		if #request.tools == 0 then return "A title" end
+		local last = request.messages[#request.messages]
+		if last.role == "tool" then return "re: " .. last.tool_result.text end
+		if last.text:find("^bash ") then return reply:tool("bash", { command = last.text:sub(6), description = "test" }) end
+		return "re: " .. last.text
+	end })`
+
+// A prompt that a plugin on the server holds back goes back to the client
+// that sent it, and to nobody else.
+func TestClientWorkspace_DeniedPrompt(t *testing.T) {
+	xdgIsolate(t)
+	rt := newRuntimeServer(t)
+	cwd := t.TempDir()
+	writePlugin(t, cwd, "test", echoProvider+`
+		crush.on("prompt", function(ev)
+			if ev.prompt == "secret" then ev:deny("That has a secret in it.") end
+			if ev.prompt == "handled" then ev:deny() end
+		end)`)
+	sender, id, heard := rt.attach(t, cwd, "")
+	watcher, _, seen := rt.attach(t, cwd, id)
+	for prompt, reason := range map[string]string{"secret": "That has a secret in it.", "handled": ""} {
+		picture := message.Attachment{FileName: "a.png", MimeType: "image/png", Content: []byte("png")}
+		require.NoError(t, sender.AgentRun(t.Context(), id, prompt, picture))
+		denied := next[notify.RunComplete](t, heard)
+		require.NotNil(t, denied.Denied)
+		require.Equal(t, prompt, denied.Denied.Prompt)
+		require.Equal(t, []message.Attachment{picture}, denied.Denied.Attachments)
+		require.Equal(t, reason, denied.Error)
+		require.Nil(t, next[notify.RunComplete](t, seen).Denied)
+		require.False(t, watcher.AgentIsSessionBusy(id))
+	}
+	msgs, err := sender.ListMessages(t.Context(), id)
+	require.NoError(t, err)
+	require.Empty(t, msgs)
+
+	require.NoError(t, sender.AgentRun(t.Context(), id, "fine"))
+	complete := next[notify.RunComplete](t, heard)
+	require.Equal(t, "re: fine", complete.Text)
+	require.Nil(t, complete.Denied)
+}
+
+// A server works in several sessions at once. What a plugin does about one of
+// them is not to end up in another, and what is about none belongs to the
+// session that a client went to last.
+func TestClientWorkspace_PluginsKnowTheSession(t *testing.T) {
+	xdgIsolate(t)
+	rt := newRuntimeServer(t)
+	cwd := t.TempDir()
+	writePlugin(t, cwd, "test", echoProvider+`
+		local function count()
+			local store = crush.store("session")
+			store.calls = (store.calls or 0) + 1
+			return store.calls
+		end
+		crush.on("pre_tool_use:bash", function(ev)
+			seen = {
+				current = crush.session.current().id,
+				busy = crush.agent.busy(),
+				messages = #crush.session.messages(),
+				renamed = crush.session.rename("Renamed"),
+				model = crush.agent.model().model,
+				calls = count(),
+			}
+			ev:allow()
+		end)
+		crush.on("test.seen", function(ev)
+			ev.seen, ev.current, ev.busy, ev.calls = seen, crush.session.current().id, crush.agent.busy(), count()
+		end)`)
+	first, one, heard := rt.attach(t, cwd, "")
+	second, two, _ := rt.attach(t, cwd, "")
+	require.NoError(t, first.AgentRun(t.Context(), one, "bash echo tea"))
+	require.Contains(t, next[notify.RunComplete](t, heard).Text, "re: tea")
+
+	hosted, err := rt.srv.Backend().GetWorkspace(first.ID())
+	require.NoError(t, err)
+	ev := hosted.Plugins.Emit(t.Context(), "test.seen", "", lua.Event{})
+	require.Equal(t, map[string]any{
+		"current": one, "busy": true, "messages": 2.0, "renamed": true, "model": "echo-1", "calls": 1.0,
+	}, ev["seen"])
+	require.Equal(t, []any{two, false, 1.0}, []any{ev["current"], ev["busy"], ev["calls"]})
+
+	require.NoError(t, second.SetCurrentSession(t.Context(), one))
+	ev = hosted.Plugins.Emit(t.Context(), "test.seen", "", lua.Event{})
+	require.Equal(t, []any{one, 2.0}, []any{ev["current"], ev["calls"]})
+}
+
+// What a plugin on the server tells the user is shown by the clients. The
+// plugins start before the first of them is connected. That one of them did
+// not load is told to every client, as it would be without a server.
+func TestClientWorkspace_PluginNotices(t *testing.T) {
+	xdgIsolate(t)
+	rt := newRuntimeServer(t)
+	cwd := t.TempDir()
+	writePlugin(t, cwd, "broken", `error("no good")`)
+	writePlugin(t, cwd, "test", echoProvider+`
+		crush.notify("Loading.")
+		crush.on("start", function() crush.notify("Ready.", "success") end)
+		crush.on("prompt", function(ev) if ev.plugin then ev:deny("Not from a plugin.") end end)
+		crush.on("test.run", function()
+			crush.notify("Your turn.", { level = "warn", seconds = 2.5, desktop = true })
+			crush.notify("Stay.", { seconds = 1e300 })
+			crush.agent.send("on my own")
+			error("a mistake", 0)
+		end)`)
+	failure := lua.Notify{
+		Plugin: "broken", Level: lua.LevelError, TTL: 20 * time.Second,
+		Text: "Plugin broken did not load, see crush plugin check: broken.lua:1: no good",
+	}
+
+	first, id, heard := rt.attach(t, cwd, "")
+	require.Equal(t, lua.Notify{Plugin: "test", Text: "Loading.", Level: lua.LevelInfo}, next[lua.Notify](t, heard))
+	require.Equal(t, lua.Notify{Plugin: "test", Text: "Ready.", Level: lua.LevelSuccess}, next[lua.Notify](t, heard))
+	require.Equal(t, failure, next[lua.Notify](t, heard))
+	_, _, seen := rt.attach(t, cwd, id)
+	require.Equal(t, failure, next[lua.Notify](t, seen))
+
+	hosted, err := rt.srv.Backend().GetWorkspace(first.ID())
+	require.NoError(t, err)
+	hosted.Plugins.Emit(t.Context(), "test.run", "", lua.Event{})
+	for _, client := range []<-chan tea.Msg{heard, seen} {
+		require.Equal(t, lua.Notify{
+			Plugin: "test", Text: "Your turn.", Level: lua.LevelWarn, TTL: 2500 * time.Millisecond, Desktop: true,
+		}, next[lua.Notify](t, client))
+		require.Greater(t, next[lua.Notify](t, client).TTL, 24*time.Hour)
+		texts := []string{next[lua.Notify](t, client).Text, next[lua.Notify](t, client).Text}
+		require.ElementsMatch(t, []string{"Not from a plugin", "test: the test.run handler failed: a mistake"}, texts)
+	}
+}
+
 // The plugins of a client's project run on the server. Its UI hears of what
 // they change in the config, once the client knows it too, but not of what
 // its own user does.
@@ -146,16 +328,14 @@ func TestClientWorkspace_PluginConfigReachesUI(t *testing.T) {
 	rt := newRuntimeServer(t)
 
 	cwd := t.TempDir()
-	plugin := filepath.Join(cwd, ".crush", "plugins", "compact.lua")
-	require.NoError(t, os.MkdirAll(filepath.Dir(plugin), 0o755))
-	require.NoError(t, os.WriteFile(plugin, []byte(`
+	writePlugin(t, cwd, "compact", `
 		crush.every(0.01, function()
 			local go = io.open(crush.cwd .. "/go")
 			if go then
 				go:close()
 				crush.config.options.tui.compact_mode = true
 			end
-		end)`), 0o644))
+		end)`)
 
 	c := rt.newClient(t, cwd)
 	ctx, cancel := context.WithCancel(context.Background())

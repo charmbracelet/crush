@@ -74,6 +74,11 @@ func (b *Backend) dispatchRun(ws *Workspace, msg proto.AgentMessage, channel str
 		accept.Close()
 		return err
 	}
+	// Not every client says which session it views. An editor that speaks ACP
+	// has many open, and its user is in the one that they write to.
+	if _, reported := b.ClientCurrentSession(ws.ID, msg.ClientID); channel == "" && !reported {
+		ws.setCurrentSession(msg.SessionID)
+	}
 	go b.runAgent(ws, coord, msg, channel, accept, done)
 	return nil
 }
@@ -107,7 +112,8 @@ func (w *Workspace) beginRun(b *Backend) (done func(), err error) {
 // runCompletions broker so the waiter observes a deterministic terminal
 // event. context.Canceled is expected (sessionAgent.Run already
 // publishes the cancelled terminal marker) and produces no error
-// terminal event.
+// terminal event. Nor is it an error when a plugin holds the prompt back:
+// everyone hears that as a RunComplete, with a RunID or without.
 //
 // When msg.RunID is non-empty it is attached to the context via
 // agent.WithRunID so the coordinator can stamp the terminal
@@ -135,6 +141,19 @@ func (b *Backend) runAgent(ws *Workspace, coord agent.Coordinator, msg proto.Age
 	}
 	_, err := coord.RunAccepted(ctx, accept, msg.SessionID, msg.Prompt, proto.AttachmentsToMessage(msg.Attachments)...)
 	if err == nil || errors.Is(err, context.Canceled) {
+		return
+	}
+	if denied, ok := errors.AsType[*agent.PromptDeniedError](err); ok {
+		// Whoever hears that it is over may ask right away if it is.
+		accept.Close()
+		if rc := ws.RunCompletions(); rc != nil {
+			rc.PublishMustDeliver(ctx, pubsub.UpdatedEvent, notify.RunComplete{
+				SessionID: msg.SessionID,
+				RunID:     msg.RunID,
+				Error:     denied.Reason,
+				Denied:    &notify.DeniedPrompt{ClientID: msg.ClientID, Prompt: denied.Prompt},
+			})
+		}
 		return
 	}
 

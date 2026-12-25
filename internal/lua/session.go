@@ -2,6 +2,7 @@ package lua
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
 
 	glua "github.com/yuin/gopher-lua"
@@ -49,6 +50,11 @@ type (
 
 	// DeleteSession stops what the agent does in a session and deletes it.
 	DeleteSession struct{ ID string }
+
+	// RootSession asks for the user's own session that another one belongs to:
+	// a subagent works in a session of its own, which the user never sees. The
+	// result is an ID, which is the same one for a session of the user's own.
+	RootSession struct{ ID string }
 
 	// ForkSession copies the messages of a session into a new one, up to but
 	// without the message Before, or all of them if that is "". The result is
@@ -183,14 +189,72 @@ func (r MessageResult) Fields() map[string]any {
 	return fields
 }
 
+// sessionKey is the key of the session that the running code is about, a
+// *string, in the context of a call. It is guarded by the plugin's lock.
+type sessionKey struct{}
+
+// inSession returns ctx for code of a plugin that runs because of something in
+// a session. The user may have left that by then, or be in another one of
+// several that work at the same time.
+func (m *Manager) inSession(ctx context.Context, id string) context.Context {
+	if id == "" {
+		return ctx
+	}
+	answer, _ := m.doHost(ctx, RootSession{id})
+	if root, ok := answer.(string); ok {
+		id = root
+	}
+	return context.WithValue(ctx, sessionKey{}, &id)
+}
+
+// sessionIn returns the session that code which runs with ctx is about, "" if
+// that is none in particular.
+func sessionIn(ctx context.Context) string {
+	if id, ok := ctx.Value(sessionKey{}).(*string); ok {
+		return *id
+	}
+	return ""
+}
+
+// SessionOf returns the session that is the current one for code of a plugin
+// which runs with ctx: what the code is about or else, as for a command, where
+// the user is. It is "" for none.
+func (m *Manager) SessionOf(ctx context.Context) string {
+	return cmp.Or(sessionIn(ctx), m.Session())
+}
+
+// session returns the current session for the running code.
+func (p *Plugin) session(L *glua.LState) string { return p.m.SessionOf(contextOf(L)) }
+
+// goTo makes a session the current one for the rest of the running code, which
+// has just opened it.
+func goTo(L *glua.LState, id string) {
+	if current, ok := contextOf(L).Value(sessionKey{}).(*string); ok {
+		*current = id
+	}
+}
+
 // sessionModule adds crush.session. What can't be done returns nil and why.
 func sessionModule(p *Plugin, L *glua.LState, crush *glua.LTable) {
 	L.SetFuncs(namespace(L, crush, "session"), map[string]glua.LGFunction{
-		"current":  func(L *glua.LState) int { return p.query(L, GetSession{p.m.Session()}) },
+		"current":  func(L *glua.LState) int { return p.query(L, GetSession{p.session(L)}) },
 		"list":     func(L *glua.LState) int { return p.query(L, ListSessions{}) },
 		"messages": func(L *glua.LState) int { return p.query(L, ListMessages{p.sessionArg(L, 1)}) },
-		"new":      func(L *glua.LState) int { return p.query(L, NewSession{validText(L.OptString(1, ""))}) },
-		"open":     func(L *glua.LState) int { return p.order(L, OpenSession{L.CheckString(1)}) },
+		"new": func(L *glua.LState) int {
+			answer, err := p.askHost(L, NewSession{validText(L.OptString(1, ""))})
+			if created, ok := answer.(*Session); ok && created != nil {
+				goTo(L, created.ID)
+			}
+			return pushResult(L, answer, err)
+		},
+		"open": func(L *glua.LState) int {
+			id := L.CheckString(1)
+			_, err := p.askHost(L, OpenSession{id})
+			if err == nil {
+				goTo(L, id)
+			}
+			return pushOutcome(L, glua.LTrue, err)
+		},
 		// rename(title, id) is for the current session unless there is an id.
 		"rename": func(L *glua.LState) int {
 			return p.order(L, RenameSession{ID: p.sessionArg(L, 2), Title: validText(L.CheckString(1))})
@@ -204,7 +268,7 @@ func sessionModule(p *Plugin, L *glua.LState, crush *glua.LTable) {
 // before, the ID of the first message to leave out.
 func (p *Plugin) forkSession(L *glua.LState) int {
 	s := spec{table: L.OptTable(2, L.NewTable())}
-	request := ForkSession{ID: cmp.Or(L.OptString(1, ""), p.m.Session()), Before: s.str("before", "")}
+	request := ForkSession{ID: p.sessionArg(L, 1), Before: s.str("before", "")}
 	if err := s.done(); err != nil {
 		L.ArgError(2, err.Error())
 	}

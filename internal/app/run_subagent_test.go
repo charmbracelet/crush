@@ -154,6 +154,7 @@ func newRunTestApp(t *testing.T, baseURL string, plugins ...string) *App {
 	require.NoError(t, err)
 	app := New(t.Context(), conn, store, skills.NewManager(nil, nil, nil))
 	t.Cleanup(app.Shutdown)
+	app.Plugins.Start()
 	return app
 }
 

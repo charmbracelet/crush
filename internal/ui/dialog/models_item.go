@@ -1,14 +1,13 @@
 package dialog
 
 import (
-	"charm.land/catwalk/pkg/catwalk"
+	"charm.land/catwalk/v3/pkg/catwalk"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/list"
 	"github.com/charmbracelet/crush/internal/ui/styles"
 	"github.com/charmbracelet/x/ansi"
-	"github.com/sahilm/fuzzy"
 )
 
 // ModelGroup represents a group of model items.
@@ -31,11 +30,6 @@ func NewModelGroup(t *styles.Styles, title string, configured bool, items ...*Mo
 	}
 }
 
-// Finished implements list.Item. Model groups are immutable headers.
-func (m *ModelGroup) Finished() bool {
-	return true
-}
-
 // AppendItems appends [ModelItem]s to the group.
 func (m *ModelGroup) AppendItems(items ...*ModelItem) {
 	m.Items = append(m.Items, items...)
@@ -50,6 +44,9 @@ func (m *ModelGroup) Render(width int) string {
 		configured = configuredIcon + " " + configuredText
 	}
 
+	// Leave the same right padding as the item rows so the rule does not
+	// touch the dialog border.
+	width = max(0, width-m.t.Dialog.NormalItem.GetPaddingRight())
 	title := " " + m.Title + " "
 	// Keep the "Configured" badge only when the full title fits beside it
 	// (plus a separator). Otherwise drop it and let the title use the whole
@@ -67,23 +64,14 @@ func (m *ModelGroup) Render(width int) string {
 
 // ModelItem represents a list item for a model type.
 type ModelItem struct {
-	*list.Versioned
+	pickerRow
 
 	prov      catwalk.Provider
 	model     catwalk.Model
 	modelType ModelType
 
-	cache        map[int]string
 	t            *styles.Styles
-	m            fuzzy.Match
-	focused      bool
 	showProvider bool
-}
-
-// Finished implements list.Item. Model items are render-stable
-// outside of explicit SetFocused / SetMatch.
-func (m *ModelItem) Finished() bool {
-	return true
 }
 
 // SelectedModel returns this model item as a [config.SelectedModel] instance.
@@ -91,7 +79,7 @@ func (m *ModelItem) SelectedModel() config.SelectedModel {
 	return config.SelectedModel{
 		Model:           m.model.ID,
 		Provider:        string(m.prov.ID),
-		ReasoningEffort: m.model.DefaultReasoningEffort,
+		ReasoningEffort: m.model.Reasoning.DefaultEffortLevel,
 		MaxTokens:       m.model.DefaultMaxTokens,
 	}
 }
@@ -106,12 +94,11 @@ var _ ListItem = &ModelItem{}
 // NewModelItem creates a new ModelItem.
 func NewModelItem(t *styles.Styles, prov catwalk.Provider, model catwalk.Model, typ ModelType, showProvider bool) *ModelItem {
 	return &ModelItem{
-		Versioned:    list.NewVersioned(),
+		pickerRow:    newPickerRow(),
 		prov:         prov,
 		model:        model,
 		modelType:    typ,
 		t:            t,
-		cache:        make(map[int]string),
 		showProvider: showProvider,
 	}
 }
@@ -132,35 +119,5 @@ func (m *ModelItem) Render(width int) string {
 	if m.showProvider {
 		providerInfo = string(m.prov.Name)
 	}
-	styles := ListItemStyles{
-		ItemBlurred:     m.t.Dialog.NormalItem,
-		ItemFocused:     m.t.Dialog.SelectedItem,
-		InfoTextBlurred: m.t.Dialog.ListItem.InfoBlurred,
-		InfoTextFocused: m.t.Dialog.ListItem.InfoFocused,
-	}
-	return renderItem(styles, m.model.Name, providerInfo, m.focused, width, m.cache, &m.m)
-}
-
-// SetFocused implements ListItem.
-func (m *ModelItem) SetFocused(focused bool) {
-	if m.focused == focused {
-		return
-	}
-	m.cache = nil
-	m.focused = focused
-	if m.Versioned != nil {
-		m.Bump()
-	}
-}
-
-// SetMatch implements ListItem.
-func (m *ModelItem) SetMatch(fm fuzzy.Match) {
-	if sameFuzzyMatch(m.m, fm) {
-		return
-	}
-	m.cache = nil
-	m.m = fm
-	if m.Versioned != nil {
-		m.Bump()
-	}
+	return m.render(defaultListItemStyles(m.t), m.model.Name, providerInfo, width)
 }

@@ -12,6 +12,7 @@ const (
 	AgentEventTypeError     AgentEventType = "error"
 	AgentEventTypeResponse  AgentEventType = "response"
 	AgentEventTypeSummarize AgentEventType = "summarize"
+	AgentEventTypeRetrying  AgentEventType = "retrying"
 )
 
 // MarshalText implements the [encoding.TextMarshaler] interface.
@@ -37,6 +38,9 @@ type AgentEvent struct {
 	// instead of to any in-flight run on the session. Empty when no
 	// caller set one.
 	RunID string `json:"run_id,omitempty"`
+
+	// ProviderID identifies the provider that needs reauthentication.
+	ProviderID string `json:"provider_id,omitempty"`
 
 	// When summarizing.
 	SessionID    string `json:"session_id,omitempty"`
@@ -80,7 +84,7 @@ func (e *AgentEvent) UnmarshalJSON(data []byte) error {
 	}{
 		Alias: Alias(*e),
 	}
-	if err := json.Unmarshal(data, &aux); err != nil {
+	if err := json.Unmarshal(data, aux); err != nil {
 		return err
 	}
 	*e = AgentEvent(aux.Alias)

@@ -68,6 +68,7 @@ const (
 	MCPEventToolsListChanged     MCPEventType = "tools_list_changed"
 	MCPEventPromptsListChanged   MCPEventType = "prompts_list_changed"
 	MCPEventResourcesListChanged MCPEventType = "resources_list_changed"
+	MCPEventChannelMessage       MCPEventType = "channel_message"
 )
 
 // MarshalText implements the [encoding.TextMarshaler] interface.
@@ -90,6 +91,10 @@ type MCPEvent struct {
 	ToolCount     int          `json:"tool_count,omitempty"`
 	PromptCount   int          `json:"prompt_count,omitempty"`
 	ResourceCount int          `json:"resource_count,omitempty"`
+	// ChannelMessage carries the rendered <channel> element for
+	// MCPEventChannelMessage events so channel pushes reach client/server
+	// sessions over the wire.
+	ChannelMessage string `json:"channel_message,omitempty"`
 }
 
 // MarshalJSON implements the [json.Marshaler] interface.
@@ -118,7 +123,7 @@ func (e *MCPEvent) UnmarshalJSON(data []byte) error {
 	}{
 		Alias: Alias(*e),
 	}
-	if err := json.Unmarshal(data, &aux); err != nil {
+	if err := json.Unmarshal(data, aux); err != nil {
 		return err
 	}
 	*e = MCPEvent(aux.Alias)
@@ -138,6 +143,14 @@ type MCPClientInfo struct {
 	PromptCount   int       `json:"prompt_count,omitempty"`
 	ResourceCount int       `json:"resource_count,omitempty"`
 	ConnectedAt   time.Time `json:"connected_at"`
+	// Channel reports whether this server is an active channel.
+	Channel bool `json:"channel,omitempty"`
+	// ChannelOptIn reports whether the server is opted in as a channel,
+	// whatever its connection state.
+	ChannelOptIn bool `json:"channel_opt_in,omitempty"`
+	// ChannelCapable reports whether the server declared the
+	// claude/channel capability, whether or not it is opted in.
+	ChannelCapable bool `json:"channel_capable,omitempty"`
 }
 
 type MCPPromptArgument struct {
@@ -154,6 +167,15 @@ type MCPPrompt struct {
 	PromptID    string              `json:"prompt_id"`
 	ClientID    string              `json:"client_id"`
 	Arguments   []MCPPromptArgument `json:"arguments,omitempty"`
+}
+
+// MCPResource describes a resource an MCP server offers.
+type MCPResource struct {
+	URI         string `json:"uri"`
+	Name        string `json:"name"`
+	Title       string `json:"title,omitempty"`
+	Description string `json:"description,omitempty"`
+	MIMEType    string `json:"mime_type,omitempty"`
 }
 
 // MarshalJSON implements the [json.Marshaler] interface.
@@ -182,7 +204,7 @@ func (i *MCPClientInfo) UnmarshalJSON(data []byte) error {
 	}{
 		Alias: Alias(*i),
 	}
-	if err := json.Unmarshal(data, &aux); err != nil {
+	if err := json.Unmarshal(data, aux); err != nil {
 		return err
 	}
 	*i = MCPClientInfo(aux.Alias)

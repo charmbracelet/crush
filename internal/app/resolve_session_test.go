@@ -60,16 +60,54 @@ func (m *mockSessionService) Save(_ context.Context, s session.Session) (session
 	return s, nil
 }
 
+func (m *mockSessionService) SaveCheckpoint(_ context.Context, s session.Session) (session.Session, error) {
+	return s, nil
+}
+
+func (m *mockSessionService) AddCost(context.Context, string, float64) (session.Session, error) {
+	return session.Session{}, nil
+}
+
+func (m *mockSessionService) SetChannel(_ context.Context, sessionID, channel string) (session.Session, error) {
+	return session.Session{ID: sessionID, Channel: channel}, nil
+}
+
 func (m *mockSessionService) UpdateTitleAndUsage(context.Context, string, string, int64, int64, float64) error {
 	return nil
 }
 
-func (m *mockSessionService) Rename(context.Context, string, string) error {
-	return nil
+func (m *mockSessionService) Rename(context.Context, string, string) (session.Session, error) {
+	return session.Session{}, nil
 }
 
 func (m *mockSessionService) Delete(context.Context, string) error {
 	return nil
+}
+
+func (m *mockSessionService) Close() {}
+
+func (m *mockSessionService) MCPDisabledServers(context.Context) ([]string, error) {
+	return nil, nil
+}
+
+func (m *mockSessionService) SetMCPServerDisabled(context.Context, string, bool) error {
+	return nil
+}
+
+func (m *mockSessionService) MCPServersEnabled(context.Context) ([]string, error) {
+	return nil, nil
+}
+
+func (m *mockSessionService) SkillsDisabled(context.Context) ([]string, error) {
+	return nil, nil
+}
+
+func (m *mockSessionService) SetSkillDisabled(context.Context, string, bool, bool) error {
+	return nil
+}
+
+func (m *mockSessionService) SkillsEnabled(context.Context) ([]string, error) {
+	return nil, nil
 }
 
 func (m *mockSessionService) CreateAgentToolSessionID(messageID, toolCallID string) string {

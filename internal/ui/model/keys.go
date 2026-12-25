@@ -16,6 +16,14 @@ type KeyMap struct {
 		AttachmentDeleteMode key.Binding
 		Escape               key.Binding
 		DeleteAllAttachments key.Binding
+		// FocusAttachments moves the keyboard to the attachment chips, where
+		// AttachmentLeft and AttachmentRight pick one, OpenAttachment
+		// previews it, and RemoveAttachment drops it.
+		FocusAttachments key.Binding
+		AttachmentLeft   key.Binding
+		AttachmentRight  key.Binding
+		OpenAttachment   key.Binding
+		RemoveAttachment key.Binding
 
 		// History navigation
 		HistoryPrev key.Binding
@@ -44,6 +52,7 @@ type KeyMap struct {
 		Tab            key.Binding
 		Details        key.Binding
 		TogglePills    key.Binding
+		ToggleSidebar  key.Binding
 		PillLeft       key.Binding
 		PillRight      key.Binding
 		Down           key.Binding
@@ -84,6 +93,8 @@ type KeyMap struct {
 	Sessions   key.Binding
 	Tab        key.Binding
 	ToggleYolo key.Binding
+	ShiftTab   key.Binding
+	ModeMenu   key.Binding
 }
 
 func DefaultKeyMap() KeyMap {
@@ -120,6 +131,14 @@ func DefaultKeyMap() KeyMap {
 			key.WithKeys("ctrl+y"),
 			key.WithHelp("ctrl+y", "toggle yolo"),
 		),
+		ShiftTab: key.NewBinding(
+			key.WithKeys("shift+tab"),
+			key.WithHelp("shift+tab", "mode"),
+		),
+		ModeMenu: key.NewBinding(
+			key.WithKeys("alt+m"),
+			key.WithHelp("alt+m", "modes"),
+		),
 	}
 
 	km.Editor.SendMessage = key.NewBinding(
@@ -131,7 +150,7 @@ func DefaultKeyMap() KeyMap {
 		key.WithHelp("ctrl+o", "open editor"),
 	)
 	km.Editor.Newline = key.NewBinding(
-		key.WithKeys("shift+enter", "ctrl+j"),
+		key.WithKeys("shift+enter", "alt+enter", "ctrl+j"),
 		// "ctrl+j" is a common keybinding for newline in many editors. If
 		// the terminal supports "shift+enter", we substitute the help tex
 		// to reflect that.
@@ -168,6 +187,26 @@ func DefaultKeyMap() KeyMap {
 	km.Editor.DeleteAllAttachments = key.NewBinding(
 		key.WithKeys("r"),
 		key.WithHelp("ctrl+r+r", "delete all attachments"),
+	)
+	km.Editor.FocusAttachments = key.NewBinding(
+		key.WithKeys("alt+a"),
+		key.WithHelp("alt+a", "select attachments"),
+	)
+	km.Editor.AttachmentLeft = key.NewBinding(
+		key.WithKeys("left"),
+		key.WithHelp("←/→", "choose"),
+	)
+	km.Editor.AttachmentRight = key.NewBinding(
+		key.WithKeys("right"),
+		key.WithHelp("←/→", "choose"),
+	)
+	km.Editor.OpenAttachment = key.NewBinding(
+		key.WithKeys("enter", "space"),
+		key.WithHelp("enter", "preview"),
+	)
+	km.Editor.RemoveAttachment = key.NewBinding(
+		key.WithKeys("backspace", "delete"),
+		key.WithHelp("del", "remove"),
 	)
 	km.Editor.HistoryPrev = key.NewBinding(
 		key.WithKeys("up"),
@@ -211,6 +250,10 @@ func DefaultKeyMap() KeyMap {
 	km.Chat.TogglePills = key.NewBinding(
 		key.WithKeys("ctrl+t", "ctrl+space"),
 		key.WithHelp("ctrl+t", "toggle tasks"),
+	)
+	km.Chat.ToggleSidebar = key.NewBinding(
+		key.WithKeys("ctrl+b"),
+		key.WithHelp("ctrl+b", "toggle sidebar"),
 	)
 	km.Chat.PillLeft = key.NewBinding(
 		key.WithKeys("left"),

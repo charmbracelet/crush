@@ -11,8 +11,11 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
+	"strings"
 	"time"
 
+	"charm.land/catwalk/v3/pkg/catwalk"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/proto"
@@ -27,8 +30,8 @@ func (c *Client) ListWorkspaces(ctx context.Context) ([]proto.Workspace, error) 
 		return nil, fmt.Errorf("failed to list workspaces: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("failed to list workspaces: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return nil, fmt.Errorf("failed to list workspaces: %w", err)
 	}
 	var workspaces []proto.Workspace
 	if err := json.NewDecoder(rsp.Body).Decode(&workspaces); err != nil {
@@ -37,9 +40,32 @@ func (c *Client) ListWorkspaces(ctx context.Context) ([]proto.Workspace, error) 
 	return workspaces, nil
 }
 
+// ListProjects retrieves the projects Crush was used in on the server's
+// machine, the latest first. A server predating the route yields
+// [ErrUnsupported].
+func (c *Client) ListProjects(ctx context.Context) ([]proto.Project, error) {
+	rsp, err := c.get(ctx, "/projects", nil, nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list projects: %w", err)
+	}
+	defer rsp.Body.Close()
+	if err := checkRouteStatus(rsp); err != nil {
+		return nil, fmt.Errorf("failed to list projects: %w", err)
+	}
+	var projects []proto.Project
+	if err := json.NewDecoder(rsp.Body).Decode(&projects); err != nil {
+		return nil, fmt.Errorf("failed to decode projects: %w", err)
+	}
+	return projects, nil
+}
+
 // CreateWorkspace creates a new workspace on the server.
 func (c *Client) CreateWorkspace(ctx context.Context, ws proto.Workspace) (*proto.Workspace, error) {
 	ws.ClientID = c.clientID
+	// The project's commands get this environment and have no use for the token.
+	ws.Env = slices.DeleteFunc(slices.Clone(ws.Env), func(kv string) bool {
+		return strings.HasPrefix(kv, config.ServerTokenEnv+"=")
+	})
 	rsp, err := c.post(ctx, "/workspaces", nil, jsonBody(ws), http.Header{"Content-Type": []string{"application/json"}})
 	if err != nil {
 		return nil, fmt.Errorf("failed to create workspace: %w", err)
@@ -80,8 +106,8 @@ func (c *Client) DeleteWorkspace(ctx context.Context, id string) error {
 		return fmt.Errorf("failed to delete workspace: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return fmt.Errorf("failed to delete workspace: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return fmt.Errorf("failed to delete workspace: %w", err)
 	}
 	return nil
 }
@@ -110,16 +136,74 @@ func (c *Client) SetCurrentSession(ctx context.Context, workspaceID, sessionID s
 	return nil
 }
 
+// EventsOption configures an event subscription.
+type EventsOption func(url.Values)
+
+// HostTerminals marks the subscriber as a TUI that can open the agent's
+// interactive terminals, so the server may route terminal calls to it.
+func HostTerminals() EventsOption {
+	return func(q url.Values) { q.Set("terminal_host", "1") }
+}
+
+// ViewingSession tells the server which session the subscriber views, "" for
+// none, before it sends any prompt. Servers that predate this ignore it, so
+// [Client.SetCurrentSession] must follow.
+func ViewingSession(sessionID string) EventsOption {
+	return func(q url.Values) { q.Set("session_id", sessionID) }
+}
+
 // SubscribeEvents subscribes to server-sent events for a workspace.
-func (c *Client) SubscribeEvents(ctx context.Context, id string) (<-chan any, error) {
+// It delivers decoded events only; see [Client.SubscribeEventStream] for
+// event ids and resuming a dropped stream.
+func (c *Client) SubscribeEvents(ctx context.Context, id string, opts ...EventsOption) (<-chan any, error) {
+	stream, err := c.SubscribeEventStream(ctx, id, "", opts...)
+	if err != nil {
+		return nil, err
+	}
 	events := make(chan any, 100)
+	go func() {
+		defer close(events)
+		for ev := range stream {
+			if !sendEvent(ctx, events, ev.Payload) {
+				return
+			}
+		}
+	}()
+	return events, nil
+}
+
+// StreamEvent is one event of a workspace event stream.
+type StreamEvent struct {
+	// ID is the event's SSE id, or empty for events that have none (the
+	// host theme and client session snapshots sent on attach). A client
+	// resumes a dropped stream from the last non-empty ID it saw.
+	ID string
+	// Payload is the decoded event, such as a
+	// pubsub.Event[proto.Message], or a [proto.Resync] when the stream
+	// could not resume: the caller must then re-read the state it shows.
+	Payload any
+}
+
+// SubscribeEventStream subscribes to server-sent events for a workspace,
+// with their ids. A non-empty lastEventID resumes after that event: the
+// server first replays the events missed since, or sends a [proto.Resync]
+// payload when it cannot. The channel closes when the stream ends.
+func (c *Client) SubscribeEventStream(ctx context.Context, id, lastEventID string, opts ...EventsOption) (<-chan StreamEvent, error) {
+	events := make(chan StreamEvent, 100)
 	q := url.Values{"client_id": []string{c.clientID}}
-	//nolint:bodyclose
-	rsp, err := c.get(ctx, fmt.Sprintf("/workspaces/%s/events", id), q, http.Header{
+	for _, opt := range opts {
+		opt(q)
+	}
+	headers := http.Header{
 		"Accept":        []string{"text/event-stream"},
 		"Cache-Control": []string{"no-cache"},
 		"Connection":    []string{"keep-alive"},
-	})
+	}
+	if lastEventID != "" {
+		headers.Set("Last-Event-ID", lastEventID)
+	}
+	//nolint:bodyclose
+	rsp, err := c.get(ctx, fmt.Sprintf("/workspaces/%s/events", id), q, headers)
 	if err != nil {
 		return nil, fmt.Errorf("failed to subscribe to events: %w", err)
 	}
@@ -134,25 +218,33 @@ func (c *Client) SubscribeEvents(ctx context.Context, id string) (<-chan any, er
 		defer close(events)
 
 		scr := bufio.NewReader(rsp.Body)
+		// eventID is the id field of the event being read. Per the SSE
+		// spec an id applies to the event it is part of, which ends at
+		// a blank line.
+		var eventID string
 		for {
 			line, err := scr.ReadBytes('\n')
-			if errors.Is(err, io.EOF) {
-				break
-			}
 			if err != nil {
-				if ctx.Err() != nil {
-					return
+				// Any read error ends the stream: a response body that
+				// failed once keeps failing, so closing events is what
+				// lets the caller reconnect.
+				if ctx.Err() == nil && !errors.Is(err, io.EOF) {
+					slog.Warn("Events stream ended", "error", err)
 				}
-				slog.Error("Reading from events stream", "error", err)
-				select {
-				case <-time.After(time.Second * 2):
-				case <-ctx.Done():
-					return
-				}
-				continue
+				return
 			}
 			line = bytes.TrimSpace(line)
+			// A comment line is the server's heartbeat.
+			if bytes.HasPrefix(line, []byte(":")) {
+				continue
+			}
 			if len(line) == 0 {
+				eventID = ""
+				continue
+			}
+
+			if v, ok := bytes.CutPrefix(line, []byte("id:")); ok {
+				eventID = string(bytes.TrimSpace(v))
 				continue
 			}
 
@@ -170,99 +262,103 @@ func (c *Client) SubscribeEvents(ctx context.Context, id string) (<-chan any, er
 				continue
 			}
 
-			switch p.Type {
-			case pubsub.PayloadTypeLSPEvent:
-				var e pubsub.Event[proto.LSPEvent]
-				_ = json.Unmarshal(p.Payload, &e)
-				if !sendEvent(ctx, events, e) {
-					return
-				}
-			case pubsub.PayloadTypeMCPEvent:
-				var e pubsub.Event[proto.MCPEvent]
-				_ = json.Unmarshal(p.Payload, &e)
-				if !sendEvent(ctx, events, e) {
-					return
-				}
-			case pubsub.PayloadTypePermissionRequest:
-				var e pubsub.Event[proto.PermissionRequest]
-				_ = json.Unmarshal(p.Payload, &e)
-				if !sendEvent(ctx, events, e) {
-					return
-				}
-			case pubsub.PayloadTypePermissionNotification:
-				var e pubsub.Event[proto.PermissionNotification]
-				_ = json.Unmarshal(p.Payload, &e)
-				if !sendEvent(ctx, events, e) {
-					return
-				}
-			case pubsub.PayloadTypeQuestionRequest:
-				var e pubsub.Event[proto.QuestionRequest]
-				_ = json.Unmarshal(p.Payload, &e)
-				if !sendEvent(ctx, events, e) {
-					return
-				}
-			case pubsub.PayloadTypeQuestionNotification:
-				var e pubsub.Event[proto.QuestionNotification]
-				_ = json.Unmarshal(p.Payload, &e)
-				if !sendEvent(ctx, events, e) {
-					return
-				}
-			case pubsub.PayloadTypeMessage:
-				var e pubsub.Event[proto.Message]
-				_ = json.Unmarshal(p.Payload, &e)
-				if !sendEvent(ctx, events, e) {
-					return
-				}
-			case pubsub.PayloadTypeSession:
-				var e pubsub.Event[proto.Session]
-				_ = json.Unmarshal(p.Payload, &e)
-				if !sendEvent(ctx, events, e) {
-					return
-				}
-			case pubsub.PayloadTypeFile:
-				var e pubsub.Event[proto.File]
-				_ = json.Unmarshal(p.Payload, &e)
-				if !sendEvent(ctx, events, e) {
-					return
-				}
-			case pubsub.PayloadTypeAgentEvent:
-				var e pubsub.Event[proto.AgentEvent]
-				_ = json.Unmarshal(p.Payload, &e)
-				if !sendEvent(ctx, events, e) {
-					return
-				}
-			case pubsub.PayloadTypeConfigChanged:
-				var e pubsub.Event[proto.ConfigChanged]
-				_ = json.Unmarshal(p.Payload, &e)
-				if !sendEvent(ctx, events, e) {
-					return
-				}
-			case pubsub.PayloadTypeSkillsEvent:
-				var e pubsub.Event[proto.SkillsEvent]
-				_ = json.Unmarshal(p.Payload, &e)
-				if !sendEvent(ctx, events, e) {
-					return
-				}
-			case pubsub.PayloadTypeRunComplete:
-				var e pubsub.Event[proto.RunComplete]
-				_ = json.Unmarshal(p.Payload, &e)
-				if !sendEvent(ctx, events, e) {
-					return
-				}
-			case pubsub.PayloadTypeUpdateAvailable:
-				var e pubsub.Event[proto.UpdateAvailable]
-				_ = json.Unmarshal(p.Payload, &e)
-				if !sendEvent(ctx, events, e) {
-					return
-				}
-			default:
+			ev, ok := decodeEventPayload(p)
+			if !ok {
 				slog.Warn("Unknown event type", "type", p.Type)
 				continue
+			}
+			if !sendStreamEvent(ctx, events, StreamEvent{ID: eventID, Payload: ev}) {
+				return
 			}
 		}
 	}()
 
 	return events, nil
+}
+
+// decodeEventPayload decodes an SSE envelope into its typed event. It
+// reports false for unknown payload types.
+func decodeEventPayload(p pubsub.Payload) (any, bool) {
+	switch p.Type {
+	case pubsub.PayloadTypeLSPEvent:
+		return decodeAs[pubsub.Event[proto.LSPEvent]](p.Payload)
+	case pubsub.PayloadTypeToolProgress:
+		return decodeAs[pubsub.Event[proto.ToolProgress]](p.Payload)
+	case pubsub.PayloadTypeShellProgress:
+		return decodeAs[pubsub.Event[proto.ShellProgress]](p.Payload)
+	case pubsub.PayloadTypeMCPEvent:
+		return decodeAs[pubsub.Event[proto.MCPEvent]](p.Payload)
+	case pubsub.PayloadTypePermissionRequest:
+		return decodeAs[pubsub.Event[proto.PermissionRequest]](p.Payload)
+	case pubsub.PayloadTypePermissionNotification:
+		return decodeAs[pubsub.Event[proto.PermissionNotification]](p.Payload)
+	case pubsub.PayloadTypeQuestionRequest:
+		return decodeAs[pubsub.Event[proto.QuestionRequest]](p.Payload)
+	case pubsub.PayloadTypeQuestionNotification:
+		return decodeAs[pubsub.Event[proto.QuestionNotification]](p.Payload)
+	case pubsub.PayloadTypePinentryPromptRequest:
+		return decodeAs[pubsub.Event[proto.PinentryPromptRequest]](p.Payload)
+	case pubsub.PayloadTypePinentryNotification:
+		return decodeAs[pubsub.Event[proto.PinentryNotification]](p.Payload)
+	case pubsub.PayloadTypeSSHPromptRequest:
+		return decodeAs[pubsub.Event[proto.SSHPromptRequest]](p.Payload)
+	case pubsub.PayloadTypeSSHNotification:
+		return decodeAs[pubsub.Event[proto.SSHNotification]](p.Payload)
+	case pubsub.PayloadTypeHostCall:
+		return decodeAs[pubsub.Event[proto.HostCall]](p.Payload)
+	case pubsub.PayloadTypeTerminalCall:
+		return decodeAs[pubsub.Event[proto.TerminalCall]](p.Payload)
+	case pubsub.PayloadTypeTerminal:
+		return decodeAs[pubsub.Event[proto.Terminal]](p.Payload)
+	case pubsub.PayloadTypeMessage:
+		return decodeAs[pubsub.Event[proto.Message]](p.Payload)
+	case pubsub.PayloadTypeSession:
+		return decodeAs[pubsub.Event[proto.Session]](p.Payload)
+	case pubsub.PayloadTypeFile:
+		return decodeAs[pubsub.Event[proto.File]](p.Payload)
+	case pubsub.PayloadTypeAgentEvent:
+		return decodeAs[pubsub.Event[proto.AgentEvent]](p.Payload)
+	case pubsub.PayloadTypeConfigChanged:
+		return decodeAs[pubsub.Event[proto.ConfigChanged]](p.Payload)
+	case pubsub.PayloadTypeSkillsEvent:
+		return decodeAs[pubsub.Event[proto.SkillsEvent]](p.Payload)
+	case pubsub.PayloadTypeRunComplete:
+		return decodeAs[pubsub.Event[proto.RunComplete]](p.Payload)
+	case pubsub.PayloadTypeUpdateAvailable:
+		return decodeAs[pubsub.Event[proto.UpdateAvailable]](p.Payload)
+	case pubsub.PayloadTypeHostTheme:
+		return decodeAs[pubsub.Event[proto.HostThemeState]](p.Payload)
+	case pubsub.PayloadTypeClientSession:
+		return decodeAs[pubsub.Event[proto.ClientSession]](p.Payload)
+	case pubsub.PayloadTypePermissionModeChanged:
+		return decodeAs[pubsub.Event[proto.PermissionModeEvent]](p.Payload)
+	case pubsub.PayloadTypePromptQueueChanged:
+		return decodeAs[pubsub.Event[proto.PromptQueue]](p.Payload)
+	case pubsub.PayloadTypeResync:
+		return decodeAs[proto.Resync](p.Payload)
+	default:
+		return nil, false
+	}
+}
+
+// decodeAs decodes raw into a T. Malformed payloads decode to what could
+// be read, as before, rather than being dropped.
+func decodeAs[T any](raw json.RawMessage) (any, bool) {
+	var e T
+	_ = json.Unmarshal(raw, &e)
+	return e, true
+}
+
+func sendStreamEvent(ctx context.Context, evc chan StreamEvent, ev StreamEvent) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+	select {
+	case evc <- ev:
+		return true
+	case <-ctx.Done():
+		return false
+	}
 }
 
 func sendEvent(ctx context.Context, evc chan any, ev any) bool {
@@ -284,14 +380,34 @@ func (c *Client) GetLSPDiagnostics(ctx context.Context, id string, lspName strin
 		return nil, fmt.Errorf("failed to get LSP diagnostics: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("failed to get LSP diagnostics: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return nil, fmt.Errorf("failed to get LSP diagnostics: %w", err)
 	}
 	var diagnostics map[protocol.DocumentURI][]protocol.Diagnostic
 	if err := json.NewDecoder(rsp.Body).Decode(&diagnostics); err != nil {
 		return nil, fmt.Errorf("failed to decode LSP diagnostics: %w", err)
 	}
 	return diagnostics, nil
+}
+
+// GetLSPDiagnosticCounts retrieves the number of diagnostics a specific
+// LSP client reports, by severity. A server answers 404, reported as
+// [ErrNotFound], when it does not know the workspace or the LSP client,
+// or when it predates the endpoint.
+func (c *Client) GetLSPDiagnosticCounts(ctx context.Context, id string, lspName string) (proto.LSPDiagnosticCounts, error) {
+	rsp, err := c.get(ctx, fmt.Sprintf("/workspaces/%s/lsps/%s/diagnostic-counts", id, lspName), nil, nil)
+	if err != nil {
+		return proto.LSPDiagnosticCounts{}, fmt.Errorf("failed to get LSP diagnostic counts: %w", err)
+	}
+	defer rsp.Body.Close()
+	if err := checkStatus(rsp); err != nil {
+		return proto.LSPDiagnosticCounts{}, fmt.Errorf("failed to get LSP diagnostic counts: %w", err)
+	}
+	var counts proto.LSPDiagnosticCounts
+	if err := json.NewDecoder(rsp.Body).Decode(&counts); err != nil {
+		return proto.LSPDiagnosticCounts{}, fmt.Errorf("failed to decode LSP diagnostic counts: %w", err)
+	}
+	return counts, nil
 }
 
 // GetLSPs retrieves the LSP client states for a workspace.
@@ -301,8 +417,8 @@ func (c *Client) GetLSPs(ctx context.Context, id string) (map[string]proto.LSPCl
 		return nil, fmt.Errorf("failed to get LSPs: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("failed to get LSPs: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return nil, fmt.Errorf("failed to get LSPs: %w", err)
 	}
 	var lsps map[string]proto.LSPClientInfo
 	if err := json.NewDecoder(rsp.Body).Decode(&lsps); err != nil {
@@ -318,8 +434,8 @@ func (c *Client) MCPGetStates(ctx context.Context, id string) (map[string]proto.
 		return nil, fmt.Errorf("failed to get MCP states: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("failed to get MCP states: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return nil, fmt.Errorf("failed to get MCP states: %w", err)
 	}
 	var states map[string]proto.MCPClientInfo
 	if err := json.NewDecoder(rsp.Body).Decode(&states); err != nil {
@@ -336,8 +452,8 @@ func (c *Client) MCPPendingAuth(ctx context.Context, id string) ([]proto.MCPPend
 		return nil, fmt.Errorf("failed to get MCP pending auth: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("failed to get MCP pending auth: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return nil, fmt.Errorf("failed to get MCP pending auth: %w", err)
 	}
 	var pending []proto.MCPPendingAuthServer
 	if err := json.NewDecoder(rsp.Body).Decode(&pending); err != nil {
@@ -355,8 +471,8 @@ func (c *Client) MCPAuthURL(ctx context.Context, id, name string) (string, error
 		return "", fmt.Errorf("failed to get MCP auth URL: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("failed to get MCP auth URL: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return "", fmt.Errorf("failed to get MCP auth URL: %w", err)
 	}
 	var resp proto.MCPAuthResponse
 	if err := json.NewDecoder(rsp.Body).Decode(&resp); err != nil {
@@ -399,8 +515,8 @@ func (c *Client) MCPRefreshPrompts(ctx context.Context, id, name string) error {
 		return fmt.Errorf("failed to refresh MCP prompts: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return fmt.Errorf("failed to refresh MCP prompts: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return fmt.Errorf("failed to refresh MCP prompts: %w", err)
 	}
 	return nil
 }
@@ -416,8 +532,8 @@ func (c *Client) MCPRefreshResources(ctx context.Context, id, name string) error
 		return fmt.Errorf("failed to refresh MCP resources: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return fmt.Errorf("failed to refresh MCP resources: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return fmt.Errorf("failed to refresh MCP resources: %w", err)
 	}
 	return nil
 }
@@ -430,12 +546,30 @@ func (c *Client) GetAgentSessionQueuedPrompts(ctx context.Context, id string, se
 		return 0, fmt.Errorf("failed to get session agent queued prompts: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return 0, fmt.Errorf("failed to get session agent queued prompts: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return 0, fmt.Errorf("failed to get session agent queued prompts: %w", err)
 	}
 	var count int
 	if err := json.NewDecoder(rsp.Body).Decode(&count); err != nil {
 		return 0, fmt.Errorf("failed to decode session agent queued prompts: %w", err)
+	}
+	return count, nil
+}
+
+// GetAgentSessionRunningJobs retrieves the number of background shells the
+// agent has running for a session's tree.
+func (c *Client) GetAgentSessionRunningJobs(ctx context.Context, id string, sessionID string) (int, error) {
+	rsp, err := c.get(ctx, fmt.Sprintf("/workspaces/%s/agent/sessions/%s/jobs/running", id, sessionID), nil, nil)
+	if err != nil {
+		return 0, fmt.Errorf("failed to get session running jobs: %w", err)
+	}
+	defer rsp.Body.Close()
+	if err := checkStatus(rsp); err != nil {
+		return 0, fmt.Errorf("failed to get session running jobs: %w", err)
+	}
+	var count int
+	if err := json.NewDecoder(rsp.Body).Decode(&count); err != nil {
+		return 0, fmt.Errorf("failed to decode session running jobs: %w", err)
 	}
 	return count, nil
 }
@@ -447,8 +581,8 @@ func (c *Client) ClearAgentSessionQueuedPrompts(ctx context.Context, id string, 
 		return fmt.Errorf("failed to clear session agent queued prompts: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return fmt.Errorf("failed to clear session agent queued prompts: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return fmt.Errorf("failed to clear session agent queued prompts: %w", err)
 	}
 	return nil
 }
@@ -477,8 +611,52 @@ func (c *Client) UpdateAgent(ctx context.Context, id string) error {
 		return fmt.Errorf("failed to update agent: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return fmt.Errorf("failed to update agent: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return fmt.Errorf("failed to update agent: %w", err)
+	}
+	return nil
+}
+
+// SetSessionModel pins a session to a model selection on the server,
+// applying from its next turn.
+func (c *Client) SetSessionModel(ctx context.Context, id, sessionID string, model config.SelectedModel) error {
+	rsp, err := c.post(ctx, fmt.Sprintf("/workspaces/%s/agent/sessions/%s/model", id, sessionID), nil,
+		jsonBody(proto.AgentSetSessionModelRequest{Model: model}), http.Header{"Content-Type": []string{"application/json"}})
+	if err != nil {
+		return fmt.Errorf("failed to set session model: %w", err)
+	}
+	defer rsp.Body.Close()
+	if err := checkStatus(rsp); err != nil {
+		return fmt.Errorf("failed to set session model: %w", err)
+	}
+	return nil
+}
+
+// SetSessionSmallModel pins the model a session on the server uses for titles
+// and web pages.
+func (c *Client) SetSessionSmallModel(ctx context.Context, id, sessionID string, model config.SelectedModel) error {
+	rsp, err := c.post(ctx, fmt.Sprintf("/workspaces/%s/agent/sessions/%s/small-model", id, sessionID), nil,
+		jsonBody(proto.AgentSetSessionModelRequest{Model: model}), http.Header{"Content-Type": []string{"application/json"}})
+	if err != nil {
+		return fmt.Errorf("failed to set session small model: %w", err)
+	}
+	defer rsp.Body.Close()
+	if err := checkStatus(rsp); err != nil {
+		return fmt.Errorf("failed to set session small model: %w", err)
+	}
+	return nil
+}
+
+// SetMainAgent switches the workspace's active agent (e.g. "coder" or
+// "plan") on the server.
+func (c *Client) SetMainAgent(ctx context.Context, id, agentID string) error {
+	rsp, err := c.post(ctx, fmt.Sprintf("/workspaces/%s/agent/main", id), nil, jsonBody(proto.AgentSetMainRequest{AgentID: agentID}), http.Header{"Content-Type": []string{"application/json"}})
+	if err != nil {
+		return fmt.Errorf("failed to set main agent: %w", err)
+	}
+	defer rsp.Body.Close()
+	if err := checkStatus(rsp); err != nil {
+		return fmt.Errorf("failed to set main agent: %w", err)
 	}
 	return nil
 }
@@ -490,12 +668,18 @@ func (c *Client) UpdateAgent(ctx context.Context, id string) error {
 // for completion detection. Pass "" when the caller does not need
 // to distinguish its own turn's terminal event from any concurrent
 // turn on the same session (e.g. interactive TUI usage).
+//
+// There is no channel parameter on purpose: the channel binding of a
+// run is set server-side by the channel injection path, never sent
+// from a client.
 func (c *Client) SendMessage(ctx context.Context, id string, sessionID, runID, prompt string, attachments ...message.Attachment) error {
 	rsp, err := c.post(ctx, fmt.Sprintf("/workspaces/%s/agent", id), nil, jsonBody(proto.AgentMessage{
-		SessionID:   sessionID,
-		RunID:       runID,
-		Prompt:      prompt,
-		Attachments: proto.AttachmentsFromMessage(attachments),
+		HiddenUserMessage: message.HiddenUserMessage(ctx),
+		SessionID:         sessionID,
+		RunID:             runID,
+		ClientID:          c.clientID,
+		Prompt:            prompt,
+		Attachments:       proto.AttachmentsFromMessage(attachments),
 	}), http.Header{"Content-Type": []string{"application/json"}})
 	if err != nil {
 		return fmt.Errorf("failed to send message to agent: %w", err)
@@ -524,17 +708,22 @@ func decodeErrorMessage(body io.Reader) string {
 }
 
 // RunShellCommand runs a shell command in the workspace without triggering the agent.
-func (c *Client) RunShellCommand(ctx context.Context, id, sessionID, command string, termWidth int) (proto.ShellCommandResponse, error) {
+// runID, when not empty, is echoed on the [proto.ShellProgress] events that
+// carry its output while it runs. isFirstMessage marks the command that started
+// the session, so the session is titled after it.
+func (c *Client) RunShellCommand(ctx context.Context, id, sessionID, runID, command string, termWidth int, isFirstMessage bool) (proto.ShellCommandResponse, error) {
 	rsp, err := c.post(ctx, fmt.Sprintf("/workspaces/%s/agent/sessions/%s/shell", id, sessionID), nil, jsonBody(proto.ShellCommandRequest{
-		Command:   command,
-		TermWidth: termWidth,
+		RunID:          runID,
+		Command:        command,
+		TermWidth:      termWidth,
+		IsFirstMessage: isFirstMessage,
 	}), http.Header{"Content-Type": []string{"application/json"}})
 	if err != nil {
 		return proto.ShellCommandResponse{}, fmt.Errorf("failed to run shell command: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return proto.ShellCommandResponse{}, fmt.Errorf("failed to run shell command: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return proto.ShellCommandResponse{}, fmt.Errorf("failed to run shell command: %w", err)
 	}
 	var resp proto.ShellCommandResponse
 	if err := json.NewDecoder(rsp.Body).Decode(&resp); err != nil {
@@ -550,8 +739,8 @@ func (c *Client) GetAgentSessionInfo(ctx context.Context, id string, sessionID s
 		return nil, fmt.Errorf("failed to get session agent info: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("failed to get session agent info: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return nil, fmt.Errorf("failed to get session agent info: %w", err)
 	}
 	var info proto.AgentSession
 	if err := json.NewDecoder(rsp.Body).Decode(&info); err != nil {
@@ -561,14 +750,73 @@ func (c *Client) GetAgentSessionInfo(ctx context.Context, id string, sessionID s
 }
 
 // AgentSummarizeSession requests a session summarization.
-func (c *Client) AgentSummarizeSession(ctx context.Context, id string, sessionID string) error {
-	rsp, err := c.post(ctx, fmt.Sprintf("/workspaces/%s/agent/sessions/%s/summarize", id, sessionID), nil, nil, nil)
+func (c *Client) AgentSummarizeSession(ctx context.Context, id string, sessionID string, instructions string) error {
+	body := jsonBody(proto.SessionSummarizeRequest{Instructions: instructions})
+	rsp, err := c.post(ctx, fmt.Sprintf("/workspaces/%s/agent/sessions/%s/summarize", id, sessionID), nil, body, nil)
 	if err != nil {
 		return fmt.Errorf("failed to summarize session: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return fmt.Errorf("failed to summarize session: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return fmt.Errorf("failed to summarize session: %w", err)
+	}
+	return nil
+}
+
+// AgentSummarizePreviewSession writes a checkpoint for a session without
+// adopting it.
+func (c *Client) AgentSummarizePreviewSession(ctx context.Context, id, sessionID, instructions string) (proto.SummarizePreview, error) {
+	body := jsonBody(proto.SessionSummarizeRequest{Instructions: instructions})
+	rsp, err := c.post(ctx, fmt.Sprintf("/workspaces/%s/agent/sessions/%s/summarize/preview", id, sessionID), nil, body, http.Header{"Content-Type": []string{"application/json"}})
+	if err != nil {
+		return proto.SummarizePreview{}, fmt.Errorf("failed to preview checkpoint: %w", err)
+	}
+	defer rsp.Body.Close()
+	if err := checkStatus(rsp); err != nil {
+		return proto.SummarizePreview{}, fmt.Errorf("failed to preview checkpoint: %w", err)
+	}
+	var preview proto.SummarizePreview
+	if err := json.NewDecoder(rsp.Body).Decode(&preview); err != nil {
+		return proto.SummarizePreview{}, fmt.Errorf("failed to decode checkpoint preview: %w", err)
+	}
+	return preview, nil
+}
+
+// AgentConfirmSummarizeSession adopts a previewed checkpoint.
+func (c *Client) AgentConfirmSummarizeSession(ctx context.Context, id, sessionID string, preview proto.SummarizePreview) error {
+	rsp, err := c.post(ctx, fmt.Sprintf("/workspaces/%s/agent/sessions/%s/summarize/preview/accept", id, sessionID), nil, jsonBody(preview), http.Header{"Content-Type": []string{"application/json"}})
+	if err != nil {
+		return fmt.Errorf("failed to accept checkpoint: %w", err)
+	}
+	defer rsp.Body.Close()
+	if err := checkStatus(rsp); err != nil {
+		return fmt.Errorf("failed to accept checkpoint: %w", err)
+	}
+	return nil
+}
+
+// AgentDiscardSummarizeSession throws away a previewed checkpoint.
+func (c *Client) AgentDiscardSummarizeSession(ctx context.Context, id, sessionID, checkpointID string) error {
+	rsp, err := c.delete(ctx, fmt.Sprintf("/workspaces/%s/agent/sessions/%s/summarize/preview/%s", id, sessionID, url.PathEscape(checkpointID)), nil, nil)
+	if err != nil {
+		return fmt.Errorf("failed to discard checkpoint: %w", err)
+	}
+	defer rsp.Body.Close()
+	if err := checkStatus(rsp); err != nil {
+		return fmt.Errorf("failed to discard checkpoint: %w", err)
+	}
+	return nil
+}
+
+// AgentRestoreSummarizeSession undoes a session's most recent compaction.
+func (c *Client) AgentRestoreSummarizeSession(ctx context.Context, id string, sessionID string) error {
+	rsp, err := c.delete(ctx, fmt.Sprintf("/workspaces/%s/agent/sessions/%s/summarize", id, sessionID), nil, nil)
+	if err != nil {
+		return fmt.Errorf("failed to restore session: %w", err)
+	}
+	defer rsp.Body.Close()
+	if err := checkStatus(rsp); err != nil {
+		return fmt.Errorf("failed to restore session: %w", err)
 	}
 	return nil
 }
@@ -581,10 +829,82 @@ func (c *Client) InitiateAgentProcessing(ctx context.Context, id string, interac
 		return fmt.Errorf("failed to initiate session agent processing: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return fmt.Errorf("failed to initiate session agent processing: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return fmt.Errorf("failed to initiate session agent processing: %w", err)
 	}
 	return nil
+}
+
+// InitiateAskingAgent is [Client.InitiateAgentProcessing] for a
+// non-interactive client that can answer the agent's questions: a new
+// agent also gets the question tool.
+func (c *Client) InitiateAskingAgent(ctx context.Context, id string) error {
+	body := jsonBody(proto.AgentInitRequest{AskQuestions: true})
+	rsp, err := c.post(ctx, fmt.Sprintf("/workspaces/%s/agent/init", id), nil, body, http.Header{"Content-Type": []string{"application/json"}})
+	if err != nil {
+		return fmt.Errorf("failed to initialize the agent: %w", err)
+	}
+	defer rsp.Body.Close()
+	if err := checkStatus(rsp); err != nil {
+		return fmt.Errorf("failed to initialize the agent: %w", err)
+	}
+	return nil
+}
+
+// SetSessionHost makes this client the host of a session's tools for ops,
+// or for nothing when ops is empty.
+func (c *Client) SetSessionHost(ctx context.Context, id, sessionID string, ops []string) error {
+	rsp, err := c.put(ctx, fmt.Sprintf("/workspaces/%s/sessions/%s/host", id, sessionID), nil,
+		jsonBody(proto.SessionHostRequest{ClientID: c.clientID, Ops: ops}), http.Header{"Content-Type": []string{"application/json"}})
+	if err != nil {
+		return fmt.Errorf("failed to set the session's host: %w", err)
+	}
+	defer rsp.Body.Close()
+	if err := checkRouteStatus(rsp); err != nil {
+		return fmt.Errorf("failed to set the session's host: %w", err)
+	}
+	return nil
+}
+
+// PendingPrompts names the permission requests and question batches of the
+// workspace still waiting for an answer.
+func (c *Client) PendingPrompts(ctx context.Context, id string) (proto.PendingPrompts, error) {
+	rsp, err := c.get(ctx, fmt.Sprintf("/workspaces/%s/prompts/pending", id), nil, nil)
+	if err != nil {
+		return proto.PendingPrompts{}, fmt.Errorf("failed to list pending prompts: %w", err)
+	}
+	defer rsp.Body.Close()
+	if err := checkStatus(rsp); err != nil {
+		return proto.PendingPrompts{}, fmt.Errorf("failed to list pending prompts: %w", err)
+	}
+	var pending proto.PendingPrompts
+	if err := json.NewDecoder(rsp.Body).Decode(&pending); err != nil {
+		return proto.PendingPrompts{}, fmt.Errorf("failed to decode pending prompts: %w", err)
+	}
+	return pending, nil
+}
+
+// HostOutput passes on output of a host call made to this client that
+// streams it.
+func (c *Client) HostOutput(ctx context.Context, id, callID, chunk string) error {
+	rsp, err := c.post(ctx, fmt.Sprintf("/workspaces/%s/host-calls/%s/output", id, callID), url.Values{"client_id": {c.clientID}},
+		jsonBody(proto.HostResult{Content: chunk}), http.Header{"Content-Type": []string{"application/json"}})
+	if err != nil {
+		return fmt.Errorf("failed to pass on a host call's output: %w", err)
+	}
+	defer rsp.Body.Close()
+	return checkStatus(rsp)
+}
+
+// RespondHost answers a host call made to this client.
+func (c *Client) RespondHost(ctx context.Context, id, callID string, res proto.HostResult) error {
+	rsp, err := c.post(ctx, fmt.Sprintf("/workspaces/%s/host-calls/%s", id, callID), url.Values{"client_id": {c.clientID}},
+		jsonBody(res), http.Header{"Content-Type": []string{"application/json"}})
+	if err != nil {
+		return fmt.Errorf("failed to answer a host call: %w", err)
+	}
+	defer rsp.Body.Close()
+	return checkStatus(rsp)
 }
 
 // ListMessages retrieves all messages for a session as proto types.
@@ -594,8 +914,8 @@ func (c *Client) ListMessages(ctx context.Context, id string, sessionID string) 
 		return nil, fmt.Errorf("failed to get messages: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("failed to get messages: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return nil, fmt.Errorf("failed to get messages: %w", err)
 	}
 	var msgs []proto.Message
 	if err := json.NewDecoder(rsp.Body).Decode(&msgs); err != nil && !errors.Is(err, io.EOF) {
@@ -611,8 +931,8 @@ func (c *Client) GetSession(ctx context.Context, id string, sessionID string) (*
 		return nil, fmt.Errorf("failed to get session: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("failed to get session: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return nil, fmt.Errorf("failed to get session: %w", err)
 	}
 	var sess proto.Session
 	if err := json.NewDecoder(rsp.Body).Decode(&sess); err != nil {
@@ -628,8 +948,8 @@ func (c *Client) ListSessionHistoryFiles(ctx context.Context, id string, session
 		return nil, fmt.Errorf("failed to get session history files: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("failed to get session history files: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return nil, fmt.Errorf("failed to get session history files: %w", err)
 	}
 	var files []proto.File
 	if err := json.NewDecoder(rsp.Body).Decode(&files); err != nil {
@@ -645,8 +965,8 @@ func (c *Client) CreateSession(ctx context.Context, id string, title string) (*p
 		return nil, fmt.Errorf("failed to create session: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("failed to create session: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return nil, fmt.Errorf("failed to create session: %w", err)
 	}
 	var sess proto.Session
 	if err := json.NewDecoder(rsp.Body).Decode(&sess); err != nil {
@@ -662,8 +982,8 @@ func (c *Client) ListSessions(ctx context.Context, id string) ([]proto.Session, 
 		return nil, fmt.Errorf("failed to get sessions: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("failed to get sessions: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return nil, fmt.Errorf("failed to get sessions: %w", err)
 	}
 	var sessions []proto.Session
 	if err := json.NewDecoder(rsp.Body).Decode(&sessions); err != nil {
@@ -683,14 +1003,29 @@ func (c *Client) GrantPermission(ctx context.Context, id string, req proto.Permi
 		return false, fmt.Errorf("failed to grant permission: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return false, fmt.Errorf("failed to grant permission: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return false, fmt.Errorf("failed to grant permission: %w", err)
 	}
 	var resp proto.PermissionGrantResponse
 	if err := json.NewDecoder(rsp.Body).Decode(&resp); err != nil {
 		return false, fmt.Errorf("failed to decode grant permission response: %w", err)
 	}
 	return resp.Resolved, nil
+}
+
+// AutoApproveSession asks the server to grant every permission request
+// the session raises without prompting. An error matching [ErrNotFound]
+// means the server does not know the workspace or predates the endpoint.
+func (c *Client) AutoApproveSession(ctx context.Context, id string, sessionID string) error {
+	rsp, err := c.post(ctx, fmt.Sprintf("/workspaces/%s/sessions/%s/auto-approve", id, sessionID), nil, nil, nil)
+	if err != nil {
+		return fmt.Errorf("failed to auto-approve session: %w", err)
+	}
+	defer rsp.Body.Close()
+	if err := checkStatus(rsp); err != nil {
+		return fmt.Errorf("failed to auto-approve session: %w", err)
+	}
+	return nil
 }
 
 // AnswerQuestionBatch submits answers for a batch question on a
@@ -702,8 +1037,8 @@ func (c *Client) AnswerQuestionBatch(ctx context.Context, id string, req proto.Q
 		return false, fmt.Errorf("failed to answer question batch: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return false, fmt.Errorf("failed to answer question batch: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return false, fmt.Errorf("failed to answer question batch: %w", err)
 	}
 	var resp proto.QuestionAnswerResponse
 	if err := json.NewDecoder(rsp.Body).Decode(&resp); err != nil {
@@ -712,17 +1047,17 @@ func (c *Client) AnswerQuestionBatch(ctx context.Context, id string, req proto.Q
 	return resp.Resolved, nil
 }
 
-// CancelQuestionBatch cancels the pending question batch on a
-// workspace. Returns true if a question was cancelled, false if
-// none was pending.
-func (c *Client) CancelQuestionBatch(ctx context.Context, id string) (bool, error) {
-	rsp, err := c.post(ctx, fmt.Sprintf("/workspaces/%s/questions/cancel", id), nil, nil, http.Header{})
+// CancelQuestionBatch cancels the pending question batch with the
+// given ID on a workspace. Returns true if a question was cancelled,
+// false if none was pending.
+func (c *Client) CancelQuestionBatch(ctx context.Context, id, batchID string) (bool, error) {
+	rsp, err := c.post(ctx, fmt.Sprintf("/workspaces/%s/questions/cancel", id), nil, jsonBody(proto.QuestionCancel{BatchRequestID: batchID}), http.Header{"Content-Type": []string{"application/json"}})
 	if err != nil {
 		return false, fmt.Errorf("failed to cancel question batch: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return false, fmt.Errorf("failed to cancel question batch: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return false, fmt.Errorf("failed to cancel question batch: %w", err)
 	}
 	var resp proto.QuestionAnswerResponse
 	if err := json.NewDecoder(rsp.Body).Decode(&resp); err != nil {
@@ -731,34 +1066,183 @@ func (c *Client) CancelQuestionBatch(ctx context.Context, id string) (bool, erro
 	return resp.Resolved, nil
 }
 
-// SetPermissionsSkipRequests sets the skip-requests flag for a workspace.
-func (c *Client) SetPermissionsSkipRequests(ctx context.Context, id string, skip bool) error {
-	rsp, err := c.post(ctx, fmt.Sprintf("/workspaces/%s/permissions/skip", id), nil, jsonBody(proto.PermissionSkipRequest{Skip: skip}), http.Header{"Content-Type": []string{"application/json"}})
+// AnswerPinentry submits a secret for the pending integrated pinentry
+// prompt on a workspace. Returns true if this call resolved the
+// pending prompt, false if already resolved by another caller.
+func (c *Client) AnswerPinentry(ctx context.Context, id string, req proto.PinentryAnswer) (bool, error) {
+	rsp, err := c.post(ctx, fmt.Sprintf("/workspaces/%s/pinentry/answer", id), nil, jsonBody(req), http.Header{"Content-Type": []string{"application/json"}})
 	if err != nil {
-		return fmt.Errorf("failed to set permissions skip requests: %w", err)
+		return false, fmt.Errorf("failed to answer pinentry prompt: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return fmt.Errorf("failed to set permissions skip requests: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return false, fmt.Errorf("failed to answer pinentry prompt: %w", err)
+	}
+	var resp proto.PinentryResponse
+	if err := json.NewDecoder(rsp.Body).Decode(&resp); err != nil {
+		return false, fmt.Errorf("failed to decode answer pinentry prompt response: %w", err)
+	}
+	return resp.Resolved, nil
+}
+
+// CancelPinentry dismisses the pending integrated pinentry prompt on
+// a workspace. Returns true if a prompt was cancelled, false if none
+// was pending.
+func (c *Client) CancelPinentry(ctx context.Context, id string, req proto.PinentryCancel) (bool, error) {
+	rsp, err := c.post(ctx, fmt.Sprintf("/workspaces/%s/pinentry/cancel", id), nil, jsonBody(req), http.Header{"Content-Type": []string{"application/json"}})
+	if err != nil {
+		return false, fmt.Errorf("failed to cancel pinentry prompt: %w", err)
+	}
+	defer rsp.Body.Close()
+	if err := checkStatus(rsp); err != nil {
+		return false, fmt.Errorf("failed to cancel pinentry prompt: %w", err)
+	}
+	var resp proto.PinentryResponse
+	if err := json.NewDecoder(rsp.Body).Decode(&resp); err != nil {
+		return false, fmt.Errorf("failed to decode cancel pinentry prompt response: %w", err)
+	}
+	return resp.Resolved, nil
+}
+
+// AnswerSSH submits a secret for the pending integrated SSH prompt on a
+// workspace. Returns true if this call resolved the pending prompt,
+// false if already resolved by another caller.
+func (c *Client) AnswerSSH(ctx context.Context, id string, req proto.SSHAnswer) (bool, error) {
+	rsp, err := c.post(ctx, fmt.Sprintf("/workspaces/%s/ssh/answer", id), nil, jsonBody(req), http.Header{"Content-Type": []string{"application/json"}})
+	if err != nil {
+		return false, fmt.Errorf("failed to answer ssh prompt: %w", err)
+	}
+	defer rsp.Body.Close()
+	if err := checkStatus(rsp); err != nil {
+		return false, fmt.Errorf("failed to answer ssh prompt: %w", err)
+	}
+	var resp proto.SSHResponse
+	if err := json.NewDecoder(rsp.Body).Decode(&resp); err != nil {
+		return false, fmt.Errorf("failed to decode answer ssh prompt response: %w", err)
+	}
+	return resp.Resolved, nil
+}
+
+// CancelSSH dismisses the pending integrated SSH prompt on a workspace.
+// Returns true if a prompt was cancelled, false if none was pending.
+func (c *Client) CancelSSH(ctx context.Context, id string, req proto.SSHCancel) (bool, error) {
+	rsp, err := c.post(ctx, fmt.Sprintf("/workspaces/%s/ssh/cancel", id), nil, jsonBody(req), http.Header{"Content-Type": []string{"application/json"}})
+	if err != nil {
+		return false, fmt.Errorf("failed to cancel ssh prompt: %w", err)
+	}
+	defer rsp.Body.Close()
+	if err := checkStatus(rsp); err != nil {
+		return false, fmt.Errorf("failed to cancel ssh prompt: %w", err)
+	}
+	var resp proto.SSHResponse
+	if err := json.NewDecoder(rsp.Body).Decode(&resp); err != nil {
+		return false, fmt.Errorf("failed to decode cancel ssh prompt response: %w", err)
+	}
+	return resp.Resolved, nil
+}
+
+// RespondTerminal answers a terminal call the server forwarded to this
+// client with the result of running it here. Returns true if the call was
+// still waiting for the answer.
+func (c *Client) RespondTerminal(ctx context.Context, id string, req proto.TerminalResult) (bool, error) {
+	q := url.Values{"client_id": []string{c.clientID}}
+	rsp, err := c.post(ctx, fmt.Sprintf("/workspaces/%s/terminal/result", id), q, jsonBody(req), http.Header{"Content-Type": []string{"application/json"}})
+	if err != nil {
+		return false, fmt.Errorf("failed to answer terminal call: %w", err)
+	}
+	defer rsp.Body.Close()
+	if err := checkStatus(rsp); err != nil {
+		return false, fmt.Errorf("failed to answer terminal call: %w", err)
+	}
+	var resp proto.TerminalResponse
+	if err := json.NewDecoder(rsp.Body).Decode(&resp); err != nil {
+		return false, fmt.Errorf("failed to decode terminal call response: %w", err)
+	}
+	return resp.Resolved, nil
+}
+
+// RecordShellCommand stores a shell command the user ran on this machine
+// as a message in the session.
+func (c *Client) RecordShellCommand(ctx context.Context, id, sessionID string, req proto.ShellCommandRecord) error {
+	rsp, err := c.post(ctx, fmt.Sprintf("/workspaces/%s/agent/sessions/%s/shell/record", id, sessionID), nil, jsonBody(req), http.Header{"Content-Type": []string{"application/json"}})
+	if err != nil {
+		return fmt.Errorf("failed to record shell command: %w", err)
+	}
+	defer rsp.Body.Close()
+	if err := checkStatus(rsp); err != nil {
+		return fmt.Errorf("failed to record shell command: %w", err)
 	}
 	return nil
 }
 
-// GetPermissionsSkipRequests retrieves the skip-requests flag for a workspace.
-func (c *Client) GetPermissionsSkipRequests(ctx context.Context, id string) (bool, error) {
-	rsp, err := c.get(ctx, fmt.Sprintf("/workspaces/%s/permissions/skip", id), nil, nil)
+// SetPermissionMode sets the permission mode for a workspace.
+func (c *Client) SetPermissionMode(ctx context.Context, id string, mode proto.WorkspacePermissionMode) error {
+	rsp, err := c.post(ctx, fmt.Sprintf("/workspaces/%s/permissions/mode", id), nil, jsonBody(proto.PermissionSetModeRequest{Mode: mode}), http.Header{"Content-Type": []string{"application/json"}})
 	if err != nil {
-		return false, fmt.Errorf("failed to get permissions skip requests: %w", err)
+		return fmt.Errorf("failed to set permission mode: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return false, fmt.Errorf("failed to get permissions skip requests: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return fmt.Errorf("failed to set permission mode: %w", err)
 	}
-	var skip proto.PermissionSkipRequest
-	if err := json.NewDecoder(rsp.Body).Decode(&skip); err != nil {
-		return false, fmt.Errorf("failed to decode permissions skip requests: %w", err)
+	return nil
+}
+
+// SetHostTheme sets the theme a host application supplies for every
+// client of the workspace, or clears it when theme is nil, and returns the
+// resulting state. It fails with an error carrying the server's message
+// when a color or the base theme is invalid.
+func (c *Client) SetHostTheme(ctx context.Context, id string, theme *proto.HostTheme) (*proto.HostThemeState, error) {
+	q := url.Values{"client_id": []string{c.clientID}}
+	rsp, err := c.post(ctx, fmt.Sprintf("/workspaces/%s/theme", id), q, jsonBody(proto.HostThemeRequest{Theme: theme}), http.Header{"Content-Type": []string{"application/json"}})
+	if err != nil {
+		return nil, fmt.Errorf("failed to set host theme: %w", err)
 	}
-	return skip.Skip, nil
+	defer rsp.Body.Close()
+	if err := checkStatus(rsp); err != nil {
+		return nil, fmt.Errorf("failed to set host theme: %w", err)
+	}
+	var st proto.HostThemeState
+	if err := json.NewDecoder(rsp.Body).Decode(&st); err != nil {
+		return nil, fmt.Errorf("failed to decode host theme: %w", err)
+	}
+	return &st, nil
+}
+
+// GetHostTheme retrieves the host theme of a workspace. The returned
+// state's Theme is nil when none is set.
+func (c *Client) GetHostTheme(ctx context.Context, id string) (*proto.HostThemeState, error) {
+	rsp, err := c.get(ctx, fmt.Sprintf("/workspaces/%s/theme", id), nil, nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get host theme: %w", err)
+	}
+	defer rsp.Body.Close()
+	if err := checkStatus(rsp); err != nil {
+		return nil, fmt.Errorf("failed to get host theme: %w", err)
+	}
+	var st proto.HostThemeState
+	if err := json.NewDecoder(rsp.Body).Decode(&st); err != nil {
+		return nil, fmt.Errorf("failed to decode host theme: %w", err)
+	}
+	return &st, nil
+}
+
+// GetHostContext retrieves what the host application has in view for a
+// workspace.
+func (c *Client) GetHostContext(ctx context.Context, id string) (proto.HostContext, error) {
+	var hc proto.HostContext
+	rsp, err := c.get(ctx, fmt.Sprintf("/workspaces/%s/host-context", id), nil, nil)
+	if err != nil {
+		return hc, fmt.Errorf("failed to get host context: %w", err)
+	}
+	defer rsp.Body.Close()
+	if err := checkStatus(rsp); err != nil {
+		return hc, fmt.Errorf("failed to get host context: %w", err)
+	}
+	if err := json.NewDecoder(rsp.Body).Decode(&hc); err != nil {
+		return hc, fmt.Errorf("failed to decode host context: %w", err)
+	}
+	return hc, nil
 }
 
 // GetConfig retrieves the workspace-specific configuration.
@@ -768,14 +1252,31 @@ func (c *Client) GetConfig(ctx context.Context, id string) (*config.Config, erro
 		return nil, fmt.Errorf("failed to get config: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("failed to get config: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return nil, fmt.Errorf("failed to get config: %w", err)
 	}
 	var cfg config.Config
 	if err := json.NewDecoder(rsp.Body).Decode(&cfg); err != nil {
 		return nil, fmt.Errorf("failed to decode config: %w", err)
 	}
 	return &cfg, nil
+}
+
+// GetProviders lists the providers the server knows for the workspace.
+func (c *Client) GetProviders(ctx context.Context, id string) ([]catwalk.Provider, error) {
+	rsp, err := c.get(ctx, fmt.Sprintf("/workspaces/%s/providers", id), nil, nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get providers: %w", err)
+	}
+	defer rsp.Body.Close()
+	if err := checkStatus(rsp); err != nil {
+		return nil, fmt.Errorf("failed to get providers: %w", err)
+	}
+	var providers []catwalk.Provider
+	if err := json.NewDecoder(rsp.Body).Decode(&providers); err != nil {
+		return nil, fmt.Errorf("failed to decode providers: %w", err)
+	}
+	return providers, nil
 }
 
 func jsonBody(v any) *bytes.Buffer {
@@ -785,15 +1286,24 @@ func jsonBody(v any) *bytes.Buffer {
 	return b
 }
 
-// SaveSession updates a session in a workspace, returning a proto type.
+// RenameSession sets the title of a session in a workspace.
+func (c *Client) RenameSession(ctx context.Context, id, sessionID, title string) (*proto.Session, error) {
+	return c.putSession(ctx, id, sessionID, proto.SessionRename{Title: title})
+}
+
+// SaveSession overwrites a whole session, as servers before protocol v1 expect.
 func (c *Client) SaveSession(ctx context.Context, id string, sess proto.Session) (*proto.Session, error) {
-	rsp, err := c.put(ctx, fmt.Sprintf("/workspaces/%s/sessions/%s", id, sess.ID), nil, jsonBody(sess), http.Header{"Content-Type": []string{"application/json"}})
+	return c.putSession(ctx, id, sess.ID, sess)
+}
+
+func (c *Client) putSession(ctx context.Context, id, sessionID string, body any) (*proto.Session, error) {
+	rsp, err := c.put(ctx, fmt.Sprintf("/workspaces/%s/sessions/%s", id, sessionID), nil, jsonBody(body), http.Header{"Content-Type": []string{"application/json"}})
 	if err != nil {
-		return nil, fmt.Errorf("failed to save session: %w", err)
+		return nil, fmt.Errorf("failed to rename session: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("failed to save session: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return nil, fmt.Errorf("failed to rename session: %w", err)
 	}
 	var saved proto.Session
 	if err := json.NewDecoder(rsp.Body).Decode(&saved); err != nil {
@@ -809,8 +1319,8 @@ func (c *Client) DeleteSession(ctx context.Context, id string, sessionID string)
 		return fmt.Errorf("failed to delete session: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return fmt.Errorf("failed to delete session: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return fmt.Errorf("failed to delete session: %w", err)
 	}
 	return nil
 }
@@ -822,8 +1332,8 @@ func (c *Client) ListUserMessages(ctx context.Context, id string, sessionID stri
 		return nil, fmt.Errorf("failed to get user messages: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("failed to get user messages: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return nil, fmt.Errorf("failed to get user messages: %w", err)
 	}
 	var msgs []proto.Message
 	if err := json.NewDecoder(rsp.Body).Decode(&msgs); err != nil && !errors.Is(err, io.EOF) {
@@ -839,8 +1349,8 @@ func (c *Client) ListAllUserMessages(ctx context.Context, id string) ([]proto.Me
 		return nil, fmt.Errorf("failed to get all user messages: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("failed to get all user messages: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return nil, fmt.Errorf("failed to get all user messages: %w", err)
 	}
 	var msgs []proto.Message
 	if err := json.NewDecoder(rsp.Body).Decode(&msgs); err != nil && !errors.Is(err, io.EOF) {
@@ -851,13 +1361,23 @@ func (c *Client) ListAllUserMessages(ctx context.Context, id string) ([]proto.Me
 
 // CancelAgentSession cancels an ongoing agent operation for a session.
 func (c *Client) CancelAgentSession(ctx context.Context, id string, sessionID string) error {
-	rsp, err := c.post(ctx, fmt.Sprintf("/workspaces/%s/agent/sessions/%s/cancel", id, sessionID), nil, nil, nil)
+	return c.cancelAgentSession(ctx, id, sessionID, nil)
+}
+
+// CancelOwnRuns is [Client.CancelAgentSession] for only what this client
+// started in the session.
+func (c *Client) CancelOwnRuns(ctx context.Context, id string, sessionID string) error {
+	return c.cancelAgentSession(ctx, id, sessionID, url.Values{"client_id": {c.clientID}})
+}
+
+func (c *Client) cancelAgentSession(ctx context.Context, id, sessionID string, query url.Values) error {
+	rsp, err := c.post(ctx, fmt.Sprintf("/workspaces/%s/agent/sessions/%s/cancel", id, sessionID), query, nil, nil)
 	if err != nil {
 		return fmt.Errorf("failed to cancel agent session: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return fmt.Errorf("failed to cancel agent session: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return fmt.Errorf("failed to cancel agent session: %w", err)
 	}
 	return nil
 }
@@ -870,8 +1390,8 @@ func (c *Client) GetAgentSessionQueuedPromptsList(ctx context.Context, id string
 		return nil, fmt.Errorf("failed to get queued prompts list: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("failed to get queued prompts list: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return nil, fmt.Errorf("failed to get queued prompts list: %w", err)
 	}
 	var prompts []string
 	if err := json.NewDecoder(rsp.Body).Decode(&prompts); err != nil {
@@ -887,8 +1407,8 @@ func (c *Client) GetDefaultSmallModel(ctx context.Context, id string, providerID
 		return nil, fmt.Errorf("failed to get default small model: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("failed to get default small model: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return nil, fmt.Errorf("failed to get default small model: %w", err)
 	}
 	var model config.SelectedModel
 	if err := json.NewDecoder(rsp.Body).Decode(&model); err != nil {
@@ -907,8 +1427,8 @@ func (c *Client) FileTrackerRecordRead(ctx context.Context, id string, sessionID
 		return fmt.Errorf("failed to record file read: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return fmt.Errorf("failed to record file read: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return fmt.Errorf("failed to record file read: %w", err)
 	}
 	return nil
 }
@@ -924,8 +1444,8 @@ func (c *Client) FileTrackerLastReadTime(ctx context.Context, id string, session
 		return time.Time{}, fmt.Errorf("failed to get last read time: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return time.Time{}, fmt.Errorf("failed to get last read time: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return time.Time{}, fmt.Errorf("failed to get last read time: %w", err)
 	}
 	var t time.Time
 	if err := json.NewDecoder(rsp.Body).Decode(&t); err != nil {
@@ -941,8 +1461,8 @@ func (c *Client) FileTrackerListReadFiles(ctx context.Context, id string, sessio
 		return nil, fmt.Errorf("failed to get read files: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("failed to get read files: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return nil, fmt.Errorf("failed to get read files: %w", err)
 	}
 	var files []string
 	if err := json.NewDecoder(rsp.Body).Decode(&files); err != nil {
@@ -960,8 +1480,8 @@ func (c *Client) LSPStart(ctx context.Context, id string, path string) error {
 		return fmt.Errorf("failed to start LSP: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return fmt.Errorf("failed to start LSP: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return fmt.Errorf("failed to start LSP: %w", err)
 	}
 	return nil
 }
@@ -973,8 +1493,8 @@ func (c *Client) LSPStopAll(ctx context.Context, id string) error {
 		return fmt.Errorf("failed to stop LSPs: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return fmt.Errorf("failed to stop LSPs: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return fmt.Errorf("failed to stop LSPs: %w", err)
 	}
 	return nil
 }

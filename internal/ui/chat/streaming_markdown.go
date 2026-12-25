@@ -16,20 +16,21 @@ import (
 // line at which we can prove no markdown construct is open
 // (fenced code block, list, table, block quote, setext header).
 //
-// Two renders concatenated are NOT generally equal to a single
-// render of the whole document — glamour's wrap state is reset
-// between calls. The boundary check is therefore deliberately
-// conservative; whenever it has the slightest doubt the call
-// falls back to a full render and the cache is left untouched.
+// Glamour renders a document block by block, so at a safe boundary the
+// raw render of the prefix followed by the raw render of the rest is
+// byte-identical to a render of the whole, with one exception: a block
+// that opens a document drops its leading separator. Pieces after the
+// first are therefore rendered behind a sentinel block that renders to
+// nothing (see [streamingMarkdown.renderPiece]). Exactness rests on
+// findSafeMarkdownBoundary only allowing cuts where this holds.
 //
 // Invariants:
 //
 //   - stablePrefix is always a literal byte prefix of the most
 //     recently rendered content. If a new content does not have
 //     stablePrefix as its prefix the cache is dropped.
-//   - stablePrefixRender is the glamour render of stablePrefix
-//     alone, with surrounding whitespace trimmed for clean
-//     concatenation.
+//   - stablePrefixRender is the raw glamour render of stablePrefix as
+//     it appears within the whole document.
 //   - width is the glamour wrap width that produced
 //     stablePrefixRender. A width change drops the cache.
 type streamingMarkdown struct {
@@ -43,16 +44,33 @@ type streamingMarkdown struct {
 	// fence parity), so the delta scan always starts outside a fence.
 	baseFenceCount    int
 	baseHasListMarker bool
+
+	fence openFence
+
+	// prefixShape describes stablePrefixRender's lines, and lastLines
+	// is the line count of whatever the most recent Render returned.
+	// Callers need the count to size a truncation hint; the shape keeps
+	// that O(trail) rather than an O(document) scan on every flush.
+	prefixShape lineShape
+	lastLines   int
+
+	// lastContent and lastRender memoize the most recent render at width.
+	lastContent string
+	lastRender  string
+}
+
+// LastLines reports the number of lines in the string the most recent
+// [streamingMarkdown.Render] returned, with surrounding whitespace
+// trimmed. Equivalent to countLines on that trimmed string, without
+// rescanning it.
+func (s *streamingMarkdown) LastLines() int {
+	return s.lastLines
 }
 
 // Reset drops every cached field. After Reset the next Render call
 // is guaranteed to be a full render.
 func (s *streamingMarkdown) Reset() {
-	s.width = 0
-	s.stablePrefix = ""
-	s.stablePrefixRender = ""
-	s.baseFenceCount = 0
-	s.baseHasListMarker = false
+	*s = streamingMarkdown{}
 }
 
 // Render returns the glamour render of content at the given width,
@@ -71,26 +89,46 @@ func (s *streamingMarkdown) Reset() {
 // trailing render sequence so other goroutines cannot interleave
 // their own Render calls and corrupt goldmark's BlockStack.
 func (s *streamingMarkdown) Render(content string, width int, renderer *glamour.TermRenderer) string {
+	if content != "" && content == s.lastContent && width == s.width {
+		return s.lastRender
+	}
+	out := s.render(content, width, renderer)
+	s.lastContent, s.lastRender = content, out
+	return out
+}
+
+func (s *streamingMarkdown) render(content string, width int, renderer *glamour.TermRenderer) string {
 	mu := common.LockMarkdownRenderer(renderer)
 	mu.Lock()
 	defer mu.Unlock()
 	full := func() string {
 		out, err := renderer.Render(content)
 		if err != nil {
-			return content
+			out = content
+		} else {
+			out = strings.TrimSuffix(out, "\n")
 		}
-		return strings.TrimSuffix(out, "\n")
+		// Counted against the trimmed form: that is what the
+		// windowing callers measure, and the glue paths below
+		// already return trimmed output.
+		s.lastLines = countLines(trimGlamourMargins(out))
+		return out
 	}
 
-	// Width change OR content not a prefix-extension: drop cache,
-	// full render, optionally try to seed a fresh boundary on this
-	// call (step "f" in the design note).
+	// Width change OR content not a prefix-extension: drop cache and
+	// render in full. The prefix is seeded only once the content grows,
+	// so content that never grows renders exactly once.
 	if width != s.width || !strings.HasPrefix(content, s.stablePrefix) {
 		s.Reset()
 		s.width = width
-		out := full()
-		s.tryAdvanceFromEmpty(content, width, renderer)
-		return out
+		return full()
+	}
+
+	// No boundary can lie inside the block still open after the prefix.
+	if s.fence.text != "" {
+		if out, ok := s.renderOpenFence(content[len(s.stablePrefix):], renderer); ok {
+			return out
+		}
 	}
 
 	// Incremental boundary search: only scan the delta after the
@@ -98,67 +136,33 @@ func (s *streamingMarkdown) Render(content string, width int, renderer *glamour.
 	// baseHasListMarker) lets us validate candidates in O(delta)
 	// instead of re-scanning the entire prefix. See CHARM-1785.
 	boundary := s.findBoundaryAfter(content)
-	if boundary < 0 {
-		// No safe boundary anywhere yet. Full render; do not
-		// modify the cache (a future flush may find one).
+	if boundary > len(s.stablePrefix) {
+		// A new chunk of safe content: render it and promote the
+		// boundary.
+		newChunk := content[len(s.stablePrefix):boundary]
+		chunkRender, ok := s.renderPiece(newChunk, renderer)
+		if !ok {
+			s.Reset()
+			s.width = width
+			return full()
+		}
+		s.prefixShape = s.prefixShape.join(shapeOf(chunkRender))
+		s.stablePrefixRender += chunkRender
+		s.stablePrefix = content[:boundary]
+		// Update cumulative state for the new stable prefix.
+		s.baseFenceCount += countFenceLines(newChunk)
+		s.baseHasListMarker = s.baseHasListMarker || chunkHasListMarker(newChunk)
+	}
+
+	if out, ok := s.renderOpenFence(content[len(s.stablePrefix):], renderer); ok {
+		return out
+	}
+	trail, ok := s.renderPiece(content[len(s.stablePrefix):], renderer)
+	if !ok {
 		return full()
 	}
-
-	if boundary <= len(s.stablePrefix) {
-		// Cached prefix already covers an at-least-as-late
-		// boundary. Render the trailing partial fresh and glue.
-		trail := content[len(s.stablePrefix):]
-		return glueRenders(s.stablePrefixRender, s.renderTrailing(trail, renderer))
-	}
-
-	// boundary > len(stablePrefix): we have a NEW chunk of safe
-	// content. Render the new chunk, append to stablePrefixRender,
-	// promote the boundary, then render the remaining trail.
-	newChunk := content[len(s.stablePrefix):boundary]
-	newChunkRender := s.renderTrailing(newChunk, renderer)
-	s.stablePrefixRender = glueRenders(s.stablePrefixRender, newChunkRender)
-	s.stablePrefix = content[:boundary]
-	// Update cumulative state for the new stable prefix.
-	s.baseFenceCount += countFenceLines(newChunk)
-	s.baseHasListMarker = s.baseHasListMarker || chunkHasListMarker(newChunk)
-
-	trail := content[boundary:]
-	if trail == "" {
-		// boundary == len(content): no trailing content. Returning
-		// the cached prefix render directly is correct.
-		return s.stablePrefixRender
-	}
-	return glueRenders(s.stablePrefixRender, s.renderTrailing(trail, renderer))
-}
-
-// tryAdvanceFromEmpty seeds the cache from a fresh state. We've
-// already paid the cost of a full render of `content`; if there is
-// a safe boundary inside it, render the prefix once more (cheap
-// relative to the full render we just did) and cache it so the
-// next flush can avoid the full work.
-//
-// This is the optional optimisation step "f" from the design
-// note. We render the prefix separately rather than try to
-// recover it from the full render output because two renders
-// concatenated ≠ a single render of the whole, and we prefer the
-// cached prefix render to be byte-for-byte what we'd produce on a
-// future cached call.
-func (s *streamingMarkdown) tryAdvanceFromEmpty(content string, width int, renderer *glamour.TermRenderer) {
-	boundary := findSafeMarkdownBoundary(content)
-	if boundary <= 0 {
-		return
-	}
-	prefix := content[:boundary]
-	out, err := renderer.Render(prefix)
-	if err != nil {
-		return
-	}
-	s.stablePrefix = prefix
-	s.stablePrefixRender = trimGlamourMargins(out)
-	s.width = width
-	// Seed cumulative state for incremental boundary search.
-	s.baseFenceCount = countFenceLines(prefix)
-	s.baseHasListMarker = chunkHasListMarker(prefix)
+	s.lastLines = s.prefixShape.join(shapeOf(trail)).lines()
+	return strings.TrimSuffix(s.stablePrefixRender+trail, "\n")
 }
 
 // findBoundaryAfter searches for the latest safe boundary in content
@@ -171,7 +175,10 @@ func (s *streamingMarkdown) tryAdvanceFromEmpty(content string, width int, rende
 func (s *streamingMarkdown) findBoundaryAfter(content string) int {
 	// When there is no stable prefix, fall back to the full scan.
 	if len(s.stablePrefix) == 0 {
-		return findSafeMarkdownBoundary(content)
+		if b := findSafeMarkdownBoundary(content); b > 0 {
+			return b
+		}
+		return s.relaxedBoundary(content, 0)
 	}
 
 	// Scan blank-line candidates from latest to earliest, but only
@@ -182,10 +189,71 @@ func (s *streamingMarkdown) findBoundaryAfter(content string) int {
 			return p
 		}
 	}
+	if b := s.relaxedBoundary(content, len(s.stablePrefix)); b > len(s.stablePrefix) {
+		return b
+	}
 	// No new boundary found after the stable prefix. Return the
 	// stable prefix length so the caller takes the "boundary <=
 	// len(stablePrefix)" path (render trailing fresh, keep cache).
 	return len(s.stablePrefix)
+}
+
+// relaxBoundaryAfter bounds how much unstable tail a flush will
+// re-render. Prose holding no blank line never satisfies the
+// blank-line predicate, so the cache never advances and every flush
+// re-renders the whole document: O(n) per tick, O(n^2) over a turn. A
+// reasoning trace that reaches a few hundred KB burns tens of GB of
+// churn that way, which is enough to outrun the GC (#3162).
+// Sized just above a prose paragraph so structured text never reaches
+// it: the blank-line boundary fires first and the tail stays small.
+// Only prose with no paragraph breaks at all gets cut here, and it has
+// no reflow left to protect.
+const relaxBoundaryAfter = 2 << 10
+
+// relaxedBoundaryCandidates caps how many newline candidates one
+// flush will validate, keeping the search cost flat when none of them
+// pass.
+const relaxedBoundaryCandidates = 8
+
+// relaxedBoundary looks for a cut at a plain newline once the tail
+// after `after` has outgrown [relaxBoundaryAfter]. Candidates are
+// still validated by the same predicate the blank-line search uses,
+// so every construct check survives; the only conservatism given up
+// is paragraph wrapping across the cut, which costs one re-wrap at a
+// point the reader has usually already scrolled past.
+//
+// Returns -1 while the tail is still small, and when no candidate
+// validates — the caller then behaves exactly as it did before.
+// Content with no newline at all has nothing to cut on and stays on
+// the full-render path.
+func (s *streamingMarkdown) relaxedBoundary(content string, after int) int {
+	if len(content)-after <= relaxBoundaryAfter {
+		return -1
+	}
+	tried := 0
+	for p := newlineBefore(content, len(content)); p > after; p = newlineBefore(content, p-1) {
+		if s.isSafeBoundaryIncremental(content, p) {
+			return p
+		}
+		if tried++; tried >= relaxedBoundaryCandidates {
+			break
+		}
+	}
+	return -1
+}
+
+// newlineBefore returns the byte offset of the first character AFTER
+// the latest newline that ends strictly before `until`, or -1 when
+// there is none.
+func newlineBefore(content string, until int) int {
+	if until <= 0 {
+		return -1
+	}
+	nl := strings.LastIndexByte(content[:until], '\n')
+	if nl < 0 {
+		return -1
+	}
+	return nl + 1
 }
 
 // isSafeBoundaryIncremental validates a boundary candidate at
@@ -195,22 +263,25 @@ func (s *streamingMarkdown) findBoundaryAfter(content string) int {
 func (s *streamingMarkdown) isSafeBoundaryIncremental(content string, p int) bool {
 	delta := content[len(s.stablePrefix):p]
 
+	// (2b) HTML and link-ref hazards in the delta. Checked before the
+	// fence parity because it stops at the first hazard line, while
+	// counting fences always scans the whole delta.
+	if deltaHasHTMLorRef(delta) {
+		return false
+	}
+
 	// (2) Fence parity: base count + delta count must be even.
 	if (s.baseFenceCount+countFenceLines(delta))%2 != 0 {
 		return false
 	}
 
-	// (2b) HTML and link-ref hazards in the delta.
-	if deltaHasHTMLorRef(delta) {
-		return false
-	}
+	lastLine := lastNonBlankLine(content[:p])
 
 	// (2b) List hazard: if a list marker exists anywhere in the
 	// full prefix (base OR delta), the last non-blank line before
 	// the boundary must not be an indented continuation paragraph.
 	hasListMarker := s.baseHasListMarker || chunkHasListMarker(delta)
 	if hasListMarker {
-		lastLine := lastNonBlankLine(content[:p])
 		if lastLine != "" && !isListItemMarker(strings.TrimLeft(lastLine, " \t")) {
 			if len(lastLine) > 0 && (lastLine[0] == ' ' || lastLine[0] == '\t') {
 				return false
@@ -219,7 +290,6 @@ func (s *streamingMarkdown) isSafeBoundaryIncremental(content string, p int) boo
 	}
 
 	// (3) Last non-blank line must not open a construct.
-	lastLine := lastNonBlankLine(content[:p])
 	if lastLine != "" && lineOpensConstruct(lastLine) {
 		return false
 	}
@@ -274,42 +344,74 @@ func chunkHasListMarker(chunk string) bool {
 	return false
 }
 
-// renderTrailing renders a trailing partial as a fresh glamour
-// document and trims the surrounding whitespace so it can be
-// concatenated to a cached prefix render without doubled blank
-// lines.
-func (s *streamingMarkdown) renderTrailing(text string, renderer *glamour.TermRenderer) string {
+// markdownSentinel is an empty HTML comment rendered ahead of a piece so
+// its first block keeps the separator it has mid-document. It renders to
+// nothing, so the output needs no slicing.
+const markdownSentinel = "<!---->\n\n"
+
+// renderPiece returns the raw render of text as it appears right after
+// stablePrefix in the whole document. It reports false on a render error,
+// and the caller must then render the whole document instead.
+func (s *streamingMarkdown) renderPiece(text string, renderer *glamour.TermRenderer) (string, bool) {
 	if text == "" {
-		return ""
+		return "", true
+	}
+	if s.stablePrefix != "" {
+		text = markdownSentinel + text
 	}
 	out, err := renderer.Render(text)
-	if err != nil {
-		return text
-	}
-	return trimGlamourMargins(out)
+	return out, err == nil
 }
 
-// glueRenders concatenates two glamour-rendered fragments with a
-// single blank line separator. Glamour outputs typically carry
-// their own surrounding margins; trimming on both sides and
-// gluing with "\n\n" prevents the visible double-margin seam.
-//
-// Empty fragments are tolerated so the same helper works for the
-// "boundary == len(content)" path where there is no trailing
-// segment.
-func glueRenders(prefix, trail string) string {
-	prefix = trimGlamourMargins(prefix)
-	trail = trimGlamourMargins(trail)
-	switch {
-	case prefix == "" && trail == "":
-		return ""
-	case prefix == "":
-		return trail
-	case trail == "":
-		return prefix
-	default:
-		return prefix + "\n\n" + trail
+// lineShape summarizes a string's newlines so the line count of
+// trimGlamourMargins over a concatenation follows from its parts.
+type lineShape struct {
+	newlines int
+	// lead and trail count the newlines in the leading and trailing
+	// whitespace runs; both cover everything when there is no content.
+	lead, trail int
+	content     bool
+}
+
+func shapeOf(text string) lineShape {
+	var shape lineShape
+	for idx := 0; idx < len(text); idx++ {
+		switch text[idx] {
+		case '\n':
+			shape.newlines++
+			if !shape.content {
+				shape.lead++
+			}
+			shape.trail++
+		case ' ', '\t':
+		default:
+			shape.content = true
+			shape.trail = 0
+		}
 	}
+	return shape
+}
+
+// join returns the shape of a followed by next.
+func (a lineShape) join(next lineShape) lineShape {
+	out := lineShape{newlines: a.newlines + next.newlines, content: a.content || next.content}
+	out.lead = a.lead
+	if !a.content {
+		out.lead += next.lead
+	}
+	out.trail = next.trail
+	if !next.content {
+		out.trail += a.trail
+	}
+	return out
+}
+
+// lines is countLines(trimGlamourMargins(text)) for the shaped text.
+func (a lineShape) lines() int {
+	if !a.content {
+		return 1
+	}
+	return a.newlines - a.lead - a.trail + 1
 }
 
 // trimGlamourMargins strips leading and trailing whitespace
@@ -659,19 +761,25 @@ func isFenceLine(line string) bool {
 		i++
 		run++
 	}
-	return run >= 3
+	// Backticks later on the line make it inline code.
+	return run >= 3 && (c == '~' || !strings.Contains(line[i:], "`"))
 }
 
 // lastNonBlankLine returns the last non-blank line of s, or ""
-// when every line is blank.
+// when every line is blank. It scans backwards from the end, so the cost
+// is bounded by the trailing blank lines rather than the whole of s.
 func lastNonBlankLine(s string) string {
-	last := ""
-	for line := range splitLines(s) {
-		if strings.TrimSpace(line) != "" {
-			last = line
+	end := len(s)
+	for {
+		start := strings.LastIndexByte(s[:end], '\n') + 1
+		if line := s[start:end]; strings.TrimSpace(line) != "" {
+			return line
 		}
+		if start == 0 {
+			return ""
+		}
+		end = start - 1
 	}
-	return last
 }
 
 // firstNonBlankLine returns the first non-blank line of s, or ""
@@ -855,13 +963,12 @@ func isHTMLBlockOpener(line string) bool {
 
 	// Type 1: <script | <pre | <style | <textarea (case-insensitive)
 	// followed by whitespace, '>', end-of-line, or other non-name
-	// terminators. Use a permissive HasPrefix check on lowercase.
-	low := strings.ToLower(rest)
+	// terminators. Use a permissive case-insensitive HasPrefix check.
 	for _, t := range []string{"<script", "<pre", "<style", "<textarea"} {
-		if strings.HasPrefix(low, t) {
+		if hasPrefixFoldASCII(rest, t) {
 			next := byte(0)
-			if len(low) > len(t) {
-				next = low[len(t)]
+			if len(rest) > len(t) {
+				next = rest[len(t)]
 			}
 			if next == 0 || next == ' ' || next == '\t' || next == '>' {
 				return true
@@ -886,6 +993,25 @@ func isHTMLBlockOpener(line string) bool {
 	}
 	if j >= len(rest) || !isASCIILetter(rest[j]) {
 		return false
+	}
+	return true
+}
+
+// hasPrefixFoldASCII reports whether s starts with prefix, ignoring ASCII
+// case. prefix must be lowercase ASCII. Unlike lowercasing s first, it
+// does not allocate.
+func hasPrefixFoldASCII(s, prefix string) bool {
+	if len(s) < len(prefix) {
+		return false
+	}
+	for i := range len(prefix) {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != prefix[i] {
+			return false
+		}
 	}
 	return true
 }

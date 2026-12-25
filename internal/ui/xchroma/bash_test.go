@@ -1,6 +1,7 @@
 package xchroma
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/alecthomas/chroma/v2"
@@ -42,25 +43,40 @@ func TestBashHeredoc(t *testing.T) {
 
 func TestBashShiftIsNotAHeredoc(t *testing.T) {
 	t.Parallel()
-	it, err := lexers.Get("bash").Tokenise(nil, "echo $((1 << n))\necho 2\nn\n")
-	require.NoError(t, err)
-	for _, token := range it.Tokens() {
-		require.NotEqual(t, chroma.LiteralString, token.Type, token.Value)
+	for _, shift := range []string{
+		"echo $((1 << n))", "x=$((\n  1 << n\n))", "echo $((1 << (n)))", "((x = 1 << n))",
+		"for ((i = 1 << n; i; i--)); do :; done", "echo $[1<<n]",
+	} {
+		it, err := lexers.Get("bash").Tokenise(nil, shift+"\necho 2\nn\necho 'a'\n")
+		require.NoError(t, err)
+		tokens := it.Tokens()
+		require.Contains(t, tokens, chroma.Token{Type: chroma.LiteralStringSingle, Value: "'a'"}, shift)
+		for _, token := range tokens {
+			require.NotEqual(t, chroma.LiteralString, token.Type, shift)
+		}
 	}
 }
 
 func TestBashHeredocEnds(t *testing.T) {
 	t.Parallel()
 	for name, script := range map[string]string{
-		"still streaming in":  "cat <<EOF\nit's not",
-		"before a subshell's": "x=$(cat <<EOF\nit's\nEOF)\necho 'a'",
+		"still streaming in":                          "cat <<EOF\nit's not",
+		"before a backtick":                           "x=`cat <<EOF\nit's\nEOF`\necho 'a'",
+		"nested parentheses":                          "cat <<EOF > $(dirname $(pwd))/x\nit's\nEOF\necho 'a'",
+		"comment with )) ":                            "cat <<EOF # note (see (a))\nit's\nEOF\necho 'a'",
+		"after a subshell that looks like arithmetic": "x=$((git describe || echo v0) 2>/dev/null)\ncat <<EOF\nit's\nEOF\necho 'a'",
+		"before a subshell's":                         "x=$(cat <<EOF\nit's\nEOF)\necho 'a'",
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			it, err := lexers.Get("bash").Tokenise(nil, script)
 			require.NoError(t, err)
-			for _, token := range it.Tokens() {
+			tokens := it.Tokens()
+			for _, token := range tokens {
 				require.NotEqual(t, chroma.Error, token.Type, token.Value)
+			}
+			if strings.Contains(script, "'a'") {
+				require.Contains(t, tokens, chroma.Token{Type: chroma.LiteralStringSingle, Value: "'a'"})
 			}
 		})
 	}

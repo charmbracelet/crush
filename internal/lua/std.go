@@ -221,10 +221,15 @@ func osDate(L *glua.LState) int {
 	return 1
 }
 
-// refuseFrontiers has the functions of Lua's string library raise an error for
-// patterns with %f. The interpreter takes that for the letter f, so a guard
-// that looks for a whole word would never find it.
-func refuseFrontiers(lib *glua.LTable) {
+// adaptPatterns changes the functions of Lua's string library where the
+// interpreter's own fall short of the manual:
+//
+//   - They take %f for the letter f, so a guard that looks for a whole word
+//     would never find it. Here that is an error.
+//   - Without a match, string.match returns nothing at all instead of nil. A
+//     function that gets that as an argument complains that one is missing.
+//   - What string.gmatch returns only works in the head of a for loop.
+func adaptPatterns(lib *glua.LTable) {
 	for _, name := range []string{"find", "match", "gmatch", "gsub"} {
 		fn := lib.RawGetString(name).(*glua.LFunction)
 		search := fn.GFunction
@@ -233,7 +238,28 @@ func refuseFrontiers(lib *glua.LTable) {
 			if hasFrontier(string(pattern)) && (name != "find" || !L.ToBool(4)) {
 				L.ArgError(2, `patterns have no %f here; to find a whole word, search " " .. text .. " " for "%W" .. word .. "%W"`)
 			}
-			return search(L)
+			results := search(L)
+			switch {
+			case name == "match" && results == 0:
+				L.Push(glua.LNil)
+				return 1
+			case name == "gmatch":
+				next, matches, over := L.Get(-2).(*glua.LFunction), L.Get(-1), false
+				L.Push(L.NewFunction(func(L *glua.LState) int {
+					L.SetTop(0)
+					if !over {
+						L.Push(matches)
+						if results := next.GFunction(L); results > 0 {
+							return results
+						}
+					}
+					over = true
+					L.Push(glua.LNil)
+					return 1
+				}))
+				return 1
+			}
+			return results
 		}
 	}
 }

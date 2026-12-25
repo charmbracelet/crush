@@ -62,6 +62,7 @@ func newState(p *Plugin) *glua.LState {
 		return 1
 	})
 	p.adaptLibrary(L)
+	adaptLoaders(L)
 	p.adaptThreads(L)
 	return L
 }
@@ -127,7 +128,7 @@ func (p *Plugin) adaptLibrary(L *glua.LState) {
 	}))
 
 	osLib.RawSetString("date", L.NewFunction(osDate))
-	refuseFrontiers(L.GetGlobal("string").(*glua.LTable))
+	adaptPatterns(L.GetGlobal("string").(*glua.LTable))
 
 	// Reading or writing the terminal would garble the UI.
 	ioLib := L.GetGlobal("io").(*glua.LTable)

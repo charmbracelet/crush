@@ -45,8 +45,6 @@ View them as `crush://skills/crush-plugins/examples/<file>`:
 - This is Lua 5.1 plus `goto`, without `os.execute`, `io.popen`, `os.exit`,
   `string.dump` and `%f` in patterns. Numbers print all digits: use
   `string.format`.
-- `for l in crush.sh(c).stdout:gmatch(p) do` fails. In the head of a `for`,
-  write `string.gmatch(crush.sh(c).stdout, p)`.
 - The file runs while Crush starts: only register things there. What needs the
   UI or the agent, or takes long, goes into `crush.on("start", ...)` or a
   command.

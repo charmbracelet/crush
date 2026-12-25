@@ -200,3 +200,16 @@ func TestFrontierPatternsAreRefused(t *testing.T) {
 	require.Equal(t, []any{false, false, false}, ev["failed"].([]any)[1:4])
 	require.Equal(t, "%f", ev["fine"].([]any)[1])
 }
+
+func TestMatchAndGmatch(t *testing.T) {
+	t.Parallel()
+	ev := eval(t, t.TempDir(), `
+		ev.none = tostring(("abc"):match("x"))
+		local pair = ("a=1, b=2"):gmatch("(%w)=(%w)")
+		local k, v = pair()
+		ev.first, ev.second = k .. v, pair()
+		ev.over = { pair() == nil, pair() == nil }
+		ev.all = ""
+		for word in ("a b c"):gmatch("%a") do ev.all = ev.all .. word end`)
+	require.Equal(t, lua.Event{"none": "nil", "first": "a1", "second": "b", "over": []any{true, true}, "all": "abc"}, ev)
+}

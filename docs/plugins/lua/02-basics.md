@@ -133,14 +133,10 @@ It's Lua 5.1 with the usual library, plus `goto`. A few things are different:
 - `list[#list + 1] = crush.sh(...).stdout` can lose items, since Lua looks at the
   length before it waits. Use `table.insert`, or put the result in a variable
   first.
-- `for line in crush.sh("ls").stdout:gmatch("[^\n]+") do` raises an error. In
-  the head of a `for` loop, you can't call a method on what comes from another
-  call. Write `string.gmatch(crush.sh("ls").stdout, "[^\n]+")`, or put the text
-  in a variable first.
-- `gmatch` only works in the head of a `for` loop. You can't call what it
-  returns.
 - Numbers print with all their digits: `0.1 + 0.2` is `0.30000000000000004`. Use
   `string.format` for money and percentages.
+- Text that starts with a zero is octal in calculations: `"010" + 0` is 8.
+  `tonumber("010")` is 10, but `tonumber("1e3")` is `nil`.
 - A coroutine can't yield out of a function that `pcall` runs.
 - Patterns have no `%f`. Using it is an error.
 - Asking for something that isn't there, such as `crush.nope`, is an error. If

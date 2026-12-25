@@ -148,7 +148,7 @@ func (p *Plugin) load(ctx context.Context) error {
 	}
 	p.lock.close()
 	p.state = newState(p)
-	chunk, err := p.state.Load(strings.NewReader(string(src)), filepath.Base(p.file))
+	chunk, err := compile(p.state, string(src), filepath.Base(p.file))
 	p.lock.open()
 	if err != nil {
 		return syntaxError(filepath.Base(p.file), err)

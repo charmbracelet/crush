@@ -920,7 +920,11 @@ func TestClientWorkspace_HostThemeReachesTUI(t *testing.T) {
 
 	_, err = host.SetHostTheme(ctx, wsProto.ID, nil)
 	require.NoError(t, err)
-	require.Nil(t, next().Theme)
+	cleared := next()
+	if theme.Equal(cleared.Theme) {
+		cleared = next() // The event of the replayed theme was still on its way.
+	}
+	require.Nil(t, cleared.Theme)
 
 	got, err := host.GetHostTheme(ctx, wsProto.ID)
 	require.NoError(t, err)

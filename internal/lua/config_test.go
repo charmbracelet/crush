@@ -61,7 +61,11 @@ func (c *fakeConfig) Save(path []string, value any) error {
 }
 
 func (c *fakeConfig) Apply(ctx context.Context) error {
-	c.callf("apply")
+	c.mu.Lock()
+	if ctx.Err() == nil {
+		c.calls = append(c.calls, "apply")
+	}
+	c.mu.Unlock()
 	c.hang(ctx)
 	return c.broken
 }
@@ -139,7 +143,11 @@ func TestConfigStaysDuringAReload(t *testing.T) {
 	require.Subset(t, calls[:slices.Index(calls, "apply")], []string{"a is gone", "b sets b.stop to 1", "b is gone"})
 
 	m.Close()
-	require.NotContains(t, config.took(), "apply", "Crush exits")
+	closing := config.took()
+	gone := slices.Index(closing, "a is gone")
+	require.NotEqual(t, -1, gone)
+	// Before that, what the start handler changed may take effect once more.
+	require.NotContains(t, closing[gone:], "apply", "Crush exits")
 }
 
 // Code that outlives its plugin must not change what the next one of the same

@@ -516,7 +516,11 @@ func TestTextShowsWhileThePluginIsStuck(t *testing.T) {
 	t.Parallel()
 	done := filepath.Join(t.TempDir(), "done")
 	p := newChatUI(t, `
-		crush.on("get.stuck", function() while not io.open([[`+done+`]]) do end end)
+		crush.on("get.stuck", function()
+			local file
+			repeat file = io.open([[`+done+`]]) until file
+			file:close()
+		end)
 		crush.ui.rewrite("assistant", function(text) return "mine: " .. text end)
 	`)
 	p.create(chatAssistant("m"))

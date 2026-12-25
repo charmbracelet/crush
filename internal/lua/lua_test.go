@@ -389,8 +389,9 @@ func TestStopASpawnedFunction(t *testing.T) {
 			crush.sleep(0.02)
 			asleep.stop()
 			asleep.stop()
-			local done = crush.spawn(function() crush.notify("done") end)
-			crush.sleep(0.02)
+			local over
+			local done = crush.spawn(function() crush.notify("done") over = true end)
+			while not over do crush.sleep(0.001) end
 			done.stop()
 			crush.notify("stopped")
 		end)

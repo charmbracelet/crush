@@ -204,13 +204,14 @@ func TestStuckKeyHandlerGetsNoMoreKeys(t *testing.T) {
 		hang(200 * time.Millisecond)
 		require.True(t, press("a"), "it has worked since it hung before, which was not for long")
 	}
-	for range 3 {
-		hang(250 * time.Millisecond) // As long as the UI waits for a key.
+	for range 2 {
+		hang(500 * time.Millisecond)
 	}
-	require.False(t, press("a"))
-	require.False(t, press("x"))
 	const slow, stuck = "a: the key handler failed: it held up typing and was stopped; use crush.spawn for what takes time",
 		"a: the key handler failed: it keeps holding up typing, so it gets no more keys until you load the plugin again in Plugins"
+	ui.WaitMessages(t, slow, stuck)
+	require.False(t, press("a"))
+	require.False(t, press("x"))
 	ui.WaitMessages(t, slow, stuck, "b got a", "b got x")
 
 	m.Reload(t.Context())

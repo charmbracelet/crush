@@ -12,6 +12,7 @@ const (
 	AgentEventTypeError     AgentEventType = "error"
 	AgentEventTypeResponse  AgentEventType = "response"
 	AgentEventTypeSummarize AgentEventType = "summarize"
+	AgentEventTypeRetrying  AgentEventType = "retrying"
 )
 
 // MarshalText implements the [encoding.TextMarshaler] interface.
@@ -38,11 +39,23 @@ type AgentEvent struct {
 	// caller set one.
 	RunID string `json:"run_id,omitempty"`
 
+	// ProviderID identifies the provider that needs reauthentication.
+	ProviderID string `json:"provider_id,omitempty"`
+
 	// When summarizing.
 	SessionID    string `json:"session_id,omitempty"`
 	SessionTitle string `json:"session_title,omitempty"`
 	Progress     string `json:"progress,omitempty"`
 	Done         bool   `json:"done,omitempty"`
+
+	// AWS SSO progress fields, carried for TypeAWSSSOAuth and
+	// TypeAWSSSOAuthResult so the refresh dialog works in client/server
+	// mode. The command runs on the server; these ferry its progress to
+	// the client. AWSSOCommand is the refresh command being run; AWSSOURL
+	// is the verification URL once it appears in the command output. The
+	// result's failure text travels through Error, like TypeAgentError.
+	AWSSOCommand string `json:"aws_sso_command,omitempty"`
+	AWSSOURL     string `json:"aws_sso_url,omitempty"`
 }
 
 // MarshalJSON implements the [json.Marshaler] interface.
@@ -71,7 +84,7 @@ func (e *AgentEvent) UnmarshalJSON(data []byte) error {
 	}{
 		Alias: Alias(*e),
 	}
-	if err := json.Unmarshal(data, &aux); err != nil {
+	if err := json.Unmarshal(data, aux); err != nil {
 		return err
 	}
 	*e = AgentEvent(aux.Alias)

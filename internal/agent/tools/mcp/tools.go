@@ -2,16 +2,12 @@ package mcp
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"iter"
-	"log/slog"
 	"slices"
-	"strings"
 
 	"github.com/charmbracelet/crush/internal/config"
-	"github.com/charmbracelet/crush/internal/csync"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -23,23 +19,28 @@ type ToolResult struct {
 	Content   string
 	Data      []byte
 	MediaType string
+	IsError   bool
 }
 
-var allTools = csync.NewMap[string, []*Tool]()
-
 // Tools returns all available MCP tools.
-func Tools() iter.Seq2[string, []*Tool] {
-	return allTools.Seq2()
+func (mgr *Manager) Tools() iter.Seq2[string, []*Tool] {
+	return mgr.tools.Seq2()
+}
+
+// GetTools returns the tool list for a single MCP server by name, or
+// ok=false if the server is not registered.
+func (mgr *Manager) GetTools(name string) ([]*Tool, bool) {
+	return mgr.tools.Get(name)
 }
 
 // RunTool runs an MCP tool with the given input parameters.
-func RunTool(ctx context.Context, cfg *config.ConfigStore, name, toolName string, input string) (ToolResult, error) {
+func (mgr *Manager) RunTool(ctx context.Context, name, toolName string, input string) (ToolResult, error) {
 	var args map[string]any
 	if err := json.Unmarshal([]byte(input), &args); err != nil {
 		return ToolResult{}, fmt.Errorf("error parsing parameters: %s", err)
 	}
 
-	c, err := getOrRenewClient(ctx, cfg, name)
+	c, err := mgr.getOrRenewClient(ctx, name)
 	if err != nil {
 		return ToolResult{}, err
 	}
@@ -51,97 +52,25 @@ func RunTool(ctx context.Context, cfg *config.ConfigStore, name, toolName string
 		return ToolResult{}, err
 	}
 
-	if len(result.Content) == 0 {
-		return ToolResult{Type: "text", Content: ""}, nil
-	}
-
-	var textParts []string
-	var imageData []byte
-	var imageMimeType string
-	var audioData []byte
-	var audioMimeType string
-
-	for _, v := range result.Content {
-		switch content := v.(type) {
-		case *mcp.TextContent:
-			textParts = append(textParts, content.Text)
-		case *mcp.ImageContent:
-			if imageData == nil {
-				imageData = content.Data
-				imageMimeType = content.MIMEType
-			}
-		case *mcp.AudioContent:
-			if audioData == nil {
-				audioData = content.Data
-				audioMimeType = content.MIMEType
-			}
-		default:
-			textParts = append(textParts, fmt.Sprintf("%v", v))
-		}
-	}
-
-	textContent := strings.Join(textParts, "\n")
-
-	// We need to make sure the data is base64
-	// when using something like docker + playwright the data was not returned correctly.
-	if imageData != nil {
-		return ToolResult{
-			Type:      "image",
-			Content:   textContent,
-			Data:      ensureRawBytes(imageData),
-			MediaType: imageMimeType,
-		}, nil
-	}
-
-	if audioData != nil {
-		return ToolResult{
-			Type:      "media",
-			Content:   textContent,
-			Data:      ensureRawBytes(audioData),
-			MediaType: audioMimeType,
-		}, nil
-	}
-
-	return ToolResult{
-		Type:    "text",
-		Content: textContent,
-	}, nil
+	tr := toolResultFromCall(result)
+	// The cap bounds what a server may place in the conversation, so it is
+	// applied here rather than inside the fold: translating a reply's content
+	// blocks stays a pure function, and only this path knows the data
+	// directory that oversized text spills to.
+	tr.Content = capResult(tr.Content, mgr.cfg.Config().Options.DataDirectory)
+	return tr, nil
 }
 
 // RefreshTools gets the updated list of tools from the MCP and updates the
-// global state.
-func RefreshTools(ctx context.Context, cfg *config.ConfigStore, name string) {
-	session, ok := sessions.Get(name)
-	if !ok {
-		slog.Warn("Refresh tools: no session", "name", name)
-		return
-	}
-
-	tools, err := getTools(ctx, session)
-	if err != nil {
-		updateState(name, StateError, err, nil, Counts{})
-		return
-	}
-
-	toolCount := updateTools(cfg, name, tools)
-
-	prev, _ := states.Get(name)
-	prev.Counts.Tools = toolCount
-	updateState(name, StateConnected, nil, session, prev.Counts)
-}
-
-// registerSessionTools lists the tools a live session exposes and writes them
-// into the shared registry, returning the number registered after any
-// configured allow/deny filtering. It is the single seam through which a
-// (re)connected session's tools enter the registry, so both the initial
-// connect and a lazy renew repopulate the tool list the agent sends to the LLM
-// instead of leaving it empty.
-func registerSessionTools(ctx context.Context, cfg *config.ConfigStore, name string, sess *ClientSession) (int, error) {
-	tools, err := getTools(ctx, sess)
-	if err != nil {
-		return 0, err
-	}
-	return updateTools(cfg, name, tools), nil
+// Manager's registry.
+func (mgr *Manager) RefreshTools(ctx context.Context, name string) error {
+	return mgr.refresh(name, "tools", func(c *Counts) *int { return &c.Tools }, func(session *ClientSession) (int, error) {
+		tools, err := getTools(ctx, session)
+		if err != nil {
+			return 0, err
+		}
+		return mgr.updateTools(name, tools), nil
+	})
 }
 
 func getTools(ctx context.Context, session *ClientSession) ([]*Tool, error) {
@@ -155,16 +84,17 @@ func getTools(ctx context.Context, session *ClientSession) ([]*Tool, error) {
 	return result.Tools, nil
 }
 
-func updateTools(cfg *config.ConfigStore, name string, tools []*Tool) int {
-	mcpCfg, ok := cfg.Config().MCP[name]
+// updateTools records a server's tools after allow/deny filtering and returns how many remain.
+func (mgr *Manager) updateTools(name string, tools []*Tool) int {
+	mcpCfg, ok := mgr.cfg.Config().MCP[name]
 	if ok {
 		tools = filterTools(mcpCfg, tools)
 	}
 	if len(tools) == 0 {
-		allTools.Del(name)
+		mgr.tools.Del(name)
 		return 0
 	}
-	allTools.Set(name, tools)
+	mgr.tools.Set(name, tools)
 	return len(tools)
 }
 
@@ -192,57 +122,4 @@ func filterTools(mcpCfg config.MCPConfig, tools []*Tool) []*Tool {
 	}
 
 	return tools
-}
-
-// ensureRawBytes normalizes MCP media data into raw binary bytes.
-//
-// The MCP Go SDK's json.Unmarshal normally base64-decodes
-// ImageContent.Data into raw bytes automatically. However, some MCP
-// transports (notably Docker over stdio) can deliver data in
-// unexpected formats. This function handles both cases:
-//
-//   - If data looks like a valid base64 string (ASCII-only, decodable)
-//     it is decoded and the raw bytes are returned.
-//   - If data is already raw binary (contains bytes > 127) it is
-//     returned as-is.
-func ensureRawBytes(data []byte) []byte {
-	if len(data) == 0 {
-		return data
-	}
-
-	normalized := normalizeBase64Input(data)
-	if decoded, ok := decodeBase64(normalized); ok {
-		return decoded
-	}
-
-	// Already raw binary — return unchanged.
-	return data
-}
-
-func normalizeBase64Input(data []byte) []byte {
-	normalized := strings.Join(strings.Fields(string(data)), "")
-	return []byte(normalized)
-}
-
-func decodeBase64(data []byte) ([]byte, bool) {
-	if len(data) == 0 {
-		return data, true
-	}
-
-	for _, b := range data {
-		if b > 127 {
-			return nil, false
-		}
-	}
-
-	s := string(data)
-	decoded, err := base64.StdEncoding.DecodeString(s)
-	if err == nil {
-		return decoded, true
-	}
-	decoded, err = base64.RawStdEncoding.DecodeString(s)
-	if err == nil {
-		return decoded, true
-	}
-	return nil, false
 }

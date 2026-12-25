@@ -30,8 +30,9 @@ The UI uses a **hybrid rendering** approach:
    `layout.editor`, `layout.sidebar`, `layout.pills`, `layout.status`.
 2. **String-based**: Sub-components like `list.List` and `completions` render
    to strings, which are painted onto the screen buffer.
-3. **`View()`** creates the screen buffer, calls `Draw()`, then
-   `canvas.Render()` flattens it to a string for Bubble Tea.
+3. **`View()`** draws onto a screen buffer recycled from the last frame,
+   then flattens it to a string for Bubble Tea, rendering only the lines
+   that changed since that frame (`frameRenderer` in `model/framecache.go`).
 
 ### Main Model (`model/ui.go`)
 
@@ -133,7 +134,7 @@ tool names to specific types:
 | File                  | Tools rendered                                 |
 | --------------------- | ---------------------------------------------- |
 | `chat/bash.go`        | Bash, JobOutput, JobKill                       |
-| `chat/file.go`        | View, Write, Edit, MultiEdit, Download         |
+| `chat/file.go`        | View, Write, Edit, Download                    |
 | `chat/search.go`      | Glob, Grep, LS, Sourcegraph                    |
 | `chat/fetch.go`       | Fetch, WebFetch, WebSearch                     |
 | `chat/agent.go`       | Agent, AgenticFetch                            |
@@ -161,6 +162,34 @@ tool names to specific types:
 - Dialogs draw last and overlay everything else.
 - Use `RenderContext` from `dialog/common.go` for consistent layout (title
   gradients, width, gap, cursor offset helpers).
+
+#### Dialog rendering rules
+
+These prevent the wrapping/overflow bugs that recur whenever a new dialog
+is copy-pasted from an old one. In lipgloss v2 `Width(n)` is the **total**
+box width — border and padding live *inside* it.
+
+- Size content to the dialog's **content area**, not the outer width:
+  `innerWidth := m.width - t.Dialog.View.GetHorizontalFrameSize()`. Sizing a
+  block to the full `m.width` makes it 1–2 cols too wide, so the dialog
+  frame re-wraps it (the classic "last few chars wrap" bug).
+- Inset text with **`Padding`, never `Margin`**. Margin sits outside the
+  width and pushes the block past the frame; padding is inside the width
+  and applies to every wrapped line.
+- Render styled text segments **individually** and concatenate the results
+  (`styleA.Render(x) + styleB.Render(y)`), rather than concatenating raw
+  strings and wrapping the whole thing in one style. An inner segment's
+  reset code drops the outer color for everything after it.
+- Use the shared helpers instead of re-deriving widths:
+  - keybind hints → `renderDialogHelp(t, &m.help, m, innerWidth)` (sizes,
+    pads, truncates — never `helpStyle.Render(m.help.View(m))` raw);
+  - text inputs → `sizeDialogInput(t, &input, innerWidth)` (accounts
+    for the `"> "` prompt, re-scrolls, returns the text width);
+  - titles → `common.DialogTitle` (truncates instead of wrapping);
+  - list + scrollbar → `joinScrollbar`;
+  - hiding a crowded info column → `applyInfoColumnVisibility`.
+- Clamp width/height to the drawable `area` (`max(0, min(maxW, area.Dx()-frame))`)
+  so dialogs stay inside small terminals.
 
 ### Shared Context
 
@@ -195,6 +224,20 @@ through all components that need access to app state or styles.
 - The `list.List` only renders visible items (lazy). No render cache exists
   at the list level — items should cache internally if rendering is
   expensive.
+- Rendering is the chat's hot path; a few invariants keep resize/scroll fast
+  on large conversations:
+  - Syntax highlighting and diff formatting build the chroma style from the
+    theme, which is expensive — it is memoized in `common.ChromaStyle`, and
+    lexer lookups in `xchroma.MatchLexer`. Don't call
+    `chroma.MustNewStyle` / `lexers.Match` directly on a render path.
+  - `list.TotalHeight` renders **every** item; it's only for exact scrollbar
+    geometry. For "does it overflow?" use the bounded `list.Overflows`. Never
+    call `TotalHeight` per frame during a resize — the chat suppresses the
+    scrollbar mid-drag and warms the cache incrementally (`list.Prewarm`)
+    on settle instead.
+  - Theme changes go through `list.Restyle`: cached heights stay valid, so
+    only items that are drawn re-render. The chat always reserves the
+    scrollbar column so overflow never changes the list width.
 - Dialog messages are intercepted first in `Update` before other routing.
 - Focus state determines key event routing: `uiFocusEditor` sends keys to
   the textarea, `uiFocusMain` sends them to the chat list.

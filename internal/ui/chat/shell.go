@@ -34,14 +34,36 @@ type ShellItem struct {
 
 	id              string
 	command         string
-	output          string
+	output          strings.Builder
 	exitCode        int
 	expandedContent bool
 	xOffset         int
-	maxLineWidth    int // computed during render, used to clamp xOffset
+	maxLineWidth    int            // computed during render, used to clamp xOffset
+	links           hyperlinkIndex // OSC 8 spans in the last render, for click-to-open
 	sty             *styles.Styles
 	pending         bool
 	anim            *anim.Anim
+
+	// pendingBody caches a pending item's render without the spinner
+	// line, so a spinner frame does not reprocess the whole output.
+	pendingBody    string
+	pendingBodyKey shellBodyKey
+}
+
+// shellBodyKey is everything a pending ShellItem's render depends on
+// besides the spinner.
+type shellBodyKey struct {
+	outputLen int
+	width     int
+	xOffset   int
+	focused   bool
+	expanded  bool
+}
+
+// clearCache drops the cached renders, the pending body included.
+func (s *ShellItem) clearCache() {
+	s.cachedMessageItem.clearCache()
+	s.pendingBody = ""
 }
 
 var (
@@ -54,17 +76,18 @@ var (
 // NewShellItem creates a new ShellItem for displaying bang-mode results.
 func NewShellItem(sty *styles.Styles, command, output string, exitCode int) MessageItem {
 	v := list.NewVersioned()
-	return &ShellItem{
+	s := &ShellItem{
 		Versioned:                v,
 		highlightableMessageItem: defaultHighlighter(sty, v),
 		cachedMessageItem:        &cachedMessageItem{},
 		focusableMessageItem:     newFocusableMessageItem(v),
 		id:                       fmt.Sprintf("shell-%d-%s", shellSeq.Add(1), command),
 		command:                  command,
-		output:                   output,
 		exitCode:                 exitCode,
 		sty:                      sty,
 	}
+	s.replaceOutput(output)
+	return s
 }
 
 // NewPendingShellItem creates a ShellItem in a pending/running state that
@@ -95,37 +118,67 @@ func NewPendingShellItem(sty *styles.Styles, command string) *ShellItem {
 
 // Complete transitions a pending ShellItem to a finished state with output.
 func (s *ShellItem) Complete(output string, exitCode int) {
-	s.output = output
+	// Over a server, a cancelled command comes back without its output. What
+	// it printed until then stays.
+	if output != "" {
+		s.replaceOutput(output)
+	}
 	s.exitCode = exitCode
 	s.pending = false
+	s.pendingBody = ""
 	s.Bump()
 }
 
 // AppendOutput appends incremental output to a pending ShellItem.
 func (s *ShellItem) AppendOutput(chunk string) {
-	s.output += chunk
+	if !s.pending {
+		return
+	}
+	s.output.WriteString(chunk)
 	s.Bump()
+}
+
+// SetOutput replaces the output of a pending ShellItem with what the command
+// printed so far.
+func (s *ShellItem) SetOutput(output string) {
+	if !s.pending {
+		return
+	}
+	s.replaceOutput(output)
+	// The cached body is keyed by the output's length, which can stay as is.
+	s.pendingBody = ""
+	s.Bump()
+}
+
+func (s *ShellItem) replaceOutput(output string) {
+	s.output.Reset()
+	s.output.Grow(len(output))
+	s.output.WriteString(output)
 }
 
 func (s *ShellItem) ID() string          { return s.id }
 func (s *ShellItem) FilterValue() string { return s.command }
-func (s *ShellItem) Finished() bool      { return !s.pending }
 
-// StartAnimation starts the spinner animation for pending shell items.
-func (s *ShellItem) StartAnimation() tea.Cmd {
-	if !s.pending {
-		return nil
-	}
-	return s.anim.Start()
+// Spinning implements [Animatable].
+func (s *ShellItem) Spinning() bool {
+	return s.pending
 }
 
-// Animate advances the spinner animation for pending shell items.
-func (s *ShellItem) Animate(msg anim.StepMsg) tea.Cmd {
-	if !s.pending {
-		return nil
+// restyleAnim implements [animRestyler].
+func (s *ShellItem) restyleAnim() {
+	if s.anim == nil {
+		return
+	}
+	restyleWorkingAnim(s.anim, s.sty)
+}
+
+// Advance advances the spinner animation for pending shell items.
+func (s *ShellItem) Advance() bool {
+	if !s.pending || !s.anim.Advance() {
+		return false
 	}
 	s.Bump()
-	return s.anim.Animate(msg)
+	return true
 }
 
 func (s *ShellItem) Render(width int) string {
@@ -138,25 +191,36 @@ func (s *ShellItem) Render(width int) string {
 	} else {
 		prefix = s.sty.Messages.ShellBarBlurred.Render()
 	}
-	lines := strings.Split(content, "\n")
-	for i, ln := range lines {
-		lines[i] = prefix + ln
-	}
-	out := strings.Join(lines, "\n")
+	out := prefixLines(content, prefix)
 
 	return s.renderHighlighted(out, width, lipgloss.Height(out))
 }
 
 // HandleMouseClick implements MouseClickable so clicks select this item.
 func (s *ShellItem) HandleMouseClick(btn ansi.MouseButton, x, y int) bool {
-	return btn == ansi.MouseLeft
+	handled, _ := s.HandleMouseClickCmd(btn, x, y)
+	return handled
+}
+
+// HandleMouseClickCmd implements [list.MouseClickCommandable]. A plain
+// click on a hyperlink span in the shell output opens the URL in the
+// browser; other left clicks report handled with a nil command so the
+// item keeps its existing select-on-click behavior.
+func (s *ShellItem) HandleMouseClickCmd(btn ansi.MouseButton, x, y int) (bool, tea.Cmd) {
+	if btn != ansi.MouseLeft {
+		return false, nil
+	}
+	if url := spanAt(s.links.spans, y, x-MessageLeftPaddingTotal); url != "" {
+		return true, openURL(url)
+	}
+	return true, nil
 }
 
 // HandleKeyEvent implements KeyEventHandler for copy and horizontal scrolling.
 func (s *ShellItem) HandleKeyEvent(key tea.KeyMsg) (bool, tea.Cmd) {
 	switch k := key.String(); k {
 	case "c", "y":
-		text := "$ " + s.command + "\n" + ansi.Strip(s.output)
+		text := "$ " + s.command + "\n" + ansi.Strip(s.output.String())
 		return true, common.CopyToClipboard(text, "Shell output copied to clipboard")
 	case "shift+left", "H":
 		if s.xOffset > 0 {
@@ -165,7 +229,7 @@ func (s *ShellItem) HandleKeyEvent(key tea.KeyMsg) (bool, tea.Cmd) {
 			return true, nil
 		}
 	case "shift+right", "L":
-		s.xOffset = min(s.xOffset+shellHScrollStep, max(s.maxLineWidth, s.xOffset))
+		s.xOffset = min(s.xOffset+shellHScrollStep, s.maxLineWidth)
 		s.Bump()
 		return true, nil
 	}
@@ -174,10 +238,7 @@ func (s *ShellItem) HandleKeyEvent(key tea.KeyMsg) (bool, tea.Cmd) {
 
 // ScrollHorizontal adjusts the horizontal scroll offset by delta columns.
 func (s *ShellItem) ScrollHorizontal(delta int) {
-	s.xOffset = max(0, s.xOffset+delta)
-	if s.maxLineWidth > 0 {
-		s.xOffset = min(s.xOffset, s.maxLineWidth)
-	}
+	s.xOffset = min(max(0, s.xOffset+delta), s.maxLineWidth)
 	s.Bump()
 }
 
@@ -189,7 +250,33 @@ func (s *ShellItem) ToggleExpanded() bool {
 }
 
 func (s *ShellItem) RawRender(width int) string {
+	out := s.renderShell(width)
+	// Index hyperlink spans after the horizontal-scroll cut so the click
+	// hit-test matches the visible text. Links cut mid-way by scrolling
+	// simply drop out of the index (the opening sequence is gone), which
+	// degrades to non-clickable rather than a corrupt hit-zone.
+	s.links.index(out)
+	return out
+}
+
+// renderShell assembles the shell item's rendered output. Kept separate
+// from RawRender so hyperlink indexing applies uniformly at every return
+// point.
+func (s *ShellItem) renderShell(width int) string {
 	cappedWidth := cappedMessageWidth(width)
+
+	// Output only grows while pending, or SetOutput drops the cached body, so
+	// its length identifies it.
+	bodyKey := shellBodyKey{
+		outputLen: s.output.Len(),
+		width:     cappedWidth,
+		xOffset:   s.xOffset,
+		focused:   s.focused,
+		expanded:  s.expandedContent,
+	}
+	if s.pending && s.pendingBody != "" && s.pendingBodyKey == bodyKey {
+		return s.pendingBody + "\n" + s.anim.Render()
+	}
 
 	cmd := strings.ReplaceAll(s.command, "\n", " ")
 	cmd = strings.ReplaceAll(cmd, "\t", "    ")
@@ -205,7 +292,7 @@ func (s *ShellItem) RawRender(width int) string {
 	header := prompt + " " + highlighted
 
 	if s.pending {
-		if s.output == "" {
+		if s.output.Len() == 0 {
 			// Nothing streamed yet: show the spinner under the header.
 			return header + "\n" + s.anim.Render()
 		}
@@ -213,7 +300,7 @@ func (s *ShellItem) RawRender(width int) string {
 		header += " " + s.sty.Messages.ShellExitCode.Render(fmt.Sprintf("(exit %d)", s.exitCode))
 	}
 
-	if s.output == "" {
+	if s.output.Len() == 0 {
 		return header
 	}
 
@@ -224,7 +311,8 @@ func (s *ShellItem) RawRender(width int) string {
 	// Programs like `task` emit "\x1b[0m\n" after their last line of
 	// output; trimming only "\n" misses these because the reset bytes
 	// sit between the content and the newline.
-	raw := s.output
+	fullOutput := s.output.String()
+	raw := fullOutput
 	for {
 		trimmed := strings.TrimRight(raw, " \t\r\n")
 		trimmed = strings.TrimSuffix(trimmed, "\x1b[0m")
@@ -233,37 +321,43 @@ func (s *ShellItem) RawRender(width int) string {
 		}
 		raw = trimmed
 	}
-	output := common.RemapANSI16(raw, s.sty.ANSI)
-	lines := strings.Split(output, "\n")
-
-	// While streaming, show the tail of the output so the most recent
-	// lines stay visible without forcing the user to expand.
-	maxLines := shellMaxCollapsedLines
-	if s.expandedContent {
-		maxLines = len(lines)
+	if raw == "" {
+		return header
 	}
 
-	displayLines := lines
+	// Count lines from the trimmed output directly so truncation
+	// logic cannot drift from the trimming loop above.
+	totalLines := strings.Count(raw, "\n") + 1
 	truncatedCount := 0
-	if len(lines) > maxLines {
+	if !s.expandedContent && totalLines > shellMaxCollapsedLines {
+		truncatedCount = totalLines - shellMaxCollapsedLines
 		if s.pending {
-			// Show the most recent lines while still running.
-			displayLines = lines[len(lines)-maxLines:]
+			raw = lastLines(raw, shellMaxCollapsedLines)
 		} else {
-			displayLines = lines[:maxLines]
+			raw = firstLines(raw, shellMaxCollapsedLines)
 		}
-		truncatedCount = len(lines) - maxLines
 	}
+
+	// Normalize CRLF before stripping cursor controls so a bare CR still
+	// resets its line when followed by an erase sequence.
+	raw = strings.ReplaceAll(raw, "\r\n", "\n")
+	raw = common.StripCursorControl(raw)
+	output := common.RemapANSI16(raw, s.sty.ANSI)
+	output = hyperlinkizeURLs(output)
+	lines := strings.Split(output, "\n")
 
 	// Compute max line width for scroll clamping.
 	maxW := 0
-	for _, ln := range displayLines {
+	for _, ln := range lines {
 		w := ansi.StringWidth(ln)
 		if w > maxW {
 			maxW = w
 		}
 	}
 	s.maxLineWidth = max(0, maxW-cappedWidth)
+	// A wider item or collapsed output can leave the offset past the
+	// widest line, which would scroll every line out of view.
+	s.xOffset = min(s.xOffset, s.maxLineWidth)
 
 	var body strings.Builder
 
@@ -276,7 +370,7 @@ func (s *ShellItem) RawRender(width int) string {
 		body.WriteString("\n")
 	}
 
-	for _, ln := range displayLines {
+	for _, ln := range lines {
 		scrolled := ansi.GraphemeWidth.Cut(ln, s.xOffset, len(ln))
 		truncated := ansi.Truncate(scrolled, cappedWidth, "…")
 		if s.xOffset > 0 && strings.TrimSpace(truncated) != "" {
@@ -298,8 +392,47 @@ func (s *ShellItem) RawRender(width int) string {
 
 	// While streaming, keep the spinner pinned below the latest output.
 	if s.pending {
+		// The render clamps xOffset, so key the body on the clamped
+		// value it was drawn with.
+		bodyKey.xOffset = s.xOffset
+		s.pendingBody, s.pendingBodyKey = result, bodyKey
 		result += "\n" + s.anim.Render()
 	}
 
 	return result
+}
+
+func firstLines(s string, count int) string {
+	if count <= 0 {
+		return ""
+	}
+	end := 0
+	for i := range count {
+		next := strings.IndexByte(s[end:], '\n')
+		if next < 0 {
+			return s
+		}
+		end += next
+		if i == count-1 {
+			// Remove both bytes if the delimiter is CRLF.
+			return strings.TrimSuffix(s[:end], "\r")
+		}
+		end++
+	}
+	return s
+}
+
+func lastLines(s string, count int) string {
+	if count <= 0 {
+		return ""
+	}
+	start := len(s)
+	for range count {
+		previous := strings.LastIndexByte(s[:start], '\n')
+		if previous < 0 {
+			return s
+		}
+		start = previous
+	}
+	return s[start+1:]
 }

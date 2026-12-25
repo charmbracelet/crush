@@ -2,7 +2,9 @@ package dialog
 
 import (
 	"context"
+	"image"
 	"strings"
+	"time"
 
 	"charm.land/bubbles/v2/help"
 	"charm.land/bubbles/v2/key"
@@ -19,6 +21,11 @@ import (
 // SessionsID is the identifier for the session selector dialog.
 const SessionsID = "session"
 
+// sessionInfoMaxPercent is the most of a row a timestamp may take before timestamps are hidden.
+const sessionInfoMaxPercent = 35
+
+const sessionDoubleClickThreshold = 400 * time.Millisecond
+
 type sessionsMode uint8
 
 // Possible modes a session item can be in
@@ -30,14 +37,18 @@ const (
 
 // Session is a session selector dialog.
 type Session struct {
-	com                *common.Common
-	help               help.Model
-	list               *list.FilterableList
-	input              textinput.Model
-	selectedSessionInx int
-	sessions           []session.Session
+	com      *common.Common
+	help     help.Model
+	list     *list.FilterableList
+	input    textinput.Model
+	sessions []session.Session
+	loading  bool
 
-	sessionsMode sessionsMode
+	sessionsMode        sessionsMode
+	bodyArea            image.Rectangle
+	scrolledToSelection bool
+	lastClickTime       time.Time
+	lastClickID         string
 
 	keyMap struct {
 		Select        key.Binding
@@ -56,31 +67,20 @@ type Session struct {
 
 var _ Dialog = (*Session)(nil)
 
-// NewSessions creates a new Session dialog.
-func NewSessions(com *common.Common, selectedSessionID string) (*Session, error) {
+// NewSessionsLoading creates a Session dialog that shows it is loading
+// until [Session.Load] fills it.
+func NewSessionsLoading(com *common.Common) *Session {
 	s := new(Session)
 	s.sessionsMode = sessionsModeNormal
 	s.com = com
-	sessions, err := com.Workspace.ListSessions(context.TODO())
-	if err != nil {
-		return nil, err
-	}
-
-	s.sessions = sessions
-	for i, sess := range sessions {
-		if sess.ID == selectedSessionID {
-			s.selectedSessionInx = i
-			break
-		}
-	}
+	s.loading = true
 
 	help := help.New()
 	help.Styles = com.Styles.DialogHelpStyles()
 
 	s.help = help
-	s.list = list.NewFilterableList(sessionItems(com.Styles, sessionsModeNormal, sessions...)...)
+	s.list = list.NewFilterableList()
 	s.list.Focus()
-	s.list.SetSelected(s.selectedSessionInx)
 
 	s.input = textinput.New()
 	s.input.SetVirtualCursor(false)
@@ -90,7 +90,7 @@ func NewSessions(com *common.Common, selectedSessionID string) (*Session, error)
 
 	s.keyMap.Select = key.NewBinding(
 		key.WithKeys("enter", "tab", "ctrl+y"),
-		key.WithHelp("enter", "choose"),
+		key.WithHelp("enter", "open"),
 	)
 	s.keyMap.Next = key.NewBinding(
 		key.WithKeys("down", "ctrl+n"),
@@ -100,10 +100,7 @@ func NewSessions(com *common.Common, selectedSessionID string) (*Session, error)
 		key.WithKeys("up", "ctrl+p"),
 		key.WithHelp("↑", "previous item"),
 	)
-	s.keyMap.UpDown = key.NewBinding(
-		key.WithKeys("up", "down"),
-		key.WithHelp("↑↓", "choose"),
-	)
+	s.keyMap.UpDown = upDownKey("choose")
 	s.keyMap.Delete = key.NewBinding(
 		key.WithKeys("ctrl+x"),
 		key.WithHelp("ctrl+x", "delete"),
@@ -116,12 +113,9 @@ func NewSessions(com *common.Common, selectedSessionID string) (*Session, error)
 		key.WithKeys("enter"),
 		key.WithHelp("enter", "confirm"),
 	)
-	s.keyMap.CancelRename = key.NewBinding(
-		key.WithKeys("esc"),
-		key.WithHelp("esc", "cancel"),
-	)
+	s.keyMap.CancelRename = cancelKey
 	s.keyMap.ConfirmDelete = key.NewBinding(
-		key.WithKeys("y"),
+		key.WithKeys("y", "enter"),
 		key.WithHelp("y", "delete"),
 	)
 	s.keyMap.CancelDelete = key.NewBinding(
@@ -130,7 +124,31 @@ func NewSessions(com *common.Common, selectedSessionID string) (*Session, error)
 	)
 	s.keyMap.Close = CloseKey
 
-	return s, nil
+	return s
+}
+
+// Load shows sessions, with the cursor on the selected one, and keeps any
+// filter typed while they loaded.
+func (s *Session) Load(sessions []session.Session, selectedSessionID string) {
+	s.loading = false
+	s.sessions = sessions
+	s.list.SetItems(sessionItems(s.com.Styles, s.sessionsMode, sessions...)...)
+	// Draw scrolls the selected session into view from the top.
+	s.list.ScrollToTop()
+	s.scrolledToSelection = false
+	if query := s.input.Value(); query != "" {
+		s.list.SetFilter(query)
+		s.list.SetSelected(0)
+		return
+	}
+	selected := 0
+	for i, sess := range sessions {
+		if sess.ID == selectedSessionID {
+			selected = i
+			break
+		}
+	}
+	s.list.SetSelected(selected)
 }
 
 // ID implements Dialog.
@@ -148,7 +166,6 @@ func (s *Session) HandleMsg(msg tea.Msg) Action {
 			case key.Matches(msg, s.keyMap.ConfirmDelete):
 				action := s.confirmDeleteSession()
 				s.list.SetItems(sessionItems(s.com.Styles, sessionsModeNormal, s.sessions...)...)
-				s.list.SelectFirst()
 				s.list.ScrollToSelected()
 				return action
 			case key.Matches(msg, s.keyMap.CancelDelete):
@@ -170,7 +187,7 @@ func (s *Session) HandleMsg(msg tea.Msg) Action {
 					return nil
 				}
 				if sessionItem, ok := item.(*SessionItem); ok {
-					return sessionItem.HandleInput(msg)
+					return ActionCmd{sessionItem.HandleInput(msg)}
 				}
 			}
 		default:
@@ -178,9 +195,16 @@ func (s *Session) HandleMsg(msg tea.Msg) Action {
 			case key.Matches(msg, s.keyMap.Close):
 				return ActionClose{}
 			case key.Matches(msg, s.keyMap.Rename):
+				// Nothing to rename when the filter matches no session.
+				if s.selectedSessionItem() == nil {
+					break
+				}
 				s.sessionsMode = sessionsModeUpdating
 				s.list.SetItems(sessionItems(s.com.Styles, sessionsModeUpdating, s.sessions...)...)
 			case key.Matches(msg, s.keyMap.Delete):
+				if s.selectedSessionItem() == nil {
+					break
+				}
 				if s.isCurrentSessionBusy() {
 					return ActionCmd{util.ReportWarn("Agent is busy, please wait...")}
 				}
@@ -208,17 +232,73 @@ func (s *Session) HandleMsg(msg tea.Msg) Action {
 					return ActionSelectSession{sessionItem.Session}
 				}
 			default:
+				prevValue := s.input.Value()
 				var cmd tea.Cmd
 				s.input, cmd = s.input.Update(msg)
 				value := s.input.Value()
-				s.list.SetFilter(value)
-				s.list.ScrollToTop()
-				s.list.SetSelected(0)
+				if value != prevValue {
+					s.list.SetFilter(value)
+					s.list.ScrollToTop()
+					s.list.SetSelected(0)
+				}
 				return ActionCmd{cmd}
 			}
 		}
+	case common.CoalescedWheelMsg:
+		if image.Pt(msg.Mouse.X, msg.Mouse.Y).In(s.sessionListArea()) {
+			s.list.ScrollBy(int(msg.DeltaY))
+		}
+	case tea.MouseClickMsg:
+		return s.handleMouseClick(msg)
+	case tea.PasteMsg:
+		// Pasting only lands in the rename input; outside rename mode the
+		// paste is not this dialog's to handle.
+		if s.sessionsMode != sessionsModeUpdating {
+			break
+		}
+		item := s.list.SelectedItem()
+		if item == nil {
+			return nil
+		}
+		if sessionItem, ok := item.(*SessionItem); ok {
+			return ActionCmd{sessionItem.HandleInput(msg)}
+		}
 	}
 	return nil
+}
+
+func (s *Session) handleMouseClick(msg tea.MouseClickMsg) Action {
+	if msg.Button != tea.MouseLeft || s.sessionsMode != sessionsModeNormal {
+		s.resetMouseClick()
+		return nil
+	}
+	area := s.sessionListArea()
+	area.Max.X = min(area.Max.X, area.Min.X+s.list.Width())
+	point := image.Pt(msg.X, msg.Y)
+	if !point.In(area) {
+		s.resetMouseClick()
+		return nil
+	}
+	index, _ := s.list.ItemIndexAtPosition(point.X-area.Min.X, point.Y-area.Min.Y)
+	if index < 0 {
+		s.resetMouseClick()
+		return nil
+	}
+	sessionItem := s.list.ItemAt(index).(*SessionItem)
+	now := time.Now()
+	if s.lastClickID == sessionItem.ID() && now.Sub(s.lastClickTime) <= sessionDoubleClickThreshold {
+		s.resetMouseClick()
+		return ActionSelectSession{sessionItem.Session}
+	}
+	s.lastClickTime = now
+	s.lastClickID = sessionItem.ID()
+	s.list.SetSelected(index)
+	return nil
+}
+
+func (s *Session) resetMouseClick() {
+	s.lastClickTime = time.Time{}
+	s.lastClickID = ""
 }
 
 // Cursor returns the cursor position relative to the dialog.
@@ -229,92 +309,63 @@ func (s *Session) Cursor() *tea.Cursor {
 // Draw implements [Dialog].
 func (s *Session) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	t := s.com.Styles
-	width := max(0, min(defaultDialogMaxWidth, area.Dx()-t.Dialog.View.GetHorizontalBorderSize()))
-	height := max(0, min(defaultDialogHeight, area.Dy()-t.Dialog.View.GetVerticalBorderSize()))
-	innerWidth := width - t.Dialog.View.GetHorizontalFrameSize()
-	s.input.SetWidth(dialogInputTextWidth(t, s.input, innerWidth))
-	listHeight, listTotalHeight, listWidth := sizeDialogList(t, s.list, innerWidth, height)
-
-	// Hide the timestamps uniformly when the widest would crowd the title.
-	applyInfoColumnVisibility(s.list.FilteredItems(), listWidth, sessionInfoMaxPercent)
-
-	// This makes it so we do not scroll the list if we don't have to
-	start, end := s.list.VisibleItemIndices()
-
-	// if selected index is outside visible range, scroll to it
-	if s.selectedSessionInx < start || s.selectedSessionInx > end {
-		s.list.ScrollToSelected()
-	}
-
+	f := newPickerFrame(t, area, defaultDialogMaxWidth, defaultDialogHeight, &s.input, &s.help, s)
+	f.Title = "Sessions"
 	var cur *tea.Cursor
-	rc := NewRenderContext(t, width)
-	rc.Title = "Sessions"
+	var renaming *SessionItem
+	messageHeight := 0
 	switch s.sessionsMode {
 	case sessionsModeDeleting:
-		rc.TitleStyle = t.Dialog.Sessions.DeletingTitle
-		rc.TitleGradientFromColor = t.Dialog.Sessions.DeletingTitleGradientFromColor
-		rc.TitleGradientToColor = t.Dialog.Sessions.DeletingTitleGradientToColor
-		rc.ViewStyle = t.Dialog.Sessions.DeletingView
-		rc.AddPart(t.Dialog.Sessions.DeletingMessage.Render("Delete this session?"))
+		f.TitleStyle = t.Dialog.Sessions.DeletingTitle
+		f.TitleGradientFromColor = t.Dialog.Sessions.DeletingTitleGradientFromColor
+		f.TitleGradientToColor = t.Dialog.Sessions.DeletingTitleGradientToColor
+		f.ViewStyle = t.Dialog.Sessions.DeletingView
+		f.AddPart(t.Dialog.Sessions.DeletingMessage.Render("Delete this session?"))
 	case sessionsModeUpdating:
-		rc.TitleStyle = t.Dialog.Sessions.RenamingingTitle
-		rc.TitleGradientFromColor = t.Dialog.Sessions.RenamingTitleGradientFromColor
-		rc.TitleGradientToColor = t.Dialog.Sessions.RenamingTitleGradientToColor
-		rc.ViewStyle = t.Dialog.Sessions.RenamingView
+		f.TitleStyle = t.Dialog.Sessions.RenamingingTitle
+		f.TitleGradientFromColor = t.Dialog.Sessions.RenamingTitleGradientFromColor
+		f.TitleGradientToColor = t.Dialog.Sessions.RenamingTitleGradientToColor
+		f.ViewStyle = t.Dialog.Sessions.RenamingView
 		message := t.Dialog.Sessions.RenamingingMessage.Render("Rename this session?")
-		rc.AddPart(message)
-		item := s.selectedSessionItem()
-		if item == nil {
+		f.AddPart(message)
+		renaming = s.selectedSessionItem()
+		if renaming == nil {
+			s.bodyArea = image.Rectangle{}
 			return nil
 		}
-		cur = item.Cursor()
-		if cur == nil {
-			break
-		}
-
-		start, end := s.list.VisibleItemIndices()
-		selectedIndex := s.list.Selected()
-
-		titleStyle := t.Dialog.Sessions.RenamingingTitle
-		dialogStyle := t.Dialog.Sessions.RenamingView
-		inputStyle := t.Dialog.InputPrompt
-
-		// Adjust cursor position to account for dialog layout + message
-		cur.X += inputStyle.GetBorderLeftSize() +
-			inputStyle.GetMarginLeft() +
-			inputStyle.GetPaddingLeft() +
-			dialogStyle.GetBorderLeftSize() +
-			dialogStyle.GetPaddingLeft() +
-			dialogStyle.GetMarginLeft()
-		cur.Y += titleStyle.GetVerticalFrameSize() +
-			inputStyle.GetBorderTopSize() +
-			inputStyle.GetMarginTop() +
-			inputStyle.GetPaddingTop() +
-			inputStyle.GetBorderBottomSize() +
-			inputStyle.GetMarginBottom() +
-			inputStyle.GetPaddingBottom() +
-			dialogStyle.GetPaddingTop() +
-			dialogStyle.GetBorderTopSize() +
-			lipgloss.Height(message) - 1
-
-		// move the cursor by one down until we see the selectedIndex
-		for ; start <= end && start != selectedIndex && selectedIndex > -1; start++ {
-			cur.Y += 1
-		}
+		cur = renaming.Cursor()
+		messageHeight = lipgloss.Height(message)
 	default:
-		inputView := t.Dialog.InputPrompt.Render(s.input.View())
+		f.addInput()
 		cur = s.Cursor()
-		rc.AddPart(inputView)
 	}
-	listView := t.Dialog.List.Height(s.list.Height()).Render(s.list.Render())
-	listView = joinScrollbar(t, listView, listHeight, listTotalHeight, listHeight, s.list.Offset())
-	rc.AddPart(listView)
-	rc.Help = renderDialogHelp(t, &s.help, s, innerWidth)
+	msg := emptyNoMatches
+	switch {
+	case s.loading:
+		msg = "Loading sessions…"
+	case len(s.sessions) == 0:
+		msg = "No sessions yet."
+	}
+	f.addList(s.list, len(s.list.FilteredItems()) == 0, msg, func(listWidth int) {
+		applyInfoColumnVisibility(s.list.FilteredItems(), listWidth, sessionInfoMaxPercent)
+		if !s.scrolledToSelection {
+			s.scrolledToSelection = true
+			s.list.ScrollToSelected()
+		}
+		if renaming != nil {
+			start, end := s.list.VisibleItemIndices()
+			cur = renameCursorOffset(t, cur, messageHeight, start, end, s.list.Selected())
+		}
+	})
 
-	view := rc.Render()
-
+	view := f.Render()
+	s.bodyArea = f.listArea(area, view)
 	DrawCenterCursor(scr, area, view, cur)
 	return cur
+}
+
+func (s *Session) sessionListArea() image.Rectangle {
+	return s.bodyArea
 }
 
 func (s *Session) selectedSessionItem() *SessionItem {
@@ -370,7 +421,7 @@ func (s *Session) confirmRenameSession() Action {
 	session := sessionItem.Session
 	session.Title = newTitle
 	s.updateSession(session)
-	return ActionCmd{s.updateSessionCmd(session)}
+	return ActionCmd{s.renameSessionCmd(session.ID, newTitle)}
 }
 
 func (s *Session) updateSession(session session.Session) {
@@ -382,9 +433,9 @@ func (s *Session) updateSession(session session.Session) {
 	}
 }
 
-func (s *Session) updateSessionCmd(session session.Session) tea.Cmd {
+func (s *Session) renameSessionCmd(id, title string) tea.Cmd {
 	return func() tea.Msg {
-		_, err := s.com.Workspace.SaveSession(context.TODO(), session)
+		_, err := s.com.Workspace.RenameSession(context.TODO(), id, title)
 		if err != nil {
 			return util.NewErrorMsg(err)
 		}
@@ -419,13 +470,7 @@ func (s *Session) ShortHelp() []key.Binding {
 			s.keyMap.CancelRename,
 		}
 	default:
-		return []key.Binding{
-			s.keyMap.UpDown,
-			s.keyMap.Rename,
-			s.keyMap.Delete,
-			s.keyMap.Select,
-			s.keyMap.Close,
-		}
+		return dialogHelp(s.keyMap.Select, s.keyMap.Close, s.keyMap.UpDown, s.keyMap.Rename, s.keyMap.Delete)
 	}
 }
 

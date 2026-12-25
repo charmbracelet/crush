@@ -2,6 +2,7 @@ package completions
 
 import (
 	"cmp"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -11,10 +12,10 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
-	"github.com/charmbracelet/crush/internal/fsext"
 	"github.com/charmbracelet/crush/internal/ui/list"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/charmbracelet/x/exp/ordered"
+	"github.com/sahilm/fuzzy"
 )
 
 const (
@@ -117,6 +118,12 @@ func (c *Completions) SetStyles(normalStyle, focusedStyle, matchStyle lipgloss.S
 	c.normalStyle = normalStyle
 	c.focusedStyle = focusedStyle
 	c.matchStyle = matchStyle
+	// Items loaded already copied the old styles.
+	for _, item := range c.allItems {
+		if ci, ok := item.(*CompletionItem); ok {
+			ci.setStyles(normalStyle, focusedStyle, matchStyle)
+		}
+	}
 }
 
 // IsOpen returns whether the completions popup is open.
@@ -140,16 +147,19 @@ func (c *Completions) KeyMap() KeyMap {
 	return c.keyMap
 }
 
-// Open opens the completions with file items from the filesystem.
-func (c *Completions) Open(depth, limit int) tea.Cmd {
+// Open opens the completions with the files projectFiles lists and the MCP
+// resources mcpResources lists. Files that hostFiles names, the host
+// application's open files, are listed first. All three are called off the UI
+// goroutine.
+func (c *Completions) Open(projectFiles, hostFiles func() []string, mcpResources func() map[string][]*mcp.Resource) tea.Cmd {
 	return func() tea.Msg {
 		var msg CompletionItemsLoadedMsg
 		var wg sync.WaitGroup
 		wg.Go(func() {
-			msg.Files = loadFiles(depth, limit)
+			msg.Files = loadFiles(projectFiles(), hostFiles())
 		})
 		wg.Go(func() {
-			msg.Resources = loadMCPResources()
+			msg.Resources = loadMCPResources(mcpResources())
 		})
 		wg.Wait()
 		return msg
@@ -229,24 +239,61 @@ func (c *Completions) applyNamePriorityFilter(query string) {
 		return
 	}
 
-	c.list.SetItems(c.allItems...)
-	c.list.SetFilter(query)
-	raw := c.list.FilteredItems()
-	filtered := make([]list.FilterableItem, 0, len(raw))
-	for _, item := range raw {
-		filterable, ok := item.(list.FilterableItem)
-		if !ok {
-			continue
+	// Match against every item once and set the list items once, with the
+	// final order. The list's own filter is bypassed: the popup renders the
+	// list directly, so nothing re-filters it.
+	matches := rank(query, list.FilterableItemsSource(c.allItems))
+	filtered := make([]list.FilterableItem, len(matches))
+	for i, match := range matches {
+		item := c.allItems[match.Index]
+		if ms, ok := item.(list.MatchSettable); ok {
+			ms.SetMatch(match)
 		}
-		filtered = append(filtered, filterable)
+		filtered[i] = item
 	}
-
-	queryLower := strings.ToLower(strings.TrimSpace(query))
-	slices.SortStableFunc(filtered, func(a, b list.FilterableItem) int {
-		return namePriorityTier(a.Filter(), queryLower) - namePriorityTier(b.Filter(), queryLower)
-	})
 	c.filtered = filtered
 	c.list.SetItems(c.filtered...)
+}
+
+// Match returns the paths that match query, in the order the popup lists
+// them. As there, the slash that marks a folder is not matched.
+func Match(query string, paths []string) []string {
+	matches := rank(query, pathSource(paths))
+	matched := make([]string, len(matches))
+	for i, match := range matches {
+		matched[i] = paths[match.Index]
+	}
+	return matched
+}
+
+// pathSource implements [fuzzy.Source] for paths.
+type pathSource []string
+
+func (p pathSource) String(i int) string { return strings.TrimSuffix(p[i], "/") }
+func (p pathSource) Len() int            { return len(p) }
+
+// rank returns the matches of query in items, best first.
+func rank(query string, items fuzzy.Source) []fuzzy.Match {
+	matches := fuzzy.FindFrom(query, items)
+
+	// Rank each match once up front rather than inside the comparator.
+	type rankedMatch struct {
+		match fuzzy.Match
+		tier  int
+	}
+	queryLower := strings.ToLower(strings.TrimSpace(query))
+	ranked := make([]rankedMatch, len(matches))
+	for i, match := range matches {
+		ranked[i] = rankedMatch{match: match, tier: namePriorityTier(match.Str, queryLower)}
+	}
+	// Stable, so fuzzy score order is kept within a tier.
+	slices.SortStableFunc(ranked, func(a, b rankedMatch) int {
+		return a.tier - b.tier
+	})
+	for i, r := range ranked {
+		matches[i] = r.match
+	}
+	return matches
 }
 
 func namePriorityTier(path, queryLower string) int {
@@ -265,10 +312,26 @@ func namePriorityTier(path, queryLower string) int {
 	return tierFallback
 }
 
+// hasPathSegment reports whether queryLower is one of the '/' or '\'
+// separated segments of pathLower. Empty segments never match.
 func hasPathSegment(pathLower, queryLower string) bool {
-	return slices.Contains(strings.FieldsFunc(pathLower, func(r rune) bool {
-		return r == '/' || r == '\\'
-	}), queryLower)
+	if queryLower == "" {
+		return false
+	}
+	for rest := pathLower; ; {
+		i := strings.IndexAny(rest, `/\`)
+		seg := rest
+		if i >= 0 {
+			seg = rest[:i]
+		}
+		if seg == queryLower {
+			return true
+		}
+		if i < 0 {
+			return false
+		}
+		rest = rest[i+1:]
+	}
 }
 
 func (c *Completions) updateSize() {
@@ -404,21 +467,53 @@ func (c *Completions) Render() string {
 	return c.list.List.Render()
 }
 
-func loadFiles(depth, limit int) []FileCompletionValue {
-	files, _, _ := fsext.ListDirectory(".", nil, depth, limit)
-	slices.Sort(files)
-	result := make([]FileCompletionValue, 0, len(files))
+// loadFiles returns the items for files, with the open ones that are listed
+// first, in the order given.
+func loadFiles(files, open []string) []FileCompletionValue {
+	for i, file := range files {
+		files[i] = strings.TrimSuffix(file, "/")
+	}
+	listed := make(map[string]bool, len(files))
 	for _, file := range files {
-		result = append(result, FileCompletionValue{
-			Path: strings.TrimPrefix(file, "./"),
-		})
+		listed[file] = true
+	}
+	result := make([]FileCompletionValue, 0, len(files))
+	added := make(map[string]bool, len(open))
+	for _, path := range open {
+		rel := relativePath(path)
+		if listed[rel] && !added[rel] {
+			added[rel] = true
+			result = append(result, FileCompletionValue{Path: rel})
+		}
+	}
+	for _, file := range files {
+		if !added[file] {
+			result = append(result, FileCompletionValue{Path: file})
+		}
 	}
 	return result
 }
 
-func loadMCPResources() []ResourceCompletionValue {
+// relativePath returns path relative to the working directory, with slashes,
+// or "" when it is outside of it.
+func relativePath(path string) string {
+	if !filepath.IsAbs(path) {
+		return filepath.ToSlash(filepath.Clean(path))
+	}
+	wd, err := os.Getwd()
+	if err != nil {
+		return ""
+	}
+	rel, err := filepath.Rel(wd, path)
+	if err != nil || strings.HasPrefix(rel, "..") {
+		return ""
+	}
+	return filepath.ToSlash(rel)
+}
+
+func loadMCPResources(all map[string][]*mcp.Resource) []ResourceCompletionValue {
 	var resources []ResourceCompletionValue
-	for mcpName, mcpResources := range mcp.Resources() {
+	for mcpName, mcpResources := range all {
 		for _, r := range mcpResources {
 			resources = append(resources, ResourceCompletionValue{
 				MCPName:  mcpName,

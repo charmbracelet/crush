@@ -2,30 +2,48 @@ package attachments
 
 import (
 	"fmt"
-	"math"
 	"path/filepath"
 	"slices"
-	"strings"
+	"strconv"
 
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/crush/internal/message"
+	"github.com/charmbracelet/crush/internal/ui/styles"
 	"github.com/charmbracelet/x/ansi"
 )
 
 const maxFilename = 15
 
+// minFilename is the narrowest a filename may be trimmed to in order to
+// keep the "N more…" hint alongside it. Below this the name is mostly
+// ellipsis and identifies nothing, so the hint gives way to the name.
+const minFilename = 5
+
 type Keymap struct {
 	DeleteMode,
 	DeleteAll,
-	Escape key.Binding
+	Escape,
+	// Focus moves the keyboard to the chips and back. While there, Left
+	// and Right pick a chip and Remove drops it.
+	Focus,
+	Left,
+	Right,
+	Remove key.Binding
+}
+
+// PreviewMsg asks to show an attachment in the preview dialog.
+type PreviewMsg struct {
+	Attachment message.Attachment
 }
 
 func New(renderer *Renderer, keyMap Keymap) *Attachments {
 	return &Attachments{
 		keyMap:   keyMap,
 		renderer: renderer,
+		selected: -1,
+		hover:    -1,
 	}
 }
 
@@ -34,10 +52,50 @@ type Attachments struct {
 	keyMap   Keymap
 	list     []message.Attachment
 	deleting bool
+	// selected is the chip picked with the keyboard, -1 when the keyboard
+	// is in the textarea.
+	selected int
+	// hover is the chip under the pointer, -1 for none, and hoverRemove
+	// whether the pointer is on its remove button.
+	hover       int
+	hoverRemove bool
 }
 
 func (m *Attachments) List() []message.Attachment { return m.list }
-func (m *Attachments) Reset()                     { m.list = nil }
+
+func (m *Attachments) Reset() {
+	m.list = nil
+	m.selected, m.hover = -1, -1
+}
+
+// Focused reports whether the keyboard is on the chips.
+func (m *Attachments) Focused() bool { return m.selected >= 0 }
+
+// Selected returns the chip picked with the keyboard.
+func (m *Attachments) Selected() (message.Attachment, bool) {
+	if m.selected < 0 || m.selected >= len(m.list) {
+		return message.Attachment{}, false
+	}
+	return m.list[m.selected], true
+}
+
+// Blur moves the keyboard back to the textarea.
+func (m *Attachments) Blur() { m.selected = -1 }
+
+// Remove drops the attachment at index i.
+func (m *Attachments) Remove(i int) {
+	if i < 0 || i >= len(m.list) {
+		return
+	}
+	m.list = slices.Delete(m.list, i, i+1)
+	switch {
+	case len(m.list) == 0:
+		m.selected = -1
+	case m.selected >= len(m.list):
+		m.selected = len(m.list) - 1
+	}
+	m.hover = -1
+}
 
 func (m *Attachments) Update(msg tea.Msg) bool {
 	switch msg := msg.(type) {
@@ -45,7 +103,36 @@ func (m *Attachments) Update(msg tea.Msg) bool {
 		m.list = append(m.list, msg)
 		return true
 	case tea.KeyPressMsg:
+		if m.Focused() {
+			switch {
+			case key.Matches(msg, m.keyMap.Focus, m.keyMap.Escape):
+				m.selected = -1
+				return true
+			case key.Matches(msg, m.keyMap.Left):
+				m.selected = max(m.selected-1, 0)
+				return true
+			case key.Matches(msg, m.keyMap.Right):
+				// Stop at the last chip drawn; the rest are behind "N more…".
+				last := len(m.list) - 1
+				if n := len(m.renderer.bounds); n > 0 {
+					last = min(last, n-1)
+				}
+				m.selected = min(m.selected+1, last)
+				return true
+			case key.Matches(msg, m.keyMap.Remove):
+				m.Remove(m.selected)
+				return true
+			}
+			// Any other key goes back to typing.
+			m.selected = -1
+		}
 		switch {
+		case !m.deleting && key.Matches(msg, m.keyMap.Focus):
+			if len(m.list) == 0 {
+				return false
+			}
+			m.selected = 0
+			return true
 		case key.Matches(msg, m.keyMap.DeleteMode):
 			if len(m.list) > 0 {
 				m.deleting = true
@@ -75,63 +162,81 @@ func (m *Attachments) Update(msg tea.Msg) bool {
 }
 
 // HandleClick processes a mouse click at the given x offset within the
-// attachment row. If the click lands on a remove button, the
-// corresponding attachment is removed. It returns true if the click was
-// handled.
-func (m *Attachments) HandleClick(x int) bool {
-	if m.deleting || len(m.list) == 0 {
+// attachment row. A click on a remove button removes that attachment and
+// a click on the rest of a chip returns a command to preview it. It
+// returns true if the click was handled.
+func (m *Attachments) HandleClick(x int) (bool, tea.Cmd) {
+	if m.deleting {
+		return false, nil
+	}
+	idx, onRemove := m.renderer.HitTest(x)
+	if idx < 0 || idx >= len(m.list) {
+		return false, nil
+	}
+	if onRemove {
+		m.Remove(idx)
+		return true, nil
+	}
+	return true, Preview(m.list[idx])
+}
+
+// SetHover records the pointer at x within the attachment row, or off the
+// row when onRow is false. It returns true if the highlight changed.
+func (m *Attachments) SetHover(x int, onRow bool) bool {
+	idx, onRemove := -1, false
+	if onRow && !m.deleting {
+		idx, onRemove = m.renderer.HitTest(x)
+	}
+	if idx == m.hover && onRemove == m.hoverRemove {
 		return false
 	}
-	idx := m.renderer.HitTestRemove(m.list, x)
-	if idx >= 0 && idx < len(m.list) {
-		m.list = slices.Delete(m.list, idx, idx+1)
-		return true
-	}
-	return false
+	m.hover, m.hoverRemove = idx, onRemove
+	return true
 }
 
 func (m *Attachments) Render(width int) string {
 	// The editor is interactive, so the remove button is shown.
-	return m.renderer.Render(m.list, m.deleting, true, width)
+	return m.renderer.render(m.list, m.deleting, true, width, highlight{
+		selected:    m.selected,
+		hover:       m.hover,
+		hoverRemove: m.hoverRemove,
+	})
 }
 
-// Renderer returns the attachment renderer so callers can update its
-// styles in place.
-func (m *Attachments) Renderer() *Renderer { return m.renderer }
+// Preview returns a command that asks to show att in the preview dialog.
+func Preview(att message.Attachment) tea.Cmd {
+	return func() tea.Msg { return PreviewMsg{Attachment: att} }
+}
 
-func NewRenderer(normalStyle, deletingStyle, imageStyle, textStyle, skillStyle, removeStyle lipgloss.Style) *Renderer {
-	return &Renderer{
-		normalStyle:   normalStyle,
-		textStyle:     textStyle,
-		imageStyle:    imageStyle,
-		skillStyle:    skillStyle,
-		removeStyle:   removeStyle,
-		deletingStyle: deletingStyle,
-	}
+// SetStyles updates the chip styles used when rendering.
+func (m *Attachments) SetStyles(s styles.AttachmentStyles) { m.renderer.SetStyles(s) }
+
+func NewRenderer(s styles.AttachmentStyles) *Renderer {
+	return &Renderer{styles: s}
 }
 
 // SetStyles updates the renderer styles in place.
-func (r *Renderer) SetStyles(normalStyle, deletingStyle, imageStyle, textStyle, skillStyle, removeStyle lipgloss.Style) {
-	r.normalStyle = normalStyle
-	r.textStyle = textStyle
-	r.imageStyle = imageStyle
-	r.skillStyle = skillStyle
-	r.removeStyle = removeStyle
-	r.deletingStyle = deletingStyle
-}
+func (r *Renderer) SetStyles(s styles.AttachmentStyles) { r.styles = s }
 
 type Renderer struct {
-	normalStyle, textStyle, imageStyle, skillStyle, removeStyle, deletingStyle lipgloss.Style
-	// bounds stores the X-coordinate ranges of each chip's remove
-	// button from the most recent Render call, for mouse hit-testing.
+	styles styles.AttachmentStyles
+	// bounds stores the X-coordinate ranges of each chip from the most
+	// recent Render call, for mouse hit-testing.
 	bounds []chipBounds
 }
 
-// chipBounds holds the rendered strings and the X-coordinate range of
-// each chip's remove button for hit-testing.
+// chipBounds holds the X-coordinate range of a chip and of its remove
+// button.
 type chipBounds struct {
-	startX    int
-	removeEnd int // exclusive end X of the remove button (0 if none)
+	startX      int
+	removeStart int // start X of the remove button, endX when there is none
+	endX        int // exclusive end X of the chip, before its margin
+}
+
+// highlight is which chips to draw highlighted.
+type highlight struct {
+	selected, hover int
+	hoverRemove     bool
 }
 
 // Render renders the attachment chips. Each chip shows an icon and a
@@ -141,90 +246,128 @@ type chipBounds struct {
 // should be false for attachments on already-posted messages, where
 // removal is not possible.
 func (r *Renderer) Render(attachments []message.Attachment, deleting, showRemove bool, width int) string {
+	return r.render(attachments, deleting, showRemove, width, highlight{selected: -1, hover: -1})
+}
+
+func (r *Renderer) render(attachments []message.Attachment, deleting, showRemove bool, width int, hl highlight) string {
 	var chips []string
 	r.bounds = r.bounds[:0]
-
-	removeStr := r.removeStyle.String()
-	// Only reserve width for the remove button when it will be drawn.
-	removeReserve := ""
-	if showRemove {
-		removeReserve = removeStr
+	if width <= 0 {
+		return ""
 	}
-	maxItemWidth := lipgloss.Width(r.imageStyle.String() + r.normalStyle.Render(strings.Repeat("x", maxFilename)) + removeReserve)
-	fits := int(math.Floor(float64(width)/float64(maxItemWidth))) - 1
+
+	removeW := 0
+	if showRemove && !deleting {
+		removeW = lipgloss.Width(r.styles.Remove.String())
+	}
 
 	var offset int
 	for i, att := range attachments {
 		filename := filepath.Base(att.FileName)
-		// Truncate if needed.
 		if ansi.StringWidth(filename) > maxFilename {
 			filename = ansi.Truncate(filename, maxFilename, "…")
 		}
 
-		iconStr := r.icon(att).String()
-		nameStyle := r.normalStyle
-		if !showRemove {
-			// Without a remove button there is nothing to carry the
-			// trailing margin that separates adjacent chips (the ✕'s
-			// MarginRight does this on the editor path), so put it on the
-			// filename instead. Otherwise posted messages with multiple
-			// attachments render with their chip backgrounds touching.
-			nameStyle = nameStyle.MarginRight(1)
+		iconStyle := r.icon(att)
+		nameStyle := r.styles.Normal
+		if i == hl.selected || (i == hl.hover && !hl.hoverRemove) {
+			iconStyle = iconStyle.
+				Background(r.styles.IconFocused.GetBackground()).
+				Foreground(r.styles.IconFocused.GetForeground())
+			nameStyle = r.styles.Focused
 		}
-		nameStr := nameStyle.Render(filename)
+		iconStr := iconStyle.String()
+		margin := r.styles.Remove.GetMarginRight()
+		if !showRemove {
+			nameStyle = nameStyle.MarginRight(1)
+			margin = 1
+		}
 
-		chips = append(chips, iconStr, nameStr)
-		chipW := lipgloss.Width(iconStr) + lipgloss.Width(nameStr)
-
+		var trailingStr string
 		switch {
 		case deleting:
-			numStr := r.deletingStyle.Render(fmt.Sprintf("%d", i))
-			chips = append(chips, numStr)
-			offset += chipW + lipgloss.Width(numStr)
-		case showRemove:
-			chips = append(chips, removeStr)
-			removeStart := offset + chipW
-			removeW := lipgloss.Width(removeStr)
-			// If the button carries a trailing margin it is the gap between
-			// chips, not part of the button, so exclude it from the hit
-			// region. (Currently the button uses padding rather than a
-			// margin, so this subtracts zero, but stays correct if that
-			// changes.)
-			r.bounds = append(r.bounds, chipBounds{
-				startX:    removeStart,
-				removeEnd: removeStart + removeW - r.removeStyle.GetHorizontalMargins(),
-			})
-			offset = removeStart + removeW
+			trailingStr = r.styles.Deleting.Render(strconv.Itoa(i))
+		case !showRemove:
+		case i == hl.hover && hl.hoverRemove:
+			trailingStr = r.styles.RemoveHover.String()
 		default:
-			offset += chipW
+			trailingStr = r.styles.Remove.String()
 		}
 
-		if i == fits && len(attachments) > i {
-			chips = append(chips, lipgloss.NewStyle().Width(maxItemWidth).Render(fmt.Sprintf("%d more…", len(attachments)-fits)))
+		hidden := len(attachments) - i
+		hintW := 0
+		if hidden > 1 {
+			hintW = lipgloss.Width(r.more(hidden - 1))
+		}
+
+		nameStr := nameStyle.Render(filename)
+		chipW := lipgloss.Width(iconStr) + lipgloss.Width(nameStr) + lipgloss.Width(trailingStr)
+
+		if offset+chipW+hintW > width {
+			if i > 0 {
+				chips = append(chips, r.more(hidden))
+				break
+			}
+
+			tail := ""
+			room := width - lipgloss.Width(iconStr) - lipgloss.Width(trailingStr) - hintW - nameStyle.GetHorizontalFrameSize()
+			if hidden > 1 && room >= minFilename {
+				nameStr = nameStyle.Render(ansi.Truncate(filename, room, "…"))
+				chipW = lipgloss.Width(iconStr) + lipgloss.Width(nameStr) + lipgloss.Width(trailingStr)
+				tail = r.more(hidden - 1)
+			}
+
+			chips = append(chips, iconStr, nameStr, trailingStr)
+			r.track(0, chipW-margin, removeW, width)
+			if tail != "" {
+				chips = append(chips, tail)
+			}
 			break
 		}
+
+		chips = append(chips, iconStr, nameStr, trailingStr)
+		r.track(offset, offset+chipW-margin, removeW, width)
+		offset += chipW
 	}
 
-	return lipgloss.JoinHorizontal(lipgloss.Left, chips...)
+	return ansi.Truncate(lipgloss.JoinHorizontal(lipgloss.Left, chips...), max(width, 0), "")
 }
 
-// HitTestRemove returns the index of the attachment whose remove button
-// contains the given x coordinate, or -1 if none.
-func (r *Renderer) HitTestRemove(_ []message.Attachment, x int) int {
+func (r *Renderer) track(startX, endX, removeW, width int) {
+	if endX > width {
+		return
+	}
+	if removeW > 0 {
+		removeW -= r.styles.Remove.GetHorizontalMargins()
+	}
+	r.bounds = append(r.bounds, chipBounds{
+		startX:      startX,
+		removeStart: endX - removeW,
+		endX:        endX,
+	})
+}
+
+func (r *Renderer) more(n int) string {
+	return r.styles.More.Render(fmt.Sprintf("%d more…", n))
+}
+
+// HitTest returns the index of the chip at the given x coordinate, or -1
+// if none, and whether x is on the chip's remove button.
+func (r *Renderer) HitTest(x int) (int, bool) {
 	for i, b := range r.bounds {
-		if x >= b.startX && x < b.removeEnd {
-			return i
+		if x >= b.startX && x < b.endX {
+			return i, x >= b.removeStart
 		}
 	}
-	return -1
+	return -1, false
 }
 
 func (r *Renderer) icon(a message.Attachment) lipgloss.Style {
 	if a.IsImage() {
-		return r.imageStyle
+		return r.styles.Image
 	}
 	if a.IsMarkdown() {
-		return r.skillStyle
+		return r.styles.Skill
 	}
-	return r.textStyle
+	return r.styles.Text
 }

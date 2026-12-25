@@ -6,9 +6,65 @@ package event
 import (
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/posthog/posthog-go"
+	"github.com/stretchr/testify/require"
 )
+
+func TestSetNonInteractive(t *testing.T) {
+	originalNonInteractive := baseProps[nonInteractiveAttrName]
+	originalNonInteractiveNested := baseProps[nonInteractiveNestedAttrName]
+	t.Cleanup(func() {
+		baseProps = baseProps.
+			Set(nonInteractiveAttrName, originalNonInteractive).
+			Set(nonInteractiveNestedAttrName, originalNonInteractiveNested)
+	})
+
+	tests := []struct {
+		name                     string
+		nonInteractive           bool
+		crush                    string
+		wantNonInteractiveNested bool
+	}{
+		{
+			name: "interactive direct invocation",
+		},
+		{
+			name:           "non-interactive direct invocation",
+			nonInteractive: true,
+		},
+		{
+			name:  "interactive nested invocation",
+			crush: "1",
+		},
+		{
+			name:                     "non-interactive nested invocation",
+			nonInteractive:           true,
+			crush:                    "1",
+			wantNonInteractiveNested: true,
+		},
+		{
+			name:           "non-interactive invocation with unrecognized marker",
+			nonInteractive: true,
+			crush:          "0",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("CRUSH", tt.crush)
+			SetNonInteractive(tt.nonInteractive)
+
+			if got := baseProps[nonInteractiveAttrName]; got != tt.nonInteractive {
+				t.Errorf("%s = %v, want %v", nonInteractiveAttrName, got, tt.nonInteractive)
+			}
+			if got := baseProps[nonInteractiveNestedAttrName]; got != tt.wantNonInteractiveNested {
+				t.Errorf("%s = %v, want %v", nonInteractiveNestedAttrName, got, tt.wantNonInteractiveNested)
+			}
+		})
+	}
+}
 
 func TestError(t *testing.T) {
 	t.Run("returns early when client is nil", func(t *testing.T) {
@@ -102,4 +158,15 @@ type testError string
 
 func (e testError) Error() string {
 	return string(e)
+}
+
+// TestFlushGivesUpWhenSetupHangs guards exit against telemetry: if setting
+// the client up never finishes, Flush must still return on time.
+func TestFlushGivesUpWhenSetupHangs(t *testing.T) {
+	started.Store(true) // As if Init ran, but its setup never finishes.
+	t.Cleanup(func() { started.Store(false) })
+
+	start := time.Now()
+	Flush()
+	require.Less(t, time.Since(start), 2*flushTimeout)
 }

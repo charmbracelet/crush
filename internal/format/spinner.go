@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/crush/internal/ui/anim"
+	"github.com/charmbracelet/crush/internal/ui/styles"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -22,7 +24,13 @@ type model struct {
 	anim   *anim.Anim
 }
 
-func (m model) Init() tea.Cmd  { return m.anim.Start() }
+type tickMsg struct{}
+
+func tick() tea.Cmd {
+	return tea.Tick(anim.FrameInterval(), func(time.Time) tea.Msg { return tickMsg{} })
+}
+
+func (m model) Init() tea.Cmd  { return tick() }
 func (m model) View() tea.View { return tea.NewView(m.anim.Render()) }
 
 // Update implements tea.Model.
@@ -34,19 +42,16 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.cancel()
 			return m, tea.Quit
 		}
-	case anim.StepMsg:
-		cmd := m.anim.Animate(msg)
-		return m, cmd
+	case tickMsg:
+		m.anim.Advance()
+		return m, tick()
 	}
 	return m, nil
 }
 
-// NewSpinner creates a new spinner with the given message
-func NewSpinner(ctx context.Context, cancel context.CancelFunc, animSettings anim.Settings) *Spinner {
-	m := model{
-		anim:   anim.New(animSettings),
-		cancel: cancel,
-	}
+// NewSpinner creates the "Generating" spinner in the theme's working colors.
+func NewSpinner(ctx context.Context, cancel context.CancelFunc, sty *styles.Styles) *Spinner {
+	m := model{anim: generatingAnim(sty), cancel: cancel}
 
 	p := tea.NewProgram(m, tea.WithOutput(os.Stderr), tea.WithContext(ctx))
 
@@ -73,4 +78,15 @@ func (s *Spinner) Start() {
 func (s *Spinner) Stop() {
 	s.prog.Quit()
 	<-s.done
+}
+
+func generatingAnim(sty *styles.Styles) *anim.Anim {
+	return anim.New(anim.Settings{
+		Size:        10,
+		Label:       "Generating",
+		LabelColor:  sty.WorkingLabelColor,
+		GradColorA:  sty.WorkingGradFromColor,
+		GradColorB:  sty.WorkingGradToColor,
+		CycleColors: true,
+	})
 }

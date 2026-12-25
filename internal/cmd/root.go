@@ -216,6 +216,7 @@ crush --continue
 			slog.Warn("Failed to detach stderr from the terminal", "error", err)
 		}
 		_, err = program.Run()
+		ws.Plugins().DetachUI()
 		restoreStderr()
 		if err != nil {
 			event.Error(err)

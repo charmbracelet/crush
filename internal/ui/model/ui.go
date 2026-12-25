@@ -230,8 +230,8 @@ type (
 		Attachments []message.Attachment
 	}
 
-	// closeDialogMsg is sent to close the current dialog.
-	closeDialogMsg struct{}
+	// closeDialogMsg is sent to close a dialog that is done.
+	closeDialogMsg struct{ id string }
 
 	// hyperRefreshDoneMsg is sent after a silent Hyper OAuth refresh
 	// finishes. It carries the original model-selection action so the
@@ -721,6 +721,9 @@ type UI struct {
 	programs pluginPrograms
 	// pluginCommands are their commands and keys; see plugin_commands.go.
 	pluginCommands pluginCommands
+	// pluginQueue is what plugins want to ask the user once another plugin
+	// has its answer; see plugin_dialogs.go.
+	pluginQueue []pluginRequestMsg
 
 	// Prompt history for up/down navigation through previous messages.
 	promptHistory struct {
@@ -1485,7 +1488,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.promptHistory.draft = ""
 
 	case closeDialogMsg:
-		m.dialog.CloseFrontDialog()
+		m.dialog.CloseDialog(msg.id)
 
 	case sessionsLoadedMsg:
 		if open, ok := m.dialog.Dialog(dialog.SessionsID).(*dialog.Session); !ok || open != msg.picker {
@@ -2369,7 +2372,8 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				"response", string(msg.Payload),
 				"options", msg.Options)
 		}
-	case pluginRequestMsg, pluginRedrawMsg, pluginsChangedMsg, pluginsLoadedMsg:
+	case pluginRequestMsg, pluginRedrawMsg, pluginsChangedMsg, pluginsLoadedMsg,
+		pluginGoneMsg, pluginAnsweredMsg, dialog.PluginDialogMsg:
 		cmds = append(cmds, m.handlePluginMsg(msg))
 	case dialog.ActionMCPAuthStarted:
 		cmds = append(cmds, m.authenticateMCP(msg.Ctx, msg.Name))
@@ -3802,6 +3806,10 @@ func (m *UI) handleDialogAction(action dialog.Action) tea.Cmd {
 	case dialog.ActionSSHCancel:
 		m.dialog.CloseDialog(dialog.SSHID)
 		m.com.Workspace.SSHCancel(msg.RequestID)
+	case dialog.ActionClosePluginDialog:
+		m.dialog.CloseDialog(msg.ID)
+	case dialog.ActionEditPluginText:
+		cmds = append(cmds, m.editPluginText(msg))
 
 	case dialog.ActionFilePickerSelected:
 		cmds = append(cmds, tea.Sequence(
@@ -6238,6 +6246,14 @@ type uiLayout struct {
 }
 
 func (m *UI) openEditor(value string) tea.Cmd {
+	return editText(value, m.prompt.Line()+1, m.prompt.Column()+1, func(text string) tea.Msg {
+		return openEditorMsg{Text: text}
+	})
+}
+
+// editText opens value in the user's editor with the cursor at line and
+// column. The message is what edited makes of the text they saved.
+func editText(value string, line, column int, edited func(text string) tea.Msg) tea.Cmd {
 	tmpfile, err := os.CreateTemp("", "msg_*.md")
 	if err != nil {
 		return util.ReportError(err)
@@ -6250,10 +6266,7 @@ func (m *UI) openEditor(value string) tea.Cmd {
 	cmd, err := editor.Command(
 		"crush",
 		tmpPath,
-		editor.AtPosition(
-			m.prompt.Line()+1,
-			m.prompt.Column()+1,
-		),
+		editor.AtPosition(line, column),
 	)
 	if err != nil {
 		return util.ReportError(err)
@@ -6263,7 +6276,11 @@ func (m *UI) openEditor(value string) tea.Cmd {
 			_ = os.Remove(tmpPath)
 		}()
 
-		return editorClosedMsg(tmpPath, err)
+		msg := editorClosedMsg(tmpPath, err)
+		if text, ok := msg.(openEditorMsg); ok {
+			return edited(text.Text)
+		}
+		return msg
 	})
 }
 
@@ -8875,8 +8892,10 @@ func (m *UI) runMCPPrompt(clientID, promptID string, arguments map[string]string
 	if cmd := m.dialog.StartLoading(); cmd != nil {
 		cmds = append(cmds, cmd)
 	}
+	// Another dialog may open in front of this one before the prompt is there.
+	id := m.dialog.DialogLast().ID()
 	cmds = append(cmds, load, func() tea.Msg {
-		return closeDialogMsg{}
+		return closeDialogMsg{id}
 	})
 
 	return tea.Sequence(cmds...)

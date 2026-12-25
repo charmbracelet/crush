@@ -61,7 +61,7 @@ func TestMisuseSaysWhatWouldBeRight(t *testing.T) {
 	t.Parallel()
 	for source, want := range map[string]string{
 		`crush.sh()`:                                           `string expected`,
-		`crush.sh("ls", "cwd")`:                                `table expected`,
+		`crush.sh("ls", "cwd")`:                                `expected a table of options, not a string`,
 		`crush.sh("ls", { dir = "x" })`:                        `unknown field "dir"; the fields are cwd, env, on_output, stdin and timeout`,
 		`crush.sh("ls", { timeout = 0 })`:                      `timeout must be more than 0`,
 		`crush.sh("ls", { timeout = -1 })`:                     `timeout must be more than 0`,

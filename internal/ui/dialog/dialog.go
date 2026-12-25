@@ -202,7 +202,7 @@ func (d *Overlay) OpenDialogWithGrace(dialog Dialog) {
 	d.dialogs = append(d.dialogs, dialog)
 
 	// Skip grace when reopening the same dialog type immediately.
-	if dialog.ID() == d.lastClosedID && now.Sub(d.lastClosedAt) < reopenGraceWindow {
+	if graceID(dialog) == d.lastClosedID && now.Sub(d.lastClosedAt) < reopenGraceWindow {
 		d.grace.stop()
 		return
 	}
@@ -232,8 +232,9 @@ func (d *Overlay) CloseFrontDialog() {
 const reopenGraceWindow = 500 * time.Millisecond
 
 func (d *Overlay) removeDialog(idx int) {
+	closed := d.dialogs[idx]
 	if idx == len(d.dialogs)-1 {
-		d.lastClosedID = d.dialogs[idx].ID()
+		d.lastClosedID = graceID(closed)
 		d.lastClosedAt = d.clock()
 	}
 	// slices.Delete zeroes the vacated slot, so the closed dialog is not
@@ -243,6 +244,7 @@ func (d *Overlay) removeDialog(idx int) {
 	if idx == len(d.dialogs) {
 		d.grace.stop()
 	}
+	d.pluginDialogsAfter(closed, idx == len(d.dialogs))
 }
 
 // Dialog returns the dialog with the specified ID, or nil if not found.
@@ -299,8 +301,7 @@ func (d *Overlay) Update(msg tea.Msg) tea.Msg {
 		}
 	}
 
-	idx := len(d.dialogs) - 1 // active dialog is the last one
-	dialog := d.dialogs[idx]
+	dialog := d.recipient(msg)
 	if dialog == nil {
 		return nil
 	}

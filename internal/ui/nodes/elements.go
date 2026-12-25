@@ -347,6 +347,7 @@ func (r *renderer) spinner(n *lua.Node, l *look) *sheet {
 			GradColorA:  r.t.WorkingGradFromColor,
 			GradColorB:  r.t.WorkingGradToColor,
 			CycleColors: true,
+			Fixed:       true,
 		})
 		// It fades in at first, which is over after that many frames.
 		const start = 20

@@ -26,26 +26,24 @@ func (m *UI) landingView() string {
 	width := m.layout.main.Dx()
 	cwd := common.PrettyPathInline(t, m.com.Workspace.WorkingDir(), m.gitBranchLabel(), width)
 	model := m.modelInfo(width)
+	if m.hides("landing.path") {
+		cwd = ""
+	}
+	if m.hides("landing.model") {
+		model = ""
+	}
 
 	if short, ok := m.shortLandingView(cwd, model); ok {
 		return short
 	}
 
-	parts := []string{
-		cwd,
-	}
-
-	parts = append(parts, "", model)
-	infoSection := lipgloss.JoinVertical(lipgloss.Left, parts...)
+	page := stackLanding(cwd, model)
 
 	// The columns get whatever the page frame (top padding, info section,
 	// spacer) leaves over, and are left out when that is too little to
 	// show a row.
 	pageHeight := m.layout.main.Dy() - 1
-	page := infoSection
-	if content := m.landingSections(width, pageHeight-1-lipgloss.Height(infoSection)-1); content != "" {
-		page = lipgloss.JoinVertical(lipgloss.Left, infoSection, "", content)
-	}
+	page = stackLanding(page, m.landingSections(width, pageHeight-1-lipgloss.Height(page)-1))
 
 	return lipgloss.NewStyle().
 		Width(width).
@@ -53,6 +51,15 @@ func (m *UI) landingView() string {
 		MaxHeight(max(1, pageHeight)).
 		PaddingTop(1).
 		Render(page)
+}
+
+// stackLanding puts a blank line between two parts of the landing page,
+// either of which may be empty.
+func stackLanding(top, bottom string) string {
+	if top == "" || bottom == "" {
+		return top + bottom
+	}
+	return lipgloss.JoinVertical(lipgloss.Left, top, "", bottom)
 }
 
 // landingSections renders the LSP, MCP, skills and channels columns in
@@ -67,22 +74,34 @@ func (m *UI) landingSections(width, height int) string {
 		return ""
 	}
 
+	var columns []func(width, maxItems int, isSection bool) string
+	if !m.hides("landing.lsp") {
+		columns = append(columns, m.lspInfo)
+	}
+	if !m.hides("landing.mcp") {
+		columns = append(columns, m.mcpInfo)
+	}
+	if !m.hides("landing.skills") {
+		columns = append(columns, m.skillsInfo)
+	}
 	// Channels are experimental and opt-in, so their column only appears
 	// once a server is opted in; otherwise the other columns keep their
 	// full width.
-	channels := m.channelStatusItems()
-	columns := 3
-	if len(channels) > 0 {
-		columns = 4
+	if channels := m.channelStatusItems(); len(channels) > 0 && !m.hides("landing.channels") {
+		columns = append(columns, func(width, maxItems int, isSection bool) string {
+			return m.channelsInfo(channels, width, maxItems, isSection)
+		})
 	}
-	mcpLspSectionWidth := min(30, (width-(columns-1))/columns)
-
-	lspSection := m.lspInfo(mcpLspSectionWidth, sectionHeight, false)
-	mcpSection := m.mcpInfo(mcpLspSectionWidth, sectionHeight, false)
-	skillsSection := m.skillsInfo(mcpLspSectionWidth, sectionHeight, false)
-	sections := []string{lspSection, " ", mcpSection, " ", skillsSection}
-	if len(channels) > 0 {
-		sections = append(sections, " ", m.channelsInfo(channels, mcpLspSectionWidth, sectionHeight, false))
+	if len(columns) == 0 {
+		return ""
+	}
+	columnWidth := min(30, (width-(len(columns)-1))/len(columns))
+	var sections []string
+	for i, column := range columns {
+		if i > 0 {
+			sections = append(sections, " ")
+		}
+		sections = append(sections, column(columnWidth, sectionHeight, false))
 	}
 	return lipgloss.JoinHorizontal(lipgloss.Left, sections...)
 }
@@ -112,19 +131,24 @@ func (m *UI) shortLandingView(cwd, model string) (string, bool) {
 	width := m.layout.main.Dx()
 	budget := height
 	var parts []string
-	if budget >= 1 {
+	if budget >= 1 && cwd != "" {
 		parts = append(parts, cwd)
 		budget--
 	}
+	if model == "" {
+		modelRows = 0
+	}
 	if budget >= modelRows {
-		if budget > modelRows {
+		if budget > modelRows && len(parts) > 0 {
 			parts = append(parts, "")
 			budget--
 		}
-		parts = append(parts, model)
+		if model != "" {
+			parts = append(parts, model)
+		}
 		budget -= modelRows
 		if budget >= landingSectionsMinHeight {
-			if budget > landingSectionsMinHeight {
+			if budget > landingSectionsMinHeight && model != "" {
 				parts = append(parts, "")
 				budget--
 			}

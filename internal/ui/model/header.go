@@ -38,6 +38,8 @@ type header struct {
 	// hintArea is where the last drawHeader put the keystroke hint that
 	// opens and closes the details panel, or empty when it drew none.
 	hintArea image.Rectangle
+	// hideLogo leaves the logo out of the compact header.
+	hideLogo bool
 }
 
 // newHeader creates a new header model.
@@ -109,9 +111,11 @@ func (h *header) drawHeader(
 	}
 
 	var b strings.Builder
-	b.WriteString(h.compactLogo)
-
-	availDetailWidth := width - leftPadding - rightPadding - lipgloss.Width(b.String()) - minHeaderDiags - diagToDetailsSpacing
+	availDetailWidth := width - leftPadding - rightPadding
+	if !h.hideLogo {
+		b.WriteString(h.compactLogo)
+		availDetailWidth -= lipgloss.Width(b.String()) + minHeaderDiags + diagToDetailsSpacing
+	}
 	details, hintWidth := renderHeaderDetails(
 		h.com,
 		session,
@@ -134,7 +138,7 @@ func (h *header) drawHeader(
 		rightPadding -
 		diagToDetailsSpacing
 
-	if remainingWidth > 0 {
+	if remainingWidth > 0 && !h.hideLogo {
 		b.WriteString(t.Header.Diagonals.Render(
 			strings.Repeat(headerDiag, max(minHeaderDiags, remainingWidth)),
 		))

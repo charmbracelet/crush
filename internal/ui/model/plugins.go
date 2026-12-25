@@ -114,6 +114,7 @@ func (m *UI) attachPlugins(send func(tea.Msg)) {
 	plugins.AttachUI(m.pluginHost)
 	m.resetKeyMap()
 	m.syncPluginCommands()
+	m.syncPluginScreen()
 }
 
 // handlePluginMsg handles the messages of the Lua plugins.
@@ -127,6 +128,7 @@ func (m *UI) handlePluginMsg(msg tea.Msg) tea.Cmd {
 	case pluginsChangedMsg:
 		m.pluginHost.changing.Store(false)
 		m.syncPluginCommands()
+		m.syncPluginScreen()
 		m.updateLayoutAndSize()
 	case pluginsLoadedMsg:
 		m.showLoadedPlugins()

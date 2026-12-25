@@ -155,6 +155,11 @@ func (m *UI) updateSidebarScrollState() {
 	if m.session == nil || m.isCompact {
 		return
 	}
+	if m.layout.sidebar.Empty() {
+		m.sidebarScrollable = false
+		m.leaveFixedSidebar()
+		return
+	}
 
 	const logoHeightBreakpoint = 30
 
@@ -172,10 +177,13 @@ func (m *UI) updateSidebarScrollState() {
 			Hyper: m.com.IsHyper(),
 		}), "")
 	}
+	if m.hides("sidebar.logo") {
+		sidebarLogo = ""
+	}
 
 	var logoRect, contentRect image.Rectangle
 	layout.Vertical(
-		layout.Len(lipgloss.Height(sidebarLogo)),
+		layout.Len(rowsOf(sidebarLogo)),
 		layout.Fill(1),
 	).Split(m.layout.sidebar).Assign(&logoRect, &contentRect)
 
@@ -191,35 +199,31 @@ func (m *UI) updateSidebarScrollState() {
 	// Build the scrollable content. The subagent section renders empty
 	// until something is dispatched, so it takes no space in a session
 	// that never uses them.
-	sections := []string{
-		title,
-		"",
-		cwd,
-		"",
-		m.modelInfo(contentWidth),
-		"",
-	}
 	subAgents := m.subAgentStatuses()
-	if subAgentSection := m.subAgentsInfo(subAgents, contentWidth, len(subAgents), true); subAgentSection != "" {
-		sections = append(sections, subAgentSection, "")
-	}
+	subAgentSection := m.subAgentsInfo(subAgents, contentWidth, len(subAgents), true)
 	if m.backgroundJobs > 0 {
-		sections = append(sections, t.Resource.AdditionalText.Render(backgroundJobsLabel(m.backgroundJobs)+" running in background"), "")
+		if subAgentSection != "" {
+			subAgentSection += "\n\n"
+		}
+		subAgentSection += t.Resource.AdditionalText.Render(backgroundJobsLabel(m.backgroundJobs) + " running in background")
 	}
-	sections = append(sections,
-		filesSection,
-		"",
-		lspSection,
-		"",
-		mcpSection,
-		"",
-		skillsSection,
-	)
 	// Channels are experimental and opt-in: only give them a section once
 	// at least one server is opted in.
+	channelsSection := ""
 	if len(channels) > 0 {
-		sections = append(sections, "", m.channelsInfo(channels, contentWidth, len(channels), true))
+		channelsSection = m.channelsInfo(channels, contentWidth, len(channels), true)
 	}
+	sections := m.sidebarSections(map[string]string{
+		"session":  title,
+		"path":     cwd,
+		"model":    m.modelInfo(contentWidth),
+		"agents":   subAgentSection,
+		"files":    filesSection,
+		"lsp":      lspSection,
+		"mcp":      mcpSection,
+		"skills":   skillsSection,
+		"channels": channelsSection,
+	}, contentWidth)
 	// Sections rarely change between frames, and joining them pads every
 	// line to the widest one.
 	content := m.sidebarContent
@@ -237,12 +241,7 @@ func (m *UI) updateSidebarScrollState() {
 	m.sidebarScrollable = totalLines > contentHeight
 	m.sidebarMaxOffsetVal = max(0, totalLines-contentHeight)
 
-	// If the sidebar is focused but no longer scrollable (e.g. after a
-	// resize), return focus to the chat.
-	if m.focus == uiFocusSidebar && !m.sidebarScrollable {
-		m.focus = uiFocusMain
-		m.chat.Focus()
-	}
+	m.leaveFixedSidebar()
 
 	// Clamp sidebarOffset.
 	if m.sidebarOffset > m.sidebarMaxOffsetVal {
@@ -250,11 +249,29 @@ func (m *UI) updateSidebarScrollState() {
 	}
 }
 
+// leaveFixedSidebar returns focus to the chat if the sidebar is focused but
+// no longer scrollable (e.g. after a resize).
+func (m *UI) leaveFixedSidebar() {
+	if m.focus == uiFocusSidebar && !m.sidebarScrollable {
+		m.focus = uiFocusMain
+		m.chat.Focus()
+	}
+}
+
+// rowsOf is the height of a part of the screen, which is empty when a plugin
+// hid it.
+func rowsOf(text string) int {
+	if text == "" {
+		return 0
+	}
+	return lipgloss.Height(text)
+}
+
 // drawSidebar renders the chat sidebar with a fixed logo and a
 // virtual-scrolling content area with an auto-hiding scrollbar. While the
 // sidebar is focused, the scrollbar stays visible.
 func (m *UI) drawSidebar(scr uv.Screen, area uv.Rectangle) {
-	if m.session == nil {
+	if m.session == nil || area.Empty() {
 		return
 	}
 
@@ -263,7 +280,7 @@ func (m *UI) drawSidebar(scr uv.Screen, area uv.Rectangle) {
 	contentHeight := m.sidebarContentHeight
 	totalLines := m.sidebarTotalLines
 
-	logoHeight := lipgloss.Height(sidebarLogo)
+	logoHeight := rowsOf(sidebarLogo)
 	var logoRect, contentRect image.Rectangle
 	layout.Vertical(
 		layout.Len(logoHeight),
@@ -299,6 +316,7 @@ func (m *UI) drawSidebar(scr uv.Screen, area uv.Rectangle) {
 
 	// Draw the visible content in the scrollable area.
 	uv.NewStyledString(c.contentOut).Draw(scr, contentRect)
+	m.showSidebarPanels(contentRect.Min.Sub(image.Pt(0, m.sidebarOffset)), contentRect)
 
 	// Draw scrollbar in the reserved column.
 	if scrollbarVisible {

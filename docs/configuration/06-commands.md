@@ -369,3 +369,55 @@ auto_mode model local-llama/gemma4-e4b
 auto_mode timeout 30
 auto_mode environment "prod deploys go through the release repo only"
 ```
+
+### plugin
+
+Set up [Lua plugins](/plugins/lua).
+
+```text
+USAGE:
+
+  plugin set <name> <setting> [value]
+  plugin disable <name>
+  plugin enable <name>
+```
+
+The name of a plugin is that of its file without `.lua`, or of its folder. A
+repository with an `init.lua` that you installed has the name of the repository,
+without the author.
+
+`set` gives a plugin one of the settings that it documents. `true` can be left
+out, and a list is written as `a,b` or as JSON:
+
+<code-group>
+
+```bash title="crushrc"
+plugin set guard secrets .env,.pem
+plugin set dashboard test "make test"
+```
+
+```json title="crush.json"
+{
+  "plugins": {
+    "guard": {
+      "settings": {
+        "secrets": [
+          ".env",
+          ".pem"
+        ]
+      }
+    },
+    "dashboard": {
+      "settings": {
+        "test": "make test"
+      }
+    }
+  }
+}
+```
+
+</code-group>
+
+`disable` keeps a plugin from running. `enable` undoes that, such as for a single
+project. To change a setting for one run only, use
+`crush --set dashboard.test="go test ./..."`.

@@ -260,9 +260,9 @@ with `--data-dir`, `--host`, `--session`, or `--continue`.
 ## How a crushrc runs
 
 A `crushrc` runs top to bottom, like any shell script. Each builtin
-(`provider`, `model`, `mcp`, `lsp`, `hook`, `permissions`, `option`) records a
-piece of config as it runs, so later lines win, and `remove`, `rm`, and
-`option reset` act on whatever was set before them.
+(`provider`, `model`, `mcp`, `lsp`, `hook`, `permissions`, `plugin`, `option`)
+records a piece of config as it runs, so later lines win, and `remove`, `rm`,
+and `option reset` act on whatever was set before them.
 
 - The script runs in the directory that holds it, so relative paths in
   `source` and `$(...)` resolve against the config file, not against where you
@@ -294,6 +294,7 @@ Available Commands:
   palette       Manage command palette entries
   permissions   Configure tool permissions
   auto_mode     Configure the auto permission mode's classifier
+  plugin        Set up Lua plugins, or turn them off
   option        Configure general Crush behavior
 ```
 
@@ -313,11 +314,13 @@ Detailed references live on their own pages:
 | `palette`     | [Palette Reference](/plugins/widget-schedule-palette-reference#palette)   |
 | `permissions` | [Commands](/configuration/commands#permissions)                           |
 | `auto_mode`   | [Commands](/configuration/commands#auto_mode)                             |
+| `plugin`      | [Commands](/configuration/commands#plugin)                                |
 | `option`      | [Options](/configuration/options)                                         |
 
-Plugins use the same builtins, plus a few of their own for signing in to
+Bash plugins use the same builtins, plus a few of their own for signing in to
 providers, adding agent tools, and adding widgets, scheduled jobs, and command
-palette entries. See [Plugins](/plugins/index).
+palette entries. [Lua plugins](/plugins/lua) can change any part of the
+configuration while Crush runs. See [Plugins](/plugins/index).
 
 ## Composing configs
 

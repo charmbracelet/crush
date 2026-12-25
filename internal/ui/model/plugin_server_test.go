@@ -30,9 +30,9 @@ func TestPluginOnAServerDeniesAPrompt(t *testing.T) {
 		return notices
 	}
 	require.Empty(t, deny(""))
-	require.Empty(t, m.textarea.Value(), "the plugin has seen to the prompt")
+	require.Empty(t, m.prompt.Value(), "the plugin has seen to the prompt")
 	require.Equal(t, []util.InfoMsg{util.NewWarnMsg("There is a key in it.")}, deny("There is a key in it."))
-	require.Equal(t, "my secret", m.textarea.Value())
+	require.Equal(t, "my secret", m.prompt.Value())
 }
 
 // The messages of plugins on a server look like those of plugins here.

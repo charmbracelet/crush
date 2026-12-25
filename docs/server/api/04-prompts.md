@@ -40,6 +40,26 @@ this:
 cancelled it. A turn that failed also sends an `agent_event` with the type
 `error` and the same `run_id`.
 
+A [plugin](/plugins/lua/agent) can hold a prompt back. Then no turn runs, and the
+`run_complete` event has a `denied` field:
+
+```json
+{
+  "session_id": "bdc714a6-84b5-4c51-af63-4bf598e526ac",
+  "run_id": "run-1",
+  "message_id": "",
+  "error": "There's a password in it.",
+  "denied": {
+    "client_id": "0b0a4d53-3c7e-4d2f-9a7e-6f1f5b2f9c11",
+    "prompt": "Log in with hunter2"
+  }
+}
+```
+
+`error` is the plugin's reason. Show it, and give the prompt back to the user if
+the `client_id` is yours. Without an `error`, the plugin has dealt with the prompt
+itself, and there's nothing left to do.
+
 Set `run_id` to something unique, and match `run_complete` events against it. If
 the session is busy when you send your prompt, the prompt waits in line, and the
 first `run_complete` you see may belong to the turn ahead of yours.

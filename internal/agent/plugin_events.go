@@ -484,6 +484,8 @@ func Mode(c Coordinator, permissions permission.Service) string {
 	switch permissions.PermissionMode() {
 	case permission.PermissionModeYolo:
 		return "yolo"
+	case permission.PermissionModeAuto:
+		return "auto"
 	case permission.PermissionModeSysadmin:
 		return "sysadmin"
 	}

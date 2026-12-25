@@ -347,7 +347,7 @@ func TestPluginAndModels(t *testing.T) {
 func TestPluginAndModes(t *testing.T) {
 	p := newPluginApp(t, `crush.on("mode_change", function(ev) changes = (changes or "") .. ev.mode .. ";" end)`)
 	id := p.open(t)
-	for _, mode := range []string{"plan", "yolo", "sysadmin", "code"} {
+	for _, mode := range []string{"plan", "auto", "yolo", "sysadmin", "code"} {
 		_, _ = p.eval(t, `assert(crush.agent.set_mode("`+mode+`"))`)
 		result, _ := p.eval(t, `return crush.agent.mode()`)
 		require.Equal(t, mode, result)
@@ -356,7 +356,7 @@ func TestPluginAndModes(t *testing.T) {
 	require.Equal(t, permission.PermissionModeNormal, p.Permissions.PermissionMode())
 	require.Eventually(t, func() bool {
 		result, _ := p.eval(t, `return changes`)
-		return result == "plan;yolo;sysadmin;code;"
+		return result == "plan;auto;yolo;sysadmin;code;"
 	}, 30*time.Second, 5*time.Millisecond)
 
 	// Planning is for another agent, which can't take over a running turn.

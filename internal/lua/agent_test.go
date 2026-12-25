@@ -299,7 +299,7 @@ func TestMisuseOfTheAgentRaises(t *testing.T) {
 		`crush.agent.tell()`:                             `string expected`,
 		`crush.agent.use_model({})`:                      `string expected`,
 		`crush.agent.use_model("x", { effort = 3 })`:     `effort must be a string, not a number`,
-		`crush.agent.set_mode("plna")`:                   `there is no mode "plna" (did you mean "plan"?); the modes are code, plan, yolo and sysadmin`,
+		`crush.agent.set_mode("plna")`:                   `there is no mode "plna" (did you mean "plan"?); the modes are code, plan, auto, yolo and sysadmin`,
 		`crush.session.open()`:                           `string expected`,
 		`crush.session.delete()`:                         `string expected`,
 		`crush.session.rename()`:                         `string expected`,

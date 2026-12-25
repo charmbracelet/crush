@@ -339,6 +339,8 @@ func (h pluginHost) setMode(ctx context.Context, request lua.SetMode) error {
 	switch request.Mode {
 	case "code":
 		h.app.Permissions.SetPermissionMode(permission.PermissionModeNormal)
+	case "auto":
+		h.app.Permissions.SetPermissionMode(permission.PermissionModeAuto)
 	case "yolo":
 		h.app.Permissions.SetPermissionMode(permission.PermissionModeYolo)
 	case "sysadmin":

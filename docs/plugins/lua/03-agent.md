@@ -119,7 +119,8 @@ user is asked after all. For `prompt`, handlers are asked again in the same way.
 
 `permission_request` is for answering in the user's place. It only comes when
 Crush is about to ask them, so never in yolo mode or in `crush run`, nor for
-tools that they have allowed:
+tools that they have allowed. In auto mode it comes before the classifier
+decides, which only gets to see what your handler leaves open:
 
 ```lua
 crush.on("permission_request:bash", function(ev)
@@ -169,7 +170,7 @@ the agent would go on for as long as the tests fail, and each turn costs money.
 | `compact(instructions)` | Summarizes the session to make room |
 | `model()` | The model in use: `{ provider, model, name, effort, context_window }` |
 | `use_model(name, { effort, session })` | Switches this session to `"provider/model"`, or all new ones if none is open. The user's configuration stays as it is |
-| `mode()`, `set_mode(mode)` | `"code"`, `"plan"`, `"yolo"` or `"sysadmin"`. Going to or from `"plan"` fails while the agent is busy |
+| `mode()`, `set_mode(mode)` | `"code"`, `"plan"`, `"auto"`, `"yolo"` or `"sysadmin"`. Going to or from `"plan"` fails while the agent is busy |
 
 `send` returns `nil` and a message if 20 prompts are waiting already. It does the
 same in `turn_end` after the user canceled the turn, so that they can stop a

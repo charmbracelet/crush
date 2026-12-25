@@ -78,7 +78,7 @@ const (
 
 // Modes are the values of crush.agent.mode, in the order the user switches
 // through them.
-var Modes = []string{"code", "plan", "yolo", "sysadmin"}
+var Modes = []string{"code", "plan", "auto", "yolo", "sysadmin"}
 
 // Requests to the [Host] about the agent. Session is the ID of a session, or
 // "" for the one the user is in. Those without a result answer nil.

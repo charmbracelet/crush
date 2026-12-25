@@ -163,7 +163,7 @@ crush.agent.stop([id])  .busy([id])  .compact([instructions])
 crush.agent.wait([id])  -- not in a handler that the agent waits for
 crush.agent.model([id]) -> { provider, model, name, effort, context_window }
 crush.agent.use_model("provider/model", [{ effort, session }])
-crush.agent.mode()  .set_mode("code" | "plan" | "yolo" | "sysadmin")
+crush.agent.mode()  .set_mode("code" | "plan" | "auto" | "yolo" | "sysadmin")
 crush.session.current() -> { id, title, created, updated, messages, cost, tokens { input, output }, context } | nil
 crush.session.list()  .new([title])  .open(id)  .rename(title, [id])  .delete(id)
 crush.session.fork([id], [{ before }]) -> a copy, not shown, without the message `before` and those after it

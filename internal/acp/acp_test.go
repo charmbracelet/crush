@@ -29,7 +29,9 @@ import (
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/mcpname"
 	"github.com/charmbracelet/crush/internal/message"
+	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/proto"
+	"github.com/charmbracelet/crush/internal/pubsub"
 	sess "github.com/charmbracelet/crush/internal/session"
 )
 
@@ -272,6 +274,64 @@ func TestPermissionAnswers(t *testing.T) {
 		require.Equal(t, "hello world\n", readFile(t, file))
 		require.Len(t, h.client.permissionRequests(), 1)
 	})
+}
+
+// waitingProject is a project whose permission requests nobody has answered.
+type waitingProject struct{ pathProject }
+
+func (waitingProject) PermissionPending(string) bool { return true }
+
+// A tool call can ask more than once, as a plugin's does that asks and then
+// calls bash. What settles one request leaves the others with the client.
+func TestPermissionsOfOneToolCall(t *testing.T) {
+	t.Parallel()
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	t.Cleanup(func() {
+		_ = inW.Close()
+		_ = outW.Close()
+	})
+	c := &client{allow: func(ctx context.Context, _ acp.RequestPermissionRequest) acp.RequestPermissionResponse {
+		<-ctx.Done()
+		return cancelled
+	}}
+	acp.NewClientSideConnection(c, inW, outR)
+	a := &agent{ctx: t.Context(), sessions: make(map[string]*session), pending: make(map[string]context.CancelFunc)}
+	a.conn = acp.NewAgentSideConnection(a, outW, inR)
+	w := &workspace{p: waitingProject{}}
+	s := &session{id: "s", a: a, w: w}
+	s.reset(sess.Session{ID: "s"}, "", false)
+	a.sessions[s.id] = s
+
+	ask := func(id string) <-chan struct{} {
+		t.Helper()
+		before, over := len(c.permissionRequests()), make(chan struct{})
+		go func() {
+			defer close(over)
+			a.askPermission(w, permission.PermissionRequest{ID: id, SessionID: s.id, ToolCallID: "call", ToolName: tools.BashToolName})
+		}()
+		eventually(t, func() bool { return len(c.permissionRequests()) > before }, "the client was not asked")
+		return over
+	}
+	settle := func(requestID string) {
+		a.handle(w, pubsub.Event[permission.PermissionNotification]{
+			Payload: permission.PermissionNotification{RequestID: requestID, ToolCallID: "call", Granted: true},
+		})
+	}
+	first, second := ask("first"), ask("second")
+	settle("first")
+	<-first
+	select {
+	case <-second:
+		t.Fatal("the second request is over, and nobody has answered it")
+	case <-time.After(20 * time.Millisecond):
+	}
+	settle("second")
+	<-second
+
+	third := ask("third")
+	settle("") // as from a server of an earlier version
+	<-third
 }
 
 func TestModesThatNeverAsk(t *testing.T) {

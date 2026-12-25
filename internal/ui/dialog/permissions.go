@@ -392,9 +392,17 @@ func (p *Permissions) respond(action PermissionAction) tea.Msg {
 func (p *Permissions) hasDiffView() bool {
 	switch p.permission.ToolName {
 	case tools.EditToolName, tools.WriteToolName, tools.ReplaceSymbolToolName:
-		return true
+		return !p.describedAsText()
 	}
 	return false
+}
+
+// describedAsText reports whether the request says what the call does in
+// words, as that of a plugin does even if it took the place of a tool that
+// the dialog knows.
+func (p *Permissions) describedAsText() bool {
+	_, ok := p.permission.Params.(string)
+	return ok
 }
 
 func (p *Permissions) isSplitMode() bool {

@@ -226,6 +226,46 @@ func TestPermissions_BashSessionButtonNamesProgram(t *testing.T) {
 	require.NotContains(t, buttons(""), "git")
 }
 
+// A plugin can take the place of a tool that the dialog draws in its own
+// way, and then says in words what it asks for.
+func TestPermissions_ReplacedToolShowsItsText(t *testing.T) {
+	t.Parallel()
+	s := styles.CharmtonePantera()
+	com := &common.Common{Styles: &s, Workspace: permissionsTestWorkspace{}}
+	for _, name := range []string{tools.BashToolName, tools.EditToolName, tools.WriteToolName, tools.ViewToolName, tools.FetchToolName} {
+		p := NewPermissions(com, permission.PermissionRequest{
+			ID: "perm-test", ToolName: name, Description: "Run on the server", Params: "where: prod",
+		})
+		scr := uv.NewScreenBuffer(80, 24)
+		p.Draw(scr, scr.Bounds())
+		screen := ansi.Strip(scr.Render())
+		require.Contains(t, screen, "Run on the server", name)
+		require.Contains(t, screen, "where: prod", name)
+	}
+}
+
+// The tool of an MCP server has nothing to say for itself, but a plugin in its
+// place may have a question.
+func TestPermissions_ReplacedMCPToolShowsItsQuestion(t *testing.T) {
+	t.Parallel()
+	s := styles.CharmtonePantera()
+	com := &common.Common{Styles: &s, Workspace: permissionsTestWorkspace{}}
+	const name = "mcp__db__query"
+	draw := func(description string, params any) string {
+		p := NewPermissions(com, permission.PermissionRequest{ID: "perm-test", ToolName: name, Description: description, Params: params})
+		scr := uv.NewScreenBuffer(80, 24)
+		p.Draw(scr, scr.Bounds())
+		return ansi.Strip(scr.Render())
+	}
+	screen := draw(name+"\n\nThis drops the production database. Really?", "sql: drop table users")
+	require.Contains(t, screen, "This drops the production database.")
+	require.Contains(t, screen, "sql: drop table users")
+
+	screen = draw(tools.MCPToolDescription(name), `{"sql":"select 1"}`)
+	require.NotContains(t, screen, "following parameters")
+	require.Contains(t, screen, `"sql": "select 1"`)
+}
+
 func TestPermissions_FetchSessionButtonNamesSite(t *testing.T) {
 	t.Parallel()
 	s := styles.CharmtonePantera()

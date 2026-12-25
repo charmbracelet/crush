@@ -1,6 +1,7 @@
 package proto
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -56,6 +57,7 @@ type CreatePermissionRequest struct {
 
 // PermissionNotification represents a notification about a permission change.
 type PermissionNotification struct {
+	RequestID  string `json:"request_id,omitempty"`
 	SessionID  string `json:"session_id"`
 	ToolCallID string `json:"tool_call_id"`
 	Granted    bool   `json:"granted"`
@@ -128,6 +130,10 @@ func (p *CreatePermissionRequest) UnmarshalJSON(data []byte) error {
 }
 
 func unmarshalToolParams(toolName string, raw json.RawMessage) (any, error) {
+	if bytes.HasPrefix(raw, []byte{'"'}) {
+		// A plugin that took the place of a tool describes the call as text.
+		toolName = ""
+	}
 	switch toolName {
 	case BashToolName:
 		var params BashPermissionsParams

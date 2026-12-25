@@ -1892,6 +1892,7 @@ func TestTranslateEvent_PermissionNotification(t *testing.T) {
 	ev := pubsub.Event[proto.PermissionNotification]{
 		Type: pubsub.CreatedEvent,
 		Payload: proto.PermissionNotification{
+			RequestID:  "r1",
 			SessionID:  "s1",
 			ToolCallID: "tc-1",
 			Granted:    true,
@@ -1901,6 +1902,7 @@ func TestTranslateEvent_PermissionNotification(t *testing.T) {
 	out := w.translateEvent(ev)
 	got, ok := out.(pubsub.Event[permission.PermissionNotification])
 	require.True(t, ok, "expected pubsub.Event[permission.PermissionNotification], got %T", out)
+	require.Equal(t, "r1", got.Payload.RequestID)
 	require.Equal(t, "s1", got.Payload.SessionID)
 	require.Equal(t, "tc-1", got.Payload.ToolCallID)
 	require.True(t, got.Payload.Granted)

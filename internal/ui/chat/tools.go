@@ -289,7 +289,7 @@ func NewToolMessageItem(
 	workingDir string,
 ) ToolMessageItem {
 	var item ToolMessageItem
-	switch renderedToolName(toolCall) {
+	switch name := renderedToolName(toolCall); name {
 	case tools.BashToolName:
 		item = NewBashToolMessageItem(sty, toolCall, result, canceled, workingDir)
 	case tools.TerminalToolName:
@@ -349,9 +349,9 @@ func NewToolMessageItem(
 	case tools.LSPRestartToolName:
 		item = NewLSPRestartToolMessageItem(sty, toolCall, result, canceled)
 	default:
-		if IsDockerMCPTool(toolCall.Name) {
+		if IsDockerMCPTool(name) {
 			item = NewDockerMCPToolMessageItem(sty, toolCall, result, canceled)
-		} else if strings.HasPrefix(toolCall.Name, "mcp_") {
+		} else if strings.HasPrefix(name, "mcp_") {
 			item = NewMCPToolMessageItem(sty, toolCall, result, canceled)
 		} else {
 			item = NewGenericToolMessageItem(sty, toolCall, result, canceled)
@@ -2085,8 +2085,14 @@ func (t *baseToolMessageItem) formatAgentResultForCopy() string {
 
 // renderedToolName is the tool a call is drawn as when a merged tool does
 // what a retired one did: job_output without a shell_id lists jobs, as
-// job_list did, and fetch with a file_path saves a file, as download did.
+// job_list did, and fetch with a file_path saves a file, as download did. It
+// is "" when a plugin has its own words for the calls of a tool it replaced.
 func renderedToolName(toolCall message.ToolCall) string {
+	if CustomToolLookup != nil {
+		if cfg, ok := CustomToolLookup(toolCall.Name); ok && cfg.Title+cfg.Summary != "" {
+			return ""
+		}
+	}
 	switch toolCall.Name {
 	case tools.JobOutputToolName:
 		var params tools.JobOutputParams

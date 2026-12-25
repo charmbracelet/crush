@@ -1107,6 +1107,9 @@ type Agent struct {
 
 	// Overrides the context paths for this agent
 	ContextPaths []string `json:"context_paths,omitempty"`
+
+	// ReadOnly marks a subagent of an agent that must not change anything.
+	ReadOnly bool `json:"-"`
 }
 
 type Tools struct {
@@ -1632,6 +1635,12 @@ func allToolNames() []string {
 	}
 }
 
+// ToolNames returns the names of the built-in and the custom tools. An agent
+// may be without some of them.
+func (c *Config) ToolNames() []string {
+	return append(allToolNames(), c.enabledCustomToolNames()...)
+}
+
 // optInToolNames are built-in tools left out unless enabled_tools names
 // them. Real sessions call them rarely and they fail often, so most agents
 // would pay for their descriptions on every request without using them.
@@ -1715,7 +1724,7 @@ func (c *Config) SetupAgents() {
 	disabled = append(disabled, filterSlice(optInToolNames, c.Options.EnabledTools, false)...)
 	// Custom tools join the coder's list only: the task and plan agents
 	// filter to fixed read-only sets, so they never see them.
-	allowedTools := resolveAllowedTools(append(allToolNames(), c.enabledCustomToolNames()...), disabled)
+	allowedTools := resolveAllowedTools(c.ToolNames(), disabled)
 
 	agents := map[string]Agent{
 		AgentCoder: {

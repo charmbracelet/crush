@@ -26,7 +26,7 @@ func Translate(ev any) Event {
 	case pubsub.Event[notify.RunComplete]:
 		return RunComplete{SessionID: e.Payload.SessionID}
 	case pubsub.Event[permission.PermissionRequest]:
-		return PermissionRequested{ToolCallID: e.Payload.ToolCallID}
+		return PermissionRequested{RequestID: e.Payload.ID, ToolCallID: e.Payload.ToolCallID}
 	case pubsub.Event[permission.PermissionNotification]:
 		return translateNotification(proto.PermissionNotification(e.Payload))
 
@@ -40,7 +40,7 @@ func Translate(ev any) Event {
 	case pubsub.Event[proto.RunComplete]:
 		return RunComplete{SessionID: e.Payload.SessionID}
 	case pubsub.Event[proto.PermissionRequest]:
-		return PermissionRequested{ToolCallID: e.Payload.ToolCallID}
+		return PermissionRequested{RequestID: e.Payload.ID, ToolCallID: e.Payload.ToolCallID}
 	case pubsub.Event[proto.PermissionNotification]:
 		return translateNotification(e.Payload)
 	case pubsub.Event[proto.AgentEvent]:
@@ -60,7 +60,7 @@ func translateNotification(n proto.PermissionNotification) Event {
 	if !n.Granted && !n.Denied && !n.Cancelled {
 		return nil
 	}
-	return PermissionResolved{ToolCallID: n.ToolCallID}
+	return PermissionResolved{RequestID: n.RequestID, ToolCallID: n.ToolCallID}
 }
 
 // translateMessage is the shared message-mapping logic for both domain

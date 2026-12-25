@@ -99,6 +99,9 @@ type CreatePermissionRequest struct {
 }
 
 type PermissionNotification struct {
+	// RequestID is the ID of the [PermissionRequest]. Servers of earlier
+	// versions leave it out.
+	RequestID  string `json:"request_id,omitempty"`
 	SessionID  string `json:"session_id"`
 	ToolCallID string `json:"tool_call_id"`
 	Granted    bool   `json:"granted"`
@@ -115,6 +118,15 @@ type PermissionNotification struct {
 	// when it has finished. Nothing else about the request has changed at
 	// either end, so hosts should show a status and not a prompt.
 	Classifying bool `json:"classifying,omitempty"`
+}
+
+// IsFor reports whether the notification is about a request of a tool call. A
+// call can make several, so its ID only counts for lack of the request's own.
+func (n PermissionNotification) IsFor(requestID, toolCallID string) bool {
+	if n.RequestID == "" {
+		return n.ToolCallID == toolCallID
+	}
+	return n.RequestID == requestID
 }
 
 // Outcome is how a permission prompt the user saw was resolved.
@@ -301,6 +313,7 @@ func (s *permissionService) resolve(permission PermissionRequest, granted, denie
 	}
 
 	s.notificationBroker.Publish(pubsub.CreatedEvent, PermissionNotification{
+		RequestID:  req.ID,
 		SessionID:  req.SessionID,
 		ToolCallID: req.ToolCallID,
 		Granted:    granted,
@@ -377,6 +390,7 @@ func (s *permissionService) Request(ctx context.Context, opts CreatePermissionRe
 	// and audit subscribers see the outcome.
 	if hookApproved(ctx, opts.ToolCallID) {
 		s.notificationBroker.Publish(pubsub.CreatedEvent, PermissionNotification{
+			RequestID:  uuid.New().String(), // not that of any prompt
 			SessionID:  opts.SessionID,
 			ToolCallID: opts.ToolCallID,
 			Granted:    true,
@@ -434,6 +448,7 @@ func (s *permissionService) Request(ctx context.Context, opts CreatePermissionRe
 		classifying := mode.AutoClassifies()
 		if classifying {
 			s.notificationBroker.Publish(pubsub.CreatedEvent, PermissionNotification{
+				RequestID:   permission.ID,
 				SessionID:   opts.SessionID,
 				ToolCallID:  opts.ToolCallID,
 				Classifying: true,
@@ -442,6 +457,7 @@ func (s *permissionService) Request(ctx context.Context, opts CreatePermissionRe
 		res := h.PrePermission(ctx, permission, mode)
 		if classifying {
 			s.notificationBroker.Publish(pubsub.CreatedEvent, PermissionNotification{
+				RequestID:   permission.ID,
 				SessionID:   opts.SessionID,
 				ToolCallID:  opts.ToolCallID,
 				Classifying: false,
@@ -454,6 +470,7 @@ func (s *permissionService) Request(ctx context.Context, opts CreatePermissionRe
 		case HookDecisionDeny:
 			s.recordDenial(opts.ToolCallID, res.Reason)
 			s.notificationBroker.Publish(pubsub.CreatedEvent, PermissionNotification{
+				RequestID:  permission.ID,
 				SessionID:  opts.SessionID,
 				ToolCallID: opts.ToolCallID,
 				Denied:     true,
@@ -466,6 +483,7 @@ func (s *permissionService) Request(ctx context.Context, opts CreatePermissionRe
 	// Only now tell the UI a decision is owed: everything automatic that
 	// could answer has, so this is the point where a human really is needed.
 	s.notificationBroker.Publish(pubsub.CreatedEvent, PermissionNotification{
+		RequestID:  permission.ID,
 		SessionID:  opts.SessionID,
 		ToolCallID: opts.ToolCallID,
 	})
@@ -495,6 +513,7 @@ func (s *permissionService) Request(ctx context.Context, opts CreatePermissionRe
 		s.clearEscalation(permission.ToolCallID)
 		if _, ok := s.pendingRequests.Take(permission.ID); ok {
 			s.notificationBroker.Publish(pubsub.CreatedEvent, PermissionNotification{
+				RequestID:  permission.ID,
 				SessionID:  opts.SessionID,
 				ToolCallID: opts.ToolCallID,
 				Cancelled:  true,
@@ -552,6 +571,7 @@ func (s *permissionService) isApproved(req PermissionRequest) bool {
 
 func (s *permissionService) notifyGranted(req PermissionRequest) {
 	s.notificationBroker.Publish(pubsub.CreatedEvent, PermissionNotification{
+		RequestID:  req.ID,
 		SessionID:  req.SessionID,
 		ToolCallID: req.ToolCallID,
 		Granted:    true,

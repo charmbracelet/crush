@@ -118,3 +118,43 @@ func TestClosingThePluginsLeavesTheModelsAlone(t *testing.T) {
 	app.Plugins.Close()
 	require.True(t, app.Config().IsModelAvailable("p", "m"))
 }
+
+// toolCoordinator is a coordinator that plugins can use.
+type toolCoordinator struct{ initFakeCoordinator }
+
+func (*toolCoordinator) ListTools(context.Context) ([]lua.ToolInfo, error) {
+	return []lua.ToolInfo{{Name: "bash"}}, nil
+}
+
+func (*toolCoordinator) AskModel(context.Context, lua.LLM) (string, error) { return "", nil }
+
+func (*toolCoordinator) CallTool(_ context.Context, call lua.CallTool) (lua.ToolOutput, error) {
+	return lua.ToolOutput{Text: call.Name + " ran"}, nil
+}
+
+// Plugins start before the agent, and may ask for its tools right away.
+func TestPluginsWaitForTheAgentsTools(t *testing.T) {
+	t.Parallel()
+	app := &App{}
+	host := pluginHost{app}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	_, err := host.Do(ctx, lua.ListTools{})
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+
+	time.AfterFunc(20*time.Millisecond, func() {
+		app.agentInitMu.Lock()
+		defer app.agentInitMu.Unlock()
+		app.AgentCoordinator = &toolCoordinator{}
+	})
+	tools, err := host.Do(t.Context(), lua.ListTools{})
+	require.NoError(t, err)
+	require.Equal(t, []lua.ToolInfo{{Name: "bash"}}, tools)
+	out, err := host.Do(t.Context(), lua.CallTool{Name: "bash"})
+	require.NoError(t, err)
+	require.Equal(t, lua.ToolOutput{Text: "bash ran"}, out)
+
+	_, err = host.Do(t.Context(), 5)
+	require.EqualError(t, err, "the app can't handle a int")
+}

@@ -3,6 +3,7 @@ package lua_test
 import (
 	"encoding/json"
 	"errors"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -101,9 +102,6 @@ func TestDrawingATool(t *testing.T) {
 	`)
 	call := lua.ChatCall{ID: "1", Name: "bash", Session: "s", Status: lua.CallPending}
 	d := draw(m.ToolDrawers("bash")[0], call)
-	node, ok := d.Answer(20)
-	require.Nil(t, node, "the first frame must not wait for Lua")
-	require.False(t, ok)
 	draws(t, d, "1|bash|s|pending|?||none|false|0|20")
 
 	for _, step := range []struct {
@@ -124,6 +122,29 @@ func TestDrawingATool(t *testing.T) {
 		d.Set(call)
 		draws(t, d, step.want)
 	}
+}
+
+// A frame never waits for Lua, which may be busy with something else.
+func TestDrawingDoesNotWait(t *testing.T) {
+	t.Parallel()
+	done := filepath.Join(t.TempDir(), "done")
+	m, ui := load(t, `
+		crush.on("be.busy", function()
+			crush.notify("busy")
+			local file
+			repeat file = io.open([[`+done+`]]) until file
+			file:close()
+		end)
+		crush.ui.draw("bash", function() return "drawn" end)
+	`)
+	m.Post("be.busy", "", nil)
+	ui.WaitMessages(t, "busy")
+	d := draw(m.ToolDrawers("bash")[0], lua.ChatCall{})
+	node, ok := d.Answer(20)
+	require.Nil(t, node)
+	require.False(t, ok)
+	write(t, done, "")
+	draws(t, d, "drawn")
 }
 
 // Whatever goes wrong in a drawing, there is nothing left of it, so that Crush
@@ -147,8 +168,8 @@ func TestFailedDrawingShowsNothing(t *testing.T) {
 		d.Set(lua.ChatCall{Output: "fine"})
 		draws(t, d, "fine")
 	}
+	require.Eventually(t, func() bool { return len(ui.Messages()) == 3 }, waitFor, tick)
 	messages := ui.Messages()
-	require.Len(t, messages, 3)
 	require.Equal(t, `test: the drawing of "bash" calls failed: test.lua:3: oops`, messages[0])
 	require.Contains(t, messages[1], "a view can't do")
 	require.Contains(t, messages[2], "not userdata")
@@ -223,8 +244,8 @@ func TestRewriters(t *testing.T) {
 		rewritten, _ := second.Rewritten()
 		require.Equal(c, "12", rewritten)
 	}, 30*time.Second, time.Millisecond)
+	require.Eventually(t, func() bool { return len(ui.Messages()) == 2 }, waitFor, tick)
 	messages := ui.Messages()
-	require.Len(t, messages, 2)
 	require.Equal(t, "test: the rewriting of assistant text failed: test.lua:3: oops", messages[0])
 	require.Contains(t, messages[1], "it must return the text to show, not a table")
 }

@@ -710,7 +710,7 @@ func TestSubagentIsNoPartOfTheCall(t *testing.T) {
 		crush.on("post_tool_use:forward", function(ev) crush.notify(ev.output) end)`, pluginEnvOptions{headless: true})
 	results := env.prompt(t, `tool:agent {"prompt":"x"}`, `tool:forward {"tool":"agent","input":{"prompt":"y"}}`, "the subagent is done")
 	require.Contains(t, results[0].Content, "the subagent is done")
-	require.Equal(t, []string{`for the task agent there is no tool "agent"`}, env.ui.Messages())
+	env.ui.WaitMessages(t, `for the task agent there is no tool "agent"`)
 }
 
 // What a hook would not let the model do, a plugin can't do to its call.

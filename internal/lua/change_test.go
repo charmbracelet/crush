@@ -156,7 +156,7 @@ func TestWhichEventsFailClosed(t *testing.T) {
 	time.AfterFunc(20*time.Millisecond, cancel)
 	m.SetBusyLimit(time.Minute)
 	require.False(t, emit(ctx).Denied())
-	require.Len(t, ui.Messages(), 1)
+	require.Eventually(t, func() bool { return len(ui.Messages()) == 1 }, waitFor, tick)
 }
 
 // A guard that hangs lets nothing through: neither what it hangs on nor what

@@ -271,6 +271,12 @@ type AssistantMessageItem struct {
 
 	// turnTimer is set while the UI has handed this spinner the turn time.
 	turnTimer turnTimerSlot
+
+	// thinkingText and answerText are what Lua plugins make of the message,
+	// see plugin.go.
+	thinkingText, answerText pluginText
+	// empty means that the last render had nothing to show.
+	empty bool
 }
 
 var _ Expandable = (*AssistantMessageItem)(nil)
@@ -336,6 +342,16 @@ func (a *AssistantMessageItem) ID() string {
 	return a.message.ID
 }
 
+// thinking and answer return the texts to show, which are the message's own
+// unless plugins rewrite them.
+func (a *AssistantMessageItem) thinking() string {
+	return a.thinkingText.of(a.message.ReasoningContent().Thinking)
+}
+
+func (a *AssistantMessageItem) answer() string {
+	return a.answerText.of(a.message.Content().Text)
+}
+
 // RawRender implements [MessageItem].
 func (a *AssistantMessageItem) RawRender(width int) string {
 	cappedWidth := cappedMessageWidth(width)
@@ -346,6 +362,7 @@ func (a *AssistantMessageItem) RawRender(width int) string {
 	}
 
 	content, height := a.renderMessageContent(cappedWidth)
+	a.empty = content == "" && spinner == ""
 	highlightedContent := a.renderHighlighted(content, cappedWidth, height)
 	if spinner != "" {
 		if highlightedContent != "" {
@@ -483,11 +500,13 @@ func (a *AssistantMessageItem) compositionKey() uint64 {
 // render is recomputed.
 func (a *AssistantMessageItem) renderMessageContent(width int) (string, int) {
 	var messageParts []string
-	thinking := strings.TrimSpace(a.message.ReasoningContent().Thinking)
-	content := strings.TrimSpace(a.message.Content().Text)
+	thinking := strings.TrimSpace(a.thinking())
+	content := strings.TrimSpace(a.answer())
 
 	if thinking != "" && !a.thinkingHidden {
 		messageParts = append(messageParts, a.cachedThinking(width))
+	} else {
+		a.thinkingBoxHeight = 0
 	}
 
 	if content != "" {
@@ -593,8 +612,14 @@ func (a *AssistantMessageItem) SetThinkingHidden(hidden bool) {
 // hash from the saved state rather than re-hashing the entire
 // accumulated text. See CHARM-1785.
 func (a *AssistantMessageItem) thinkingKey() (uint64, uint64) {
-	thinking := a.message.ReasoningContent().Thinking
-	srcHash := a.thinkingHashIncremental(thinking)
+	thinking := a.thinking()
+	var srcHash uint64
+	if a.thinkingText.rewritten() {
+		// Plugins can change any of it from one time to the next.
+		srcHash = fnv64(thinking)
+	} else {
+		srcHash = a.thinkingHashIncremental(thinking)
+	}
 
 	showFooter := !a.message.HasReasoningAwaitingAnswer() || len(a.message.ToolCalls()) > 0
 	var durationStr string
@@ -664,7 +689,18 @@ func (a *AssistantMessageItem) contentKey() (uint64, uint64) {
 		// landed.
 		extra |= 4
 	}
-	return a.contentHashOf(a.message.Content().Text), uint64(extra)
+	if a.answerText.rewritten() {
+		// The markers of a plan decide about its card, and plugins don't
+		// get to see them.
+		text := a.message.Content().Text
+		if plan.StartMarkerPresent(text) {
+			extra |= 8
+		}
+		if plan.ReadyMarkerPresent(text) {
+			extra |= 16
+		}
+	}
+	return a.contentHashOf(a.answer()), uint64(extra)
 }
 
 // contentHashOf returns the FNV-64a hash of text, reusing the last result
@@ -729,7 +765,7 @@ func (a *AssistantMessageItem) cachedThinking(width int) string {
 	if a.thinkingSec.hit(width, srcHash, extra) {
 		a.thinkingBoxHeight = a.thinkingSec.aux
 	} else {
-		out := a.renderThinking(a.message.ReasoningContent().Thinking, width)
+		out := a.renderThinking(a.thinking(), width)
 		a.thinkingSec.store(width, srcHash, extra, out, a.thinkingBoxHeight)
 	}
 	if a.thinkingSettled() {
@@ -779,6 +815,7 @@ func (a *AssistantMessageItem) cachedContent(width int) string {
 // renderContent renders the content section without consulting its cache.
 func (a *AssistantMessageItem) renderContent(width int) string {
 	text := a.message.Content().Text
+	shown := plan.StripMarkers(a.answer())
 	// In plan mode the agent ends its final plan with a sentinel marker.
 	// Hide the end plan marker and wrap the message in a background "card" so
 	// the plan stands out from regular assistant replies. Mirrors the
@@ -787,16 +824,16 @@ func (a *AssistantMessageItem) renderContent(width int) string {
 	case a.hasCheckpoint():
 		return a.renderCompactionCard(width)
 	case plan.ReadyMarkerPresent(text):
-		return a.renderPlanCard(plan.StripMarkers(text), width)
+		return a.renderPlanCard(shown, width)
 	case a.planStreaming() && plan.StartMarkerPresent(text):
 		// While the plan streams, draw the card as an open box: top
 		// and side borders only. The bottom border closes once the
 		// plan-ready marker arrives. The plan-start marker gates the
 		// card so intermediate exploratory replies in plan mode never
 		// grow a border.
-		return a.renderPlanCardStreaming(plan.StripMarkers(text), width)
+		return a.renderPlanCardStreaming(shown, width)
 	default:
-		return a.renderMarkdown(plan.StripMarkers(text), width)
+		return a.renderMarkdown(shown, width)
 	}
 }
 
@@ -1215,7 +1252,7 @@ func (a *AssistantMessageItem) renderError(width int) string {
 // isSpinning returns true while the message is unfinished and has shown
 // neither answer text nor tool calls.
 func (a *AssistantMessageItem) isSpinning() bool {
-	hasContent := strings.TrimSpace(a.message.Content().Text) != ""
+	hasContent := strings.TrimSpace(a.answer()) != ""
 	return !a.message.IsFinished() && !hasContent && len(a.message.ToolCalls()) == 0
 }
 
@@ -1276,7 +1313,7 @@ func (a *AssistantMessageItem) clearCache() {
 // there is nothing to expand, and mutating the view mode would
 // thrash the thinking-section cache key for no visible benefit.
 func (a *AssistantMessageItem) ToggleExpanded() bool {
-	if strings.TrimSpace(a.message.ReasoningContent().Thinking) == "" {
+	if strings.TrimSpace(a.thinking()) == "" {
 		return a.thinkingViewMode != thinkingCollapsed
 	}
 	switch a.thinkingViewMode {
@@ -1320,7 +1357,7 @@ func (a *AssistantMessageItem) ToggleExpanded() bool {
 // an off-by-one that let a source whose post-newline-split length
 // equalled the cap skip the tail-window step.
 func (a *AssistantMessageItem) tailWindowWouldTruncate() bool {
-	lineCount := 1 + strings.Count(a.message.ReasoningContent().Thinking, "\n")
+	lineCount := 1 + strings.Count(a.thinking(), "\n")
 	return lineCount > maxExpandedThinkingTailLines
 }
 

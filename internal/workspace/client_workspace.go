@@ -2251,6 +2251,8 @@ func protoToMessage(m proto.Message) message.Message {
 				Model:  v.Model,
 				Job:    v.Job,
 			})
+		case proto.Card:
+			msg.Parts = append(msg.Parts, message.Card{Kind: v.Kind, Data: v.Data})
 		}
 	}
 

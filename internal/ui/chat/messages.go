@@ -716,6 +716,10 @@ func ExtractMessageItems(sty *styles.Styles, msg *message.Message, toolResults m
 			items = append(items, item)
 		}
 		return items
+	case message.Plugin:
+		if card, ok := msg.Card(); ok {
+			return []MessageItem{NewCardItem(sty, msg.ID, msg.SessionID, card)}
+		}
 	}
 	return []MessageItem{}
 }

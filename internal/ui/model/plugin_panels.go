@@ -76,10 +76,6 @@ type pluginPanel struct {
 // updates the layout.
 func (m *UI) syncPluginScreen() {
 	plugins := m.luaPlugins()
-	if plugins.Reloading() {
-		// Panels must not go away that come back at once.
-		return
-	}
 	s := &m.pluginScreen
 	old := s.panels
 	s.panels = nil

@@ -98,6 +98,7 @@ func (a *sessionAgent) runSummarize(ctx context.Context, largeModel Model, sessi
 	if err != nil {
 		return compaction.Preview{}, err
 	}
+	msgs = a.setCardsAside(sessionID, msgs)
 	if len(msgs) == 0 {
 		// Nothing to summarize.
 		return compaction.Preview{}, nil

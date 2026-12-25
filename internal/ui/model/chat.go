@@ -135,6 +135,8 @@ type Chat struct {
 	folded        bool
 	foldedLen     int
 	foldedVersion uint64
+	// plugins is the part that Lua plugins have in the chat.
+	plugins chatPlugins
 }
 
 // scrollbarHideDuration is how long the scrollbar remains visible after scroll activity.
@@ -429,6 +431,7 @@ func (m *Chat) SetMessages(msgs ...chat.MessageItem) tea.Cmd {
 			}
 		}
 		m.applyShowImages(msg)
+		m.applyExpansion(msg)
 		if item, ok := msg.(chat.ImageShower); ok {
 			cmds = append(cmds, item.DecodeImage())
 		}
@@ -473,6 +476,7 @@ func (m *Chat) appendItems(msgs []chat.MessageItem) {
 			}
 		}
 		m.applyShowImages(msg)
+		m.applyExpansion(msg)
 		items[i] = msg
 	}
 	m.list.AppendItems(items...)
@@ -1001,7 +1005,7 @@ func (m *Chat) isSelectable(index int) bool {
 		return false
 	}
 	_, ok := item.(list.Focusable)
-	return ok
+	return ok && !list.Hidden(item)
 }
 
 // SetSelected sets the selected message index in the chat list.
@@ -1182,7 +1186,7 @@ func (m *Chat) RemoveStaleToolCalls(messageID string, keep []message.ToolCall) {
 			if !slices.ContainsFunc(keep, func(tc message.ToolCall) bool { return tc.ID == id }) {
 				stale = append(stale, id)
 			}
-		case item.ID() == messageID || item.ID() == chat.AssistantInfoID(messageID):
+		case item.ID() == messageID || item.ID() == chat.AssistantInfoID(messageID) || isCard(item):
 		case chat.IsQueuedUserID(item.ID()):
 			// The queued prompts wait under the live message.
 		case isSummary(item):
@@ -1221,11 +1225,11 @@ func (m *Chat) MessageItemAt(i int) chat.MessageItem {
 	return item
 }
 
-// lastItemBeforeTurnTimer returns the last item, ignoring the turn timer
-// and the queued prompts under it.
+// lastItemBeforeTurnTimer returns the last item, ignoring the turn timer, the
+// queued prompts under it, and cards, which are not part of the turn.
 func (m *Chat) lastItemBeforeTurnTimer() chat.MessageItem {
 	for i := m.list.Len() - 1; i >= 0; i-- {
-		if item := m.MessageItemAt(i); item != nil && item.ID() != chat.PendingAssistantID && !chat.IsQueuedUserID(item.ID()) {
+		if item := m.MessageItemAt(i); item != nil && item.ID() != chat.PendingAssistantID && !chat.IsQueuedUserID(item.ID()) && !isCard(item) {
 			return item
 		}
 	}
@@ -1253,6 +1257,7 @@ func (m *Chat) ToggleExpandedSelectedItem() {
 // re-pins the view to the bottom.
 func (m *Chat) toggleExpanded(expandable chat.Expandable) {
 	m.list.KeepScrollPosition(func() { expandable.ToggleExpanded() })
+	m.plugins.toggled, _ = expandable.(chat.PluginItem)
 }
 
 // IsSelectedShellItem returns true if the currently selected item is a

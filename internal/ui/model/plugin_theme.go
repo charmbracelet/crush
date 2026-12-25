@@ -79,7 +79,7 @@ func themeNames() []string {
 // the configuration, which may just have appeared or be gone.
 func (m *UI) syncPluginThemes() tea.Cmd {
 	theme := &m.pluginTheme
-	if theme.choosing > 0 || m.luaPlugins().Reloading() {
+	if theme.choosing > 0 {
 		return nil // Which one belongs there is about to change.
 	}
 	added := m.luaPlugins().Themes()

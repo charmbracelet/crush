@@ -2,6 +2,7 @@ package list
 
 import (
 	"image"
+	"slices"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
@@ -412,23 +413,27 @@ func (l *List) render(idx int, item Item) *listCacheEntry {
 	rawItem := l.items[idx]
 	rendered := strings.TrimRight(item.Render(l.width), "\n")
 	lines := strings.Split(rendered, "\n")
+	height := len(lines)
+	if Hidden(rawItem) {
+		lines, height = nil, 0
+	}
 
 	entry := l.cache[rawItem]
 	if entry == nil {
 		entry = &listCacheEntry{}
 		l.cache[rawItem] = entry
 	}
-	if entry.height != len(lines) {
+	if entry.height != height {
 		l.totalHeightValid = false
 		// A partly scrolled-out first item grows into the offset, so the
 		// rows below it stay where the user is reading.
 		if idx == l.offsetIdx && l.offsetLine > 0 && l.rowsBelowVisible(entry.height) {
-			l.offsetLine = max(0, l.offsetLine+len(lines)-entry.height)
+			l.offsetLine = max(0, l.offsetLine+height-entry.height)
 		}
 	}
 	// The version is read after Render so a bump Render itself causes is
 	// not mistaken for a later mutation.
-	*entry = listCacheEntry{width: l.width, version: rawItem.Version(), height: len(lines), lines: lines}
+	*entry = listCacheEntry{width: l.width, version: rawItem.Version(), height: height, lines: lines}
 	return entry
 }
 
@@ -801,6 +806,19 @@ func (l *List) ReplaceItems(items ...Item) {
 // AppendItems appends items to the list.
 func (l *List) AppendItems(items ...Item) {
 	l.items = append(l.items, items...)
+	l.totalHeightValid = false
+}
+
+// InsertItems inserts items before the one at the given index. The view and
+// the selection stay with the items they are on.
+func (l *List) InsertItems(idx int, items ...Item) {
+	l.items = slices.Insert(l.items, idx, items...)
+	if l.offsetIdx >= idx {
+		l.offsetIdx += len(items)
+	}
+	if l.selectedIdx >= idx {
+		l.selectedIdx += len(items)
+	}
 	l.totalHeightValid = false
 }
 

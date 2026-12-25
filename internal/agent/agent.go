@@ -989,7 +989,7 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCal
 
 	// Add the user message to the session. The context sent ahead of the
 	// prompt is stored with it so later requests replay the same text.
-	modelContext := hostContextPrompt(call.HostContext) + notesPrompt(a.takeNotes(call.SessionID))
+	modelContext := hostContextPrompt(call.HostContext) + notesPrompt(a.pendingNotes(call.SessionID, msgs))
 	_, err = a.createUserMessage(ctx, call, modelContext)
 	if err != nil {
 		return turnOutcome{err: err}

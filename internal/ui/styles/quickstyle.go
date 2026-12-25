@@ -274,6 +274,7 @@ func quickStyle(o quickStyleOpts) Styles {
 	)
 
 	s.Background = o.bgBase
+	s.Tokens = newTokens(o)
 
 	// The terminal's background is restored before the banner is printed.
 	// Keep text on its default foreground so it stays readable after exit.

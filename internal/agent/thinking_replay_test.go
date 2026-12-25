@@ -47,11 +47,20 @@ type staleReasoningModel struct {
 	// inStream reports the rejection as a stream part rather than as the
 	// error Stream returns.
 	inStream bool
+	// refuses, if set, picks the prompts to reject instead.
+	refuses func(fantasy.Prompt) bool
+}
+
+func (m *staleReasoningModel) rejects(prompt fantasy.Prompt) bool {
+	if m.refuses != nil {
+		return m.refuses(prompt)
+	}
+	return hasPriorReasoning(prompt)
 }
 
 func (m *staleReasoningModel) Stream(_ context.Context, call fantasy.Call) (fantasy.StreamResponse, error) {
 	m.prompts = append(m.prompts, call.Prompt)
-	if hasPriorReasoning(call.Prompt) {
+	if m.rejects(call.Prompt) {
 		if !m.inStream {
 			return nil, signatureError()
 		}
@@ -67,7 +76,7 @@ func (m *staleReasoningModel) Stream(_ context.Context, call fantasy.Call) (fant
 
 func (m *staleReasoningModel) Generate(_ context.Context, call fantasy.Call) (*fantasy.Response, error) {
 	m.prompts = append(m.prompts, call.Prompt)
-	if hasPriorReasoning(call.Prompt) {
+	if m.rejects(call.Prompt) {
 		return nil, signatureError()
 	}
 	return &fantasy.Response{}, nil
@@ -80,7 +89,11 @@ func hasPriorReasoning(prompt fantasy.Prompt) bool {
 			lastUser = i
 		}
 	}
-	for _, msg := range prompt[:lastUser] {
+	return hasReasoning(prompt[:lastUser])
+}
+
+func hasReasoning(prompt fantasy.Prompt) bool {
+	for _, msg := range prompt {
 		for _, part := range msg.Content {
 			if part.GetType() == fantasy.ContentTypeReasoning {
 				return true
@@ -118,6 +131,33 @@ func TestThinkingReplayModel_RetriesWithoutPriorReasoning(t *testing.T) {
 			require.Len(t, retried, 4, "a turn left with nothing but reasoning is dropped")
 			require.Equal(t, assistantParts(fantasy.TextPart{Text: "answer"}), retried[1])
 			require.Equal(t, original[4], retried[3], "the tool loop in progress keeps its reasoning")
+		})
+	}
+}
+
+// The reasoning of the tool loop in progress can be refused too, and nothing
+// but going without it gets the turn any further.
+func TestThinkingReplayModel_DropsAllReasoningLast(t *testing.T) {
+	t.Parallel()
+	for name, inStream := range map[string]bool{"returned error": false, "stream error": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			inner := &staleReasoningModel{inStream: inStream, refuses: hasReasoning}
+			last := lastPartType(t, newThinkingReplayModel(inner), fantasy.Call{Prompt: replayPrompt()})
+			require.Equal(t, fantasy.StreamPartTypeFinish, last.Type)
+			require.Len(t, inner.prompts, 3)
+			require.False(t, hasPriorReasoning(inner.prompts[1]))
+			require.Equal(t, fantasy.Prompt{
+				userText("one"),
+				assistantParts(fantasy.TextPart{Text: "answer"}),
+				userText("two"),
+				assistantParts(fantasy.ToolCallPart{ToolCallID: "call"}),
+			}, inner.prompts[2])
+
+			inner.prompts = nil
+			_, err := newThinkingReplayModel(inner).Generate(t.Context(), fantasy.Call{Prompt: replayPrompt()})
+			require.NoError(t, err)
+			require.Len(t, inner.prompts, 3)
 		})
 	}
 }
@@ -206,9 +246,9 @@ func TestThinkingReplayModel_LeavesOtherFailuresAlone(t *testing.T) {
 			err:    &fantasy.ProviderError{StatusCode: http.StatusInternalServerError, Message: signatureErrorMessage},
 			prompt: replayPrompt(),
 		},
-		"no earlier reasoning": {
+		"no reasoning": {
 			err:    signatureError(),
-			prompt: fantasy.Prompt{userText("one"), assistantParts(fantasy.ReasoningPart{Text: "c"}, fantasy.ToolCallPart{ToolCallID: "call"})},
+			prompt: fantasy.Prompt{userText("one"), assistantParts(fantasy.ToolCallPart{ToolCallID: "call"})},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

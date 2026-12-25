@@ -20,6 +20,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/charmbracelet/crush/internal/lua"
+
 	"charm.land/catwalk/v3/pkg/catwalk"
 	powernapConfig "charm.land/powernap/config"
 	"github.com/charmbracelet/crush/internal/agent/hyper"
@@ -259,6 +261,8 @@ func Load(ctx context.Context, workingDir, dataDir string, debug bool) (*ConfigS
 	envVars, resolver, providerEnv, providerResolver := cfg.resolveEnvironment(workingDir)
 	store.envVars, store.resolver = envVars, resolver
 	store.configuredFromFile = configuredFromFiles(cfg)
+	store.luaPlugins = newLuaPlugins(ctx, store)
+	store.luaPlugins.Load(ctx)
 
 	// Renew catalog credentials before taking writeMu: refreshing persists
 	// the token through the same config-write path.
@@ -1239,6 +1243,22 @@ func ProjectPluginsDir(cwd string) string {
 // project's.
 func lookupPlugins(cwd string) []string {
 	return plugins.Scripts(plugins.GlobalRoot(GlobalConfig()), ProjectPluginsDir(cwd))
+}
+
+// newLuaPlugins returns the manager for the project's Lua plugins, or nil for
+// a clean start, which runs none.
+func newLuaPlugins(ctx context.Context, store *ConfigStore) *lua.Manager {
+	if IsClean() {
+		return nil
+	}
+	return lua.NewManager(lua.Options{
+		Files: func() []string {
+			return plugins.LuaPlugins(plugins.GlobalRoot(GlobalConfig()), ProjectPluginsDir(store.workingDir))
+		},
+		WorkingDir:  store.workingDir,
+		Interactive: lua.IsInteractive(ctx),
+		Env:         store.Env,
+	})
 }
 
 // isShellConfig reports whether a config path is executed as Bash rather

@@ -310,6 +310,29 @@ func TestJSONHidesSecretsInStrings(t *testing.T) {
 	require.Equal(t, "TOKEN=[REDACTED:github-token]", noIDs(JSON(ctx, "TOKEN="+token)))
 }
 
+func TestAddedLeavesWhatWasThere(t *testing.T) {
+	t.Parallel()
+
+	mine, added := fake("ghp_", 36), fake("ghp_a", 35)
+	for name, tc := range map[string]struct{ before, after, want string }{
+		"nothing new":          {"use " + mine, "use " + mine, "use " + mine},
+		"something less":       {"please use " + mine, "use " + mine, "use " + mine},
+		"all of it":            {"", "é " + added, "é [REDACTED:github-token]"},
+		"at the end":           {"use " + mine, "use " + mine + "\nTOKEN=" + added, "use " + mine + "\nTOKEN=[REDACTED:github-token]"},
+		"in the middle":        {"use " + mine + " for è, " + mine, "use " + mine + " for é " + added + ", " + mine, "use " + mine + " for é [REDACTED:github-token], " + mine},
+		"one for another":      {"use " + mine + " now", "use " + added + " now", "use [REDACTED:github-token] now"},
+		"the value for a name": {"DB_PASSWORD= end", "DB_PASSWORD=hunter2hunter2 end", "DB_PASSWORD=[REDACTED:secret] end"},
+	} {
+		got := Added(ctx, tc.before, tc.after)
+		require.NotContains(t, got, added, name)
+		if i := strings.Index(got, notePrefix); i >= 0 {
+			got = got[:i] + StripNote(got[i:])
+		}
+		require.Equal(t, tc.want, noIDs(got), name)
+		require.Equal(t, tc.after, Added(WithEnabled(ctx, false), tc.before, tc.after), name)
+	}
+}
+
 func TestWithEnabledFalseTurnsEverythingOff(t *testing.T) {
 	t.Parallel()
 

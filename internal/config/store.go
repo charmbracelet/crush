@@ -16,6 +16,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/charmbracelet/crush/internal/lua"
+
 	"charm.land/catwalk/v3/pkg/catwalk"
 	hyperp "github.com/charmbracelet/crush/internal/agent/hyper"
 	"github.com/charmbracelet/crush/internal/discover"
@@ -176,6 +178,10 @@ type ConfigStore struct {
 	// build a fresh Config rather than mutating the live one.
 	configMu sync.RWMutex
 
+	// luaPlugins holds the project's Lua plugins. They are loaded with the
+	// config, and it outlives config reloads.
+	luaPlugins *lua.Manager
+
 	envVars   map[string]string // resolved env block; guarded by configMu
 	exportEnv bool              // see [ConfigStore.ExportEnvToProcess]; guarded by configMu
 	shellEnv  []string          // see [ConfigStore.SetShellEnv]; guarded by configMu
@@ -270,6 +276,11 @@ func (s *ConfigStore) SetShellEnv(entries []string) {
 	s.configMu.Lock()
 	defer s.configMu.Unlock()
 	s.shellEnv = slices.Clone(entries)
+}
+
+// Plugins returns the project's Lua plugins, nil if there can be none.
+func (s *ConfigStore) Plugins() *lua.Manager {
+	return s.luaPlugins
 }
 
 // WorkingDir returns the current working directory.

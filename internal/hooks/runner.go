@@ -197,6 +197,19 @@ func (r *Runner) Run(ctx context.Context, ev Event) AggregateResult {
 	return agg
 }
 
+// Watches reports whether any hook gets to see the calls of a tool.
+func (r *Runner) Watches(tool string) bool {
+	if r == nil {
+		return false
+	}
+	for _, event := range []string{EventPreToolUse, EventPostToolUse, EventPostToolUseFailure} {
+		if len(r.matchingHooks(Event{Name: event, Tool: &ToolCall{Name: tool}})) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // matchingHooks returns the hooks configured for the event, deduplicated
 // by command, keeping only those whose matcher accepts the tool name. A
 // matcher on an event without a tool name is ignored.

@@ -26,6 +26,7 @@ import (
 	"github.com/charmbracelet/crush/internal/history"
 	"github.com/charmbracelet/crush/internal/log"
 	"github.com/charmbracelet/crush/internal/lsp"
+	"github.com/charmbracelet/crush/internal/lua"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/pinentry"
@@ -2318,3 +2319,6 @@ func protoQuestionsToDomain(qs []proto.QuestionItem) []question.Question {
 	}
 	return out
 }
+
+// Plugins implements [Workspace]: they run on the server.
+func (w *ClientWorkspace) Plugins() *lua.Manager { return nil }

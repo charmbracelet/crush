@@ -25,7 +25,10 @@ var thinkingReplaySessions = csync.NewMap[string, struct{}]()
 // the history fail with a 400, and retrying sends the same history. On that
 // error the request is made again without the reasoning of earlier turns,
 // which the provider ignores anyway, and the session is remembered so later
-// requests skip the failed attempt.
+// requests skip the failed attempt. If the provider refuses that as well, as
+// when a plugin changes each request of a turn in another way, the request is
+// made without any reasoning. The model then loses its train of thought, but
+// the turn goes on.
 type thinkingReplayModel struct {
 	fantasy.LanguageModel
 }
@@ -42,8 +45,8 @@ func (m thinkingReplayModel) Generate(ctx context.Context, call fantasy.Call) (*
 	call = stripKnownSession(ctx, call)
 	resp, err := m.LanguageModel.Generate(ctx, call)
 	if err != nil {
-		if stripped, ok := withoutPriorReasoning(ctx, call, err); ok {
-			return m.LanguageModel.Generate(ctx, stripped)
+		if stripped, ok := withoutRefusedReasoning(ctx, call, err); ok {
+			return m.Generate(ctx, stripped)
 		}
 	}
 	return resp, err
@@ -54,8 +57,8 @@ func (m thinkingReplayModel) Stream(ctx context.Context, call fantasy.Call) (fan
 	call = stripKnownSession(ctx, call)
 	inner, err := m.LanguageModel.Stream(ctx, call)
 	if err != nil {
-		if stripped, ok := withoutPriorReasoning(ctx, call, err); ok {
-			return m.LanguageModel.Stream(ctx, stripped)
+		if stripped, ok := withoutRefusedReasoning(ctx, call, err); ok {
+			return m.Stream(ctx, stripped)
 		}
 		return nil, err
 	}
@@ -64,7 +67,7 @@ func (m thinkingReplayModel) Stream(ctx context.Context, call fantasy.Call) (fan
 		started := false
 		inner(func(part fantasy.StreamPart) bool {
 			if part.Type == fantasy.StreamPartTypeError && !started {
-				if stripped, ok := withoutPriorReasoning(ctx, call, part.Error); ok {
+				if stripped, ok := withoutRefusedReasoning(ctx, call, part.Error); ok {
 					retry = &stripped
 					return false
 				}
@@ -75,7 +78,7 @@ func (m thinkingReplayModel) Stream(ctx context.Context, call fantasy.Call) (fan
 		if retry == nil {
 			return
 		}
-		again, err := m.LanguageModel.Stream(ctx, *retry)
+		again, err := m.Stream(ctx, *retry)
 		if err != nil {
 			yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeError, Error: err})
 			return
@@ -91,14 +94,18 @@ func stripKnownSession(ctx context.Context, call fantasy.Call) fantasy.Call {
 	return call
 }
 
-// withoutPriorReasoning returns call minus the reasoning of earlier turns
-// when err says the provider refused replayed reasoning and there was some to
-// drop, and remembers the session so its later requests do the same.
-func withoutPriorReasoning(ctx context.Context, call fantasy.Call, err error) (fantasy.Call, bool) {
+// withoutRefusedReasoning returns call minus the reasoning of earlier turns,
+// or all reasoning if there is none of those, when err says the provider
+// refused replayed reasoning and there was some to drop. It remembers the
+// session so its later requests leave out the reasoning of earlier turns.
+func withoutRefusedReasoning(ctx context.Context, call fantasy.Call, err error) (fantasy.Call, bool) {
 	if !isThinkingReplayError(err) {
 		return call, false
 	}
 	stripped, ok := stripPriorReasoning(call)
+	if !ok {
+		stripped, ok = stripReasoning(call, func(int, fantasy.Message) bool { return true })
+	}
 	if !ok {
 		return call, false
 	}
@@ -125,10 +132,18 @@ func stripPriorReasoning(call fantasy.Call) (fantasy.Call, bool) {
 			lastAssistant = i
 		}
 	}
+	return stripReasoning(call, func(i int, msg fantasy.Message) bool {
+		return i < lastUser && (i != lastAssistant || !hasToolCall(msg))
+	})
+}
+
+// stripReasoning drops the reasoning of the assistant messages that drop
+// picks and reports whether there was any.
+func stripReasoning(call fantasy.Call, drop func(i int, msg fantasy.Message) bool) (fantasy.Call, bool) {
 	stripped := make(fantasy.Prompt, 0, len(call.Prompt))
 	dropped := false
 	for i, msg := range call.Prompt {
-		if i < lastUser && msg.Role == fantasy.MessageRoleAssistant && (i != lastAssistant || !hasToolCall(msg)) {
+		if msg.Role == fantasy.MessageRoleAssistant && drop(i, msg) {
 			kept := slices.DeleteFunc(slices.Clone(msg.Content), func(part fantasy.MessagePart) bool {
 				return part.GetType() == fantasy.ContentTypeReasoning
 			})

@@ -628,7 +628,7 @@ type typedCompletion struct {
 // openPluginCompletions opens the completions popup when the key has completed
 // a word that plugins complete, such as "#".
 func (m *UI) openPluginCompletions(msg tea.KeyPressMsg) {
-	if m.pluginHost == nil || msg.Text == "" {
+	if m.pluginHost == nil || msg.Text == "" || !m.prompt.Inserting() {
 		return
 	}
 	before := m.prompt.Value()[:m.textareaCursorOffset()]

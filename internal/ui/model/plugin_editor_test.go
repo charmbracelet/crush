@@ -797,6 +797,22 @@ func TestCompletionsDoNotHoldUpEnter(t *testing.T) {
 	p.offers()
 }
 
+// Outside of insert mode, what is typed are commands of the editor.
+func TestNoCompletionsInNormalMode(t *testing.T) {
+	t.Parallel()
+	p := newEditorUI(t, `crush.editor.complete("#", function() return { "one", "two" } end)`)
+	p.prompt.SetMode("helix")
+	p.typeText("i")
+	p.typeText("see #")
+	p.offers("one", "two")
+	p.typeText("x")
+	p.press("esc")
+	p.press("esc")
+	p.typeText("bd")
+	p.hasText("see #")
+	require.False(t, p.completionsOpen)
+}
+
 // What the popup uses is not for plugins, all else is.
 func TestKeysOfThePopupDoNotGoThroughPlugins(t *testing.T) {
 	t.Parallel()

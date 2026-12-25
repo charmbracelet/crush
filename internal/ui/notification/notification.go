@@ -2,17 +2,16 @@
 //
 // This package supports multiple notification backends:
 //   - NativeBackend: Uses the native OS notification system (macOS, Windows, Linux)
-//   - OSCBackend: Uses OSC escape sequences with automatic protocol detection.
-//     Prefers OSC 99 (modern standard with rich notifications) if supported,
-//     falling back to OSC 777 (urxvt extension, widely supported). Used for SSH sessions.
+//   - OSCBackend: Uses terminal escape sequences via Bubble Tea, which picks
+//     OSC 99, OSC 777, or OSC 9 based on terminal support. Used for SSH sessions.
 //   - BellBackend: Triggers the terminal bell character (\x07), causing an audible
 //     beep or visual flash. Works in virtually all terminals but provides no message text.
 //   - NoopBackend: A no-op backend that silently discards notifications. Used when
 //     notifications are disabled or no suitable backend is available.
 //
 // Backend selection is based on terminal capabilities, environment, and user config:
-//   - Users can explicitly set notification_style in crush.json (auto/native/osc/bell/disabled)
-//   - Auto mode: SSH sessions use OSC backend (auto-detects OSC 99 vs 777)
+//   - Users can explicitly set notifications in crush.json (auto/native/osc/bell/disabled)
+//   - Auto mode: SSH sessions use OSC backend
 //   - Auto mode: Local sessions use native OS notifications
 //   - If focus events are not supported in local sessions, notifications are disabled (NoopBackend)
 package notification

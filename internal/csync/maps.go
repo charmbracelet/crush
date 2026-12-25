@@ -53,11 +53,52 @@ func (m *Map[K, V]) Set(key K, value V) {
 	m.inner[key] = value
 }
 
+// Swap sets the value for the specified key and returns the value it
+// replaced, if any, in one atomic step.
+func (m *Map[K, V]) Swap(key K, value V) (previous V, loaded bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	previous, loaded = m.inner[key]
+	m.inner[key] = value
+	return previous, loaded
+}
+
+// LoadOrStore returns the value for key if there is one, and otherwise
+// stores value and returns it, in one atomic step. loaded reports which.
+func (m *Map[K, V]) LoadOrStore(key K, value V) (actual V, loaded bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if v, ok := m.inner[key]; ok {
+		return v, true
+	}
+	m.inner[key] = value
+	return value, false
+}
+
 // Del deletes the specified key from the map.
 func (m *Map[K, V]) Del(key K) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	delete(m.inner, key)
+}
+
+// CompareAndDelete deletes the key only if the current value matches the
+// expected pointer. Returns true if the deletion occurred. This is the
+// ABA-safe cleanup primitive: it prevents a deferred cleanup from removing
+// a value that was replaced by a newer writer in the window between the
+// explicit Del and the deferred Del.
+func (m *Map[K, V]) CompareAndDelete(key K, expected any) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	current, ok := m.inner[key]
+	if !ok {
+		return false
+	}
+	if any(current) != expected {
+		return false
+	}
+	delete(m.inner, key)
+	return true
 }
 
 // Get gets the value for the specified key from the map.

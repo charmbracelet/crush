@@ -2,123 +2,54 @@ package config
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
-	"sync"
-	"sync/atomic"
 	"time"
 
-	"charm.land/catwalk/pkg/catwalk"
+	"charm.land/catwalk/v3/pkg/catwalk"
 	"github.com/charmbracelet/crush/internal/agent/hyper"
-	xetag "github.com/charmbracelet/x/etag"
 )
 
-type hyperClient interface {
-	Get(context.Context, string) (catwalk.Provider, error)
-}
-
-var _ syncer[catwalk.Provider] = (*hyperSync)(nil)
-
-type hyperSync struct {
-	once       sync.Once
-	result     catwalk.Provider
-	cache      cache[catwalk.Provider]
-	client     hyperClient
-	autoupdate bool
-	init       atomic.Bool
-}
-
-func (s *hyperSync) Init(client hyperClient, path string, autoupdate bool) {
-	s.client = client
-	s.cache = newCache[catwalk.Provider](path)
-	s.autoupdate = autoupdate
-	s.init.Store(true)
-}
-
-func (s *hyperSync) Get(ctx context.Context) (catwalk.Provider, error) {
-	if !s.init.Load() {
-		panic("called Get before Init")
-	}
-
-	var throwErr error
-	s.once.Do(func() {
-		if !s.autoupdate {
-			slog.Info("Using embedded Hyper provider")
-			s.result = hyper.Embedded()
-			return
-		}
-
-		cached, etag, cachedErr := s.cache.Get()
-		if cached.ID == "" || cachedErr != nil {
-			// if cached file is empty, default to embedded provider
-			cached = hyper.Embedded()
-		}
-
-		slog.Info("Fetching Hyper provider")
-		result, err := s.client.Get(ctx, etag)
-		if errors.Is(err, context.DeadlineExceeded) {
-			slog.Warn("Hyper provider not updated in time")
-			s.result = cached
-			return
-		}
-		if errors.Is(err, catwalk.ErrNotModified) {
-			slog.Info("Hyper provider not modified")
-			s.result = cached
-			return
-		}
-		if len(result.Models) == 0 {
-			slog.Warn("Hyper did not return any models")
-			s.result = cached
-			return
-		}
-
-		s.result = result
-		throwErr = s.cache.Store(result)
-	})
-	return s.result, throwErr
-}
-
-var _ hyperClient = realHyperClient{}
-
 type realHyperClient struct {
-	baseURL string
+	baseURL      string
+	resolveKey   func(context.Context) string
+	refreshToken func(context.Context) error
 }
 
-// Get implements hyperClient.
-func (r realHyperClient) Get(ctx context.Context, etag string) (catwalk.Provider, error) {
-	var result catwalk.Provider
-	req, err := http.NewRequestWithContext(
-		ctx,
-		http.MethodGet,
-		r.baseURL+"/api/v1/provider",
-		nil,
-	)
+// Get fetches the Hyper provider, refreshing the token and retrying once on
+// a 401.
+func (r realHyperClient) Get(ctx context.Context, etag string) (catwalk.Provider, []byte, error) {
+	result, raw, err := r.doGet(ctx, etag)
+	if err != nil && isHTTPUnauthorized(err) && r.refreshToken != nil {
+		slog.Info("Received 401 fetching Hyper provider, refreshing token and retrying")
+		if refreshErr := r.refreshToken(ctx); refreshErr != nil {
+			slog.Warn("Failed to refresh Hyper token", "error", refreshErr)
+			return result, raw, err
+		}
+		result, raw, err = r.doGet(ctx, "")
+	}
+	return result, raw, err
+}
+
+func (r realHyperClient) doGet(ctx context.Context, etag string) (catwalk.Provider, []byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, r.baseURL+"/api/v1/provider/v3", nil)
 	if err != nil {
-		return result, fmt.Errorf("could not create request: %w", err)
+		return catwalk.Provider{}, nil, fmt.Errorf("could not create request: %w", err)
 	}
-	xetag.Request(req, etag)
-
-	client := &http.Client{Timeout: 30 * time.Second}
-	resp, err := client.Do(req)
-	if err != nil {
-		return result, fmt.Errorf("failed to make request: %w", err)
+	if apiKey := r.resolveKey(ctx); apiKey != "" {
+		req.Header.Set("Authorization", "Bearer "+apiKey)
 	}
-	defer resp.Body.Close() //nolint:errcheck
+	return getWithETag[catwalk.Provider](&http.Client{Timeout: 30 * time.Second}, req, etag)
+}
 
-	if resp.StatusCode == http.StatusNotModified {
-		return result, catwalk.ErrNotModified
-	}
+func embeddedHyper() catwalk.Provider { return hyper.Embedded() }
 
-	if resp.StatusCode != http.StatusOK {
-		return result, fmt.Errorf("unexpected status code: %d", resp.StatusCode)
-	}
+// errUnauthorized is a sentinel for HTTP 401 responses from the Hyper API.
+var errUnauthorized = errors.New("unauthorized")
 
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
-		return result, fmt.Errorf("failed to decode response: %w", err)
-	}
-
-	return result, nil
+// isHTTPUnauthorized reports whether err is or wraps errUnauthorized.
+func isHTTPUnauthorized(err error) bool {
+	return errors.Is(err, errUnauthorized)
 }

@@ -4,28 +4,82 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"sync"
 
 	"github.com/charmbracelet/crush/internal/agent"
-	mcptools "github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/commands"
 	"github.com/charmbracelet/crush/internal/config"
-	"github.com/charmbracelet/crush/internal/oauth"
+	"github.com/charmbracelet/crush/internal/gitutil"
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/charmbracelet/crush/internal/skills"
+	"github.com/charmbracelet/crush/internal/usage"
 )
 
 // publishConfigChanged publishes a ConfigChanged event on the workspace's
 // event broker so all subscribers (e.g. remote clients) refresh their
-// cached config snapshot.
+// cached config snapshot. It also re-initializes any MCP servers whose
+// configuration changed as a result of the write.
 func publishConfigChanged(ws *Workspace) {
 	if ws == nil || ws.App == nil {
 		return
 	}
+
+	// Re-init this workspace's MCP servers whose config changed. Run async
+	// so unrelated config writes (model switches, API keys) don't block on
+	// MCP reconciliation. Bound to the workspace ctx so teardown cancels
+	// any in-flight init.
+	go ws.MCPManager.Reinitialize(ws.ctx)
+
+	announceConfigChanged(ws)
+}
+
+// announceConfigChanged publishes only the ConfigChanged event, for
+// writes that must leave MCP servers alone. A reconcile ignores the
+// repository-scoped toggles, so it would stop a config-disabled server
+// enabled for this repository and start one disabled here.
+func announceConfigChanged(ws *Workspace) {
 	ws.SendEvent(pubsub.Event[proto.ConfigChanged]{
 		Type:    pubsub.UpdatedEvent,
 		Payload: proto.ConfigChanged{WorkspaceID: ws.ID},
 	})
+}
+
+// ReloadConfig re-reads the server's and every hosted workspace's config
+// from disk, so edits take effect without a restart. A config that fails
+// to load keeps its previous state and does not hold back the others.
+func (b *Backend) ReloadConfig(ctx context.Context) error {
+	workspaces := slices.Collect(b.workspaces.Seq())
+
+	errs := make([]error, len(workspaces)+1)
+	if b.cfg != nil {
+		errs[0] = b.cfg.ReloadFromDisk(ctx)
+	}
+	var wg sync.WaitGroup
+	for i, ws := range workspaces {
+		wg.Go(func() {
+			if err := ws.reloadConfig(ctx); err != nil {
+				errs[i+1] = fmt.Errorf("workspace %s: %w", ws.ID, err)
+			}
+		})
+	}
+	wg.Wait()
+	return errors.Join(errs...)
+}
+
+// reloadConfig re-reads the workspace config and rebuilds the agent from it.
+func (w *Workspace) reloadConfig(ctx context.Context) error {
+	if err := w.Cfg.ReloadFromDisk(ctx); err != nil {
+		return err
+	}
+	if coord := w.Coordinator(); coord != nil {
+		if err := coord.UpdateModels(ctx); err != nil {
+			return err
+		}
+	}
+	publishConfigChanged(w)
+	return nil
 }
 
 // MCPResourceContents holds the contents of an MCP resource returned
@@ -72,6 +126,12 @@ func (b *Backend) UpdatePreferredModel(workspaceID string, scope config.Scope, m
 	if err != nil {
 		return err
 	}
+	if modelType != config.SelectedModelTypeLarge && modelType != config.SelectedModelTypeSmall {
+		return fmt.Errorf("%w: model_type must be %q or %q", ErrInvalidModel, config.SelectedModelTypeLarge, config.SelectedModelTypeSmall)
+	}
+	if model.Provider == "" || model.Model == "" {
+		return fmt.Errorf("%w: provider and model are required", ErrInvalidModel)
+	}
 	if err := ws.Cfg.UpdatePreferredModel(scope, modelType, model); err != nil {
 		return err
 	}
@@ -101,21 +161,24 @@ func (b *Backend) SetProviderAPIKey(workspaceID string, scope config.Scope, prov
 	if err := ws.Cfg.SetProviderAPIKey(scope, providerID, apiKey); err != nil {
 		return err
 	}
+	ws.Cfg.SignalAuthComplete(providerID)
 	publishConfigChanged(ws)
 	return nil
 }
 
-// ImportCopilot attempts to import a GitHub Copilot token from disk.
-func (b *Backend) ImportCopilot(workspaceID string) (*oauth.Token, bool, error) {
+// ImportCopilot attempts to import a GitHub Copilot token from disk. It
+// reports only whether the import succeeded; the token stays on the
+// server.
+func (b *Backend) ImportCopilot(workspaceID string) (bool, error) {
 	ws, err := b.GetWorkspace(workspaceID)
 	if err != nil {
-		return nil, false, err
+		return false, err
 	}
-	token, ok := ws.Cfg.ImportCopilot()
+	_, ok := ws.Cfg.ImportCopilot()
 	if ok {
 		publishConfigChanged(ws)
 	}
-	return token, ok, nil
+	return ok, nil
 }
 
 // RefreshOAuthToken refreshes the OAuth token for a provider.
@@ -129,6 +192,32 @@ func (b *Backend) RefreshOAuthToken(ctx context.Context, workspaceID string, sco
 	}
 	publishConfigChanged(ws)
 	return nil
+}
+
+// ProviderUsage reads a provider's quota with the server's credential.
+func (b *Backend) ProviderUsage(ctx context.Context, workspaceID, providerID string) ([]usage.Meter, error) {
+	ws, err := b.GetWorkspace(workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	meters, refreshed, err := ws.Cfg.ProviderUsage(ctx, providerID)
+	if refreshed {
+		announceConfigChanged(ws)
+	}
+	return meters, err
+}
+
+// HyperCredits fetches the hypercredit balance; ok is false when Hyper has no credential.
+func (b *Backend) HyperCredits(ctx context.Context, workspaceID string) (credits *int, ok bool, err error) {
+	ws, err := b.GetWorkspace(workspaceID)
+	if err != nil {
+		return nil, false, err
+	}
+	credits, ok, refreshed, err := ws.Cfg.HyperCredits(ctx)
+	if refreshed {
+		announceConfigChanged(ws)
+	}
+	return credits, ok, err
 }
 
 // ProjectNeedsInitialization checks whether the project in this
@@ -161,6 +250,17 @@ func (b *Backend) InitializePrompt(workspaceID string) (string, error) {
 		return "", err
 	}
 	return agent.InitializePrompt(ws.Cfg)
+}
+
+// GitBranch returns the current Git branch of the workspace's working
+// directory, or an empty string when it is not a Git repository or HEAD
+// is detached.
+func (b *Backend) GitBranch(workspaceID string) (string, error) {
+	ws, err := b.GetWorkspace(workspaceID)
+	if err != nil {
+		return "", err
+	}
+	return gitutil.CurrentBranch(ws.Cfg.WorkingDir()), nil
 }
 
 // ReadSkill reads a skill's content by ID.
@@ -207,6 +307,27 @@ func (b *Backend) ListSkills(workspaceID string) ([]proto.SkillInfo, error) {
 	return result, nil
 }
 
+// ListCustomCommands returns the custom commands the workspace can run, read
+// from the commands folders on the server's machine.
+func (b *Backend) ListCustomCommands(workspaceID string) ([]proto.CustomCommand, error) {
+	ws, err := b.GetWorkspace(workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	loaded, err := commands.LoadCustomCommands(ws.Cfg.Config())
+	if err != nil {
+		return nil, err
+	}
+	result := make([]proto.CustomCommand, len(loaded))
+	for i, command := range loaded {
+		result[i] = proto.CustomCommand{ID: command.ID, Content: command.Content}
+		for _, argument := range command.Arguments {
+			result[i].Arguments = append(result[i].Arguments, proto.MCPPromptArgument(argument))
+		}
+	}
+	return result, nil
+}
+
 // EnableDockerMCP validates Docker MCP availability, stages the
 // configuration, starts the MCP client, and persists the config.
 func (b *Backend) EnableDockerMCP(ctx context.Context, workspaceID string) error {
@@ -220,14 +341,14 @@ func (b *Backend) EnableDockerMCP(ctx context.Context, workspaceID string) error
 		return err
 	}
 
-	if err := mcptools.InitializeSingle(ctx, config.DockerMCPName, ws.Cfg); err != nil {
-		disableErr := mcptools.DisableSingle(ws.Cfg, config.DockerMCPName)
+	if err := ws.MCPManager.InitializeSingle(ctx, config.DockerMCPName); err != nil {
+		disableErr := ws.MCPManager.DisableSingle(config.DockerMCPName)
 		ws.Cfg.RemoveDockerMCPInMemory()
 		return fmt.Errorf("failed to start docker MCP: %w", errors.Join(err, disableErr))
 	}
 
 	if err := ws.Cfg.PersistDockerMCPConfig(mcpConfig); err != nil {
-		disableErr := mcptools.DisableSingle(ws.Cfg, config.DockerMCPName)
+		disableErr := ws.MCPManager.DisableSingle(config.DockerMCPName)
 		ws.Cfg.RemoveDockerMCPInMemory()
 		return fmt.Errorf("docker MCP started but failed to persist configuration: %w", errors.Join(err, disableErr))
 	}
@@ -244,7 +365,7 @@ func (b *Backend) DisableDockerMCP(workspaceID string) error {
 		return err
 	}
 
-	if err := mcptools.DisableSingle(ws.Cfg, config.DockerMCPName); err != nil {
+	if err := ws.MCPManager.DisableSingle(config.DockerMCPName); err != nil {
 		return fmt.Errorf("failed to disable docker MCP: %w", err)
 	}
 
@@ -262,8 +383,7 @@ func (b *Backend) RefreshMCPTools(ctx context.Context, workspaceID, name string)
 	if err != nil {
 		return err
 	}
-	mcptools.RefreshTools(ctx, ws.Cfg, name)
-	return nil
+	return ws.MCPManager.RefreshTools(ctx, name)
 }
 
 // ReadMCPResource reads a resource from a named MCP server.
@@ -272,7 +392,7 @@ func (b *Backend) ReadMCPResource(ctx context.Context, workspaceID, name, uri st
 	if err != nil {
 		return nil, err
 	}
-	contents, err := mcptools.ReadResource(ctx, ws.Cfg, name, uri)
+	contents, err := ws.MCPManager.ReadResource(ctx, name, uri)
 	if err != nil {
 		return nil, err
 	}
@@ -288,20 +408,51 @@ func (b *Backend) ReadMCPResource(ctx context.Context, workspaceID, name, uri st
 	return result, nil
 }
 
+// ListMCPResources returns the resources of the workspace's MCP servers by
+// server name, without the servers that have none. With a session, it leaves
+// out the servers front ends added only for other sessions.
+func (b *Backend) ListMCPResources(workspaceID, sessionID string) (map[string][]proto.MCPResource, error) {
+	ws, err := b.GetWorkspace(workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	var owners map[string]config.SessionMCP
+	if sessionID != "" {
+		owners = ws.Cfg.Overrides().SessionMCP
+	}
+	result := make(map[string][]proto.MCPResource)
+	for name, resources := range ws.MCPManager.Resources() {
+		if o, ok := owners[name]; ok && !slices.Contains(o.Sessions, sessionID) {
+			continue
+		}
+		for _, r := range resources {
+			result[name] = append(result[name], proto.MCPResource{
+				URI:         r.URI,
+				Name:        r.Name,
+				Title:       r.Title,
+				Description: r.Description,
+				MIMEType:    r.MIMEType,
+			})
+		}
+	}
+	return result, nil
+}
+
 // GetMCPPrompt retrieves a prompt from a named MCP server.
 func (b *Backend) GetMCPPrompt(workspaceID, clientID, promptID string, args map[string]string) (string, error) {
 	ws, err := b.GetWorkspace(workspaceID)
 	if err != nil {
 		return "", err
 	}
-	return commands.GetMCPPrompt(ws.Cfg, clientID, promptID, args)
+	return commands.GetMCPPrompt(ws.MCPManager, clientID, promptID, args)
 }
 
 func (b *Backend) ListMCPPrompts(workspaceID string) ([]proto.MCPPrompt, error) {
-	if _, err := b.GetWorkspace(workspaceID); err != nil {
+	ws, err := b.GetWorkspace(workspaceID)
+	if err != nil {
 		return nil, err
 	}
-	prompts, err := commands.LoadMCPPrompts()
+	prompts, err := commands.LoadMCPPrompts(ws.MCPManager)
 	if err != nil {
 		return nil, err
 	}

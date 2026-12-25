@@ -33,17 +33,20 @@ func (f *fakeTool) Run(ctx context.Context, _ fantasy.ToolCall) (fantasy.ToolRes
 func (f *fakeTool) ProviderOptions() fantasy.ProviderOptions     { return nil }
 func (f *fakeTool) SetProviderOptions(_ fantasy.ProviderOptions) {}
 
-// newRunner builds a hooks.Runner from a single HookConfig, running the
-// config-loader path that compiles the matcher regex.
+// newRunner builds a hooks.Runner with a single PreToolUse hook, running
+// the config-loader path that validates the config.
 func newRunner(t *testing.T, cmd string) *hooks.Runner {
 	t.Helper()
-	cfg := &config.Config{
-		Hooks: map[string][]config.HookConfig{
-			hooks.EventPreToolUse: {{Command: cmd}},
-		},
-	}
+	return newRunnerFor(t, map[string][]config.HookConfig{
+		hooks.EventPreToolUse: {{Command: cmd}},
+	})
+}
+
+func newRunnerFor(t *testing.T, cfgHooks map[string][]config.HookConfig) *hooks.Runner {
+	t.Helper()
+	cfg := &config.Config{Hooks: cfgHooks}
 	require.NoError(t, cfg.ValidateHooks())
-	return hooks.NewRunner(cfg.Hooks[hooks.EventPreToolUse], t.TempDir(), t.TempDir())
+	return hooks.NewRunner(hooks.Static(cfg.Hooks), t.TempDir(), t.TempDir())
 }
 
 func TestHookedTool_AllowStampsHookApproval(t *testing.T) {
@@ -58,7 +61,7 @@ func TestHookedTool_AllowStampsHookApproval(t *testing.T) {
 	require.True(t, inner.called, "inner tool should have run")
 
 	// The inner tool's permission service can now treat call-1 as pre-approved.
-	svc := permission.NewPermissionService(t.TempDir(), false, nil)
+	svc := permission.NewPermissionService(t.TempDir(), nil, nil)
 	granted, err := svc.Request(inner.gotCtx, permission.CreatePermissionRequest{
 		SessionID:  "s1",
 		ToolCallID: "call-1",
@@ -85,7 +88,7 @@ func TestHookedTool_SilentDoesNotStampApproval(t *testing.T) {
 	// and must fall through to the normal flow. We verify by checking that
 	// the context does not look pre-approved for this call ID: sending a
 	// request that no subscriber resolves will block until cancelled.
-	svc := permission.NewPermissionService(t.TempDir(), false, nil)
+	svc := permission.NewPermissionService(t.TempDir(), nil, nil)
 	ctx, cancel := context.WithCancel(inner.gotCtx)
 	cancel()
 	granted, err := svc.Request(ctx, permission.CreatePermissionRequest{
@@ -119,9 +122,9 @@ func TestWrapToolsWithHooks(t *testing.T) {
 	runner := newRunner(t, `exit 0`)
 	inputs := []fantasy.AgentTool{&fakeTool{name: "a"}, &fakeTool{name: "b"}}
 
-	t.Run("top-level agent wraps every tool", func(t *testing.T) {
+	t.Run("wraps every tool", func(t *testing.T) {
 		t.Parallel()
-		out := wrapToolsWithHooks(inputs, runner, false)
+		out := wrapToolsWithHooks(inputs, runner)
 		require.Len(t, out, len(inputs))
 		for i, tool := range out {
 			_, ok := tool.(*hookedTool)
@@ -129,19 +132,98 @@ func TestWrapToolsWithHooks(t *testing.T) {
 		}
 	})
 
-	t.Run("sub-agent skips the wrap", func(t *testing.T) {
+	t.Run("nil runner skips the wrap", func(t *testing.T) {
 		t.Parallel()
-		out := wrapToolsWithHooks(inputs, runner, true)
-		require.Equal(t, inputs, out, "sub-agent tools should be returned unwrapped")
-		for _, tool := range out {
-			_, isHooked := tool.(*hookedTool)
-			require.False(t, isHooked, "sub-agent tool should not be wrapped")
-		}
+		require.Equal(t, inputs, wrapToolsWithHooks(inputs, nil))
+	})
+}
+
+func TestHookedTool_PostToolUse(t *testing.T) {
+	t.Parallel()
+
+	t.Run("replaces output and keeps pre context", func(t *testing.T) {
+		t.Parallel()
+		inner := &fakeTool{name: "bash", resp: fantasy.NewTextResponse("token=sk-secret")}
+		runner := newRunnerFor(t, map[string][]config.HookConfig{
+			hooks.EventPreToolUse:  {{Command: `echo '{"context":"pre note"}'`}},
+			hooks.EventPostToolUse: {{Command: `jq -r .tool_response | grep -q sk-secret || exit 1; echo '{"updated_output":"token=[REDACTED]","context":"post note"}'`}},
+		})
+		tool := newHookedTool(inner, runner)
+
+		resp, err := tool.Run(t.Context(), fantasy.ToolCall{ID: "c", Name: "bash", Input: `{"command":"env"}`})
+		require.NoError(t, err)
+		require.Equal(t, "token=[REDACTED]\npre note\npost note", resp.Content)
+		require.Contains(t, resp.Metadata, `"hook_count":2`)
+		require.Contains(t, resp.Metadata, `"event":"PostToolUse"`)
 	})
 
-	t.Run("nil runner skips the wrap for both agent kinds", func(t *testing.T) {
+	t.Run("block feeds reason back and halt stops the turn", func(t *testing.T) {
 		t.Parallel()
-		require.Equal(t, inputs, wrapToolsWithHooks(inputs, nil, false))
-		require.Equal(t, inputs, wrapToolsWithHooks(inputs, nil, true))
+		inner := &fakeTool{name: "bash", resp: fantasy.NewTextResponse("committed")}
+		runner := newRunnerFor(t, map[string][]config.HookConfig{
+			hooks.EventPostToolUse: {{Command: `echo '{"decision":"block","reason":"run the tests first","halt":true}'`}},
+		})
+		tool := newHookedTool(inner, runner)
+
+		resp, err := tool.Run(t.Context(), fantasy.ToolCall{ID: "c", Name: "bash", Input: `{}`})
+		require.NoError(t, err)
+		require.True(t, inner.called, "post hooks cannot undo the call")
+		require.Contains(t, resp.Content, "Hook feedback: run the tests first")
+		require.True(t, resp.StopTurn)
+	})
+
+	t.Run("failure fires PostToolUseFailure instead", func(t *testing.T) {
+		t.Parallel()
+		inner := &fakeTool{name: "bash", resp: fantasy.NewTextErrorResponse("boom")}
+		runner := newRunnerFor(t, map[string][]config.HookConfig{
+			hooks.EventPostToolUse:        {{Command: `echo '{"updated_output":"should not apply"}'`}},
+			hooks.EventPostToolUseFailure: {{Command: `jq -r .error | grep -q boom || exit 1; echo '{"context":"seen failure"}'`}},
+		})
+		tool := newHookedTool(inner, runner)
+
+		resp, err := tool.Run(t.Context(), fantasy.ToolCall{ID: "c", Name: "bash", Input: `{}`})
+		require.NoError(t, err)
+		require.True(t, resp.IsError)
+		require.Equal(t, "boom\nseen failure", resp.Content)
+	})
+}
+
+// A guard hook is a policy about the tool, so the tools a subagent is given
+// run it too.
+func TestSubagentToolsRunHooks(t *testing.T) {
+	// Not parallel: config loading mutates global provider state.
+	requireAllHooked := func(t *testing.T, agentTools []fantasy.AgentTool) {
+		t.Helper()
+		require.NotEmpty(t, agentTools)
+		for _, tool := range agentTools {
+			_, ok := tool.(*hookedTool)
+			require.Truef(t, ok, "%s should be a *hookedTool", tool.Info().Name)
+		}
+	}
+
+	t.Run("task agent", func(t *testing.T) {
+		coord := newGateTestCoordinator(t, true)
+		// Let the background tool build finish before swapping the runner.
+		_ = coord.readyWg.Wait()
+		coord.hookRunner = newRunner(t, `echo "blocked" >&2; exit 2`)
+
+		agentCfg := coord.cfg.Config().Agents[config.AgentTask]
+		agentTools, err := coord.buildTools(t.Context(), agentCfg, true, Model{})
+		require.NoError(t, err)
+		requireAllHooked(t, agentTools)
+	})
+
+	t.Run("agentic fetch", func(t *testing.T) {
+		env := testEnv(t)
+		coord := newTestCoordinator(t, env, "test-provider", config.ProviderConfig{})
+		coord.hookRunner = newRunner(t, `echo "blocked" >&2; exit 2`)
+
+		agentTools := coord.fetchSubagentTools(t.TempDir(), nil, []string{"view", "grep", "glob"}, Model{})
+		requireAllHooked(t, agentTools)
+
+		resp, err := agentTools[0].Run(t.Context(), fantasy.ToolCall{ID: "call-1", Name: agentTools[0].Info().Name, Input: `{}`})
+		require.NoError(t, err)
+		require.True(t, resp.IsError)
+		require.Contains(t, resp.Content, "Tool call blocked by hook")
 	})
 }

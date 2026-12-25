@@ -2,6 +2,8 @@ package message
 
 import (
 	"context"
+	"errors"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -30,6 +32,57 @@ func (s *slowUpdateQuerier) UpdateMessage(ctx context.Context, arg db.UpdateMess
 		return ctx.Err()
 	}
 	return s.Querier.UpdateMessage(ctx, arg)
+}
+
+// failingUpdateQuerier wraps a [db.Querier] and fails every UpdateMessage,
+// counting the attempts.
+type failingUpdateQuerier struct {
+	db.Querier
+	attempts atomic.Int32
+}
+
+func (f *failingUpdateQuerier) UpdateMessage(context.Context, db.UpdateMessageParams) error {
+	f.attempts.Add(1)
+	return errors.New("disk full")
+}
+
+// deleteHookQuerier wraps a [db.Querier] and runs beforeDelete inside
+// DeleteMessage, before the row goes. An error from it fails the delete.
+type deleteHookQuerier struct {
+	db.Querier
+	beforeDelete func() error
+}
+
+func (d *deleteHookQuerier) DeleteMessage(ctx context.Context, id string) error {
+	if err := d.beforeDelete(); err != nil {
+		return err
+	}
+	return d.Querier.DeleteMessage(ctx, id)
+}
+
+// receive returns the next value from ch, failing the test if none
+// arrives in time, so a missing event fails instead of hanging.
+func receive[T any](t *testing.T, ch <-chan T) T {
+	t.Helper()
+	select {
+	case v := <-ch:
+		return v
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for a value")
+		var zero T
+		return zero
+	}
+}
+
+// waitForDeleting waits until Delete has marked id.
+func waitForDeleting(t *testing.T, impl *service, id string) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		impl.mu.Lock()
+		defer impl.mu.Unlock()
+		p, ok := impl.pending[id]
+		return ok && p.deletion() == deleting
+	}, 5*time.Second, time.Millisecond)
 }
 
 // newTestService spins up a fresh in-memory message.Service backed by a
@@ -85,17 +138,56 @@ func (c *eventCollector) snapshot() []pubsub.Event[Message] {
 	return out
 }
 
+// dropCreated waits for the CreatedEvent that Create publishes, then clears
+// it, so it cannot land after the reset and be mistaken for a later event.
+func (c *eventCollector) dropCreated(t *testing.T) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		return len(c.snapshot()) >= 1
+	}, time.Second, time.Millisecond)
+	require.Equal(t, pubsub.CreatedEvent, c.snapshot()[0].Type)
+	c.reset()
+}
+
 func (c *eventCollector) reset() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.events = nil
 }
 
+// fakeClock is a settable [service] clock, so tests decide how long ago
+// the last write landed without waiting for it.
+type fakeClock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+func newFakeClock() *fakeClock {
+	return &fakeClock{now: time.Unix(1_000_000, 0)}
+}
+
+func (c *fakeClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *fakeClock) Advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = c.now.Add(d)
+}
+
+func withClock(c *fakeClock) ServiceOption {
+	return func(s *service) { s.now = c.Now }
+}
+
 func TestUpdate_DebouncesTextDeltas(t *testing.T) {
 	t.Parallel()
 
-	// Long-enough debounce that we can verify nothing flushes prematurely.
-	svc, sessionID := newTestService(t, WithDebounce(50*time.Millisecond))
+	// The clock stands still, so every delta after the first lands inside
+	// the window opened by the first one's write.
+	svc, sessionID := newTestService(t, WithDebounce(50*time.Millisecond), withClock(newFakeClock()))
 
 	subCtx, cancelSub := context.WithCancel(t.Context())
 	defer cancelSub()
@@ -106,8 +198,14 @@ func TestUpdate_DebouncesTextDeltas(t *testing.T) {
 		Role: Assistant,
 	})
 	require.NoError(t, err)
-	// Drop the CreatedEvent emitted by Create.
-	time.Sleep(5 * time.Millisecond)
+	collector.dropCreated(t)
+
+	// The first delta is written on its own, at once.
+	msg.AppendContent("a")
+	require.NoError(t, svc.Update(t.Context(), msg))
+	require.Eventually(t, func() bool {
+		return len(collector.snapshot()) >= 1
+	}, time.Second, time.Millisecond)
 	collector.reset()
 
 	// Push 5 deltas inside a single debounce window.
@@ -127,12 +225,85 @@ func TestUpdate_DebouncesTextDeltas(t *testing.T) {
 	events := collector.snapshot()
 	require.Len(t, events, 1, "5 deltas should coalesce into 1 UpdatedEvent")
 	require.Equal(t, pubsub.UpdatedEvent, events[0].Type)
-	require.Equal(t, "aaaaa", events[0].Payload.Content().Text)
+	require.Equal(t, "aaaaaa", events[0].Payload.Content().Text)
 
 	// Final state must be persisted.
 	got, err := svc.Get(t.Context(), msg.ID)
 	require.NoError(t, err)
-	require.Equal(t, "aaaaa", got.Content().Text)
+	require.Equal(t, "aaaaaa", got.Content().Text)
+}
+
+// The first streamed token must reach the screen without waiting out the
+// debounce window, and so must the first after the stream has gone quiet
+// for a window. With an hour-long window, only a write that skips it can
+// publish in time.
+func TestUpdate_FlushesFirstDeltaAndFirstAfterIdleAtOnce(t *testing.T) {
+	t.Parallel()
+
+	clock := newFakeClock()
+	svc, sessionID := newTestService(t, WithDebounce(time.Hour), withClock(clock))
+
+	subCtx, cancelSub := context.WithCancel(t.Context())
+	defer cancelSub()
+	collector := collect(subCtx, svc.Subscribe(subCtx))
+
+	msg, err := svc.Create(t.Context(), sessionID, CreateMessageParams{Role: Assistant})
+	require.NoError(t, err)
+	collector.dropCreated(t)
+
+	published := func(text string) {
+		t.Helper()
+		require.Eventually(t, func() bool {
+			events := collector.snapshot()
+			return len(events) > 0 && events[len(events)-1].Payload.Content().Text == text
+		}, 2*time.Second, time.Millisecond, "%q was not published at once", text)
+	}
+
+	msg.AppendContent("a")
+	require.NoError(t, svc.Update(t.Context(), msg))
+	published("a")
+
+	// Quiet for longer than the window: the next delta skips it too.
+	clock.Advance(2 * time.Hour)
+	msg.AppendContent("b")
+	require.NoError(t, svc.Update(t.Context(), msg))
+	published("ab")
+
+	// Hot on its heels, the next delta waits for the window as before.
+	clock.Advance(time.Millisecond)
+	msg.AppendContent("c")
+	require.NoError(t, svc.Update(t.Context(), msg))
+	time.Sleep(20 * time.Millisecond)
+	require.Len(t, collector.snapshot(), 2, "a delta inside the window was written early")
+
+	require.NoError(t, svc.Flush(t.Context(), msg.ID))
+	published("abc")
+}
+
+// A failing write still opens the window: a burst of deltas behind it must
+// not retry the write on every delta.
+func TestUpdate_FailedWriteWaitsOutTheWindow(t *testing.T) {
+	t.Parallel()
+
+	conn, err := db.Connect(t.Context(), t.TempDir())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+	base := db.New(conn)
+	sess, err := session.NewService(base, conn).Create(t.Context(), "test")
+	require.NoError(t, err)
+	q := &failingUpdateQuerier{Querier: base}
+	svc := NewService(q, WithDebounce(time.Hour), withClock(newFakeClock()))
+
+	msg, err := svc.Create(t.Context(), sess.ID, CreateMessageParams{Role: Assistant})
+	require.NoError(t, err)
+	for range 10 {
+		msg.AppendContent("a")
+		require.NoError(t, svc.Update(t.Context(), msg))
+		// Let any write this delta started finish, so the next one could
+		// start another.
+		time.Sleep(5 * time.Millisecond)
+	}
+	require.Equal(t, int32(1), q.attempts.Load(), "each delta retried the failed write")
 }
 
 func TestUpdate_TerminalUpdatesFlushSynchronously(t *testing.T) {
@@ -147,8 +318,7 @@ func TestUpdate_TerminalUpdatesFlushSynchronously(t *testing.T) {
 
 	msg, err := svc.Create(t.Context(), sessionID, CreateMessageParams{Role: Assistant})
 	require.NoError(t, err)
-	time.Sleep(5 * time.Millisecond)
-	collector.reset()
+	collector.dropCreated(t)
 
 	// AddFinish makes the message terminal; Update must flush
 	// synchronously even with a 1-hour debounce.
@@ -203,12 +373,15 @@ func TestUpdate_ReasoningEndFlushes(t *testing.T) {
 	msg, err := svc.Create(t.Context(), sessionID, CreateMessageParams{Role: Assistant})
 	require.NoError(t, err)
 
-	// Reasoning deltas alone debounce.
-	msg.AppendReasoningContent("hmm")
+	// The first delta is written at once; later reasoning deltas debounce.
+	msg.AppendReasoningContent("h")
+	require.NoError(t, svc.Update(t.Context(), msg))
+	require.NoError(t, svc.Flush(t.Context(), msg.ID))
+	msg.AppendReasoningContent("mm")
 	require.NoError(t, svc.Update(t.Context(), msg))
 	got, err := svc.Get(t.Context(), msg.ID)
 	require.NoError(t, err)
-	require.Empty(t, got.ReasoningContent().Thinking, "reasoning delta should still be in the debounce buffer")
+	require.Equal(t, "h", got.ReasoningContent().Thinking, "reasoning delta should still be in the debounce buffer")
 
 	// FinishThinking sets FinishedAt → terminal flush.
 	msg.FinishThinking()
@@ -227,19 +400,23 @@ func TestFlush_DrainsPendingDebouncedUpdates(t *testing.T) {
 
 	msg, err := svc.Create(t.Context(), sessionID, CreateMessageParams{Role: Assistant})
 	require.NoError(t, err)
+	// The first delta is written at once; the next one waits in the buffer.
+	msg.AppendContent("first ")
+	require.NoError(t, svc.Update(t.Context(), msg))
+	require.NoError(t, svc.Flush(t.Context(), msg.ID))
 	msg.AppendContent("buffered")
 	require.NoError(t, svc.Update(t.Context(), msg))
 
-	// Without a flush the SQL row is unchanged from Create.
+	// Without a flush the SQL row holds only the first delta.
 	got, err := svc.Get(t.Context(), msg.ID)
 	require.NoError(t, err)
-	require.Empty(t, got.Content().Text)
+	require.Equal(t, "first ", got.Content().Text)
 
 	require.NoError(t, svc.Flush(t.Context(), msg.ID))
 
 	got, err = svc.Get(t.Context(), msg.ID)
 	require.NoError(t, err)
-	require.Equal(t, "buffered", got.Content().Text)
+	require.Equal(t, "first buffered", got.Content().Text)
 
 	// Subsequent Flush is a no-op.
 	require.NoError(t, svc.Flush(t.Context(), msg.ID))
@@ -365,8 +542,13 @@ func TestBroker_PublishMustDeliverHonorsTimeout(t *testing.T) {
 	sub := b.Subscribe(subCtx)
 	require.NotNil(t, sub)
 
-	// Saturate: one event sits in the buffer, the second must wait.
-	b.Publish(pubsub.UpdatedEvent, 1)
+	// Saturate: the subscriber's pump holds one event and its queue
+	// (capacity 1) the next. Keep publishing across several ticks so
+	// the pump has parked before we stop.
+	require.Eventually(t, func() bool {
+		b.Publish(pubsub.UpdatedEvent, 1)
+		return b.DropCount() >= 3
+	}, time.Second, 5*time.Millisecond)
 
 	// PublishMustDeliver should block up to 20ms then drop.
 	start := time.Now()
@@ -514,7 +696,7 @@ func TestFlush_WaitsForInFlightWrite(t *testing.T) {
 		t.Fatal("timer-fired flush never reached UpdateMessage")
 	}
 
-	// At this point the buffer is dirty=false but flushing=true. A
+	// At this point the buffer is clean but a flush is in flight. A
 	// naive Flush would early-return on !dirty. Spawn Flush in a
 	// goroutine and assert it has not returned while the write is
 	// still blocked.
@@ -541,6 +723,61 @@ func TestFlush_WaitsForInFlightWrite(t *testing.T) {
 	got, err := svc.Get(t.Context(), msg.ID)
 	require.NoError(t, err)
 	require.Equal(t, "payload", got.Content().Text)
+}
+
+// TestUpdate_DuringTimerFlushIsWritten asserts that a delta arriving while
+// a timer-fired flush writes is written and published too, without waiting
+// for a later Update or Flush. The delta cannot arm its own timer while the
+// write runs, so the flusher must schedule one.
+func TestUpdate_DuringTimerFlushIsWritten(t *testing.T) {
+	t.Parallel()
+
+	conn, err := db.Connect(t.Context(), t.TempDir())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+
+	q := db.New(conn)
+	sess, err := session.NewService(q, conn).Create(t.Context(), "test")
+	require.NoError(t, err)
+
+	slow := &slowUpdateQuerier{
+		Querier: q,
+		release: make(chan struct{}),
+		started: make(chan struct{}),
+	}
+	const debounce = 10 * time.Millisecond
+	svc := NewService(slow, WithDebounce(debounce))
+
+	subCtx, cancelSub := context.WithCancel(t.Context())
+	defer cancelSub()
+	collector := collect(subCtx, svc.Subscribe(subCtx))
+
+	msg, err := svc.Create(t.Context(), sess.ID, CreateMessageParams{Role: Assistant})
+	require.NoError(t, err)
+	collector.dropCreated(t)
+	msg.AppendContent("first")
+	require.NoError(t, svc.Update(t.Context(), msg))
+
+	select {
+	case <-slow.started:
+	case <-time.After(time.Second):
+		t.Fatal("timer-fired flush never reached UpdateMessage")
+	}
+	msg.AppendContent(" second")
+	require.NoError(t, svc.Update(t.Context(), msg))
+	// Outlast the debounce window, so a timer armed by the Update itself
+	// would fire during the write and give up.
+	time.Sleep(5 * debounce)
+	close(slow.release)
+
+	require.Eventually(t, func() bool {
+		got, err := q.GetMessage(t.Context(), msg.ID)
+		return err == nil && strings.Contains(got.Parts, "first second")
+	}, time.Second, 5*time.Millisecond, "the delta made during the write was never written")
+	require.Eventually(t, func() bool {
+		events := collector.snapshot()
+		return len(events) > 0 && events[len(events)-1].Payload.Content().Text == "first second"
+	}, time.Second, 5*time.Millisecond, "the delta made during the write was never published")
 }
 
 // TestFlushAll_WaitsForInFlightWrite asserts FlushAll picks up IDs
@@ -596,6 +833,190 @@ func TestFlushAll_WaitsForInFlightWrite(t *testing.T) {
 	got, err := svc.Get(t.Context(), msg.ID)
 	require.NoError(t, err)
 	require.Equal(t, "payload", got.Content().Text)
+}
+
+func TestUpdate_PublishesSnapshotsInWriteOrder(t *testing.T) {
+	conn, err := db.Connect(t.Context(), t.TempDir())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+
+	q := db.New(conn)
+	sessions := session.NewService(q, conn)
+	sess, err := sessions.Create(t.Context(), "test")
+	require.NoError(t, err)
+
+	svc := NewService(q, WithDebounce(time.Hour))
+	impl := svc.(*service)
+	impl.Shutdown()
+	impl.Broker = pubsub.NewBrokerWithOptions[Message](1)
+	impl.SetMustDeliverTimeout(2 * time.Second)
+
+	subCtx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	sub := svc.Subscribe(subCtx)
+
+	msg, err := svc.Create(t.Context(), sess.ID, CreateMessageParams{Role: Assistant})
+	require.NoError(t, err)
+	msg.AddToolCall(ToolCall{ID: "tc1", Name: "view"})
+
+	// The subscriber's pump holds the Created event because nothing reads
+	// yet. This filler waits for the one-slot queue behind it and then fills
+	// that queue, so the next must-deliver publication blocks.
+	impl.PublishMustDeliver(t.Context(), pubsub.CreatedEvent, Message{ID: "filler"})
+
+	firstDone := make(chan error, 1)
+	go func() {
+		firstDone <- svc.Update(t.Context(), msg)
+	}()
+
+	// The subscriber queue is full, so this update blocks in
+	// PublishMustDeliver after its SQL write. The per-message flushing guard
+	// must remain held through publication so a newer update cannot overtake it.
+	require.Eventually(t, func() bool {
+		stored, getErr := svc.Get(t.Context(), msg.ID)
+		return getErr == nil && len(stored.ToolCalls()) == 1
+	}, time.Second, time.Millisecond)
+	impl.mu.Lock()
+	flushing := impl.pending[msg.ID].flushDone != nil
+	impl.mu.Unlock()
+	require.True(t, flushing)
+
+	newer := msg.Clone()
+	newer.FinishToolCall("tc1")
+	secondDone := make(chan error, 1)
+	go func() {
+		secondDone <- svc.Update(t.Context(), newer)
+	}()
+
+	select {
+	case err := <-secondDone:
+		require.Failf(t, "newer update overtook blocked publication", "Update returned: %v", err)
+	case <-time.After(25 * time.Millisecond):
+	}
+
+	created := receive(t, sub)
+	require.Equal(t, pubsub.CreatedEvent, created.Type)
+	require.Equal(t, msg.ID, created.Payload.ID)
+	filler := receive(t, sub)
+	require.Equal(t, "filler", filler.Payload.ID)
+	first := receive(t, sub)
+	require.Equal(t, pubsub.UpdatedEvent, first.Type)
+	require.False(t, first.Payload.ToolCalls()[0].Finished)
+	second := receive(t, sub)
+	require.Equal(t, pubsub.UpdatedEvent, second.Type)
+	require.True(t, second.Payload.ToolCalls()[0].Finished)
+
+	require.NoError(t, receive(t, firstDone))
+	require.NoError(t, receive(t, secondDone))
+}
+
+func TestDeleteSuppressesInFlightUpdatePublication(t *testing.T) {
+	conn, err := db.Connect(t.Context(), t.TempDir())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+
+	q := db.New(conn)
+	sessions := session.NewService(q, conn)
+	sess, err := sessions.Create(t.Context(), "test")
+	require.NoError(t, err)
+
+	slow := &slowUpdateQuerier{
+		Querier: q,
+		release: make(chan struct{}),
+		started: make(chan struct{}),
+	}
+	svc := NewService(slow, WithDebounce(0))
+	msg, err := svc.Create(t.Context(), sess.ID, CreateMessageParams{Role: Assistant})
+	require.NoError(t, err)
+
+	subCtx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	sub := svc.Subscribe(subCtx)
+
+	msg.AppendContent("stale update")
+	updateDone := make(chan error, 1)
+	go func() {
+		updateDone <- svc.Update(t.Context(), msg)
+	}()
+	receive(t, slow.started)
+
+	deleteDone := make(chan error, 1)
+	go func() {
+		deleteDone <- svc.Delete(t.Context(), msg.ID)
+	}()
+	waitForDeleting(t, svc.(*service), msg.ID)
+	select {
+	case err := <-deleteDone:
+		require.Failf(t, "delete did not wait for the in-flight update", "Delete returned: %v", err)
+	case <-time.After(25 * time.Millisecond):
+	}
+
+	close(slow.release)
+	require.NoError(t, receive(t, updateDone))
+	require.NoError(t, receive(t, deleteDone))
+
+	event := receive(t, sub)
+	require.Equal(t, pubsub.DeletedEvent, event.Type)
+	select {
+	case event := <-sub:
+		require.Failf(t, "stale event published after delete", "Event type: %s", event.Type)
+	case <-time.After(25 * time.Millisecond):
+	}
+	_, err = svc.Get(t.Context(), msg.ID)
+	require.Error(t, err)
+}
+
+func TestCanceledDeleteRestoresPendingUpdates(t *testing.T) {
+	conn, err := db.Connect(t.Context(), t.TempDir())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+
+	q := db.New(conn)
+	sessions := session.NewService(q, conn)
+	sess, err := sessions.Create(t.Context(), "test")
+	require.NoError(t, err)
+
+	slow := &slowUpdateQuerier{
+		Querier: q,
+		release: make(chan struct{}),
+		started: make(chan struct{}),
+	}
+	svc := NewService(slow, WithDebounce(0))
+	msg, err := svc.Create(t.Context(), sess.ID, CreateMessageParams{Role: Assistant})
+	require.NoError(t, err)
+
+	msg.AppendContent("before cancel")
+	updateDone := make(chan error, 1)
+	go func() {
+		updateDone <- svc.Update(t.Context(), msg)
+	}()
+	receive(t, slow.started)
+
+	deleteCtx, cancelDelete := context.WithCancel(t.Context())
+	deleteDone := make(chan error, 1)
+	go func() {
+		deleteDone <- svc.Delete(deleteCtx, msg.ID)
+	}()
+	waitForDeleting(t, svc.(*service), msg.ID)
+	msg.AppendContent(" during cancel")
+	require.NoError(t, svc.Update(t.Context(), msg))
+	cancelDelete()
+	require.ErrorIs(t, receive(t, deleteDone), context.Canceled)
+
+	close(slow.release)
+	require.NoError(t, receive(t, updateDone))
+	// The update held during the delete lands on its own, before a later
+	// update could carry the same text.
+	require.Eventually(t, func() bool {
+		stored, err := svc.Get(t.Context(), msg.ID)
+		return err == nil && stored.Content().Text == "before cancel during cancel"
+	}, time.Second, time.Millisecond)
+	msg.AppendContent(" after cancel")
+	require.NoError(t, svc.Update(t.Context(), msg))
+
+	stored, err := svc.Get(t.Context(), msg.ID)
+	require.NoError(t, err)
+	require.Equal(t, "before cancel during cancel after cancel", stored.Content().Text)
 }
 
 // TestUpdate_StructuralFlushUsesMustDeliver covers the second review
@@ -667,11 +1088,16 @@ func TestUpdate_StructuralFlushUsesMustDeliver(t *testing.T) {
 			msg, err := svc.Create(t.Context(), sess.ID, CreateMessageParams{Role: Assistant})
 			require.NoError(t, err)
 
-			// Saturate the subscriber's buffer (capacity 1). The
-			// CreatedEvent from Create above already left one event
-			// in the buffer; we never read sub, so the next publish
-			// has nowhere to go.
+			// Saturate the subscriber, which we never read: its pump
+			// holds one event and its queue (capacity 1) the next.
+			// Keep publishing fillers across several ticks so the pump
+			// has parked before we stop.
 			_ = sub // intentionally not drained.
+			require.Eventually(t, func() bool {
+				impl.Publish(pubsub.CreatedEvent, Message{})
+				return impl.DropCount() >= 3
+			}, time.Second, 5*time.Millisecond)
+			drops := impl.DropCount()
 
 			// Drive the structural change. With debounce=1h, Update
 			// flushes synchronously and routes through whichever
@@ -688,8 +1114,528 @@ func TestUpdate_StructuralFlushUsesMustDeliver(t *testing.T) {
 				return impl.MustDeliverDropCount() >= 1
 			}, time.Second, 5*time.Millisecond,
 				"structural terminal event should publish via must-deliver, not lossy Publish")
-			require.Zero(t, impl.DropCount(),
+			require.Equal(t, drops, impl.DropCount(),
 				"structural terminal event must not be silently dropped via lossy Publish")
 		})
+	}
+}
+
+// TestPendingStateDoesNotRetainPayload guards the fix for the
+// unbounded heap growth reported in #3162: pending entries live for the
+// life of the service, so once a message is fully flushed they must
+// hold bookkeeping only, never the message parts.
+func TestPendingStateDoesNotRetainPayload(t *testing.T) {
+	t.Parallel()
+
+	svc, sessionID := newTestService(t, WithDebounce(time.Millisecond))
+	s := svc.(*service)
+
+	msg, err := svc.Create(t.Context(), sessionID, CreateMessageParams{
+		Role:  Assistant,
+		Parts: []ContentPart{},
+	})
+	require.NoError(t, err)
+
+	// The message is left unfinished so its pending entry is kept, as it
+	// is for a stream that is still running.
+	msg.AppendReasoningContent(strings.Repeat("x", 64*1024))
+	msg.AddToolCall(ToolCall{ID: "tc-1", Name: "bash", Finished: true})
+	require.NoError(t, svc.Update(t.Context(), msg))
+	require.NoError(t, svc.Flush(t.Context(), msg.ID))
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	p := s.pending[msg.ID]
+	require.NotNil(t, p)
+	require.False(t, p.dirty)
+	require.Empty(t, p.latest.Parts, "flushed pending state still pins the message parts")
+	require.True(t, p.hasFlushed)
+	require.Equal(t, []bool{true}, p.baseline.toolCallsFinished)
+}
+
+func TestFinishedMessageDropsPendingState(t *testing.T) {
+	t.Parallel()
+
+	for _, debounce := range []time.Duration{0, time.Hour} {
+		t.Run(debounce.String(), func(t *testing.T) {
+			t.Parallel()
+
+			svc, sessionID := newTestService(t, WithDebounce(debounce))
+			s := svc.(*service)
+			sub := svc.Subscribe(t.Context())
+
+			msg, err := svc.Create(t.Context(), sessionID, CreateMessageParams{Role: Assistant})
+			require.NoError(t, err)
+
+			msg.AppendContent("streaming")
+			require.NoError(t, svc.Update(t.Context(), msg))
+			msg.AddFinish(FinishReasonEndTurn, "", "")
+			require.NoError(t, svc.Update(t.Context(), msg))
+
+			s.mu.Lock()
+			require.Empty(t, s.pending, "finished message must not keep pending state")
+			s.mu.Unlock()
+
+			// A later update for the same ID still lands and is
+			// published, and is dropped again once flushed.
+			drainEvents(sub)
+			msg.AppendContent(" more")
+			require.NoError(t, svc.Update(t.Context(), msg))
+
+			got, err := svc.Get(t.Context(), msg.ID)
+			require.NoError(t, err)
+			require.Equal(t, "streaming more", got.Content().Text)
+			require.True(t, got.IsFinished())
+
+			events := drainEvents(sub)
+			require.NotEmpty(t, events)
+			last := events[len(events)-1]
+			require.Equal(t, pubsub.UpdatedEvent, last.Type)
+			require.Equal(t, "streaming more", last.Payload.Content().Text)
+
+			s.mu.Lock()
+			require.Empty(t, s.pending)
+			s.mu.Unlock()
+		})
+	}
+}
+
+// TestShouldFlushNow_AgainstCompactBaseline pins terminal detection to the
+// projection stored in flushBaseline rather than to a full Message snapshot.
+//
+// The existing structural tests all assert the positive direction, which a
+// broken projection would still satisfy: an empty baseline yields a tool-call
+// length mismatch, so it flushes for the wrong reason. The load-bearing case
+// is the negative one — after a flush, a delta that changes nothing structural
+// must stay buffered. That only holds if the baseline carries the prior
+// finished flags and reasoning finish time accurately.
+func TestShouldFlushNow_AgainstCompactBaseline(t *testing.T) {
+	t.Parallel()
+
+	setup := func(t *testing.T) (Service, Message) {
+		t.Helper()
+		svc, sessionID := newTestService(t, WithDebounce(time.Hour))
+		msg, err := svc.Create(t.Context(), sessionID, CreateMessageParams{Role: Assistant})
+		require.NoError(t, err)
+
+		// Land a baseline: one unfinished tool call, reasoning still open.
+		msg.AppendReasoningContent("thinking")
+		msg.AddToolCall(ToolCall{ID: "tc1", Name: "view", Finished: false})
+		require.NoError(t, svc.Update(t.Context(), msg))
+		got, err := svc.Get(t.Context(), msg.ID)
+		require.NoError(t, err)
+		require.Len(t, got.ToolCalls(), 1)
+		require.False(t, got.ToolCalls()[0].Finished)
+		return svc, msg
+	}
+
+	t.Run("non-structural delta stays buffered", func(t *testing.T) {
+		t.Parallel()
+		svc, msg := setup(t)
+
+		// Same tool call, same finished flag, reasoning still open. A
+		// baseline that lost the projection would see a length or flag
+		// mismatch here and flush.
+		msg.AppendReasoningContent(" some more")
+		require.NoError(t, svc.Update(t.Context(), msg))
+
+		got, err := svc.Get(t.Context(), msg.ID)
+		require.NoError(t, err)
+		require.Equal(t, "thinking", got.ReasoningContent().Thinking,
+			"a non-structural delta must not trigger a sync flush against the compact baseline")
+	})
+
+	t.Run("finished flip flushes", func(t *testing.T) {
+		t.Parallel()
+		svc, msg := setup(t)
+
+		msg.AddToolCall(ToolCall{ID: "tc1", Name: "view", Input: "{}", Finished: true})
+		require.NoError(t, svc.Update(t.Context(), msg))
+
+		got, err := svc.Get(t.Context(), msg.ID)
+		require.NoError(t, err)
+		require.True(t, got.ToolCalls()[0].Finished)
+	})
+
+	t.Run("new tool call flushes", func(t *testing.T) {
+		t.Parallel()
+		svc, msg := setup(t)
+
+		msg.AddToolCall(ToolCall{ID: "tc2", Name: "bash", Finished: false})
+		require.NoError(t, svc.Update(t.Context(), msg))
+
+		got, err := svc.Get(t.Context(), msg.ID)
+		require.NoError(t, err)
+		require.Len(t, got.ToolCalls(), 2)
+	})
+
+	t.Run("reasoning end flushes", func(t *testing.T) {
+		t.Parallel()
+		svc, msg := setup(t)
+
+		msg.FinishThinking()
+		require.NoError(t, svc.Update(t.Context(), msg))
+
+		got, err := svc.Get(t.Context(), msg.ID)
+		require.NoError(t, err)
+		require.NotZero(t, got.ReasoningContent().FinishedAt)
+	})
+}
+
+// drainEvents reads until no event arrives for a short while.
+func drainEvents(sub <-chan pubsub.Event[Message]) []pubsub.Event[Message] {
+	var got []pubsub.Event[Message]
+	for {
+		select {
+		case ev := <-sub:
+			got = append(got, ev)
+		case <-time.After(100 * time.Millisecond):
+			return got
+		}
+	}
+}
+
+// TestStalledSubscriberHoldsOnlyNewestUpdate guards against a slow
+// subscriber retaining one full snapshot per streamed update.
+func TestStalledSubscriberHoldsOnlyNewestUpdate(t *testing.T) {
+	t.Parallel()
+
+	svc, sessionID := newTestService(t, WithDebounce(0))
+	sub := svc.Subscribe(t.Context())
+
+	msg, err := svc.Create(t.Context(), sessionID, CreateMessageParams{Role: Assistant})
+	require.NoError(t, err)
+	chunk := strings.Repeat("x", 1024)
+	const n = 100
+	for range n {
+		msg.AppendContent(chunk)
+		require.NoError(t, svc.Update(t.Context(), msg))
+	}
+
+	got := drainEvents(sub)
+	require.Len(t, got, 2)
+	require.Equal(t, pubsub.CreatedEvent, got[0].Type)
+	require.Equal(t, pubsub.UpdatedEvent, got[1].Type)
+	require.Len(t, got[1].Payload.Content().Text, n*len(chunk))
+
+	// Terminal updates are must-deliver and still arrive.
+	msg.AddFinish(FinishReasonEndTurn, "", "")
+	require.NoError(t, svc.Update(t.Context(), msg))
+	got = drainEvents(sub)
+	require.Len(t, got, 1)
+	require.True(t, got[0].MustDeliver)
+	require.True(t, got[0].Payload.IsFinished())
+	require.Zero(t, svc.(*service).DropCount())
+}
+
+// TestUpdatesAfterDeleteBeganStayUnpublished covers updates that reach
+// the service once Delete has begun but had nothing pending to mark,
+// and once it has returned.
+func TestUpdatesAfterDeleteBeganStayUnpublished(t *testing.T) {
+	conn, err := db.Connect(t.Context(), t.TempDir())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+
+	q := db.New(conn)
+	sessions := session.NewService(q, conn)
+	sess, err := sessions.Create(t.Context(), "test")
+	require.NoError(t, err)
+
+	slow := &slowUpdateQuerier{
+		Querier: q,
+		release: make(chan struct{}),
+		started: make(chan struct{}),
+	}
+	hook := &deleteHookQuerier{Querier: slow}
+	svc := NewService(hook, WithDebounce(0))
+	msg, err := svc.Create(t.Context(), sess.ID, CreateMessageParams{Role: Assistant})
+	require.NoError(t, err)
+
+	subCtx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	sub := svc.Subscribe(subCtx)
+
+	msg.AppendContent("racing")
+	updateDone := make(chan error, 1)
+	hook.beforeDelete = func() error {
+		go func() {
+			updateDone <- svc.Update(context.Background(), msg)
+		}()
+		// Let the update either be held or start its write.
+		select {
+		case <-slow.started:
+		case err := <-updateDone:
+			updateDone <- err
+		}
+		return nil
+	}
+	require.NoError(t, svc.Delete(t.Context(), msg.ID))
+	close(slow.release)
+	require.NoError(t, <-updateDone)
+
+	msg.AppendContent(" trailing")
+	require.NoError(t, svc.Update(t.Context(), msg))
+
+	require.Equal(t, pubsub.DeletedEvent, (<-sub).Type)
+	select {
+	case event := <-sub:
+		require.Failf(t, "update published after delete", "Event type: %s", event.Type)
+	case <-time.After(25 * time.Millisecond):
+	}
+}
+
+// A Delete that fails after another one removed the message keeps the
+// other's tombstone, so a late update stays unpublished.
+func TestFailedDeleteKeepsConcurrentTombstone(t *testing.T) {
+	conn, err := db.Connect(t.Context(), t.TempDir())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+
+	q := db.New(conn)
+	sess, err := session.NewService(q, conn).Create(t.Context(), "test")
+	require.NoError(t, err)
+
+	hook := &deleteHookQuerier{Querier: q}
+	svc := NewService(hook, WithDebounce(0))
+	msg, err := svc.Create(t.Context(), sess.ID, CreateMessageParams{Role: Assistant})
+	require.NoError(t, err)
+
+	subCtx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	sub := svc.Subscribe(subCtx)
+
+	// The first delete reaches SQL and waits there, then fails once the
+	// second one has removed the row.
+	reached, release := make(chan struct{}), make(chan struct{})
+	var calls atomic.Int32
+	hook.beforeDelete = func() error {
+		if calls.Add(1) == 1 {
+			close(reached)
+			<-release
+			return errors.New("delete failed")
+		}
+		return nil
+	}
+	failed := make(chan error, 1)
+	go func() { failed <- svc.Delete(context.Background(), msg.ID) }()
+	receive(t, reached)
+	require.NoError(t, svc.Delete(t.Context(), msg.ID))
+	close(release)
+	require.Error(t, receive(t, failed))
+
+	msg.AppendContent("late")
+	require.NoError(t, svc.Update(t.Context(), msg))
+
+	require.Equal(t, pubsub.DeletedEvent, receive(t, sub).Type)
+	select {
+	case event := <-sub:
+		require.Failf(t, "update published after delete", "Event type: %s", event.Type)
+	case <-time.After(25 * time.Millisecond):
+	}
+}
+
+// A Delete that starts while a finished message's update is still
+// publishing keeps its tombstone, so a late update stays unpublished.
+func TestDeleteDuringFinishedPublicationKeepsTombstone(t *testing.T) {
+	conn, err := db.Connect(t.Context(), t.TempDir())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+
+	q := db.New(conn)
+	sess, err := session.NewService(q, conn).Create(t.Context(), "test")
+	require.NoError(t, err)
+
+	// The Delete holds back its row removal until the publication has been
+	// read, because its own non-blocking publish would find the queue full
+	// and drop the DeletedEvent.
+	removeRow := make(chan struct{})
+	svc := NewService(&deleteHookQuerier{
+		Querier: q,
+		beforeDelete: func() error {
+			<-removeRow
+			return nil
+		},
+	}, WithDebounce(time.Hour))
+	impl := svc.(*service)
+	impl.Shutdown()
+	impl.Broker = pubsub.NewBrokerWithOptions[Message](1)
+	impl.SetMustDeliverTimeout(30 * time.Second)
+
+	subCtx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	sub := svc.Subscribe(subCtx)
+
+	msg, err := svc.Create(t.Context(), sess.ID, CreateMessageParams{Role: Assistant})
+	require.NoError(t, err)
+	// The pump holds the Created event and this filler fills the queue,
+	// so the finished update's publication blocks after its write.
+	impl.PublishMustDeliver(t.Context(), pubsub.CreatedEvent, Message{ID: "filler"})
+
+	msg.AddFinish(FinishReasonEndTurn, "", "")
+	updated := make(chan error, 1)
+	go func() { updated <- svc.Update(t.Context(), msg) }()
+	// Once the write is recorded, a Delete can no longer suppress the
+	// publication, which then blocks on the full queue.
+	require.Eventually(t, func() bool {
+		impl.mu.Lock()
+		defer impl.mu.Unlock()
+		p, ok := impl.pending[msg.ID]
+		return ok && p.hasFlushed
+	}, 5*time.Second, time.Millisecond)
+
+	deleted := make(chan error, 1)
+	go func() { deleted <- svc.Delete(t.Context(), msg.ID) }()
+	waitForDeleting(t, impl, msg.ID)
+
+	// Reading releases the publication, and then the Delete runs.
+	for _, want := range []pubsub.EventType{
+		pubsub.CreatedEvent, pubsub.CreatedEvent, pubsub.UpdatedEvent,
+	} {
+		require.Equal(t, want, receive(t, sub).Type)
+	}
+	close(removeRow)
+	require.Equal(t, pubsub.DeletedEvent, receive(t, sub).Type)
+	require.NoError(t, receive(t, updated))
+	require.NoError(t, receive(t, deleted))
+
+	msg.AppendContent("late")
+	require.NoError(t, svc.Update(t.Context(), msg))
+	select {
+	case event := <-sub:
+		require.Failf(t, "update published after delete", "Event type: %s", event.Type)
+	case <-time.After(25 * time.Millisecond):
+	}
+}
+
+// A sync update whose write fails while a delete begins reports the
+// failure to its caller.
+func TestUpdateReportsWriteErrorDuringDelete(t *testing.T) {
+	conn, err := db.Connect(t.Context(), t.TempDir())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+
+	q := db.New(conn)
+	sess, err := session.NewService(q, conn).Create(t.Context(), "test")
+	require.NoError(t, err)
+
+	slow := &slowUpdateQuerier{
+		Querier: q,
+		release: make(chan struct{}),
+		started: make(chan struct{}),
+	}
+	svc := NewService(slow, WithDebounce(0))
+	msg, err := svc.Create(t.Context(), sess.ID, CreateMessageParams{Role: Assistant})
+	require.NoError(t, err)
+
+	updateCtx, cancelUpdate := context.WithCancel(t.Context())
+	msg.AppendContent("payload")
+	updateDone := make(chan error, 1)
+	go func() { updateDone <- svc.Update(updateCtx, msg) }()
+	receive(t, slow.started)
+
+	deleteDone := make(chan error, 1)
+	go func() { deleteDone <- svc.Delete(t.Context(), msg.ID) }()
+	waitForDeleting(t, svc.(*service), msg.ID)
+	cancelUpdate()
+
+	require.ErrorIs(t, receive(t, updateDone), context.Canceled)
+	require.NoError(t, receive(t, deleteDone))
+}
+
+// Flush waits for a write in progress even while the message is being
+// deleted, so it never returns with that write still running.
+func TestFlushWaitsForInFlightWriteDuringDelete(t *testing.T) {
+	conn, err := db.Connect(t.Context(), t.TempDir())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+
+	q := db.New(conn)
+	sess, err := session.NewService(q, conn).Create(t.Context(), "test")
+	require.NoError(t, err)
+
+	slow := &slowUpdateQuerier{
+		Querier: q,
+		release: make(chan struct{}),
+		started: make(chan struct{}),
+	}
+	svc := NewService(slow, WithDebounce(10*time.Millisecond))
+	msg, err := svc.Create(t.Context(), sess.ID, CreateMessageParams{Role: Assistant})
+	require.NoError(t, err)
+
+	msg.AppendContent("payload")
+	require.NoError(t, svc.Update(t.Context(), msg))
+	receive(t, slow.started)
+
+	deleteDone := make(chan error, 1)
+	go func() { deleteDone <- svc.Delete(t.Context(), msg.ID) }()
+	waitForDeleting(t, svc.(*service), msg.ID)
+
+	flushDone := make(chan error, 1)
+	go func() { flushDone <- svc.Flush(t.Context(), msg.ID) }()
+	select {
+	case err := <-flushDone:
+		require.Failf(t, "Flush returned while a write was still running", "Flush returned: %v", err)
+	case <-time.After(25 * time.Millisecond):
+	}
+
+	close(slow.release)
+	require.NoError(t, receive(t, flushDone))
+	require.NoError(t, receive(t, deleteDone))
+}
+
+// A delete that fails while another is still running keeps holding
+// updates until the other one finishes.
+func TestFailedDeleteKeepsHoldingWhileAnotherRuns(t *testing.T) {
+	conn, err := db.Connect(t.Context(), t.TempDir())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+
+	q := db.New(conn)
+	sess, err := session.NewService(q, conn).Create(t.Context(), "test")
+	require.NoError(t, err)
+
+	hook := &deleteHookQuerier{Querier: q}
+	svc := NewService(hook, WithDebounce(0))
+	msg, err := svc.Create(t.Context(), sess.ID, CreateMessageParams{Role: Assistant})
+	require.NoError(t, err)
+
+	subCtx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	sub := svc.Subscribe(subCtx)
+
+	// Both deletes reach SQL and wait there. The first then fails while
+	// the second is still running.
+	reachedFirst, releaseFirst := make(chan struct{}), make(chan struct{})
+	reachedSecond, releaseSecond := make(chan struct{}), make(chan struct{})
+	var calls atomic.Int32
+	hook.beforeDelete = func() error {
+		if calls.Add(1) == 1 {
+			close(reachedFirst)
+			<-releaseFirst
+			return errors.New("delete failed")
+		}
+		close(reachedSecond)
+		<-releaseSecond
+		return nil
+	}
+	failed := make(chan error, 1)
+	go func() { failed <- svc.Delete(context.Background(), msg.ID) }()
+	receive(t, reachedFirst)
+	succeeded := make(chan error, 1)
+	go func() { succeeded <- svc.Delete(context.Background(), msg.ID) }()
+	receive(t, reachedSecond)
+	close(releaseFirst)
+	require.Error(t, receive(t, failed))
+
+	msg.AppendContent("late")
+	require.NoError(t, svc.Update(t.Context(), msg))
+	close(releaseSecond)
+	require.NoError(t, receive(t, succeeded))
+
+	require.Equal(t, pubsub.DeletedEvent, receive(t, sub).Type)
+	select {
+	case event := <-sub:
+		require.Failf(t, "unexpected event after delete", "Event type: %s", event.Type)
+	case <-time.After(25 * time.Millisecond):
 	}
 }

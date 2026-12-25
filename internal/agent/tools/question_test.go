@@ -1,9 +1,13 @@
 package tools
 
 import (
+	"context"
 	"encoding/json"
 	"testing"
+	"time"
 
+	"charm.land/fantasy"
+	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/question"
 	"github.com/stretchr/testify/require"
 )
@@ -73,4 +77,53 @@ func TestFormatAnswer_Skipped(t *testing.T) {
 	resp, err := formatAnswer(&answer, question.TypeFreeText)
 	require.NoError(t, err)
 	require.Equal(t, "User skipped this question", resp.Content)
+}
+
+func TestFormatAnswers_AttachesMetadata(t *testing.T) {
+	t.Parallel()
+	questions := []question.Question{{Text: "Pick", Type: question.TypeFreeText}}
+	answers := []question.Answer{{FillInText: "line one\nline two"}}
+
+	resp, err := formatAnswers(answers, questions)
+	require.NoError(t, err)
+	require.Equal(t, "Q1: Pick\nUser provided: line one\nline two", resp.Content)
+
+	var meta QuestionResponseMetadata
+	require.NoError(t, json.Unmarshal([]byte(resp.Metadata), &meta))
+	require.Equal(t, questions, meta.Questions)
+	require.Equal(t, answers, meta.Answers)
+}
+
+// TestQuestionCancelledTurnIsACancellation verifies that a turn stopped
+// while a question is open reads as the user cancelling it, not as a tool
+// failure the model should retry.
+func TestQuestionCancelledTurnIsACancellation(t *testing.T) {
+	t.Parallel()
+	svc := question.NewService()
+	tool := NewQuestionTool(svc)
+
+	ctx, cancel := context.WithCancel(context.WithValue(t.Context(), SessionIDContextKey, "s"))
+	go func() {
+		require.Eventually(t, func() bool { return len(svc.Pending()) == 1 }, 2*time.Second, 5*time.Millisecond)
+		cancel()
+	}()
+	resp, err := tool.Run(ctx, fantasy.ToolCall{
+		ID: "c", Name: QuestionToolName,
+		Input: `{"questions":[{"type":"yes_no","question":"Proceed?"}]}`,
+	})
+	require.NoError(t, err)
+	require.True(t, resp.StopTurn, "the turn ends instead of retrying")
+	require.Contains(t, resp.Content, "cancelled")
+	require.Contains(t, resp.Metadata, string(message.ToolResultOutcomeCancelled))
+}
+
+// TestQuestionOptionsAlias verifies "options" still decodes as choices
+// though the schema no longer lists it.
+func TestQuestionOptionsAlias(t *testing.T) {
+	t.Parallel()
+	var p QuestionParams
+	require.NoError(t, json.Unmarshal([]byte(`{"questions":[{"type":"single_choice","question":"q","options":[{"id":"a","label":"A"},{"id":"b","label":"B"}]}]}`), &p))
+	require.Len(t, p.Questions[0].GetChoices(), 2)
+	items := NewQuestionTool(nil).Info().Parameters["questions"].(map[string]any)["items"].(map[string]any)
+	require.NotContains(t, items["properties"], "options")
 }

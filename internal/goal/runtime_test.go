@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"charm.land/fantasy"
@@ -180,6 +181,31 @@ func TestClassifyTurn(t *testing.T) {
 			require.Equal(t, tt.outcome, classifyTurn(ctx, tt.result, tt.err))
 		})
 	}
+}
+
+func TestContinuationRequestedBeforePreviousTurnReturns(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		store := newFakeStore(GoalActive)
+		runtime, agent := newRuntime(store, func(context.Context, string) (*fantasy.AgentResult, error) {
+			store.complete()
+			return answered()
+		})
+		c, _, err := runtime.startContinuation("session")
+		require.NoError(t, err)
+		require.NotNil(t, c)
+
+		// Let the next request run before RunContinuation returns.
+		result, err := withToolCall()
+		runtime.TurnFinished(WithContinuation(c.ctx, c.goalID), "session", result, err)
+		synctest.Wait()
+		require.Zero(t, agent.attempts.Load())
+
+		runtime.finishContinuation("session", c)
+		synctest.Wait()
+		require.EqualValues(t, 1, agent.attempts.Load())
+		require.Equal(t, GoalComplete, store.status())
+	})
 }
 
 func TestAnsweredTurnsContinueUntilGoalComplete(t *testing.T) {

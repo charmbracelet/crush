@@ -75,6 +75,8 @@ type continuation struct {
 	goalID string
 	ctx    context.Context
 	cancel context.CancelFunc
+	// pending requests coalesce until this turn returns.
+	pending bool
 }
 
 func NewRuntime(goals Service, agent Agent, notify pubsub.Publisher[notify.Notification]) *Runtime {
@@ -130,7 +132,12 @@ func (r *Runtime) startContinuation(sessionID string) (*continuation, string, er
 		return nil, "", nil
 	}
 	s := r.session(sessionID)
-	if s.running != nil || s.suppressed {
+	if s.running != nil {
+		// TurnFinished can request the next turn before the agent returns.
+		s.running.pending = true
+		return nil, "", nil
+	}
+	if s.suppressed {
 		return nil, "", nil
 	}
 	g, err := r.goals.Get(context.Background(), sessionID)
@@ -148,11 +155,19 @@ func (r *Runtime) startContinuation(sessionID string) (*continuation, string, er
 
 // finishContinuation releases the continuation once its turn returned.
 func (r *Runtime) finishContinuation(sessionID string, c *continuation) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
 	c.cancel()
-	if s := r.sessions[sessionID]; s != nil && s.running == c {
-		s.running = nil
+	r.mu.Lock()
+	s := r.sessions[sessionID]
+	if s == nil || s.running != c {
+		r.mu.Unlock()
+		return
+	}
+	s.running = nil
+	pending := c.pending
+	r.mu.Unlock()
+
+	if pending {
+		r.TryContinueGoal(sessionID)
 	}
 }
 

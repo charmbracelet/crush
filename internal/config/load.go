@@ -1258,8 +1258,18 @@ func newLuaPlugins(ctx context.Context, store *ConfigStore) *lua.Manager {
 		WorkingDir:  store.workingDir,
 		Interactive: lua.IsInteractive(ctx),
 		Env:         store.Env,
+
+		ShellEnv:      store.ShellEnv,
+		Coreutils:     func() CoreutilsMode { return store.Config().Options.GetCoreutils() },
+		DataDir:       filepath.Join(store.Config().Options.DataDirectory, pluginDataDir),
+		GlobalDataDir: filepath.Join(filepath.Dir(GlobalConfigData()), pluginDataDir),
 	})
 }
+
+// pluginDataDir is the folder in a data directory for what Lua plugins keep.
+// A project's plugins folder is no place for it, as .crush/.gitignore lets
+// git see that one, so that plugins can be committed.
+const pluginDataDir = "plugin-data"
 
 // isShellConfig reports whether a config path is executed as Bash rather
 // than parsed as JSON: a crushrc, the hidden .crushrc, or a plugin script.

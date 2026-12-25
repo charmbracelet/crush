@@ -278,6 +278,13 @@ func (s *ConfigStore) SetShellEnv(entries []string) {
 	s.shellEnv = slices.Clone(entries)
 }
 
+// ShellEnv returns the entries that SetShellEnv set.
+func (s *ConfigStore) ShellEnv() []string {
+	s.configMu.RLock()
+	defer s.configMu.RUnlock()
+	return s.shellEnv
+}
+
 // Plugins returns the project's Lua plugins, nil if there can be none.
 func (s *ConfigStore) Plugins() *lua.Manager {
 	return s.luaPlugins

@@ -102,6 +102,9 @@ func (m *UI) handlePluginRequest(msg pluginRequestMsg) tea.Cmd {
 	case lua.Notify:
 		msg.reply(nil, nil)
 		return m.showPluginNotice(request)
+	case lua.SetClipboard:
+		msg.reply(nil, nil)
+		return tea.SetClipboard(request.Text)
 	default:
 		msg.reply(nil, fmt.Errorf("the UI can't handle a %T", request))
 	}

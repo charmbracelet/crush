@@ -26,7 +26,6 @@ import (
 // plugins. It is a copy that only changes when a message says so: while the
 // plugins are being reloaded, nothing disappears that comes back at once.
 type pluginCommands struct {
-	manager   *lua.Manager // nil if there can be no plugins
 	commands  []lua.Command
 	shortcuts []lua.Shortcut
 	bindings  map[string][]string
@@ -47,10 +46,10 @@ const (
 // syncPluginCommands picks up which commands and keys plugins have.
 func (m *UI) syncPluginCommands() {
 	p := &m.pluginCommands
-	if p.manager == nil || p.manager.Reloading() {
+	if m.luaPlugins() == nil || m.luaPlugins().Reloading() {
 		return
 	}
-	commands, shortcuts, bindings := p.manager.Commands(), p.manager.Shortcuts(), p.manager.Bindings()
+	commands, shortcuts, bindings := m.luaPlugins().Commands(), m.luaPlugins().Shortcuts(), m.luaPlugins().Bindings()
 	commandsChanged := !reflect.DeepEqual(commands, p.commands)
 	keysChanged := !reflect.DeepEqual(shortcuts, p.shortcuts) || !reflect.DeepEqual(bindings, p.bindings)
 	p.commands, p.shortcuts, p.bindings = commands, shortcuts, bindings
@@ -62,7 +61,7 @@ func (m *UI) syncPluginCommands() {
 		m.showPluginCommands(palette)
 	}
 	if d, ok := m.dialog.Dialog(dialog.PluginsID).(*dialog.Plugins); ok {
-		d.SetPlugins(p.manager.Plugins())
+		d.SetPlugins(m.luaPlugins().Plugins())
 	}
 }
 
@@ -70,10 +69,10 @@ func (m *UI) syncPluginCommands() {
 // keys they changed.
 func (m *UI) showPluginCommands(palette *dialog.Commands) {
 	p := &m.pluginCommands
-	if p.manager == nil {
+	if m.luaPlugins() == nil {
 		return
 	}
-	palette.SetPlugins(p.commands, p.manager.Plugins(), m.changedKeys())
+	palette.SetPlugins(p.commands, m.luaPlugins().Plugins(), m.changedKeys())
 }
 
 // resetKeyMap gives the actions their default keys and applies what plugins
@@ -93,7 +92,7 @@ func (m *UI) resetKeyMap() {
 	for name, b := range m.keyMap.actions() {
 		keys[name] = slices.Clone(b.Keys())
 	}
-	m.pluginCommands.manager.SetKeys(keys)
+	m.luaPlugins().SetKeys(keys)
 }
 
 // changedKeys returns the key of each action whose keys plugins changed, ""
@@ -290,7 +289,7 @@ func (m *UI) handlePluginKey(sequence string, msg tea.KeyPressMsg) (tea.Cmd, boo
 	for _, s := range slices.Backward(p.shortcuts) {
 		if s.Key == pressed && len(next) == 0 {
 			if s.Command == "" {
-				p.manager.PressKey(pressed)
+				m.luaPlugins().PressKey(pressed)
 				return nil, true
 			}
 			for _, c := range p.commands {
@@ -331,7 +330,7 @@ func (m *UI) pluginHelp() [][]key.Binding {
 // know first. Someone who picks it from a list has had no chance to say, so
 // that includes what is optional.
 func (m *UI) runLuaCommand(action dialog.ActionRunLuaCommand) tea.Cmd {
-	c, text, args, manager := action.Command, action.Text, action.Args, m.pluginCommands.manager
+	c, text, args, manager := action.Command, action.Text, action.Args, m.luaPlugins()
 	if args != nil {
 		// The user went over what was typed.
 		text = ""
@@ -362,7 +361,7 @@ func (m *UI) runTypedCommand(text string) (tea.Cmd, bool) {
 			return m.runLuaCommand(dialog.ActionRunLuaCommand{Command: c, Text: rest, Typed: true}), true
 		}
 	}
-	if m.pluginCommands.manager.HasCommand(name) {
+	if m.luaPlugins().HasCommand(name) {
 		return util.ReportWarn("/" + name + " is not available right now"), true
 	}
 	return nil, false
@@ -370,19 +369,19 @@ func (m *UI) runTypedCommand(text string) (tea.Cmd, bool) {
 
 // windowTitle is the title of the terminal window.
 func (m *UI) windowTitle() string {
-	return cmp.Or(m.pluginCommands.manager.Title(), "crush "+home.Short(m.com.Workspace.WorkingDir()))
+	return cmp.Or(m.luaPlugins().Title(), "crush "+home.Short(m.com.Workspace.WorkingDir()))
 }
 
 // openPluginsDialog opens the list of plugins.
 func (m *UI) openPluginsDialog() {
-	if m.pluginCommands.manager == nil {
+	if m.luaPlugins() == nil {
 		return
 	}
 	if m.dialog.ContainsDialog(dialog.PluginsID) {
 		m.dialog.BringToFront(dialog.PluginsID)
 		return
 	}
-	m.dialog.OpenDialog(dialog.NewPlugins(m.com, m.pluginCommands.manager.Plugins()))
+	m.dialog.OpenDialog(dialog.NewPlugins(m.com, m.luaPlugins().Plugins()))
 }
 
 // pluginsLoadedMsg says that what the user picked in the list of plugins is
@@ -392,13 +391,13 @@ type pluginsLoadedMsg struct{}
 // showLoadedPlugins updates the list of plugins after that.
 func (m *UI) showLoadedPlugins() {
 	if d, ok := m.dialog.Dialog(dialog.PluginsID).(*dialog.Plugins); ok {
-		d.SetLoaded(m.pluginCommands.manager.Plugins())
+		d.SetLoaded(m.luaPlugins().Plugins())
 	}
 }
 
 // handlePluginsAction does what the user picked in the list of plugins.
 func (m *UI) handlePluginsAction(action dialog.Action) tea.Cmd {
-	manager := m.pluginCommands.manager
+	manager := m.luaPlugins()
 	switch action := action.(type) {
 	case dialog.ActionEditPlugin:
 		cmd, err := editor.Command("crush", action.File, editor.LineNumber(action.Line))

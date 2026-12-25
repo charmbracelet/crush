@@ -52,7 +52,8 @@ const pluginFrame = time.Second / 60
 // pluginHost is the UI as Lua plugins see it. It turns their requests into
 // messages, so all of the UI's state stays on its own goroutine.
 type pluginHost struct {
-	send func(tea.Msg)
+	plugins *lua.Manager
+	send    func(tea.Msg)
 	// redrawing is set while a pluginRedrawMsg is on its way, and changing
 	// while a pluginsChangedMsg is.
 	redrawing, changing atomic.Bool
@@ -106,15 +107,24 @@ func (m *UI) attachPlugins(send func(tea.Msg)) {
 	if plugins == nil {
 		return
 	}
-	m.pluginHost = &pluginHost{send: send}
+	m.pluginHost = &pluginHost{plugins: plugins, send: send}
 	plugins.OnChange(m.pluginHost.changed)
-	m.pluginCommands.manager = plugins
+	m.pluginTheme.added = plugins.Themes()
+	m.tellPluginsTheme()
 	// What follows depends on what plugins decide, such as whether a command is
 	// available. From here on they say when that changes.
 	plugins.AttachUI(m.pluginHost)
 	m.resetKeyMap()
 	m.syncPluginCommands()
 	m.syncPluginScreen()
+}
+
+// luaPlugins returns the Lua plugins, nil without any.
+func (m *UI) luaPlugins() *lua.Manager {
+	if m.pluginHost == nil {
+		return nil
+	}
+	return m.pluginHost.plugins
 }
 
 // handlePluginMsg handles the messages of the Lua plugins.
@@ -130,10 +140,20 @@ func (m *UI) handlePluginMsg(msg tea.Msg) tea.Cmd {
 		m.syncPluginCommands()
 		m.syncPluginScreen()
 		m.updateLayoutAndSize()
+		return m.syncPluginThemes()
 	case pluginsLoadedMsg:
 		m.showLoadedPlugins()
 	case pluginRequestMsg:
-		return m.handlePluginRequest(msg)
+		typing := m.editorHasKeyboard()
+		return tea.Batch(m.handlePluginRequest(msg), m.keyRequested(msg.ctx, typing))
+	case pluginKeyMsg:
+		return m.keyReturned(msg)
+	case pluginLoadingMsg:
+		m.showPluginSearch(msg)
+	case pluginCompletionsMsg:
+		m.addPluginCompletions(msg)
+	case pluginThemeMsg:
+		return m.showPluginTheme(msg)
 	default:
 		return m.handlePluginDialogMsg(msg)
 	}
@@ -155,6 +175,10 @@ func (m *UI) handlePluginRequest(msg pluginRequestMsg) tea.Cmd {
 		return m.handleDialogAction(dialog.ActionQuit{})
 	case lua.Confirm, lua.Choose, lua.Input, lua.Write, lua.Form, lua.Pager, lua.Spin:
 		return m.openPluginDialog(msg)
+	case lua.EditorRead, lua.EditorSet, lua.EditorInsert, lua.EditorMove, lua.EditorSubmit, lua.EditorAttach, lua.EditorFocus:
+		return m.handleEditorRequest(msg)
+	case lua.ThemeUse, lua.ThemeList:
+		return m.handleThemeRequest(msg)
 	default:
 		msg.reply(nil, fmt.Errorf("the UI can't handle a %T", request))
 	}

@@ -3,6 +3,8 @@ package styles
 import (
 	"fmt"
 	"log/slog"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 
@@ -803,23 +805,26 @@ func BuiltinThemeNames() []string {
 	return names
 }
 
-// LoadTheme loads a theme by name. User theme files (in ThemeDirs) take
-// precedence over built-in themes of the same name. Returns
-// CharmtonePantera styles for an empty name. Returns an error if the
-// name is not recognized as either a user file or a built-in.
-// LoadTheme loads a theme by name. Global user theme files take precedence
-// over built-in themes of the same name. Empty names use tone.
+// LoadTheme loads a theme by name: a global user theme file, else a theme of
+// a Lua plugin, else a built-in one. Returns CharmtonePantera styles for an
+// empty name, and an error if there is no theme with that name.
 func LoadTheme(name string) (Styles, error) {
+	s, err := loadTheme(name)
+	if err == nil {
+		s.Tokens.Name = normalizeThemeName(name)
+	}
+	return s, err
+}
+
+func loadTheme(name string) (Styles, error) {
 	if name == "" {
 		return CharmtonePantera(), nil
 	}
 	key := normalizeThemeName(name)
 
-	if path, err := FindThemeFile(key); err == nil {
-		tf, err := LoadThemeFile(path)
-		if err != nil {
-			return Styles{}, err
-		}
+	if tf, err := FindTheme(key); err != nil {
+		return Styles{}, err
+	} else if tf != nil {
 		return LoadPaletteTheme(tf.Base, tf.Palette)
 	}
 
@@ -855,12 +860,17 @@ const (
 	ThemeSourceBuiltin ThemeSource = iota
 	// ThemeSourceUser is a theme file in ~/.config/crush/themes/.
 	ThemeSourceUser
+	// ThemeSourcePlugin is a theme that a Lua plugin added.
+	ThemeSourcePlugin
 )
 
 // String returns a human-readable label for the theme source.
 func (s ThemeSource) String() string {
-	if s == ThemeSourceUser {
+	switch s {
+	case ThemeSourceUser:
 		return "user"
+	case ThemeSourcePlugin:
+		return "plugin"
 	}
 	return "builtin"
 }
@@ -869,53 +879,32 @@ func (s ThemeSource) String() string {
 type ThemeInfo struct {
 	Name       string
 	Source     ThemeSource
-	Overridden bool // true if a user file shadows a builtin
+	Overridden bool // true if a user file shadows a builtin or a plugin's theme
 }
 
-// ListAllThemes returns all available themes (built-in + global user files),
-// sorted by name. Built-in themes shadowed by a user file are marked as
-// Overridden.
+// ListAllThemes returns all available themes (built-in, those of Lua plugins,
+// and global user files), sorted by name. Themes shadowed by a user file are
+// marked as Overridden.
 func ListAllThemes() []ThemeInfo {
-	userThemes, _ := ListUserThemes()
-	userSet := make(map[string]bool, len(userThemes))
-	for _, n := range userThemes {
-		userSet[n] = true
-	}
-
-	// Determine which user themes shadow builtins.
-	overridden := make(map[string]bool)
-	for _, n := range userThemes {
-		if _, ok := builtinThemes[n]; ok {
-			overridden[n] = true
-		}
-	}
-
-	var infos []ThemeInfo
-
-	// Add built-in themes (mark overridden ones).
+	themes := make(map[string]ThemeInfo)
 	for _, name := range BuiltinThemeNames() {
-		infos = append(infos, ThemeInfo{
-			Name:       name,
-			Source:     ThemeSourceBuiltin,
-			Overridden: overridden[name],
-		})
+		themes[name] = ThemeInfo{Name: name, Source: ThemeSourceBuiltin}
 	}
-
-	// Add user themes that don't shadow a builtin.
+	for _, theme := range listPluginThemes() {
+		themes[theme.Name] = ThemeInfo{Name: theme.Name, Source: ThemeSourcePlugin}
+	}
+	userThemes, _ := ListUserThemes()
 	for _, name := range userThemes {
-		if _, isBuiltin := builtinThemes[name]; isBuiltin {
-			continue
+		info, shadows := themes[name]
+		if !shadows {
+			info = ThemeInfo{Name: name, Source: ThemeSourceUser}
 		}
-		infos = append(infos, ThemeInfo{
-			Name:   name,
-			Source: ThemeSourceUser,
-		})
+		info.Overridden = shadows
+		themes[name] = info
 	}
-
-	sort.Slice(infos, func(i, j int) bool {
-		return infos[i].Name < infos[j].Name
+	return slices.SortedFunc(maps.Values(themes), func(a, b ThemeInfo) int {
+		return strings.Compare(a.Name, b.Name)
 	})
-	return infos
 }
 
 // ExportResolvedPalette resolves a theme fully (all palette tokens

@@ -3,6 +3,7 @@ package styles
 import (
 	"fmt"
 	"image/color"
+	"maps"
 	"regexp"
 	"strings"
 
@@ -444,11 +445,11 @@ func resolveThemePalette(name string, visiting map[string]bool) (Palette, string
 	visiting[key] = true
 	defer delete(visiting, key)
 
-	if path, err := FindThemeFile(key); err == nil {
-		tf, err := LoadThemeFile(path)
-		if err != nil {
-			return Palette{}, "", err
-		}
+	tf, err := FindTheme(key)
+	if err != nil {
+		return Palette{}, "", err
+	}
+	if tf != nil {
 		baseName := tf.Base
 		if baseName == "" {
 			baseName = "charmtone-panther"
@@ -575,6 +576,9 @@ func resolveColor(s string, fallback color.Color) color.Color {
 // loaded has its own, so comparing pointers tells whether the theme changed,
 // even when it was swapped in place.
 type Tokens struct {
+	// Name is what the theme is called, "" for the default one.
+	Name string
+
 	colors map[string]color.Color
 }
 
@@ -599,6 +603,20 @@ func (t *Tokens) Color(name string) color.Color {
 		}
 	}
 	return resolveColor(name, nil)
+}
+
+// Hex returns the colors of the palette as "#rrggbb", by name.
+func (t *Tokens) Hex() map[string]string {
+	colors := make(map[string]string, len(t.colors))
+	for name, c := range t.colors {
+		colors[name] = *hex(c)
+	}
+	return colors
+}
+
+// Equal reports whether two themes have the same name and colors.
+func (t *Tokens) Equal(other *Tokens) bool {
+	return t == other || t != nil && other != nil && t.Name == other.Name && maps.Equal(t.colors, other.colors)
 }
 
 // Ink returns the color for text on fill: the theme's background or its

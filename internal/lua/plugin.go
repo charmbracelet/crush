@@ -548,6 +548,12 @@ func (p *Plugin) report(what string, err error) {
 // have changed both.
 func (p *Plugin) refresh() {
 	p.saveSoon()
+	p.redrawViews()
+}
+
+// redrawViews has all of the plugin's views drawn again. Unlike refresh it
+// never waits, so the UI can call it.
+func (p *Plugin) redrawViews() {
 	p.mu.Lock()
 	views := slices.Collect(maps.Keys(p.views))
 	p.mu.Unlock()

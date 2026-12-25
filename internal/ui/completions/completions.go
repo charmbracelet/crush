@@ -5,6 +5,7 @@ import (
 	"image"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 
@@ -12,6 +13,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
+	"github.com/charmbracelet/crush/internal/lua"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/list"
 	"github.com/charmbracelet/crush/internal/ui/pathrank"
@@ -19,6 +21,7 @@ import (
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/charmbracelet/x/exp/ordered"
+	"github.com/sahilm/fuzzy"
 )
 
 const (
@@ -46,12 +49,14 @@ type CompletionItemsLoadedMsg struct {
 // Completions represents the completions popup component.
 type Completions struct {
 	// Popup dimensions
-	width  int
-	height int
+	width    int
+	height   int
+	maxWidth int
 
 	// State
-	open  bool
-	query string
+	open    bool
+	query   string
+	loading bool
 
 	// Key bindings
 	keyMap KeyMap
@@ -65,7 +70,7 @@ type Completions struct {
 	pressed common.ButtonPress
 
 	// hoverRow is the row of the item under the pointer, counted from the
-	// top of the popup, or -1.
+	// first one shown, or -1.
 	hoverRow int
 
 	// Styling
@@ -73,8 +78,19 @@ type Completions struct {
 	focusedStyle lipgloss.Style
 	matchStyle   lipgloss.Style
 
+	// sources are where the items come from: first the project's files and
+	// MCP resources, then the Lua plugins. allItems is what they have.
+	sources  []source
 	allItems []list.FilterableItem
 	filtered []list.FilterableItem
+}
+
+type source struct {
+	items []list.FilterableItem
+	// searched means that the source looked for query by itself, so for
+	// that query its items are shown as they are.
+	searched bool
+	query    string
 }
 
 // New creates a new completions component.
@@ -84,6 +100,7 @@ func New(normalStyle, focusedStyle, matchStyle lipgloss.Style) *Completions {
 	l.SetReverse(true)
 
 	return &Completions{
+		maxWidth:     maxWidth,
 		keyMap:       DefaultKeyMap(),
 		list:         l,
 		normalStyle:  normalStyle,
@@ -120,11 +137,20 @@ func (c *Completions) Query() string {
 
 // Size returns the visible size of the popup, its scrollbar included.
 func (c *Completions) Size() (width, height int) {
-	width = c.width
+	width, height = c.width, c.rows()
 	if c.scrolls() {
 		width++
 	}
-	return width, c.rows()
+	return width, height + c.listTop()
+}
+
+// listTop is the row of the popup that the items begin at, below what says
+// that more are on their way.
+func (c *Completions) listTop() int {
+	if c.loading {
+		return 1
+	}
+	return 0
 }
 
 // rows is how many items the popup shows.
@@ -138,6 +164,14 @@ func (c *Completions) scrolls() bool {
 	return len(c.filtered) > c.height
 }
 
+// SetMaxWidth keeps the popup from getting wider than the screen.
+func (c *Completions) SetMaxWidth(width int) {
+	if width = ordered.Clamp(width, int(minWidth), int(maxWidth)); width != c.maxWidth {
+		c.maxWidth = width
+		c.keepSelection(c.updateSize)
+	}
+}
+
 // KeyMap returns the key bindings.
 func (c *Completions) KeyMap() KeyMap {
 	return c.keyMap
@@ -148,6 +182,7 @@ func (c *Completions) KeyMap() KeyMap {
 // application's open files, are listed first. All three are called off the UI
 // goroutine.
 func (c *Completions) Open(projectFiles, hostFiles func() []string, mcpResources func() map[string][]*mcp.Resource) tea.Cmd {
+	c.OpenEmpty()
 	return func() tea.Msg {
 		var msg CompletionItemsLoadedMsg
 		var wg sync.WaitGroup
@@ -160,6 +195,17 @@ func (c *Completions) Open(projectFiles, hostFiles func() []string, mcpResources
 		wg.Wait()
 		return msg
 	}
+}
+
+// OpenEmpty opens the completions without items, for those that plugins offer.
+func (c *Completions) OpenEmpty() {
+	c.open = true
+	c.query = ""
+	c.loading = false
+	c.sources, c.allItems = nil, nil
+	c.applyNamePriorityFilter("")
+	c.list.Focus()
+	c.updateSize()
 }
 
 // SetItems sets the files and MCP resources and rebuilds the merged list.
@@ -191,20 +237,57 @@ func (c *Completions) SetItems(files []FileCompletionValue, resources []Resource
 	}
 
 	c.open = true
-	c.query = ""
-	c.allItems = items
-	c.filtered = append([]list.FilterableItem(nil), items...)
-	c.list.SetItems(c.filtered...)
-	c.list.SetFilter("")
 	c.list.Focus()
+	c.setSource(0, source{items: items})
+}
 
-	c.width = maxWidth
-	c.height = ordered.Clamp(len(items), int(minHeight), int(maxHeight))
-	c.list.SetSize(c.width, c.height)
-	c.list.SelectFirst()
-	c.list.ScrollToSelected()
+// SetPluginItems sets what the Lua plugin with the given index, from 0,
+// offers for query. searched means that it looked for query by itself, so
+// that the items are not filtered by it.
+func (c *Completions) SetPluginItems(plugin int, offers []lua.Completion, query string, searched bool) {
+	items := make([]list.FilterableItem, len(offers))
+	for i, offer := range offers {
+		items[i] = newPluginItem(offer, c.normalStyle, c.focusedStyle, c.matchStyle)
+	}
+	c.setSource(1+plugin, source{items: items, query: query, searched: searched})
+}
 
-	c.updateSize()
+// SetLoading says whether more items are on their way.
+func (c *Completions) SetLoading(loading bool) { c.loading = loading }
+
+func (c *Completions) setSource(i int, s source) {
+	if missing := i + 1 - len(c.sources); missing > 0 {
+		c.sources = append(c.sources, make([]source, missing)...)
+	}
+	c.sources[i] = s
+	c.allItems = nil
+	for _, s := range c.sources {
+		c.allItems = append(c.allItems, s.items...)
+	}
+	c.keepSelection(func() {
+		c.applyNamePriorityFilter(c.query)
+		c.updateSize()
+	})
+}
+
+// keepSelection keeps what the user has selected while change alters the
+// list, so items that come in late don't slip under enter.
+func (c *Completions) keepSelection(change func()) {
+	var selected *CompletionItem
+	if c.list.Selected() > 0 {
+		selected, _ = c.list.SelectedItem().(*CompletionItem)
+	}
+	change()
+	if selected == nil {
+		return
+	}
+	i := slices.IndexFunc(c.filtered, func(item list.FilterableItem) bool {
+		return item.(*CompletionItem).value == selected.value
+	})
+	if i >= 0 {
+		c.list.SetSelected(i)
+		c.list.ScrollToSelected()
+	}
 }
 
 // Close closes the completions popup.
@@ -232,23 +315,39 @@ func (c *Completions) Filter(query string) {
 }
 
 func (c *Completions) applyNamePriorityFilter(query string) {
+	// What a source has found itself comes after what is filtered here.
+	items, found := c.allItems, []list.FilterableItem(nil)
+	if slices.ContainsFunc(c.sources, func(s source) bool { return s.searched && s.query == query }) {
+		items = nil
+		for _, s := range c.sources {
+			if s.searched && s.query == query {
+				found = append(found, s.items...)
+			} else {
+				items = append(items, s.items...)
+			}
+		}
+	}
 	if query == "" {
-		c.filtered = append([]list.FilterableItem(nil), c.allItems...)
-		c.list.SetItems(c.filtered...)
-		return
+		items, found = nil, c.allItems
 	}
 
 	// Match against every item once and set the list items once, with the
 	// final order. The list's own filter is bypassed: the popup renders the
 	// list directly, so nothing re-filters it.
-	matches := pathrank.Rank(query, list.FilterableItemsSource(c.allItems))
-	filtered := make([]list.FilterableItem, len(matches))
-	for i, match := range matches {
-		item := c.allItems[match.Index]
+	matches := pathrank.Rank(query, list.FilterableItemsSource(items))
+	filtered := make([]list.FilterableItem, 0, len(matches)+len(found))
+	for _, match := range matches {
+		item := items[match.Index]
 		if ms, ok := item.(list.MatchSettable); ok {
 			ms.SetMatch(match)
 		}
-		filtered[i] = item
+		filtered = append(filtered, item)
+	}
+	for _, item := range found {
+		if ms, ok := item.(list.MatchSettable); ok {
+			ms.SetMatch(fuzzy.Match{})
+		}
+		filtered = append(filtered, item)
 	}
 	c.filtered = filtered
 	c.list.SetItems(c.filtered...)
@@ -257,7 +356,11 @@ func (c *Completions) applyNamePriorityFilter(query string) {
 func (c *Completions) updateSize() {
 	// The rows move, so the pointer rests on none until it moves again.
 	c.hoverRow = -1
-	items := c.filtered
+	// The height decides which items are visible, and those the width.
+	c.height = ordered.Clamp(len(c.filtered), int(minHeight), int(maxHeight))
+	c.list.SetSize(c.maxWidth, c.height)
+	c.list.SelectFirst()
+	c.list.ScrollToSelected()
 	start, end := c.list.VisibleItemIndices()
 	width := 0
 	for i := start; i <= end; i++ {
@@ -268,11 +371,8 @@ func (c *Completions) updateSize() {
 		s := item.(interface{ Text() string }).Text()
 		width = max(width, ansi.StringWidth(s))
 	}
-	c.width = ordered.Clamp(width+2, int(minWidth), int(maxWidth))
-	c.height = ordered.Clamp(len(items), int(minHeight), int(maxHeight))
+	c.width = ordered.Clamp(width+2, int(minWidth), c.maxWidth)
 	c.list.SetSize(c.width, c.height)
-	c.list.SelectFirst()
-	c.list.ScrollToSelected()
 }
 
 // HasItems returns whether there are visible items.
@@ -280,9 +380,21 @@ func (c *Completions) HasItems() bool {
 	return len(c.filtered) > 0
 }
 
+// Visible returns whether there is anything to show.
+func (c *Completions) Visible() bool {
+	return c.open && (c.HasItems() || c.loading)
+}
+
+// Takes returns whether the popup acts on a key, and not the editor. What it
+// doesn't show can't be picked, so enter then sends the prompt.
+func (c *Completions) Takes(msg tea.KeyPressMsg) bool {
+	return c.Visible() && key.Matches(msg, c.keyMap.Cancel) ||
+		c.open && c.HasItems() && key.Matches(msg, c.keyMap.Up, c.keyMap.Down, c.keyMap.UpInsert, c.keyMap.DownInsert, c.keyMap.Select)
+}
+
 // Update handles key events for the completions.
 func (c *Completions) Update(msg tea.KeyPressMsg) (tea.Msg, bool) {
-	if !c.open {
+	if !c.Takes(msg) {
 		return nil, false
 	}
 	// The keys move the selection, so the row the pointer lit goes out
@@ -373,6 +485,11 @@ func (c *Completions) selectCurrent(keepOpen bool) tea.Msg {
 			Value:    item,
 			KeepOpen: keepOpen,
 		}
+	case lua.Completion:
+		return SelectionMsg[lua.Completion]{
+			Value:    item,
+			KeepOpen: keepOpen,
+		}
 	default:
 		return nil
 	}
@@ -384,12 +501,14 @@ func (c *Completions) Render() string {
 		return ""
 	}
 
-	items := c.filtered
-	if len(items) == 0 {
-		return ""
+	var parts []string
+	if c.loading {
+		parts = append(parts, c.normalStyle.Faint(true).Padding(0, 1).Width(c.width).Render("Loading…"))
 	}
-
-	return c.list.Render()
+	if c.HasItems() {
+		parts = append(parts, c.list.List.Render())
+	}
+	return strings.Join(parts, "\n")
 }
 
 // Scrollbar draws the scrollbar beside the items on the popup's background,
@@ -398,13 +517,15 @@ func (c *Completions) Scrollbar(s *styles.Styles) string {
 	if !c.open || !c.scrolls() {
 		return ""
 	}
-	return c.bar.ViewOn(s, c.normalStyle.GetBackground(), c.height, len(c.filtered), c.top())
+	above := strings.Repeat(c.normalStyle.UnsetPadding().Render(" ")+"\n", c.listTop())
+	return above + c.bar.ViewOn(s, c.normalStyle.GetBackground(), c.height, len(c.filtered), c.top())
 }
 
 // Press handles a press of the left button at x, y of the popup: on the
 // scrollbar it grabs the thumb, and on an item it holds the press, which
 // picks the item once released over it.
 func (c *Completions) Press(x, y int) {
+	y -= c.listTop()
 	if c.onBar(x, y) {
 		c.scrollTo(c.bar.Press(y, c.top(), len(c.filtered), c.height))
 		return
@@ -420,7 +541,7 @@ func (c *Completions) Drag(y int) bool {
 		return c.pressed.Held()
 	}
 	c.bar.Place(c.top(), len(c.filtered), c.height)
-	c.scrollTo(c.bar.Drag(y))
+	c.scrollTo(c.bar.Drag(y - c.listTop()))
 	return true
 }
 
@@ -433,6 +554,7 @@ func (c *Completions) PressingItem() bool { return c.pressed.Held() }
 // released over it, returning what enter returns. It reports whether a
 // press on the popup held the pointer.
 func (c *Completions) Release(button tea.MouseButton, x, y int) (tea.Msg, bool) {
+	y -= c.listTop()
 	if c.bar.Release(button, c.onBar(x, y)) {
 		return nil, true
 	}
@@ -450,6 +572,7 @@ func (c *Completions) Release(button tea.MouseButton, x, y int) (tea.Msg, bool) 
 // stays with the keys. It reports whether that changed how the popup is
 // drawn.
 func (c *Completions) Hover(x, y int) bool {
+	y -= c.listTop()
 	onBar := c.onBar(x, y)
 	changed := c.bar.Hover(onBar)
 	row := -1
@@ -469,13 +592,13 @@ func (c *Completions) HoverRect() image.Rectangle {
 	if !c.open || c.hoverRow < 0 || c.hoverRow >= c.rows() {
 		return image.Rectangle{}
 	}
-	return image.Rect(0, c.hoverRow, c.width, c.hoverRow+1)
+	return image.Rect(0, c.hoverRow, c.width, c.hoverRow+1).Add(image.Pt(0, c.listTop()))
 }
 
 // Point follows the pointer moving to x, y of the popup while a press is
 // held on an item, and reports whether that changes the item drawn pressed.
 func (c *Completions) Point(x, y int) bool {
-	return c.pressed.Point(c.itemAt(x, y))
+	return c.pressed.Point(c.itemAt(x, y-c.listTop()))
 }
 
 // PressRect returns the row of the item a held press began on while the
@@ -491,7 +614,7 @@ func (c *Completions) PressRect() image.Rectangle {
 	if y < 0 || y >= c.rows() {
 		return image.Rectangle{}
 	}
-	return image.Rect(0, y, c.width, y+1)
+	return image.Rect(0, y, c.width, y+1).Add(image.Pt(0, c.listTop()))
 }
 
 // Scroll scrolls the items by lines, down when positive. The selection
@@ -527,7 +650,7 @@ func (c *Completions) onBar(x, y int) bool {
 // PaintGrip widens the popup's lit scrollbar thumb, drawn with its top row
 // at at on scr, into its grip.
 func (c *Completions) PaintGrip(scr uv.Screen, s *styles.Styles, at image.Point) {
-	c.bar.PaintGrip(scr, s, at)
+	c.bar.PaintGrip(scr, s, at.Add(image.Pt(0, c.listTop())))
 }
 
 // itemAt returns the index of the item at x, y of the popup, or -1.

@@ -44,6 +44,7 @@ import (
 	"github.com/charmbracelet/crush/internal/fsext"
 	"github.com/charmbracelet/crush/internal/history"
 	"github.com/charmbracelet/crush/internal/lsp"
+	"github.com/charmbracelet/crush/internal/lua"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/pinentry"
@@ -452,9 +453,10 @@ type UI struct {
 	// Completions state
 	completions              *completions.Completions
 	completionsOpen          bool
+	completionsTrigger       string // what opened it: "@", or what a Lua plugin completes
 	completionsStartIndex    int
 	completionsQuery         string
-	completionsPositionStart image.Point // x,y where user typed '@'
+	completionsPositionStart image.Point // x,y where user typed the trigger
 
 	// Chat components
 	chat *Chat
@@ -727,6 +729,10 @@ type UI struct {
 	// pluginScreen is what they did to the main screen; see
 	// plugin_panels.go.
 	pluginScreen pluginScreen
+	// pluginEditor is what they changed about the editor and the keys they
+	// are looking at, and pluginTheme the theme one of them chose.
+	pluginEditor pluginEditor
+	pluginTheme  pluginTheme
 
 	// Prompt history for up/down navigation through previous messages.
 	promptHistory struct {
@@ -2370,7 +2376,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			cmds = append(cmds, cmd)
 		}
 	case completions.CompletionItemsLoadedMsg:
-		if m.completionsOpen {
+		if m.completionsOpen && m.completionTrigger() == "@" {
 			m.completions.SetItems(msg.Files, msg.Resources)
 		}
 	case uv.KittyGraphicsEvent:
@@ -2380,7 +2386,8 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				"options", msg.Options)
 		}
 	case pluginRequestMsg, pluginRedrawMsg, pluginsChangedMsg, pluginsLoadedMsg,
-		pluginGoneMsg, pluginAnsweredMsg, dialog.PluginDialogMsg:
+		pluginGoneMsg, pluginAnsweredMsg, dialog.PluginDialogMsg,
+		pluginKeyMsg, pluginLoadingMsg, pluginCompletionsMsg, pluginThemeMsg:
 		cmds = append(cmds, m.handlePluginMsg(msg))
 	case dialog.ActionMCPAuthStarted:
 		cmds = append(cmds, m.authenticateMCP(msg.Ctx, msg.Name))
@@ -2439,6 +2446,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	// Any path above may have changed the prompt queue or rebuilt the
 	// transcript under it.
 	m.syncQueuedItems()
+	cmds = append(cmds, m.syncPluginEditor())
 
 	// TTL backstop: schedule an off-thread re-probe for any memoized
 	// workspace state that has gone stale. Never does IO on this
@@ -3643,7 +3651,7 @@ func (m *UI) handleDialogAction(action dialog.Action) tea.Cmd {
 				m.userAppliedTheme()
 			}
 		}
-		cmds = append(cmds, util.ReportInfo("Reverted "+msg.Name+" to its built-in colors"))
+		cmds = append(cmds, util.ReportInfo("Reverted "+msg.Name+" to its original colors"))
 		m.dialog.CloseDialog(dialog.ThemeID)
 		m.openThemeDialog()
 	case dialog.ActionCreateTheme:
@@ -4497,6 +4505,14 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 		return tea.Batch(cmds...)
 	}
 
+	// Lua plugins see the keys of the editor first, except for the rest of a
+	// shortcut.
+	if sequence == "" {
+		if cmd, shown := m.showKey(msg); shown {
+			return cmd
+		}
+	}
+
 	// Handle cancel key when agent is busy. In vim and Helix modes Esc is
 	// the prompt's until it is back in normal mode: it leaves insert mode
 	// first, and only then cancels. While the chips have the keyboard, esc
@@ -4574,67 +4590,7 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 				cmds = append(cmds, m.pasteTextFromClipboard)
 
 			case key.Matches(msg, m.keyMap.Editor.SendMessage) && m.prompt.Resting():
-				if m.modeSwitching {
-					cmds = append(cmds, util.ReportInfo("Switching input mode, one moment..."))
-					break
-				}
-				prevHeight := m.prompt.Height()
-				value := m.prompt.Value()
-				if before, ok := strings.CutSuffix(value, "\\"); ok {
-					// If the last character is a backslash, remove it and add a newline.
-					m.prompt.SetValue(before)
-					if cmd := m.handleTextareaHeightChange(prevHeight); cmd != nil {
-						cmds = append(cmds, cmd)
-					}
-					break
-				}
-
-				// Otherwise, send the message
-				m.prompt.Reset()
-				if cmd := m.handleTextareaHeightChange(prevHeight); cmd != nil {
-					cmds = append(cmds, cmd)
-				}
-
-				value = strings.TrimSpace(value)
-				if value == "exit" || value == "quit" {
-					return m.openQuitDialog()
-				}
-
-				if m.bangMode {
-					interactive, private := m.interactiveBang, m.privateBang
-					m.bangMode = false
-					m.interactiveBang = false
-					m.privateBang = false
-					m.setEditorPrompt(m.permModeCached())
-					m.randomizePlaceholders()
-					m.historyReset()
-					if interactive || value == "" {
-						// "!!command" runs it in the embedded interactive
-						// terminal; a bare "!" opens a shell there.
-						return tea.Batch(m.openInteractiveShell(value, private))
-					}
-					return tea.Batch(m.runShellCommand(value))
-				}
-
-				if cmd, ok := m.runTypedCommand(value); ok {
-					return cmd
-				}
-
-				attachments := m.attachments.List()
-				m.changeAttachments(func() bool { m.attachments.Reset(); return true })
-				if len(value) == 0 && !message.ContainsTextAttachment(attachments) {
-					// Enter on an empty editor while a ready plan is pending
-					// reopens the dismissed handoff prompt.
-					if m.mode == uiInputModePlan && m.hasSession() && m.planReadySessionID == m.session.ID {
-						m.openPlanHandoff()
-					}
-					return nil
-				}
-
-				m.randomizePlaceholders()
-				m.historyReset()
-
-				return tea.Batch(m.sendMessage(value, attachments...), m.loadPromptHistory())
+				cmds = append(cmds, m.submitEditor())
 			case key.Matches(msg, m.keyMap.Chat.NewSession):
 				if !m.hasSession() {
 					break
@@ -4732,6 +4688,7 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 					// Only show if beginning of prompt or after whitespace.
 					if curIdx == 0 || (curIdx > 0 && isWhitespace(curValue[curIdx-1])) {
 						m.completionsOpen = true
+						m.completionsTrigger = "@"
 						m.completionsQuery = ""
 						m.completionsStartIndex = curIdx
 						m.completionsPositionStart = m.completionsPosition()
@@ -4796,6 +4753,7 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 				if m.completionsOpen && msg.String() != "@" {
 					m.syncCompletionsToCursor()
 				}
+				m.openPluginCompletions(msg)
 			}
 		case uiFocusMain:
 			switch {
@@ -5177,6 +5135,7 @@ func (m *UI) drawBackdrop(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 			if cur := m.prompt.Cursor(); cur != nil {
 				cur.X++ // Adjust for app margins
 				cur.Y += m.layout.editor.Min.Y + 1
+				m.shapeCursor(cur)
 				return cur
 			}
 		}
@@ -5187,7 +5146,7 @@ func (m *UI) drawBackdrop(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 // completionsRect is where the completions popup is drawn, and whether it
 // is shown: above the cursor, kept on screen.
 func (m *UI) completionsRect() (image.Rectangle, bool) {
-	if m.state == uiOnboarding || !m.completionsOpen || !m.completions.HasItems() {
+	if m.state == uiOnboarding || !m.completionsOpen || !m.completions.Visible() {
 		return image.Rectangle{}, false
 	}
 	w, h := m.completions.Size()
@@ -6458,13 +6417,16 @@ func (m *UI) toggleModeAndReport(target permission.PermissionMode) tea.Cmd {
 // setEditorPrompt configures the textarea prompt function based on the current
 // permission mode, or whether plan or bang mode is enabled.
 func (m *UI) setEditorPrompt(mode permission.PermissionMode) {
+	if m.usePluginPrompt() {
+		return
+	}
 	if m.pluginScreen.hidden.Has("editor.icon") {
 		// The text starts where that of the chat does. Only bang mode keeps
 		// its icon, which is all that is left of the "!".
 		if m.bangMode {
 			m.prompt.SetPromptFunc(4, m.bangPromptFunc)
 		} else {
-			m.prompt.SetPromptFunc(2, func(PromptInfo) string { return "  " })
+			m.prompt.SetPromptFunc(2, noPrompt)
 		}
 		m.prompt.SetWidth(m.layout.editor.Dx())
 		return
@@ -6717,6 +6679,11 @@ func (m *UI) completionsDone(msg tea.Msg) tea.Cmd {
 		if !msg.KeepOpen {
 			m.closeCompletions()
 		}
+	case completions.SelectionMsg[lua.Completion]:
+		cmd = m.insertPluginCompletion(msg.Value)
+		if !msg.KeepOpen {
+			m.closeCompletions()
+		}
 	case completions.ClosedMsg:
 		m.completionsOpen = false
 	}
@@ -6907,10 +6874,14 @@ func (m *UI) textareaCursorOffset() int {
 // setTextareaCursorOffset moves the cursor to a byte offset in the textarea
 // value, the inverse of textareaCursorOffset.
 func (m *UI) setTextareaCursorOffset(offset int) {
-	before := m.prompt.Value()[:offset]
+	value := m.prompt.Value()
+	before := value[:min(max(offset, 0), len(value))]
 	row := strings.Count(before, "\n")
 	m.prompt.SetCursorPosition(row, utf8.RuneCountInString(before[strings.LastIndexByte(before, '\n')+1:]))
 }
+
+// completionTrigger is what opened the popup.
+func (m *UI) completionTrigger() string { return cmp.Or(m.completionsTrigger, "@") }
 
 // syncCompletionsToCursor filters by the @word under the cursor, and closes
 // the popup once the cursor leaves the @word that opened it. Accepting a
@@ -6925,7 +6896,7 @@ func (m *UI) syncCompletionsToCursor() {
 		return
 	}
 	cursor := m.textareaCursorOffset()
-	if cursor <= start {
+	if cursor < start+len(m.completionTrigger()) {
 		m.closeCompletions()
 		return
 	}
@@ -6933,16 +6904,16 @@ func (m *UI) syncCompletionsToCursor() {
 		m.closeCompletions()
 		return
 	}
-	m.completionsQuery = m.prompt.Value()[start+len("@") : end]
+	m.completionsQuery = m.prompt.Value()[start+len(m.completionTrigger()) : end]
 	m.completions.Filter(m.completionsQuery)
 }
 
 // completionsSpan returns the byte range of the @word that opened the
-// popup, from its @ up to the next whitespace. ok is false once an edit
-// has removed that @.
+// popup, from its @ or other trigger up to the next whitespace. ok is false
+// once an edit has removed that trigger.
 func (m *UI) completionsSpan() (start, end int, ok bool) {
 	value, start := m.prompt.Value(), m.completionsStartIndex
-	if start >= len(value) || value[start] != '@' {
+	if start >= len(value) || !strings.HasPrefix(value[start:], m.completionTrigger()) {
 		return 0, 0, false
 	}
 	end = len(value)
@@ -7034,7 +7005,7 @@ func (m *UI) renderEditorView(width int) string {
 	}
 	return strings.Join([]string{
 		attachmentsView,
-		m.prompt.View(),
+		m.highlightEditor(m.prompt.View()),
 		"", // margin at bottom of editor
 	}, "\n")
 }
@@ -7067,7 +7038,7 @@ func (m *UI) applyThemeForProvider(providerID string) {
 		return
 	}
 	m.themeKey = key
-	if m.hostTheme.active {
+	if m.hostTheme.active || m.pluginTheme.name != "" {
 		return
 	}
 	m.applyTheme(styles.ThemeForKey(key))
@@ -7108,6 +7079,7 @@ func (m *UI) refreshStyles() {
 	m.completions.SetStyles(t.Completions.Normal, t.Completions.Focused, t.Completions.Match)
 	m.attachments.SetStyles(t.Attachments)
 	m.status.help.Styles = t.Help
+	m.tellPluginsTheme()
 	m.dialog.RefreshStyles()
 	if r, ok := m.activeInline.(dialog.StyleRefresher); ok {
 		r.RefreshStyles()
@@ -7192,6 +7164,66 @@ func (m *UI) ensureSession() (tea.Cmd, error) {
 	}
 	m.setState(uiChat, m.focus)
 	return cmd, nil
+}
+
+// submitEditor sends what is in the editor, or runs it as a shell command.
+func (m *UI) submitEditor() tea.Cmd {
+	if m.modeSwitching {
+		return util.ReportInfo("Switching input mode, one moment...")
+	}
+	prevHeight := m.prompt.Height()
+	value := m.prompt.Value()
+	if before, ok := strings.CutSuffix(value, "\\"); ok {
+		// If the last character is a backslash, remove it and add a newline.
+		m.prompt.SetValue(before)
+		return m.handleTextareaHeightChange(prevHeight)
+	}
+
+	// Otherwise, send the message
+	m.prompt.Reset()
+	m.syncCompletionsToCursor()
+	heightCmd := m.handleTextareaHeightChange(prevHeight)
+
+	value = strings.TrimSpace(value)
+	if value == "exit" || value == "quit" {
+		return m.openQuitDialog()
+	}
+
+	if m.bangMode {
+		interactive, private := m.interactiveBang, m.privateBang
+		m.bangMode = false
+		m.interactiveBang = false
+		m.privateBang = false
+		m.setEditorPrompt(m.permModeCached())
+		m.randomizePlaceholders()
+		m.historyReset()
+		if interactive || value == "" {
+			// "!!command" runs it in the embedded interactive
+			// terminal; a bare "!" opens a shell there.
+			return m.openInteractiveShell(value, private)
+		}
+		return m.runShellCommand(value)
+	}
+
+	if cmd, ok := m.runTypedCommand(value); ok {
+		return tea.Batch(heightCmd, cmd)
+	}
+
+	attachments := m.attachments.List()
+	m.changeAttachments(func() bool { m.attachments.Reset(); return true })
+	if len(value) == 0 && !message.ContainsTextAttachment(attachments) {
+		// Enter on an empty editor while a ready plan is pending
+		// reopens the dismissed handoff prompt.
+		if m.mode == uiInputModePlan && m.hasSession() && m.planReadySessionID == m.session.ID {
+			m.openPlanHandoff()
+		}
+		return heightCmd
+	}
+
+	m.randomizePlaceholders()
+	m.historyReset()
+
+	return tea.Batch(heightCmd, m.sendMessage(value, attachments...), m.loadPromptHistory())
 }
 
 // sendMessage sends a message with the given content and attachments.
@@ -8639,7 +8671,7 @@ func (m *UI) handlePasteMsg(msg tea.PasteMsg) tea.Cmd {
 		return m.handleTerminalMsg(msg)
 	}
 
-	if m.focus != uiFocusEditor {
+	if m.focus != uiFocusEditor || m.holdPaste(msg) {
 		return nil
 	}
 

@@ -234,14 +234,13 @@ func commandsModule(p *Plugin, L *glua.LState, crush *glua.LTable) {
 
 	// title(text) sets the title of the terminal window until the plugin
 	// unloads. title(nil) gives it back.
-	untitle := func() {}
+	var title setting
 	namespace(L, crush, "ui").RawSetString("title", L.NewFunction(func(L *glua.LState) int {
-		old := untitle
-		untitle = func() {}
-		if L.Get(1) != glua.LNil {
-			untitle = p.keep(p.m.titles.add(oneLine(L.CheckString(1))))
+		if L.Get(1) == glua.LNil {
+			title.set(nil)
+		} else {
+			title.set(p.keep(p.m.titles.add(oneLine(L.CheckString(1)))))
 		}
-		old()
 		p.m.redraw()
 		return 0
 	}))
@@ -252,10 +251,7 @@ func (m *Manager) Title() string {
 	if m == nil {
 		return ""
 	}
-	if titles := m.titles.all(); len(titles) > 0 {
-		return titles[len(titles)-1]
-	}
-	return ""
+	return latest(&m.titles)
 }
 
 // addCommand implements crush.command(name, fn | spec), where spec has

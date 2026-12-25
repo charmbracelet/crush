@@ -18,6 +18,7 @@ import (
 	"charm.land/lipgloss/v2"
 	joyeditor "charm.land/superjoy/editor"
 	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/charmbracelet/x/ansi"
 )
 
 // PromptInfo describes a prompt line, as the prompt functions receive it.
@@ -40,6 +41,7 @@ type promptEditor struct {
 type promptState struct {
 	placeholder string
 	promptFn    func(PromptInfo) string
+	promptWidth int
 	focused     bool
 	// counting reports that a count is typed in vim's normal mode, which
 	// joy keeps to itself: the keys after it are still the editor's.
@@ -136,7 +138,8 @@ func newPromptEditor() promptEditor {
 		if ctx.IsWrapped {
 			line = 1 // continuation rows show the dots, not the icon
 		}
-		return st.promptFn(PromptInfo{LineNumber: line, Focused: st.focused})
+		prompt := st.promptFn(PromptInfo{LineNumber: line, Focused: st.focused})
+		return strings.Repeat(" ", max(0, st.promptWidth-ansi.StringWidth(prompt))) + prompt
 	})
 	return p
 }
@@ -149,10 +152,11 @@ func (p *promptEditor) ensure() {
 	}
 }
 
-// SetPromptFunc sets the function rendering the prompt of each line.
-func (p *promptEditor) SetPromptFunc(_ int, fn func(PromptInfo) string) {
+// SetPromptFunc sets the function rendering the prompt of each line, which goes
+// to the right of a space that is width wide.
+func (p *promptEditor) SetPromptFunc(width int, fn func(PromptInfo) string) {
 	p.ensure()
-	p.state.promptFn = fn
+	p.state.promptFn, p.state.promptWidth = fn, width
 }
 
 // SetPlaceholder sets the text shown while the prompt is empty.

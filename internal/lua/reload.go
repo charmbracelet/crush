@@ -327,6 +327,10 @@ func addedKind(value any) string {
 		return "provider"
 	case *Panel:
 		return "panel"
+	case *Completer:
+		return "completion"
+	case *Theme:
+		return "theme"
 	}
 	return ""
 }

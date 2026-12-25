@@ -26,7 +26,8 @@ type commandSet struct {
 	bindings  registry[*binding]
 	titles    registry[string]
 
-	keys atomic.Pointer[map[string][]string] // see SetKeys
+	keys      atomic.Pointer[map[string][]string] // see SetKeys
+	keysKnown chan struct{}                       // closed once there are keys
 }
 
 // Command is something a plugin added to the command palette. Typing "/name"

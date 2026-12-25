@@ -131,6 +131,19 @@ func TestKey(t *testing.T) {
 	ui.WaitMessages(t, "b", "a", `a: the "f6" key failed: a.lua:3: oops`)
 }
 
+// The start event comes before the UI is up, and with it its keys.
+func TestKeysAtStart(t *testing.T) {
+	t.Parallel()
+	ui := &luatest.Fake{}
+	m := luatest.LoadFiles(t, map[string]string{
+		"a.lua": `crush.on("start", function() crush.notify(crush.keys.commands[1] .. ", " .. crush.keys().quit[1]) end)`,
+	}, lua.Options{Interactive: true}, ui)
+	for range 2 { // They change whenever a plugin binds others.
+		m.SetKeys(map[string][]string{"commands": {"ctrl+p"}, "quit": {"ctrl+c"}})
+	}
+	ui.WaitMessages(t, "ctrl+p, ctrl+c")
+}
+
 func TestBindings(t *testing.T) {
 	t.Parallel()
 	ui := &luatest.Fake{}
@@ -168,12 +181,12 @@ func TestBindings(t *testing.T) {
 		ev := m.Emit(t.Context(), "keys.get", "", lua.Event{"action": action})
 		return ev["one"], ev["all"].(map[string]any)[action]
 	}
-	// The UI has not said which keys it has, but what plugins bound is known.
+	m.SetKeys(map[string][]string{"commands": {"ctrl+p"}, "models": {"ctrl+m", "ctrl+l"}})
+	// What plugins bound counts before the UI has got to it.
 	one, all := get("commands")
 	require.Equal(t, []any{"ctrl+k"}, one)
 	require.Equal(t, one, all)
 
-	m.SetKeys(map[string][]string{"commands": {"ctrl+p"}, "models": {"ctrl+m", "ctrl+l"}})
 	one, all = get("models")
 	require.Equal(t, []any{"ctrl+m", "ctrl+l"}, one)
 	require.Equal(t, one, all)

@@ -157,6 +157,7 @@ func NewManager(opts Options) *Manager {
 		opts: opts, busyLimit: busyLimit, uiReady: make(chan struct{}),
 		hung: make(map[string]time.Time), replaced: make(map[string][]string),
 	}
+	m.keysKnown = make(chan struct{})
 	m.open, m.closing = context.WithCancel(context.Background())
 	m.swap.reload, m.swap.renew = m.reloadSoon, m.renew
 	return m

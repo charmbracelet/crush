@@ -1,6 +1,7 @@
 package lua
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -311,8 +312,8 @@ func (m *Manager) Bindings() map[string][]string {
 // SetKeys tells plugins which keys the UI has for its actions, see
 // [KeyActions].
 func (m *Manager) SetKeys(keys map[string][]string) {
-	if m != nil {
-		m.keys.Store(&keys)
+	if m != nil && m.keys.Swap(&keys) == nil {
+		close(m.keysKnown)
 	}
 }
 
@@ -363,11 +364,21 @@ func (p *Plugin) newKeys(L *glua.LState) *glua.LTable {
 	return keys
 }
 
-// checkKeys returns the keys of Crush's actions. While Crush starts there is
-// no UI yet that has any.
+// checkKeys returns the keys of Crush's actions, waiting for the UI to say
+// which it has while Crush starts.
 func (p *Plugin) checkKeys(L *glua.LState) map[string][]string {
-	if L.Context().Value(loadingKey{}) != nil && p.m.keys.Load() == nil {
-		L.RaiseError("%s", errLoading.Error())
+	if p.m.keys.Load() == nil {
+		if L.Context().Value(loadingKey{}) != nil {
+			L.RaiseError("%s", errLoading.Error())
+		}
+		if p.m.opts.Interactive {
+			p.release(L, func(ctx context.Context) {
+				select {
+				case <-p.m.keysKnown:
+				case <-ctx.Done():
+				}
+			})
+		}
 	}
 	return p.m.currentKeys()
 }

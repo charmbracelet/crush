@@ -13,7 +13,7 @@ import (
 //
 //	mcp add <name> --type stdio|sse|http [--command CMD] [--args ARG ...]
 //	    [--env KEY VALUE ...] [--url URL] [--header KEY VALUE ...]
-//	    [--timeout N] [--disabled true|false]
+//	    [--timeout N] [--tool-timeout N] [--disabled true|false]
 //	    [--disabled-tools TOOL ...] [--enabled-tools TOOL ...]
 //	    [--sessionless true|false]
 //	    [--channel true|false] [--channel-reply JSON]
@@ -51,6 +51,7 @@ var mcpAddFlags = []flagSpec{
 	{name: "--url", jsonKey: "url", kind: flagString, op: opSet, template: true},
 	{name: "--header", child: "headers", kind: flagKeyValue, op: opSetChild, template: true},
 	{name: "--timeout", jsonKey: "timeout", kind: flagInt, op: opSet},
+	{name: "--tool-timeout", jsonKey: "tool_timeout", kind: flagInt, op: opSet},
 	{name: "--disabled", jsonKey: "disabled", kind: flagBool, op: opSet},
 	{name: "--disabled-tools", jsonKey: "disabled_tools", kind: flagString, op: opAppend},
 	{name: "--enabled-tools", jsonKey: "enabled_tools", kind: flagString, op: opAppend},
@@ -65,7 +66,7 @@ var mcpAddFlags = []flagSpec{
 
 func mcpAdd(b *ConfigBuilder, args []string, stderr io.Writer) error {
 	if len(args) < 3 {
-		return usage(stderr, "usage: mcp add <name> --type stdio|sse|http [--command CMD] [--args ARG ...] [--env KEY VALUE ...] [--url URL] [--header KEY VALUE ...] [--timeout N] [--disabled true|false] [--disabled-tools TOOL ...] [--enabled-tools TOOL ...] [--sessionless true|false] [--channel true|false] [--channel-reply JSON] [--oauth true|false] [--oauth-client-id ID] [--oauth-client-secret SECRET] [--oauth-callback-port PORT]")
+		return usage(stderr, "usage: mcp add <name> --type stdio|sse|http [--command CMD] [--args ARG ...] [--env KEY VALUE ...] [--url URL] [--header KEY VALUE ...] [--timeout N] [--tool-timeout N] [--disabled true|false] [--disabled-tools TOOL ...] [--enabled-tools TOOL ...] [--sessionless true|false] [--channel true|false] [--channel-reply JSON] [--oauth true|false] [--oauth-client-id ID] [--oauth-client-secret SECRET] [--oauth-callback-port PORT]")
 	}
 	name := args[2]
 	slog.Info("MCP server defined in shell config", "name", name)

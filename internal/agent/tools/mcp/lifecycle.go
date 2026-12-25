@@ -140,6 +140,7 @@ func mcpConfigEqual(a, b config.MCPConfig) bool {
 		slices.Equal(a.DisabledTools, b.DisabledTools) &&
 		slices.Equal(a.EnabledTools, b.EnabledTools) &&
 		a.Timeout == b.Timeout &&
+		a.GetToolTimeout() == b.GetToolTimeout() &&
 		boolPtrEqual(a.Sessionless, b.Sessionless) &&
 		maps.Equal(a.Headers, b.Headers) &&
 		a.OAuth == b.OAuth &&

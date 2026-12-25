@@ -35,6 +35,8 @@ Flags:
       --url string               URL for HTTP/SSE servers
       --header key value         HTTP header (repeatable)
       --timeout int              startup timeout in seconds
+      --tool-timeout int            seconds a tool call may take (default 600;
+                                    0 for no limit)
       --disabled bool            disable without removing
       --disabled-tools string       deny a server tool (repeatable)
       --enabled-tools string        allow only these server tools (repeatable)

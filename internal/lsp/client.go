@@ -373,7 +373,7 @@ func (c *Client) Close(ctx context.Context) error {
 
 // createPowernapClient creates a new powernap client with the current configuration.
 func (c *Client) createPowernapClient() error {
-	rootURI := string(protocol.URIFromPath(c.root.Lexical))
+	rootURI := protocol.URIFromPath(c.root.Lexical)
 
 	resolver := c.resolver()
 	command, err := resolver.ResolveValue(c.config.Command)
@@ -413,7 +413,7 @@ func (c *Client) createPowernapClient() error {
 		Logger:      slog.Default(),
 		WorkspaceFolders: []protocol.WorkspaceFolder{
 			{
-				URI:  rootURI,
+				URI:  protocol.URI(rootURI),
 				Name: filepath.Base(c.root.Lexical),
 			},
 		},
@@ -741,7 +741,7 @@ func (c *Client) OpenFile(ctx context.Context, filepath string) error {
 	// Skip files that do not exist, cannot be read or lead outside the working directory
 	content, err := c.readFile(filepath)
 	if err == nil {
-		err = c.server().NotifyDidOpenTextDocument(ctx, uri, string(powernap.DetectLanguage(filepath)), 1, string(content))
+		err = c.server().NotifyDidOpenTextDocument(ctx, info.URI, string(powernap.DetectLanguage(filepath)), 1, string(content))
 	}
 	if err != nil {
 		c.openFiles.CompareAndDelete(uri, info)
@@ -781,7 +781,7 @@ func (c *Client) NotifyChange(ctx context.Context, filepath string) (int32, erro
 			},
 		},
 	}
-	if err := c.observe(c.server().NotifyDidChangeTextDocument(ctx, string(info.URI), int(info.Version), changes)); err != nil {
+	if err := c.observe(c.server().NotifyDidChangeTextDocument(ctx, info.URI, int(info.Version), changes)); err != nil {
 		return 0, err
 	}
 	return info.Version, nil
@@ -820,7 +820,7 @@ func (c *Client) forgetFile(ctx context.Context, client *powernap.Client, uri st
 	info.mu.Lock()
 	defer info.mu.Unlock()
 	if client != nil && info.Version > 0 {
-		if err := client.NotifyDidCloseTextDocument(ctx, uri); err != nil {
+		if err := client.NotifyDidCloseTextDocument(ctx, info.URI); err != nil {
 			return err
 		}
 	}
@@ -975,7 +975,7 @@ func (c *Client) FindReferences(ctx context.Context, filepath string, line, char
 
 	// NOTE: line and character should be 0-based.
 	// See: https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#position
-	result, err := c.server().FindReferences(ctx, string(protocol.URIFromPath(filepath)), protocol.Position{
+	result, err := c.server().FindReferences(ctx, protocol.URIFromPath(filepath), protocol.Position{
 		Line:      uint32(line - 1),      //nolint:gosec
 		Character: uint32(character - 1), //nolint:gosec
 	}, includeDeclaration)
@@ -991,7 +991,7 @@ func (c *Client) Rename(ctx context.Context, filepath string, line, character in
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 
-	result, err := c.server().RequestRename(ctx, string(protocol.URIFromPath(filepath)), protocol.Position{
+	result, err := c.server().RequestRename(ctx, protocol.URIFromPath(filepath), protocol.Position{
 		Line:      uint32(line - 1),      //nolint:gosec
 		Character: uint32(character - 1), //nolint:gosec
 	}, newName)
@@ -1007,7 +1007,7 @@ func (c *Client) DocumentSymbols(ctx context.Context, filepath string) ([]protoc
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
-	result, err := c.server().RequestDocumentSymbols(ctx, string(protocol.URIFromPath(filepath)))
+	result, err := c.server().RequestDocumentSymbols(ctx, protocol.URIFromPath(filepath))
 	return result, c.observe(err) //nolint:wrapcheck
 }
 
@@ -1020,7 +1020,7 @@ func (c *Client) Definition(ctx context.Context, filepath string, line, characte
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
-	result, err := c.server().RequestDefinition(ctx, string(protocol.URIFromPath(filepath)), protocol.Position{
+	result, err := c.server().RequestDefinition(ctx, protocol.URIFromPath(filepath), protocol.Position{
 		Line:      uint32(line - 1),      //nolint:gosec
 		Character: uint32(character - 1), //nolint:gosec
 	})
@@ -1036,7 +1036,7 @@ func (c *Client) PrepareCallHierarchy(ctx context.Context, filepath string, line
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
-	result, err := c.server().PrepareCallHierarchy(ctx, string(protocol.URIFromPath(filepath)), protocol.Position{
+	result, err := c.server().PrepareCallHierarchy(ctx, protocol.URIFromPath(filepath), protocol.Position{
 		Line:      uint32(line - 1),      //nolint:gosec
 		Character: uint32(character - 1), //nolint:gosec
 	})

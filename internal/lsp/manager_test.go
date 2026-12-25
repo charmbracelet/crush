@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -82,6 +83,26 @@ func TestStartFailureBackoffDoublesAndResets(t *testing.T) {
 	manager.ResetUnavailable("")
 	require.False(t, manager.recentlyUnavailable("gopls"))
 	require.False(t, manager.recentlyUnavailable("rust-analyzer"))
+}
+
+func TestNewServers(t *testing.T) {
+	t.Parallel()
+	manager, defaults := newServers(&config.Config{LSP: map[string]config.LSPConfig{
+		"rust_analyzer": {Command: "my-rust-analyzer"}, // an alias of rust-analyzer
+		"gopls":         {Command: "my-gopls"},
+		"lua_ls":        {Disabled: true},
+		"mine":          {Command: "mine"},
+	}})
+	servers := manager.GetServers()
+	require.Equal(t, "my-rust-analyzer", servers["rust_analyzer"].Command)
+	require.NotContains(t, servers, "rust-analyzer")
+	require.Equal(t, "my-gopls", servers["gopls"].Command)
+	require.NotContains(t, servers, "lua-language-server")
+	require.Equal(t, "rust-analyzer", defaults["rust_analyzer"].Command)
+	for name, server := range servers {
+		require.True(t, len(server.FileTypes) > 0 || server.Command == "mine" || strings.HasPrefix(server.Command, "my-"),
+			"%s would start for every file", name)
+	}
 }
 
 func TestCanAutoStartFiltersBeforeLookingUpCommand(t *testing.T) {

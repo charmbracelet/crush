@@ -1,6 +1,7 @@
 package model
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"unicode"
@@ -120,39 +121,42 @@ func TestStatusShowsEditorMode(t *testing.T) {
 }
 
 // The which-key popup of pending keys is drawn at the screen's far right,
-// above the help, and scrolls on ctrl+d.
+// above the help. Where not all of them fit, it scrolls on ctrl+d.
 func TestPromptKeyHintsDrawnAtFarRight(t *testing.T) {
 	m, _ := modalUI(t, "vim", false)
 	m.updateLayoutAndSize()
 	press(m, 'd')
 
+	// draw returns the lines of the screen from the popup on.
 	draw := func() []string {
 		scr := uv.NewScreenBuffer(m.width, m.height)
 		m.drawPromptKeyHints(scr, m.layout.status)
-		return strings.Split(ansi.Strip(scr.Render()), "\n")
-	}
-	lines := draw()
-	top := -1
-	for i, l := range lines {
-		if strings.Contains(l, "╭") {
-			top = i
+		lines := strings.Split(ansi.Strip(scr.Render()), "\n")
+		top := slices.IndexFunc(lines, func(l string) bool { return strings.Contains(l, "╭") })
+		if top < 0 {
+			return nil
 		}
+		require.Less(t, top, m.layout.status.Min.Y, "popup above the help")
+		require.Equal(t, m.width, ansi.StringWidth(strings.TrimRight(lines[top], " ")), "popup flush with the right edge")
+		return lines[top:]
 	}
-	require.GreaterOrEqual(t, top, 0, "popup drawn:\n%s", strings.Join(lines, "\n"))
-	border := lines[top]
-	left := ansi.StringWidth(border[:strings.Index(border, "╭")])
-	require.Greater(t, left, m.width/2, "popup in the right half")
-	require.Equal(t, m.width, ansi.StringWidth(strings.TrimRight(border, " ")), "popup flush with the right edge")
-	require.Contains(t, lines[top+1], "of 14", "the d operator's hints")
-	require.Less(t, top, m.layout.status.Min.Y, "popup above the help")
+	popup := draw()
+	require.NotEmpty(t, popup)
+	left, _, _ := strings.Cut(popup[0], "╭")
+	require.Greater(t, ansi.StringWidth(left), m.width/2, "popup in the right half")
+	require.Contains(t, popup[1], "paragraph", "the d operator's hints")
 
+	m.header = newHeader(m.com) // for compact mode
+	m.width, m.height = 50, 14
+	m.updateLayoutAndSize()
+	small := draw()
+	require.Contains(t, small[0], " 1–")
 	require.True(t, m.scrollPromptKeyHints(tea.KeyPressMsg{Code: 'd', Mod: tea.ModCtrl}))
 	require.Equal(t, "O-PENDING", m.prompt.ModeName(), "scrolling keeps d pending")
+	require.NotEqual(t, small, draw())
 
 	press(m, tea.KeyEscape)
-	for _, l := range draw() {
-		require.NotContains(t, l, "of 13", "popup gone after esc")
-	}
+	require.Empty(t, draw(), "popup gone after esc")
 }
 
 // With the chat focused, i in a vim or Helix prompt moves the focus back

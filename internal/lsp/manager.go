@@ -100,11 +100,21 @@ type Manager struct {
 }
 
 // newServers returns the bundled servers with the user's merged in, and those
-// as they were before.
+// as they were before, by all of their names.
 func newServers(cfg *config.Config) (manager *powernapconfig.Manager, defaults map[string]*powernapconfig.ServerConfig) {
 	manager = powernapconfig.NewManager()
 	_ = manager.LoadDefaults()
 	defaults = maps.Clone(manager.GetServers())
+	for _, server := range manager.GetServers() {
+		for _, alias := range server.Aliases {
+			defaults[alias] = server
+		}
+	}
+	// The bundled servers without file types are for no file unless the user
+	// asks for them. Here they would start for all files, as the user's do.
+	maps.DeleteFunc(manager.GetServers(), func(_ string, server *powernapconfig.ServerConfig) bool {
+		return len(server.FileTypes) == 0
+	})
 
 	for name, clientConfig := range cfg.LSP {
 		if clientConfig.Disabled {
@@ -116,6 +126,9 @@ func newServers(cfg *config.Config) (manager *powernapconfig.Manager, defaults m
 		// HACK: the user might have the command name in their config instead
 		// of the actual name. Find and use the correct name.
 		actualName := resolveServerName(manager, name)
+		// That can be an alias. The server has to go by it from here on, since
+		// that is where its configuration is.
+		manager.RemoveServer(actualName)
 		manager.AddServer(actualName, &powernapconfig.ServerConfig{
 			Command:     clientConfig.Command,
 			Args:        clientConfig.Args,

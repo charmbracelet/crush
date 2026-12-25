@@ -480,7 +480,7 @@ func (m *UI) drawPromptKeyHints(scr uv.Screen, status image.Rectangle) {
 		joyeditor.ResetKeyHintsScroll() // a popup opened again starts at the top
 		return
 	}
-	box := joyeditor.KeyHintsBox(title, hints, m.height)
+	box := joyeditor.KeyHintsBox(title, hints, m.width, m.height)
 	w, h := lipgloss.Width(box), lipgloss.Height(box)
 	area := scr.Bounds()
 	x := max(area.Min.X, area.Max.X-w)
@@ -495,7 +495,7 @@ func (m *UI) scrollPromptKeyHints(msg tea.KeyPressMsg) bool {
 		return false
 	}
 	title, hints := m.prompt.ModalHints(nil)
-	return len(hints) > 0 && joyeditor.ScrollKeyHints(msg, title, hints, m.height)
+	return len(hints) > 0 && joyeditor.ScrollKeyHints(msg, title, hints, m.width, m.height)
 }
 
 // focusPromptToInsert moves the focus to a vim or Helix prompt when one of

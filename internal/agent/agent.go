@@ -190,6 +190,10 @@ type SessionAgent interface {
 	Cancel(sessionID string)
 	CancelClient(sessionID, clientID string)
 	CancelAll()
+	// InterruptBusyRuns fires Interrupt for every top-level turn still
+	// waiting for its ending hook. Shutdown calls it after CancelAll gave
+	// up waiting so Interrupt precedes SessionEnd.
+	InterruptBusyRuns()
 	HasActiveTurn(sessionID string) bool
 	HasPendingWork(sessionID string) bool
 	IsBusy() bool
@@ -265,6 +269,10 @@ type sessionAgent struct {
 	messageQueue *messageQueue
 	// activeRequests holds the lease of every session being worked on.
 	activeRequests *csync.Map[string, *sessionLease]
+	// turnHooks tracks top-level turns that fired TurnStart and have not
+	// yet fired their ending hook, so Shutdown can interrupt runs that
+	// CancelAll could not finish waiting for.
+	turnHooks *csync.Map[string, *turnHook]
 	// pendingPreviews tracks staged, unaccepted checkpoint message IDs by
 	// session so they can be removed if the user keeps chatting or quits.
 	pendingPreviews *csync.Map[string, string]
@@ -389,6 +397,7 @@ func NewSessionAgent(
 		messageQueue:           newMessageQueue(opts.QueueChanged),
 		notes:                  csync.NewMap[string, []string](),
 		activeRequests:         csync.NewMap[string, *sessionLease](),
+		turnHooks:              csync.NewMap[string, *turnHook](),
 		pendingPreviews:        csync.NewMap[string, string](),
 		titles:                 cmp.Or(opts.titles, new(titleTracker)),
 		dispatchMu:             csync.NewMap[string, *sync.Mutex](),
@@ -995,7 +1004,8 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCal
 
 	startTime := time.Now()
 	a.eventPromptSent(call.SessionID, call.Model)
-	a.fireTurnHook(genCtx, call, hooks.Event{Name: hooks.EventTurnStart})
+	turn := a.startTurnHook(genCtx, call)
+	defer a.discardTurnHook(turn)
 
 	var stepMessages []fantasy.Message
 	var foldedPromptInsertions []foldedPromptInsertion
@@ -1392,7 +1402,7 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCal
 	}
 
 	if err != nil {
-		err = a.failTurn(ctx, call, currentAssistant, err, completedToolCalls.Copy())
+		err = a.failTurn(ctx, call, turn, currentAssistant, err, completedToolCalls.Copy())
 		return turnOutcome{err: err, assistant: currentAssistant}
 	}
 
@@ -1407,11 +1417,18 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCal
 		// recipient never sees the TUI banner.
 		a.sendChannelReply(ctx, call, channelReplyText(currentAssistant), completedToolCalls.Copy())
 	}
+
+	// Claim the turn's ending hook before runTurns releases the session
+	// lease, so shutdown cannot take a finishing turn for an interrupted
+	// one. A compaction continuation leaves its ending hook to the queued
+	// run.
+	turnEnded := next == nil && a.claimTurnHook(turn)
 	return turnOutcome{
 		result:       result,
 		assistant:    currentAssistant,
 		sessionTitle: currentSession.Title,
 		continued:    next != nil,
+		turnEnded:    turnEnded,
 	}
 }
 
@@ -2229,10 +2246,14 @@ func (a *sessionAgent) takeNotes(sessionID string) []string {
 	return notes
 }
 
-// CancelAll cancels every run and waits, up to 5s in total, for the runs
-// and any in-flight title generation to finish writing.
+// cancelAllWait bounds how long CancelAll waits for runs and in-flight
+// title generation to finish. A var so tests can shorten the wait.
+var cancelAllWait = 5 * time.Second
+
+// CancelAll cancels every run and waits, up to cancelAllWait in total,
+// for the runs and any in-flight title generation to finish writing.
 func (a *sessionAgent) CancelAll() {
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(cancelAllWait)
 	if a.IsBusy() {
 		// Cancelled runs unwind in milliseconds; poll finely so quit is quick.
 		// Cancel each time, as a report that arrives meanwhile starts a turn.
@@ -2261,6 +2282,11 @@ func (a *sessionAgent) CancelAll() {
 			a.discardPendingPreview(cleanupCtx, sessionID)
 		}
 	}
+}
+
+// InterruptBusyRuns implements SessionAgent.
+func (a *sessionAgent) InterruptBusyRuns() {
+	a.interruptBusyRuns()
 }
 
 // IsBusy reports whether any session has an active or accepted run.

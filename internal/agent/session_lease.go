@@ -190,6 +190,9 @@ type turnOutcome struct {
 	// continued is set when the call was queued again to go on, which leaves
 	// its ending to the turn that finishes it.
 	continued bool
+	// turnEnded is set when this turn claimed and still owes its success
+	// ending hook.
+	turnEnded bool
 }
 
 // announceTurn tells observers that a turn succeeded.
@@ -197,7 +200,7 @@ func (a *sessionAgent) announceTurn(ctx context.Context, call SessionAgentCall, 
 	if out.err != nil {
 		return
 	}
-	if out.assistant != nil && !out.continued {
+	if out.turnEnded && out.assistant != nil {
 		a.fireTurnHook(ctx, call, turnEndEvent(nil, out.assistant))
 	}
 	if !call.NonInteractive && a.notify != nil {
@@ -240,7 +243,7 @@ func (a *sessionAgent) completeTurn(ctx context.Context, call SessionAgentCall, 
 
 // failTurn records how a failed or canceled turn ended and returns the error
 // to report for it.
-func (a *sessionAgent) failTurn(ctx context.Context, call SessionAgentCall, assistant *message.Message, err error, completedTools map[string]struct{}) error {
+func (a *sessionAgent) failTurn(ctx context.Context, call SessionAgentCall, turn *turnHook, assistant *message.Message, err error, completedTools map[string]struct{}) error {
 	canceled := errors.Is(err, context.Canceled)
 	slog.Info("Agent stream returned error",
 		"error", err.Error(),
@@ -249,7 +252,7 @@ func (a *sessionAgent) failTurn(ctx context.Context, call SessionAgentCall, assi
 		"is_cancel", canceled)
 	// Fire once the turn's final state is written, and outlive the canceled
 	// run context.
-	defer a.fireTurnHook(context.WithoutCancel(ctx), call, turnEndEvent(err, assistant))
+	defer a.endTurnHook(context.WithoutCancel(ctx), turn, turnEndEvent(err, assistant))
 	if assistant == nil {
 		// Canceled before the first step created an assistant message, so
 		// leave a record of the cancellation.

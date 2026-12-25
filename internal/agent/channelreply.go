@@ -14,6 +14,7 @@ import (
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/mcpname"
 	"github.com/charmbracelet/crush/internal/message"
+	"github.com/charmbracelet/crush/internal/permission"
 )
 
 // channelReplyTimeout bounds the auto-reply tool call so a wedged MCP
@@ -236,8 +237,8 @@ func autoReplyDelivered(reply *config.MCPChannelReply, channel string, completed
 // skipsPermissionPrompts reports whether tool calls are being auto-approved
 // rather than put in front of the user, which is what makes an
 // auto-discovered reply route safe to use unasked.
-func (a *sessionAgent) skipsPermissionPrompts() bool {
-	return a.permissions != nil && a.permissions.PermissionMode().SkipsPrompts()
+func (a *sessionAgent) skipsPermissionPrompts(ctx context.Context, id string) bool {
+	return a.permissions != nil && permission.ModeForSession(ctx, a.permissions, id).SkipsPrompts()
 }
 
 // channelReplyText is the assistant text a channel recipient gets back for
@@ -318,7 +319,7 @@ func (a *sessionAgent) sendChannelReply(ctx context.Context, call SessionAgentCa
 	// prompts off altogether (yolo or sysadmin mode), so someone who has
 	// declined the tool in a normal turn does not get a message sent on
 	// their behalf without consent.
-	if autoDiscovered && !a.skipsPermissionPrompts() {
+	if autoDiscovered && !a.skipsPermissionPrompts(ctx, call.SessionID) {
 		slog.Info("Channel reply skipped: auto-discovered route requires yolo or sysadmin mode, or explicit channel_reply config",
 			"channel", call.Channel, "tool", tool)
 		return

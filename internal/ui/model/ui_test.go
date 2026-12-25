@@ -20,6 +20,7 @@ import (
 	"github.com/charmbracelet/crush/internal/agent/tools"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/csync"
+	"github.com/charmbracelet/crush/internal/goal"
 	"github.com/charmbracelet/crush/internal/history"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/permission"
@@ -380,6 +381,12 @@ type testWorkspace struct {
 	localFiles        bool
 	runPrompts        []string
 	permMode          permission.PermissionMode
+	goal              *goal.Goal
+	goalErr           error
+	goalSetCalls      int
+	goalStartCalls    int
+	goalResumeCalls   int
+	goalPauseCalls    int
 	runHidden         []bool
 	compactCalls      []bool
 
@@ -390,6 +397,10 @@ type testWorkspace struct {
 	discardCalls []string
 	// discardSessions are the sessions discardCalls named.
 	discardSessions []string
+}
+
+func (w *testWorkspace) GoalGet(context.Context, string) (*goal.Goal, error) {
+	return w.goal, w.goalErr
 }
 
 func (w *testWorkspace) Config() *config.Config {
@@ -1151,6 +1162,7 @@ func TestPlanHandoffExplicitPermissionMode(t *testing.T) {
 		require.Equal(t, yolo, ws.permMode != permission.PermissionModeNormal)
 		require.Empty(t, ws.runPrompts, "wait for the coder model to finish switching")
 		switched := cmd().(modeSwitchedMsg)
+		require.Equal(t, yolo, ws.permMode != permission.PermissionModeNormal)
 		require.NoError(t, switched.err)
 		require.Equal(t, "sess-1", switched.continueSessionID)
 	}
@@ -1190,7 +1202,6 @@ func TestToggleInputModeCycleCompletesFromExplicitMode(t *testing.T) {
 		u, ws := newPlanUI(t, "sess-1")
 		u.mode = uiInputModeCode
 		u.setPermissionMode(start)
-
 		for _, want := range []struct {
 			mode uiInputMode
 			perm permission.PermissionMode

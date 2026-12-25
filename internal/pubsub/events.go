@@ -21,6 +21,7 @@ const (
 	PayloadTypePermissionRequest      PayloadType = "permission_request"
 	PayloadTypePermissionNotification PayloadType = "permission_notification"
 	PayloadTypeMessage                PayloadType = "message"
+	PayloadTypeGoal                   PayloadType = "goal"
 	PayloadTypeSession                PayloadType = "session"
 	PayloadTypeFile                   PayloadType = "file"
 	PayloadTypeAgentEvent             PayloadType = "agent_event"

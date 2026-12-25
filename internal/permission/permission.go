@@ -206,6 +206,7 @@ type pendingRequest struct {
 }
 
 type permissionService struct {
+	activeGoal func(context.Context, string) bool
 	*pubsub.Broker[PermissionRequest]
 
 	notificationBroker    *pubsub.Broker[PermissionNotification]
@@ -306,9 +307,7 @@ func (s *permissionService) Deny(permission PermissionRequest) bool {
 }
 
 func (s *permissionService) Request(ctx context.Context, opts CreatePermissionRequest) (bool, error) {
-	s.modeMu.RLock()
-	mode := s.mode
-	s.modeMu.RUnlock()
+	mode := ModeForSession(ctx, s, opts.SessionID)
 
 	if mode.SkipsPrompts() {
 		return true, nil
@@ -537,7 +536,13 @@ func (s *permissionService) PermissionMode() PermissionMode {
 }
 
 func NewPermissionService(workingDir string, allowedTools []string, observer PromptObserver) Service {
+	return NewSessionPermissionService(workingDir, allowedTools, observer, nil)
+}
+
+// NewSessionPermissionService overlays active goals on the workspace mode.
+func NewSessionPermissionService(workingDir string, allowedTools []string, observer PromptObserver, activeGoal func(context.Context, string) bool) Service {
 	return &permissionService{
+		activeGoal:          activeGoal,
 		Broker:              pubsub.NewBroker[PermissionRequest](),
 		notificationBroker:  pubsub.NewBroker[PermissionNotification](),
 		modeBroker:          pubsub.NewBroker[ModeChangedEvent](),
@@ -551,4 +556,12 @@ func NewPermissionService(workingDir string, allowedTools []string, observer Pro
 		turns:               make(map[string]*semaphore.Weighted),
 		activeRequests:      csync.NewMap[string, PermissionRequest](),
 	}
+}
+
+// ModeForSession applies YOLO only while this session has an active goal.
+func ModeForSession(ctx context.Context, svc Service, sessionID string) PermissionMode {
+	if s, ok := svc.(*permissionService); ok && sessionID != "" && s.activeGoal != nil && s.activeGoal(ctx, sessionID) {
+		return PermissionModeYolo
+	}
+	return svc.PermissionMode()
 }

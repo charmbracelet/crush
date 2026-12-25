@@ -16,6 +16,7 @@ import (
 	"github.com/charmbracelet/crush/internal/compaction"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/discover"
+	"github.com/charmbracelet/crush/internal/goal"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -884,4 +885,25 @@ func TestCoordinatorSetMainAgent(t *testing.T) {
 		require.Error(t, err)
 		assert.ErrorIs(t, err, ErrMainAgentNotFound)
 	})
+}
+
+type sessionGoals struct{ goal.Service }
+
+func (sessionGoals) Get(_ context.Context, id string) (*goal.Goal, error) {
+	if id == "goal" {
+		return &goal.Goal{SessionID: id, Status: goal.GoalActive}, nil
+	}
+	return nil, nil
+}
+
+func TestGoalUsesCoderWithoutChangingPlanAgent(t *testing.T) {
+	t.Parallel()
+	plan, coder := &mockSessionAgent{}, &mockSessionAgent{}
+	c := &coordinator{mainAgent: plan, mainAgentName: config.AgentPlan, agents: map[string]SessionAgent{config.AgentCoder: coder}, goalService: sessionGoals{}}
+	a, name := c.agentForSession(t.Context(), "goal")
+	require.Same(t, coder, a)
+	require.Equal(t, config.AgentCoder, name)
+	a, name = c.agentForSession(t.Context(), "other")
+	require.Same(t, plan, a)
+	require.Equal(t, config.AgentPlan, name)
 }

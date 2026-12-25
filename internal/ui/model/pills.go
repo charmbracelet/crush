@@ -3,9 +3,11 @@ package model
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/crush/internal/goal"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/session"
 	"github.com/charmbracelet/crush/internal/ui/chat"
@@ -27,9 +29,15 @@ const (
 type pillSection int
 
 const (
-	pillSectionTodos pillSection = iota
+	pillSectionGoal pillSection = iota
+	pillSectionTodos
 	pillSectionQueue
 )
+
+// hasInProgressGoal returns true if there is an active goal.
+func hasInProgressGoal(g *goal.Goal) bool {
+	return g != nil && g.Status == goal.GoalActive
+}
 
 // hasIncompleteTodos returns true if there are any non-completed todos.
 func hasIncompleteTodos(todos []session.Todo) bool {
@@ -44,6 +52,24 @@ func hasInProgressTodo(todos []session.Todo) bool {
 		}
 	}
 	return false
+}
+
+// goalPill renders the goal status pill.
+func goalPill(g *goal.Goal, spinner string, t *styles.Styles, width int) string {
+	icon := spinner
+	switch g.Status {
+	case goal.GoalPaused:
+		icon = t.Pills.TodoProgress.Render("Ⅱ")
+	case goal.GoalComplete:
+		icon = t.Tool.TodoCompletedIcon.Render(styles.TodoCompletedIcon)
+	}
+	label := icon + " " + t.Pills.TodoLabel.Render("Goal")
+	available := width - t.Pills.Focused.GetHorizontalFrameSize() - lipgloss.Width(label) - 2
+	if available > 2 {
+		text := strings.Join(strings.Fields(ansi.Strip(g.Objective)), " ")
+		label += ": " + t.Pills.TodoCurrentTask.Render(ansi.Truncate(text, min(available, maxTaskDisplayLength), "…"))
+	}
+	return t.Pills.Focused.Render(label)
 }
 
 // queuePill renders the queue count pill with gradient triangles. Pills always
@@ -214,13 +240,15 @@ func (m *UI) togglePillsExpanded() tea.Cmd {
 	if !m.hasSession() {
 		return nil
 	}
-	hasPills := hasIncompleteTodos(m.session.Todos) || m.promptQueue.Shown() > 0
+	hasPills := hasIncompleteTodos(m.session.Todos) || m.promptQueue.Shown() > 0 || m.currentGoal != nil
 	if !hasPills {
 		return nil
 	}
 	m.pillsExpanded = !m.pillsExpanded
 	if m.pillsExpanded {
-		if hasIncompleteTodos(m.session.Todos) {
+		if m.currentGoal != nil {
+			m.focusedPillSection = pillSectionGoal
+		} else if hasIncompleteTodos(m.session.Todos) {
 			m.focusedPillSection = pillSectionTodos
 		} else {
 			m.focusedPillSection = pillSectionQueue
@@ -238,24 +266,45 @@ func (m *UI) togglePillsExpanded() tea.Cmd {
 	return nil
 }
 
-// switchPillSection changes focus between todo and queue sections.
+// switchPillSection changes focus between goal, todo and queue sections.
 func (m *UI) switchPillSection(dir int) tea.Cmd {
 	if !m.pillsExpanded || !m.hasSession() {
 		return nil
 	}
+	hasGoal := m.currentGoal != nil
 	hasIncompleteTodos := hasIncompleteTodos(m.session.Todos)
 	hasQueue := m.promptQueue.Shown() > 0
 
-	if dir < 0 && m.focusedPillSection == pillSectionQueue && hasIncompleteTodos {
-		m.focusedPillSection = pillSectionTodos
-		m.updateLayoutAndSize()
+	var sections []pillSection
+	if hasGoal {
+		sections = append(sections, pillSectionGoal)
+	}
+	if hasIncompleteTodos {
+		sections = append(sections, pillSectionTodos)
+	}
+	if hasQueue {
+		sections = append(sections, pillSectionQueue)
+	}
+
+	if len(sections) <= 1 {
 		return nil
 	}
-	if dir > 0 && m.focusedPillSection == pillSectionTodos && hasQueue {
-		m.focusedPillSection = pillSectionQueue
-		m.updateLayoutAndSize()
+
+	currentIndex := -1
+	for i, s := range sections {
+		if s == m.effectiveFocusedSection() {
+			currentIndex = i
+			break
+		}
+	}
+
+	if currentIndex == -1 {
 		return nil
 	}
+
+	nextIndex := (currentIndex + dir + len(sections)) % len(sections)
+	m.focusedPillSection = sections[nextIndex]
+	m.updateLayoutAndSize()
 	return nil
 }
 
@@ -267,6 +316,9 @@ func (m *UI) switchPillSection(dir int) tea.Cmd {
 func (m *UI) effectiveFocusedSection() pillSection {
 	hasIncomplete := hasIncompleteTodos(m.session.Todos)
 	hasQueue := m.promptQueue.Shown() > 0
+	if m.currentGoal != nil && (m.focusedPillSection == pillSectionGoal || (!hasIncomplete && !hasQueue)) {
+		return pillSectionGoal
+	}
 	switch m.focusedPillSection {
 	case pillSectionQueue:
 		if hasQueue {
@@ -339,7 +391,8 @@ func (m *UI) pillsAreaHeight() int {
 	}
 	hasIncomplete := hasIncompleteTodos(m.session.Todos)
 	hasQueue := m.promptQueue.Shown() > 0
-	hasPills := hasIncomplete || hasQueue
+	hasGoal := m.currentGoal != nil
+	hasPills := hasIncomplete || hasQueue || hasGoal
 	if !hasPills {
 		return 0
 	}
@@ -347,6 +400,8 @@ func (m *UI) pillsAreaHeight() int {
 	pillsAreaHeight := pillHeightWithBorder
 	if m.pillsExpanded {
 		switch m.effectiveFocusedSection() {
+		case pillSectionGoal:
+			pillsAreaHeight++
 		case pillSectionTodos:
 			if hasIncomplete {
 				pillsAreaHeight += len(m.session.Todos)
@@ -370,7 +425,7 @@ func (m *UI) pillsAreaHeight() int {
 func (m *UI) todoSpinnerVisible() bool {
 	return m.state == uiChat &&
 		m.hasSession() &&
-		(m.compactionVisible() || m.todoIsSpinning && hasInProgressTodo(m.session.Todos)) &&
+		(m.compactionVisible() || hasInProgressGoal(m.currentGoal) || m.todoIsSpinning && hasInProgressTodo(m.session.Todos)) &&
 		m.activeInline == nil &&
 		m.layout.pills.Dx() > 0
 }
@@ -408,17 +463,19 @@ func (m *UI) renderPills() {
 
 	hasIncomplete := hasIncompleteTodos(m.session.Todos)
 	hasQueue := m.promptQueue.Shown() > 0
+	hasGoal := m.currentGoal != nil
 
-	if !hasIncomplete && !hasQueue {
+	if !hasIncomplete && !hasQueue && !hasGoal {
 		return
 	}
 
 	effective := m.effectiveFocusedSection()
 	todosFocused := m.pillsExpanded && effective == pillSectionTodos
 	queueFocused := m.pillsExpanded && effective == pillSectionQueue
+	goalFocused := m.pillsExpanded && effective == pillSectionGoal
 
 	inProgressIcon := t.Tool.TodoInProgressIcon.Render(styles.SpinnerIcon)
-	if m.todoIsSpinning {
+	if m.todoIsSpinning || hasInProgressGoal(m.currentGoal) {
 		m.lastTodoSpinnerFrame = spinnerFrameIndex(m.animClock.clock())
 		inProgressIcon = t.Pills.TodoSpinner.Render(subAgentSpinnerFrames[m.lastTodoSpinnerFrame])
 	}
@@ -437,8 +494,17 @@ func (m *UI) renderPills() {
 	}
 
 	var pills []string
+	todoWidth := contentWidth - lipgloss.Width(queue) - lipgloss.Width(helpHint) - 1
+	if hasGoal {
+		budget := todoWidth
+		if hasIncomplete {
+			budget -= lipgloss.Width(todoPill(m.session.Todos, inProgressIcon, m.pillsExpanded, t, 0))
+		}
+		pill := goalPill(m.currentGoal, inProgressIcon, t, budget)
+		pills = append(pills, pill)
+		todoWidth -= lipgloss.Width(pill)
+	}
 	if hasIncomplete {
-		todoWidth := contentWidth - lipgloss.Width(queue) - lipgloss.Width(helpHint) - 1
 		pills = append(pills, todoPill(m.session.Todos, inProgressIcon, m.pillsExpanded, t, todoWidth))
 	}
 	if hasQueue {
@@ -447,7 +513,14 @@ func (m *UI) renderPills() {
 
 	var expandedList string
 	if m.pillsExpanded {
-		if todosFocused && hasIncomplete {
+		if goalFocused && hasGoal {
+			g := m.currentGoal
+			elapsed := time.Duration(g.ActiveSeconds) * time.Second
+			if g.Status == goal.GoalActive {
+				elapsed += max(0, time.Since(g.UpdatedAt))
+			}
+			expandedList = t.Sidebar.WorkingDir.Render(ansi.Truncate(fmt.Sprintf("%s · %s · /goal", g.Status, elapsed.Truncate(time.Second)), contentWidth, "…"))
+		} else if todosFocused && hasIncomplete {
 			expandedList = todoList(m.session.Todos, inProgressIcon, t, contentWidth)
 		} else if queueFocused && hasQueue {
 			// Render from the memoized queue (fetched off-thread, see

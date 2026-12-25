@@ -28,6 +28,7 @@ import (
 	"github.com/charmbracelet/crush/internal/commands"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/csync"
+	"github.com/charmbracelet/crush/internal/goal"
 	"github.com/charmbracelet/crush/internal/lsp"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/permission"
@@ -2073,4 +2074,41 @@ func TestClientWorkspace_ResumesADroppedStream(t *testing.T) {
 	require.Equal(t, "e-7", <-resumes)
 	ws.Shutdown()
 	<-done
+}
+
+func TestClientWorkspaceGoal(t *testing.T) {
+	t.Parallel()
+	g := goal.Goal{SessionID: "s", GoalID: "g", Objective: "Fix tests", Status: goal.GoalActive}
+	requests := make(chan proto.GoalRequest, 2)
+	srv := clienttest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/workspaces/ws/sessions/s/goal" || r.Method != "POST" {
+			http.NotFound(w, r)
+			return
+		}
+		var req proto.GoalRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			return
+		}
+		requests <- req
+		if err := json.NewEncoder(w).Encode(proto.GoalResponse{Goal: &g}); err != nil {
+			t.Error(err)
+		}
+	}))
+	defer srv.Close()
+	u, err := url.Parse(srv.URL)
+	require.NoError(t, err)
+	c, err := client.NewClient(t.TempDir(), "tcp", u.Host)
+	require.NoError(t, err)
+	ws := NewClientWorkspace(c, proto.Workspace{ID: "ws"})
+	got, err := ws.GoalEdit(t.Context(), "s", "g", "Fix tests", true)
+	require.NoError(t, err)
+	require.Equal(t, &g, got)
+	require.Equal(t, proto.GoalRequest{Action: "edit", GoalID: "g", Objective: "Fix tests", Resume: true}, <-requests)
+	got, err = ws.GoalGet(t.Context(), "s")
+	require.NoError(t, err)
+	require.Equal(t, &g, got)
+	require.Equal(t, "get", (<-requests).Action)
+	ev := pubsub.Event[goal.Goal]{Type: pubsub.UpdatedEvent, Payload: g}
+	require.Equal(t, ev, ws.translateEvent(ev))
 }

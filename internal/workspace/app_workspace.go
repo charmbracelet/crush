@@ -19,6 +19,7 @@ import (
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/fsext"
 	"github.com/charmbracelet/crush/internal/gitutil"
+	"github.com/charmbracelet/crush/internal/goal"
 	"github.com/charmbracelet/crush/internal/history"
 	"github.com/charmbracelet/crush/internal/lsp"
 	"github.com/charmbracelet/crush/internal/message"
@@ -321,6 +322,45 @@ func (w *AppWorkspace) InitCoderAgentNonInteractive(ctx context.Context) error {
 
 func (w *AppWorkspace) GetDefaultSmallModel(providerID string) config.SelectedModel {
 	return w.app.GetDefaultSmallModel(providerID)
+}
+
+// -- Goals --
+
+func (w *AppWorkspace) GoalGet(ctx context.Context, sessionID string) (*goal.Goal, error) {
+	return w.app.GoalService.Get(ctx, sessionID)
+}
+
+func (w *AppWorkspace) GoalSet(ctx context.Context, sessionID, objective string) (*goal.Goal, error) {
+	return w.app.GoalRuntime.Set(ctx, sessionID, objective)
+}
+
+func (w *AppWorkspace) GoalEdit(ctx context.Context, sessionID, goalID, objective string, resume bool) (*goal.Goal, error) {
+	return w.app.GoalRuntime.Edit(ctx, sessionID, goalID, objective, resume)
+}
+
+func (w *AppWorkspace) GoalPause(ctx context.Context, sessionID string) (*goal.Goal, error) {
+	g, err := w.app.GoalRuntime.Pause(ctx, sessionID)
+	if g != nil {
+		w.AgentCancel(sessionID)
+	}
+	return g, err
+}
+
+func (w *AppWorkspace) GoalResume(ctx context.Context, sessionID string) (*goal.Goal, error) {
+	return w.app.GoalRuntime.Resume(ctx, sessionID)
+}
+
+func (w *AppWorkspace) GoalStart(ctx context.Context, sessionID string) error {
+	w.app.GoalRuntime.TryContinueGoal(sessionID)
+	return nil
+}
+
+func (w *AppWorkspace) GoalClear(ctx context.Context, sessionID, goalID string) (*goal.Goal, error) {
+	g, err := w.app.GoalRuntime.Clear(ctx, sessionID, goalID)
+	if g != nil {
+		w.AgentCancel(sessionID)
+	}
+	return g, err
 }
 
 // -- Permissions --

@@ -72,6 +72,7 @@ func TestToolInfo(t *testing.T) {
 		{"agent status", crushagent.AgentStatusToolName, `{}`, acp.ToolKindRead, "Check subagents", nil},
 		{"agent status label", crushagent.AgentStatusToolName, `{"label":"tests"}`, acp.ToolKindRead, "Check subagent tests", nil},
 		{"agent stop", crushagent.AgentStopToolName, `{"label":"tests","reason":"Done"}`, acp.ToolKindOther, "Stop subagent tests", nil},
+		{"goal", tools.UpdateGoalToolName, `{"status":"complete"}`, acp.ToolKindThink, "Update goal", nil},
 		{"todos", tools.TodosToolName, `{"todos":[{"content":"x","status":"pending"}]}`, acp.ToolKindThink, "Update plan", nil},
 		{"question", tools.QuestionToolName, `{"questions":[]}`, acp.ToolKindOther, "Ask a question", nil},
 		{"diagnostics", tools.DiagnosticsToolName, `{}`, acp.ToolKindRead, "Project diagnostics", nil},

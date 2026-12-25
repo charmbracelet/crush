@@ -2,9 +2,11 @@ package backend
 
 import (
 	"context"
+	"errors"
 
 	"github.com/charmbracelet/crush/internal/agent"
 	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/goal"
 	"github.com/charmbracelet/crush/internal/history"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/proto"
@@ -283,4 +285,45 @@ func (b *Backend) ListAllUserMessages(ctx context.Context, workspaceID string) (
 	}
 
 	return ws.Messages.ListAllUserMessages(ctx)
+}
+
+// SessionGoal runs goal operations on the workspace that owns the session.
+func (b *Backend) SessionGoal(ctx context.Context, id, sid string, req proto.GoalRequest) (*goal.Goal, error) {
+	ws, err := b.GetWorkspace(id)
+	if err != nil {
+		return nil, err
+	}
+	if err := ws.requireSession(ctx, sid); err != nil {
+		return nil, err
+	}
+	if req.Action == "get" {
+		return ws.GoalService.Get(ctx, sid)
+	}
+	coord := ws.Coordinator()
+	if coord == nil || coord.GoalRuntime() == nil {
+		return nil, errors.New("goal agent is not ready")
+	}
+	runtime := coord.GoalRuntime()
+	var g *goal.Goal
+	switch req.Action {
+	case "set":
+		return runtime.Set(ctx, sid, req.Objective)
+	case "edit":
+		return runtime.Edit(ctx, sid, req.GoalID, req.Objective, req.Resume)
+	case "resume":
+		return runtime.Resume(ctx, sid)
+	case "start":
+		runtime.TryContinueGoal(sid)
+		return ws.GoalService.Get(ctx, sid)
+	case "pause":
+		g, err = runtime.Pause(ctx, sid)
+	case "clear":
+		g, err = runtime.Clear(ctx, sid, req.GoalID)
+	default:
+		return nil, errors.New("unknown goal action")
+	}
+	if err == nil && g != nil {
+		coord.Cancel(sid)
+	}
+	return g, err
 }

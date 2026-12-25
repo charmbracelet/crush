@@ -33,6 +33,7 @@ import (
 	"github.com/charmbracelet/crush/internal/event"
 	"github.com/charmbracelet/crush/internal/filetracker"
 	"github.com/charmbracelet/crush/internal/gateway"
+	"github.com/charmbracelet/crush/internal/goal"
 	"github.com/charmbracelet/crush/internal/history"
 	"github.com/charmbracelet/crush/internal/hooks"
 	"github.com/charmbracelet/crush/internal/httpx"
@@ -167,6 +168,7 @@ type Coordinator interface {
 	DiscardSummarize(context.Context, string, string) error
 	Model() Model
 	UpdateModels(ctx context.Context) error
+	GoalRuntime() *goal.Runtime
 	// SetSessionModel pins a session's model from its next turn on.
 	SetSessionModel(ctx context.Context, sessionID string, model config.SelectedModel) error
 	// SetSessionSmallModel pins the model a session uses for titles and web
@@ -203,6 +205,8 @@ type coordinator struct {
 	shellEnv     []string
 	roots        *session.Roots
 	ledger       ledger.Service
+	goalService  goal.Service
+	goalRuntime  *goal.Runtime
 
 	// agentMu guards mainAgent and mainAgentName: SetMainAgent runs on
 	// HTTP handler goroutines while runs, cancels, and probes read the
@@ -308,6 +312,7 @@ type CoordinatorOptions struct {
 	Terminal    terminal.Service
 	History     history.Service
 	FileTracker filetracker.Service
+	GoalService goal.Service
 	LSPManager  *lsp.Manager
 	// MCP is the app's MCP manager, whose servers the agents call; required.
 	MCP          *mcp.Manager
@@ -348,6 +353,7 @@ func NewCoordinator(ctx context.Context, opts CoordinatorOptions) (Coordinator, 
 	skillTracker := skillsMgr.NewTracker()
 
 	c := &coordinator{
+		goalService:     opts.GoalService,
 		cfg:             opts.Config,
 		sessions:        opts.Sessions,
 		messages:        opts.Messages,
@@ -381,6 +387,9 @@ func NewCoordinator(ctx context.Context, opts CoordinatorOptions) (Coordinator, 
 			downstream: c.runComplete,
 			enabled:    func() bool { return c.cfg.Config().Options.GetSavePlans() },
 		}
+	}
+	if opts.GoalService != nil {
+		c.goalRuntime = goal.NewRuntime(opts.GoalService, c, opts.Notify)
 	}
 
 	agentCfg, ok := opts.Config.Config().Agents[config.AgentCoder]
@@ -444,6 +453,38 @@ func (c *coordinator) activeAgent() (SessionAgent, string) {
 	c.agentMu.RLock()
 	defer c.agentMu.RUnlock()
 	return c.mainAgent, c.mainAgentName
+}
+
+// agentForSession lets a goal use coding tools even when the workspace
+// is planning. Keep an accepted turn on its owner until it drains.
+func (c *coordinator) agentForSession(ctx context.Context, id string) (SessionAgent, string) {
+	main, name := c.activeAgent()
+	if name != config.AgentPlan || c.goalService == nil {
+		return main, name
+	}
+	coder := c.agents[config.AgentCoder]
+	if coder == nil || main.HasPendingWork(id) {
+		return main, name
+	}
+	if coder.HasPendingWork(id) {
+		return coder, config.AgentCoder
+	}
+	g, err := c.goalService.Get(ctx, id)
+	if err == nil && g != nil && g.Status == goal.GoalActive {
+		return coder, config.AgentCoder
+	}
+	return main, name
+}
+
+// runningAgent routes queue and cancellation calls without database I/O.
+func (c *coordinator) runningAgent(id string) SessionAgent {
+	main, name := c.activeAgent()
+	if name == config.AgentPlan {
+		if coder := c.agents[config.AgentCoder]; coder != nil && coder.HasPendingWork(id) {
+			return coder
+		}
+	}
+	return main
 }
 
 // currentAgent returns the current main agent.
@@ -515,18 +556,30 @@ func (c *coordinator) RunAccepted(ctx context.Context, accept *AcceptedRun, sess
 	return c.run(ctx, accept, nil, sessionID, prompt, attachments...)
 }
 
-// run is the shared implementation behind Run and RunAccepted. When
-// accept is non-nil it is threaded onto the SessionAgentCall as
-// Accepted so sessionAgent.Run can consume the accept reservation under
-// dispatchMu; when nil (the in-process/local path) no accept tracking
-// applies.
 // runReport delivers a subagent or job report: it folds into a turn in progress, or
 // starts one.
 func (c *coordinator) runReport(ctx context.Context, sessionID string, report message.SubAgentReport) (*fantasy.AgentResult, error) {
 	return c.run(ctx, nil, &report, sessionID, report.PromptText())
 }
 
+// RunContinuation implements goal.Agent.
+func (c *coordinator) RunContinuation(ctx context.Context, sessionID, prompt string) (*fantasy.AgentResult, error) {
+	return c.run(ctx, nil, nil, sessionID, prompt)
+}
+
+// run is the shared implementation behind Run, RunAccepted and
+// RunContinuation. It reports every finished turn to the goal runtime.
 func (c *coordinator) run(ctx context.Context, accept *AcceptedRun, report *message.SubAgentReport, sessionID string, prompt string, attachments ...message.Attachment) (*fantasy.AgentResult, error) {
+	result, err := c.runTurn(ctx, accept, report, sessionID, prompt, attachments...)
+	c.goalRuntime.TurnFinished(ctx, sessionID, result, err)
+	return result, err
+}
+
+// runTurn runs one agent turn. When accept is non-nil it is threaded onto
+// the SessionAgentCall as Accepted so sessionAgent.Run can consume the
+// accept reservation under dispatchMu; when nil (the in-process/local
+// path) no accept tracking applies.
+func (c *coordinator) runTurn(ctx context.Context, accept *AcceptedRun, report *message.SubAgentReport, sessionID string, prompt string, attachments ...message.Attachment) (*fantasy.AgentResult, error) {
 	if err := c.readyWg.Wait(); err != nil {
 		return nil, err
 	}
@@ -556,7 +609,7 @@ func (c *coordinator) run(ctx context.Context, accept *AcceptedRun, report *mess
 	// refresh models before each run. Snapshot the agent first: the run,
 	// its model settings, and the model refresh below must all target the
 	// same agent even if SetMainAgent swaps the main agent mid-flight.
-	agent, agentName := c.activeAgent()
+	agent, agentName := c.agentForSession(ctx, sessionID)
 	model, err := c.modelForSession(ctx, sessionID)
 	if err != nil {
 		return nil, err
@@ -609,6 +662,8 @@ func (c *coordinator) run(ctx context.Context, accept *AcceptedRun, report *mess
 	runID := RunIDFromContext(ctx)
 	channel := ChannelFromContext(ctx)
 	c.syncSessionChannel(ctx, sessionID, channel)
+	// A goal continuation only starts on an idle session.
+	_, continuation := goal.ContinuationOf(ctx)
 	run := func() (*fantasy.AgentResult, error) {
 		return agent.Run(ctx, SessionAgentCall{
 			SessionID:         sessionID,
@@ -630,6 +685,7 @@ func (c *coordinator) run(ctx context.Context, accept *AcceptedRun, report *mess
 			PresencePenalty:   presPenalty,
 			OnComplete:        onComplete,
 			Accepted:          accept,
+			IdleOnly:          continuation,
 			OnAuthRefresh:     c.makeAuthRefreshCallback(providerCfg),
 		})
 	}
@@ -1352,6 +1408,7 @@ func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubA
 
 	allTools = append(
 		allTools,
+		tools.NewUpdateGoalTool(c.goalService),
 		tools.NewDiagnosticsTool(c.lspManager),
 		tools.NewReferencesTool(c.lspManager, c.cfg.WorkingDir()),
 		tools.NewLSPRestartTool(c.lspManager),
@@ -1955,10 +2012,24 @@ func isExactoSupported(modelID string) bool {
 // lost.
 func (c *coordinator) BeginAccepted(sessionID string) *AcceptedRun {
 	c.upgradeIfIdle()
-	return c.currentAgent().BeginAccepted(sessionID)
+	a, _ := c.agentForSession(context.Background(), sessionID)
+	return a.BeginAccepted(sessionID)
 }
 
+// goalStoreTimeout bounds the goal persistence performed on the cancel
+// path. The goal runtime serializes that persistence behind its mutex, so
+// an unbounded wait on a busy database would stall every other goal
+// operation, including the turn finalization that lets Run return.
+const goalStoreTimeout = 5 * time.Second
+
 func (c *coordinator) Cancel(sessionID string) {
+	if c.goalRuntime != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), goalStoreTimeout)
+		if _, err := c.goalRuntime.Pause(ctx, sessionID); err != nil {
+			slog.Error("Failed to pause goal during cancellation", "session_id", sessionID, "error", err)
+		}
+		cancel()
+	}
 	// Detached subagents outlive the turn that started them, so cancelling
 	// the parent's turn leaves them running; they report back when they
 	// finish, like a background job. Cancelling a subagent's own session
@@ -1968,11 +2039,11 @@ func (c *coordinator) Cancel(sessionID string) {
 			entry.stop("cancelled by the user")
 		}
 	}
-	c.currentAgent().Cancel(sessionID)
+	c.runningAgent(sessionID).Cancel(sessionID)
 }
 
 func (c *coordinator) CancelClient(sessionID, clientID string) {
-	c.currentAgent().CancelClient(sessionID, clientID)
+	c.runningAgent(sessionID).CancelClient(sessionID, clientID)
 }
 
 // StopSession implements Coordinator. It keeps cancelling while it waits, so
@@ -2002,21 +2073,32 @@ func (c *coordinator) StopSession(ctx context.Context, sessionID string) error {
 // left to read a report, and the next run on each parent session reports
 // them as interrupted instead.
 func (c *coordinator) CancelAll() {
-	c.currentAgent().CancelAll()
+	if c.goalRuntime != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), goalStoreTimeout)
+		c.goalRuntime.Stop(ctx)
+		cancel()
+	}
+	main, name := c.activeAgent()
+	main.CancelAll()
+	if coder := c.agents[config.AgentCoder]; name == config.AgentPlan && coder != nil {
+		coder.CancelAll()
+	}
 	c.stopAllDispatched(stopForShutdown, 5*time.Second)
 	c.stopBackgroundRefreshes(backgroundRefreshShutdownWait)
 }
 
 func (c *coordinator) ClearQueue(sessionID string) {
-	c.currentAgent().ClearQueue(sessionID)
+	c.runningAgent(sessionID).ClearQueue(sessionID)
 }
 
 func (c *coordinator) AddNote(sessionID, text string) {
-	c.currentAgent().AddNote(sessionID, text)
+	c.runningAgent(sessionID).AddNote(sessionID, text)
 }
 
 func (c *coordinator) IsBusy() bool {
-	return c.currentAgent().IsBusy()
+	main, name := c.activeAgent()
+	coder := c.agents[config.AgentCoder]
+	return main.IsBusy() || (name == config.AgentPlan && coder != nil && coder.IsBusy())
 }
 
 // IsSessionBusy reports whether anything is working on sessionID, subagents
@@ -2038,6 +2120,10 @@ func (c *coordinator) HostContext() proto.HostContext { return c.hostContext.Get
 
 func (c *coordinator) Model() Model {
 	return c.currentAgent().Model()
+}
+
+func (c *coordinator) GoalRuntime() *goal.Runtime {
+	return c.goalRuntime
 }
 
 func (c *coordinator) UpdateModels(ctx context.Context) error {
@@ -2080,14 +2166,18 @@ func (c *coordinator) updateAgentModels(ctx context.Context, agent SessionAgent,
 }
 
 func (c *coordinator) QueuedPrompts(sessionID string) int {
-	return c.currentAgent().QueuedPrompts(sessionID)
+	return c.runningAgent(sessionID).QueuedPrompts(sessionID)
 }
 
 func (c *coordinator) QueuedPromptsList(sessionID string) []string {
-	return c.currentAgent().QueuedPromptsList(sessionID)
+	return c.runningAgent(sessionID).QueuedPromptsList(sessionID)
 }
 
 func (c *coordinator) Summarize(ctx context.Context, sessionID, instructions string) error {
+	// Summarization keeps the session busy, and the prompts queued behind
+	// it run outside any turn, so re-check the goal once it is done: a
+	// continuation dropped meanwhile has no one else to ask for it again.
+	defer c.goalRuntime.TryContinueGoal(sessionID)
 	agent := c.currentAgent()
 	model, err := c.modelForSession(ctx, sessionID)
 	if err != nil {

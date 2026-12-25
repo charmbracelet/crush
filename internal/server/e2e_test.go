@@ -17,6 +17,7 @@ import (
 	"github.com/charmbracelet/crush/internal/app"
 	"github.com/charmbracelet/crush/internal/backend"
 	"github.com/charmbracelet/crush/internal/db"
+	"github.com/charmbracelet/crush/internal/goal"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/proto"
@@ -227,6 +228,10 @@ func (h *e2eHarness) subscribeSSE(t *testing.T, ctx context.Context, workspaceID
 // assertions without worrying about envelope noise.
 func decodeSSEEnvelope(p pubsub.Payload) (any, bool) {
 	switch p.Type {
+	case pubsub.PayloadTypeGoal:
+		var e pubsub.Event[goal.Goal]
+		err := json.Unmarshal(p.Payload, &e)
+		return e, err == nil
 	case pubsub.PayloadTypePermissionRequest:
 		var e pubsub.Event[proto.PermissionRequest]
 		if err := json.Unmarshal(p.Payload, &e); err != nil {

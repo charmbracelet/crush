@@ -203,9 +203,12 @@ func TestModeMenuKeysThroughUpdate(t *testing.T) {
 	require.Equal(t, permission.PermissionModeYolo, ws.permMode, "ctrl+y still toggles YOLO")
 
 	u.Update(altM)
-	u.Update(tea.KeyPressMsg{Code: tea.KeyTab, Mod: tea.ModShift})
+	shiftTab := tea.KeyPressMsg{Code: tea.KeyTab, Mod: tea.ModShift}
+	_, cmd := u.Update(shiftTab)
+	runCmds(u, cmd)
 	require.False(t, u.dialog.ContainsDialog(dialog.ModeMenuID))
-	require.Equal(t, permission.PermissionModeNormal, ws.permMode, "shift+tab still cycles YOLO back to code")
+	require.Equal(t, uiInputModeCode, u.mode)
+	require.Equal(t, permission.PermissionModeNormal, ws.permMode)
 
 	u.Update(altM)
 	u.Update(tea.KeyPressMsg{Code: '2', Text: "2"})

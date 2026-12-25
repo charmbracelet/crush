@@ -35,6 +35,9 @@ const (
 	// is. Nothing marks its end: the wait is over once the reply has
 	// content or the turn ends.
 	TypeRetrying Type = "retrying"
+	// TypeGoalContinue indicates that a synthetic continuation turn
+	// is about to start.
+	TypeGoalContinue Type = "goal_continue"
 )
 
 // Notification represents a domain event published by the agent.

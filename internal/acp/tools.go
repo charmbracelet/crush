@@ -56,6 +56,7 @@ var toolKinds = map[string]acp.ToolKind{
 	crushagent.AgentToolName:         acp.ToolKindThink,
 	crushagent.AgentDispatchToolName: acp.ToolKindThink,
 	crushagent.AgentSendToolName:     acp.ToolKindThink,
+	tools.UpdateGoalToolName:         acp.ToolKindThink,
 	tools.TodosToolName:              acp.ToolKindThink,
 
 	tools.QuestionToolName:       acp.ToolKindOther,
@@ -135,6 +136,8 @@ func toolInfo(cwd, name, input string) (kind acp.ToolKind, title string, locatio
 		}
 	case crushagent.AgentStopToolName:
 		title = titleJoin("Stop subagent", " ", get("label"))
+	case tools.UpdateGoalToolName:
+		title = "Update goal"
 	case tools.TodosToolName:
 		title = "Update plan"
 	case tools.QuestionToolName:

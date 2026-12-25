@@ -1017,3 +1017,21 @@ func TestPermissionService_PromptGranted(t *testing.T) {
 		require.Zero(t, called)
 	})
 }
+
+func TestGoalPermissionsAreSessionScoped(t *testing.T) {
+	t.Parallel()
+	active := true
+	svc := NewSessionPermissionService(t.TempDir(), nil, nil, func(_ context.Context, id string) bool { return active && id == "a" })
+	for _, mode := range []PermissionMode{PermissionModeNormal, PermissionModeYolo, PermissionModeSysadmin} {
+		svc.SetPermissionMode(mode)
+		active = true
+		require.Equal(t, PermissionModeYolo, ModeForSession(t.Context(), svc, "a"))
+		require.Equal(t, mode, ModeForSession(t.Context(), svc, "b"))
+		granted, err := svc.Request(t.Context(), CreatePermissionRequest{SessionID: "a", ToolName: "bash"})
+		require.NoError(t, err)
+		require.True(t, granted)
+		require.Equal(t, mode, svc.PermissionMode())
+		active = false
+		require.Equal(t, mode, ModeForSession(t.Context(), svc, "a"))
+	}
+}

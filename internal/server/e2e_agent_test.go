@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/charmbracelet/crush/internal/goal"
+
 	"github.com/charmbracelet/crush/internal/config"
 
 	"charm.land/fantasy"
@@ -784,3 +786,5 @@ func (*scriptedCoordinator) ListSettledMessages(context.Context, string) ([]mess
 }
 
 func (*scriptedCoordinator) StopSession(context.Context, string) error { return nil }
+
+func (*scriptedCoordinator) GoalRuntime() *goal.Runtime { return nil }

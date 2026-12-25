@@ -28,6 +28,7 @@ import (
 	"github.com/charmbracelet/crush/internal/event"
 	"github.com/charmbracelet/crush/internal/filetracker"
 	"github.com/charmbracelet/crush/internal/format"
+	"github.com/charmbracelet/crush/internal/goal"
 	"github.com/charmbracelet/crush/internal/herdr"
 	"github.com/charmbracelet/crush/internal/history"
 	"github.com/charmbracelet/crush/internal/hooks"
@@ -83,6 +84,8 @@ type App struct {
 	// SessionRoots resolves subagent sessions to the top-level session
 	// they serve, remembering each answer.
 	SessionRoots *session.Roots
+	GoalService  goal.Service
+	GoalRuntime  *goal.Runtime
 
 	AgentCoordinator agent.Coordinator
 
@@ -152,6 +155,15 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 	sessions := session.NewService(q, conn)
 	messages := message.NewService(q)
 	files := history.NewService(q, conn)
+	goalService := goal.NewService(q, conn)
+	// Goals are paused on graceful shutdown, so anything still active here
+	// was left behind by a crash. Park it instead of letting it drive the
+	// agent again on its own, and stop its downtime from counting as work.
+	if paused, err := goalService.PauseAllActive(ctx); err != nil {
+		slog.Error("Failed to pause goals left active by a previous run", "error", err)
+	} else if paused > 0 {
+		slog.Info("Paused goals left active by a previous run", "count", paused)
+	}
 	cfg := store.Config()
 	var allowedTools []string
 	if cfg.Permissions != nil && cfg.Permissions.AllowedTools != nil {
@@ -168,7 +180,10 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 		return store.Config().Options.GetCoreutils()
 	}), hooks.WithShellEnv(shellEnv...), hooks.WithBaseEnv(store.Env))
 
-	permSvc := permission.NewPermissionService(store.WorkingDir(), allowedTools, permissionHooks{hookRunner})
+	permSvc := permission.NewSessionPermissionService(store.WorkingDir(), allowedTools, permissionHooks{hookRunner}, func(ctx context.Context, id string) bool {
+		g, err := goalService.Get(ctx, id)
+		return err == nil && g != nil && g.Status == goal.GoalActive
+	})
 	if store.Overrides().PermissionMode != permission.PermissionModeNormal {
 		permSvc.SetPermissionMode(store.Overrides().PermissionMode)
 	}
@@ -183,6 +198,7 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 		Terminal:    terminal.NewService(),
 		FileTracker: filetracker.NewService(q, store.WorkingDir()),
 		Pinentry:    pinentry.DefaultService(),
+		GoalService: goalService,
 		LSPManager:  lsp.NewManager(store),
 		MCPManager:  mcp.NewManager(store),
 		Skills:      skillsMgr,
@@ -677,6 +693,7 @@ func grokSmallModel(pc config.ProviderConfig) *catwalk.Model {
 func (app *App) setupEvents() {
 	ctx, cancel := context.WithCancel(app.globalCtx)
 	app.eventsCtx = ctx
+	app.subscribe(ctx, "goals", app.GoalService.Subscribe)
 	app.subscribe(ctx, "sessions", app.Sessions.Subscribe)
 	app.subscribe(ctx, "messages", app.Messages.Subscribe)
 	app.subscribeMustDeliver(ctx, "permissions", app.Permissions.Subscribe)
@@ -920,6 +937,7 @@ func (app *App) initCoderAgentWith(ctx context.Context, interactive, askQuestion
 		Questions:    app.Questions,
 		Terminal:     app.Terminal,
 		History:      app.History,
+		GoalService:  app.GoalService,
 		FileTracker:  app.FileTracker,
 		LSPManager:   app.LSPManager,
 		MCP:          app.MCPManager,
@@ -952,6 +970,7 @@ func (app *App) initCoderAgentWith(ctx context.Context, interactive, askQuestion
 	}
 	app.AgentCoordinator = coord
 	go app.refreshCatalogs(app.globalCtx, coord)
+	app.GoalRuntime = app.AgentCoordinator.GoalRuntime()
 	return nil
 }
 

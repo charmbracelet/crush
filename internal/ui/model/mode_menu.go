@@ -106,6 +106,9 @@ func (m *UI) handleModeMenuKey(msg tea.KeyPressMsg) bool {
 // currentMode is the mode the mode menu checks. Planning wins over the
 // permission mode, as on the badge.
 func (m *UI) currentMode() dialog.Mode {
+	if hasInProgressGoal(m.currentGoal) {
+		return dialog.ModeYolo
+	}
 	if m.mode == uiInputModePlan {
 		return dialog.ModePlan
 	}
@@ -123,6 +126,9 @@ func (m *UI) currentMode() dialog.Mode {
 // with exactly its own. Only moving between planning and coding switches
 // agents, so only that waits for the agent to finish.
 func (m *UI) selectMode(target dialog.Mode) tea.Cmd {
+	if hasInProgressGoal(m.currentGoal) && target != dialog.ModeYolo {
+		return util.ReportWarn("Pause the goal before changing modes.")
+	}
 	if target == m.currentMode() {
 		return nil
 	}

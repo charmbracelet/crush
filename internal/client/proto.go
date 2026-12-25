@@ -17,6 +17,7 @@ import (
 
 	"charm.land/catwalk/v3/pkg/catwalk"
 	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/goal"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/pubsub"
@@ -312,6 +313,8 @@ func decodeEventPayload(p pubsub.Payload) (any, bool) {
 		return decodeAs[pubsub.Event[proto.Terminal]](p.Payload)
 	case pubsub.PayloadTypeMessage:
 		return decodeAs[pubsub.Event[proto.Message]](p.Payload)
+	case pubsub.PayloadTypeGoal:
+		return decodeAs[pubsub.Event[goal.Goal]](p.Payload)
 	case pubsub.PayloadTypeSession:
 		return decodeAs[pubsub.Event[proto.Session]](p.Payload)
 	case pubsub.PayloadTypeFile:
@@ -1497,4 +1500,20 @@ func (c *Client) LSPStopAll(ctx context.Context, id string) error {
 		return fmt.Errorf("failed to stop LSPs: %w", err)
 	}
 	return nil
+}
+
+func (c *Client) SessionGoal(ctx context.Context, id, sid string, req proto.GoalRequest) (*goal.Goal, error) {
+	rsp, err := c.post(ctx, fmt.Sprintf("/workspaces/%s/sessions/%s/goal", id, sid), nil, jsonBody(req), http.Header{"Content-Type": []string{"application/json"}})
+	if err != nil {
+		return nil, fmt.Errorf("requesting goal: %w", err)
+	}
+	defer rsp.Body.Close()
+	if err := checkStatus(rsp); err != nil {
+		return nil, fmt.Errorf("goal %s: %w", req.Action, err)
+	}
+	var response proto.GoalResponse
+	if err := json.NewDecoder(rsp.Body).Decode(&response); err != nil {
+		return nil, fmt.Errorf("decoding goal: %w", err)
+	}
+	return response.Goal, nil
 }

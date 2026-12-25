@@ -138,7 +138,11 @@ func (m *APIKeyInput) HandleMsg(msg tea.Msg) Action {
 // Draw implements [Dialog].
 func (m *APIKeyInput) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	t := m.com.Styles
-	width, contentWidth := authWidths(t, area, authDialogMaxWidth)
+	maxWidth := authDialogMaxWidth
+	if m.isOnboarding {
+		maxWidth = area.Dx()
+	}
+	width, contentWidth := authWidths(t, area, maxWidth)
 	// The prompt icon differs per state (the error icon is wider), so
 	// set it before sizing the text area around it.
 	m.applyInputState()

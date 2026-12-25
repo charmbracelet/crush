@@ -10,6 +10,61 @@ import (
 	"database/sql"
 )
 
+const copyMessage = `-- name: CopyMessage :exec
+INSERT INTO messages (
+    id,
+    session_id,
+    role,
+    parts,
+    model,
+    model_name,
+    provider,
+    is_summary_message,
+    prism_model_id,
+    prism_model_name,
+    prism_model_effort_id,
+    prism_model_effort_name,
+    prism_hypercredit_savings,
+    prism_dollar_savings,
+    created_at,
+    updated_at,
+    finished_at
+)
+SELECT
+    CAST(?1 AS TEXT),
+    CAST(?2 AS TEXT),
+    role,
+    parts,
+    model,
+    model_name,
+    provider,
+    is_summary_message,
+    prism_model_id,
+    prism_model_name,
+    prism_model_effort_id,
+    prism_model_effort_name,
+    prism_hypercredit_savings,
+    prism_dollar_savings,
+    created_at,
+    updated_at,
+    finished_at
+FROM messages
+WHERE messages.id = ?3
+`
+
+type CopyMessageParams struct {
+	NewID     string `json:"new_id"`
+	SessionID string `json:"session_id"`
+	ID        string `json:"id"`
+}
+
+// Copies a message to another session. The copies keep their times, and so
+// their order.
+func (q *Queries) CopyMessage(ctx context.Context, arg CopyMessageParams) error {
+	_, err := q.exec(ctx, q.copyMessageStmt, copyMessage, arg.NewID, arg.SessionID, arg.ID)
+	return err
+}
+
 const createMessage = `-- name: CreateMessage :one
 INSERT INTO messages (
     id,

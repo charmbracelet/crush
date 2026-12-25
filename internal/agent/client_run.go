@@ -37,6 +37,7 @@ func (a *sessionAgent) CancelClient(sessionID, clientID string) {
 	a.acceptedMu.Lock()
 	count, _ := a.acceptedRuns.Get(sessionID)
 	mark := a.acceptSeqGen
+	a.stopHeld(sessionID, func(run *AcceptedRun) bool { return run.clientID == clientID })
 	a.acceptedMu.Unlock()
 	if count > 0 {
 		existing, _ := a.clientCancelMarks.Get(sessionID)

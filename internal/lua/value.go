@@ -209,7 +209,11 @@ func keyString(key glua.LValue) string {
 
 // mapFromLua converts a table to a map. An empty or missing one is empty.
 func mapFromLua(value glua.LValue) (map[string]any, error) {
-	v, err := fromLua(value)
+	return mapFromLuaAt(value, 0)
+}
+
+func mapFromLuaAt(value glua.LValue, depth int) (map[string]any, error) {
+	v, err := fromLuaAt(value, depth)
 	if err != nil {
 		return nil, err
 	}

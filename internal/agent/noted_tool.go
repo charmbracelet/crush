@@ -43,6 +43,14 @@ func (n *notedTool) Info() fantasy.ToolInfo {
 	return n.inner.Info()
 }
 
+// MCP returns the name of the MCP server the tool is from, or "" for others.
+func (n *notedTool) MCP() string {
+	if tool, ok := n.inner.(interface{ MCP() string }); ok {
+		return tool.MCP()
+	}
+	return ""
+}
+
 func (n *notedTool) ProviderOptions() fantasy.ProviderOptions {
 	return n.inner.ProviderOptions()
 }

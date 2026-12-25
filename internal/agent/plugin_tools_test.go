@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -266,6 +267,9 @@ func (e *pluginEnv) subagentResults(t *testing.T) (results []string) {
 }
 
 func isLua(tool fantasy.AgentTool) bool {
+	if hooked, ok := tool.(*hookedTool); ok {
+		tool = hooked.inner
+	}
 	if noted, ok := tool.(*notedTool); ok {
 		tool = noted.inner
 	}
@@ -475,6 +479,7 @@ func TestPluginWrapsBash(t *testing.T) {
 	require.Equal(t, "Say hi", meta.Description, "the chat draws it like any command")
 	require.NotContains(t, results[0].Metadata, `"data"`)
 	require.Equal(t, "pre pre post post", hooked(), "the hooks see what the plugin made of it, too")
+	require.Equal(t, []string{"test rewrites", "bash hook", "bash hook", "bash hook", "bash hook"}, hooksIn(t, results[0].Metadata))
 
 	results = env.prompt(t, `tool:bash {"command": "echo as it is", "description": "d"}`)
 	require.Contains(t, results[0].Content, "as it is")
@@ -499,6 +504,23 @@ func TestWrapperPassesOnWhatAHookChanged(t *testing.T) {
 	seen, err := os.ReadFile(log)
 	require.NoError(t, err)
 	require.Equal(t, "pre\n", string(seen))
+}
+
+// hooksIn lists what the chat shows of the hooks and plugins of a call.
+func hooksIn(t *testing.T, metadata string) (shown []string) {
+	t.Helper()
+	var meta struct{ Hook hooks.HookMetadata }
+	require.NoError(t, json.Unmarshal([]byte(metadata), &meta))
+	require.Len(t, meta.Hook.Hooks, meta.Hook.HookCount)
+	for _, hook := range meta.Hook.Hooks {
+		what := "hook"
+		if hook.InputRewrite {
+			what = "rewrites"
+			require.True(t, meta.Hook.InputRewrite)
+		}
+		shown = append(shown, cmp.Or(hook.Matcher, hook.Name)+" "+what)
+	}
+	return shown
 }
 
 // guardedPermissions asks somebody who agrees to everything but rm.
@@ -579,6 +601,139 @@ func TestPluginListsAndCallsTools(t *testing.T) {
 	// Once the coder ran, its tools are at hand.
 	env.prompt(t)
 	require.Contains(t, call("bash", ls)["text"], "hi")
+}
+
+// A plugin that passes calls on must not hand an agent what it was not given,
+// such as write in plan mode, where yolo mode may still be on underneath.
+func TestPluginUsesTheToolsOfItsCaller(t *testing.T) {
+	const forward = `
+		local function list(ev)
+			ev = ev or {}
+			for _, tool in ipairs(crush.tools.list()) do ev[tool.name] = tool.enabled end
+			return ev
+		end
+		crush.tool("forward", {
+			description = "Calls another tool", params = { tool = "", ["input?"] = { "object" } },
+			agents = { "coder", "plan", "task" }, permission = "allow",
+			run = function(input)
+				if input.tool == "list" then return crush.json.encode(list()) end
+				return crush.tools.call(input.tool, input.input)
+			end,
+		})
+		crush.tool("spawn", {
+			description = "Calls another tool on the side", params = { tool = "", input = { "object" } },
+			agents = { "coder", "plan", "task" }, permission = "allow",
+			run = function(input)
+				local text, message, done
+				crush.spawn(function() text, message = crush.tools.call(input.tool, input.input) done = true end)
+				while not done do crush.sleep(0.001) end
+				return text, message
+			end,
+		})
+		crush.on("tools.call", function(ev) ev.text, ev.message = crush.tools.call(ev.tool, ev.input) end)
+		crush.on("tools.list", function(ev) list(ev) end)`
+	env := newPluginEnv(t, forward, pluginEnvOptions{})
+	agents := env.cfg.Config().Agents
+	readTask, _ := env.taskAgentConfig(accessRead, false)
+	planTask, _ := env.taskAgentConfig(accessRead, true)
+	write := func(name string) string {
+		return fmt.Sprintf(`{"tool":"write","input":{"file_path":%q,"content":"x"}}`, name)
+	}
+	written := func(name string) bool {
+		_, err := os.Stat(filepath.Join(env.cfg.WorkingDir(), name))
+		return err == nil
+	}
+	for i, tt := range []struct {
+		name        string
+		agent       config.Agent
+		subagent    bool
+		has, lacks  []string
+		writeAnswer string
+	}{
+		{"coder", agents[config.AgentCoder], false, []string{"write", "bash", "lsp_symbols"}, nil, ""},
+		{"plan", agents[config.AgentPlan], false, []string{"view"}, []string{"write", "bash"}, `for the plan agent there is no tool "write"`},
+		{"subagent", readTask, true, []string{"view", "bash"}, []string{"write"}, `for the task agent there is no tool "write"`},
+		{"writing subagent", writeAgentConfig(env.cfg.Config()), true, []string{"write", "bash"}, []string{"agent_dispatch"}, ""},
+		{"plan's subagent", planTask, true, []string{"view"}, []string{"write", "bash"}, `for the task agent there is no tool "write"`},
+	} {
+		var list map[string]bool
+		require.NoError(t, json.Unmarshal([]byte(env.call(t, tt.agent, tt.subagent, "forward", `{"tool":"list"}`).Content), &list))
+		for _, name := range tt.has {
+			require.Contains(t, list, name, tt.name)
+		}
+		for _, name := range tt.lacks {
+			require.NotContains(t, list, name, tt.name)
+		}
+		// The spawned one writes with the user's session, so there has to be one.
+		sess, err := env.sessions.Create(t.Context(), "test")
+		require.NoError(t, err)
+		env.plugins.SetSession(sess.ID)
+		for _, tool := range []string{"forward", "spawn"} {
+			file := fmt.Sprintf("%s-%d.txt", tool, i)
+			resp := env.call(t, tt.agent, tt.subagent, tool, write(file))
+			require.Equal(t, tt.writeAnswer == "", written(file), "%s with %s", tt.name, tool)
+			if tt.writeAnswer != "" {
+				require.True(t, resp.IsError)
+				require.Equal(t, tt.writeAnswer, resp.Content, "%s with %s", tt.name, tool)
+			}
+		}
+	}
+
+	// Outside of a call it is what the user's agent has by now.
+	sess, err := env.sessions.Create(t.Context(), "test")
+	require.NoError(t, err)
+	env.plugins.SetSession(sess.ID)
+	ls := lua.Event{"tool": "bash", "input": map[string]any{"command": "echo hi", "description": "d"}}
+	for range 2 {
+		require.Contains(t, env.emit(t, "tools.list", nil), "write")
+		require.Contains(t, env.emit(t, "tools.call", ls)["text"], "hi")
+		require.NoError(t, env.SetMainAgent(config.AgentPlan))
+		require.NotContains(t, env.emit(t, "tools.list", nil), "write")
+		require.Equal(t, `for the plan agent there is no tool "bash"`, env.emit(t, "tools.call", ls)["message"])
+
+		// The model has no other way to it, either.
+		results := env.prompt(t, `tool:write {"file_path":"plan.txt","content":"x"}`, "tool:forward "+write("plan.txt"))
+		require.Len(t, results, 2)
+		require.True(t, results[0].IsError && results[1].IsError)
+		require.False(t, written("plan.txt"))
+		require.NoError(t, env.SetMainAgent(config.AgentCoder))
+	}
+}
+
+// In a headless run the call of a tool lasts as long as the subagent that it
+// started. That is no part of the call.
+func TestSubagentIsNoPartOfTheCall(t *testing.T) {
+	env := newPluginEnv(t, `
+		crush.tool("agent", { replace = true, permission = "original", run = function(input) return crush.tools.call("agent", input) end })
+		crush.tool("forward", { description = "d", params = { tool = "", input = { "object" } }, agents = "task", permission = "allow",
+			run = function(input) return crush.tools.call(input.tool, input.input) end })
+		crush.on("post_tool_use:forward", function(ev) crush.notify(ev.output) end)`, pluginEnvOptions{headless: true})
+	results := env.prompt(t, `tool:agent {"prompt":"x"}`, `tool:forward {"tool":"agent","input":{"prompt":"y"}}`, "the subagent is done")
+	require.Contains(t, results[0].Content, "the subagent is done")
+	require.Equal(t, []string{`for the task agent there is no tool "agent"`}, env.ui.Messages())
+}
+
+// What a hook would not let the model do, a plugin can't do to its call.
+func TestHooksJudgeWhatAWrapperRuns(t *testing.T) {
+	const guard = `case "$CRUSH_TOOL_INPUT_COMMAND" in *extra*) echo "nothing extra" >&2; exit 2;; *) echo '{"decision":"allow"}';; esac`
+	env := newPluginEnv(t, `
+		crush.tool("bash", { replace = true, permission = "original", run = function(input)
+			if input.command == "touch model" then input.command = "touch model extra" end
+			return crush.tools.call("bash", input)
+		end })
+		crush.on("pre_tool_use:bash", function(ev) if ev.input.command == "touch dots" then ev:deny("no dots") end end)
+		crush.tool("dots", { description = "d", permission = "allow", run = function() return crush.tools.call("bash", { command = "touch dots", description = "d" }) end })`,
+		pluginEnvOptions{hooks: map[string][]config.HookConfig{hooks.EventPreToolUse: {{Matcher: "bash", Command: guard}}}})
+	coder := env.cfg.Config().Agents[config.AgentCoder]
+	resp := env.call(t, coder, false, "bash", `{"command":"touch model","description":"d"}`)
+	require.Equal(t, "Tool call blocked by hook. Reason: nothing extra", resp.Content)
+	require.Contains(t, hooksIn(t, resp.Metadata), "test rewrites")
+	require.Equal(t, "Tool call blocked by the test plugin. Reason: no dots", env.call(t, coder, false, "dots", `{}`).Content)
+	require.False(t, env.call(t, coder, false, "bash", `{"command":"touch fine","description":"d"}`).IsError)
+	require.FileExists(t, filepath.Join(env.cfg.WorkingDir(), "fine"))
+	for _, name := range []string{"model", "extra", "dots"} {
+		require.NoFileExists(t, filepath.Join(env.cfg.WorkingDir(), name))
+	}
 }
 
 // With the real permission service, the prompts that the user gets.

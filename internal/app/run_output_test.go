@@ -416,3 +416,40 @@ func TestAnswerPrinter_MessageService(t *testing.T) {
 	p.flush(t.Context(), msgs)
 	require.Equal(t, "Let me check. The answer is forty-two.", out.String())
 }
+
+// The answer to a second prompt of a run, which a plugin sent, is set apart
+// from the first, however the events for it arrive.
+func TestAnswersToSeveralPromptsAreSetApart(t *testing.T) {
+	t.Parallel()
+	prompt := func(id string) message.Message { return userPrompt(id, "s", id) }
+	reply := func(id, text string) message.Message { return assistantReply(id, "s", text) }
+	all := []message.Message{prompt("p1"), reply("r1", "One. "), reply("r2", "More."), prompt("p2"), reply("r3", ""), reply("r4", "Two.")}
+	stored := storedMessages{msgs: all}
+	const want = "One. More.\n\nTwo."
+
+	for name, events := range map[string][]message.Message{
+		"all of them":      all,
+		"none":             nil,
+		"half of a reply":  {prompt("p1"), reply("r1", "One. "), reply("r2", "More."), prompt("p2"), reply("r4", "Tw")},
+		"a prompt is lost": {prompt("p1"), reply("r1", "One. "), reply("r2", "More.")},
+	} {
+		var out bytes.Buffer
+		p, err := newAnswerPrinter(t.Context(), &out, "s", stored, false)
+		require.NoError(t, err)
+		for _, msg := range events {
+			p.write(msg)
+		}
+		p.flush(t.Context(), stored)
+		p.flush(t.Context(), stored)
+		require.Equal(t, want, out.String(), name)
+	}
+
+	// The prompts of an earlier run are none of this one's.
+	var out bytes.Buffer
+	p, err := newAnswerPrinter(t.Context(), &out, "s", storedMessages{msgs: all[:3]}, true)
+	require.NoError(t, err)
+	p.write(prompt("p2"))
+	p.write(reply("r4", "T"))
+	p.flush(t.Context(), stored)
+	require.Equal(t, "Two.", out.String())
+}

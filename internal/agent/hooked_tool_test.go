@@ -124,7 +124,7 @@ func TestWrapToolsWithHooks(t *testing.T) {
 
 	t.Run("wraps every tool", func(t *testing.T) {
 		t.Parallel()
-		out := wrapToolsWithHooks(inputs, runner)
+		out := wrapToolsWithHooks(inputs, runner, nil)
 		require.Len(t, out, len(inputs))
 		for i, tool := range out {
 			_, ok := tool.(*hookedTool)
@@ -134,7 +134,7 @@ func TestWrapToolsWithHooks(t *testing.T) {
 
 	t.Run("nil runner skips the wrap", func(t *testing.T) {
 		t.Parallel()
-		require.Equal(t, inputs, wrapToolsWithHooks(inputs, nil))
+		require.Equal(t, inputs, wrapToolsWithHooks(inputs, nil, nil))
 	})
 }
 

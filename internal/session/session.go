@@ -87,6 +87,9 @@ type Service interface {
 	Create(ctx context.Context, title string) (Session, error)
 	CreateTitleSession(ctx context.Context, parentSessionID string) (Session, error)
 	CreateTaskSession(ctx context.Context, toolCallID, parentSessionID, title string) (Session, error)
+	// Fork copies a session's messages into a new session, up to but without
+	// the message before, or all of them if that is "".
+	Fork(ctx context.Context, id, before string) (Session, error)
 	Get(ctx context.Context, id string) (Session, error)
 	GetLast(ctx context.Context) (Session, error)
 	List(ctx context.Context) ([]Session, error)
@@ -178,6 +181,79 @@ func (s *service) CreateTitleSession(ctx context.Context, parentSessionID string
 	}
 	session := s.fromDBItem(dbSession)
 	s.Publish(pubsub.CreatedEvent, session)
+	return session, nil
+}
+
+func (s *service) Fork(ctx context.Context, id, before string) (Session, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Session{}, fmt.Errorf("beginning transaction: %w", err)
+	}
+	defer tx.Rollback() //nolint:errcheck
+
+	qtx := s.q.WithTx(tx)
+
+	source, err := qtx.GetSessionByID(ctx, id)
+	if err != nil {
+		return Session{}, notFound(err)
+	}
+	messages, err := qtx.ListMessagesBySession(ctx, id)
+	if err != nil {
+		return Session{}, fmt.Errorf("listing messages: %w", err)
+	}
+	if before != "" {
+		end := slices.IndexFunc(messages, func(m db.Message) bool { return m.ID == before })
+		if end < 0 {
+			return Session{}, fmt.Errorf("there is no message %s in the session", before)
+		}
+		messages = messages[:end]
+	}
+
+	fork, err := qtx.CreateSession(ctx, db.CreateSessionParams{
+		ID:    uuid.New().String(),
+		Title: source.Title + " (fork)",
+	})
+	if err != nil {
+		return Session{}, fmt.Errorf("creating session: %w", err)
+	}
+	copies := make(map[string]string, len(messages))
+	for _, m := range messages {
+		copies[m.ID] = uuid.New().String()
+		err := qtx.CopyMessage(ctx, db.CopyMessageParams{NewID: copies[m.ID], SessionID: fork.ID, ID: m.ID})
+		if err != nil {
+			return Session{}, fmt.Errorf("copying message: %w", err)
+		}
+	}
+
+	// The copy goes on from the last checkpoint that is part of it.
+	state := db.UpdateSessionParams{
+		ID:                      fork.ID,
+		SummaryMessageID:        nullString(copies[source.SummaryMessageID.String]),
+		SummaryCutMessageID:     nullString(copies[source.SummaryCutMessageID.String]),
+		PrevSummaryMessageID:    nullString(copies[source.PrevSummaryMessageID.String]),
+		PrevSummaryCutMessageID: nullString(copies[source.PrevSummaryCutMessageID.String]),
+	}
+	if !state.SummaryMessageID.Valid {
+		state.SummaryMessageID, state.PrevSummaryMessageID = state.PrevSummaryMessageID, sql.NullString{}
+		state.SummaryCutMessageID, state.PrevSummaryCutMessageID = state.PrevSummaryCutMessageID, sql.NullString{}
+	}
+	// These are of the end of the session, so they are only right if the copy
+	// goes that far.
+	if before == "" {
+		state.PromptTokens, state.CompletionTokens = source.PromptTokens, source.CompletionTokens
+		state.Todos = source.Todos
+	}
+	fork, err = qtx.UpdateSession(ctx, state)
+	if err != nil {
+		return Session{}, fmt.Errorf("updating session: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return Session{}, fmt.Errorf("committing transaction: %w", err)
+	}
+
+	session := s.fromDBItem(fork)
+	s.Publish(pubsub.CreatedEvent, session)
+	event.SessionCreated()
 	return session, nil
 }
 

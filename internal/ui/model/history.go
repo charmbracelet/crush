@@ -1,18 +1,27 @@
 package model
 
 import (
+	"cmp"
 	"context"
 	"log/slog"
+	"slices"
 	"strings"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/charmbracelet/crush/internal/message"
 )
 
+// historyEntry is a prompt and when it was sent, in Unix seconds.
+type historyEntry struct {
+	text string
+	at   int64
+}
+
 // promptHistoryLoadedMsg is sent when prompt history is loaded.
 type promptHistoryLoadedMsg struct {
-	messages []string
+	messages []historyEntry
 }
 
 // loadPromptHistory loads user messages for history navigation. Both queries
@@ -34,16 +43,41 @@ func (m *UI) loadPromptHistory() tea.Cmd {
 			return promptHistoryLoadedMsg{messages: nil}
 		}
 
-		texts := make([]string, 0, len(messages))
+		entries := make([]historyEntry, 0, len(messages))
 		for _, msg := range messages {
 			if text := msg.Content().Text; text != "" {
-				texts = append(texts, text)
+				entries = append(entries, historyEntry{text, msg.CreatedAt})
 			}
 			for _, sc := range msg.ShellCommands() {
-				texts = append(texts, "!"+sc.Command)
+				entries = append(entries, historyEntry{"!" + sc.Command, msg.CreatedAt})
 			}
 		}
-		return promptHistoryLoadedMsg{messages: texts}
+		return promptHistoryLoadedMsg{messages: entries}
+	}
+}
+
+// setPromptHistory takes over the prompts of a session, along with those that
+// plugins held back. No session has them, so they are in the history of each.
+func (m *UI) setPromptHistory(loaded []historyEntry) {
+	entries := slices.Concat(m.promptHistory.denied, loaded)
+	slices.SortStableFunc(entries, func(a, b historyEntry) int { return cmp.Compare(b.at, a.at) })
+	m.promptHistory.messages = make([]string, len(entries))
+	for i, entry := range entries {
+		m.promptHistory.messages[i] = entry.text
+	}
+	m.historyReset()
+}
+
+// rememberDenied adds a prompt that a plugin held back to the history.
+func (m *UI) rememberDenied(text string) {
+	if text == "" {
+		return
+	}
+	history := &m.promptHistory
+	history.denied = slices.Insert(history.denied, 0, historyEntry{text, time.Now().Unix()})
+	history.messages = slices.Insert(history.messages, 0, text)
+	if history.index >= 0 {
+		history.index++ // The user is looking at one of the others.
 	}
 }
 

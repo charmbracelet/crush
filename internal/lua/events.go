@@ -5,8 +5,11 @@ import (
 	"fmt"
 	"maps"
 	"path"
+	"reflect"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 
 	glua "github.com/yuin/gopher-lua"
 )
@@ -33,12 +36,14 @@ const (
 	fieldReason   = "reason"
 	fieldHalt     = "halt"
 	fieldNotes    = "notes"
+	fieldDecider  = "decider"
 )
 
 // Denied reports whether a handler called deny or halt.
 func (e Event) Denied() bool { return e[fieldDecision] == "deny" || e.Halted() }
 
-// Allowed reports whether a handler called allow and none objected.
+// Allowed reports whether a handler called allow, none objected, and nothing
+// has changed the event since.
 func (e Event) Allowed() bool { return e[fieldDecision] == "allow" && !e.Halted() }
 
 // Halted reports whether a handler called halt.
@@ -46,6 +51,9 @@ func (e Event) Halted() bool { return e[fieldHalt] == true }
 
 // Reason is what the handler that denied or halted said.
 func (e Event) Reason() string { return e.Text(fieldReason) }
+
+// Decider names the plugin that allowed, denied or halted last.
+func (e Event) Decider() string { return e.Text(fieldDecider) }
 
 // Notes are what handlers want the model to know, in order.
 func (e Event) Notes() []string {
@@ -65,6 +73,26 @@ func (e Event) Text(field string) string {
 	return s
 }
 
+// Texts returns a field that is a list of strings.
+func (e Event) Texts(field string) []string {
+	list, _ := plain(e[field]).([]any)
+	var texts []string
+	for _, item := range list {
+		if text, ok := item.(string); ok {
+			texts = append(texts, text)
+		}
+	}
+	return texts
+}
+
+// with returns a copy of the event that has fields set.
+func (e Event) with(fields Event) Event {
+	all := Event{}
+	maps.Copy(all, e)
+	maps.Copy(all, fields)
+	return all
+}
+
 // eventSpec says what an event of Crush's own is like.
 type eventSpec struct {
 	// match means the event is about something with a name, such as a
@@ -72,14 +100,80 @@ type eventSpec struct {
 	match bool
 	// methods are what handlers can call on the event.
 	methods []string
+	// changes are the fields that whoever fired the event reads back.
+	changes map[string]fieldKind
+	// failsClosed means that a handler which fails denies the event: nobody
+	// knows what it would have said.
+	failsClosed bool
 }
 
 var eventSpecs = map[string]eventSpec{
 	EventStart:         {},
 	EventStop:          {},
 	EventSessionChange: {},
-	EventHTTPRequest:   {match: true},
-	EventHTTPResponse:  {match: true},
+	EventHTTPRequest: {
+		match:   true,
+		changes: map[string]fieldKind{"headers": wantTable, "body": wantText},
+	},
+	EventHTTPResponse: {match: true},
+
+	EventSessionStart:     {},
+	EventPreSessionChange: {methods: []string{"deny"}},
+	EventSessionEnd:       {},
+	EventPrompt: {
+		methods: []string{"deny", "note"},
+		changes: map[string]fieldKind{"prompt": wantText, "files": wantNames},
+	},
+	EventTurnStart: {},
+	EventRequest: {
+		changes: map[string]fieldKind{"system": wantText, "messages": wantList, "tools": wantNames},
+	},
+	EventMessage: {},
+	EventPreToolUse: {
+		match:       true,
+		methods:     []string{"allow", "deny", "halt", "note"},
+		changes:     map[string]fieldKind{"input": wantTable},
+		failsClosed: true,
+	},
+	EventPostToolUse: {
+		match:   true,
+		methods: []string{"halt", "note"},
+		changes: map[string]fieldKind{"output": wantText},
+	},
+	EventPermissionRequest: {match: true, methods: []string{"allow", "deny"}},
+	EventTurnEnd:           {},
+	EventPreCompact: {
+		methods: []string{"deny"},
+		changes: map[string]fieldKind{"instructions": wantText, "summary": wantText},
+	},
+	EventPostCompact: {},
+	EventModelChange: {},
+	EventModeChange:  {},
+	EventShell: {
+		methods:     []string{"deny"},
+		changes:     map[string]fieldKind{"command": wantText, "output": wantText, "code": wantNumber},
+		failsClosed: true,
+	},
+}
+
+// same reports whether two versions of an event have the same to say, in all
+// that can be changed about it.
+func (s eventSpec) same(a, b Event) bool {
+	for field := range s.changes {
+		if !reflect.DeepEqual(a[field], b[field]) && !reflect.DeepEqual(plain(a[field]), plain(b[field])) {
+			return false
+		}
+	}
+	return true
+}
+
+// dropAllow returns the event that before became, without the allow it had if
+// it says something else now: that was for what the event said then.
+func (s eventSpec) dropAllow(before, after Event) Event {
+	if after.Allowed() && !s.same(before, after) {
+		return after.with(Event{fieldDecision: nil})
+	}
+	return after
 }
 
 // handler is a function a plugin gave to crush.on.
@@ -120,23 +214,102 @@ func (m *Manager) HandlesEvent(event string) bool {
 // one that fails has no say, unless it denied or halted before. Either way the
 // user hears of the failure, but there is none if ctx ended.
 func (m *Manager) Emit(ctx context.Context, event, name string, ev Event) Event {
+	return m.EmitChecked(ctx, event, name, ev, nil)
+}
+
+// EmitChecked is Emit for events whose changes can be wrong in ways that only
+// the caller knows. A handler that leaves the event so that check returns an
+// error counts as failed, and what it changed is lost.
+func (m *Manager) EmitChecked(ctx context.Context, event, name string, ev Event, check func(Event) error) Event {
+	return m.Ask(ctx, event, name, ev, check).Event
+}
+
+// Round is what came of an event that handlers guard something with.
+type Round struct {
+	Event
+	// Changed names the plugins that changed it, in order.
+	Changed []string
+
+	m           *Manager
+	event, name string
+	left        map[*handler]Event // the event as each handler left it
+}
+
+// Ask is EmitChecked for when a handler must not be got around by what comes
+// after it. [Round.AskAgain] is due once the event will stay as it is.
+func (m *Manager) Ask(ctx context.Context, event, name string, ev Event, check func(Event) error) *Round {
+	r := &Round{Event: ev, m: m, event: event, name: name, left: make(map[*handler]Event)}
 	if m == nil {
-		return ev
+		return r
 	}
 	handlers, done := m.listeners(ctx, event, name)
 	defer done()
 	for _, h := range handlers {
-		after, err := h.run(ctx, ev)
-		if err != nil {
-			h.p.report("the "+event+" handler", err)
+		h.p.catchUp(ctx)
+		after, err := h.run(ctx, r.Event)
+		if err == nil && check != nil && !after.Denied() {
+			if err = check(after); err != nil {
+				after = r.Event
+			}
+		}
+		h.p.report("the "+event+" handler", err)
+		before := r.Event
+		r.Event, r.left[h] = after, after
+		if after.Denied() {
+			break
+		}
+		if !eventSpecs[event].same(before, after) && !slices.Contains(r.Changed, h.p.name) {
+			r.Changed = append(r.Changed, h.p.name)
+		}
+	}
+	return r
+}
+
+// AskAgain sets the fields that the caller changed since, and shows the event
+// to the handlers that know it differently, because of that or of a handler
+// after them. Each gets it once, and can only deny or halt by then. It reports
+// whether there were any.
+func (r *Round) AskAgain(ctx context.Context, changes Event) (asked bool) {
+	if r.m == nil || r.Denied() {
+		return false
+	}
+	spec := eventSpecs[r.event]
+	r.Event = spec.dropAllow(r.Event, r.with(changes))
+	handlers, done := r.m.listeners(ctx, r.event, r.name)
+	defer done()
+	for _, h := range handlers {
+		// Plugins that were loaded again have not been asked at all.
+		if left, saw := r.left[h]; saw && spec.same(left, r.Event) {
 			continue
 		}
-		ev = after
-		if ev.Denied() {
+		asked = true
+		h.p.catchUp(ctx)
+		after, err := h.run(ctx, r.Event)
+		h.p.report("the "+r.event+" handler", err)
+		if after.Denied() {
+			r.Event = after
 			break
 		}
 	}
-	return ev
+	return asked
+}
+
+// catchUp waits until the plugin has got to what was posted to it before, so
+// that events reach it in the order they happened, whichever way they come.
+func (p *Plugin) catchUp(ctx context.Context) {
+	p.mu.Lock()
+	started := p.started
+	p.mu.Unlock()
+	if !started {
+		return // posted events wait for the start, which may wait for this one
+	}
+	done := make(chan struct{})
+	p.post("", func(context.Context) { close(done) })
+	select {
+	case <-done:
+	case <-ctx.Done():
+	case <-p.ctx.Done():
+	}
 }
 
 // Post hands an event to its handlers without waiting for them. What they
@@ -150,6 +323,37 @@ func (m *Manager) Post(event, name string, ev Event) {
 // last.
 func (m *Manager) PostLatest(key, event, name string, ev Event) {
 	m.post(event+"\x00"+key, event, name, ev)
+}
+
+// lastStates are the last events that PostChange handed out, by name.
+type lastStates struct {
+	mu     sync.Mutex
+	events map[string]Event
+}
+
+// PostChange is Post for events that say how something is by now, which now
+// returns, or nil if that can't be told. They only go out when it is different
+// from the last time, and the first call is for how things are to begin with.
+// One call follows the other, now included, so the last event is never an old
+// state.
+func (m *Manager) PostChange(event string, now func() Event) {
+	if m == nil {
+		return
+	}
+	m.states.mu.Lock()
+	defer m.states.mu.Unlock()
+	ev := now()
+	if ev == nil {
+		return
+	}
+	last, known := m.states.events[event]
+	if m.states.events == nil {
+		m.states.events = make(map[string]Event)
+	}
+	m.states.events[event] = ev
+	if known && !maps.Equal(last, ev) {
+		m.Post(event, "", ev)
+	}
 }
 
 func (m *Manager) post(key, event, name string, ev Event) {
@@ -185,65 +389,111 @@ func (h *handler) handle(ctx context.Context, ev Event) {
 	}
 }
 
+// handled is one of Crush's events that a handler runs for, as it was before.
+// Events of plugins that the handler sends are part of its work.
+type handled struct {
+	event  string
+	fields Event
+}
+
+// verdict is what a handler decided about an event with its methods. Code of
+// the plugin may still run when this is read.
+type verdict struct {
+	allowed atomic.Bool
+	// refused counts whatever the handler does after it: fail, leave an event
+	// that can't be read back, or never end.
+	refused atomic.Pointer[refusal]
+}
+
+// refusal is a deny or a halt.
+type refusal struct {
+	halt   bool
+	reason string
+}
+
 // run calls the handler with ev and returns ev as it left it. If it failed,
 // that is ev as it was, except that it is denied if the handler said so before
 // or the event fails closed.
 func (h *handler) run(ctx context.Context, ev Event) (Event, error) {
+	if !isCustomEvent(h.event) {
+		ctx = context.WithValue(ctx, handledKey{}, &handled{h.event, ev})
+	}
+	spec := eventSpecs[h.event]
+	var said verdict
 	var table *glua.LTable
-	var after Event
+	var read Event
 	err := h.p.call(ctx, h.fn, func(L *glua.LState) []glua.LValue {
-		table = toLua(L, maps.Clone(ev)).(*glua.LTable)
-		L.SetMetatable(table, eventMethods(L, h.event))
+		table = toLua(L, ev).(*glua.LTable)
+		L.SetMetatable(table, eventMethods(L, h, &said))
 		return []glua.LValue{table}
-	}, func(*glua.LState, []glua.LValue) error {
-		fields, err := mapFromLua(table)
-		after = fields
+	}, func(_ *glua.LState, results []glua.LValue) (err error) {
+		if said.refused.Load() == nil {
+			err = h.checkReturn(valueAt(results, 0))
+		}
+		if err == nil {
+			read, err = spec.readBack(ev, table)
+		}
 		return err
 	})
-	if err != nil {
-		return ev, err
+	after := ev
+	if err == nil {
+		after = spec.dropAllow(ev, read)
 	}
-	// Tables cannot tell an empty list from an empty map, and nil fields
-	// disappear, so a field the handler left alone keeps its Go value.
-	for name, before := range ev {
-		if isEmpty(before) && isEmpty(after[name]) {
-			after[name] = before
-		}
+	no := said.refused.Load()
+	if no == nil && err != nil && spec.failsClosed && ctx.Err() == nil {
+		no = &refusal{reason: fmt.Sprintf("the %s plugin's handler failed: %v", h.p.name, err)}
 	}
-	return after, nil
+	if no != nil {
+		return after.with(Event{fieldDecision: "deny", fieldHalt: no.halt, fieldReason: no.reason, fieldDecider: h.p.name}), err
+	}
+	if err == nil && said.allowed.Load() {
+		after = after.with(Event{fieldDecision: "allow", fieldDecider: h.p.name})
+	}
+	return after, err
 }
 
-func isEmpty(v any) bool {
-	switch v := v.(type) {
-	case nil:
-		return true
-	case []any:
-		return len(v) == 0
-	case []string:
-		return len(v) == 0
-	case map[string]any:
-		return len(v) == 0
+// checkReturn finds the handlers that return what they decide, as they would
+// in other programs. Here that would go unnoticed. What one of our functions
+// returned is something else, as in "return crush.sh(...)".
+func (h *handler) checkReturn(value glua.LValue) error {
+	table, isTable := value.(*glua.LTable)
+	if !slices.Contains(eventSpecs[h.event].methods, "deny") || value != glua.LFalse && (!isTable || table == h.p.returned) {
+		return nil
 	}
-	return false
+	what := "false"
+	if isTable {
+		what = "a table"
+	}
+	return fmt.Errorf("it returned %s, which decides nothing; call ev:deny(reason) instead", what)
 }
 
-// eventMethods returns the metatable that gives an event its methods.
-func eventMethods(L *glua.LState, event string) *glua.LTable {
-	available := eventSpecs[event].methods
-	set := func(field string, value glua.LValue) glua.LGFunction {
+// eventMethods returns the metatable that gives an event its methods, and
+// that catches misspelled fields. What the methods decide goes to said.
+func eventMethods(L *glua.LState, h *handler, said *verdict) *glua.LTable {
+	event, available := h.event, eventSpecs[h.event].methods
+	refuse := func(halt bool) glua.LGFunction {
 		return func(L *glua.LState) int {
-			ev := L.CheckTable(1)
-			ev.RawSetString(field, value)
+			no := refusal{halt: halt}
+			if before := said.refused.Load(); before != nil {
+				no.halt, no.reason = halt || before.halt, before.reason
+			}
+			// It is a no even if the arguments are wrong, as in ev.deny("why").
+			said.refused.Store(&no)
+			L.CheckTable(1)
 			if reason := L.OptString(2, ""); reason != "" {
-				ev.RawSetString(fieldReason, glua.LString(reason))
+				said.refused.Store(&refusal{halt: no.halt, reason: reason})
 			}
 			return 0
 		}
 	}
 	methods := map[string]glua.LGFunction{
-		"allow": set(fieldDecision, glua.LString("allow")),
-		"deny":  set(fieldDecision, glua.LString("deny")),
-		"halt":  set(fieldHalt, glua.LTrue),
+		"allow": func(L *glua.LState) int {
+			L.CheckTable(1)
+			said.allowed.Store(true)
+			return 0
+		},
+		"deny": refuse(false),
+		"halt": refuse(true),
 		"note": func(L *glua.LState) int {
 			ev, text := L.CheckTable(1), L.CheckString(2)
 			notes, ok := ev.RawGetString(fieldNotes).(*glua.LTable)
@@ -267,6 +517,22 @@ func eventMethods(L *glua.LState, event string) *glua.LTable {
 		}
 		L.Push(L.NewFunction(method))
 		return 1
+	}))
+	if isCustomEvent(event) {
+		return meta
+	}
+	// Lua only asks here about fields the event does not have yet.
+	meta.RawSetString("__newindex", L.NewFunction(func(L *glua.LState) int {
+		changes := eventSpecs[event].changes
+		if name := keyString(L.Get(2)); changes[name] == "" {
+			can := "nothing on them can be changed"
+			if len(changes) > 0 {
+				can = "what can be changed is " + joinWords(slices.Sorted(maps.Keys(changes)))
+			}
+			L.RaiseError("%s events have no field %q; %s", event, name, can)
+		}
+		L.CheckTable(1).RawSet(L.Get(2), L.Get(3))
+		return 0
 	}))
 	return meta
 }

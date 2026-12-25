@@ -27,8 +27,8 @@ import (
 
 // Summarize compacts the session on the user's request with model, which
 // must be the model opts were built for, and adopts the checkpoint it writes.
-// It returns ErrCompactionBlocked when a PreCompact hook blocks it, and nil
-// when the user cancels it.
+// It returns ErrCompactionBlocked when a PreCompact hook or a plugin blocks
+// it, and nil when the user cancels it.
 func (a *sessionAgent) Summarize(ctx context.Context, sessionID string, model Model, instructions string, opts fantasy.ProviderOptions, onAuthRefresh func(context.Context, *fantasy.ProviderError) error) error {
 	_, err := a.summarizeManually(ctx, model, sessionID, instructions, opts, onAuthRefresh, true)
 	if errors.Is(err, context.Canceled) {
@@ -109,7 +109,7 @@ func (a *sessionAgent) runSummarize(ctx context.Context, largeModel Model, sessi
 		return compaction.Preview{}, err
 	}
 	if pre.Blocked() {
-		return compaction.Preview{}, fmt.Errorf("%w: %s", ErrCompactionBlocked, pre.Reason)
+		return compaction.Preview{}, fmt.Errorf("%w by hook: %s", ErrCompactionBlocked, pre.Reason)
 	}
 
 	// Merge the checkpoint already in context instead of summarizing it a
@@ -154,6 +154,10 @@ func (a *sessionAgent) runSummarize(ctx context.Context, largeModel Model, sessi
 	}
 	if len(region) == 0 {
 		return compaction.Preview{}, nil
+	}
+	asked, err := a.askBeforeCompaction(ctx, sessionID, trigger, instructions, cut.MessageID)
+	if err != nil {
+		return compaction.Preview{}, err
 	}
 	// The transcript keeps every word the region had, whatever the model is
 	// shown below: the checkpoint sends the model there for what pruning hid.
@@ -201,6 +205,9 @@ func (a *sessionAgent) runSummarize(ctx context.Context, largeModel Model, sessi
 			slog.Error("Failed to flush pending message updates after summarize", "error", err)
 		}
 		a.publishSummarizing(sessionID, currentSession.Title, true, outcome)
+		if retErr != nil {
+			a.tellCompacted(sessionID, trigger, retErr)
+		}
 	}()
 
 	agent := fantasy.NewAgent(
@@ -254,7 +261,7 @@ func (a *sessionAgent) runSummarize(ctx context.Context, largeModel Model, sessi
 	// that must not drift. Neither can do the other's job - a summary cannot
 	// recover a rationale that was never recorded, and a render cannot compress
 	// what it never saw - so there is no mode to choose between.
-	summaryPromptText := buildSummaryPrompt(currentSession.Todos, instructions, previousCheckpoint, transcriptPath, appendixText)
+	summaryPromptText := buildSummaryPrompt(currentSession.Todos, asked.instructions, previousCheckpoint, transcriptPath, appendixText)
 
 	// The checkpoint request has to fit the window it is summarizing into.
 	// Left unset, the provider applies its own default, and a nearly-full
@@ -302,7 +309,7 @@ func (a *sessionAgent) runSummarize(ctx context.Context, largeModel Model, sessi
 		last:     time.Now().Add(-progressInterval), // the first delta always reports
 	}
 
-	resp, err := agent.Stream(ctx, fantasy.AgentStreamCall{
+	call := fantasy.AgentStreamCall{
 		Prompt:          summaryPromptText,
 		MaxOutputTokens: &maxOutputTokens,
 		Messages:        aiMsgs,
@@ -343,7 +350,13 @@ func (a *sessionAgent) runSummarize(ctx context.Context, largeModel Model, sessi
 			}
 			return a.messages.Update(ctx, summaryMessage)
 		},
-	})
+	}
+	resp := &fantasy.AgentResult{Response: fantasy.Response{FinishReason: fantasy.FinishReasonStop}}
+	if asked.summary != "" {
+		summaryMessage.AppendContent(asked.summary)
+	} else {
+		resp, err = agent.Stream(ctx, call)
+	}
 	if errors.Is(err, context.Canceled) {
 		return compaction.Preview{}, err
 	}
@@ -475,6 +488,7 @@ func (a *sessionAgent) adoptCheckpoint(ctx context.Context, sessionID, trigger s
 	}
 
 	a.hooks.Run(ctx, hooks.Event{Name: hooks.EventPostCompact, SessionID: sessionID, Trigger: trigger})
+	a.tellCompacted(sessionID, trigger, nil)
 	a.eventSessionCompacted(sessionID, preview.Replaced, preview.Kept)
 	// Memory decays when a checkpoint lands rather than on every turn: this is
 	// the moment that knows the window, and previewing must never mutate what

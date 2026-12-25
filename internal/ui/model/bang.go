@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/crush/internal/lua"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/ui/chat"
 	"github.com/charmbracelet/crush/internal/ui/dialog"
@@ -117,8 +118,16 @@ func (m *UI) startShellCommand(command string, isFirstMessage bool) tea.Cmd {
 	m.animClock.frozen = false
 	m.turnOutcome = ""
 	ctx, run := m.addBangRun(command)
+	if m.pluginsHandle(lua.EventShell) {
+		return m.askAboutShell(ctx, run, isFirstMessage)
+	}
+	return m.executeBangRun(ctx, run, isFirstMessage)
+}
 
+// executeBangRun runs the command of a run that is on screen already.
+func (m *UI) executeBangRun(ctx context.Context, run *bangRun, isFirstMessage bool) tea.Cmd {
 	ws := m.com.Workspace
+	command := run.command
 	contentWidth := min(m.layout.main.Dx()-2, 120)
 	chunks := make(chan shellStreamMsg, 64)
 	onProgress := func(output string, replace bool) {

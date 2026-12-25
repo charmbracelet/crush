@@ -141,14 +141,13 @@ func (*toolCoordinator) CallTool(_ context.Context, call lua.CallTool) (lua.Tool
 
 // Plugins start before the agent, and may ask for its tools right away.
 func TestPluginsWaitForTheAgentsTools(t *testing.T) {
-	t.Parallel()
-	app := &App{}
+	app := newRunTestApp(t, "http://127.0.0.1:1")
 	host := pluginHost{app}
 
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
 	defer cancel()
 	_, err := host.Do(ctx, lua.ListTools{})
-	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.EqualError(t, err, "the agent did not start")
 
 	time.AfterFunc(20*time.Millisecond, func() {
 		app.agentInitMu.Lock()

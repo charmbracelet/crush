@@ -190,6 +190,17 @@ func (m *UI) handlePluginRequest(msg pluginRequestMsg) tea.Cmd {
 		return m.handleEditorRequest(msg)
 	case lua.ThemeUse, lua.ThemeList:
 		return m.handleThemeRequest(msg)
+	case lua.OpenSession:
+		return m.openSessionFor(msg, request.ID)
+	case sessionShown:
+		msg.reply(nil, nil)
+	case lua.SendPrompt:
+		// The agent has it already. This shows it, as for one of the user's.
+		msg.reply(nil, nil)
+		return util.CmdHandler(agentRunSubmittedMsg{sessionID: request.Session})
+	case lua.SetMode, lua.UseModel:
+		msg.reply(nil, nil)
+		return agentModelChangedCmd
 	default:
 		msg.reply(nil, fmt.Errorf("the UI can't handle a %T", request))
 	}

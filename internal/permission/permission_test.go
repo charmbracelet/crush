@@ -1037,3 +1037,115 @@ func TestPermissionService_PromptGranted(t *testing.T) {
 		require.Zero(t, called)
 	})
 }
+
+// decidingObserver answers requests for the tools it knows.
+type decidingObserver struct {
+	recordingObserver
+	answers map[string]Outcome
+	decide  func()
+}
+
+func (o decidingObserver) Decide(_ context.Context, req PermissionRequest) Outcome {
+	if o.decide != nil {
+		o.decide()
+	}
+	o.events <- "decide " + req.ToolName
+	return o.answers[req.ToolName]
+}
+
+func TestPromptDecider(t *testing.T) {
+	t.Parallel()
+
+	ask := func(ctx context.Context, service Service, tool string) (bool, error) {
+		return service.Request(ctx, CreatePermissionRequest{SessionID: "s", ToolCallID: tool, ToolName: tool, Action: "execute", Path: "/tmp"})
+	}
+	newService := func(allowed ...string) (Service, decidingObserver) {
+		o := decidingObserver{
+			recordingObserver: recordingObserver{events: make(chan string, 10)},
+			answers:           map[string]Outcome{"yes": OutcomeGranted, "no": OutcomeDenied},
+		}
+		return NewPermissionService("/tmp", allowed, o), o
+	}
+
+	t.Run("an answer spares the user the prompt", func(t *testing.T) {
+		t.Parallel()
+		service, _ := newService()
+		prompts, notices := service.Subscribe(t.Context()), service.SubscribeNotifications(t.Context())
+		var started int
+		granted, err := ask(WithPromptGranted(t.Context(), func() { started++ }), service, "yes")
+		require.NoError(t, err)
+		require.True(t, granted)
+		require.Equal(t, 1, started)
+		require.True(t, (<-notices).Payload.Granted)
+		granted, err = ask(t.Context(), service, "no")
+		require.NoError(t, err)
+		require.False(t, granted)
+		require.Empty(t, prompts)
+		require.Empty(t, notices, "nothing says that the user is being asked")
+		require.Empty(t, service.ActiveRequests())
+	})
+
+	t.Run("without one the user is asked, and what they allowed is not asked about again", func(t *testing.T) {
+		t.Parallel()
+		service, o := newService()
+		prompts := service.Subscribe(t.Context())
+		done := make(chan bool, 1)
+		go func() {
+			granted, _ := ask(t.Context(), service, "maybe")
+			done <- granted
+		}()
+		require.True(t, service.GrantPersistent((<-prompts).Payload))
+		require.True(t, <-done)
+		granted, err := ask(t.Context(), service, "maybe")
+		require.NoError(t, err)
+		require.True(t, granted)
+		require.Equal(t, "decide maybe", <-o.events)
+		require.Equal(t, "shown maybe", <-o.events)
+		require.Equal(t, "resolved maybe granted", <-o.events)
+		require.Empty(t, o.events)
+	})
+
+	t.Run("calls that need no permission are not its business", func(t *testing.T) {
+		t.Parallel()
+		service, o := newService("free")
+		service.AutoApproveSession("s")
+		for _, tool := range []string{"free", "no"} {
+			granted, err := ask(t.Context(), service, tool)
+			require.NoError(t, err)
+			require.True(t, granted)
+		}
+		require.Empty(t, o.events)
+	})
+
+	t.Run("a request within another one does not wait for it", func(t *testing.T) {
+		t.Parallel()
+		o := decidingObserver{recordingObserver: recordingObserver{events: make(chan string, 10)}, answers: map[string]Outcome{"yes": OutcomeGranted}}
+		var service Service
+		var nested bool
+		o.decide = func() {
+			if nested {
+				return
+			}
+			nested = true
+			granted, err := ask(t.Context(), service, "yes")
+			require.NoError(t, err)
+			require.True(t, granted)
+		}
+		service = NewPermissionService("/tmp", nil, o)
+		granted, err := ask(t.Context(), service, "yes")
+		require.NoError(t, err)
+		require.True(t, granted)
+	})
+
+	t.Run("a canceled request shows no prompt", func(t *testing.T) {
+		t.Parallel()
+		ctx, cancel := context.WithCancel(t.Context())
+		o := decidingObserver{recordingObserver: recordingObserver{events: make(chan string, 10)}, decide: cancel}
+		service := NewPermissionService("/tmp", nil, o)
+		prompts := service.Subscribe(t.Context())
+		granted, err := ask(ctx, service, "maybe")
+		require.ErrorIs(t, err, context.Canceled)
+		require.False(t, granted)
+		require.Empty(t, prompts)
+	})
+}

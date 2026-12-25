@@ -2,6 +2,7 @@ package lua_test
 
 import (
 	"context"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -159,6 +160,42 @@ func TestReloadHoldsBackEvents(t *testing.T) {
 	require.Eventually(t, m.Reloading, waitFor, tick)
 	cancel()
 	within(t, func() { require.Empty(t, m.Emit(ctx, "tool.check", "", lua.Event{})) })
+}
+
+// What happens right after a reload must not overtake what waited for its end.
+func TestReloadKeepsEventsInOrder(t *testing.T) {
+	t.Parallel()
+	file := t.TempDir() + "/order.lua"
+	write(t, file, `
+		local seen = {}
+		crush.on("number.next", function(ev) table.insert(seen, ev.n) end)
+		crush.on("number.all", function(ev) ev.seen = seen end)`)
+	loading := func() {}
+	m := luatest.Start(t, lua.Options{Files: func() []string {
+		loading()
+		return []string{file}
+	}}, nil)
+	for range 20 {
+		var want []any
+		post := func() {
+			m.Post("number.next", "", lua.Event{"n": len(want)})
+			want = append(want, float64(len(want)))
+		}
+		posted := make(chan struct{})
+		loading = func() {
+			for range 200 {
+				post()
+			}
+			close(posted)
+		}
+		go m.Reload(context.Background())
+		<-posted
+		for m.Reloading() {
+			runtime.Gosched()
+		}
+		post()
+		require.Equal(t, want, m.Emit(t.Context(), "number.all", "", lua.Event{})["seen"])
+	}
 }
 
 func TestPluginsReloadThemselves(t *testing.T) {

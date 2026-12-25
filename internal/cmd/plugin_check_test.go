@@ -24,7 +24,7 @@ func TestPluginCheck(t *testing.T) {
 		crush.on("start", function() error("not even this one") end)`)
 	write("bad.lua", `crush.notfy("x")`)
 	write("more/one.lua", ``)
-	write("more/two.lua", `crush.command("a", print) crush.command("b", print)`)
+	write("more/two.lua", `if crush.interactive then crush.command("a", print) crush.command("b", print) end`)
 
 	out, err = runPlugin(t, pluginCheckCmd)
 	require.NoError(t, err)

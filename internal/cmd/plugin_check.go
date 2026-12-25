@@ -12,6 +12,7 @@ import (
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/fsext"
 	"github.com/charmbracelet/crush/internal/home"
+	"github.com/charmbracelet/crush/internal/lua"
 	"github.com/spf13/cobra"
 )
 
@@ -49,7 +50,8 @@ func runPluginCheck(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	dataDir, _ := cmd.Flags().GetString("data-dir")
-	ctx := config.WithPluginFlags(cmd.Context(), config.PluginFlags{Paths: paths})
+	// Without a UI, a plugin may leave out most of what there is to check.
+	ctx := config.WithPluginFlags(lua.WithInteractive(cmd.Context()), config.PluginFlags{Paths: paths})
 	store, err := config.Load(ctx, cwd, dataDir, false)
 	if err != nil {
 		return err

@@ -526,7 +526,7 @@ func TestResolveColor_ANSI(t *testing.T) {
 }
 
 func TestTokens(t *testing.T) {
-	t.Parallel()
+	setTestThemeDirs(t, []string{t.TempDir()})
 	for _, name := range BuiltinThemeNames() {
 		s, err := LoadTheme(name)
 		require.NoError(t, err)
@@ -544,4 +544,16 @@ func TestTokens(t *testing.T) {
 		require.Nil(t, tokens.Color(""))
 	}
 	require.Equal(t, lipgloss.Color("#123456"), s.Tokens.Color("primary"))
+}
+
+func TestTokensInkIsReadable(t *testing.T) {
+	setTestThemeDirs(t, []string{t.TempDir()})
+	for _, name := range BuiltinThemeNames() {
+		s, err := LoadTheme(name)
+		require.NoError(t, err)
+		for _, fill := range []string{"primary", "success", "warning", "error", "info", "#000000", "#ffffff"} {
+			c := s.Tokens.Color(fill)
+			require.Greater(t, wcagContrast(s.Tokens.Ink(c), c), minBadgeInkContrast, "%s in %s", fill, name)
+		}
+	}
 }

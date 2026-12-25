@@ -1,0 +1,9 @@
+ui.spinner()  -- 20
+⠋
+
+ui.spinner("Working")  -- 20
+⠋ Working
+
+ui.spinner("Working", { size = 5 })  -- 20
+4_(31 Working
+

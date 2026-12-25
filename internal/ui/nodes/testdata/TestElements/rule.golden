@@ -1,0 +1,18 @@
+ui.rule()  -- 20
+────────────────────
+
+ui.rule("Files")  -- 20
+Files ──────────────
+
+ui.rule { title = "Files", align = "center" }  -- 20
+────── Files ───────
+
+ui.rule("Files", { align = "end" })  -- 20
+────────────── Files
+
+ui.rule("A title that is too long")  -- 20
+A title that is too…
+
+ui.row { "a", ui.rule(), "b", gap = 1 }  -- 20
+a ──────────────── b
+

@@ -27,6 +27,23 @@ func Load(t testing.TB, source string, fake *Fake) *lua.Manager {
 	return m
 }
 
+// Node returns what a view draws in width by height cells, given as the body
+// of the view's function, in which ui is crush.ui.
+func Node(t testing.TB, width, height int, body string) *lua.Node {
+	t.Helper()
+	fake := &Fake{}
+	m := Load(t, "ui = crush.ui\nfunction view(w, h) "+body+"\nend", fake)
+	view, err := m.NewTestView("test", "view")
+	require.NoError(t, err)
+	var node *lua.Node
+	require.Eventually(t, func() bool {
+		node = view.Node(width, height)
+		return node != nil || len(fake.Messages()) > 0
+	}, 30*time.Second, time.Millisecond)
+	require.NotNil(t, node, "%s", fake.Messages())
+	return node
+}
+
 // LoadFiles writes files, given by path, to a directory, loads those directly
 // in it as plugins and starts them. Failures are in [lua.Manager.Plugins].
 func LoadFiles(t testing.TB, files map[string]string, opts lua.Options, fake *Fake) *lua.Manager {

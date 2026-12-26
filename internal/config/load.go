@@ -687,6 +687,7 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 		if (apiKey == "" || err != nil) && !providerConfig.UsesOAuth() {
 			slog.Warn("Provider is missing API key, this might be OK for local providers", "provider", id)
 		}
+		providerConfig.APIKeyTemplate = providerConfig.APIKey
 		baseURL, err := resolver.ResolveValue(providerConfig.BaseURL)
 		if baseURL == "" || err != nil {
 			slog.Warn("Skipping custom provider due to missing API endpoint", "provider", id, "error", err)

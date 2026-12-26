@@ -1,12 +1,15 @@
 package plugins
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -19,7 +22,8 @@ import (
 // normal case for a hand-dropped plugin folder.
 var ErrNoManifest = errors.New("no plugin manifest")
 
-// File is one installed plugin script and the content it was installed with.
+// File is one installed file and the content it was installed with. Path is
+// relative to the install and has forward slashes on every system.
 type File struct {
 	Path   string `json:"path"`
 	SHA256 string `json:"sha256"`
@@ -69,7 +73,7 @@ func LoadManifest(dir string) (Manifest, error) {
 // Save writes the lock file atomically, so a crash mid-install cannot leave a
 // half-written record that the next run trusts.
 func (m Manifest) Save(dir string) error {
-	m.Version = ManifestVersion
+	m.Version = cmp.Or(m.Version, ManifestVersion)
 	if err := os.MkdirAll(dir, dirPerm); err != nil {
 		return fmt.Errorf("failed to create %s: %w", dir, err)
 	}
@@ -92,7 +96,7 @@ func ShortSHA(sha string) string {
 	return sha[:8]
 }
 
-// FileNames lists the recorded plugin paths in name order.
+// FileNames lists the recorded paths in name order.
 func (m Manifest) FileNames() []string {
 	names := make([]string, 0, len(m.Files))
 	for _, f := range m.Files {
@@ -100,6 +104,18 @@ func (m Manifest) FileNames() []string {
 	}
 	slices.Sort(names)
 	return names
+}
+
+// Plugins lists the recorded files that are plugins, without the modules they
+// need.
+func (m Manifest) Plugins() []string {
+	names := slices.DeleteFunc(m.FileNames(), func(name string) bool { return strings.Contains(name, "/") })
+	if !slices.Contains(names, LuaInit) {
+		return names
+	}
+	return slices.DeleteFunc(names, func(name string) bool {
+		return name != LuaInit && strings.HasSuffix(name, LuaExt)
+	})
 }
 
 // Diff is the difference between a lock record and the directory on disk.
@@ -208,15 +224,62 @@ func PluginFiles(dir string) ([]string, error) {
 	return names, nil
 }
 
-// HashDir fingerprints the plugin scripts currently in dir.
+// isInstalled reports whether an install keeps a file of a repository, given
+// by its path with forward slashes: the plugins at the root, and what is in
+// the folder for Lua modules.
+func isInstalled(name string) bool {
+	folder, base := path.Split(name)
+	for part := range strings.SplitSeq(name, "/") {
+		if strings.HasPrefix(part, ".") {
+			return false
+		}
+	}
+	if folder == "" {
+		return strings.HasSuffix(base, PluginExt) || strings.HasSuffix(base, LuaExt)
+	}
+	return strings.HasPrefix(folder, LuaModules+"/")
+}
+
+// installedFiles lists the files currently in dir that an install would keep,
+// in name order.
+func installedFiles(dir string) ([]string, error) {
+	var names []string
+	err := filepath.WalkDir(dir, func(file string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(dir, file)
+		if err != nil {
+			return err
+		}
+		name := filepath.ToSlash(rel)
+		switch {
+		case name == ".":
+		case entry.IsDir():
+			if !isInstalled(name + "/x") {
+				return fs.SkipDir
+			}
+		case isInstalled(name):
+			names = append(names, name)
+		}
+		return nil
+	})
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("failed to read %s: %w", dir, err)
+	}
+	slices.Sort(names)
+	return names, nil
+}
+
+// HashDir fingerprints the plugins currently in dir and their modules.
 func HashDir(dir string) ([]File, error) {
-	names, err := PluginFiles(dir)
+	names, err := installedFiles(dir)
 	if err != nil {
 		return nil, err
 	}
 	files := make([]File, 0, len(names))
 	for _, name := range names {
-		f, err := HashFile(filepath.Join(dir, name))
+		f, err := HashFile(filepath.Join(dir, filepath.FromSlash(name)))
 		if err != nil {
 			return nil, err
 		}
@@ -261,7 +324,7 @@ func Trust(root string, src Source) (Manifest, Diff, error) {
 		return Manifest{}, Diff{}, err
 	}
 	if len(files) == 0 {
-		return Manifest{}, Diff{}, fmt.Errorf("%s has no %s files to trust", dir, PluginExt)
+		return Manifest{}, Diff{}, fmt.Errorf("%s has no plugins to trust", dir)
 	}
 	m.Files = files
 	if err := m.Save(dir); err != nil {

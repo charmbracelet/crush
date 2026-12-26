@@ -14,24 +14,42 @@ const (
 	// LuaInit is the file that makes its folder one Lua plugin. The other
 	// files of such a folder are modules for it to require.
 	LuaInit = "init" + LuaExt
+
+	// LuaModules is the folder beside Lua plugins with what they need:
+	// modules to require, and data. Nothing in it is a plugin.
+	LuaModules = "lua"
 )
 
 // LuaPlugins lists the entry files of the Lua plugins in the given plugins
 // directories, in load order. A plugin is a *.lua file in a root or in a
 // folder of one, which is where installs land, or a folder with an init.lua.
-// Hidden entries are skipped.
+// Folders can be links. Hidden entries are skipped.
+//
+// The last of several plugins with one name is the one that counts, so what
+// was installed comes first: it must not take the place of what users wrote
+// themselves.
 func LuaPlugins(roots ...string) []string {
 	var all []string
 	for _, root := range roots {
-		found := luaFiles(root)
+		own, installed := luaFiles(root), []string(nil)
 		entries, _ := os.ReadDir(root)
 		for _, entry := range entries {
-			if entry.IsDir() && !strings.HasPrefix(entry.Name(), ".") {
-				found = append(found, luaEntries(filepath.Join(root, entry.Name()))...)
+			dir := filepath.Join(root, entry.Name())
+			if entry.Name() == LuaModules || strings.HasPrefix(entry.Name(), ".") {
+				continue
+			}
+			if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+				continue
+			}
+			if strings.Contains(entry.Name(), DirSeparator) {
+				installed = append(installed, luaEntries(dir)...)
+			} else {
+				own = append(own, luaEntries(dir)...)
 			}
 		}
-		slices.Sort(found)
-		all = append(all, found...)
+		slices.Sort(installed)
+		slices.Sort(own)
+		all = slices.Concat(all, installed, own)
 	}
 	return all
 }
@@ -56,4 +74,19 @@ func luaFiles(dir string) []string {
 		}
 	}
 	return files
+}
+
+// LuaName returns what the Lua plugin with the given entry file is called:
+// its file's name, or for an init.lua its folder's. An installed repository's
+// folder starts with the author, which is not part of the name.
+func LuaName(file string) string {
+	name := strings.TrimSuffix(filepath.Base(file), LuaExt)
+	if name+LuaExt != LuaInit {
+		return name
+	}
+	folder := filepath.Base(filepath.Dir(file))
+	if _, repo, ok := strings.Cut(folder, DirSeparator); ok && repo != "" {
+		return repo
+	}
+	return folder
 }

@@ -6,10 +6,13 @@ import (
 	"compress/gzip"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 )
+
+func everything(string) bool { return true }
 
 func TestExtractTarGzStripsTheTopDirectory(t *testing.T) {
 	dir := t.TempDir()
@@ -17,9 +20,11 @@ func TestExtractTarGzStripsTheTopDirectory(t *testing.T) {
 		"one.sh":        "provider add one",
 		"two.sh":        "provider add two",
 		"lib/helper.sh": "vendored helper",
-	})), dir)
+		"demo.gif":      strings.Repeat("x", maxEntrySize+1),
+	})), dir, func(name string) bool { return name != "demo.gif" })
 	require.NoError(t, err)
 	require.Equal(t, int64(len("provider add one")+len("provider add two")+len("vendored helper")), written)
+	require.NoFileExists(t, filepath.Join(dir, "demo.gif"))
 
 	require.FileExists(t, filepath.Join(dir, "one.sh"))
 	require.FileExists(t, filepath.Join(dir, "two.sh"))
@@ -52,7 +57,7 @@ func TestExtractTarGzIgnoresHostileEntries(t *testing.T) {
 	require.NoError(t, tw.Close())
 	require.NoError(t, zw.Close())
 
-	_, err := ExtractTarGz(bytes.NewReader(raw.Bytes()), dir)
+	_, err := ExtractTarGz(bytes.NewReader(raw.Bytes()), dir, everything)
 	require.NoError(t, err)
 
 	require.NoFileExists(t, filepath.Join(filepath.Dir(dir), "escaped.sh"))
@@ -86,13 +91,13 @@ func TestExtractTarGzRejectsAnOversizedFile(t *testing.T) {
 	require.NoError(t, tw.Close())
 	require.NoError(t, zw.Close())
 
-	_, err = ExtractTarGz(bytes.NewReader(raw.Bytes()), dir)
+	_, err = ExtractTarGz(bytes.NewReader(raw.Bytes()), dir, everything)
 	require.ErrorContains(t, err, "over the")
 	require.NoDirExists(t, filepath.Join(dir, "huge.sh"))
 }
 
 func TestExtractTarGzRejectsGarbage(t *testing.T) {
-	_, err := ExtractTarGz(bytes.NewReader([]byte("not a gzip stream")), t.TempDir())
+	_, err := ExtractTarGz(bytes.NewReader([]byte("not a gzip stream")), t.TempDir(), everything)
 	require.ErrorContains(t, err, "failed to read the archive")
 }
 

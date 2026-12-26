@@ -12,20 +12,21 @@ import (
 )
 
 // Extraction limits. An archive is untrusted input from a repository anyone
-// can push to, so a plugin file and the whole download are capped at sizes far
-// above any real Bash script.
+// can push to, so a file and all of them together are capped at sizes far
+// above any real plugin.
 const (
-	maxEntrySize = 4 << 20  // 4 MiB per plugin script
-	maxTotalSize = 64 << 20 // 64 MiB per archive
+	maxEntrySize = 4 << 20  // 4 MiB per file
+	maxTotalSize = 64 << 20 // 64 MiB per install
 )
 
-// ExtractTarGz unpacks a gzipped tar stream into dir and returns the size
-// written. Repository archives wrap every entry in a single top-level
-// directory, which is stripped so the caller sees a repository root.
+// ExtractTarGz unpacks the wanted files of a gzipped tar stream into dir and
+// returns the size written. Repository archives wrap every entry in a single
+// top-level directory, which is stripped so wanted and the caller see paths
+// from the repository's root.
 //
 // Links, devices, and any entry that would write outside dir are skipped: the
 // archive comes from someone else's machine.
-func ExtractTarGz(r io.Reader, dir string) (int64, error) {
+func ExtractTarGz(r io.Reader, dir string, wanted func(name string) bool) (int64, error) {
 	zr, err := gzip.NewReader(r)
 	if err != nil {
 		return 0, fmt.Errorf("failed to read the archive: %w", err)
@@ -44,7 +45,7 @@ func ExtractTarGz(r io.Reader, dir string) (int64, error) {
 		}
 
 		name, ok := archivePath(hdr.Name)
-		if !ok {
+		if !ok || !wanted(name) {
 			continue
 		}
 		if hdr.Typeflag != tar.TypeReg {

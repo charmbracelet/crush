@@ -215,9 +215,27 @@ func TestProtoModeToPermissionRejectsUnknown(t *testing.T) {
 	}
 	for _, mode := range []permission.PermissionMode{
 		permission.PermissionModeNormal, permission.PermissionModeYolo, permission.PermissionModeSysadmin,
+		permission.PermissionModeAuto,
 	} {
 		got, err := proto.ProtoModeToPermission(proto.PermissionModeToProto(mode))
 		require.NoError(t, err)
 		require.Equal(t, mode, got)
 	}
+}
+
+// Auto mode crosses the wire as "auto", the value the HTTP API documents.
+func TestPermissionModeAutoWireValue(t *testing.T) {
+	t.Parallel()
+
+	data, err := json.Marshal(proto.Workspace{PermissionMode: proto.PermissionModeToProto(permission.PermissionModeAuto)})
+	require.NoError(t, err)
+	var wire struct {
+		PermissionMode string `json:"permission_mode"`
+	}
+	require.NoError(t, json.Unmarshal(data, &wire))
+	require.Equal(t, "auto", wire.PermissionMode)
+
+	mode, err := proto.ProtoModeToPermission("auto")
+	require.NoError(t, err)
+	require.Equal(t, permission.PermissionModeAuto, mode)
 }

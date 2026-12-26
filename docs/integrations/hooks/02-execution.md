@@ -168,10 +168,11 @@ a notification hook on `TurnEnd` speaks once per prompt rather than once per
 delegated turn.
 
 **Permission events** fire only when a prompt is actually shown. Calls that a
-`PreToolUse` hook allowed, that are on the allow-list, or that run in YOLO
-mode never prompt and so fire neither. `PermissionResult` always follows its
-`PermissionRequest`, even when the turn is cancelled while the prompt is open;
-its `decision` field says which way it went.
+`PreToolUse` hook allowed, that are on the allow-list, that the small model
+approved in auto mode, or that run in YOLO mode never prompt and so fire
+neither. `PermissionResult` always follows its `PermissionRequest`, even when
+the turn is cancelled while the prompt is open; its `decision` field says
+which way it went.
 
 **SessionEnd** fires once, for the session you were last working in, after the
 running turn has been cancelled (so you will see `Interrupt` first). It has a

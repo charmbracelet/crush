@@ -44,6 +44,7 @@ func TestWarnPermissionMode(t *testing.T) {
 
 	const (
 		normal   = proto.WorkspacePermissionModeNormal
+		auto     = proto.WorkspacePermissionModeAuto
 		yolo     = proto.WorkspacePermissionModeYolo
 		sysadmin = proto.WorkspacePermissionModeSysadmin
 	)
@@ -54,6 +55,10 @@ func TestWarnPermissionMode(t *testing.T) {
 		wantSysadmin      bool
 	}{
 		{"normal", normal, normal, false, false},
+		{"auto", auto, auto, false, false},
+		{"auto asked of a normal project", auto, normal, true, false},
+		{"normal asked of an auto project", normal, auto, true, false},
+		{"default mode is auto", "", auto, false, false},
 		{"sysadmin granted", sysadmin, sysadmin, false, true},
 		{"sysadmin left by another client", normal, sysadmin, true, true},
 		{"sysadmin asked of a normal project", sysadmin, normal, true, false},

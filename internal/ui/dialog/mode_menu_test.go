@@ -162,7 +162,7 @@ func TestModeMenuKeys(t *testing.T) {
 	require.Equal(t, ModeNormal, d.selected, "the current mode starts focused")
 
 	require.Nil(t, d.HandleMsg(modeKey("up")))
-	require.Equal(t, ModeSysadmin, d.selected, "up wraps to the last mode")
+	require.Equal(t, ModeAuto, d.selected, "up wraps to the last mode")
 	require.Nil(t, d.HandleMsg(modeKey("down")))
 	require.Equal(t, ModeNormal, d.selected, "down wraps to the first mode")
 	require.Nil(t, d.HandleMsg(modeKey("j")))
@@ -172,11 +172,21 @@ func TestModeMenuKeys(t *testing.T) {
 	require.Equal(t, ModePlan, d.selected)
 
 	require.Equal(t, ActionSelectMode{Mode: ModePlan}, d.HandleMsg(modeKey("enter")))
-	for i, want := range []Mode{ModeNormal, ModePlan, ModeYolo, ModeSysadmin} {
+	for i, want := range []Mode{ModeNormal, ModePlan, ModeYolo, ModeSysadmin, ModeAuto} {
 		require.Equal(t, ActionSelectMode{Mode: want}, d.HandleMsg(modeKey(string(rune('1'+i)))))
 	}
-	require.Nil(t, d.HandleMsg(modeKey("5")))
+	require.Nil(t, d.HandleMsg(modeKey("6")))
 	require.IsType(t, ActionClose{}, d.HandleMsg(modeKey("esc")))
+}
+
+// Auto comes after the cycle's modes and sysadmin, so it is only ever picked
+// on purpose, and it says what it does like the rest.
+func TestModeMenuListsAutoLast(t *testing.T) {
+	t.Parallel()
+
+	require.Equal(t, "Auto", ModeAuto.String())
+	require.Equal(t, len(modeOptions)-1, int(ModeAuto))
+	require.Equal(t, "The small model approves requests that look safe. The rest ask.", modeOptions[ModeAuto].desc)
 }
 
 func TestModeMenuMouse(t *testing.T) {
@@ -247,7 +257,7 @@ func TestModeMenuTagsTheDefault(t *testing.T) {
 	frame := d.frame
 	lines := strings.Split(screenText(scr), "\n")
 	require.Equal(t, "NORMAL MODE ✓ 1", rowWords(lines[d.rows[ModeNormal].Min.Y]))
-	for _, m := range []Mode{ModePlan, ModeYolo, ModeSysadmin} {
+	for _, m := range []Mode{ModePlan, ModeYolo, ModeSysadmin, ModeAuto} {
 		require.NotContains(t, lines[d.rows[m].Min.Y], "(default)")
 	}
 
@@ -298,16 +308,21 @@ func TestModeMenuNumberKeysOnAnyLayout(t *testing.T) {
 		{"US shift+2", tea.KeyPressMsg{Code: '2', ShiftedCode: '@', Text: "@", Mod: tea.ModShift}, ActionSetDefaultMode{Mode: ModePlan}},
 		{"Programmer Dvorak key in the 1 position types &", tea.KeyPressMsg{Code: '&', BaseCode: '1', Text: "&"}, ActionSelectMode{Mode: ModeNormal}},
 		{"Programmer Dvorak shift and the 3 key", tea.KeyPressMsg{Code: '{', ShiftedCode: '5', BaseCode: '3', Text: "5", Mod: tea.ModShift}, ActionSetDefaultMode{Mode: ModeYolo}},
-		{"Programmer Dvorak types the digit 1", tea.KeyPressMsg{Code: '(', ShiftedCode: '1', BaseCode: '5', Text: "1", Mod: tea.ModShift}, ActionSelectMode{Mode: ModeNormal}},
+		// On Programmer Dvorak the digit 1 sits on the key in the 5
+		// position, so shift and it follow the position like any other key.
+		{"Programmer Dvorak shift and the key in the 5 position, which types 1", tea.KeyPressMsg{Code: '(', ShiftedCode: '1', BaseCode: '5', Text: "1", Mod: tea.ModShift}, ActionSetDefaultMode{Mode: ModeAuto}},
 		{"a terminal without alternate keys sends the digit", tea.KeyPressMsg{Code: '4', Text: "4"}, ActionSelectMode{Mode: ModeSysadmin}},
+		{"the last mode", tea.KeyPressMsg{Code: '5', Text: "5"}, ActionSelectMode{Mode: ModeAuto}},
+		{"US shift+5", tea.KeyPressMsg{Code: '5', ShiftedCode: '%', Text: "%", Mod: tea.ModShift}, ActionSetDefaultMode{Mode: ModeAuto}},
 		// Ghostty leaves the key's position out when the typed text is it.
 		{"Ghostty: shift and the & key in the 1 spot types 1", tea.KeyPressMsg{Code: '&', ShiftedCode: '1', Text: "1", Mod: tea.ModShift}, ActionSetDefaultMode{Mode: ModeNormal}},
-		{"Ghostty: shift and the ( key in the 5 spot types 1", tea.KeyPressMsg{Code: '(', ShiftedCode: '1', BaseCode: '5', Text: "1", Mod: tea.ModShift}, ActionSelectMode{Mode: ModeNormal}},
+		// The digit 1 typed on the key in the 5 spot follows that spot.
+		{"Ghostty: shift and the ( key in the 5 spot types 1", tea.KeyPressMsg{Code: '(', ShiftedCode: '1', BaseCode: '5', Text: "1", Mod: tea.ModShift}, ActionSetDefaultMode{Mode: ModeAuto}},
 		{"Ghostty: US shift+1", tea.KeyPressMsg{Code: '1', ShiftedCode: '!', Text: "!", Mod: tea.ModShift}, ActionSetDefaultMode{Mode: ModeNormal}},
 		{"German AltGr+Q types @", tea.KeyPressMsg{Code: '@', BaseCode: 'q', Text: "@"}, nil},
 		{"legacy shift+2 is just a symbol", tea.KeyPressMsg{Code: '@', Text: "@"}, nil},
 		{"ctrl+1 is not a pick", tea.KeyPressMsg{Code: '1', Mod: tea.ModCtrl}, nil},
-		{"5 is past the last mode", tea.KeyPressMsg{Code: '5', Text: "5"}, nil},
+		{"6 is past the last mode", tea.KeyPressMsg{Code: '6', Text: "6"}, nil},
 	} {
 		require.Equal(t, tc.want, d.HandleMsg(tc.key), tc.name)
 	}
@@ -329,7 +344,8 @@ func TestModeMenuNumberKeysWithoutKeyPositions(t *testing.T) {
 	}
 	require.IsType(t, ActionCmd{}, d.HandleMsg(tea.KeyPressMsg{Code: '$', Text: "$"}), "Sysadmin still asks twice")
 	require.Equal(t, ActionSelectMode{Mode: ModePlan}, d.HandleMsg(modeKey("2")), "a plain number still switches")
-	require.Nil(t, d.HandleMsg(tea.KeyPressMsg{Code: '%', Text: "%"}))
+	require.Equal(t, ActionSetDefaultMode{Mode: ModeAuto}, d.HandleMsg(tea.KeyPressMsg{Code: '%', Text: "%"}))
+	require.Nil(t, d.HandleMsg(tea.KeyPressMsg{Code: '^', Text: "^"}))
 }
 
 // The default key turns the next pick into setting the default, which works
@@ -343,7 +359,7 @@ func TestModeMenuDefaultKey(t *testing.T) {
 	require.Nil(t, d.HandleMsg(dKey))
 	lines := strings.Split(screenText(drawModeMenu(d, 100, 40)), "\n")
 	require.Contains(t, lines[d.frame.Min.Y], "Set default", "the title says what the next pick does")
-	require.Equal(t, "1-4/enter", d.ShortHelp()[0].Help().Key)
+	require.Equal(t, "1-5/enter", d.ShortHelp()[0].Help().Key)
 	require.Equal(t, ActionSetDefaultMode{Mode: ModeYolo}, d.HandleMsg(modeKey("3")))
 	require.Equal(t, ActionSelectMode{Mode: ModeYolo}, d.HandleMsg(modeKey("3")), "it is used up by one pick")
 	require.Equal(t, "shift+enter", d.ShortHelp()[1].Help().Key, "where shift works, the hint is shift")

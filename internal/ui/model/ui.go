@@ -2842,6 +2842,9 @@ func (m *UI) handleDialogAction(action dialog.Action) tea.Cmd {
 	case dialog.ActionToggleSysadminMode:
 		cmds = append(cmds, m.toggleModeAndReport(permission.PermissionModeSysadmin))
 		m.dialog.CloseDialog(dialog.CommandsID)
+	case dialog.ActionToggleAutoMode:
+		cmds = append(cmds, m.toggleModeAndReport(permission.PermissionModeAuto))
+		m.dialog.CloseDialog(dialog.CommandsID)
 	case dialog.ActionSelectMode:
 		m.dialog.CloseDialog(dialog.ModeMenuID)
 		if cmd := m.selectMode(msg.Mode); cmd != nil {
@@ -5676,6 +5679,8 @@ func permissionModeName(mode permission.PermissionMode) string {
 		return "yolo"
 	case permission.PermissionModeSysadmin:
 		return "sysadmin"
+	case permission.PermissionModeAuto:
+		return "auto"
 	default:
 		return "normal"
 	}
@@ -5697,6 +5702,8 @@ func (m *UI) toggleModeAndReport(target permission.PermissionMode) tea.Cmd {
 		return util.CmdHandler(util.InfoMsg{Type: util.InfoTypeSysadmin, Msg: sysadminModeBannerMsg})
 	case permission.PermissionModeYolo:
 		return util.CmdHandler(util.InfoMsg{Type: util.InfoTypeYolo, Msg: yoloModeBannerMsg})
+	case permission.PermissionModeAuto:
+		return util.CmdHandler(util.InfoMsg{Type: util.InfoTypeAuto, Msg: autoModeBannerMsg})
 	default:
 		return util.ReportInfo("Permission mode: " + permissionModeName(target))
 	}
@@ -5794,9 +5801,11 @@ func (m *UI) toggleInputMode() tea.Cmd {
 		return util.ReportWarn("Agent is busy, please wait before switching input mode...")
 	}
 	if m.mode == uiInputModePlan {
-		// Second step: plan -> YOLO coding. A permissive mode carried into
-		// plan keeps its rung rather than being knocked down to plain YOLO.
-		if !m.yoloActive() {
+		// Second step: plan -> coding. From normal the coder starts in
+		// YOLO. Any other permission mode carried into plan is kept, so
+		// sysadmin is not knocked down to plain YOLO and auto is not
+		// raised to a mode that never asks.
+		if m.permModeCached() == permission.PermissionModeNormal {
 			m.setYolo(true)
 		}
 		return m.setInputMode(uiInputModeCode)
@@ -5831,6 +5840,7 @@ const (
 	planModeBannerMsg     = "Plan with Crush before generating any code."
 	yoloModeBannerMsg     = "System level commands stay blocked. The rest run unprompted."
 	sysadminModeBannerMsg = "All commands are unblocked. Use wisely."
+	autoModeBannerMsg     = "The small model approves requests that look safe. The rest ask first."
 	codeModeBannerMsg     = "Back to coding. Tools that need permission ask first."
 )
 
@@ -5843,6 +5853,8 @@ func modeBanner(mode uiInputMode, perm permission.PermissionMode) tea.Cmd {
 		return util.CmdHandler(util.InfoMsg{Type: util.InfoTypeSysadmin, Msg: sysadminModeBannerMsg})
 	case perm == permission.PermissionModeYolo:
 		return util.CmdHandler(util.InfoMsg{Type: util.InfoTypeYolo, Msg: yoloModeBannerMsg})
+	case perm == permission.PermissionModeAuto:
+		return util.CmdHandler(util.InfoMsg{Type: util.InfoTypeAuto, Msg: autoModeBannerMsg})
 	default:
 		return util.CmdHandler(util.InfoMsg{Type: util.InfoTypeCode, Msg: codeModeBannerMsg})
 	}

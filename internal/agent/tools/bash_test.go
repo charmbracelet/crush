@@ -56,6 +56,8 @@ func (m *mockBashPermissionService) SubscribeNotifications(ctx context.Context) 
 
 func (m *mockBashPermissionService) SetPermissionMode(mode permission.PermissionMode) {}
 
+func (m *mockBashPermissionService) SetReviewer(reviewer permission.Reviewer) {}
+
 func (m *mockBashPermissionService) PermissionMode() permission.PermissionMode {
 	return permission.PermissionModeNormal
 }
@@ -170,6 +172,8 @@ func (m *recordingPermissionService) SubscribeNotifications(ctx context.Context)
 }
 
 func (m *recordingPermissionService) SetPermissionMode(mode permission.PermissionMode) { m.mode = mode }
+
+func (m *recordingPermissionService) SetReviewer(reviewer permission.Reviewer) {}
 
 func (m *recordingPermissionService) PermissionMode() permission.PermissionMode { return m.mode }
 
@@ -594,7 +598,12 @@ func TestBashTool_SafeReadOnlyPathStillEnforcesBlockList(t *testing.T) {
 // newModeBashTool builds a bash tool on the real permission service in the given mode.
 func newModeBashTool(t *testing.T, mode permission.PermissionMode) (fantasy.AgentTool, permission.Service, context.Context, string) {
 	t.Helper()
-	workingDir := t.TempDir()
+	return newModeBashToolIn(t, t.TempDir(), mode)
+}
+
+// newModeBashToolIn is newModeBashTool in workingDir.
+func newModeBashToolIn(t *testing.T, workingDir string, mode permission.PermissionMode) (fantasy.AgentTool, permission.Service, context.Context, string) {
+	t.Helper()
 	perms := permission.NewPermissionService(workingDir, nil, nil)
 	perms.SetPermissionMode(mode)
 	attribution := &config.Attribution{TrailerStyle: config.TrailerStyleNone}
@@ -720,6 +729,90 @@ func TestBashTool_SysadminModeRunsDangerousCommands(t *testing.T) {
 	resp := runBashTool(t, tool, ctx, BashParams{Description: "dangerous command", Command: "./ifconfig --help"})
 
 	require.NotContains(t, resp.Content, "is a dangerous command")
+}
+
+// scriptReviewer answers every request with one verdict and counts how
+// many it was asked.
+type scriptReviewer struct {
+	verdict permission.Verdict
+	asked   int
+}
+
+func (r *scriptReviewer) Review(context.Context, permission.PermissionRequest) (permission.Verdict, error) {
+	r.asked++
+	return r.verdict, nil
+}
+
+// startBashTool runs the tool off the test goroutine and returns the prompt
+// it raises, or none when the tool finished first, with the function that
+// waits for its response. A prompt still open when the test ends is denied,
+// so a tool left waiting never holds up the run.
+func startBashTool(t *testing.T, tool fantasy.AgentTool, perms permission.Service, ctx context.Context, params BashParams) (permission.PermissionRequest, func() fantasy.ToolResponse) {
+	t.Helper()
+	done := make(chan fantasy.ToolResponse, 1)
+	go func() { done <- runBashTool(t, tool, ctx, params) }()
+
+	prompts := perms.Subscribe(t.Context())
+	var resp fantasy.ToolResponse
+	select {
+	case resp = <-done:
+	case event := <-prompts:
+		prompt := event.Payload
+		t.Cleanup(func() { perms.Deny(prompt) })
+		return prompt, func() fantasy.ToolResponse { return <-done }
+	case <-time.After(30 * time.Second):
+		t.Fatal("the command neither ran nor raised a prompt")
+	}
+	return permission.PermissionRequest{}, func() fantasy.ToolResponse { return resp }
+}
+
+// TestBashTool_AutoModeRunsApprovedCommandsWithoutPrompting drives a real
+// tool through auto mode: a command the reviewer approves runs, and no
+// prompt is raised for it.
+func TestBashTool_AutoModeRunsApprovedCommandsWithoutPrompting(t *testing.T) {
+	tool, perms, ctx, workingDir := newModeBashTool(t, permission.PermissionModeAuto)
+	reviewer := &scriptReviewer{verdict: permission.Verdict{Decision: permission.DecisionApprove}}
+	perms.SetReviewer(reviewer)
+
+	prompt, wait := startBashTool(t, tool, perms, ctx, BashParams{Description: "ordinary command", Command: "touch ran"})
+	require.Empty(t, prompt.ID, "auto mode must not prompt for an approved command, but got a request for %q", prompt.Description)
+
+	resp := wait()
+	require.False(t, resp.IsError, resp.Content)
+	require.FileExists(t, filepath.Join(workingDir, "ran"), "an approved command runs")
+	require.Equal(t, 1, reviewer.asked, "the reviewer is asked once")
+}
+
+// A command the reviewer rejects is left to the user, and the prompt says
+// why. Nothing on a denied line runs.
+func TestBashTool_AutoModePromptsForRejectedCommands(t *testing.T) {
+	tool, perms, ctx, workingDir := newModeBashTool(t, permission.PermissionModeAuto)
+	reviewer := &scriptReviewer{verdict: permission.Verdict{
+		Decision: permission.DecisionReject,
+		Reason:   "it deletes the user's notes",
+	}}
+	perms.SetReviewer(reviewer)
+
+	prompt, wait := startBashTool(t, tool, perms, ctx, BashParams{Description: "tidy up", Command: "rm -f notes.txt"})
+	require.Equal(t, "it deletes the user's notes", prompt.Danger, "the prompt shows the reviewer's reason")
+	require.True(t, perms.Deny(prompt))
+	require.True(t, wait().IsError)
+	require.NoFileExists(t, filepath.Join(workingDir, "notes.txt"))
+}
+
+// A dangerous command is never reviewed: the user is asked, as in normal
+// mode, whatever the reviewer would have said.
+func TestBashTool_AutoModeNeverReviewsDangerousCommands(t *testing.T) {
+	tool, perms, ctx, workingDir := newModeBashTool(t, permission.PermissionModeAuto)
+	reviewer := &scriptReviewer{verdict: permission.Verdict{Decision: permission.DecisionApprove}}
+	perms.SetReviewer(reviewer)
+
+	prompt, wait := startBashTool(t, tool, perms, ctx, BashParams{Description: "dangerous command", Command: "touch ran && ifconfig --help"})
+	require.Zero(t, reviewer.asked, "the reviewer is not asked about a dangerous command")
+	require.NotEmpty(t, prompt.Danger)
+	require.True(t, perms.Deny(prompt))
+	require.True(t, wait().IsError)
+	require.NoFileExists(t, filepath.Join(workingDir, "ran"), "nothing on a denied line may run")
 }
 
 // TestBashTool_NormalModeStillPromptsForDangerousCommands is the other half of

@@ -1216,6 +1216,7 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Dialog.ModeMenu.PlanAccent = o.primary
 	s.Dialog.ModeMenu.YoloAccent = o.busy
 	s.Dialog.ModeMenu.SysadminAccent = o.destructive
+	s.Dialog.ModeMenu.AutoAccent = o.info
 	s.Dialog.View = base.Border(lipgloss.RoundedBorder()).BorderForeground(o.primary)
 	s.Dialog.PrimaryText = base.Padding(0, 1).Foreground(o.primary)
 	s.Dialog.SecondaryText = base.Padding(0, 1).Foreground(o.fgMostSubtle)
@@ -1296,12 +1297,15 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Status.ModeBadgePlan = lipgloss.NewStyle().Foreground(o.fgBase).Background(o.primary).Padding(0, 1).Bold(true).SetString("PLAN")
 	s.Status.ModeBadgeYolo = lipgloss.NewStyle().Foreground(badgeInk(o.busy, o.bgBase, o.fgBase)).Background(o.busy).Padding(0, 1).Bold(true).SetString("YOLO")
 	s.Status.ModeBadgeSysadmin = lipgloss.NewStyle().Foreground(badgeInk(o.destructive, o.bgBase, o.fgBase)).Background(o.destructive).Padding(0, 1).Bold(true).SetString("SYSADMIN")
+	s.Status.ModeBadgeAuto = lipgloss.NewStyle().Foreground(badgeInk(o.info, o.bgBase, o.fgBase)).Background(o.info).Padding(0, 1).Bold(true).SetString("AUTO")
 	s.Status.ModeBannerPlanBadge = s.Status.ModeBadgePlan
 	s.Status.ModeBannerPlan = lipgloss.NewStyle().Foreground(o.fgBase).Background(o.planMoreSubtle).Padding(0, 1)
 	s.Status.ModeBannerYoloBadge = s.Status.ModeBadgeYolo
 	s.Status.ModeBannerYolo = lipgloss.NewStyle().Foreground(badgeInk(o.yolo, o.bgBase, o.fgBase)).Background(o.yolo).Padding(0, 1)
 	s.Status.ModeBannerSysadminBadge = s.Status.ModeBadgeSysadmin
 	s.Status.ModeBannerSysadmin = lipgloss.NewStyle().Foreground(badgeInk(o.destructiveSubtle, o.bgBase, o.fgBase)).Background(o.destructiveSubtle).Padding(0, 1)
+	s.Status.ModeBannerAutoBadge = s.Status.ModeBadgeAuto
+	s.Status.ModeBannerAuto = lipgloss.NewStyle().Foreground(badgeInk(o.infoMoreSubtle, o.bgBase, o.fgBase)).Background(o.infoMoreSubtle).Padding(0, 1)
 	s.Status.ModeBannerCodeBadge = s.Status.ModeBadgeNormal
 	s.Status.ModeBannerCode = lipgloss.NewStyle().Foreground(badgeInk(o.bgMostVisible, o.fgBase, o.bgBase)).Background(o.bgMostVisible).Padding(0, 1)
 	// The badges and toasts write a background role on a status fill;

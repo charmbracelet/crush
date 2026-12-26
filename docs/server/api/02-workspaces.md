@@ -42,7 +42,7 @@ up the new workspace:
 
 | Field             | What it does                                                                                                                                                  |
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `permission_mode` | `normal` asks before anything risky. `yolo` never asks, but blocks dangerous commands. `sysadmin` never asks and blocks nothing. Anything else returns `400`. |
+| `permission_mode` | `normal` asks before anything risky. `auto` lets the small model approve requests that look safe and asks about the rest. `yolo` never asks, but blocks dangerous commands. `sysadmin` never asks and blocks nothing. Anything else returns `400`. |
 | `data_dir`        | Where the project's data goes. Defaults to the `data-directory` config option, or `.crush` in the project.                                                    |
 | `debug`           | Turns on the workspace's `debug` option.                                                                                                                      |
 | `env`             | A list of `KEY=value` strings for the `shell` endpoint and the terminals the user opens. The project's `env` config block overrides them.                     |

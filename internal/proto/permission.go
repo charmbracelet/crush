@@ -16,12 +16,14 @@ func PermissionModeToProto(mode permission.PermissionMode) WorkspacePermissionMo
 		return WorkspacePermissionModeSysadmin
 	case permission.PermissionModeYolo:
 		return WorkspacePermissionModeYolo
+	case permission.PermissionModeAuto:
+		return WorkspacePermissionModeAuto
 	default:
 		return WorkspacePermissionModeNormal
 	}
 }
 
-// ErrInvalidPermissionMode is returned for a mode outside normal, yolo, and sysadmin.
+// ErrInvalidPermissionMode is returned for a mode outside normal, auto, yolo, and sysadmin.
 var ErrInvalidPermissionMode = errors.New("invalid permission mode")
 
 // ProtoModeToPermission converts a wire mode to the internal one, falling back to normal with an error for unknown values.
@@ -33,6 +35,8 @@ func ProtoModeToPermission(mode WorkspacePermissionMode) (permission.PermissionM
 		return permission.PermissionModeSysadmin, nil
 	case WorkspacePermissionModeYolo:
 		return permission.PermissionModeYolo, nil
+	case WorkspacePermissionModeAuto:
+		return permission.PermissionModeAuto, nil
 	default:
 		return permission.PermissionModeNormal, fmt.Errorf("%w: %q", ErrInvalidPermissionMode, mode)
 	}

@@ -42,7 +42,7 @@ internal/
     migrations/                    Schema migrations
   lsp/                             LSP client manager, auto-discovery, on-demand startup
   ui/                              Bubble Tea v2 TUI (see internal/ui/AGENTS.md)
-  permission/                      Tool permission checking and allow-lists
+  permission/                      Tool permission checking, allow-lists, and auto-mode review
   plugins/                         GitHub plugin installs, commit pinning, updates
   pinentry/                        GPG pinentry: terminal handover watcher, plus the integrated
                                    pinentry (native passphrase dialogs via loopback pinentry)
@@ -107,6 +107,13 @@ internal/
   `internal/agent/hooked_tool.go` wraps tools at the coordinator level.
   Hooks run before permission checks. See `docs/integrations/hooks/` for
   the user-facing protocol.
+- **Auto mode**: a permission mode that asks a `permission.Reviewer`
+  before showing a prompt. Only an approving verdict runs the request;
+  a rejection, an undecided verdict, and every error fall back to the
+  prompt, and a request that carries a `Danger` reason is never reviewed.
+  The reviewer is the coordinator (`internal/agent/review.go`) running the
+  small model; `agent.NewCoordinator` hands it to the permission service it
+  was given.
 - **CGO disabled**: builds with `CGO_ENABLED=0` and
   `GOEXPERIMENT=greenteagc`.
 

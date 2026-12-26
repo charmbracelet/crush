@@ -23,6 +23,7 @@ import (
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/db"
 	"github.com/charmbracelet/crush/internal/event"
+	"github.com/charmbracelet/crush/internal/lua"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/session"
 	"github.com/charmbracelet/crush/internal/ui/chat"
@@ -138,6 +139,7 @@ type localSessionStore struct {
 	sessions session.Service
 	messages message.Service
 	cfg      *config.Config
+	plugins  *lua.Manager
 }
 
 func (s localSessionStore) GetSession(ctx context.Context, id string) (session.Session, error) {
@@ -149,7 +151,11 @@ func (s localSessionStore) ListSessions(ctx context.Context) ([]session.Session,
 }
 
 func (s localSessionStore) DeleteSession(ctx context.Context, id string) error {
-	return s.sessions.Delete(ctx, id)
+	if err := s.sessions.Delete(ctx, id); err != nil {
+		return err
+	}
+	s.plugins.ForgetSession(id)
+	return nil
 }
 
 func (s localSessionStore) RenameSession(ctx context.Context, id, title string) (session.Session, error) {
@@ -199,6 +205,7 @@ func sessionSetup(cmd *cobra.Command) (context.Context, sessionStore, func(), er
 		sessions: session.NewService(queries, conn),
 		messages: message.NewService(queries),
 		cfg:      cfg.Config(),
+		plugins:  cfg.Plugins(),
 	}
 	return ctx, store, func() { conn.Close() }, nil
 }

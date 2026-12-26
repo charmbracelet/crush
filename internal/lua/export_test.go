@@ -48,3 +48,8 @@ func (m *Manager) NewTestView(plugin, source string) (*View, error) {
 	}
 	return nil, errClosed
 }
+
+// SetDesktop replaces the clipboard and the browser.
+func SetDesktop(read func() ([]byte, error), write, open func(string) error) {
+	clipboardRead, clipboardWrite, openURL = read, write, open
+}

@@ -81,6 +81,7 @@ type Plugin struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 	queue  *taskQueue
+	stores stores
 
 	mu       sync.Mutex
 	removers map[int]func() // undo what the plugin registered
@@ -447,8 +448,10 @@ func (p *Plugin) report(what string, err error) {
 	p.m.notify(Notify{Plugin: p.name, Text: message, Level: LevelError})
 }
 
-// refresh redraws the plugin's views, whose state its code may have changed.
+// refresh redraws the plugin's views and saves its stores, as its code may
+// have changed both.
 func (p *Plugin) refresh() {
+	p.saveSoon()
 	p.mu.Lock()
 	views := slices.Collect(maps.Keys(p.views))
 	p.mu.Unlock()

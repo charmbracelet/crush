@@ -47,7 +47,11 @@ func (app *App) DeleteSession(ctx context.Context, sessionID string) error {
 			return owner == sessionID || root == sessionID
 		})
 	}
-	return app.Sessions.Delete(ctx, sessionID)
+	if err := app.Sessions.Delete(ctx, sessionID); err != nil {
+		return err
+	}
+	app.Plugins.ForgetSession(sessionID)
+	return nil
 }
 
 // resolveSession resolves which session to use for a non-interactive

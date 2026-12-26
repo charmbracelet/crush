@@ -16,6 +16,26 @@ Installing an extra tool might be needed on Unix-like environments.
 | Linux/BSD + Wayland | `wl-copy` and `wl-paste` |
 | Linux/BSD + X11     | `xclip` or `xsel`        |
 
+## How do I paste an image from the clipboard?
+
+Copy an image (for example a screenshot), then paste it into the prompt. Crush
+attaches it and sends it to the model with your message. This needs a model
+that supports images.
+
+- Your terminal's paste shortcut (`cmd+v`, `ctrl+shift+v`) attaches an image
+  when the clipboard holds only an image.
+- `ctrl+v` always reads the clipboard itself, which helps in terminals that do
+  not forward an image-only paste. It attaches an image, and pastes text or a
+  copied image file path as usual.
+
+If nothing is attached, check that:
+
+- the current model supports images, since Crush shows a warning when it does
+  not;
+- the clipboard tool from the table above is installed on Linux/BSD;
+- you are not in an SSH session, which cannot read your local clipboard;
+- the image is under 5 MB and is a PNG, JPEG, GIF, or WebP.
+
 ## Why can't I select text with my mouse?
 
 Crush captures the mouse for clicks and scrolling. To let your terminal or tmux

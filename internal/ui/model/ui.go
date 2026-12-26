@@ -45,6 +45,7 @@ import (
 	"github.com/charmbracelet/crush/internal/fsext"
 	"github.com/charmbracelet/crush/internal/history"
 	"github.com/charmbracelet/crush/internal/home"
+	"github.com/charmbracelet/crush/internal/imagetype"
 	"github.com/charmbracelet/crush/internal/lsp"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/permission"
@@ -443,6 +444,10 @@ type UI struct {
 
 	// Attachment list
 	attachments *attachments.Attachments
+
+	// clipboardRead reads the system clipboard. It is nil outside tests,
+	// which swap it so clipboard paste runs without a real clipboard.
+	clipboardRead func(clipboard.Format) ([]byte, error)
 
 	readyPlaceholder   string
 	workingPlaceholder string
@@ -3970,6 +3975,7 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 				}
 			case key.Matches(msg, m.keyMap.Editor.AddImage):
 				if !m.currentModelSupportsImages() {
+					cmds = append(cmds, util.ReportWarn(imagesUnsupportedMsg))
 					break
 				}
 				if cmd := m.openFilesDialog(); cmd != nil {
@@ -3977,10 +3983,7 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 				}
 
 			case key.Matches(msg, m.keyMap.Editor.PasteImage):
-				if !m.currentModelSupportsImages() {
-					break
-				}
-				cmds = append(cmds, m.pasteImageFromClipboard)
+				cmds = append(cmds, m.pasteImageFromClipboard())
 			case key.Matches(msg, m.keyMap.Editor.PasteText):
 				cmds = append(cmds, m.pasteTextFromClipboard)
 
@@ -7809,6 +7812,12 @@ func (m *UI) handlePasteMsg(msg tea.PasteMsg) tea.Cmd {
 		return nil
 	}
 
+	// Pasting an image-only clipboard sends the terminal's paste with no
+	// text in it, so look for an image on the clipboard instead.
+	if msg.Content == "" {
+		return m.pasteClipboardImageIfAny()
+	}
+
 	if hasPasteExceededThreshold(msg) {
 		return func() tea.Msg {
 			content := []byte(msg.Content)
@@ -7925,77 +7934,100 @@ func (m *UI) pasteTextFromClipboard() tea.Msg {
 	return tea.PasteMsg{Content: string(textData)}
 }
 
-// pasteImageFromClipboard reads image data from the system clipboard and
-// creates an attachment. If no image data is found, it falls back to
-// interpreting clipboard text as a file path.
-func (m *UI) pasteImageFromClipboard() tea.Msg {
-	if !m.currentModelSupportsImages() {
-		return util.NewWarnMsg("The current model does not support image attachments")
-	}
-	imageData, err := clipboard.Read(clipboard.FormatImage)
-	if int64(len(imageData)) > common.MaxAttachmentSize {
-		return util.InfoMsg{
-			Type: util.InfoTypeError,
-			Msg:  "File too large, max 5MB",
-		}
-	}
-	name := fmt.Sprintf("paste_%d.png", m.pasteIdx())
-	if err == nil {
-		return message.Attachment{
-			FilePath: name,
-			FileName: name,
-			MimeType: mimeOf(imageData),
-			Content:  imageData,
-		}
-	}
+// Messages shown when pasting from the clipboard cannot attach an image.
+const (
+	imagesUnsupportedMsg    = "The current model does not support image attachments"
+	clipboardUnsupportedMsg = "Clipboard is unavailable. On Linux install wl-clipboard (Wayland) or xclip/xsel (X11); over SSH the local clipboard cannot be read"
+	clipboardEmptyMsg       = "Clipboard is empty or holds neither an image nor text"
+	clipboardImageTooBigMsg = "Image too large, max 5MB"
+	clipboardImageFormatMsg = "Clipboard image format is not supported"
+)
 
-	textData, textErr := clipboard.Read(clipboard.FormatText)
-	if textErr != nil || len(textData) == 0 {
-		return nil // Clipboard is empty or does not contain an image
-	}
+// pastedImageExtensions maps the image types providers accept to the file
+// extension used to name a pasted image.
+var pastedImageExtensions = map[string]string{
+	"image/png":  ".png",
+	"image/jpeg": ".jpg",
+	"image/gif":  ".gif",
+	"image/webp": ".webp",
+}
 
-	path := strings.TrimSpace(string(textData))
-	path = strings.ReplaceAll(path, "\\ ", " ")
-	if _, statErr := os.Stat(path); statErr != nil {
-		return nil // Clipboard does not contain an image or valid file path
+// clipboardReader returns the function that reads the system clipboard.
+func (m *UI) clipboardReader() func(clipboard.Format) ([]byte, error) {
+	if m.clipboardRead != nil {
+		return m.clipboardRead
 	}
+	return clipboard.Read
+}
 
-	if !common.IsImagePath(path) {
-		return util.NewInfoMsg("File type is not a supported image format")
-	}
-
-	fileInfo, statErr := os.Stat(path)
-	if statErr != nil {
-		return util.InfoMsg{
-			Type: util.InfoTypeError,
-			Msg:  fmt.Sprintf("Unable to read file: %v", statErr),
-		}
-	}
-	if fileInfo.Size() > common.MaxAttachmentSize {
-		return util.InfoMsg{
-			Type: util.InfoTypeError,
-			Msg:  "File too large, max 5MB",
-		}
-	}
-
-	content, readErr := os.ReadFile(path)
-	if readErr != nil {
-		return util.InfoMsg{
-			Type: util.InfoTypeError,
-			Msg:  fmt.Sprintf("Unable to read file: %v", readErr),
-		}
-	}
-
-	return message.Attachment{
-		FilePath: path,
-		FileName: filepath.Base(path),
-		MimeType: mimeOf(content),
-		Content:  content,
+// pasteImageFromClipboard returns a command that pastes the system clipboard
+// for the paste key: an image becomes an attachment, and anything else is
+// handled like a regular text or file path paste.
+func (m *UI) pasteImageFromClipboard() tea.Cmd {
+	read, idx, vision := m.clipboardReader(), m.pasteIdx(), m.currentModelSupportsImages()
+	return func() tea.Msg {
+		return pasteFromClipboard(read, idx, vision)
 	}
 }
 
-var pasteRE = regexp.MustCompile(`paste_(\d+).txt`)
+// pasteClipboardImageIfAny returns a command that attaches the clipboard
+// image, if there is one. It is for an empty terminal paste, which is what
+// pasting an image-only clipboard sends, so an empty clipboard stays silent.
+func (m *UI) pasteClipboardImageIfAny() tea.Cmd {
+	read, idx, vision := m.clipboardReader(), m.pasteIdx(), m.currentModelSupportsImages()
+	return func() tea.Msg {
+		msg, _ := clipboardImage(read, idx, vision)
+		return msg
+	}
+}
 
+// pasteFromClipboard attaches the clipboard image when it holds one. Without
+// an image it hands the clipboard text back as a paste, so text and file
+// paths behave exactly as a terminal paste would.
+func pasteFromClipboard(read func(clipboard.Format) ([]byte, error), idx int, vision bool) tea.Msg {
+	if msg, found := clipboardImage(read, idx, vision); found {
+		return msg
+	}
+	text, err := read(clipboard.FormatText)
+	if err != nil || strings.TrimSpace(string(text)) == "" {
+		return util.NewInfoMsg(clipboardEmptyMsg)
+	}
+	return tea.PasteMsg{Content: string(text)}
+}
+
+// clipboardImage turns the clipboard image into an attachment named with
+// idx. It reports found as false when the clipboard holds no image, and
+// found as true when the message is the outcome to show the user.
+func clipboardImage(read func(clipboard.Format) ([]byte, error), idx int, vision bool) (msg tea.Msg, found bool) {
+	data, err := read(clipboard.FormatImage)
+	switch {
+	case errors.Is(err, clipboard.ErrUnsupported):
+		return util.NewWarnMsg(clipboardUnsupportedMsg), true
+	case err != nil || len(data) == 0:
+		return nil, false
+	case !vision:
+		return util.NewWarnMsg(imagesUnsupportedMsg), true
+	case int64(len(data)) > common.MaxAttachmentSize:
+		return util.InfoMsg{Type: util.InfoTypeError, Msg: clipboardImageTooBigMsg}, true
+	}
+	mimeType := imagetype.Detect(data, "")
+	ext, ok := pastedImageExtensions[mimeType]
+	if !ok {
+		return util.NewWarnMsg(clipboardImageFormatMsg), true
+	}
+	name := fmt.Sprintf("paste_%d%s", idx, ext)
+	return message.Attachment{
+		FilePath: name,
+		FileName: name,
+		MimeType: mimeType,
+		Content:  data,
+	}, true
+}
+
+var pasteRE = regexp.MustCompile(`^paste_(\d+)\.(?:txt|png|jpg|gif|webp)$`)
+
+// pasteIdx returns the number to name the next pasted attachment with, one
+// past the highest number among the pending pasted attachments.
 func (m *UI) pasteIdx() int {
 	result := 0
 	for _, at := range m.attachments.List() {

@@ -74,6 +74,9 @@ func (c *coordinator) agenticFetchTool(_ context.Context, client *http.Client, a
 				description = fmt.Sprintf("Fetch and analyze content from URL: %s", params.URL)
 			} else {
 				description = "Search the web and analyze results"
+				if _, p, ok := c.cfg.Config().Tools.WebSearch.Selected(); ok && p.Paid {
+					description = fmt.Sprintf("Search the web with %s (billed per search) and analyze results", p.Name)
+				}
 			}
 
 			p, err := c.permissions.Request(
@@ -232,7 +235,7 @@ func (c *coordinator) fetchSubAgent(parentID, systemPrompt string, fetchTools []
 func (c *coordinator) fetchSubagentTools(tmpDir string, client *http.Client, allowed []string, small Model) []fantasy.AgentTool {
 	return wrapToolsWithHooks(append([]fantasy.AgentTool{
 		tools.NewWebFetchTool(tmpDir, client, pageReaders(allowed)),
-		tools.NewWebSearchTool(client),
+		tools.NewWebSearchTool(client, c.cfg.Config().Tools.WebSearch, c.cfg.Resolver()),
 	}, onlyAllowedTools(append(c.readTools(tmpDir, false, small), tools.NewSourcegraphTool(client)), allowed)...), c.hookRunner)
 }
 

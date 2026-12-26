@@ -121,23 +121,6 @@ var ghAvailable = func() bool {
 	return err == nil
 }()
 
-// toolDescriptionData is the common data structure for tool description templates.
-type toolDescriptionData struct {
-	GhAvailable bool
-}
-
-// renderToolDescription renders a tool description template with the given data.
-func renderToolDescription(tmpl *template.Template) string {
-	data := toolDescriptionData{
-		GhAvailable: ghAvailable,
-	}
-	var out bytes.Buffer
-	if err := tmpl.Execute(&out, data); err != nil {
-		panic("failed to execute tool description template: " + err.Error())
-	}
-	return out.String()
-}
-
 // renderTemplate renders a Go template with the given data.
 func renderTemplate(tmpl *template.Template, data any) string {
 	var out bytes.Buffer

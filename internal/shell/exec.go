@@ -17,6 +17,14 @@ import (
 // so the coupling to upstream is explicit rather than a buried literal.
 const defaultKillTimeout = 2 * time.Second
 
+// waitDelay bounds how long Wait blocks after a process exits, so a
+// detached descendant holding a stdio pipe open cannot hang us forever. It
+// is killTimeout + 1s rather than mvdan's bare killTimeout, so on cancel
+// the SIGKILL escalation normally closes the pipes before it expires.
+func waitDelay(killTimeout time.Duration) time.Duration {
+	return killTimeout + time.Second
+}
+
 // execEnvList converts an expand.Environ to the []string form that
 // os/exec.Cmd.Env expects. Only exported string variables are included,
 // matching what a real shell would pass to a child process.

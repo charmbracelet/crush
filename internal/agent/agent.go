@@ -95,6 +95,11 @@ type SessionAgentCall struct {
 	// the transcript only when delivered, so it lands where the model
 	// reads it. Prompt is still what the model reads for it.
 	Report *message.SubAgentReport
+	// storePrompt wraps storing the prompt to settle interrupted work with it.
+	// It is nil for calls the user did not send.
+	storePrompt func(ctx context.Context, store func(*message.Recovery) error) error
+	// recovery is stored with the prompt.
+	recovery *message.Recovery
 	// Model is the large model the options below were built for. Run pins
 	// an unset one to the current model on entry.
 	Model            Model
@@ -996,7 +1001,19 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCal
 	// Add the user message to the session. The context sent ahead of the
 	// prompt is stored with it so later requests replay the same text.
 	modelContext := hostContextPrompt(call.HostContext) + notesPrompt(a.takeNotes(call.SessionID))
-	_, err = a.createUserMessage(ctx, call, modelContext)
+	store := func(recovery *message.Recovery) error {
+		if recovery != nil {
+			call.recovery = recovery
+			modelContext += recovery.PromptText()
+		}
+		_, err := a.createUserMessage(ctx, call, modelContext)
+		return err
+	}
+	if call.storePrompt != nil {
+		err = call.storePrompt(ctx, store)
+	} else {
+		err = store(nil)
+	}
 	if err != nil {
 		return turnOutcome{err: err}
 	}
@@ -1537,7 +1554,7 @@ func (a *sessionAgent) createUserMessage(ctx context.Context, call SessionAgentC
 			Parts: []message.ContentPart{*call.Report},
 		})
 	}
-	parts := []message.ContentPart{message.TextContent{Text: call.modelPrompt(), Hidden: call.HiddenUserMessage, Context: modelContext}}
+	parts := []message.ContentPart{message.TextContent{Text: call.modelPrompt(), Hidden: call.HiddenUserMessage, Context: modelContext, Recovery: call.recovery}}
 	var attachmentParts []message.ContentPart
 	for _, attachment := range call.Attachments {
 		attachmentParts = append(attachmentParts, message.BinaryContent{Path: attachment.FilePath, MIMEType: attachment.MimeType, Data: attachment.Content})

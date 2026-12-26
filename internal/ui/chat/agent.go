@@ -58,6 +58,8 @@ type AgentToolMessageItem struct {
 	// subagent that has been finished a while, so the section does not
 	// grow for the whole session.
 	dispatchReportedAt time.Time
+	// dispatchInterrupted means Crush closed before the subagent reported.
+	dispatchInterrupted bool
 }
 
 var (
@@ -154,6 +156,7 @@ func (a *AgentToolMessageItem) MarkDispatchRunning() {
 		return
 	}
 	a.dispatchReported = false
+	a.dispatchInterrupted = false
 	a.dispatchStarted = time.Now()
 	a.dispatchReportedAt = time.Time{}
 	a.clearCache()
@@ -162,11 +165,17 @@ func (a *AgentToolMessageItem) MarkDispatchRunning() {
 
 // MarkDispatchReported records that the dispatched subagent reported back at
 // the given time, which stops the item's spinner.
-func (a *AgentToolMessageItem) MarkDispatchReported(at time.Time) {
-	if a.dispatchReported && a.dispatchReportedAt.Equal(at) {
+func (a *AgentToolMessageItem) MarkDispatchReported(at time.Time) { a.settleDispatch(false, at) }
+
+// MarkDispatchInterrupted marks the subagent as cut off, not finished.
+func (a *AgentToolMessageItem) MarkDispatchInterrupted(at time.Time) { a.settleDispatch(true, at) }
+
+func (a *AgentToolMessageItem) settleDispatch(interrupted bool, at time.Time) {
+	if a.dispatchReported && a.dispatchInterrupted == interrupted && a.dispatchReportedAt.Equal(at) {
 		return
 	}
 	a.dispatchReported = true
+	a.dispatchInterrupted = interrupted
 	a.dispatchReportedAt = at
 	a.clearCache()
 	a.Bump()
@@ -289,6 +298,8 @@ func (a *AgentToolMessageItem) DispatchStatus() (DispatchStatus, bool) {
 		Running:  !a.dispatchSettled() && a.Status() != ToolStatusCanceled,
 		Started:  a.dispatchStarted,
 		Finished: a.dispatchReportedAt,
+
+		Interrupted: a.dispatchInterrupted,
 	}
 	return status, true
 }
@@ -299,6 +310,8 @@ type DispatchStatus struct {
 	Running  bool
 	Started  time.Time
 	Finished time.Time // When its report landed; zero while running.
+	// Interrupted is set when Crush closed before it reported.
+	Interrupted bool
 }
 
 // AgentToolRenderContext renders agent tool messages.
@@ -325,7 +338,11 @@ func (r *AgentToolRenderContext) RenderTool(sty *styles.Styles, width int, opts 
 	// pairs with the report item that arrives later under the same label.
 	var header string
 	if r.agent.dispatchLabel != "" {
-		header = subagentHeader(sty, opts.Status, prettifyToolName(opts.ToolCall.Name), r.agent.dispatchLabel, dispatchRunModel(opts), cappedWidth, opts)
+		status := opts.Status
+		if r.agent.dispatchInterrupted {
+			status = ToolStatusCanceled
+		}
+		header = subagentHeader(sty, status, prettifyToolName(opts.ToolCall.Name), r.agent.dispatchLabel, dispatchRunModel(opts), cappedWidth, opts)
 	} else {
 		header = toolHeader(sty, opts.Status, "Agent", cappedWidth, opts)
 	}
@@ -372,6 +389,9 @@ func (r *AgentToolRenderContext) RenderTool(sty *styles.Styles, width int, opts 
 	}
 	if stillRunning && !opts.IsCanceled() {
 		parts = append(parts, "", opts.Anim.Render())
+	}
+	if r.agent.dispatchInterrupted {
+		parts = append(parts, "", sty.Tool.StateCancelled.Render("Interrupted."))
 	}
 
 	result := lipgloss.JoinVertical(lipgloss.Left, parts...)

@@ -291,7 +291,7 @@ func (m *UI) applyBusyState(msg busyStateMsg) []tea.Cmd {
 		m.adoptRunningTurn(msg.forSession)
 	case m.pending.adopted && m.pending.sessionID == msg.forSession:
 		// No RunComplete reached this client for a turn it only adopted.
-		m.endPendingTurn(msg.forSession)
+		cmds = append(cmds, m.endPendingTurn(msg.forSession))
 	}
 	m.renderPills()
 	return cmds

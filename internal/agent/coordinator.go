@@ -248,9 +248,8 @@ type coordinator struct {
 	// moved to the background. It mirrors the bash tool's threshold and is
 	// a field only so tests can shorten it.
 	backgroundAfter time.Duration
-	// reconciled records parent sessions already checked for subagents a
-	// previous process left unreported. Keys are session IDs.
-	reconciled sync.Map
+	// instance identifies this process on the work it starts; may be empty.
+	instance string
 	// subSessions counts the runs in flight on each subagent session, so
 	// the busy check sees subagents the main agent is not running itself.
 	subSessionsMu sync.Mutex
@@ -326,6 +325,8 @@ type CoordinatorOptions struct {
 	// ShellOwner tags the background shells the bash tool starts, so the
 	// owner can stop its own shells without touching anyone else's.
 	ShellOwner any
+	// Instance is the ID of the running [Instance].
+	Instance string
 	// SessionRoots resolves subagent sessions to their top-level session,
 	// so a subagent's background jobs belong to the session it serves.
 	// Nil gives the coordinator its own.
@@ -370,6 +371,7 @@ func NewCoordinator(ctx context.Context, opts CoordinatorOptions) (Coordinator, 
 		askQuestions:    opts.AskQuestions,
 		hookRunner:      opts.HookRunner,
 		shellOwner:      opts.ShellOwner,
+		instance:        opts.Instance,
 		shellEnv:        opts.ShellEnv,
 		roots:           cmp.Or(opts.SessionRoots, new(session.Roots)),
 		dispatched:      csync.NewMap[string, *dispatchedAgent](),
@@ -599,9 +601,12 @@ func (c *coordinator) run(ctx context.Context, accept *AcceptedRun, report *repo
 			MarkRunCompletePublished(ctx)
 		}
 	}
-	// Before the first turn on a session, tell it about any subagent a
-	// previous process left without a report.
-	c.reconcileDispatches(ctx, agent, sessionID)
+	var storePrompt func(context.Context, func(*message.Recovery) error) error
+	if c.recoversWork(ctx, report) {
+		storePrompt = func(ctx context.Context, store func(*message.Recovery) error) error {
+			return c.storeWithRecovery(ctx, agentName, sessionID, store)
+		}
+	}
 
 	// Propagate the caller-supplied RunID (set via agent.WithRunID
 	// at the HTTP boundary in backend.SendMessage) onto the
@@ -618,6 +623,7 @@ func (c *coordinator) run(ctx context.Context, accept *AcceptedRun, report *repo
 			Channel:           channel,
 			Prompt:            prompt,
 			HostContext:       c.hostContext.Get(),
+			storePrompt:       storePrompt,
 			HiddenUserMessage: message.HiddenUserMessage(ctx),
 			Attachments:       attachments,
 			Model:             model,
@@ -1330,7 +1336,7 @@ func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubA
 	if slices.Contains(allowed, AgentDispatchToolName) {
 		crushInfoSources.ModelCatalog = func() string { return dispatchModelCatalog(c.cfg.Config()) }
 	}
-	jobs := tools.NewBackgroundJobs(c.shellOwner, c.sessions, c.roots)
+	jobs := tools.NewBackgroundJobs(c.shellOwner, c.sessions, c.roots).WithInstance(c.instance)
 	if c.isInteractive() && !isSubAgent {
 		jobs = jobs.WithReports(c.reportJob)
 	}
@@ -2014,9 +2020,8 @@ func (c *coordinator) StopSession(ctx context.Context, sessionID string) error {
 }
 
 // CancelAll stops everything, detached subagents included. It is the
-// shutdown path, so the subagents are stopped without reporting: nobody is
-// left to read a report, and the next run on each parent session reports
-// them as interrupted instead.
+// shutdown path, so the subagents stop without reporting and the user's next
+// prompt can resume them.
 func (c *coordinator) CancelAll() {
 	c.currentAgent().CancelAll()
 	c.stopAllDispatched(stopForShutdown, 5*time.Second)

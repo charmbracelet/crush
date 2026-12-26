@@ -174,6 +174,7 @@ func (c SessionAgentCall) continueAs(kind continuationKind) SessionAgentCall {
 	c.continuation.kind = kind
 	c.continuation.fromReport = c.continuation.fromReport || c.Report != nil
 	c.Report = nil
+	c.storePrompt, c.recovery = nil, nil
 	return c
 }
 

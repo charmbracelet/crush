@@ -3,6 +3,7 @@ package model
 import (
 	"time"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/ui/chat"
 	"github.com/charmbracelet/crush/internal/ui/common"
@@ -16,6 +17,11 @@ type pendingTurn struct {
 	sessionID string
 	// echo shows the prompt until the stored user message replaces it.
 	echo chat.MessageItem
+	// recovery is the line under the echo about interrupted work, if any.
+	recovery chat.MessageItem
+	// expected is the interrupted work shown as picked up, until the stored
+	// prompt says it was.
+	expected []message.InterruptedWork
 	// after is the last prompt stored before this turn's; empty if none.
 	after string
 	// spinner is the turn timer at the tail, kept so moving it keeps its
@@ -102,24 +108,35 @@ func (m *UI) showPendingTurn(sessionID, prompt string, attachments []message.Att
 	m.pending = pendingTurn{sessionID: sessionID, after: m.chat.LastPromptID()}
 	if prompt != "" || len(attachments) > 0 {
 		m.pending.echo = chat.NewPendingUserItem(m.com.Styles, prompt, attachments)
+		if len(m.interrupted) > 0 {
+			m.pending.recovery = chat.NewRecoveryItem(m.com.Styles, chat.PendingUserID, m.beginRecovery())
+		}
 	}
 	return m.syncPendingItem()
 }
 
 // endPendingTurn retires the pending items, the clock and the busy probe for
 // sessionID, if that is the session currently running a turn.
-func (m *UI) endPendingTurn(sessionID string) {
+func (m *UI) endPendingTurn(sessionID string) tea.Cmd {
 	common.StopTurn(sessionID)
 	// A run ending is a busy edge: drop the probe and any still in flight.
 	m.invalidateBusyCaches()
 	if m.probedSession == sessionID {
 		m.probedSessionBusy = false
 	}
-	if m.pending.sessionID == sessionID {
-		m.setCarrier(nil)
-		m.pending = pendingTurn{}
-		m.syncPendingItem()
+	if m.pending.sessionID != sessionID {
+		return nil
 	}
+	expected := m.pending.expected
+	m.setCarrier(nil)
+	m.pending = pendingTurn{}
+	m.syncPendingItem()
+	if len(expected) == 0 || sessionID != m.currentSessionID() {
+		return nil
+	}
+	// The prompt never picked the work up, so put it back.
+	m.showInterrupted(expected)
+	return m.fetchInterrupted(sessionID)
 }
 
 // turnInFlight reports whether a prompt sent to sessionID now would queue
@@ -137,16 +154,21 @@ func (m *UI) syncPendingItem() bool {
 	if m.pending.sessionID == "" || m.pending.sessionID != m.currentSessionID() {
 		m.setCarrier(nil)
 		m.chat.RemoveMessage(chat.PendingUserID)
+		m.chat.RemoveMessage(chat.PendingRecoveryID)
 		m.chat.RemoveMessage(chat.PendingAssistantID)
 		return false
 	}
 	// The echo stands in for the prompt until a newer stored one shows up.
 	if m.pending.echo != nil && m.chat.LastPromptID() != m.pending.after {
-		m.pending.echo = nil
+		m.pending.echo, m.pending.recovery = nil, nil
 		m.chat.RemoveMessage(chat.PendingUserID)
+		m.chat.RemoveMessage(chat.PendingRecoveryID)
 	}
 	if m.pending.echo != nil && m.chat.MessageItem(chat.PendingUserID) == nil {
 		m.chat.AppendMessages(m.pending.echo)
+		if m.pending.recovery != nil {
+			m.chat.AppendMessages(m.pending.recovery)
+		}
 	}
 	// The timer stays last: hidden while something spinning shows the time,
 	// a spinner while tokens stream or are awaited, "Running" while a tool runs.

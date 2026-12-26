@@ -14,3 +14,17 @@ func HiddenUserMessage(ctx context.Context) bool {
 	hidden, _ := ctx.Value(hiddenUserMessageKey{}).(bool)
 	return hidden
 }
+
+type headlessKey struct{}
+
+// WithHeadless marks a prompt from a client that cannot show reports arriving
+// after its turn, such as `crush run` or an editor.
+func WithHeadless(ctx context.Context) context.Context {
+	return context.WithValue(ctx, headlessKey{}, true)
+}
+
+// Headless reports whether [WithHeadless] marked the prompt.
+func Headless(ctx context.Context) bool {
+	headless, _ := ctx.Value(headlessKey{}).(bool)
+	return headless
+}

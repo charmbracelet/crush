@@ -21,6 +21,7 @@ type BackgroundJobs struct {
 	sessions session.Getter
 	roots    *session.Roots
 	report   JobReporter
+	instance string
 }
 
 // JobReporter tells sessionID that one of its background jobs finished.
@@ -32,6 +33,12 @@ type JobReporter func(sessionID string, job *shell.BackgroundShell)
 // killing its jobs, before a report could arrive.
 func (b BackgroundJobs) WithReports(report JobReporter) BackgroundJobs {
 	b.report = report
+	return b
+}
+
+// WithInstance returns b with the jobs it starts marked as this instance's.
+func (b BackgroundJobs) WithInstance(id string) BackgroundJobs {
+	b.instance = id
 	return b
 }
 

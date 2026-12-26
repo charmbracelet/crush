@@ -283,51 +283,6 @@ func TestCancelAllWaitsForStoppedSubAgentReports(t *testing.T) {
 	require.Len(t, msgs[0].SubAgentReports(), 1)
 }
 
-func TestReconcileDispatchesReportsInterruptedOnce(t *testing.T) {
-	t.Parallel()
-	c, env := newDispatchTestCoordinator(t)
-	ctx := t.Context()
-	parent, err := env.sessions.Create(ctx, "parent")
-	require.NoError(t, err)
-
-	_, err = env.messages.Create(ctx, parent.ID, message.CreateMessageParams{
-		Role: message.Assistant,
-		Parts: []message.ContentPart{
-			dispatchCall(t, "c1", "cut-off", ""),
-			dispatchCall(t, "c2", "reported", ""),
-		},
-	})
-	require.NoError(t, err)
-	_, err = env.messages.Create(ctx, parent.ID, message.CreateMessageParams{
-		Role: message.Tool,
-		Parts: []message.ContentPart{
-			message.ToolResult{ToolCallID: "c1", Name: AgentDispatchToolName, Content: "started"},
-			message.ToolResult{ToolCallID: "c2", Name: AgentDispatchToolName, Content: "started"},
-		},
-	})
-	require.NoError(t, err)
-	_, err = env.messages.Create(ctx, parent.ID, message.CreateMessageParams{
-		Role:  message.User,
-		Parts: []message.ContentPart{message.SubAgentReport{Label: "reported", Output: "all good"}},
-	})
-	require.NoError(t, err)
-
-	c.reconcileDispatches(ctx, c.mainAgent, parent.ID)
-	c.reconcileDispatches(ctx, c.mainAgent, parent.ID)
-
-	msgs, err := env.messages.List(ctx, parent.ID)
-	require.NoError(t, err)
-	require.Len(t, msgs, 4, "exactly one interrupted report is written")
-	reports := msgs[3].SubAgentReports()
-	require.Len(t, reports, 1)
-	require.Equal(t, "cut-off", reports[0].Label)
-	require.True(t, reports[0].Failed)
-	require.Contains(t, reports[0].Output, "Interrupted")
-
-	// The parent's history now closes the dispatch.
-	require.False(t, dispatchHistory(msgs).byLabel["cut-off"].Open)
-}
-
 func TestAgentStatusToolReportsLiveAndInterruptedSubAgents(t *testing.T) {
 	t.Parallel()
 	c, env := newDispatchTestCoordinator(t)

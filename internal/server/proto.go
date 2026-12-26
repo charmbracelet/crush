@@ -943,6 +943,17 @@ func (c *controllerV1) handleGetWorkspaceAgentSessionRunningJobs(w http.Response
 	jsonEncode(w, running)
 }
 
+// handleGetWorkspaceAgentSessionInterrupted returns the work that was cut off
+// when Crush last closed.
+func (c *controllerV1) handleGetWorkspaceAgentSessionInterrupted(w http.ResponseWriter, r *http.Request) {
+	work, err := c.backend.Interrupted(r.Context(), r.PathValue("id"), r.PathValue("sid"))
+	if err != nil {
+		c.handleError(w, r, err)
+		return
+	}
+	jsonEncode(w, work)
+}
+
 // handlePostWorkspaceAgentSessionPromptClear clears the prompt queue for a session.
 func (c *controllerV1) handlePostWorkspaceAgentSessionPromptClear(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")

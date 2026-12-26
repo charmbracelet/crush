@@ -54,6 +54,8 @@ type BashResponseMetadata struct {
 	WorkingDirectory string `json:"working_directory"`
 	Background       bool   `json:"background,omitempty"`
 	ShellID          string `json:"shell_id,omitempty"`
+	// Instance is the running Crush a background job belongs to.
+	Instance string `json:"instance,omitempty"`
 	// Output is set only in sessions saved before the output was kept
 	// once, in the result content; use BashDisplayOutput to read it.
 	Output string `json:"output,omitempty"`
@@ -489,6 +491,7 @@ func executeBashCommand(ctx context.Context, params BashParams, shellOpts *shell
 			WorkingDirectory: bgShell.WorkingDir,
 			Background:       true,
 			ShellID:          bgShell.ID,
+			Instance:         jobs.instance,
 		}
 		response := fmt.Sprintf("Background shell started with ID: %s\n\n%s", bgShell.ID, jobs.nextSteps())
 		return fantasy.WithResponseMetadata(fantasy.NewTextResponse(response), metadata), nil
@@ -558,6 +561,7 @@ wait:
 		WorkingDirectory: bgShell.WorkingDir,
 		Background:       true,
 		ShellID:          bgShell.ID,
+		Instance:         jobs.instance,
 	}
 	response := fmt.Sprintf("Command is taking longer than expected and has been moved to background.\n\nBackground shell ID: %s\n\n%s", bgShell.ID, jobs.nextSteps())
 	return fantasy.WithResponseMetadata(fantasy.NewTextResponse(response), metadata), nil

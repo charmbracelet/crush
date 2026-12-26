@@ -393,6 +393,8 @@ type Styles struct {
 		ChannelInfoSender    lipgloss.Style // Sender name in channel metadata line
 		ChannelInfoProvider  lipgloss.Style // "via <channel>" text
 		ChannelInfoTimestamp lipgloss.Style // "at <timestamp>" text
+		RecoveryIcon         lipgloss.Style // Glyph of the line about interrupted work
+		RecoveryText         lipgloss.Style // "Resumed" and "Stopped"
 	}
 
 	// Tool - styles for tool call rendering
@@ -723,6 +725,9 @@ type Styles struct {
 		QueueItemPrefix    lipgloss.Style // Prefix for queue list items
 		QueueItemText      lipgloss.Style // Queue list item body text
 		QueueLabel         lipgloss.Style // "N Queued" label text
+		InterruptedIcon    lipgloss.Style // Icon of the interrupted work pill
+		ResumeIcon         lipgloss.Style // Interrupted item that will resume
+		StoppedIcon        lipgloss.Style // Interrupted item that stays stopped
 		QueueIconBase      lipgloss.Style // Base style for queue gradient triangles
 		QueueGradFromColor color.Color    // Start color for queue indicator gradient
 		QueueGradToColor   color.Color    // End color for queue indicator gradient

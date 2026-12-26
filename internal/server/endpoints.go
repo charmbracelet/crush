@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"github.com/charmbracelet/crush/internal/apigen"
+	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/proto"
 )
 
@@ -654,6 +655,17 @@ func (c *controllerV1) endpoints() []apigen.Endpoint {
 			Responds(0).
 			Fails(404, 500).
 			Handle(c.handleGetWorkspaceAgentSessionRunningJobs),
+
+		apigen.Get("/v1/workspaces/{id}/agent/sessions/{sid}/interrupted").
+			Summary("Get interrupted work").
+			Description("Lists the subagents and background jobs that were cut off when Crush last closed. "+
+				"The next prompt resumes those marked resumable.").
+			Tags("agent").
+			PathParam("id", "Workspace ID").
+			PathParam("sid", "Session ID").
+			Responds([]message.InterruptedWork{}).
+			Fails(404, 500).
+			Handle(c.handleGetWorkspaceAgentSessionInterrupted),
 
 		apigen.Get("/v1/workspaces/{id}/agent/sessions/{sid}/prompts/list").
 			Summary("List queued prompts").

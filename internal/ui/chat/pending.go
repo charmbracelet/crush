@@ -18,6 +18,9 @@ const PendingAssistantID = "pending-assistant"
 // message arrives.
 const PendingUserID = "pending-user"
 
+// PendingRecoveryID is the id of the recovery line shown under that echo.
+var PendingRecoveryID = recoveryID(PendingUserID)
+
 // NewPendingUserItem echoes a prompt into the transcript the moment it is
 // sent, instead of waiting for the agent to store it and publish it back.
 // It is an ordinary user message item over an unsaved message, so the swap

@@ -46,6 +46,8 @@ type loadSessionMsg struct {
 	// subagent of each open latest dispatch is still working. A dispatch
 	// missing here is treated as finished.
 	dispatchBusy map[string]bool
+	// interrupted is the work cut off when Crush last closed.
+	interrupted []message.InterruptedWork
 }
 
 // nestedTranscriptsMsg carries the transcripts of the agent sessions started
@@ -189,6 +191,7 @@ func (m *UI) sessionLoadCmd(ctx context.Context, seq uint64, sessionID string) t
 			sessionFiles []SessionFile
 			readFiles    []string
 			messages     []message.Message
+			interrupted  []message.InterruptedWork
 		)
 		g, gctx := errgroup.WithContext(ctx)
 		g.Go(func() (err error) {
@@ -207,8 +210,15 @@ func (m *UI) sessionLoadCmd(ctx context.Context, seq uint64, sessionID string) t
 			return nil
 		})
 		g.Go(func() (err error) {
-			messages, err = m.com.Workspace.ListMessages(gctx, sessionID)
-			return err
+			if messages, err = m.com.Workspace.ListMessages(gctx, sessionID); err != nil {
+				return err
+			}
+			// Read after the messages, or a prompt stored in between would
+			// be shown next to the work it picked up.
+			if interrupted, err = m.com.Workspace.AgentInterrupted(gctx, sessionID); err != nil {
+				slog.Error("Failed to look for interrupted work", "session_id", sessionID, "error", err)
+			}
+			return nil
 		})
 		if err := g.Wait(); err != nil {
 			if ctx.Err() != nil {
@@ -225,6 +235,7 @@ func (m *UI) sessionLoadCmd(ctx context.Context, seq uint64, sessionID string) t
 			readFiles:    readFiles,
 			messages:     messages,
 			dispatchBusy: m.probeOpenDispatches(messages),
+			interrupted:  interrupted,
 		}
 	}
 	return tea.Batch(load, m.refreshSkillOverrides(), m.reportCurrentSession(sessionID))

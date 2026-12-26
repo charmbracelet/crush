@@ -36,9 +36,7 @@ const (
 )
 
 // stopForShutdown is the stop reason used when Crush itself is quitting.
-// Nobody is left to read a report then, so none is written; the next run on
-// the parent session finds the dispatch unanswered and reports it as
-// interrupted instead.
+// No report is written then, so the next prompt can resume the subagent.
 const stopForShutdown = "Crush is shutting down"
 
 // stopForDelete is the stop reason used when the parent session is being
@@ -69,6 +67,8 @@ type AgentSendResponseMetadata struct {
 	Provider  string `json:"provider,omitempty"`
 	Reasoning string `json:"reasoning,omitempty"`
 	RunModel  string `json:"run_model,omitempty"`
+	// Instance is the running Crush the subagent works in.
+	Instance string `json:"instance,omitempty"`
 }
 
 // AgentDispatchResponseMetadata records a started dispatch's override as the
@@ -85,6 +85,8 @@ type AgentDispatchResponseMetadata struct {
 	// rebuilds it without bash, and only such a subagent can be resumed
 	// from plan mode.
 	ReadOnly bool `json:"read_only,omitempty"`
+	// Instance is the running Crush the subagent works in.
+	Instance string `json:"instance,omitempty"`
 }
 
 type AgentSendParams struct {
@@ -483,6 +485,7 @@ func (c *coordinator) agentDispatchTool(ctx context.Context, parentAgentID strin
 			})
 
 			meta := AgentDispatchResponseMetadata{
+				Instance: c.instance,
 				Label:    label,
 				RunModel: modelDisplayName(agent.Model()),
 				ReadOnly: readOnly,
@@ -569,7 +572,8 @@ func (c *coordinator) reopen(entry *dispatchedAgent, prompt string, agent Sessio
 	// back rather than left running outside the registry.
 	c.dispatchMu.Lock()
 	key := dispatchKey(entry.ParentSessionID, entry.Label)
-	if current, ok := c.dispatched.Get(key); ok {
+	// An idle one with another session only shares the label.
+	if current, ok := c.dispatched.Get(key); ok && (current.SessionID == entry.SessionID || current.running()) {
 		entry = current
 	}
 	swap := agent != nil
@@ -733,6 +737,9 @@ func (c *coordinator) agentSendTool(parentAgentID string) fantasy.AgentTool {
 				// subagent. The transcript and the child session still hold
 				// the work, so rebuild the entry rather than refusing.
 				rebuilt, err := c.rehydrateDispatch(ctx, parentSessionID, label)
+				if errors.Is(err, errRunsElsewhere) {
+					return fantasy.NewTextErrorResponse(err.Error()), nil
+				}
 				if err != nil {
 					return fantasy.NewTextErrorResponse(fmt.Sprintf(
 						"no subagent %q; running: %s",
@@ -740,6 +747,18 @@ func (c *coordinator) agentSendTool(parentAgentID string) fantasy.AgentTool {
 					)), nil
 				}
 				entry = rebuilt
+			} else if !entry.running() {
+				// Another window may have reopened it since it finished here,
+				// or used its label again.
+				record, err := c.dispatchRecordFor(ctx, parentSessionID, label)
+				if errors.Is(err, errRunsElsewhere) {
+					return fantasy.NewTextErrorResponse(err.Error()), nil
+				}
+				if err == nil && c.sessions.CreateAgentToolSessionID(record.MessageID, record.CallID) != entry.SessionID {
+					if entry, err = c.rehydrateDispatch(ctx, parentSessionID, label); err != nil {
+						return fantasy.NewTextErrorResponse(err.Error()), nil
+					}
+				}
 			}
 			if readOnly && !entry.readOnly {
 				return fantasy.NewTextErrorResponse(fmt.Sprintf(
@@ -785,7 +804,7 @@ func (c *coordinator) agentSendTool(parentAgentID string) fantasy.AgentTool {
 					return fantasy.WithResponseMetadata(fantasy.NewTextResponse(fmt.Sprintf(
 						"Delivered to %q, which had finished. It will answer in a new report.",
 						label,
-					)+reportArrivesOnItsOwn), AgentSendResponseMetadata{Label: label, Reopened: true}), nil
+					)+reportArrivesOnItsOwn), AgentSendResponseMetadata{Label: label, Reopened: true, Instance: c.instance}), nil
 				}
 			}
 			if ctx.Err() != nil {
@@ -817,6 +836,9 @@ func (c *coordinator) agentStopTool() fantasy.AgentTool {
 
 			entry, ok := c.dispatched.Get(dispatchKey(parentSessionID, label))
 			if !ok || !entry.running() {
+				if _, err := c.dispatchRecordFor(ctx, parentSessionID, label); errors.Is(err, errRunsElsewhere) {
+					return fantasy.NewTextErrorResponse(err.Error() + "; only that window can stop it"), nil
+				}
 				return fantasy.NewTextErrorResponse(fmt.Sprintf(
 					"subagent %q is not running; running: %s",
 					label, c.runningDispatchLabels(parentSessionID),
@@ -894,13 +916,11 @@ func (c *coordinator) dispatchRunProvider(ctx context.Context, sessionID string)
 	return "", nil
 }
 
-// rehydrateDispatch rebuilds a subagent's registry entry from what is on
-// disk. The registry is in-memory, so a restart empties it, but nothing that
-// matters was in memory to begin with: the parent's transcript records the
-// dispatch call, the child session ID derives from that call's IDs, and the
-// child session holds the whole conversation. The entry is reconstructed as a
-// finished subagent, which is what it is, so the caller reopens it.
-func (c *coordinator) rehydrateDispatch(ctx context.Context, parentSessionID, label string) (*dispatchedAgent, error) {
+var errRunsElsewhere = errors.New("is running in another Crush window")
+
+// dispatchRecordFor reads the latest run under label from the transcript. It
+// fails with [errRunsElsewhere] if another window is running it.
+func (c *coordinator) dispatchRecordFor(ctx context.Context, parentSessionID, label string) (*dispatchRecord, error) {
 	messages, err := c.messages.List(ctx, parentSessionID)
 	if err != nil {
 		return nil, err
@@ -909,10 +929,43 @@ func (c *coordinator) rehydrateDispatch(ctx context.Context, parentSessionID, la
 	if !ok {
 		return nil, fmt.Errorf("no dispatch recorded for label %q", label)
 	}
+	if c.runsElsewhere(record) {
+		return nil, fmt.Errorf("subagent %q %w", label, errRunsElsewhere)
+	}
+	return record, nil
+}
+
+// rehydrateDispatch rebuilds a subagent's registry entry from what is on
+// disk. The registry is in-memory, so a restart empties it, but nothing that
+// matters was in memory to begin with: the parent's transcript records the
+// dispatch call, the child session ID derives from that call's IDs, and the
+// child session holds the whole conversation. The entry is reconstructed as a
+// finished subagent, which is what it is, so the caller reopens it.
+func (c *coordinator) rehydrateDispatch(ctx context.Context, parentSessionID, label string) (*dispatchedAgent, error) {
+	record, err := c.dispatchRecordFor(ctx, parentSessionID, label)
+	if err != nil {
+		return nil, err
+	}
+	entry, err := c.rebuildDispatch(ctx, parentSessionID, record)
+	if err != nil {
+		return nil, err
+	}
+	c.dispatchMu.Lock()
+	defer c.dispatchMu.Unlock()
+	if existing, ok := c.dispatched.Get(dispatchKey(parentSessionID, label)); ok && (existing.SessionID == entry.SessionID || existing.running()) {
+		return existing, nil
+	}
+	c.dispatched.Set(dispatchKey(parentSessionID, label), entry)
+	return entry, nil
+}
+
+// rebuildDispatch rebuilds a recorded subagent without registering it.
+func (c *coordinator) rebuildDispatch(ctx context.Context, parentSessionID string, record *dispatchRecord) (*dispatchedAgent, error) {
+	label := record.Label
 	// A backgrounded search ran on a fetch subagent, not a task agent, so
 	// it cannot be rebuilt from the task variants below. Its session is
 	// kept, but reopening it after a restart is not supported.
-	if record.Tool == tools.AgenticFetchToolName {
+	if !record.rebuildable() {
 		return nil, fmt.Errorf("subagent %q was a search and cannot be resumed", label)
 	}
 
@@ -962,13 +1015,6 @@ func (c *coordinator) rehydrateDispatch(ctx context.Context, parentSessionID, la
 	// billed for all of it during the original run, so starting from zero
 	// would bill the whole total a second time.
 	entry.rolledUpCost.Store(math.Float64bits(child.Cost))
-
-	c.dispatchMu.Lock()
-	defer c.dispatchMu.Unlock()
-	if existing, ok := c.dispatched.Get(dispatchKey(parentSessionID, label)); ok {
-		return existing, nil
-	}
-	c.dispatched.Set(dispatchKey(parentSessionID, label), entry)
 	return entry, nil
 }
 

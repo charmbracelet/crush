@@ -424,6 +424,10 @@ func (w *testWorkspace) AgentIsReady() bool {
 	return w.agentReady
 }
 
+func (w *testWorkspace) AgentInterrupted(context.Context, string) ([]message.InterruptedWork, error) {
+	return nil, nil
+}
+
 func (w *testWorkspace) AgentIsBusy() bool {
 	return w.agentBusy
 }

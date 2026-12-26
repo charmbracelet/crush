@@ -122,6 +122,9 @@ func (b *Backend) runAgent(ws *Workspace, coord agent.Coordinator, msg proto.Age
 	if msg.HiddenUserMessage {
 		ctx = message.WithHiddenUserMessage(ctx)
 	}
+	if msg.Headless {
+		ctx = message.WithHeadless(ctx)
+	}
 	if msg.RunID != "" {
 		ctx = agent.WithRunID(ctx, msg.RunID)
 	}
@@ -467,6 +470,19 @@ func (b *Backend) RunningBackgroundJobs(ctx context.Context, workspaceID, sessio
 		return 0, nil
 	}
 	return ws.RunningBackgroundJobs(ctx, sessionID), nil
+}
+
+// Interrupted lists the work in a session that was cut off when Crush last
+// closed.
+func (b *Backend) Interrupted(ctx context.Context, workspaceID, sessionID string) ([]message.InterruptedWork, error) {
+	ws, err := b.GetWorkspace(workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	if ws.App == nil {
+		return nil, nil
+	}
+	return ws.Interrupted(ctx, sessionID)
 }
 
 // ClearQueue clears the prompt queue for the session.

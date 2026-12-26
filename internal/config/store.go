@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -669,6 +670,13 @@ func (s *ConfigStore) writeConfigFields(scope Scope, kv map[string]any, remove .
 		}
 		for _, key := range keys {
 			var sErr error
+			// sjson takes a name that is a number for a place in a list, but
+			// not where an object is already.
+			if section, _, ok := strings.Cut(key, "."); ok && !gjson.Get(v, section).IsObject() {
+				if v, sErr = sjson.SetRaw(v, section, "{}"); sErr != nil {
+					return nil, fmt.Errorf("failed to set config field %s: %w", section, sErr)
+				}
+			}
 			if v, sErr = sjson.Set(v, key, kv[key]); sErr != nil {
 				return nil, fmt.Errorf("failed to set config field %s: %w", key, sErr)
 			}

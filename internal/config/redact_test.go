@@ -28,6 +28,11 @@ var redactTestSecrets = []string{
 	"mcp-refresh",
 	"lsp-env-secret",
 	"startup-env-secret",
+	"sk-extra-body",
+	"extra-body-nested-secret",
+	"extra-body-slice-secret",
+	"provider-options-secret",
+	"provider-options-nested-secret",
 	"$ANTHROPIC_API_KEY",
 	"${HEADER_KEY}",
 	"$MCP_TOKEN",
@@ -53,6 +58,19 @@ func redactTestConfig(expiresAt int64) *Config {
 				ExtraHeaders: map[string]string{
 					"Authorization": "Bearer header-secret",
 					"X-Key":         "${HEADER_KEY}",
+				},
+				ExtraBody: map[string]any{
+					"api_key":        "sk-extra-body",
+					"gateway":        map[string]any{"client_secret": "extra-body-nested-secret"},
+					"reasoning_opts": []any{map[string]any{"account_key": "extra-body-slice-secret"}},
+					"session_hint":   "x-litellm-session-id",
+					"temperature":    0.2,
+				},
+				ProviderOptions: map[string]any{
+					"vertex_credentials": "provider-options-secret",
+					"aws":                map[string]any{"secret_access_key": "provider-options-nested-secret"},
+					"regions":            []any{"us-east-1"},
+					"top_k":              5,
 				},
 			},
 			"anthropic": {ID: "anthropic", APIKey: "$ANTHROPIC_API_KEY"},
@@ -102,6 +120,23 @@ func TestConfigRedacted(t *testing.T) {
 		for _, secret := range redactTestSecrets {
 			require.NotContains(t, string(data), secret)
 		}
+	})
+
+	t.Run("extra body and provider options redact only secrets", func(t *testing.T) {
+		t.Parallel()
+		openai, ok := redacted.Providers.Get("openai")
+		require.True(t, ok)
+
+		require.Equal(t, oauth.RedactedValue, openai.ExtraBody["api_key"])
+		require.Equal(t, map[string]any{"client_secret": oauth.RedactedValue}, openai.ExtraBody["gateway"])
+		require.Equal(t, []any{map[string]any{"account_key": oauth.RedactedValue}}, openai.ExtraBody["reasoning_opts"])
+		require.Equal(t, "x-litellm-session-id", openai.ExtraBody["session_hint"])
+		require.Equal(t, 0.2, openai.ExtraBody["temperature"])
+
+		require.Equal(t, oauth.RedactedValue, openai.ProviderOptions["vertex_credentials"])
+		require.Equal(t, map[string]any{"secret_access_key": oauth.RedactedValue}, openai.ProviderOptions["aws"])
+		require.Equal(t, []any{"us-east-1"}, openai.ProviderOptions["regions"])
+		require.Equal(t, 5, openai.ProviderOptions["top_k"])
 	})
 
 	t.Run("sign-in and expiry signals survive", func(t *testing.T) {

@@ -84,7 +84,9 @@ crush run --continue "Follow up on your last response"
 
 		prompt, err := MaybePrependStdin(ctx, prompt)
 		if err != nil {
-			slog.Error("Failed to read from stdin", "error", err)
+			if ctx.Err() == nil {
+				slog.Error("Failed to read from stdin", "error", err)
+			}
 			return err
 		}
 

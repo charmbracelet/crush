@@ -191,11 +191,14 @@ func (m *UI) dispatchBusyRefresh() tea.Cmd {
 	gen := m.busyFetchGen
 	sessionID := m.currentSessionID()
 	return func() tea.Msg {
-		st := busyStateMsg{gen: gen, forSession: sessionID}
+		st := busyStateMsg{gen: gen}
 		st.ready, st.agentBusy, st.model = probeAgent(ws)
 		if st.ready && sessionID != "" {
-			var model workspace.AgentModel
-			st.sessionBusy, model = ws.AgentSessionStatus(sessionID)
+			busy, model, err := ws.AgentSessionStatus(sessionID)
+			if err == nil {
+				st.forSession = sessionID
+				st.sessionBusy = busy
+			}
 			// The session's model, when known, stands in for the default;
 			// the agent is the workspace's either way.
 			if model.ModelCfg.Model != "" {

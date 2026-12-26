@@ -206,7 +206,7 @@ type Workspace interface {
 	// AgentSessionStatus reports whether a session is busy and the model
 	// it runs on, which may differ from AgentModel's default. The model is
 	// zero when unknown.
-	AgentSessionStatus(sessionID string) (busy bool, model AgentModel)
+	AgentSessionStatus(sessionID string) (busy bool, model AgentModel, err error)
 	InitCoderAgent(ctx context.Context) error
 	InitCoderAgentNonInteractive(ctx context.Context) error
 	GetDefaultSmallModel(providerID string) config.SelectedModel

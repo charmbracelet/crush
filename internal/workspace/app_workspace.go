@@ -302,13 +302,13 @@ func (w *AppWorkspace) SetSessionModel(ctx context.Context, sessionID string, mo
 	return coord.SetSessionModel(ctx, sessionID, model)
 }
 
-func (w *AppWorkspace) AgentSessionStatus(sessionID string) (busy bool, model AgentModel) {
+func (w *AppWorkspace) AgentSessionStatus(sessionID string) (busy bool, model AgentModel, err error) {
 	coord := w.app.Agent()
 	if coord == nil {
-		return false, AgentModel{}
+		return false, AgentModel{}, errors.New("agent coordinator not initialized")
 	}
 	m, _ := coord.SessionModel(context.Background(), sessionID)
-	return coord.IsSessionBusy(sessionID), AgentModel{CatwalkCfg: m.CatwalkCfg, ModelCfg: m.ModelCfg}
+	return coord.IsSessionBusy(sessionID), AgentModel{CatwalkCfg: m.CatwalkCfg, ModelCfg: m.ModelCfg}, nil
 }
 
 func (w *AppWorkspace) InitCoderAgent(ctx context.Context) error {

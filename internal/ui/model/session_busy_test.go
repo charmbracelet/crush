@@ -2,6 +2,7 @@ package model
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"testing"
 	"time"
@@ -35,6 +36,7 @@ type countingWorkspace struct {
 
 	ready          bool
 	agentBusy      bool
+	sessionBusyErr error
 	permMode       permission.PermissionMode
 	queued         []string
 	model          workspace.AgentModel
@@ -54,6 +56,7 @@ type countingWorkspace struct {
 	modelCalls      int
 	lspStateCalls   int
 	lspDiagCalls    int
+	lspStopCalls    int
 	mcpStateCalls   int
 	mcpPendingCalls int
 }
@@ -106,8 +109,11 @@ func (w *countingWorkspace) AgentModel() workspace.AgentModel {
 
 // AgentSessionStatus reports the default model, as for a session not yet
 // pinned.
-func (w *countingWorkspace) AgentSessionStatus(string) (bool, workspace.AgentModel) {
-	return w.agentBusy, w.AgentModel()
+func (w *countingWorkspace) AgentSessionStatus(string) (bool, workspace.AgentModel, error) {
+	if w.sessionBusyErr != nil {
+		return false, workspace.AgentModel{}, w.sessionBusyErr
+	}
+	return w.agentBusy, w.AgentModel(), nil
 }
 
 func (w *countingWorkspace) LSPGetStates() map[string]workspace.LSPClientInfo {
@@ -152,9 +158,16 @@ func (w *countingWorkspace) ListUserMessages(context.Context, string) ([]message
 	return nil, nil
 }
 
+func (w *countingWorkspace) ListAllUserMessages(context.Context) ([]message.Message, error) {
+	return nil, nil
+}
+
+func (w *countingWorkspace) SetCurrentSession(context.Context, string) error { return nil }
+
 func (w *countingWorkspace) WorkingDir() string { return "" }
 
 func (w *countingWorkspace) LSPStart(context.Context, string) {}
+func (w *countingWorkspace) LSPStopAll(context.Context)       { w.lspStopCalls++ }
 
 func (w *countingWorkspace) Config() *config.Config { return nil }
 
@@ -238,6 +251,85 @@ func runCmds(m *UI, cmd tea.Cmd) {
 		_, next := m.Update(msg)
 		runCmds(m, next)
 	}
+}
+
+func TestNewSessionWhileAnotherSessionRuns(t *testing.T) {
+	pinTTLs(t)
+	shortcut := tea.KeyPressMsg{Code: 'n', Mod: tea.ModCtrl}
+	for _, entry := range []struct {
+		name    string
+		request func(*UI) tea.Cmd
+	}{
+		{"command palette", func(m *UI) tea.Cmd {
+			m.dialog.OpenDialog(&actionDialog{action: dialog.ActionNewSession{}})
+			return m.handleDialogMsg(struct{}{})
+		}},
+		{"editor shortcut", func(m *UI) tea.Cmd {
+			return m.handleKeyPressMsg(shortcut)
+		}},
+		{"chat shortcut", func(m *UI) tea.Cmd {
+			m.focus = uiFocusMain
+			return m.handleKeyPressMsg(shortcut)
+		}},
+	} {
+		t.Run(entry.name, func(t *testing.T) {
+			for _, state := range []struct {
+				name      string
+				probed    string
+				busy      bool
+				pending   bool
+				wantBlock bool
+			}{
+				{name: "viewed session idle", probed: "s1"},
+				{name: "viewed session busy", probed: "s1", busy: true, wantBlock: true},
+				{name: "viewed session pending", probed: "s1", pending: true, wantBlock: true},
+				{name: "viewed session not probed", probed: "s2", wantBlock: true},
+			} {
+				t.Run(state.name, func(t *testing.T) {
+					ws := &countingWorkspace{ready: true, agentBusy: true}
+					m := newBusyUI(ws)
+					warmCaches(m, true)
+					m.applyBusyState(busyStateMsg{
+						ready:       true,
+						agentBusy:   true,
+						forSession:  state.probed,
+						sessionBusy: state.busy,
+					})
+					if state.pending {
+						m.pending.sessionID = "s1"
+					}
+
+					cmd := entry.request(m)
+					require.Zero(t, ws.syncProbes())
+					if state.wantBlock {
+						require.Equal(t, "s1", m.currentSessionID())
+						return
+					}
+
+					require.Equal(t, uiLanding, m.state)
+					require.Empty(t, m.currentSessionID())
+					require.True(t, m.isAgentBusy())
+					runCmds(m, cmd)
+					require.Zero(t, ws.lspStopCalls, "leave the other session's LSP clients running")
+				})
+			}
+		})
+	}
+}
+
+func TestNewSessionWaitsWhenSessionBusyProbeFails(t *testing.T) {
+	pinTTLs(t)
+	ws := &countingWorkspace{
+		ready:          true,
+		agentBusy:      true,
+		sessionBusyErr: errors.New("session busy probe failed"),
+	}
+	m := newBusyUI(ws)
+	warmCaches(m, true)
+	runCmds(m, m.dispatchBusyRefresh())
+
+	m.handleKeyPressMsg(tea.KeyPressMsg{Code: 'n', Mod: tea.ModCtrl})
+	require.Equal(t, "s1", m.currentSessionID())
 }
 
 // runSequence runs the commands of a tea.Sequence, an unexported slice, in
@@ -789,9 +881,9 @@ func (w *statusWorkspace) AgentStatus() workspace.AgentStatus {
 	return w.status
 }
 
-func (w *statusWorkspace) AgentSessionStatus(string) (bool, workspace.AgentModel) {
+func (w *statusWorkspace) AgentSessionStatus(string) (bool, workspace.AgentModel, error) {
 	w.sessionStatusCalls++
-	return w.status.Busy, w.status.Model
+	return w.status.Busy, w.status.Model, nil
 }
 
 // TestBusyRefreshUsesSingleAgentStatus: a workspace that reports the
@@ -825,8 +917,8 @@ type sessionModelWorkspace struct {
 	sessionModel workspace.AgentModel
 }
 
-func (w *sessionModelWorkspace) AgentSessionStatus(string) (bool, workspace.AgentModel) {
-	return false, w.sessionModel
+func (w *sessionModelWorkspace) AgentSessionStatus(string) (bool, workspace.AgentModel, error) {
+	return false, w.sessionModel, nil
 }
 
 // TestBusyRefreshShowsSessionModel: the probe reports the current session's

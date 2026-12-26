@@ -2864,7 +2864,7 @@ func (m *UI) handleDialogAction(action dialog.Action) tea.Cmd {
 		}
 		m.dialog.CloseDialog(dialog.NotificationsID)
 	case dialog.ActionNewSession:
-		if m.isAgentBusy() {
+		if m.isCurrentSessionBusy() {
 			cmds = append(cmds, util.ReportWarn("Agent is busy, please wait before starting a new session..."))
 			break
 		}
@@ -4046,7 +4046,7 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 				if !m.hasSession() {
 					break
 				}
-				if m.isAgentBusy() {
+				if m.isCurrentSessionBusy() {
 					cmds = append(cmds, util.ReportWarn("Agent is busy, please wait before starting a new session..."))
 					break
 				}
@@ -4222,7 +4222,7 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 				if !m.hasSession() {
 					break
 				}
-				if m.isAgentBusy() {
+				if m.isCurrentSessionBusy() {
 					cmds = append(cmds, util.ReportWarn("Agent is busy, please wait before starting a new session..."))
 					break
 				}
@@ -6194,6 +6194,20 @@ func (m *UI) nextMessageNote() string {
 	return ""
 }
 
+// isCurrentSessionBusy falls back to the workspace state until a fresh probe
+// covers the session in view.
+func (m *UI) isCurrentSessionBusy() bool {
+	if m.bang.busy() {
+		return true
+	}
+	sessionID := m.currentSessionID()
+	if sessionID == "" {
+		return false
+	}
+	hasCurrentProbe := m.probedSession == sessionID && m.agentBusyCache.fresh(busyCacheTTL)
+	return m.turnInFlight(sessionID) || (!hasCurrentProbe && m.agentBusyCache.val)
+}
+
 // hasSession returns true if there is an active session with a valid ID.
 func (m *UI) hasSession() bool {
 	return m.session != nil && m.session.ID != ""
@@ -7737,6 +7751,15 @@ func (m *UI) newSession() tea.Cmd {
 		return nil
 	}
 
+	var stopLSP tea.Cmd
+	// The workspace's language servers may be in use by another session.
+	if !m.isAgentBusy() {
+		ws := m.com.Workspace
+		stopLSP = func() tea.Msg {
+			ws.LSPStopAll(context.Background())
+			return nil
+		}
+	}
 	previewCmd := m.abandonPendingPreview()
 	// The terminal belongs to the session it was opened in: hide it while
 	// its process keeps running in the background.
@@ -7766,10 +7789,7 @@ func (m *UI) newSession() tea.Cmd {
 		previewCmd,
 		detachCmd,
 		planCmd,
-		func() tea.Msg {
-			m.com.Workspace.LSPStopAll(context.Background())
-			return nil
-		},
+		stopLSP,
 		m.loadPromptHistory(),
 		m.reportCurrentSession(""),
 		m.scheduleMemRelease(),

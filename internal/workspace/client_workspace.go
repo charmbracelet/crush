@@ -612,12 +612,12 @@ func (w *ClientWorkspace) SetSessionModel(ctx context.Context, sessionID string,
 }
 
 // AgentSessionStatus answers from a single request.
-func (w *ClientWorkspace) AgentSessionStatus(sessionID string) (busy bool, model AgentModel) {
+func (w *ClientWorkspace) AgentSessionStatus(sessionID string) (busy bool, model AgentModel, err error) {
 	info, err := w.client.GetAgentSessionInfo(context.Background(), w.workspaceID(), sessionID)
 	if err != nil {
-		return false, AgentModel{}
+		return false, AgentModel{}, err
 	}
-	return info.IsBusy, AgentModel{CatwalkCfg: info.Model, ModelCfg: info.ModelCfg}
+	return info.IsBusy, AgentModel{CatwalkCfg: info.Model, ModelCfg: info.ModelCfg}, nil
 }
 
 func (w *ClientWorkspace) InitCoderAgent(ctx context.Context) error {

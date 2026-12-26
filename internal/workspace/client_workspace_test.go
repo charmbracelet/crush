@@ -1984,26 +1984,35 @@ func TestClientWorkspace_RenameSession(t *testing.T) {
 }
 
 // A mode the server refused is not claimed, nor sent later, unless it is a
-// stricter one set while disconnected.
+// stricter one set while disconnected; a later refused change keeps it.
 func TestClientWorkspace_RefusedPermissionMode(t *testing.T) {
 	normal, yolo := proto.WorkspacePermissionModeNormal, proto.WorkspacePermissionModeYolo
 	for name, tt := range map[string]struct {
 		from         proto.WorkspacePermissionMode
-		to           permission.PermissionMode
+		to           []permission.PermissionMode
 		connected    bool
 		want, unsent proto.WorkspacePermissionMode
 	}{
-		"looser while disconnected":   {normal, permission.PermissionModeYolo, false, normal, ""},
-		"stricter while connected":    {yolo, permission.PermissionModeNormal, true, yolo, ""},
-		"stricter while disconnected": {yolo, permission.PermissionModeNormal, false, normal, normal},
+		"looser while disconnected":            {normal, []permission.PermissionMode{permission.PermissionModeYolo}, false, normal, ""},
+		"stricter while connected":             {yolo, []permission.PermissionMode{permission.PermissionModeNormal}, true, yolo, ""},
+		"stricter while disconnected":          {yolo, []permission.PermissionMode{permission.PermissionModeNormal}, false, normal, normal},
+		"repeated stricter while disconnected": {yolo, []permission.PermissionMode{permission.PermissionModeNormal, permission.PermissionModeNormal}, false, normal, normal},
+		"looser after stricter disconnected":   {yolo, []permission.PermissionMode{permission.PermissionModeNormal, permission.PermissionModeYolo}, false, normal, normal},
 	} {
 		t.Run(name, func(t *testing.T) {
 			srv := &recoveryServer{liveID: "ws-1", permissionMode: tt.from, refuseMode: true}
 			ws := NewClientWorkspace(srv.start(t), proto.Workspace{ID: "ws-1", PermissionMode: tt.from})
 			ws.setConnected(tt.connected)
-			ws.PermissionSetMode(tt.to)
+			for _, m := range tt.to {
+				ws.PermissionSetMode(m)
+			}
 			require.Equal(t, tt.want, ws.cached().PermissionMode)
 			require.Equal(t, tt.unsent, ws.unsentMode)
+			if tt.unsent != "" {
+				srv.snapshot(func(s *recoveryServer) { s.refuseMode = false })
+				ws.PermissionSetMode(permission.PermissionModeYolo)
+				require.Empty(t, ws.unsentMode)
+			}
 		})
 	}
 }

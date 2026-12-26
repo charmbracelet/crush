@@ -939,6 +939,8 @@ func toolIcon(sty *styles.Styles, status ToolStatus) string {
 		return sty.Tool.IconError.String()
 	case ToolStatusCanceled:
 		return sty.Tool.IconCancelled.String()
+	case ToolStatusAwaitingPermission:
+		return sty.Tool.IconWaiting.String()
 	default:
 		return sty.Tool.IconPending.String()
 	}

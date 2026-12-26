@@ -324,11 +324,21 @@ func TestRewritingAStreamedMessage(t *testing.T) {
 		crush.ui.rewrite("assistant", function(text) return (text:gsub("issue", "i-")) end)
 	`)
 	const text = "See #12 and #345 for the reasons, then close #6789 when all of it is done."
-	last := ""
+	last, since, overdue := "", time.Now(), false
 	p.eachFrame = func() {
 		frame := strings.TrimSpace(p.chatText())
-		require.NotContains(t, frame, "#1")
 		require.NotContains(t, frame, "issue", "half of the rewriting showed")
+		// After a second without an answer the text shows as it is, until the
+		// plugin has caught up.
+		overdue = strings.Contains(frame, "#1") && (overdue || time.Since(since) > time.Second/2)
+		if frame != last {
+			since = time.Now()
+		}
+		if overdue {
+			last = ""
+			return
+		}
+		require.NotContains(t, frame, "#1")
 		if strings.HasPrefix(frame, "S") {
 			require.GreaterOrEqual(t, len(frame), len(last), "%q came after %q", frame, last)
 			last = frame

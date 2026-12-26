@@ -72,7 +72,7 @@ func TestReloadLetsRunningCommandsFinish(t *testing.T) {
 
 func TestSettleWaitsForAReload(t *testing.T) {
 	t.Parallel()
-	m, ui := load(t, `crush.notify("loading") crush.sleep(0.1) crush.command("a", print)`)
+	m, ui := load(t, `crush.notify("loading") crush.sleep(1) crush.command("a", print)`)
 	m.Settle(t.Context())
 	go m.Reload(context.Background())
 	ui.WaitMessages(t, "loading", "loading")
@@ -177,7 +177,7 @@ func TestReloadHoldsBackEvents(t *testing.T) {
 		VERSION = "new"
 		crush.emit("tool.check")
 		crush.notify("loading")
-		crush.sleep(0.1)`+source)
+		crush.sleep(1)`+source)
 	go m.Reload(context.Background())
 	ui.WaitMessages(t, "old starts", "loading")
 	require.True(t, m.Reloading())
@@ -263,6 +263,21 @@ func TestReloadInALoopIsSlow(t *testing.T) {
 	require.Eventually(t, func() bool { return len(ui.Messages()) > 0 }, waitFor, tick)
 	time.Sleep(500 * time.Millisecond)
 	starts := len(ui.Messages())
+	require.LessOrEqual(t, starts, 1+int(time.Since(begin)/time.Second))
+}
+
+// Who asks during a reload waits as long, from its end on.
+func TestReloadAskedForDuringAReloadIsSlow(t *testing.T) {
+	t.Parallel()
+	m, ui := load(t, `
+		crush.on("start", function() crush.notify("start") end)
+		crush.on("stop", function() crush.reload() end)`)
+	ui.WaitMessages(t, "start")
+	time.Sleep(time.Second) // Since the last one, a new one could begin at once.
+	begin := time.Now()
+	m.Reload(t.Context())
+	time.Sleep(500 * time.Millisecond)
+	starts := len(ui.Messages()) - 1
 	require.LessOrEqual(t, starts, 1+int(time.Since(begin)/time.Second))
 }
 

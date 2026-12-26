@@ -297,14 +297,21 @@ func (m *Manager) reloadSoon() {
 		return
 	}
 	m.swap.asked = true
-	time.AfterFunc(time.Until(m.swap.ended.Add(reloadPause)), func() {
+	reload := func() {
 		m.swap.mu.Lock()
 		m.swap.asked = false
 		m.swap.mu.Unlock()
 		if m.Reload(context.Background()) {
 			m.notify(Notify{Text: "Plugins reloaded", Level: LevelInfo})
 		}
-	})
+	}
+	if m.swap.done != nil {
+		// Start handlers can be faster than the end of the reload that they
+		// are part of.
+		m.swap.later = append(m.swap.later, func() { time.AfterFunc(reloadPause, reload) })
+		return
+	}
+	time.AfterFunc(time.Until(m.swap.ended.Add(reloadPause)), reload)
 }
 
 // reload implements crush.reload(). It ends the call it is made from, since

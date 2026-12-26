@@ -70,7 +70,11 @@ type hostProxy struct {
 	ops       []string
 }
 
-func (h *hostProxy) Can(op tools.HostOp) bool { return slices.Contains(h.ops, string(op)) }
+// Can reports whether the client does op. One that went away does nothing
+// any more, so a turn it leaves behind goes on with Crush's own tools.
+func (h *hostProxy) Can(op tools.HostOp) bool {
+	return slices.Contains(h.ops, string(op)) && h.ws.hasClient(h.clientID)
+}
 
 func (h *hostProxy) ReadTextFile(ctx context.Context, path string) (string, error) {
 	res, err := h.call(ctx, proto.HostCall{Op: string(tools.HostRead), Path: path})
@@ -114,6 +118,10 @@ func (h *hostProxy) callStreaming(ctx context.Context, call proto.HostCall, outp
 	calls := h.ws.hostCalls()
 	answer := calls.add(call.ID, h.clientID, output)
 	defer calls.remove(call.ID)
+	// Checked once the call waits: a client that goes from now on fails it.
+	if !h.ws.hasClient(h.clientID) {
+		return proto.HostResult{}, ErrHostGone
+	}
 	h.ws.SendEvent(pubsub.Event[proto.HostCall]{Type: pubsub.CreatedEvent, Payload: call})
 	select {
 	case res, ok := <-answer:
@@ -219,4 +227,13 @@ func (s *hostCallSet) dropClient(clientID string) {
 func (ws *Workspace) hostCalls() *hostCallSet {
 	ws.hostCallsOnce.Do(func() { ws.hostCallSet = &hostCallSet{} })
 	return ws.hostCallSet
+}
+
+// hasClient reports whether clientID still has a claim on the workspace,
+// which it keeps for a while after its event stream drops.
+func (ws *Workspace) hasClient(clientID string) bool {
+	ws.clientsMu.Lock()
+	defer ws.clientsMu.Unlock()
+	_, ok := ws.clients[clientID]
+	return ok
 }

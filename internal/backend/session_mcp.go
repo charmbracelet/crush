@@ -191,17 +191,20 @@ func (ws *Workspace) disown(clientID string) []string {
 // there go on.
 func (ws *Workspace) releaseSessions(clientID string, sessions []string) {
 	for _, sid := range sessions {
+		// Take back what the client lent the session before its runs are
+		// cancelled: the prompts others have waiting start right then, while
+		// its MCP servers can take seconds to stop.
+		if _, ok := tools.HostOf(sid).(*hostProxy); ok {
+			tools.SetHost(sid, nil)
+		}
+		if ws.Cfg != nil {
+			ws.Cfg.SetSessionContext(sid, config.SessionContext{})
+		}
 		if coord := ws.Coordinator(); coord != nil {
 			coord.CancelClient(sid, clientID)
 		}
 		if err := ws.setSessionMCP(sid, nil); err != nil {
 			slog.Warn("Failed to stop the MCP servers of a departed client", "session", sid, "error", err)
-		}
-		if ws.Cfg != nil {
-			ws.Cfg.SetSessionContext(sid, config.SessionContext{})
-		}
-		if _, ok := tools.HostOf(sid).(*hostProxy); ok {
-			tools.SetHost(sid, nil)
 		}
 	}
 }

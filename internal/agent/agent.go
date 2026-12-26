@@ -151,6 +151,10 @@ type SessionAgentCall struct {
 	stepLimit *atomic.Bool
 	// continuation is set when Crush queued this call again on its own.
 	continuation continuation
+	// managed carries the call's managed-credential state (the model each
+	// attempt used, and how its 401s were handled); nil when the provider
+	// is not managed.
+	managed *managedCall
 }
 
 // filterToolsForChannel scopes the tool list for a turn. A channel-originated
@@ -214,6 +218,9 @@ type Model struct {
 	// OAuth is true when the provider signs in by OAuth, so a rejected
 	// credential calls for a new sign-in rather than a config change.
 	OAuth bool
+	// Managed is true when the provider's credential is owned by an
+	// external process, which is asked for a new one instead of the user.
+	Managed bool
 	// ProviderName is the provider's display name, such as "GitHub Copilot".
 	ProviderName string
 	// SystemPromptPrefix is the provider's configured system prompt prefix.
@@ -223,6 +230,10 @@ type Model struct {
 	SessionAffinityHeader string
 	// build is the shared build this model came from; nil for test doubles.
 	build *sharedBuild
+	// cred is the managed credential this build presents, when Managed.
+	// It is part of the build, so a 401 is always judged against the
+	// token the failing attempt actually sent.
+	cred config.ManagedCredential
 }
 
 type sessionAgent struct {
@@ -895,6 +906,9 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCal
 	ctx, genCtx = a.withRedaction(ctx), a.withRedaction(genCtx)
 	call.Attachments = hideAttachmentSecrets(ctx, call.Attachments)
 
+	ctx = withManagedCall(ctx, call.managed)
+	genCtx = withManagedCall(genCtx, call.managed)
+
 	sc, _ := a.sessionContext(call.SessionID)
 	genCtx = context.WithValue(genCtx, tools.SessionIDContextKey, call.SessionID)
 	if len(sc.Roots) > 0 {
@@ -1184,6 +1198,7 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCal
 			return a.messages.Update(ctx, *currentAssistant)
 		},
 		OnRetry: func(err *fantasy.ProviderError, delay time.Duration) {
+			err = managedCallFrom(genCtx).redactProviderError(err)
 			slog.Warn("Provider request failed, retrying", providerRetryLogFields(err, delay)...)
 			a.publishRetrying(call, currentSession.Title, err, delay)
 			// Reset streamed content so the retried response doesn't
@@ -1200,7 +1215,7 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCal
 			slog.Info("ModelProvider called",
 				"provider", largeModel.ModelCfg.Provider,
 				"model", largeModel.ModelCfg.Model)
-			return largeModel.latest()
+			return a.attemptModel(genCtx, largeModel)
 		},
 		OnToolCall: func(tc fantasy.ToolCallContent) error {
 			input, wasSanitized := sanitizeToolInput(tc.ToolName, tc.ToolCallID, tc.Input)
@@ -1391,7 +1406,7 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCal
 		err = a.enqueue(genCtx, *next)
 	}
 
-	if err != nil {
+	if err = mapManagedErr(ctx, err, largeModel); err != nil {
 		err = a.failTurn(ctx, call, currentAssistant, err, completedToolCalls.Copy())
 		return turnOutcome{err: err, assistant: currentAssistant}
 	}
@@ -1891,6 +1906,7 @@ func (a *sessionAgent) generateTitle(ctx context.Context, sessionID string, user
 			break
 		}
 		if err != nil {
+			err = mapManagedModelErr(err, attempt.model)
 			slog.Error("Error generating title with "+attempt.name+" model; trying next", "err", err)
 		} else {
 			slog.Error("Title generation hit token limit with " + attempt.name + " model; trying next")

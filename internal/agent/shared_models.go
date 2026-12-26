@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
+	"slices"
 	"sync"
 
 	"charm.land/catwalk/v3/pkg/catwalk"
@@ -50,7 +52,8 @@ func (c *coordinator) buildKeyFor(sel config.SelectedModel, subAgent bool) build
 }
 
 // sharedBuild is one provider client every user of its key shares. It
-// rebuilds lazily once the config is replaced or rebuildModels runs.
+// rebuilds lazily once the config is replaced, rebuildModels runs, or a
+// managed credential is pushed or deleted.
 type sharedBuild struct {
 	c        *coordinator
 	sel      config.SelectedModel
@@ -60,6 +63,10 @@ type sharedBuild struct {
 	model Model
 	cfg   *config.Config // The config the build was made from.
 	gen   uint64         // c.modelsGen the build was made under.
+	// managed is the managed-credential version the build was made under.
+	// It is recorded only by a successful build, so a failed rebuild never
+	// marks a version built.
+	managed uint64
 }
 
 // refresh returns the build, rebuilding it first if it is stale. A failed
@@ -69,7 +76,8 @@ func (b *sharedBuild) refresh() (Model, error) {
 	defer b.mu.Unlock()
 	// Read before building: a change mid-build leaves the build stale.
 	cfg, gen := b.c.cfg.Config(), b.c.modelsGen.Load()
-	if b.model.Model != nil && b.cfg == cfg && b.gen == gen {
+	managed := b.c.cfg.ManagedCredentials().Version()
+	if b.model.Model != nil && b.cfg == cfg && b.gen == gen && b.managed == managed {
 		return b.model, nil
 	}
 	model, err := b.c.buildModelFromSelection(context.Background(), b.sel, b.subAgent)
@@ -81,18 +89,77 @@ func (b *sharedBuild) refresh() (Model, error) {
 		return b.model, err
 	}
 	model.build = b
-	b.model, b.cfg, b.gen = model, cfg, gen
+	b.model, b.cfg, b.gen, b.managed = model, cfg, gen, managed
 	return b.model, nil
+}
+
+// credentialStale reports whether the build presents a managed credential
+// other than the one now held for its provider: an older push, one since
+// deleted, or none where one has since been pushed.
+func (b *sharedBuild) credentialStale() bool {
+	b.mu.Lock()
+	model := b.model
+	b.mu.Unlock()
+	if model.Model == nil {
+		return false
+	}
+	cur, ok := b.c.cfg.ManagedCredential(b.sel.Provider)
+	return ok != model.Managed || (ok && cur.Version != model.cred.Version)
 }
 
 // latest returns the newest build of the model a turn started with, so a
 // retry gets a refreshed credential but never a different model.
 func (m Model) latest() fantasy.LanguageModel {
+	return m.latestBuild().Model
+}
+
+// latestBuild is latest returning the whole build, including the managed
+// credential it presents.
+func (m Model) latestBuild() Model {
 	if m.build == nil {
-		return m.Model
+		return m
 	}
 	current, _ := m.build.refresh()
-	return current.Model
+	if current.Model == nil {
+		return m
+	}
+	current.ModelCfg = m.ModelCfg
+	return current
+}
+
+// attemptModel selects the build an attempt runs on and records it on the
+// call's managed state, so a 401 is matched to the credential it sent.
+func (a *sessionAgent) attemptModel(ctx context.Context, started Model) fantasy.LanguageModel {
+	m := started.latestBuild()
+	managedCallFrom(ctx).record(m)
+	return m.Model
+}
+
+// syncManagedModels rebuilds every shared build whose managed credential
+// changed (a push or a delete) since it was built. It fails closed: a build
+// still presenting an outdated managed credential reports its error, so a
+// turn does not go out on it.
+func (c *coordinator) syncManagedModels(context.Context) error {
+	c.buildsMu.Lock()
+	builds := slices.Collect(maps.Values(c.builds))
+	c.buildsMu.Unlock()
+	var errs []error
+	for _, b := range builds {
+		if err := b.syncManaged(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// syncManaged rebuilds b when its managed credential is outdated, and
+// reports a rebuild that failed and left it presenting the old one.
+func (b *sharedBuild) syncManaged() error {
+	if !b.credentialStale() {
+		return nil
+	}
+	_, err := b.refresh()
+	return err
 }
 
 // selectionModel serves a selection from its shared build. A selection that

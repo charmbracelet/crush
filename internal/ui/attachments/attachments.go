@@ -71,6 +71,10 @@ func (m *Attachments) Reset() {
 // Focused reports whether the keyboard is on the chips.
 func (m *Attachments) Focused() bool { return m.selected >= 0 }
 
+// TakesKeys reports whether the chips act on keys, and not the textarea:
+// they are focused, or wait for the number of the one to delete.
+func (m *Attachments) TakesKeys() bool { return m.Focused() || m.deleting }
+
 // Selected returns the chip picked with the keyboard.
 func (m *Attachments) Selected() (message.Attachment, bool) {
 	if m.selected < 0 || m.selected >= len(m.list) {

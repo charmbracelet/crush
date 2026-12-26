@@ -75,7 +75,7 @@ type pluginPanel struct {
 // syncPluginScreen takes over what the Lua plugins registered. The caller
 // updates the layout.
 func (m *UI) syncPluginScreen() {
-	plugins := m.com.Workspace.Plugins()
+	plugins := m.plugins()
 	s := &m.pluginScreen
 	old := s.panels
 	s.panels = nil

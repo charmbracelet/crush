@@ -4,7 +4,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/charmbracelet/crush/internal/lua"
 	"github.com/charmbracelet/crush/internal/ui/list"
+	"github.com/charmbracelet/crush/internal/ui/styles"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/require"
 )
@@ -60,4 +62,46 @@ func TestThemeListNewThemeUsesEllipsis(t *testing.T) {
 	t.Parallel()
 	text := strings.Join(drawFits(t, NewTheme(newPickerTestCommon()), 100, 30), "\n")
 	require.Contains(t, text, "New Theme…")
+}
+
+// TestThemesOfPlugins verifies that themes Lua plugins added have a section of
+// their own, and that only the user's own themes can be renamed or deleted.
+// Not parallel: plugins' themes are known to the whole process.
+func TestThemesOfPlugins(t *testing.T) {
+	t.Setenv("CRUSH_GLOBAL_CONFIG", t.TempDir())
+	styles.UsePluginThemes(func() []*lua.Theme { return []*lua.Theme{{Name: "harbor"}, {Name: "reef"}} })
+	t.Cleanup(func() { styles.UsePluginThemes(func() []*lua.Theme { return nil }) })
+	for _, name := range []string{"mine", "reef"} {
+		path, err := styles.ThemePath(name)
+		require.NoError(t, err)
+		require.NoError(t, styles.SaveThemeFile(path, &styles.ThemeFile{}))
+	}
+
+	th := NewTheme(newPickerTestCommon())
+	rows := make(map[string]int)
+	for i, item := range th.list.FilteredItems() {
+		switch item := item.(type) {
+		case *ThemeSectionHeader:
+			rows[item.title] = i
+		case *ThemeItem:
+			rows[item.label] = i
+		}
+	}
+	require.Less(t, rows["System"], rows["gruvbox-dark"])
+	require.Less(t, rows["gruvbox-dark"], rows["Plugins"])
+	require.Less(t, rows["Plugins"], rows["harbor"])
+	require.Less(t, rows["harbor"], rows["reef (overridden)"])
+	require.Less(t, rows["reef (overridden)"], rows["User"])
+	require.Less(t, rows["User"], rows["mine"])
+	for label, own := range map[string]bool{"mine": true, "harbor": false, "reef (overridden)": false, "gruvbox-dark": false} {
+		th.list.SetSelected(rows[label])
+		require.Equal(t, own, th.canRenameSelected(), label)
+		require.Equal(t, own, th.canDeleteSelected(), label)
+		require.Equal(t, label == "reef (overridden)", th.canRevertSelected(), label)
+	}
+
+	// Editing one starts from its colors.
+	editor := NewThemeEditor(th.com, "harbor")
+	require.Equal(t, "charmtone-panther", editor.base)
+	require.Equal(t, "harbor", editor.name)
 }

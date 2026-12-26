@@ -26,6 +26,7 @@ var modules = []func(p *Plugin, L *glua.LState, crush *glua.LTable){
 	stdModule,
 	modelsModule,
 	programModule,
+	toolsModule,
 }
 
 // newState returns an interpreter for the plugin, with Lua's own library
@@ -210,13 +211,14 @@ func timerModule(p *Plugin, L *glua.LState, crush *glua.LTable) {
 		// ends fn wherever it waits, and closes a dialog that it waits for.
 		"spawn": func(L *glua.LState) int {
 			fn := L.CheckFunction(1)
+			caller := Caller(contextOf(L))
 			running, stop := context.WithCancel(p.ctx)
 			p.post("", func(ctx context.Context) {
 				defer stop()
 				if running.Err() != nil {
 					return
 				}
-				ctx, cancel := context.WithCancel(ctx)
+				ctx, cancel := context.WithCancel(WithCaller(ctx, caller))
 				defer cancel()
 				defer context.AfterFunc(running, cancel)()
 				p.report("a spawned function", p.call(ctx, fn, nil, nil))

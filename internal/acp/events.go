@@ -1,6 +1,7 @@
 package acp
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -119,7 +120,7 @@ func (a *agent) handle(w *workspace, payload any) {
 		// One without an outcome only announces a request, and may arrive
 		// after it.
 		if n := e.Payload; n.Granted || n.Denied || n.Cancelled {
-			a.resolved(n.ToolCallID)
+			a.resolved(cmp.Or(n.RequestID, n.ToolCallID))
 		}
 	case pubsub.Event[question.Request]:
 		req := e.Payload

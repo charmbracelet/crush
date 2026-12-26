@@ -137,10 +137,14 @@ func (a *agent) askPermission(w *workspace, req permission.PermissionRequest) {
 
 	ctx, cancel := context.WithCancel(a.ctx)
 	defer cancel()
-	if !a.track(req.ToolCallID, cancel) {
+	if !a.track(req.ID, cancel) {
 		return
 	}
-	defer a.untrack(req.ToolCallID)
+	defer a.untrack(req.ID)
+	// A server of an earlier version only names the tool call it settled.
+	if a.track(req.ToolCallID, cancel) {
+		defer a.untrack(req.ToolCallID)
+	}
 	// The event resolving the request can overtake the request's own.
 	if !w.p.PermissionPending(req.ID) {
 		return

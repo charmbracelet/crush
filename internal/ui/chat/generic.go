@@ -81,6 +81,10 @@ func (g *GenericToolRenderContext) RenderTool(sty *styles.Styles, width int, opt
 		return header
 	}
 
+	if live, ok := toolLiveOutputContent(sty, opts, cappedWidth); ok {
+		return joinToolParts(header, live)
+	}
+
 	if block, ok := toolStateBlock(sty, opts, cappedWidth, header); ok {
 		return block
 	}

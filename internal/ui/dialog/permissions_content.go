@@ -36,6 +36,9 @@ func (p *Permissions) renderContent(width int) string {
 
 // renderToolContent renders the request content for its tool.
 func (p *Permissions) renderToolContent(width int) string {
+	if p.describedAsText() {
+		return p.renderDefaultContent(width)
+	}
 	switch p.permission.ToolName {
 	case tools.BashToolName:
 		return p.renderBashContent(width)
@@ -201,8 +204,9 @@ func (p *Permissions) renderLSContent(width int) string {
 func (p *Permissions) renderDefaultContent(width int) string {
 	t := p.com.Styles
 	var content string
-	// do not add the description for mcp tools
-	if !strings.HasPrefix(p.permission.ToolName, "mcp_") {
+	// The tools of MCP servers have nothing to say there, but a plugin that
+	// took the place of one has its question.
+	if p.permission.Description != tools.MCPToolDescription(p.permission.ToolName) {
 		content = p.permission.Description
 	}
 

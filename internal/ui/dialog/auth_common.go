@@ -73,7 +73,9 @@ func authFrame(t *styles.Styles, width, height int, title string, parts []authPa
 	if !onboarding {
 		rc.Title = title
 	} else if title != "" {
-		rc.AddPart(t.Dialog.PrimaryText.Render(title))
+		// During first run the step reads as a continuation of the
+		// provider card, so its title takes the card's question style.
+		rc.AddPart(t.Editor.QuestionUnselected.Render(title))
 	}
 	rc.Help = help
 	origin := nextPartOrigin(rc)

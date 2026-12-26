@@ -1262,6 +1262,9 @@ type Config struct {
 
 	CustomTools map[string]CustomToolConfig `json:"custom_tools,omitempty" jsonschema:"description=Agent tools backed by shell commands, usually declared by plugins"`
 
+	// Plugins has what the user set for the Lua plugins, by name.
+	Plugins map[string]PluginConfig `json:"plugins,omitempty" jsonschema:"description=Settings of the Lua plugins by their names"`
+
 	// Env is a map of environment variables set on startup.
 	Env map[string]string `json:"env,omitempty" jsonschema:"description=Environment variables to set on startup"`
 
@@ -1280,15 +1283,16 @@ type Config struct {
 // mutator must never write through the live pointer. Instead it clones,
 // mutates the clone, and atomically swaps it in. The clone gives fresh
 // copies of every field a typed mutator touches in place — Models,
-// RecentModels, MCP, and Options (with its nested TUI pointer). Providers
-// is a *csync.Map (internally synchronized) and is shared by reference;
-// the remaining fields are immutable after load from the mutators'
-// standpoint and are likewise shared.
+// RecentModels, MCP, missing, and Options (with its nested TUI pointer).
+// Providers is a *csync.Map (internally synchronized) and is shared by
+// reference; the remaining fields are immutable after load from the
+// mutators' standpoint and are likewise shared.
 func (c *Config) cloneForWrite() *Config {
 	nc := *c
 	nc.Models = maps.Clone(c.Models)
 	nc.RecentModels = maps.Clone(c.RecentModels)
 	nc.MCP = maps.Clone(c.MCP)
+	nc.missing = maps.Clone(c.missing)
 	if c.Options != nil {
 		opts := *c.Options
 		if c.Options.TUI != nil {
@@ -1458,6 +1462,15 @@ func (p ProviderConfig) SubscriptionModels() ([]catwalk.Model, bool) {
 		return p.GrokModels, true
 	}
 	return nil, false
+}
+
+// MissingModel returns the model that was selected for a slot while another
+// one stands in for it because no Lua plugin has added it yet. Whoever saves
+// or announces the one in Models must not take it for the user's choice.
+// Without plugins there is nothing to wait for, and the one in Models counts.
+func (c *Config) MissingModel(modelType SelectedModelType) (SelectedModel, bool) {
+	model, ok := c.missing[modelType]
+	return model, ok
 }
 
 func (c *Config) GetProviderForModel(modelType SelectedModelType) *ProviderConfig {

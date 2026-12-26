@@ -195,3 +195,22 @@ func TestNilManagerReportsNoServers(t *testing.T) {
 	require.False(t, ok)
 	require.Equal(t, ClientInfo{}, info)
 }
+
+// Only the named servers follow the config. None do before the servers start
+// at all, which starts what the config has by then.
+func TestReinitializeServers(t *testing.T) {
+	t.Parallel()
+
+	server := config.MCPConfig{Type: config.MCPStdio, Command: "crush-test-no-such-command"}
+	mgr := NewManager(config.NewTestStore(&config.Config{
+		Options: &config.Options{},
+		MCP:     config.MCPs{"a": server, "b": server},
+	}))
+	t.Cleanup(func() { _ = mgr.Close(context.Background()) })
+
+	mgr.ReinitializeServers(t.Context(), []string{"a"})
+	require.Empty(t, mgr.GetStates())
+	mgr.ArmInit()
+	mgr.ReinitializeServers(t.Context(), []string{"a"})
+	require.Equal(t, []string{"a"}, slices.Collect(maps.Keys(mgr.GetStates())))
+}

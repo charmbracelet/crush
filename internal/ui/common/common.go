@@ -48,6 +48,9 @@ func IsAudioPath(path string) bool {
 type Common struct {
 	Workspace workspace.Workspace
 	Styles    *styles.Styles
+	// Theme is what the config named as the theme when Styles last followed
+	// it, "" for nothing.
+	Theme string
 }
 
 // Config returns the pure-data configuration associated with this [Common] instance.
@@ -58,16 +61,10 @@ func (c *Common) Config() *config.Config {
 // DefaultCommon returns the default common UI configurations using the
 // theme from config (or the default Charmtone theme if unset).
 func DefaultCommon(ws workspace.Workspace) *Common {
-	var s styles.Styles
-	if ws != nil {
-		s = ThemeStylesFromConfig(ws.Config())
-	} else {
-		s = LoadThemeStyles("")
+	if ws == nil {
+		return NewCommon(ws, "")
 	}
-	return &Common{
-		Workspace: ws,
-		Styles:    &s,
-	}
+	return NewCommon(ws, ThemeNameFromConfig(ws.Config()))
 }
 
 // largeModelProviderID returns the provider ID of the currently selected
@@ -89,6 +86,7 @@ func NewCommon(ws workspace.Workspace, themeName string) *Common {
 	return &Common{
 		Workspace: ws,
 		Styles:    &s,
+		Theme:     themeName,
 	}
 }
 

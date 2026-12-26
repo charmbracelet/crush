@@ -340,6 +340,14 @@ func NewAssistantInfoItem(sty *styles.Styles, message *message.Message, cfg *con
 	}
 }
 
+// SetConfig has the item follow another config, such as one with another
+// format of timestamps.
+func (a *AssistantInfoItem) SetConfig(cfg *config.Config) {
+	a.cfg = cfg
+	a.clearCache()
+	a.Bump()
+}
+
 // ID implements MessageItem.
 func (a *AssistantInfoItem) ID() string {
 	return a.id

@@ -36,6 +36,7 @@ crush models gpt5`,
 		if err != nil {
 			return err
 		}
+		warnPlugins(cmd.ErrOrStderr(), cfg.Plugins())
 
 		term := strings.ToLower(strings.Join(args, " "))
 

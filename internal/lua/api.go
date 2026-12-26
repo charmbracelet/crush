@@ -21,6 +21,7 @@ import (
 // plugin's lock held, before the plugin's file does.
 var modules = []func(p *Plugin, L *glua.LState, crush *glua.LTable){
 	baseModule,
+	configModule,
 	timerModule,
 	uiModule,
 	stdModule,
@@ -157,7 +158,7 @@ func (p *Plugin) logFunc(level slog.Level) glua.LGFunction {
 		for i := range words {
 			words[i] = L.ToStringMeta(L.Get(i + 1)).String()
 		}
-		slog.Log(context.Background(), level, "Plugin log", "plugin", p.name, "message", strings.Join(words, "\t"))
+		p.m.log(level, "Plugin log", "plugin", p.name, "message", strings.Join(words, "\t"))
 		return 0
 	}
 }

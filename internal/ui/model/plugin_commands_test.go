@@ -492,10 +492,12 @@ func TestPluginsDialogTurnsPluginsOff(t *testing.T) {
 	p.press("enter")
 	p.shows("enter turn on")
 	require.Regexp(t, `good +off`, p.screen())
+	require.Equal(t, []string{"set plugins.good.disabled to true"}, p.ws.done())
 	p.until("losing its keys", func() bool { return len(p.pluginCommands.commands)+len(p.pluginCommands.shortcuts) == 0 })
 	p.showsNo("Loading…") // Until then, the dialog takes no keys.
 	p.press("enter")
 	p.shows("enter turn off")
+	require.Equal(t, "set plugins.good.disabled to false", p.ws.done()[1])
 	p.until("getting its command back", func() bool { return len(p.pluginCommands.commands) == 1 })
 	p.showsNo("Loading…")
 	p.typeText("r")

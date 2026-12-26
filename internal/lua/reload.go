@@ -20,6 +20,10 @@ const (
 	// off. What hangs keeps a processor busy until Crush exits.
 	hangPause = time.Minute
 
+	// startBudget is how long [Manager.AwaitStart] waits, as a start handler
+	// may go on for as long as Crush does.
+	startBudget = 5 * time.Second
+
 	// failureTTL is how long Crush says that a plugin did not load. It is
 	// longer than for other messages because it shows up while Crush starts.
 	failureTTL = 20 * time.Second
@@ -133,12 +137,19 @@ func (m *Manager) Reload(ctx context.Context) bool {
 	if m == nil {
 		return true
 	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	// A crushrc can run for a while, and Close waits for this to end.
+	defer context.AfterFunc(m.open, cancel)()
 	end := m.swap.begin()
+	// Without the providers of the plugins, the configuration would fall back
+	// to other models, so it is read while they are still there.
+	ok := m.reloadConfig(ctx)
 	m.unload()
 	m.load(ctx)
 	end()
 	m.notifyChanged()
-	return !slices.ContainsFunc(m.Plugins(), func(info Info) bool { return info.Err != nil })
+	return ok && !slices.ContainsFunc(m.Plugins(), func(info Info) bool { return info.Err != nil || info.ConfigErr != nil })
 }
 
 // Reloading reports whether plugins are being loaded or unloaded, so that
@@ -163,7 +174,7 @@ func (m *Manager) Steady(read func()) {
 
 // Settle waits until plugins are neither being loaded nor unloaded, for those
 // who can't do with less than everything they add. It must not be called on
-// the UI's goroutine.
+// the UI's goroutine, nor with a lock that [Config.Apply] waits for.
 func (m *Manager) Settle(ctx context.Context) {
 	if m == nil || partOfSwap(ctx) {
 		return
@@ -183,8 +194,28 @@ func (m *Manager) Settle(ctx context.Context) {
 	}
 }
 
-// SetEnabled turns a plugin off, or on again, until Crush exits. Like
-// [Manager.Reload] it waits for the plugin.
+// AwaitStart waits a few seconds for the start handlers of the plugins to be
+// done, for those who miss something that one of them may be about to add.
+func (m *Manager) AwaitStart(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(ctx, startBudget)
+	defer cancel()
+	for _, p := range m.all() {
+		p.mu.Lock()
+		starting := p.starting
+		p.mu.Unlock()
+		for _, done := range starting {
+			select {
+			case <-done:
+			case <-p.ctx.Done():
+			case <-ctx.Done():
+				return
+			}
+		}
+	}
+}
+
+// SetEnabled turns a plugin off, or on again, whatever the configuration says,
+// until that is next read. Like [Manager.Reload] it waits for the plugin.
 func (m *Manager) SetEnabled(ctx context.Context, name string, on bool) {
 	if m == nil {
 		return
@@ -216,6 +247,7 @@ func (m *Manager) loadAgain(ctx context.Context, matches func(*Plugin) bool) {
 	started := m.started
 	m.mu.Unlock()
 	if started {
+		m.followConfig()
 		m.startPlugins(plugins[i:i+1], true)
 	}
 }
@@ -244,12 +276,17 @@ func (m *Manager) renew(stuck *Plugin) {
 	m.notifyChanged()
 }
 
-// isDisabled reports whether the user turned a plugin off, see
-// [Manager.SetEnabled].
+// isDisabled reports whether the user turned a plugin off, in the
+// configuration or with [Manager.SetEnabled].
 func (m *Manager) isDisabled(name string) bool {
 	m.mu.RLock()
-	defer m.mu.RUnlock()
-	return m.disabled[name]
+	disabled, chosen := m.disabled[name]
+	m.mu.RUnlock()
+	if chosen || m.opts.Config == nil {
+		return disabled
+	}
+	disabled, _ = m.opts.Config.Get([]string{"plugins", name, "disabled"}).(bool)
+	return disabled
 }
 
 // reloadSoon reloads the plugins without holding up the one that asks.

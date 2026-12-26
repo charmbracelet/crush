@@ -24,7 +24,7 @@ func (s *ConfigStore) SkillConfigDisabled(name string) bool {
 // offers discovered skills, so unknown names cannot arrive from the UI.
 func (s *ConfigStore) SetSkillDisabledConfig(scope Scope, name string, disabled bool) error {
 	const key = "options.disabled_skills"
-	err := s.atomicWrite(scope, func(data []byte) ([]byte, error) {
+	edit := func(data []byte) ([]byte, error) {
 		list := []string{}
 		for _, existing := range gjson.GetBytes(data, key).Array() {
 			if existing.String() != name {
@@ -36,10 +36,11 @@ func (s *ConfigStore) SetSkillDisabledConfig(scope Scope, name string, disabled 
 		}
 		slices.Sort(list)
 		return sjson.SetBytes(data, key, list)
-	})
-	if err != nil {
+	}
+	if err := s.atomicWrite(scope, edit); err != nil {
 		return err
 	}
+	s.pluginLayer.yield(edit, key)
 	if err := s.autoReload(context.Background()); err != nil {
 		slog.Warn("Config file updated but failed to reload in-memory state", "error", err)
 	}

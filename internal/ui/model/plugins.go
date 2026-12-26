@@ -153,7 +153,7 @@ func (m *UI) handlePluginMsg(msg tea.Msg) tea.Cmd {
 		m.pluginHost.changing.Store(false)
 		return m.syncPlugins()
 	case pluginsLoadedMsg:
-		m.showLoadedPlugins()
+		return m.showLoadedPlugins(msg)
 	case pluginRequestMsg:
 		typing := m.editorHasKeyboard()
 		return tea.Batch(m.handlePluginRequest(msg), m.keyRequested(msg.ctx, typing))

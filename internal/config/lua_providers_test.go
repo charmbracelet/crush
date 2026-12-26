@@ -81,6 +81,11 @@ func TestSelectionOfAMissingLuaProviderFallsBack(t *testing.T) {
 
 	// The running one, which loses the plugin and gets it back.
 	require.Equal(t, "echo/echo-2", large(store))
+	require.NoError(t, os.Rename(plugin+".off", plugin))
+	store.Plugins().Reload(t.Context())
+	require.False(t, store.LuaProvidersChanged())
+	require.Equal(t, "echo/echo-2", large(store), "a reload does not get in the way")
+	require.NoError(t, os.Rename(plugin, plugin+".off"))
 	store.Plugins().Reload(t.Context())
 	require.True(t, store.LuaProvidersChanged())
 	require.NoError(t, store.ReloadFromDisk(t.Context()))

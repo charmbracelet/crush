@@ -36,6 +36,13 @@ func (c *Config) Redacted() *Config {
 			nc.CustomTools[name] = t.redacted()
 		}
 	}
+	if c.Plugins != nil {
+		nc.Plugins = make(map[string]PluginConfig, len(c.Plugins))
+		for name, p := range c.Plugins {
+			// Any setting can be a secret, and only the plugin needs them.
+			nc.Plugins[name] = PluginConfig{Disabled: p.Disabled}
+		}
+	}
 	nc.Env = redactMap(c.Env)
 	return &nc
 }

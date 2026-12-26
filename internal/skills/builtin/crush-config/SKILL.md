@@ -133,17 +133,29 @@ provider add example \
 
 ### plugins
 
-A plugin is a Bash script in `$XDG_CONFIG_HOME/crush/plugins/` or
-`.crush/plugins/` that uses the same builtins and runs at config load; it is
-how a provider is added without a Crush release. Non-hidden `*.sh` files run
-in name order, along with those one directory down, and project plugins
-override global ones, with the crushrc overriding both.
+Plugins live in `$XDG_CONFIG_HOME/crush/plugins/` or `.crush/plugins/`. There
+are two kinds:
 
-`crush plugin install <author>/<repo>[@ref]` fetches the `*.sh` files at a
-GitHub repository's root and records the commit they came from, so
+- `*.lua` (or a folder with an `init.lua`) can change almost anything: tools,
+  events of the agent, commands, keys, the UI, models. To write one, use the
+  `crush-plugins` skill.
+- `*.sh` uses the same builtins as a crushrc and runs at config load; it is how a
+  provider is added without a Crush release. These run in name order, along with
+  those one directory down. Project plugins override global ones, and the
+  project's crushrc overrides both.
+
+```bash
+plugin set <name> <setting> [value]  # a setting that a Lua plugin documents
+plugin disable <name>                # keep a Lua plugin from running
+plugin enable <name>
+```
+
+`crush plugin install <author>/<repo>[@ref]` fetches the plugins at a GitHub
+repository's root and records the commit they came from, so
 `crush plugin update` can report the commit it moved to; `crush plugin list`
-shows what is installed and which files no longer match. Read a plugin before
-treating it as configured: it is Bash with the user's shell privileges.
+shows what is installed and which files no longer match. `crush plugin check`
+says whether the Lua plugins load. Read a plugin before treating it as
+configured: it is code with the user's privileges.
 
 ### models
 

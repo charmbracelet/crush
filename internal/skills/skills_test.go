@@ -3,6 +3,7 @@ package skills
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -504,6 +505,24 @@ func TestDiscoverBuiltin(t *testing.T) {
 		}
 	}
 	require.True(t, foundHooks, "crush-hooks builtin skill not found")
+
+	var foundPlugins bool
+	for _, s := range discovered {
+		if s.Name == "crush-plugins" {
+			foundPlugins = true
+			require.Equal(t, "crush://skills/crush-plugins/SKILL.md", s.SkillFilePath)
+			require.Equal(t, "crush://skills/crush-plugins", s.Path)
+			require.NotEmpty(t, s.Description)
+			require.NotEmpty(t, s.Instructions)
+			require.True(t, s.Builtin)
+
+			// The examples that it names are there.
+			for _, m := range regexp.MustCompile("(?m)^- `(\\w+\\.lua)`").FindAllStringSubmatch(s.Instructions, -1) {
+				require.FileExists(t, filepath.Join("builtin", "crush-plugins", "examples", m[1]))
+			}
+		}
+	}
+	require.True(t, foundPlugins, "crush-plugins builtin skill not found")
 }
 
 func TestDeduplicate(t *testing.T) {

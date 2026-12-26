@@ -48,6 +48,7 @@ up the new workspace:
 | `env`             | A list of `KEY=value` strings for the `shell` endpoint and the terminals the user opens. The project's `env` config block overrides them.                     |
 | `version`         | Your Crush version. The server logs a warning if it doesn't match its own.                                                                                    |
 | `channels`        | MCP servers to use as channels. If the directory is already open, this must match its list, or the request fails with a `500`.                                |
+| `idle_plugins`    | Set it if you only look something up or change the config. The project's [Lua plugins](/plugins/lua) don't start until someone opens it without this.         |
 
 ### Staying connected
 

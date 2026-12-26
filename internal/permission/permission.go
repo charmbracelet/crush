@@ -93,6 +93,9 @@ type CreatePermissionRequest struct {
 }
 
 type PermissionNotification struct {
+	// RequestID is the ID of the [PermissionRequest]. Servers of earlier
+	// versions leave it out.
+	RequestID  string `json:"request_id,omitempty"`
 	SessionID  string `json:"session_id"`
 	ToolCallID string `json:"tool_call_id"`
 	Granted    bool   `json:"granted"`
@@ -100,6 +103,15 @@ type PermissionNotification struct {
 	// Cancelled is set when the request was abandoned before a decision
 	// (the turn was cancelled while the prompt was open).
 	Cancelled bool `json:"cancelled"`
+}
+
+// IsFor reports whether the notification is about a request of a tool call. A
+// call can make several, so its ID only counts for lack of the request's own.
+func (n PermissionNotification) IsFor(requestID, toolCallID string) bool {
+	if n.RequestID == "" {
+		return n.ToolCallID == toolCallID
+	}
+	return n.RequestID == requestID
 }
 
 // Outcome is how a permission prompt the user saw was resolved.
@@ -265,6 +277,7 @@ func (s *permissionService) resolve(permission PermissionRequest, granted, denie
 	}
 
 	s.notificationBroker.Publish(pubsub.CreatedEvent, PermissionNotification{
+		RequestID:  req.ID,
 		SessionID:  req.SessionID,
 		ToolCallID: req.ToolCallID,
 		Granted:    granted,
@@ -367,6 +380,7 @@ func (s *permissionService) Request(ctx context.Context, opts CreatePermissionRe
 
 	// Tell the UI that a permission was requested.
 	s.notificationBroker.Publish(pubsub.CreatedEvent, PermissionNotification{
+		RequestID:  permission.ID,
 		SessionID:  opts.SessionID,
 		ToolCallID: opts.ToolCallID,
 	})
@@ -388,6 +402,7 @@ func (s *permissionService) Request(ctx context.Context, opts CreatePermissionRe
 		// so the request they saw is not left open.
 		if _, ok := s.pendingRequests.Take(permission.ID); ok {
 			s.notificationBroker.Publish(pubsub.CreatedEvent, PermissionNotification{
+				RequestID:  permission.ID,
 				SessionID:  opts.SessionID,
 				ToolCallID: opts.ToolCallID,
 				Cancelled:  true,
@@ -429,6 +444,7 @@ func (s *permissionService) isApproved(req PermissionRequest) bool {
 
 func (s *permissionService) notifyGranted(sessionID, toolCallID string) {
 	s.notificationBroker.Publish(pubsub.CreatedEvent, PermissionNotification{
+		RequestID:  uuid.New().String(), // not that of any prompt
 		SessionID:  sessionID,
 		ToolCallID: toolCallID,
 		Granted:    true,

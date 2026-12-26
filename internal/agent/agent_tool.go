@@ -110,6 +110,7 @@ func (c *coordinator) taskAgentConfig(access string, readOnly bool) (config.Agen
 		return writeAgentConfig(c.cfg.Config()), true
 	}
 	task := c.cfg.Config().Agents[config.AgentTask]
+	task.ReadOnly = readOnly
 	if readOnly {
 		task.AllowedTools = slices.DeleteFunc(slices.Clone(task.AllowedTools), func(name string) bool {
 			return name == tools.BashToolName

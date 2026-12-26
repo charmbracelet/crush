@@ -691,6 +691,9 @@ func New(com *common.Common, initialSessionID string, continueLast bool) *UI {
 	// Read the live config on every lookup so a reload that changes a
 	// plugin's tool is picked up by the next render.
 	chat.CustomToolLookup = func(name string) (config.CustomToolConfig, bool) {
+		if t := com.Workspace.Plugins().Tool(name); t != nil {
+			return agenttools.LuaToolConfig(t), true
+		}
 		cfg := com.Config()
 		if cfg == nil {
 			return config.CustomToolConfig{}, false
@@ -7505,7 +7508,7 @@ func (m *UI) handlePermissionNotification(notification permission.PermissionNoti
 		return
 	}
 	if d := m.dialog.Dialog(dialog.PermissionsID); d != nil {
-		if perm, ok := d.(*dialog.Permissions); ok && perm.ToolCallID() == notification.ToolCallID {
+		if perm, ok := d.(*dialog.Permissions); ok && notification.IsFor(perm.RequestID(), perm.ToolCallID()) {
 			m.dialog.CloseDialog(dialog.PermissionsID)
 		}
 	}

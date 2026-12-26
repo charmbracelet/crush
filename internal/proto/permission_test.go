@@ -26,6 +26,12 @@ func TestPermissionRequestParamsTypeAssertable(t *testing.T) {
 		assert   func(t *testing.T, got any)
 	}{
 		{
+			name:     "bash of a plugin",
+			toolName: tools.BashToolName,
+			params:   "command: ls",
+			assert:   func(t *testing.T, got any) { require.Equal(t, "command: ls", got) },
+		},
+		{
 			name:     "bash",
 			toolName: tools.BashToolName,
 			params: tools.BashPermissionsParams{

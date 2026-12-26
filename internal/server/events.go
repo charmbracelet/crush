@@ -82,6 +82,7 @@ func wrapEvent(ev any) *pubsub.Payload {
 		return envelope(pubsub.PayloadTypePermissionNotification, pubsub.Event[proto.PermissionNotification]{
 			Type: e.Type,
 			Payload: proto.PermissionNotification{
+				RequestID:  e.Payload.RequestID,
 				SessionID:  e.Payload.SessionID,
 				ToolCallID: e.Payload.ToolCallID,
 				Granted:    e.Payload.Granted,

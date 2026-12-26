@@ -577,6 +577,7 @@ func TestE2E_PermissionFlowCrossClient(t *testing.T) {
 		return e.Payload.ToolCallID == toolCallID && e.Payload.Granted
 	})
 	require.True(t, ok, "client B must receive a granting PermissionNotification")
+	require.Equal(t, reqEv.Payload.ID, notif.Payload.RequestID)
 	require.True(t, notif.Payload.Granted)
 	require.False(t, notif.Payload.Denied)
 

@@ -39,6 +39,7 @@ import (
 	"github.com/charmbracelet/crush/internal/ledger"
 	"github.com/charmbracelet/crush/internal/log"
 	"github.com/charmbracelet/crush/internal/lsp"
+	"github.com/charmbracelet/crush/internal/lua"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/oauth"
 	"github.com/charmbracelet/crush/internal/oauth/copilot"
@@ -203,6 +204,11 @@ type coordinator struct {
 	shellEnv     []string
 	roots        *session.Roots
 	ledger       ledger.Service
+	plugins      *lua.Manager
+
+	// toolsets are the main agents' own tools as last built, by agent name.
+	toolsetsMu sync.Mutex
+	toolsets   map[string]toolset
 
 	// agentMu guards mainAgent and mainAgentName: SetMainAgent runs on
 	// HTTP handler goroutines while runs, cancels, and probes read the
@@ -334,6 +340,8 @@ type CoordinatorOptions struct {
 	Ledger ledger.Service
 	// ShellEnv overrides the environment of every command the agents' tools run.
 	ShellEnv []string
+	// Plugins are the Lua plugins, whose tools the agents get. May be nil.
+	Plugins *lua.Manager
 }
 
 func NewCoordinator(ctx context.Context, opts CoordinatorOptions) (Coordinator, error) {
@@ -374,6 +382,7 @@ func NewCoordinator(ctx context.Context, opts CoordinatorOptions) (Coordinator, 
 		dispatched:      csync.NewMap[string, *dispatchedAgent](),
 		backgroundAfter: subAgentBackgroundAfter,
 		ledger:          opts.Ledger,
+		plugins:         opts.Plugins,
 	}
 	if c.runComplete != nil {
 		c.planComplete = &planRunCompletePublisher{
@@ -394,6 +403,9 @@ func NewCoordinator(ctx context.Context, opts CoordinatorOptions) (Coordinator, 
 	}
 	c.promptTexts = promptTexts
 
+	// Taken before the prompts are built, so that they are built again if a
+	// plugin changes the tools meanwhile.
+	key := c.skillToggleKey(ctx)
 	coderPrompt, err := c.mainPrompt(agentCfg)
 	if err != nil {
 		return nil, err
@@ -425,7 +437,6 @@ func NewCoordinator(ctx context.Context, opts CoordinatorOptions) (Coordinator, 
 		config.AgentCoder: coderPrompt,
 		config.AgentPlan:  planSystemPrompt,
 	}
-	key := c.skillToggleKey(ctx)
 	c.skillKeys = map[string]string{
 		config.AgentCoder: key,
 		config.AgentPlan:  key,
@@ -433,6 +444,7 @@ func NewCoordinator(ctx context.Context, opts CoordinatorOptions) (Coordinator, 
 
 	c.mainAgent = agent
 	c.mainAgentName = config.AgentCoder
+	c.plugins.OnChange(c.refreshTools)
 	return c, nil
 }
 
@@ -1090,13 +1102,13 @@ func (c *coordinator) skillOverrideOptions() []prompt.Option {
 func (c *coordinator) mainPrompt(agentCfg config.Agent) (*prompt.Prompt, error) {
 	return c.newPrompt(agentCfg.ID, append(
 		c.skillOverrideOptions(),
-		prompt.WithToolNames(c.effectiveToolNames(agentCfg, false)),
+		prompt.WithToolNames(c.promptToolNames(agentCfg)),
 	)...)
 }
 
-// skillToggleKey fingerprints everything that decides which skills the
-// system prompt lists: the config's disabled list and the repository
-// overrides.
+// skillToggleKey fingerprints everything that decides which skills and tools
+// the system prompt lists: the config's disabled list, the repository
+// overrides, and what plugins do to the tools.
 func (c *coordinator) skillToggleKey(ctx context.Context) string {
 	var configDisabled []string
 	if opts := c.cfg.Config().Options; opts != nil {
@@ -1104,7 +1116,9 @@ func (c *coordinator) skillToggleKey(ctx context.Context) string {
 	}
 	repoDisabled, _ := c.sessions.SkillsDisabled(ctx)
 	repoEnabled, _ := c.sessions.SkillsEnabled(ctx)
-	return fmt.Sprint(configDisabled, repoDisabled, repoEnabled)
+	agents := c.cfg.Config().Agents
+	return fmt.Sprint(configDisabled, repoDisabled, repoEnabled,
+		c.promptToolNames(agents[config.AgentCoder]), c.promptToolNames(agents[config.AgentPlan]))
 }
 
 // refreshSkillPrompt rebuilds the agent's system prompt when the skill
@@ -1116,13 +1130,17 @@ func (c *coordinator) refreshSkillPrompt(ctx context.Context, agent SessionAgent
 
 	c.skillKeysMu.Lock()
 	defer c.skillKeysMu.Unlock()
-	p, ok := c.prompts[name]
-	if !ok {
+	if _, ok := c.prompts[name]; !ok {
 		return nil
 	}
 	if c.skillKeys[name] == key {
 		return nil
 	}
+	p, err := c.mainPrompt(c.cfg.Config().Agents[name])
+	if err != nil {
+		return err
+	}
+	c.prompts[name] = p
 	model := agent.Model()
 	systemPrompt, err := p.Build(ctx, model.Model.Provider(), model.Model.Model(), c.cfg, c.omittedTools(model)...)
 	if err != nil {
@@ -1268,9 +1286,10 @@ func (c *coordinator) lspEnabled() bool {
 	return len(cfg.LSP) > 0 || cfg.Options.AutoLSP == nil || *cfg.Options.AutoLSP
 }
 
-// buildTools builds an agent's tools. The bash tool's attribution trailer
-// names the supplied model, the one the agent runs on.
-func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubAgent bool, model Model) ([]fantasy.AgentTool, error) {
+// ownTools builds an agent's tools but for those of Lua plugins. The bash
+// tool's attribution trailer names the supplied model, the one the agent runs
+// on.
+func (c *coordinator) ownTools(ctx context.Context, agent config.Agent, isSubAgent bool, model Model) ([]fantasy.AgentTool, error) {
 	allowed := c.effectiveToolNames(agent, isSubAgent)
 	omitted := c.omittedTools(model)
 
@@ -1411,6 +1430,11 @@ func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubA
 			slog.Debug("MCP not allowed", "tool", tool.Name(), "agent", agent.Name)
 		}
 	}
+	return filteredTools, nil
+}
+
+// finishTools gets tools ready for a model.
+func (c *coordinator) finishTools(filteredTools []fantasy.AgentTool) []fantasy.AgentTool {
 	slices.SortFunc(filteredTools, func(a, b fantasy.AgentTool) int {
 		return strings.Compare(a.Info().Name, b.Info().Name)
 	})
@@ -1419,7 +1443,7 @@ func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubA
 	// included, so a guard hook cannot be sidestepped by delegating.
 	filteredTools = wrapToolsWithHooks(filteredTools, c.hookRunner)
 
-	return filteredTools, nil
+	return filteredTools
 }
 
 // readTools returns the glob, grep and view tools rooted at workingDir.
@@ -2080,11 +2104,11 @@ func (c *coordinator) updateAgentModels(ctx context.Context, agent SessionAgent,
 		return fmt.Errorf("%s agent not configured", name)
 	}
 
-	tools, err := c.buildTools(ctx, agentCfg, false, model)
+	own, err := c.ownTools(ctx, c.withSpareTools(agentCfg), false, model)
 	if err != nil {
 		return err
 	}
-	agent.SetTools(tools)
+	c.setTools(toolset{agent: agent, cfg: agentCfg, own: own})
 	return nil
 }
 

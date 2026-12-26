@@ -122,7 +122,8 @@ func TestQueuedRequestTakesTheGrantItWaitedFor(t *testing.T) {
 		require.Equal(q, answer{granted: true}, *queued)
 		require.Len(q, q.prompts, 1)
 		require.True(q, restarted, "the wait does not count as running")
-		require.Equal(q, PermissionNotification{SessionID: "a", ToolCallID: "a git", Granted: true}, q.notes[len(q.notes)-1])
+		last := q.notes[len(q.notes)-1]
+		require.Equal(q, PermissionNotification{RequestID: last.RequestID, SessionID: "a", ToolCallID: "a git", Granted: true}, last)
 	})
 }
 
@@ -155,5 +156,35 @@ func TestYoloAsksAboutABlockedCommand(t *testing.T) {
 		late := q.ask(q.Context(), "a", "rm x")
 		require.ErrorIs(q, late.err, errWaiting, "the tool saw another mode")
 		q.Deny(q.prompts[0])
+	})
+}
+
+// A tool call can ask more than once, as a plugin's does that asks and then
+// calls bash. What settles one of its requests says nothing about the others.
+func TestNotificationsNameTheirRequest(t *testing.T) {
+	testQueue(t, func(q *queueTest) {
+		q.ask(q.Context(), "a", "make")
+		require.True(q, q.Grant(q.prompts[0]))
+		ctx, cancel := context.WithCancel(q.Context())
+		q.ask(ctx, "a", "make")
+		cancel()
+		synctest.Wait()
+		first, second := q.prompts[0], q.prompts[1]
+		require.Equal(q, first.ToolCallID, second.ToolCallID)
+		q.ask(WithHookApproval(q.Context(), first.ToolCallID), "a", "make")
+
+		type about struct{ first, second bool }
+		var notes []about
+		for _, n := range q.notes {
+			require.Equal(q, first.ToolCallID, n.ToolCallID)
+			require.NotEmpty(q, n.RequestID)
+			notes = append(notes, about{n.IsFor(first.ID, first.ToolCallID), n.IsFor(second.ID, second.ToolCallID)})
+		}
+		require.Equal(q, []about{{first: true}, {first: true}, {second: true}, {second: true}, {}}, notes)
+
+		// Servers of earlier versions only name the call.
+		old := PermissionNotification{ToolCallID: first.ToolCallID}
+		require.True(q, old.IsFor(first.ID, first.ToolCallID))
+		require.False(q, old.IsFor(first.ID, "another"))
 	})
 }

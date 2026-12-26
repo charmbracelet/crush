@@ -21,6 +21,8 @@ import (
 	"os"
 	"sync"
 	"time"
+
+	"github.com/charmbracelet/crush/internal/permission"
 )
 
 // State values matching herdr's PaneAgentState enum.
@@ -54,13 +56,14 @@ func (RunComplete) herdrEvent() {}
 
 // PermissionRequested indicates the agent is waiting for user approval.
 // Transitions to blocked.
-type PermissionRequested struct{ ToolCallID string }
+type PermissionRequested struct{ RequestID, ToolCallID string }
 
 func (PermissionRequested) herdrEvent() {}
 
 // PermissionResolved indicates a permission decision was made.
-// Transitions back to working if a run is active, idle otherwise.
-type PermissionResolved struct{ ToolCallID string }
+// Transitions back to working if a run is active, idle otherwise. RequestID
+// is "" from servers of earlier versions.
+type PermissionResolved struct{ RequestID, ToolCallID string }
 
 func (PermissionResolved) herdrEvent() {}
 
@@ -86,7 +89,7 @@ type Client struct {
 	sessionID string
 	state     string
 	runActive bool
-	blockedOn string // The tool call whose prompt is open.
+	blockedOn PermissionRequested // The prompt that is open.
 	seq       uint64
 
 	snd sender
@@ -198,9 +201,9 @@ func (c *Client) HandleEvent(ev Event) {
 	case RunComplete:
 		c.onRunComplete(e.SessionID)
 	case PermissionRequested:
-		c.onPermissionRequest(e.ToolCallID)
+		c.onPermissionRequest(e)
 	case PermissionResolved:
-		c.onPermissionResolved(e.ToolCallID)
+		c.onPermissionResolved(e)
 	case Summarizing:
 		c.onSummarizing()
 	}
@@ -239,10 +242,10 @@ func (c *Client) onRunComplete(sessionID string) {
 	c.reportLocked(stateIdle)
 }
 
-func (c *Client) onPermissionRequest(toolCallID string) {
+func (c *Client) onPermissionRequest(prompt PermissionRequested) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.blockedOn = toolCallID
+	c.blockedOn = prompt
 	// A permission request implies a run is active, even if no
 	// assistant message has arrived yet (e.g. tool calls that fire
 	// before any text output).
@@ -252,11 +255,13 @@ func (c *Client) onPermissionRequest(toolCallID string) {
 	c.reportLocked(stateBlocked)
 }
 
-func (c *Client) onPermissionResolved(toolCallID string) {
+func (c *Client) onPermissionResolved(resolved PermissionResolved) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	// Calls that needed no answer resolve while another prompt is open.
-	if toolCallID != c.blockedOn {
+	// Calls that needed no answer resolve while another prompt is open, and
+	// so do earlier prompts of the same call.
+	n := permission.PermissionNotification{RequestID: resolved.RequestID, ToolCallID: resolved.ToolCallID}
+	if !n.IsFor(c.blockedOn.RequestID, c.blockedOn.ToolCallID) {
 		return
 	}
 	if c.runActive {

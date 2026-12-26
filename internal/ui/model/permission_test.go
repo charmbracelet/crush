@@ -98,6 +98,25 @@ func TestHandlePermissionNotification_DifferentToolCallIDDoesNotClose(t *testing
 		"notification for unrelated tool call must not close the dialog")
 }
 
+// A plugin's tool can ask, and then call bash, which asks as well. The answer
+// to the first request may only be heard once the second is on screen.
+func TestHandlePermissionNotification_EarlierRequestOfTheCallDoesNotClose(t *testing.T) {
+	t.Parallel()
+
+	u := newTestUIForPermissions()
+	second := permission.PermissionRequest{ID: "perm-6", ToolCallID: "tool-call-C"}
+	u.dialog.OpenDialogWithGrace(dialog.NewPermissions(u.com, second))
+
+	settled := permission.PermissionNotification{RequestID: "perm-5", ToolCallID: "tool-call-C", Granted: true}
+	u.handlePermissionNotification(settled)
+	require.True(t, u.dialog.ContainsDialog(dialog.PermissionsID),
+		"nobody has answered the second request")
+
+	settled.RequestID = second.ID
+	u.handlePermissionNotification(settled)
+	require.False(t, u.dialog.ContainsDialog(dialog.PermissionsID))
+}
+
 // permissionWorkspace is a countingWorkspace with the config the
 // permissions dialog reads its diff mode from.
 type permissionWorkspace struct {

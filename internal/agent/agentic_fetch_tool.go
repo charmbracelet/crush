@@ -108,6 +108,10 @@ func (c *coordinator) agenticFetchTool(_ context.Context, client *http.Client, a
 				}
 			}()
 
+			// The subagent's tools work in a folder of its own, which plugins
+			// know nothing about, so it does without those they replace.
+			allowed := slices.DeleteFunc(slices.Clone(allowed), c.replacedForSubagents)
+
 			small := c.smallOnlyModels(validationResult.SessionID).Small
 			readers := pageReaders(allowed)
 			fetchTools := c.fetchSubagentTools(tmpDir, client, allowed, small)

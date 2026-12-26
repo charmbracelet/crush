@@ -89,6 +89,42 @@ func TestInstallWritesPluginsAndLock(t *testing.T) {
 	require.Len(t, f.seen, before+1)
 }
 
+func TestInstallRetargetsAnUnchangedCommit(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	f := newFakeGitHub(t)
+	f.publish(testRepo, DefaultRef, commitOne, map[string]string{"one.sh": oneScript})
+	f.publish(testRepo, "stable", commitOne, map[string]string{"one.sh": oneScript})
+	first := install(t, root, f, testRepo)
+
+	res := install(t, root, f, testRepo+"@stable")
+	require.True(t, res.UpToDate)
+	require.Equal(t, first.Manifest.InstalledAt, res.Manifest.InstalledAt)
+	require.Equal(t, []string{
+		"/repos/example/crush-plugins/commits/HEAD",
+		"/repos/example/crush-plugins/tarball/" + commitOne,
+		"/repos/example/crush-plugins/commits/stable",
+	}, f.seen, "retargeting the same commit must not download the archive again")
+
+	// Once the branches diverge, an update must follow the newly selected ref.
+	f.publish(testRepo, DefaultRef, commitTwo, map[string]string{"one.sh": oneScript})
+	f.publish(testRepo, "stable", commitV2, map[string]string{"one.sh": twoScript})
+	updated, err := Update(context.Background(), UpdateOptions{
+		Root:   root,
+		Source: mustSource(t, testRepo),
+		GitHub: f.client(),
+	})
+	require.NoError(t, err)
+	require.Equal(t, commitV2, updated.Manifest.Commit)
+	require.Equal(t, "stable", res.Manifest.Ref)
+	require.Equal(t, "stable", updated.Manifest.Ref)
+	require.Equal(t, "stable", mustLoad(t, res.Dir).Ref)
+	body, err := os.ReadFile(filepath.Join(updated.Dir, "one.sh"))
+	require.NoError(t, err)
+	require.Equal(t, twoScript, string(body))
+}
+
 func TestInstallFollowsPinnedRef(t *testing.T) {
 	root := t.TempDir()
 	f := newFakeGitHub(t)

@@ -7,7 +7,7 @@ import (
 	"testing"
 
 	"charm.land/catwalk/v3/pkg/catwalk"
-	"charm.land/fantasy"
+	"charm.land/fantasy/v2"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/stretchr/testify/require"
@@ -27,12 +27,12 @@ func TestTurnFailureReportsTheAttemptCountForEveryKindOfFailure(t *testing.T) {
 	}{
 		{
 			name: "provider error",
-			last: &fantasy.ProviderError{Message: envelope, StatusCode: http.StatusOK},
+			last: &fantasy.Error{Message: envelope, Status: http.StatusOK},
 			want: "Failed after 4 attempts. Overloaded.",
 		},
 		{
 			name: "fantasy error",
-			last: &fantasy.Error{Title: "response failed", Message: "Overloaded (code: server_error)"},
+			last: &fantasy.Error{Message: "Overloaded (code: server_error)"},
 			want: "Failed after 4 attempts. Overloaded (code: server_error)",
 		},
 		{
@@ -44,7 +44,7 @@ func TestTurnFailureReportsTheAttemptCountForEveryKindOfFailure(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			exhausted := &fantasy.RetryError{Errors: []error{tc.last, tc.last, tc.last, tc.last}}
+			exhausted := &fantasy.RetryError{Attempts: 4, Err: tc.last}
 			reason, _, detail := turnFailure(exhausted, Model{}, false)
 
 			require.Equal(t, message.FinishReasonError, reason)
@@ -57,7 +57,7 @@ func TestTurnFailureReportsTheAttemptCountForEveryKindOfFailure(t *testing.T) {
 func TestTurnFailureLeavesACancellationAlone(t *testing.T) {
 	t.Parallel()
 
-	retried := &fantasy.RetryError{Errors: []error{context.Canceled, context.Canceled}}
+	retried := &fantasy.RetryError{Attempts: 2, Err: context.Canceled}
 	reason, title, detail := turnFailure(retried, Model{}, true)
 
 	require.Equal(t, message.FinishReasonCanceled, reason)
@@ -69,7 +69,7 @@ func TestTurnFailureLeavesACancellationAlone(t *testing.T) {
 func TestTurnFailureKeepsARefusalARefusal(t *testing.T) {
 	t.Parallel()
 
-	retried := &fantasy.RetryError{Errors: []error{refusedError(false), refusedError(false), refusedError(false)}}
+	retried := &fantasy.RetryError{Attempts: 3, Err: &refusedError{}}
 	reason, title, detail := turnFailure(retried, Model{}, false)
 
 	require.Equal(t, message.FinishReasonContentFilter, reason)
@@ -84,15 +84,15 @@ func TestTurnFailureKeepsARefusalARefusal(t *testing.T) {
 func TestTurnFailureLeavesASingleFailureAlone(t *testing.T) {
 	t.Parallel()
 
-	plain := &fantasy.ProviderError{Title: "bad request", Message: "bad request", StatusCode: http.StatusBadRequest}
+	plain := &fantasy.Error{Message: "bad request", Status: http.StatusBadRequest}
 	_, title, detail := turnFailure(plain, Model{}, false)
 	require.Equal(t, "Bad Request", title)
 	require.Equal(t, "bad request", detail)
 
-	// fantasy never wraps a single attempt, but guard the degenerate case.
+	// A single attempt is never wrapped, but guard the degenerate case.
 	for _, single := range []error{
-		&fantasy.RetryError{Errors: []error{plain}},
-		&fantasy.RetryError{},
+		plain,
+		&fantasy.RetryError{Attempts: 1, Err: plain},
 	} {
 		_, _, detail := turnFailure(single, Model{}, false)
 		require.NotContains(t, detail, "attempts")
@@ -110,14 +110,13 @@ func TestProviderErrorDetailRebuildsAnAnthropicOverload(t *testing.T) {
 
 	require.Equal(t,
 		"Overloaded. Request req_011Cfm4qDWZ8nD1m4qEtuczo.",
-		providerErrorDetail(&fantasy.ProviderError{Message: raw}))
+		providerErrorDetail(&fantasy.Error{Message: raw}))
 
-	last := &fantasy.ProviderError{
-		Message:        raw,
-		StatusCode:     http.StatusOK,
-		TransientError: fantasy.TransientStreamErrorTypes["overloaded_error"],
+	last := &fantasy.Error{
+		Message: raw,
+		Status:  http.StatusOK,
 	}
-	exhausted := &fantasy.RetryError{Errors: []error{last, last, last, last}}
+	exhausted := &fantasy.RetryError{Attempts: 4, Err: last}
 	_, title, detail := turnFailure(exhausted, Model{}, false)
 
 	require.Equal(t, "Provider Error", title)
@@ -153,7 +152,7 @@ func TestProviderErrorDetailRebuildsOtherProviders(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			require.Equal(t, tc.want, providerErrorDetail(&fantasy.ProviderError{Message: tc.raw}))
+			require.Equal(t, tc.want, providerErrorDetail(&fantasy.Error{Message: tc.raw}))
 		})
 	}
 }
@@ -168,14 +167,11 @@ func TestProviderErrorDetailKeepsAnUnparseableBody(t *testing.T) {
 		`POST "https://x/y": 200 OK {"error":{"details":null}}`,          // parses, says nothing
 		`POST "https://x/y": 429 Too Many Requests`,                      // no body at all
 	} {
-		require.Equal(t, raw, providerErrorDetail(&fantasy.ProviderError{Message: raw}))
+		require.Equal(t, raw, providerErrorDetail(&fantasy.Error{Message: raw}))
 	}
 
 	const opaque = `POST "https://x/y": 502 Bad Gateway <html>upstream down</html>`
-	exhausted := &fantasy.RetryError{Errors: []error{
-		&fantasy.ProviderError{Message: opaque},
-		&fantasy.ProviderError{Message: opaque},
-	}}
+	exhausted := &fantasy.RetryError{Attempts: 2, Err: &fantasy.Error{Message: opaque}}
 	_, _, detail := turnFailure(exhausted, Model{}, false)
 	require.Equal(t, "Failed after 2 attempts. "+opaque, detail)
 }
@@ -184,19 +180,18 @@ func TestProviderErrorDetailKeepsAnUnparseableBody(t *testing.T) {
 func TestProviderErrorDetailLeavesAPlainMessageAlone(t *testing.T) {
 	t.Parallel()
 
-	require.Equal(t, "bad request", providerErrorDetail(&fantasy.ProviderError{Message: "bad request"}))
-	require.Empty(t, providerErrorDetail(&fantasy.ProviderError{}))
+	require.Equal(t, "bad request", providerErrorDetail(&fantasy.Error{Message: "bad request"}))
+	require.Empty(t, providerErrorDetail(&fantasy.Error{}))
 }
 
 // fantasy titles a mid-stream failure from its type, and that title stands.
 func TestTurnFailureKeepsAMeaningfulTitleOnASuccessfulStatus(t *testing.T) {
 	t.Parallel()
 
-	overloaded := &fantasy.ProviderError{
-		Title:      "provider overloaded",
-		Message:    "Overloaded",
-		StatusCode: http.StatusOK,
-		ErrorType:  "overloaded_error",
+	overloaded := &fantasy.Error{
+		Kind:    fantasy.ErrOverloaded,
+		Message: "Overloaded",
+		Status:  http.StatusOK,
 	}
 	_, title, _ := turnFailure(overloaded, Model{}, false)
 	require.Equal(t, "Provider Overloaded", title)
@@ -210,69 +205,62 @@ func TestTurnFailureFindsTheRequestIDWhereTheAdapterPutIt(t *testing.T) {
 
 	for _, tc := range []struct {
 		name string
-		err  *fantasy.ProviderError
+		err  *fantasy.Error
 		want string
 	}{
 		{
-			// providers/anthropic: Message is the SDK's Error(), which
-			// already names the request, and the headers repeat it.
+			// messages: Message already names the request, and the headers
+			// repeat it.
 			name: "anthropic api error",
-			err: &fantasy.ProviderError{
-				Title: "provider overloaded",
+			err: &fantasy.Error{
+				Kind: fantasy.ErrOverloaded,
 				Message: `POST "https://api.anthropic.com/v1/messages": 529 status code 529 ` +
 					`(Request-ID: req_011Anthropic) ` +
 					`{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"},"request_id":"req_011Anthropic"}`,
-				URL:        "https://api.anthropic.com/v1/messages",
-				StatusCode: 529,
-				ResponseHeaders: map[string]string{
-					"Request-Id": "req_011Anthropic",
-					"request-id": "req_011Anthropic",
+				Status: 529,
+				Header: http.Header{
+					"Request-Id": []string{"req_011Anthropic"},
+					"request-id": []string{"req_011Anthropic"},
 				},
-				ResponseBody: []byte("HTTP/1.1 529 status code 529\r\nRequest-Id: req_011Anthropic\r\n\r\n" +
+				Body: []byte("HTTP/1.1 529 status code 529\r\nRequest-Id: req_011Anthropic\r\n\r\n" +
 					`{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"},"request_id":"req_011Anthropic"}`),
-				ErrorType:      "overloaded_error",
-				TransientError: true,
 			},
 			want: "Overloaded. Request req_011Anthropic.",
 		},
 		{
-			// providers/anthropic, mid-stream: no headers, and Message is
-			// only the payload's sentence, so the ID is in ResponseBody.
+			// mid-stream: no headers, and Message is only the payload's
+			// sentence, so the ID is in Body.
 			name: "anthropic stream error",
-			err: &fantasy.ProviderError{
-				Title:          "provider overloaded",
-				Message:        "Overloaded",
-				ResponseBody:   []byte(`{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"},"request_id":"req_011Stream"}`),
-				ErrorType:      "overloaded_error",
-				TransientError: true,
+			err: &fantasy.Error{
+				Kind:    fantasy.ErrOverloaded,
+				Message: "Overloaded",
+				Body:    []byte(`{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"},"request_id":"req_011Stream"}`),
 			},
 			want: "Overloaded. Request req_011Stream.",
 		},
 		{
-			// providers/openai: Message is the bare sentence the SDK parsed,
-			// so the headers are the only place the ID appears.
+			// chatcompletions: Message is the bare sentence, so the headers
+			// are the only place the ID appears.
 			name: "openai api error, header only",
-			err: &fantasy.ProviderError{
-				Title:      "too many requests",
-				Message:    "Rate limit reached for gpt-4",
-				URL:        "https://api.openai.com/v1/chat/completions",
-				StatusCode: http.StatusTooManyRequests,
-				ResponseHeaders: map[string]string{
-					"X-Request-Id": "req_openai123",
-					"x-request-id": "req_openai123",
+			err: &fantasy.Error{
+				Kind:    fantasy.ErrRateLimit,
+				Message: "Rate limit reached for gpt-4",
+				Status:  http.StatusTooManyRequests,
+				Header: http.Header{
+					"X-Request-Id": []string{"req_openai123"},
+					"x-request-id": []string{"req_openai123"},
 				},
-				ResponseBody: []byte("HTTP/1.1 429 Too Many Requests\r\nX-Request-Id: req_openai123\r\n\r\n" +
+				Body: []byte("HTTP/1.1 429 Too Many Requests\r\nX-Request-Id: req_openai123\r\n\r\n" +
 					`{"error":{"message":"Rate limit reached for gpt-4","type":"tokens","code":"rate_limit_exceeded"}}`),
-				ErrorType: "tokens",
 			},
 			want: "Rate limit reached for gpt-4. Request req_openai123.",
 		},
 		{
 			name: "openai api error, no request id",
-			err: &fantasy.ProviderError{
-				Title:      "too many requests",
-				Message:    "Rate limit reached for gpt-4",
-				StatusCode: http.StatusTooManyRequests,
+			err: &fantasy.Error{
+				Kind:    fantasy.ErrRateLimit,
+				Message: "Rate limit reached for gpt-4",
+				Status:  http.StatusTooManyRequests,
 			},
 			want: "Rate limit reached for gpt-4",
 		},
@@ -290,10 +278,10 @@ func TestTurnFailureFindsTheRequestIDWhereTheAdapterPutIt(t *testing.T) {
 func TestProviderErrorRequestIDPrefersTheHeader(t *testing.T) {
 	t.Parallel()
 
-	err := &fantasy.ProviderError{
-		Message:         `{"error":{"message":"Overloaded"},"request_id":"req_body"}`,
-		ResponseHeaders: map[string]string{"request-id": "req_header"},
-		ResponseBody:    []byte(`{"error":{"message":"Overloaded"},"request_id":"req_body"}`),
+	err := &fantasy.Error{
+		Message: `{"error":{"message":"Overloaded"},"request_id":"req_body"}`,
+		Header:  http.Header{"request-id": []string{"req_header"}},
+		Body:    []byte(`{"error":{"message":"Overloaded"},"request_id":"req_body"}`),
 	}
 	_, _, detail := turnFailure(err, Model{}, false)
 	require.Equal(t, "Overloaded. Request req_header.", detail)
@@ -305,10 +293,9 @@ func TestProviderErrorRequestIDPrefersTheHeader(t *testing.T) {
 func TestTurnFailureSendsOnlyCopilotToGitHubSettings(t *testing.T) {
 	t.Parallel()
 
-	notSupported := &fantasy.ProviderError{
-		Title:      "bad request",
-		Message:    "The requested model is not supported.",
-		StatusCode: http.StatusBadRequest,
+	notSupported := &fantasy.Error{
+		Message: "The requested model is not supported.",
+		Status:  http.StatusBadRequest,
 	}
 
 	copilot := Model{

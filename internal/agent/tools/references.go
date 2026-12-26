@@ -11,7 +11,8 @@ import (
 	"sort"
 	"strings"
 
-	"charm.land/fantasy"
+	"charm.land/fantasy/v2"
+	fantasyagent "charm.land/fantasy/v2/agent"
 	"github.com/charmbracelet/crush/internal/fsext"
 	"github.com/charmbracelet/crush/internal/lsp"
 	"github.com/charmbracelet/x/powernap/pkg/lsp/protocol"
@@ -27,19 +28,19 @@ const ReferencesToolName = "lsp_references"
 //go:embed references.md
 var referencesDescription string
 
-func NewReferencesTool(lspManager *lsp.Manager, workingDir string) fantasy.AgentTool {
+func NewReferencesTool(lspManager *lsp.Manager, workingDir string) fantasyagent.Tool {
 	root := fsext.NewRoot(workingDir)
-	return fantasy.NewAgentTool(
+	return NewTool(
 		ReferencesToolName,
 		referencesDescription,
-		func(ctx context.Context, params ReferencesParams, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
+		func(ctx context.Context, params ReferencesParams, call fantasy.ToolCall) (fantasyagent.Result, error) {
 			if params.Symbol == "" {
-				return fantasy.NewTextErrorResponse("symbol is required"), nil
+				return ErrorResult("symbol is required")
 			}
 
 			results, err := resolveSymbolResults(ctx, lspManager, root, params.Symbol, params.Path)
 			if err != nil {
-				return fantasy.NewTextResponse(fmt.Sprintf("Symbol '%s' not found", params.Symbol)), nil
+				return TextResult(fmt.Sprintf("Symbol '%s' not found", params.Symbol)), nil
 			}
 
 			var allLocations []protocol.Location
@@ -63,13 +64,13 @@ func NewReferencesTool(lspManager *lsp.Manager, workingDir string) fantasy.Agent
 
 			if len(allLocations) > 0 {
 				output := formatReferences(cleanupLocations(allLocations))
-				return fantasy.NewTextResponse(output), nil
+				return TextResult(output), nil
 			}
 
 			if allErrs != nil {
-				return fantasy.NewTextErrorResponse(allErrs.Error()), nil
+				return ErrorResult(allErrs.Error())
 			}
-			return fantasy.NewTextResponse(fmt.Sprintf("No references found for symbol '%s'", params.Symbol)), nil
+			return TextResult(fmt.Sprintf("No references found for symbol '%s'", params.Symbol)), nil
 		},
 	)
 }

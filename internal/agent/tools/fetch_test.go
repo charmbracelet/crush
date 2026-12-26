@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -10,24 +11,16 @@ import (
 	"testing"
 	"time"
 
-	"charm.land/fantasy"
+	"charm.land/fantasy/v2"
 	"github.com/stretchr/testify/require"
 )
 
-func runFetchTool(t *testing.T, client *http.Client, url string) (fantasy.ToolResponse, error) {
+func runFetchTool(t *testing.T, client *http.Client, url string) testResponse {
 	t.Helper()
 
 	ctx := context.WithValue(context.Background(), SessionIDContextKey, "test-session")
 	tool := NewFetchTool(&mockPermissionService{}, t.TempDir(), client)
-
-	input, err := json.Marshal(FetchParams{URL: url, Format: "text"})
-	require.NoError(t, err)
-
-	return tool.Run(ctx, fantasy.ToolCall{
-		ID:    "fetch-call",
-		Name:  FetchToolName,
-		Input: string(input),
-	})
+	return asTestResponse(tool.Run(ctx, newToolCall("fetch-call", FetchToolName, FetchParams{URL: url, Format: "text"})))
 }
 
 // A fetch that never completes must be reported to the model as a failed tool
@@ -44,8 +37,7 @@ func TestFetchToolReportsNetworkFailuresAsToolErrors(t *testing.T) {
 		url := server.URL
 		server.Close()
 
-		resp, err := runFetchTool(t, server.Client(), url)
-		require.NoError(t, err)
+		resp := runFetchTool(t, server.Client(), url)
 		require.True(t, resp.IsError)
 		require.Contains(t, resp.Content, "Failed to fetch URL")
 	})
@@ -60,8 +52,7 @@ func TestFetchToolReportsNetworkFailuresAsToolErrors(t *testing.T) {
 		defer server.Close()
 
 		client := &http.Client{Timeout: 20 * time.Millisecond}
-		resp, err := runFetchTool(t, client, server.URL)
-		require.NoError(t, err)
+		resp := runFetchTool(t, client, server.URL)
 		require.True(t, resp.IsError)
 		require.Contains(t, resp.Content, "Failed to fetch URL")
 		require.Contains(t, resp.Content, "context deadline exceeded")
@@ -76,8 +67,7 @@ func TestFetchToolReportsStatusCodesAsToolErrors(t *testing.T) {
 	}))
 	defer server.Close()
 
-	resp, err := runFetchTool(t, server.Client(), server.URL)
-	require.NoError(t, err)
+	resp := runFetchTool(t, server.Client(), server.URL)
 	require.True(t, resp.IsError)
 	require.Contains(t, resp.Content, "Request failed with status code: 404 Not Found")
 }
@@ -91,8 +81,7 @@ func TestFetchToolReturnsContent(t *testing.T) {
 	}))
 	defer server.Close()
 
-	resp, err := runFetchTool(t, server.Client(), server.URL)
-	require.NoError(t, err)
+	resp := runFetchTool(t, server.Client(), server.URL)
 	require.False(t, resp.IsError)
 	require.Contains(t, resp.Content, "hello from fetch")
 }
@@ -115,9 +104,8 @@ func TestFetchToolSavesToFile(t *testing.T) {
 	dest := filepath.Join(dir, "img.png")
 	input, err := json.Marshal(FetchParams{URL: server.URL, FilePath: dest})
 	require.NoError(t, err)
-	resp, err := tool.Run(context.WithValue(t.Context(), SessionIDContextKey, "s"),
-		fantasy.ToolCall{ID: "c", Name: FetchToolName, Input: string(input)})
-	require.NoError(t, err)
+	resp := asTestResponse(tool.Run(context.WithValue(t.Context(), SessionIDContextKey, "s"),
+		fantasy.ToolCall{ID: "c", Name: FetchToolName, Input: jsontext.Value(input)}))
 	require.False(t, resp.IsError, resp.Content)
 	require.NotContains(t, resp.Content, "PNG")
 
@@ -136,9 +124,8 @@ func TestFetchToolDefaultsToMarkdown(t *testing.T) {
 	defer server.Close()
 
 	tool := NewFetchTool(&mockPermissionService{}, t.TempDir(), server.Client())
-	resp, err := tool.Run(context.WithValue(t.Context(), SessionIDContextKey, "s"),
-		fantasy.ToolCall{ID: "c", Name: FetchToolName, Input: `{"url":"` + server.URL + `"}`})
-	require.NoError(t, err)
+	resp := asTestResponse(tool.Run(context.WithValue(t.Context(), SessionIDContextKey, "s"),
+		newToolCall("c", FetchToolName, `{"url":"`+server.URL+`"}`)))
 	require.False(t, resp.IsError, resp.Content)
 	require.Contains(t, resp.Content, "# Title")
 }

@@ -5,7 +5,8 @@ import (
 	_ "embed"
 	"fmt"
 
-	"charm.land/fantasy"
+	"charm.land/fantasy/v2"
+	fantasyagent "charm.land/fantasy/v2/agent"
 	"github.com/charmbracelet/crush/internal/shell"
 )
 
@@ -26,24 +27,24 @@ type JobKillResponseMetadata struct {
 	Description string `json:"description"`
 }
 
-func NewJobKillTool(jobs BackgroundJobs) fantasy.AgentTool {
-	return fantasy.NewAgentTool(
+func NewJobKillTool(jobs BackgroundJobs) fantasyagent.Tool {
+	return NewTool(
 		JobKillToolName,
 		jobKillDescription,
-		func(ctx context.Context, params JobKillParams, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
+		func(ctx context.Context, params JobKillParams, call fantasy.ToolCall) (fantasyagent.Result, error) {
 			if params.ShellID == "" {
-				return fantasy.NewTextErrorResponse("missing shell_id"), nil
+				return ErrorResult("missing shell_id")
 			}
 
 			bgManager := shell.GetBackgroundShellManager()
 
 			scope, err := jobs.Scope(ctx)
 			if err != nil {
-				return fantasy.NewTextErrorResponse(err.Error()), nil
+				return ErrorResult(err.Error())
 			}
 			bgShell, ok := bgManager.Lookup(scope, params.ShellID)
 			if !ok {
-				return fantasy.NewTextErrorResponse(fmt.Sprintf("background shell not found: %s", params.ShellID)), nil
+				return ErrorResult(fmt.Sprintf("background shell not found: %s", params.ShellID))
 			}
 
 			metadata := JobKillResponseMetadata{
@@ -53,11 +54,11 @@ func NewJobKillTool(jobs BackgroundJobs) fantasy.AgentTool {
 			}
 
 			if err := bgManager.Kill(ctx, params.ShellID); err != nil {
-				return fantasy.NewTextErrorResponse(err.Error()), nil
+				return ErrorResult(err.Error())
 			}
 
 			result := fmt.Sprintf("Background shell %s terminated successfully", params.ShellID)
-			return fantasy.WithResponseMetadata(fantasy.NewTextResponse(result), metadata), nil
+			return WithMetadata(TextResult(result), metadata), nil
 		},
 	)
 }

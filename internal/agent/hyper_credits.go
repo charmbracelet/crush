@@ -2,23 +2,24 @@ package agent
 
 import (
 	"context"
+	"iter"
 	"log/slog"
 	"sync"
 	"time"
 
-	"charm.land/fantasy"
+	"charm.land/fantasy/v2"
 	"github.com/charmbracelet/crush/internal/agent/hyper"
 )
 
-// hyperCreditsModel wraps a Hyper language model so that every request
-// also refreshes the remaining hypercredit balance from the /v1/credits
-// endpoint. Hyper completions no longer carry the balance, so it has to
-// be fetched separately. Refreshes run in the background so they never
-// add latency to a turn, and only one runs at a time: refreshes requested
-// while one is in flight are coalesced into a single follow-up fetch, so
-// the balance still reflects every request that finished meanwhile.
+// hyperCreditsModel wraps a Hyper model so that every request also refreshes
+// the remaining hypercredit balance from the /v1/credits endpoint. Hyper
+// completions no longer carry the balance, so it has to be fetched separately.
+// Refreshes run in the background so they never add latency to a turn, and
+// only one runs at a time: refreshes requested while one is in flight are
+// coalesced into a single follow-up fetch, so the balance still reflects every
+// request that finished meanwhile.
 type hyperCreditsModel struct {
-	fantasy.LanguageModel
+	next   fantasy.Model
 	apiKey func() string
 	fetch  func(context.Context, string) (*int, error)
 
@@ -27,41 +28,33 @@ type hyperCreditsModel struct {
 	pending  bool
 }
 
-// newHyperCreditsModel wraps m so every request refreshes the
-// hypercredit balance once it finishes. apiKey resolves the Hyper API key
-// at fetch time. A nil model or resolver returns m unchanged.
-func newHyperCreditsModel(m fantasy.LanguageModel, apiKey func() string) fantasy.LanguageModel {
+// newHyperCreditsModel wraps m so every request refreshes the hypercredit
+// balance once it finishes. apiKey resolves the Hyper API key at fetch time. A
+// nil model or resolver returns m unchanged.
+func newHyperCreditsModel(m fantasy.Model, apiKey func() string) fantasy.Model {
 	if m == nil || apiKey == nil {
 		return m
 	}
 	return &hyperCreditsModel{
-		LanguageModel: m,
-		apiKey:        apiKey,
-		fetch:         hyper.FetchCredits,
+		next:   m,
+		apiKey: apiKey,
+		fetch:  hyper.FetchCredits,
 	}
 }
 
-// Generate implements [fantasy.LanguageModel].
-func (m *hyperCreditsModel) Generate(ctx context.Context, call fantasy.Call) (*fantasy.Response, error) {
-	resp, err := m.LanguageModel.Generate(ctx, call)
-	if err == nil {
-		m.refreshBalance()
-	}
-	return resp, err
-}
+func (m *hyperCreditsModel) Unwrap() fantasy.Model { return m.next }
 
-// Stream implements [fantasy.LanguageModel]. The stream is consumed after
-// Stream returns, so the refresh has to wait for the iteration to end:
-// the balance changes only once the request has been served.
-func (m *hyperCreditsModel) Stream(ctx context.Context, call fantasy.Call) (fantasy.StreamResponse, error) {
-	stream, err := m.LanguageModel.Stream(ctx, call)
-	if err != nil {
-		return nil, err
-	}
-	return func(yield func(fantasy.StreamPart) bool) {
+// Stream implements [fantasy.Model]. The balance changes only once the
+// request has been served, so the refresh waits for the iteration to end.
+func (m *hyperCreditsModel) Stream(ctx context.Context, req *fantasy.Request) iter.Seq2[fantasy.Event, error] {
+	return func(yield func(fantasy.Event, error) bool) {
 		defer m.refreshBalance()
-		stream(yield)
-	}, nil
+		for ev, err := range m.next.Stream(ctx, req) {
+			if !yield(ev, err) {
+				return
+			}
+		}
+	}
 }
 
 // refreshBalance starts a background fetch of the hypercredit balance, or

@@ -37,9 +37,9 @@ func TestServingProvider(t *testing.T) {
 	t.Run("generic providers are selected by the model's wire type", func(t *testing.T) {
 		t.Parallel()
 		for wireType, expected := range map[catwalk.Type]string{
-			catwalk.TypeResponses:   "openai",
-			catwalk.TypeMessages:    "anthropic",
-			catwalk.TypeCompletions: "openai-compat",
+			catwalk.TypeResponses:   apiOpenAI,
+			catwalk.TypeMessages:    apiAnthropic,
+			catwalk.TypeCompletions: apiOpenAICompat,
 		} {
 			require.Equal(t, expected, servingProvider(providerCfg("custom", ""), model(wireType)), wireType)
 			require.Equal(t, expected, servingProvider(providerCfg("custom", wireType), model("")), wireType)
@@ -78,7 +78,7 @@ func TestBuildProviderOpenCodeRouting(t *testing.T) {
 			coord := newTestCoordinator(t, env, providerID, providerCfg)
 
 			for _, wireType := range []catwalk.Type{catwalk.TypeCompletions, catwalk.TypeResponses, catwalk.TypeMessages} {
-				provider, err := coord.buildProvider(providerCfg, config.SelectedModel{
+				provider, err := coord.buildProvider(t.Context(), providerCfg, config.SelectedModel{
 					Model:    "some-model",
 					Provider: providerID,
 				}, false, wireType)

@@ -10,7 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"charm.land/fantasy"
+	"charm.land/fantasy/v2"
+	fantasyagent "charm.land/fantasy/v2/agent"
 
 	"github.com/charmbracelet/crush/internal/agent/tools"
 	"github.com/charmbracelet/crush/internal/message"
@@ -239,39 +240,39 @@ func (c *coordinator) reconcileDispatches(ctx context.Context, agent SessionAgen
 }
 
 // agentStatusTool lets the main agent see what its subagents are doing.
-func (c *coordinator) agentStatusTool() fantasy.AgentTool {
-	return fantasy.NewParallelAgentTool(
+func (c *coordinator) agentStatusTool() fantasyagent.Tool {
+	return newParallelTool(
 		AgentStatusToolName,
 		agentStatusToolDescription,
-		func(ctx context.Context, params AgentStatusParams, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
+		func(ctx context.Context, params AgentStatusParams, call fantasy.ToolCall) (fantasyagent.Result, error) {
 			parentSessionID := tools.GetSessionFromContext(ctx)
 			if parentSessionID == "" {
-				return fantasy.ToolResponse{}, errors.New("session id missing from context")
+				return fantasyagent.Result{}, errors.New("session id missing from context")
 			}
 			msgs, err := c.messages.List(ctx, parentSessionID)
 			if err != nil {
-				return fantasy.ToolResponse{}, fmt.Errorf("read session: %w", err)
+				return fantasyagent.Result{}, fmt.Errorf("read session: %w", err)
 			}
 			records := dispatchHistory(msgs)
 
 			if label := strings.TrimSpace(params.Label); label != "" {
 				record, ok := records.byLabel[label]
 				if !ok {
-					return fantasy.NewTextErrorResponse(fmt.Sprintf(
+					return textErrorResult(fmt.Sprintf(
 						"no subagent %q; known: %s",
 						label, knownLabels(records),
-					)), nil
+					))
 				}
 				text, sum := c.describeDispatch(ctx, parentSessionID, record, true)
 				if sum.State == SubagentRunning {
 					text += "\n\n" + stillRunningNote
 				}
-				return fantasy.WithResponseMetadata(fantasy.NewTextResponse(text),
+				return withResponseMetadata(textResult(text),
 					AgentStatusResponseMetadata{Agents: []AgentStatusSummary{sum}}), nil
 			}
 
 			if len(records.order) == 0 {
-				return fantasy.NewTextResponse("No subagents dispatched."), nil
+				return textResult("No subagents dispatched."), nil
 			}
 			var (
 				lines   []string
@@ -291,7 +292,7 @@ func (c *coordinator) agentStatusTool() fantasy.AgentTool {
 			if running {
 				lines = append(lines, "", stillRunningNote)
 			}
-			return fantasy.WithResponseMetadata(fantasy.NewTextResponse(strings.Join(lines, "\n")), meta), nil
+			return withResponseMetadata(textResult(strings.Join(lines, "\n")), meta), nil
 		},
 	)
 }

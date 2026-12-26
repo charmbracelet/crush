@@ -10,7 +10,7 @@ import (
 	"path/filepath"
 	"time"
 
-	"charm.land/fantasy"
+	fantasyagent "charm.land/fantasy/v2/agent"
 	"github.com/charmbracelet/crush/internal/filepathext"
 	"github.com/charmbracelet/crush/internal/fsext"
 	"github.com/charmbracelet/crush/internal/permission"
@@ -37,7 +37,7 @@ const DownloadToolName = "download"
 const maxDownloadTimeout = 600
 
 // saveURL streams url into filePath after asking permission to write it.
-func saveURL(ctx context.Context, callID string, client *http.Client, permissions permission.Service, root fsext.Root, workingDir, url, filePath string, timeout int) (fantasy.ToolResponse, error) {
+func saveURL(ctx context.Context, callID string, client *http.Client, permissions permission.Service, root fsext.Root, workingDir, url, filePath string, timeout int) (fantasyagent.Result, error) {
 	filePath = filepathext.SmartJoin(workingDir, filePath)
 	// Symlinks are resolved, so a link inside the working directory
 	// that points outside is shown, keyed and written as its target.
@@ -51,7 +51,7 @@ func saveURL(ctx context.Context, callID string, client *http.Client, permission
 
 	sessionID := GetSessionFromContext(ctx)
 	if sessionID == "" {
-		return fantasy.ToolResponse{}, fmt.Errorf("session ID is required for downloading files")
+		return fantasyagent.Result{}, fmt.Errorf("session ID is required for downloading files")
 	}
 
 	p, err := permissions.Request(
@@ -76,10 +76,10 @@ func saveURL(ctx context.Context, callID string, client *http.Client, permission
 		},
 	)
 	if err != nil {
-		return fantasy.ToolResponse{}, err
+		return fantasyagent.Result{}, err
 	}
 	if !p {
-		return NewPermissionDeniedResponse(), nil
+		return NewPermissionDeniedResponse()
 	}
 
 	// Handle timeout with context
@@ -96,23 +96,23 @@ func saveURL(ctx context.Context, callID string, client *http.Client, permission
 
 	req, err := http.NewRequestWithContext(requestCtx, "GET", url, nil)
 	if err != nil {
-		return fantasy.NewTextErrorResponse("Failed to create request: " + err.Error()), nil
+		return ErrorResult("Failed to create request: " + err.Error())
 	}
 
 	req.Header.Set("User-Agent", "crush/1.0")
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return fantasy.NewTextErrorResponse("Failed to download from URL: " + err.Error()), nil
+		return ErrorResult("Failed to download from URL: " + err.Error())
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return fantasy.NewTextErrorResponse(fmt.Sprintf(
+		return ErrorResult(fmt.Sprintf(
 			"Request failed with status code: %d %s",
 			resp.StatusCode,
 			http.StatusText(resp.StatusCode),
-		)), nil
+		))
 	}
 
 	// Write to the path that was resolved and approved, refusing any
@@ -120,7 +120,7 @@ func saveURL(ctx context.Context, callID string, client *http.Client, permission
 	// while the request was in flight.
 	outFile, err := fsext.CreateNoFollow(realPath, 0o666)
 	if err != nil {
-		return fantasy.NewTextErrorResponse("Failed to create output file: " + err.Error()), nil
+		return ErrorResult("Failed to create output file: " + err.Error())
 	}
 	defer outFile.Close()
 
@@ -129,7 +129,7 @@ func saveURL(ctx context.Context, callID string, client *http.Client, permission
 	// and any upstream server limits.
 	bytesWritten, err := io.Copy(outFile, resp.Body)
 	if err != nil {
-		return fantasy.NewTextErrorResponse("Failed to write file: " + err.Error()), nil
+		return ErrorResult("Failed to write file: " + err.Error())
 	}
 
 	contentType := resp.Header.Get("Content-Type")
@@ -138,5 +138,5 @@ func saveURL(ctx context.Context, callID string, client *http.Client, permission
 		responseMsg += fmt.Sprintf(" (Content-Type: %s)", contentType)
 	}
 
-	return fantasy.NewTextResponse(responseMsg), nil
+	return TextResult(responseMsg), nil
 }

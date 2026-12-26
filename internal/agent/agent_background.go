@@ -7,7 +7,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"charm.land/fantasy"
+	fantasyagent "charm.land/fantasy/v2/agent"
 
 	"github.com/charmbracelet/crush/internal/agent/tools"
 )
@@ -59,7 +59,7 @@ func (c *coordinator) runSubAgentMaybeBackground(
 	ctx context.Context,
 	toolName string,
 	params subAgentParams,
-) (fantasy.ToolResponse, error) {
+) (fantasyagent.Result, error) {
 	params.Access = accessOrRead(params.Access)
 	if !c.isInteractive() {
 		return c.runSubAgent(ctx, params)
@@ -84,7 +84,7 @@ func (c *coordinator) runSubAgentMaybeBackground(
 	// Whether the parent can continue this subagent, set by the run and read
 	// when an inline result is taken.
 	var continuable atomic.Bool
-	c.runDispatched(runCtx, entry, gen, func(ctx context.Context) (fantasy.ToolResponse, error) {
+	c.runDispatched(runCtx, entry, gen, func(ctx context.Context) (fantasyagent.Result, error) {
 		run, err := c.runSubAgentWithOutcome(ctx, params)
 		continuable.Store(run.continuable)
 		return run.resp, err
@@ -93,7 +93,7 @@ func (c *coordinator) runSubAgentMaybeBackground(
 	// A foreground result the parent cannot continue leaves nothing in the
 	// registry. A step-limited or looping subagent keeps its entry so the
 	// parent can continue it with agent_send.
-	takeInline := func() (fantasy.ToolResponse, error) {
+	takeInline := func() (fantasyagent.Result, error) {
 		resp, err := entry.result()
 		c.dispatchMu.Lock()
 		if current, ok := c.dispatched.Get(key); ok && current == entry && !continuable.Load() {
@@ -120,13 +120,13 @@ func (c *coordinator) runSubAgentMaybeBackground(
 		entry.stop("the parent turn was cancelled")
 		<-done
 		takeInline()
-		return fantasy.ToolResponse{}, ctx.Err()
+		return fantasyagent.Result{}, ctx.Err()
 	}
 }
 
 // backgroundNotice is what the model gets when a subagent is moved to the
 // background. It names the label so the model can follow up on it.
-func backgroundNotice(label, access string, readOnly bool, prompt string, after time.Duration) fantasy.ToolResponse {
+func backgroundNotice(label, access string, readOnly bool, prompt string, after time.Duration) fantasyagent.Result {
 	notice := fmt.Sprintf(
 		"Still working after %s, so this subagent moved to the background as %q. "+
 			"Its report arrives under that label when it finishes and wakes you, so carry on "+
@@ -134,8 +134,8 @@ func backgroundNotice(label, access string, readOnly bool, prompt string, after 
 			"%s to wait for it. Steer it with %s, or stop it with %s.",
 		after, label, AgentStatusToolName, AgentSendToolName, AgentStopToolName,
 	)
-	return fantasy.WithResponseMetadata(
-		fantasy.NewTextResponse(notice),
+	return withResponseMetadata(
+		textResult(notice),
 		AgentBackgroundMetadata{
 			Label:        label,
 			Backgrounded: true,

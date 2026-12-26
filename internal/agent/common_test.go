@@ -10,9 +10,8 @@ import (
 	"time"
 
 	"charm.land/catwalk/v3/pkg/catwalk"
-	"charm.land/fantasy"
-	"charm.land/fantasy/providers/openaicompat"
-	"charm.land/x/vcr"
+	"charm.land/fantasy/v2"
+	fantasyagent "charm.land/fantasy/v2/agent"
 	"github.com/charmbracelet/crush/internal/agent/notify"
 	"github.com/charmbracelet/crush/internal/agent/prompt"
 	"github.com/charmbracelet/crush/internal/agent/tools"
@@ -48,26 +47,8 @@ type fakeEnv struct {
 	lspClients *csync.Map[string, *lsp.Client]
 }
 
-type builderFunc func(t *testing.T, r *vcr.Recorder) (fantasy.LanguageModel, error)
-
 type modelPair struct {
-	name       string
-	largeModel builderFunc
-	smallModel builderFunc
-}
-
-func hyperBuilder(model string) builderFunc {
-	return func(t *testing.T, r *vcr.Recorder) (fantasy.LanguageModel, error) {
-		provider, err := openaicompat.New(
-			openaicompat.WithBaseURL("https://hyper.charm.land/v1"),
-			openaicompat.WithAPIKey(os.Getenv("CRUSH_HYPER_API_KEY")),
-			openaicompat.WithHTTPClient(&http.Client{Transport: r}),
-		)
-		if err != nil {
-			return nil, err
-		}
-		return provider.LanguageModel(t.Context(), model)
-	}
+	name string
 }
 
 // heldWorkingDirs records the test dirs this process has locked, since a test may call testEnv more than once.
@@ -89,7 +70,7 @@ func lockWorkingDir(t *testing.T, dir string) {
 }
 
 func testEnv(t *testing.T) fakeEnv {
-	// The path is fixed because recorded cassettes embed it, so lock it against another test process using the same one.
+	// The path is fixed so tests log stable absolute paths, and locked against another test process using the same one.
 	workingDir := filepath.Join("/tmp/crush-test/", t.Name())
 	lockWorkingDir(t, workingDir)
 	os.RemoveAll(workingDir)
@@ -136,7 +117,7 @@ func testConfigStore() *config.ConfigStore {
 	return config.NewTestStore(&config.Config{Options: &config.Options{}, Providers: csync.NewMap[string, config.ProviderConfig]()})
 }
 
-func testSessionAgent(env fakeEnv, large, small fantasy.LanguageModel, systemPrompt string, tools ...fantasy.AgentTool) SessionAgent {
+func testSessionAgent(env fakeEnv, large, small fantasy.Model, systemPrompt string, tools ...fantasyagent.Tool) SessionAgent {
 	return testSessionAgentWithNotifier(env, large, small, systemPrompt, nil, tools...)
 }
 
@@ -144,10 +125,10 @@ func testSessionAgent(env fakeEnv, large, small fantasy.LanguageModel, systemPro
 // sink, so tests can observe events such as compaction.
 func testSessionAgentWithNotifier(
 	env fakeEnv,
-	large, small fantasy.LanguageModel,
+	large, small fantasy.Model,
 	systemPrompt string,
 	notifier pubsub.Publisher[notify.Notification],
-	tools ...fantasy.AgentTool,
+	tools ...fantasyagent.Tool,
 ) SessionAgent {
 	largeModel := Model{
 		Model: large,
@@ -176,7 +157,7 @@ func testSessionAgentWithNotifier(
 	return agent
 }
 
-func coderAgent(r *vcr.Recorder, env fakeEnv, large, small fantasy.LanguageModel) (SessionAgent, error) {
+func coderAgent(env fakeEnv, large, small fantasy.Model, providerName, modelName string, client *http.Client) (SessionAgent, error) {
 	fixedTime := func() time.Time {
 		t, _ := time.Parse("1/2/2006", "1/1/2025")
 		return t
@@ -194,42 +175,41 @@ func coderAgent(r *vcr.Recorder, env fakeEnv, large, small fantasy.LanguageModel
 		return nil, err
 	}
 
-	// NOTE(@andreynering): Set a fixed config to ensure cassettes match
-	// independently of user config on `$HOME/.config/crush/crush.json`.
+	// NOTE(@andreynering): Set a fixed config so the system prompt does not
+	// depend on the user config at `$HOME/.config/crush/crush.json`.
 	cfg.Config().Options.Attribution = &config.Attribution{
 		TrailerStyle:  "co-authored-by",
 		GeneratedWith: true,
 	}
 
-	// Clear some fields to avoid issues with VCR cassette matching.
+	// Clear fields that would make the system prompt depend on the host.
 	cfg.Config().Options.SkillsPaths = nil
 	cfg.Config().Options.DisabledSkills = []string{"crush-config"}
 	cfg.Config().Options.ContextPaths = nil
 	cfg.Config().Options.GlobalContextPaths = nil
 	cfg.Config().LSP = nil
 	// The working directory is not a git repository, so Load caps the ls
-	// walk. The cassettes were recorded without that cap.
+	// walk; keep the tool config fixed so the prompt stays deterministic.
 	cfg.Config().Tools.Ls = config.ToolLs{}
 
-	systemPrompt, err := prompt.Build(context.TODO(), large.Provider(), large.Model(), cfg)
+	systemPrompt, err := prompt.Build(context.TODO(), providerName, modelName, cfg)
 	if err != nil {
 		return nil, err
 	}
 
 	// Get the model name for the bash tool
-	modelName := large.Model() // fallback to ID if Name not available
-	if model := cfg.Config().GetModel(large.Provider(), large.Model()); model != nil {
+	if model := cfg.Config().GetModel(providerName, modelName); model != nil {
 		modelName = model.Name
 	}
 
-	allTools := []fantasy.AgentTool{
+	allTools := []fantasyagent.Tool{
 		tools.NewBashTool(env.permissions, env.workingDir, cfg.Config().Options.DataDirectory, cfg.Config().Options.Attribution, modelName, cfg.Config().Options.GetMaxBackgroundJobs(), cfg.Config().Options.GetCoreutils(), cfg.Config().Permissions, tools.BackgroundJobs{}, nil, os.Environ, nil, false),
 		tools.NewEditTool(nil, env.permissions, env.history, *env.filetracker, env.workingDir),
-		tools.NewFetchTool(env.permissions, env.workingDir, r.GetDefaultClient()),
+		tools.NewFetchTool(env.permissions, env.workingDir, client),
 		tools.NewGlobTool(env.permissions, env.workingDir, cfg.Config().Tools.Glob),
 		tools.NewGrepTool(env.permissions, env.workingDir, cfg.Config().Tools.Grep),
 		tools.NewLsTool(env.permissions, env.workingDir, cfg.Config().Tools.Ls),
-		tools.NewSourcegraphTool(r.GetDefaultClient()),
+		tools.NewSourcegraphTool(client),
 		tools.NewViewTool(nil, env.permissions, *env.filetracker, nil, env.workingDir, 0),
 		tools.NewWriteTool(nil, env.permissions, env.history, *env.filetracker, env.workingDir),
 	}

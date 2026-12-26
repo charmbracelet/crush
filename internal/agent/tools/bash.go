@@ -18,7 +18,8 @@ import (
 
 	"github.com/charmbracelet/x/ansi"
 
-	"charm.land/fantasy"
+	"charm.land/fantasy/v2"
+	fantasyagent "charm.land/fantasy/v2/agent"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/fsext"
 	"github.com/charmbracelet/crush/internal/permission"
@@ -282,15 +283,15 @@ func blockFuncs(blocked []string) []shell.BlockFunc {
 // environment commands start with, and hostEnv what the config adds to the
 // environment of commands an editor runs. terminal says whether the agent also
 // has the terminal tool, which bash then sends interactive commands to.
-func NewBashTool(permissions permission.Service, workingDir, spillDir string, attribution *config.Attribution, modelID string, maxBackgroundJobs int, coreutils shell.CoreutilsMode, perms *config.Permissions, jobs BackgroundJobs, progress pubsub.Publisher[ToolProgress], env, hostEnv func() []string, terminal bool) fantasy.AgentTool {
+func NewBashTool(permissions permission.Service, workingDir, spillDir string, attribution *config.Attribution, modelID string, maxBackgroundJobs int, coreutils shell.CoreutilsMode, perms *config.Permissions, jobs BackgroundJobs, progress pubsub.Publisher[ToolProgress], env, hostEnv func() []string, terminal bool) fantasyagent.Tool {
 	blocked := resolveBlockedCommands(perms)
 	userSafe := userSafeCommands(perms)
-	return fantasy.NewAgentTool(
+	return NewTool(
 		BashToolName,
 		string(bashDescription(attribution, modelID, blocked, jobs.Reports(), coreutils, terminal)),
-		func(ctx context.Context, params BashParams, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
+		func(ctx context.Context, params BashParams, call fantasy.ToolCall) (fantasyagent.Result, error) {
 			if params.Command == "" {
-				return fantasy.NewTextErrorResponse("missing command"), nil
+				return ErrorResult("missing command")
 			}
 
 			// Determine working directory
@@ -303,12 +304,12 @@ func NewBashTool(permissions permission.Service, workingDir, spillDir string, at
 
 			sessionID := GetSessionFromContext(ctx)
 			if sessionID == "" {
-				return fantasy.ToolResponse{}, fmt.Errorf("session ID is required for executing shell command")
+				return fantasyagent.Result{}, fmt.Errorf("session ID is required for executing shell command")
 			}
 			mode := permissions.PermissionMode()
 			if !auto {
 				if check.Matched && mode.RefusesDangerous() {
-					return fantasy.NewTextErrorResponse(yoloBlockedMessage(check, blocked)), nil
+					return ErrorResult(yoloBlockedMessage(check, blocked))
 				}
 
 				// Path is only the working directory here, so key the
@@ -343,10 +344,10 @@ func NewBashTool(permissions permission.Service, workingDir, spillDir string, at
 					},
 				)
 				if err != nil {
-					return fantasy.ToolResponse{}, err
+					return fantasyagent.Result{}, err
 				}
 				if !p {
-					return NewPermissionDeniedResponse(), nil
+					return NewPermissionDeniedResponse()
 				}
 				// It may have changed while the call waited.
 				mode = permissions.PermissionMode()
@@ -371,7 +372,7 @@ func NewBashTool(permissions permission.Service, workingDir, spillDir string, at
 			}
 			scope, err := jobs.Scope(ctx)
 			if err != nil {
-				return fantasy.NewTextErrorResponse(err.Error()), nil
+				return ErrorResult(err.Error())
 			}
 			reporter := newProgressReporter(ctx, progress, sessionID, call.ID)
 			shellOpts := &shell.Options{
@@ -439,7 +440,7 @@ func yoloBlockedMessage(check shell.CommandCheck, blocked []string) string {
 	return fmt.Sprintf("blocked: %s, and yolo mode blocks dangerous commands without asking. Tell the user: they can switch to normal mode to be asked about it or use sysadmin mode to allow it%s.", check.Blocked(), fix)
 }
 
-func executeBashCommand(ctx context.Context, params BashParams, shellOpts *shell.Options, spillDir string, maxBackgroundJobs int, jobs BackgroundJobs, scope shell.JobScope, progress *progressReporter) (fantasy.ToolResponse, error) {
+func executeBashCommand(ctx context.Context, params BashParams, shellOpts *shell.Options, spillDir string, maxBackgroundJobs int, jobs BackgroundJobs, scope shell.JobScope, progress *progressReporter) (fantasyagent.Result, error) {
 	// If explicitly requested as background, start immediately with detached context
 	if params.RunInBackground {
 		startTime := time.Now()
@@ -447,7 +448,7 @@ func executeBashCommand(ctx context.Context, params BashParams, shellOpts *shell
 		// Detach from the call's cancellation but keep its values, such as the shell env.
 		bgShell, err := bgManager.Start(context.WithoutCancel(ctx), scope, shellOpts, params.Command, params.Description, maxBackgroundJobs)
 		if err != nil {
-			return fantasy.NewTextErrorResponse("Failed to start background shell: " + err.Error()), nil
+			return ErrorResult("Failed to start background shell: " + err.Error())
 		}
 		bgShell.MarkBackground()
 
@@ -477,7 +478,7 @@ func executeBashCommand(ctx context.Context, params BashParams, shellOpts *shell
 				Background:       params.RunInBackground,
 				WorkingDirectory: bgShell.WorkingDir,
 			}
-			return fantasy.WithResponseMetadata(fantasy.NewTextResponse(bashOutput(stdout, bgShell.WorkingDir)), metadata), nil
+			return WithMetadata(TextResult(bashOutput(stdout, bgShell.WorkingDir)), metadata), nil
 		}
 
 		// Still running after fast-failure check - return as background job
@@ -491,7 +492,7 @@ func executeBashCommand(ctx context.Context, params BashParams, shellOpts *shell
 			ShellID:          bgShell.ID,
 		}
 		response := fmt.Sprintf("Background shell started with ID: %s\n\n%s", bgShell.ID, jobs.nextSteps())
-		return fantasy.WithResponseMetadata(fantasy.NewTextResponse(response), metadata), nil
+		return WithMetadata(TextResult(response), metadata), nil
 	}
 
 	// Start synchronous execution with auto-background support
@@ -501,7 +502,7 @@ func executeBashCommand(ctx context.Context, params BashParams, shellOpts *shell
 	bgManager := shell.GetBackgroundShellManager()
 	bgShell, err := bgManager.Start(context.WithoutCancel(ctx), scope, shellOpts, params.Command, params.Description, maxBackgroundJobs)
 	if err != nil {
-		return fantasy.NewTextErrorResponse("Failed to start shell: " + err.Error()), nil
+		return ErrorResult("Failed to start shell: " + err.Error())
 	}
 
 	// Wait for either completion, auto-background threshold, or context cancellation
@@ -525,7 +526,7 @@ wait:
 			// Incoming context was cancelled before we moved to background
 			// Kill the shell and return error
 			bgManager.Kill(ctx, bgShell.ID)
-			return fantasy.ToolResponse{}, ctx.Err()
+			return fantasyagent.Result{}, ctx.Err()
 		}
 	}
 	stdout, stderr, done, execErr := bgShell.GetOutput()
@@ -545,7 +546,7 @@ wait:
 			Background:       params.RunInBackground,
 			WorkingDirectory: bgShell.WorkingDir,
 		}
-		return fantasy.WithResponseMetadata(fantasy.NewTextResponse(bashOutput(stdout, bgShell.WorkingDir)), metadata), nil
+		return WithMetadata(TextResult(bashOutput(stdout, bgShell.WorkingDir)), metadata), nil
 	}
 
 	// Still running - keep as background job
@@ -560,7 +561,7 @@ wait:
 		ShellID:          bgShell.ID,
 	}
 	response := fmt.Sprintf("Command is taking longer than expected and has been moved to background.\n\nBackground shell ID: %s\n\n%s", bgShell.ID, jobs.nextSteps())
-	return fantasy.WithResponseMetadata(fantasy.NewTextResponse(response), metadata), nil
+	return WithMetadata(TextResult(response), metadata), nil
 }
 
 // hostJob runs a command in the editor's terminal, where the user

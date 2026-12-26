@@ -1,16 +1,18 @@
 package agent
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
+	"iter"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"charm.land/catwalk/v3/pkg/catwalk"
-	"charm.land/fantasy"
-	"charm.land/fantasy/providers/anthropic"
+	"charm.land/fantasy/v2"
 	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/compaction"
 	"github.com/charmbracelet/crush/internal/config"
@@ -20,46 +22,33 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// recordingModel is a [fantasy.LanguageModel] that keeps a rendering of every
-// call it receives, so tests can assert on what actually reached the model.
+// recordingModel is a fantasy.Model that keeps a rendering of every call it
+// receives, so tests can assert on what actually reached the model.
 type recordingModel struct {
 	calls     []string
-	sent      []fantasy.Call
-	maxOutput []int64
+	sent      []*fantasy.Request
+	maxOutput []int
 	text      string
 	fail      error
 }
 
-func (m *recordingModel) Generate(context.Context, fantasy.Call) (*fantasy.Response, error) {
-	return &fantasy.Response{}, nil
-}
-
-func (m *recordingModel) Stream(_ context.Context, call fantasy.Call) (fantasy.StreamResponse, error) {
+func (m *recordingModel) Stream(ctx context.Context, req *fantasy.Request) iter.Seq2[fantasy.Event, error] {
 	if m.fail != nil {
-		return nil, m.fail
+		return func(yield func(fantasy.Event, error) bool) {
+			yield(fantasy.Event{}, m.fail)
+		}
 	}
-	m.calls = append(m.calls, fmt.Sprintf("%+v", call))
-	m.sent = append(m.sent, call)
-	m.maxOutput = append(m.maxOutput, derefMaxTokens(call.MaxOutputTokens))
-	text := m.text
-	return func(yield func(fantasy.StreamPart) bool) {
-		yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeTextStart, ID: "1"})
-		yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeTextDelta, ID: "1", Delta: text})
-		yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeTextEnd, ID: "1"})
-		yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeFinish, FinishReason: fantasy.FinishReasonStop})
-	}, nil
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(req); err != nil {
+		panic("render request: " + err.Error())
+	}
+	m.calls = append(m.calls, buf.String())
+	m.sent = append(m.sent, req)
+	m.maxOutput = append(m.maxOutput, req.MaxTokens)
+	return textTurn(m.text).Seq(ctx, "", "", 0)
 }
-
-func (m *recordingModel) GenerateObject(context.Context, fantasy.ObjectCall) (*fantasy.ObjectResponse, error) {
-	return nil, nil
-}
-
-func (m *recordingModel) StreamObject(context.Context, fantasy.ObjectCall) (fantasy.ObjectStreamResponse, error) {
-	return nil, nil
-}
-
-func (m *recordingModel) Provider() string { return "fake" }
-func (m *recordingModel) Model() string    { return "fake-model" }
 
 // derefMaxTokens reports 0 when the caller left max_tokens to the provider.
 func derefMaxTokens(tokens *int64) int64 {
@@ -97,7 +86,7 @@ func TestSummarizeKeepsRecentTurnsVerbatim(t *testing.T) {
 	// Eight turns well past the retained-tail budget.
 	seedSizedTurns(t, env, sess.ID, 8, 5_000)
 
-	require.NoError(t, sa.Summarize(ctx, sess.ID, sa.Model(), "", fantasy.ProviderOptions{}, nil))
+	require.NoError(t, sa.Summarize(ctx, sess.ID, sa.Model(), "", ProviderOptions{}, nil))
 
 	updated, err := env.sessions.Get(ctx, sess.ID)
 	require.NoError(t, err)
@@ -106,7 +95,7 @@ func TestSummarizeKeepsRecentTurnsVerbatim(t *testing.T) {
 	require.Positive(t, updated.PromptTokens, "a compacted session does not start from an empty context")
 
 	require.Len(t, model.calls, 1)
-	require.Equal(t, int64(compaction.MaxCheckpointTokens), model.maxOutput[0],
+	require.Equal(t, int(compaction.MaxCheckpointTokens), model.maxOutput[0],
 		"the checkpoint request must not inherit an unbounded provider default")
 	require.NotContains(t, model.calls[0], "turn 7", "the retained tail must not be re-sent to be summarized")
 	require.Contains(t, model.calls[0], "turn 0", "the replaced region is what the checkpoint is built from")
@@ -137,12 +126,12 @@ func TestSummarizeMergesThePreviousCheckpoint(t *testing.T) {
 	sess, err := env.sessions.Create(ctx, "test")
 	require.NoError(t, err)
 	seedSizedTurns(t, env, sess.ID, 8, 5_000)
-	require.NoError(t, sa.Summarize(ctx, sess.ID, sa.Model(), "", fantasy.ProviderOptions{}, nil))
+	require.NoError(t, sa.Summarize(ctx, sess.ID, sa.Model(), "", ProviderOptions{}, nil))
 
 	// Grow the session and compact again.
 	seedSizedTurns(t, env, sess.ID, 2, 5_000)
 	model.text = "checkpoint two"
-	require.NoError(t, sa.Summarize(ctx, sess.ID, sa.Model(), "", fantasy.ProviderOptions{}, nil))
+	require.NoError(t, sa.Summarize(ctx, sess.ID, sa.Model(), "", ProviderOptions{}, nil))
 
 	require.Len(t, model.calls, 2)
 	require.Contains(t, model.calls[1], "<previous_checkpoint>",
@@ -161,7 +150,7 @@ func TestSummarizeOnAnEmptySessionDoesNothing(t *testing.T) {
 	sess, err := env.sessions.Create(ctx, "test")
 	require.NoError(t, err)
 
-	require.NoError(t, sa.Summarize(ctx, sess.ID, sa.Model(), "", fantasy.ProviderOptions{}, nil))
+	require.NoError(t, sa.Summarize(ctx, sess.ID, sa.Model(), "", ProviderOptions{}, nil))
 	require.Empty(t, model.calls)
 
 	updated, err := env.sessions.Get(ctx, sess.ID)
@@ -191,7 +180,7 @@ func TestSummarizeAppliesUserInstructions(t *testing.T) {
 	require.NoError(t, err)
 	seedSizedTurns(t, env, sess.ID, 8, 5_000)
 
-	require.NoError(t, sa.Summarize(ctx, sess.ID, sa.Model(), "focus on the failing tests", fantasy.ProviderOptions{}, nil))
+	require.NoError(t, sa.Summarize(ctx, sess.ID, sa.Model(), "focus on the failing tests", ProviderOptions{}, nil))
 
 	require.Len(t, model.calls, 1)
 	require.Contains(t, model.calls[0], "<instructions>")
@@ -239,7 +228,7 @@ func TestSummarizeKeepsFullTextWhenItFits(t *testing.T) {
 	seedToolTurn(t, env, sess.ID, "old", 60_000)
 	seedSizedTurns(t, env, sess.ID, 2, 10)
 
-	require.NoError(t, sa.Summarize(ctx, sess.ID, sa.Model(), "", fantasy.ProviderOptions{}, nil))
+	require.NoError(t, sa.Summarize(ctx, sess.ID, sa.Model(), "", ProviderOptions{}, nil))
 	require.Len(t, model.calls, 1)
 	require.Contains(t, model.calls[0], strings.Repeat("o", 4_000))
 	require.NotContains(t, model.calls[0], "[tool output pruned:")
@@ -260,7 +249,7 @@ func TestSummarizeFallsBackToTheSentView(t *testing.T) {
 	seedToolTurn(t, env, sess.ID, "ancient", 300_000)
 	seedSizedTurns(t, env, sess.ID, 2, 10)
 
-	require.NoError(t, sa.Summarize(ctx, sess.ID, sa.Model(), "", fantasy.ProviderOptions{}, nil))
+	require.NoError(t, sa.Summarize(ctx, sess.ID, sa.Model(), "", ProviderOptions{}, nil))
 	require.Len(t, model.calls, 1)
 	require.Contains(t, model.calls[0], "[tool output pruned: view")
 	require.NotContains(t, model.calls[0], strings.Repeat("o", 4_000))
@@ -331,7 +320,7 @@ func TestSummarizeKeepsPrunedOutputInTheTranscript(t *testing.T) {
 		}
 	}
 
-	require.NoError(t, sa.Summarize(ctx, sess.ID, sa.Model(), "", fantasy.ProviderOptions{}, nil))
+	require.NoError(t, sa.Summarize(ctx, sess.ID, sa.Model(), "", ProviderOptions{}, nil))
 	require.Len(t, model.calls, 1)
 	require.NotContains(t, model.calls[0], "output-marker-0", "the request carries the pruned view")
 
@@ -374,32 +363,28 @@ func TestSummarizeDropsSignedThinking(t *testing.T) {
 		require.NoError(t, err)
 	}
 
-	effort := anthropic.EffortHigh
-	opts := fantasy.ProviderOptions{anthropic.Name: &anthropic.ProviderOptions{
-		Effort:   &effort,
-		Thinking: &anthropic.ThinkingProviderOption{BudgetTokens: 2_000},
+	opts := ProviderOptions{Reasoning: &fantasy.ReasoningConfig{
+		Effort: fantasy.EffortHigh,
+		Budget: 2_000,
 	}}
 	require.NoError(t, sa.Summarize(ctx, sess.ID, sa.Model(), "", opts, nil))
 
 	require.Len(t, model.sent, 1)
 	var reasoning []string
-	for _, msg := range model.sent[0].Prompt {
-		require.NotEmpty(t, msg.Content, "a message left empty by the strip is dropped, not sent bare")
-		for _, part := range msg.Content {
-			if r, ok := fantasy.AsMessagePart[fantasy.ReasoningPart](part); ok {
-				require.Nil(t, anthropic.GetReasoningMetadata(r.ProviderOptions), "signed thinking must not reach the summarizer")
-				reasoning = append(reasoning, r.Text)
+	for _, msg := range model.sent[0].Messages {
+		require.NotEmpty(t, msg.Parts, "a message left empty by the strip is dropped, not sent bare")
+		for _, part := range msg.Parts {
+			if part.Kind == fantasy.PartReasoning && part.Reasoning != nil {
+				require.Empty(t, part.Reasoning.Signature, "signed thinking must not reach the summarizer")
+				reasoning = append(reasoning, part.Reasoning.Text)
 			}
 		}
 	}
 	require.Equal(t, []string{"unsigned thought"}, reasoning, "unsigned reasoning, which some providers require, is kept")
 	require.Contains(t, model.calls[0], "first answer", "what the thinking led to is still summarized")
 
-	sent, ok := model.sent[0].ProviderOptions[anthropic.Name].(*anthropic.ProviderOptions)
-	require.True(t, ok)
-	require.Nil(t, sent.Effort, "a checkpoint is written without thinking")
-	require.Nil(t, sent.Thinking, "a checkpoint is written without thinking")
-	caller := opts[anthropic.Name].(*anthropic.ProviderOptions)
-	require.NotNil(t, caller.Effort, "the caller's options are not mutated")
-	require.NotNil(t, caller.Thinking, "the caller's options are not mutated")
+	require.Nil(t, model.sent[0].Reasoning, "a checkpoint is written without thinking")
+	require.NotNil(t, opts.Reasoning, "the caller's options are not mutated")
+	require.Equal(t, fantasy.EffortHigh, opts.Reasoning.Effort)
+	require.Equal(t, 2000, opts.Reasoning.Budget)
 }

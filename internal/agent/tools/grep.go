@@ -19,7 +19,8 @@ import (
 	"text/template"
 	"time"
 
-	"charm.land/fantasy"
+	"charm.land/fantasy/v2"
+	fantasyagent "charm.land/fantasy/v2/agent"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/csync"
 	"github.com/charmbracelet/crush/internal/filepathext"
@@ -122,14 +123,14 @@ func escapeRegexPattern(pattern string) string {
 	return escaped
 }
 
-func NewGrepTool(permissions permission.Service, workingDir string, config config.ToolGrep) fantasy.AgentTool {
+func NewGrepTool(permissions permission.Service, workingDir string, config config.ToolGrep) fantasyagent.Tool {
 	root := fsext.NewRoot(workingDir)
-	return fantasy.NewAgentTool(
+	return NewTool(
 		GrepToolName,
 		grepDescription(),
-		func(ctx context.Context, params GrepParams, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
+		func(ctx context.Context, params GrepParams, call fantasy.ToolCall) (fantasyagent.Result, error) {
 			if params.Pattern == "" {
-				return fantasy.NewTextErrorResponse("pattern is required"), nil
+				return ErrorResult("pattern is required")
 			}
 
 			searchPattern := params.Pattern
@@ -151,19 +152,19 @@ func NewGrepTool(permissions permission.Service, workingDir string, config confi
 					Params:      params,
 				})
 				if err != nil {
-					return fantasy.ToolResponse{}, err
+					return fantasyagent.Result{}, err
 				}
 				if !granted {
-					return NewPermissionDeniedResponse(), nil
+					return NewPermissionDeniedResponse()
 				}
 			}
 
 			matches, truncated, err := searchFiles(ctx, config.GetTimeout(), searchPattern, realPath, params.Include, 100)
 			if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
-				return fantasy.NewTextErrorResponse("the search timed out; narrow path or include, or ask the user to raise tools.grep.timeout"), nil
+				return ErrorResult("the search timed out; narrow path or include, or ask the user to raise tools.grep.timeout")
 			}
 			if err != nil {
-				return fantasy.NewTextErrorResponse(fmt.Sprintf("error searching files: %v", err)), nil
+				return ErrorResult(fmt.Sprintf("error searching files: %v", err))
 			}
 			searched := fsext.Root{Lexical: searchPath, Physical: realPath}
 			for i := range matches {
@@ -205,8 +206,8 @@ func NewGrepTool(permissions permission.Service, workingDir string, config confi
 				}
 			}
 
-			return fantasy.WithResponseMetadata(
-				fantasy.NewTextResponse(output.String()),
+			return WithMetadata(
+				TextResult(output.String()),
 				GrepResponseMetadata{
 					NumberOfMatches: len(matches),
 					Truncated:       truncated,

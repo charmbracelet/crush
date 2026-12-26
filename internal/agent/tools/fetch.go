@@ -14,7 +14,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"charm.land/fantasy"
+	"charm.land/fantasy/v2"
+	fantasyagent "charm.land/fantasy/v2/agent"
 	md "github.com/JohannesKaufmann/html-to-markdown"
 	"github.com/PuerkitoBio/goquery"
 	"github.com/charmbracelet/crush/internal/fsext"
@@ -57,36 +58,36 @@ func fetchClients(client *http.Client) (page, save *http.Client) {
 	return DefaultHTTPClient(30 * time.Second), DefaultHTTPClient(maxDownloadTimeout * time.Second)
 }
 
-func NewFetchTool(permissions permission.Service, workingDir string, client *http.Client) fantasy.AgentTool {
+func NewFetchTool(permissions permission.Service, workingDir string, client *http.Client) fantasyagent.Tool {
 	client, saveClient := fetchClients(client)
 	root := fsext.NewRoot(workingDir)
 
-	return fantasy.NewParallelAgentTool(
+	return NewParallelTool(
 		FetchToolName,
 		fetchDescription(),
-		func(ctx context.Context, params FetchParams, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
+		func(ctx context.Context, params FetchParams, call fantasy.ToolCall) (fantasyagent.Result, error) {
 			if params.URL == "" {
-				return fantasy.NewTextErrorResponse("URL parameter is required"), nil
+				return ErrorResult("URL parameter is required")
 			}
 			if params.FilePath != "" {
 				if !strings.HasPrefix(params.URL, "http://") && !strings.HasPrefix(params.URL, "https://") {
-					return fantasy.NewTextErrorResponse("URL must start with http:// or https://"), nil
+					return ErrorResult("URL must start with http:// or https://")
 				}
 				return saveURL(ctx, call.ID, saveClient, permissions, root, workingDir, params.URL, params.FilePath, params.Timeout)
 			}
 
 			format := strings.ToLower(cmp.Or(params.Format, "markdown"))
 			if format != "text" && format != "markdown" && format != "html" {
-				return fantasy.NewTextErrorResponse("Format must be one of: text, markdown, html"), nil
+				return ErrorResult("Format must be one of: text, markdown, html")
 			}
 
 			if !strings.HasPrefix(params.URL, "http://") && !strings.HasPrefix(params.URL, "https://") {
-				return fantasy.NewTextErrorResponse("URL must start with http:// or https://"), nil
+				return ErrorResult("URL must start with http:// or https://")
 			}
 
 			sessionID := GetSessionFromContext(ctx)
 			if sessionID == "" {
-				return fantasy.ToolResponse{}, fmt.Errorf("session ID is required for creating a new file")
+				return fantasyagent.Result{}, fmt.Errorf("session ID is required for creating a new file")
 			}
 
 			p, err := permissions.Request(
@@ -103,10 +104,10 @@ func NewFetchTool(permissions permission.Service, workingDir string, client *htt
 				},
 			)
 			if err != nil {
-				return fantasy.ToolResponse{}, err
+				return fantasyagent.Result{}, err
 			}
 			if !p {
-				return NewPermissionDeniedResponse(), nil
+				return NewPermissionDeniedResponse()
 			}
 
 			// maxFetchTimeoutSeconds is the maximum allowed timeout for fetch requests (2 minutes)
@@ -125,30 +126,30 @@ func NewFetchTool(permissions permission.Service, workingDir string, client *htt
 
 			req, err := http.NewRequestWithContext(requestCtx, "GET", params.URL, nil)
 			if err != nil {
-				return fantasy.NewTextErrorResponse("Failed to create request: " + err.Error()), nil
+				return ErrorResult("Failed to create request: " + err.Error())
 			}
 
 			req.Header.Set("User-Agent", "crush/1.0")
 
 			resp, err := client.Do(req)
 			if err != nil {
-				return fantasy.NewTextErrorResponse("Failed to fetch URL: " + err.Error()), nil
+				return ErrorResult("Failed to fetch URL: " + err.Error())
 			}
 			defer resp.Body.Close()
 
 			if resp.StatusCode != http.StatusOK {
-				return fantasy.NewTextErrorResponse(fmt.Sprintf(
+				return ErrorResult(fmt.Sprintf(
 					"Request failed with status code: %d %s",
 					resp.StatusCode,
 					http.StatusText(resp.StatusCode),
-				)), nil
+				))
 			}
 
 			// Read past the limit so a secret straddling it is whole when
 			// secrets are hidden, and the cut below lands on hidden text.
 			body, err := io.ReadAll(io.LimitReader(resp.Body, MaxFetchSize+fetchSlack))
 			if err != nil {
-				return fantasy.NewTextErrorResponse("Failed to read response body: " + err.Error()), nil
+				return ErrorResult("Failed to read response body: " + err.Error())
 			}
 			if len(body) == MaxFetchSize+fetchSlack {
 				body = body[:tokenBoundary(body)]
@@ -158,7 +159,7 @@ func NewFetchTool(permissions permission.Service, workingDir string, client *htt
 
 			validUTF8 := utf8.ValidString(content)
 			if !validUTF8 {
-				return fantasy.NewTextErrorResponse("Response content is not valid UTF-8"), nil
+				return ErrorResult("Response content is not valid UTF-8")
 			}
 			contentType := resp.Header.Get("Content-Type")
 
@@ -167,7 +168,7 @@ func NewFetchTool(permissions permission.Service, workingDir string, client *htt
 				if strings.Contains(contentType, "text/html") {
 					text, err := extractTextFromHTML(content)
 					if err != nil {
-						return fantasy.NewTextErrorResponse("Failed to extract text from HTML: " + err.Error()), nil
+						return ErrorResult("Failed to extract text from HTML: " + err.Error())
 					}
 					content = text
 				}
@@ -176,7 +177,7 @@ func NewFetchTool(permissions permission.Service, workingDir string, client *htt
 				if strings.Contains(contentType, "text/html") {
 					markdown, err := convertHTMLToMarkdown(content)
 					if err != nil {
-						return fantasy.NewTextErrorResponse("Failed to convert HTML to Markdown: " + err.Error()), nil
+						return ErrorResult("Failed to convert HTML to Markdown: " + err.Error())
 					}
 					content = markdown
 				}
@@ -188,14 +189,14 @@ func NewFetchTool(permissions permission.Service, workingDir string, client *htt
 				if strings.Contains(contentType, "text/html") {
 					doc, err := goquery.NewDocumentFromReader(strings.NewReader(content))
 					if err != nil {
-						return fantasy.NewTextErrorResponse("Failed to parse HTML: " + err.Error()), nil
+						return ErrorResult("Failed to parse HTML: " + err.Error())
 					}
 					body, err := doc.Find("body").Html()
 					if err != nil {
-						return fantasy.NewTextErrorResponse("Failed to extract body from HTML: " + err.Error()), nil
+						return ErrorResult("Failed to extract body from HTML: " + err.Error())
 					}
 					if body == "" {
-						return fantasy.NewTextErrorResponse("No body content found in HTML"), nil
+						return ErrorResult("No body content found in HTML")
 					}
 					content = "<html>\n<body>\n" + body + "\n</body>\n</html>"
 				}
@@ -208,7 +209,7 @@ func NewFetchTool(permissions permission.Service, workingDir string, client *htt
 				content += fmt.Sprintf("\n\n[Content truncated to %d bytes]", MaxFetchSize)
 			}
 
-			return fantasy.NewTextResponse(content), nil
+			return TextResult(content), nil
 		},
 	)
 }

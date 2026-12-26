@@ -6,14 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
-	"charm.land/fantasy"
-	"charm.land/fantasy/providers/anthropic"
+	"charm.land/fantasy/v2"
 
 	"github.com/charmbracelet/crush/internal/agent/notify"
 	"github.com/charmbracelet/crush/internal/compaction"
@@ -35,7 +33,7 @@ func summarizeBuffer(contextWindow int64, percent int) int64 {
 // must be the model opts were built for, and adopts the checkpoint it writes.
 // It returns ErrCompactionBlocked when a PreCompact hook blocks it, and nil
 // when the user cancels it.
-func (a *sessionAgent) Summarize(ctx context.Context, sessionID string, model Model, instructions string, opts fantasy.ProviderOptions, onAuthRefresh func(context.Context, *fantasy.ProviderError) error) error {
+func (a *sessionAgent) Summarize(ctx context.Context, sessionID string, model Model, instructions string, opts ProviderOptions, onAuthRefresh func(context.Context, *fantasy.Error) error) error {
 	_, err := a.summarizeManually(ctx, model, sessionID, instructions, opts, onAuthRefresh, true)
 	if errors.Is(err, context.Canceled) {
 		return nil
@@ -47,7 +45,7 @@ func (a *sessionAgent) Summarize(ctx context.Context, sessionID string, model Mo
 // its full history until ConfirmSummarize, so a preview the user rejects or
 // abandons costs the request that wrote it and nothing else. It returns an
 // error whenever there is no checkpoint to show, also when it was canceled.
-func (a *sessionAgent) SummarizePreview(ctx context.Context, sessionID string, model Model, instructions string, opts fantasy.ProviderOptions, onAuthRefresh func(context.Context, *fantasy.ProviderError) error) (compaction.Preview, error) {
+func (a *sessionAgent) SummarizePreview(ctx context.Context, sessionID string, model Model, instructions string, opts ProviderOptions, onAuthRefresh func(context.Context, *fantasy.Error) error) (compaction.Preview, error) {
 	preview, err := a.summarizeManually(ctx, model, sessionID, instructions, opts, onAuthRefresh, false)
 	if preview.CheckpointID == "" {
 		if errors.Is(err, context.Canceled) {
@@ -63,7 +61,7 @@ func (a *sessionAgent) SummarizePreview(ctx context.Context, sessionID string, m
 }
 
 // summarizeManually compacts an idle session.
-func (a *sessionAgent) summarizeManually(ctx context.Context, model Model, sessionID, instructions string, opts fantasy.ProviderOptions, onAuthRefresh func(context.Context, *fantasy.ProviderError) error, commit bool) (preview compaction.Preview, err error) {
+func (a *sessionAgent) summarizeManually(ctx context.Context, model Model, sessionID, instructions string, opts ProviderOptions, onAuthRefresh func(context.Context, *fantasy.Error) error, commit bool) (preview compaction.Preview, err error) {
 	err = a.whileIdle(ctx, sessionID, func(ctx context.Context) error {
 		preview, err = a.runSummarize(ctx, model, sessionID, compactTriggerManual, instructions, opts, onAuthRefresh, commit)
 		return err
@@ -71,18 +69,14 @@ func (a *sessionAgent) summarizeManually(ctx context.Context, model Model, sessi
 	return preview, err
 }
 
-// withoutAnthropicThinking returns a copy of opts with Anthropic thinking off.
+// withoutAnthropicThinking returns a copy of opts with reasoning off.
 // With its signed thinking stripped, a region cut inside a tool loop would end
 // on an assistant turn that thinking requires to open with a thinking block.
-func withoutAnthropicThinking(opts fantasy.ProviderOptions) fantasy.ProviderOptions {
-	o, ok := opts[anthropic.Name].(*anthropic.ProviderOptions)
-	if !ok || o == nil || (o.Thinking == nil && o.Effort == nil) {
+func withoutAnthropicThinking(opts ProviderOptions) ProviderOptions {
+	if opts.Reasoning == nil {
 		return opts
 	}
-	off := *o
-	off.Thinking, off.Effort = nil, nil
-	opts = maps.Clone(opts)
-	opts[anthropic.Name] = &off
+	opts.Reasoning = nil
 	return opts
 }
 
@@ -90,7 +84,7 @@ func withoutAnthropicThinking(opts fantasy.ProviderOptions) fantasy.ProviderOpti
 // opts were built for. Unless commit is set, the checkpoint is written but the
 // session does not adopt it. The caller holds the session's lease; canceling
 // ctx leaves no checkpoint behind and returns context.Canceled.
-func (a *sessionAgent) runSummarize(ctx context.Context, largeModel Model, sessionID, trigger, instructions string, opts fantasy.ProviderOptions, onAuthRefresh func(context.Context, *fantasy.ProviderError) error, commit bool) (_ compaction.Preview, retErr error) {
+func (a *sessionAgent) runSummarize(ctx context.Context, largeModel Model, sessionID, trigger, instructions string, opts ProviderOptions, onAuthRefresh func(context.Context, *fantasy.Error) error, commit bool) (_ compaction.Preview, retErr error) {
 	systemPromptPrefix := largeModel.SystemPromptPrefix
 
 	a.discardPendingPreview(ctx, sessionID)
@@ -183,11 +177,12 @@ func (a *sessionAgent) runSummarize(ctx context.Context, largeModel Model, sessi
 	// rejects the blocks. Only signed thinking goes: providers such as Kimi
 	// require plain reasoning on tool-call turns.
 	for i := range aiMsgs {
-		aiMsgs[i].Content = slices.DeleteFunc(aiMsgs[i].Content, func(part fantasy.MessagePart) bool {
-			return part.GetType() == fantasy.ContentTypeReasoning && anthropic.GetReasoningMetadata(part.Options()) != nil
+		aiMsgs[i].Parts = slices.DeleteFunc(aiMsgs[i].Parts, func(part fantasy.Part) bool {
+			return part.Kind == fantasy.PartReasoning && part.Reasoning != nil &&
+				(part.Reasoning.From("messages", "") || part.Reasoning.From("generatecontent", ""))
 		})
 	}
-	aiMsgs = slices.DeleteFunc(aiMsgs, func(msg fantasy.Message) bool { return len(msg.Content) == 0 })
+	aiMsgs = slices.DeleteFunc(aiMsgs, func(msg fantasy.Message) bool { return len(msg.Parts) == 0 })
 
 	// Compaction is a visible pause, and a failed one is worse than a silent
 	// one, so observers are always told how it ended.
@@ -207,11 +202,6 @@ func (a *sessionAgent) runSummarize(ctx context.Context, largeModel Model, sessi
 		a.publishSummarizing(sessionID, currentSession.Title, true, outcome)
 	}()
 
-	agent := fantasy.NewAgent(
-		largeModel.Model,
-		fantasy.WithSystemPrompt(promptOrBuiltin(a.prompts, "summary")),
-		fantasy.WithUserAgent(userAgent),
-	)
 	summaryMessage, err = a.messages.Create(ctx, sessionID, message.CreateMessageParams{
 		Role:             message.Assistant,
 		Model:            largeModel.ModelCfg.Model,
@@ -288,48 +278,74 @@ func (a *sessionAgent) runSummarize(ctx context.Context, largeModel Model, sessi
 		last:     time.Now().Add(-progressInterval), // the first delta always reports
 	}
 
-	resp, err := agent.Stream(ctx, fantasy.AgentStreamCall{
-		Prompt:          summaryPromptText,
-		MaxOutputTokens: &checkpointTokens,
-		Messages:        aiMsgs,
-		Headers:         sessionHeaders(sessionID, largeModel.SessionAffinityHeader),
-		ProviderOptions: withoutAnthropicThinking(opts),
-		OnAuthRefresh:   onAuthRefresh,
-		ModelProvider: func() fantasy.LanguageModel {
-			return largeModel.latest()
-		},
-		PrepareStep: func(callContext context.Context, options fantasy.PrepareStepFunctionOptions) (_ context.Context, prepared fantasy.PrepareStepResult, err error) {
-			prepared.Messages = options.Messages
-			if systemPromptPrefix != "" {
-				prepared.Messages = append([]fantasy.Message{fantasy.NewSystemMessage(systemPromptPrefix)}, prepared.Messages...)
+	summaryReq := &fantasy.Request{
+		Model:     largeModel.modelID(),
+		MaxTokens: int(checkpointTokens),
+		Header:    headerMap(sessionHeaders(sessionID, largeModel.SessionAffinityHeader)),
+	}
+	summaryOpts := withoutAnthropicThinking(opts)
+	summaryOpts.apply(summaryReq)
+	setSystem(summaryReq, systemPromptPrefix, promptOrBuiltin(a.prompts, "summary"))
+	summaryReq.Messages = append(slices.Clone(aiMsgs), fantasy.User(summaryPromptText))
+
+	summaryModel := withRetryModel(ctx, largeModel, withAuthRefresh(onAuthRefresh))
+	var acc fantasy.Accumulator
+	var streamErr error
+	for ev, evErr := range summaryModel.Stream(ctx, summaryReq) {
+		if evErr != nil {
+			streamErr = evErr
+			break
+		}
+		acc.Add(ev)
+		switch ev.Kind {
+		case fantasy.EventTextDelta:
+			summaryMessage.AppendContent(ev.Delta)
+			if note := progress.advance(len(ev.Delta)); note != "" {
+				a.publishSummarizing(sessionID, currentSession.Title, false, note)
 			}
-			return callContext, prepared, nil
-		},
-		OnReasoningDelta: func(id string, text string) error {
-			summaryMessage.AppendReasoningContent(text)
+			streamErr = a.messages.Update(ctx, summaryMessage)
+		case fantasy.EventReasoningDelta:
+			summaryMessage.AppendReasoningContent(ev.Delta)
 			if note := progress.advance(0); note != "" {
 				a.publishSummarizing(sessionID, currentSession.Title, false, note)
 			}
-			return a.messages.Update(ctx, summaryMessage)
-		},
-		OnReasoningEnd: func(id string, reasoning fantasy.ReasoningContent) error {
-			// Handle anthropic signature.
-			if anthropicData, ok := reasoning.ProviderMetadata["anthropic"]; ok {
-				if signature, ok := anthropicData.(*anthropic.ReasoningOptionMetadata); ok && signature.Signature != "" {
-					summaryMessage.AppendReasoningSignature(signature.Signature)
-				}
+			streamErr = a.messages.Update(ctx, summaryMessage)
+		}
+		if streamErr != nil {
+			break
+		}
+	}
+	response := acc.Response()
+	for _, part := range response.Message.Parts {
+		if part.Kind != fantasy.PartReasoning || part.Reasoning == nil {
+			continue
+		}
+		// Handle anthropic signature.
+		reasoning := *part.Reasoning
+		if len(reasoning.Signature) > 0 {
+			summaryMessage.AppendReasoningSignature(string(reasoning.Signature))
+		}
+		if reasoning.Producer != "" {
+			summaryMessage.SetReasoningProducer(reasoning.Producer)
+		}
+		summaryMessage.FinishThinking()
+		if updateErr := a.messages.Update(ctx, summaryMessage); updateErr != nil {
+			streamErr = updateErr
+		}
+	}
+	var resp *RunResult
+	if streamErr == nil {
+		if !acc.Finished() {
+			streamErr = fantasy.ErrNoFinish
+		} else {
+			resp = &RunResult{
+				Steps:      []StepResult{{Response: *response}},
+				Response:   *response,
+				TotalUsage: response.Usage,
 			}
-			summaryMessage.FinishThinking()
-			return a.messages.Update(ctx, summaryMessage)
-		},
-		OnTextDelta: func(id, text string) error {
-			summaryMessage.AppendContent(text)
-			if note := progress.advance(len(text)); note != "" {
-				a.publishSummarizing(sessionID, currentSession.Title, false, note)
-			}
-			return a.messages.Update(ctx, summaryMessage)
-		},
-	})
+		}
+	}
+	err = streamErr
 	if errors.Is(err, context.Canceled) {
 		return compaction.Preview{}, err
 	}
@@ -343,20 +359,10 @@ func (a *sessionAgent) runSummarize(ctx context.Context, largeModel Model, sessi
 		return compaction.Preview{}, err
 	}
 
-	var overrideCost *float64
 	for _, step := range resp.Steps {
-		setPrismModel(&summaryMessage, extractPrismModel(step.ProviderMetadata))
-		summaryMessage.PrismHypercreditSavings, summaryMessage.PrismDollarSavings = extractPrismSavings(step.ProviderMetadata)
-		if stepCost := a.openrouterCost(step.ProviderMetadata); stepCost != nil {
-			if overrideCost != nil {
-				*stepCost += *overrideCost
-			}
-			overrideCost = stepCost
-		}
+		setPrismFromInfo(&summaryMessage, step.Response.Info)
 	}
-	if hyperCost := a.hyperStepsCost(largeModel, resp.Steps); hyperCost != nil {
-		overrideCost = hyperCost
-	}
+	overrideCost := a.stepsCost(largeModel, resp.Steps)
 	// The request is paid for from here on, whatever becomes of its checkpoint.
 	cost := a.billUsage(largeModel, sessionID, resp.TotalUsage, overrideCost, false)
 	if _, err := a.sessions.AddCost(context.WithoutCancel(ctx), sessionID, cost); err != nil {
@@ -367,7 +373,7 @@ func (a *sessionAgent) runSummarize(ctx context.Context, largeModel Model, sessi
 	// goes on reading from, so record and log why it is incomplete
 	// rather than filing it under a clean end_turn. Unknown finishes
 	// (providers that never report one) keep the historical end_turn.
-	finishReason, finishMessage, finishDetails := turnFinish(largeModel, sessionID, resp.Response.FinishReason)
+	finishReason, finishMessage, finishDetails := turnFinish(largeModel, sessionID, resp.Response.Finish)
 	if finishReason == message.FinishReasonUnknown {
 		finishReason = message.FinishReasonEndTurn
 	}
@@ -384,7 +390,7 @@ func (a *sessionAgent) runSummarize(ctx context.Context, largeModel Model, sessi
 		if err := a.messages.Update(ctx, summaryMessage); err != nil {
 			return compaction.Preview{}, err
 		}
-		return compaction.Preview{}, fmt.Errorf("%w (finish_reason=%s)", ErrSummaryFailed, resp.Response.FinishReason)
+		return compaction.Preview{}, fmt.Errorf("%w (finish_reason=%s)", ErrSummaryFailed, resp.Response.Finish)
 	}
 
 	// In the default mode the appendix follows the summary: it is appended

@@ -5,16 +5,18 @@ import (
 	"errors"
 	"testing"
 
-	"charm.land/fantasy"
+	"charm.land/fantasy/v2"
+	fantasyagent "charm.land/fantasy/v2/agent"
+	"charm.land/fantasy/v2/fantasytest"
 	"github.com/stretchr/testify/require"
 )
 
-func repairTestTools() []fantasy.AgentTool {
-	var tools []fantasy.AgentTool
+func repairTestTools() []fantasyagent.Tool {
+	var tools []fantasyagent.Tool
 	for _, name := range []string{"view", "grep", "edit", "bash", "todos", "question", "glob", "fetch"} {
-		tools = append(tools, fantasy.NewAgentTool(name, name,
-			func(context.Context, map[string]any, fantasy.ToolCall) (fantasy.ToolResponse, error) {
-				return fantasy.ToolResponse{}, nil
+		tools = append(tools, fantasyagent.NewTool(name, name,
+			func(context.Context, struct{}) (string, error) {
+				return "", nil
 			}))
 	}
 	return tools
@@ -61,63 +63,41 @@ func TestResolveToolName(t *testing.T) {
 // malformed input, which replacing fantasy's default would otherwise lose.
 func TestRepairToolCallKeepsJSONRepair(t *testing.T) {
 	t.Parallel()
-	repaired, err := repairToolCall(t.Context(), fantasy.ToolCallRepairOptions{
-		OriginalToolCall: fantasy.ToolCallContent{ToolName: "Read", Input: `{"file_path": "/a.go",}`},
-		AvailableTools:   repairTestTools(),
-	})
-	require.NoError(t, err)
-	require.Equal(t, "view", repaired.ToolName)
-	require.JSONEq(t, `{"file_path": "/a.go"}`, repaired.Input)
-}
-
-// misnamedToolModel calls "Read" with trailing-comma JSON, then finishes.
-type misnamedToolModel struct{ calls int }
-
-func (m *misnamedToolModel) Provider() string { return "fake" }
-func (m *misnamedToolModel) Model() string    { return "misnamed" }
-func (m *misnamedToolModel) Generate(context.Context, fantasy.Call) (*fantasy.Response, error) {
-	return nil, errors.New("not implemented")
-}
-
-func (m *misnamedToolModel) GenerateObject(context.Context, fantasy.ObjectCall) (*fantasy.ObjectResponse, error) {
-	return nil, errors.New("not implemented")
-}
-
-func (m *misnamedToolModel) StreamObject(context.Context, fantasy.ObjectCall) (fantasy.ObjectStreamResponse, error) {
-	return nil, errors.New("not implemented")
-}
-
-func (m *misnamedToolModel) Stream(context.Context, fantasy.Call) (fantasy.StreamResponse, error) {
-	m.calls++
-	first := m.calls == 1
-	return func(yield func(fantasy.StreamPart) bool) {
-		if first {
-			yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeToolCall, ID: "c1", ToolCallName: "Read", ToolCallInput: `{"file_path": "/a.go",}`})
-			yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeFinish, FinishReason: fantasy.FinishReasonToolCalls})
-			return
-		}
-		yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeTextStart, ID: "t"})
-		yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeTextDelta, ID: "t", Delta: "done"})
-		yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeTextEnd, ID: "t"})
-		yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeFinish, FinishReason: fantasy.FinishReasonStop})
-	}, nil
+	repaired, ok := repairToolCall(t.Context(),
+		fantasy.ToolCall{ID: "c1", Name: "Read", Input: []byte(`{"file_path": "/a.go",}`)},
+		errors.New("invalid input"),
+		repairTestTools())
+	require.True(t, ok)
+	require.Equal(t, "view", repaired.Name)
+	require.JSONEq(t, `{"file_path": "/a.go"}`, string(repaired.Input))
 }
 
 // TestRunRepairsMisnamedToolCall drives a real session: a call to "Read"
-// with malformed JSON reaches the view tool instead of failing.
+// with malformed JSON reaches the view tool instead of failing. The call is
+// scripted as invalid, so the Fake streams its raw text rather than JSON.
 func TestRunRepairsMisnamedToolCall(t *testing.T) {
 	t.Parallel()
 	env := testEnv(t)
 	var got string
-	view := fantasy.NewAgentTool("view", "view",
+	view := fantasyagent.NewTool("view", "view",
 		func(_ context.Context, in struct {
 			FilePath string `json:"file_path"`
-		}, _ fantasy.ToolCall,
-		) (fantasy.ToolResponse, error) {
+		},
+		) (string, error) {
 			got = in.FilePath
-			return fantasy.NewTextResponse("contents"), nil
+			return "contents", nil
 		})
-	agent := testSessionAgent(env, &misnamedToolModel{}, &finishStreamModel{text: "title"}, "system", view)
+	misnamed := fantasy.ToolCall{
+		ID:      "c1",
+		Name:    "Read",
+		Input:   []byte(`{"file_path": "/a.go",}`),
+		Invalid: true,
+	}
+	large := &fantasytest.Fake{Turns: []fantasytest.Turn{
+		{Parts: []fantasy.Part{fantasy.ToolCallPart(misnamed)}},
+		textTurn("done"),
+	}}
+	agent := testSessionAgent(env, large, textModel("title"), "system", view)
 	sess, err := env.sessions.Create(t.Context(), "s")
 	require.NoError(t, err)
 	_, err = agent.Run(t.Context(), SessionAgentCall{SessionID: sess.ID, Prompt: "read it"})

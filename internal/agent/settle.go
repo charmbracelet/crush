@@ -7,7 +7,7 @@ import (
 	"log/slog"
 	"time"
 
-	"charm.land/fantasy"
+	"charm.land/fantasy/v2"
 
 	"github.com/charmbracelet/crush/internal/message"
 )
@@ -25,61 +25,52 @@ const (
 )
 
 // toolResultsForCalls builds the tool message that must immediately follow
-// an assistant message with tool calls. toolResultsByCall holds one result
-// per call and is consumed, so a result stored alongside results for
-// other assistants is emitted once, next to the call that asked for it. A
+// an assistant message with tool calls. toolResultsByCall is consumed, and a
 // call with no stored result gets a synthetic one; settling should have made
 // that impossible, so it is logged as a warning.
-func toolResultsForCalls(m message.Message, toolResultsByCall map[string]fantasy.ToolResultPart) fantasy.Message {
-	content := make([]fantasy.MessagePart, 0, len(m.ToolCalls()))
-	for _, tc := range m.ToolCalls() {
+func toolResultsForCalls(m message.Message, toolResultsByCall map[string]fantasy.ToolResult) fantasy.Message {
+	calls := m.ToolCalls()
+	parts := make([]fantasy.Part, 0, len(calls))
+	for _, tc := range calls {
 		result, ok := toolResultsByCall[tc.ID]
 		delete(toolResultsByCall, tc.ID)
-		if ok {
-			content = append(content, result)
-			continue
+		if !ok {
+			slog.Warn("Injecting synthetic tool result for orphaned tool call",
+				"tool_call_id", tc.ID, "tool_name", tc.Name)
+			result = fantasy.ToolResult{
+				CallID:  tc.ID,
+				Name:    tc.Name,
+				Parts:   []fantasy.Part{fantasy.TextPart(interruptedToolCallResult)},
+				IsError: true,
+			}
 		}
-		slog.Warn(
-			"Injecting synthetic tool result for orphaned tool call",
-			"tool_call_id", tc.ID,
-			"tool_name", tc.Name,
-		)
-		content = append(content, fantasy.ToolResultPart{
-			ToolCallID: tc.ID,
-			Output: fantasy.ToolResultOutputContentError{
-				Error: errors.New(interruptedToolCallResult),
-			},
-		})
+		parts = append(parts, fantasy.ToolResultPart(result))
 	}
-	return fantasy.Message{
-		Role:    fantasy.MessageRoleTool,
-		Content: content,
-	}
+	return fantasy.Message{Role: fantasy.RoleTool, Parts: parts}
 }
 
 // turnEndReason reports what to tell the model about a call its turn left
 // unanswered. Why the turn stopped decides what a retry should change.
 func turnEndReason(assistant *message.Message, runErr error) (string, message.ToolResultOutcome) {
-	switch {
-	case errors.Is(runErr, context.Canceled):
+	if errors.Is(runErr, context.Canceled) {
 		return canceledToolCallResult, message.ToolResultOutcomeCancelled
-	case errors.Is(runErr, errRefused):
+	}
+	if errors.Is(runErr, errRefused) {
 		return refusedToolCallResult, ""
-	case runErr != nil:
+	}
+	if runErr != nil {
 		return failedToolCallResult, ""
 	}
 	finish := assistant.FinishPart()
-	if finish == nil {
+	switch {
+	case finish == nil:
 		return abandonedToolCallResult, ""
-	}
-	switch finish.Reason {
-	case message.FinishReasonMaxTokens:
+	case finish.Reason == message.FinishReasonMaxTokens:
 		return truncatedToolCallResult, ""
-	case message.FinishReasonContentFilter:
+	case finish.Reason == message.FinishReasonContentFilter:
 		return refusedToolCallResult, ""
-	default:
-		return abandonedToolCallResult, ""
 	}
+	return abandonedToolCallResult, ""
 }
 
 // settleTurn answers every call in the turn's last assistant message that
@@ -91,6 +82,9 @@ func (a *sessionAgent) settleTurn(ctx context.Context, assistant *message.Messag
 		if !answered(tc.ID) {
 			open = append(open, tc)
 		}
+	}
+	if len(open) == 0 {
+		return nil
 	}
 	reason, outcome := turnEndReason(assistant, runErr)
 	_, err := settleToolCalls(ctx, a.messages, assistant, open, reason, outcome)
@@ -106,14 +100,10 @@ func settleToolCalls(ctx context.Context, messages message.Service, assistant *m
 	}
 	for _, tc := range calls {
 		slog.Warn("Settling a tool call that will never be answered",
-			"session_id", assistant.SessionID,
-			"tool_call_id", tc.ID,
-			"tool_name", tc.Name,
-			"reason", reason)
-		if !tc.Finished {
-			tc.Finished = true
-			assistant.AddToolCall(tc)
-		}
+			"session_id", assistant.SessionID, "tool_call_id", tc.ID,
+			"tool_name", tc.Name, "reason", reason)
+		tc.Finished = true
+		assistant.AddToolCall(tc)
 	}
 	if err := messages.Update(ctx, *assistant); err != nil {
 		return nil, fmt.Errorf("failed to settle tool calls: %w", err)
@@ -150,7 +140,6 @@ func repairInterruptedToolCalls(ctx context.Context, messages message.Service, m
 			resolved[tr.ToolCallID] = struct{}{}
 		}
 	}
-
 	var repaired []message.Message
 	for i := range msgs {
 		msg := &msgs[i]

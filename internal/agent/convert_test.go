@@ -2,10 +2,9 @@ package agent
 
 import (
 	"encoding/base64"
-	"errors"
 	"testing"
 
-	"charm.land/fantasy"
+	"charm.land/fantasy/v2"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/stretchr/testify/require"
 )
@@ -13,37 +12,35 @@ import (
 func TestConvertToToolResult_Outcome(t *testing.T) {
 	t.Parallel()
 
-	result := fantasy.ToolResultContent{
-		ToolCallID:     "call_denied",
-		ToolName:       "write",
-		ClientMetadata: `{"outcome":"denied","diff":"unchanged"}`,
-		Result: fantasy.ToolResultOutputContentError{
-			Error: errors.New("User denied permission"),
+	tr := (&sessionAgent{}).convertToToolResult(toolResultEvent{
+		Result: fantasy.ToolResult{
+			CallID:  "call_denied",
+			Name:    "write",
+			Parts:   []fantasy.Part{fantasy.TextPart("User denied permission")},
+			IsError: true,
 		},
-	}
-	tr := (&sessionAgent{}).convertToToolResult(result)
+		Meta: `{"outcome":"denied","diff":"unchanged"}`,
+	})
 	require.Equal(t, message.ToolResultOutcomeDenied, tr.Outcome)
-	require.Equal(t, result.ClientMetadata, tr.Metadata)
+	require.Equal(t, `{"outcome":"denied","diff":"unchanged"}`, tr.Metadata)
 	require.Equal(t, "User denied permission", tr.Content)
 }
 
-func TestConvertToToolResult_InvalidBase64(t *testing.T) {
+// v2 file parts carry raw bytes, so any media content can be stored: the
+// base64 encoding that used to fail happens on the way out.
+func TestConvertToToolResult_BinaryMedia(t *testing.T) {
 	t.Parallel()
 
 	a := &sessionAgent{}
-	result := fantasy.ToolResultContent{
-		ToolCallID: "call_123",
-		ToolName:   "test_tool",
-		Result: fantasy.ToolResultOutputContentMedia{
-			Data:      "abc\x80def",
-			MediaType: "image/png",
+	tr := a.convertToToolResult(toolResultEvent{
+		Result: fantasy.ToolResult{
+			CallID: "call_123",
+			Name:   "test_tool",
+			Parts:  []fantasy.Part{fantasy.FilePart("image/png", []byte("abc\x80def"))},
 		},
-	}
-
-	tr := a.convertToToolResult(result)
-	require.True(t, tr.IsError)
-	require.Empty(t, tr.Data)
-	require.Contains(t, tr.Content, "invalid encoding")
+	})
+	require.False(t, tr.IsError)
+	require.Equal(t, base64.StdEncoding.EncodeToString([]byte("abc\x80def")), tr.Data)
 	require.Equal(t, "call_123", tr.ToolCallID)
 	require.Equal(t, "test_tool", tr.Name)
 }
@@ -52,21 +49,20 @@ func TestConvertToToolResult_ValidMedia(t *testing.T) {
 	t.Parallel()
 
 	a := &sessionAgent{}
-	validData := base64.StdEncoding.EncodeToString([]byte("test image data"))
+	validData := []byte("test image data")
 
-	result := fantasy.ToolResultContent{
-		ToolCallID: "call_456",
-		ToolName:   "screenshot",
-		Result: fantasy.ToolResultOutputContentMedia{
-			Data:      validData,
-			MediaType: "image/png",
-			Text:      "Screenshot captured",
+	tr := a.convertToToolResult(toolResultEvent{
+		Result: fantasy.ToolResult{
+			CallID: "call_456",
+			Name:   "screenshot",
+			Parts: []fantasy.Part{
+				fantasy.TextPart("Screenshot captured"),
+				fantasy.FilePart("image/png", validData),
+			},
 		},
-	}
-
-	tr := a.convertToToolResult(result)
+	})
 	require.False(t, tr.IsError)
-	require.Equal(t, validData, tr.Data)
+	require.Equal(t, base64.StdEncoding.EncodeToString(validData), tr.Data)
 	require.Equal(t, "image/png", tr.MIMEType)
 	require.Equal(t, "Screenshot captured", tr.Content)
 }
@@ -75,39 +71,17 @@ func TestConvertToToolResult_ValidMediaNoText(t *testing.T) {
 	t.Parallel()
 
 	a := &sessionAgent{}
-	validData := base64.StdEncoding.EncodeToString([]byte("test image data"))
+	validData := []byte("test image data")
 
-	result := fantasy.ToolResultContent{
-		ToolCallID: "call_789",
-		ToolName:   "view",
-		Result: fantasy.ToolResultOutputContentMedia{
-			Data:      validData,
-			MediaType: "image/jpeg",
+	tr := a.convertToToolResult(toolResultEvent{
+		Result: fantasy.ToolResult{
+			CallID: "call_789",
+			Name:   "view",
+			Parts:  []fantasy.Part{fantasy.FilePart("image/jpeg", validData)},
 		},
-	}
-
-	tr := a.convertToToolResult(result)
+	})
 	require.False(t, tr.IsError)
-	require.Equal(t, validData, tr.Data)
+	require.Equal(t, base64.StdEncoding.EncodeToString(validData), tr.Data)
 	require.Equal(t, "image/jpeg", tr.MIMEType)
 	require.Equal(t, "Loaded image/jpeg content", tr.Content)
-}
-
-func TestConvertToToolResult_ASCIIButInvalidBase64(t *testing.T) {
-	t.Parallel()
-
-	a := &sessionAgent{}
-	result := fantasy.ToolResultContent{
-		ToolCallID: "call_abc",
-		ToolName:   "mcp_tool",
-		Result: fantasy.ToolResultOutputContentMedia{
-			Data:      "not-valid-base64!!!",
-			MediaType: "image/png",
-		},
-	}
-
-	tr := a.convertToToolResult(result)
-	require.True(t, tr.IsError)
-	require.Empty(t, tr.Data)
-	require.Contains(t, tr.Content, "invalid encoding")
 }

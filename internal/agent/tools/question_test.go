@@ -6,7 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"charm.land/fantasy"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/question"
 	"github.com/stretchr/testify/require"
@@ -58,24 +57,21 @@ func TestFormatAnswer_MultiChoiceWithFillIn(t *testing.T) {
 		SelectedIDs: []string{"speed", "readability"},
 		FillInText:  "maintainability",
 	}
-	resp, err := formatAnswer(&answer, question.TypeMultiChoice)
-	require.NoError(t, err)
+	resp := asTestResponse(formatAnswer(&answer, question.TypeMultiChoice))
 	require.Contains(t, resp.Content, `User selected: ["speed","readability"]`)
 	require.Contains(t, resp.Content, "User provided: maintainability")
 }
 
 func TestFormatAnswer_SelectionsOnly(t *testing.T) {
 	answer := question.Answer{SelectedIDs: []string{"gardening"}}
-	resp, err := formatAnswer(&answer, question.TypeSingleChoice)
-	require.NoError(t, err)
+	resp := asTestResponse(formatAnswer(&answer, question.TypeSingleChoice))
 	require.Contains(t, resp.Content, `User selected: ["gardening"]`)
 	require.NotContains(t, resp.Content, "User provided")
 }
 
 func TestFormatAnswer_Skipped(t *testing.T) {
 	answer := question.Answer{}
-	resp, err := formatAnswer(&answer, question.TypeFreeText)
-	require.NoError(t, err)
+	resp := asTestResponse(formatAnswer(&answer, question.TypeFreeText))
 	require.Equal(t, "User skipped this question", resp.Content)
 }
 
@@ -84,8 +80,7 @@ func TestFormatAnswers_AttachesMetadata(t *testing.T) {
 	questions := []question.Question{{Text: "Pick", Type: question.TypeFreeText}}
 	answers := []question.Answer{{FillInText: "line one\nline two"}}
 
-	resp, err := formatAnswers(answers, questions)
-	require.NoError(t, err)
+	resp := asTestResponse(formatAnswers(answers, questions))
 	require.Equal(t, "Q1: Pick\nUser provided: line one\nline two", resp.Content)
 
 	var meta QuestionResponseMetadata
@@ -107,11 +102,7 @@ func TestQuestionCancelledTurnIsACancellation(t *testing.T) {
 		require.Eventually(t, func() bool { return len(svc.Pending()) == 1 }, 2*time.Second, 5*time.Millisecond)
 		cancel()
 	}()
-	resp, err := tool.Run(ctx, fantasy.ToolCall{
-		ID: "c", Name: QuestionToolName,
-		Input: `{"questions":[{"type":"yes_no","question":"Proceed?"}]}`,
-	})
-	require.NoError(t, err)
+	resp := asTestResponse(tool.Run(ctx, newToolCall("c", QuestionToolName, `{"questions":[{"type":"yes_no","question":"Proceed?"}]}`)))
 	require.True(t, resp.StopTurn, "the turn ends instead of retrying")
 	require.Contains(t, resp.Content, "cancelled")
 	require.Contains(t, resp.Metadata, string(message.ToolResultOutcomeCancelled))
@@ -124,6 +115,7 @@ func TestQuestionOptionsAlias(t *testing.T) {
 	var p QuestionParams
 	require.NoError(t, json.Unmarshal([]byte(`{"questions":[{"type":"single_choice","question":"q","options":[{"id":"a","label":"A"},{"id":"b","label":"B"}]}]}`), &p))
 	require.Len(t, p.Questions[0].GetChoices(), 2)
-	items := NewQuestionTool(nil).Info().Parameters["questions"].(map[string]any)["items"].(map[string]any)
+	params, _ := toolSchemaParams(t, NewQuestionTool(nil))
+	items := params["questions"].(map[string]any)["items"].(map[string]any)
 	require.NotContains(t, items["properties"], "options")
 }

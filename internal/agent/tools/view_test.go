@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"charm.land/fantasy"
+	fantasyagent "charm.land/fantasy/v2/agent"
 	"github.com/charmbracelet/crush/internal/filetracker"
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/permission/testutil"
@@ -349,26 +349,14 @@ func (m mockFileTracker) ListReadFiles(ctx context.Context, sessionID string) ([
 	return nil, nil
 }
 
-func newViewToolForTest(workingDir string) fantasy.AgentTool {
+func newViewToolForTest(workingDir string) fantasyagent.Tool {
 	permissions := &testutil.MockPermissionService{Broker: pubsub.NewBroker[permission.PermissionRequest]()}
 	return NewViewTool(nil, permissions, mockFileTracker{}, nil, workingDir, 0)
 }
 
-func runViewTool(t *testing.T, tool fantasy.AgentTool, ctx context.Context, params ViewParams) fantasy.ToolResponse {
+func runViewTool(t *testing.T, tool fantasyagent.Tool, ctx context.Context, params ViewParams) testResponse {
 	t.Helper()
-
-	input, err := json.Marshal(params)
-	require.NoError(t, err)
-
-	call := fantasy.ToolCall{
-		ID:    "test-call",
-		Name:  ViewToolName,
-		Input: string(input),
-	}
-
-	resp, err := tool.Run(ctx, call)
-	require.NoError(t, err)
-	return resp
+	return asTestResponse(tool.Run(ctx, newToolCall("test-call", ViewToolName, params)))
 }
 
 var _ filetracker.Service = mockFileTracker{}
@@ -379,10 +367,9 @@ func TestReadBuiltinFile(t *testing.T) {
 	t.Run("reads crush-config skill", func(t *testing.T) {
 		t.Parallel()
 
-		resp, err := readBuiltinFile(ViewParams{
+		resp := asTestResponse(readBuiltinFile(ViewParams{
 			FilePath: "crush://skills/crush-config/SKILL.md",
-		}, nil)
-		require.NoError(t, err)
+		}, nil))
 		require.NotEmpty(t, resp.Content)
 		require.Contains(t, resp.Content, "Crush Configuration")
 	})
@@ -390,20 +377,18 @@ func TestReadBuiltinFile(t *testing.T) {
 	t.Run("not found", func(t *testing.T) {
 		t.Parallel()
 
-		resp, err := readBuiltinFile(ViewParams{
+		resp := asTestResponse(readBuiltinFile(ViewParams{
 			FilePath: "crush://skills/nonexistent/SKILL.md",
-		}, nil)
-		require.NoError(t, err)
+		}, nil))
 		require.True(t, resp.IsError)
 	})
 
 	t.Run("metadata has skill info", func(t *testing.T) {
 		t.Parallel()
 
-		resp, err := readBuiltinFile(ViewParams{
+		resp := asTestResponse(readBuiltinFile(ViewParams{
 			FilePath: "crush://skills/crush-config/SKILL.md",
-		}, nil)
-		require.NoError(t, err)
+		}, nil))
 
 		var meta ViewResponseMetadata
 		require.NoError(t, json.Unmarshal([]byte(resp.Metadata), &meta))
@@ -415,11 +400,10 @@ func TestReadBuiltinFile(t *testing.T) {
 	t.Run("respects offset", func(t *testing.T) {
 		t.Parallel()
 
-		resp, err := readBuiltinFile(ViewParams{
+		resp := asTestResponse(readBuiltinFile(ViewParams{
 			FilePath: "crush://skills/crush-config/SKILL.md",
 			Offset:   5,
-		}, nil)
-		require.NoError(t, err)
+		}, nil))
 		require.NotContains(t, resp.Content, "     1|")
 	})
 }
@@ -567,9 +551,9 @@ func TestViewReadsAndDescribesItsLimit(t *testing.T) {
 
 	permissions := &testutil.MockPermissionService{Broker: pubsub.NewBroker[permission.PermissionRequest]()}
 	tool := NewViewTool(nil, permissions, mockFileTracker{}, nil, workingDir, 100)
-	info := tool.Info()
-	require.Contains(t, info.Description, "default 100,")
-	schema, err := json.Marshal(info.Parameters)
+	require.Contains(t, tool.Description, "default 100,")
+	params, _ := toolSchemaParams(t, tool)
+	schema, err := json.Marshal(params)
 	require.NoError(t, err)
 	require.NotContains(t, string(schema), "Default", "the schema must not state its own default")
 
@@ -578,5 +562,5 @@ func TestViewReadsAndDescribesItsLimit(t *testing.T) {
 	require.Contains(t, resp.Content, "   100|line 100")
 	require.NotContains(t, resp.Content, "   101|")
 
-	require.Contains(t, newViewToolForTest(workingDir).Info().Description, fmt.Sprintf("default %d,", DefaultReadLimit))
+	require.Contains(t, newViewToolForTest(workingDir).Description, fmt.Sprintf("default %d,", DefaultReadLimit))
 }

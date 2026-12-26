@@ -8,7 +8,8 @@ import (
 	"text/template"
 	"time"
 
-	"charm.land/fantasy"
+	"charm.land/fantasy/v2"
+	fantasyagent "charm.land/fantasy/v2/agent"
 	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/charmbracelet/crush/internal/shell"
 )
@@ -40,17 +41,17 @@ type JobOutputResponseMetadata struct {
 	WorkingDirectory string `json:"working_directory"`
 }
 
-func NewJobOutputTool(spillDir string, jobs BackgroundJobs, progress pubsub.Publisher[ToolProgress]) fantasy.AgentTool {
+func NewJobOutputTool(spillDir string, jobs BackgroundJobs, progress pubsub.Publisher[ToolProgress]) fantasyagent.Tool {
 	return newJobOutputTool(spillDir, jobs, progress, jobOutputWaitLimit)
 }
 
 // newJobOutputTool is NewJobOutputTool with an injectable wait limit, so
 // tests need not wait the full two minutes.
-func newJobOutputTool(spillDir string, jobs BackgroundJobs, progress pubsub.Publisher[ToolProgress], waitLimit time.Duration) fantasy.AgentTool {
-	return fantasy.NewAgentTool(
+func newJobOutputTool(spillDir string, jobs BackgroundJobs, progress pubsub.Publisher[ToolProgress], waitLimit time.Duration) fantasyagent.Tool {
+	return NewTool(
 		JobOutputToolName,
 		jobOutputToolDescription(jobs.Reports()),
-		func(ctx context.Context, params JobOutputParams, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
+		func(ctx context.Context, params JobOutputParams, call fantasy.ToolCall) (fantasyagent.Result, error) {
 			if params.ShellID == "" {
 				return listJobs(ctx, jobs)
 			}
@@ -58,11 +59,11 @@ func newJobOutputTool(spillDir string, jobs BackgroundJobs, progress pubsub.Publ
 			bgManager := shell.GetBackgroundShellManager()
 			scope, err := jobs.Scope(ctx)
 			if err != nil {
-				return fantasy.NewTextErrorResponse(err.Error()), nil
+				return ErrorResult(err.Error())
 			}
 			bgShell, ok := bgManager.Lookup(scope, params.ShellID)
 			if !ok {
-				return fantasy.NewTextErrorResponse(fmt.Sprintf("background shell not found: %s", params.ShellID)), nil
+				return ErrorResult(fmt.Sprintf("background shell not found: %s", params.ShellID))
 			}
 
 			// Reading the result here stands in for the completion report,
@@ -96,7 +97,7 @@ func newJobOutputTool(spillDir string, jobs BackgroundJobs, progress pubsub.Publ
 			if params.Wait && !result.Done && ctx.Err() == nil {
 				text += stoppedWaitingNote(jobs.Reports())
 			}
-			return fantasy.WithResponseMetadata(fantasy.NewTextResponse(text), metadata), nil
+			return WithMetadata(TextResult(text), metadata), nil
 		},
 	)
 }

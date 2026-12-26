@@ -8,7 +8,8 @@ import (
 	"slices"
 	"strings"
 
-	"charm.land/fantasy"
+	"charm.land/fantasy/v2"
+	fantasyagent "charm.land/fantasy/v2/agent"
 	"github.com/charmbracelet/crush/internal/diff"
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/redact"
@@ -61,28 +62,28 @@ func applyEditsToContent(content string, edits []MultiEditOperation, startIndex 
 
 // createFile writes a new file from the first edit's new_string with the
 // rest of the batch applied.
-func createFile(edit editContext, filePath string, edits []MultiEditOperation, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
+func createFile(edit editContext, filePath string, edits []MultiEditOperation, call fantasy.ToolCall) (fantasyagent.Result, error) {
 	if info, err := os.Stat(filePath); err == nil {
 		if info.IsDir() {
-			return fantasy.NewTextErrorResponse(fmt.Sprintf("path is a directory, not a file: %s", filePath)), nil
+			return ErrorResult(fmt.Sprintf("path is a directory, not a file: %s", filePath))
 		}
-		return fantasy.NewTextErrorResponse(fmt.Sprintf("file already exists: %s", filePath)), nil
+		return ErrorResult(fmt.Sprintf("file already exists: %s", filePath))
 	} else if !os.IsNotExist(err) {
-		return fantasy.NewTextErrorResponse(fmt.Sprintf("Failed to access file: %s", err)), nil
+		return ErrorResult(fmt.Sprintf("Failed to access file: %s", err))
 	}
 
 	restored, err := restoreEditSecrets(edit.ctx, "", edits)
 	if err != nil {
-		return fantasy.NewTextErrorResponse(err.Error()), nil
+		return ErrorResult(err.Error())
 	}
 	content, failed, corrected := applyEditsToContent(restored[0].NewString, restored[1:], 1)
 	if len(failed) > 0 {
-		return failedEditsResponse(asWritten(failed, edits), len(edits)), nil
+		return failedEditsResponse(asWritten(failed, edits), len(edits))
 	}
 
 	sessionID := GetSessionFromContext(edit.ctx)
 	if sessionID == "" {
-		return fantasy.ToolResponse{}, fmt.Errorf("session ID is required for creating a new file")
+		return fantasyagent.Result{}, fmt.Errorf("session ID is required for creating a new file")
 	}
 
 	patch, additions, removals := diff.GenerateDiff("", content, strings.TrimPrefix(filePath, edit.workingDir))
@@ -104,14 +105,14 @@ func createFile(edit editContext, filePath string, edits []MultiEditOperation, c
 		Params:      EditPermissionsParams{FilePath: target.shown, NewContent: content},
 	})
 	if err != nil {
-		return fantasy.ToolResponse{}, err
+		return fantasyagent.Result{}, err
 	}
 	if !granted {
-		return NewPermissionDeniedResponse(meta), nil
+		return NewPermissionDeniedResponse(meta)
 	}
 
 	if err := target.replace(edit.ctx, "", content); err != nil {
-		return fantasy.NewTextErrorResponse(fmt.Sprintf("Failed to write file: %s", err)), nil
+		return ErrorResult(fmt.Sprintf("Failed to write file: %s", err))
 	}
 	if _, err := edit.files.Create(edit.ctx, sessionID, filePath, ""); err != nil {
 		slog.Error("Error creating file history", "error", err)
@@ -125,36 +126,33 @@ func createFile(edit editContext, filePath string, edits []MultiEditOperation, c
 	if len(edits) > 1 {
 		message = fmt.Sprintf("File created with %d edits: %s", len(edits), filePath)
 	}
-	return fantasy.WithResponseMetadata(fantasy.NewTextResponse(withWhitespaceNote(message, corrected)), meta), nil
+	return WithMetadata(TextResult(withWhitespaceNote(message, corrected)), meta), nil
 }
 
 // editFile applies a batch of replacements to an existing file, writing
 // nothing unless every one applies.
-func editFile(edit editContext, filePath string, edits []MultiEditOperation, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
-	sessionID, rawContent, oldContent, resp, err := loadExistingFile(edit, filePath, "session ID is required for editing a file")
+func editFile(edit editContext, filePath string, edits []MultiEditOperation, call fantasy.ToolCall) (fantasyagent.Result, error) {
+	sessionID, rawContent, oldContent, err := loadExistingFile(edit, filePath, "session ID is required for editing a file")
 	if err != nil {
-		return fantasy.ToolResponse{}, err
-	}
-	if resp.Content != "" || resp.IsError {
-		return resp, nil
+		return fantasyagent.Result{}, err
 	}
 
 	restored, err := restoreEditSecrets(edit.ctx, oldContent, edits)
 	if err != nil {
-		return fantasy.NewTextErrorResponse(err.Error()), nil
+		return ErrorResult(err.Error())
 	}
 	newContent, failed, corrected := applyEditsToContent(oldContent, restored, 0)
 	failed = asWritten(failed, edits)
 	switch {
 	case len(failed) == 1 && len(edits) == 1:
-		return fantasy.NewTextErrorResponse(failed[0].Error), nil
+		return ErrorResult(failed[0].Error)
 	case len(failed) > 0:
-		return failedEditsResponse(failed, len(edits)), nil
+		return failedEditsResponse(failed, len(edits))
 	case newContent == oldContent:
-		return fantasy.NewTextErrorResponse("new content is the same as old content. No changes made."), nil
+		return ErrorResult("new content is the same as old content. No changes made.")
 	}
 	if err := redact.Exposes(edit.ctx, oldContent, newContent); err != nil {
-		return fantasy.NewTextErrorResponse(err.Error()), nil
+		return ErrorResult(err.Error())
 	}
 
 	patch, additions, removals := diff.GenerateDiff(oldContent, newContent, strings.TrimPrefix(filePath, edit.workingDir))
@@ -179,17 +177,17 @@ func editFile(edit editContext, filePath string, edits []MultiEditOperation, cal
 		Params:      EditPermissionsParams{FilePath: target.shown, OldContent: oldContent, NewContent: newContent},
 	})
 	if err != nil {
-		return fantasy.ToolResponse{}, err
+		return fantasyagent.Result{}, err
 	}
 	if !granted {
-		return NewPermissionDeniedResponse(meta), nil
+		return NewPermissionDeniedResponse(meta)
 	}
 
 	writeContent := restoreLineEndings(rawContent, oldContent, newContent)
 	if err := commitFileChange(edit, sessionID, target, rawContent, writeContent); err != nil {
-		return fantasy.NewTextErrorResponse(fmt.Sprintf("Failed to write file: %s", err)), nil
+		return ErrorResult(fmt.Sprintf("Failed to write file: %s", err))
 	}
-	return fantasy.WithResponseMetadata(fantasy.NewTextResponse(withWhitespaceNote(message, corrected)), meta), nil
+	return WithMetadata(TextResult(withWhitespaceNote(message, corrected)), meta), nil
 }
 
 // batchCount is how many edits a batch applied, zero for a single edit so
@@ -203,13 +201,13 @@ func batchCount(edits []MultiEditOperation) int {
 
 // failedEditsResponse refuses the whole call when any edit did not apply,
 // so a file is never left with only some of its edits.
-func failedEditsResponse(failed []FailedEdit, total int) fantasy.ToolResponse {
+func failedEditsResponse(failed []FailedEdit, total int) (fantasyagent.Result, error) {
 	var b strings.Builder
 	fmt.Fprintf(&b, "no changes made: %d of %d edits did not apply, so none were written. Edits after a failed one may fail only because it did not apply. Fix these and resend all edits:", len(failed), total)
 	for _, f := range failed {
 		fmt.Fprintf(&b, "\n- edit %d: %s", f.Index, f.Error)
 	}
-	return fantasy.WithResponseMetadata(fantasy.NewTextErrorResponse(b.String()), EditResponseMetadata{EditsFailed: failed})
+	return ErrorResult(b.String(), EditResponseMetadata{EditsFailed: failed})
 }
 
 // applyEditToContent applies a single edit, reporting whether it only matched

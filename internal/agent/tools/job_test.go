@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
 	"os"
 	"runtime"
@@ -10,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"charm.land/fantasy"
+	"charm.land/fantasy/v2"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/pubsub"
@@ -390,21 +391,18 @@ func TestJobTools_ScopedToSessionTree(t *testing.T) {
 
 	// job_output without a shell_id lists the session's jobs.
 	list := NewJobOutputTool(t.TempDir(), jobs, nil)
-	resp, err := list.Run(sessionCtx(t, "parent"), fantasy.ToolCall{ID: "1", Name: JobOutputToolName, Input: "{}"})
-	require.NoError(t, err)
+	resp := asTestResponse(list.Run(sessionCtx(t, "parent"), newToolCall("1", JobOutputToolName, "{}")))
 	require.Contains(t, resp.Content, started.ID)
 	require.Contains(t, resp.Content, "running for")
 	require.Contains(t, resp.Content, "(child job)")
 	require.NotContains(t, resp.Content, foreign.ID)
 
 	kill := NewJobKillTool(jobs)
-	resp, err = kill.Run(sessionCtx(t, "parent"), fantasy.ToolCall{ID: "2", Name: JobKillToolName, Input: `{"shell_id":"` + foreign.ID + `"}`})
-	require.NoError(t, err)
+	resp = asTestResponse(kill.Run(sessionCtx(t, "parent"), newToolCall("2", JobKillToolName, `{"shell_id":"`+foreign.ID+`"}`)))
 	require.True(t, resp.IsError, "another session's job must not be reachable")
 	require.False(t, foreign.IsDone())
 
-	resp, err = kill.Run(sessionCtx(t, "parent"), fantasy.ToolCall{ID: "3", Name: JobKillToolName, Input: `{"shell_id":"` + started.ID + `"}`})
-	require.NoError(t, err)
+	resp = asTestResponse(kill.Run(sessionCtx(t, "parent"), newToolCall("3", JobKillToolName, `{"shell_id":"`+started.ID+`"}`)))
 	require.False(t, resp.IsError, resp.Content)
 	require.True(t, started.IsDone())
 }
@@ -422,17 +420,14 @@ func TestJobTools_ForegroundShellUnreachable(t *testing.T) {
 	t.Cleanup(func() { _ = bgManager.Kill(context.Background(), foreground.ID) })
 
 	input := `{"shell_id":"` + foreground.ID + `"}`
-	resp, err := NewJobOutputTool(t.TempDir(), jobs, nil).Run(sessionCtx(t, "s"), fantasy.ToolCall{ID: "1", Name: JobOutputToolName, Input: input})
-	require.NoError(t, err)
+	resp := asTestResponse(NewJobOutputTool(t.TempDir(), jobs, nil).Run(sessionCtx(t, "s"), newToolCall("1", JobOutputToolName, input)))
 	require.True(t, resp.IsError)
-	resp, err = NewJobKillTool(jobs).Run(sessionCtx(t, "s"), fantasy.ToolCall{ID: "2", Name: JobKillToolName, Input: input})
-	require.NoError(t, err)
+	resp = asTestResponse(NewJobKillTool(jobs).Run(sessionCtx(t, "s"), newToolCall("2", JobKillToolName, input)))
 	require.True(t, resp.IsError)
 	require.False(t, foreground.IsDone())
 
 	foreground.MarkBackground()
-	resp, err = NewJobKillTool(jobs).Run(sessionCtx(t, "s"), fantasy.ToolCall{ID: "3", Name: JobKillToolName, Input: input})
-	require.NoError(t, err)
+	resp = asTestResponse(NewJobKillTool(jobs).Run(sessionCtx(t, "s"), newToolCall("3", JobKillToolName, input)))
 	require.False(t, resp.IsError, resp.Content)
 }
 
@@ -450,9 +445,8 @@ func TestBackgroundJobs_ScopeRefusesToGuess(t *testing.T) {
 	_, err = jobs.Scope(sessionCtx(t, "missing"))
 	require.ErrorContains(t, err, "could not find the session")
 
-	resp, err := NewBashTool(&mockBashPermissionService{Broker: pubsub.NewBroker[permission.PermissionRequest]()}, t.TempDir(), t.TempDir(), &config.Attribution{TrailerStyle: config.TrailerStyleNone}, "test-model", testMaxJobs, shell.CoreutilsTurtle, nil, jobs, nil, os.Environ, nil, false).
-		Run(sessionCtx(t, "missing"), fantasy.ToolCall{ID: "1", Name: BashToolName, Input: `{"command":"echo hi","description":"hi"}`})
-	require.NoError(t, err)
+	resp := asTestResponse(NewBashTool(&mockBashPermissionService{Broker: pubsub.NewBroker[permission.PermissionRequest]()}, t.TempDir(), t.TempDir(), &config.Attribution{TrailerStyle: config.TrailerStyleNone}, "test-model", testMaxJobs, shell.CoreutilsTurtle, nil, jobs, nil, os.Environ, nil, false).
+		Run(sessionCtx(t, "missing"), newToolCall("1", BashToolName, `{"command":"echo hi","description":"hi"}`)))
 	require.True(t, resp.IsError)
 	require.Contains(t, resp.Content, "could not find the session")
 }
@@ -479,10 +473,7 @@ func (r jobReports) next(wait time.Duration) string {
 func startBackground(t *testing.T, jobs BackgroundJobs, command string) (string, string) {
 	t.Helper()
 	tool := NewBashTool(&mockBashPermissionService{Broker: pubsub.NewBroker[permission.PermissionRequest]()}, t.TempDir(), t.TempDir(), &config.Attribution{TrailerStyle: config.TrailerStyleNone}, "test-model", testMaxJobs, shell.CoreutilsTurtle, nil, jobs, nil, os.Environ, nil, false)
-	input, err := json.Marshal(BashParams{Command: command, Description: "d", RunInBackground: true})
-	require.NoError(t, err)
-	resp, err := tool.Run(sessionCtx(t, "s"), fantasy.ToolCall{ID: "1", Name: BashToolName, Input: string(input)})
-	require.NoError(t, err)
+	resp := asTestResponse(tool.Run(sessionCtx(t, "s"), newToolCall("1", BashToolName, BashParams{Command: command, Description: "d", RunInBackground: true})))
 	require.False(t, resp.IsError, resp.Content)
 	var meta BashResponseMetadata
 	require.NoError(t, json.Unmarshal([]byte(resp.Metadata), &meta))
@@ -532,8 +523,7 @@ func TestJobReports(t *testing.T) {
 		jobs, reports := newJobs()
 		_, id := startBackground(t, jobs, slowJob)
 
-		out, err := NewJobOutputTool(t.TempDir(), jobs, nil).Run(sessionCtx(t, "s"), fantasy.ToolCall{ID: "2", Name: JobOutputToolName, Input: `{"shell_id":"` + id + `","wait":true}`})
-		require.NoError(t, err)
+		out := asTestResponse(NewJobOutputTool(t.TempDir(), jobs, nil).Run(sessionCtx(t, "s"), newToolCall("2", JobOutputToolName, `{"shell_id":"`+id+`","wait":true}`)))
 		require.Contains(t, out.Content, "Status: completed")
 		require.Empty(t, reports.next(quiet))
 	})
@@ -551,8 +541,7 @@ func TestJobReports(t *testing.T) {
 		job.Wait()
 		ctx, cancel := context.WithCancel(sessionCtx(t, "s"))
 		cancel()
-		out, err := NewJobOutputTool(t.TempDir(), jobs, nil).Run(ctx, fantasy.ToolCall{ID: "2", Name: JobOutputToolName, Input: `{"shell_id":"` + id + `"}`})
-		require.NoError(t, err)
+		out := asTestResponse(NewJobOutputTool(t.TempDir(), jobs, nil).Run(ctx, newToolCall("2", JobOutputToolName, `{"shell_id":"`+id+`"}`)))
 		require.Contains(t, out.Content, "Status: completed")
 		release(false)
 
@@ -584,14 +573,12 @@ func TestJobLabel(t *testing.T) {
 	require.Equal(t, "build it", JobLabel(job))
 }
 
-func runJobOutput(t *testing.T, ctx context.Context, jobs BackgroundJobs, waitLimit time.Duration, shellID string) fantasy.ToolResponse {
+func runJobOutput(t *testing.T, ctx context.Context, jobs BackgroundJobs, waitLimit time.Duration, shellID string) testResponse {
 	t.Helper()
 	input, err := json.Marshal(JobOutputParams{ShellID: shellID, Wait: true})
 	require.NoError(t, err)
 	tool := newJobOutputTool(t.TempDir(), jobs, nil, waitLimit)
-	resp, err := tool.Run(ctx, fantasy.ToolCall{ID: "call", Name: JobOutputToolName, Input: string(input)})
-	require.NoError(t, err)
-	return resp
+	return asTestResponse(tool.Run(ctx, fantasy.ToolCall{ID: "call", Name: JobOutputToolName, Input: jsontext.Value(input)}))
 }
 
 func TestJobOutput_WaitLimit(t *testing.T) {
@@ -645,5 +632,6 @@ func TestJobOutput_WaitLimit(t *testing.T) {
 // passes nothing, survives schema validation.
 func TestJobOutputSchemaAllowsNoArguments(t *testing.T) {
 	t.Parallel()
-	require.Empty(t, NewJobOutputTool(t.TempDir(), BackgroundJobs{}, nil).Info().Required)
+	_, required := toolSchemaParams(t, NewJobOutputTool(t.TempDir(), BackgroundJobs{}, nil))
+	require.Empty(t, required)
 }

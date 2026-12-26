@@ -3,10 +3,8 @@ package agent
 import (
 	"fmt"
 	"log/slog"
-	"maps"
 
-	"charm.land/fantasy"
-	"charm.land/fantasy/providers/google"
+	"charm.land/fantasy/v2"
 	"github.com/charmbracelet/crush/internal/message"
 )
 
@@ -128,34 +126,39 @@ func uniqueMessageToolCallIDs(msgs []fantasy.Message) []fantasy.Message {
 	out := make([]fantasy.Message, len(msgs))
 	for i, m := range msgs {
 		out[i] = m
-		if m.Role == fantasy.MessageRoleAssistant {
+		if m.Role == fantasy.RoleAssistant {
 			ids.startAssistant()
 		}
-		content := make([]fantasy.MessagePart, len(m.Content))
-		for j, part := range m.Content {
-			if tc, ok := fantasy.AsMessagePart[fantasy.ToolCallPart](part); ok {
-				tc.ToolCallID = ids.call(tc.ToolCallID)
-				part = tc
-			} else if tr, ok := fantasy.AsMessagePart[fantasy.ToolResultPart](part); ok {
-				tr.ToolCallID = ids.result(tr.ToolCallID)
-				part = tr
-			}
-			content[j] = part
-		}
-		for j, part := range content {
-			if r, ok := fantasy.AsMessagePart[fantasy.ReasoningPart](part); ok {
-				if meta, ok := r.ProviderOptions[google.Name].(*google.ReasoningMetadata); ok && meta != nil && meta.ToolID != "" {
-					if renamed := ids.reasoning(meta.ToolID); renamed != meta.ToolID {
-						renamedMeta := *meta
-						renamedMeta.ToolID = renamed
-						r.ProviderOptions = maps.Clone(r.ProviderOptions)
-						r.ProviderOptions[google.Name] = &renamedMeta
-						content[j] = r
-					}
+		parts := make([]fantasy.Part, len(m.Parts))
+		for j, part := range m.Parts {
+			switch part.Kind {
+			case fantasy.PartToolCall:
+				if part.ToolCall != nil {
+					tc := *part.ToolCall
+					tc.ID = ids.call(tc.ID)
+					part.ToolCall = &tc
+				}
+			case fantasy.PartToolResult:
+				if part.ToolResult != nil {
+					tr := *part.ToolResult
+					tr.CallID = ids.result(tr.CallID)
+					part.ToolResult = &tr
 				}
 			}
+			parts[j] = part
 		}
-		out[i].Content = content
+		// Reasoning names a call of this message, so it is renamed once
+		// every call of the message has been seen.
+		for j, part := range parts {
+			if part.Kind != fantasy.PartReasoning || part.Reasoning == nil || part.Reasoning.ID == "" {
+				continue
+			}
+			r := *part.Reasoning
+			r.ID = ids.reasoning(r.ID)
+			part.Reasoning = &r
+			parts[j] = part
+		}
+		out[i].Parts = parts
 	}
 	return out
 }

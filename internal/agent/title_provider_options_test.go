@@ -1,18 +1,17 @@
 package agent
 
 import (
-	"context"
 	"encoding/json"
 	"testing"
 	"time"
 
 	"charm.land/catwalk/v3/pkg/catwalk"
-	"charm.land/fantasy"
-	"charm.land/fantasy/providers/anthropic"
-	"charm.land/fantasy/providers/azure"
-	"charm.land/fantasy/providers/google"
-	"charm.land/fantasy/providers/openai"
-	"charm.land/fantasy/providers/openaicompat"
+	"charm.land/fantasy/v2"
+	"charm.land/fantasy/v2/api/chatcompletions"
+	"charm.land/fantasy/v2/api/generatecontent"
+	"charm.land/fantasy/v2/api/messages"
+	"charm.land/fantasy/v2/api/responses"
+	"charm.land/fantasy/v2/fantasytest"
 	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/csync"
@@ -40,50 +39,44 @@ func titleTestProviderConfig(t *testing.T) config.ProviderConfig {
 	return config.ProviderConfig{ID: "qwen", Type: catwalk.Type(types[0])}
 }
 
-// chatTemplateKwargs returns the chat_template_kwargs the openai-compat
-// options carry in their extra body, or nil when there is none.
-func chatTemplateKwargs(t *testing.T, opts fantasy.ProviderOptions) map[string]any {
+// chatTemplateKwargs returns the chat_template_kwargs carried in the extra
+// body of a request's provider options, or nil when there is none.
+func chatTemplateKwargs(t *testing.T, opts ProviderOptions) map[string]any {
 	t.Helper()
-	parsed, ok := opts[openaicompat.Name].(*openaicompat.ProviderOptions)
-	require.True(t, ok, "options should parse as openai-compat provider options: %T", opts[openaicompat.Name])
-	if parsed.ExtraBody == nil {
+	raw, ok := opts.Extra["chat_template_kwargs"]
+	if !ok {
 		return nil
 	}
-	body, err := json.Marshal(parsed.ExtraBody)
-	require.NoError(t, err)
-	var extra map[string]any
-	require.NoError(t, json.Unmarshal(body, &extra))
-	kwargs, _ := extra["chat_template_kwargs"].(map[string]any)
+	var kwargs map[string]any
+	require.NoError(t, json.Unmarshal(raw, &kwargs))
 	return kwargs
 }
 
-// optCaptureModel records the provider options of each call it serves.
-type optCaptureModel struct {
-	fastModel
-	calls chan fantasy.Call
-}
-
-func (m *optCaptureModel) Stream(ctx context.Context, call fantasy.Call) (fantasy.StreamResponse, error) {
-	m.calls <- call
-	return m.fastModel.Stream(ctx, call)
+func requestAsProviderOptions(req *fantasy.Request) ProviderOptions {
+	opts := ProviderOptions{Options: req.Options, Reasoning: req.Reasoning, ParallelToolCalls: req.ParallelToolCalls}
+	// apply sets the same extra body fields on every API's options.
+	if o, ok := fantasy.OptionFor[*chatcompletions.Options](req); ok {
+		opts.Extra = o.Extra
+	}
+	return opts
 }
 
 // titleAgent builds an agent over env whose small (title) model records its
 // calls, with the given configured providers.
-func titleAgent(t *testing.T, env fakeEnv, providers *csync.Map[string, config.ProviderConfig]) (*sessionAgent, *optCaptureModel) {
+func titleAgent(t *testing.T, env fakeEnv, providers *csync.Map[string, config.ProviderConfig]) (*sessionAgent, *fantasytest.Fake) {
 	t.Helper()
 	return titleAgentFor(t, env, providers, catwalk.Model{ID: "qwen3-32b"}, qwenTitleModelCfg)
 }
 
 // titleAgentFor is titleAgent with the small model's catwalk and selected
 // model config given.
-func titleAgentFor(t *testing.T, env fakeEnv, providers *csync.Map[string, config.ProviderConfig], catwalkCfg catwalk.Model, modelCfg config.SelectedModel) (*sessionAgent, *optCaptureModel) {
+func titleAgentFor(t *testing.T, env fakeEnv, providers *csync.Map[string, config.ProviderConfig], catwalkCfg catwalk.Model, modelCfg config.SelectedModel) (*sessionAgent, *fantasytest.Fake) {
 	t.Helper()
-	small := &optCaptureModel{calls: make(chan fantasy.Call, 4)}
+	small := textModel("title")
 	sa := NewSessionAgent(SessionAgentOptions{
 		MCP: mcp.NewManager(nil),
 		Models: fixedModels(
-			Model{Model: fastModel{}, CatwalkCfg: catwalk.Model{ID: "large"}},
+			Model{Model: textModel("title"), CatwalkCfg: catwalk.Model{ID: "large"}},
 			Model{Model: small, CatwalkCfg: catwalkCfg, ModelCfg: modelCfg},
 		),
 		Cfg:      config.NewTestStore(&config.Config{Options: &config.Options{}, Providers: providers}),
@@ -94,15 +87,16 @@ func titleAgentFor(t *testing.T, env fakeEnv, providers *csync.Map[string, confi
 }
 
 // generateTitle runs one title generation to completion and returns the
-// call the small model served.
-func generateTitle(t *testing.T, sa *sessionAgent, env fakeEnv, small *optCaptureModel) fantasy.Call {
+// request the small model served.
+func generateTitle(t *testing.T, sa *sessionAgent, env fakeEnv, small *fantasytest.Fake) *fantasy.Request {
 	t.Helper()
 	sess, err := env.sessions.Create(t.Context(), "Untitled")
 	require.NoError(t, err)
 	sa.GenerateTitle(t.Context(), sess.ID, "add a login page")
-	call := <-small.calls
 	require.True(t, sa.titles.wait(5*time.Second), "the title finishes")
-	return call
+	reqs := small.Requests()
+	require.Len(t, reqs, 1)
+	return &reqs[0]
 }
 
 func TestTitleProviderOptions(t *testing.T) {
@@ -132,8 +126,8 @@ func TestGenerateTitle_ForwardsProviderOptions(t *testing.T) {
 	providers.Set("qwen", titleTestProviderConfig(t))
 	sa, small := titleAgent(t, env, providers)
 
-	call := generateTitle(t, sa, env, small)
-	kwargs := chatTemplateKwargs(t, call.ProviderOptions)
+	req := generateTitle(t, sa, env, small)
+	kwargs := chatTemplateKwargs(t, requestAsProviderOptions(req))
 	require.Equal(t, false, kwargs["enable_thinking"], "the title call must carry the model's provider options")
 }
 
@@ -146,7 +140,9 @@ func TestGenerateTitle_NoProviderOptions(t *testing.T) {
 		t.Parallel()
 		env := testEnv(t)
 		sa, small := titleAgent(t, env, csync.NewMap[string, config.ProviderConfig]())
-		require.Empty(t, generateTitle(t, sa, env, small).ProviderOptions)
+		req := generateTitle(t, sa, env, small)
+		require.Empty(t, requestAsProviderOptions(req).Extra)
+		require.Nil(t, req.Reasoning)
 	})
 
 	t.Run("no config store", func(t *testing.T) {
@@ -156,7 +152,9 @@ func TestGenerateTitle_NoProviderOptions(t *testing.T) {
 		providers.Set("qwen", titleTestProviderConfig(t))
 		sa, small := titleAgent(t, env, providers)
 		sa.cfg = nil
-		require.Empty(t, generateTitle(t, sa, env, small).ProviderOptions)
+		req := generateTitle(t, sa, env, small)
+		require.Empty(t, requestAsProviderOptions(req).Extra)
+		require.Nil(t, req.Reasoning)
 	})
 }
 
@@ -174,8 +172,12 @@ func TestUserProviderOptions_NoReasoningDefaults(t *testing.T) {
 		t.Parallel()
 		m := Model{CatwalkCfg: catwalk.Model{ID: "gemini-2.0-flash"}}
 		cfg := config.ProviderConfig{ID: string(catwalk.InferenceProviderGemini)}
-		require.NotNil(t, getProviderOptions(m, cfg)[google.Name].(*google.ProviderOptions).ThinkingConfig)
-		require.Nil(t, userProviderOptions(m, cfg)[google.Name].(*google.ProviderOptions).ThinkingConfig)
+		got, ok := optionFor[*generatecontent.Options](getProviderOptions(m, cfg))
+		require.True(t, ok)
+		require.NotNil(t, got.ThinkingBudget)
+		got, ok = optionFor[*generatecontent.Options](userProviderOptions(m, cfg))
+		require.True(t, ok)
+		require.Nil(t, got.ThinkingBudget)
 	})
 
 	t.Run("gemini keeps the user's thinking_config", func(t *testing.T) {
@@ -187,10 +189,10 @@ func TestUserProviderOptions_NoReasoningDefaults(t *testing.T) {
 			}},
 		}
 		cfg := config.ProviderConfig{ID: string(catwalk.InferenceProviderGemini)}
-		tc := userProviderOptions(m, cfg)[google.Name].(*google.ProviderOptions).ThinkingConfig
-		require.NotNil(t, tc)
-		require.NotNil(t, tc.ThinkingBudget)
-		require.Equal(t, int64(0), *tc.ThinkingBudget)
+		got, ok := optionFor[*generatecontent.Options](userProviderOptions(m, cfg))
+		require.True(t, ok)
+		require.NotNil(t, got.ThinkingBudget)
+		require.Equal(t, 0, *got.ThinkingBudget)
 	})
 
 	t.Run("openai gets no reasoning_effort", func(t *testing.T) {
@@ -200,28 +202,23 @@ func TestUserProviderOptions_NoReasoningDefaults(t *testing.T) {
 			ModelCfg:   config.SelectedModel{ReasoningEffort: "high"},
 		}
 		cfg := config.ProviderConfig{ID: "openai", Type: catwalk.TypeResponses}
-		require.NotNil(t, getProviderOptions(m, cfg)[openai.Name].(*openai.ResponsesProviderOptions).ReasoningEffort)
-		got := userProviderOptions(m, cfg)[openai.Name].(*openai.ResponsesProviderOptions)
-		require.Nil(t, got.ReasoningEffort)
-		require.Nil(t, got.ReasoningSummary)
-	})
-
-	t.Run("azure gets no reasoning summary", func(t *testing.T) {
-		t.Parallel()
-		m := Model{CatwalkCfg: catwalk.Model{ID: "gpt-5", Reasoning: reasoning}}
-		cfg := config.ProviderConfig{ID: string(catwalk.InferenceProviderAzure)}
-		require.NotNil(t, getProviderOptions(m, cfg)[azure.Name].(*openai.ResponsesProviderOptions).ReasoningSummary)
-		require.Nil(t, userProviderOptions(m, cfg)[azure.Name].(*openai.ResponsesProviderOptions).ReasoningSummary)
+		require.NotNil(t, getProviderOptions(m, cfg).Reasoning)
+		got, ok := optionFor[*responses.Options](userProviderOptions(m, cfg))
+		require.True(t, ok)
+		require.Empty(t, got.ReasoningSummary)
+		require.Nil(t, userProviderOptions(m, cfg).Reasoning)
 	})
 
 	t.Run("openai-compat keeps the user's extra_body and adds no thinking", func(t *testing.T) {
 		t.Parallel()
 		m := Model{CatwalkCfg: catwalk.Model{ID: "glm-4.6", Reasoning: reasoning}, ModelCfg: qwenTitleModelCfg}
 		cfg := config.ProviderConfig{ID: string(catwalk.InferenceProviderZAI), Type: catwalk.TypeCompletions}
-		require.Contains(t, getProviderOptions(m, cfg)[openaicompat.Name].(*openaicompat.ProviderOptions).ExtraBody, "thinking")
+		require.Contains(t, getProviderOptions(m, cfg).Extra, "thinking")
 		opts := userProviderOptions(m, cfg)
-		require.NotContains(t, opts[openaicompat.Name].(*openaicompat.ProviderOptions).ExtraBody, "thinking")
+		require.NotContains(t, opts.Extra, "thinking")
 		require.Equal(t, false, chatTemplateKwargs(t, opts)["enable_thinking"])
+		_, ok := optionFor[*chatcompletions.Options](opts)
+		require.True(t, ok)
 	})
 
 	t.Run("catwalk provider_options are skipped", func(t *testing.T) {
@@ -231,8 +228,12 @@ func TestUserProviderOptions_NoReasoningDefaults(t *testing.T) {
 			Options: catwalk.ModelOptions{ProviderOptions: map[string]any{"cached_content": "catwalk"}},
 		}}
 		cfg := config.ProviderConfig{ID: string(catwalk.InferenceProviderGemini)}
-		require.Equal(t, "catwalk", getProviderOptions(m, cfg)[google.Name].(*google.ProviderOptions).CachedContent)
-		require.Empty(t, userProviderOptions(m, cfg)[google.Name].(*google.ProviderOptions).CachedContent)
+		got, ok := optionFor[*generatecontent.Options](getProviderOptions(m, cfg))
+		require.True(t, ok)
+		require.Equal(t, "catwalk", got.CachedContent)
+		got, ok = optionFor[*generatecontent.Options](userProviderOptions(m, cfg))
+		require.True(t, ok)
+		require.Empty(t, got.CachedContent)
 	})
 
 	t.Run("anthropic gets no thinking budget", func(t *testing.T) {
@@ -242,10 +243,11 @@ func TestUserProviderOptions_NoReasoningDefaults(t *testing.T) {
 			ModelCfg:   config.SelectedModel{Think: true},
 		}
 		cfg := config.ProviderConfig{ID: "anthropic", Type: catwalk.TypeMessages}
-		require.NotNil(t, getProviderOptions(m, cfg)[anthropic.Name].(*anthropic.ProviderOptions).Thinking)
-		got := userProviderOptions(m, cfg)[anthropic.Name].(*anthropic.ProviderOptions)
-		require.Nil(t, got.Thinking)
-		require.Nil(t, got.Effort)
+		require.NotNil(t, getProviderOptions(m, cfg).Reasoning)
+		require.Nil(t, userProviderOptions(m, cfg).Reasoning)
+		got, ok := optionFor[*messages.Options](userProviderOptions(m, cfg))
+		require.True(t, ok)
+		require.False(t, got.AdaptiveThinking)
 	})
 }
 
@@ -263,10 +265,9 @@ func TestGenerateTitle_NonReasoningGemini(t *testing.T) {
 		config.SelectedModel{Provider: gemini},
 	)
 
-	call := generateTitle(t, sa, env, small)
-	require.NotNil(t, call.MaxOutputTokens)
-	require.Equal(t, int64(40), *call.MaxOutputTokens)
-	opts, ok := call.ProviderOptions[google.Name].(*google.ProviderOptions)
-	require.True(t, ok, "options should parse as google provider options")
-	require.Nil(t, opts.ThinkingConfig, "no thinking_config for a title call")
+	req := generateTitle(t, sa, env, small)
+	require.Equal(t, 40, req.MaxTokens)
+	got, ok := optionFor[*generatecontent.Options](requestAsProviderOptions(req))
+	require.True(t, ok, "options should carry generatecontent options")
+	require.Nil(t, got.ThinkingBudget, "no thinking budget for a title call")
 }

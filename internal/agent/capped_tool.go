@@ -6,17 +6,18 @@ import (
 	"log/slog"
 	"unicode/utf8"
 
-	"charm.land/fantasy"
+	"charm.land/fantasy/v2"
+	fantasyagent "charm.land/fantasy/v2/agent"
 	"github.com/charmbracelet/crush/internal/agent/tools"
 	"github.com/charmbracelet/crush/internal/redact"
 	"github.com/charmbracelet/crush/internal/shell"
 )
 
-// maxToolResultBytes bounds the text any single tool result may place in
-// the conversation. Tools with their own limits (bash, view, fetch, MCP)
-// stay well below it; this catches the rest, where one oversized result
-// would otherwise ride along in every later request and push it past the
-// model's context window for good.
+// maxToolResultBytes bounds the text any single tool result may place in the
+// conversation. Tools with their own limits (bash, view, fetch, MCP) stay well
+// below it; this catches the rest, where one oversized result would otherwise
+// ride along in every later request and push it past the model's context
+// window for good.
 const maxToolResultBytes = 256 << 10
 
 // minToolResultBytes keeps a capped result useful in even a tiny window.
@@ -33,44 +34,46 @@ func toolResultLimit(contextWindow int64) int {
 	return int(min(max(contextWindow*4/10, minToolResultBytes), maxToolResultBytes))
 }
 
-// cappedTool hides secrets in the result of the wrapped tool, then bounds
-// its content.
-type cappedTool struct {
-	fantasy.AgentTool
-	spillDir string
-	limit    int
-}
-
-// capToolResults wraps each tool so its result is free of secrets and
-// bounded before it reaches the model. Wrapping happens after channel and
-// MCP filtering, which identify MCP tools by their concrete type.
-func capToolResults(agentTools []fantasy.AgentTool, spillDir string, limit int) []fantasy.AgentTool {
+// capToolResults wraps each tool so its result is free of secrets and bounded
+// before it reaches the model. Wrapping happens after channel and MCP
+// filtering, which identify MCP tools by their fantasyagent.Tool metadata.
+func capToolResults(agentTools []fantasyagent.Tool, spillDir string, limit int) []fantasyagent.Tool {
 	if len(agentTools) == 0 {
 		return agentTools
 	}
-	capped := make([]fantasy.AgentTool, len(agentTools))
+	capped := make([]fantasyagent.Tool, len(agentTools))
 	for i, tool := range agentTools {
-		capped[i] = &cappedTool{AgentTool: tool, spillDir: spillDir, limit: limit}
+		capped[i] = tool.With(func(next fantasyagent.RunFunc) fantasyagent.RunFunc {
+			return func(ctx context.Context, call fantasy.ToolCall) (fantasyagent.Result, error) {
+				res, err := next(ctx, call)
+				// Secrets go before capping so a cut never leaves part of one behind.
+				// Only what the cap keeps needs them hidden, and hiding them in
+				// all of a large result is slow; reading the spilled file back hides
+				// the rest.
+				for j := range res.Parts {
+					if res.Parts[j].Kind != fantasy.PartText {
+						continue
+					}
+					text := redact.Window(ctx, res.Parts[j].Text, limit)
+					text = capToolResult(text, spillDir, limit)
+					res.Parts[j].Text = redact.Note(ctx, text)
+				}
+				// Metadata never reaches the model, but it is what the UI shows and
+				// the session keeps.
+				if meta, ok := res.Meta.(string); ok {
+					res.Meta = redact.JSON(ctx, meta)
+				}
+				// The model also sees the text of a returned error.
+				if err != nil {
+					if msg := redact.Secrets(ctx, err.Error()); msg != err.Error() {
+						err = redactedError{msg: msg, err: err}
+					}
+				}
+				return res, err
+			}
+		})
 	}
 	return capped
-}
-
-func (t *cappedTool) Run(ctx context.Context, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
-	resp, err := t.AgentTool.Run(ctx, call)
-	// Secrets go before capping so a cut never leaves part of one behind.
-	// Only what the cap keeps needs them hidden, and hiding them in all of
-	// a large result is slow; reading the spilled file back hides the rest.
-	resp.Content = redact.Note(ctx, capToolResult(redact.Window(ctx, resp.Content, t.limit), t.spillDir, t.limit))
-	// Metadata never reaches the model, but it is what the UI shows and
-	// the session keeps.
-	resp.Metadata = redact.JSON(ctx, resp.Metadata)
-	// The model also sees the text of a returned error.
-	if err != nil {
-		if msg := redact.Secrets(ctx, err.Error()); msg != err.Error() {
-			err = redactedError{msg: msg, err: err}
-		}
-	}
-	return resp, err
 }
 
 // capToolResult keeps the head and tail of oversized content, where a

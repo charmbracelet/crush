@@ -4,7 +4,7 @@ import (
 	"errors"
 	"testing"
 
-	"charm.land/fantasy"
+	fantasyagent "charm.land/fantasy/v2/agent"
 	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/stretchr/testify/require"
@@ -20,7 +20,7 @@ func TestReportIsSavedEvenWhenWakingFails(t *testing.T) {
 	require.NoError(t, err)
 	entry := newDispatchedAgent("betty-review", accessRead, "child", parent.ID, newMockAgent("p", 4096, nil))
 
-	c.reportDispatchResult(entry, fantasy.NewTextResponse("all good"), nil)
+	c.reportDispatchResult(entry, fantasyagent.Text("all good"), nil)
 
 	msgs, err := env.messages.List(t.Context(), parent.ID)
 	require.NoError(t, err)

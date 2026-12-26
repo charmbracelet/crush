@@ -5,7 +5,8 @@ import (
 	_ "embed"
 	"fmt"
 
-	"charm.land/fantasy"
+	"charm.land/fantasy/v2"
+	fantasyagent "charm.land/fantasy/v2/agent"
 	"github.com/charmbracelet/crush/internal/session"
 )
 
@@ -33,19 +34,19 @@ type TodosResponseMetadata struct {
 	Total         int            `json:"total"`
 }
 
-func NewTodosTool(sessions session.Service) fantasy.AgentTool {
-	return fantasy.NewAgentTool(
+func NewTodosTool(sessions session.Service) fantasyagent.Tool {
+	return NewTool(
 		TodosToolName,
 		todosDescription,
-		func(ctx context.Context, params TodosParams, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
+		func(ctx context.Context, params TodosParams, call fantasy.ToolCall) (fantasyagent.Result, error) {
 			sessionID := GetSessionFromContext(ctx)
 			if sessionID == "" {
-				return fantasy.ToolResponse{}, fmt.Errorf("session ID is required for managing todos")
+				return fantasyagent.Result{}, fmt.Errorf("session ID is required for managing todos")
 			}
 
 			currentSession, err := sessions.Get(ctx, sessionID)
 			if err != nil {
-				return fantasy.ToolResponse{}, fmt.Errorf("failed to get session: %w", err)
+				return fantasyagent.Result{}, fmt.Errorf("failed to get session: %w", err)
 			}
 
 			isNew := len(currentSession.Todos) == 0
@@ -58,7 +59,7 @@ func NewTodosTool(sessions session.Service) fantasy.AgentTool {
 				switch item.Status {
 				case "pending", "in_progress", "completed":
 				default:
-					return fantasy.NewTextErrorResponse(fmt.Sprintf("Invalid status %q for todo %q (must be pending, in_progress, or completed)", item.Status, item.Content)), nil
+					return ErrorResult(fmt.Sprintf("Invalid status %q for todo %q (must be pending, in_progress, or completed)", item.Status, item.Content))
 				}
 			}
 
@@ -98,7 +99,7 @@ func NewTodosTool(sessions session.Service) fantasy.AgentTool {
 			currentSession.Todos = todos
 			_, err = sessions.Save(ctx, currentSession)
 			if err != nil {
-				return fantasy.ToolResponse{}, fmt.Errorf("failed to save todos: %w", err)
+				return fantasyagent.Result{}, fmt.Errorf("failed to save todos: %w", err)
 			}
 
 			response := "Todo list updated successfully.\n\n"
@@ -129,7 +130,7 @@ func NewTodosTool(sessions session.Service) fantasy.AgentTool {
 				Total:         len(todos),
 			}
 
-			return fantasy.WithResponseMetadata(fantasy.NewTextResponse(response), metadata), nil
+			return WithMetadata(TextResult(response), metadata), nil
 		},
 	)
 }

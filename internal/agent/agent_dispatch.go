@@ -14,7 +14,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"charm.land/fantasy"
+	"charm.land/fantasy/v2"
+	fantasyagent "charm.land/fantasy/v2/agent"
 
 	"github.com/charmbracelet/crush/internal/agent/tools"
 	"github.com/charmbracelet/crush/internal/message"
@@ -189,7 +190,7 @@ type dispatchedAgent struct {
 
 // runOutcome is what one run of a subagent returned.
 type runOutcome struct {
-	resp fantasy.ToolResponse
+	resp fantasyagent.Result
 	err  error
 }
 
@@ -240,7 +241,7 @@ func (d *dispatchedAgent) settle(gen uint64, out runOutcome) (stopReason string,
 	switch {
 	case d.stopReason != "":
 		d.state = dispatchStopped
-	case out.err != nil || out.resp.IsError:
+	case out.err != nil:
 		d.state = dispatchFailed
 	default:
 		d.state = dispatchFinished
@@ -275,7 +276,7 @@ func (d *dispatchedAgent) detach(gen uint64) bool {
 	return true
 }
 
-func (d *dispatchedAgent) result() (fantasy.ToolResponse, error) {
+func (d *dispatchedAgent) result() (fantasyagent.Result, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return d.outcome.resp, d.outcome.err
@@ -389,36 +390,36 @@ func dispatchKey(parentSessionID, label string) string {
 // agentDispatchTool launches a subagent that runs detached from this tool
 // call. The tool returns as soon as the subagent starts; the result is
 // delivered later as a message into the parent session.
-func (c *coordinator) agentDispatchTool(ctx context.Context, parentAgentID string) (fantasy.AgentTool, error) {
+func (c *coordinator) agentDispatchTool(ctx context.Context, parentAgentID string) (fantasyagent.Tool, error) {
 	readOnly := readOnlyParent(parentAgentID)
 	agents, err := c.taskAgents(ctx, readOnly)
 	if err != nil {
-		return nil, err
+		return fantasyagent.Tool{}, err
 	}
 
-	return fantasy.NewParallelAgentTool(
+	return newParallelTool(
 		AgentDispatchToolName,
 		c.agentDispatchDescription(),
-		func(ctx context.Context, params AgentDispatchParams, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
+		func(ctx context.Context, params AgentDispatchParams, call fantasy.ToolCall) (fantasyagent.Result, error) {
 			if params.Prompt == "" {
-				return fantasy.NewTextErrorResponse("prompt is required"), nil
+				return textErrorResult("prompt is required")
 			}
 			if strings.TrimSpace(params.Label) == "" {
-				return fantasy.NewTextErrorResponse("label is required"), nil
+				return textErrorResult("label is required")
 			}
 
 			agent, refusal := resolveSubAgent(agents, params.Access, readOnly)
 			if refusal != "" {
-				return fantasy.NewTextErrorResponse(refusal), nil
+				return textErrorResult(refusal)
 			}
 			agentMessageID := tools.GetMessageFromContext(ctx)
 			if agentMessageID == "" {
-				return fantasy.ToolResponse{}, errors.New("agent message id missing from context")
+				return fantasyagent.Result{}, errors.New("agent message id missing from context")
 			}
 
 			parentSessionID := tools.GetSessionFromContext(ctx)
 			if parentSessionID == "" {
-				return fantasy.ToolResponse{}, errors.New("session id missing from context")
+				return fantasyagent.Result{}, errors.New("session id missing from context")
 			}
 
 			// A subagent off the shared one's model gets a dedicated agent.
@@ -427,7 +428,7 @@ func (c *coordinator) agentDispatchTool(ctx context.Context, parentAgentID strin
 			access := accessOrRead(params.Access)
 			overrideAgent, sel, hasOverride, refusal := c.overrideDispatchAgent(ctx, access, readOnly, params, parentSessionID)
 			if refusal != "" {
-				return fantasy.NewTextErrorResponse(refusal), nil
+				return textErrorResult(refusal)
 			}
 			if overrideAgent != nil {
 				agent = overrideAgent
@@ -447,7 +448,7 @@ func (c *coordinator) agentDispatchTool(ctx context.Context, parentAgentID strin
 			c.dispatchMu.Lock()
 			if existing, ok := c.dispatched.Get(key); ok && existing.running() {
 				c.dispatchMu.Unlock()
-				return fantasy.NewTextErrorResponse(fmt.Sprintf("subagent %q is already running; pick another label or stop it first", label)), nil
+				return textErrorResult(fmt.Sprintf("subagent %q is already running; pick another label or stop it first", label))
 			}
 			entry := newDispatchedAgent(
 				label,
@@ -461,7 +462,7 @@ func (c *coordinator) agentDispatchTool(ctx context.Context, parentAgentID strin
 			c.dispatched.Set(key, entry)
 			c.dispatchMu.Unlock()
 
-			c.runDispatched(runCtx, entry, gen, func(ctx context.Context) (fantasy.ToolResponse, error) {
+			c.runDispatched(runCtx, entry, gen, func(ctx context.Context) (fantasyagent.Result, error) {
 				return c.runSubAgent(ctx, subAgentParams{
 					Agent:          agent,
 					SessionID:      parentSessionID,
@@ -485,8 +486,8 @@ func (c *coordinator) agentDispatchTool(ctx context.Context, parentAgentID strin
 			if hasOverride {
 				meta.Model, meta.Provider, meta.Reasoning = overrideRecord(params, sel)
 			}
-			return fantasy.WithResponseMetadata(
-				fantasy.NewTextResponse(fmt.Sprintf("Started subagent %q.", label)+reportArrivesOnItsOwn),
+			return withResponseMetadata(
+				textResult(fmt.Sprintf("Started subagent %q.", label)+reportArrivesOnItsOwn),
 				meta,
 			), nil
 		},
@@ -495,7 +496,7 @@ func (c *coordinator) agentDispatchTool(ctx context.Context, parentAgentID strin
 
 // runDispatched runs one generation of a subagent in the background, then
 // settles the entry and reports the outcome to the parent.
-func (c *coordinator) runDispatched(ctx context.Context, entry *dispatchedAgent, gen uint64, run func(context.Context) (fantasy.ToolResponse, error)) {
+func (c *coordinator) runDispatched(ctx context.Context, entry *dispatchedAgent, gen uint64, run func(context.Context) (fantasyagent.Result, error)) {
 	// Tracked from here, not from when the session starts, so the busy
 	// check never sees a claimed run as idle.
 	untrack := c.trackSubSession(entry.SessionID)
@@ -584,13 +585,13 @@ func (c *coordinator) reopen(entry *dispatchedAgent, prompt string, agent Sessio
 		return false
 	}
 
-	c.runDispatched(runCtx, entry, gen, func(ctx context.Context) (fantasy.ToolResponse, error) {
+	c.runDispatched(runCtx, entry, gen, func(ctx context.Context) (fantasyagent.Result, error) {
 		turn, err := c.runSubAgentTurn(ctx, agent, agentCall)
 		if err != nil {
-			return fantasy.NewTextErrorResponse(fmt.Sprintf("Subagent failed: %s", err)), nil
+			return textErrorResult(fmt.Sprintf("Subagent failed: %s", err))
 		}
-		resp, _ := c.subAgentTurnResponse(ctx, agent, entry.SessionID, entry.Label, true, turn)
-		return resp, nil
+		resp, _, err := c.subAgentTurnResponse(ctx, agent, entry.SessionID, entry.Label, true, turn)
+		return resp, err
 	})
 	return true
 }
@@ -618,18 +619,22 @@ func (c *coordinator) rollUpDispatchCost(ctx context.Context, entry *dispatchedA
 // it folds into a turn in progress or starts one. A busy parent queues it,
 // and it reaches the transcript when the model reads it; if waking the parent
 // fails before then, it is recorded anyway so it is never lost.
-func (c *coordinator) reportDispatchResult(entry *dispatchedAgent, resp fantasy.ToolResponse, err error) {
+func (c *coordinator) reportDispatchResult(entry *dispatchedAgent, resp fantasyagent.Result, err error) {
 	var (
 		body   string
 		failed bool
 	)
 	switch {
 	case err != nil:
-		body, failed = fmt.Sprintf("Subagent failed: %s", err), true
-	case resp.Content == "":
+		if text := resultText(resp); text != "" && text == err.Error() {
+			body, failed = text, true
+		} else {
+			body, failed = fmt.Sprintf("Subagent failed: %s", err), true
+		}
+	case resultText(resp) == "":
 		body, failed = "Subagent completed but produced no text output.", true
 	default:
-		body, failed = resp.Content, resp.IsError
+		body, failed = resultText(resp), false
 	}
 
 	report := message.SubAgentReport{
@@ -698,23 +703,23 @@ func (c *coordinator) recordReport(parentSessionID string, report message.SubAge
 // agentSendTool delivers a message to a running detached subagent. The
 // message is queued on the subagent's session, where sessionAgent folds it
 // into the subagent's turn at its next step.
-func (c *coordinator) agentSendTool(parentAgentID string) fantasy.AgentTool {
+func (c *coordinator) agentSendTool(parentAgentID string) fantasyagent.Tool {
 	readOnly := readOnlyParent(parentAgentID)
-	return fantasy.NewParallelAgentTool(
+	return newParallelTool(
 		AgentSendToolName,
 		agentSendToolDescription,
-		func(ctx context.Context, params AgentSendParams, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
+		func(ctx context.Context, params AgentSendParams, call fantasy.ToolCall) (fantasyagent.Result, error) {
 			label := strings.TrimSpace(params.Label)
 			if label == "" {
-				return fantasy.NewTextErrorResponse("label is required"), nil
+				return textErrorResult("label is required")
 			}
 			if params.Message == "" {
-				return fantasy.NewTextErrorResponse("message is required"), nil
+				return textErrorResult("message is required")
 			}
 
 			parentSessionID := tools.GetSessionFromContext(ctx)
 			if parentSessionID == "" {
-				return fantasy.ToolResponse{}, errors.New("session id missing from context")
+				return fantasyagent.Result{}, errors.New("session id missing from context")
 			}
 
 			key := dispatchKey(parentSessionID, label)
@@ -725,22 +730,22 @@ func (c *coordinator) agentSendTool(parentAgentID string) fantasy.AgentTool {
 				// the work, so rebuild the entry rather than refusing.
 				rebuilt, err := c.rehydrateDispatch(ctx, parentSessionID, label)
 				if err != nil {
-					return fantasy.NewTextErrorResponse(fmt.Sprintf(
+					return textErrorResult(fmt.Sprintf(
 						"no subagent %q; running: %s",
 						label, c.runningDispatchLabels(parentSessionID),
-					)), nil
+					))
 				}
 				entry = rebuilt
 			}
 			if readOnly && !entry.readOnly {
-				return fantasy.NewTextErrorResponse(fmt.Sprintf(
+				return textErrorResult(fmt.Sprintf(
 					"subagent %q was started outside plan mode and can edit files or run commands; plan mode cannot message it",
 					label,
-				)), nil
+				))
 			}
 
 			if params.switchesModel() {
-				return c.sendOnNewModel(ctx, entry, params, parentSessionID), nil
+				return c.sendOnNewModel(ctx, entry, params, parentSessionID)
 			}
 
 			// Each pass either folds the message into a running turn or
@@ -757,61 +762,61 @@ func (c *coordinator) agentSendTool(parentAgentID string) fantasy.AgentTool {
 					agent := entry.runner()
 					agentCall, err := c.subAgentCall(agent, entry.SessionID, params.Message)
 					if err != nil {
-						return fantasy.NewTextErrorResponse("Failed to deliver message: " + err.Error()), nil
+						return textErrorResult("Failed to deliver message: " + err.Error())
 					}
 					agentCall.QueueOnly = true
 					_, err = agent.Run(context.WithoutCancel(ctx), agentCall)
 					if err == nil {
-						return fantasy.WithResponseMetadata(fantasy.NewTextResponse(fmt.Sprintf(
+						return withResponseMetadata(textResult(fmt.Sprintf(
 							"Delivered to %q. It will answer in its report.",
 							label,
 						)+reportArrivesOnItsOwn), AgentSendResponseMetadata{Label: label}), nil
 					}
 					if !errors.Is(err, ErrSessionIdle) {
-						return fantasy.NewTextErrorResponse("Failed to deliver message: " + err.Error()), nil
+						return textErrorResult("Failed to deliver message: " + err.Error())
 					}
 					entry.awaitSettled(10 * time.Second)
 				}
 				if c.reopen(entry, params.Message, nil) {
-					return fantasy.WithResponseMetadata(fantasy.NewTextResponse(fmt.Sprintf(
+					return withResponseMetadata(textResult(fmt.Sprintf(
 						"Delivered to %q, which had finished. It will answer in a new report.",
 						label,
 					)+reportArrivesOnItsOwn), AgentSendResponseMetadata{Label: label, Reopened: true}), nil
 				}
 			}
 			if ctx.Err() != nil {
-				return fantasy.ToolResponse{}, ctx.Err()
+				return fantasyagent.Result{}, ctx.Err()
 			}
-			return fantasy.NewTextErrorResponse(fmt.Sprintf(
+			return textErrorResult(fmt.Sprintf(
 				"subagent %q is still starting up and could not take the message yet; try again shortly",
 				label,
-			)), nil
+			))
 		},
 	)
 }
 
 // agentStopTool stops a running detached subagent. Its session is kept, so a
 // later agent_send resumes it with its work still in context.
-func (c *coordinator) agentStopTool() fantasy.AgentTool {
-	return fantasy.NewParallelAgentTool(
+func (c *coordinator) agentStopTool() fantasyagent.Tool {
+	return newParallelTool(
 		AgentStopToolName,
 		agentStopToolDescription,
-		func(ctx context.Context, params AgentStopParams, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
+		func(ctx context.Context, params AgentStopParams, call fantasy.ToolCall) (fantasyagent.Result, error) {
 			label := strings.TrimSpace(params.Label)
 			if label == "" {
-				return fantasy.NewTextErrorResponse("label is required"), nil
+				return textErrorResult("label is required")
 			}
 			parentSessionID := tools.GetSessionFromContext(ctx)
 			if parentSessionID == "" {
-				return fantasy.ToolResponse{}, errors.New("session id missing from context")
+				return fantasyagent.Result{}, errors.New("session id missing from context")
 			}
 
 			entry, ok := c.dispatched.Get(dispatchKey(parentSessionID, label))
 			if !ok || !entry.running() {
-				return fantasy.NewTextErrorResponse(fmt.Sprintf(
+				return textErrorResult(fmt.Sprintf(
 					"subagent %q is not running; running: %s",
 					label, c.runningDispatchLabels(parentSessionID),
-				)), nil
+				))
 			}
 			reason := strings.TrimSpace(params.Reason)
 			if reason == "" {
@@ -819,9 +824,9 @@ func (c *coordinator) agentStopTool() fantasy.AgentTool {
 			}
 			entry.stop(reason)
 			if !entry.awaitSettled(10 * time.Second) {
-				return fantasy.NewTextResponse(fmt.Sprintf("Stopping subagent %q.", label)), nil
+				return textResult(fmt.Sprintf("Stopping subagent %q.", label)), nil
 			}
-			return fantasy.NewTextResponse(fmt.Sprintf("Stopped subagent %q.", label)), nil
+			return textResult(fmt.Sprintf("Stopped subagent %q.", label)), nil
 		},
 	)
 }

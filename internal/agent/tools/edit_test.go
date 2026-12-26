@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"charm.land/fantasy"
+	"charm.land/fantasy/v2"
 	"github.com/charmbracelet/crush/internal/fsext"
 	"github.com/stretchr/testify/require"
 )
@@ -47,8 +47,7 @@ func TestReplaceContentPreservesCRLFAndMetadata(t *testing.T) {
 		root:        fsext.NewRoot(dir),
 	}
 
-	resp, err := editFile(edit, filePath, []MultiEditOperation{{OldString: "beta", NewString: "BETA"}}, fantasy.ToolCall{ID: "call"})
-	require.NoError(t, err)
+	resp := asTestResponse(editFile(edit, filePath, []MultiEditOperation{{OldString: "beta", NewString: "BETA"}}, fantasy.ToolCall{ID: "call"}))
 	require.False(t, resp.IsError)
 	require.Equal(t, "Content replaced in file: "+filePath, resp.Content)
 
@@ -80,8 +79,7 @@ func TestDeleteContentRejectsMultipleMatchesWithoutReplaceAll(t *testing.T) {
 		root:        fsext.NewRoot(dir),
 	}
 
-	resp, err := editFile(edit, filePath, []MultiEditOperation{{OldString: "alpha\n"}}, fantasy.ToolCall{ID: "call"})
-	require.NoError(t, err)
+	resp := asTestResponse(editFile(edit, filePath, []MultiEditOperation{{OldString: "alpha\n"}}, fantasy.ToolCall{ID: "call"}))
 	require.True(t, resp.IsError)
 	require.Contains(t, resp.Content, "old_string appears multiple times")
 

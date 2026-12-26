@@ -5,7 +5,7 @@ import (
 	"encoding/hex"
 	"io"
 
-	"charm.land/fantasy"
+	"charm.land/fantasy/v2"
 )
 
 const (
@@ -16,7 +16,7 @@ const (
 // hasRepeatedToolCalls checks whether the agent is stuck in a loop by looking
 // at recent steps. It examines the last windowSize steps and returns true if
 // any tool-call signature appears more than maxRepeats times.
-func hasRepeatedToolCalls(steps []fantasy.StepResult, windowSize, maxRepeats int) bool {
+func hasRepeatedToolCalls(steps []StepResult, windowSize, maxRepeats int) bool {
 	if len(steps) < windowSize {
 		return false
 	}
@@ -25,7 +25,7 @@ func hasRepeatedToolCalls(steps []fantasy.StepResult, windowSize, maxRepeats int
 	counts := make(map[string]int)
 
 	for _, step := range window {
-		sig := getToolInteractionSignature(step.Content)
+		sig := getToolInteractionSignature(step)
 		if sig == "" {
 			continue
 		}
@@ -39,30 +39,29 @@ func hasRepeatedToolCalls(steps []fantasy.StepResult, windowSize, maxRepeats int
 }
 
 // getToolInteractionSignature computes a hash signature for the tool
-// interactions in a single step's content. It pairs tool calls with their
-// results (matched by ToolCallID) and returns a hex-encoded SHA-256 hash.
-// If the step contains no tool calls, it returns "".
-func getToolInteractionSignature(content fantasy.ResponseContent) string {
-	toolCalls := content.ToolCalls()
+// interactions in a single step. It pairs tool calls with their results
+// (matched by call ID) and returns a hex-encoded SHA-256 hash. If the step
+// contains no tool calls, it returns "".
+func getToolInteractionSignature(step StepResult) string {
+	toolCalls := step.ToolCalls
 	if len(toolCalls) == 0 {
 		return ""
 	}
 
-	// Index tool results by their ToolCallID for fast lookup.
-	resultsByID := make(map[string]fantasy.ToolResultContent)
-	for _, tr := range content.ToolResults() {
-		resultsByID[tr.ToolCallID] = tr
+	resultsByID := make(map[string]fantasy.ToolResult, len(step.ToolResults))
+	for _, tr := range step.ToolResults {
+		resultsByID[tr.CallID] = tr
 	}
 
 	h := sha256.New()
 	for _, tc := range toolCalls {
 		output := ""
-		if tr, ok := resultsByID[tc.ToolCallID]; ok {
-			output = toolResultOutputString(tr.Result)
+		if tr, ok := resultsByID[tc.ID]; ok {
+			output = toolResultOutputString(tr)
 		}
-		io.WriteString(h, tc.ToolName)
+		io.WriteString(h, tc.Name)
 		io.WriteString(h, "\x00")
-		io.WriteString(h, tc.Input)
+		h.Write(tc.Input)
 		io.WriteString(h, "\x00")
 		io.WriteString(h, output)
 		io.WriteString(h, "\x00")
@@ -70,23 +69,19 @@ func getToolInteractionSignature(content fantasy.ResponseContent) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-// toolResultOutputString converts a ToolResultOutputContent to a stable string
+// toolResultOutputString converts a ToolResult to a stable string
 // representation for signature comparison.
-func toolResultOutputString(result fantasy.ToolResultOutputContent) string {
-	if result == nil {
-		return ""
-	}
-	if text, ok := fantasy.AsToolResultOutputType[fantasy.ToolResultOutputContentText](result); ok {
-		return text.Text
-	}
-	if errResult, ok := fantasy.AsToolResultOutputType[fantasy.ToolResultOutputContentError](result); ok {
-		if errResult.Error != nil {
-			return errResult.Error.Error()
+func toolResultOutputString(result fantasy.ToolResult) string {
+	var out string
+	for _, part := range result.Parts {
+		switch part.Kind {
+		case fantasy.PartText:
+			out += part.Text
+		case fantasy.PartFile:
+			if part.File != nil {
+				out += string(part.File.Data)
+			}
 		}
-		return ""
 	}
-	if media, ok := fantasy.AsToolResultOutputType[fantasy.ToolResultOutputContentMedia](result); ok {
-		return media.Data
-	}
-	return ""
+	return out
 }

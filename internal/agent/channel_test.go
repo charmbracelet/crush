@@ -4,7 +4,8 @@ import (
 	"context"
 	"testing"
 
-	"charm.land/fantasy"
+	"charm.land/fantasy/v2"
+	fantasyagent "charm.land/fantasy/v2/agent"
 	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/db"
 	"github.com/charmbracelet/crush/internal/session"
@@ -20,48 +21,31 @@ func TestChannelContextIsScopedToTurn(t *testing.T) {
 
 func TestFilterToolsForChannel(t *testing.T) {
 	t.Parallel()
-	channelTool := &channelTestTool{name: "send", mcpName: "signal"}
-	plainTool := &fakeTool{name: "plain"}
+	channelTool := fantasyagent.Tool{
+		Name: "send",
+		Run: func(context.Context, fantasy.ToolCall) (fantasyagent.Result, error) {
+			return fantasyagent.Text("ok"), nil
+		},
+		Meta: "signal",
+	}
+	plainTool := textTool("plain", "ok")
 	states := map[string]mcp.ClientInfo{"signal": {Channel: true}}
 
 	// A local turn (no channel) keeps all tools, including channel server
 	// tools — a TUI user can still ask the agent to send via Signal.
-	local := filterToolsForChannel([]fantasy.AgentTool{channelTool, plainTool}, "", states)
+	local := filterToolsForChannel([]fantasyagent.Tool{channelTool, plainTool}, "", states)
 	require.Len(t, local, 2)
 
 	// A channel-originated turn only sees the originating channel's tools
 	// plus non-channel tools.
-	matching := filterToolsForChannel([]fantasy.AgentTool{channelTool, plainTool}, "signal", states)
+	matching := filterToolsForChannel([]fantasyagent.Tool{channelTool, plainTool}, "signal", states)
 	require.Len(t, matching, 2)
 
 	// A different channel's turn does not see signal's tools.
-	other := filterToolsForChannel([]fantasy.AgentTool{channelTool, plainTool}, "switchboard", states)
+	other := filterToolsForChannel([]fantasyagent.Tool{channelTool, plainTool}, "switchboard", states)
 	require.Len(t, other, 1)
-	require.Equal(t, "plain", other[0].Info().Name)
+	require.Equal(t, "plain", other[0].Name)
 }
-
-type channelTestTool struct {
-	name    string
-	mcpName string
-}
-
-func (t *channelTestTool) MCP() string {
-	return t.mcpName
-}
-
-func (t *channelTestTool) Info() fantasy.ToolInfo {
-	return fantasy.ToolInfo{Name: t.name}
-}
-
-func (*channelTestTool) Run(context.Context, fantasy.ToolCall) (fantasy.ToolResponse, error) {
-	return fantasy.NewTextResponse("ok"), nil
-}
-
-func (*channelTestTool) ProviderOptions() fantasy.ProviderOptions {
-	return nil
-}
-
-func (*channelTestTool) SetProviderOptions(fantasy.ProviderOptions) {}
 
 // TestSyncSessionChannelLifecycle covers the full lifecycle of the persisted
 // session-channel binding: a channel turn binds the session, a push from a

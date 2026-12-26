@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"charm.land/catwalk/v3/pkg/catwalk"
-	"charm.land/fantasy"
+	"charm.land/fantasy/v2"
 	"github.com/charmbracelet/crush/internal/agent/notify"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/pubsub"
@@ -214,15 +214,14 @@ func TestRun_EndingTurnLeavesTheNextTurnsQueue(t *testing.T) {
 // alongside the compaction, ahead of any queued ones.
 func TestRun_StaysBusyWhileCompacting(t *testing.T) {
 	t.Parallel()
-	done := finishStreamModel{text: "done"}
 	for _, tt := range []struct {
 		name  string
-		model fantasy.LanguageModel
+		model fantasy.Model
 	}{
-		{"context nearly full", &repeatedCompactionModel{finishStreamModel: done, limit: 1}},
-		{"request too large", &overflowModel{finishStreamModel: done, limit: 1, err: &fantasy.ProviderError{
-			StatusCode: http.StatusBadRequest, Message: "too long", ContextTooLargeErr: true,
-		}}},
+		{"context nearly full", newRepeatedCompactionModel(1, 0)},
+		{"request too large", newOverflowModel(&fantasy.Error{
+			Status: http.StatusBadRequest, Message: "too long", Kind: fantasy.ErrContextOverflow,
+		}, 1)},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
@@ -232,14 +231,11 @@ func TestRun_StaysBusyWhileCompacting(t *testing.T) {
 				sessionID string
 				busy      []bool
 			)
-			probe := fantasy.NewAgentTool("probe", "Return a test result.", func(context.Context, struct{}, fantasy.ToolCall) (fantasy.ToolResponse, error) {
-				return fantasy.NewTextResponse("ok"), nil
-			})
 			sa = testSessionAgentWithNotifier(env, tt.model, fastModel{}, "system", publishFunc(func(n notify.Notification) {
 				if n.Type == notify.TypeSummarizing && !n.Done {
 					busy = append(busy, sa.HasActiveTurn(sessionID))
 				}
-			}), probe).(*sessionAgent)
+			}), probeTool()).(*sessionAgent)
 			sess, err := env.sessions.Create(t.Context(), "session")
 			require.NoError(t, err)
 			sessionID = sess.ID
@@ -263,17 +259,14 @@ func TestRun_CompactedTurnStillCompletes(t *testing.T) {
 		sessionID string
 		acted     atomic.Bool
 	)
-	probe := fantasy.NewAgentTool("probe", "Return a test result.", func(context.Context, struct{}, fantasy.ToolCall) (fantasy.ToolResponse, error) {
-		return fantasy.NewTextResponse("ok"), nil
-	})
-	model := &repeatedCompactionModel{finishStreamModel: finishStreamModel{text: "done"}, limit: 1}
+	model := newRepeatedCompactionModel(1, 0)
 	sa = testSessionAgentWithNotifier(env, model, fastModel{}, "system", publishFunc(func(n notify.Notification) {
 		if n.Type != notify.TypeSummarizing || !n.Done || !acted.CompareAndSwap(false, true) {
 			return
 		}
 		_, err := sa.Run(t.Context(), SessionAgentCall{SessionID: sessionID, RunID: "late", Prompt: "late"})
 		require.NoError(t, err)
-	}), probe).(*sessionAgent)
+	}), probeTool()).(*sessionAgent)
 	broker := pubsub.NewBroker[notify.RunComplete]()
 	t.Cleanup(broker.Shutdown)
 	sa.runComplete = broker

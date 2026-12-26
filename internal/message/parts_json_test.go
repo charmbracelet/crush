@@ -3,7 +3,7 @@ package message
 import (
 	"testing"
 
-	"charm.land/fantasy"
+	"charm.land/fantasy/v2"
 	"github.com/stretchr/testify/require"
 )
 
@@ -81,9 +81,9 @@ func TestSubAgentReportToAIMessage(t *testing.T) {
 
 	aiMsgs := msg.ToAIMessage()
 	require.Len(t, aiMsgs, 1)
-	require.Len(t, aiMsgs[0].Content, 1)
+	require.Len(t, aiMsgs[0].Parts, 1)
 
-	text, ok := aiMsgs[0].Content[0].(fantasy.TextPart)
-	require.True(t, ok)
-	require.Equal(t, "<subagent-report label=\"auth-review\">\ntwo findings\n</subagent-report>", text.Text)
+	part := aiMsgs[0].Parts[0]
+	require.Equal(t, fantasy.PartText, part.Kind)
+	require.Equal(t, "<subagent-report label=\"auth-review\">\ntwo findings\n</subagent-report>", part.Text)
 }

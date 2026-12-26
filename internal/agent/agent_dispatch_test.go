@@ -9,7 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"charm.land/fantasy"
+	"charm.land/fantasy/v2"
+	fantasyagent "charm.land/fantasy/v2/agent"
 	"github.com/charmbracelet/crush/internal/agent/tools"
 	"github.com/charmbracelet/crush/internal/csync"
 	"github.com/charmbracelet/crush/internal/message"
@@ -133,9 +134,9 @@ func startBlockingDispatch(t *testing.T, c *coordinator, parentID, label string)
 	ctx, gen, ok := entry.claim()
 	require.True(t, ok)
 	c.dispatched.Set(dispatchKey(parentID, label), entry)
-	c.runDispatched(ctx, entry, gen, func(ctx context.Context) (fantasy.ToolResponse, error) {
+	c.runDispatched(ctx, entry, gen, func(ctx context.Context) (fantasyagent.Result, error) {
 		<-ctx.Done()
-		return fantasy.NewTextErrorResponse("canceled"), nil
+		return fantasyagent.Text("canceled"), errors.New("canceled")
 	})
 	return entry
 }
@@ -205,10 +206,10 @@ func TestStopSessionStopsItsSubAgents(t *testing.T) {
 	require.True(t, ok)
 	c.dispatched.Set(dispatchKey(parent.ID, "a"), entry)
 	unwind := make(chan struct{})
-	c.runDispatched(runCtx, entry, gen, func(ctx context.Context) (fantasy.ToolResponse, error) {
+	c.runDispatched(runCtx, entry, gen, func(ctx context.Context) (fantasyagent.Result, error) {
 		<-ctx.Done()
 		<-unwind
-		return fantasy.NewTextErrorResponse("canceled"), nil
+		return textErrorResult("canceled")
 	})
 
 	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
@@ -371,23 +372,22 @@ func TestAgentStatusToolReportsLiveAndInterruptedSubAgents(t *testing.T) {
 	tool := c.agentStatusTool()
 	toolCtx := context.WithValue(ctx, tools.SessionIDContextKey, parent.ID)
 
-	resp, err := tool.Run(toolCtx, fantasy.ToolCall{ID: "s1", Name: AgentStatusToolName, Input: `{}`})
-	require.NoError(t, err)
-	require.False(t, resp.IsError, resp.Content)
-	require.Contains(t, resp.Content, "- live: running")
-	require.Contains(t, resp.Content, `grep {"pattern":"foo"} [running]`)
-	require.Contains(t, resp.Content, "- dead: interrupted")
-	require.Contains(t, resp.Content, "write access")
+	resp, err := tool.Run(toolCtx, fantasy.ToolCall{ID: "s1", Name: AgentStatusToolName, Input: []byte(`{}`)})
+	require.NoError(t, err, resultText(resp))
+	require.Contains(t, resultText(resp), "- live: running")
+	require.Contains(t, resultText(resp), `grep {"pattern":"foo"} [running]`)
+	require.Contains(t, resultText(resp), "- dead: interrupted")
+	require.Contains(t, resultText(resp), "write access")
 
-	resp, err = tool.Run(toolCtx, fantasy.ToolCall{ID: "s2", Name: AgentStatusToolName, Input: `{"label":"live"}`})
+	resp, err = tool.Run(toolCtx, fantasy.ToolCall{ID: "s2", Name: AgentStatusToolName, Input: []byte(`{"label":"live"}`)})
 	require.NoError(t, err)
-	require.Contains(t, resp.Content, "Task:\ndo live")
-	require.Contains(t, resp.Content, "Latest output:\nlooking around")
-	require.Contains(t, resp.Content, "\n- bash [error]\n")
+	require.Contains(t, resultText(resp), "Task:\ndo live")
+	require.Contains(t, resultText(resp), "Latest output:\nlooking around")
+	require.Contains(t, resultText(resp), "\n- bash [error]\n")
 
-	resp, err = tool.Run(toolCtx, fantasy.ToolCall{ID: "s3", Name: AgentStatusToolName, Input: `{"label":"nope"}`})
-	require.NoError(t, err)
-	require.True(t, resp.IsError)
+	resp, err = tool.Run(toolCtx, fantasy.ToolCall{ID: "s3", Name: AgentStatusToolName, Input: []byte(`{"label":"nope"}`)})
+	require.Error(t, err)
+	require.Contains(t, resultText(resp), "no subagent")
 }
 
 // Finished subagents past the cap are forgotten, newest kept; running ones
@@ -425,7 +425,7 @@ func TestReopenRestoresPrunedEntry(t *testing.T) {
 	parent, err := env.sessions.Create(t.Context(), "parent")
 	require.NoError(t, err)
 	release := make(chan struct{})
-	agent := newMockAgent("mock", 4096, func(context.Context, SessionAgentCall) (*fantasy.AgentResult, error) {
+	agent := newMockAgent("mock", 4096, func(context.Context, SessionAgentCall) (*RunResult, error) {
 		<-release
 		return agentResultWithText("done"), nil
 	})
@@ -453,7 +453,7 @@ func TestReopenWrapsUpStepLimitedSubagent(t *testing.T) {
 	require.NoError(t, err)
 
 	wrapCall := make(chan SessionAgentCall, 1)
-	agent := newMockAgent("mock", 4096, func(ctx context.Context, call SessionAgentCall) (*fantasy.AgentResult, error) {
+	agent := newMockAgent("mock", 4096, func(ctx context.Context, call SessionAgentCall) (*RunResult, error) {
 		if call.Prompt == subAgentWrapUpPrompt {
 			wrapCall <- call
 			<-ctx.Done()

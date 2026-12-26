@@ -14,7 +14,6 @@ import (
 
 	"github.com/charmbracelet/crush/internal/config"
 
-	"charm.land/fantasy"
 	"github.com/charmbracelet/crush/internal/agent"
 	"github.com/charmbracelet/crush/internal/app"
 	"github.com/charmbracelet/crush/internal/backend"
@@ -112,7 +111,7 @@ func (c *scriptedCoordinator) emitAssistant(sessionID, id string, reason message
 	})
 }
 
-func (c *scriptedCoordinator) Run(ctx context.Context, sessionID, prompt string, attachments ...message.Attachment) (*fantasy.AgentResult, error) {
+func (c *scriptedCoordinator) Run(ctx context.Context, sessionID, prompt string, attachments ...message.Attachment) (*agent.RunResult, error) {
 	c.runStarts.Add(1)
 	runCtx, cancel := context.WithCancel(ctx)
 
@@ -177,7 +176,7 @@ func (c *scriptedCoordinator) Run(ctx context.Context, sessionID, prompt string,
 	}
 }
 
-func (c *scriptedCoordinator) RunAccepted(ctx context.Context, accept *agent.AcceptedRun, sessionID, prompt string, attachments ...message.Attachment) (*fantasy.AgentResult, error) {
+func (c *scriptedCoordinator) RunAccepted(ctx context.Context, accept *agent.AcceptedRun, sessionID, prompt string, attachments ...message.Attachment) (*agent.RunResult, error) {
 	return c.Run(ctx, sessionID, prompt, attachments...)
 }
 

@@ -30,7 +30,8 @@ What this means in practice:
   log records the fallback. If the interpreter isn't on `PATH` either, the
   hook fails cleanly as a non-blocking warning and the agent proceeds as
   "no opinion" (or, for a `PreToolUse` hook with `on_error` set to `deny`,
-  the tool call is denied; see [Failure handling](#failure-handling)).
+  the tool call is denied; see [Failure handling](#failure-handling)). A failed
+  `PreModelUse` hook always blocks the request.
 - **Environment**: every hook sees `CRUSH=1`, `AGENT=crush`, and
   `AI_AGENT=crush` on top of the `CRUSH_*` hook-specific variables. These
   three markers are guaranteed and match what the `bash` tool sets, so
@@ -40,7 +41,7 @@ What this means in practice:
   context and waits a short grace period (~1s) for the interpreter to
   yield. If the hook still hasn't returned, Crush abandons it, logs a
   warning, and treats the result as "no opinion" so the agent can proceed
-  (unless the hook sets `on_error` to `deny`; see
+  (unless this is `PreModelUse` or the hook sets `on_error` to `deny`; see
   [Failure handling](#failure-handling)).
   Long-running work should honor context cancellation or run in a
   subprocess via a shebang.
@@ -55,7 +56,7 @@ project level, with project level hooks taking precedence. Each hook is one
 
 ```bash title="crushrc"
 # name: friendly name shown in the TUI; matcher: regex tested against the
-# tool name; timeout: seconds, default 30; on-error: allow (default) or
+# tool name or provider/model; timeout: seconds, default 30; on-error: allow (default) or
 # deny, see "Failure handling".
 hook add PreToolUse \
   --name "no-rm-rf" \
@@ -129,12 +130,13 @@ wins when rewriting input, but first deny wins when blocking.
 
 ## Events
 
-Crush supports 13 hook events. Event names are case-insensitive and accept
+Crush supports 14 hook events. Event names are case-insensitive and accept
 snake_case (`PreToolUse`, `pre_tool_use`, `PRETOOLUSE` all work). An unknown
 event name is a config error.
 
 | Event                | Fires When                                     | Control                                  | Matcher   | Claude Code                 |
 | -------------------- | ---------------------------------------------- | ---------------------------------------- | --------- | --------------------------- |
+| `PreModelUse`        | Before a generation or stream request          | block                                    | provider/model | none                    |
 | `PreToolUse`         | Before a tool runs                             | allow/deny, halt, rewrite input, context | tool name | same                        |
 | `PostToolUse`        | After a tool succeeds                          | halt, replace output, context, feedback  | tool name | same                        |
 | `PostToolUseFailure` | After a tool fails                             | halt, context                            | tool name | same                        |
@@ -150,8 +152,9 @@ event name is a config error.
 | `PostCompact`        | After context compaction                       | observe                                  | —         | same                        |
 
 **Matcher** is a regex tested against the tool name (e.g. `^bash$`,
-`^(edit|write)$`, `^mcp_`). Omit it to match every tool. It is only accepted on
-the events that carry a tool name; configuring one elsewhere is a config error.
+`^(edit|write)$`, `^mcp_`) or, for `PreModelUse`, against `provider/model`.
+Omit it to match every target. Events with a dash in the Matcher column
+reject matchers.
 
 **MCP tool names.** MCP tools are named `mcp__<server>__<tool>`. Characters
 outside `[a-zA-Z0-9_-]` become `_`, and a name that had to be cleaned or
@@ -161,7 +164,7 @@ becomes something like `mcp__docker_io__list__1a2b3c`). Earlier releases used
 tools whose names didn't need cleaning. `tool_name` and `CRUSH_TOOL_NAME` carry
 only the new name.
 
-**Scope**: tool events fire for every agent, subagents (the task tool,
+**Scope**: model and tool events fire for every agent, subagents (the task tool,
 `agentic_fetch`, and friends) included, so a guard hook cannot be sidestepped
 by delegating the call. Turn events only fire for the **top-level agent**, so
 a notification hook on `TurnEnd` speaks once per prompt rather than once per
@@ -177,6 +180,28 @@ its `decision` field says which way it went.
 running turn has been cancelled (so you will see `Interrupt` first). It has a
 two second budget shared by every `SessionEnd` hook, so keep it to enqueueing
 or notifying; do the heavy work elsewhere.
+
+### Before a model request
+
+`PreModelUse` runs before every matching model step, including tool-call round
+trips, model-step retries, title generation, compaction and subagent requests.
+A ten-step turn can run the same hook ten or more times. Model discovery is
+independent; configure the model explicitly if its endpoint needs the hook to
+become available.
+
+The command receives `provider` and `model` in its JSON payload and
+`CRUSH_PROVIDER` and `CRUSH_MODEL` in its environment.
+
+```bash
+hook add PreModelUse --matcher '^local/qwen:' --timeout 60 \
+  --command './hooks/model-ready.sh --min-free-mib 8192 "$CRUSH_PROVIDER" "$CRUSH_MODEL"'
+```
+
+Exit zero when ready. Nonzero exit, timeout, or an explicit deny blocks the
+model request. Write a short failure reason to stderr. If the hook starts a
+server or establishes a tunnel, use a fast health check and make setup safe
+to repeat, including concurrently. Crush leaves services started by the hook
+running when it exits.
 
 ### What each control field does
 
@@ -224,15 +249,16 @@ Hooks are keyed by event name. Only `command` is required:
 
 When a hook fires, Crush:
 
-1. Filters hooks whose `matcher` regex matches the tool name (no matcher = match
-   all).
+1. Filters hooks by `matcher`, using the tool name or `provider/model` for
+   `PreModelUse`. An omitted matcher accepts every target.
 2. Deduplicates by `command` (identical commands run once).
 3. Runs all matching hooks **in parallel** through Crush's embedded POSIX
    shell (see [Execution model](/integrations/hooks/execution)).
 4. Waits for all to finish (or time out), then aggregates results **in config
    order**: deny wins over allow, allow wins over none; `updated_input` patches
    shallow-merge in order.
-5. Applies the result **before** permission checks. If the aggregated decision
+5. For `PreModelUse`, applies a denial before sending the model request.
+   For `PreToolUse`, applies the result **before** permission checks. If the aggregated decision
    is `deny`, the tool call is blocked and you never see a permission prompt
    for it. If it's `allow`, Crush treats that as affirmative pre-approval and
    also skips the prompt. Silence (no decision) falls through to the normal

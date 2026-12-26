@@ -25,7 +25,7 @@ forward.
   output forms, same exit codes
 - Crush ships with a builtin `crush-hook` skill to write, edit, and configure
   hooks; just tell Crush how to configure Crush
-- Crush supports 13 hook events covering the full agent lifecycle: tool use,
+- Crush supports 14 hook events covering the full agent lifecycle: tool use,
   session management, turn control, permissions, compaction, and error handling
 - Hooks run in parallel for speed, but their results compose in config order
   for determinism

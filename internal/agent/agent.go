@@ -1800,7 +1800,7 @@ func (a *sessionAgent) generateTitle(ctx context.Context, sessionID string, user
 	if userPrompt == "" {
 		return
 	}
-	ctx, cancel := context.WithTimeout(ctx, titleTimeout)
+	ctx, cancel := context.WithTimeout(context.WithValue(ctx, tools.SessionIDContextKey, sessionID), titleTimeout)
 	defer cancel()
 
 	// A title the user chose stays, also when they set it while this runs.

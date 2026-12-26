@@ -16,6 +16,7 @@ import (
 	"charm.land/fantasy/providers/anthropic"
 
 	"github.com/charmbracelet/crush/internal/agent/notify"
+	"github.com/charmbracelet/crush/internal/agent/tools"
 	"github.com/charmbracelet/crush/internal/compaction"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/hooks"
@@ -288,7 +289,7 @@ func (a *sessionAgent) runSummarize(ctx context.Context, largeModel Model, sessi
 		last:     time.Now().Add(-progressInterval), // the first delta always reports
 	}
 
-	resp, err := agent.Stream(ctx, fantasy.AgentStreamCall{
+	resp, err := agent.Stream(context.WithValue(ctx, tools.SessionIDContextKey, sessionID), fantasy.AgentStreamCall{
 		Prompt:          summaryPromptText,
 		MaxOutputTokens: &checkpointTokens,
 		Messages:        aiMsgs,

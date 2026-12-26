@@ -227,6 +227,7 @@ var safeFields = map[string]bool{
 	"oauth.OAuthClient.ClientID":   true,
 	"oauth.OAuthClient.TokenURL":   true,
 	"oauth.Token.AccountID":        true,
+	"oauth.Token.ServerURL":        true,
 	"oauth.UsageSpec.Body":         true,
 	"oauth.UsageSpec.GroupLabel":   true,
 	"oauth.UsageSpec.Groups":       true,

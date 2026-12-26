@@ -236,6 +236,7 @@ func (mgr *Manager) InitializeSingleForced(ctx context.Context, name string) err
 // resulting session is only committed if the generation is still current, so
 // a config change that restarts the server mid-connect discards this attempt.
 func (mgr *Manager) initClient(ctx context.Context, name string, m config.MCPConfig, gen uint64) error {
+	m.OAuthToken, _ = mgr.ownToken(name, m)
 	// OAuth MCPs without a usable cached token require user interaction
 	// (browser auth). If a cached token exists with an access token
 	// (even if expired), try connecting first so the SDK can attempt a

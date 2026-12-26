@@ -83,6 +83,7 @@ type Querier interface {
 	// Writes only what compaction owns, so a rename or a cost added while the
 	// checkpoint was being written survives.
 	SetSessionCheckpoint(ctx context.Context, arg SetSessionCheckpointParams) (Session, error)
+	SetSessionTodos(ctx context.Context, arg SetSessionTodosParams) (Session, error)
 	UpdateMessage(ctx context.Context, arg UpdateMessageParams) error
 	// title and channel are deliberately not written here: RenameSession and
 	// SetSessionChannel own them, so a load-modify-Save cycle with a stale

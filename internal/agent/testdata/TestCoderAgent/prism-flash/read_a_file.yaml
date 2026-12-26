@@ -57,7 +57,7 @@ interactions:
     proto: HTTP/1.1
     proto_major: 1
     proto_minor: 1
-    content_length: 17437
+    content_length: 17026
     host: ""
     body: "{\"max_tokens\":10000,\"messages\":[{\"content\":\"You are Crush, a powerful
       AI Assistant that runs in the CLI.\\n\\n\\u003ccritical_rules\\u003e\\nThese
@@ -144,12 +144,7 @@ interactions:
       lives in its SKILL.md. When one matches the task, call the view tool with its
       `\\u003clocation\\u003e` exactly as shown (`crush://` locations are internal;
       pass them verbatim) before doing the task, then follow it. Files it mentions
-      sit next to SKILL.md.\\n\\u003c/skills_usage\\u003e\\n\\n\\n\\n\\n\",\"role\":\"system\"},{\"content\":\"\\u003csystem_reminder\\u003eThis
-      is a reminder that your todo list is currently empty. DO NOT mention this to
-      the user explicitly because they are already aware.\\nIf you are working on
-      tasks that would benefit from a todo list please use the \\\"todos\\\" tool
-      to create one.\\nIf not, please feel free to ignore. Again do not mention this
-      message to the user.\\u003c/system_reminder\\u003e\",\"role\":\"user\"},{\"content\":\"Read
+      sit next to SKILL.md.\\n\\u003c/skills_usage\\u003e\\n\\n\\n\\n\\n\",\"role\":\"system\"},{\"content\":\"Read
       the go mod\",\"role\":\"user\"}],\"model\":\"prism-flash\",\"stream\":true,\"stream_options\":{\"include_usage\":true},\"tool_choice\":\"auto\",\"tools\":[{\"function\":{\"description\":\"Execute
       shell commands. Commands that run past the timeout move to the background and
       return a shell ID.\\n\\n\\u003cusage\\u003e\\n- Runs in mvdan/sh, a Bash-compatible
@@ -306,7 +301,7 @@ interactions:
     proto: HTTP/1.1
     proto_major: 1
     proto_minor: 1
-    content_length: 17815
+    content_length: 17404
     host: ""
     body: "{\"max_tokens\":10000,\"messages\":[{\"content\":\"You are Crush, a powerful
       AI Assistant that runs in the CLI.\\n\\n\\u003ccritical_rules\\u003e\\nThese
@@ -393,12 +388,7 @@ interactions:
       lives in its SKILL.md. When one matches the task, call the view tool with its
       `\\u003clocation\\u003e` exactly as shown (`crush://` locations are internal;
       pass them verbatim) before doing the task, then follow it. Files it mentions
-      sit next to SKILL.md.\\n\\u003c/skills_usage\\u003e\\n\\n\\n\\n\\n\",\"role\":\"system\"},{\"content\":\"\\u003csystem_reminder\\u003eThis
-      is a reminder that your todo list is currently empty. DO NOT mention this to
-      the user explicitly because they are already aware.\\nIf you are working on
-      tasks that would benefit from a todo list please use the \\\"todos\\\" tool
-      to create one.\\nIf not, please feel free to ignore. Again do not mention this
-      message to the user.\\u003c/system_reminder\\u003e\",\"role\":\"user\"},{\"content\":\"Read
+      sit next to SKILL.md.\\n\\u003c/skills_usage\\u003e\\n\\n\\n\\n\\n\",\"role\":\"system\"},{\"content\":\"Read
       the go mod\",\"role\":\"user\"},{\"reasoning_content\":\"I'm checking the current
       directory for a go.mod file.\\n\",\"role\":\"assistant\",\"tool_calls\":[{\"function\":{\"arguments\":\"{\\\"pattern\\\":
       \\\"**/go.mod\\\"}\",\"name\":\"glob\"},\"id\":\"call_db711347b3e046b3a1c547c7\",\"type\":\"function\"}]},{\"content\":\"/tmp/crush-test/TestCoderAgent/prism-flash/read_a_file/go.mod\",\"role\":\"tool\",\"tool_call_id\":\"call_db711347b3e046b3a1c547c7\"}],\"model\":\"prism-flash\",\"stream\":true,\"stream_options\":{\"include_usage\":true},\"tool_choice\":\"auto\",\"tools\":[{\"function\":{\"description\":\"Execute
@@ -605,7 +595,7 @@ interactions:
     proto: HTTP/1.1
     proto_major: 1
     proto_minor: 1
-    content_length: 18511
+    content_length: 18100
     host: ""
     body: "{\"max_tokens\":10000,\"messages\":[{\"content\":\"You are Crush, a powerful
       AI Assistant that runs in the CLI.\\n\\n\\u003ccritical_rules\\u003e\\nThese
@@ -692,12 +682,7 @@ interactions:
       lives in its SKILL.md. When one matches the task, call the view tool with its
       `\\u003clocation\\u003e` exactly as shown (`crush://` locations are internal;
       pass them verbatim) before doing the task, then follow it. Files it mentions
-      sit next to SKILL.md.\\n\\u003c/skills_usage\\u003e\\n\\n\\n\\n\\n\",\"role\":\"system\"},{\"content\":\"\\u003csystem_reminder\\u003eThis
-      is a reminder that your todo list is currently empty. DO NOT mention this to
-      the user explicitly because they are already aware.\\nIf you are working on
-      tasks that would benefit from a todo list please use the \\\"todos\\\" tool
-      to create one.\\nIf not, please feel free to ignore. Again do not mention this
-      message to the user.\\u003c/system_reminder\\u003e\",\"role\":\"user\"},{\"content\":\"Read
+      sit next to SKILL.md.\\n\\u003c/skills_usage\\u003e\\n\\n\\n\\n\\n\",\"role\":\"system\"},{\"content\":\"Read
       the go mod\",\"role\":\"user\"},{\"reasoning_content\":\"I'm checking the current
       directory for a go.mod file.\\n\",\"role\":\"assistant\",\"tool_calls\":[{\"function\":{\"arguments\":\"{\\\"pattern\\\":
       \\\"**/go.mod\\\"}\",\"name\":\"glob\"},\"id\":\"call_db711347b3e046b3a1c547c7\",\"type\":\"function\"}]},{\"content\":\"/tmp/crush-test/TestCoderAgent/prism-flash/read_a_file/go.mod\",\"role\":\"tool\",\"tool_call_id\":\"call_db711347b3e046b3a1c547c7\"},{\"reasoning_content\":\"In

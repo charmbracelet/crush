@@ -82,15 +82,15 @@ func TestDispatchedAgentStaleRunCannotSettleNewerRun(t *testing.T) {
 	_, _, ok = entry.claim()
 	require.False(t, ok, "a running subagent cannot be claimed twice")
 
-	entry.settle(first, runOutcome{})
+	entry.settle(first, runOutcome{}, func() {})
 	_, second, ok := entry.claim()
 	require.True(t, ok)
 
 	// The first run's late cleanup must not end the second run.
-	entry.settle(first, runOutcome{})
+	entry.settle(first, runOutcome{}, func() {})
 	require.True(t, entry.running())
 
-	entry.settle(second, runOutcome{err: errors.New("failed")})
+	entry.settle(second, runOutcome{err: errors.New("failed")}, func() {})
 	require.Equal(t, dispatchFailed, entry.snapshot().State)
 }
 

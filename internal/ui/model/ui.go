@@ -589,10 +589,8 @@ type UI struct {
 	backgroundJobs int
 	pillsView      string
 
-	// todoIsSpinning animates the in-progress todo icon in the pills. Its
-	// frame is derived from the shared animation clock; lastTodoSpinnerFrame
-	// is the frame the pills were last rendered with.
-	todoIsSpinning       bool
+	// lastTodoSpinnerFrame is the spinner frame the pills were last rendered
+	// with.
 	lastTodoSpinnerFrame int
 
 	// pending is the turn this client sent; the placeholder items in the
@@ -1294,10 +1292,6 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		cmds = append(cmds, m.startWaitingBang())
 		if hasInProgressTodo(m.session.Todos) {
-			// only start spinner if there is an in-progress todo
-			if m.isAgentBusy() {
-				m.todoIsSpinning = true
-			}
 			m.updateLayoutAndSize()
 		}
 		// Reload prompt history for the new session.
@@ -1405,13 +1399,9 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			break
 		}
 		if m.session != nil && msg.Payload.ID == m.session.ID {
-			prevHasInProgress := hasInProgressTodo(m.session.Todos)
 			prevPillsHeight := m.pillsAreaHeight()
 			m.updateHyperCredits()
 			m.session = &msg.Payload
-			if !prevHasInProgress && hasInProgressTodo(m.session.Todos) {
-				m.todoIsSpinning = true
-			}
 			// The pills panel reserves vertical space that the chat area
 			// must yield. Recompute the layout whenever that footprint
 			// changes (todos appearing, the list growing, etc.) so the
@@ -1461,14 +1451,6 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case pubsub.DeletedEvent:
 			m.chat.RemoveMessage(msg.Payload.ID)
 			m.chat.RemoveMessage(chat.AssistantInfoID(msg.Payload.ID))
-		}
-		// start the spinner if there is a new message
-		if hasInProgressTodo(m.session.Todos) && m.isAgentBusy() && !m.todoIsSpinning {
-			m.todoIsSpinning = true
-		}
-		// stop the spinner if the agent is not busy anymore
-		if m.todoIsSpinning && !m.isAgentBusy() {
-			m.todoIsSpinning = false
 		}
 		// there is a number of things that could change the pills here so we want to re-render
 		m.renderPills()
@@ -6602,11 +6584,9 @@ func (m *UI) cancelAgent() tea.Cmd {
 		m.previewCanceled = true
 
 		m.bang.cancelAll()
-		// Stop the spinning todo indicator and drop the memoized busy
-		// state the cancel just changed; the pill re-renders now from
-		// last-known state and again when the off-thread refresh (and
-		// the agent's own events) land.
-		m.todoIsSpinning = false
+		// Drop the memoized busy state the cancel just changed; the pill
+		// re-renders now from last-known state and again when the
+		// off-thread refresh (and the agent's own events) land.
 		m.invalidateBusyCaches()
 		m.renderPills()
 		return tea.Sequence(m.stopAgent(ws.AgentCancel), m.dispatchBusyRefresh())

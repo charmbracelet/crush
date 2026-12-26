@@ -255,7 +255,6 @@ func (m *UI) applyBusyState(msg busyStateMsg) []tea.Cmd {
 		}
 		return nil
 	}
-	prevBusy := m.isAgentBusy()
 	prevMode := m.permModeCached()
 	m.agentBusyCache.set(msg.agentBusy)
 	m.permModeCache.set(msg.permMode)
@@ -284,12 +283,6 @@ func (m *UI) applyBusyState(msg busyStateMsg) []tea.Cmd {
 		// reload gate stands, keeping ghost spinners still.
 		m.animClock.frozen = false
 	}
-	if m.hasSession() && hasInProgressTodo(m.session.Todos) && busy && !m.todoIsSpinning {
-		m.todoIsSpinning = true
-	}
-	if m.todoIsSpinning && !busy {
-		m.todoIsSpinning = false
-	}
 	m.probedSession = msg.forSession
 	m.probedSessionBusy = msg.sessionBusy
 	m.backgroundJobs = msg.backgroundJobs
@@ -300,9 +293,7 @@ func (m *UI) applyBusyState(msg busyStateMsg) []tea.Cmd {
 		// No RunComplete reached this client for a turn it only adopted.
 		m.endPendingTurn(msg.forSession)
 	}
-	if prevBusy != busy {
-		m.renderPills()
-	}
+	m.renderPills()
 	return cmds
 }
 

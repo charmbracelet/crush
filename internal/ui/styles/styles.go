@@ -478,8 +478,7 @@ type Styles struct {
 		TodoInProgressIcon lipgloss.Style // In-progress todo icon
 		TodoPendingIcon    lipgloss.Style // Pending todo icon
 		TodoStatusNote     lipgloss.Style // " · completed N" / " · starting task" trailing note
-		TodoItem           lipgloss.Style // Default body text for todo list items
-		TodoJustStarted    lipgloss.Style // Text of the just-started todo in tool-call bodies
+		TodoItem           lipgloss.Style // Todo text in tool-call bodies
 
 		// MCP tools
 		MCPName     lipgloss.Style // The mcp name
@@ -730,6 +729,7 @@ type Styles struct {
 		TodoLabel          lipgloss.Style // "To-Do" label
 		TodoProgress       lipgloss.Style // Todo ratio (e.g. "2/5")
 		TodoCurrentTask    lipgloss.Style // Current in-progress task name
+		TodoItem           lipgloss.Style // Todo text in the open list
 		TodoSpinner        lipgloss.Style // Todo spinner style
 		HelpKey            lipgloss.Style // Keystroke hint style
 		HelpText           lipgloss.Style // Help action text style

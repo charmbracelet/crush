@@ -3,6 +3,13 @@ package agent
 import (
 	"context"
 	"fmt"
+	"log/slog"
+	"maps"
+	"slices"
+	"strings"
+
+	"github.com/charmbracelet/crush/internal/agent/tools"
+	"github.com/charmbracelet/crush/internal/message"
 )
 
 // continuationKind says why Crush queued a call again on its own, rather
@@ -17,6 +24,8 @@ const (
 	// continuationNudged follows a reply that was only a tool call written
 	// as text, so nothing ran.
 	continuationNudged
+	// continuationFollowUp follows a turn that left todos open.
+	continuationFollowUp
 )
 
 // textToolCallNudge is the prompt of a nudged call.
@@ -36,6 +45,58 @@ type continuation struct {
 	firstStepCompactions int
 	// nudged is set once the request was nudged, which happens only once.
 	nudged bool
+	// followUp is the prompt of a continuationFollowUp call.
+	followUp string
+	// fromReport is set when a report started the turn, not the user.
+	fromReport bool
+	// replies are the answers given before each follow-up.
+	replies []string
+	// completedTools are the tools that succeeded in earlier turns.
+	completedTools map[string]struct{}
+}
+
+// startsRequest reports whether the user sent the call, rather than Crush.
+func (c SessionAgentCall) startsRequest() bool {
+	return c.Report == nil && c.continuation.kind == continuationNone
+}
+
+// fullReply is last with the answers given before a follow-up ahead of it.
+func (c SessionAgentCall) fullReply(last string) string {
+	replies := slices.DeleteFunc(append(slices.Clone(c.continuation.replies), last), func(s string) bool {
+		return strings.TrimSpace(s) == ""
+	})
+	return strings.Join(replies, "\n\n")
+}
+
+// deliveredTools is completed plus what succeeded in earlier turns.
+func (c SessionAgentCall) deliveredTools(completed map[string]struct{}) map[string]struct{} {
+	all := make(map[string]struct{}, len(completed)+len(c.continuation.completedTools))
+	maps.Copy(all, completed)
+	maps.Copy(all, c.continuation.completedTools)
+	return all
+}
+
+// continueTurn returns the call to queue when a turn that ended by itself has
+// more to do, or nil to let it end.
+func (a *sessionAgent) continueTurn(genCtx context.Context, call SessionAgentCall, todos *todoTurn, reply *message.Message, toolNames []string, mustStop bool) *SessionAgentCall {
+	if genCtx.Err() != nil {
+		return nil
+	}
+	text := reply.Content().Text
+	if !call.continuation.nudged && len(reply.ToolCalls()) == 0 && textToolCall(text, toolNames) {
+		slog.Info("Reply was a tool call written as text; asking the model to make the call", "session_id", call.SessionID)
+		return new(call.nudge())
+	}
+	if mustStop || call.DisableTools || !slices.Contains(toolNames, tools.TodosToolName) ||
+		len(reply.ToolCalls()) > 0 || reply.FinishReason() != message.FinishReasonEndTurn {
+		return nil
+	}
+	prompt := todos.followUp(genCtx)
+	if prompt == "" {
+		return nil
+	}
+	slog.Info("Turn ended with open todos; asking the model to go on", "session_id", call.SessionID)
+	return new(call.followUp(prompt, text))
 }
 
 // maxFirstStepCompactions is how many compactions in a row may stop a
@@ -49,6 +110,17 @@ func (c SessionAgentCall) nudge() SessionAgentCall {
 	next := c.continueAs(continuationNudged)
 	next.continuation.nudged = true
 	next.Attachments = nil
+	return next
+}
+
+// followUp returns a hidden call that continues open todos.
+func (c SessionAgentCall) followUp(prompt, reply string) SessionAgentCall {
+	next := c.continueAs(continuationFollowUp)
+	next.continuation.followUp = prompt
+	next.continuation.overflowRetried = false
+	next.continuation.replies = append(slices.Clone(c.continuation.replies), reply)
+	next.Attachments = nil
+	next.HiddenUserMessage = true
 	return next
 }
 
@@ -84,7 +156,12 @@ func (c SessionAgentCall) modelPrompt() string {
 	switch c.continuation.kind {
 	case continuationNudged:
 		return textToolCallNudge
+	case continuationFollowUp:
+		return c.continuation.followUp
 	case continuationResumed:
+		if c.continuation.fromReport {
+			return "The session got too long and was summarized. Go on with the work that is left."
+		}
 		return fmt.Sprintf("The previous session was interrupted because it got too long, the initial user request was: `%s`", c.Prompt)
 	default:
 		return c.Prompt
@@ -95,6 +172,7 @@ func (c SessionAgentCall) modelPrompt() string {
 // reply the original caller waits on.
 func (c SessionAgentCall) continueAs(kind continuationKind) SessionAgentCall {
 	c.continuation.kind = kind
+	c.continuation.fromReport = c.continuation.fromReport || c.Report != nil
 	c.Report = nil
 	return c
 }

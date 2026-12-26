@@ -68,6 +68,10 @@ func (m *mockSessionService) AddCost(context.Context, string, float64) (session.
 	return session.Session{}, nil
 }
 
+func (m *mockSessionService) SetTodos(context.Context, string, []session.Todo) (session.Session, error) {
+	return session.Session{}, nil
+}
+
 func (m *mockSessionService) SetChannel(_ context.Context, sessionID, channel string) (session.Session, error) {
 	return session.Session{ID: sessionID, Channel: channel}, nil
 }

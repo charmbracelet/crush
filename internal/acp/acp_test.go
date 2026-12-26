@@ -477,9 +477,9 @@ func TestLoadSessionReplaysHistory(t *testing.T) {
 	file := filepath.Join(cwd, "notes.txt")
 	writeFile(t, file, "hello world\n")
 	todos := tools.TodosParams{Todos: []tools.TodoItem{
-		{Content: "Fix the greeting", Status: "completed", ActiveForm: "Fixing the greeting"},
-		{Content: "Tell the user", Status: "in_progress", ActiveForm: "Telling the user"},
-	}}
+		{Content: "Fix the greeting", Status: "completed"},
+		{Content: "Tell the user", Status: "in_progress"},
+	}, Blocked: "a reply"}
 	script(t, cwd, func(r request) reply {
 		switch len(r.steps()) {
 		case 0:

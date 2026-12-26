@@ -230,12 +230,17 @@ func (d *dispatchedAgent) claim() (context.Context, uint64, bool) {
 
 // settle records how run gen ended. It returns the stop reason if the run
 // was stopped, and whether the outcome should be reported rather than taken
-// by an inline caller. A stale generation is ignored.
-func (d *dispatchedAgent) settle(gen uint64, out runOutcome) (stopReason string, report bool) {
+// by an inline caller. A stale generation is ignored. underway is called
+// before the subagent stops running if its report will wake the parent, which
+// then always sees one or the other.
+func (d *dispatchedAgent) settle(gen uint64, out runOutcome, underway func()) (stopReason string, report bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if gen != d.gen {
 		return "", false
+	}
+	if d.stopReason == "" && !d.inline {
+		underway()
 	}
 	switch {
 	case d.stopReason != "":
@@ -508,7 +513,11 @@ func (c *coordinator) runDispatched(ctx context.Context, entry *dispatchedAgent,
 		// Settle before reporting: the report starts a parent turn, and
 		// that turn may well send this subagent a follow-up, which needs
 		// it idle.
-		stopReason, report := entry.settle(gen, runOutcome{resp, err})
+		handedOver := func() {}
+		stopReason, report := entry.settle(gen, runOutcome{resp, err}, func() {
+			handedOver = c.reports.add(entry.ParentSessionID)
+		})
+		defer handedOver()
 		c.pruneDispatched()
 		if !report {
 			return
@@ -516,7 +525,7 @@ func (c *coordinator) runDispatched(ctx context.Context, entry *dispatchedAgent,
 
 		switch stopReason {
 		case "":
-			c.reportDispatchResult(entry, resp, err)
+			c.reportDispatchResult(entry, resp, err, handedOver)
 		case stopForShutdown, stopForDelete:
 		default:
 			// A stopped subagent has nothing to report and its parent
@@ -618,7 +627,7 @@ func (c *coordinator) rollUpDispatchCost(ctx context.Context, entry *dispatchedA
 // it folds into a turn in progress or starts one. A busy parent queues it,
 // and it reaches the transcript when the model reads it; if waking the parent
 // fails before then, it is recorded anyway so it is never lost.
-func (c *coordinator) reportDispatchResult(entry *dispatchedAgent, resp fantasy.ToolResponse, err error) {
+func (c *coordinator) reportDispatchResult(entry *dispatchedAgent, resp fantasy.ToolResponse, err error, handedOver func()) {
 	var (
 		body   string
 		failed bool
@@ -638,13 +647,13 @@ func (c *coordinator) reportDispatchResult(entry *dispatchedAgent, resp fantasy.
 		Failed: failed,
 		Model:  modelDisplayName(entry.runner().Model()),
 	}
-	c.deliverReport(entry.ParentSessionID, report)
+	c.deliverReport(entry.ParentSessionID, reportDelivery{report, handedOver})
 }
 
 // deliverReport folds report into sessionID's turn in progress or starts
 // one. If waking the session fails, the report is recorded anyway so it is
 // never lost.
-func (c *coordinator) deliverReport(sessionID string, report message.SubAgentReport) {
+func (c *coordinator) deliverReport(sessionID string, report reportDelivery) {
 	ctx := context.Background()
 	if _, err := c.runReport(ctx, sessionID, report); err != nil {
 		slog.Error(
@@ -654,8 +663,8 @@ func (c *coordinator) deliverReport(sessionID string, report message.SubAgentRep
 			"session", sessionID,
 			"error", err,
 		)
-		if !c.reportRecorded(ctx, sessionID, report) {
-			c.recordReport(sessionID, report)
+		if !c.reportRecorded(ctx, sessionID, report.SubAgentReport) {
+			c.recordReport(sessionID, report.SubAgentReport)
 		}
 	}
 }

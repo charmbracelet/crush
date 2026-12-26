@@ -64,9 +64,10 @@ func queuePill(queue int, t *styles.Styles) string {
 }
 
 // todoPill renders the todo progress pill with optional spinner and task name.
-// maxWidth bounds the whole pill, frame included, so the task text shrinks
-// (or drops) before it pushes the ctrl+t hint off the row.
-func todoPill(todos []session.Todo, spinnerView string, panelFocused bool, t *styles.Styles, maxWidth int) string {
+// A note says why nothing is moving and takes the place of the task name.
+// maxWidth bounds the whole pill, frame included, so the text shrinks (or
+// drops) before it pushes the ctrl+t hint off the row.
+func todoPill(todos []session.Todo, note, spinnerView string, panelFocused bool, t *styles.Styles, maxWidth int) string {
 	if !hasIncompleteTodos(todos) {
 		return ""
 	}
@@ -89,15 +90,16 @@ func todoPill(todos []session.Todo, spinnerView string, panelFocused bool, t *st
 	label := t.Pills.TodoLabel.Render("To-Do")
 	progress := t.Pills.TodoProgress.Render(fmt.Sprintf("%d/%d", completed, total))
 
-	var content string
-	if panelFocused {
-		content = fmt.Sprintf("%s %s", label, progress)
-	} else if currentTodo != nil {
-		taskText := currentTodo.Content
+	content := fmt.Sprintf("%s %s", label, progress)
+	taskText := note
+	if note == "" && !panelFocused && currentTodo != nil {
+		content = spinnerView + " " + content
+		taskText = currentTodo.Content
 		if currentTodo.ActiveForm != "" {
 			taskText = currentTodo.ActiveForm
 		}
-		content = fmt.Sprintf("%s %s %s", spinnerView, label, progress)
+	}
+	if taskText != "" {
 		taskWidth := min(maxTaskDisplayLength, maxWidth-t.Pills.Focused.GetHorizontalFrameSize()-lipgloss.Width(content)-2)
 		if taskWidth >= 4 {
 			if ansi.StringWidth(taskText) > taskWidth {
@@ -105,11 +107,40 @@ func todoPill(todos []session.Todo, spinnerView string, panelFocused bool, t *st
 			}
 			content += "  " + t.Pills.TodoCurrentTask.Render(taskText)
 		}
-	} else {
-		content = fmt.Sprintf("%s %s", label, progress)
 	}
 
 	return t.Pills.Focused.Render(content)
+}
+
+// sessionWorking reports whether the session on screen runs a turn or a shell
+// command. [UI.isAgentBusy] also counts other sessions.
+func (m *UI) sessionWorking() bool {
+	return m.bang.busy() || m.turnInFlight(m.currentSessionID())
+}
+
+// todoSpinning reports whether the session works on a todo.
+func (m *UI) todoSpinning() bool {
+	return m.hasSession() && hasInProgressTodo(m.session.Todos) && m.sessionWorking()
+}
+
+// todoNote says why the todos are not moving, or "" while the agent works on
+// them.
+func (m *UI) todoNote() string {
+	if m.sessionWorking() {
+		return ""
+	}
+	if reason := session.BlockedReason(m.session.Todos); reason != "" {
+		return "needs you: " + singleLine(reason)
+	}
+	if n := m.subAgentsRunning; n == 1 {
+		return "waiting on 1 agent"
+	} else if n > 1 {
+		return fmt.Sprintf("waiting on %d agents", n)
+	}
+	if m.backgroundJobs > 0 {
+		return "waiting on " + backgroundJobsLabel(m.backgroundJobs)
+	}
+	return "paused"
 }
 
 // compactionPill renders an in-flight compaction in the todo pill's shape. The
@@ -370,7 +401,7 @@ func (m *UI) pillsAreaHeight() int {
 func (m *UI) todoSpinnerVisible() bool {
 	return m.state == uiChat &&
 		m.hasSession() &&
-		(m.compactionVisible() || m.todoIsSpinning && hasInProgressTodo(m.session.Todos)) &&
+		(m.compactionVisible() || m.todoSpinning()) &&
 		m.activeInline == nil &&
 		m.layout.pills.Dx() > 0
 }
@@ -418,7 +449,7 @@ func (m *UI) renderPills() {
 	queueFocused := m.pillsExpanded && effective == pillSectionQueue
 
 	inProgressIcon := t.Tool.TodoInProgressIcon.Render(styles.SpinnerIcon)
-	if m.todoIsSpinning {
+	if m.todoSpinning() {
 		m.lastTodoSpinnerFrame = spinnerFrameIndex(m.animClock.clock())
 		inProgressIcon = t.Pills.TodoSpinner.Render(subAgentSpinnerFrames[m.lastTodoSpinnerFrame])
 	}
@@ -439,7 +470,7 @@ func (m *UI) renderPills() {
 	var pills []string
 	if hasIncomplete {
 		todoWidth := contentWidth - lipgloss.Width(queue) - lipgloss.Width(helpHint) - 1
-		pills = append(pills, todoPill(m.session.Todos, inProgressIcon, m.pillsExpanded, t, todoWidth))
+		pills = append(pills, todoPill(m.session.Todos, m.todoNote(), inProgressIcon, m.pillsExpanded, t, todoWidth))
 	}
 	if hasQueue {
 		pills = append(pills, queue)

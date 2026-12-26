@@ -195,6 +195,9 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	if q.setSessionCheckpointStmt, err = db.PrepareContext(ctx, setSessionCheckpoint); err != nil {
 		return nil, fmt.Errorf("error preparing query SetSessionCheckpoint: %w", err)
 	}
+	if q.setSessionTodosStmt, err = db.PrepareContext(ctx, setSessionTodos); err != nil {
+		return nil, fmt.Errorf("error preparing query SetSessionTodos: %w", err)
+	}
 	if q.updateMessageStmt, err = db.PrepareContext(ctx, updateMessage); err != nil {
 		return nil, fmt.Errorf("error preparing query UpdateMessage: %w", err)
 	}
@@ -494,6 +497,11 @@ func (q *Queries) Close() error {
 			err = fmt.Errorf("error closing setSessionCheckpointStmt: %w", cerr)
 		}
 	}
+	if q.setSessionTodosStmt != nil {
+		if cerr := q.setSessionTodosStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing setSessionTodosStmt: %w", cerr)
+		}
+	}
 	if q.updateMessageStmt != nil {
 		if cerr := q.updateMessageStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing updateMessageStmt: %w", cerr)
@@ -605,6 +613,7 @@ type Queries struct {
 	renameSessionStmt                    *sql.Stmt
 	setSessionChannelStmt                *sql.Stmt
 	setSessionCheckpointStmt             *sql.Stmt
+	setSessionTodosStmt                  *sql.Stmt
 	updateMessageStmt                    *sql.Stmt
 	updateSessionStmt                    *sql.Stmt
 	updateSessionTitleAndUsageStmt       *sql.Stmt
@@ -621,6 +630,7 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		createMessageStmt:                    q.createMessageStmt,
 		createSessionStmt:                    q.createSessionStmt,
 		deleteFileStmt:                       q.deleteFileStmt,
+		deleteLedgerEntryStmt:                q.deleteLedgerEntryStmt,
 		deleteMCPDisabledServerStmt:          q.deleteMCPDisabledServerStmt,
 		deleteMCPEnabledServerStmt:           q.deleteMCPEnabledServerStmt,
 		deleteMessageStmt:                    q.deleteMessageStmt,
@@ -670,6 +680,7 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		renameSessionStmt:                    q.renameSessionStmt,
 		setSessionChannelStmt:                q.setSessionChannelStmt,
 		setSessionCheckpointStmt:             q.setSessionCheckpointStmt,
+		setSessionTodosStmt:                  q.setSessionTodosStmt,
 		updateMessageStmt:                    q.updateMessageStmt,
 		updateSessionStmt:                    q.updateSessionStmt,
 		updateSessionTitleAndUsageStmt:       q.updateSessionTitleAndUsageStmt,

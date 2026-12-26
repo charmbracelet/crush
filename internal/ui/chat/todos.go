@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/crush/internal/agent/tools"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/session"
@@ -58,16 +59,16 @@ func (t *TodosToolRenderContext) RenderTool(sty *styles.Styles, width int, opts 
 				completedCount++
 			}
 			if todo.Status == "in_progress" {
-				if todo.ActiveForm != "" {
-					inProgressTask = todo.ActiveForm
-				} else {
-					inProgressTask = todo.Content
-				}
+				inProgressTask = todo.Content
 			}
 		}
 
 		// Default display from params (used when pending or no metadata).
-		ratio := sty.Tool.TodoRatio.Render(fmt.Sprintf("%d/%d", completedCount, len(params.Todos)))
+		// An update by number does not carry the list to count.
+		var ratio string
+		if len(params.Todos) > 0 {
+			ratio = sty.Tool.TodoRatio.Render(fmt.Sprintf("%d/%d", completedCount, len(params.Todos)))
+		}
 		headerText = ratio
 		if inProgressTask != "" {
 			headerText = ratio + sty.Tool.TodoStatusNote.Render(" · "+inProgressTask)
@@ -82,37 +83,9 @@ func (t *TodosToolRenderContext) RenderTool(sty *styles.Styles, width int, opts 
 					} else {
 						headerText = fmt.Sprintf("created %d todos", meta.Total)
 					}
-					body = FormatTodosList(sty, meta.Todos, styles.ArrowRightIcon, cappedWidth)
+					body = formatTodos(sty, sty.Tool.TodoItem, meta.Todos, styles.ArrowRightIcon, cappedWidth)
 				} else {
-					// Build header based on what changed.
-					hasCompleted := len(meta.JustCompleted) > 0
-					hasStarted := meta.JustStarted != ""
-					allCompleted := meta.Completed == meta.Total
-
-					ratio := sty.Tool.TodoRatio.Render(fmt.Sprintf("%d/%d", meta.Completed, meta.Total))
-					if hasCompleted && hasStarted {
-						text := sty.Tool.TodoStatusNote.Render(fmt.Sprintf(" · completed %d, starting next", len(meta.JustCompleted)))
-						headerText = fmt.Sprintf("%s%s", ratio, text)
-					} else if hasCompleted {
-						text := sty.Tool.TodoStatusNote.Render(fmt.Sprintf(" · completed %d", len(meta.JustCompleted)))
-						if allCompleted {
-							text = sty.Tool.TodoStatusNote.Render(" · completed all")
-						}
-						headerText = fmt.Sprintf("%s%s", ratio, text)
-					} else if hasStarted {
-						headerText = fmt.Sprintf("%s%s", ratio, sty.Tool.TodoStatusNote.Render(" · starting task"))
-					} else {
-						headerText = ratio
-					}
-
-					// Build body with details.
-					if allCompleted {
-						// Show all todos when all are completed, like when created.
-						body = FormatTodosList(sty, meta.Todos, styles.ArrowRightIcon, cappedWidth)
-					} else if meta.JustStarted != "" {
-						body = sty.Tool.TodoInProgressIcon.Render(styles.ArrowRightIcon+" ") +
-							sty.Tool.TodoJustStarted.Render(meta.JustStarted)
-					}
+					headerText, body = todoUpdate(sty, meta, cappedWidth)
 				}
 			}
 		}
@@ -135,8 +108,47 @@ func (t *TodosToolRenderContext) RenderTool(sty *styles.Styles, width int, opts 
 	return joinToolParts(header, sty.Tool.Body.Render(body))
 }
 
-// FormatTodosList formats a list of todos for display.
+// todoUpdate renders what an update changed.
+func todoUpdate(sty *styles.Styles, meta tools.TodosResponseMetadata, width int) (header, body string) {
+	if meta.Total == 0 {
+		return "cleared", ""
+	}
+	ratio := sty.Tool.TodoRatio.Render(fmt.Sprintf("%d/%d", meta.Completed, meta.Total))
+	note := func(text string) string { return ratio + sty.Tool.TodoStatusNote.Render(" · "+text) }
+	if meta.Blocked != "" {
+		reason := ansi.Truncate(strings.Join(strings.Fields(meta.Blocked), " "), width, "…")
+		return note("needs you"), sty.Tool.TodoItem.Render(reason)
+	}
+	done, started := len(meta.JustCompleted), meta.JustStarted != ""
+	if meta.Completed == meta.Total {
+		header = ratio
+		if done > 0 {
+			header = note("completed all")
+		}
+		return header, formatTodos(sty, sty.Tool.TodoItem, meta.Todos, styles.ArrowRightIcon, width)
+	}
+	switch {
+	case done > 0 && started:
+		header = note(fmt.Sprintf("completed %d, starting next", done))
+	case done > 0:
+		header = note(fmt.Sprintf("completed %d", done))
+	case started:
+		header = note("starting task")
+	default:
+		header = ratio
+	}
+	if started {
+		body = sty.Tool.TodoInProgressIcon.Render(styles.ArrowRightIcon+" ") + sty.Tool.TodoItem.Render(meta.JustStarted)
+	}
+	return header, body
+}
+
+// FormatTodosList formats the todos for the list below the pill.
 func FormatTodosList(sty *styles.Styles, todos []session.Todo, inProgressIcon string, width int) string {
+	return formatTodos(sty, sty.Pills.TodoItem, todos, inProgressIcon, width)
+}
+
+func formatTodos(sty *styles.Styles, text lipgloss.Style, todos []session.Todo, inProgressIcon string, width int) string {
 	if len(todos) == 0 {
 		return ""
 	}
@@ -148,7 +160,6 @@ func FormatTodosList(sty *styles.Styles, todos []session.Todo, inProgressIcon st
 	var lines []string
 	for _, todo := range sorted {
 		var prefix string
-		textStyle := sty.Tool.TodoItem
 
 		switch todo.Status {
 		case session.TodoStatusCompleted:
@@ -159,11 +170,11 @@ func FormatTodosList(sty *styles.Styles, todos []session.Todo, inProgressIcon st
 			prefix = sty.Tool.TodoPendingIcon.Render(styles.TodoPendingIcon) + " "
 		}
 
-		text := todo.Content
+		content := todo.Content
 		if todo.Status == session.TodoStatusInProgress && todo.ActiveForm != "" {
-			text = todo.ActiveForm
+			content = todo.ActiveForm
 		}
-		line := prefix + textStyle.Render(text)
+		line := prefix + text.Render(content)
 		line = ansi.Truncate(line, width, "…")
 
 		lines = append(lines, line)

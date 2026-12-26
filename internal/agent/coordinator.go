@@ -235,6 +235,7 @@ type coordinator struct {
 
 	// dispatched tracks detached subagents by parent session and label.
 	dispatched *csync.Map[string, *dispatchedAgent]
+	reports    reportsUnderway
 	// dispatchMu makes checking a label and registering it one step.
 	dispatchMu sync.Mutex
 	// dispatchRuns counts subagent run goroutines. They outlive settling
@@ -515,18 +516,18 @@ func (c *coordinator) RunAccepted(ctx context.Context, accept *AcceptedRun, sess
 	return c.run(ctx, accept, nil, sessionID, prompt, attachments...)
 }
 
+// runReport delivers a subagent or job report: it folds into a turn in
+// progress, or starts one.
+func (c *coordinator) runReport(ctx context.Context, sessionID string, report reportDelivery) (*fantasy.AgentResult, error) {
+	return c.run(ctx, nil, &report, sessionID, report.PromptText())
+}
+
 // run is the shared implementation behind Run and RunAccepted. When
 // accept is non-nil it is threaded onto the SessionAgentCall as
 // Accepted so sessionAgent.Run can consume the accept reservation under
 // dispatchMu; when nil (the in-process/local path) no accept tracking
 // applies.
-// runReport delivers a subagent or job report: it folds into a turn in progress, or
-// starts one.
-func (c *coordinator) runReport(ctx context.Context, sessionID string, report message.SubAgentReport) (*fantasy.AgentResult, error) {
-	return c.run(ctx, nil, &report, sessionID, report.PromptText())
-}
-
-func (c *coordinator) run(ctx context.Context, accept *AcceptedRun, report *message.SubAgentReport, sessionID string, prompt string, attachments ...message.Attachment) (*fantasy.AgentResult, error) {
+func (c *coordinator) run(ctx context.Context, accept *AcceptedRun, report *reportDelivery, sessionID string, prompt string, attachments ...message.Attachment) (*fantasy.AgentResult, error) {
 	if err := c.readyWg.Wait(); err != nil {
 		return nil, err
 	}
@@ -610,14 +611,13 @@ func (c *coordinator) run(ctx context.Context, accept *AcceptedRun, report *mess
 	channel := ChannelFromContext(ctx)
 	c.syncSessionChannel(ctx, sessionID, channel)
 	run := func() (*fantasy.AgentResult, error) {
-		return agent.Run(ctx, SessionAgentCall{
+		call := SessionAgentCall{
 			SessionID:         sessionID,
 			RunID:             runID,
 			ClientID:          clientIDFromContext(ctx),
 			Channel:           channel,
 			Prompt:            prompt,
 			HostContext:       c.hostContext.Get(),
-			Report:            report,
 			HiddenUserMessage: message.HiddenUserMessage(ctx),
 			Attachments:       attachments,
 			Model:             model,
@@ -631,7 +631,11 @@ func (c *coordinator) run(ctx context.Context, accept *AcceptedRun, report *mess
 			OnComplete:        onComplete,
 			Accepted:          accept,
 			OnAuthRefresh:     c.makeAuthRefreshCallback(providerCfg),
-		})
+		}
+		if report != nil {
+			call.Report, call.handedOver = &report.SubAgentReport, report.handedOver
+		}
+		return agent.Run(ctx, call)
 	}
 	accept.awaitTurn(ctx)
 	beforeLoaded := c.skillTracker.LoadedNames()
@@ -1199,6 +1203,7 @@ func (c *coordinator) buildAgentWithModels(ctx context.Context, ready *errgroup.
 		QueueChanged:           queueChanged,
 		Hooks:                  c.hookRunner,
 		ShellEnv:               c.shellEnv,
+		BackgroundWork:         c.backgroundWork,
 		titles:                 &c.titles,
 		Ledger:                 c.ledger,
 		ObserveMemory:          c.observesMemory(isSubAgent),

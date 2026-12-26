@@ -17,6 +17,12 @@ import (
 // poll or block on the job. Jobs that finish together each deliver their
 // own report; the session lock serializes them into the next step.
 func (c *coordinator) reportJob(sessionID string, job *shell.BackgroundShell) {
+	handedOver := c.reports.add(sessionID)
+	go c.deliverJobReport(sessionID, job, handedOver)
+}
+
+func (c *coordinator) deliverJobReport(sessionID string, job *shell.BackgroundShell, handedOver func()) {
+	defer handedOver()
 	// The session may have been deleted while the job ran, and waking it
 	// would only build a model to fail on the missing row.
 	if _, err := c.sessions.Get(context.Background(), sessionID); err != nil {
@@ -25,7 +31,7 @@ func (c *coordinator) reportJob(sessionID string, job *shell.BackgroundShell) {
 	}
 	opts := c.cfg.Config().Options
 	ctx := redact.WithEnabled(context.Background(), opts.SecretsRedacted())
-	c.deliverReport(sessionID, jobReport(ctx, job, opts.DataDirectory))
+	c.deliverReport(sessionID, reportDelivery{jobReport(ctx, job, opts.DataDirectory), handedOver})
 }
 
 // jobReport describes a finished job: its command, how it ended, how long

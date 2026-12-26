@@ -74,3 +74,20 @@ func TestGlobFilesCapsResultsOnLargeTree(t *testing.T) {
 	require.LessOrEqual(t, len(got), 10, "must not exceed limit")
 	require.True(t, truncated, "should report truncation on an over-limit tree")
 }
+
+func TestGlobWalkRootAbsolutePattern(t *testing.T) {
+	t.Parallel()
+
+	workingDir := t.TempDir()
+	outside := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(outside, "match.go"), []byte("x"), 0o644))
+
+	pattern := filepath.Join(outside, "*.go")
+	walkRoot, walkPattern := globWalkRoot(pattern, workingDir)
+	require.Equal(t, outside, walkRoot)
+	require.Equal(t, "*.go", walkPattern)
+
+	got, _, err := globFiles(context.Background(), walkPattern, walkRoot, 100)
+	require.NoError(t, err)
+	require.Equal(t, []string{filepath.Join(outside, "match.go")}, got)
+}

@@ -28,6 +28,7 @@ var modules = []func(p *Plugin, L *glua.LState, crush *glua.LTable){
 	programModule,
 	toolsModule,
 	commandsModule,
+	dialogModule,
 }
 
 // newState returns an interpreter for the plugin, with Lua's own library

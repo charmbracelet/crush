@@ -20,9 +20,16 @@ var _ lua.Host = pluginHost{}
 
 // Do implements [lua.Host].
 func (h pluginHost) Do(ctx context.Context, request any) (any, error) {
-	if _, ok := request.(lua.ProvidersChanged); ok {
+	switch request := request.(type) {
+	case lua.ProvidersChanged:
 		h.app.refreshPluginProviders()
 		return nil, nil
+	case lua.AddCard:
+		return h.app.addCard(ctx, request)
+	case lua.UpdateCard:
+		return nil, h.app.updateCard(ctx, request.Plugin, request.ID, request.Data)
+	case lua.RemoveCard:
+		return nil, h.app.removeCard(ctx, request.Plugin, request.ID)
 	}
 	agent, err := h.agent(ctx)
 	if err != nil {

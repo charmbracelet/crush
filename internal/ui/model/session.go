@@ -69,6 +69,9 @@ type sessionLoad struct {
 	// stop early.
 	ctx    context.Context
 	cancel context.CancelFunc
+	// events buffers the message events that arrive until the load is
+	// applied, which puts what was read in place of all they changed.
+	events []pubsub.Event[message.Message]
 	// nestedPending is set while the nested agent transcripts of the
 	// applied load are being read.
 	nestedPending bool
@@ -228,6 +231,29 @@ func (m *UI) sessionLoadCmd(ctx context.Context, seq uint64, sessionID string) t
 		}
 	}
 	return tea.Batch(load, m.refreshSkillOverrides(), m.reportCurrentSession(sessionID))
+}
+
+// bufferSessionEvent records a message event while a session is being read, so
+// it can be replayed once the session is on screen.
+func (m *UI) bufferSessionEvent(event pubsub.Event[message.Message]) {
+	if m.sessionLoad.ctx != nil && !m.sessionLoad.applied {
+		m.sessionLoad.events = append(m.sessionLoad.events, event)
+	}
+}
+
+// replaySessionEvents brings the session just loaded up to date with what
+// happened to its messages since the load began. Plugins add cards the moment
+// a session opens, and its first prompt can be as quick.
+func (m *UI) replaySessionEvents() tea.Cmd {
+	events := m.sessionLoad.events
+	m.sessionLoad.events = nil
+	var cmds []tea.Cmd
+	for _, event := range events {
+		if event.Payload.SessionID == m.session.ID {
+			cmds = append(cmds, m.handleSessionMessage(event))
+		}
+	}
+	return tea.Batch(cmds...)
 }
 
 // loadNestedTranscriptsCmd returns the command that reads the nested agent

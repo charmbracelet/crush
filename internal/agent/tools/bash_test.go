@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -383,6 +384,24 @@ func runBashToolRaw(t *testing.T, tool fantasy.AgentTool, ctx context.Context, p
 	}
 
 	return tool.Run(ctx, call)
+}
+
+func TestFormatOutputGpgSigningHint(t *testing.T) {
+	t.Parallel()
+
+	stderr := "error: gpg failed to sign the data\nfatal: failed to write commit object"
+	out := formatOutput(t.Context(), "", stderr, errors.New("exit status 1"), t.TempDir())
+
+	require.Contains(t, out, "gpg failed to sign the data")
+	require.Contains(t, out, "Hint:", "should explain why signing failed in a non-interactive tool")
+	require.Contains(t, out, "gpg.format ssh", "should suggest the TTY-free SSH signing workaround")
+}
+
+func TestFormatOutputNoHintForUnrelatedFailure(t *testing.T) {
+	t.Parallel()
+
+	out := formatOutput(t.Context(), "", "command not found: foo", errors.New("exit status 127"), t.TempDir())
+	require.NotContains(t, out, "Hint:")
 }
 
 func TestTruncateOutputValidUTF8(t *testing.T) {

@@ -23,6 +23,7 @@ import (
 	"github.com/charmbracelet/crush/internal/csync"
 	"github.com/charmbracelet/crush/internal/db"
 	"github.com/charmbracelet/crush/internal/dirid"
+	"github.com/charmbracelet/crush/internal/hostid"
 	"github.com/charmbracelet/crush/internal/projects"
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/pubsub"
@@ -230,7 +231,7 @@ type Workspace struct {
 	ID     string
 	Path   string
 	Cfg    *config.ConfigStore
-	Env    []string
+	Env    []string // What the creating client sent for shell commands only.
 	Skills *skills.Manager
 
 	// resolvedPath is the path used as the dedup key in
@@ -281,11 +282,15 @@ type Workspace struct {
 	// client starting to view that session; it is taken before clientsMu.
 	unwatchedMu keyedMutex
 
-	// clientsMu guards clients. It is held only briefly (no IO).
+	// clientsMu guards clients and environs. It is held only briefly (no IO).
 	clientsMu sync.Mutex
 	// clients tracks each client's claim on this workspace. Refcount
 	// is a derived value: len(clients).
 	clients map[string]*clientState
+	// environs holds the environment of each client that sent a full one
+	// (see [proto.Workspace.FullEnv]). It outlives the client's claim, which
+	// a stream that reconnects late takes again without a new create.
+	environs map[string][]string
 
 	// sessions announces when a client of the workspace changes the session
 	// it views. It is apart from the app's events, which the agent's
@@ -545,6 +550,10 @@ func (b *Backend) CreateWorkspace(args proto.Workspace) (*Workspace, proto.Works
 		return nil, proto.Workspace{}, fmt.Errorf("failed to resolve workspace path: %w", err)
 	}
 	dirID, _ := dirid.Of(key)
+	var environ []string
+	if args.FullEnv {
+		environ, args.Env = args.Env, nil
+	}
 
 	b.mu.Lock()
 	if err := b.admitLocked(clientID); err != nil {
@@ -567,7 +576,7 @@ func (b *Backend) CreateWorkspace(args proto.Workspace) (*Workspace, proto.Works
 				return nil, proto.Workspace{}, err
 			}
 			logFirstWinsMismatch(ws, args)
-			b.registerClient(ws, clientID)
+			b.registerClient(ws, clientID, environ...)
 			b.mu.Unlock()
 			return ws, workspaceToProto(ws), nil
 		}
@@ -605,7 +614,7 @@ func (b *Backend) CreateWorkspace(args proto.Workspace) (*Workspace, proto.Works
 	}
 
 	id := uuid.New().String()
-	cfg, err := config.Init(context.Background(), args.Path, args.DataDir, args.Debug)
+	cfg, err := config.LoadWithEnviron(context.Background(), args.Path, args.DataDir, args.Debug, environ)
 	if err != nil {
 		return nil, proto.Workspace{}, fmt.Errorf("failed to initialize config: %w", err)
 	}
@@ -695,7 +704,7 @@ func (b *Backend) CreateWorkspace(args proto.Workspace) (*Workspace, proto.Works
 				return nil, proto.Workspace{}, err
 			}
 			logFirstWinsMismatch(existing, args)
-			b.registerClient(existing, clientID)
+			b.registerClient(existing, clientID, environ...)
 			b.mu.Unlock()
 			ws.invokeShutdown()
 			return existing, workspaceToProto(existing), nil
@@ -707,7 +716,7 @@ func (b *Backend) CreateWorkspace(args proto.Workspace) (*Workspace, proto.Works
 	// Register the originating client's hold while still holding
 	// b.mu so the workspace is observable with its claim from the
 	// moment it appears in the index.
-	b.registerClient(ws, clientID)
+	b.registerClient(ws, clientID, environ...)
 	b.mu.Unlock()
 
 	// Clients warn their users themselves, from the version every
@@ -721,6 +730,14 @@ func (b *Backend) CreateWorkspace(args proto.Workspace) (*Workspace, proto.Works
 	}
 
 	return ws, workspaceToProto(ws), nil
+}
+
+// environ returns the environment clientID sent if it was a full one, else
+// nil.
+func (w *Workspace) environ(clientID string) []string {
+	w.clientsMu.Lock()
+	defer w.clientsMu.Unlock()
+	return w.environs[clientID]
 }
 
 // skillsDiscoveryConfig adapts a *config.ConfigStore to the
@@ -878,6 +895,7 @@ func (b *Backend) RetireClient(clientID string) error {
 	viewing := make(map[*Workspace]string)
 	for _, ws := range b.workspaces.Seq2() {
 		ws.clientsMu.Lock()
+		delete(ws.environs, clientID)
 		if cs, ok := ws.clients[clientID]; ok {
 			if cs.holdTimer != nil {
 				cs.holdTimer.Stop()
@@ -926,10 +944,17 @@ func (b *Backend) releaseHold(workspaceID, clientID string) error {
 // grace and supersedes any earlier explicit release: the client is coming
 // back. The re-arm installs a fresh clientState rather than resetting the
 // old timer, so an already-fired timer racing this call fails expireHold's
-// identity check instead of killing the new claim.
-func (b *Backend) registerClient(ws *Workspace, clientID string) {
+// identity check instead of killing the new claim. environ is the client's
+// environment if it sent a full one.
+func (b *Backend) registerClient(ws *Workspace, clientID string, environ ...string) {
 	ws.clientsMu.Lock()
 	defer ws.clientsMu.Unlock()
+	if len(environ) > 0 {
+		if ws.environs == nil {
+			ws.environs = make(map[string][]string)
+		}
+		ws.environs[clientID] = environ
+	}
 	if old, ok := ws.clients[clientID]; ok {
 		old.released = false
 		if old.holdTimer == nil {
@@ -1469,6 +1494,7 @@ func (b *Backend) VersionInfo() proto.VersionInfo {
 		Platform:  fmt.Sprintf("%s/%s", runtime.GOOS, runtime.GOARCH),
 
 		ProtocolVersion: proto.ProtocolVersion,
+		HostID:          hostid.Get(),
 	}
 }
 
@@ -1659,7 +1685,8 @@ func logFirstWinsMismatch(existing *Workspace, args proto.Workspace) {
 	if args.PermissionMode != "" {
 		requestedMode, _ = proto.ProtoModeToPermission(args.PermissionMode)
 	}
-	envDiffers := !stringSlicesEqual(existing.Env, args.Env)
+	// Every client keeps a full environment of its own.
+	envDiffers := !args.FullEnv && !stringSlicesEqual(existing.Env, args.Env)
 	if existingMode == requestedMode &&
 		existingCfg.Options.Debug == args.Debug &&
 		existingCfg.Options.DataDirectory == args.DataDir &&

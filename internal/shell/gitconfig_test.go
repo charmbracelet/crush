@@ -472,6 +472,39 @@ func TestUntrustedGitConfigEnvironment(t *testing.T) {
 	}
 }
 
+// On a server the clients' environments differ, so one client's verdict must
+// not stand for another whose GIT_DIR leads git elsewhere.
+func TestUntrustedGitConfigPerEnvironment(t *testing.T) {
+	t.Parallel()
+
+	dir := gitTestRepo(t)
+	under := func(vars ...string) context.Context {
+		environ := append(withoutEnv(os.Environ(), gitLocationVars...), vars...)
+		return WithBaseEnv(t.Context(), func() []string { return environ })
+	}
+	var cache gitConfigCache
+	for range 2 {
+		reason, untrusted := cache.check(under(), dir)
+		require.False(t, untrusted, reason)
+		reason, untrusted = cache.check(under("GIT_DIR="+t.TempDir()), dir)
+		require.True(t, untrusted)
+		require.Contains(t, reason, "GIT_DIR is set")
+	}
+}
+
+// The git Crush runs itself must have the environment that the check judged
+// the repository with.
+func TestHardenedGitUsesBaseEnv(t *testing.T) {
+	t.Parallel()
+
+	ctx := WithBaseEnv(t.Context(), func() []string {
+		return append(os.Environ(), "GIT_AUTHOR_NAME=client", "GIT_AUTHOR_EMAIL=client@example.com")
+	})
+	out, err := HardenedGit(ctx, gitTestRepo(t), "var", "GIT_AUTHOR_IDENT")
+	require.NoError(t, err)
+	require.Contains(t, out, "client <client@example.com>")
+}
+
 // A cached verdict must notice a user config file gaining a key it judges.
 // Not parallel: the cases set environment variables.
 func TestUntrustedGitConfigCacheSeesUserConfig(t *testing.T) {

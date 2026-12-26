@@ -614,6 +614,7 @@ func (c *coordinator) run(ctx context.Context, accept *AcceptedRun, report *mess
 			SessionID:         sessionID,
 			RunID:             runID,
 			ClientID:          clientIDFromContext(ctx),
+			ClientEnviron:     clientEnvironFromContext(ctx),
 			Channel:           channel,
 			Prompt:            prompt,
 			HostContext:       c.hostContext.Get(),

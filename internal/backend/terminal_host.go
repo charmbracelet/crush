@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"image/color"
 	"log/slog"
-	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -201,12 +200,11 @@ func (b *Backend) OpenTerminal(ctx context.Context, workspaceID string, req prot
 	session, err := shell.GetInteractiveSessionManager().Start(shell.InteractiveSessionOptions{
 		Command:    command,
 		WorkingDir: ws.Path,
-		// As for a "!" command, see [Backend.RunShellCommand].
-		Env:      ws.Cfg.EnvOn(append(os.Environ(), ws.Env...)),
-		Cols:     size.Cols,
-		Rows:     size.Rows,
-		UserChat: req.SessionID,
-		Private:  req.Private,
+		Env:        ws.commandEnv(""),
+		Cols:       size.Cols,
+		Rows:       size.Rows,
+		UserChat:   req.SessionID,
+		Private:    req.Private,
 	})
 	if err != nil {
 		done()

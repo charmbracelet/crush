@@ -22,6 +22,9 @@ If two terminals start Crush at the same moment, you still get one server. The
 first terminal takes a lock while it starts the server, and the second one waits
 for it and then uses that server.
 
+With a TCP address, a client only starts a server on this machine, and only if
+there's a token. See [Addresses](/server/configuration#addresses).
+
 ### Stopping
 
 The server shuts itself down 60 seconds after its last workspace closes. If you
@@ -68,6 +71,9 @@ the next `crush` you run starts the new version.
 The check also looks at when the `crush` binary was built or installed. So a
 rebuilt or reinstalled binary counts as new, even if the version number is the
 same.
+
+A client never stops a server on another machine, because it couldn't start it
+again. If the versions differ, the window tells you and keeps using the server.
 
 ## Running the server yourself
 

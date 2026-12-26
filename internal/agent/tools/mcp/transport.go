@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/env"
 	"github.com/charmbracelet/crush/internal/home"
 	mcpoauth "github.com/charmbracelet/crush/internal/oauth/mcp"
 	"github.com/modelcontextprotocol/go-sdk/auth"
@@ -89,7 +90,8 @@ func createTransport(ctx context.Context, cfg *config.ConfigStore, name string, 
 		if err != nil {
 			return nil, nil, err
 		}
-		cmd := exec.CommandContext(ctx, home.Long(command), args...)
+		command = home.Long(command)
+		cmd := exec.CommandContext(ctx, command, args...)
 		// Start the server in the workspace directory, not the process cwd.
 		// In client/server mode one process hosts every workspace and keeps
 		// the cwd of whichever client spawned it, so a relative command or
@@ -98,6 +100,10 @@ func createTransport(ctx context.Context, cfg *config.ConfigStore, name string, 
 			cmd.Dir = cfg.WorkingDir()
 		}
 		cmd.Env = append(cfg.Env(), envs...)
+		// exec looked in the PATH of this process, which a workspace need not share.
+		if path, err := env.LookPath(cmd.Env, command); err == nil {
+			cmd.Path, cmd.Err = path, nil
+		}
 		// Run the child in its own process group and kill the whole group when
 		// the session context is cancelled. A stdio server often spawns its own
 		// children (signal-mcp launches signal-cli); os/exec's default

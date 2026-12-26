@@ -1,6 +1,10 @@
 package env
 
 import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -183,4 +187,38 @@ func TestLookupFoldCase(t *testing.T) {
 	require.False(t, ok)
 	_, ok = lookup(m, "OTHER", true)
 	require.False(t, ok)
+}
+
+// TestLookPath covers finding a program with a PATH other than this
+// process's, and not through a relative entry, which would let a project
+// stand in its own programs.
+func TestLookPath(t *testing.T) {
+	name := "crush-test-program"
+	file := name
+	if runtime.GOOS == "windows" {
+		file += ".bat"
+	}
+	bin, project := t.TempDir(), t.TempDir()
+	for _, dir := range []string{bin, project} {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, file), nil, 0o755))
+	}
+	t.Chdir(project)
+	path := func(dirs ...string) []string {
+		return []string{"PATH=" + strings.Join(dirs, string(filepath.ListSeparator))}
+	}
+
+	got, err := LookPath(path(t.TempDir(), bin), name)
+	require.NoError(t, err)
+	require.Equal(t, filepath.Join(bin, file), got)
+
+	_, err = LookPath(path(".", ""), name)
+	require.ErrorIs(t, err, exec.ErrNotFound)
+
+	t.Setenv("PATH", bin)
+	_, err = LookPath(path(t.TempDir()), name)
+	require.ErrorIs(t, err, exec.ErrNotFound, "found the program with this process's PATH")
+
+	got, err = LookPath(nil, filepath.Join(bin, file))
+	require.NoError(t, err)
+	require.Equal(t, filepath.Join(bin, file), got)
 }

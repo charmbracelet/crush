@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -343,6 +344,34 @@ func TestCreateTransport_StdioStartsInWorkingDir(t *testing.T) {
 	ct, ok := tr.(*mcp.CommandTransport)
 	require.True(t, ok, "expected CommandTransport, got %T", tr)
 	require.Equal(t, workingDir, ct.Command.Dir)
+}
+
+// TestCreateTransport_StdioFoundInWorkspacePath covers a server command that
+// only the PATH of the client that opened the workspace leads to.
+func TestCreateTransport_StdioFoundInWorkspacePath(t *testing.T) {
+	isolated := t.TempDir()
+	t.Setenv("HOME", isolated)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(isolated, ".config"))
+	t.Setenv("XDG_DATA_HOME", filepath.Join(isolated, ".local", "share"))
+	t.Setenv("CRUSH_DISABLE_PROVIDER_AUTO_UPDATE", "1")
+
+	bin := t.TempDir()
+	name := "crush-test-mcp"
+	file := filepath.Join(bin, name)
+	if runtime.GOOS == "windows" {
+		file += ".bat"
+	}
+	require.NoError(t, os.WriteFile(file, nil, 0o755))
+	cfg, err := config.LoadWithEnviron(t.Context(), t.TempDir(), t.TempDir(), false, []string{"PATH=" + bin})
+	require.NoError(t, err)
+
+	m := config.MCPConfig{Type: config.MCPStdio, Command: name}
+	tr, _, err := createTransport(t.Context(), cfg, "test", m, cfg.Resolver())
+	require.NoError(t, err)
+	ct, ok := tr.(*mcp.CommandTransport)
+	require.True(t, ok, "expected CommandTransport, got %T", tr)
+	require.Equal(t, file, ct.Command.Path)
+	require.NoError(t, ct.Command.Err)
 }
 
 // TestCreateTransport_HeadersResolution pins that a single failing

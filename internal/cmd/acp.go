@@ -11,7 +11,6 @@ import (
 	"syscall"
 
 	"github.com/charmbracelet/crush/internal/acp"
-	"github.com/charmbracelet/crush/internal/client"
 	crushlog "github.com/charmbracelet/crush/internal/log"
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/server"
@@ -105,7 +104,7 @@ func runACP(cmd *cobra.Command, in io.Reader, out io.Writer) error {
 		} else {
 			crushlog.Setup(logFile, debug)
 		}
-		c, err := client.NewClient(store.WorkingDir(), hostURL.Scheme, hostURL.Host)
+		c, err := newClient(store.WorkingDir(), hostURL)
 		if err != nil {
 			return err
 		}

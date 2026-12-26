@@ -112,6 +112,10 @@ protocol versioning leave it out, so treat a missing `protocol_version` as
 warns when the server speaks a newer protocol than it does, meaning you
 should upgrade the client.
 
+There's also a `host_id`, a hash that is the same for every Crush process one user
+runs on one machine. Crush's own client compares it with its own to tell whether
+it shares a machine with the server. It's missing if the server can't work it out.
+
 ## Client IDs
 
 Pick a random UUID when your program starts, and use it for as long as the
@@ -122,6 +126,10 @@ and which session each client is looking at. It goes in three places:
 - the query string of the event stream, `current-session`, and
   `DELETE /v1/workspaces/{id}`, also as `client_id`
 - the path of `DELETE /v1/clients/{client_id}`, when you leave
+
+Prompts and `shell` calls take an optional `client_id` in their body, which says
+whose environment their commands run with (see
+[Opening one](/server/api/workspaces#opening-one)).
 
 Don't share an ID between processes, and don't reuse one after you've retired
 it. The server won't open workspaces for a retired ID.

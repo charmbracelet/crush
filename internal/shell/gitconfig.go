@@ -15,6 +15,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/charmbracelet/crush/internal/env"
 )
 
 // Unapproved git runs with [withGitHardening], and [UntrustedGitConfig]
@@ -144,7 +146,8 @@ func inertGitKey(key string) bool {
 
 // UntrustedGitConfig reports whether git in dir, or in a populated
 // submodule, would read repository config outside [inertGitKeys], or the
-// check could not finish; reason says why. User config is not judged.
+// check could not finish; reason says why. User config is not judged. It
+// judges git as a command run under ctx (see [BaseEnv]).
 // Verdicts are cached until a file they were read from changes.
 func UntrustedGitConfig(ctx context.Context, dir string) (reason string, untrusted bool) {
 	return gitConfigVerdicts.check(ctx, dir)
@@ -153,13 +156,15 @@ func UntrustedGitConfig(ctx context.Context, dir string) (reason string, untrust
 // checkGitConfig is the uncached check, also returning the files whose
 // change could change the verdict.
 func checkGitConfig(ctx context.Context, dir string) (string, bool, []string) {
+	environ := BaseEnv(ctx, os.Environ)
+	vars := env.Parse(environ)
 	for _, name := range gitLocationVars {
-		if _, ok := os.LookupEnv(name); ok {
+		if _, ok := env.Lookup(vars, name); ok {
 			// Not cached: no file stamps a variable.
 			return fmt.Sprintf("%s is set, so git may load config the check did not read", name), true, nil
 		}
 	}
-	base := withNonInteractiveEnv(withoutEnv(os.Environ(), probeUnsetVars...))
+	base := withNonInteractiveEnv(withoutEnv(environ, probeUnsetVars...))
 	c := gitChecker{base: base, env: withGitHardening(base), seen: map[string]bool{}}
 	reason, untrusted := c.check(ctx, dir)
 	if c.failed {
@@ -168,20 +173,25 @@ func checkGitConfig(ctx context.Context, dir string) (string, bool, []string) {
 	return reason, untrusted, c.stamps
 }
 
-// userGitConfigFiles returns the global and system config files git reads,
-// existing or not, so that creating one changes a stamp. The default system
-// file's path is built into git, so it is only stamped from the config
-// listing, once it exists.
-func userGitConfigFiles() []string {
+// userGitConfigFiles returns the global and system config files git reads
+// with environ, existing or not, so that creating one changes a stamp. The
+// default system file's path is built into git, so it is only stamped from
+// the config listing, once it exists.
+func userGitConfigFiles(environ []string) []string {
+	vars := env.Parse(environ)
+	get := func(name string) string {
+		v, _ := env.Lookup(vars, name)
+		return v
+	}
 	var files []string
-	if path, ok := os.LookupEnv("GIT_CONFIG_GLOBAL"); ok {
+	if path, ok := env.Lookup(vars, "GIT_CONFIG_GLOBAL"); ok {
 		files = append(files, path)
 	} else {
-		home := os.Getenv("HOME")
-		xdg := cmp.Or(os.Getenv("XDG_CONFIG_HOME"), filepath.Join(home, ".config"))
+		home := get("HOME")
+		xdg := cmp.Or(get("XDG_CONFIG_HOME"), filepath.Join(home, ".config"))
 		files = append(files, filepath.Join(xdg, "git", "config"), filepath.Join(home, ".gitconfig"))
 	}
-	if path := os.Getenv("GIT_CONFIG_SYSTEM"); path != "" {
+	if path := get("GIT_CONFIG_SYSTEM"); path != "" {
 		files = append(files, path)
 	}
 	return files
@@ -291,7 +301,7 @@ func (c *gitChecker) check(ctx context.Context, dir string) (string, bool) {
 	}
 	// User config is not judged, except diff.submodule, which is at every
 	// scope, so its files are stamped too.
-	c.stamps = append(c.stamps, userGitConfigFiles()...)
+	c.stamps = append(c.stamps, userGitConfigFiles(c.base)...)
 	// Each entry is "scope NUL origin NUL key LF value NUL". Each origin
 	// is stamped before its entry is judged, so a verdict notices a
 	// change to any file it rests on, includes among them.
@@ -354,19 +364,21 @@ type gitConfigVerdict struct {
 	reason    string
 	untrusted bool
 	stamps    map[string]string
+	environ   []string // What it was reached with: it holds for no other.
 }
 
 func (c *gitConfigCache) check(ctx context.Context, dir string) (string, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if v, ok := c.entries[dir]; ok && v.stamps != nil && stampsCurrent(v.stamps) {
+	environ := BaseEnv(ctx, os.Environ)
+	if v, ok := c.entries[dir]; ok && v.stamps != nil && slices.Equal(v.environ, environ) && stampsCurrent(v.stamps) {
 		return v.reason, v.untrusted
 	}
 	reason, untrusted, files := checkGitConfig(ctx, dir)
 	if untrusted {
 		slog.Debug("Repository git config is not known to be inert", "reason", reason, "dir", dir)
 	}
-	v := gitConfigVerdict{reason: reason, untrusted: untrusted}
+	v := gitConfigVerdict{reason: reason, untrusted: untrusted, environ: environ}
 	// A directory outside any repository has nothing to stamp, so it is
 	// checked again next time in case a repository appears.
 	if len(files) > 0 {
@@ -408,7 +420,7 @@ const gitProbeTimeout = 5 * time.Second
 // its standard output. It is for read-only git Crush runs on its own, after
 // [UntrustedGitConfig] has cleared the repository.
 func HardenedGit(ctx context.Context, dir string, args ...string) (string, error) {
-	env := append(withoutHerdrEnv(os.Environ()), CrushEnvMarkers()...)
+	env := append(withoutHerdrEnv(BaseEnv(ctx, os.Environ)), CrushEnvMarkers()...)
 	// Background reads must not take index.lock from under the user's git.
 	env = append(env, "GIT_OPTIONAL_LOCKS=0")
 	return probeGit(ctx, dir, withGitHardening(withNonInteractiveEnv(env)), args...)
@@ -419,10 +431,10 @@ const gitProbeKillTimeout = 500 * time.Millisecond
 
 // probeGit runs git with args in dir and returns its standard output. On
 // timeout it kills git's whole process group, as the shell does.
-func probeGit(ctx context.Context, dir string, env []string, args ...string) (string, error) {
+func probeGit(ctx context.Context, dir string, environ []string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, gitProbeTimeout)
 	defer cancel()
-	path, err := exec.LookPath("git")
+	path, err := env.LookPath(environ, "git")
 	if err != nil {
 		return "", err
 	}
@@ -431,7 +443,7 @@ func probeGit(ctx context.Context, dir string, env []string, args ...string) (st
 		Path:   path,
 		Args:   append([]string{"git"}, args...),
 		Dir:    dir,
-		Env:    env,
+		Env:    environ,
 		Stdout: &stdout,
 	}
 	if err := runProcessGroup(ctx, cmd, gitProbeKillTimeout); err != nil {

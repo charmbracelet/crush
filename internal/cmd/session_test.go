@@ -15,6 +15,7 @@ import (
 	"github.com/charmbracelet/crush/internal/db"
 	"github.com/charmbracelet/crush/internal/lock"
 	"github.com/charmbracelet/crush/internal/proto"
+	"github.com/charmbracelet/crush/internal/version"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
 )
@@ -181,6 +182,9 @@ func TestSessionList_ConfigOptionAsksServer(t *testing.T) {
 func listSessionsOnServer(t *testing.T, project, dataDir string) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/health", func(http.ResponseWriter, *http.Request) {})
+	mux.HandleFunc("GET /v1/version", func(w http.ResponseWriter, _ *http.Request) {
+		require.NoError(t, json.NewEncoder(w).Encode(proto.VersionInfo{Version: version.Version}))
+	})
 	mux.HandleFunc("POST /v1/workspaces", func(w http.ResponseWriter, _ *http.Request) {
 		require.NoError(t, json.NewEncoder(w).Encode(proto.Workspace{
 			ID:     "ws",

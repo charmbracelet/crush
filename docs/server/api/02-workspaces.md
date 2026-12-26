@@ -37,8 +37,8 @@ Hold on to the `id`, since every other workspace call needs it. The examples
 below assume it's in `$ws`.
 
 If the directory is already open, you get that workspace back as it is, and the
-fields below are ignored, except for `channels`. If it isn't, these fields set
-up the new workspace:
+fields below are ignored, except for `channels` and an `env` sent with
+`full_env`. If it isn't, these fields set up the new workspace:
 
 | Field             | What it does                                                                                                                                                  |
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -46,8 +46,16 @@ up the new workspace:
 | `data_dir`        | Where the project's data goes. Defaults to the `data-directory` config option, or `.crush` in the project.                                                    |
 | `debug`           | Turns on the workspace's `debug` option.                                                                                                                      |
 | `env`             | A list of `KEY=value` strings for the `shell` endpoint and the terminals the user opens. The project's `env` config block overrides them.                     |
+| `full_env`        | Says that `env` is your whole environment, and that you run on the server's machine. See below.                                                               |
 | `version`         | Your Crush version. The server logs a warning if it doesn't match its own.                                                                                    |
 | `channels`        | MCP servers to use as channels. If the directory is already open, this must match its list, or the request fails with a `500`.                                |
+
+With `full_env`, commands that the agent runs for your prompts, and those you send
+to the `shell` endpoint, start from your `env` instead of the server's
+environment. Put your `client_id` in those requests so the server knows they're
+yours. If you're the one opening the workspace, its config, LSPs, MCP servers, and
+the terminals the user opens use your `env` too. Leave `full_env` out if you run on
+another machine, since your `PATH` and `HOME` would be wrong there.
 
 ### Staying connected
 

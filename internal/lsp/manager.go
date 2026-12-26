@@ -7,7 +7,6 @@ import (
 	"errors"
 	"io"
 	"log/slog"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -16,6 +15,7 @@ import (
 
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/csync"
+	"github.com/charmbracelet/crush/internal/env"
 	"github.com/charmbracelet/crush/internal/fsext"
 	"github.com/charmbracelet/crush/internal/log"
 	"github.com/charmbracelet/crush/internal/pubsub"
@@ -109,7 +109,7 @@ func NewManager(cfg *config.ConfigStore) *Manager {
 		broker:        pubsub.NewBroker[Event](),
 		throttle:      newKeyedThrottle(diagnosticsPublishInterval),
 		now:           time.Now,
-		lookPath:      exec.LookPath,
+		lookPath:      func(file string) (string, error) { return env.LookPath(cfg.Env(), file) },
 	}
 }
 

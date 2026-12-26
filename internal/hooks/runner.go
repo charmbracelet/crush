@@ -80,7 +80,8 @@ func WithShellEnv(env ...string) RunnerOption {
 
 // WithBaseEnv returns a RunnerOption that reads the environment hook
 // commands start from through src on every hook run, instead of
-// os.Environ. [WithShellEnv] still applies on top.
+// os.Environ, unless the run's context sets one (see [shell.BaseEnv]).
+// [WithShellEnv] still applies on top.
 func WithBaseEnv(src func() []string) RunnerOption {
 	return func(r *Runner) {
 		r.baseEnv = src
@@ -121,7 +122,7 @@ func (r *Runner) Run(ctx context.Context, ev Event) AggregateResult {
 		return AggregateResult{}
 	}
 
-	envVars := BuildEnv(r.baseEnv(), ev, r.cwd, r.projectDir)
+	envVars := BuildEnv(shell.BaseEnv(ctx, r.baseEnv), ev, r.cwd, r.projectDir)
 	payload := BuildPayload(ev, r.cwd)
 	ctx = shell.WithEnv(ctx, r.shellEnv...)
 

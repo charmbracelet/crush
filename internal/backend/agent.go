@@ -74,7 +74,7 @@ func (b *Backend) dispatchRun(ws *Workspace, msg proto.AgentMessage, channel str
 		accept.Close()
 		return err
 	}
-	go b.runAgent(ws, coord, msg, channel, accept, done)
+	go b.runAgent(ws, coord, msg, ws.environ(msg.ClientID), channel, accept, done)
 	return nil
 }
 
@@ -90,7 +90,8 @@ func (w *Workspace) beginRun(b *Backend) (done func(), err error) {
 }
 
 // runAgent executes an accepted agent run for the workspace on coord, the
-// coordinator that accepted it. It owns the accept reservation (releasing
+// coordinator that accepted it. environ is the environment of the client that
+// sent the prompt, if it sent a full one. It owns the accept reservation (releasing
 // it on return) and the run registration's done. The run is bound
 // to the workspace context so its lifetime is independent of any client's
 // HTTP request.
@@ -114,7 +115,7 @@ func (w *Workspace) beginRun(b *Backend) (done func(), err error) {
 // notify.RunComplete event with that correlator. A run-complete marker
 // is also attached so the coordinator can report whether it published
 // the terminal event, letting runAgent avoid a duplicate fallback.
-func (b *Backend) runAgent(ws *Workspace, coord agent.Coordinator, msg proto.AgentMessage, channel string, accept *agent.AcceptedRun, done func()) {
+func (b *Backend) runAgent(ws *Workspace, coord agent.Coordinator, msg proto.AgentMessage, environ []string, channel string, accept *agent.AcceptedRun, done func()) {
 	defer done()
 	defer accept.Close()
 
@@ -127,6 +128,7 @@ func (b *Backend) runAgent(ws *Workspace, coord agent.Coordinator, msg proto.Age
 	}
 	if msg.ClientID != "" {
 		ctx = agent.WithClientID(ctx, msg.ClientID)
+		ctx = agent.WithClientEnviron(ctx, environ)
 	}
 	ctx = agent.WithRunCompleteMarker(ctx)
 
@@ -596,11 +598,10 @@ func (b *Backend) RunShellCommand(ctx context.Context, workspaceID string, req p
 	if ws.App != nil {
 		ctx = shell.WithEnv(ctx, ws.ShellEnv()...)
 	}
-	// The creating client's environment (its SSH_AUTH_SOCK, say) sits under the config's env block.
 	result, err := shell.RunAndPersist(ctx, shell.RunOptions{
 		Command:   req.Command,
 		Cwd:       ws.Path,
-		Env:       ws.Cfg.EnvOn(append(os.Environ(), ws.Env...)),
+		Env:       ws.commandEnv(req.ClientID),
 		TermWidth: req.TermWidth,
 		Coreutils: wsCoreutils(ws),
 		Live:      live,
@@ -625,6 +626,19 @@ func (b *Backend) RunShellCommand(ctx context.Context, workspaceID string, req p
 		Output:   result.Output,
 		ExitCode: result.ExitCode,
 	}, nil
+}
+
+// commandEnv returns the environment of a command the user runs from a client:
+// the client's own (its SSH_AUTH_SOCK, say) if it sent a full one, else the
+// workspace's, with the config's env block over it.
+func (w *Workspace) commandEnv(clientID string) []string {
+	if client := w.environ(clientID); len(client) > 0 {
+		return w.Cfg.EnvOn(client)
+	}
+	if len(w.Env) > 0 {
+		return w.Cfg.EnvOn(append(os.Environ(), w.Env...))
+	}
+	return w.Cfg.Env()
 }
 
 // workspaceClosingErr reports why a workspace is being torn down: the

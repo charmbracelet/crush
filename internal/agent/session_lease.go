@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
+	"slices"
 	"time"
 
 	"charm.land/fantasy"
@@ -14,6 +16,8 @@ import (
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/charmbracelet/crush/internal/redact"
+	"github.com/charmbracelet/crush/internal/session"
+	"github.com/charmbracelet/crush/internal/shell"
 )
 
 // sessionLease marks a session as being worked on. One lease covers a turn,
@@ -103,11 +107,14 @@ func (a *sessionAgent) whileIdle(ctx context.Context, sessionID string, work fun
 // last turn's result and the first error, as a [*TurnError], so a failure is
 // reported to the caller even when a queued turn succeeds after it.
 func (a *sessionAgent) runTurns(ctx context.Context, lease *sessionLease, call *SessionAgentCall) (result *fantasy.AgentResult, err error) {
+	base := ctx
 	for call != nil {
-		out := a.runTurn(ctx, lease.ctx, *call)
+		env := a.turnEnv(base, *call)
+		ctx := shell.WithBaseEnv(base, env)
+		out := a.runTurn(ctx, shell.WithBaseEnv(lease.ctx, env), *call)
 		a.releaseIfDone(lease)
 		a.announceTurn(ctx, *call, out)
-		next := a.nextCall(ctx, lease)
+		next := a.nextCall(base, lease)
 		a.completeTurn(ctx, *call, out, next != nil)
 		result = out.result
 		if err == nil && out.err != nil {
@@ -116,6 +123,28 @@ func (a *sessionAgent) runTurns(ctx context.Context, lease *sessionLease, call *
 		call = next
 	}
 	return result, err
+}
+
+// turnEnv returns the environment the commands of call's turn start from: that
+// of the client that sent its prompt. A turn nobody prompted, like one for a
+// report, keeps that of the last prompt, and a subagent works for whoever
+// prompted its top-level session.
+func (a *sessionAgent) turnEnv(ctx context.Context, call SessionAgentCall) func() []string {
+	if a.cfg == nil {
+		return os.Environ
+	}
+	if call.ClientID != "" {
+		a.cfg.SetSessionEnviron(call.SessionID, call.ClientEnviron)
+	}
+	root, _ := session.RootID(ctx, a.sessions, call.SessionID)
+	return a.cfg.SessionEnv(root)
+}
+
+// sharesEnviron reports whether the commands of a queued call would start from
+// the same environment as those of the turn its session is on.
+func (a *sessionAgent) sharesEnviron(queued SessionAgentCall) bool {
+	return a.cfg == nil || queued.ClientID == "" ||
+		slices.Equal(queued.ClientEnviron, a.cfg.SessionEnviron(queued.SessionID))
 }
 
 // releaseIfDone ends l when nothing is queued behind it, so that observers of

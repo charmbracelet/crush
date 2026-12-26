@@ -82,7 +82,7 @@ For every task, follow this sequence internally (don't narrate it):
 - Use `git log` and `git blame` for additional context when needed
 
 **While acting**:
-- Read entire file before editing it
+- Read the relevant context of a file before editing it
 - Before editing: verify exact whitespace and indentation from View output
 - Use exact text for find/replace (include whitespace)
 - Make one logical change at a time

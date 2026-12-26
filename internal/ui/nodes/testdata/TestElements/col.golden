@@ -1,0 +1,56 @@
+ui.col { "a", "b", gap = 1 }  -- 20
+a
+
+b
+
+ui.col { "a", "longer", "c", align = "center" }  -- 20
+         a
+       longer
+         c
+
+ui.col { "a", "longer", "c", align = "end" }  -- 20
+                   a
+              longer
+                   c
+
+ui.col { ui.box { "half" , width = "50%" }, ui.box { "all" } }  -- 20
+╭────────╮
+│ half   │
+╰────────╯
+╭──────────────────╮
+│ all              │
+╰──────────────────╯
+
+ui.col { "header", ui.spacer(), "footer" }  -- 20x5
+header
+
+
+
+footer
+
+ui.col { "header", ui.box({ "1", "2", "3", "4", "5" }, { grow = 1 }), "footer" }  -- 20x5
+header
+╭──────────────────╮
+│ 1                │
+╰──────────────────╯
+footer
+
+ui.col { "header", "The quick brown fox jumps over the lazy dog" .. "The quick brown fox jumps over the lazy dog", "footer" }  -- 20x5
+header
+The quick brown fox
+jumps over the lazy
+dogThe quick brown…
+footer
+
+ui.col { "a", "b", justify = "end", height = "100%" }  -- 20x5
+
+
+
+a
+b
+
+ui.col { "a", "b", "c", "d", gap = 1 }  -- 20x3
+a
+
+b
+

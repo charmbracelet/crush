@@ -1,0 +1,19 @@
+ui.markdown("# Title\n\nSome *text* with [a link](https://charm.land).\n\n- one\n- two\n")  -- 40
+ Title 
+
+Some text with a link
+https://charm.land.
+
+• one
+• two
+
+ui.box { ui.markdown("| a | b |\n|---|--:|\n| 1 | 2 |") }  -- 40
+╭──────────────────────────────────────╮
+│  a                │               b  │
+│ ──────────────────┼───────────────── │
+│  1                │               2  │
+╰──────────────────────────────────────╯
+
+ui.markdown("")  -- 40
+
+

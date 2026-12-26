@@ -1,0 +1,55 @@
+ui.row { "a", "b", "c" }  -- 20
+abc
+
+ui.row({ "a", "b", "c" }, { gap = 2 })  -- 20
+a  b  c
+
+ui.row { "a", ui.spacer(), "b" }  -- 20
+a                  b
+
+ui.row { "a", "b", "c", justify = "between" }  -- 20
+a        b         c
+
+ui.row { "a", "b", "c", justify = "center", gap = 1 }  -- 20
+       a b c
+
+ui.row { "a", "b", "c", justify = "end" }  -- 20
+                 abc
+
+ui.row { ui.box({ "1" }, { grow = 1 }), ui.box({ "2", "2" }, { grow = 2 }) }  -- 20
+╭─────╮╭───────────╮
+│ 1   ││ 2         │
+│     ││ 2         │
+╰─────╯╰───────────╯
+
+ui.row { ui.box { "1", width = "50%" }, ui.box { "2", width = "50%" } }  -- 20
+╭────────╮╭────────╮
+│ 1      ││ 2      │
+╰────────╯╰────────╯
+
+ui.row { "id", "The quick brown fox jumps over the lazy dog", "3s", gap = 1 }  -- 20
+id The quick      3s
+   brown fox
+   jumps over the
+   lazy dog
+
+ui.row { ui.text("The quick brown fox jumps over the lazy dog", { wrap = false }), "3s", gap = 1 }  -- 20
+The quick brown…  3s
+
+ui.row { "a", ui.col { "1", "2", "3" }, "b", align = "center" }  -- 20
+ 1
+a2b
+ 3
+
+ui.row { "a", ui.col { "1", "2", "3" }, "b", align = "end" }  -- 20
+ 1
+ 2
+a3b
+
+ui.row { "one", "two", "three", "four", "five", wrap = true, gap = 1 }  -- 20
+one two three four
+five
+
+ui.row { "a", "b", "c", "d", "e", gap = 1 }  -- 4
+a b
+

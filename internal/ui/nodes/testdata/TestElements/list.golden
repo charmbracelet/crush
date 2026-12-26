@@ -1,0 +1,53 @@
+ui.list { "one", "a longer item that wraps", "three" }  -- 20
+• one
+• a longer item that
+  wraps
+• three
+
+ui.list({ "one", "two", "three" }, { bullet = "1.", selected = 2 })  -- 20
+ 1. one
+ 2. two             
+ 3. three
+
+ui.list({ "one", "two", nil, "four" }, { bullet = "->", gap = 1 })  -- 20
+-> one
+
+-> two
+
+-> four
+
+ui.list({ "one", "two" }, { bullet = "" })  -- 20
+one
+two
+
+ui.list { "one", ui.list { "nested", "list" }, ui.box { "box" } }  -- 20
+• one
+  • nested
+  • list
+• ╭────────────────╮
+  │ box            │
+  ╰────────────────╯
+
+(function() local l = {} for i = 1, 11 do l[i] = "item" end return ui.list(l, { bullet = "1)" }) end)()  -- 20
+ 1) item
+ 2) item
+ 3) item
+ 4) item
+ 5) item
+ 6) item
+ 7) item
+ 8) item
+ 9) item
+10) item
+11) item
+
+(function() local l = {} for i = 1, 50 do l[i] = "item " .. i end return ui.list(l, { selected = 30 }) end)()  -- 20x5
+ • item 28
+ • item 29
+ • item 30          
+ • item 31
+ • item 32
+
+ui.list {}  -- 20
+
+

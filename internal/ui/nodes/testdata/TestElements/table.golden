@@ -1,0 +1,82 @@
+ui.table({ { "api", "running", "3m" }, { "web-frontend", "failed", "10m" }, { "worker", nil, "8s" } })  -- 40
+api           running  3m
+web-frontend  failed   10m
+worker                 8s
+
+ui.table({ { "api", "running", "3m" }, { "web-frontend", "failed", "10m" }, { "worker", nil, "8s" } }, { columns = { "Name", "Status", { "Age", align = "end" } } })  -- 40
+Name          Status   Age
+────────────────────────────────────────
+api           running   3m
+web-frontend  failed   10m
+worker                  8s
+
+ui.table({ { "api", "running", "3m" }, { "web-frontend", "failed", "10m" }, { "worker", nil, "8s" } }, { columns = { "Name", { "Status", grow = 1 }, { title = "Age", width = 5 } } })  -- 40
+Name          Status               Age
+────────────────────────────────────────
+api           running              3m
+web-frontend  failed               10m
+worker                             8s
+
+ui.table({ { "api", "running", "3m" }, { "web-frontend", "failed", "10m" }, { "worker", nil, "8s" } }, { columns = { "Name", "Status", "Age" }, border = "rounded" })  -- 40
+╭──────────────┬─────────┬─────╮
+│ Name         │ Status  │ Age │
+├──────────────┼─────────┼─────┤
+│ api          │ running │ 3m  │
+│ web-frontend │ failed  │ 10m │
+│ worker       │         │ 8s  │
+╰──────────────┴─────────┴─────╯
+
+ui.table({ { "api", "running", "3m" }, { "web-frontend", "failed", "10m" }, { "worker", nil, "8s" } }, { columns = { "Name", "Status", "Age" }, border = "normal", width = 40 })  -- 40
+┌──────────────┬───────────┬───────────┐
+│ Name         │ Status    │ Age       │
+├──────────────┼───────────┼───────────┤
+│ api          │ running   │ 3m        │
+│ web-frontend │ failed    │ 10m       │
+│ worker       │           │ 8s        │
+└──────────────┴───────────┴───────────┘
+
+ui.table({ { "api", "running", "3m" }, { "web-frontend", "failed", "10m" }, { "worker", nil, "8s" } }, { columns = { "Name", "Status", "Age" }, selected = 2 })  -- 40
+ Name          Status   Age
+────────────────────────────────────────
+ api           running  3m
+ web-frontend  failed   10m             
+ worker                 8s
+
+ui.table({ { "api", "running", "3m" }, { "web-frontend", "failed", "10m" }, { "worker", nil, "8s" } }, { columns = { "Name", "Status", "Age" } })  -- 20
+Name     Status  Age
+────────────────────
+api      runni…  3m
+web-fr…  failed  10m
+worker           8s
+
+ui.table({ { "api", "running", "3m" }, { "web-frontend", "failed", "10m" }, { "worker", nil, "8s" } }, { columns = { "Name", "Status", "Age" }, wrap = true })  -- 20
+Name     Status  Age
+────────────────────
+api      runnin  3m
+         g
+web-     failed  10m
+fronten
+d
+worker           8s
+
+ui.table { { "one", ui.col { "a", "b" } }, { ui.badge("x"), ui.progress(0.5) }, columns = { "k", "v" } }  -- 30
+k    v
+──────────────────────────────
+one  a
+     b
+ x   ━━━━━━━━━━━━━━━━━━━━
+
+ui.table({}, { columns = { "Name", "Status" } })  -- 30
+Name  Status
+──────────────────────────────
+
+ui.table {}  -- 30
+
+
+(function() local r = {} for i = 1, 20 do r[i] = { i, "row " .. i } end return ui.table(r, { columns = { "#", "Name" }, selected = 12 }) end)()  -- 30x5
+ #   Name
+──────────────────────────────
+ 11  row 11
+ 12  row 12                   
+ 13  row 13
+

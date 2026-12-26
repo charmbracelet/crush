@@ -1,0 +1,29 @@
+ui.diff { old = "a\nb\nc\n", new = "a\nB\nc\n", path = "x.txt" }  -- 40
+ …  …   @@ -1,3 +1,3 @@                 
+ 1  1   a                               
+ 2    - b                               
+    2 + B                               
+ 3  3   c                               
+
+ui.diff { old = "a\nb\nc\n", new = "a\nB\nc\n", path = "x.txt", layout = "split" }  -- 70
+ …   @@ -1,3 +1,3 @@                …                                 
+ 1   a                              1   a                             
+ 2 - b                              2 + B                             
+ 3   c                              3   c                             
+
+ui.diff("diff --git a/a.txt b/a.txt\nindex 1..2 100644\n--- a/a.txt\n+++ b/a.txt\n@@ -8,2 +8,2 @@ x\n one\n-two\n+2\ndiff --git a/b.txt b/b.txt\nnew file mode 100644\n--- /dev/null\n+++ b/b.txt\n@@ -0,0 +1 @@\n+new\n")  -- 40
+  …   …   a.txt                         
+  …   …   @@ -8,2 +8,2 @@               
+  8   8   one                           
+  9     - two                           
+      9 + 2                             
+ …  …   b.txt                           
+ …  …   @@ -1,0 +1,1 @@                 
+    1 + new                             
+
+ui.diff("not a diff")  -- 40
+not a diff
+
+ui.diff { old = "same", new = "same" }  -- 40
+
+

@@ -30,6 +30,8 @@ var toolKinds = map[string]acp.ToolKind{
 	tools.ListMCPResourcesToolName: acp.ToolKindRead,
 	tools.ReadMCPResourceToolName:  acp.ToolKindRead,
 	tools.RecallToolName:           acp.ToolKindRead,
+	tools.HonchoChatToolName:       acp.ToolKindRead,
+	tools.HonchoStatusToolName:     acp.ToolKindRead,
 	crushagent.AgentStatusToolName: acp.ToolKindRead,
 
 	tools.EditToolName:          acp.ToolKindEdit,
@@ -38,10 +40,11 @@ var toolKinds = map[string]acp.ToolKind{
 	tools.RenameToolName:        acp.ToolKindEdit,
 	tools.ReplaceSymbolToolName: acp.ToolKindEdit,
 
-	tools.GlobToolName:        acp.ToolKindSearch,
-	tools.GrepToolName:        acp.ToolKindSearch,
-	tools.SourcegraphToolName: acp.ToolKindSearch,
-	tools.WebSearchToolName:   acp.ToolKindSearch,
+	tools.GlobToolName:         acp.ToolKindSearch,
+	tools.GrepToolName:         acp.ToolKindSearch,
+	tools.SourcegraphToolName:  acp.ToolKindSearch,
+	tools.WebSearchToolName:    acp.ToolKindSearch,
+	tools.HonchoSearchToolName: acp.ToolKindSearch,
 
 	tools.BashToolName:       acp.ToolKindExecute,
 	tools.TerminalToolName:   acp.ToolKindExecute,
@@ -59,6 +62,7 @@ var toolKinds = map[string]acp.ToolKind{
 	tools.TodosToolName:              acp.ToolKindThink,
 
 	tools.QuestionToolName:       acp.ToolKindOther,
+	tools.HonchoRememberToolName: acp.ToolKindOther,
 	crushagent.AgentStopToolName: acp.ToolKindOther,
 }
 
@@ -179,6 +183,14 @@ func toolInfo(cwd, name, input string) (kind acp.ToolKind, title string, locatio
 		title = "Read " + cmp.Or(get("uri"), "MCP resource")
 	case tools.RecallToolName:
 		title = titleJoin("Recall memory", " ", get("id"))
+	case tools.HonchoSearchToolName:
+		title = titleJoin("Search memory", " for ", get("query"))
+	case tools.HonchoChatToolName:
+		title = titleJoin("Ask memory", ": ", get("query"))
+	case tools.HonchoRememberToolName:
+		title = titleJoin("Remember", ": ", get("content"))
+	case tools.HonchoStatusToolName:
+		title = "Check memory"
 	}
 	return kind, titleTruncate(cmp.Or(title, name)), locations
 }

@@ -297,8 +297,14 @@ type (
 		Error error
 	}
 
-	// ActionCloseOAuth closes the OAuth dialog.
-	ActionCloseOAuth struct{}
+	// ActionDisconnectMemory removes the stored Honcho sign-in.
+	ActionDisconnectMemory struct{}
+
+	// ActionCloseOAuth closes the OAuth dialog and runs Cmd, if any, before
+	// re-reading the agent's model.
+	ActionCloseOAuth struct {
+		Cmd tea.Cmd
+	}
 
 	// ActionSelectAuthMethod is sent when the user picks how to
 	// authenticate a provider that supports both OAuth and API keys.

@@ -34,6 +34,8 @@ type continuation struct {
 	// firstStepCompactions counts compactions in a row that stopped this
 	// request on its very first step.
 	firstStepCompactions int
+	// recall is the memory block recalled for this request.
+	recall string
 	// nudged is set once the request was nudged, which happens only once.
 	nudged bool
 }

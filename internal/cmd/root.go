@@ -32,6 +32,7 @@ import (
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/db"
 	"github.com/charmbracelet/crush/internal/event"
+	"github.com/charmbracelet/crush/internal/honcho"
 	"github.com/charmbracelet/crush/internal/lock"
 	crushlog "github.com/charmbracelet/crush/internal/log"
 	"github.com/charmbracelet/crush/internal/permission"
@@ -598,12 +599,13 @@ func localSkillsDiscoveryConfig(ctx context.Context, store *config.ConfigStore, 
 	}
 	repoDisabled, repoEnabled := skillOverrides(ctx, conn)
 	return skills.DiscoveryConfig{
-		SkillsPaths:    paths,
-		DisabledSkills: disabled,
-		RepoDisabled:   repoDisabled,
-		RepoEnabled:    repoEnabled,
-		WorkingDir:     store.WorkingDir(),
-		Resolver:       resolver,
+		SkillsPaths:       paths,
+		DisabledSkills:    disabled,
+		RepoDisabled:      repoDisabled,
+		RepoEnabled:       repoEnabled,
+		WorkingDir:        store.WorkingDir(),
+		Resolver:          resolver,
+		AvailableFeatures: honcho.Features(store.Config()),
 	}
 }
 

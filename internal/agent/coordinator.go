@@ -34,6 +34,7 @@ import (
 	"github.com/charmbracelet/crush/internal/filetracker"
 	"github.com/charmbracelet/crush/internal/gateway"
 	"github.com/charmbracelet/crush/internal/history"
+	"github.com/charmbracelet/crush/internal/honcho"
 	"github.com/charmbracelet/crush/internal/hooks"
 	"github.com/charmbracelet/crush/internal/httpx"
 	"github.com/charmbracelet/crush/internal/ledger"
@@ -212,6 +213,12 @@ type coordinator struct {
 	mainAgentName string
 	agents        map[string]SessionAgent
 	hookRunner    *hooks.Runner
+	// memory yields the cross-session recall backend for every agent
+	// this coordinator builds. It is asked again on each build, so a
+	// backend connected mid-session is picked up by the same refresh a
+	// model change triggers. Nil, or a provider returning nil, means
+	// no memory.
+	memory MemoryProvider
 
 	// upgradeWanted records a SetInteractive on a headless coordinator, and
 	// upgraded that it took effect.
@@ -334,6 +341,11 @@ type CoordinatorOptions struct {
 	Ledger ledger.Service
 	// ShellEnv overrides the environment of every command the agents' tools run.
 	ShellEnv []string
+
+	// Memory yields the cross-session recall backend. Nil, or a
+	// provider returning nil, disables it. Use StaticMemory for a
+	// value that never changes.
+	Memory MemoryProvider
 }
 
 func NewCoordinator(ctx context.Context, opts CoordinatorOptions) (Coordinator, error) {
@@ -343,7 +355,7 @@ func NewCoordinator(ctx context.Context, opts CoordinatorOptions) (Coordinator, 
 	// discovery so the coordinator still works.
 	skillsMgr := opts.Skills
 	if skillsMgr == nil {
-		skillsMgr = discoverSkills(opts.Config)
+		skillsMgr = discoverSkills(opts.Config, opts.Memory.get())
 	}
 	skillTracker := skillsMgr.NewTracker()
 
@@ -374,6 +386,7 @@ func NewCoordinator(ctx context.Context, opts CoordinatorOptions) (Coordinator, 
 		dispatched:      csync.NewMap[string, *dispatchedAgent](),
 		backgroundAfter: subAgentBackgroundAfter,
 		ledger:          opts.Ledger,
+		memory:          opts.Memory,
 	}
 	if c.runComplete != nil {
 		c.planComplete = &planRunCompletePublisher{
@@ -1086,6 +1099,7 @@ func (c *coordinator) mainPrompt(agentCfg config.Agent) (*prompt.Prompt, error) 
 	return c.newPrompt(agentCfg.ID, append(
 		c.skillOverrideOptions(),
 		prompt.WithToolNames(c.effectiveToolNames(agentCfg, false)),
+		prompt.WithFeatures(c.liveMemoryFeatures),
 	)...)
 }
 
@@ -1191,6 +1205,10 @@ func (c *coordinator) buildAgentWithModels(ctx context.Context, ready *errgroup.
 		titles:                 &c.titles,
 		Ledger:                 c.ledger,
 		ObserveMemory:          c.observesMemory(isSubAgent),
+		// Sub-agents share the parent's memory session but must not
+		// write to it: their turns are scaffolding for the main
+		// conversation, not statements the user made.
+		Memory: memoryForAgent(c.memory.get(), isSubAgent),
 	})
 
 	// The readiness goroutines below perform one-time setup — building the
@@ -1383,6 +1401,26 @@ func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubA
 		}
 	}
 
+	// Memory tools are attached after the allow-list filter, like MCP
+	// tools, because they exist only when a memory backend is
+	// configured and so are not part of the static tool catalogue.
+	// Sub-agents are skipped: they read memory but never write to it,
+	// so honcho_remember would silently mean something different there.
+	//
+	// Resolved once and shared with the wrapper below, so a backend
+	// connecting mid-build cannot produce a tool list that has the
+	// memory tools without the memory wrapper, or the reverse.
+	mem := c.memory.get()
+	if svc, ok := mem.(*honcho.Service); ok && svc != nil && !isSubAgent {
+		filteredTools = append(
+			filteredTools,
+			tools.NewHonchoSearchTool(svc),
+			tools.NewHonchoChatTool(svc),
+			tools.NewHonchoRememberTool(svc),
+			tools.NewHonchoStatusTool(svc),
+		)
+	}
+
 	for _, tool := range tools.GetMCPTools(c.mcp, c.permissions, c.cfg.WorkingDir()) {
 		if agent.AllowedMCP == nil {
 			// No MCP restrictions
@@ -1413,6 +1451,10 @@ func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubA
 	// Wrap tools with hook interception for every agent, subagents
 	// included, so a guard hook cannot be sidestepped by delegating.
 	filteredTools = wrapToolsWithHooks(filteredTools, c.hookRunner)
+
+	// Memory wraps outside hooks so it observes the call as it
+	// actually ran, including any input a PreToolUse hook rewrote.
+	filteredTools = wrapToolsWithMemory(filteredTools, mem, isSubAgent)
 
 	return filteredTools, nil
 }
@@ -2071,6 +2113,12 @@ func (c *coordinator) updateAgentModels(ctx context.Context, agent SessionAgent,
 		return fmt.Errorf("%s agent not configured", name)
 	}
 
+	// Re-ask for memory on the way through. This is the path a
+	// mid-session connect or disconnect travels: without it the agent
+	// would gain the memory tools while its own recall stayed as it
+	// was at startup, which is worse than either state alone.
+	agent.SetMemory(c.memory.get())
+
 	tools, err := c.buildTools(ctx, agentCfg, false, model)
 	if err != nil {
 		return err
@@ -2472,7 +2520,7 @@ func (c *coordinator) askToSignInAgain(err error, model Model) {
 // NOT publish to the package-level broker — there are no subscribers in
 // that case, so doing so would be misleading without delivering the
 // snapshot anywhere useful.
-func discoverSkills(cfg *config.ConfigStore) *skills.Manager {
+func discoverSkills(cfg *config.ConfigStore, memory Memory) *skills.Manager {
 	opts := cfg.Config().Options
 	var paths, disabled []string
 	if opts != nil {
@@ -2488,6 +2536,9 @@ func discoverSkills(cfg *config.ConfigStore) *skills.Manager {
 		DisabledSkills: disabled,
 		WorkingDir:     cfg.WorkingDir(),
 		Resolver:       resolver,
+		// Memory-specific skills stay hidden when no backend is
+		// configured, so they cost nothing in the system prompt.
+		AvailableFeatures: memoryFeatures(memory),
 	}, config.ProjectBoundary(cfg.WorkingDir()))
 	logDiscoveryStats(mgr.States(), paths, mgr.AllSkills(), mgr.ActiveSkills(), disabled)
 	return mgr

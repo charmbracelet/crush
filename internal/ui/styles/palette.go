@@ -600,3 +600,13 @@ func (t *Tokens) Color(name string) color.Color {
 	}
 	return resolveColor(name, nil)
 }
+
+// Ink returns the color for text on fill: the theme's background or its
+// text color, whichever reads better.
+func (t *Tokens) Ink(fill color.Color) color.Color {
+	dark, light := t.Color("bg_base"), t.Color("fg_base")
+	if wcagContrast(dark, fill) > wcagContrast(light, fill) {
+		return dark
+	}
+	return light
+}

@@ -1,0 +1,24 @@
+ui.progress(0)  -- 20
+━━━━━━━━━━━━━━━━━━━━
+
+ui.progress(0.33)  -- 20
+━━━━━━╸━━━━━━━━━━━━━
+
+ui.progress(1)  -- 20
+━━━━━━━━━━━━━━━━━━━━
+
+ui.progress(17)  -- 20
+━━━━━━━━━━━━━━━━━━━━
+
+ui.progress({ value = 0.5, label = "50%" })  -- 20
+━━━━━━━━━━━━━━━━ 50%
+
+ui.progress(0.5, { width = 10, gradient = true })  -- 20
+━━━━━━━━━━
+
+ui.row { "a", ui.progress(0.5), "b", gap = 1 }  -- 20
+a ━━━━━━━━━━━━━━━━ b
+
+ui.progress(0.5, { label = "a label that is too long" })  -- 5
+a la…
+

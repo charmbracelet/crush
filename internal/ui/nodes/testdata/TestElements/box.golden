@@ -1,0 +1,82 @@
+ui.box { "text" }  -- 20
+╭──────────────────╮
+│ text             │
+╰──────────────────╯
+
+ui.box({ "text" }, { title = "Title", footer = "1 of 2" })  -- 20
+╭─ Title ──────────╮
+│ text             │
+╰───────── 1 of 2 ─╯
+
+ui.box({ "text" }, { title = "Title", title_align = "center", border = "double" })  -- 20
+╔═════ Title ══════╗
+║ text             ║
+╚══════════════════╝
+
+ui.box({ "text" }, { title = "Title", title_align = "end", border = "thick" })  -- 20
+┏━━━━━━━━━━ Title ━┓
+┃ text             ┃
+┗━━━━━━━━━━━━━━━━━━┛
+
+ui.box({ "text" }, { title = "A title that is too long", border = "normal" })  -- 20
+┌─ A title that… ──┐
+│ text             │
+└──────────────────┘
+
+ui.box({ "text" }, { border = "block" })  -- 20
+████████████████████
+█ text             █
+████████████████████
+
+ui.box({ "text" }, { border = "hidden" })  -- 20
+
+  text
+
+
+ui.box({ "text" }, { border = "none" })  -- 20
+ text
+
+ui.box({ "text" }, { pad = 1, margin = { 0, 2 } })  -- 20
+  ╭──────────────╮
+  │              │
+  │ text         │
+  │              │
+  ╰──────────────╯
+
+ui.box { ui.box { ui.box { "nested" } } }  -- 20
+╭──────────────────╮
+│ ╭──────────────╮ │
+│ │ ╭──────────╮ │ │
+│ │ │ nested   │ │ │
+│ │ ╰──────────╯ │ │
+│ ╰──────────────╯ │
+╰──────────────────╯
+
+ui.box({ "text" }, { width = 10, height = 5, valign = "center", align = "center" })  -- 20
+╭────────╮
+│        │
+│  text  │
+│        │
+╰────────╯
+
+ui.text("text", { border = "rounded" })  -- 20
+╭──────────────────╮
+│text              │
+╰──────────────────╯
+
+ui.box { ui.box { ui.box { "nested" } } }  -- 7
+╭─────╮
+│ ╭─╮ │
+│ │n│ │
+│ │e│ │
+│ │s│ │
+│ │t│ │
+│ │e│ │
+│ │d│ │
+│ ╰─╯ │
+╰─────╯
+
+ui.box { "text" }  -- 2
+te
+xt
+

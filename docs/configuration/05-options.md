@@ -17,6 +17,7 @@ Available Commands:
   reset       Clear every value from a list option
   ui          Configure terminal UI behavior
   compaction  Configure how sessions are compacted
+  tracing     Configure where runs are traced to
 
 Boolean Keys:
   debug                          enable debug logging
@@ -178,6 +179,11 @@ Option keys are kebab-case in `crushrc` and snake_case under `options` in
 | `option compaction tail-tokens`      | `options.compaction.tail_tokens`            |
 | `option compaction prune-tool-results` | `options.compaction.prune_tool_results`   |
 | `option compaction observe-memory`   | `options.compaction.observe_memory`         |
+| `option tracing endpoint`            | `options.tracing.endpoint`                  |
+| `option tracing protocol`            | `options.tracing.protocol`                  |
+| `option tracing header`              | `options.tracing.headers`                   |
+| `option tracing service-name`        | `options.tracing.service_name`              |
+| `option tracing capture-content`     | `options.tracing.capture_content`           |
 | `option context-path`                | `options.context_paths`                     |
 | `option global-context-path`         | `options.global_context_paths`              |
 | `option skill-path`                  | `options.skills_paths`                      |
@@ -327,6 +333,58 @@ option compaction observe-memory true
       "tail_tokens": 40000,
       "prune_tool_results": false,
       "observe_memory": true
+    }
+  }
+}
+```
+
+</code-group>
+
+#### `option tracing`
+
+Send OpenTelemetry traces of each run to a collector: one span for the run,
+with one per model step and one per tool call under it. Tracing is off until
+an endpoint is set. [Tracing](/integrations/tracing) describes the spans, the
+environment variables, and what to know before turning it on.
+
+```text
+Usage:
+  option tracing <key> <value>
+
+Available Keys:
+  endpoint string               OTLP/HTTP address traces are sent to; a base
+                                URL takes the usual /v1/traces path
+  protocol string               http/protobuf (default) or json
+  header string                 one "Name=value" header per call, sent with
+                                every export; a collector that wants a
+                                credential gets it here
+  service-name string           the service in the traces, and the agent name
+                                each run is listed under (default crush)
+  capture-content bool          keep what the model and the tools read and
+                                wrote in the spans (default true)
+```
+
+Like `option ui`, `option tracing` keys always take a value.
+
+<code-group>
+
+```bash title="crushrc"
+option tracing endpoint https://collector.example
+option tracing service-name my-agent
+option tracing header 'Authorization=Bearer my-token'
+option tracing capture-content false
+```
+
+```json title="crush.json"
+{
+  "options": {
+    "tracing": {
+      "endpoint": "https://collector.example",
+      "service_name": "my-agent",
+      "headers": {
+        "Authorization": "Bearer my-token"
+      },
+      "capture_content": false
     }
   }
 }

@@ -46,6 +46,7 @@ import (
 	"github.com/charmbracelet/crush/internal/skills"
 	"github.com/charmbracelet/crush/internal/sshaskpass"
 	"github.com/charmbracelet/crush/internal/terminal"
+	"github.com/charmbracelet/crush/internal/tracing"
 	"github.com/charmbracelet/crush/internal/ui/styles"
 	"github.com/charmbracelet/crush/internal/update"
 	"github.com/charmbracelet/crush/internal/version"
@@ -128,6 +129,8 @@ type App struct {
 
 	// shellEnv tags every command the app runs with its prompt scope.
 	shellEnv []string
+	// tracer exports this workspace's traces, by this workspace's options.
+	tracer *tracing.Tracer
 
 	// currentSessionID is the session the user is working in, reported
 	// by the TUI and the non-interactive runner, for SessionEnd.
@@ -153,6 +156,10 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 	messages := message.NewService(q)
 	files := history.NewService(q, conn)
 	cfg := store.Config()
+	// Build the tracer now, so a bad endpoint is reported at startup rather
+	// than at the first span. It is this workspace's own: another workspace
+	// in the same process, with its own configuration, is traced by its own.
+	tracer := tracing.New(ctx, tracingOptions(cfg.Options.Tracing))
 	var allowedTools []string
 	if cfg.Permissions != nil && cfg.Permissions.AllowedTools != nil {
 		servers := append(slices.Collect(maps.Keys(cfg.MCP)), config.DockerMCPName)
@@ -174,6 +181,7 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 	}
 
 	app := &App{
+		tracer:      tracer,
 		Sessions:    sessions,
 		Messages:    messages,
 		Ledger:      ledger.NewService(q),
@@ -935,6 +943,7 @@ func (app *App) initCoderAgentWith(ctx context.Context, interactive, askQuestion
 		Ledger:       app.Ledger,
 		SessionRoots: app.SessionRoots,
 		ShellEnv:     app.shellEnv,
+		Tracer:       app.tracer,
 	})
 	if err != nil {
 		slog.Error("Failed to create coder agent", "err", err)
@@ -1092,6 +1101,9 @@ func (app *App) Shutdown() {
 		}
 	}
 	wg.Wait()
+
+	// Flush this workspace's traced runs now that its agents have stopped.
+	app.tracer.Shutdown(shutdownCtx)
 }
 
 // checkForUpdates checks for available updates.
@@ -1108,4 +1120,19 @@ func (app *App) checkForUpdates(ctx context.Context) {
 		LatestVersion:  info.Latest,
 		IsDevelopment:  info.IsDevelopment(),
 	})
+}
+
+// tracingOptions copies the configured tracing options into the tracing
+// package's own type, which it keeps so it does not import the config.
+func tracingOptions(opts *config.TracingOptions) tracing.Options {
+	if opts == nil {
+		return tracing.Options{}
+	}
+	return tracing.Options{
+		Endpoint:       opts.Endpoint,
+		Protocol:       opts.Protocol,
+		Headers:        opts.Headers,
+		ServiceName:    opts.ServiceName,
+		CaptureContent: opts.CaptureContent,
+	}
 }

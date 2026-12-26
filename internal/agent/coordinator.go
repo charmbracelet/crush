@@ -50,6 +50,7 @@ import (
 	"github.com/charmbracelet/crush/internal/session"
 	"github.com/charmbracelet/crush/internal/skills"
 	"github.com/charmbracelet/crush/internal/terminal"
+	"github.com/charmbracelet/crush/internal/tracing"
 	"golang.org/x/sync/errgroup"
 	"golang.org/x/sync/singleflight"
 
@@ -201,6 +202,7 @@ type coordinator struct {
 	askQuestions bool
 	shellOwner   any
 	shellEnv     []string
+	tracer       *tracing.Tracer
 	roots        *session.Roots
 	ledger       ledger.Service
 
@@ -334,6 +336,8 @@ type CoordinatorOptions struct {
 	Ledger ledger.Service
 	// ShellEnv overrides the environment of every command the agents' tools run.
 	ShellEnv []string
+	// Tracer exports traces of the agents' runs. Nil leaves them untraced.
+	Tracer *tracing.Tracer
 }
 
 func NewCoordinator(ctx context.Context, opts CoordinatorOptions) (Coordinator, error) {
@@ -370,6 +374,7 @@ func NewCoordinator(ctx context.Context, opts CoordinatorOptions) (Coordinator, 
 		hookRunner:      opts.HookRunner,
 		shellOwner:      opts.ShellOwner,
 		shellEnv:        opts.ShellEnv,
+		tracer:          opts.Tracer,
 		roots:           cmp.Or(opts.SessionRoots, new(session.Roots)),
 		dispatched:      csync.NewMap[string, *dispatchedAgent](),
 		backgroundAfter: subAgentBackgroundAfter,
@@ -1188,6 +1193,7 @@ func (c *coordinator) buildAgentWithModels(ctx context.Context, ready *errgroup.
 		QueueChanged:           queueChanged,
 		Hooks:                  c.hookRunner,
 		ShellEnv:               c.shellEnv,
+		Tracer:                 c.tracer,
 		titles:                 &c.titles,
 		Ledger:                 c.ledger,
 		ObserveMemory:          c.observesMemory(isSubAgent),
@@ -1493,6 +1499,9 @@ func (c *coordinator) buildModelFromSelection(ctx context.Context, modelCfg conf
 	if modelCfg.Provider == hyper.Name {
 		languageModel = newHyperCreditsModel(languageModel, c.hyperAPIKey)
 	}
+	// Tracing goes outermost, so a step's span covers the retries that
+	// the wrappers beneath it make.
+	languageModel = newTracingModel(languageModel, modelID)
 
 	return Model{
 		Model:        languageModel,
@@ -1709,6 +1718,14 @@ func (c *coordinator) buildOpenaiCompatProvider(baseURL, apiKey string, headers 
 			),
 		)
 	}
+
+	// Record the provider's response id on the stream's metadata, so the
+	// traced step carries gen_ai.response.id and a gateway's spend record
+	// for the call can be matched to it.
+	opts = append(opts, openaicompat.WithLanguageModelOptions(
+		openai.WithLanguageModelStreamUsageFunc(responseIDStreamFunc),
+	))
+
 	if httpClient == nil && c.cfg.Config().Options.Debug {
 		httpClient = log.NewHTTPClient()
 	}

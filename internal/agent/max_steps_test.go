@@ -134,7 +134,7 @@ func TestSubAgentCallLimitsSteps(t *testing.T) {
 	env := testEnv(t)
 	coord := newTestCoordinator(t, env, providerID, config.ProviderConfig{ID: providerID})
 
-	call, err := coord.subAgentCall(newMockAgent(providerID, 4096, nil), "child", "go")
+	call, err := coord.subAgentCall(newMockAgent(providerID, 4096, nil), "child", "", "go")
 	require.NoError(t, err)
 	require.Equal(t, config.DefaultMaxSubagentSteps, call.MaxSteps)
 }

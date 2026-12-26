@@ -51,6 +51,7 @@ import (
 	"github.com/charmbracelet/crush/internal/session"
 	"github.com/charmbracelet/crush/internal/shell"
 	"github.com/charmbracelet/crush/internal/stringext"
+	"github.com/charmbracelet/crush/internal/tracing"
 	"github.com/charmbracelet/crush/internal/version"
 	"github.com/charmbracelet/x/ansi"
 )
@@ -74,6 +75,10 @@ var (
 
 type SessionAgentCall struct {
 	SessionID string
+	// ConversationID groups this run with the runs that spawned it under one
+	// gen_ai.conversation.id, so a tracing back end files a subagent with its
+	// caller as a single conversation. Empty falls back to SessionID.
+	ConversationID string
 	// RunID, when non-empty, is the caller-supplied correlator that
 	// gets echoed back on the notify.RunComplete event emitted for
 	// this turn. It is preserved when the call is enqueued behind a
@@ -258,6 +263,8 @@ type sessionAgent struct {
 	hooks       *hooks.Runner
 	// shellEnv is applied per run, as dispatched runs start from a fresh context.
 	shellEnv []string
+	// tracer exports the workspace's traces; nil leaves the agent untraced.
+	tracer *tracing.Tracer
 	// ledger is the session memory store; nil when observation is off.
 	ledger        ledger.Service
 	observeMemory bool
@@ -359,6 +366,8 @@ type SessionAgentOptions struct {
 	Hooks *hooks.Runner
 	// ShellEnv overrides the environment of every command the agent's tools run.
 	ShellEnv []string
+	// Tracer exports traces of the agent's runs. Nil leaves them untraced.
+	Tracer *tracing.Tracer
 	// titles is shared by a coordinator's agents so one drain covers all.
 	titles *titleTracker
 }
@@ -384,6 +393,7 @@ func NewSessionAgent(
 		runComplete:            opts.RunComplete,
 		hooks:                  opts.Hooks,
 		shellEnv:               opts.ShellEnv,
+		tracer:                 opts.Tracer,
 		ledger:                 opts.Ledger,
 		observeMemory:          opts.ObserveMemory,
 		messageQueue:           newMessageQueue(opts.QueueChanged),
@@ -890,7 +900,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (*fantasy
 // runTurn runs one turn. Canceling genCtx stops it; ctx outlives that, so
 // that what the turn did is still recorded. Everything is written by the time
 // it returns.
-func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCall) turnOutcome {
+func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCall) (out turnOutcome) {
 	// The setting may have changed while the call was queued.
 	ctx, genCtx = a.withRedaction(ctx), a.withRedaction(genCtx)
 	call.Attachments = hideAttachmentSecrets(ctx, call.Attachments)
@@ -904,6 +914,18 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCal
 	genCtx = tools.WithHost(genCtx, tools.HostOf(call.SessionID))
 	genCtx = withRefusalRetries(genCtx, refusalRetriesPerTurn)
 	genCtx = shell.WithEnv(genCtx, a.shellEnv...)
+
+	// The turn's span covers everything below, its compaction included, and
+	// closes however the turn ends. A cancelled turn is not a failure.
+	genCtx, traceRun := a.tracer.StartRun(genCtx, call.SessionID, call.ConversationID, call.Prompt)
+	defer func() {
+		reply := ""
+		if out.assistant != nil {
+			reply = out.assistant.Content().String()
+		}
+		cancelled := errors.Is(out.err, context.Canceled) || (out.err == nil && ctx.Err() != nil)
+		traceRun.End(ctx, reply, out.err, cancelled)
+	}()
 
 	// currentAssistant is the message of the step in progress; PrepareStep
 	// replaces it for each step.
@@ -1059,6 +1081,7 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCal
 				withoutMCPServers(filterToolsForChannel(a.tools.Copy(), call.Channel, a.mcp.GetStates()), foreignMCP),
 			), startToolCall)
 			prepared.Tools = markLastToolForCache(capToolResults(prepared.Tools, spillDir, resultLimit), a.getCacheControlOptions())
+			prepared.Tools = traceTools(prepared.Tools)
 			if call.DisableTools {
 				prepared.DisableAllTools = true
 			}

@@ -126,7 +126,10 @@ func newLuaCoordinator(t *testing.T, server *chatServer, plugins ...string) (*co
 type askHost struct{ c *coordinator }
 
 func (h askHost) Do(ctx context.Context, request any) (any, error) {
-	return h.c.AskModel(ctx, request.(lua.LLM))
+	if llm, ok := request.(lua.LLM); ok {
+		return h.c.AskModel(ctx, llm)
+	}
+	return nil, fmt.Errorf("unexpected %T", request)
 }
 
 // runOn runs a prompt in a new session on "provider/model" and returns the

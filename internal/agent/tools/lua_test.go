@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"image"
 	"image/png"
 	"os"
@@ -72,7 +73,10 @@ func newLuaPlugin(t *testing.T, source string, own ...fantasy.AgentTool) *luaPlu
 
 // Do implements [lua.Host], as the coordinator does.
 func (p *luaPlugin) Do(ctx context.Context, request any) (any, error) {
-	call := request.(lua.CallTool)
+	call, ok := request.(lua.CallTool)
+	if !ok {
+		return nil, fmt.Errorf("unexpected %T", request)
+	}
 	return CallFromLua(ctx, call, func(context.Context) (fantasy.AgentTool, error) {
 		if p.m.Tool(call.Name) != nil {
 			return p.tool(call.Name, nil), nil

@@ -116,6 +116,52 @@ func TestEventSequencer_ResumeReplaysMissed(t *testing.T) {
 	require.Equal(t, uint64(11), live[0].Seq)
 }
 
+// A message for the user from while nobody was connected goes to the next
+// client, and to that one only. Other events are of no use to a new client.
+func TestEventSequencer_NoticesWaitForAStream(t *testing.T) {
+	t.Parallel()
+	broker := pubsub.NewBroker[tea.Msg]()
+	t.Cleanup(broker.Shutdown)
+	s := newEventSequencer(func(msg any) (EncodedEvent, bool) {
+		ev, ok := defaultEventEncoder(msg)
+		ev.Notice = msg.(int)%2 == 0
+		return ev, ok
+	})
+	s.start(t.Context(), broker.SubscribeWithOverflow, nil)
+	var seq uint64
+	publish := func(msgs ...int) {
+		t.Helper()
+		for _, msg := range msgs {
+			broker.Publish(pubsub.CreatedEvent, msg)
+		}
+		seq += uint64(len(msgs))
+		waitSeq(t, s, seq)
+	}
+	replayed := func(stream EventStream) (msgs []int) {
+		for _, ev := range stream.Replay {
+			msgs = append(msgs, msgOf(t, ev))
+		}
+		return msgs
+	}
+
+	publish(1, 2, 3, 4)
+	ctx, leave := context.WithCancel(t.Context())
+	first := s.subscribe(ctx, "")
+	require.Equal(t, []int{2, 4}, replayed(first))
+	require.Empty(t, s.subscribe(ctx, "").Replay)
+	publish(6)
+	require.Equal(t, 6, msgOf(t, recvN(t, first, 1)[0]))
+
+	leave()
+	require.Eventually(t, func() bool {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return len(s.subs) == 0
+	}, 30*time.Second, time.Millisecond)
+	publish(7, 8)
+	require.Equal(t, []int{8}, replayed(s.subscribe(t.Context(), "")))
+}
+
 func TestEventSequencer_ResumeAtHeadReplaysNothing(t *testing.T) {
 	t.Parallel()
 	s, broker := newTestSequencer(t)

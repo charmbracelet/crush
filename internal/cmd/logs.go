@@ -53,7 +53,9 @@ var logsCmd = &cobra.Command{
 			log.SetColorProfile(colorprofile.NoTTY)
 		}
 
-		cfg, err := config.Load(cmd.Context(), cwd, dataDir, false)
+		// This only needs to know where the logs are, and may well be about a
+		// plugin that keeps Crush from starting.
+		cfg, err := config.Load(config.WithoutPlugins(cmd.Context()), cwd, dataDir, false)
 		if err != nil {
 			return fmt.Errorf("failed to load configuration: %v", err)
 		}

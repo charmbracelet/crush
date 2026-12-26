@@ -1073,6 +1073,38 @@ func TestDisabledPlugin(t *testing.T) {
 	require.False(t, info(t, store, "noisy").Disabled)
 }
 
+// Whoever loads the configuration for something that plugins have no part in
+// can leave them out, whatever their files would do.
+func TestLoadWithoutPlugins(t *testing.T) {
+	p := newLuaProject(t)
+	p.plugin("eager", `
+		crush.config.options.tui.compact_mode = true
+		local file = assert(io.open(crush.cwd .. "/ran", "w"))
+		file:close()`)
+	ran := filepath.Join(p.workDir, "ran")
+	unless := config.WithPluginsIf(t.Context(), func(cfg *config.Config) bool { return !cfg.Options.Debug })
+
+	// For all that is known then, a plugin has the providers.
+	p.write("crush.json", `{"options": {"debug": true, "disable_default_providers": true}}`)
+	for _, ctx := range []context.Context{config.WithoutPlugins(t.Context()), unless} {
+		store, err := config.Load(ctx, p.workDir, p.dataDir, false)
+		require.NoError(t, err)
+		require.NoError(t, store.ReloadFromDisk(t.Context()))
+		require.Empty(t, store.Plugins().Plugins())
+		require.False(t, store.Config().Options.TUI.CompactMode)
+		require.NoFileExists(t, ran)
+		// Deleting a session needs no plugin to clean up after them.
+		store.Plugins().ForgetSession("gone")
+	}
+
+	p.write("crush.json", `{}`)
+	store, err := config.Load(unless, p.workDir, p.dataDir, false)
+	require.NoError(t, err)
+	t.Cleanup(store.Plugins().Close)
+	require.True(t, store.Config().Options.TUI.CompactMode)
+	require.FileExists(t, ran)
+}
+
 func TestPluginFlags(t *testing.T) {
 	p := newLuaProject(t)
 	extra := t.TempDir()

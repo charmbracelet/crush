@@ -15,6 +15,7 @@ import (
 	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/backend"
 	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/lua"
 	mcpoauth "github.com/charmbracelet/crush/internal/oauth/mcp"
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/pubsub"
@@ -224,14 +225,15 @@ const lastEventIDQuery = "last_event_id"
 // reconnects with the last id it saw, in the Last-Event-ID header or the
 // last_event_id query parameter, first gets the events it missed, then
 // live ones. When they cannot be replayed it gets a resync event instead,
-// and re-reads its state.
+// and re-reads its state. A client that connects anew gets the notices of
+// plugins that came while no client was connected.
 //
 // The stream is written in this order: resync (if any), replayed events,
 // the host theme and client session snapshots, the prompts that wait for an
-// answer, then live events. The snapshots are current state rather than
-// workspace events, so they carry no id and do not move the client's resume
-// point; they follow the replay so an older replayed theme or session cannot
-// override the current one.
+// answer, for a new client the plugins that did not load, then live events.
+// The snapshots are current state rather than workspace events, so they carry
+// no id and do not move the client's resume point; they follow the replay so
+// an older replayed theme or session cannot override the current one.
 func (c *controllerV1) handleGetWorkspaceEvents(w http.ResponseWriter, r *http.Request) {
 	flusher := http.NewResponseController(w)
 	id := r.PathValue("id")
@@ -336,6 +338,13 @@ func (c *controllerV1) handleGetWorkspaceEvents(w http.ResponseWriter, r *http.R
 		writeFailed(err)
 		return
 	}
+	// A client that resumes its stream knows already.
+	if lastEventID == "" {
+		if err := c.replayPluginFailure(w, r, flusher, id); err != nil {
+			writeFailed(err)
+			return
+		}
+	}
 
 	heartbeat := time.NewTicker(eventsHeartbeat)
 	defer heartbeat.Stop()
@@ -419,7 +428,8 @@ func encodeEvent(ev any) (backend.EncodedEvent, bool) {
 	}
 	sessionID, _ := sessionScopedEventID(ev)
 	clientID, _ := eventClientID(ev)
-	return backend.EncodedEvent{Data: data, SessionID: sessionID, ClientID: clientID, CallID: eventCallID(ev)}, true
+	_, notice := ev.(pubsub.Event[lua.Notify])
+	return backend.EncodedEvent{Data: data, SessionID: sessionID, ClientID: clientID, CallID: eventCallID(ev), Notice: notice}, true
 }
 
 // writeSequenced writes a sequenced event, with its id, if it is for this

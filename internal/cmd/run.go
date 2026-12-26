@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"charm.land/log/v2"
+	"github.com/charmbracelet/crush/internal/agent"
 	"github.com/charmbracelet/crush/internal/client"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/event"
@@ -522,6 +523,10 @@ func (s *runStream) handle(ev any, stopSpinner func()) (done bool, err error) {
 		}
 		stop()
 		if e.Payload.Error != "" && !e.Payload.Cancelled {
+			if e.Payload.Denied != nil {
+				// Nothing failed. A plugin says why it held the prompt back.
+				return true, &agent.PromptDeniedError{Reason: e.Payload.Error}
+			}
 			return true, fmt.Errorf("agent run failed: %s", e.Payload.Error)
 		}
 		s.cancelled = e.Payload.Cancelled

@@ -160,7 +160,7 @@ func agentModule(p *Plugin, L *glua.LState, crush *glua.LTable) {
 		"busy": func(L *glua.LState) int { return p.query(L, AgentBusy{p.sessionArg(L, 1)}) },
 		// compact(instructions) waits for the session to be compacted.
 		"compact": func(L *glua.LState) int {
-			return p.order(L, CompactSession{Session: p.m.Session(), Instructions: validText(L.OptString(1, ""))})
+			return p.order(L, CompactSession{Session: p.session(L), Instructions: validText(L.OptString(1, ""))})
 		},
 		"model":     func(L *glua.LState) int { return p.query(L, CurrentModel{p.sessionArg(L, 1)}) },
 		"use_model": p.useModel,
@@ -206,7 +206,7 @@ func (p *Plugin) sendPrompt(L *glua.LState) int {
 		L.ArgError(2, "files: "+err.Error())
 	}
 	request.Files = files
-	request.Session = cmp.Or(s.str("session", ""), p.m.Session())
+	request.Session = cmp.Or(s.str("session", ""), p.session(L))
 	if err := s.done(); err != nil {
 		L.ArgError(2, err.Error())
 	}
@@ -226,17 +226,17 @@ func (p *Plugin) useModel(L *glua.LState) int {
 	request := UseModel{Name: L.CheckString(1)}
 	s := spec{table: L.OptTable(2, L.NewTable())}
 	request.Effort = s.str("effort", "")
-	request.Session = cmp.Or(s.str("session", ""), p.m.Session())
+	request.Session = cmp.Or(s.str("session", ""), p.session(L))
 	if err := s.done(); err != nil {
 		L.ArgError(2, err.Error())
 	}
 	return p.order(L, request)
 }
 
-// sessionArg reads an optional session ID and falls back to the session the
-// user is in.
+// sessionArg reads an optional session ID and falls back to the current
+// session.
 func (p *Plugin) sessionArg(L *glua.LState, n int) string {
-	return cmp.Or(L.OptString(n, ""), p.m.Session())
+	return cmp.Or(L.OptString(n, ""), p.session(L))
 }
 
 // order asks the host to do something. Lua gets true, or nil and why it was
@@ -250,6 +250,12 @@ func (p *Plugin) order(L *glua.LState, request any) int {
 // there is nothing.
 func (p *Plugin) query(L *glua.LState, request any) int {
 	answer, err := p.askHost(L, request)
+	return pushResult(L, answer, err)
+}
+
+// pushResult returns what the host answered to Lua, or nil and why there is
+// nothing.
+func pushResult(L *glua.LState, answer any, err error) int {
 	if err != nil {
 		return pushOutcome(L, nil, err)
 	}

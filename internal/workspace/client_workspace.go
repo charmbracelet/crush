@@ -76,6 +76,12 @@ type ClientWorkspace struct {
 	// YOLO off meanwhile is not undone. It is never a looser mode, which must
 	// not come on later by itself.
 	unsentMode proto.WorkspacePermissionMode
+	// attached is the last prompt that was sent with attachments. If a plugin
+	// on the server holds it back, it returns without them.
+	attached struct {
+		sessionID, prompt string
+		attachments       []message.Attachment
+	}
 	// connected is set while the event stream is attached.
 	connected bool
 	// hyperBalance is the hypercredit balance HyperCredits last fetched.
@@ -417,6 +423,11 @@ func (w *ClientWorkspace) ListAllUserMessages(ctx context.Context) ([]message.Me
 // -- Agent --
 
 func (w *ClientWorkspace) AgentRun(ctx context.Context, sessionID, prompt string, attachments ...message.Attachment) error {
+	if len(attachments) > 0 {
+		w.mu.Lock()
+		w.attached.sessionID, w.attached.prompt, w.attached.attachments = sessionID, prompt, attachments
+		w.mu.Unlock()
+	}
 	// The interactive TUI matches notify.RunComplete by session, not
 	// RunID, so passing an empty RunID is correct here: it skips the
 	// correlator stamping path without functional consequences.
@@ -2028,15 +2039,33 @@ func (w *ClientWorkspace) translateEvent(ev any) tea.Msg {
 		// Translate the wire-level proto.RunComplete back into the
 		// agent's domain notify.RunComplete. The TUI ends its pending
 		// turn and clears its busy probe on it.
-		return pubsub.Event[notify.RunComplete]{
+		complete := notify.RunComplete{
+			SessionID: e.Payload.SessionID,
+			RunID:     e.Payload.RunID,
+			MessageID: e.Payload.MessageID,
+			Text:      e.Payload.Text,
+			Error:     e.Payload.Error,
+			Cancelled: e.Payload.Cancelled,
+		}
+		// A prompt that never ran goes back to whoever sent it.
+		if denied := e.Payload.Denied; denied != nil && denied.ClientID == w.client.ClientID() {
+			complete.Denied = &notify.DeniedPrompt{ClientID: denied.ClientID, Prompt: denied.Prompt}
+			w.mu.RLock()
+			if w.attached.sessionID == complete.SessionID && w.attached.prompt == denied.Prompt {
+				complete.Denied.Attachments = w.attached.attachments
+			}
+			w.mu.RUnlock()
+		}
+		return pubsub.Event[notify.RunComplete]{Type: e.Type, Payload: complete}
+	case pubsub.Event[proto.PluginNotice]:
+		return pubsub.Event[lua.Notify]{
 			Type: e.Type,
-			Payload: notify.RunComplete{
-				SessionID: e.Payload.SessionID,
-				RunID:     e.Payload.RunID,
-				MessageID: e.Payload.MessageID,
-				Text:      e.Payload.Text,
-				Error:     e.Payload.Error,
-				Cancelled: e.Payload.Cancelled,
+			Payload: lua.Notify{
+				Plugin:  e.Payload.Plugin,
+				Text:    e.Payload.Text,
+				Level:   lua.Level(e.Payload.Level),
+				TTL:     time.Duration(e.Payload.DurationMs) * time.Millisecond,
+				Desktop: e.Payload.Desktop,
 			},
 		}
 	case pubsub.Event[proto.SkillsEvent]:

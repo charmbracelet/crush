@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -89,4 +90,49 @@ func TestServer_RefusesTokenInConfig(t *testing.T) {
 		"CRUSH_DISABLE_PROVIDER_AUTO_UPDATE=1",
 		"CRUSH_DISABLE_METRICS=1",
 	)
+}
+
+// TestServer_LeavesPluginsToWorkspaces covers the server running the user's
+// plugins at its own start, before a project is open. It may well have no
+// provider without them.
+func TestServer_LeavesPluginsToWorkspaces(t *testing.T) {
+	const host = "tcp://127.0.0.1:0"
+	if os.Getenv(childTestEnv) == "1" {
+		// Test processes start with these cleared.
+		t.Setenv("CRUSH_GLOBAL_CONFIG", os.Getenv("CRUSH_TEST_CONFIG_DIR"))
+		t.Setenv("CRUSH_GLOBAL_DATA", os.Getenv("CRUSH_TEST_CONFIG_DIR"))
+		hostURL, err := server.ParseHostURL(host)
+		require.NoError(t, err)
+		ctx, stop := context.WithTimeout(t.Context(), 30*time.Second)
+		defer stop()
+		go func() {
+			for ctx.Err() == nil {
+				if log, _ := os.ReadFile(serverLogFile(hostURL)); strings.Contains(string(log), "Starting Crush server") {
+					stop()
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+		}()
+		rootCmd.SetArgs([]string{"server", "--host", host})
+		require.NoError(t, rootCmd.ExecuteContext(ctx))
+		require.ErrorIs(t, ctx.Err(), context.Canceled, "the server did not start")
+		return
+	}
+	t.Parallel()
+
+	configDir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(configDir, "crush.json"),
+		[]byte(`{"options": {"disable_default_providers": true}}`), 0o600))
+	require.NoError(t, os.Mkdir(filepath.Join(configDir, "plugins"), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(configDir, "plugins", "test.lua"), []byte(`
+		local file = assert(io.open([[`+filepath.Join(configDir, "ran")+`]], "w"))
+		file:close()
+		crush.provider("echo", { models = { { id = "echo-1" } }, run = function() return "Hi" end })`), 0o600))
+	runChildTest(t,
+		"CRUSH_CACHE_DIR="+t.TempDir(),
+		"CRUSH_TEST_CONFIG_DIR="+configDir,
+		"CRUSH_DISABLE_PROVIDER_AUTO_UPDATE=1",
+		"CRUSH_DISABLE_METRICS=1",
+	)
+	require.NoFileExists(t, filepath.Join(configDir, "ran"))
 }

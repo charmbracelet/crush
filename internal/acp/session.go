@@ -127,7 +127,12 @@ func (a *agent) open(w *workspace, cs sess.Session, known bool) *session {
 		}
 		s.reset(cs, mode, known)
 		a.sessions[cs.ID] = s
+		early := w.early
+		w.early = nil
 		a.mu.Unlock()
+		for _, u := range early {
+			s.notice(u)
+		}
 		return s
 	}
 	a.mu.Unlock()

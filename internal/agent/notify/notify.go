@@ -3,6 +3,8 @@
 // events without importing UI packages.
 package notify
 
+import "github.com/charmbracelet/crush/internal/message"
+
 // Type identifies the kind of agent notification.
 type Type string
 
@@ -88,6 +90,10 @@ type Notification struct {
 // by RunID lets a client correlate a SendMessage call with its
 // terminal event even when the session is busy and other turns are
 // finishing on the same session.
+//
+// Denied is set when a plugin on a server held the prompt back, so no turn
+// ran. Error is then the plugin's reason, if it gave one. If not, it has
+// dealt with the prompt itself, and all is well.
 type RunComplete struct {
 	SessionID string
 	RunID     string
@@ -95,6 +101,15 @@ type RunComplete struct {
 	Text      string
 	Error     string
 	Cancelled bool
+	Denied    *DeniedPrompt
+}
+
+// DeniedPrompt is a prompt that never ran, and which client gets it back. The
+// attachments stay with that client, so an event does not have them.
+type DeniedPrompt struct {
+	ClientID    string
+	Prompt      string
+	Attachments []message.Attachment
 }
 
 // QueueChanged reports the prompts waiting for a session's agent after they

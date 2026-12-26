@@ -11,9 +11,11 @@ import (
 	"github.com/charmbracelet/crush/internal/backend"
 	"github.com/charmbracelet/crush/internal/commands"
 	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/lua"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/proto"
+	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/charmbracelet/crush/internal/question"
 	sess "github.com/charmbracelet/crush/internal/session"
 	"github.com/charmbracelet/crush/internal/skills"
@@ -137,6 +139,7 @@ func newLocal(ctx context.Context, cfg *config.ConfigStore, clientID string) *lo
 
 func (l *local) Open(_ context.Context, args proto.Workspace) (project, error) {
 	args.ClientID = l.clientID
+	args.IdlePlugins = true // See [localProject.Events].
 	ws, _, err := l.b.CreateWorkspace(args)
 	if err != nil {
 		return nil, err
@@ -167,6 +170,13 @@ func (p *localProject) Events(ctx context.Context) (<-chan any, <-chan struct{},
 	events, lost, err := p.b.SubscribeEventsWithOverflow(ctx, p.ws.ID)
 	if err != nil {
 		return nil, nil, err
+	}
+	if !p.ws.Plugins.Started() {
+		// Now that somebody hears what they say.
+		p.ws.Plugins.Start()
+		if n, failed := p.ws.Plugins.Failure(); failed {
+			p.ws.SendEvent(pubsub.Event[lua.Notify]{Type: pubsub.CreatedEvent, Payload: n})
+		}
 	}
 	out := make(chan any)
 	go func() {

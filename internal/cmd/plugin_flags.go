@@ -40,12 +40,27 @@ func resolvePluginPaths(cmd *cobra.Command) error {
 	return nil
 }
 
-// withPluginFlags returns the command's context with its --plugin and --set
-// in it, for loading the config.
-func withPluginFlags(cmd *cobra.Command) context.Context {
+// withPluginFlags returns ctx with the command's --plugin and --set in it, for
+// loading the config.
+func withPluginFlags(ctx context.Context, cmd *cobra.Command) context.Context {
 	paths, _ := cmd.Flags().GetStringArray("plugin")
 	settings, _ := cmd.Flags().GetStringArray("set")
-	return config.WithPluginFlags(cmd.Context(), config.PluginFlags{Paths: paths, Settings: settings})
+	return config.WithPluginFlags(ctx, config.PluginFlags{Paths: paths, Settings: settings})
+}
+
+type idlePluginsKey struct{}
+
+// keepPluginsIdle is for commands that only look something up or change the
+// configuration. The Lua plugins do not start for them, here or on a server,
+// since a plugin that starts may do anything, even send a prompt. What their
+// files add to the configuration is there all the same.
+func keepPluginsIdle(cmd *cobra.Command) {
+	cmd.SetContext(context.WithValue(cmd.Context(), idlePluginsKey{}, true))
+}
+
+func pluginsIdle(cmd *cobra.Command) bool {
+	idle, _ := cmd.Context().Value(idlePluginsKey{}).(bool)
+	return idle
 }
 
 // warnPlugins says what is wrong with Lua plugins, for commands that may miss

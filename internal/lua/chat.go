@@ -465,7 +465,7 @@ func (p *Plugin) chatAdd(L *glua.LState) int {
 	}
 	opts := spec{table: L.OptTable(3, L.NewTable())}
 	request := AddCard{
-		Session: opts.str("session", p.m.Session()),
+		Session: opts.str("session", p.session(L)),
 		Kind:    p.cardKind(kind),
 		Data:    data,
 		Tell:    opts.str("tell", ""),

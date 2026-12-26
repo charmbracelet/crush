@@ -15,6 +15,7 @@ import (
 	"github.com/charmbracelet/crush/internal/agent/notify"
 	"github.com/charmbracelet/crush/internal/agent/tools"
 	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
+	"github.com/charmbracelet/crush/internal/lua"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/proto"
@@ -157,6 +158,8 @@ func (a *agent) handle(w *workspace, payload any) {
 		a.goSafe("commands", func() { a.commandsChanged(w) })
 	case pubsub.Event[notify.Notification]:
 		a.notice(w, e.Payload)
+	case pubsub.Event[lua.Notify]:
+		a.pluginNotice(w, e.Payload)
 	case pubsub.Event[proto.ConfigChanged]:
 		for _, s := range a.sessionsOf(w) {
 			a.goSafe("config options", func() { a.optionsChanged(a.ctx, s) })

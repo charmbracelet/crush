@@ -66,14 +66,19 @@ func TestFailingPluginLeavesTheOthersRunning(t *testing.T) {
 func TestLaterPluginReplacesOneWithTheSameName(t *testing.T) {
 	t.Parallel()
 	global, project := t.TempDir(), t.TempDir()
-	write(t, global+"/theme.lua", `crush.on("start", function() crush.notify("global") end)`)
-	write(t, project+"/theme.lua", `crush.on("start", function() crush.notify("project") end)`)
+	write(t, global+"/theme.lua", `
+		crush.notify("the global file ran")
+		crush.on("start", function() crush.notify("global") end)`)
+	write(t, project+"/theme.lua", `
+		crush.notify("the project's file ran")
+		crush.on("start", function() crush.notify("project") end)`)
 	ui := &luatest.Fake{}
 	m := luatest.Start(t, lua.Options{Files: func() []string {
 		return []string{global + "/theme.lua", project + "/theme.lua"}
 	}}, ui)
-	ui.WaitMessages(t, "project")
+	ui.WaitMessages(t, "the project's file ran", "project")
 	require.Len(t, m.Plugins(), 1)
+	require.Equal(t, project+"/theme.lua", m.Plugins()[0].File)
 }
 
 func TestInitFileIsNamedAfterItsFolder(t *testing.T) {
@@ -464,11 +469,16 @@ func TestErrorsNameWhatIsWrong(t *testing.T) {
 
 func TestUIRequestsWithoutAUI(t *testing.T) {
 	t.Parallel()
-	// Nothing is attached, so the message is dropped rather than waited for.
+	// Nobody could answer a question. But a message goes to the host, which on
+	// a server has clients to show it, even one from before the host was there.
 	fake := &luatest.Fake{NoUI: true}
-	m := luatest.Load(t, `crush.notify("hello") crush.on("a.b", function(ev) ev.interactive = crush.interactive end)`, fake)
-	require.Equal(t, false, m.Emit(t.Context(), "a.b", "", lua.Event{})["interactive"])
-	require.Empty(t, fake.Messages())
+	m := luatest.Load(t, `
+		crush.notify("loading")
+		crush.on("start", function() crush.notify("hello") end)
+		crush.on("a.b", function(ev) ev.interactive, ev.sure = crush.interactive, tostring(crush.ui.confirm("Sure?")) end)`, fake)
+	require.Equal(t, lua.Event{"interactive": false, "sure": "nil"}, m.Emit(t.Context(), "a.b", "", lua.Event{}))
+	fake.WaitMessages(t, "loading", "hello")
+	require.Len(t, fake.Requests(), 2)
 }
 
 // Everything at once: events from many goroutines, handlers that wait, call

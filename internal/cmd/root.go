@@ -410,7 +410,7 @@ func clientServerEnabled(opts *config.ExperimentalOptions) bool {
 // experimental options are exported so the server timeouts apply here and
 // in any server this process spawns; only then, and only if the
 // environment or --host chose the mode, is the config read a second,
-// lighter way.
+// lighter way. The Lua plugins are left to the server then.
 func clientServerMode(cmd *cobra.Command) (bool, *config.ConfigStore, error) {
 	if cmd.Flags().Changed("host") || os.Getenv("CRUSH_CLIENT_SERVER") != "" {
 		if !useClientServer(cmd) {
@@ -428,7 +428,9 @@ func clientServerMode(cmd *cobra.Command) (bool, *config.ConfigStore, error) {
 		return true, nil, nil
 	}
 
-	store, err := loadLocalConfig(cmd)
+	store, err := loadLocalConfig(config.WithPluginsIf(cmd.Context(), func(cfg *config.Config) bool {
+		return !cfg.Options.Experimental.GetClientServer()
+	}), cmd)
 	if err != nil {
 		return false, nil, err
 	}
@@ -441,15 +443,15 @@ func clientServerMode(cmd *cobra.Command) (bool, *config.ConfigStore, error) {
 }
 
 // loadLocalConfig loads the full config for the command's working
-// directory.
-func loadLocalConfig(cmd *cobra.Command) (*config.ConfigStore, error) {
+// directory. ctx can say which plugins are in it.
+func loadLocalConfig(ctx context.Context, cmd *cobra.Command) (*config.ConfigStore, error) {
 	debug, _ := cmd.Flags().GetBool("debug")
 	dataDir, _ := cmd.Flags().GetString("data-dir")
 	cwd, err := ResolveCwd(cmd)
 	if err != nil {
 		return nil, err
 	}
-	return config.Init(withPluginFlags(cmd), cwd, dataDir, debug)
+	return config.Init(withPluginFlags(ctx, cmd), cwd, dataDir, debug)
 }
 
 // setupWorkspaceWithProgressBar wraps setupWorkspace with an optional
@@ -532,7 +534,7 @@ func setupLocalWorkspace(cmd *cobra.Command, store *config.ConfigStore) (workspa
 	}
 
 	if store == nil {
-		if store, err = loadLocalConfig(cmd); err != nil {
+		if store, err = loadLocalConfig(ctx, cmd); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -582,6 +584,9 @@ func setupLocalWorkspace(cmd *cobra.Command, store *config.ConfigStore) (workspa
 	skillsMgr := skills.NewManagerFromConfig(localSkillsDiscoveryConfig(ctx, store, conn), config.ProjectBoundary(store.WorkingDir()), skills.WithGlobalMirror())
 
 	appInstance := app.New(ctx, conn, store, skillsMgr)
+	if !pluginsIdle(cmd) {
+		appInstance.Plugins.Start()
+	}
 	appInstance.StartMCP(ctx)
 
 	if shouldEnableMetrics(cfg) {
@@ -713,6 +718,7 @@ func connectToServer(cmd *cobra.Command) (*client.Client, *proto.Workspace, func
 		Prompts:        prompts,
 		Version:        version.Version,
 		Env:            os.Environ(),
+		IdlePlugins:    pluginsIdle(cmd),
 	}
 
 	ws, err := createWorkspaceOnLiveServer(cmd.Context(), c, wsReq, func() error {

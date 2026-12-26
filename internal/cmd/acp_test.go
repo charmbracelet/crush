@@ -69,6 +69,17 @@ func TestACPStdoutCarriesOnlyJSONRPC(t *testing.T) {
   "models": {"large": {"provider": "mock", "model": "mock"}, "small": {"provider": "mock", "model": "mock"}}
 }`, model.URL)
 	require.NoError(t, os.WriteFile(filepath.Join(project, "crush.json"), []byte(cfg), 0o644))
+	plugin := filepath.Join(project, ".crush", "plugins", "test.lua")
+	require.NoError(t, os.MkdirAll(filepath.Dir(plugin), 0o755))
+	require.NoError(t, os.WriteFile(plugin, []byte(`
+		local function note(what)
+			local log = assert(io.open(crush.cwd .. "/log.txt", "a"))
+			log:write(what, "\n")
+			log:close()
+		end
+		note("loaded")
+		print("stdout is not for this")
+		crush.on("start", function() note("started") end)`), 0o644))
 
 	exe, err := os.Executable()
 	require.NoError(t, err)
@@ -154,6 +165,56 @@ func TestACPStdoutCarriesOnlyJSONRPC(t *testing.T) {
 		}
 	}
 	require.NoError(t, c.Wait())
+	log, err := os.ReadFile(filepath.Join(project, "log.txt"))
+	require.NoError(t, err)
+	require.Equal(t, "loaded\nstarted\n", string(log), "the plugin must run in the project alone")
+}
+
+// TestACPKnowsProvidersOfPlugins covers a user whose only model comes from a
+// plugin: an editor must neither ask them to sign in nor take the model for
+// blind.
+func TestACPKnowsProvidersOfPlugins(t *testing.T) {
+	if os.Getenv(childTestEnv) == "1" {
+		rootCmd.SetArgs([]string{"acp", "--cwd", os.Getenv("CRUSH_TEST_PROJECT")})
+		require.NoError(t, rootCmd.ExecuteContext(t.Context()))
+		return
+	}
+	t.Parallel()
+
+	project := t.TempDir()
+	cfg := `{"options": {"disable_default_providers": true, "disable_provider_auto_update": true, "disable_metrics": true}}`
+	require.NoError(t, os.WriteFile(filepath.Join(project, "crush.json"), []byte(cfg), 0o644))
+	plugin := filepath.Join(project, ".crush", "plugins", "test.lua")
+	require.NoError(t, os.MkdirAll(filepath.Dir(plugin), 0o755))
+	require.NoError(t, os.WriteFile(plugin, []byte(`
+		crush.provider("echo", { models = { { id = "echo-1", images = true } }, run = function() return "Hi" end })`), 0o644))
+	exe, err := os.Executable()
+	require.NoError(t, err)
+	c := exec.CommandContext(t.Context(), exe, "-test.run=^"+t.Name()+"$")
+	c.Env = append(os.Environ(), childTestEnv+"=1", "CRUSH_TEST_PROJECT="+project)
+	stdin, err := c.StdinPipe()
+	require.NoError(t, err)
+	stdout, err := c.StdoutPipe()
+	require.NoError(t, err)
+	require.NoError(t, c.Start())
+	t.Cleanup(func() { _ = c.Wait() })
+
+	_, err = io.WriteString(stdin, `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{}}}`+"\n")
+	require.NoError(t, err)
+	var response struct {
+		Result struct {
+			AuthMethods       []any `json:"authMethods"`
+			AgentCapabilities struct {
+				PromptCapabilities struct {
+					Image bool `json:"image"`
+				} `json:"promptCapabilities"`
+			} `json:"agentCapabilities"`
+		} `json:"result"`
+	}
+	require.NoError(t, json.NewDecoder(stdout).Decode(&response))
+	require.NoError(t, stdin.Close())
+	require.Empty(t, response.Result.AuthMethods)
+	require.True(t, response.Result.AgentCapabilities.PromptCapabilities.Image)
 }
 
 // TestACPOutlivesAnEditorThatStopsReading covers an editor that closes its

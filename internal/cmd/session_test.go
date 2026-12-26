@@ -157,7 +157,12 @@ func TestSessionList_ConfigOptionAsksServer(t *testing.T) {
 		project := os.Getenv("CRUSH_TEST_PROJECT")
 		require.NoError(t, os.WriteFile(filepath.Join(project, "crush.json"),
 			[]byte(`{"options": {"experimental": {"client_server": true}}}`), 0o644))
+		plugins := filepath.Join(project, ".crush", "plugins")
+		require.NoError(t, os.MkdirAll(plugins, 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(plugins, "test.lua"),
+			[]byte(`assert(io.open(crush.cwd .. "/ran", "w")):close()`), 0o644))
 		listSessionsOnServer(t, project, os.Getenv("CRUSH_TEST_DATA_DIR"))
+		require.NoFileExists(t, filepath.Join(project, "ran"), "plugins are up to the server")
 		return
 	}
 	t.Parallel()

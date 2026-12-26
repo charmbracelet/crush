@@ -415,6 +415,11 @@ type refusal struct {
 // that is ev as it was, except that it is denied if the handler said so before
 // or the event fails closed.
 func (h *handler) run(ctx context.Context, ev Event) (Event, error) {
+	// The user is not in the session yet that they want to go to, and what
+	// plugins put into their own events is up to them.
+	if h.event != EventPreSessionChange && !isCustomEvent(h.event) {
+		ctx = h.p.m.inSession(ctx, ev.Text("session"))
+	}
 	if !isCustomEvent(h.event) {
 		ctx = context.WithValue(ctx, handledKey{}, &handled{h.event, ev})
 	}

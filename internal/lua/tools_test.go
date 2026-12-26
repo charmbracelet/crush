@@ -283,7 +283,7 @@ func TestToolPermission(t *testing.T) {
 		`permission = "ask", replace = true,`:                        {ask: true},
 	} {
 		m, _ := load(t, `crush.tool("t", { `+permission+` description = "d", run = function() end })`)
-		ask, question, err := m.Tool("t").Asks(t.Context(), map[string]any{"env": "prod"})
+		ask, question, err := m.Tool("t").Asks(t.Context(), "", map[string]any{"env": "prod"})
 		if want.err != "" {
 			require.EqualError(t, err, want.err, permission)
 			continue

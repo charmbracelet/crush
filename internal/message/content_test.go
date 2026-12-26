@@ -119,6 +119,194 @@ func TestToAIMessage_ASCIIButInvalidBase64(t *testing.T) {
 	require.Equal(t, mediaLoadFailedPlaceholder, textContent.Text)
 }
 
+func TestToAIMessage_EmptyToolResultText(t *testing.T) {
+	t.Parallel()
+
+	t.Run("empty text gets placeholder", func(t *testing.T) {
+		t.Parallel()
+		msg := &Message{
+			Role: Tool,
+			Parts: []ContentPart{
+				ToolResult{
+					ToolCallID: "call_empty",
+					Name:       "lsp_diagnostics",
+					Content:    "",
+				},
+			},
+		}
+
+		messages := msg.ToAIMessage()
+		require.Len(t, messages, 1)
+		require.Len(t, messages[0].Content, 1)
+
+		part, ok := messages[0].Content[0].(fantasy.ToolResultPart)
+		require.True(t, ok)
+		require.Equal(t, "call_empty", part.ToolCallID)
+
+		textContent, ok := part.Output.(fantasy.ToolResultOutputContentText)
+		require.True(t, ok)
+		require.Equal(t, EmptyToolResultPlaceholder, textContent.Text)
+	})
+
+	t.Run("whitespace-only text gets placeholder", func(t *testing.T) {
+		t.Parallel()
+		msg := &Message{
+			Role: Tool,
+			Parts: []ContentPart{
+				ToolResult{
+					ToolCallID: "call_ws",
+					Name:       "lsp_diagnostics",
+					Content:    " \t\n\u2003",
+				},
+			},
+		}
+
+		messages := msg.ToAIMessage()
+		require.Len(t, messages, 1)
+		require.Len(t, messages[0].Content, 1)
+
+		part, ok := messages[0].Content[0].(fantasy.ToolResultPart)
+		require.True(t, ok)
+
+		textContent, ok := part.Output.(fantasy.ToolResultOutputContentText)
+		require.True(t, ok)
+		require.Equal(t, EmptyToolResultPlaceholder, textContent.Text)
+	})
+
+	t.Run("empty error text gets placeholder", func(t *testing.T) {
+		t.Parallel()
+		msg := &Message{
+			Role: Tool,
+			Parts: []ContentPart{
+				ToolResult{
+					ToolCallID: "call_err_empty",
+					Name:       "bash",
+					Content:    "",
+					IsError:    true,
+				},
+			},
+		}
+
+		messages := msg.ToAIMessage()
+		require.Len(t, messages, 1)
+		require.Len(t, messages[0].Content, 1)
+
+		part, ok := messages[0].Content[0].(fantasy.ToolResultPart)
+		require.True(t, ok)
+
+		errContent, ok := part.Output.(fantasy.ToolResultOutputContentError)
+		require.True(t, ok)
+		require.EqualError(t, errContent.Error, EmptyToolResultPlaceholder)
+	})
+
+	t.Run("whitespace-only error text gets placeholder", func(t *testing.T) {
+		t.Parallel()
+		msg := &Message{
+			Role: Tool,
+			Parts: []ContentPart{
+				ToolResult{
+					ToolCallID: "call_err_ws",
+					Name:       "bash",
+					Content:    " \t\n",
+					IsError:    true,
+				},
+			},
+		}
+
+		messages := msg.ToAIMessage()
+		require.Len(t, messages, 1)
+		require.Len(t, messages[0].Content, 1)
+
+		part, ok := messages[0].Content[0].(fantasy.ToolResultPart)
+		require.True(t, ok)
+
+		errContent, ok := part.Output.(fantasy.ToolResultOutputContentError)
+		require.True(t, ok)
+		require.EqualError(t, errContent.Error, EmptyToolResultPlaceholder)
+	})
+
+	t.Run("non-empty error text unchanged", func(t *testing.T) {
+		t.Parallel()
+		msg := &Message{
+			Role: Tool,
+			Parts: []ContentPart{
+				ToolResult{
+					ToolCallID: "call_err_text",
+					Name:       "bash",
+					Content:    "command failed",
+					IsError:    true,
+				},
+			},
+		}
+
+		messages := msg.ToAIMessage()
+		require.Len(t, messages, 1)
+		require.Len(t, messages[0].Content, 1)
+
+		part, ok := messages[0].Content[0].(fantasy.ToolResultPart)
+		require.True(t, ok)
+
+		errContent, ok := part.Output.(fantasy.ToolResultOutputContentError)
+		require.True(t, ok)
+		require.EqualError(t, errContent.Error, "command failed")
+	})
+
+	t.Run("empty text with valid media keeps media only", func(t *testing.T) {
+		t.Parallel()
+		validBase64 := base64.StdEncoding.EncodeToString([]byte{0x89, 0x50, 0x4E, 0x47})
+		msg := &Message{
+			Role: Tool,
+			Parts: []ContentPart{
+				ToolResult{
+					ToolCallID: "call_media_empty_text",
+					Name:       "screenshot",
+					Content:    "",
+					Data:       validBase64,
+					MIMEType:   "image/png",
+				},
+			},
+		}
+
+		messages := msg.ToAIMessage()
+		require.Len(t, messages, 1)
+		require.Len(t, messages[0].Content, 1)
+
+		part, ok := messages[0].Content[0].(fantasy.ToolResultPart)
+		require.True(t, ok)
+
+		mediaContent, ok := part.Output.(fantasy.ToolResultOutputContentMedia)
+		require.True(t, ok)
+		require.Equal(t, validBase64, mediaContent.Data)
+		require.Equal(t, "image/png", mediaContent.MediaType)
+		require.Empty(t, mediaContent.Text)
+	})
+
+	t.Run("non-empty text unchanged", func(t *testing.T) {
+		t.Parallel()
+		msg := &Message{
+			Role: Tool,
+			Parts: []ContentPart{
+				ToolResult{
+					ToolCallID: "call_text",
+					Name:       "bash",
+					Content:    "  hello world  ",
+				},
+			},
+		}
+
+		messages := msg.ToAIMessage()
+		require.Len(t, messages, 1)
+		require.Len(t, messages[0].Content, 1)
+
+		part, ok := messages[0].Content[0].(fantasy.ToolResultPart)
+		require.True(t, ok)
+
+		textContent, ok := part.Output.(fantasy.ToolResultOutputContentText)
+		require.True(t, ok)
+		require.Equal(t, "  hello world  ", textContent.Text)
+	})
+}
+
 func BenchmarkPromptWithTextAttachments(b *testing.B) {
 	cases := []struct {
 		name        string

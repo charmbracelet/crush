@@ -1100,6 +1100,7 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCal
 			}
 
 			prepared.Messages = dropEmptyToolMedia(prepared.Messages)
+			prepared.Messages = sanitizeEmptyToolText(prepared.Messages)
 			prepared.Messages = a.workaroundProviderMediaLimitations(prepared.Messages, largeModel)
 
 			lastSystemRoleInx := 0

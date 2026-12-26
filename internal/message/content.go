@@ -34,6 +34,20 @@ const (
 // cannot be decoded during session replay.
 const mediaLoadFailedPlaceholder = "[Image data could not be loaded]"
 
+// EmptyToolResultPlaceholder is the text substituted when a tool result has
+// empty or whitespace-only text and no media, because Anthropic-compatible
+// providers reject empty text blocks inside tool_result content.
+const EmptyToolResultPlaceholder = "(no output)"
+
+// toolResultText returns text when it has visible content, or
+// EmptyToolResultPlaceholder when it is empty or whitespace-only.
+func toolResultText(text string) string {
+	if strings.TrimSpace(text) == "" {
+		return EmptyToolResultPlaceholder
+	}
+	return text
+}
+
 type FinishReason string
 
 const (
@@ -852,7 +866,7 @@ func (m *Message) ToAIMessage() []fantasy.Message {
 			var content fantasy.ToolResultOutputContent
 			if result.IsError {
 				content = fantasy.ToolResultOutputContentError{
-					Error: errors.New(result.Content),
+					Error: errors.New(toolResultText(result.Content)),
 				}
 			} else if result.Data != "" {
 				if stringext.IsValidBase64(result.Data) {
@@ -867,7 +881,7 @@ func (m *Message) ToAIMessage() []fantasy.Message {
 				}
 			} else {
 				content = fantasy.ToolResultOutputContentText{
-					Text: result.Content,
+					Text: toolResultText(result.Content),
 				}
 			}
 			parts = append(parts, fantasy.ToolResultPart{

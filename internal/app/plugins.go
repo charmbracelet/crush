@@ -83,6 +83,7 @@ func (app *App) watchPluginProviders() {
 
 func (app *App) refreshPluginProviders() {
 	defer log.RecoverPanic("app.refreshPluginProviders", nil)
+	app.Plugins.Settle(app.globalCtx)
 	if !app.config.LuaProvidersChanged() {
 		return
 	}

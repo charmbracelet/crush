@@ -427,9 +427,12 @@ func (m *UI) renderPills() {
 	if m.pillsExpanded {
 		helpDesc = "close"
 	}
-	helpKey := t.Pills.HelpKey.Render(keyhint.Label("ctrl+t"))
-	helpText := t.Pills.HelpText.Render(helpDesc)
-	helpHint := lipgloss.JoinHorizontal(lipgloss.Center, helpKey, " ", helpText)
+	var helpHint string
+	if toggle := m.keyMap.Chat.TogglePills.Help().Key; toggle != "" {
+		helpKey := t.Pills.HelpKey.Render(keyhint.Label(toggle))
+		helpText := t.Pills.HelpText.Render(helpDesc)
+		helpHint = lipgloss.JoinHorizontal(lipgloss.Center, helpKey, " ", helpText)
+	}
 
 	var queue string
 	if hasQueue {

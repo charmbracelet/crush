@@ -9,8 +9,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/charmbracelet/crush/internal/fsext"
 	"github.com/stretchr/testify/require"
+
+	"github.com/charmbracelet/crush/internal/fsext"
 )
 
 const (
@@ -77,10 +78,11 @@ func TestInstallWritesPluginsAndLock(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, diff.Empty(), "the lock should match the files just written: %+v", diff)
 
-	// Nothing from the download is left behind.
+	// Only the installed directory and persistent mutation lock remain.
 	entries, err := os.ReadDir(root)
 	require.NoError(t, err)
-	require.Len(t, entries, 1, "only the plugin directory should remain in the plugins root")
+	require.Len(t, entries, 2, "only the plugin directory and mutation lock should remain")
+	require.FileExists(t, filepath.Join(root, ".example__crush-plugins.lock"))
 
 	// Installing the same commit again changes nothing and costs one lookup.
 	before := len(f.seen)
@@ -260,11 +262,12 @@ func TestInstallFailurePublishesNothing(t *testing.T) {
 
 			entries, err := os.ReadDir(root)
 			require.NoError(t, err)
+			require.FileExists(t, filepath.Join(root, ".example__crush-plugins.lock"))
 			if tt.want == nil {
-				require.Empty(t, entries, "a failed first install must leave nothing behind")
+				require.Len(t, entries, 1, "a failed install leaves only its mutation lock")
 				return
 			}
-			require.Len(t, entries, 1, "only the previous release may remain")
+			require.Len(t, entries, 2, "only the previous release and mutation lock may remain")
 			previous := mustLoad(t, dir)
 			require.Equal(t, commitOne, previous.Commit)
 			require.Equal(t, tt.want, previous.FileNames())

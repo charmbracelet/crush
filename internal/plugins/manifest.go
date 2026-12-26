@@ -1,6 +1,7 @@
 package plugins
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -247,6 +248,11 @@ func Digest(data []byte) File {
 // is edited after install stays exactly as dangerous as it was before, so the
 // only honest repair is to make the record describe it.
 func Trust(root string, src Source) (Manifest, Diff, error) {
+	release, err := lockPlugin(context.Background(), root, src)
+	if err != nil {
+		return Manifest{}, Diff{}, err
+	}
+	defer release()
 	dir := Dir(root, src)
 	m, err := LoadManifest(dir)
 	if err != nil {

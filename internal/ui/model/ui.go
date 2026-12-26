@@ -189,8 +189,8 @@ type activeTerminalSession struct {
 	// chatSessionID is the chat session the terminal was opened in. It
 	// decides when the panel is hidden and restored.
 	chatSessionID string
-	// fullscreen is true while the terminal covers the whole window
-	// instead of docking in the chat column.
+	// fullscreen is true while the terminal is toggled to cover the whole
+	// window instead of docking in the chat column. See terminalCoversWindow.
 	fullscreen bool
 	// view paints the session and turns input into terminal actions. It
 	// is a layer under the dialogs, not one of them.
@@ -1793,13 +1793,13 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// scrolling while hovering over question forms or other
 			// inline components.
 			if msg.Button != tea.MouseNone && (m.activeInline == nil || m.focus != uiFocusEditor) {
-				if msg.Y <= 0 {
+				if msg.Y <= m.layout.main.Min.Y {
 					m.chat.ScrollBy(-1)
 					if !m.chat.SelectedItemInView() {
 						m.chat.SelectPrev()
 						m.chat.ScrollToSelected()
 					}
-				} else if msg.Y >= m.chat.Height()-1 {
+				} else if msg.Y >= m.layout.main.Max.Y-1 {
 					m.chat.ScrollBy(1)
 					if !m.chat.SelectedItemInView() {
 						m.chat.SelectNext()
@@ -1816,6 +1816,24 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 	case tea.MouseReleaseMsg:
+		// End any chat drag before the terminal takes the release, or a
+		// drag released over the terminal never ends.
+		switch m.state {
+		case uiChat:
+			x, y := msg.X, msg.Y
+			// Adjust for chat area position
+			x -= m.layout.main.Min.X
+			y -= m.layout.main.Min.Y
+			if m.chat.HandleMouseUp(x, y) && m.chat.HasHighlight() {
+				cmds = append(cmds, tea.Tick(doubleClickThreshold, func(t time.Time) tea.Msg {
+					if time.Since(m.lastClickTime) >= doubleClickThreshold {
+						return copyChatHighlightMsg{}
+					}
+					return nil
+				}))
+			}
+		}
+
 		// Pass mouse events to the docked terminal when they land in its
 		// panel; everything else goes to the view behind it.
 		if m.terminalTakesMouse(image.Pt(msg.X, msg.Y), false) {
@@ -1841,23 +1859,15 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, tea.Batch(cmds...)
 		}
-
-		switch m.state {
-		case uiChat:
-			x, y := msg.X, msg.Y
-			// Adjust for chat area position
-			x -= m.layout.main.Min.X
-			y -= m.layout.main.Min.Y
-			if m.chat.HandleMouseUp(x, y) && m.chat.HasHighlight() {
-				cmds = append(cmds, tea.Tick(doubleClickThreshold, func(t time.Time) tea.Msg {
-					if time.Since(m.lastClickTime) >= doubleClickThreshold {
-						return copyChatHighlightMsg{}
-					}
-					return nil
-				}))
-			}
-		}
 	case common.CoalescedWheelMsg:
+		// Pass wheel events to the docked terminal when they land in its
+		// panel so full-screen programs scroll; elsewhere they scroll the
+		// chat behind it. A full-window terminal covers the editor, so it
+		// goes first.
+		if m.terminalTakesMouse(image.Pt(msg.Mouse.X, msg.Mouse.Y), false) {
+			return m, tea.Batch(append(cmds, m.handleTerminalMsg(msg))...)
+		}
+
 		// Route wheel events to active inline editor only when the
 		// mouse is over the editor area, so scrolling over the chat
 		// still scrolls the chat.
@@ -1866,13 +1876,6 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				we.HandleWheel(msg.DeltaX, msg.DeltaY)
 				return m, tea.Batch(cmds...)
 			}
-		}
-
-		// Pass wheel events to the docked terminal when they land in its
-		// panel so full-screen programs scroll; elsewhere they scroll the
-		// chat behind it.
-		if m.terminalTakesMouse(image.Pt(msg.Mouse.X, msg.Mouse.Y), false) {
-			return m, tea.Batch(append(cmds, m.handleTerminalMsg(msg))...)
 		}
 
 		// Otherwise handle mouse wheel for chat. The coalesced delta is
@@ -4381,7 +4384,7 @@ func (m *UI) drawLayers(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 func (m *UI) drawTerminal(scr uv.Screen) *tea.Cursor {
 	view := m.activeTerminal.view
 	view.SetFocused(m.terminalHasKeyboard())
-	if m.layout.terminal.Dy() > 0 {
+	if !m.terminalCoversWindow() {
 		return view.Draw(scr, m.layout.terminal)
 	}
 	headerArea, terminalArea := terminalFullWindowAreas(scr.Bounds())
@@ -4389,6 +4392,14 @@ func (m *UI) drawTerminal(scr uv.Screen) *tea.Cursor {
 	screen.ClearArea(scr, headerArea)
 	m.drawTerminalHeader(scr, headerArea)
 	return view.Draw(scr, terminalArea)
+}
+
+// terminalCoversWindow reports whether the interactive terminal covers the
+// whole window, as it does full-screen or when the window is too short to
+// dock it. Drawing and mouse routing both use it, so the terminal takes the
+// pointer wherever it is drawn.
+func (m *UI) terminalCoversWindow() bool {
+	return m.activeTerminal != nil && m.layout.terminal.Empty()
 }
 
 // drawBackdrop draws everything beneath the dialogs and returns the cursor
@@ -7008,7 +7019,7 @@ func (m *UI) focusTerminal() {
 }
 
 // terminalTakesMouse reports whether the interactive terminal should
-// consume a mouse event at pos. A full-screen terminal owns everything; a
+// consume a mouse event at pos. A full-window terminal owns everything; a
 // docked one owns its panel only, so the chat and editor around it stay
 // interactive. When focus is set, landing inside a user-owned panel also
 // moves keyboard focus there (used for clicks, never for hover or drag).
@@ -7018,7 +7029,7 @@ func (m *UI) terminalTakesMouse(pos image.Point, focus bool) bool {
 	if m.frontTerminal() == nil {
 		return false
 	}
-	if !m.activeTerminal.fullscreen && !pos.In(m.layout.terminal) {
+	if !m.terminalCoversWindow() && !pos.In(m.layout.terminal) {
 		return false
 	}
 	if focus {

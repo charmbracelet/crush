@@ -42,6 +42,17 @@ type TerminalScreen struct {
 	// Lines holds one entry per row, each the row's text cut into runs of
 	// one style. Trailing blanks are left out.
 	Lines [][]TerminalSpan `json:"lines"`
+	// Scrollback is how many lines above the screen [TerminalHistory] has.
+	// A full-screen program has none.
+	Scrollback int `json:"scrollback,omitempty"`
+}
+
+// TerminalHistory is every line a terminal still has.
+type TerminalHistory struct {
+	Cols int `json:"cols"`
+	// Lines holds the oldest line first and the rows of the screen last, each
+	// cut into runs of one style like the lines of a [TerminalScreen].
+	Lines [][]TerminalSpan `json:"lines"`
 }
 
 // TerminalCursor is the cursor's cell, 0-based.

@@ -110,6 +110,10 @@ func TestOpenTerminal(t *testing.T) {
 		Command: command, Output: filepath.Base(dir) + " project client\nname? ada\nhi ada", ExitCode: 3,
 	}, kept(1))
 
+	// Its history stays, and is only the screen, as nothing left it.
+	var history proto.TerminalHistory
+	require.Equal(t, http.StatusOK, call(http.MethodGet, "/terminals/"+opened["id"].(string)+"/history", "", &history))
+	require.Equal(t, proto.TerminalHistory{Cols: 100, Lines: screen(opened).Lines}, history)
 	// A key pressed too late is not the server's mistake.
 	require.Equal(t, http.StatusConflict, call(http.MethodPost, "/terminals/"+opened["id"].(string)+"/input", `{"text":"x"}`, &refused))
 	require.Contains(t, refused.Message, "session is closed")

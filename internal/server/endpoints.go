@@ -508,6 +508,17 @@ func (c *controllerV1) endpoints() []apigen.Endpoint {
 			Fails(400, 404, 500).
 			Handle(c.handleGetWorkspaceTerminalScreen),
 
+		apigen.Get("/v1/workspaces/{id}/terminals/{tid}/history").
+			Summary("Get hosted terminal history").
+			Description("Returns every line a hosted terminal still has, as runs of styled text: up to 2,000 that left its screen "+
+				"at the top, the oldest first, and then the rows of the screen. During a full-screen program it is just the screen.").
+			Tags("terminal").
+			PathParam("id", "Workspace ID").
+			PathParam("tid", "Terminal ID").
+			Responds(proto.TerminalHistory{}).
+			Fails(404, 500).
+			Handle(c.handleGetWorkspaceTerminalHistory),
+
 		apigen.Post("/v1/workspaces/{id}/terminals/{tid}/input").
 			Summary("Type into hosted terminal").
 			Description("Sends text and named keys to a hosted terminal whose keyboard the user holds. "+

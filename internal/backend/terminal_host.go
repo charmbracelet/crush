@@ -358,7 +358,7 @@ func (b *Backend) TerminalScreen(ctx context.Context, workspaceID, terminalID st
 		}
 	}
 	version, _ := t.state()
-	rows := t.session.Screen()
+	rows, above := t.session.Screen()
 	x, y, hidden := t.session.Cursor()
 	screen := proto.TerminalScreen{
 		Terminal: t.proto(),
@@ -373,7 +373,22 @@ func (b *Backend) TerminalScreen(ctx context.Context, workspaceID, terminalID st
 	for i, row := range rows {
 		screen.Lines[i] = terminalSpans(row)
 	}
+	screen.Scrollback = above
 	return screen, nil
+}
+
+// TerminalHistory returns every line a hosted terminal still has.
+func (b *Backend) TerminalHistory(workspaceID, terminalID string) (proto.TerminalHistory, error) {
+	t, err := b.hostedTerminal(workspaceID, terminalID)
+	if err != nil {
+		return proto.TerminalHistory{}, err
+	}
+	lines, cols := t.session.History()
+	history := proto.TerminalHistory{Cols: cols, Lines: make([][]proto.TerminalSpan, len(lines))}
+	for i, line := range lines {
+		history.Lines[i] = terminalSpans(line)
+	}
+	return history, nil
 }
 
 // terminalSpans cuts a row into runs of one style, leaving out the blanks

@@ -481,6 +481,9 @@ func NewInteractiveSession(opts InteractiveSessionOptions) (*InteractiveSession,
 	})
 	registerOscHandlers(session)
 	refuseImages(emulator)
+	// In a full-screen program that does not ask for the mouse, like less, the
+	// wheel presses the arrow keys, as in most terminals.
+	_, _ = emulator.WriteString("\x1b[?1007h")
 
 	shellPath, args := interactiveShellCommand(opts.Command)
 	// The child runs for as long as the session does: the context exists so

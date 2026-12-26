@@ -331,7 +331,7 @@ func (m *UI) pillsAreaHeight() int {
 	}
 	// Suppress pills when an inline editor (e.g. question form) is active
 	// to avoid competing for screen space.
-	if m.activeInline != nil {
+	if m.activeInline != nil || m.hides("pills") {
 		return 0
 	}
 	if m.compactionVisible() {
@@ -365,7 +365,7 @@ func (m *UI) pillsAreaHeight() int {
 
 // todoSpinnerVisible reports whether the pills show a spinning in-progress
 // todo or compaction, so the animation clock must keep ticking for it. Like the subagent
-// spinner its frame is derived from the time (see spinnerFrameIndex). The
+// spinner its frame is derived from the time (see subAgentSpinner). The
 // pills stay visible behind dialogs, so an open dialog does not stop it.
 func (m *UI) todoSpinnerVisible() bool {
 	return m.state == uiChat &&
@@ -398,8 +398,8 @@ func (m *UI) renderPills() {
 	// A running compaction replaces the todos and the queue: until it
 	// finishes neither can move, and the wait is what needs explaining.
 	if m.compactionVisible() {
-		m.lastTodoSpinnerFrame = spinnerFrameIndex(m.animClock.clock())
-		spinner := t.Pills.TodoSpinner.Render(subAgentSpinnerFrames[m.lastTodoSpinnerFrame])
+		m.lastTodoSpinner = subAgentSpinner(m.animClock.clock())
+		spinner := t.Pills.TodoSpinner.Render(m.lastTodoSpinner)
 		m.pillsView = t.Pills.Area.MaxWidth(width).PaddingLeft(paddingLeft).Render(
 			compactionPill(m.summarizingNote, spinner, t, contentWidth),
 		)
@@ -419,8 +419,8 @@ func (m *UI) renderPills() {
 
 	inProgressIcon := t.Tool.TodoInProgressIcon.Render(styles.SpinnerIcon)
 	if m.todoIsSpinning {
-		m.lastTodoSpinnerFrame = spinnerFrameIndex(m.animClock.clock())
-		inProgressIcon = t.Pills.TodoSpinner.Render(subAgentSpinnerFrames[m.lastTodoSpinnerFrame])
+		m.lastTodoSpinner = subAgentSpinner(m.animClock.clock())
+		inProgressIcon = t.Pills.TodoSpinner.Render(m.lastTodoSpinner)
 	}
 
 	helpDesc := "open"

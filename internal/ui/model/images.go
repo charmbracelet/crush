@@ -4,6 +4,7 @@ import (
 	"image"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/crush/internal/lua"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/ui/dialog"
 )
@@ -36,6 +37,11 @@ func (m *UI) viewImages() []tea.Image {
 		return nil
 	}
 	imgs := m.chat.Images(m.layout.main)
+	for _, p := range m.pluginScreen.panels {
+		if p.Region == lua.RegionOverlay {
+			imgs = cutOut(imgs, p.visible)
+		}
+	}
 	if m.isCompact && m.detailsOpen {
 		imgs = cutOut(imgs, m.layout.sessionDetails)
 	}

@@ -250,7 +250,13 @@ func (m *Manager) ForgetSession(session string) {
 // the plugin ran.
 func (p *Plugin) saveSoon() {
 	if p.stores.used.Load() && p.stores.due.CompareAndSwap(false, true) {
-		time.AfterFunc(saveDelay, p.saveStores)
+		time.AfterFunc(saveDelay, func() {
+			// Once the plugin is over, its stores have been saved.
+			if p.hold() {
+				defer p.letGo()
+				p.saveStores()
+			}
+		})
 	}
 }
 

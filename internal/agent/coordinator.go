@@ -1188,6 +1188,7 @@ func (c *coordinator) buildAgentWithModels(ctx context.Context, ready *errgroup.
 		QueueChanged:           queueChanged,
 		Hooks:                  c.hookRunner,
 		ShellEnv:               c.shellEnv,
+		BackgroundWork:         c.backgroundWork,
 		titles:                 &c.titles,
 		Ledger:                 c.ledger,
 		ObserveMemory:          c.observesMemory(isSubAgent),

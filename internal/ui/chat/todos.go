@@ -58,16 +58,16 @@ func (t *TodosToolRenderContext) RenderTool(sty *styles.Styles, width int, opts 
 				completedCount++
 			}
 			if todo.Status == "in_progress" {
-				if todo.ActiveForm != "" {
-					inProgressTask = todo.ActiveForm
-				} else {
-					inProgressTask = todo.Content
-				}
+				inProgressTask = todo.Content
 			}
 		}
 
 		// Default display from params (used when pending or no metadata).
-		ratio := sty.Tool.TodoRatio.Render(fmt.Sprintf("%d/%d", completedCount, len(params.Todos)))
+		// An update by number does not carry the list to count.
+		var ratio string
+		if len(params.Todos) > 0 {
+			ratio = sty.Tool.TodoRatio.Render(fmt.Sprintf("%d/%d", completedCount, len(params.Todos)))
+		}
 		headerText = ratio
 		if inProgressTask != "" {
 			headerText = ratio + sty.Tool.TodoStatusNote.Render(" · "+inProgressTask)
@@ -90,7 +90,11 @@ func (t *TodosToolRenderContext) RenderTool(sty *styles.Styles, width int, opts 
 					allCompleted := meta.Completed == meta.Total
 
 					ratio := sty.Tool.TodoRatio.Render(fmt.Sprintf("%d/%d", meta.Completed, meta.Total))
-					if hasCompleted && hasStarted {
+					if meta.Blocked != "" {
+						headerText = ratio + sty.Tool.TodoStatusNote.Render(" · needs you")
+					} else if meta.Total == 0 {
+						headerText = "cleared"
+					} else if hasCompleted && hasStarted {
 						text := sty.Tool.TodoStatusNote.Render(fmt.Sprintf(" · completed %d, starting next", len(meta.JustCompleted)))
 						headerText = fmt.Sprintf("%s%s", ratio, text)
 					} else if hasCompleted {
@@ -106,7 +110,9 @@ func (t *TodosToolRenderContext) RenderTool(sty *styles.Styles, width int, opts 
 					}
 
 					// Build body with details.
-					if allCompleted {
+					if meta.Blocked != "" {
+						body = sty.Tool.TodoJustStarted.Render(ansi.Truncate(strings.Join(strings.Fields(meta.Blocked), " "), cappedWidth, "…"))
+					} else if allCompleted {
 						// Show all todos when all are completed, like when created.
 						body = FormatTodosList(sty, meta.Todos, styles.ArrowRightIcon, cappedWidth)
 					} else if meta.JustStarted != "" {

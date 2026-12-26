@@ -887,10 +887,10 @@ func buildSummaryPrompt(todos []session.Todo, instructions, previousCheckpoint, 
 
 	if len(todos) > 0 {
 		sb.WriteString("\n\n## Current Todo List\n\n")
-		for _, t := range todos {
-			fmt.Fprintf(&sb, "- [%s] %s\n", t.Status, t.Content)
+		for i, t := range todos {
+			fmt.Fprintf(&sb, "%d. [%s] %s\n", i+1, t.Status, t.Content)
 		}
-		sb.WriteString("\nInclude these tasks and their statuses in your summary. ")
+		sb.WriteString("\nInclude these tasks with their numbers and statuses in your summary. ")
 		sb.WriteString("Instruct the resuming assistant to use the `todos` tool to continue tracking progress on these tasks.")
 	}
 

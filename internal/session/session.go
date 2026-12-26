@@ -44,6 +44,34 @@ type Todo struct {
 	Content    string     `json:"content"`
 	Status     TodoStatus `json:"status"`
 	ActiveForm string     `json:"active_form"`
+	// Blocked is what the agent needs from the user before it can go on.
+	Blocked string `json:"blocked,omitempty"`
+}
+
+// BlockedReason returns what the agent needs from the user, or "" when it
+// is not blocked.
+func BlockedReason(todos []Todo) string {
+	for _, todo := range todos {
+		if todo.Status != TodoStatusCompleted && todo.Blocked != "" {
+			return todo.Blocked
+		}
+	}
+	return ""
+}
+
+// CurrentTodo returns the index of the item being worked on: the one in
+// progress, else the first open one, else -1.
+func CurrentTodo(todos []Todo) int {
+	open := -1
+	for i, todo := range todos {
+		switch {
+		case todo.Status == TodoStatusInProgress:
+			return i
+		case todo.Status != TodoStatusCompleted && open < 0:
+			open = i
+		}
+	}
+	return open
 }
 
 // HasIncompleteTodos returns true if there are any non-completed todos.

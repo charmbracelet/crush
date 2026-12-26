@@ -1453,25 +1453,6 @@ func TestMarkLastToolForCacheLeavesSharedToolsUntouched(t *testing.T) {
 	require.Nil(t, second.ProviderOptions())
 }
 
-func TestTodoReminderOnlyWhenEmpty(t *testing.T) {
-	t.Parallel()
-
-	env := testEnv(t)
-	agent := testSessionAgent(env, nil, nil, "test prompt").(*sessionAgent)
-
-	reminder := agent.todoReminder(nil)
-	require.Len(t, reminder, 1)
-	text, ok := fantasy.AsMessagePart[fantasy.TextPart](reminder[0].Content[0])
-	require.True(t, ok)
-	require.Contains(t, text.Text, "todo list is currently empty")
-
-	todos := []session.Todo{{Content: "ship it", Status: session.TodoStatusPending}}
-	require.Empty(t, agent.todoReminder(todos))
-
-	agent.isSubAgent = true
-	require.Empty(t, agent.todoReminder(nil))
-}
-
 func TestMCPInstructions_StableSortedOrder(t *testing.T) {
 	t.Parallel()
 

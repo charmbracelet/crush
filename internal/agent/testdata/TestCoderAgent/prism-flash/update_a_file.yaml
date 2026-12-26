@@ -56,7 +56,7 @@ interactions:
     proto: HTTP/1.1
     proto_major: 1
     proto_minor: 1
-    content_length: 17493
+    content_length: 17082
     host: ""
     body: "{\"max_tokens\":10000,\"messages\":[{\"content\":\"You are Crush, a powerful
       AI Assistant that runs in the CLI.\\n\\n\\u003ccritical_rules\\u003e\\nThese
@@ -143,12 +143,7 @@ interactions:
       lives in its SKILL.md. When one matches the task, call the view tool with its
       `\\u003clocation\\u003e` exactly as shown (`crush://` locations are internal;
       pass them verbatim) before doing the task, then follow it. Files it mentions
-      sit next to SKILL.md.\\n\\u003c/skills_usage\\u003e\\n\\n\\n\\n\\n\",\"role\":\"system\"},{\"content\":\"\\u003csystem_reminder\\u003eThis
-      is a reminder that your todo list is currently empty. DO NOT mention this to
-      the user explicitly because they are already aware.\\nIf you are working on
-      tasks that would benefit from a todo list please use the \\\"todos\\\" tool
-      to create one.\\nIf not, please feel free to ignore. Again do not mention this
-      message to the user.\\u003c/system_reminder\\u003e\",\"role\":\"user\"},{\"content\":\"update
+      sit next to SKILL.md.\\n\\u003c/skills_usage\\u003e\\n\\n\\n\\n\\n\",\"role\":\"system\"},{\"content\":\"update
       the main.go file by changing the print to say hello from crush\",\"role\":\"user\"}],\"model\":\"prism-flash\",\"stream\":true,\"stream_options\":{\"include_usage\":true},\"tool_choice\":\"auto\",\"tools\":[{\"function\":{\"description\":\"Execute
       shell commands. Commands that run past the timeout move to the background and
       return a shell ID.\\n\\n\\u003cusage\\u003e\\n- Runs in mvdan/sh, a Bash-compatible
@@ -309,7 +304,7 @@ interactions:
     proto: HTTP/1.1
     proto_major: 1
     proto_minor: 1
-    content_length: 18074
+    content_length: 17663
     host: ""
     body: "{\"max_tokens\":10000,\"messages\":[{\"content\":\"You are Crush, a powerful
       AI Assistant that runs in the CLI.\\n\\n\\u003ccritical_rules\\u003e\\nThese
@@ -396,12 +391,7 @@ interactions:
       lives in its SKILL.md. When one matches the task, call the view tool with its
       `\\u003clocation\\u003e` exactly as shown (`crush://` locations are internal;
       pass them verbatim) before doing the task, then follow it. Files it mentions
-      sit next to SKILL.md.\\n\\u003c/skills_usage\\u003e\\n\\n\\n\\n\\n\",\"role\":\"system\"},{\"content\":\"\\u003csystem_reminder\\u003eThis
-      is a reminder that your todo list is currently empty. DO NOT mention this to
-      the user explicitly because they are already aware.\\nIf you are working on
-      tasks that would benefit from a todo list please use the \\\"todos\\\" tool
-      to create one.\\nIf not, please feel free to ignore. Again do not mention this
-      message to the user.\\u003c/system_reminder\\u003e\",\"role\":\"user\"},{\"content\":\"update
+      sit next to SKILL.md.\\n\\u003c/skills_usage\\u003e\\n\\n\\n\\n\\n\",\"role\":\"system\"},{\"content\":\"update
       the main.go file by changing the print to say hello from crush\",\"role\":\"user\"},{\"reasoning_content\":\"I
       should start by examining the main.go file to understand the project structure.\",\"role\":\"assistant\",\"tool_calls\":[{\"function\":{\"arguments\":\"{\\\"file_path\\\":
       \\\"/tmp/crush-test/TestCoderAgent/prism-flash/update_a_file/main.go\\\"}\",\"name\":\"view\"},\"id\":\"call_83d6272adf7549d9bc072e7d\",\"type\":\"function\"}]},{\"content\":\"\\u003cfile\\u003e\\n
@@ -608,7 +598,7 @@ interactions:
     proto: HTTP/1.1
     proto_major: 1
     proto_minor: 1
-    content_length: 18813
+    content_length: 18402
     host: ""
     body: "{\"max_tokens\":10000,\"messages\":[{\"content\":\"You are Crush, a powerful
       AI Assistant that runs in the CLI.\\n\\n\\u003ccritical_rules\\u003e\\nThese
@@ -695,12 +685,7 @@ interactions:
       lives in its SKILL.md. When one matches the task, call the view tool with its
       `\\u003clocation\\u003e` exactly as shown (`crush://` locations are internal;
       pass them verbatim) before doing the task, then follow it. Files it mentions
-      sit next to SKILL.md.\\n\\u003c/skills_usage\\u003e\\n\\n\\n\\n\\n\",\"role\":\"system\"},{\"content\":\"\\u003csystem_reminder\\u003eThis
-      is a reminder that your todo list is currently empty. DO NOT mention this to
-      the user explicitly because they are already aware.\\nIf you are working on
-      tasks that would benefit from a todo list please use the \\\"todos\\\" tool
-      to create one.\\nIf not, please feel free to ignore. Again do not mention this
-      message to the user.\\u003c/system_reminder\\u003e\",\"role\":\"user\"},{\"content\":\"update
+      sit next to SKILL.md.\\n\\u003c/skills_usage\\u003e\\n\\n\\n\\n\\n\",\"role\":\"system\"},{\"content\":\"update
       the main.go file by changing the print to say hello from crush\",\"role\":\"user\"},{\"reasoning_content\":\"I
       should start by examining the main.go file to understand the project structure.\",\"role\":\"assistant\",\"tool_calls\":[{\"function\":{\"arguments\":\"{\\\"file_path\\\":
       \\\"/tmp/crush-test/TestCoderAgent/prism-flash/update_a_file/main.go\\\"}\",\"name\":\"view\"},\"id\":\"call_83d6272adf7549d9bc072e7d\",\"type\":\"function\"}]},{\"content\":\"\\u003cfile\\u003e\\n
@@ -854,7 +839,7 @@ interactions:
     proto: HTTP/1.1
     proto_major: 1
     proto_minor: 1
-    content_length: 19298
+    content_length: 18887
     host: ""
     body: "{\"max_tokens\":10000,\"messages\":[{\"content\":\"You are Crush, a powerful
       AI Assistant that runs in the CLI.\\n\\n\\u003ccritical_rules\\u003e\\nThese
@@ -941,12 +926,7 @@ interactions:
       lives in its SKILL.md. When one matches the task, call the view tool with its
       `\\u003clocation\\u003e` exactly as shown (`crush://` locations are internal;
       pass them verbatim) before doing the task, then follow it. Files it mentions
-      sit next to SKILL.md.\\n\\u003c/skills_usage\\u003e\\n\\n\\n\\n\\n\",\"role\":\"system\"},{\"content\":\"\\u003csystem_reminder\\u003eThis
-      is a reminder that your todo list is currently empty. DO NOT mention this to
-      the user explicitly because they are already aware.\\nIf you are working on
-      tasks that would benefit from a todo list please use the \\\"todos\\\" tool
-      to create one.\\nIf not, please feel free to ignore. Again do not mention this
-      message to the user.\\u003c/system_reminder\\u003e\",\"role\":\"user\"},{\"content\":\"update
+      sit next to SKILL.md.\\n\\u003c/skills_usage\\u003e\\n\\n\\n\\n\\n\",\"role\":\"system\"},{\"content\":\"update
       the main.go file by changing the print to say hello from crush\",\"role\":\"user\"},{\"reasoning_content\":\"I
       should start by examining the main.go file to understand the project structure.\",\"role\":\"assistant\",\"tool_calls\":[{\"function\":{\"arguments\":\"{\\\"file_path\\\":
       \\\"/tmp/crush-test/TestCoderAgent/prism-flash/update_a_file/main.go\\\"}\",\"name\":\"view\"},\"id\":\"call_83d6272adf7549d9bc072e7d\",\"type\":\"function\"}]},{\"content\":\"\\u003cfile\\u003e\\n

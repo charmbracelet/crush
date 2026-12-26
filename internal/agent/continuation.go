@@ -17,6 +17,9 @@ const (
 	// continuationNudged follows a reply that was only a tool call written
 	// as text, so nothing ran.
 	continuationNudged
+	// continuationFollowUp follows a turn that ended with open todos and
+	// nothing running that would wake the agent.
+	continuationFollowUp
 )
 
 // textToolCallNudge is the prompt of a nudged call.
@@ -36,6 +39,8 @@ type continuation struct {
 	firstStepCompactions int
 	// nudged is set once the request was nudged, which happens only once.
 	nudged bool
+	// followUp is the prompt of a continuationFollowUp call.
+	followUp string
 }
 
 // maxFirstStepCompactions is how many compactions in a row may stop a
@@ -49,6 +54,16 @@ func (c SessionAgentCall) nudge() SessionAgentCall {
 	next := c.continueAs(continuationNudged)
 	next.continuation.nudged = true
 	next.Attachments = nil
+	return next
+}
+
+// followUp returns the call to queue after a turn that left todos open. The
+// prompt is Crush's own, so it stays out of the visible transcript.
+func (c SessionAgentCall) followUp(prompt string) SessionAgentCall {
+	next := c.continueAs(continuationFollowUp)
+	next.continuation.followUp = prompt
+	next.Attachments = nil
+	next.HiddenUserMessage = true
 	return next
 }
 
@@ -84,6 +99,8 @@ func (c SessionAgentCall) modelPrompt() string {
 	switch c.continuation.kind {
 	case continuationNudged:
 		return textToolCallNudge
+	case continuationFollowUp:
+		return c.continuation.followUp
 	case continuationResumed:
 		return fmt.Sprintf("The previous session was interrupted because it got too long, the initial user request was: `%s`", c.Prompt)
 	default:

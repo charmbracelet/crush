@@ -81,7 +81,7 @@ interactions:
     proto: HTTP/1.1
     proto_major: 1
     proto_minor: 1
-    content_length: 17553
+    content_length: 17142
     host: ""
     body: "{\"max_tokens\":10000,\"messages\":[{\"content\":\"You are Crush, a powerful
       AI Assistant that runs in the CLI.\\n\\n\\u003ccritical_rules\\u003e\\nThese
@@ -168,12 +168,7 @@ interactions:
       lives in its SKILL.md. When one matches the task, call the view tool with its
       `\\u003clocation\\u003e` exactly as shown (`crush://` locations are internal;
       pass them verbatim) before doing the task, then follow it. Files it mentions
-      sit next to SKILL.md.\\n\\u003c/skills_usage\\u003e\\n\\n\\n\\n\\n\",\"role\":\"system\"},{\"content\":\"\\u003csystem_reminder\\u003eThis
-      is a reminder that your todo list is currently empty. DO NOT mention this to
-      the user explicitly because they are already aware.\\nIf you are working on
-      tasks that would benefit from a todo list please use the \\\"todos\\\" tool
-      to create one.\\nIf not, please feel free to ignore. Again do not mention this
-      message to the user.\\u003c/system_reminder\\u003e\",\"role\":\"user\"},{\"content\":\"use
+      sit next to SKILL.md.\\n\\u003c/skills_usage\\u003e\\n\\n\\n\\n\\n\",\"role\":\"system\"},{\"content\":\"use
       multiedit to change 'Hello, World!' to 'Hello, Crush!' and add a comment '//
       Greeting' above the fmt.Println line in main.go\",\"role\":\"user\"}],\"model\":\"prism-flash\",\"stream\":true,\"stream_options\":{\"include_usage\":true},\"tool_choice\":\"auto\",\"tools\":[{\"function\":{\"description\":\"Execute
       shell commands. Commands that run past the timeout move to the background and
@@ -337,7 +332,7 @@ interactions:
     proto: HTTP/1.1
     proto_major: 1
     proto_minor: 1
-    content_length: 18128
+    content_length: 17717
     host: ""
     body: "{\"max_tokens\":10000,\"messages\":[{\"content\":\"You are Crush, a powerful
       AI Assistant that runs in the CLI.\\n\\n\\u003ccritical_rules\\u003e\\nThese
@@ -424,12 +419,7 @@ interactions:
       lives in its SKILL.md. When one matches the task, call the view tool with its
       `\\u003clocation\\u003e` exactly as shown (`crush://` locations are internal;
       pass them verbatim) before doing the task, then follow it. Files it mentions
-      sit next to SKILL.md.\\n\\u003c/skills_usage\\u003e\\n\\n\\n\\n\\n\",\"role\":\"system\"},{\"content\":\"\\u003csystem_reminder\\u003eThis
-      is a reminder that your todo list is currently empty. DO NOT mention this to
-      the user explicitly because they are already aware.\\nIf you are working on
-      tasks that would benefit from a todo list please use the \\\"todos\\\" tool
-      to create one.\\nIf not, please feel free to ignore. Again do not mention this
-      message to the user.\\u003c/system_reminder\\u003e\",\"role\":\"user\"},{\"content\":\"use
+      sit next to SKILL.md.\\n\\u003c/skills_usage\\u003e\\n\\n\\n\\n\\n\",\"role\":\"system\"},{\"content\":\"use
       multiedit to change 'Hello, World!' to 'Hello, Crush!' and add a comment '//
       Greeting' above the fmt.Println line in main.go\",\"role\":\"user\"},{\"reasoning_content\":\"I
       need to start by reading the main.go file before making any edits to it.\",\"role\":\"assistant\",\"tool_calls\":[{\"function\":{\"arguments\":\"{\\\"file_path\\\":
@@ -577,7 +567,7 @@ interactions:
     proto: HTTP/1.1
     proto_major: 1
     proto_minor: 1
-    content_length: 18835
+    content_length: 18424
     host: ""
     body: "{\"max_tokens\":10000,\"messages\":[{\"content\":\"You are Crush, a powerful
       AI Assistant that runs in the CLI.\\n\\n\\u003ccritical_rules\\u003e\\nThese
@@ -664,12 +654,7 @@ interactions:
       lives in its SKILL.md. When one matches the task, call the view tool with its
       `\\u003clocation\\u003e` exactly as shown (`crush://` locations are internal;
       pass them verbatim) before doing the task, then follow it. Files it mentions
-      sit next to SKILL.md.\\n\\u003c/skills_usage\\u003e\\n\\n\\n\\n\\n\",\"role\":\"system\"},{\"content\":\"\\u003csystem_reminder\\u003eThis
-      is a reminder that your todo list is currently empty. DO NOT mention this to
-      the user explicitly because they are already aware.\\nIf you are working on
-      tasks that would benefit from a todo list please use the \\\"todos\\\" tool
-      to create one.\\nIf not, please feel free to ignore. Again do not mention this
-      message to the user.\\u003c/system_reminder\\u003e\",\"role\":\"user\"},{\"content\":\"use
+      sit next to SKILL.md.\\n\\u003c/skills_usage\\u003e\\n\\n\\n\\n\\n\",\"role\":\"system\"},{\"content\":\"use
       multiedit to change 'Hello, World!' to 'Hello, Crush!' and add a comment '//
       Greeting' above the fmt.Println line in main.go\",\"role\":\"user\"},{\"reasoning_content\":\"I
       need to start by reading the main.go file before making any edits to it.\",\"role\":\"assistant\",\"tool_calls\":[{\"function\":{\"arguments\":\"{\\\"file_path\\\":
@@ -831,7 +816,7 @@ interactions:
     proto: HTTP/1.1
     proto_major: 1
     proto_minor: 1
-    content_length: 19334
+    content_length: 18923
     host: ""
     body: "{\"max_tokens\":10000,\"messages\":[{\"content\":\"You are Crush, a powerful
       AI Assistant that runs in the CLI.\\n\\n\\u003ccritical_rules\\u003e\\nThese
@@ -918,12 +903,7 @@ interactions:
       lives in its SKILL.md. When one matches the task, call the view tool with its
       `\\u003clocation\\u003e` exactly as shown (`crush://` locations are internal;
       pass them verbatim) before doing the task, then follow it. Files it mentions
-      sit next to SKILL.md.\\n\\u003c/skills_usage\\u003e\\n\\n\\n\\n\\n\",\"role\":\"system\"},{\"content\":\"\\u003csystem_reminder\\u003eThis
-      is a reminder that your todo list is currently empty. DO NOT mention this to
-      the user explicitly because they are already aware.\\nIf you are working on
-      tasks that would benefit from a todo list please use the \\\"todos\\\" tool
-      to create one.\\nIf not, please feel free to ignore. Again do not mention this
-      message to the user.\\u003c/system_reminder\\u003e\",\"role\":\"user\"},{\"content\":\"use
+      sit next to SKILL.md.\\n\\u003c/skills_usage\\u003e\\n\\n\\n\\n\\n\",\"role\":\"system\"},{\"content\":\"use
       multiedit to change 'Hello, World!' to 'Hello, Crush!' and add a comment '//
       Greeting' above the fmt.Println line in main.go\",\"role\":\"user\"},{\"reasoning_content\":\"I
       need to start by reading the main.go file before making any edits to it.\",\"role\":\"assistant\",\"tool_calls\":[{\"function\":{\"arguments\":\"{\\\"file_path\\\":

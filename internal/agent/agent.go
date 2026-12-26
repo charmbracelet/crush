@@ -263,6 +263,9 @@ type sessionAgent struct {
 	observeMemory bool
 
 	messageQueue *messageQueue
+	// todoRequests tracks how the todos move while a request is worked on.
+	todoRequests   *todoRequests
+	backgroundWork func(ctx context.Context, sessionID string) backgroundWork
 	// activeRequests holds the lease of every session being worked on.
 	activeRequests *csync.Map[string, *sessionLease]
 	// pendingPreviews tracks staged, unaccepted checkpoint message IDs by
@@ -359,6 +362,9 @@ type SessionAgentOptions struct {
 	Hooks *hooks.Runner
 	// ShellEnv overrides the environment of every command the agent's tools run.
 	ShellEnv []string
+	// BackgroundWork reports what still runs for a session and will wake
+	// it. Nil means nothing does.
+	BackgroundWork func(ctx context.Context, sessionID string) backgroundWork
 	// titles is shared by a coordinator's agents so one drain covers all.
 	titles *titleTracker
 }
@@ -367,6 +373,8 @@ func NewSessionAgent(
 	opts SessionAgentOptions,
 ) SessionAgent {
 	return &sessionAgent{
+		todoRequests:           newTodoRequests(),
+		backgroundWork:         opts.BackgroundWork,
 		models:                 opts.Models,
 		sessionModels:          opts.SessionModels,
 		systemPrompt:           csync.NewValue(opts.SystemPrompt),
@@ -958,6 +966,10 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCal
 		return turnOutcome{err: fmt.Errorf("failed to get session: %w", err)}
 	}
 
+	if !a.isSubAgent && call.continuation.kind == continuationNone && call.Report == nil {
+		currentSession = a.startTodoRequest(ctx, currentSession)
+	}
+
 	msgs, err := a.getSessionMessages(ctx, currentSession)
 	if err != nil {
 		return turnOutcome{err: fmt.Errorf("failed to get session messages: %w", err)}
@@ -991,7 +1003,6 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCal
 			"session_id", call.SessionID, "tokens", pruned)
 	}
 	history, files := a.preparePrompt(view, largeModel.CatwalkCfg.Capabilities.Vision, largeModel.CatwalkCfg.Capabilities.Audio, call.Attachments...)
-	history = append(a.todoReminder(currentSession.Todos), history...)
 
 	startTime := time.Now()
 	a.eventPromptSent(call.SessionID, call.Model)
@@ -1084,6 +1095,15 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCal
 					return callContext, prepared, createErr
 				}
 				foldedMessages = append(foldedMessages, userMessage.ToAIMessage()...)
+			}
+			if note := a.staleTodoNote(callContext, call.SessionID); note != "" {
+				noteMessage, createErr := a.createUserMessage(callContext, SessionAgentCall{
+					SessionID: call.SessionID, Prompt: note, HiddenUserMessage: true,
+				}, "")
+				if createErr != nil {
+					return callContext, prepared, createErr
+				}
+				foldedMessages = append(foldedMessages, noteMessage.ToAIMessage()...)
 			}
 
 			if len(foldedMessages) > 0 {
@@ -1232,6 +1252,7 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCal
 			if !toolResult.IsError && toolResult.Name != "" {
 				completedToolCalls.Set(toolResult.Name, struct{}{})
 			}
+			a.todoRequests.countTool(call.SessionID, toolResult.Name)
 			toolResult.FinishedAtMs = time.Now().UnixMilli()
 			// Use parent ctx instead of genCtx to ensure the message is created
 			// even if the request is canceled mid-stream
@@ -1356,6 +1377,7 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCal
 		slog.Warn("Provider rejected the request as too large, compacting",
 			"session_id", call.SessionID, "error", err)
 	}
+	var compactionBlocked bool
 	if overflowed || (err == nil && shouldSummarize && !outOfSteps) {
 		_, compactErr := a.runSummarize(genCtx, largeModel, call.SessionID, compactTriggerAuto, "", call.ProviderOptions, call.OnAuthRefresh, true)
 		switch {
@@ -1375,6 +1397,7 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCal
 		case errors.Is(compactErr, ErrCompactionBlocked):
 			// Uncompacted, the next step would only hit the limit
 			// again, so the turn ends here.
+			compactionBlocked = true
 			slog.Info("PreCompact hook blocked compaction", "session_id", call.SessionID)
 		case compactErr != nil:
 			return turnOutcome{err: compactErr, assistant: currentAssistant}
@@ -1387,8 +1410,16 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCal
 		slog.Info("Reply was a tool call written as text; asking the model to make the call", "session_id", call.SessionID)
 		next = new(call.nudge())
 	}
+	if err == nil && next == nil && !outOfSteps && !compactionBlocked && currentAssistant != nil {
+		next = a.followUpTodos(ctx, call, currentAssistant, stepsSeen, agentTools)
+	}
 	if err == nil && next != nil {
 		err = a.enqueue(genCtx, *next)
+	}
+	if errors.Is(err, context.Canceled) {
+		// The user stopped the work, so nothing pushes it on until they
+		// ask for something again.
+		a.todoRequests.drop(call.SessionID)
 	}
 
 	if err != nil {
@@ -1511,23 +1542,6 @@ func (a *sessionAgent) createUserMessage(ctx context.Context, call SessionAgentC
 		return message.Message{}, fmt.Errorf("failed to create user message: %w", err)
 	}
 	return msg, nil
-}
-
-// todoReminder returns the system reminder that nudges the main agent
-// toward the todos tool. It is nil once the session has todos, since the
-// reminder would then be false, and for sub-agents, which have no list.
-func (a *sessionAgent) todoReminder(todos []session.Todo) []fantasy.Message {
-	if a.isSubAgent || len(todos) > 0 {
-		return nil
-	}
-	return []fantasy.Message{fantasy.NewUserMessage(
-		fmt.Sprintf(
-			"<system_reminder>%s</system_reminder>",
-			`This is a reminder that your todo list is currently empty. DO NOT mention this to the user explicitly because they are already aware.
-If you are working on tasks that would benefit from a todo list please use the "todos" tool to create one.
-If not, please feel free to ignore. Again do not mention this message to the user.`,
-		),
-	)}
 }
 
 // mcpInstructions renders the per-server MCP instructions block appended to

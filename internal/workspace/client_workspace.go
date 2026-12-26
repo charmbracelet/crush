@@ -2137,6 +2137,7 @@ func protoToTodos(todos []proto.Todo) []session.Todo {
 			Content:    t.Content,
 			Status:     session.TodoStatus(t.Status),
 			ActiveForm: t.ActiveForm,
+			Blocked:    t.Blocked,
 		}
 	}
 	return out

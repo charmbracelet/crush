@@ -11,7 +11,9 @@ anything you can script, the agent can use: your issue tracker, an internal
 API, a deploy script, a CLI you use every day.
 
 This page covers the common cases. Every flag is listed in the
-[`tool` reference](/plugins/tool-reference).
+[`tool` reference](/plugins/tool-reference). If a command isn't enough, write the
+[tool in Lua](/plugins/lua/tools): it can remember things, ask you questions, and
+draw its own output.
 
 ## A first tool
 

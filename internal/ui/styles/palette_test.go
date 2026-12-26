@@ -524,3 +524,24 @@ func TestResolveColor_ANSI(t *testing.T) {
 	result := resolveColor("200", fallback)
 	require.NotEqual(t, fallback, result)
 }
+
+func TestTokens(t *testing.T) {
+	t.Parallel()
+	for _, name := range BuiltinThemeNames() {
+		s, err := LoadTheme(name)
+		require.NoError(t, err)
+		for _, field := range PaletteFields() {
+			require.NotNil(t, s.Tokens.Color(field.Name), "%s in %s", field.Name, name)
+		}
+	}
+	s, err := LoadPaletteTheme("", Palette{Primary: "#123456"})
+	require.NoError(t, err)
+	for _, tokens := range []*Tokens{s.Tokens, nil} {
+		require.Equal(t, lipgloss.Color("#abcdef"), tokens.Color("#abcdef"))
+		require.Equal(t, lipgloss.Color("3"), tokens.Color("3"))
+		require.NotNil(t, tokens.Color("Charple"))
+		require.Nil(t, tokens.Color("primaryy"))
+		require.Nil(t, tokens.Color(""))
+	}
+	require.Equal(t, lipgloss.Color("#123456"), s.Tokens.Color("primary"))
+}

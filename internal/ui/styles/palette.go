@@ -570,3 +570,33 @@ func resolveColor(s string, fallback color.Color) color.Color {
 	}
 	return lipgloss.Color(cs)
 }
+
+// Tokens are the colors of a theme's palette by name. Every theme that is
+// loaded has its own, so comparing pointers tells whether the theme changed,
+// even when it was swapped in place.
+type Tokens struct {
+	colors map[string]color.Color
+}
+
+func newTokens(o quickStyleOpts) *Tokens {
+	palette := PaletteFromOpts(o)
+	tokens := &Tokens{colors: make(map[string]color.Color)}
+	for _, field := range PaletteFields() {
+		if c := resolveColor(field.Get(palette), nil); c != nil {
+			tokens.colors[field.Name] = c
+		}
+	}
+	return tokens
+}
+
+// Color returns the color that name stands for: a token of the palette, such
+// as "primary", or any color a theme file can have. It returns nil for
+// anything else.
+func (t *Tokens) Color(name string) color.Color {
+	if t != nil {
+		if c, ok := t.colors[name]; ok {
+			return c
+		}
+	}
+	return resolveColor(name, nil)
+}

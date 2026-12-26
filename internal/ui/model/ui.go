@@ -2956,10 +2956,6 @@ func (m *UI) handleDialogAction(action dialog.Action) tea.Cmd {
 		m.status.ToggleHelp()
 		m.dialog.CloseDialog(dialog.CommandsID)
 	case dialog.ActionExternalEditor:
-		if m.isAgentBusy() {
-			cmds = append(cmds, util.ReportWarn("Agent is working, please wait..."))
-			break
-		}
 		editorValue := m.textarea.Value()
 		if m.bangMode {
 			editorValue = "!" + editorValue
@@ -3233,7 +3229,7 @@ func (m *UI) handleDialogAction(action dialog.Action) tea.Cmd {
 		cmds = append(cmds, tea.Sequence(m.applySkillToggle(msg), m.refreshSkillOverrides()))
 	case dialog.ActionInitializeProject:
 		if m.isAgentBusy() {
-			cmds = append(cmds, util.ReportWarn("Agent is busy, please wait before summarizing session..."))
+			cmds = append(cmds, util.ReportWarn("Agent is busy, please wait before initializing the project..."))
 			break
 		}
 		cmds = append(cmds, m.initializeProject())
@@ -4061,10 +4057,6 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 					m.chat.SetSelected(m.chat.Len() - 1)
 				}
 			case key.Matches(msg, m.keyMap.Editor.OpenEditor):
-				if m.isAgentBusy() {
-					cmds = append(cmds, util.ReportWarn("Agent is working, please wait..."))
-					break
-				}
 				editorValue := m.textarea.Value()
 				if m.bangMode {
 					editorValue = "!" + editorValue
@@ -5790,40 +5782,41 @@ func (m *UI) bangPromptFunc(info textarea.PromptInfo) string {
 // toggleInputMode advances the Shift+Tab cycle (code -> plan -> YOLO -> code),
 // reading the position off the current state. Sysadmin is palette-only.
 func (m *UI) toggleInputMode() tea.Cmd {
-	if m.isAgentBusy() || m.modeSwitching {
-		return util.ReportWarn("Agent is busy, please wait before switching input mode...")
+	if m.modeSwitching {
+		return util.ReportInfo("Switching input mode, one moment...")
 	}
 	if m.mode == uiInputModePlan {
 		// Second step: plan -> YOLO coding. A permissive mode carried into
 		// plan keeps its rung rather than being knocked down to plain YOLO.
-		if !m.yoloActive() {
-			m.setYolo(true)
-		}
-		return m.setInputMode(uiInputModeCode)
+		return m.setInputMode(uiInputModeCode, yoloOn(m.permModeCached()))
 	}
 	if m.yoloActive() {
-		// Third step: YOLO, or a palette-chosen sysadmin, back to code.
+		// Third step: YOLO, or a palette-chosen sysadmin, back to code. Stays
+		// in the coder agent, so a running turn is unaffected.
 		m.setYolo(false)
 		return util.CmdHandler(util.InfoMsg{Type: util.InfoTypeCode, Msg: codeModeBannerMsg})
 	}
-	return m.setInputMode(uiInputModePlan)
+	return m.setInputMode(uiInputModePlan, m.permModeCached())
 }
 
 // switchPlanToYolo handles activating YOLO while in plan mode: YOLO is a
 // coding concern, so instead of a "plan + yolo" state the UI switches
-// straight to the coder with YOLO enabled. Activation is idempotent — YOLO
-// carried into plan mode stays on, and the user ends up in full YOLO mode
-// either way.
+// straight to the coder with YOLO enabled. A permissive mode carried into
+// plan keeps its rung, as in the Shift+Tab cycle.
 func (m *UI) switchPlanToYolo() tea.Cmd {
-	if m.isAgentBusy() || m.modeSwitching {
-		return util.ReportWarn("Agent is busy, please wait before switching input mode...")
+	if m.modeSwitching {
+		return util.ReportInfo("Switching input mode, one moment...")
 	}
-	// Idempotent by design: a sysadmin session carried into plan mode keeps
-	// its mode rather than being knocked down to plain YOLO.
-	if !m.yoloActive() {
-		m.setYolo(true)
+	return m.setInputMode(uiInputModeCode, yoloOn(m.permModeCached()))
+}
+
+// yoloOn returns the permission mode that turns YOLO on without knocking a
+// permissive mode down: sysadmin keeps its rung, everything else gets YOLO.
+func yoloOn(current permission.PermissionMode) permission.PermissionMode {
+	if current == permission.PermissionModeNormal {
+		return permission.PermissionModeYolo
 	}
-	return m.setInputMode(uiInputModeCode)
+	return current
 }
 
 // Mode banner copy shown in the status bar after switching modes.
@@ -5848,25 +5841,20 @@ func modeBanner(mode uiInputMode, perm permission.PermissionMode) tea.Cmd {
 	}
 }
 
-func (m *UI) setInputMode(target uiInputMode) tea.Cmd {
+// setInputMode switches the session's main agent to target and applies perm
+// once the switch succeeds (applyModeSwitch). The backend rejects switches
+// mid-run (409), so a busy agent reports why instead of starting, and holding
+// perm until success keeps a blocked or failed switch from leaving the mode
+// half-changed.
+func (m *UI) setInputMode(target uiInputMode, perm permission.PermissionMode) tea.Cmd {
+	if m.isAgentBusy() {
+		return util.ReportWarn("Agent is busy, please wait before switching input mode...")
+	}
 	agentID := config.AgentPlan
 	if target == uiInputModeCode {
 		agentID = config.AgentCoder
 	}
 
-	// The permission mode is orthogonal to the input mode, so report it
-	// alongside the mode instead of treating a YOLO-enabled coder as plain
-	// "code".
-	perm := permission.PermissionModeNormal
-	if target == uiInputModeCode {
-		perm = m.permModeCached()
-	}
-
-	// The agent switch is an HTTP round-trip in client/server mode, so it
-	// runs off the update loop together with the model update. The mode and
-	// editor prompt only change once the switch succeeds (applyModeSwitch),
-	// so a failed switch never leaves the editor claiming a mode the
-	// server's active agent does not match.
 	m.modeSwitching = true
 	return func() tea.Msg {
 		err := m.com.Workspace.AgentSetMain(agentID)
@@ -5890,10 +5878,10 @@ func (m *UI) applyModeSwitch(msg modeSwitchedMsg) []tea.Cmd {
 	}
 	m.mode = msg.mode
 	m.modeAdopted = false
-	// Supersede any in-flight busy probe: it may have read the agent from
-	// before this switch, and followMainAgent would then switch back.
-	m.busyFetchGen++
-	m.setEditorPrompt(m.permModeCached())
+	// setPermissionMode also sets the editor prompt and bumps busyFetchGen,
+	// superseding probes that read the agent before this switch and would
+	// followMainAgent back.
+	m.setPermissionMode(msg.perm)
 	var cmds []tea.Cmd
 	if msg.continueSessionID != "" && m.session != nil && m.session.ID == msg.continueSessionID {
 		cmds = append(cmds, m.sendMessageInternal("Implement the plan.", true))
@@ -7538,14 +7526,12 @@ func (m *UI) resetPlanModeState() tea.Cmd {
 	if m.mode == target || m.modeAdopted {
 		return nil
 	}
-	// The backend rejects agent switches while a run is active (409). When
-	// one is, keep the mode as-is: the server's active agent still matches
-	// what the editor shows, and the next Shift+Tab lands back in code mode
-	// once the run finishes.
+	// A busy agent is skipped silently here: this runs on session load, and
+	// the next Shift+Tab lands back in code mode once the run finishes.
 	if m.isAgentBusy() {
 		return nil
 	}
-	return m.setInputMode(target)
+	return m.setInputMode(target, m.permModeCached())
 }
 
 // setPlanReadyPending records (or clears, with an empty ID) the session that
@@ -7562,12 +7548,13 @@ func (m *UI) openPlanHandoff() {
 	inline.OnConfirm = func(yolo bool) tea.Cmd {
 		// The handoff asks a yes/no question about YOLO, so answer it
 		// literally: declining drops the session back to normal.
-		if m.yoloActive() != yolo {
-			m.setYolo(yolo)
+		perm := permission.PermissionModeNormal
+		if yolo {
+			perm = yoloOn(m.permModeCached())
 		}
 		m.setPlanReadyPending("")
 		sessionID := m.session.ID
-		cmd := m.setInputMode(uiInputModeCode)
+		cmd := m.setInputMode(uiInputModeCode, perm)
 		return func() tea.Msg {
 			result := cmd()
 			if switched, ok := result.(modeSwitchedMsg); ok {

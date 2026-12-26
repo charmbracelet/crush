@@ -130,16 +130,13 @@ func (m *UI) selectMode(target dialog.Mode) tea.Cmd {
 		return util.ReportInfo("Switching input mode, one moment...")
 	}
 	planning := m.mode == uiInputModePlan
-	if (target == dialog.ModePlan) != planning && m.isAgentBusy() {
-		return util.ReportWarn("Agent is busy, please wait before switching input mode...")
-	}
 	if target == dialog.ModePlan {
-		return m.setInputMode(uiInputModePlan)
+		return m.setInputMode(uiInputModePlan, m.permModeCached())
+	}
+	if planning {
+		return m.setInputMode(uiInputModeCode, modePermission(target))
 	}
 	m.setPermissionMode(modePermission(target))
-	if planning {
-		return m.setInputMode(uiInputModeCode)
-	}
 	return modeBanner(uiInputModeCode, m.permModeCached())
 }
 

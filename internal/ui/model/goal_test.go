@@ -77,7 +77,7 @@ func TestGoalFrameAndKeyboard(t *testing.T) {
 	current := goal.Goal{SessionID: "s", GoalID: "g", Status: goal.GoalActive, Objective: "Fix tests", UpdatedAt: time.Now()}
 	u.Update(pubsub.Event[goal.Goal]{Type: pubsub.UpdatedEvent, Payload: current})
 	frame := ansi.Strip(u.View().Content)
-	require.Contains(t, frame, "Goal: Fix tests")
+	require.Contains(t, frame, "Fix tests")
 	require.Equal(t, 1, strings.Count(frame, "Fix tests"))
 	require.Contains(t, frame, "To-Do")
 	require.Contains(t, frame, "YOLO")
@@ -92,9 +92,82 @@ func TestGoalFrameAndKeyboard(t *testing.T) {
 	u.Update(pubsub.Event[goal.Goal]{Type: pubsub.UpdatedEvent, Payload: current})
 	u.Update(stale)
 	frame = ansi.Strip(u.View().Content)
-	require.Contains(t, frame, "✓ Goal")
+	require.Contains(t, frame, "✓ complete")
 	require.NotContains(t, frame, "YOLO")
 	u.Update(pubsub.Event[goal.Goal]{Type: pubsub.DeletedEvent, Payload: current})
 	u.Update(loadedGoalMsg{goal: &current, revision: 0})
 	require.NotContains(t, ansi.Strip(u.View().Content), "Fix tests")
+}
+
+func TestGoalPlacement(t *testing.T) {
+	t.Parallel()
+	u, now := newTodoSpinnerTestUI(t)
+	u.session.Todos = nil
+	u.todoIsSpinning = false
+	warmCaches(u, false)
+	u.updateLayoutAndSize()
+	u.View()
+	baseline := u.sidebarContent
+	g := goal.Goal{SessionID: u.session.ID, GoalID: "g", Objective: "Ship release", UpdatedAt: time.Now().Add(time.Minute), ActiveSeconds: 65}
+	for _, status := range []goal.GoalStatus{goal.GoalActive, goal.GoalPaused, goal.GoalComplete} {
+		g.Status = status
+		u.Update(pubsub.Event[goal.Goal]{Type: pubsub.UpdatedEvent, Payload: g})
+		frame := ansi.Strip(u.View().Content)
+		require.Equal(t, 1, strings.Count(frame, g.Objective))
+		require.Contains(t, ansi.Strip(u.sidebarContent), string(status)+" · 1m5s")
+		require.Empty(t, u.pillsView)
+		require.Zero(t, u.layout.pills.Dy())
+		require.Equal(t, status == goal.GoalActive, u.todoSpinnerVisible())
+		if status == goal.GoalActive {
+			before := u.sidebarContent
+			*now = now.Add(150 * time.Millisecond)
+			u.View()
+			require.NotEqual(t, before, u.sidebarContent)
+		} else if status == goal.GoalPaused {
+			require.Contains(t, frame, "Ⅱ paused")
+		}
+		u.toggleCompactMode()
+		require.Contains(t, ansi.Strip(u.pillsView), "Goal: "+g.Objective)
+		u.togglePillsExpanded()
+		require.Contains(t, ansi.Strip(u.pillsView), string(status)+" · 1m5s · /goal")
+		u.toggleCompactMode()
+		require.False(t, u.pillsExpanded)
+	}
+	g.Objective = "Start\n" + strings.Repeat("界", 100) + " end"
+	u.Update(pubsub.Event[goal.Goal]{Type: pubsub.UpdatedEvent, Payload: g})
+	section := ansi.Strip(u.sidebarGoal(29))
+	require.Contains(t, section, "end")
+	for _, line := range strings.Split(section, "\n") {
+		require.LessOrEqual(t, ansi.StringWidth(line), 29)
+	}
+	u.Update(pubsub.Event[goal.Goal]{Type: pubsub.DeletedEvent, Payload: g})
+	u.View()
+	require.Equal(t, baseline, u.sidebarContent)
+}
+
+func TestGoalResizeWithQueueAndTodos(t *testing.T) {
+	t.Parallel()
+	u, _ := newTodoSpinnerTestUI(t)
+	u.header = newHeader(u.com)
+	warmCaches(u, false)
+	u.promptQueue.SetFetched([]string{"queued"})
+	u.currentGoal = &goal.Goal{Status: goal.GoalActive, Objective: "Ship release", UpdatedAt: time.Now()}
+	u.focus = uiFocusSidebar
+	resize := func(width int) {
+		u.Update(tea.WindowSizeMsg{Width: width, Height: 40})
+		require.Equal(t, 1, strings.Count(ansi.Strip(u.View().Content), u.currentGoal.Objective))
+	}
+	resize(100)
+	require.Equal(t, uiFocusEditor, u.focus)
+	u.togglePillsExpanded()
+	require.Equal(t, pillSectionGoal, u.focusedPillSection)
+	resize(140)
+	require.Equal(t, pillSectionTodos, u.focusedPillSection)
+	u.switchPillSection(1)
+	require.Equal(t, pillSectionQueue, u.focusedPillSection)
+	u.switchPillSection(1)
+	require.Equal(t, pillSectionTodos, u.focusedPillSection)
+	resize(100)
+	u.switchPillSection(-1)
+	require.Equal(t, pillSectionGoal, u.focusedPillSection)
 }

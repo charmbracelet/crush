@@ -16,6 +16,7 @@ import (
 	"github.com/charmbracelet/crush/internal/ui/styles"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/ultraviolet/layout"
+	"github.com/charmbracelet/x/ansi"
 )
 
 // modelInfo renders the current model information including reasoning
@@ -63,6 +64,18 @@ func (m *UI) modelInfo(width int) string {
 		modelName = model.CatwalkCfg.Name
 	}
 	return common.ModelInfo(m.com.Styles, modelName, providerName, reasoningInfo, modelContext, width, m.hyperCredits, m.usageForCurrentModel())
+}
+
+func (m *UI) sidebarGoal(width int) string {
+	g, t := m.currentGoal, m.com.Styles
+	spinner := ""
+	if hasInProgressGoal(g) {
+		spinner = m.progressSpinner()
+	}
+	heading := common.Section(t, t.Resource.Heading.Render("Goal"), width)
+	text := strings.Join(strings.Fields(ansi.Strip(g.Objective)), " ")
+	status := goalIcon(g, spinner, t) + " " + t.Sidebar.WorkingDir.Render(goalStatus(g))
+	return heading + "\n\n" + t.Pills.TodoCurrentTask.Render(ansi.Wrap(text, width, "")) + "\n" + ansi.Truncate(status, width, "…")
 }
 
 // sidebarFilesKey identifies the inputs of a rendered sidebar files section.
@@ -179,6 +192,9 @@ func (m *UI) updateSidebarScrollState() {
 		"",
 		m.modelInfo(contentWidth),
 		"",
+	}
+	if m.currentGoal != nil {
+		sections = append(sections, m.sidebarGoal(contentWidth), "")
 	}
 	subAgents := m.subAgentStatuses()
 	if subAgentSection := m.subAgentsInfo(subAgents, contentWidth, len(subAgents), true); subAgentSection != "" {

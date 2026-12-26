@@ -1700,6 +1700,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			cmds = append(cmds, m.chat.BeginResize())
 		}
 		m.updateLayoutAndSize()
+		cmds = append(cmds, m.restoreSidebarFocus())
 		if m.state == uiChat && m.chat.Follow() {
 			m.chat.ScrollToBottom()
 		}
@@ -5164,22 +5165,22 @@ func (m *UI) toggleCompactMode() tea.Cmd {
 		return util.ReportError(err)
 	}
 
-	var cmds []tea.Cmd
-	if m.forceCompactMode && m.focus == uiFocusSidebar {
-		// The sidebar is going away, so focus the editor again to keep key
-		// events routed somewhere useful.
-		m.sidebarScrollbarVisible = false
-		if m.activeInline != nil {
-			m.focusActiveInline(uiFocusEditor)
-		} else {
-			m.focus = uiFocusEditor
-			cmds = append(cmds, m.textarea.Focus())
-		}
-	}
-
 	m.updateLayoutAndSize()
+	return m.restoreSidebarFocus()
+}
 
-	return tea.Batch(cmds...)
+// Restore keyboard input when a resize or toggle hides the focused sidebar.
+func (m *UI) restoreSidebarFocus() tea.Cmd {
+	if !m.isCompact || m.focus != uiFocusSidebar {
+		return nil
+	}
+	m.sidebarScrollbarVisible = false
+	if m.activeInline != nil {
+		m.focusActiveInline(uiFocusEditor)
+		return nil
+	}
+	m.focus = uiFocusEditor
+	return m.textarea.Focus()
 }
 
 // canToggleSidebar reports whether the sidebar can be shown right now, i.e.
@@ -5201,6 +5202,13 @@ func (m *UI) updateLayoutAndSize() {
 			m.isCompact = true
 		} else {
 			m.isCompact = false
+		}
+	}
+
+	if m.pillsExpanded && m.hasSession() && m.focusedPillSection == pillSectionGoal && !m.showGoalPill() {
+		m.focusedPillSection = m.effectiveFocusedSection()
+		if m.focusedPillSection == pillSectionGoal {
+			m.pillsExpanded = false
 		}
 	}
 

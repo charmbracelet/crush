@@ -2,8 +2,11 @@ package completions
 
 import (
 	"slices"
+	"strings"
+	"unicode"
 
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/crush/internal/lua"
 	"github.com/charmbracelet/crush/internal/ui/list"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/rivo/uniseg"
@@ -27,7 +30,10 @@ type ResourceCompletionValue struct {
 type CompletionItem struct {
 	*list.Versioned
 
-	text    string
+	text string
+	// detail is how wide text is before the part that says more about the
+	// item, 0 if there is none.
+	detail  int
 	value   any
 	match   fuzzy.Match
 	focused bool
@@ -49,6 +55,27 @@ func NewCompletionItem(text string, value any, normalStyle, focusedStyle, matchS
 		focusedStyle: focusedStyle,
 		matchStyle:   matchStyle,
 	}
+}
+
+// newPluginItem creates the item for what a Lua plugin offers.
+func newPluginItem(offer lua.Completion, normalStyle, focusedStyle, matchStyle lipgloss.Style) *CompletionItem {
+	item := NewCompletionItem(plainLine(offer.Label), offer, normalStyle, focusedStyle, matchStyle)
+	if detail := plainLine(offer.Detail); detail != "" {
+		item.detail = ansi.StringWidth(item.text)
+		item.text += "  " + detail
+	}
+	return item
+}
+
+// plainLine makes a text of a plugin fit for one line of the popup.
+func plainLine(s string) string {
+	s = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, ansi.Strip(s))
+	return ansi.Truncate(strings.TrimSpace(s), maxWidth, "…")
 }
 
 // Text returns the display text of the item.
@@ -114,6 +141,7 @@ func (c *CompletionItem) Render(width int) string {
 		c.focusedStyle,
 		c.matchStyle,
 		c.text,
+		c.detail,
 		c.focused,
 		width,
 		c.cache,
@@ -124,6 +152,7 @@ func (c *CompletionItem) Render(width int) string {
 func renderItem(
 	normalStyle, focusedStyle, matchStyle lipgloss.Style,
 	text string,
+	detail int,
 	focused bool,
 	width int,
 	cache map[int]string,
@@ -159,6 +188,9 @@ func renderItem(
 
 	// Render full-width text with background.
 	content := style.Padding(0, 1).Width(width).Render(text)
+	if detail > 0 && detail < innerWidth && !focused {
+		content = lipgloss.StyleRanges(content, lipgloss.NewRange(detail+1, width-1, style.Faint(true)))
+	}
 
 	// Apply match highlighting using StyleRanges.
 	if len(match.MatchedIndexes) > 0 {

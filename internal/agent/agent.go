@@ -1392,6 +1392,32 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCal
 	}
 
 	if err != nil {
+		// A rejected request (e.g. context-length-exceeded) never reaches
+		// OnStepFinish, so the session's usage counters stay at whatever
+		// the last successful step reported, understating the size of the
+		// request that just failed (#3384). Record what was actually
+		// attempted: prefer the provider's own reported token count from
+		// its parsed context-too-large error, falling back to the existing
+		// local message-token estimator. Always pass estimated=true since
+		// a failed request was never billed and must never add phantom
+		// cost or fire usage telemetry.
+		if !errors.Is(err, context.Canceled) && len(stepMessages) > 0 {
+			sessionLock.Lock()
+			if failedSession, getErr := a.sessions.Get(cleanupCtx, call.SessionID); getErr == nil {
+				var promptTokens int64
+				var providerErr *fantasy.ProviderError
+				if errors.As(err, &providerErr) && providerErr.IsContextTooLarge() && providerErr.ContextUsedTokens > 0 {
+					promptTokens = int64(providerErr.ContextUsedTokens)
+				} else {
+					promptTokens = estimateMessageTokens(stepMessages)
+				}
+				a.updateSessionUsage(largeModel, &failedSession, fantasy.Usage{InputTokens: promptTokens}, nil, true)
+				if _, saveErr := a.sessions.Save(cleanupCtx, failedSession); saveErr == nil {
+					currentSession = failedSession
+				}
+			}
+			sessionLock.Unlock()
+		}
 		err = a.failTurn(ctx, call, currentAssistant, err, completedToolCalls.Copy())
 		return turnOutcome{err: err, assistant: currentAssistant}
 	}

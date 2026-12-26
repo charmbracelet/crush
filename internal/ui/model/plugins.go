@@ -132,6 +132,8 @@ func (m *UI) handlePluginMsg(msg tea.Msg) tea.Cmd {
 		m.showLoadedPlugins()
 	case pluginRequestMsg:
 		return m.handlePluginRequest(msg)
+	default:
+		return m.handlePluginDialogMsg(msg)
 	}
 	return nil
 }
@@ -149,6 +151,8 @@ func (m *UI) handlePluginRequest(msg pluginRequestMsg) tea.Cmd {
 	case lua.Quit:
 		msg.reply(nil, nil)
 		return m.handleDialogAction(dialog.ActionQuit{})
+	case lua.Confirm, lua.Choose, lua.Input, lua.Write, lua.Form, lua.Pager, lua.Spin:
+		return m.openPluginDialog(msg)
 	default:
 		msg.reply(nil, fmt.Errorf("the UI can't handle a %T", request))
 	}

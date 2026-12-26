@@ -1,6 +1,8 @@
 package model
 
 import (
+	"cmp"
+
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/crush/internal/agent/notify"
 	"github.com/charmbracelet/crush/internal/pubsub"
@@ -29,6 +31,10 @@ func (m *UI) programStatus() *tea.ProgramStatus {
 		ps.State = tea.ProgramStateBlocked
 		ps.Kind = tea.ProgramStatusKindAuth
 		ps.Message = "AWS sign-in required"
+	case m.dialog != nil && m.dialog.PluginQuestion() != nil:
+		ps.State = tea.ProgramStateBlocked
+		ps.Kind = tea.ProgramStatusKindQuestion
+		ps.Message = cmp.Or(m.dialog.PluginQuestion().Title(), "A plugin needs your input")
 	case m.isAgentBusy():
 		ps.State = tea.ProgramStateWorking
 	case m.turnOutcome != "":

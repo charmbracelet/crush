@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"strings"
@@ -21,6 +22,21 @@ var errTooDeep = errors.New("the table nests too deeply or contains itself")
 // arrayMark is the metatable of tables that are arrays even when empty, see
 // crush.json.array.
 const arrayMark = "crush.array"
+
+// jsonNull is crush.json.null. It stands for a null where Lua's nil would
+// leave nothing behind, such as in a list. All plugins share it, so its
+// metatable is protected.
+var jsonNull = newNull()
+
+func newNull() *glua.LUserData {
+	meta := &glua.LTable{Metatable: glua.LNil}
+	meta.RawSetString("__metatable", glua.LFalse)
+	meta.RawSetString("__tostring", &glua.LFunction{IsG: true, GFunction: func(L *glua.LState) int {
+		L.Push(glua.LString("null"))
+		return 1
+	}})
+	return &glua.LUserData{Metatable: meta}
+}
 
 // toLua converts a Go value to Lua: maps and slices become tables, and
 // anything else that is not a plain value goes through its JSON form.
@@ -71,13 +87,17 @@ func arrayToLua[T any](L *glua.LState, values []T) *glua.LTable {
 	for _, v := range values {
 		table.Append(toLua(L, v))
 	}
+	if len(values) == 0 {
+		markArray(L, table)
+	}
 	return table
 }
 
 func mapToLua[T any](L *glua.LState, values map[string]T) *glua.LTable {
 	table := L.CreateTable(0, len(values))
-	for k, v := range values {
-		table.RawSetString(k, toLua(L, v))
+	// pairs goes through a table in the order it was filled.
+	for _, k := range slices.Sorted(maps.Keys(values)) {
+		table.RawSetString(k, toLua(L, values[k]))
 	}
 	return table
 }
@@ -104,6 +124,10 @@ func fromLuaAt(value glua.LValue, depth int) (any, error) {
 		return float64(v), nil
 	case *glua.LTable:
 		return tableToGo(v, depth)
+	case *glua.LUserData:
+		if v == jsonNull {
+			return nil, nil
+		}
 	}
 	return nil, fmt.Errorf("can't use a %s as a value", value.Type())
 }
@@ -164,6 +188,17 @@ func isArray(table *glua.LTable) bool {
 	return ok && meta.RawGetString(arrayMark) == glua.LTrue
 }
 
+// markArray makes the table an array even when it is empty. A metatable it
+// already has stays.
+func markArray(L *glua.LState, table *glua.LTable) {
+	meta, ok := table.Metatable.(*glua.LTable)
+	if !ok {
+		meta = L.NewTypeMetatable(arrayMark)
+		table.Metatable = meta
+	}
+	meta.RawSetString(arrayMark, glua.LTrue)
+}
+
 // keyString is a table key as JSON writes it: 1, not 1.0.
 func keyString(key glua.LValue) string {
 	if n, ok := key.(glua.LNumber); ok && float64(n) == math.Trunc(float64(n)) {
@@ -183,6 +218,10 @@ func mapFromLua(value glua.LValue) (map[string]any, error) {
 		return map[string]any{}, nil
 	case map[string]any:
 		return v, nil
+	case []any:
+		if len(v) == 0 {
+			return map[string]any{}, nil
+		}
 	}
 	return nil, fmt.Errorf("expected a table with named fields, got %s", describe(value))
 }

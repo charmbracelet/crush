@@ -46,6 +46,12 @@ func LoadFiles(t testing.TB, files map[string]string, opts lua.Options, fake *Fa
 	if opts.WorkingDir == "" {
 		opts.WorkingDir = dir
 	}
+	if opts.DataDir == "" {
+		opts.DataDir = t.TempDir()
+	}
+	if opts.GlobalDataDir == "" {
+		opts.GlobalDataDir = t.TempDir()
+	}
 	return Start(t, opts, fake)
 }
 

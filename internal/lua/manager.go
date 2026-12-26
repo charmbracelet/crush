@@ -28,6 +28,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/charmbracelet/crush/internal/shell"
 )
 
 // stopTimeout bounds the stop handlers, so a plugin cannot keep Crush from
@@ -51,6 +53,16 @@ type Options struct {
 	// Env returns the environment plugins see and their commands start
 	// with. Nil means the process's.
 	Env func() []string
+	// ShellEnv returns what goes over the environment of commands so that
+	// their ssh and gpg prompts reach the app, see [shell.WithEnv].
+	ShellEnv func() []string
+	// Coreutils says how commands run core utilities. Nil means the
+	// shell's default.
+	Coreutils func() shell.CoreutilsMode
+	// DataDir and GlobalDataDir are where crush.store keeps the tables of
+	// the project and those of the user. Without them, the tables last as
+	// long as the process.
+	DataDir, GlobalDataDir string
 }
 
 type interactiveKey struct{}
@@ -302,6 +314,7 @@ func (m *Manager) SetSession(id string) {
 		previous = *old
 	}
 	if previous != id {
+		m.changeSession(id)
 		m.Post(EventSessionChange, "", Event{"session": id, "previous": previous})
 	}
 }

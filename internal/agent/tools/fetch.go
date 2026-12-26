@@ -204,7 +204,7 @@ func NewFetchTool(permissions permission.Service, workingDir string, client *htt
 			// to recognize. The capped tool wrapper adds the note.
 			content = redact.Hide(ctx, content)
 			if int64(len(content)) >= MaxFetchSize {
-				content = content[:min(len(content), MaxFetchSize)]
+				content = TruncateUTF8(content, MaxFetchSize)
 				content += fmt.Sprintf("\n\n[Content truncated to %d bytes]", MaxFetchSize)
 			}
 

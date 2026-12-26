@@ -2,6 +2,7 @@ package backend
 
 import (
 	"context"
+	"errors"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -9,6 +10,8 @@ import (
 	"charm.land/fantasy"
 	"github.com/charmbracelet/crush/internal/agent"
 	"github.com/charmbracelet/crush/internal/app"
+	"github.com/charmbracelet/crush/internal/compaction"
+	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/google/uuid"
@@ -23,6 +26,10 @@ type blockingCoordinator struct {
 	entered  chan struct{}
 	release  chan struct{}
 	runCount atomic.Int32
+
+	setMainAgentErr  error
+	lastMainAgentSet atomic.Value
+	busy             bool
 }
 
 func newBlockingCoordinator() *blockingCoordinator {
@@ -47,17 +54,50 @@ func (c *blockingCoordinator) RunAccepted(ctx context.Context, accept *agent.Acc
 }
 
 func (c *blockingCoordinator) BeginAccepted(sessionID string) *agent.AcceptedRun { return nil }
-func (c *blockingCoordinator) Cancel(string)                                     {}
-func (c *blockingCoordinator) CancelAll()                                        {}
-func (c *blockingCoordinator) IsBusy() bool                                      { return false }
-func (c *blockingCoordinator) IsSessionBusy(string) bool                         { return false }
-func (c *blockingCoordinator) QueuedPrompts(string) int                          { return 0 }
-func (c *blockingCoordinator) QueuedPromptsList(string) []string                 { return nil }
-func (c *blockingCoordinator) ClearQueue(string)                                 {}
-func (c *blockingCoordinator) Summarize(context.Context, string) error           { return nil }
-func (c *blockingCoordinator) Model() agent.Model                                { return agent.Model{} }
-func (c *blockingCoordinator) UpdateModels(context.Context) error                { return nil }
-func (c *blockingCoordinator) GenerateTitle(context.Context, string, string)     {}
+func (c *blockingCoordinator) CancelClient(string, string)                       {}
+
+func (c *blockingCoordinator) Cancel(string)                                   {}
+func (c *blockingCoordinator) CancelAll()                                      {}
+func (c *blockingCoordinator) IsBusy() bool                                    { return c.busy }
+func (c *blockingCoordinator) IsSessionBusy(string) bool                       { return false }
+func (c *blockingCoordinator) QueuedPrompts(string) int                        { return 0 }
+func (c *blockingCoordinator) QueuedPromptsList(string) []string               { return nil }
+func (c *blockingCoordinator) ClearQueue(string)                               {}
+func (c *blockingCoordinator) AddNote(string, string)                          {}
+func (c *blockingCoordinator) Summarize(context.Context, string, string) error { return nil }
+func (c *blockingCoordinator) RestoreSummarize(context.Context, string) error  { return nil }
+func (c *blockingCoordinator) Model() agent.Model                              { return agent.Model{} }
+func (c *blockingCoordinator) UpdateModels(context.Context) error              { return nil }
+func (c *blockingCoordinator) MainAgent() string                               { return "" }
+func (c *blockingCoordinator) GenerateTitle(context.Context, string, string)   {}
+func (c *blockingCoordinator) SetHostContext(proto.HostContext)                {}
+func (c *blockingCoordinator) HostContext() proto.HostContext                  { return proto.HostContext{} }
+
+func (c *blockingCoordinator) SessionModel(context.Context, string) (agent.Model, error) {
+	return agent.Model{}, nil
+}
+
+func (c *blockingCoordinator) SetSessionModel(context.Context, string, config.SelectedModel) error {
+	return nil
+}
+
+func (c *blockingCoordinator) SetSessionSmallModel(context.Context, string, config.SelectedModel) error {
+	return nil
+}
+
+func (c *blockingCoordinator) SummarizePreview(context.Context, string, string) (compaction.Preview, error) {
+	return compaction.Preview{}, nil
+}
+
+func (c *blockingCoordinator) ConfirmSummarize(context.Context, string, compaction.Preview) error {
+	return nil
+}
+func (c *blockingCoordinator) DiscardSummarize(context.Context, string, string) error { return nil }
+
+func (c *blockingCoordinator) SetMainAgent(agentName string) error {
+	c.lastMainAgentSet.Store(agentName)
+	return c.setMainAgentErr
+}
 
 // insertAgentWorkspace installs a synthetic workspace with the given
 // coordinator (or none) and a workspace run context, mirroring the
@@ -98,9 +138,18 @@ func TestSendMessage_AgentNotInitialized(t *testing.T) {
 func TestSendMessage_EmptyPrompt(t *testing.T) {
 	t.Parallel()
 	b, _ := newTestBackend(t)
-	ws := insertAgentWorkspace(t, b, newBlockingCoordinator())
+	coord := newBlockingCoordinator()
+	close(coord.release)
+	ws := insertAgentWorkspace(t, b, coord)
 	err := b.SendMessage(ws.ID, proto.AgentMessage{SessionID: "S1", Prompt: ""})
 	require.ErrorIs(t, err, agent.ErrEmptyPrompt)
+
+	// A blank prompt is valid only when a text attachment supplies input.
+	msg := proto.AgentMessage{SessionID: "S1", Prompt: " \t\r\n\u2003"}
+	err = b.SendMessage(ws.ID, msg)
+	require.ErrorIs(t, err, agent.ErrEmptyPrompt)
+	msg.Attachments = []proto.Attachment{{MimeType: "text/plain", Content: []byte("attached text")}}
+	require.NoError(t, b.SendMessage(ws.ID, msg))
 }
 
 func TestSendMessage_SessionMissing(t *testing.T) {
@@ -162,3 +211,61 @@ func TestSendMessage_SuccessIncrementsRunWG(t *testing.T) {
 		t.Fatal("runWG.Wait did not complete after the run returned")
 	}
 }
+
+func TestSetMainAgent_WorkspaceNotFound(t *testing.T) {
+	t.Parallel()
+	b, _ := newTestBackend(t)
+	err := b.SetMainAgent("nope", "plan")
+	require.ErrorIs(t, err, ErrWorkspaceNotFound)
+}
+
+func TestSetMainAgent_AgentNotInitialized(t *testing.T) {
+	t.Parallel()
+	b, _ := newTestBackend(t)
+	ws := insertAgentWorkspace(t, b, nil)
+	err := b.SetMainAgent(ws.ID, "plan")
+	require.ErrorIs(t, err, ErrAgentNotInitialized)
+}
+
+func TestSetMainAgent_Success(t *testing.T) {
+	t.Parallel()
+	b, _ := newTestBackend(t)
+	coord := newBlockingCoordinator()
+	ws := insertAgentWorkspace(t, b, coord)
+
+	err := b.SetMainAgent(ws.ID, "plan")
+	require.NoError(t, err)
+	require.Equal(t, "plan", coord.lastMainAgentSet.Load())
+}
+
+func TestSetMainAgent_RejectedWhileBusy(t *testing.T) {
+	t.Parallel()
+	b, _ := newTestBackend(t)
+	coord := newBlockingCoordinator()
+	coord.busy = true
+	ws := insertAgentWorkspace(t, b, coord)
+
+	err := b.SetMainAgent(ws.ID, "plan")
+	require.ErrorIs(t, err, ErrAgentBusy)
+	require.Nil(t, coord.lastMainAgentSet.Load(), "busy agent must not be switched")
+}
+
+func TestSetMainAgent_PropagatesCoordinatorError(t *testing.T) {
+	t.Parallel()
+	b, _ := newTestBackend(t)
+	coord := newBlockingCoordinator()
+	wantErr := errors.New("main agent not found: 123")
+	coord.setMainAgentErr = wantErr
+	ws := insertAgentWorkspace(t, b, coord)
+
+	err := b.SetMainAgent(ws.ID, "123")
+	require.ErrorIs(t, err, wantErr)
+}
+
+func (*blockingCoordinator) SetInteractive() {}
+
+func (*blockingCoordinator) ListSettledMessages(context.Context, string) ([]message.Message, error) {
+	return nil, nil
+}
+
+func (*blockingCoordinator) StopSession(context.Context, string) error { return nil }

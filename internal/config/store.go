@@ -1,23 +1,35 @@
 package config
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
 	"sync"
 	"time"
 
-	"charm.land/catwalk/pkg/catwalk"
+	"charm.land/catwalk/v3/pkg/catwalk"
 	hyperp "github.com/charmbracelet/crush/internal/agent/hyper"
+	"github.com/charmbracelet/crush/internal/discover"
 	"github.com/charmbracelet/crush/internal/env"
+	"github.com/charmbracelet/crush/internal/fsext"
 	"github.com/charmbracelet/crush/internal/lock"
 	"github.com/charmbracelet/crush/internal/oauth"
 	"github.com/charmbracelet/crush/internal/oauth/copilot"
+	"github.com/charmbracelet/crush/internal/oauth/generic"
+	"github.com/charmbracelet/crush/internal/oauth/grok"
 	"github.com/charmbracelet/crush/internal/oauth/hyper"
+	"github.com/charmbracelet/crush/internal/oauth/openai"
+	"github.com/charmbracelet/crush/internal/permission"
+	"github.com/charmbracelet/crush/internal/shell"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 	"golang.org/x/sync/singleflight"
@@ -37,9 +49,33 @@ const configLockDeadline = 5 * time.Second
 // revoking the whole token family.
 const refreshLockDeadline = 45 * time.Second
 
+// credentialWriteLockDeadline bounds how long a credential write (e.g.
+// storing the token from a fresh interactive login) waits for the
+// per-provider refresh lock. It is deliberately shorter than
+// refreshLockDeadline because a user is watching: if a peer is wedged we
+// would rather write and risk a rare clobber than hang the UI.
+const credentialWriteLockDeadline = 10 * time.Second
+
+// TokenExchangeTimeout bounds a single OAuth token exchange. It matches
+// the HTTP timeout the provider clients use, and it is applied to a
+// context detached from the caller's, so an exchange that has started is
+// always allowed to finish. See refreshOAuthTokenLocked.
+const TokenExchangeTimeout = 30 * time.Second
+
+// refreshCooldown is how recently a credential must have been issued for
+// a refresh request to be answered with the credential itself rather than
+// another exchange.
+//
+// Several triggers watch the same token (a turn starting, a renewal ahead
+// of expiry, a usage panel polling), and they routinely fire within
+// seconds of each other off snapshots taken at different moments. On a provider that rotates refresh tokens
+// each of those exchanges retires the one before it, so a burst of them
+// leaves every other session holding something dead. A refused request
+// is not subject to this; see RefreshRejectedOAuthToken.
+const refreshCooldown = 60 * time.Second
+
 // fileSnapshot captures metadata about a config file at a point in time.
 type fileSnapshot struct {
-	Path    string
 	Exists  bool
 	Size    int64
 	ModTime int64 // UnixNano
@@ -49,7 +85,53 @@ type fileSnapshot struct {
 // disk. They are applied on top of the loaded Config and survive only for
 // the lifetime of the process (or workspace).
 type RuntimeOverrides struct {
-	SkipPermissionRequests bool
+	PermissionMode permission.PermissionMode
+	// EnabledChannels lists the MCP servers opted in as channels for this
+	// session (via the --channels flag). A server present in MCP config only
+	// pushes channel events when it also appears here. Entries may be written
+	// as "server:<name>" or as a bare "<name>".
+	EnabledChannels []string
+	// Models records the model choices made in this instance, whether
+	// persisted or not. They are reapplied after a config reload so that a
+	// selection made here always outranks whatever the shared config file
+	// happens to hold — see pinPreferredModelLocked.
+	Models map[SelectedModelType]SelectedModel
+	// Prompts replaces built-in prompts for this session only (via the
+	// --prompt flag). Entries win over options.prompts and hold absolute
+	// paths, since they were resolved against the invoking shell's cwd.
+	Prompts PromptPaths
+	// SessionMCP holds the MCP servers a front end added for some of its
+	// sessions, keyed by server name. They join the MCP config and survive
+	// reloads, but are never written to disk, and the agent hides their
+	// tools from every other session.
+	SessionMCP map[string]SessionMCP
+	// SessionContext holds what a front end set for some of its sessions,
+	// keyed by session ID. Like SessionMCP it is never written to disk.
+	SessionContext map[string]SessionContext
+}
+
+// SessionContext is what a front end set for one session: directories the
+// agent may read as freely as the working directory, and instructions it
+// adds to the system prompt, or replaces it with.
+type SessionContext struct {
+	// Roots are absolute directories the session's tools read without
+	// asking, as they read the working directory.
+	Roots []string
+	// SystemPrompt is added to the system prompt, or replaces it when
+	// ReplaceSystemPrompt is set.
+	SystemPrompt        string
+	ReplaceSystemPrompt bool
+}
+
+// Empty reports that the session has nothing set.
+func (c SessionContext) Empty() bool {
+	return len(c.Roots) == 0 && c.SystemPrompt == "" && !c.ReplaceSystemPrompt
+}
+
+// SessionMCP is an MCP server that belongs to the sessions that added it.
+type SessionMCP struct {
+	Sessions []string
+	Config   MCPConfig
 }
 
 // ConfigStore is the single entry point for all config access. It owns the
@@ -76,10 +158,13 @@ type ConfigStore struct {
 	globalDataPath     string   // ~/.local/share/crush/crush.json
 	workspacePath      string   // .crush/crush.json
 	loadedPaths        []string // config files that were successfully loaded
+	configuredFromFile bool
 	knownProviders     []catwalk.Provider
+	providerGens       providerGens // The catalog versions knownProviders came from.
 	overrides          RuntimeOverrides
-	trackedConfigPaths []string                // unique, normalized config file paths
-	snapshots          map[string]fileSnapshot // path -> snapshot at last capture
+	loading            bool                    // Load has yet to take writeMu; guarded by writeMu
+	snapshots          map[string]fileSnapshot // tracked path -> state at last capture; replaced whole under writeMu
+	cachedDiscovery    []discoveryJob          // providers whose models came from the discovery cache; guarded by writeMu
 
 	// configMu guards the config pointer field against concurrent
 	// readers (Config) and the writeMu-serialised swap (setConfig). It
@@ -88,8 +173,12 @@ type ConfigStore struct {
 	// build a fresh Config rather than mutating the live one.
 	configMu sync.RWMutex
 
-	mu      sync.Mutex // serialises config file writes
-	writeMu sync.Mutex // serialises in-memory config production (mutators + reload)
+	envVars   map[string]string // resolved env block; guarded by configMu
+	exportEnv bool              // see [ConfigStore.ExportEnvToProcess]; guarded by configMu
+	shellEnv  []string          // see [ConfigStore.SetShellEnv]; guarded by configMu
+
+	mu      sync.Mutex   // serialises config file writes
+	writeMu sync.RWMutex // serialises in-memory config production (mutators + reload); RLock for readers
 
 	// refreshSF collapses concurrent in-process OAuth refreshes for the
 	// same provider into a single attempt. Combined with the per-provider
@@ -97,11 +186,44 @@ type ConfigStore struct {
 	// at a time. See RefreshOAuthToken.
 	refreshSF singleflight.Group
 
+	// rejectedRefreshTokens remembers refresh tokens a provider has refused
+	// for rejectedRefreshTokenTTL, so a dead credential costs one exchange
+	// per window rather than one per caller.
+	rejectedMu            sync.Mutex
+	rejectedRefreshTokens map[string]rejectedRefresh
+	// now is the clock for rejectedRefreshTokens; nil means time.Now.
+	now func() time.Time
+
+	// tokenMu makes reading a provider's live OAuth credential and
+	// replacing it one step, so adopting a token from disk can be
+	// compare-and-swap against a refresh or sign-in landing meanwhile.
+	tokenMu sync.Mutex
+	// beforeAdoptApply, when set, runs between reading a token from disk
+	// and applying it. Tests use it to land a competing write in exactly
+	// that window.
+	beforeAdoptApply func()
+	// pendingPersist holds, per provider, a token that was exchanged and
+	// published in memory but could not be written to disk. While an
+	// entry exists, disk is known to be stale for that provider: nothing
+	// may be adopted from it or exchanged until the save succeeds.
+	// Guarded by tokenMu.
+	pendingPersist map[string]pendingToken
+	// persistTokenFields writes token fields to the config file. Nil
+	// means SetConfigFields; tests substitute a failing writer.
+	persistTokenFields func(scope Scope, fields map[string]any) error
+
 	// exchangeToken performs the provider-specific OAuth token exchange.
 	// It is a field so tests can substitute a fake exchange without making
 	// real network calls. Production code leaves it nil, and exchange falls
 	// back to the real provider clients.
 	exchangeToken func(ctx context.Context, providerID, refreshToken string) (*oauth.Token, error)
+
+	// authSignalMu guards authSignals, which maps provider IDs to
+	// channels that WaitForTokenChange blocks on. SignalAuthComplete
+	// closes the channel to unblock waiters; a new channel is created
+	// on the next wait.
+	authSignalMu sync.Mutex
+	authSignals  map[string]chan struct{}
 }
 
 // Config returns the pure-data config struct (read-only after load).
@@ -126,6 +248,27 @@ func (s *ConfigStore) setConfig(cfg *Config) {
 	s.config = cfg
 }
 
+// publish swaps in a reloaded config with its env block and resolver in one
+// step, exporting the env block when [ConfigStore.ExportEnvToProcess] asked.
+func (s *ConfigStore) publish(cfg *Config, envVars map[string]string, resolver VariableResolver) {
+	s.configMu.Lock()
+	defer s.configMu.Unlock()
+	s.config = cfg
+	s.envVars = envVars
+	s.resolver = resolver
+	if s.exportEnv {
+		exportToProcess(envVars)
+	}
+}
+
+// SetShellEnv sets the entries, from the app's ShellEnv, that tag crushrc
+// runs on reload so their ssh and gpg prompts reach the app.
+func (s *ConfigStore) SetShellEnv(entries []string) {
+	s.configMu.Lock()
+	defer s.configMu.Unlock()
+	s.shellEnv = slices.Clone(entries)
+}
+
 // WorkingDir returns the current working directory.
 func (s *ConfigStore) WorkingDir() string {
 	return s.workingDir
@@ -133,20 +276,136 @@ func (s *ConfigStore) WorkingDir() string {
 
 // Resolver returns the variable resolver.
 func (s *ConfigStore) Resolver() VariableResolver {
+	s.configMu.RLock()
+	defer s.configMu.RUnlock()
 	return s.resolver
 }
 
 // Resolve resolves a variable reference using the configured resolver.
 func (s *ConfigStore) Resolve(key string) (string, error) {
-	if s.resolver == nil {
+	r := s.Resolver()
+	if r == nil {
 		return "", fmt.Errorf("no variable resolver configured")
 	}
-	return s.resolver.ResolveValue(key)
+	return r.ResolveValue(key)
 }
 
 // KnownProviders returns the list of known providers.
 func (s *ConfigStore) KnownProviders() []catwalk.Provider {
+	s.writeMu.RLock()
+	defer s.writeMu.RUnlock()
 	return s.knownProviders
+}
+
+// ShouldOnboard reports whether the interactive onboarding flow should be
+// shown. It stays true for a fresh install even when environment
+// credentials already make a default provider usable. Explicit provider
+// or model setup in any loaded config counts as an onboarded install, as
+// do config files in the user-scoped locations; a repository-local config
+// that only carries LSPs, MCPs, etc. does not.
+func (s *ConfigStore) ShouldOnboard() bool {
+	s.writeMu.RLock()
+	defer s.writeMu.RUnlock()
+	if !s.config.IsConfigured() {
+		return true
+	}
+	if s.configuredFromFile {
+		return false
+	}
+	userScoped := []string{
+		systemConfigPath,
+		GlobalConfig(),
+		shellConfigSibling(GlobalConfig()),
+		GlobalConfigData(),
+	}
+	for _, loaded := range s.loadedPaths {
+		if slices.Contains(userScoped, filepath.Clean(loaded)) {
+			return false
+		}
+	}
+	return true
+}
+
+// configuredFromFiles reports whether the merged config, before environment
+// discovery adds anything, explicitly names providers or model selections.
+func configuredFromFiles(c *Config) bool {
+	return (c.Providers != nil && c.Providers.Len() > 0) || len(c.Models) > 0
+}
+
+// hyperClient fetches the Hyper catalog with the store's live credential.
+func (s *ConfigStore) hyperClient() realHyperClient {
+	return realHyperClient{
+		baseURL:    hyperp.BaseURL(),
+		resolveKey: func(context.Context) string { return ResolveHyperAPIKey(s.Config()) },
+		refreshToken: func(ctx context.Context) error {
+			return s.RefreshOAuthToken(ctx, ScopeGlobal, hyperp.Name)
+		},
+	}
+}
+
+// freshOAuthToken renews an expired login and returns its token, or the old
+// one when renewal fails so the caller can still try it.
+func (s *ConfigStore) freshOAuthToken(ctx context.Context, scope Scope, providerID string) *oauth.Token {
+	pc, ok := s.Config().Providers.Get(providerID)
+	if !ok || pc.OAuthToken == nil || !pc.OAuthToken.IsExpired() {
+		return pc.OAuthToken
+	}
+	if err := s.RefreshOAuthToken(ctx, scope, providerID); err != nil {
+		slog.Warn("Failed to refresh an expired OAuth token", "provider", providerID, "error", err)
+	}
+	if refreshed, ok := s.Config().Providers.Get(providerID); ok && refreshed.OAuthToken != nil {
+		return refreshed.OAuthToken
+	}
+	return pc.OAuthToken
+}
+
+// RefetchHyperProvider re-fetches the Hyper provider catalog from the
+// remote API and updates the in-memory known providers list and config.
+// This is called after OAuth authentication completes so the latest
+// models are available without restarting.
+func (s *ConfigStore) RefetchHyperProvider(ctx context.Context) error {
+	// The syncer may still hold the client of another store in this
+	// process, which would present that store's credential.
+	hyperSyncer.SetFetch(s.hyperClient().Get)
+
+	hyperProvider, err := hyperSyncer.Refetch(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to refetch Hyper provider: %w", err)
+	}
+	if hyperProvider.ID == "" {
+		return nil
+	}
+
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	// Replace or insert the Hyper entry in knownProviders.
+	found := false
+	for i, p := range s.knownProviders {
+		if string(p.ID) == string(hyperProvider.ID) {
+			s.knownProviders[i] = hyperProvider
+			found = true
+			break
+		}
+	}
+	if !found {
+		s.knownProviders = append([]catwalk.Provider{hyperProvider}, s.knownProviders...)
+	}
+
+	// Update the Hyper provider config with the refreshed model list
+	// and endpoint. Use cloneForWrite so readers always see a consistent
+	// snapshot (the store's contract forbids in-place config mutation).
+	nc := s.config.cloneForWrite()
+	if pc, ok := nc.Providers.Get(string(hyperProvider.ID)); ok {
+		pc.Models = hyperProvider.Models
+		if hyperProvider.APIEndpoint != "" {
+			pc.BaseURL = hyperProvider.APIEndpoint
+		}
+		nc.Providers.Set(string(hyperProvider.ID), pc)
+	}
+	nc.SetupAgents()
+	s.setConfig(nc)
+	return nil
 }
 
 // SetupAgents configures the coder and task agents on the config.
@@ -154,13 +413,108 @@ func (s *ConfigStore) SetupAgents() {
 	s.Config().SetupAgents()
 }
 
-// Overrides returns the runtime overrides for this store.
-func (s *ConfigStore) Overrides() *RuntimeOverrides {
-	return &s.overrides
+// Overrides returns a copy of the runtime overrides for this store. A
+// reload replaces the overrides under writeMu, so callers get their own
+// copy instead of a pointer they would read without the lock. Use
+// [ConfigStore.UpdateOverrides] to change them.
+func (s *ConfigStore) Overrides() RuntimeOverrides {
+	s.writeMu.RLock()
+	defer s.writeMu.RUnlock()
+	o := s.overrides
+	o.EnabledChannels = slices.Clone(o.EnabledChannels)
+	o.Models = maps.Clone(o.Models)
+	o.Prompts = maps.Clone(o.Prompts)
+	o.SessionMCP = maps.Clone(o.SessionMCP)
+	o.SessionContext = maps.Clone(o.SessionContext)
+	return o
+}
+
+// SetSessionContext sets what a front end set for a session, in place of
+// what it set before. The zero SessionContext removes it.
+func (s *ConfigStore) SetSessionContext(sessionID string, c SessionContext) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	if c.Empty() {
+		delete(s.overrides.SessionContext, sessionID)
+		return
+	}
+	if s.overrides.SessionContext == nil {
+		s.overrides.SessionContext = make(map[string]SessionContext)
+	}
+	c.Roots = slices.Clone(c.Roots)
+	s.overrides.SessionContext[sessionID] = c
+}
+
+// SessionContextOf returns what a front end set for a session.
+func (s *ConfigStore) SessionContextOf(sessionID string) (SessionContext, bool) {
+	s.writeMu.RLock()
+	defer s.writeMu.RUnlock()
+	c, ok := s.overrides.SessionContext[sessionID]
+	return c, ok
+}
+
+// UpdateOverrides changes the runtime overrides for this store under
+// writeMu.
+func (s *ConfigStore) UpdateOverrides(fn func(*RuntimeOverrides)) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	fn(&s.overrides)
+}
+
+// AddSessionMCP adds an MCP server for a session. Sessions adding a server
+// under the same name share it, so the name must stand for its config. It
+// reports whether the server is new, and lives in memory only: see
+// [RuntimeOverrides.SessionMCP].
+func (s *ConfigStore) AddSessionMCP(name, sessionID string, m MCPConfig) bool {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	if cur, ok := s.overrides.SessionMCP[name]; ok {
+		if !slices.Contains(cur.Sessions, sessionID) {
+			// Readers of the overrides share the old slice.
+			cur.Sessions = append(slices.Clip(cur.Sessions), sessionID)
+			s.overrides.SessionMCP[name] = cur
+		}
+		return false
+	}
+	if s.overrides.SessionMCP == nil {
+		s.overrides.SessionMCP = make(map[string]SessionMCP)
+	}
+	s.overrides.SessionMCP[name] = SessionMCP{Sessions: []string{sessionID}, Config: m}
+	nc := s.Config().cloneForWrite()
+	if nc.MCP == nil {
+		nc.MCP = MCPs{}
+	}
+	nc.MCP[name] = m
+	s.setConfig(nc)
+	return true
+}
+
+// RemoveSessionMCP takes a session off an MCP server added with
+// [ConfigStore.AddSessionMCP], and removes the server once no session has
+// it. It reports whether the server was removed.
+func (s *ConfigStore) RemoveSessionMCP(name, sessionID string) bool {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	cur, ok := s.overrides.SessionMCP[name]
+	if !ok || !slices.Contains(cur.Sessions, sessionID) {
+		return false
+	}
+	if len(cur.Sessions) > 1 {
+		cur.Sessions = slices.DeleteFunc(slices.Clone(cur.Sessions), func(id string) bool { return id == sessionID })
+		s.overrides.SessionMCP[name] = cur
+		return false
+	}
+	delete(s.overrides.SessionMCP, name)
+	nc := s.Config().cloneForWrite()
+	delete(nc.MCP, name)
+	s.setConfig(nc)
+	return true
 }
 
 // LoadedPaths returns the config file paths that were successfully loaded.
 func (s *ConfigStore) LoadedPaths() []string {
+	s.writeMu.RLock()
+	defer s.writeMu.RUnlock()
 	return slices.Clone(s.loadedPaths)
 }
 
@@ -212,7 +566,7 @@ func (s *ConfigStore) atomicWrite(scope Scope, fn func(current []byte) ([]byte, 
 		return err
 	}
 
-	data, err := os.ReadFile(path)
+	data, err := fsext.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			data = []byte("{}")
@@ -237,8 +591,10 @@ func (s *ConfigStore) configPath(scope Scope) (string, error) {
 			return "", ErrNoWorkspaceConfig
 		}
 		return s.workspacePath, nil
-	default:
+	case ScopeGlobal:
 		return s.globalDataPath, nil
+	default:
+		return "", fmt.Errorf("%w: %v", ErrInvalidScope, scope)
 	}
 }
 
@@ -249,7 +605,7 @@ func (s *ConfigStore) HasConfigField(scope Scope, key string) bool {
 	if err != nil {
 		return false
 	}
-	data, err := os.ReadFile(path)
+	data, err := fsext.ReadFile(path)
 	if err != nil {
 		return false
 	}
@@ -264,7 +620,8 @@ func (s *ConfigStore) SetConfigField(scope Scope, key string, value any) error {
 }
 
 // SetConfigFields sets multiple key/value pairs in the config file for the
-// given scope in a single write, then reloads in-memory state from disk.
+// given scope in a single write, after removing the keys in remove, then
+// reloads in-memory state from disk.
 //
 // Use this for arbitrary external edits where the in-memory effect of the
 // change is not known ahead of time. The typed mutators (which know exactly
@@ -272,8 +629,8 @@ func (s *ConfigStore) SetConfigField(scope Scope, key string, value any) error {
 //
 // The write is protected by an in-process mutex and a cross-process flock
 // to prevent races between concurrent writers in different processes.
-func (s *ConfigStore) SetConfigFields(scope Scope, kv map[string]any) error {
-	if err := s.writeConfigFields(scope, kv); err != nil {
+func (s *ConfigStore) SetConfigFields(scope Scope, kv map[string]any, remove ...string) error {
+	if err := s.writeConfigFields(scope, kv, remove...); err != nil {
 		return err
 	}
 	// Auto-reload to keep in-memory state fresh after config edits.
@@ -292,7 +649,7 @@ func (s *ConfigStore) SetConfigFields(scope Scope, kv map[string]any) error {
 // already published an updated clone and capture the snapshot themselves
 // (update). Both of those run under writeMu, which is what keeps the
 // snapshot map free of concurrent writers.
-func (s *ConfigStore) writeConfigFields(scope Scope, kv map[string]any) error {
+func (s *ConfigStore) writeConfigFields(scope Scope, kv map[string]any, remove ...string) error {
 	// Sort keys for deterministic output regardless of map iteration
 	// order. This also ensures consistent results when callers pass
 	// overlapping JSONPath keys (e.g. "a" and "a.b").
@@ -304,6 +661,12 @@ func (s *ConfigStore) writeConfigFields(scope Scope, kv map[string]any) error {
 
 	return s.atomicWrite(scope, func(data []byte) ([]byte, error) {
 		v := string(data)
+		for _, key := range remove {
+			var sErr error
+			if v, sErr = sjson.Delete(v, key); sErr != nil {
+				return nil, fmt.Errorf("failed to delete config field %s: %w", key, sErr)
+			}
+		}
 		for _, key := range keys {
 			var sErr error
 			if v, sErr = sjson.Set(v, key, kv[key]); sErr != nil {
@@ -340,6 +703,10 @@ func (s *ConfigStore) update(scope Scope, mutate func(*Config) map[string]any) e
 
 // updateLocked is the lock-free core of update. Caller must hold writeMu.
 func (s *ConfigStore) updateLocked(scope Scope, mutate func(*Config) map[string]any) error {
+	// Reject a bad scope before the in-memory change is published.
+	if _, err := s.configPath(scope); errors.Is(err, ErrInvalidScope) {
+		return err
+	}
 	nc := s.Config().cloneForWrite()
 	fields := mutate(nc)
 	s.setConfig(nc)
@@ -353,7 +720,7 @@ func (s *ConfigStore) updateLocked(scope Scope, mutate func(*Config) map[string]
 	// our own write as an external change. Safe to touch the snapshot map
 	// here because we hold writeMu.
 	if path, err := s.configPath(scope); err == nil {
-		s.captureStalenessSnapshot(append(slices.Clone(s.loadedPaths), path))
+		s.captureStalenessSnapshotLocked(append(slices.Clone(s.loadedPaths), path))
 	}
 	return nil
 }
@@ -368,7 +735,23 @@ func (s *ConfigStore) OverridePreferredModel(modelType SelectedModelType, model 
 			c.Models = make(map[SelectedModelType]SelectedModel)
 		}
 		c.Models[modelType] = model
+		s.pinPreferredModelLocked(modelType, model)
 	})
+}
+
+// pinPreferredModelLocked records a model choice made in this instance so
+// that a later config reload cannot replace it with a choice made
+// somewhere else. Several Crush instances share one global config file, so
+// a reload triggered by an unrelated write (a token refresh, say) would
+// otherwise import whichever model a sibling instance last selected and
+// switch models out from under the user mid-session.
+//
+// Caller must hold writeMu.
+func (s *ConfigStore) pinPreferredModelLocked(modelType SelectedModelType, model SelectedModel) {
+	if s.overrides.Models == nil {
+		s.overrides.Models = make(map[SelectedModelType]SelectedModel)
+	}
+	s.overrides.Models[modelType] = model
 }
 
 // RemoveConfigField removes a key from the config file for the given scope.
@@ -411,12 +794,13 @@ func (s *ConfigStore) UpdatePreferredModel(scope Scope, modelType SelectedModelT
 
 // updatePreferredModelFields builds the fields map for persisting a preferred
 // model change. Shared between UpdatePreferredModel and direct updateLocked
-// callers (e.g. Load).
+// callers (e.g. Load). Caller must hold writeMu.
 func (s *ConfigStore) updatePreferredModelFields(c *Config, modelType SelectedModelType, model SelectedModel) map[string]any {
 	if c.Models == nil {
 		c.Models = make(map[SelectedModelType]SelectedModel)
 	}
 	c.Models[modelType] = model
+	s.pinPreferredModelLocked(modelType, model)
 
 	fields := map[string]any{
 		fmt.Sprintf("models.%s", modelType): model,
@@ -448,67 +832,260 @@ func (s *ConfigStore) SetTransparentBackground(scope Scope, enabled bool) error 
 }
 
 // SetProviderAPIKey sets the API key for a provider and persists it.
+// A provider holds exactly one credential: storing an OAuth token replaces
+// a previously entered API key, and storing an API key removes a previous
+// login.
 func (s *ConfigStore) SetProviderAPIKey(scope Scope, providerID string, apiKey any) error {
+	// Reject a bad scope before waiting for the refresh lock.
+	if _, err := s.configPath(scope); err != nil {
+		return err
+	}
 	var providerConfig ProviderConfig
 	var exists bool
 	var setKeyOrToken func()
+	isToken := false
 
 	switch v := apiKey.(type) {
 	case string:
-		if err := s.SetConfigField(scope, fmt.Sprintf("providers.%s.api_key", providerID), v); err != nil {
+		// Either OAuth or an API key, never both: the key replaces a
+		// previous login, whose refreshes would otherwise overwrite it.
+		// Hold the refresh lock so one under way cannot land on top.
+		if err := s.withRefreshLock(providerID, func() error {
+			return s.SetConfigFields(scope, map[string]any{
+				ProviderPath(providerID, "api_key"): v,
+			}, CredentialFields(providerID)...)
+		}); err != nil {
 			return fmt.Errorf("failed to save api key to config file: %w", err)
 		}
-		setKeyOrToken = func() { providerConfig.APIKey = v }
+		setKeyOrToken = func() {
+			providerConfig.APIKey = v
+			providerConfig.OAuthToken = nil
+			providerConfig.ChatGPTModels = nil
+			providerConfig.GrokModels = nil
+		}
 	case *oauth.Token:
-		if err := s.SetConfigFields(scope, map[string]any{
-			fmt.Sprintf("providers.%s.api_key", providerID): v.AccessToken,
-			fmt.Sprintf("providers.%s.oauth", providerID):   v,
+		isToken = true
+		// Hold the refresh lock across the write so a peer's in-flight
+		// token exchange cannot land on top of a credential the user just
+		// obtained interactively — which would silently invalidate the
+		// login they only just completed.
+		fields := map[string]any{
+			ProviderPath(providerID, "oauth"): v,
+		}
+		if providerID != string(catwalk.InferenceProviderOpenAI) {
+			fields[ProviderPath(providerID, "api_key")] = v.AccessToken
+		}
+		if err := s.withRefreshLock(providerID, func() error {
+			return s.SetConfigFields(scope, fields)
 		}); err != nil {
 			return err
 		}
+		if providerID == string(catwalk.InferenceProviderOpenAI) {
+			// Either OAuth or an API key, never both: the login retires
+			// any key that came before it.
+			if err := s.RemoveConfigField(scope, ProviderPath(providerID, "api_key")); err != nil {
+				return err
+			}
+		}
 		setKeyOrToken = func() {
-			providerConfig.APIKey = v.AccessToken
 			providerConfig.OAuthToken = v
-			switch providerID {
-			case string(catwalk.InferenceProviderCopilot):
+			if providerID == string(catwalk.InferenceProviderOpenAI) {
+				providerConfig.APIKey = ""
+				return
+			}
+			providerConfig.APIKey = v.AccessToken
+			if providerID == string(catwalk.InferenceProviderCopilot) {
 				providerConfig.SetupGitHubCopilot()
 			}
 		}
 	}
 
+	// Publish under tokenMu so a disk adoption that read the previous
+	// credential cannot overwrite this one.
+	s.tokenMu.Lock()
 	cfg := s.Config()
 	providerConfig, exists = cfg.Providers.Get(providerID)
 	if exists {
 		setKeyOrToken()
 		cfg.Providers.Set(providerID, providerConfig)
-		return nil
-	}
-
-	var foundProvider *catwalk.Provider
-	for _, p := range s.knownProviders {
-		if string(p.ID) == providerID {
-			foundProvider = &p
-			break
-		}
-	}
-
-	if foundProvider != nil {
-		providerConfig = ProviderConfig{
-			ID:           providerID,
-			Name:         foundProvider.Name,
-			BaseURL:      foundProvider.APIEndpoint,
-			Type:         foundProvider.Type,
-			Disable:      false,
-			ExtraHeaders: make(map[string]string),
-			ExtraParams:  make(map[string]string),
-			Models:       foundProvider.Models,
-		}
-		setKeyOrToken()
 	} else {
-		return fmt.Errorf("provider with ID %s not found in known providers", providerID)
+		var foundProvider *catwalk.Provider
+		for _, p := range s.knownProviders {
+			if string(p.ID) == providerID {
+				foundProvider = &p
+				break
+			}
+		}
+
+		if foundProvider != nil {
+			providerConfig = ProviderConfig{
+				ID:           providerID,
+				Name:         foundProvider.Name,
+				BaseURL:      foundProvider.APIEndpoint,
+				Type:         foundProvider.Type,
+				Disable:      false,
+				ExtraHeaders: make(map[string]string),
+				ExtraParams:  make(map[string]string),
+				Models:       foundProvider.Models,
+			}
+			setKeyOrToken()
+		} else {
+			s.tokenMu.Unlock()
+			return fmt.Errorf("provider with ID %s not found in known providers", providerID)
+		}
+		cfg.Providers.Set(providerID, providerConfig)
 	}
-	cfg.Providers.Set(providerID, providerConfig)
+	// The new credential replaces any refreshed token still waiting to be
+	// saved, so that save must not be retried over it.
+	delete(s.pendingPersist, providerID)
+	s.tokenMu.Unlock()
+
+	// After authenticating with Hyper, re-fetch the provider catalog so
+	// the latest models are available without restarting.
+	if providerID == "hyper" {
+		if refetchErr := s.RefetchHyperProvider(context.Background()); refetchErr != nil {
+			slog.Warn("Failed to refetch Hyper provider after auth", "error", refetchErr)
+		}
+	}
+	// After authenticating with a ChatGPT account, fetch the Codex model
+	// catalog the subscription grants and persist it so the models
+	// dialog can offer it beside the API-key catalog.
+	if providerID == string(catwalk.InferenceProviderOpenAI) && isToken {
+		s.refetchOpenAIModels(context.Background(), scope)
+	}
+	// Same for a Grok account: fetch the model catalog the Grok plan
+	// grants and persist it.
+	if providerID == string(catwalk.InferenceProviderXAI) && isToken {
+		s.refetchGrokModels(context.Background(), scope)
+	}
+	// A provider whose catalog sits behind its login lists no models until
+	// signed in, so read the catalog now rather than at the next start.
+	if isToken && providerConfig.Catalog != nil {
+		s.refetchCatalog(providerID, providerConfig)
+	}
 	return nil
+}
+
+// refetchCatalog reads a provider's declared model catalog with its fresh
+// credential and keeps the result in memory. A failure leaves the existing
+// models in place and the login still succeeds.
+func (s *ConfigStore) refetchCatalog(providerID string, pc ProviderConfig) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	models, err := discover.Catalog(ctx, discover.CatalogConfig{
+		ID:       cmp.Or(pc.ID, providerID),
+		Spec:     pc.Catalog,
+		BaseURL:  pc.BaseURL,
+		Bearer:   pc.OAuthToken.AccessToken,
+		Headers:  pc.ExtraHeaders,
+		Existing: pc.Models,
+	}, s.Resolver())
+	if err != nil {
+		slog.Warn("Failed to fetch provider model catalog after sign-in", "provider", providerID, "error", err)
+		return
+	}
+	pc.Models = models
+	s.Config().Providers.Set(providerID, pc)
+}
+
+// fetchOpenAIModels fetches the ChatGPT model catalog from the Codex
+// backend. A package variable so tests can stub the network call,
+// matching how the catwalk and hyper syncers are swappable globals.
+var fetchOpenAIModels = openai.Models
+
+// refetchOpenAIModels stores the Codex model catalog the ChatGPT plan
+// grants next to the provider's API-key models. Best effort: a failure
+// leaves the existing catalog in place and the login still succeeds.
+func (s *ConfigStore) refetchOpenAIModels(ctx context.Context, scope Scope) {
+	const providerID = string(catwalk.InferenceProviderOpenAI)
+	// The models endpoint rejects a stale token with a 401.
+	token := s.freshOAuthToken(ctx, scope, providerID)
+	if token == nil {
+		return
+	}
+	models, err := fetchOpenAIModels(ctx, token)
+	if err != nil {
+		slog.Warn("Failed to fetch ChatGPT model catalog after auth", "error", err)
+		return
+	}
+	if err := s.update(scope, func(c *Config) map[string]any {
+		p, ok := c.Providers.Get(providerID)
+		if !ok {
+			return nil
+		}
+		p.ChatGPTModels = models
+		c.Providers.Set(providerID, p)
+		return map[string]any{
+			"providers.openai.chatgpt_models": models,
+		}
+	}); err != nil {
+		slog.Warn("Failed to persist ChatGPT model catalog", "error", err)
+	}
+}
+
+// RefetchOpenAIChatGPTModels fills in the ChatGPT model catalog when the
+// OpenAI provider is signed in but has none — because the fetch at login
+// time failed, or the credentials predate the catalog. A no-op once the
+// catalog exists, so callers can invoke it freely on model updates: an
+// existing catalog is refreshed at startup instead, when Catwalk delivers
+// a new one (see Load).
+func (s *ConfigStore) RefetchOpenAIChatGPTModels(ctx context.Context) {
+	cfg := s.Config()
+	pc, ok := cfg.Providers.Get(string(catwalk.InferenceProviderOpenAI))
+	if !ok || pc.OAuthToken == nil || len(pc.ChatGPTModels) > 0 {
+		return
+	}
+	s.refetchOpenAIModels(ctx, ScopeGlobal)
+}
+
+// fetchGrokModels fetches the Grok model catalog from the xAI API. A
+// package variable so tests can stub the network call, matching how the
+// catwalk and hyper syncers are swappable globals.
+var fetchGrokModels = grok.Models
+
+// refetchGrokModels stores the model catalog the Grok plan grants next
+// to the provider's API-key models. Best effort: a failure leaves the
+// existing catalog in place and the login still succeeds.
+func (s *ConfigStore) refetchGrokModels(ctx context.Context, scope Scope) {
+	const providerID = string(catwalk.InferenceProviderXAI)
+	// The models endpoint rejects a stale token with a 401.
+	token := s.freshOAuthToken(ctx, scope, providerID)
+	if token == nil {
+		return
+	}
+	models, err := fetchGrokModels(ctx, token)
+	if err != nil {
+		slog.Warn("Failed to fetch Grok model catalog after auth", "error", err)
+		return
+	}
+	if err := s.update(scope, func(c *Config) map[string]any {
+		p, ok := c.Providers.Get(providerID)
+		if !ok {
+			return nil
+		}
+		p.GrokModels = models
+		c.Providers.Set(providerID, p)
+		return map[string]any{
+			"providers.xai.grok_models": models,
+		}
+	}); err != nil {
+		slog.Warn("Failed to persist Grok model catalog", "error", err)
+	}
+}
+
+// RefetchGrokModels fills in the Grok model catalog when the xAI
+// provider is signed in but has none — because the fetch at login time
+// failed, or the credentials predate the catalog. A no-op once the
+// catalog exists, so callers can invoke it freely on model updates: an
+// existing catalog is refreshed at startup instead, when Catwalk
+// delivers a new one (see Load).
+func (s *ConfigStore) RefetchGrokModels(ctx context.Context) {
+	cfg := s.Config()
+	pc, ok := cfg.Providers.Get(string(catwalk.InferenceProviderXAI))
+	if !ok || pc.OAuthToken == nil || len(pc.GrokModels) > 0 {
+		return
+	}
+	s.refetchGrokModels(ctx, ScopeGlobal)
 }
 
 // RefreshOAuthToken refreshes the OAuth token for the given provider.
@@ -518,8 +1095,8 @@ func (s *ConfigStore) SetProviderAPIKey(scope Scope, providerID string, apiKey a
 // two crush instances (or two goroutines) refresh concurrently with the
 // same stored refresh token, the second exchange reuses an already-revoked
 // token, trips the provider's reuse detection, and revokes the entire
-// token family — leaving both with dead tokens even though each refresh
-// "succeeded".
+// token family. Both are then left with dead tokens even though each
+// refresh "succeeded".
 //
 // To prevent that, refreshes are single-flighted at two levels:
 //
@@ -528,32 +1105,75 @@ func (s *ConfigStore) SetProviderAPIKey(scope Scope, providerID string, apiKey a
 //   - Cross-process: a per-provider advisory lock is held across the whole
 //     read-decide-exchange-write cycle, so only one process exchanges at a
 //     time. A process that acquires the lock after a peer rotated finds the
-//     peer's fresh token on disk and adopts it instead of exchanging.
+//     peer's refresh token on disk and uses it instead of its own.
+//
+// A credential issued within refreshCooldown is left alone, since a renewal
+// that just happened answers this request too. Use RefreshRejectedOAuthToken
+// when a request was refused, so that cooldown does not apply.
 func (s *ConfigStore) RefreshOAuthToken(ctx context.Context, scope Scope, providerID string) error {
 	key := fmt.Sprintf("%d\x00%s", scope, providerID)
 	_, err, _ := s.refreshSF.Do(key, func() (any, error) {
-		return nil, s.refreshOAuthTokenLocked(ctx, scope, providerID)
+		return nil, s.refreshOAuthTokenLocked(ctx, scope, providerID, nil)
 	})
 	return err
 }
 
-// refreshOAuthTokenLocked performs the cross-process single-flighted
-// refresh. It is invoked through refreshSF, so at most one goroutine per
-// provider runs it at a time within this process.
-func (s *ConfigStore) refreshOAuthTokenLocked(ctx context.Context, scope Scope, providerID string) error {
-	cfg := s.Config()
-	providerConfig, exists := cfg.Providers.Get(providerID)
+// RefreshRejectedOAuthToken renews the credential after a provider refused
+// rejected, the token the failed request was sent with.
+//
+// Several requests in flight on the same token tend to fail together, and
+// each asks for a renewal. Only the first should exchange: by the time the
+// others get here the live token differs from the one they were refused
+// with, so they report success and retry with it. A request refused on the
+// live token itself is always renewed, however recently that token was
+// issued, because the provider has just said it is no good.
+func (s *ConfigStore) RefreshRejectedOAuthToken(ctx context.Context, scope Scope, providerID string, rejected *oauth.Token) error {
+	if rejected == nil {
+		return s.RefreshOAuthToken(ctx, scope, providerID)
+	}
+	key := fmt.Sprintf("%d\x00%s\x00rejected\x00%s", scope, providerID, oauth.FingerprintSecret(rejected.AccessToken))
+	_, err, _ := s.refreshSF.Do(key, func() (any, error) {
+		return nil, s.refreshOAuthTokenLocked(ctx, scope, providerID, rejected)
+	})
+	return err
+}
+
+// ErrNoLogin is returned for refreshing the login of a provider that is
+// unknown or not signed in.
+var ErrNoLogin = errors.New("no login to refresh")
+
+// liveToken returns the provider's in-memory OAuth token.
+func (s *ConfigStore) liveToken(providerID string) (*oauth.Token, error) {
+	providerConfig, exists := s.Config().Providers.Get(providerID)
 	if !exists {
-		return fmt.Errorf("provider %s not found", providerID)
+		return nil, fmt.Errorf("%w: provider %s not found", ErrNoLogin, providerID)
 	}
 	if providerConfig.OAuthToken == nil {
-		return fmt.Errorf("provider %s does not have an OAuth token", providerID)
+		return nil, fmt.Errorf("%w: provider %s does not have an OAuth token", ErrNoLogin, providerID)
 	}
-	entryToken := providerConfig.OAuthToken
+	return providerConfig.OAuthToken, nil
+}
+
+// refreshOAuthTokenLocked performs the cross-process single-flighted
+// refresh. It is invoked through refreshSF. When rejected is set, the
+// refresh answers a refused request; see RefreshRejectedOAuthToken.
+func (s *ConfigStore) refreshOAuthTokenLocked(ctx context.Context, scope Scope, providerID string, rejected *oauth.Token) error {
+	if _, err := s.configPath(scope); errors.Is(err, ErrInvalidScope) {
+		return err
+	}
+	entryToken, err := s.liveToken(providerID)
+	if err != nil {
+		return err
+	}
+	slog.Info("Refreshing OAuth token",
+		"provider", providerID,
+		"refresh_token", entryToken.Fingerprint(),
+		"expires_in_s", entryToken.ExpiresInSeconds(),
+		"after_rejection", rejected != nil)
 
 	// Acquire the per-provider cross-process refresh lock. This is a
 	// dedicated lock file, not the config-write lock, and it does not take
-	// s.mu — so the network exchange below cannot stall unrelated config
+	// s.mu, so the network exchange below cannot stall unrelated config
 	// operations. The deadline exceeds the exchange timeout so that a peer
 	// mid-exchange has time to publish a token we can adopt. Lock ordering:
 	// the refresh lock is always taken before the config-write lock (via
@@ -562,89 +1182,590 @@ func (s *ConfigStore) refreshOAuthTokenLocked(ctx context.Context, scope Scope, 
 	defer cancel()
 	release, lockErr := lock.File(lockCtx, s.refreshLockPath(providerID))
 	if lockErr != nil {
+		if err := ctx.Err(); err != nil {
+			// The caller went away (shutdown, say) while we waited.
+			return fmt.Errorf("refresh OAuth token for provider %s: %w", providerID, err)
+		}
+		if _, pending := s.pendingToken(providerID); pending {
+			// Disk is stale for this provider until our own token is
+			// saved, so there is nothing safe to adopt from it.
+			return fmt.Errorf("acquire refresh lock for provider %s: %w", providerID, lockErr)
+		}
 		// Could not acquire the lock (peer wedged or deadline hit). Prefer a
 		// usable token already on disk over forcing our own exchange, which
 		// would risk reusing a rotated refresh token.
-		if diskToken := s.adoptableDiskToken(scope, providerID, entryToken); diskToken != nil {
+		diskToken, readErr := s.usableDiskToken(scope, providerID, entryToken)
+		if readErr != nil {
+			return fmt.Errorf("acquire refresh lock for provider %s: %w (and could not read the config file: %v)", providerID, lockErr, readErr)
+		}
+		if diskToken != nil {
 			slog.Warn("Refresh lock unavailable; adopting token from disk", "provider", providerID, "error", lockErr)
-			return s.applyToken(providerConfig, diskToken, providerID)
+			s.applyTokenIfUnchanged(providerID, entryToken, diskToken)
+			return nil
 		}
 		return fmt.Errorf("acquire refresh lock for provider %s: %w", providerID, lockErr)
 	}
 	defer release()
 
-	// Did a peer rotate the token while we waited for the lock? If disk now
-	// holds a different, unexpired token, adopt it instead of exchanging.
-	if diskToken := s.adoptableDiskToken(scope, providerID, entryToken); diskToken != nil {
-		slog.Info("Adopting token refreshed by another session", "provider", providerID)
-		return s.applyToken(providerConfig, diskToken, providerID)
+	// Another goroutine in this process may have replaced the credential
+	// while we waited, so decide against the live token, not the one we
+	// saw on the way in.
+	if entryToken, err = s.liveToken(providerID); err != nil {
+		return err
 	}
 
-	// Disk still holds our token (or no usable peer token exists) and we hold
-	// the lock, so we are the sole exchanger. Perform the exchange.
-	refreshedToken, refreshErr := s.exchange(ctx, providerID, entryToken.RefreshToken)
+	// A token we exchanged earlier but failed to save is newer than
+	// anything on disk, and the refresh token disk holds is already
+	// retired. Save it before anything else, and do not go near disk or
+	// the provider until that works.
+	if _, pending := s.pendingToken(providerID); pending {
+		if err := s.retryPendingPersistLocked(providerID); err != nil {
+			return fmt.Errorf("refresh OAuth token for provider %s: an earlier refreshed token is still unsaved: %w", providerID, err)
+		}
+		if entryToken, err = s.liveToken(providerID); err != nil {
+			return err
+		}
+	}
+
+	// Now that we hold the lock, disk is the authority on which credential
+	// is current: a peer may have rotated ours away while we waited. A
+	// failed read is not the same as "nothing newer", because spending our
+	// own refresh token after a peer rotated it revokes the whole family.
+	// So when disk cannot be read, nothing is exchanged.
+	diskToken, readErr := s.newerDiskToken(scope, providerID, entryToken)
+	if readErr != nil {
+		return fmt.Errorf("refresh OAuth token for provider %s: cannot tell whether another session rotated it: %w", providerID, readErr)
+	}
+	// An API key that another session saved in place of the login wins over
+	// the token we still hold, so take the key instead of overwriting it.
+	if s.HasConfigField(scope, ProviderPath(providerID, "api_key")) &&
+		!s.HasConfigField(scope, ProviderPath(providerID, "oauth")) {
+		if err := s.autoReload(ctx); err != nil {
+			return fmt.Errorf("refresh OAuth token for provider %s: load the API key that replaced it: %w", providerID, err)
+		}
+		if _, err := s.liveToken(providerID); err != nil {
+			slog.Info("Not refreshing OAuth token; an API key replaced it", "provider", providerID)
+			return nil
+		}
+	}
+	// Disk may hold the very access token the provider just refused, under
+	// a refresh token a peer rotated. Adopting it would not repair
+	// anything, so spend its refresh token instead.
+	diskHoldsRejected := rejected != nil && diskToken != nil && diskToken.AccessToken == rejected.AccessToken
+	if diskToken != nil && !diskToken.IsExpired() && !diskHoldsRejected {
+		slog.Info("Adopting token refreshed by another session",
+			"provider", providerID,
+			"refresh_token", entryToken.Fingerprint(),
+			"new_refresh_token", diskToken.Fingerprint())
+		s.applyTokenIfUnchanged(providerID, entryToken, diskToken)
+		return nil
+	}
+
+	if diskHoldsRejected {
+		slog.Info("Disk holds the rejected access token; exchanging its refresh token",
+			"provider", providerID,
+			"refresh_token", diskToken.Fingerprint())
+	} else if rejected != nil {
+		// The request was refused on rejected. If that is no longer the
+		// live credential, someone has already replaced it and the retry
+		// should simply use the replacement.
+		if entryToken.AccessToken != rejected.AccessToken {
+			slog.Info("Skipping OAuth refresh; the rejected credential was already replaced",
+				"provider", providerID,
+				"refresh_token", entryToken.Fingerprint())
+			return nil
+		}
+	} else if diskToken == nil && entryToken.JustIssued(refreshCooldown) && !entryToken.IsExpired() {
+		// A renewal that already happened moments ago answers this one.
+		// The triggers that ask for a refresh do not coordinate with each
+		// other, so several routinely arrive just after a renewal landed.
+		// Rotating again would retire a credential the other sessions have
+		// not read yet.
+		slog.Info("Skipping OAuth refresh; the credential was just issued",
+			"provider", providerID,
+			"refresh_token", entryToken.Fingerprint(),
+			"expires_in_s", entryToken.ExpiresInSeconds())
+		return nil
+	}
+
+	// The refresh token to spend is the one disk holds when it differs
+	// from ours: a peer rotated, and ours is already retired.
+	spend := entryToken
+	if diskToken != nil {
+		slog.Info("Exchanging with refresh token rotated by another session",
+			"provider", providerID,
+			"refresh_token", diskToken.Fingerprint())
+		spend = diskToken
+	}
+
+	refreshedToken, refreshErr := s.exchangeDetached(ctx, providerID, spend.RefreshToken)
 	if refreshErr != nil {
 		// The exchange may have failed because a peer rotated the refresh
-		// token in a window we did not cover. Re-check disk and adopt.
-		if diskToken := s.adoptableDiskToken(scope, providerID, entryToken); diskToken != nil {
-			slog.Info("Adopting token refreshed by another session after exchange failure", "provider", providerID)
-			return s.applyToken(providerConfig, diskToken, providerID)
+		// token in a window we did not cover. Re-check disk, still under
+		// the lock: adopt a usable token, or retry once with the peer's
+		// newer refresh token.
+		peerToken, readErr := s.newerDiskToken(scope, providerID, spend)
+		if readErr != nil {
+			return fmt.Errorf("failed to refresh OAuth token for provider %s: %w (and could not read the config file: %v)", providerID, refreshErr, readErr)
 		}
+		if peerToken != nil {
+			if !peerToken.IsExpired() {
+				slog.Info("Adopting token refreshed by another session after exchange failure", "provider", providerID)
+				s.applyTokenIfUnchanged(providerID, entryToken, peerToken)
+				return nil
+			}
+			if peerToken.RefreshToken != spend.RefreshToken {
+				slog.Info("Retrying exchange with refresh token rotated by another session", "provider", providerID)
+				spend = peerToken
+				refreshedToken, refreshErr = s.exchangeDetached(ctx, providerID, spend.RefreshToken)
+			}
+		}
+	}
+	if refreshErr != nil {
 		return fmt.Errorf("failed to refresh OAuth token for provider %s: %w", providerID, refreshErr)
 	}
 
-	slog.Info("Successfully refreshed OAuth token", "provider", providerID)
-	providerConfig.OAuthToken = refreshedToken
-	providerConfig.APIKey = refreshedToken.AccessToken
-	if providerID == string(catwalk.InferenceProviderCopilot) {
-		providerConfig.SetupGitHubCopilot()
-	}
-	cfg.Providers.Set(providerID, providerConfig)
-
-	if err := s.SetConfigFields(scope, map[string]any{
-		fmt.Sprintf("providers.%s.api_key", providerID): refreshedToken.AccessToken,
-		fmt.Sprintf("providers.%s.oauth", providerID):   refreshedToken,
-	}); err != nil {
-		return fmt.Errorf("failed to persist refreshed token: %w", err)
-	}
+	slog.Info("Successfully refreshed OAuth token",
+		"provider", providerID,
+		"refresh_token", spend.Fingerprint(),
+		"new_refresh_token", refreshedToken.Fingerprint(),
+		"rotated", refreshedToken.RefreshToken != spend.RefreshToken,
+		"expires_in", refreshedToken.ExpiresIn)
+	s.persistThenPublishLocked(scope, providerID, refreshedToken, spend)
 	return nil
 }
 
-// adoptableDiskToken returns the on-disk token for the provider when it is
-// usable and differs from entryToken — i.e. when another session has
-// already refreshed it and we should adopt that result rather than running
-// our own exchange. It returns nil when there is nothing newer to adopt.
-func (s *ConfigStore) adoptableDiskToken(scope Scope, providerID string, entryToken *oauth.Token) *oauth.Token {
+// persistThenPublishLocked saves a freshly exchanged token and then makes
+// it the live credential. The caller holds the refresh lock, and every
+// other credential write (an interactive login, another refresh) takes it
+// too, so nothing can have replaced the credential since the exchange.
+//
+// Disk comes first so that peers, which read disk, never see a credential
+// older than the one in use here. If the save fails the token is published
+// anyway, because the provider has already retired the refresh token we
+// spent and this is the only copy of its replacement. The provider is then
+// marked pending, and every later refresh or adoption retries the save
+// before touching disk or the provider.
+func (s *ConfigStore) persistThenPublishLocked(scope Scope, providerID string, token, spent *oauth.Token) {
+	err := s.writeTokenFields(scope, providerID, token)
+
+	s.tokenMu.Lock()
+	defer s.tokenMu.Unlock()
+	if providerConfig, ok := s.Config().Providers.Get(providerID); ok {
+		s.setTokenLocked(providerConfig, providerID, token)
+	}
+	if err == nil {
+		delete(s.pendingPersist, providerID)
+		return
+	}
+	if s.pendingPersist == nil {
+		s.pendingPersist = make(map[string]pendingToken)
+	}
+	s.pendingPersist[providerID] = pendingToken{scope: scope, token: token}
+	slog.Error("Refreshed OAuth token could not be saved; keeping it in memory and retrying the save on the next refresh",
+		"provider", providerID,
+		"new_refresh_token", token.Fingerprint(),
+		"rotated", token.RefreshToken != spent.RefreshToken,
+		"error", err)
+}
+
+// pendingToken is a refreshed token that is live in memory but not yet on
+// disk.
+type pendingToken struct {
+	scope Scope
+	token *oauth.Token
+}
+
+// pendingToken reports the provider's unsaved refreshed token, if any.
+func (s *ConfigStore) pendingToken(providerID string) (pendingToken, bool) {
+	s.tokenMu.Lock()
+	defer s.tokenMu.Unlock()
+	p, ok := s.pendingPersist[providerID]
+	return p, ok
+}
+
+// retryPendingPersistLocked tries again to save the provider's unsaved
+// refreshed token. The caller holds the refresh lock.
+func (s *ConfigStore) retryPendingPersistLocked(providerID string) error {
+	p, ok := s.pendingToken(providerID)
+	if !ok {
+		return nil
+	}
+	if err := s.writeTokenFields(p.scope, providerID, p.token); err != nil {
+		slog.Warn("Still could not save refreshed OAuth token", "provider", providerID, "error", err)
+		return err
+	}
+	s.tokenMu.Lock()
+	if cur, ok := s.pendingPersist[providerID]; ok && cur.token == p.token {
+		delete(s.pendingPersist, providerID)
+	}
+	s.tokenMu.Unlock()
+	slog.Info("Saved previously unsaved refreshed OAuth token",
+		"provider", providerID,
+		"refresh_token", p.token.Fingerprint())
+	return nil
+}
+
+// retryPendingPersist takes the refresh lock and retries a pending save.
+func (s *ConfigStore) retryPendingPersist(ctx context.Context, providerID string) error {
+	lockCtx, cancel := context.WithTimeout(ctx, credentialWriteLockDeadline)
+	defer cancel()
+	release, err := lock.File(lockCtx, s.refreshLockPath(providerID))
+	if err != nil {
+		return fmt.Errorf("acquire refresh lock for provider %s: %w", providerID, err)
+	}
+	defer release()
+	return s.retryPendingPersistLocked(providerID)
+}
+
+// writeTokenFields persists token as the provider's credential. A --clean
+// start saves it back to the file its login came from as well, since the
+// refresh token that file holds has just been spent.
+func (s *ConfigStore) writeTokenFields(scope Scope, providerID string, token *oauth.Token) error {
+	fields := tokenFields(providerID, token)
+	if path := cleanLoginsPath(); path != "" && scope == ScopeGlobal {
+		// The token is still saved for this session below; failing here only
+		// means other sessions must sign in again, so it does not fail the
+		// refresh.
+		if err := saveLoginBack(path, providerID, fields); err != nil {
+			slog.Warn("Failed to save a refreshed login back for other sessions", "provider", providerID, "path", path, "error", err)
+		}
+	}
+	if s.persistTokenFields != nil {
+		return s.persistTokenFields(scope, fields)
+	}
+	return s.SetConfigFields(scope, fields)
+}
+
+// tokenFields builds the config fields that persist an OAuth token. The
+// OpenAI provider does not mirror the access token into api_key so a
+// manually entered API key can coexist with the ChatGPT login.
+func tokenFields(providerID string, token *oauth.Token) map[string]any {
+	fields := map[string]any{
+		ProviderPath(providerID, "oauth"): token,
+	}
+	if providerID != string(catwalk.InferenceProviderOpenAI) {
+		fields[ProviderPath(providerID, "api_key")] = token.AccessToken
+	}
+	return fields
+}
+
+// WaitForTokenChange blocks until SignalAuthComplete is called for the
+// given provider or the context is cancelled. It is used by OnAuthRefresh
+// callbacks to wait for interactive re-authentication to complete before
+// retrying a failed request. The channel is created atomically with the
+// wait registration so a concurrent SignalAuthComplete cannot miss it.
+func (s *ConfigStore) WaitForTokenChange(ctx context.Context, providerID string) error {
+	s.authSignalMu.Lock()
+	ch, ok := s.authSignals[providerID]
+	if !ok {
+		ch = make(chan struct{})
+		if s.authSignals == nil {
+			s.authSignals = make(map[string]chan struct{})
+		}
+		s.authSignals[providerID] = ch
+	}
+	s.authSignalMu.Unlock()
+
+	select {
+	case <-ch:
+		// Remove the consumed signal so a subsequent
+		// SignalAuthComplete does not close an already-closed
+		// channel.
+		s.authSignalMu.Lock()
+		if s.authSignals[providerID] == ch {
+			delete(s.authSignals, providerID)
+		}
+		s.authSignalMu.Unlock()
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// SignalAuthComplete unblocks any goroutine waiting in WaitForTokenChange
+// for the given provider. If no waiter exists yet, it pre-creates and
+// immediately closes the channel so a subsequent WaitForTokenChange
+// returns without blocking. This eliminates the race where the signal
+// fires before the waiter registers.
+func (s *ConfigStore) SignalAuthComplete(providerID string) {
+	s.authSignalMu.Lock()
+	defer s.authSignalMu.Unlock()
+	if ch, ok := s.authSignals[providerID]; ok {
+		delete(s.authSignals, providerID)
+		select {
+		case <-ch:
+			// Already closed by a previous signal; nothing to do.
+		default:
+			close(ch)
+		}
+	} else {
+		// No waiter yet. Pre-create a closed channel so the next
+		// WaitForTokenChange returns immediately.
+		if s.authSignals == nil {
+			s.authSignals = make(map[string]chan struct{})
+		}
+		ch := make(chan struct{})
+		close(ch)
+		s.authSignals[providerID] = ch
+	}
+}
+
+// AdoptNewerDiskToken reconciles the in-memory OAuth token for a provider
+// with the copy on disk, adopting the peer's credential when it is newer
+// and still usable. It reports whether anything was adopted.
+//
+// A session that has sat idle still holds whatever token it loaded when it
+// started, which a peer may have rotated away hours ago. Deciding anything
+// from that stale snapshot is what makes a retired refresh token get
+// presented to a provider that rotates them, and presenting a retired one
+// costs the whole token family rather than just the attempt. Consulting
+// disk first means the decision is made against the credential that is
+// actually current, and costs one file read.
+//
+// Adoption is compare-and-swap: if the live credential changed while disk
+// was being read (a refresh or a sign-in landed), it is left alone.
+func (s *ConfigStore) AdoptNewerDiskToken(scope Scope, providerID string) (bool, error) {
+	providerConfig, exists := s.Config().Providers.Get(providerID)
+	if !exists || providerConfig.OAuthToken == nil {
+		return false, nil
+	}
+	if _, pending := s.pendingToken(providerID); pending {
+		// Our unsaved token is newer than anything on disk. Try the save
+		// again, and adopt nothing either way.
+		return false, s.retryPendingPersist(context.Background(), providerID)
+	}
+	observed := providerConfig.OAuthToken
+	diskToken, err := s.usableDiskToken(scope, providerID, observed)
+	if err != nil || diskToken == nil {
+		return false, err
+	}
+	if s.beforeAdoptApply != nil {
+		s.beforeAdoptApply()
+	}
+	if !s.applyTokenIfUnchanged(providerID, observed, diskToken) {
+		slog.Info("Not adopting token from disk; the credential changed while reading it", "provider", providerID)
+		return false, nil
+	}
+	slog.Info("Adopted token refreshed by another session",
+		"provider", providerID,
+		"refresh_token", observed.Fingerprint(),
+		"new_refresh_token", diskToken.Fingerprint(),
+		"expires_in_s", diskToken.ExpiresInSeconds())
+	return true, nil
+}
+
+// AdoptPeerRefreshedToken looks for a usable credential published by
+// another session, for use after our own exchange came back rejected. It
+// reports whether one was adopted.
+//
+// A rejected exchange reads as a revoked credential, but it has a second
+// cause that looks identical: a peer rotated the family in a window we did
+// not cover, and its replacement had not reached disk by the time we looked.
+// Waiting for the refresh lock lets an exchange that is still in flight
+// finish and publish, which separates the two. The difference matters,
+// because one of them costs the user an interactive sign-in and the other
+// costs a file read.
+//
+// The read and the apply both happen while the lock is held, and the apply
+// is compare-and-swap, so a credential that changed in the meantime is
+// never rolled back to what disk held when we looked.
+func (s *ConfigStore) AdoptPeerRefreshedToken(ctx context.Context, scope Scope, providerID string) (bool, error) {
+	providerConfig, exists := s.Config().Providers.Get(providerID)
+	if !exists || providerConfig.OAuthToken == nil {
+		return false, nil
+	}
+	observed := providerConfig.OAuthToken
+
+	lockCtx, cancel := context.WithTimeout(ctx, refreshLockDeadline)
+	defer cancel()
+	release, err := lock.File(lockCtx, s.refreshLockPath(providerID))
+	if err != nil {
+		return false, fmt.Errorf("acquire refresh lock for provider %s: %w", providerID, err)
+	}
+	defer release()
+
+	if _, pending := s.pendingToken(providerID); pending {
+		// Our unsaved token is newer than anything on disk. Try the save
+		// again, and adopt nothing either way.
+		return false, s.retryPendingPersistLocked(providerID)
+	}
+
+	diskToken, err := s.usableDiskToken(scope, providerID, observed)
+	if err != nil || diskToken == nil {
+		return false, err
+	}
+	if s.beforeAdoptApply != nil {
+		s.beforeAdoptApply()
+	}
+	if !s.applyTokenIfUnchanged(providerID, observed, diskToken) {
+		slog.Info("Not adopting token from disk; the credential changed while reading it", "provider", providerID)
+		return false, nil
+	}
+	slog.Info("Adopted token refreshed by another session after our exchange was rejected",
+		"provider", providerID,
+		"refresh_token", observed.Fingerprint(),
+		"new_refresh_token", diskToken.Fingerprint(),
+		"expires_in_s", diskToken.ExpiresInSeconds())
+	return true, nil
+}
+
+// newerDiskToken returns the on-disk token for the provider when it
+// supersedes entryToken, meaning another session (possibly in another
+// process) has replaced the credential. It returns nil when disk holds
+// nothing newer, and an error when disk could not be read, which callers
+// must not mistake for "nothing newer".
+//
+// Rotation is judged by refresh-token identity. Every exchange this process
+// makes is written to disk before the refresh lock is released, so a
+// different refresh token on disk can only have been put there afterwards
+// by someone else, and ours is the one that is retired. Expiry times are
+// not consulted for that decision: a peer's token may well have been issued
+// with a shorter lifetime than ours. Only when the refresh tokens match
+// (providers like Copilot that never rotate them) does expiry decide which
+// access token is the newer one.
+//
+// The result may itself be expired: providers that rotate refresh tokens
+// invalidate ours the moment a peer refreshes, so the peer's refresh token
+// is the only one the provider will still accept even after its access
+// token ages out. Callers decide whether to adopt the token wholesale or
+// merely spend its refresh token.
+func (s *ConfigStore) newerDiskToken(scope Scope, providerID string, entryToken *oauth.Token) (*oauth.Token, error) {
 	diskToken, err := s.loadTokenFromDisk(scope, providerID)
 	if err != nil {
 		slog.Warn("Failed to read token from config file", "provider", providerID, "error", err)
-		return nil
+		return nil, err
 	}
-	if diskToken == nil || diskToken.IsExpired() {
-		return nil
+	if diskToken == nil {
+		return nil, nil
 	}
-	if diskToken.AccessToken == entryToken.AccessToken {
-		// Same token we started with; nobody refreshed since.
-		return nil
+	if diskToken.RefreshToken == "" && entryToken.RefreshToken != "" {
+		// Adopting would strand us with no way to refresh later, and
+		// there is nothing to spend on an exchange.
+		return nil, nil
 	}
-	return diskToken
+	if diskToken.RefreshToken != entryToken.RefreshToken {
+		return diskToken, nil
+	}
+	if diskToken.AccessToken == entryToken.AccessToken || diskToken.ExpiresAt <= entryToken.ExpiresAt {
+		return nil, nil
+	}
+	return diskToken, nil
 }
 
-// exchange performs the provider-specific OAuth token exchange. Tests may
-// override it via the exchangeToken field; production uses the real
-// provider clients.
+// usableDiskToken returns the on-disk token only when it supersedes
+// entryToken and is still valid, meaning it can be adopted as-is with no
+// exchange at all.
+func (s *ConfigStore) usableDiskToken(scope Scope, providerID string, entryToken *oauth.Token) (*oauth.Token, error) {
+	diskToken, err := s.newerDiskToken(scope, providerID, entryToken)
+	if err != nil || diskToken == nil || diskToken.IsExpired() {
+		return nil, err
+	}
+	return diskToken, nil
+}
+
+// rejectedRefreshTokenTTL is how long a refused refresh token is answered
+// from memory. It is short so one mistaken refusal cannot outlast an outage.
+const rejectedRefreshTokenTTL = 5 * time.Minute
+
+type rejectedRefresh struct {
+	err   error
+	until time.Time
+}
+
+// exchangeDetached performs a token exchange on a context detached from
+// the caller's, with a budget of its own.
+//
+// A successful exchange rotates the credential at the provider, so
+// abandoning one halfway retires the refresh token we presented and leaves
+// its replacement nowhere. That costs an interactive sign-in, and it costs
+// it for every session sharing the account rather than only the one that
+// gave up. Callers ask for a refresh from whatever happens to be running
+// at the time (a turn that can end, a panel poll with seconds to spend),
+// and their deadlines are the right bound on how long to wait for the
+// refresh lock, never on whether an exchange already in flight may finish.
+func (s *ConfigStore) exchangeDetached(ctx context.Context, providerID, refreshToken string) (*oauth.Token, error) {
+	// Until the request goes out nothing has been spent, so a caller that
+	// has gone away (shutdown, say) still gets to stop us here.
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("not starting token exchange for provider %s: %w", providerID, err)
+	}
+	exchangeCtx, cancel := context.WithTimeout(
+		context.WithoutCancel(ctx), TokenExchangeTimeout)
+	defer cancel()
+	return s.exchange(exchangeCtx, providerID, refreshToken)
+}
+
+// exchange performs the provider-specific OAuth token exchange, answering
+// from memory for a refresh token the provider recently refused.
 func (s *ConfigStore) exchange(ctx context.Context, providerID, refreshToken string) (*oauth.Token, error) {
+	now := time.Now
+	if s.now != nil {
+		now = s.now
+	}
+	s.rejectedMu.Lock()
+	rejected, ok := s.rejectedRefreshTokens[refreshToken]
+	if ok && !now().Before(rejected.until) {
+		delete(s.rejectedRefreshTokens, refreshToken)
+		ok = false
+	}
+	s.rejectedMu.Unlock()
+	if ok {
+		return nil, rejected.err
+	}
+	token, err := s.exchangeWithProvider(ctx, providerID, refreshToken)
+	var exchangeErr *oauth.TokenExchangeError
+	if errors.As(err, &exchangeErr) && exchangeErr.IsRefreshTokenRevoked() {
+		s.rejectedMu.Lock()
+		if s.rejectedRefreshTokens == nil {
+			s.rejectedRefreshTokens = make(map[string]rejectedRefresh)
+		}
+		s.rejectedRefreshTokens[refreshToken] = rejectedRefresh{err: err, until: now().Add(rejectedRefreshTokenTTL)}
+		s.rejectedMu.Unlock()
+	}
+	return token, err
+}
+
+// exchangeWithProvider calls the provider's token endpoint. Tests may
+// override it via the exchangeToken field.
+func (s *ConfigStore) exchangeWithProvider(ctx context.Context, providerID, refreshToken string) (*oauth.Token, error) {
 	if s.exchangeToken != nil {
 		return s.exchangeToken(ctx, providerID, refreshToken)
 	}
 	switch providerID {
 	case string(catwalk.InferenceProviderCopilot):
 		return copilot.RefreshToken(ctx, refreshToken)
+	case string(catwalk.InferenceProviderOpenAI):
+		return openai.RefreshToken(ctx, refreshToken)
+	case string(catwalk.InferenceProviderXAI):
+		return grok.RefreshToken(ctx, refreshToken)
 	case hyperp.Name:
 		return hyper.ExchangeToken(ctx, refreshToken)
 	default:
+		// A provider declared in config drives its own refresh from the
+		// OAuth block that declared it, so plugins need no code here.
+		if pc, ok := s.Config().Providers.Get(providerID); ok && pc.UsesOAuth() {
+			return generic.RefreshToken(ctx, pc.Auth, refreshToken)
+		}
 		return nil, fmt.Errorf("OAuth refresh not supported for provider %s", providerID)
 	}
+}
+
+// withRefreshLock runs fn while holding the per-provider cross-process
+// refresh lock, so a credential write cannot interleave with a peer's
+// token exchange. Acquisition is best effort: when the lock cannot be
+// taken in time, fn runs anyway rather than blocking a write the user is
+// waiting on.
+func (s *ConfigStore) withRefreshLock(providerID string, fn func() error) error {
+	ctx, cancel := context.WithTimeout(context.Background(), credentialWriteLockDeadline)
+	defer cancel()
+	release, err := lock.File(ctx, s.refreshLockPath(providerID))
+	if err != nil {
+		slog.Warn("Writing credentials without the refresh lock", "provider", providerID, "error", err)
+		return fn()
+	}
+	defer release()
+	return fn()
 }
 
 // refreshLockPath returns the path to the per-provider cross-process refresh
@@ -653,20 +1774,76 @@ func (s *ConfigStore) exchange(ctx context.Context, providerID, refreshToken str
 // on demand by lock.File and is never removed (flock keys on inode, not
 // path).
 func (s *ConfigStore) refreshLockPath(providerID string) string {
-	dir := filepath.Join(filepath.Dir(s.globalDataPath), "locks")
+	// A --clean start shares the lock of the sessions its logins came from.
+	dir := filepath.Join(filepath.Dir(cmp.Or(cleanLoginsPath(), s.globalDataPath)), "locks")
 	_ = os.MkdirAll(dir, 0o755)
-	return filepath.Join(dir, fmt.Sprintf("%s.refresh.lock", providerID))
+	// Escaped so an ID with a slash, colon, or dots stays one valid file name in dir.
+	return filepath.Join(dir, url.QueryEscape(providerID)+".refresh.lock")
 }
 
-// applyToken updates the in-memory provider config with the given token.
-func (s *ConfigStore) applyToken(providerConfig ProviderConfig, token *oauth.Token, providerID string) error {
+// applyToken installs token as the provider's live credential.
+func (s *ConfigStore) applyToken(providerID string, token *oauth.Token) {
+	s.tokenMu.Lock()
+	defer s.tokenMu.Unlock()
+	if providerConfig, ok := s.Config().Providers.Get(providerID); ok {
+		s.setTokenLocked(providerConfig, providerID, token)
+	}
+}
+
+// applyTokenIfUnchanged installs token only if the live credential is
+// still observed, reporting whether it did. Adopting from disk is a
+// read-then-write, and a refresh or sign-in that lands in between must not
+// be rolled back to what disk held when we looked.
+func (s *ConfigStore) applyTokenIfUnchanged(providerID string, observed, token *oauth.Token) bool {
+	s.tokenMu.Lock()
+	defer s.tokenMu.Unlock()
+	providerConfig, ok := s.Config().Providers.Get(providerID)
+	if !ok || !sameCredential(providerConfig.OAuthToken, observed) {
+		return false
+	}
+	s.setTokenLocked(providerConfig, providerID, token)
+	return true
+}
+
+// sameCredential reports whether a and b are the same OAuth credential.
+func sameCredential(a, b *oauth.Token) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.AccessToken == b.AccessToken && a.RefreshToken == b.RefreshToken
+}
+
+// reapplyPendingTokens puts unsaved refreshed tokens back into cfg, which
+// was just loaded from disk and so holds the older credentials.
+func (s *ConfigStore) reapplyPendingTokens(cfg *Config) {
+	s.tokenMu.Lock()
+	defer s.tokenMu.Unlock()
+	for providerID, p := range s.pendingPersist {
+		if providerConfig, ok := cfg.Providers.Get(providerID); ok {
+			cfg.Providers.Set(providerID, withToken(providerConfig, providerID, p.token))
+		}
+	}
+}
+
+// setTokenLocked writes token into providerConfig and publishes it. The
+// caller holds tokenMu and passes the provider config it just read, so no
+// other field can be rolled back by a stale copy.
+func (s *ConfigStore) setTokenLocked(providerConfig ProviderConfig, providerID string, token *oauth.Token) {
+	s.Config().Providers.Set(providerID, withToken(providerConfig, providerID, token))
+}
+
+// withToken returns providerConfig carrying token as its credential.
+func withToken(providerConfig ProviderConfig, providerID string, token *oauth.Token) ProviderConfig {
 	providerConfig.OAuthToken = token
-	providerConfig.APIKey = token.AccessToken
+	// The OpenAI provider holds exactly one credential, so a ChatGPT
+	// token means there is no API key side by side with it.
+	if providerID != string(catwalk.InferenceProviderOpenAI) {
+		providerConfig.APIKey = token.AccessToken
+	}
 	if providerID == string(catwalk.InferenceProviderCopilot) {
 		providerConfig.SetupGitHubCopilot()
 	}
-	s.Config().Providers.Set(providerID, providerConfig)
-	return nil
+	return providerConfig
 }
 
 // loadTokenFromDisk reads the OAuth token for the given provider from the
@@ -677,8 +1854,13 @@ func (s *ConfigStore) loadTokenFromDisk(scope Scope, providerID string) (*oauth.
 	if err != nil {
 		return nil, err
 	}
+	// A --clean start watches the file its logins came from, where other
+	// sessions save the tokens they refresh.
+	if clean := cleanLoginsPath(); clean != "" && scope == ScopeGlobal {
+		path = clean
+	}
 
-	data, err := os.ReadFile(path)
+	data, err := fsext.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, nil
@@ -686,7 +1868,17 @@ func (s *ConfigStore) loadTokenFromDisk(scope Scope, providerID string) (*oauth.
 		return nil, err
 	}
 
-	oauthKey := fmt.Sprintf("providers.%s.oauth", providerID)
+	if len(bytes.TrimSpace(data)) == 0 {
+		return nil, nil
+	}
+	// gjson finds nothing in a file it cannot parse, which would read as
+	// "no token on disk". A truncated or half-written file says nothing
+	// about whether a peer rotated, so report it as the read failure it is.
+	if !json.Valid(data) {
+		return nil, fmt.Errorf("config file %s is not valid JSON", path)
+	}
+
+	oauthKey := ProviderPath(providerID, "oauth")
 	oauthResult := gjson.Get(string(data), oauthKey)
 	if !oauthResult.Exists() {
 		return nil, nil
@@ -745,7 +1937,16 @@ func NewTestStore(cfg *Config, loadedPaths ...string) *ConfigStore {
 	return &ConfigStore{
 		config:      cfg,
 		loadedPaths: loadedPaths,
+		resolver:    NewShellVariableResolver(env.New()),
 	}
+}
+
+// NewTestStoreAt is [NewTestStore] for a store whose working directory is
+// dir.
+func NewTestStoreAt(dir string, cfg *Config) *ConfigStore {
+	s := NewTestStore(cfg)
+	s.workingDir = dir
+	return s
 }
 
 // ImportCopilot attempts to import a GitHub Copilot token from disk.
@@ -797,9 +1998,11 @@ func (s *ConfigStore) ConfigStaleness() StalenessResult {
 	var result StalenessResult
 	result.Errors = make(map[string]error)
 
-	for _, path := range s.trackedConfigPaths {
-		snapshot, hadSnapshot := s.snapshots[path]
+	s.writeMu.RLock()
+	snapshots := s.snapshots
+	s.writeMu.RUnlock()
 
+	for path, snapshot := range snapshots {
 		info, err := os.Stat(path)
 		exists := err == nil && !info.IsDir()
 
@@ -810,7 +2013,7 @@ func (s *ConfigStore) ConfigStaleness() StalenessResult {
 		}
 
 		if !exists {
-			if hadSnapshot && snapshot.Exists {
+			if snapshot.Exists {
 				// File existed before but now missing
 				result.Missing = append(result.Missing, path)
 				result.Dirty = true
@@ -819,7 +2022,7 @@ func (s *ConfigStore) ConfigStaleness() StalenessResult {
 		}
 
 		// File exists now
-		if !hadSnapshot || !snapshot.Exists {
+		if !snapshot.Exists {
 			// File didn't exist before but does now
 			result.Changed = append(result.Changed, path)
 			result.Dirty = true
@@ -840,78 +2043,32 @@ func (s *ConfigStore) ConfigStaleness() StalenessResult {
 	return result
 }
 
-// RefreshStalenessSnapshot captures fresh snapshots of all tracked config files.
-// Call this after reloading config to clear dirty state.
-func (s *ConfigStore) RefreshStalenessSnapshot() error {
-	if s.snapshots == nil {
-		s.snapshots = make(map[string]fileSnapshot)
-	}
-
-	for _, path := range s.trackedConfigPaths {
-		info, err := os.Stat(path)
-		exists := err == nil && !info.IsDir()
-
-		snapshot := fileSnapshot{
-			Path:   path,
-			Exists: exists,
-		}
-
-		if exists {
-			snapshot.Size = info.Size()
-			snapshot.ModTime = info.ModTime().UnixNano()
-		}
-
-		s.snapshots[path] = snapshot
-	}
-
-	return nil
+// CaptureStalenessSnapshot tracks the given paths, plus the workspace and
+// global config, and records their current state.
+func (s *ConfigStore) CaptureStalenessSnapshot(paths []string) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	s.captureStalenessSnapshotLocked(paths)
 }
 
-// CaptureStalenessSnapshot captures snapshots for the given paths, building the
-// tracked config paths list. Paths are deduplicated and normalized.
-func (s *ConfigStore) CaptureStalenessSnapshot(paths []string) {
-	// Build unique set of normalized paths
-	seen := make(map[string]struct{})
-	for _, p := range paths {
-		if p == "" {
+// captureStalenessSnapshotLocked is CaptureStalenessSnapshot for callers that
+// hold writeMu.
+func (s *ConfigStore) captureStalenessSnapshotLocked(paths []string) {
+	snapshots := make(map[string]fileSnapshot)
+	for _, path := range slices.Concat(paths, []string{s.workspacePath, s.globalDataPath}) {
+		if path == "" {
 			continue
 		}
-		// Normalize path
-		abs, err := filepath.Abs(p)
-		if err != nil {
-			abs = p
+		if abs, err := filepath.Abs(path); err == nil {
+			path = abs
 		}
-		seen[abs] = struct{}{}
-	}
-
-	// Also track workspace and global config paths if set
-	if s.workspacePath != "" {
-		abs, err := filepath.Abs(s.workspacePath)
-		if err == nil {
-			seen[abs] = struct{}{}
+		var snapshot fileSnapshot
+		if info, err := os.Stat(path); err == nil && !info.IsDir() {
+			snapshot = fileSnapshot{Exists: true, Size: info.Size(), ModTime: info.ModTime().UnixNano()}
 		}
+		snapshots[path] = snapshot
 	}
-	if s.globalDataPath != "" {
-		abs, err := filepath.Abs(s.globalDataPath)
-		if err == nil {
-			seen[abs] = struct{}{}
-		}
-	}
-
-	// Build sorted list for deterministic ordering
-	s.trackedConfigPaths = make([]string, 0, len(seen))
-	for p := range seen {
-		s.trackedConfigPaths = append(s.trackedConfigPaths, p)
-	}
-	slices.Sort(s.trackedConfigPaths)
-
-	// Capture initial snapshots
-	s.RefreshStalenessSnapshot()
-}
-
-// captureStalenessSnapshot is an alias for CaptureStalenessSnapshot for internal use.
-func (s *ConfigStore) captureStalenessSnapshot(paths []string) {
-	s.CaptureStalenessSnapshot(paths)
+	s.snapshots = snapshots
 }
 
 // ReloadFromDisk re-runs the config load/merge flow and updates the in-memory
@@ -932,8 +2089,11 @@ func (s *ConfigStore) reloadFromDiskLocked(ctx context.Context) error {
 	// Migrate deprecated disable_notifications before reloading config.
 	migrateDisableNotifications()
 
+	s.configMu.RLock()
+	shellEnv := s.shellEnv
+	s.configMu.RUnlock()
 	configPaths := lookupConfigs(s.workingDir)
-	cfg, loadedPaths, err := loadFromConfigPaths(configPaths)
+	cfg, loadedPaths, err := loadFromConfigPaths(shell.WithEnv(ctx, shellEnv...), configPaths)
 	if err != nil {
 		return fmt.Errorf("failed to reload config: %w", err)
 	}
@@ -947,10 +2107,11 @@ func (s *ConfigStore) reloadFromDiskLocked(ctx context.Context) error {
 
 	// Merge workspace config if present
 	workspacePath := filepath.Join(cfg.Options.DataDirectory, fmt.Sprintf("%s.json", appName))
-	if wsData, err := os.ReadFile(workspacePath); err == nil && len(wsData) > 0 {
+	if wsData, err := fsext.ReadFile(workspacePath); err == nil && len(wsData) > 0 {
 		if !json.Valid(wsData) {
 			return fmt.Errorf("invalid JSON in config file %s", workspacePath)
 		}
+		wsData = migrateCatwalkV2File(workspacePath, wsData)
 		merged, mergeErr := loadFromBytes(append([][]byte{mustMarshalConfig(cfg)}, wsData))
 		if mergeErr == nil {
 			dataDir := cfg.Options.DataDirectory
@@ -965,66 +2126,82 @@ func (s *ConfigStore) reloadFromDiskLocked(ctx context.Context) error {
 	if err := cfg.ValidateHooks(); err != nil {
 		return fmt.Errorf("invalid hook configuration on reload: %w", err)
 	}
+	if err := cfg.ValidateCustomTools(); err != nil {
+		return fmt.Errorf("invalid tool configuration on reload: %w", err)
+	}
 
 	// Preserve runtime overrides
 	overrides := s.overrides
 
-	// Reconfigure providers
-	env := env.New()
-	resolver := NewShellVariableResolver(env)
-	providers, err := Providers(cfg)
-	if err != nil {
-		return fmt.Errorf("failed to load providers during reload: %w", err)
+	// Capture explicit provider/model setup before environment discovery
+	// and this instance's runtime overrides are layered on (mirrors Load).
+	configuredFromFile := configuredFromFiles(cfg)
+
+	// Reapply model choices made in this instance. The global config file is
+	// shared, so it may now name a model a sibling instance selected; a
+	// reload triggered by an unrelated write must not swap the user's model
+	// mid-session. An external edit to the config still takes effect for any
+	// model type this instance never chose.
+	maps.Copy(cfg.Models, overrides.Models)
+	for name, m := range overrides.SessionMCP {
+		if cfg.MCP == nil {
+			cfg.MCP = MCPs{}
+		}
+		cfg.MCP[name] = m.Config
 	}
 
-	if err := cfg.configureProviders(ctx, s, env, resolver, providers); err != nil {
+	envVars, resolver, providerEnv, providerResolver := cfg.resolveEnvironment(s.workingDir)
+
+	gens := currentProviderGens()
+	providers, err := Providers(cfg)
+	if err != nil {
+		if len(providers) == 0 {
+			return fmt.Errorf("failed to load providers during reload: %w", err)
+		}
+		slog.Warn("Reload continuing with the previously known providers", "error", err)
+	}
+
+	if err := cfg.configureProviders(ctx, s, providerEnv, providerResolver, providers); err != nil {
 		return fmt.Errorf("failed to configure providers during reload: %w", err)
 	}
 
-	// Save current state for potential rollback
-	oldConfig := s.Config()
-	oldLoadedPaths := s.loadedPaths
-	oldResolver := s.resolver
-	oldKnownProviders := s.knownProviders
-	oldOverrides := s.overrides
-	oldWorkspacePath := s.workspacePath
+	// A refreshed token that could not be saved is newer than what the
+	// reload just read from disk, so carry it over.
+	s.reapplyPendingTokens(cfg)
 
-	// Update store state BEFORE running model/agent setup (so they see new config)
-	s.setConfig(cfg)
-	s.loadedPaths = loadedPaths
-	s.resolver = resolver
-	s.knownProviders = providers
-	s.overrides = overrides
-	s.workspacePath = workspacePath
-
-	// Mirror startup flow: setup models and agents against NEW config.
-	var setupErr error
+	// Finish models and agents before publishing, so readers never see a
+	// half-set-up config.
 	if !cfg.IsConfigured() {
 		slog.Warn("No providers configured after reload")
 	} else {
-		resolved, resolveErr := resolveSelectedModels(cfg, providers)
-		if resolveErr != nil {
-			setupErr = fmt.Errorf("failed to configure selected models during reload: %w", resolveErr)
+		resolved, err := resolveSelectedModels(cfg, providers)
+		if err != nil {
+			return fmt.Errorf("failed to configure selected models during reload: %w", err)
+		}
+		cfg.Models[SelectedModelTypeLarge] = resolved.Large
+		cfg.Models[SelectedModelTypeSmall] = resolved.Small
+		// Logging out of the selected provider leaves nothing usable
+		// to build an agent with; the picker still lists its models,
+		// and signing in again completes the setup.
+		if !cfg.HasUsableSelection() {
+			slog.Warn("No signed-in provider after reload, waiting for a sign-in")
 		} else {
-			cfg.Models[SelectedModelTypeLarge] = resolved.Large
-			cfg.Models[SelectedModelTypeSmall] = resolved.Small
-			s.SetupAgents()
+			cfg.SetupAgents()
 		}
 	}
 
-	// Rollback on setup failure
-	if setupErr != nil {
-		s.setConfig(oldConfig)
-		s.loadedPaths = oldLoadedPaths
-		s.resolver = oldResolver
-		s.knownProviders = oldKnownProviders
-		s.overrides = oldOverrides
-		s.workspacePath = oldWorkspacePath
-		return setupErr
-	}
+	s.publish(cfg, envVars, resolver)
+	s.loadedPaths = loadedPaths
+	s.configuredFromFile = configuredFromFile
+	s.knownProviders = providers
+	s.providerGens = gens
+	s.overrides = overrides
+	s.workspacePath = workspacePath
 
-	// Rebuild staleness tracking
-	s.captureStalenessSnapshot(loadedPaths)
+	// Rebuild staleness tracking. Track every discovered config path, not
+	// just the ones that loaded, so a config file created after this reload
+	// is detected as a change on the next staleness check.
+	s.captureStalenessSnapshotLocked(append(slices.Clone(configPaths), loadedPaths...))
 
 	return nil
 }
@@ -1051,5 +2228,9 @@ func (s *ConfigStore) autoReload(ctx context.Context) error {
 		return nil
 	}
 	defer s.writeMu.Unlock()
+	// Load may be holding a catalog lock that a reload needs.
+	if s.loading {
+		return nil
+	}
 	return s.reloadFromDiskLocked(ctx)
 }

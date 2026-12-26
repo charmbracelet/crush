@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"slices"
+	"strings"
 	"time"
 
 	"charm.land/fantasy"
@@ -50,17 +52,11 @@ func validateAgenticFetchParams(ctx context.Context, params tools.AgenticFetchPa
 //go:embed templates/agentic_fetch_prompt.md.tpl
 var agenticFetchPromptTmpl []byte
 
-func (c *coordinator) agenticFetchTool(_ context.Context, client *http.Client) (fantasy.AgentTool, error) {
+// agenticFetchTool builds the fetch subagent tool. allowed is the calling
+// agent's effective tool list; the subagent only gets the read tools in it.
+func (c *coordinator) agenticFetchTool(_ context.Context, client *http.Client, allowed []string) (fantasy.AgentTool, error) {
 	if client == nil {
-		transport := http.DefaultTransport.(*http.Transport).Clone()
-		transport.MaxIdleConns = 100
-		transport.MaxIdleConnsPerHost = 10
-		transport.IdleConnTimeout = 90 * time.Second
-
-		client = &http.Client{
-			Timeout:   30 * time.Second,
-			Transport: transport,
-		}
+		client = tools.DefaultHTTPClient(30 * time.Second)
 	}
 
 	return fantasy.NewParallelAgentTool(
@@ -85,6 +81,7 @@ func (c *coordinator) agenticFetchTool(_ context.Context, client *http.Client) (
 				permission.CreatePermissionRequest{
 					SessionID:   validationResult.SessionID,
 					Path:        c.cfg.WorkingDir(),
+					GrantKey:    tools.URLOrigin(params.URL),
 					ToolCallID:  call.ID,
 					ToolName:    tools.AgenticFetchToolName,
 					Action:      "fetch",
@@ -103,7 +100,21 @@ func (c *coordinator) agenticFetchTool(_ context.Context, client *http.Client) (
 			if err != nil {
 				return fantasy.NewTextErrorResponse(fmt.Sprintf("Failed to create temporary directory: %s", err)), nil
 			}
-			defer os.RemoveAll(tmpDir)
+			cleanup := func() { os.RemoveAll(tmpDir) }
+			started := false
+			defer func() {
+				if !started {
+					cleanup()
+				}
+			}()
+
+			small := c.smallOnlyModels(validationResult.SessionID).Small
+			readers := pageReaders(allowed)
+			fetchTools := c.fetchSubagentTools(tmpDir, client, allowed, small)
+			toolNames := make([]string, 0, len(fetchTools))
+			for _, tool := range fetchTools {
+				toolNames = append(toolNames, tool.Info().Name)
+			}
 
 			var fullPrompt string
 
@@ -114,9 +125,14 @@ func (c *coordinator) agenticFetchTool(_ context.Context, client *http.Client) (
 					return fantasy.NewTextErrorResponse(fmt.Sprintf("Failed to fetch URL: %s", err)), nil
 				}
 
-				hasLargeContent := len(content) > tools.LargeContentThreshold
-
-				if hasLargeContent {
+				switch {
+				case len(content) <= tools.LargeContentThreshold:
+					fullPrompt = fmt.Sprintf("%s\n\nWeb page URL: %s\n\n<webpage_content>\n%s\n</webpage_content>", params.Prompt, params.URL, content)
+				case len(readers) == 0:
+					// Nothing could read a saved copy, so inline what fits.
+					kept := tools.TruncateUTF8(content, tools.LargeContentThreshold)
+					fullPrompt = fmt.Sprintf("%s\n\nWeb page URL: %s\n\n<webpage_content>\n%s\n</webpage_content>\n\nThe page was truncated to its first %d of %d bytes.", params.Prompt, params.URL, kept, len(kept), len(content))
+				default:
 					tempFile, err := os.CreateTemp(tmpDir, "page-*.md")
 					if err != nil {
 						return fantasy.NewTextErrorResponse(fmt.Sprintf("Failed to create temporary file: %s", err)), nil
@@ -129,17 +145,20 @@ func (c *coordinator) agenticFetchTool(_ context.Context, client *http.Client) (
 					}
 					tempFile.Close()
 
-					fullPrompt = fmt.Sprintf("%s\n\nThe web page from %s has been saved to: %s\n\nUse the view and grep tools to analyze this file and extract the requested information.", params.Prompt, params.URL, tempFilePath)
-				} else {
-					fullPrompt = fmt.Sprintf("%s\n\nWeb page URL: %s\n\n<webpage_content>\n%s\n</webpage_content>", params.Prompt, params.URL, content)
+					noun := "tools"
+					if len(readers) == 1 {
+						noun = "tool"
+					}
+					fullPrompt = fmt.Sprintf("%s\n\nThe web page from %s has been saved to: %s\n\nUse the %s %s to analyze this file and extract the requested information.", params.Prompt, params.URL, tempFilePath, strings.Join(readers, " and "), noun)
 				}
 			} else {
-				// Search mode: let the sub-agent search and fetch as needed.
+				// Search mode: let the subagent search and fetch as needed.
 				fullPrompt = fmt.Sprintf("%s\n\nUse the web_search tool to find relevant information. Break down the question into smaller, focused searches if needed. After searching, use web_fetch to get detailed content from the most relevant results.", params.Prompt)
 			}
 
 			promptOpts := []prompt.Option{
 				prompt.WithWorkingDir(tmpDir),
+				prompt.WithToolNames(toolNames),
 			}
 
 			promptTemplate, err := prompt.NewPrompt("agentic_fetch", string(agenticFetchPromptTmpl), promptOpts...)
@@ -147,60 +166,85 @@ func (c *coordinator) agenticFetchTool(_ context.Context, client *http.Client) (
 				return fantasy.ToolResponse{}, fmt.Errorf("error creating prompt: %s", err)
 			}
 
-			_, small, err := c.buildAgentModels(ctx, true)
-			if err != nil {
-				return fantasy.ToolResponse{}, fmt.Errorf("error building models: %s", err)
-			}
-
 			systemPrompt, err := promptTemplate.Build(ctx, small.Model.Provider(), small.Model.Model(), c.cfg)
 			if err != nil {
 				return fantasy.ToolResponse{}, fmt.Errorf("error building system prompt: %s", err)
 			}
 
-			smallProviderCfg, ok := c.cfg.Config().Providers.Get(small.ModelCfg.Provider)
-			if !ok {
+			if _, ok := c.cfg.Config().Providers.Get(small.ModelCfg.Provider); !ok {
 				return fantasy.ToolResponse{}, errors.New("small model provider not configured")
 			}
 
-			webFetchTool := tools.NewWebFetchTool(tmpDir, client)
-			webSearchTool := tools.NewWebSearchTool(client)
-			fetchTools := []fantasy.AgentTool{
-				webFetchTool,
-				webSearchTool,
-				tools.NewGlobTool(tmpDir, c.cfg.Config().Tools.Glob),
-				tools.NewGrepTool(tmpDir, c.cfg.Config().Tools.Grep),
-				tools.NewSourcegraphTool(client),
-				tools.NewViewTool(c.lspManager, c.permissions, c.filetracker, nil, tmpDir),
-			}
+			agent := c.fetchSubAgent(validationResult.SessionID, systemPrompt, fetchTools)
 
-			// Sub-agent tools run without hook interception. The top-level
-			// `agentic_fetch` call itself is already wrapped from the coder's
-			// side; firing hooks again for every inner tool call would run
-			// the user's hooks N times per delegated turn.
-
-			agent := NewSessionAgent(SessionAgentOptions{
-				LargeModel:           small, // Use small model for both (fetch doesn't need large)
-				SmallModel:           small,
-				SystemPromptPrefix:   smallProviderCfg.SystemPromptPrefix,
-				SystemPrompt:         systemPrompt,
-				DisableAutoSummarize: c.cfg.Config().Options.DisableAutoSummarize,
-				IsYolo:               c.permissions.SkipRequests(),
-				Sessions:             c.sessions,
-				Messages:             c.messages,
-				Tools:                fetchTools,
-			})
-
-			return c.runSubAgent(ctx, subAgentParams{
+			started = true // The run owns the directory from here.
+			return c.runSubAgentMaybeBackground(ctx, tools.AgenticFetchToolName, subAgentParams{
 				Agent:          agent,
 				SessionID:      validationResult.SessionID,
 				AgentMessageID: validationResult.AgentMessageID,
 				ToolCallID:     call.ID,
 				Prompt:         fullPrompt,
 				SessionTitle:   "Fetch Analysis",
-				SessionSetup: func(sessionID string) {
-					c.permissions.AutoApproveSession(sessionID)
-				},
+				Cleanup:        cleanup,
+				Access:         accessRead,
+				Tool:           tools.AgenticFetchToolName,
 			})
 		},
 	), nil
+}
+
+// onlyAllowedTools keeps the tools named in allowed, so delegating to the
+// fetch subagent cannot reach a tool the calling agent was not given.
+func onlyAllowedTools(all []fantasy.AgentTool, allowed []string) []fantasy.AgentTool {
+	return slices.DeleteFunc(all, func(t fantasy.AgentTool) bool {
+		return !slices.Contains(allowed, t.Info().Name)
+	})
+}
+
+// fetchSubAgent builds the agent that runs one agentic_fetch delegation.
+// It carries the coordinator's MCP manager: a turn reads the server states
+// to filter channel tools and append server instructions, so an agent
+// without one crashes the run.
+//
+// Subagent tools run without hook interception. The top-level
+// `agentic_fetch` call itself is already wrapped from the coder's side;
+// firing hooks again for every inner tool call would run the user's hooks
+// N times per delegated turn.
+func (c *coordinator) fetchSubAgent(parentID, systemPrompt string, fetchTools []fantasy.AgentTool) SessionAgent {
+	return NewSessionAgent(SessionAgentOptions{
+		Models:                 func() ModelSet { return c.smallOnlyModels(parentID) },
+		SystemPrompt:           systemPrompt,
+		Cfg:                    c.cfg,
+		MCP:                    c.mcp,
+		Prompts:                c.promptTexts,
+		DisableAutoSummarize:   c.cfg.Config().Options.DisableAutoSummarize,
+		AutoSummarizeThreshold: c.cfg.Config().Options.GetAutoSummarizeThreshold(),
+		Sessions:               c.sessions,
+		Messages:               c.messages,
+		Tools:                  fetchTools,
+		titles:                 &c.titles,
+	})
+}
+
+// fetchSubagentTools returns the fetch subagent's tools: its own web tools
+// plus whichever read tools the calling agent was allowed. Its web_fetch is
+// told which of those can read a large page it saves.
+func (c *coordinator) fetchSubagentTools(tmpDir string, client *http.Client, allowed []string, small Model) []fantasy.AgentTool {
+	return wrapToolsWithHooks(append([]fantasy.AgentTool{
+		tools.NewWebFetchTool(tmpDir, client, pageReaders(allowed)),
+		tools.NewWebSearchTool(client),
+	}, onlyAllowedTools(append(c.readTools(tmpDir, false, small), tools.NewSourcegraphTool(client)), allowed)...), c.hookRunner)
+}
+
+// pageReaders returns the allowed tools that can read a large page saved to
+// a file. grep alone cannot read a whole page, so without view it is empty
+// and large pages are truncated inline instead.
+func pageReaders(allowed []string) []string {
+	if !slices.Contains(allowed, tools.ViewToolName) {
+		return nil
+	}
+	if slices.Contains(allowed, tools.GrepToolName) {
+		return []string{tools.ViewToolName, tools.GrepToolName}
+	}
+	return []string{tools.ViewToolName}
 }

@@ -3,19 +3,17 @@ package cmd
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/signal"
 
 	"charm.land/lipgloss/v2"
-	"github.com/charmbracelet/crush/internal/client"
-	"github.com/charmbracelet/crush/internal/clipboard"
 	"github.com/charmbracelet/crush/internal/config"
-	"github.com/charmbracelet/crush/internal/oauth"
+	"github.com/charmbracelet/crush/internal/login"
 	"github.com/charmbracelet/crush/internal/oauth/copilot"
-	"github.com/charmbracelet/crush/internal/oauth/hyper"
-	"github.com/charmbracelet/x/ansi"
-	"github.com/pkg/browser"
+	"github.com/charmbracelet/crush/internal/ui/keyhint"
+	"github.com/charmbracelet/crush/internal/workspace"
 	"github.com/spf13/cobra"
 )
 
@@ -24,37 +22,50 @@ var loginCmd = &cobra.Command{
 	Use:     "login [platform]",
 	Short:   "Login Crush to a platform",
 	Long: `Login Crush to a specified platform.
-The platform should be provided as an argument.
-Available platforms are: hyper, copilot.`,
+	The platform should be provided as an argument.
+	Available platforms are: hyper, copilot, openai (chatgpt), grok (xai),
+	plus any provider whose OAuth flow is declared in config, which is how
+	a provider added by a plugin signs in.`,
 	Example: `
-# Authenticate with Charm Hyper
-crush login
+	# Authenticate with Charm Hyper
+	crush login
 
-# Authenticate with GitHub Copilot
-crush login copilot
+	# Authenticate with GitHub Copilot
+	crush login copilot
 
-# Force re-authentication even if already logged in
-crush login -f copilot
-  `,
+	# Authenticate with a ChatGPT (OpenAI) account
+	crush login openai
+
+	# Authenticate with a Grok (xAI) account
+	crush login grok
+
+	# Authenticate with a provider declared by a plugin
+	crush login example
+
+	# Force re-authentication even if already logged in
+	crush login -f copilot
+	`,
 	ValidArgs: []cobra.Completion{
 		"hyper",
 		"copilot",
 		"github",
 		"github-copilot",
+		"openai",
+		"chatgpt",
+		"grok",
+		"xai",
 	},
 	Args: cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		c, ws, cleanup, err := connectToServer(cmd)
+		ws, cleanup, err := setupWorkspaceWithProgressBar(cmd)
 		if err != nil {
 			return err
 		}
 		defer cleanup()
 
-		progressEnabled := ws.Config.Options.Progress == nil || *ws.Config.Options.Progress
-		if progressEnabled && supportsProgressBar() {
-			_, _ = fmt.Fprintf(os.Stderr, ansi.SetIndeterminateProgressBar)
-			defer func() { _, _ = fmt.Fprintf(os.Stderr, ansi.ResetProgressBar) }()
-		}
+		// The sign-in TUI shows key hints too, so it honors the same option
+		// as the main one.
+		keyhint.Configure(ws.Config())
 
 		provider := "hyper"
 		if len(args) > 0 {
@@ -63,25 +74,65 @@ crush login -f copilot
 		force, _ := cmd.Flags().GetBool("force")
 		switch provider {
 		case "hyper":
-			return loginHyper(c, ws.ID, force)
+			return loginHyper(ws, force)
 		case "copilot", "github", "github-copilot":
-			return loginCopilot(c, ws.ID, force)
+			return loginCopilot(ws, force)
+		case "openai", "chatgpt":
+			return loginOpenAI(ws, force)
+		case "grok", "xai":
+			return loginGrok(ws, force)
 		default:
-			return fmt.Errorf("unknown platform: %s", args[0])
+			return loginDeclaredProvider(ws, provider, force)
 		}
 	},
+}
+
+// loginDeclaredProvider authenticates with a provider that declares its own
+// OAuth flow in config, which is how providers shipped by plugins sign in
+// without a Crush release.
+func loginDeclaredProvider(ws workspace.Workspace, provider string, force bool) error {
+	cfg := ws.Config()
+	pc, ok := cfg.Providers.Get(provider)
+	if !ok {
+		return fmt.Errorf("unknown platform: %s", provider)
+	}
+	if !pc.UsesOAuth() {
+		return fmt.Errorf(
+			"provider %s has no OAuth flow to log in with; declare one with provider add --oauth-issuer and --oauth-client-id, or set an API key",
+			provider,
+		)
+	}
+
+	name := cmp.Or(pc.Name, provider)
+	if !force && pc.OAuthToken != nil {
+		fmt.Printf("You are already logged in to %s.\n", name)
+		fmt.Println("Use --force to re-authenticate.")
+		return nil
+	}
+
+	ctx := getLoginContext()
+	token, err := login.RunOAuth(ctx, name, pc.Auth)
+	if err != nil {
+		return err
+	}
+
+	if err := ws.SetProviderAPIKey(config.ScopeGlobal, provider, token); err != nil {
+		return err
+	}
+
+	fmt.Println()
+	fmt.Printf("You're now authenticated with %s!\n", name)
+	return nil
 }
 
 func init() {
 	loginCmd.Flags().BoolP("force", "f", false, "Force re-authentication even if already logged in")
 }
 
-func loginHyper(c *client.Client, wsID string, force bool) error {
-	ctx := getLoginContext()
-
+func loginHyper(ws workspace.Workspace, force bool) error {
 	if !force {
-		cfg, err := c.GetConfig(ctx, wsID)
-		if err == nil && cfg != nil {
+		cfg := ws.Config()
+		if cfg != nil {
 			if pc, ok := cfg.Providers.Get("hyper"); ok && pc.OAuthToken != nil {
 				fmt.Println("You are already logged in to Hyper.")
 				fmt.Println("Use --force to re-authenticate.")
@@ -90,51 +141,13 @@ func loginHyper(c *client.Client, wsID string, force bool) error {
 		}
 	}
 
-	resp, err := hyper.InitiateDeviceAuth(ctx)
+	ctx := getLoginContext()
+	token, err := login.Run(ctx, login.PlatformHyper)
 	if err != nil {
 		return err
 	}
 
-	clipboard.WriteText(resp.UserCode)
-	fmt.Println("The following code should be on clipboard already:")
-
-	fmt.Println()
-	fmt.Println(lipgloss.NewStyle().Bold(true).Render(resp.UserCode))
-	fmt.Println()
-	fmt.Println("Press enter to open this URL, and then paste it there:")
-	fmt.Println()
-	fmt.Println(lipgloss.NewStyle().Hyperlink(resp.VerificationURL, "id=hyper").Render(resp.VerificationURL))
-	fmt.Println()
-	waitEnter()
-	if err := browser.OpenURL(resp.VerificationURL); err != nil {
-		fmt.Println("Could not open the URL. You'll need to manually open the URL in your browser.")
-	}
-
-	fmt.Println("Exchanging authorization code...")
-	refreshToken, err := hyper.PollForToken(ctx, resp.DeviceCode, resp.ExpiresIn)
-	if err != nil {
-		return err
-	}
-
-	fmt.Println("Exchanging refresh token for access token...")
-	token, err := hyper.ExchangeToken(ctx, refreshToken)
-	if err != nil {
-		return err
-	}
-
-	fmt.Println("Verifying access token...")
-	introspect, err := hyper.IntrospectToken(ctx, token.AccessToken)
-	if err != nil {
-		return fmt.Errorf("token introspection failed: %w", err)
-	}
-	if !introspect.Active {
-		return fmt.Errorf("access token is not active")
-	}
-
-	if err := cmp.Or(
-		c.SetConfigField(ctx, wsID, config.ScopeGlobal, "providers.hyper.api_key", token.AccessToken),
-		c.SetConfigField(ctx, wsID, config.ScopeGlobal, "providers.hyper.oauth", token),
-	); err != nil {
+	if err := ws.SetProviderAPIKey(config.ScopeGlobal, "hyper", token); err != nil {
 		return err
 	}
 
@@ -143,12 +156,10 @@ func loginHyper(c *client.Client, wsID string, force bool) error {
 	return nil
 }
 
-func loginCopilot(c *client.Client, wsID string, force bool) error {
-	loginCtx := getLoginContext()
-
+func loginCopilot(ws workspace.Workspace, force bool) error {
 	if !force {
-		cfg, err := c.GetConfig(loginCtx, wsID)
-		if err == nil && cfg != nil {
+		cfg := ws.Config()
+		if cfg != nil {
 			if pc, ok := cfg.Providers.Get("copilot"); ok && pc.OAuthToken != nil {
 				fmt.Println("You are already logged in to GitHub Copilot.")
 				fmt.Println("Use --force to re-authenticate.")
@@ -157,55 +168,38 @@ func loginCopilot(c *client.Client, wsID string, force bool) error {
 		}
 	}
 
-	diskToken, hasDiskToken := copilot.RefreshTokenFromDisk()
-	var token *oauth.Token
+	ctx := getLoginContext()
 
-	switch {
-	case hasDiskToken:
+	if diskToken, hasDiskToken := copilot.RefreshTokenFromDisk(); hasDiskToken {
 		fmt.Println("Found existing GitHub Copilot token on disk. Using it to authenticate...")
-
-		t, err := copilot.RefreshToken(loginCtx, diskToken)
+		token, err := copilot.RefreshToken(ctx, diskToken)
 		if err != nil {
 			return fmt.Errorf("unable to refresh token from disk: %w", err)
 		}
-		token = t
-	default:
-		fmt.Println("Requesting device code from GitHub...")
-		dc, err := copilot.RequestDeviceCode(loginCtx)
-		if err != nil {
+		if err := ws.SetProviderAPIKey(config.ScopeGlobal, "copilot", token); err != nil {
 			return err
 		}
+		fmt.Println()
+		fmt.Println("You're now authenticated with GitHub Copilot!")
+		return nil
+	}
 
-		fmt.Println()
-		fmt.Println("Open the following URL and follow the instructions to authenticate with GitHub Copilot:")
-		fmt.Println()
-		fmt.Println(lipgloss.NewStyle().Hyperlink(dc.VerificationURI, "id=copilot").Render(dc.VerificationURI))
-		fmt.Println()
-		fmt.Println("Code:", lipgloss.NewStyle().Bold(true).Render(dc.UserCode))
-		fmt.Println()
-		fmt.Println("Waiting for authorization...")
-
-		t, err := copilot.PollForToken(loginCtx, dc)
-		if err == copilot.ErrNotAvailable {
+	token, err := login.Run(ctx, login.PlatformCopilot)
+	if err != nil {
+		if errors.Is(err, copilot.ErrNotAvailable) {
 			fmt.Println()
 			fmt.Println("GitHub Copilot is unavailable for this account. To signup, go to the following page:")
 			fmt.Println()
-			fmt.Println(lipgloss.NewStyle().Hyperlink(copilot.SignupURL, "id=copilot-signup").Render(copilot.SignupURL))
+			lipgloss.Println(lipgloss.NewStyle().Hyperlink(copilot.SignupURL, "id=copilot-signup").Render(copilot.SignupURL))
 			fmt.Println()
 			fmt.Println("You may be able to request free access if eligible. For more information, see:")
 			fmt.Println()
-			fmt.Println(lipgloss.NewStyle().Hyperlink(copilot.FreeURL, "id=copilot-free").Render(copilot.FreeURL))
+			lipgloss.Println(lipgloss.NewStyle().Hyperlink(copilot.FreeURL, "id=copilot-free").Render(copilot.FreeURL))
 		}
-		if err != nil {
-			return err
-		}
-		token = t
+		return err
 	}
 
-	if err := cmp.Or(
-		c.SetConfigField(loginCtx, wsID, config.ScopeGlobal, "providers.copilot.api_key", token.AccessToken),
-		c.SetConfigField(loginCtx, wsID, config.ScopeGlobal, "providers.copilot.oauth", token),
-	); err != nil {
+	if err := ws.SetProviderAPIKey(config.ScopeGlobal, "copilot", token); err != nil {
 		return err
 	}
 
@@ -214,16 +208,65 @@ func loginCopilot(c *client.Client, wsID string, force bool) error {
 	return nil
 }
 
+func loginOpenAI(ws workspace.Workspace, force bool) error {
+	if !force {
+		cfg := ws.Config()
+		if cfg != nil {
+			if pc, ok := cfg.Providers.Get("openai"); ok && pc.OAuthToken != nil {
+				fmt.Println("You are already logged in to OpenAI with a ChatGPT account.")
+				fmt.Println("Use --force to re-authenticate.")
+				return nil
+			}
+		}
+	}
+
+	ctx := getLoginContext()
+	token, err := login.Run(ctx, login.PlatformOpenAI)
+	if err != nil {
+		return err
+	}
+
+	if err := ws.SetProviderAPIKey(config.ScopeGlobal, "openai", token); err != nil {
+		return err
+	}
+
+	fmt.Println()
+	fmt.Println("You're now authenticated with your ChatGPT account!")
+	return nil
+}
+
+func loginGrok(ws workspace.Workspace, force bool) error {
+	if !force {
+		cfg := ws.Config()
+		if cfg != nil {
+			if pc, ok := cfg.Providers.Get("xai"); ok && pc.OAuthToken != nil {
+				fmt.Println("You are already logged in to xAI with a Grok account.")
+				fmt.Println("Use --force to re-authenticate.")
+				return nil
+			}
+		}
+	}
+
+	ctx := getLoginContext()
+	token, err := login.Run(ctx, login.PlatformGrok)
+	if err != nil {
+		return err
+	}
+
+	if err := ws.SetProviderAPIKey(config.ScopeGlobal, "xai", token); err != nil {
+		return err
+	}
+
+	fmt.Println()
+	fmt.Println("You're now authenticated with your Grok account!")
+	return nil
+}
+
 func getLoginContext() context.Context {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, os.Kill)
 	go func() {
 		<-ctx.Done()
 		cancel()
-		os.Exit(1)
 	}()
 	return ctx
-}
-
-func waitEnter() {
-	_, _ = fmt.Scanln()
 }

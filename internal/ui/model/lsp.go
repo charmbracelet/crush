@@ -5,23 +5,108 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
+	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"charm.land/x/nerdfont"
 	"github.com/charmbracelet/crush/internal/lsp"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/styles"
 	"github.com/charmbracelet/crush/internal/workspace"
-	"github.com/charmbracelet/x/powernap/pkg/lsp/protocol"
+	"github.com/charmbracelet/x/ansi"
 )
+
+// lspStatesTTL bounds how long the memoized LSP state may go without a
+// re-probe being scheduled; LSP events normally refresh it much sooner. The
+// backstop covers events missed across SSE reconnects in client/server
+// mode, so it can be an order of magnitude looser than the busy/permission
+// TTL (which drives interactive affordances like the spinner and queue
+// pill): a few seconds of stale LSP counts is invisible, a few seconds of
+// stale busy state is not. Package var so tests can pin it.
+var lspStatesTTL = 5 * time.Second
+
+// lspStatesMsg delivers LSP states and per-server diagnostic counts fetched
+// off-thread.
+type lspStatesMsg struct {
+	states      map[string]workspace.LSPClientInfo
+	diagnostics map[string]lsp.DiagnosticCounts
+}
 
 // LSPInfo wraps LSP client information with diagnostic counts by severity.
 type LSPInfo struct {
 	workspace.LSPClientInfo
-	Diagnostics map[protocol.DiagnosticSeverity]int
+	Diagnostics lsp.DiagnosticCounts
+}
+
+// requestLSPRefresh schedules an off-thread refresh of the memoized LSP
+// state. While a fetch is already in flight it only marks the state dirty;
+// applyLSPStates re-dispatches so the freshest data still lands.
+func (m *UI) requestLSPRefresh() tea.Cmd {
+	if m.lspFetchInFlight {
+		m.lspRefreshQueued = true
+		return nil
+	}
+	return m.dispatchLSPRefresh()
+}
+
+// dispatchLSPRefresh returns a command that fetches the LSP states and
+// per-server diagnostic counts off the Update goroutine (each a synchronous
+// HTTP round-trip in client/server mode), delivering an lspStatesMsg. It
+// returns nil while a fetch is already in flight. The closure captures only
+// locals (never m) so it is safe off-thread.
+func (m *UI) dispatchLSPRefresh() tea.Cmd {
+	if m.lspFetchInFlight || m.com == nil || m.com.Workspace == nil {
+		return nil
+	}
+	m.lspFetchInFlight = true
+	// Stamp the check time at dispatch too so the TTL backstop doesn't
+	// keep re-requesting while this fetch is in flight.
+	m.lspCheckedAt = time.Now()
+	ws := m.com.Workspace
+	return func() tea.Msg {
+		states := ws.LSPGetStates()
+		diagnostics := make(map[string]lsp.DiagnosticCounts, len(states))
+		for name := range states {
+			diagnostics[name] = ws.LSPGetDiagnosticCounts(name)
+		}
+		return lspStatesMsg{states: states, diagnostics: diagnostics}
+	}
+}
+
+// applyLSPStates stores an off-thread LSP fetch result and re-dispatches
+// when events arrived while it was in flight. Runs on the Update goroutine.
+func (m *UI) applyLSPStates(msg lspStatesMsg) tea.Cmd {
+	m.lspFetchInFlight = false
+	m.lspCheckedAt = time.Now()
+	m.lspStates = msg.states
+	m.lspDiagnostics = msg.diagnostics
+	if m.lspRefreshQueued {
+		m.lspRefreshQueued = false
+		return m.dispatchLSPRefresh()
+	}
+	return nil
+}
+
+// lspDiagnosticCounts sums the per-server counts by severity over the
+// memoized state, for the compact header. Header and sidebar render through
+// the same function, so they never disagree about what a number means.
+func (m *UI) lspDiagnosticCounts() lsp.DiagnosticCounts {
+	var total lsp.DiagnosticCounts
+	for _, counts := range m.lspDiagnostics {
+		total.Error += counts.Error
+		total.Warning += counts.Warning
+		total.Information += counts.Information
+		total.Hint += counts.Hint
+	}
+	return total
 }
 
 // lspInfo renders the LSP status section showing active LSP clients and their
-// diagnostic counts.
+// diagnostic counts. It renders from the memoized state only: this runs on
+// every frame, and the workspace probes behind it are synchronous HTTP
+// round-trips in client/server mode. LSP events (plus the TTL backstop)
+// keep the memoized state fresh off-thread; see requestLSPRefresh.
 func (m *UI) lspInfo(width, maxItems int, isSection bool) string {
 	t := m.com.Styles
 
@@ -31,17 +116,10 @@ func (m *UI) lspInfo(width, maxItems int, isSection bool) string {
 
 	var lsps []LSPInfo
 	for _, state := range states {
-		lspErrs := map[protocol.DiagnosticSeverity]int{}
-		counts := m.com.Workspace.LSPGetDiagnosticCounts(state.Name)
-		lspErrs[protocol.SeverityError] = counts.Error
-		lspErrs[protocol.SeverityWarning] = counts.Warning
-		lspErrs[protocol.SeverityHint] = counts.Hint
-		lspErrs[protocol.SeverityInformation] = counts.Information
-
-		lsps = append(lsps, LSPInfo{LSPClientInfo: state, Diagnostics: lspErrs})
+		lsps = append(lsps, LSPInfo{LSPClientInfo: state, Diagnostics: m.lspDiagnostics[state.Name]})
 	}
 
-	title := t.Resource.Heading.Render("LSPs")
+	title := t.Resource.Heading.Render(ansi.Truncate("LSPs", width, "…"))
 	if isSection {
 		title = common.Section(t, title, width)
 	}
@@ -54,19 +132,19 @@ func (m *UI) lspInfo(width, maxItems int, isSection bool) string {
 }
 
 // lspDiagnostics formats diagnostic counts with appropriate icons and colors.
-func lspDiagnostics(t *styles.Styles, diagnostics map[protocol.DiagnosticSeverity]int) string {
+func lspDiagnostics(t *styles.Styles, counts lsp.DiagnosticCounts) string {
 	var errs []string
-	if diagnostics[protocol.SeverityError] > 0 {
-		errs = append(errs, t.LSP.ErrorDiagnostic.Render(fmt.Sprintf("%s%d", styles.LSPErrorIcon, diagnostics[protocol.SeverityError])))
+	if counts.Error > 0 {
+		errs = append(errs, t.LSP.ErrorDiagnostic.Render(fmt.Sprintf("%s%d", nerdfont.Glyph(styles.LSPErrorIcon, "E"), counts.Error)))
 	}
-	if diagnostics[protocol.SeverityWarning] > 0 {
-		errs = append(errs, t.LSP.WarningDiagnostic.Render(fmt.Sprintf("%s%d", styles.LSPWarningIcon, diagnostics[protocol.SeverityWarning])))
+	if counts.Warning > 0 {
+		errs = append(errs, t.LSP.WarningDiagnostic.Render(fmt.Sprintf("%s%d", nerdfont.Glyph(styles.LSPWarningIcon, "W"), counts.Warning)))
 	}
-	if diagnostics[protocol.SeverityHint] > 0 {
-		errs = append(errs, t.LSP.HintDiagnostic.Render(fmt.Sprintf("%s%d", styles.LSPHintIcon, diagnostics[protocol.SeverityHint])))
+	if counts.Hint > 0 {
+		errs = append(errs, t.LSP.HintDiagnostic.Render(fmt.Sprintf("%s%d", nerdfont.Glyph(styles.LSPHintIcon, "H"), counts.Hint)))
 	}
-	if diagnostics[protocol.SeverityInformation] > 0 {
-		errs = append(errs, t.LSP.InfoDiagnostic.Render(fmt.Sprintf("%s%d", styles.LSPInfoIcon, diagnostics[protocol.SeverityInformation])))
+	if counts.Information > 0 {
+		errs = append(errs, t.LSP.InfoDiagnostic.Render(fmt.Sprintf("%s%d", nerdfont.Glyph(styles.LSPInfoIcon, "I"), counts.Information)))
 	}
 	return strings.Join(errs, " ")
 }
@@ -74,9 +152,6 @@ func lspDiagnostics(t *styles.Styles, diagnostics map[protocol.DiagnosticSeverit
 // lspList renders a list of LSP clients with their status and diagnostics,
 // truncating to maxItems if needed.
 func lspList(t *styles.Styles, lsps []LSPInfo, width, maxItems int) string {
-	if maxItems <= 0 {
-		return ""
-	}
 	var renderedLsps []string
 	for _, l := range lsps {
 		var icon string
@@ -116,11 +191,5 @@ func lspList(t *styles.Styles, lsps []LSPInfo, width, maxItems int) string {
 		}, width))
 	}
 
-	if len(renderedLsps) > maxItems {
-		visibleItems := renderedLsps[:maxItems-1]
-		remaining := len(renderedLsps) - maxItems
-		visibleItems = append(visibleItems, t.Resource.AdditionalText.Render(fmt.Sprintf("…and %d more", remaining)))
-		return lipgloss.JoinVertical(lipgloss.Left, visibleItems...)
-	}
-	return lipgloss.JoinVertical(lipgloss.Left, renderedLsps...)
+	return lipgloss.JoinVertical(lipgloss.Left, truncateRows(renderedLsps, maxItems, width, t.Resource.AdditionalText)...)
 }

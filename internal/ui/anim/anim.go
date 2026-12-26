@@ -11,7 +11,6 @@ import (
 
 	"github.com/zeebo/xxh3"
 
-	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/lucasb-eyer/go-colorful"
 
@@ -52,7 +51,6 @@ const (
 var (
 	defaultGradColorA = color.RGBA{R: 0xff, G: 0, B: 0, A: 0xff}
 	defaultGradColorB = color.RGBA{R: 0, G: 0, B: 0xff, A: 0xff}
-	defaultLabelColor = color.RGBA{R: 0xcc, G: 0xcc, B: 0xcc, A: 0xff}
 )
 
 var (
@@ -60,8 +58,8 @@ var (
 	ellipsisFrames = []string{".", "..", "...", ""}
 )
 
-// Internal ID management. Used during animating to ensure that frame messages
-// are received only by spinner components that sent them.
+// Internal ID management. The ID seeds the deterministic birth schedule so
+// two spinners built from the same settings do not animate in lockstep.
 var lastID atomic.Int64
 
 func nextID() int {
@@ -83,13 +81,17 @@ var animCacheMap = csync.NewMap[string, *animCache]()
 // settingsHash creates a hash key for the settings to use for caching
 func settingsHash(opts Settings) string {
 	h := xxh3.New()
-	fmt.Fprintf(h, "%d-%s-%v-%v-%v-%t",
-		opts.Size, opts.Label, opts.LabelColor, opts.GradColorA, opts.GradColorB, opts.CycleColors)
+	fmt.Fprintf(h, "%d-%s-%v-%v-%v-%t-%v",
+		opts.Size, opts.Label, opts.LabelColor, opts.GradColorA, opts.GradColorB, opts.CycleColors, opts.SuffixColor)
 	return fmt.Sprintf("%x", h.Sum(nil))
 }
 
-// StepMsg is a message type used to trigger the next step in the animation.
-type StepMsg struct{ ID string }
+// FrameInterval returns how long each animation frame stays on screen. The
+// UI drives every Anim from one clock ticking at this interval; Anim
+// instances never schedule themselves.
+func FrameInterval() time.Duration {
+	return time.Second / time.Duration(fps)
+}
 
 // Settings defines settings for the animation.
 type Settings struct {
@@ -106,6 +108,14 @@ type Settings struct {
 	// animated ellipsis are visible. Useful for non-LLM contexts where
 	// scrambled glyphs imply "thinking" rather than "running".
 	NoScramble bool
+
+	// Suffix is an optional function that returns a dynamic suffix string
+	// to render after the label and ellipsis. Called on every Render().
+	Suffix func() string
+
+	// SuffixColor is the color used to render the suffix text.
+	// Falls back to LabelColor if unset.
+	SuffixColor color.Color
 }
 
 // Default settings.
@@ -123,10 +133,15 @@ type Anim struct {
 	initialized      atomic.Bool
 	cyclingFrames    [][]string           // frames for the cycling characters
 	step             atomic.Int64         // current main frame step (wraps)
-	framesSinceStart atomic.Int64         // total Animate ticks (does not wrap)
+	framesSinceStart atomic.Int64         // total Advance frames (does not wrap)
 	ellipsisStep     atomic.Int64         // current ellipsis frame step
 	ellipsisFrames   *csync.Slice[string] // ellipsis animation frames
 	id               string
+	suffix           func() string
+	suffixColor      color.Color
+	settings         Settings
+	// drawn records that Render ran since the last TakeDrawn call.
+	drawn atomic.Bool
 }
 
 // New creates a new Anim instance with the specified width and label.
@@ -142,9 +157,9 @@ func New(opts Settings) *Anim {
 	if colorIsUnset(opts.GradColorB) {
 		opts.GradColorB = defaultGradColorB
 	}
-	if colorIsUnset(opts.LabelColor) {
-		opts.LabelColor = defaultLabelColor
-	}
+	// A nil LabelColor means "use the terminal default foreground".
+	// No fallback is applied so non-interactive callers can opt out
+	// of explicit coloring.
 
 	if opts.ID != "" {
 		a.id = opts.ID
@@ -158,11 +173,34 @@ func New(opts Settings) *Anim {
 	}
 	a.labelColor = opts.LabelColor
 
+	// Store the suffix function if provided.
+	if opts.Suffix != nil {
+		a.suffix = opts.Suffix
+	}
+	if opts.SuffixColor != nil {
+		a.suffixColor = opts.SuffixColor
+	} else {
+		a.suffixColor = opts.LabelColor
+	}
+
 	// NoScramble means no cycling chars and no birth animation. Mark as
 	// initialized immediately so the label renders without a fade-in.
 	if opts.NoScramble {
 		a.initialized.Store(true)
 	}
+
+	a.settings = opts
+	a.buildFrames()
+
+	return a
+}
+
+// buildFrames generates or fetches from the cache all pre-rendered
+// animation frames for the current settings. Calling it again after
+// SetColors rebuilds the frames while the step counters keep advancing,
+// so a theme swap mid-animation does not restart the spinner.
+func (a *Anim) buildFrames() {
+	opts := a.settings
 
 	// Check cache first
 	cacheKey := settingsHash(opts)
@@ -288,18 +326,24 @@ func New(opts Settings) *Anim {
 	// different ids — distinct assistant messages, different tool
 	// calls, "Thinking" vs "Generating" labels — fade in with
 	// different patterns instead of marching in lock-step.
-	birthSeed := xxh3.HashString(a.id + "|" + cacheKey)
-	birthRng := rand.New(rand.NewPCG(birthSeed, ^birthSeed))
-	a.birthSteps = make([]int, a.width)
-	for i := range a.birthSteps {
-		a.birthSteps[i] = birthRng.IntN(maxBirthSteps)
+	// A rebuild only for new colors keeps the existing schedule so
+	// an in-flight fade-in is not disturbed.
+	if len(a.birthSteps) != a.width {
+		birthSeed := xxh3.HashString(a.id + "|" + cacheKey)
+		birthRng := rand.New(rand.NewPCG(birthSeed, ^birthSeed))
+		a.birthSteps = make([]int, a.width)
+		for i := range a.birthSteps {
+			a.birthSteps[i] = birthRng.IntN(maxBirthSteps)
+		}
 	}
-
-	return a
 }
+
+// Label returns the current label.
+func (a *Anim) Label() string { return a.settings.Label }
 
 // SetLabel updates the label text and re-renders it.
 func (a *Anim) SetLabel(newLabel string) {
+	a.settings.Label = newLabel
 	a.labelWidth = lipgloss.Width(newLabel)
 
 	// Update total width. Skip the label gap when there are no cycling chars.
@@ -313,6 +357,33 @@ func (a *Anim) SetLabel(newLabel string) {
 
 	// Re-render the label
 	a.renderLabel(newLabel)
+}
+
+// SetColors updates the animation's colors and rebuilds its pre-rendered
+// frames. It is used when the theme changes while a spinner is live, so
+// the animation picks up the new gradient, label, and suffix colors
+// without restarting mid-flight. A nil suffixColor falls back to the
+// label color; unset gradient colors fall back to the defaults.
+func (a *Anim) SetColors(labelColor, gradColorA, gradColorB, suffixColor color.Color) {
+	opts := a.settings
+	opts.LabelColor = labelColor
+	opts.GradColorA = gradColorA
+	opts.GradColorB = gradColorB
+	opts.SuffixColor = suffixColor
+	if colorIsUnset(opts.GradColorA) {
+		opts.GradColorA = defaultGradColorA
+	}
+	if colorIsUnset(opts.GradColorB) {
+		opts.GradColorB = defaultGradColorB
+	}
+	a.settings = opts
+	a.labelColor = opts.LabelColor
+	if opts.SuffixColor != nil {
+		a.suffixColor = opts.SuffixColor
+	} else {
+		a.suffixColor = opts.LabelColor
+	}
+	a.buildFrames()
 }
 
 // renderLabel renders the label with the current label color.
@@ -360,17 +431,10 @@ func (a *Anim) Width() (w int) {
 	return w
 }
 
-// Start starts the animation.
-func (a *Anim) Start() tea.Cmd {
-	return a.Step()
-}
-
-// Animate advances the animation to the next step.
-func (a *Anim) Animate(msg StepMsg) tea.Cmd {
-	if msg.ID != a.id {
-		return nil
-	}
-
+// Advance moves the animation forward by one frame. It is called by the
+// UI's shared animation clock for every visible spinner; the Anim itself
+// never schedules ticks.
+func (a *Anim) Advance() bool {
 	step := a.step.Add(1)
 	if int(step) >= len(a.cyclingFrames) {
 		a.step.Store(0)
@@ -386,11 +450,20 @@ func (a *Anim) Animate(msg StepMsg) tea.Cmd {
 	} else if !a.initialized.Load() && int(frames) >= maxBirthSteps {
 		a.initialized.Store(true)
 	}
-	return a.Step()
+	return true
+}
+
+// TakeDrawn reports whether Render ran since the previous TakeDrawn call
+// and resets the record. Owners use it to learn whether a render of theirs
+// showed the animation, so frames that cannot change what they draw can
+// skip re-rendering.
+func (a *Anim) TakeDrawn() bool {
+	return a.drawn.Swap(false)
 }
 
 // Render renders the current state of the animation.
 func (a *Anim) Render() string {
+	a.drawn.Store(true)
 	var b strings.Builder
 	step := int(a.step.Load())
 	frames := int(a.framesSinceStart.Load())
@@ -417,22 +490,33 @@ func (a *Anim) Render() string {
 		}
 	}
 	// Render animated ellipsis at the end of the label if all characters
-	// have been initialized.
+	// have been initialized. Skip when a suffix is active to avoid visual
+	// competition between the animated dots and the timer.
 	if a.initialized.Load() && a.labelWidth > 0 {
-		ellipsisStep := int(a.ellipsisStep.Load())
-		if ellipsisFrame, ok := a.ellipsisFrames.Get(ellipsisStep / ellipsisAnimSpeed); ok {
-			b.WriteString(ellipsisFrame)
+		showEllipsis := true
+		if a.suffix != nil {
+			if s := a.suffix(); s != "" {
+				showEllipsis = false
+			}
+		}
+		if showEllipsis {
+			ellipsisStep := int(a.ellipsisStep.Load())
+			if ellipsisFrame, ok := a.ellipsisFrames.Get(ellipsisStep / ellipsisAnimSpeed); ok {
+				b.WriteString(ellipsisFrame)
+			}
+		}
+	}
+
+	// Render optional suffix (e.g., elapsed time).
+	if a.suffix != nil {
+		suffixStr := a.suffix()
+		if suffixStr != "" {
+			b.WriteString(" ")
+			b.WriteString(lipgloss.NewStyle().Foreground(a.suffixColor).Render(suffixStr))
 		}
 	}
 
 	return b.String()
-}
-
-// Step is a command that triggers the next step in the animation.
-func (a *Anim) Step() tea.Cmd {
-	return tea.Tick(time.Second/time.Duration(fps), func(t time.Time) tea.Msg {
-		return StepMsg{ID: a.id}
-	})
 }
 
 // makeGradientRamp() returns a slice of colors blended between the given keys.

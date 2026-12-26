@@ -26,23 +26,23 @@ func Translate(ev any) Event {
 	case pubsub.Event[notify.RunComplete]:
 		return RunComplete{SessionID: e.Payload.SessionID}
 	case pubsub.Event[permission.PermissionRequest]:
-		return PermissionRequested{}
+		return PermissionRequested{ToolCallID: e.Payload.ToolCallID}
 	case pubsub.Event[permission.PermissionNotification]:
-		return PermissionResolved{}
+		return translateNotification(proto.PermissionNotification(e.Payload))
 
 	// Proto types (client/server mode).
 	case pubsub.Event[proto.Message]:
 		return translateMessage(
 			e.Payload.Role == proto.Assistant,
 			e.Payload.SessionID,
-			false,
+			e.Payload.IsSummaryMessage,
 		)
 	case pubsub.Event[proto.RunComplete]:
 		return RunComplete{SessionID: e.Payload.SessionID}
 	case pubsub.Event[proto.PermissionRequest]:
-		return PermissionRequested{}
+		return PermissionRequested{ToolCallID: e.Payload.ToolCallID}
 	case pubsub.Event[proto.PermissionNotification]:
-		return PermissionResolved{}
+		return translateNotification(e.Payload)
 	case pubsub.Event[proto.AgentEvent]:
 		if e.Payload.Type == proto.AgentEventTypeSummarize && !e.Payload.Done {
 			return Summarizing{}
@@ -52,6 +52,15 @@ func Translate(ev any) Event {
 	default:
 		return nil
 	}
+}
+
+// translateNotification returns nil for a notification that only announces a
+// prompt.
+func translateNotification(n proto.PermissionNotification) Event {
+	if !n.Granted && !n.Denied && !n.Cancelled {
+		return nil
+	}
+	return PermissionResolved{ToolCallID: n.ToolCallID}
 }
 
 // translateMessage is the shared message-mapping logic for both domain

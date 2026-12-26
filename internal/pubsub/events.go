@@ -28,6 +28,26 @@ const (
 	PayloadTypeSkillsEvent            PayloadType = "skills_event"
 	PayloadTypeRunComplete            PayloadType = "run_complete"
 	PayloadTypeUpdateAvailable        PayloadType = "update_available"
+	PayloadTypeQuestionRequest        PayloadType = "question_batch_request"
+	PayloadTypeQuestionNotification   PayloadType = "question_batch_notification"
+	PayloadTypeHostTheme              PayloadType = "host_theme"
+	PayloadTypeClientSession          PayloadType = "client_session"
+	PayloadTypePinentryPromptRequest  PayloadType = "pinentry_prompt_request"
+	PayloadTypePinentryNotification   PayloadType = "pinentry_prompt_notification"
+	PayloadTypeSSHPromptRequest       PayloadType = "ssh_prompt_request"
+	PayloadTypeSSHNotification        PayloadType = "ssh_prompt_notification"
+	PayloadTypePermissionModeChanged  PayloadType = "permission_mode_changed"
+	PayloadTypeToolProgress           PayloadType = "tool_progress"
+	PayloadTypeShellProgress          PayloadType = "shell_progress"
+	PayloadTypePromptQueueChanged     PayloadType = "prompt_queue_changed"
+	PayloadTypeTerminalCall           PayloadType = "terminal_call"
+	PayloadTypeHostCall               PayloadType = "host_call"
+	// PayloadTypeTerminal announces a terminal the server runs for the
+	// clients that only show terminals: opened, changed, or gone.
+	PayloadTypeTerminal PayloadType = "terminal"
+	// PayloadTypeResync tells a client resuming its event stream that the
+	// events it missed cannot be replayed, so it must re-read its state.
+	PayloadTypeResync PayloadType = "resync"
 )
 
 // Payload wraps a discriminated JSON payload with a type tag.
@@ -49,6 +69,10 @@ type (
 	Event[T any] struct {
 		Type    EventType `json:"type"`
 		Payload T         `json:"payload"`
+		// MustDeliver is set on events published via PublishMustDeliver.
+		// It is only meaningful to re-publishers, such as the app fan-in,
+		// that must keep the same delivery semantics.
+		MustDeliver bool `json:"-"`
 	}
 
 	// Publisher can publish events of type T.

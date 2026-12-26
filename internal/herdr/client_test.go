@@ -67,6 +67,17 @@ func TestPermissionBlockAndUnblock(t *testing.T) {
 	assert.Equal(t, []string{stateWorking, stateBlocked, stateWorking, stateIdle}, reportedStates(c))
 }
 
+func TestOtherCallsDoNotUnblock(t *testing.T) {
+	t.Parallel()
+	c := newTestClient()
+
+	c.HandleEvent(PermissionRequested{ToolCallID: "open"})
+	c.HandleEvent(PermissionResolved{ToolCallID: "already allowed"})
+	assert.Equal(t, []string{stateBlocked}, reportedStates(c))
+	c.HandleEvent(PermissionResolved{ToolCallID: "open"})
+	assert.Equal(t, []string{stateBlocked, stateWorking}, reportedStates(c))
+}
+
 func TestPermissionBeforeAssistantMessage(t *testing.T) {
 	t.Parallel()
 	c := newTestClient()

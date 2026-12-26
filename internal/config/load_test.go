@@ -2,6 +2,7 @@ package config
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http"
@@ -9,21 +10,21 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
-	"time"
 
-	"charm.land/catwalk/pkg/catwalk"
+	"charm.land/catwalk/v3/pkg/catwalk"
 	"github.com/charmbracelet/crush/internal/csync"
 	"github.com/charmbracelet/crush/internal/env"
+	"github.com/charmbracelet/crush/internal/oauth"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
 func TestMain(m *testing.M) {
 	slog.SetDefault(slog.New(slog.NewTextHandler(io.Discard, nil)))
-
-	exitVal := m.Run()
-	os.Exit(exitVal)
+	os.Exit(m.Run())
 }
 
 func TestConfig_LoadFromBytes(t *testing.T) {
@@ -41,13 +42,67 @@ func TestConfig_LoadFromBytes(t *testing.T) {
 	require.Equal(t, "https://api.openai.com/v2", pc.BaseURL)
 }
 
+func TestLoadDataDirEnv(t *testing.T) {
+	t.Setenv("CRUSH_GLOBAL_CONFIG", t.TempDir())
+	t.Setenv("CRUSH_GLOBAL_DATA", t.TempDir())
+	t.Setenv("CRUSH_DISABLE_PROVIDER_AUTO_UPDATE", "1")
+
+	t.Run("CRUSH_DATA_DIR overrides the project data directory", func(t *testing.T) {
+		workDir := t.TempDir()
+		dataDir := t.TempDir()
+		t.Setenv("CRUSH_DATA_DIR", dataDir)
+
+		store, err := Load(t.Context(), workDir, "", false)
+		require.NoError(t, err)
+		require.Equal(t, dataDir, store.Config().Options.DataDirectory)
+	})
+
+	t.Run("an explicit data directory wins over CRUSH_DATA_DIR", func(t *testing.T) {
+		workDir := t.TempDir()
+		dataDir := t.TempDir()
+		t.Setenv("CRUSH_DATA_DIR", t.TempDir())
+
+		store, err := Load(t.Context(), workDir, dataDir, false)
+		require.NoError(t, err)
+		require.Equal(t, dataDir, store.Config().Options.DataDirectory)
+	})
+
+	t.Run("relative CRUSH_DATA_DIR resolves against the working directory", func(t *testing.T) {
+		workDir := t.TempDir()
+		t.Setenv("CRUSH_DATA_DIR", "state")
+
+		store, err := Load(t.Context(), workDir, "", false)
+		require.NoError(t, err)
+		require.Equal(t, filepath.Join(workDir, "state"), store.Config().Options.DataDirectory)
+	})
+}
+
+func TestLoad_ProjectCrushrcCountsAsConfigured(t *testing.T) {
+	t.Setenv("CRUSH_GLOBAL_CONFIG", t.TempDir())
+	t.Setenv("CRUSH_GLOBAL_DATA", t.TempDir())
+	t.Setenv("CRUSH_DISABLE_PROVIDER_AUTO_UPDATE", "1")
+	t.Setenv("OPENAI_API_KEY", "test-key")
+
+	workDir := t.TempDir()
+	require.NoError(t, os.WriteFile(
+		filepath.Join(workDir, "crushrc"),
+		[]byte(`provider add openai --api-key "$OPENAI_API_KEY"`+"\n"),
+		0o644,
+	))
+
+	store, err := Load(t.Context(), workDir, "", false)
+	require.NoError(t, err)
+	require.False(t, store.ShouldOnboard(), "an explicit project crushrc must count as setup")
+}
+
 func TestLookupConfigs_BoundedByProject(t *testing.T) {
 	// Force GlobalConfig and GlobalConfigData to point at locations we
 	// control so they can be present in the result without polluting
 	// the developer's real config.
 	globalDir := t.TempDir()
+	dataDir := t.TempDir()
 	t.Setenv("CRUSH_GLOBAL_CONFIG", globalDir)
-	t.Setenv("CRUSH_GLOBAL_DATA", globalDir)
+	t.Setenv("CRUSH_GLOBAL_DATA", dataDir)
 
 	t.Run("does not pick up crush.json above non-git project", func(t *testing.T) {
 		parent := t.TempDir()
@@ -131,6 +186,38 @@ func TestLookupConfigs_BoundedByProject(t *testing.T) {
 		require.Contains(t, got, GlobalConfig())
 		require.Contains(t, got, GlobalConfigData())
 	})
+
+	t.Run("global shell config (crushrc) is included", func(t *testing.T) {
+		project := t.TempDir()
+
+		got := lookupConfigs(project)
+		// A global crushrc is discovered only beside the user config. The data
+		// directory is machine-owned state and must never execute a crushrc.
+		require.Contains(t, got, shellConfigSibling(GlobalConfig()))
+		require.NotContains(t, got, shellConfigSibling(GlobalConfigData()))
+	})
+
+	t.Run("project crushrc and .crushrc are discovered", func(t *testing.T) {
+		project := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(project, "crushrc"), []byte(""), 0o644))
+		require.NoError(t, os.WriteFile(filepath.Join(project, ".crushrc"), []byte(""), 0o644))
+
+		got := lookupConfigs(project)
+		require.Contains(t, got, filepath.Join(project, "crushrc"))
+		require.Contains(t, got, filepath.Join(project, ".crushrc"))
+	})
+
+	t.Run("system config is loaded first", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("system config not supported on Windows")
+		}
+
+		got := lookupConfigs(t.TempDir())
+		require.NotEmpty(t, got)
+		// The system-wide config must be first so it has the lowest
+		// priority when configs are merged.
+		require.Equal(t, "/etc/crush/crush.json", got[0])
+	})
 }
 
 func TestLoadFromConfigPaths_InvalidJSON(t *testing.T) {
@@ -144,7 +231,7 @@ func TestLoadFromConfigPaths_InvalidJSON(t *testing.T) {
 		require.NoError(t, os.WriteFile(good, []byte(`{"providers":{}}`), 0o644))
 		require.NoError(t, os.WriteFile(bad, []byte(`{not valid json}`), 0o644))
 
-		_, _, err := loadFromConfigPaths([]string{good, bad})
+		_, _, err := loadFromConfigPaths(context.Background(), []string{good, bad})
 		require.Error(t, err)
 		require.Contains(t, err.Error(), "invalid JSON in config file")
 		require.Contains(t, err.Error(), "bad.json")
@@ -156,12 +243,55 @@ func TestLoadFromConfigPaths_InvalidJSON(t *testing.T) {
 		empty := filepath.Join(tmpDir, "empty.json")
 		require.NoError(t, os.WriteFile(empty, []byte(""), 0o644))
 
-		cfg, _, err := loadFromConfigPaths([]string{
+		cfg, _, err := loadFromConfigPaths(context.Background(), []string{
 			filepath.Join(tmpDir, "nonexistent.json"),
 			empty,
 		})
 		require.NoError(t, err)
 		require.NotNil(t, cfg)
+	})
+}
+
+// TestLoadFromConfigPaths_ConflictWarningNamesKeys verifies that when a JSON
+// config and a crushrc coexist in the same directory, the merge warning names
+// the overlapping top-level keys so incremental migrations can spot stale
+// duplicates.
+func TestLoadFromConfigPaths_ConflictWarningNamesKeys(t *testing.T) {
+	capture := func(t *testing.T) *strings.Builder {
+		t.Helper()
+		var buf strings.Builder
+		prev := slog.Default()
+		slog.SetDefault(slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: slog.LevelWarn})))
+		t.Cleanup(func() { slog.SetDefault(prev) })
+		return &buf
+	}
+
+	t.Run("names overlapping keys", func(t *testing.T) {
+		buf := capture(t)
+		tmpDir := t.TempDir()
+		jsonPath := filepath.Join(tmpDir, "crush.json")
+		rcPath := filepath.Join(tmpDir, "crushrc")
+		require.NoError(t, os.WriteFile(jsonPath, []byte(`{"options":{"debug":true},"providers":{}}`), 0o644))
+		require.NoError(t, os.WriteFile(rcPath, []byte("option debug true\n"), 0o644))
+
+		_, _, err := loadFromConfigPaths(context.Background(), []string{jsonPath, rcPath})
+		require.NoError(t, err)
+		require.Contains(t, buf.String(), "crushrc taking precedence")
+		require.Contains(t, buf.String(), `"conflicting_keys":"options"`)
+	})
+
+	t.Run("no warning when nothing overlaps", func(t *testing.T) {
+		buf := capture(t)
+		tmpDir := t.TempDir()
+		jsonPath := filepath.Join(tmpDir, "crush.json")
+		rcPath := filepath.Join(tmpDir, "crushrc")
+		require.NoError(t, os.WriteFile(jsonPath, []byte(`{"providers":{}}`), 0o644))
+		require.NoError(t, os.WriteFile(rcPath, []byte("option debug true\n"), 0o644))
+
+		_, _, err := loadFromConfigPaths(context.Background(), []string{jsonPath, rcPath})
+		require.NoError(t, err)
+		require.NotContains(t, buf.String(), "crushrc taking precedence",
+			"disjoint coexistence should not warn")
 	})
 }
 
@@ -186,9 +316,55 @@ func TestConfig_setDefaults(t *testing.T) {
 		require.NotNil(t, cfg.MCP)
 		require.Equal(t, filepath.Join(workingDir, ".crush"), cfg.Options.DataDirectory)
 		require.Equal(t, "AGENTS.md", cfg.Options.InitializeAs)
+		// DiffMode is deliberately left empty: the permissions dialog treats
+		// the zero value as "pick split or unified based on terminal width".
+		require.Empty(t, cfg.Options.TUI.DiffMode)
+		require.Equal(t, ScrollbarDefault, cfg.Options.TUI.Scrollbar)
+		require.Equal(t, ExitBannerDefault, cfg.Options.TUI.ExitBanner)
+		require.Equal(t, TimestampFormat24Hour, cfg.Options.TUI.Timestamps)
 		for _, path := range defaultContextPaths {
 			require.Contains(t, cfg.Options.ContextPaths, path)
 		}
+	})
+
+	t.Run("sets TUI defaults only when unset", func(t *testing.T) {
+		cfg := &Config{}
+		workingDir := t.TempDir()
+
+		cfg.setDefaults(workingDir, "")
+
+		require.Empty(t, cfg.Options.TUI.DiffMode)
+		require.Equal(t, ScrollbarDefault, cfg.Options.TUI.Scrollbar)
+		require.Equal(t, ExitBannerDefault, cfg.Options.TUI.ExitBanner)
+
+		cfg.Options.TUI.DiffMode = DiffModeSplit
+		cfg.Options.TUI.Scrollbar = ScrollbarNever
+		cfg.Options.TUI.ExitBanner = ExitBannerCompact
+		cfg.Options.TUI.Timestamps = TimestampFormatOff
+		cfg.setDefaults(workingDir, "")
+
+		require.Equal(t, DiffModeSplit, cfg.Options.TUI.DiffMode)
+		require.Equal(t, ScrollbarNever, cfg.Options.TUI.Scrollbar)
+		require.Equal(t, ExitBannerCompact, cfg.Options.TUI.ExitBanner)
+		require.Equal(t, TimestampFormatOff, cfg.Options.TUI.Timestamps)
+	})
+
+	t.Run("prunes orphaned OAuth token MCP entries but keeps real ones", func(t *testing.T) {
+		cfg := &Config{
+			MCP: map[string]MCPConfig{
+				"orphan":     {OAuthToken: &oauth.Token{AccessToken: "stale"}},
+				"real-http":  {Type: MCPHttp, URL: "https://example.com/mcp", OAuthToken: &oauth.Token{AccessToken: "live"}},
+				"real-stdio": {Type: MCPStdio, Command: "npx"},
+				"malformed":  {Command: "npx"}, // missing type but has a command: surface the error, don't prune
+			},
+		}
+
+		cfg.setDefaults(t.TempDir(), "")
+
+		require.NotContains(t, cfg.MCP, "orphan", "orphaned token entry should be pruned")
+		require.Contains(t, cfg.MCP, "real-http")
+		require.Contains(t, cfg.MCP, "real-stdio")
+		require.Contains(t, cfg.MCP, "malformed", "malformed entry should survive so its error surfaces")
 	})
 
 	t.Run("resolves relative configured data directory from working directory", func(t *testing.T) {
@@ -301,6 +477,56 @@ func TestConfig_setDefaults(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, filepath.Join(subEval, defaultDataDirectory), gotEval)
 	})
+
+	t.Run("does not climb out of git worktree spelled in different case", func(t *testing.T) {
+		if _, err := exec.LookPath("git"); err != nil {
+			t.Skip("git not available")
+		}
+
+		parent := t.TempDir()
+
+		// Stray .crush above the worktree root.
+		require.NoError(t, os.Mkdir(filepath.Join(parent, defaultDataDirectory), 0o755))
+
+		worktree := filepath.Join(parent, "Worktree")
+		require.NoError(t, os.Mkdir(worktree, 0o755))
+
+		gitInit := exec.CommandContext(t.Context(), "git", "init", "-q")
+		gitInit.Dir = worktree
+		require.NoError(t, gitInit.Run())
+
+		// On a case-insensitive filesystem (the macOS default) this
+		// spelling opens the same worktree, while git reports its root
+		// with the on-disk case.
+		variant := filepath.Join(parent, "worktree")
+		if _, err := os.Stat(variant); err != nil {
+			t.Skip("filesystem is case-sensitive")
+		}
+
+		cfg := &Config{}
+		cfg.setDefaults(variant, "")
+
+		require.Equal(t, filepath.Join(variant, defaultDataDirectory), cfg.Options.DataDirectory)
+	})
+}
+
+// TestLoad_WalkLimitsFollowWorkingDir guards that the git check behind the
+// non-git walk limits looks at the workspace, not the process cwd.
+func TestLoad_WalkLimitsFollowWorkingDir(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	plain, _ := isolateLoadEnv(t)
+	t.Setenv("CRUSH_DISABLE_PROVIDER_AUTO_UPDATE", "1")
+	repo := t.TempDir()
+	gitInit := exec.CommandContext(t.Context(), "git", "init", "-q")
+	gitInit.Dir = repo
+	require.NoError(t, gitInit.Run())
+
+	t.Chdir(plain)
+	require.Nil(t, loadIsolated(t, repo).Config().Tools.Ls.MaxDepth)
+	t.Chdir(repo)
+	require.NotNil(t, loadIsolated(t, plain).Config().Tools.Ls.MaxDepth)
 }
 
 func TestConfig_configureProviders(t *testing.T) {
@@ -374,6 +600,94 @@ func TestConfig_configureProvidersWithOverride(t *testing.T) {
 	require.Equal(t, "https://api.openai.com/v2", pc.BaseURL)
 	require.Len(t, pc.Models, 2)
 	require.Equal(t, "Updated", pc.Models[0].Name)
+}
+
+func TestConfig_configureProvidersOverrideInheritsCatalogModel(t *testing.T) {
+	temperature := 0.7
+	known := catwalk.Model{
+		ID:               "glm-5.3-flash",
+		Name:             "GLM-5.3 Flash",
+		Pricing:          catwalk.Pricing{Input: 0.1, Output: 0.2},
+		ContextWindow:    128000,
+		DefaultMaxTokens: 4096,
+		Capabilities:     catwalk.Capabilities{Vision: true},
+		Reasoning: catwalk.Reasoning{
+			Thinking:           catwalk.ThinkingToggleable,
+			EffortLevels:       catwalk.NewEffortLevels("low", "high", "max"),
+			DefaultEffortLevel: "high",
+		},
+		Options: catwalk.ModelOptions{
+			Temperature:     &temperature,
+			ProviderOptions: map[string]any{"a": 1, "b": 1},
+		},
+	}
+
+	configure := func(t *testing.T, override catwalk.Model) (*Config, catwalk.Model) {
+		t.Helper()
+		cfg := &Config{Providers: csync.NewMap[string, ProviderConfig]()}
+		cfg.Providers.Set("zai", ProviderConfig{Models: []catwalk.Model{override}})
+		cfg.setDefaults(t.TempDir(), "")
+		env := env.NewFromMap(map[string]string{"ZAI_API_KEY": "test-key"})
+		knownProviders := []catwalk.Provider{{
+			ID:          "zai",
+			APIKey:      "$ZAI_API_KEY",
+			APIEndpoint: "https://api.z.ai/v1",
+			Models:      []catwalk.Model{known},
+		}}
+		err := cfg.configureProviders(t.Context(), testStore(cfg), env, NewShellVariableResolver(env), knownProviders)
+		require.NoError(t, err)
+		pc, ok := cfg.Providers.Get("zai")
+		require.True(t, ok)
+		require.Len(t, pc.Models, 1)
+		return cfg, pc.Models[0]
+	}
+
+	t.Run("partial override keeps catalog fields", func(t *testing.T) {
+		cfg, m := configure(t, catwalk.Model{
+			ID:        "glm-5.3-flash",
+			Reasoning: catwalk.Reasoning{DefaultEffortLevel: "max"},
+			Options:   catwalk.ModelOptions{ProviderOptions: map[string]any{"b": 2}},
+		})
+		require.Equal(t, "GLM-5.3 Flash", m.Name)
+		require.Equal(t, known.Pricing, m.Pricing)
+		require.Equal(t, int64(128000), m.ContextWindow)
+		require.Equal(t, int64(4096), m.DefaultMaxTokens)
+		require.True(t, m.Capabilities.Vision)
+		require.Equal(t, catwalk.ThinkingToggleable, m.Reasoning.Thinking)
+		require.Equal(t, []string{"low", "high", "max"}, m.ReasoningEffortLevels())
+		require.Equal(t, "max", m.Reasoning.DefaultEffortLevel)
+		require.Equal(t, &temperature, m.Options.Temperature)
+		require.Equal(t, map[string]any{"a": 1, "b": 2}, m.Options.ProviderOptions)
+
+		require.NoError(t, cfg.ValidateReasoningEffort("zai", "glm-5.3-flash", "low"))
+		err := cfg.ValidateReasoningEffort("zai", "glm-5.3-flash", "xhigh")
+		require.ErrorContains(t, err, "accepted values: low, high, max")
+	})
+
+	t.Run("explicit fields win", func(t *testing.T) {
+		_, m := configure(t, catwalk.Model{
+			ID:            "glm-5.3-flash",
+			Name:          "Mine",
+			ContextWindow: 65536,
+			Reasoning: catwalk.Reasoning{
+				EffortLevels: catwalk.NewEffortLevels("low"),
+			},
+		})
+		require.Equal(t, "Mine", m.Name)
+		require.Equal(t, int64(65536), m.ContextWindow)
+		require.Equal(t, []string{"low"}, m.ReasoningEffortLevels())
+		require.Empty(t, m.Reasoning.DefaultEffortLevel)
+	})
+
+	t.Run("never thinking drops catalog levels", func(t *testing.T) {
+		_, m := configure(t, catwalk.Model{
+			ID:        "glm-5.3-flash",
+			Reasoning: catwalk.Reasoning{Thinking: catwalk.ThinkingNever},
+		})
+		require.False(t, m.CanReason())
+		require.Empty(t, m.Reasoning.EffortLevels)
+		require.Empty(t, m.Reasoning.DefaultEffortLevel)
+	})
 }
 
 func TestConfig_configureProvidersWithNewProvider(t *testing.T) {
@@ -450,6 +764,27 @@ func TestConfig_configureProvidersBedrockWithCredentials(t *testing.T) {
 	require.True(t, ok, "Bedrock provider should be present")
 	require.Len(t, bedrockProvider.Models, 1)
 	require.Equal(t, "anthropic.claude-sonnet-4-20250514-v1:0", bedrockProvider.Models[0].ID)
+}
+
+// TestConfig_configureProvidersBedrockAliasedToken covers a bearer token
+// given to Crush alone as CRUSH_AWS_BEARER_TOKEN_BEDROCK: it must reach the
+// provider as its key, not only keep the provider configured.
+func TestConfig_configureProvidersBedrockAliasedToken(t *testing.T) {
+	unsetEnv(t, "AWS_BEARER_TOKEN_BEDROCK")
+	t.Setenv("CRUSH_AWS_BEARER_TOKEN_BEDROCK", "crush-token")
+	knownProviders := []catwalk.Provider{{
+		ID:     catwalk.InferenceProviderBedrock,
+		Models: []catwalk.Model{{ID: "anthropic.claude-sonnet-4-20250514-v1:0"}},
+	}}
+
+	cfg := &Config{}
+	cfg.setDefaults("/tmp", "")
+	_, _, providerEnv, providerResolver := cfg.resolveEnvironment(t.TempDir())
+	require.NoError(t, cfg.configureProviders(t.Context(), testStore(cfg), providerEnv, providerResolver, knownProviders))
+
+	bedrockProvider, ok := cfg.Providers.Get("bedrock")
+	require.True(t, ok, "Bedrock provider should be present")
+	require.Equal(t, "crush-token", bedrockProvider.APIKey)
 }
 
 func TestConfig_configureProvidersBedrockWithoutCredentials(t *testing.T) {
@@ -688,11 +1023,15 @@ func TestConfig_setupAgentsWithNoDisabledTools(t *testing.T) {
 	cfg.SetupAgents()
 	coderAgent, ok := cfg.Agents[AgentCoder]
 	require.True(t, ok)
-	assert.Equal(t, allToolNames(), coderAgent.AllowedTools)
+	assert.Equal(t, filterSlice(allToolNames(), optInToolNames, false), coderAgent.AllowedTools)
 
 	taskAgent, ok := cfg.Agents[AgentTask]
 	require.True(t, ok)
-	assert.Equal(t, []string{"glob", "grep", "ls", "sourcegraph", "view"}, taskAgent.AllowedTools)
+	assert.Equal(t, []string{"bash", "glob", "grep", "ls", "sourcegraph", "view"}, taskAgent.AllowedTools)
+
+	planAgent, ok := cfg.Agents[AgentPlan]
+	require.True(t, ok)
+	assert.Equal(t, []string{"agent", "agent_dispatch", "agent_send", "agent_status", "agent_stop", "glob", "grep", "ls", "question", "sourcegraph", "view"}, planAgent.AllowedTools)
 }
 
 func TestConfig_setupAgentsWithDisabledTools(t *testing.T) {
@@ -710,20 +1049,48 @@ func TestConfig_setupAgentsWithDisabledTools(t *testing.T) {
 	coderAgent, ok := cfg.Agents[AgentCoder]
 	require.True(t, ok)
 
-	assert.Equal(t, []string{"agent", "bash", "crush_info", "crush_logs", "job_output", "job_kill", "multiedit", "lsp_diagnostics", "lsp_references", "lsp_restart", "fetch", "agentic_fetch", "glob", "ls", "sourcegraph", "todos", "view", "write", "list_mcp_resources", "read_mcp_resource"}, coderAgent.AllowedTools)
+	assert.Equal(t, []string{"agent", "agent_dispatch", "agent_send", "agent_status", "agent_stop", "bash", "crush_info", "job_output", "job_kill", "terminal", "lsp_diagnostics", "fetch", "agentic_fetch", "glob", "ls", "question", "sourcegraph", "todos", "view", "write", "list_mcp_resources", "read_mcp_resource"}, coderAgent.AllowedTools)
 
 	taskAgent, ok := cfg.Agents[AgentTask]
 	require.True(t, ok)
-	assert.Equal(t, []string{"glob", "ls", "sourcegraph", "view"}, taskAgent.AllowedTools)
+	assert.Equal(t, []string{"bash", "glob", "ls", "sourcegraph", "view"}, taskAgent.AllowedTools)
+
+	planAgent, ok := cfg.Agents[AgentPlan]
+	require.True(t, ok)
+	assert.Equal(t, []string{"agent", "agent_dispatch", "agent_send", "agent_status", "agent_stop", "glob", "ls", "question", "sourcegraph", "view"}, planAgent.AllowedTools)
+}
+
+func TestConfig_setupAgentsWithSubagentsDisabled(t *testing.T) {
+	cfg := &Config{
+		Options: &Options{
+			DisableSubagents: true,
+			DisabledTools:    []string{"edit"},
+		},
+	}
+
+	cfg.SetupAgents()
+	coderAgent, ok := cfg.Agents[AgentCoder]
+	require.True(t, ok)
+	assert.Equal(t, []string{"bash", "crush_info", "job_output", "job_kill", "terminal", "lsp_diagnostics", "fetch", "glob", "grep", "ls", "question", "sourcegraph", "todos", "view", "write", "list_mcp_resources", "read_mcp_resource"}, coderAgent.AllowedTools)
+	assert.Equal(t, []string{"edit"}, cfg.Options.DisabledTools)
+
+	planAgent, ok := cfg.Agents[AgentPlan]
+	require.True(t, ok)
+	assert.Equal(t, []string{"glob", "grep", "ls", "question", "sourcegraph", "view"}, planAgent.AllowedTools)
 }
 
 func TestConfig_setupAgentsWithEveryReadOnlyToolDisabled(t *testing.T) {
 	cfg := &Config{
 		Options: &Options{
 			DisabledTools: []string{
+				"agent",
+				"bash",
 				"glob",
 				"grep",
 				"ls",
+				"lsp_call_hierarchy",
+				"lsp_definition",
+				"lsp_symbols",
 				"sourcegraph",
 				"view",
 			},
@@ -733,11 +1100,15 @@ func TestConfig_setupAgentsWithEveryReadOnlyToolDisabled(t *testing.T) {
 	cfg.SetupAgents()
 	coderAgent, ok := cfg.Agents[AgentCoder]
 	require.True(t, ok)
-	assert.Equal(t, []string{"agent", "bash", "crush_info", "crush_logs", "job_output", "job_kill", "download", "edit", "multiedit", "lsp_diagnostics", "lsp_references", "lsp_restart", "fetch", "agentic_fetch", "todos", "write", "list_mcp_resources", "read_mcp_resource"}, coderAgent.AllowedTools)
+	assert.Equal(t, []string{"agent_dispatch", "agent_send", "agent_status", "agent_stop", "crush_info", "job_output", "job_kill", "terminal", "edit", "lsp_diagnostics", "fetch", "agentic_fetch", "question", "todos", "write", "list_mcp_resources", "read_mcp_resource"}, coderAgent.AllowedTools)
 
 	taskAgent, ok := cfg.Agents[AgentTask]
 	require.True(t, ok)
 	assert.Len(t, taskAgent.AllowedTools, 0)
+
+	planAgent, ok := cfg.Agents[AgentPlan]
+	require.True(t, ok)
+	assert.Equal(t, []string{"agent_dispatch", "agent_send", "agent_status", "agent_stop", "question"}, planAgent.AllowedTools)
 }
 
 func TestConfig_configureProvidersWithDisabledProvider(t *testing.T) {
@@ -822,6 +1193,101 @@ func TestConfig_configureProvidersCustomProviderValidation(t *testing.T) {
 		require.Equal(t, cfg.Providers.Len(), 0)
 		_, exists := cfg.Providers.Get("custom")
 		require.False(t, exists)
+	})
+
+	t.Run("custom provider with shell-expanded BaseURL is kept", func(t *testing.T) {
+		cfg := &Config{
+			Providers: csync.NewMapFrom(map[string]ProviderConfig{
+				"custom": {
+					APIKey:  "test-key",
+					BaseURL: "$(echo https://api.custom.com/v1)",
+					Models: []catwalk.Model{{
+						ID: "test-model",
+					}},
+				},
+			}),
+		}
+		cfg.setDefaults("/tmp", "")
+
+		env := env.NewFromMap(map[string]string{})
+		resolver := NewShellVariableResolver(env)
+		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver, []catwalk.Provider{})
+		require.NoError(t, err)
+
+		require.Equal(t, 1, cfg.Providers.Len())
+		_, exists := cfg.Providers.Get("custom")
+		require.True(t, exists, "a BaseURL supplied via shell expansion must pass endpoint validation")
+	})
+
+	t.Run("custom provider with env var BaseURL is kept", func(t *testing.T) {
+		cfg := &Config{
+			Providers: csync.NewMapFrom(map[string]ProviderConfig{
+				"custom": {
+					APIKey:  "test-key",
+					BaseURL: "$CUSTOM_API_URL",
+					Models: []catwalk.Model{{
+						ID: "test-model",
+					}},
+				},
+			}),
+		}
+		cfg.setDefaults("/tmp", "")
+
+		env := env.NewFromMap(map[string]string{
+			"CUSTOM_API_URL": "https://api.custom.com/v1",
+		})
+		resolver := NewShellVariableResolver(env)
+		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver, []catwalk.Provider{})
+		require.NoError(t, err)
+
+		require.Equal(t, 1, cfg.Providers.Len())
+		_, exists := cfg.Providers.Get("custom")
+		require.True(t, exists, "a BaseURL supplied via an env variable must pass endpoint validation")
+	})
+
+	t.Run("custom provider whose BaseURL resolves to empty is removed", func(t *testing.T) {
+		cfg := &Config{
+			Providers: csync.NewMapFrom(map[string]ProviderConfig{
+				"custom": {
+					APIKey:  "test-key",
+					BaseURL: "$MISSING_API_URL",
+					Models: []catwalk.Model{{
+						ID: "test-model",
+					}},
+				},
+			}),
+		}
+		cfg.setDefaults("/tmp", "")
+
+		env := env.NewFromMap(map[string]string{})
+		resolver := NewShellVariableResolver(env)
+		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver, []catwalk.Provider{})
+		require.NoError(t, err)
+
+		require.Equal(t, 0, cfg.Providers.Len())
+		_, exists := cfg.Providers.Get("custom")
+		require.False(t, exists, "a raw-non-empty BaseURL that resolves to empty must be rejected")
+	})
+
+	t.Run("BaseURL resolving to empty with disable_default_providers returns an error", func(t *testing.T) {
+		cfg := &Config{
+			Providers: csync.NewMapFrom(map[string]ProviderConfig{
+				"custom": {
+					APIKey:  "test-key",
+					BaseURL: "$MISSING_API_URL",
+					Models: []catwalk.Model{{
+						ID: "test-model",
+					}},
+				},
+			}),
+		}
+		cfg.setDefaults("/tmp", "")
+		cfg.Options.DisableDefaultProviders = true
+
+		env := env.NewFromMap(map[string]string{})
+		resolver := NewShellVariableResolver(env)
+		err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver, []catwalk.Provider{})
+		require.Error(t, err, "the sole custom provider is invalid after resolution, so configuration must fail")
 	})
 
 	t.Run("custom provider with no models attempts discovery and is removed on failure", func(t *testing.T) {
@@ -1005,7 +1471,7 @@ func TestConfig_configureProvidersCustomProviderValidation(t *testing.T) {
 				"custom": {
 					APIKey:  "test-key",
 					BaseURL: "https://api.custom.com/v1",
-					Type:    catwalk.TypeOpenAI,
+					Type:    catwalk.TypeResponses,
 					Models: []catwalk.Model{{
 						ID: "test-model",
 					}},
@@ -1033,7 +1499,7 @@ func TestConfig_configureProvidersCustomProviderValidation(t *testing.T) {
 				"custom-anthropic": {
 					APIKey:  "test-key",
 					BaseURL: "https://api.anthropic.com/v1",
-					Type:    catwalk.TypeAnthropic,
+					Type:    catwalk.TypeMessages,
 					Models: []catwalk.Model{{
 						ID: "claude-3-sonnet",
 					}},
@@ -1053,7 +1519,7 @@ func TestConfig_configureProvidersCustomProviderValidation(t *testing.T) {
 		require.Equal(t, "custom-anthropic", customProvider.ID)
 		require.Equal(t, "test-key", customProvider.APIKey)
 		require.Equal(t, "https://api.anthropic.com/v1", customProvider.BaseURL)
-		require.Equal(t, catwalk.TypeAnthropic, customProvider.Type)
+		require.Equal(t, catwalk.TypeMessages, customProvider.Type)
 	})
 
 	t.Run("disabled custom provider is removed", func(t *testing.T) {
@@ -1062,7 +1528,7 @@ func TestConfig_configureProvidersCustomProviderValidation(t *testing.T) {
 				"custom": {
 					APIKey:  "test-key",
 					BaseURL: "https://api.custom.com/v1",
-					Type:    catwalk.TypeOpenAI,
+					Type:    catwalk.TypeResponses,
 					Disable: true,
 					Models: []catwalk.Model{{
 						ID: "test-model",
@@ -1657,6 +2123,55 @@ func TestConfig_setDefaultsDisableDefaultProvidersEnvVar(t *testing.T) {
 	})
 }
 
+// TestOldClaudeLoginOfAProject covers a project whose config holds a Claude
+// Code login, which is not supported anymore. Forgetting a login must only
+// ever touch the config that holds it, not what the user has for Anthropic.
+func TestOldClaudeLoginOfAProject(t *testing.T) {
+	const (
+		login = `{"providers": {"anthropic": {"api_key": "token", "oauth": {"access_token": "token", "refresh_token": "refresh"}}}}`
+		mine  = `{"providers": {"anthropic": {"api_key": "my-key", "base_url": "https://my.proxy"}, "openai": {"api_key": "other-key"}}}`
+	)
+	load := func(t *testing.T, saved, project, workspace string) (*ConfigStore, func() string) {
+		t.Helper()
+		workDir, dataDir := isolateLoadEnv(t)
+		t.Setenv("CRUSH_DISABLE_PROVIDER_AUTO_UPDATE", "1")
+		resetProviderState()
+		t.Cleanup(resetProviderState)
+		require.NoError(t, os.MkdirAll(filepath.Dir(GlobalConfigData()), 0o755))
+		require.NoError(t, os.WriteFile(GlobalConfigData(), []byte(saved), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(workDir, "crush.json"), []byte(project), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(dataDir, "crush.json"), []byte(workspace), 0o600))
+		store, err := Load(t.Context(), workDir, dataDir, false)
+		require.NoError(t, err)
+		return store, func() string {
+			data, err := os.ReadFile(GlobalConfigData())
+			require.NoError(t, err)
+			return string(data)
+		}
+	}
+
+	t.Run("in its crush.json", func(t *testing.T) {
+		_, saved := load(t, mine, login, `{}`)
+		require.JSONEq(t, mine, saved())
+	})
+	t.Run("in its data directory", func(t *testing.T) {
+		_, saved := load(t, mine, `{}`, login)
+		require.JSONEq(t, mine, saved())
+	})
+	t.Run("added while it is open", func(t *testing.T) {
+		store, saved := load(t, mine, `{}`, `{}`)
+		require.NoError(t, os.WriteFile(filepath.Join(store.WorkingDir(), "crush.json"), []byte(login), 0o600))
+		require.NoError(t, store.ReloadFromDisk(t.Context()))
+		require.JSONEq(t, mine, saved())
+	})
+	t.Run("the user's own is removed", func(t *testing.T) {
+		store, saved := load(t, login, `{}`, `{}`)
+		require.JSONEq(t, `{"providers": {}}`, saved())
+		_, ok := store.Config().Providers.Get("anthropic")
+		require.False(t, ok)
+	})
+}
+
 func TestConfig_configureSelectedModels(t *testing.T) {
 	t.Run("reload mode should not persist fallback defaults", func(t *testing.T) {
 		dir := t.TempDir()
@@ -1694,7 +2209,6 @@ func TestConfig_configureSelectedModels(t *testing.T) {
 		cfg.Models[SelectedModelTypeSmall] = resolved.Small
 
 		// In-memory falls back to default.
-		require.True(t, resolved.LargeFallback)
 		require.Equal(t, "openai", cfg.Models[SelectedModelTypeLarge].Provider)
 		require.Equal(t, "large-model", cfg.Models[SelectedModelTypeLarge].Model)
 
@@ -1753,6 +2267,63 @@ func TestConfig_configureSelectedModels(t *testing.T) {
 		require.Equal(t, "small-model", small.Model)
 		require.Equal(t, "openai", small.Provider)
 		require.Equal(t, int64(500), small.MaxTokens)
+	})
+	t.Run("should keep reasoning options only for models that reason", func(t *testing.T) {
+		toggleable := catwalk.Reasoning{Thinking: catwalk.ThinkingToggleable}
+		withLevels := catwalk.Reasoning{
+			Thinking:           catwalk.ThinkingToggleable,
+			EffortLevels:       catwalk.NewEffortLevels("low", "high"),
+			DefaultEffortLevel: "low",
+		}
+		knownProviders := []catwalk.Provider{
+			{
+				ID:                  "openai",
+				APIKey:              "abc",
+				DefaultLargeModelID: "toggle",
+				DefaultSmallModelID: "toggle",
+				Models: []catwalk.Model{
+					{ID: "toggle", DefaultMaxTokens: 1000, Reasoning: toggleable},
+					{ID: "levels", DefaultMaxTokens: 1000, Reasoning: withLevels},
+					{ID: "never", DefaultMaxTokens: 1000, Reasoning: catwalk.Reasoning{Thinking: catwalk.ThinkingNever}},
+					{ID: "unknown", DefaultMaxTokens: 1000},
+				},
+			},
+		}
+
+		tests := []struct {
+			name       string
+			selected   SelectedModel
+			wantEffort string
+			wantThink  bool
+		}{
+			{"toggleable keeps think", SelectedModel{Model: "toggle", Think: true}, "", true},
+			{"levels keep a chosen effort", SelectedModel{Model: "levels", ReasoningEffort: "high"}, "high", false},
+			{"levels default an empty effort", SelectedModel{Model: "levels"}, "low", false},
+			{"never drops both", SelectedModel{Model: "never", ReasoningEffort: "high", Think: true}, "", false},
+			{"undeclared drops both", SelectedModel{Model: "unknown", ReasoningEffort: "high", Think: true}, "", false},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				cfg := &Config{
+					Models: map[SelectedModelType]SelectedModel{
+						SelectedModelTypeLarge: tt.selected,
+						SelectedModelTypeSmall: tt.selected,
+					},
+				}
+				cfg.setDefaults(t.TempDir(), "")
+				env := env.NewFromMap(map[string]string{})
+				resolver := NewShellVariableResolver(env)
+				require.NoError(t, cfg.configureProviders(context.Background(), testStore(cfg), env, resolver, knownProviders))
+
+				resolved, err := resolveSelectedModels(cfg, knownProviders)
+				require.NoError(t, err)
+				for _, got := range []SelectedModel{resolved.Large, resolved.Small} {
+					require.Equal(t, tt.selected.Model, got.Model)
+					require.Equal(t, tt.wantEffort, got.ReasoningEffort)
+					require.Equal(t, tt.wantThink, got.Think)
+				}
+			})
+		}
 	})
 	t.Run("should be possible to use multiple providers", func(t *testing.T) {
 		knownProviders := []catwalk.Provider{
@@ -1860,82 +2431,6 @@ func TestConfig_configureSelectedModels(t *testing.T) {
 		require.Equal(t, "large-model", large.Model)
 		require.Equal(t, "openai", large.Provider)
 		require.Equal(t, int64(100), large.MaxTokens)
-	})
-	t.Run("resolve and persist fallback under writeMu does not deadlock", func(t *testing.T) {
-		dir := t.TempDir()
-		globalPath := filepath.Join(dir, "crush.json")
-		require.NoError(t, os.WriteFile(globalPath, []byte(`{}`), 0o600))
-
-		knownProviders := []catwalk.Provider{
-			{
-				ID:                  "openai",
-				APIKey:              "abc",
-				DefaultLargeModelID: "large-model",
-				DefaultSmallModelID: "small-model",
-				Models: []catwalk.Model{
-					{ID: "large-model", DefaultMaxTokens: 1000},
-					{ID: "small-model", DefaultMaxTokens: 500},
-				},
-			},
-		}
-
-		cfg := &Config{
-			Models: map[SelectedModelType]SelectedModel{
-				SelectedModelTypeLarge: {Provider: "openai", Model: "this-model-does-not-exist"},
-				SelectedModelTypeSmall: {Provider: "openai", Model: "also-does-not-exist"},
-			},
-		}
-		cfg.setDefaults(dir, "")
-		store := &ConfigStore{config: cfg, globalDataPath: globalPath}
-		env := env.NewFromMap(map[string]string{})
-		resolver := NewShellVariableResolver(env)
-		err := cfg.configureProviders(context.Background(), store, env, resolver, knownProviders)
-		require.NoError(t, err)
-
-		// Simulate the Load path: resolve (pure), then persist fallbacks
-		// under writeMu using updateLocked. Before the refactor, the
-		// combined configureSelectedModels(persist=true) self-deadlocked
-		// because UpdatePreferredModel re-acquired writeMu.
-		done := make(chan error, 1)
-		go func() {
-			resolved, resolveErr := resolveSelectedModels(cfg, knownProviders)
-			if resolveErr != nil {
-				done <- resolveErr
-				return
-			}
-			cfg.Models[SelectedModelTypeLarge] = resolved.Large
-			cfg.Models[SelectedModelTypeSmall] = resolved.Small
-
-			store.writeMu.Lock()
-			defer store.writeMu.Unlock()
-			if resolved.LargeFallback {
-				if err := store.updateLocked(ScopeGlobal, func(c *Config) map[string]any {
-					return store.updatePreferredModelFields(c, SelectedModelTypeLarge, resolved.Large)
-				}); err != nil {
-					done <- err
-					return
-				}
-			}
-			if resolved.SmallFallback {
-				if err := store.updateLocked(ScopeGlobal, func(c *Config) map[string]any {
-					return store.updatePreferredModelFields(c, SelectedModelTypeSmall, resolved.Small)
-				}); err != nil {
-					done <- err
-					return
-				}
-			}
-			done <- nil
-		}()
-
-		select {
-		case err := <-done:
-			require.NoError(t, err)
-			// Should have fallen back to defaults.
-			require.Equal(t, "large-model", cfg.Models[SelectedModelTypeLarge].Model)
-			require.Equal(t, "small-model", cfg.Models[SelectedModelTypeSmall].Model)
-		case <-time.After(5 * time.Second):
-			t.Fatal("resolve + persist deadlocked under writeMu")
-		}
 	})
 }
 
@@ -2108,7 +2603,7 @@ func TestConfig_configureProviders_LiteralEmptyHeaderDropped(t *testing.T) {
 			"my-llm": {
 				APIKey:  "test-key",
 				BaseURL: "https://my-llm.example.com/v1",
-				Type:    catwalk.TypeOpenAI,
+				Type:    catwalk.TypeResponses,
 				Models:  []catwalk.Model{{ID: "m"}},
 				ExtraHeaders: map[string]string{
 					"X-Custom": "",
@@ -2290,4 +2785,296 @@ func TestConfig_configureProviders_UnsetAzureEndpointSkipsProvider(t *testing.T)
 	require.Equal(t, 0, cfg.Providers.Len(), "azure provider with unset endpoint must be skipped")
 	_, exists := cfg.Providers.Get("azure")
 	require.False(t, exists)
+}
+
+func TestConfig_LoadFromBytes_Env(t *testing.T) {
+	data := []byte(`{"env": {"AWS_PROFILE": "my-profile", "AWS_REGION": "us-west-2"}}`)
+
+	loadedConfig, err := loadFromBytes([][]byte{data})
+
+	require.NoError(t, err)
+	require.NotNil(t, loadedConfig.Env)
+	require.Equal(t, "my-profile", loadedConfig.Env["AWS_PROFILE"])
+	require.Equal(t, "us-west-2", loadedConfig.Env["AWS_REGION"])
+}
+
+func TestConfig_LoadFromBytes_EnvMerge(t *testing.T) {
+	data1 := []byte(`{"env": {"AWS_PROFILE": "first", "AWS_REGION": "us-east-1"}}`)
+	data2 := []byte(`{"env": {"AWS_PROFILE": "second"}}`)
+
+	loadedConfig, err := loadFromBytes([][]byte{data1, data2})
+
+	require.NoError(t, err)
+	require.NotNil(t, loadedConfig.Env)
+	require.Equal(t, "second", loadedConfig.Env["AWS_PROFILE"])
+	require.Equal(t, "us-east-1", loadedConfig.Env["AWS_REGION"])
+}
+
+func TestConfig_LoadFromBytes_MigratesCatwalkV2Models(t *testing.T) {
+	data := []byte(`{
+		"providers": {
+			"openrouter": {
+				"type": "openrouter",
+				"models": [
+					{
+						"id": "reasoning-model",
+						"name": "Reasoning Model",
+						"cost_per_1m_in": 1.5,
+						"cost_per_1m_out": 6,
+						"cost_per_1m_in_cached": 0.15,
+						"cost_per_1m_out_cached": 0.6,
+						"context_window": 200000,
+						"default_max_tokens": 8192,
+						"can_reason": true,
+						"reasoning_levels": ["low", "high"],
+						"default_reasoning_effort": "high",
+						"supports_attachments": true
+					},
+					{
+						"id": "dumb-model",
+						"name": "Dumb Model",
+						"cost_per_1m_in": 0.5,
+						"cost_per_1m_out": 2,
+						"can_reason": false
+					}
+				]
+			}
+		}
+	}`)
+
+	cfg, err := loadFromBytes([][]byte{data})
+
+	require.NoError(t, err)
+	provider, ok := cfg.Providers.Get("openrouter")
+	require.True(t, ok)
+
+	require.Len(t, provider.Models, 2)
+
+	reasoning := provider.Models[0]
+	require.Equal(t, "reasoning-model", reasoning.ID)
+	require.Equal(t, 1.5, reasoning.Pricing.Input)
+	require.Equal(t, 6.0, reasoning.Pricing.Output)
+	require.Equal(t, 0.15, reasoning.Pricing.CacheCreate)
+	require.Equal(t, 0.6, reasoning.Pricing.CacheHit)
+	require.True(t, reasoning.Capabilities.Vision)
+	require.Equal(t, catwalk.ThinkingToggleable, reasoning.Reasoning.Thinking)
+	require.Equal(t, []string{"low", "high"}, reasoning.ReasoningEffortLevels())
+	require.Equal(t, "high", reasoning.Reasoning.DefaultEffortLevel)
+	require.Equal(t, int64(200000), reasoning.ContextWindow)
+	require.Equal(t, int64(8192), reasoning.DefaultMaxTokens)
+
+	dumb := provider.Models[1]
+	require.Equal(t, 0.5, dumb.Pricing.Input)
+	require.Equal(t, 2.0, dumb.Pricing.Output)
+	require.False(t, dumb.Capabilities.Vision)
+	require.Equal(t, catwalk.ThinkingNever, dumb.Reasoning.Thinking)
+}
+
+func TestConfig_LoadFromBytes_KeepsCatwalkV3Models(t *testing.T) {
+	data := []byte(`{
+		"providers": {
+			"custom": {
+				"type": "completions",
+				"models": [
+					{
+						"id": "v3-model",
+						"name": "V3 Model",
+						"pricing": {"input": 3, "output": 15},
+						"capabilities": {"vision": true},
+						"reasoning": {"thinking": "always"}
+					}
+				]
+			}
+		}
+	}`)
+
+	cfg, err := loadFromBytes([][]byte{data})
+
+	require.NoError(t, err)
+	provider, ok := cfg.Providers.Get("custom")
+	require.True(t, ok)
+	require.Len(t, provider.Models, 1)
+	model := provider.Models[0]
+	require.Equal(t, 3.0, model.Pricing.Input)
+	require.Equal(t, 15.0, model.Pricing.Output)
+	require.True(t, model.Capabilities.Vision)
+	require.Equal(t, catwalk.ThinkingAlways, model.Reasoning.Thinking)
+}
+
+func TestLoadFromConfigPaths_PersistsCatwalkV2Migration(t *testing.T) {
+	t.Parallel()
+	t.Run("rewrites v2 config files on disk", func(t *testing.T) {
+		t.Parallel()
+		tmpDir := t.TempDir()
+		path := filepath.Join(tmpDir, "crush.json")
+		require.NoError(t, os.WriteFile(path, []byte(`{
+			"providers": {
+				"openrouter": {
+					"type": "openrouter",
+					"models": [
+						{
+							"id": "reasoning-model",
+							"name": "Reasoning Model",
+							"cost_per_1m_in": 1.5,
+							"cost_per_1m_out": 6,
+							"can_reason": true,
+							"reasoning_levels": ["low", "high"],
+							"default_reasoning_effort": "high",
+							"supports_attachments": true
+						}
+					]
+				}
+			}
+		}`), 0o644))
+
+		cfg, loaded, err := loadFromConfigPaths(context.Background(), []string{path})
+		require.NoError(t, err)
+		require.Contains(t, loaded, path)
+		provider, ok := cfg.Providers.Get("openrouter")
+		require.True(t, ok)
+		require.Len(t, provider.Models, 1)
+		require.Equal(t, 1.5, provider.Models[0].Pricing.Input)
+		require.Equal(t, catwalk.ThinkingToggleable, provider.Models[0].Reasoning.Thinking)
+
+		// The file itself is rewritten with the v3 schema and the legacy
+		// fields are gone.
+		rewritten, err := os.ReadFile(path)
+		require.NoError(t, err)
+		var raw map[string]any
+		require.NoError(t, json.Unmarshal(rewritten, &raw))
+		model := raw["providers"].(map[string]any)["openrouter"].(map[string]any)["models"].([]any)[0]
+		m := model.(map[string]any)
+		require.Contains(t, m, "pricing")
+		require.Contains(t, m, "reasoning")
+		require.Contains(t, m, "capabilities")
+		require.NotContains(t, m, "cost_per_1m_in")
+		require.NotContains(t, m, "can_reason")
+		require.NotContains(t, m, "supports_attachments")
+		require.NotContains(t, m, "reasoning_levels")
+	})
+
+	t.Run("leaves v3 config files untouched", func(t *testing.T) {
+		t.Parallel()
+		tmpDir := t.TempDir()
+		path := filepath.Join(tmpDir, "crush.json")
+		original := []byte(`{
+			"providers": {
+				"custom": {
+					"type": "completions",
+					"models": [
+						{
+							"id": "v3-model",
+							"name": "V3 Model",
+							"pricing": {"input": 3, "output": 15},
+							"reasoning": {"thinking": "always"}
+						}
+					]
+				}
+			}
+		}`)
+		require.NoError(t, os.WriteFile(path, original, 0o644))
+
+		_, _, err := loadFromConfigPaths(context.Background(), []string{path})
+		require.NoError(t, err)
+		rewritten, err := os.ReadFile(path)
+		require.NoError(t, err)
+		require.JSONEq(t, string(original), string(rewritten))
+	})
+}
+
+func TestMigrateCatwalkV2KeepsLargeIntegersExact(t *testing.T) {
+	in := `{"providers":{"x":{"models":[{"id":"m","context_window":9007199254740993,"cost_per_1m_in":0.1}]}}}`
+	out, changed := migrateCatwalkV2([]byte(in))
+	require.True(t, changed)
+	require.Contains(t, string(out), `"context_window":9007199254740993`)
+	require.Contains(t, string(out), `"pricing":{"input":0.1}`)
+}
+
+func TestNormalizeProviderType(t *testing.T) {
+	t.Parallel()
+	for in, want := range map[catwalk.Type]catwalk.Type{
+		"openai":                catwalk.TypeResponses,
+		"openai-compat":         catwalk.TypeCompletions,
+		"anthropic":             catwalk.TypeMessages,
+		catwalk.TypeCompletions: catwalk.TypeCompletions,
+		"hyper":                 "hyper",
+	} {
+		require.Equal(t, want, NormalizeProviderType(in), string(in))
+	}
+}
+
+func TestConfig_PromptOverrides(t *testing.T) {
+	t.Setenv("CRUSH_DISABLE_PROVIDER_AUTO_UPDATE", "1")
+
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "crushrc")
+	require.NoError(t, os.WriteFile(cfgPath, []byte("option prompt coder /etc/crush/coder.md.tpl\n"), 0o644))
+
+	cfg, err := Init(t.Context(), dir, "", false)
+	require.NoError(t, err)
+	require.Equal(t, "/etc/crush/coder.md.tpl", cfg.Config().Options.Prompts["coder"])
+}
+
+// A typo'd prompt name must stop startup rather than silently leaving the
+// built-in prompt in place.
+func TestConfig_PromptOverrideUnknownNameFails(t *testing.T) {
+	t.Setenv("CRUSH_DISABLE_PROVIDER_AUTO_UPDATE", "1")
+
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "crushrc")
+	require.NoError(t, os.WriteFile(cfgPath, []byte("option prompt codr /etc/crush/coder.md.tpl\n"), 0o644))
+
+	_, err := Init(t.Context(), dir, "", false)
+	require.ErrorContains(t, err, `unknown prompt "codr"`)
+}
+
+// A relative prompt path belongs to the config file that set it, so a global
+// config means the same file in every project.
+func TestConfig_PromptPathsAnchorToTheirConfigFile(t *testing.T) {
+	t.Setenv("CRUSH_DISABLE_PROVIDER_AUTO_UPDATE", "1")
+	globalDir := t.TempDir()
+	t.Setenv("CRUSH_GLOBAL_CONFIG", globalDir)
+	t.Setenv("CRUSH_GLOBAL_DATA", t.TempDir())
+
+	require.NoError(t, os.WriteFile(filepath.Join(globalDir, "crushrc"), []byte(
+		"option prompt summary prompts/summary.md\noption prompt title prompts/title.md\n"), 0o644))
+
+	project := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(project, "crush.json"), []byte(
+		`{"options":{"prompts":{"coder":".crush/coder.md.tpl","title":"~/title.md","task":"$TASK_PROMPT"}}}`), 0o644))
+
+	cfg, err := Init(t.Context(), project, "", false)
+	require.NoError(t, err)
+
+	prompts := cfg.Config().Options.Prompts
+	require.Equal(t, filepath.Join(globalDir, "prompts", "summary.md"), prompts["summary"])
+	require.Equal(t, filepath.Join(project, ".crush", "coder.md.tpl"), prompts["coder"])
+	require.Equal(t, "~/title.md", prompts["title"], "the project wins, and ~ is expanded on read")
+	require.Equal(t, "$TASK_PROMPT", prompts["task"], "$VARS are expanded on read")
+}
+
+// TestConfig_setupAgentsWithEnabledTools verifies that the opt-in tools stay
+// out by default and that enabled_tools adds back exactly the ones named.
+func TestConfig_setupAgentsWithEnabledTools(t *testing.T) {
+	t.Parallel()
+
+	cfg := &Config{Options: &Options{}}
+	cfg.SetupAgents()
+	for _, name := range optInToolNames {
+		assert.NotContains(t, cfg.Agents[AgentCoder].AllowedTools, name)
+	}
+	assert.Contains(t, cfg.Agents[AgentCoder].AllowedTools, "lsp_diagnostics")
+
+	cfg = &Config{Options: &Options{EnabledTools: []string{"lsp_rename", "lsp_symbols"}}}
+	cfg.SetupAgents()
+	assert.Contains(t, cfg.Agents[AgentCoder].AllowedTools, "lsp_rename")
+	assert.Contains(t, cfg.Agents[AgentCoder].AllowedTools, "lsp_symbols")
+	assert.NotContains(t, cfg.Agents[AgentCoder].AllowedTools, "lsp_replace_symbol")
+	// Read-only opt-in tools reach the read-only agents too.
+	assert.Contains(t, cfg.Agents[AgentPlan].AllowedTools, "lsp_symbols")
+
+	// disabled_tools still wins over enabled_tools.
+	cfg = &Config{Options: &Options{EnabledTools: []string{"lsp_rename"}, DisabledTools: []string{"lsp_rename"}}}
+	cfg.SetupAgents()
+	assert.NotContains(t, cfg.Agents[AgentCoder].AllowedTools, "lsp_rename")
 }

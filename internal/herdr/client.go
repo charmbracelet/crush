@@ -54,13 +54,13 @@ func (RunComplete) herdrEvent() {}
 
 // PermissionRequested indicates the agent is waiting for user approval.
 // Transitions to blocked.
-type PermissionRequested struct{}
+type PermissionRequested struct{ ToolCallID string }
 
 func (PermissionRequested) herdrEvent() {}
 
 // PermissionResolved indicates a permission decision was made.
 // Transitions back to working if a run is active, idle otherwise.
-type PermissionResolved struct{}
+type PermissionResolved struct{ ToolCallID string }
 
 func (PermissionResolved) herdrEvent() {}
 
@@ -86,6 +86,7 @@ type Client struct {
 	sessionID string
 	state     string
 	runActive bool
+	blockedOn string // The tool call whose prompt is open.
 	seq       uint64
 
 	snd sender
@@ -197,9 +198,9 @@ func (c *Client) HandleEvent(ev Event) {
 	case RunComplete:
 		c.onRunComplete(e.SessionID)
 	case PermissionRequested:
-		c.onPermissionRequest()
+		c.onPermissionRequest(e.ToolCallID)
 	case PermissionResolved:
-		c.onPermissionResolved()
+		c.onPermissionResolved(e.ToolCallID)
 	case Summarizing:
 		c.onSummarizing()
 	}
@@ -238,9 +239,10 @@ func (c *Client) onRunComplete(sessionID string) {
 	c.reportLocked(stateIdle)
 }
 
-func (c *Client) onPermissionRequest() {
+func (c *Client) onPermissionRequest(toolCallID string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.blockedOn = toolCallID
 	// A permission request implies a run is active, even if no
 	// assistant message has arrived yet (e.g. tool calls that fire
 	// before any text output).
@@ -250,9 +252,13 @@ func (c *Client) onPermissionRequest() {
 	c.reportLocked(stateBlocked)
 }
 
-func (c *Client) onPermissionResolved() {
+func (c *Client) onPermissionResolved(toolCallID string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	// Calls that needed no answer resolve while another prompt is open.
+	if toolCallID != c.blockedOn {
+		return
+	}
 	if c.runActive {
 		c.reportLocked(stateWorking)
 	} else {

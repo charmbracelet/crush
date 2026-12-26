@@ -11,6 +11,7 @@ import (
 	"github.com/alecthomas/chroma/v2/lexers"
 	"github.com/aymanbagabas/go-udiff"
 	"github.com/charmbracelet/crush/internal/ansiext"
+	"github.com/charmbracelet/crush/internal/diff"
 	"github.com/charmbracelet/crush/internal/ui/xchroma"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/zeebo/xxh3"
@@ -35,9 +36,13 @@ const (
 
 // DiffView represents a view for displaying differences between two files.
 type DiffView struct {
-	layout          layout
-	before          file
-	after           file
+	layout layout
+	before file
+	after  file
+	patch  string
+	// patchOldSide is the old side of patch's hunks, which stands in for
+	// the before file when guessing the language of a file name with none.
+	patchOldSide    string
 	fileName        string
 	contextLines    int
 	lineNumbers     bool
@@ -100,6 +105,7 @@ func (dv *DiffView) Split() *DiffView {
 // Before sets the "before" file for the DiffView.
 func (dv *DiffView) Before(path, content string) *DiffView {
 	dv.before = file{path: path, content: content}
+	dv.patch = ""
 	// Clear caches when content changes
 	dv.clearCaches()
 	return dv
@@ -108,6 +114,7 @@ func (dv *DiffView) Before(path, content string) *DiffView {
 // After sets the "after" file for the DiffView.
 func (dv *DiffView) After(path, content string) *DiffView {
 	dv.after = file{path: path, content: content}
+	dv.patch = ""
 	// Clear caches when content changes
 	dv.clearCaches()
 	return dv
@@ -200,6 +207,13 @@ func (dv *DiffView) clearSyntaxCache() {
 	}
 }
 
+// TotalLines returns the number of rows the whole diff spans, including the
+// file name and hunk headers, regardless of any height limit. It is only
+// valid after [DiffView.String] has run.
+func (dv *DiffView) TotalLines() int {
+	return dv.totalLines
+}
+
 // String returns the string representation of the DiffView.
 func (dv *DiffView) String() string {
 	dv.normalizeLineEndings()
@@ -241,6 +255,7 @@ func (dv *DiffView) String() string {
 func (dv *DiffView) normalizeLineEndings() {
 	dv.before.content = strings.ReplaceAll(dv.before.content, "\r\n", "\n")
 	dv.after.content = strings.ReplaceAll(dv.after.content, "\r\n", "\n")
+	dv.patch = strings.ReplaceAll(dv.patch, "\r\n", "\n")
 }
 
 // replaceTabs replaces tabs in the before and after file contents with spaces
@@ -249,6 +264,7 @@ func (dv *DiffView) replaceTabs() {
 	spaces := strings.Repeat(" ", dv.tabWidth)
 	dv.before.content = strings.ReplaceAll(dv.before.content, "\t", spaces)
 	dv.after.content = strings.ReplaceAll(dv.after.content, "\t", spaces)
+	dv.patch = strings.ReplaceAll(dv.patch, "\t", spaces)
 }
 
 // computeDiff computes the differences between the "before" and "after" files.
@@ -257,6 +273,11 @@ func (dv *DiffView) computeDiff() error {
 		return dv.err
 	}
 	dv.isComputed = true
+	if dv.patch != "" {
+		dv.unified, dv.err = diff.Parse(dv.patch)
+		dv.patchOldSide = oldSide(dv.unified)
+		return dv.err
+	}
 	dv.edits = udiff.Lines(
 		dv.before.content,
 		dv.after.content,
@@ -457,8 +478,11 @@ outer:
 		afterLine := h.ToLine
 
 		for j, l := range h.Lines {
-			// print ellipis if we don't have enough space to print the rest of the diff
-			hasReachedHeight := dv.height > 0 && printedLines+1 == dv.height
+			// Print an ellipsis if there is no room for the rest of the diff.
+			// A hunk header on the last row moves printedLines past the
+			// height, so compare with >= to stop there too; rows past the
+			// height are clipped by MaxHeight anyway.
+			hasReachedHeight := dv.height > 0 && printedLines+1 >= dv.height
 			isLastHunk := i+1 == len(dv.unified.Hunks)
 			isLastLine := j+1 == len(h.Lines)
 			if hasReachedHeight && (!isLastHunk || !isLastLine) {
@@ -587,8 +611,11 @@ outer:
 		afterLine := h.toLine
 
 		for j, l := range h.lines {
-			// print ellipis if we don't have enough space to print the rest of the diff
-			hasReachedHeight := dv.height > 0 && printedLines+1 == dv.height
+			// Print an ellipsis if there is no room for the rest of the diff.
+			// A hunk header on the last row moves printedLines past the
+			// height, so compare with >= to stop there too; rows past the
+			// height are clipped by MaxHeight anyway.
+			hasReachedHeight := dv.height > 0 && printedLines+1 >= dv.height
 			isLastHunk := i+1 == len(dv.unified.Hunks)
 			isLastLine := j+1 == len(h.lines)
 			if hasReachedHeight && (!isLastHunk || !isLastLine) {
@@ -801,10 +828,17 @@ func (dv *DiffView) getChromaLexer() chroma.Lexer {
 		return dv.cachedLexer
 	}
 
-	l := lexers.Match(dv.before.path)
-	if l == nil {
-		l = lexers.Analyse(dv.before.content)
+	// MatchLexer is memoized and already coalesced; the per-DiffView cache
+	// still avoids repeat lookups within a single render.
+	if l := xchroma.MatchLexer(dv.before.path); l != nil {
+		dv.cachedLexer = l
+		return dv.cachedLexer
 	}
+	sample := dv.before.content
+	if dv.patch != "" {
+		sample = dv.patchOldSide
+	}
+	l := lexers.Analyse(sample)
 	if l == nil {
 		l = lexers.Fallback
 	}

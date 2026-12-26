@@ -16,7 +16,7 @@ import (
 )
 
 type DiagnosticsParams struct {
-	FilePath string `json:"file_path,omitempty" description:"The path to the file to get diagnostics for (leave empty for project diagnostics)"`
+	FilePath string `json:"file_path,omitempty" description:"Omit for the whole project"`
 }
 
 const DiagnosticsToolName = "lsp_diagnostics"
@@ -29,105 +29,94 @@ func NewDiagnosticsTool(lspManager *lsp.Manager) fantasy.AgentTool {
 		DiagnosticsToolName,
 		diagnosticsDescription,
 		func(ctx context.Context, params DiagnosticsParams, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
-			if lspManager.Clients().Len() == 0 {
-				return fantasy.NewTextErrorResponse("no LSP clients available"), nil
-			}
-			notifyLSPs(ctx, lspManager, params.FilePath)
-			output := getDiagnostics(params.FilePath, lspManager)
+			// Unlike after an edit, the note does not send the model back
+			// here: checking again would only wait out the same server.
+			pending := pendingNote(syncLSPs(ctx, lspManager, params.FilePath), "")
+			output := getDiagnostics(params.FilePath, lspManager) + pending
 			return fantasy.NewTextResponse(output), nil
 		},
 	)
 }
 
-// openInLSPs ensures LSP servers are running and aware of the file, but does
-// not notify changes or wait for fresh diagnostics. Use this for read-only
-// operations like view where the file content hasn't changed.
-func openInLSPs(
-	ctx context.Context,
-	manager *lsp.Manager,
-	filepath string,
-) {
-	if filepath == "" || manager == nil {
-		return
-	}
-
-	manager.Start(ctx, filepath)
-
-	for client := range manager.Clients().Seq() {
-		if !client.HandlesFile(filepath) {
-			continue
-		}
-		_ = client.OpenFileOnDemand(ctx, filepath)
-	}
-}
-
-// waitForLSPDiagnostics waits briefly for diagnostics publication after a file
-// has been opened. Intended for read-only situations where viewing up-to-date
-// files matters but latency should remain low (i.e. when using the view tool).
-func waitForLSPDiagnostics(
-	ctx context.Context,
-	manager *lsp.Manager,
-	filepath string,
-	timeout time.Duration,
-) {
-	if filepath == "" || manager == nil || timeout <= 0 {
-		return
-	}
-
-	var wg sync.WaitGroup
-	for client := range manager.Clients().Seq() {
-		if !client.HandlesFile(filepath) {
-			continue
-		}
-		wg.Go(func() {
-			client.WaitForDiagnostics(ctx, timeout)
-		})
-	}
-	wg.Wait()
-}
+// lspDiagnosticsTimeout bounds how long a change waits for diagnostics.
+const lspDiagnosticsTimeout = 5 * time.Second
 
 // notifyLSPs notifies LSP servers that a file has changed and waits for
-// updated diagnostics. Use this after edit/multiedit operations.
+// the diagnostics they publish for it. Use this after edit operations. It
+// returns a note to add to the tool output when a server has not published
+// the file's diagnostics by the timeout.
 // When filepath is empty, refreshes all open files across all LSP clients
 // and sends a workspace-level change notification for full re-analysis.
 func notifyLSPs(
 	ctx context.Context,
 	manager *lsp.Manager,
 	filepath string,
-) {
+) string {
+	return pendingNote(syncLSPs(ctx, manager, filepath), " Check again with "+DiagnosticsToolName+".")
+}
+
+// syncLSPs is [notifyLSPs], returning the servers that have not published
+// the file's diagnostics by the timeout.
+func syncLSPs(ctx context.Context, manager *lsp.Manager, filepath string) (pending []string) {
 	if manager == nil {
-		return
+		return nil
 	}
 	if filepath == "" {
 		// No specific file — refresh all open files for all clients.
 		var wg sync.WaitGroup
 		for client := range manager.Clients().Seq() {
 			wg.Go(func() {
+				mark := client.DiagnosticsMark("")
 				client.RefreshOpenFiles(ctx)
 				if err := client.NotifyWorkspaceChange(ctx); err != nil {
 					slog.WarnContext(ctx, "Failed to notify workspace change", "error", err)
 				}
-				client.WaitForDiagnostics(ctx, 5*time.Second)
+				client.WaitForDiagnostics(ctx, mark, lspDiagnosticsTimeout)
 			})
 		}
 		wg.Wait()
-		return
+		return nil
 	}
 
 	manager.Start(ctx, filepath)
 
-	var wg sync.WaitGroup
+	var (
+		wg sync.WaitGroup
+		mu sync.Mutex
+	)
 	for client := range manager.Clients().Seq() {
 		if !client.HandlesFile(filepath) {
 			continue
 		}
-		_ = client.OpenFileOnDemand(ctx, filepath)
-		_ = client.NotifyChange(ctx, filepath)
+		mark := client.DiagnosticsMark(filepath)
+		if err := client.OpenFile(ctx, filepath); err != nil {
+			continue
+		}
+		version, err := client.NotifyChange(ctx, filepath)
+		if err != nil {
+			continue
+		}
 		wg.Go(func() {
-			client.WaitForDiagnostics(ctx, 5*time.Second)
+			if client.WaitForFileDiagnostics(ctx, filepath, mark, version, lspDiagnosticsTimeout) {
+				mu.Lock()
+				pending = append(pending, client.GetName())
+				mu.Unlock()
+			}
 		})
 	}
 	wg.Wait()
+	sort.Strings(pending)
+	return pending
+}
+
+// pendingNote tells the model that the pending servers' diagnostics are
+// missing from the output, followed by advice.
+func pendingNote(pending []string, advice string) string {
+	if len(pending) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("\n<diagnostics_pending>\n%s did not publish diagnostics for this file within %s, so it may still have errors not shown here.%s\n</diagnostics_pending>\n",
+		strings.Join(pending, ", "), lspDiagnosticsTimeout, advice)
 }
 
 func getDiagnostics(filePath string, manager *lsp.Manager) string {

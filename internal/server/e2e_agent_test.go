@@ -12,10 +12,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/charmbracelet/crush/internal/config"
+
 	"charm.land/fantasy"
 	"github.com/charmbracelet/crush/internal/agent"
 	"github.com/charmbracelet/crush/internal/app"
 	"github.com/charmbracelet/crush/internal/backend"
+	"github.com/charmbracelet/crush/internal/compaction"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/pubsub"
@@ -180,6 +183,8 @@ func (c *scriptedCoordinator) RunAccepted(ctx context.Context, accept *agent.Acc
 
 func (c *scriptedCoordinator) BeginAccepted(string) *agent.AcceptedRun { return nil }
 
+func (c *scriptedCoordinator) CancelClient(string, string) {}
+
 func (c *scriptedCoordinator) Cancel(sessionID string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -212,15 +217,42 @@ func (c *scriptedCoordinator) CancelAll() {
 	}
 }
 
-func (c *scriptedCoordinator) IsBusy() bool                                  { return false }
-func (c *scriptedCoordinator) IsSessionBusy(string) bool                     { return false }
-func (c *scriptedCoordinator) QueuedPrompts(string) int                      { return 0 }
-func (c *scriptedCoordinator) QueuedPromptsList(string) []string             { return nil }
-func (c *scriptedCoordinator) ClearQueue(string)                             {}
-func (c *scriptedCoordinator) Summarize(context.Context, string) error       { return nil }
-func (c *scriptedCoordinator) Model() agent.Model                            { return agent.Model{} }
+func (c *scriptedCoordinator) IsBusy() bool                                    { return false }
+func (c *scriptedCoordinator) IsSessionBusy(string) bool                       { return false }
+func (c *scriptedCoordinator) QueuedPrompts(string) int                        { return 0 }
+func (c *scriptedCoordinator) QueuedPromptsList(string) []string               { return nil }
+func (c *scriptedCoordinator) ClearQueue(string)                               {}
+func (c *scriptedCoordinator) AddNote(string, string)                          {}
+func (c *scriptedCoordinator) RestoreSummarize(context.Context, string) error  { return nil }
+func (c *scriptedCoordinator) Summarize(context.Context, string, string) error { return nil }
+func (c *scriptedCoordinator) Model() agent.Model                              { return agent.Model{} }
+
+func (c *scriptedCoordinator) SessionModel(context.Context, string) (agent.Model, error) {
+	return agent.Model{}, nil
+}
+
+func (c *scriptedCoordinator) SetSessionModel(context.Context, string, config.SelectedModel) error {
+	return nil
+}
+
+func (c *scriptedCoordinator) SetSessionSmallModel(context.Context, string, config.SelectedModel) error {
+	return nil
+}
 func (c *scriptedCoordinator) UpdateModels(context.Context) error            { return nil }
+func (c *scriptedCoordinator) SetMainAgent(string) error                     { return nil }
+func (c *scriptedCoordinator) MainAgent() string                             { return "" }
 func (c *scriptedCoordinator) GenerateTitle(context.Context, string, string) {}
+func (c *scriptedCoordinator) SetHostContext(proto.HostContext)              {}
+func (c *scriptedCoordinator) HostContext() proto.HostContext                { return proto.HostContext{} }
+
+func (c *scriptedCoordinator) SummarizePreview(context.Context, string, string) (compaction.Preview, error) {
+	return compaction.Preview{}, nil
+}
+
+func (c *scriptedCoordinator) ConfirmSummarize(context.Context, string, compaction.Preview) error {
+	return nil
+}
+func (c *scriptedCoordinator) DiscardSummarize(context.Context, string, string) error { return nil }
 
 // agentE2EHarness extends the SSE harness with a scripted coordinator
 // wired into the workspace's embedded app.App, so POST /agent drives a
@@ -531,9 +563,9 @@ func TestE2E_CancelBetweenActiveSetAndAssistantCreate(t *testing.T) {
 
 // TestE2E_PromptRequestContextDoesNotOwnRun covers PLAN item 2: the
 // prompting client's HTTP request context does not own the run. A POST
-// with a very short request-context timeout still returns 202 before
-// that context would expire, and the run keeps going (observed via SSE
-// finishing normally after release).
+// whose context is retired as soon as it returns still gets its 202,
+// and the run keeps going (observed via SSE finishing normally after
+// release).
 func TestE2E_PromptRequestContextDoesNotOwnRun(t *testing.T) {
 	t.Parallel()
 	h := newAgentE2EHarness(t)
@@ -547,15 +579,19 @@ func TestE2E_PromptRequestContextDoesNotOwnRun(t *testing.T) {
 
 	const sid = "s-short-req"
 
-	// The POST request context times out almost immediately. The
-	// handler must still return 202 (fire-and-forget) and the run must
-	// survive past the request-context deadline.
-	reqCtx, reqCancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	// The prompting client's request context is retired the moment the
+	// POST returns. The handler must still have answered 202
+	// (fire-and-forget) and the run must outlive that context. Cancelling
+	// explicitly beats racing a wall-clock deadline: a deadline short
+	// enough to be interesting is also short enough for a loaded runner
+	// to miss, and a POST that never completes proves nothing either way.
+	reqCtx, reqCancel := context.WithCancel(t.Context())
 	defer reqCancel()
 	require.Equal(t, http.StatusAccepted, h.postAgentHTTP(t, reqCtx, sid))
 	h.waitForRunEntered(t)
 
-	// Let the request context expire, then release the run.
+	// Retire the request context, then release the run.
+	reqCancel()
 	<-reqCtx.Done()
 	close(h.coord.release)
 
@@ -740,3 +776,11 @@ func TestE2E_CancelOfActiveRunAlsoCancelsAcceptedFollowUp(t *testing.T) {
 	})
 	require.False(t, gotEnd, "the accepted follow-up must not stream model output after the cancel")
 }
+
+func (*scriptedCoordinator) SetInteractive() {}
+
+func (*scriptedCoordinator) ListSettledMessages(context.Context, string) ([]message.Message, error) {
+	return nil, nil
+}
+
+func (*scriptedCoordinator) StopSession(context.Context, string) error { return nil }

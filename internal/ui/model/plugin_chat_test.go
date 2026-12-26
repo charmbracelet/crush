@@ -347,6 +347,8 @@ func TestRewritingAStreamedMessage(t *testing.T) {
 		}
 	}
 	p.create(chatAssistant("m"))
+	p.change(chatAssistant("m", message.TextContent{Text: "See #12"}))
+	p.chatShows("  See i-12") // Without any answer, a finished text would show as it is.
 	for end := len("See #12"); end <= len(text); end++ {
 		p.change(chatAssistant("m", message.TextContent{Text: text[:end]}))
 		if end%7 == 0 {

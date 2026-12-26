@@ -19,6 +19,7 @@ import (
 	"charm.land/catwalk/v3/pkg/catwalk"
 	"github.com/charmbracelet/crush/internal/csync"
 	"github.com/charmbracelet/crush/internal/hooks"
+	"github.com/charmbracelet/crush/internal/lua"
 	"github.com/charmbracelet/crush/internal/oauth"
 	"github.com/charmbracelet/crush/internal/oauth/copilot"
 	"github.com/charmbracelet/crush/internal/permission"
@@ -1262,6 +1263,11 @@ type Config struct {
 	Env map[string]string `json:"env,omitempty" jsonschema:"description=Environment variables to set on startup"`
 
 	Agents map[string]Agent `json:"-"`
+
+	// luaProviders are what the Lua plugins served when this was loaded.
+	luaProviders []*lua.Provider
+	// missing has the selected models that others in Models stand in for.
+	missing map[SelectedModelType]SelectedModel
 }
 
 // cloneForWrite returns a copy of c that the store's typed field mutators

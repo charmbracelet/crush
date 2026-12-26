@@ -75,7 +75,7 @@ func turnFailure(err error, m Model, canceled bool) (message.FinishReason, strin
 	}
 
 	attempts := failedAttempts(err)
-	title, detail := failureText(lastAttempt(err), m)
+	title, detail := failureText(lastAttempt(err), answeringModel(err, m))
 
 	if attempts > 1 {
 		detail = fmt.Sprintf("Failed after %d attempts. %s", attempts, detail)

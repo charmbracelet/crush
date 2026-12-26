@@ -24,6 +24,7 @@ var modules = []func(p *Plugin, L *glua.LState, crush *glua.LTable){
 	timerModule,
 	uiModule,
 	stdModule,
+	modelsModule,
 }
 
 // newState returns an interpreter for the plugin, with Lua's own library

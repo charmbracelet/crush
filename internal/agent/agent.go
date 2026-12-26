@@ -1802,6 +1802,7 @@ func (a *sessionAgent) generateTitle(ctx context.Context, sessionID string, user
 	}
 	ctx, cancel := context.WithTimeout(ctx, titleTimeout)
 	defer cancel()
+	ctx = context.WithValue(ctx, tools.SessionIDContextKey, sessionID)
 
 	// A title the user chose stays, also when they set it while this runs.
 	userTitle := func(ctx context.Context) (string, bool) {
@@ -1970,6 +1971,9 @@ func (a *sessionAgent) generateTitle(ctx context.Context, sessionID string, user
 }
 
 func (a *sessionAgent) openrouterCost(metadata fantasy.ProviderMetadata) *float64 {
+	if cost := luaMetadataOf(metadata).cost; cost != nil {
+		return cost
+	}
 	openrouterMetadata, ok := metadata[openrouter.Name]
 	if !ok {
 		return nil
@@ -2007,6 +2011,9 @@ func setPrismModel(msg *message.Message, prism prismModel) {
 // Prism model. The effort fields are empty whenever the router did not
 // report them, even when the model ID and name are present.
 func extractPrismModel(metadata fantasy.ProviderMetadata) prismModel {
+	if answered := luaMetadataOf(metadata).answered; answered.ID != "" {
+		return answered
+	}
 	openaiMeta, ok := metadata[openai.Name]
 	if !ok {
 		return prismModel{}

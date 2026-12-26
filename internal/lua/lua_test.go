@@ -3,6 +3,7 @@ package lua_test
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"sync"
@@ -525,4 +526,40 @@ func TestReloadUnderLoad(t *testing.T) {
 	}
 	m.Reload(t.Context())
 	require.Equal(t, 3.0, m.Emit(t.Context(), "load.ping", "", lua.Event{"depth": 0})["depth"])
+}
+
+// logBuffer is a log that can be read while others write to it.
+type logBuffer struct {
+	mu  sync.Mutex
+	log strings.Builder
+}
+
+func (b *logBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.log.Write(p)
+}
+
+func (b *logBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.log.String()
+}
+
+// Crush opens its log after the plugins have loaded, so what they print until
+// then has to wait for it, that of a plugin that fails included. This changes
+// the process's log, so it is not parallel.
+func TestEarlyPrintsReachTheLog(t *testing.T) {
+	file := t.TempDir() + "/early.lua"
+	write(t, file, `print("first", 1) crush.log.warn("second") error("oops")`)
+	m := lua.NewManager(lua.Options{Files: func() []string { return []string{file} }})
+	m.Load(t.Context())
+	t.Cleanup(m.Close)
+
+	log := &logBuffer{}
+	before := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(log, nil)))
+	t.Cleanup(func() { slog.SetDefault(before) })
+	m.Start()
+	require.Regexp(t, `(?s)level=INFO msg="Plugin log" plugin=early message="first\\t1".*level=WARN msg="Plugin log" plugin=early message=second.*level=ERROR msg="Failed to load plugin" plugin=early .*oops`, log.String())
 }

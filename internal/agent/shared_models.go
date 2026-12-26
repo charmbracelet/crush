@@ -176,33 +176,56 @@ func (c *coordinator) smallOnlyModels(sessionID string) ModelSet {
 // sessionSelection returns what a session runs on: its pin, else the model of
 // its last reply while that is still offered, else the default. sticky is
 // false only for the default, which a session follows until its first turn.
-func (c *coordinator) sessionSelection(ctx context.Context, sessionID string) (sel config.SelectedModel, sticky bool, err error) {
+// missing is the model that the session should run on if that is not there and
+// a plugin may still add it. The selection only stands in for it.
+func (c *coordinator) sessionSelection(ctx context.Context, sessionID string) (sel config.SelectedModel, sticky bool, missing config.SelectedModel, err error) {
 	c.sessionModelsMu.Lock()
 	sel, ok := c.sessionModels[sessionID]
+	missing = c.missingModels[sessionID]
 	c.sessionModelsMu.Unlock()
 	if ok {
-		return sel, true, nil
+		return sel, true, config.SelectedModel{}, nil
 	}
 
 	cfg := c.cfg.Config()
 	def, configured := cfg.Models[config.SelectedModelTypeLarge]
 	if !configured {
-		return config.SelectedModel{}, false, fmt.Errorf("%s %w", config.SelectedModelTypeLarge, errModelNotSelected)
+		return config.SelectedModel{}, false, missing, fmt.Errorf("%s %w", config.SelectedModelTypeLarge, errModelNotSelected)
 	}
 	last, err := c.lastReplyModel(ctx, sessionID)
 	if err != nil {
-		return config.SelectedModel{}, false, err
+		return config.SelectedModel{}, false, missing, err
+	}
+	if missing.Model == "" && last.Model == "" {
+		missing, _ = cfg.MissingModel(config.SelectedModelTypeLarge)
+	}
+	if cfg.IsModelAvailable(missing.Provider, missing.Model) {
+		last, missing = missing, config.SelectedModel{}
 	}
 	switch {
 	case last.Model == "":
-		return def, false, nil
+		return def, false, missing, nil
 	case last.Provider == def.Provider && last.Model == def.Model:
-		return def, true, nil
+		return def, true, missing, nil
 	case !cfg.IsModelAvailable(last.Provider, last.Model):
 		slog.Debug("Not resuming a session on a model no longer offered", "provider", last.Provider, "model", last.Model)
-		return def, false, nil
+		if missing.Model == "" && len(c.cfg.Plugins().Plugins()) > 0 {
+			missing = last
+		}
+		return def, false, missing, nil
 	}
-	return last, true, nil
+	return last, true, missing, nil
+}
+
+// MissesModel reports whether a session, "" for a new one, has to make do with
+// a model that only stands in for its own, because no plugin has added that.
+func MissesModel(ctx context.Context, c Coordinator, sessionID string) bool {
+	coord, ok := c.(*coordinator)
+	if !ok {
+		return false
+	}
+	_, _, missing, err := coord.sessionSelection(ctx, sessionID)
+	return err == nil && missing.Model != ""
 }
 
 // lastReplyModel returns the model of a session's last reply, zero if none.
@@ -224,9 +247,11 @@ func (c *coordinator) lastReplyModel(ctx context.Context, sessionID string) (con
 }
 
 // sessionModel serves a session's model. pin keeps the default for a session
-// that has none yet, so a later pick elsewhere can't move it.
+// that has none yet, so a later pick elsewhere can't move it. A model that
+// only stands in for another is not kept: the session goes on with that other
+// one once it is there.
 func (c *coordinator) sessionModel(ctx context.Context, sessionID string, pin bool) (Model, error) {
-	sel, sticky, err := c.sessionSelection(ctx, sessionID)
+	sel, sticky, missing, err := c.sessionSelection(ctx, sessionID)
 	if err != nil {
 		return Model{}, err
 	}
@@ -236,7 +261,12 @@ func (c *coordinator) sessionModel(ctx context.Context, sessionID string, pin bo
 	}
 	if sticky || pin {
 		c.sessionModelsMu.Lock()
-		if _, ok := c.sessionModels[sessionID]; !ok {
+		if missing.Model != "" {
+			if c.missingModels == nil {
+				c.missingModels = make(map[string]config.SelectedModel)
+			}
+			c.missingModels[sessionID] = missing
+		} else if _, ok := c.sessionModels[sessionID]; !ok {
 			c.setSessionModelLocked(sessionID, sel)
 		}
 		c.sessionModelsMu.Unlock()

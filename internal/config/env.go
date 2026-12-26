@@ -150,9 +150,9 @@ func lookupStartEnv(key string) (string, bool) {
 
 // startEnviron returns the process environment without Crush's exports.
 func startEnviron() []string {
-	environ := os.Environ()
 	startEnvMu.RLock()
 	defer startEnvMu.RUnlock()
+	environ := os.Environ()
 	if len(startEnv) == 0 {
 		return environ
 	}
@@ -169,9 +169,26 @@ func startEnviron() []string {
 	return environ
 }
 
+// exportToProcess writes vars into the process environment, and undoes what
+// it wrote before that is no longer among them.
 func exportToProcess(vars map[string]string) {
 	startEnvMu.Lock()
 	defer startEnvMu.Unlock()
+	for k, before := range startEnv {
+		if _, exported := vars[k]; exported {
+			continue
+		}
+		var err error
+		if before != nil {
+			err = os.Setenv(k, *before)
+		} else {
+			err = os.Unsetenv(k)
+		}
+		if err != nil {
+			slog.Warn("Failed to restore env var", "key", k, "error", err)
+		}
+		delete(startEnv, k)
+	}
 	for _, k := range slices.Sorted(maps.Keys(vars)) {
 		if _, seen := startEnv[k]; !seen {
 			if v, ok := os.LookupEnv(k); ok {

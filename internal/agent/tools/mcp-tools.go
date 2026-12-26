@@ -191,6 +191,12 @@ func resolveLocalRef(root any, ref string) (any, bool) {
 	return node, true
 }
 
+// MCPToolDescription is what a permission request for the tool of an MCP server
+// says of any call. A plugin that took the place of the tool says more.
+func MCPToolDescription(name string) string {
+	return fmt.Sprintf("execute %s with the following parameters:", name)
+}
+
 func (m *Tool) Run(ctx context.Context, params fantasy.ToolCall) (fantasy.ToolResponse, error) {
 	sessionID := GetSessionFromContext(ctx)
 	if sessionID == "" {
@@ -212,7 +218,7 @@ func (m *Tool) Run(ctx context.Context, params fantasy.ToolCall) (fantasy.ToolRe
 			Path:        m.workingDir,
 			ToolName:    m.Name(),
 			Action:      "execute",
-			Description: fmt.Sprintf("execute %s with the following parameters:", m.Name()),
+			Description: MCPToolDescription(m.Name()),
 			Params:      params.Input,
 		},
 	)

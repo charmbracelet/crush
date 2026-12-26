@@ -34,6 +34,7 @@ import (
 	"github.com/charmbracelet/crush/internal/ledger"
 	"github.com/charmbracelet/crush/internal/log"
 	"github.com/charmbracelet/crush/internal/lsp"
+	"github.com/charmbracelet/crush/internal/lua"
 	"github.com/charmbracelet/crush/internal/mcpname"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/permission"
@@ -93,6 +94,9 @@ type App struct {
 	MCPManager *mcp.Manager
 
 	Skills *skills.Manager
+
+	// Plugins runs the project's Lua plugins; nil if there can be none.
+	Plugins *lua.Manager
 
 	config *config.ConfigStore
 
@@ -186,6 +190,7 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 		LSPManager:  lsp.NewManager(store),
 		MCPManager:  mcp.NewManager(store),
 		Skills:      skillsMgr,
+		Plugins:     store.Plugins(),
 
 		SessionRoots: new(session.Roots),
 
@@ -273,6 +278,9 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 		func(ctx context.Context) error { return app.MCPManager.Close(ctx) },
 	)
 
+	app.Plugins.AttachHost(pluginHost{app})
+	app.Plugins.Start()
+
 	// TODO: remove the concept of agent config, most likely. A provider
 	// that is configured but waiting on a sign-in has no credential to
 	// build a client with, so the agent starts once the sign-in lands.
@@ -343,14 +351,15 @@ func (app *App) RunCompletions() *pubsub.Broker[notify.RunComplete] {
 	return app.runCompletions
 }
 
-// ReportCurrentSession tells herdr which session the user is now
-// viewing so it can persist a resumable reference for the pane. Safe
-// to call when not running inside a herdr pane; the underlying client
+// ReportCurrentSession tells the Lua plugins, and herdr, which session the
+// user is now viewing; herdr persists a resumable reference for the pane.
+// Safe to call when not running inside a herdr pane; the underlying client
 // is nil-safe. Call this whenever the active session changes (load,
 // new, or select).
 func (app *App) ReportCurrentSession(sessionID string) {
 	app.currentSessionID.Store(sessionID)
 	app.herdrClient.SetSessionID(sessionID)
+	app.Plugins.SetSession(sessionID)
 }
 
 // RunNonInteractive runs the application in non-interactive mode with the
@@ -1026,6 +1035,7 @@ func (app *App) Shutdown() {
 		coord.CancelAll()
 	}
 	app.fireSessionEnd()
+	app.Plugins.Close()
 
 	// Shared shutdown context for all timeout-bounded cleanup.
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

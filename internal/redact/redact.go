@@ -252,6 +252,30 @@ func Secrets(ctx context.Context, s string) string {
 	return Note(ctx, Hide(ctx, s))
 }
 
+// Added is Secrets for what after has that before does not, which is all from
+// the first difference to the last. What they share around that stays, as
+// whoever wrote it chose to send it. Words count as a whole, since a secret
+// can start like the text in whose place it is.
+func Added(ctx context.Context, before, after string) string {
+	const blanks = " \t\r\n"
+	start, suf := commonEnds(before, after)
+	end := len(after) - suf
+	if start == end {
+		return after
+	}
+	if !strings.Contains(blanks, after[start:start+1]) {
+		start = strings.LastIndexAny(after[:start], blanks) + 1
+	}
+	if !strings.Contains(blanks, after[end-1:end]) {
+		if i := strings.IndexAny(after[end:], blanks); i >= 0 {
+			end += i
+		} else {
+			end = len(after)
+		}
+	}
+	return after[:start] + Secrets(ctx, after[start:end]) + after[end:]
+}
+
 // Hide is Secrets without the note, for text shown only to the user.
 func Hide(ctx context.Context, s string) string {
 	if !enabled(ctx) {

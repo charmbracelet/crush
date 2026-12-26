@@ -394,9 +394,9 @@ func TestViewsKnowTheirSize(t *testing.T) {
 	p.shows("top=140x0", "above_editor=106x0", "sidebar=29x0", "bottom=136x7", "overlay=30x5", "big=140x0")
 	p.session.Todos = nil
 	p.resize(80, 24)
-	frame := p.shows("top=80x0", "above_editor=78x0", "bottom=76x", "overlay=30x")
-	require.NotContains(t, frame, "bottom=76x7", "a third of 24 rows is for all of them")
-	require.NotContains(t, frame, "big=")
+	p.shows("top=80x0", "above_editor=78x0", "bottom=76x", "overlay=30x")
+	p.showsNo("bottom=76x7") // A third of 24 rows is for all of them.
+	p.showsNo("big=")
 
 	// Asking for another height in every frame would redraw the view forever.
 	p.settle()

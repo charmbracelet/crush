@@ -1041,13 +1041,23 @@ func toolHeader(sty *styles.Styles, status ToolStatus, name string, width int, o
 	return prefix + paramsStr
 }
 
+// toolDot returns the dot that leads a tool header: the one of status, or
+// the hollow one while a running call blinks, which is every other second
+// of its run.
+func toolDot(sty *styles.Styles, status ToolStatus, opts *ToolRenderOpts) string {
+	if opts != nil && status == ToolStatusRunning && int(opts.Elapsed/time.Second)%2 == 1 {
+		return sty.Tool.IconPendingBlink.String()
+	}
+	return toolIcon(sty, status)
+}
+
 // toolHeaderPrefix returns the styled "● ToolName " that leads a tool header.
 func toolHeaderPrefix(sty *styles.Styles, status ToolStatus, name string, opts *ToolRenderOpts) string {
 	nameStyle := sty.Tool.NameNormal
 	if opts != nil && opts.Compact {
 		nameStyle = sty.Tool.NameNested
 	}
-	return fmt.Sprintf("%s %s ", toolIcon(sty, status), nameStyle.Render(name))
+	return fmt.Sprintf("%s %s ", toolDot(sty, status, opts), nameStyle.Render(name))
 }
 
 // indentLines indents every line of s by n spaces.

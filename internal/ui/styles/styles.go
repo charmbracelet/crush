@@ -56,6 +56,10 @@ const (
 	ToolSuccess string = "✓"
 	ToolError   string = "×"
 
+	// ToolPendingBlink is the dot of a running call every other second of
+	// its run.
+	ToolPendingBlink string = "○"
+
 	RadioOn  string = "◉"
 	RadioOff string = "○"
 
@@ -513,6 +517,10 @@ type Styles struct {
 		ResultTruncation lipgloss.Style // "… and N more" truncation line
 		ResultItemName   lipgloss.Style // Item name (left column in result lists)
 		ResultItemDesc   lipgloss.Style // Item description (right column)
+
+		// IconPendingBlink is the dot of a running call every other second
+		// of its run.
+		IconPendingBlink lipgloss.Style
 	}
 
 	// Dialog styles

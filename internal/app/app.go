@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -94,7 +95,13 @@ type App struct {
 	Skills *skills.Manager
 
 	// Plugins runs the project's Lua plugins; nil if there can be none.
-	Plugins *lua.Manager
+	Plugins       *lua.Manager
+	pluginPrompts pluginPrompts
+	// pluginSession is held to start a session for one, so that two don't
+	// start two.
+	pluginSession sync.Mutex
+	// headless is set for crush run, and closing once the app shuts down.
+	headless, closing atomic.Bool
 
 	config *config.ConfigStore
 
@@ -167,7 +174,7 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 		return store.Config().Options.GetCoreutils()
 	}), hooks.WithShellEnv(shellEnv...), hooks.WithBaseEnv(store.Env))
 
-	permSvc := permission.NewPermissionService(store.WorkingDir(), allowedTools(cfg), permissionHooks{hookRunner})
+	permSvc := permission.NewPermissionService(store.WorkingDir(), allowedTools(cfg), permissionHooks{hookRunner, store.Plugins()})
 	if store.Overrides().PermissionMode != permission.PermissionModeNormal {
 		permSvc.SetPermissionMode(store.Overrides().PermissionMode)
 	}
@@ -358,12 +365,16 @@ func (app *App) ReportCurrentSession(sessionID string) {
 	app.currentSessionID.Store(sessionID)
 	app.herdrClient.SetSessionID(sessionID)
 	app.Plugins.SetSession(sessionID)
+	if coord := app.Agent(); coord != nil {
+		agent.PostModel(app.globalCtx, app.Plugins, coord)
+	}
 }
 
 // RunNonInteractive runs the application in non-interactive mode with the
 // given prompt, printing to stdout.
 func (app *App) RunNonInteractive(ctx context.Context, output io.Writer, prompt, largeModel, smallModel, reasoningEffort string, hideSpinner bool, continueSessionID string, useLast bool) error {
 	slog.Info("Running in non-interactive mode")
+	app.headless.Store(true)
 
 	// No dialog can answer an integrated pinentry prompt here, so GPG
 	// would wait forever: let the agent's own pinentry ask instead.
@@ -484,7 +495,11 @@ func (app *App) RunNonInteractive(ctx context.Context, output io.Writer, prompt,
 	done := make(chan error, 1)
 	coord := app.Agent()
 	go func(ctx context.Context, sessionID, prompt string) {
-		if _, err := coord.Run(ctx, sessionID, prompt); err != nil {
+		_, err := coord.Run(ctx, sessionID, prompt)
+		if denied, ok := errors.AsType[*agent.PromptDeniedError](err); ok && denied.Reason == "" {
+			err = nil // a plugin saw to it
+		}
+		if err := cmp.Or(err, app.pluginPrompts.wait(ctx)); err != nil {
 			done <- fmt.Errorf("failed to start agent processing stream: %w", err)
 			return
 		}
@@ -508,7 +523,11 @@ func (app *App) RunNonInteractive(ctx context.Context, output io.Writer, prompt,
 			_, _ = fmt.Fprintf(os.Stderr, ansi.SetIndeterminateProgressBar)
 		}
 	}
-	return answer.printUntilDone(ctx, messageEvents, done, app.Messages, beforeWait, stopSpinner)
+	err = answer.printUntilDone(ctx, messageEvents, done, app.Messages, beforeWait, stopSpinner)
+	if denied, ok := errors.AsType[*agent.PromptDeniedError](err); ok {
+		return denied
+	}
+	return err
 }
 
 func (app *App) UpdateAgentModel(ctx context.Context) error {
@@ -707,6 +726,7 @@ func (app *App) setupEvents() {
 	app.subscribeMustDeliver(ctx, "ssh-prompts", app.SSHPrompts.Subscribe)
 	app.subscribeMustDeliver(ctx, "ssh-notifications", app.SSHPrompts.SubscribeNotifications)
 	app.subscribeMustDeliver(ctx, "permissions-mode", app.Permissions.SubscribeModeChanges)
+	app.tellPluginsMode(ctx)
 	app.subscribeMustDeliver(ctx, "terminal-sessions", app.Terminal.Subscribe)
 	// Terminal calls forwarded to a client stall the agent if lost.
 	app.subscribeMustDeliver(ctx, "terminal-calls", app.Terminal.SubscribeCalls)
@@ -948,13 +968,13 @@ func (app *App) initCoderAgentWith(ctx context.Context, interactive, askQuestion
 		QueueChanged: app.queueChanges,
 		Skills:       app.Skills,
 		HookRunner:   app.hookRunner,
+		Plugins:      app.Plugins,
 		Interactive:  interactive,
 		AskQuestions: askQuestions,
 		ShellOwner:   app,
 		Ledger:       app.Ledger,
 		SessionRoots: app.SessionRoots,
 		ShellEnv:     app.shellEnv,
-		Plugins:      app.Plugins,
 	})
 	if err != nil {
 		slog.Error("Failed to create coder agent", "err", err)
@@ -1041,6 +1061,7 @@ func (app *App) Subscribe(program *tea.Program) {
 func (app *App) Shutdown() {
 	start := time.Now()
 	defer func() { slog.Debug("Shutdown took " + time.Since(start).String()) }()
+	app.closing.Store(true)
 
 	// First, cancel all agents and wait for them to finish. This must complete
 	// before closing the DB so agents can finish writing their state.

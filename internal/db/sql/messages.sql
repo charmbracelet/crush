@@ -90,3 +90,46 @@ FROM messages
 WHERE session_id = ? AND +role = 'assistant' AND is_summary_message = 0
 ORDER BY created_at DESC
 LIMIT 1;
+
+-- name: CopyMessage :exec
+-- Copies a message to another session. The copies keep their times, and so
+-- their order.
+INSERT INTO messages (
+    id,
+    session_id,
+    role,
+    parts,
+    model,
+    model_name,
+    provider,
+    is_summary_message,
+    prism_model_id,
+    prism_model_name,
+    prism_model_effort_id,
+    prism_model_effort_name,
+    prism_hypercredit_savings,
+    prism_dollar_savings,
+    created_at,
+    updated_at,
+    finished_at
+)
+SELECT
+    CAST(sqlc.arg(new_id) AS TEXT),
+    CAST(sqlc.arg(session_id) AS TEXT),
+    role,
+    parts,
+    model,
+    model_name,
+    provider,
+    is_summary_message,
+    prism_model_id,
+    prism_model_name,
+    prism_model_effort_id,
+    prism_model_effort_name,
+    prism_hypercredit_savings,
+    prism_dollar_savings,
+    created_at,
+    updated_at,
+    finished_at
+FROM messages
+WHERE messages.id = sqlc.arg(id);

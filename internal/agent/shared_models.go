@@ -286,13 +286,14 @@ func (c *coordinator) SessionModel(ctx context.Context, sessionID string) (Model
 }
 
 // SetSessionModel implements Coordinator. The selection must build.
-func (c *coordinator) SetSessionModel(_ context.Context, sessionID string, sel config.SelectedModel) error {
+func (c *coordinator) SetSessionModel(ctx context.Context, sessionID string, sel config.SelectedModel) error {
 	if _, err := c.selectionModel(sel, false); err != nil {
 		return err
 	}
 	c.sessionModelsMu.Lock()
 	c.setSessionModelLocked(sessionID, sel)
 	c.sessionModelsMu.Unlock()
+	PostModel(ctx, c.plugins, c)
 	return nil
 }
 

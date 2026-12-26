@@ -7,6 +7,7 @@ import (
 	"charm.land/fantasy"
 	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/db"
+	"github.com/charmbracelet/crush/internal/hooks"
 	"github.com/charmbracelet/crush/internal/session"
 	"github.com/stretchr/testify/require"
 )
@@ -38,6 +39,31 @@ func TestFilterToolsForChannel(t *testing.T) {
 	other := filterToolsForChannel([]fantasy.AgentTool{channelTool, plainTool}, "switchboard", states)
 	require.Len(t, other, 1)
 	require.Equal(t, "plain", other[0].Info().Name)
+
+	// Hooks and plugins wrap the tools, which must not hide where they are from.
+	wrapped := wrapToolsWithHooks([]fantasy.AgentTool{channelTool, plainTool}, &hooks.Runner{}, nil)
+	require.Len(t, filterToolsForChannel(wrapped, "signal", states), 2)
+	other = filterToolsForChannel(wrapped, "switchboard", states)
+	require.Len(t, other, 1)
+	require.Equal(t, "plain", other[0].Info().Name)
+}
+
+// The tools of a server that the user turned off go away, also with hooks.
+func TestFilterDisabledMCPTools(t *testing.T) {
+	t.Parallel()
+	env := testEnv(t)
+	require.NoError(t, env.sessions.SetMCPServerDisabled(t.Context(), "signal", true))
+	agent := &sessionAgent{sessions: env.sessions}
+	own := []fantasy.AgentTool{
+		&channelTestTool{name: "send", mcpName: "signal"}, &channelTestTool{name: "search", mcpName: "docs"}, &fakeTool{name: "plain"},
+	}
+	for _, toolList := range [][]fantasy.AgentTool{own, wrapToolsWithHooks(own, &hooks.Runner{}, nil)} {
+		var names []string
+		for _, tool := range agent.filterDisabledMCPTools(t.Context(), toolList) {
+			names = append(names, tool.Info().Name)
+		}
+		require.Equal(t, []string{"search", "plain"}, names)
+	}
 }
 
 type channelTestTool struct {

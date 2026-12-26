@@ -132,6 +132,14 @@ type PromptObserver interface {
 	PromptResolved(ctx context.Context, req PermissionRequest, outcome Outcome)
 }
 
+// PromptDecider is a [PromptObserver] that may answer in the user's place.
+type PromptDecider interface {
+	// Decide returns OutcomeGranted or OutcomeDenied for a request the user
+	// is about to be asked, or "" to leave it to them. It may take its time:
+	// only this request waits for it.
+	Decide(ctx context.Context, req PermissionRequest) Outcome
+}
+
 // ModeChangedEvent is published whenever the permission mode changes.
 type ModeChangedEvent struct {
 	Mode PermissionMode `json:"mode"`
@@ -232,6 +240,7 @@ type permissionService struct {
 	autoApproveSessionsMu sync.RWMutex
 	allowedTools          []string
 	observer              PromptObserver
+	decider               PromptDecider
 	mode                  PermissionMode
 	modeMu                sync.RWMutex // guards mode and allowedTools
 
@@ -367,6 +376,20 @@ func (s *permissionService) Request(ctx context.Context, opts CreatePermissionRe
 	if s.isApproved(permission) {
 		s.notifyGranted(opts.SessionID, opts.ToolCallID)
 		return true, nil
+	}
+	if s.decider != nil {
+		outcome := s.decider.Decide(ctx, permission)
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		switch outcome {
+		case OutcomeDenied:
+			return false, nil
+		case OutcomeGranted:
+			promptGranted(ctx)
+			s.notifyGranted(opts.SessionID, opts.ToolCallID)
+			return true, nil
+		}
 	}
 	endTurn, err := s.awaitTurn(ctx, opts.SessionID)
 	if err != nil {
@@ -559,6 +582,7 @@ func (s *permissionService) PermissionMode() PermissionMode {
 }
 
 func NewPermissionService(workingDir string, allowedTools []string, observer PromptObserver) Service {
+	decider, _ := observer.(PromptDecider)
 	return &permissionService{
 		Broker:              pubsub.NewBroker[PermissionRequest](),
 		notificationBroker:  pubsub.NewBroker[PermissionNotification](),
@@ -570,6 +594,7 @@ func NewPermissionService(workingDir string, allowedTools []string, observer Pro
 		allowedTools:        allowedTools,
 		pendingRequests:     csync.NewMap[string, pendingRequest](),
 		observer:            observer,
+		decider:             decider,
 		turns:               csync.NewMap[string, *semaphore.Weighted](),
 		activeRequests:      csync.NewMap[string, PermissionRequest](),
 	}

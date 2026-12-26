@@ -34,6 +34,8 @@ var modules = []func(p *Plugin, L *glua.LState, crush *glua.LTable){
 	editorModule,
 	themeModule,
 	chatModule,
+	agentModule,
+	sessionModule,
 }
 
 // newState returns an interpreter for the plugin, with Lua's own library
@@ -53,6 +55,7 @@ func newState(p *Plugin) *glua.LState {
 	for _, module := range modules {
 		module(p, L, crush)
 	}
+	p.noteReturns(crush)
 	L.SetGlobal("crush", crush)
 	L.PreloadModule("crush", func(L *glua.LState) int {
 		L.Push(crush)
@@ -62,6 +65,28 @@ func newState(p *Plugin) *glua.LState {
 	adaptLoaders(L)
 	p.adaptThreads(L)
 	return L
+}
+
+// noteReturns has the functions in a part of the crush table remember the last
+// table that one of them returned, see [handler.checkReturn].
+func (p *Plugin) noteReturns(api *glua.LTable) {
+	api.ForEach(func(_, value glua.LValue) {
+		switch v := value.(type) {
+		case *glua.LTable:
+			p.noteReturns(v)
+		case *glua.LFunction:
+			fn := v.GFunction
+			v.GFunction = func(L *glua.LState) int {
+				n := fn(L)
+				if n > 0 {
+					if table, ok := L.Get(-n).(*glua.LTable); ok {
+						p.returned = table
+					}
+				}
+				return n
+			}
+		}
+	})
 }
 
 // namespace returns the table called name in the crush table, such as

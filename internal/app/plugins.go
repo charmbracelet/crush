@@ -32,45 +32,71 @@ func (h pluginHost) Do(ctx context.Context, request any) (any, error) {
 		return nil, h.app.updateCard(ctx, request.Plugin, request.ID, request.Data)
 	case lua.RemoveCard:
 		return nil, h.app.removeCard(ctx, request.Plugin, request.ID)
-	}
-	agent, err := h.agent(ctx)
-	if err != nil {
-		return nil, err
-	}
-	switch request := request.(type) {
-	case lua.LLM:
-		return agent.AskModel(ctx, request)
-	case lua.ListTools:
-		return agent.ListTools(ctx)
-	case lua.CallTool:
-		return agent.CallTool(ctx, request)
+	case lua.LLM, lua.ListTools, lua.CallTool:
+		return h.askAgent(ctx, request)
+	case lua.SendPrompt:
+		return nil, h.sendPrompt(ctx, request)
+	case lua.StopAgent:
+		return nil, h.stopAgent(ctx, request)
+	case lua.AgentBusy:
+		return h.agentBusy(ctx, request.Session), nil
+	case lua.AwaitAgent:
+		return nil, h.awaitAgent(ctx, request.Session)
+	case lua.CompactSession:
+		return nil, h.compactSession(ctx, request)
+	case lua.CurrentModel:
+		return h.currentModel(ctx, request)
+	case lua.UseModel:
+		return nil, h.useModel(ctx, request)
+	case lua.CurrentMode:
+		return agent.Mode(h.app.Agent(), h.app.Permissions), nil
+	case lua.SetMode:
+		return nil, h.setMode(ctx, request)
+	case lua.GetSession:
+		return h.session(ctx, request.ID)
+	case lua.ListSessions:
+		return h.listSessions(ctx)
+	case lua.ListMessages:
+		return h.listMessages(ctx, request.Session)
+	case lua.NewSession:
+		return h.newSession(ctx, request.Title)
+	case lua.OpenSession:
+		return nil, h.openSession(ctx, request)
+	case lua.RenameSession:
+		return nil, h.renameSession(ctx, request)
+	case lua.DeleteSession:
+		return nil, h.deleteSession(ctx, request.ID)
+	case lua.ForkSession:
+		return h.forkSession(ctx, request)
 	}
 	return nil, fmt.Errorf("the app can't handle a %T", request)
 }
 
-// pluginAgent is the agent coordinator as plugins need it.
+// pluginAgent is what plugins ask of the agent coordinator itself.
 type pluginAgent interface {
 	lua.Toolbox
 	AskModel(ctx context.Context, request lua.LLM) (string, error)
 }
 
-// agent returns the agent. Plugins start before it, and it may be waiting for
-// the user to sign in, so this waits too.
-func (h pluginHost) agent(ctx context.Context) (pluginAgent, error) {
-	for {
-		if coordinator := h.app.Agent(); coordinator != nil {
-			agent, ok := coordinator.(pluginAgent)
-			if !ok {
-				return nil, errors.New("this agent can't be used by plugins")
-			}
-			return agent, nil
-		}
-		select {
-		case <-ctx.Done():
-			return nil, context.Cause(ctx)
-		case <-time.After(50 * time.Millisecond):
-		}
+// askAgent hands a request to the agent.
+func (h pluginHost) askAgent(ctx context.Context, request any) (any, error) {
+	coord, err := h.agent(ctx)
+	if err != nil {
+		return nil, err
 	}
+	inner, ok := coord.(pluginAgent)
+	if !ok {
+		return nil, errors.New("this agent can't be used by plugins")
+	}
+	switch request := request.(type) {
+	case lua.LLM:
+		return inner.AskModel(ctx, request)
+	case lua.ListTools:
+		return inner.ListTools(ctx)
+	case lua.CallTool:
+		return inner.CallTool(ctx, request)
+	}
+	return nil, fmt.Errorf("the agent can't handle a %T", request)
 }
 
 // providersSettle is how long plugins have to leave their providers alone

@@ -129,6 +129,13 @@ func (s *ShellItem) Complete(output string, exitCode int) {
 	s.Bump()
 }
 
+// SetCommand changes the command that a pending ShellItem is about to run.
+func (s *ShellItem) SetCommand(command string) {
+	s.command = command
+	s.pendingBody = ""
+	s.Bump()
+}
+
 // AppendOutput appends incremental output to a pending ShellItem.
 func (s *ShellItem) AppendOutput(chunk string) {
 	if !s.pending {

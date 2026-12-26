@@ -36,6 +36,8 @@ type continuation struct {
 	firstStepCompactions int
 	// nudged is set once the request was nudged, which happens only once.
 	nudged bool
+	// used is what the turn's requests took so far, for the plugins.
+	used turnUsage
 }
 
 // maxFirstStepCompactions is how many compactions in a row may stop a
@@ -96,6 +98,7 @@ func (c SessionAgentCall) modelPrompt() string {
 func (c SessionAgentCall) continueAs(kind continuationKind) SessionAgentCall {
 	c.continuation.kind = kind
 	c.Report = nil
+	c.Notes = nil
 	return c
 }
 

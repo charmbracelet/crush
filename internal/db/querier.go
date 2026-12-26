@@ -11,6 +11,9 @@ import (
 
 type Querier interface {
 	AddSessionCost(ctx context.Context, arg AddSessionCostParams) (Session, error)
+	// Copies a message to another session. The copies keep their times, and so
+	// their order.
+	CopyMessage(ctx context.Context, arg CopyMessageParams) error
 	CountLedgerEntries(ctx context.Context, sessionID string) (int64, error)
 	CreateFile(ctx context.Context, arg CreateFileParams) (File, error)
 	CreateLedgerEntry(ctx context.Context, arg CreateLedgerEntryParams) (int64, error)

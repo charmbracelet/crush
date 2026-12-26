@@ -88,7 +88,7 @@ func (c *coordinator) offeredTools(set toolset) []fantasy.AgentTool {
 			offered = append(offered, tool.AgentTool)
 		}
 	}
-	return c.finishTools(offered)
+	return c.finishTools(&set, offered)
 }
 
 // spareTools names the tools the coder only has if a plugin turns them on:
@@ -267,8 +267,8 @@ func (c *coordinator) CallTool(ctx context.Context, call lua.CallTool) (lua.Tool
 	}
 	return tools.CallFromLua(ctx, call, func(ctx context.Context) (fantasy.AgentTool, error) {
 		return c.callerTool(ctx, call.Name)
-	}, func(original fantasy.AgentTool, _ string) fantasy.AgentTool {
-		return newHookedTool(original, c.hookRunner)
+	}, func(original fantasy.AgentTool, plugin string) fantasy.AgentTool {
+		return &hookedTool{inner: original, runner: c.hookRunner, plugins: c.plugins, changedBy: plugin}
 	})
 }
 
@@ -314,5 +314,5 @@ func (c *coordinator) callerTool(ctx context.Context, name string) (fantasy.Agen
 		}
 		return nil, err
 	}
-	return c.finishTools([]fantasy.AgentTool{possible[i].AgentTool})[0], nil
+	return c.finishTools(set, []fantasy.AgentTool{possible[i].AgentTool})[0], nil
 }

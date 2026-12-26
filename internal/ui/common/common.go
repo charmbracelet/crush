@@ -11,6 +11,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/crush/internal/clipboard"
 	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/ui/styles"
 	"github.com/charmbracelet/crush/internal/ui/util"
 	"github.com/charmbracelet/crush/internal/workspace"
@@ -18,7 +19,7 @@ import (
 )
 
 // MaxAttachmentSize defines the maximum allowed size for file attachments (5 MB).
-const MaxAttachmentSize = int64(5 * 1024 * 1024)
+const MaxAttachmentSize = message.MaxAttachmentSize
 
 // AllowedImageTypes defines the permitted image file types.
 var AllowedImageTypes = []string{".jpg", ".jpeg", ".png"}

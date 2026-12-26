@@ -83,7 +83,7 @@ func (a *sessionAgent) whileIdle(ctx context.Context, sessionID string, work fun
 	ctx = a.withRedaction(ctx)
 	mu := a.sessionMu(sessionID)
 	mu.Lock()
-	if a.HasPendingWork(sessionID) {
+	if a.hasOtherWork(ctx, sessionID) {
 		mu.Unlock()
 		return ErrSessionBusy
 	}
@@ -107,6 +107,7 @@ func (a *sessionAgent) runTurns(ctx context.Context, lease *sessionLease, call *
 		out := a.runTurn(ctx, lease.ctx, *call)
 		a.releaseIfDone(lease)
 		a.announceTurn(ctx, *call, out)
+		a.tellTurnEnd(ctx, *call, out)
 		next := a.nextCall(ctx, lease)
 		a.completeTurn(ctx, *call, out, next != nil)
 		result = out.result
@@ -190,6 +191,9 @@ type turnOutcome struct {
 	// continued is set when the call was queued again to go on, which leaves
 	// its ending to the turn that finishes it.
 	continued bool
+	// used is what the turn's requests took, those before it was continued
+	// included.
+	used turnUsage
 }
 
 // announceTurn tells observers that a turn succeeded.

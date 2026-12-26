@@ -43,6 +43,7 @@ import (
 	"github.com/charmbracelet/crush/internal/csync"
 	"github.com/charmbracelet/crush/internal/hooks"
 	"github.com/charmbracelet/crush/internal/ledger"
+	"github.com/charmbracelet/crush/internal/lua"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/proto"
@@ -119,6 +120,9 @@ type SessionAgentCall struct {
 	// prompt was sent. The model sees it with this prompt only; it is
 	// not stored with the message.
 	HostContext proto.HostContext
+	// Notes are what plugins want the model to know with the prompt. They
+	// are stored with the message, but the user does not see them.
+	Notes []string
 	// OnComplete, when non-nil, is handed the call's RunComplete instead of
 	// the broker. Queueing the call drops it, since by the time the queue
 	// drains the caller may have returned.
@@ -256,6 +260,10 @@ type sessionAgent struct {
 	notify      pubsub.Publisher[notify.Notification]
 	runComplete pubsub.Publisher[notify.RunComplete]
 	hooks       *hooks.Runner
+	plugins     *lua.Manager
+	// headless reports whether nobody is there to report to in a later turn.
+	// Nil means somebody is.
+	headless func() bool
 	// shellEnv is applied per run, as dispatched runs start from a fresh context.
 	shellEnv []string
 	// ledger is the session memory store; nil when observation is off.
@@ -288,6 +296,9 @@ type sessionAgent struct {
 	// lastAccepted holds, per session, the released channel of the newest
 	// reservation, which the next one waits on. Guarded by acceptedMu.
 	lastAccepted map[string]<-chan struct{}
+	// held are the accepted prompts that plugins are deciding about, with
+	// what ends that; see [AcceptedRun.hold]. Guarded by acceptedMu.
+	held map[*AcceptedRun]context.CancelFunc
 	// cancelMark records, per session, a high-water accept sequence: an
 	// accepted handle is canceled by it iff the handle's sequence is at
 	// or below the mark. Cancel raises the mark to the latest sequence
@@ -357,6 +368,12 @@ type SessionAgentOptions struct {
 	ObserveMemory bool
 	// Hooks runs lifecycle hooks for turns and compaction. Nil runs none.
 	Hooks *hooks.Runner
+	// Plugins are the Lua plugins that hear of the agent's work and may
+	// change it. Nil has none.
+	Plugins *lua.Manager
+	// Headless reports whether nobody is there to report to in a later turn,
+	// so a turn has to wait for what plugins do at its end. Nil means never.
+	Headless func() bool
 	// ShellEnv overrides the environment of every command the agent's tools run.
 	ShellEnv []string
 	// titles is shared by a coordinator's agents so one drain covers all.
@@ -383,6 +400,8 @@ func NewSessionAgent(
 		notify:                 opts.Notify,
 		runComplete:            opts.RunComplete,
 		hooks:                  opts.Hooks,
+		plugins:                opts.Plugins,
+		headless:               opts.Headless,
 		shellEnv:               opts.ShellEnv,
 		ledger:                 opts.Ledger,
 		observeMemory:          opts.ObserveMemory,
@@ -395,6 +414,7 @@ func NewSessionAgent(
 		observeMu:              csync.NewMap[string, *sync.Mutex](),
 		acceptedRuns:           csync.NewMap[string, int](),
 		lastAccepted:           make(map[string]<-chan struct{}),
+		held:                   make(map[*AcceptedRun]context.CancelFunc),
 		cancelMark:             csync.NewMap[string, uint64](),
 		clientCancelMarks:      csync.NewMap[string, map[string]uint64](),
 	}
@@ -427,6 +447,8 @@ type AcceptedRun struct {
 	// session's reservation before this one, or nil.
 	released chan struct{}
 	prev     <-chan struct{}
+	// clientID names the client that sent the prompt, once it is held.
+	clientID string
 }
 
 // Close decrements the accept counter for this reservation. It is safe
@@ -890,7 +912,9 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (*fantasy
 // runTurn runs one turn. Canceling genCtx stops it; ctx outlives that, so
 // that what the turn did is still recorded. Everything is written by the time
 // it returns.
-func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCall) turnOutcome {
+func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCall) (out turnOutcome) {
+	defer func() { out.used = call.continuation.used }()
+
 	// The setting may have changed while the call was queued.
 	ctx, genCtx = a.withRedaction(ctx), a.withRedaction(genCtx)
 	call.Attachments = hideAttachmentSecrets(ctx, call.Attachments)
@@ -974,7 +998,7 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCal
 
 	// Add the user message to the session. The context sent ahead of the
 	// prompt is stored with it so later requests replay the same text.
-	modelContext := hostContextPrompt(call.HostContext) + notesPrompt(a.pendingNotes(call.SessionID, msgs))
+	modelContext := hostContextPrompt(call.HostContext) + notesPrompt(a.pendingNotes(call.SessionID, msgs)) + pluginNotesPrompt(ctx, call.Notes)
 	_, err = a.createUserMessage(ctx, call, modelContext)
 	if err != nil {
 		return turnOutcome{err: err}
@@ -996,6 +1020,7 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCal
 	startTime := time.Now()
 	a.eventPromptSent(call.SessionID, call.Model)
 	a.fireTurnHook(genCtx, call, hooks.Event{Name: hooks.EventTurnStart})
+	a.tellTurnStart(call)
 
 	var stepMessages []fantasy.Message
 	var foldedPromptInsertions []foldedPromptInsertion
@@ -1079,7 +1104,7 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCal
 			var foldedMessages []fantasy.Message
 			for _, queued := range fold {
 				queued, note := midTurnCall(queued)
-				userMessage, createErr := a.createUserMessage(callContext, queued, note)
+				userMessage, createErr := a.createUserMessage(callContext, queued, note+pluginNotesPrompt(callContext, queued.Notes))
 				if createErr != nil {
 					return callContext, prepared, createErr
 				}
@@ -1116,6 +1141,10 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCal
 				if i > len(prepared.Messages)-3 {
 					prepared.Messages[i].ProviderOptions = a.getCacheControlOptions()
 				}
+			}
+
+			if err = a.askAboutRequest(callContext, call, options.StepNumber, &prepared); err != nil {
+				return callContext, prepared, err
 			}
 
 			if promptPrefix != "" {
@@ -1276,7 +1305,9 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCal
 			}
 			usage, estimated := fallbackStepUsage(stepMessages, stepResult)
 			pricingModel := a.modelForStepCost(largeModel, stepResult.ProviderMetadata)
+			costBefore := updatedSession.Cost
 			a.updateSessionUsage(pricingModel, &updatedSession, usage, a.openrouterCost(stepResult.ProviderMetadata), estimated)
+			call.continuation.used.add(usage, updatedSession.Cost-costBefore)
 			_, sessionErr := a.sessions.Save(ctx, updatedSession)
 			if sessionErr != nil {
 				return sessionErr
@@ -1704,9 +1735,6 @@ func withoutMCPServers(toolList []fantasy.AgentTool, servers map[string]bool) []
 		return toolList
 	}
 	return slices.DeleteFunc(toolList, func(t fantasy.AgentTool) bool {
-		if h, ok := t.(*hookedTool); ok {
-			t = h.inner
-		}
 		m, ok := t.(interface{ MCP() string })
 		return ok && servers[m.MCP()]
 	})
@@ -1731,7 +1759,7 @@ func (a *sessionAgent) filterDisabledMCPTools(ctx context.Context, toolList []fa
 	}
 	filtered := make([]fantasy.AgentTool, 0, len(toolList))
 	for _, t := range toolList {
-		if mcpTool, ok := t.(*tools.Tool); ok {
+		if mcpTool, ok := t.(interface{ MCP() string }); ok {
 			if _, off := disabled[mcpTool.MCP()]; off {
 				continue
 			}
@@ -2159,7 +2187,10 @@ func updateSessionTokenCounters(session *session.Session, usage fantasy.Usage) {
 	}
 }
 
-func (a *sessionAgent) Cancel(sessionID string) {
+func (a *sessionAgent) Cancel(sessionID string) { a.cancel(sessionID, nil) }
+
+// cancel is Cancel, except for one accepted prompt if spare is set.
+func (a *sessionAgent) cancel(sessionID string, spare *AcceptedRun) {
 	// Serialize against the dispatch handoff in Run so the accepted ->
 	// (cancel-on-entry | queued | active) transition is atomic against
 	// this cancel. Every cancel observes at least one of: an active
@@ -2196,6 +2227,13 @@ func (a *sessionAgent) Cancel(sessionID string) {
 	a.acceptedMu.Lock()
 	count, ok := a.acceptedRuns.Get(sessionID)
 	mark := a.acceptSeqGen
+	if spare != nil {
+		// From here on it counts as accepted after this cancel.
+		count--
+		a.acceptSeqGen++
+		spare.seq = a.acceptSeqGen
+	}
+	a.stopHeld(sessionID, func(run *AcceptedRun) bool { return run != spare })
 	a.acceptedMu.Unlock()
 	if ok && count > 0 {
 		slog.Debug("Recording cancel mark for accepted runs", "session_id", sessionID, "count", count, "mark", mark)

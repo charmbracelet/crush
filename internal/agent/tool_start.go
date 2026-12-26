@@ -2,6 +2,8 @@ package agent
 
 import (
 	"context"
+	"sync/atomic"
+	"time"
 
 	"charm.land/fantasy"
 	"github.com/charmbracelet/crush/internal/permission"
@@ -16,8 +18,10 @@ type startReportingTool struct {
 }
 
 func (t *startReportingTool) Run(ctx context.Context, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
-	t.onStart(call.ID)
-	ctx = permission.WithPromptGranted(ctx, func() { t.onStart(call.ID) })
+	clock := &toolClock{callID: call.ID, onStart: t.onStart}
+	clock.start()
+	ctx = context.WithValue(ctx, toolClockKey{}, clock)
+	ctx = permission.WithPromptGranted(ctx, clock.start)
 	return t.AgentTool.Run(ctx, call)
 }
 
@@ -29,4 +33,30 @@ func reportToolStarts(agentTools []fantasy.AgentTool, onStart func(callID string
 		out[i] = &startReportingTool{AgentTool: tool, onStart: onStart}
 	}
 	return out
+}
+
+type toolClockKey struct{}
+
+// toolClock knows when a tool call began running.
+type toolClock struct {
+	callID  string
+	onStart func(callID string)
+	began   atomic.Pointer[time.Time]
+}
+
+// start says that the call begins running now, whatever it was said before.
+func (c *toolClock) start() {
+	c.began.Store(new(time.Now()))
+	c.onStart(c.callID)
+}
+
+// clockOf returns the clock of a tool call that runs with ctx. A call outside
+// of a turn, whose start nobody asked for, gets one that starts now.
+func clockOf(ctx context.Context, callID string) *toolClock {
+	if clock, ok := ctx.Value(toolClockKey{}).(*toolClock); ok && clock.callID == callID {
+		return clock
+	}
+	clock := &toolClock{callID: callID, onStart: func(string) {}}
+	clock.start()
+	return clock
 }

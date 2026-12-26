@@ -696,6 +696,7 @@ type UI struct {
 		messages []string
 		index    int
 		draft    string
+		denied   []historyEntry // see rememberDenied, newest first
 	}
 }
 
@@ -1225,7 +1226,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// The run never started, so no terminal event is coming to
 			// retire its spinner.
 			m.endPendingTurn(msg.sessionID)
-			cmds = append(cmds, util.ReportError(msg.err))
+			cmds = append(cmds, m.showSubmitError(msg.sessionID, msg.err))
 		}
 		// A prompt was just accepted (run started or enqueued): fetch the
 		// authoritative busy/queue state to confirm the optimistic values
@@ -1395,9 +1396,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 	case promptHistoryLoadedMsg:
-		m.promptHistory.messages = msg.messages
-		m.promptHistory.index = -1
-		m.promptHistory.draft = ""
+		m.setPromptHistory(msg.messages)
 
 	case closeDialogMsg:
 		m.dialog.CloseDialog(msg.id)
@@ -1974,6 +1973,10 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.textarea.MoveToEnd()
 		m.syncBangModeFromTextarea()
 		cmds = append(cmds, m.updateTextareaWithPrevHeight(msg, prevHeight))
+	case shellAskedMsg:
+		cmds = append(cmds, m.runAskedShell(msg))
+	case goToSessionMsg:
+		cmds = append(cmds, m.enterSession(msg.sessionID))
 	case shellStreamMsg:
 		cmds = append(cmds, m.appendShellOutput(msg))
 	case shellResultMsg:
@@ -2864,7 +2867,7 @@ func (m *UI) handleDialogAction(action dialog.Action) tea.Cmd {
 	case dialog.ActionSelectSession:
 		m.dialog.CloseDialog(dialog.SessionsID)
 		if !m.showsSession(msg.Session.ID) {
-			cmds = append(cmds, m.loadSession(msg.Session.ID))
+			cmds = append(cmds, m.goToSession(msg.Session.ID))
 		}
 
 	// Open dialog message.
@@ -2915,7 +2918,7 @@ func (m *UI) handleDialogAction(action dialog.Action) tea.Cmd {
 			cmds = append(cmds, util.ReportWarn("Agent is busy, please wait before starting a new session..."))
 			break
 		}
-		if cmd := m.newSession(); cmd != nil {
+		if cmd := m.goToSession(""); cmd != nil {
 			cmds = append(cmds, cmd)
 		}
 		m.dialog.CloseDialog(dialog.CommandsID)
@@ -4079,7 +4082,7 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 					cmds = append(cmds, util.ReportWarn("Agent is busy, please wait before starting a new session..."))
 					break
 				}
-				if cmd := m.newSession(); cmd != nil {
+				if cmd := m.goToSession(""); cmd != nil {
 					cmds = append(cmds, cmd)
 				}
 			case key.Matches(msg, m.keyMap.Tab):
@@ -4259,8 +4262,7 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 					cmds = append(cmds, util.ReportWarn("Agent is busy, please wait before starting a new session..."))
 					break
 				}
-				m.focus = uiFocusEditor
-				if cmd := m.newSession(); cmd != nil {
+				if cmd := m.goToSession(""); cmd != nil {
 					cmds = append(cmds, cmd)
 				}
 			case key.Matches(msg, m.keyMap.Chat.Expand):
@@ -7659,7 +7661,7 @@ func (m *UI) handlePermissionNotification(notification permission.PermissionNoti
 	}
 
 	// If this notification reflects a final resolution (granted or denied),
-	// dismiss any open permissions dialog whose tool call ID matches. This
+	// dismiss the permissions dialog if it asks about that request. This
 	// covers the case where another client resolved the request remotely.
 	if !notification.Granted && !notification.Denied && !notification.Cancelled {
 		return

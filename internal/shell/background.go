@@ -63,6 +63,11 @@ type BackgroundShell struct {
 	report   func()
 	readers  int  // callers reading the result directly
 	claimed  bool // the result was delivered, by a report or a reader
+
+	// The output last returned in full to the reporting session, and when.
+	readMu  sync.Mutex
+	readSeq uint64
+	readAt  time.Time
 }
 
 // BackgroundShellManager manages background shell instances.
@@ -414,6 +419,28 @@ func (bs *BackgroundShell) GetOutput() (stdout string, stderr string, done bool,
 // outputSize returns how many bytes of output the shell holds.
 func (bs *BackgroundShell) outputSize() int {
 	return bs.stdout.size() + bs.stderr.size()
+}
+
+// MarkOutputRead records that a job_output read returned, in full, the
+// output up to seq, the sequence sampled before reading.
+func (bs *BackgroundShell) MarkOutputRead(seq uint64) {
+	bs.readMu.Lock()
+	defer bs.readMu.Unlock()
+	// Overlapping reads can finish out of order. Never move backwards.
+	if seq != 0 && seq >= bs.readSeq {
+		bs.readSeq, bs.readAt = seq, time.Now()
+	}
+}
+
+// OutputReadAt returns when a read last returned all of the output, or the
+// zero time if nothing was read or output arrived since.
+func (bs *BackgroundShell) OutputReadAt() time.Time {
+	bs.readMu.Lock()
+	defer bs.readMu.Unlock()
+	if bs.readSeq == 0 || bs.readSeq != bs.OutputSeq() {
+		return time.Time{}
+	}
+	return bs.readAt
 }
 
 // OutputSeq returns a counter that increments whenever stdout or stderr

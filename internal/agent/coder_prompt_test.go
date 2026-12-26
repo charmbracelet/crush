@@ -137,6 +137,7 @@ func TestCoderPromptCompact(t *testing.T) {
 		// Tool-use guidance stays: without it some models write tool calls
 		// as plain text instead of making them.
 		require.Contains(t, s, "<tool_usage>")
+		require.Contains(t, s, "DOCS BEFORE SOURCE")
 		for _, extended := range []string{
 			"<workflow>", "<decision_making>", "<error_handling>", "<memory_instructions>",
 			"<code_conventions>", "<testing>",

@@ -8,9 +8,9 @@ import (
 	"github.com/charmbracelet/crush/internal/message"
 )
 
-// ErrCompactionBlocked is returned by Summarize when a PreCompact hook
-// blocks compaction. The conversation is left as it was.
-var ErrCompactionBlocked = errors.New("compaction blocked by hook")
+// ErrCompactionBlocked is returned by Summarize when a PreCompact hook or a
+// plugin blocks compaction. The conversation is left as it was.
+var ErrCompactionBlocked = errors.New("compaction blocked")
 
 // Compaction triggers reported to PreCompact and PostCompact hooks.
 const (

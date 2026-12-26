@@ -25,10 +25,14 @@ type messageLister interface {
 type answerPrinter struct {
 	out       io.Writer
 	sessionID string
-	// replies holds what has been seen of each reply, by message ID.
+	// replies holds what has been seen of each reply, by message ID. The
+	// prompts are in it too, without content.
 	replies map[string]replyState
 	// printed is set once any text has been written.
 	printed bool
+	// nextTurn is set when another prompt came in after that. The answer to
+	// it is set apart.
+	nextTurn bool
 }
 
 // replyState is what has been seen of one reply.
@@ -54,7 +58,7 @@ func newAnswerPrinter(ctx context.Context, out io.Writer, sessionID string, mess
 		return nil, fmt.Errorf("failed to list session messages: %w", err)
 	}
 	for _, msg := range existing {
-		if p.isReply(msg) {
+		if p.isReply(msg) || msg.IsPrompt() {
 			p.replies[msg.ID] = replyState{content: msg.Content().String(), shown: true}
 		}
 	}
@@ -78,6 +82,10 @@ func (p *answerPrinter) isReply(msg message.Message) bool {
 // provider request is retried after part of the reply has streamed. The
 // new text is printed in full, on a new line if the old text was shown.
 func (p *answerPrinter) write(msg message.Message) {
+	if _, seen := p.replies[msg.ID]; !seen && msg.SessionID == p.sessionID && msg.IsPrompt() {
+		p.replies[msg.ID] = replyState{}
+		p.nextTurn = p.printed
+	}
 	if !p.isReply(msg) {
 		return
 	}
@@ -107,6 +115,10 @@ func (p *answerPrinter) write(msg message.Message) {
 	}
 	// Ignore initial whitespace-only messages.
 	if p.printed || strings.TrimSpace(part) != "" {
+		if p.nextTurn && !st.shown && part != "" {
+			fmt.Fprint(p.out, "\n\n")
+			p.nextTurn = false
+		}
 		p.printed = true
 		st.shown = st.shown || part != ""
 		fmt.Fprint(p.out, part)

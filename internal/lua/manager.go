@@ -128,6 +128,8 @@ type Manager struct {
 	host    atomic.Pointer[Host]
 	session atomic.Pointer[string]
 	notices line
+	notes   noteList
+	states  lastStates
 
 	handlers     registry[*handler]
 	providers    registry[*Provider]

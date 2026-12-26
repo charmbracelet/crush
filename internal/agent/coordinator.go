@@ -204,7 +204,6 @@ type coordinator struct {
 	shellEnv     []string
 	roots        *session.Roots
 	ledger       ledger.Service
-	plugins      *lua.Manager
 
 	// toolsets are the main agents' own tools as last built, by agent name.
 	toolsetsMu sync.Mutex
@@ -218,6 +217,7 @@ type coordinator struct {
 	mainAgentName string
 	agents        map[string]SessionAgent
 	hookRunner    *hooks.Runner
+	plugins       *lua.Manager
 
 	// upgradeWanted records a SetInteractive on a headless coordinator, and
 	// upgraded that it took effect.
@@ -326,7 +326,10 @@ type CoordinatorOptions struct {
 	QueueChanged pubsub.Publisher[notify.QueueChanged]
 	Skills       *skills.Manager
 	HookRunner   *hooks.Runner
-	Interactive  bool
+	// Plugins are the project's Lua plugins, which hear of what the agents do
+	// and give them tools; nil if there can be none.
+	Plugins     *lua.Manager
+	Interactive bool
 	// AskQuestions offers the question tool to a non-interactive agent, for
 	// a front end that can ask the user but hosts none of the other
 	// interactive tools.
@@ -343,8 +346,6 @@ type CoordinatorOptions struct {
 	Ledger ledger.Service
 	// ShellEnv overrides the environment of every command the agents' tools run.
 	ShellEnv []string
-	// Plugins are the Lua plugins, whose tools the agents get. May be nil.
-	Plugins *lua.Manager
 }
 
 func NewCoordinator(ctx context.Context, opts CoordinatorOptions) (Coordinator, error) {
@@ -361,7 +362,7 @@ func NewCoordinator(ctx context.Context, opts CoordinatorOptions) (Coordinator, 
 	c := &coordinator{
 		cfg:             opts.Config,
 		sessions:        opts.Sessions,
-		messages:        opts.Messages,
+		messages:        tellMessages(opts.Messages, opts.Plugins, opts.Sessions),
 		permissions:     opts.Permissions,
 		questions:       opts.Questions,
 		terminal:        opts.Terminal,
@@ -379,13 +380,13 @@ func NewCoordinator(ctx context.Context, opts CoordinatorOptions) (Coordinator, 
 		interactive:     opts.Interactive,
 		askQuestions:    opts.AskQuestions,
 		hookRunner:      opts.HookRunner,
+		plugins:         opts.Plugins,
 		shellOwner:      opts.ShellOwner,
 		shellEnv:        opts.ShellEnv,
 		roots:           cmp.Or(opts.SessionRoots, new(session.Roots)),
 		dispatched:      csync.NewMap[string, *dispatchedAgent](),
 		backgroundAfter: subAgentBackgroundAfter,
 		ledger:          opts.Ledger,
-		plugins:         opts.Plugins,
 	}
 	if c.runComplete != nil {
 		c.planComplete = &planRunCompletePublisher{
@@ -448,6 +449,8 @@ func NewCoordinator(ctx context.Context, opts CoordinatorOptions) (Coordinator, 
 	c.mainAgent = agent
 	c.mainAgentName = config.AgentCoder
 	c.plugins.OnChange(c.refreshTools)
+	PostMode(c.plugins, c, c.permissions)
+	PostModel(ctx, c.plugins, c)
 	return c, nil
 }
 
@@ -468,14 +471,15 @@ func (c *coordinator) currentAgent() SessionAgent {
 }
 
 func (c *coordinator) SetMainAgent(agentName string) error {
-	c.agentMu.Lock()
-	defer c.agentMu.Unlock()
 	agent, ok := c.agents[agentName]
 	if !ok {
 		return fmt.Errorf("%w: %s", ErrMainAgentNotFound, agentName)
 	}
+	c.agentMu.Lock()
 	c.mainAgent = agent
 	c.mainAgentName = agentName
+	c.agentMu.Unlock()
+	PostMode(c.plugins, c, c.permissions)
 	return nil
 }
 
@@ -522,12 +526,12 @@ func (c *coordinator) upgradeIfIdle() {
 
 // Run implements Coordinator.
 func (c *coordinator) Run(ctx context.Context, sessionID string, prompt string, attachments ...message.Attachment) (*fantasy.AgentResult, error) {
-	return c.run(ctx, nil, nil, sessionID, prompt, attachments...)
+	return c.runPrompt(ctx, nil, sessionID, prompt, attachments)
 }
 
 // RunAccepted implements Coordinator.
 func (c *coordinator) RunAccepted(ctx context.Context, accept *AcceptedRun, sessionID string, prompt string, attachments ...message.Attachment) (*fantasy.AgentResult, error) {
-	return c.run(ctx, accept, nil, sessionID, prompt, attachments...)
+	return c.runPrompt(ctx, accept, sessionID, prompt, attachments)
 }
 
 // run is the shared implementation behind Run and RunAccepted. When
@@ -638,6 +642,7 @@ func (c *coordinator) run(ctx context.Context, accept *AcceptedRun, report *mess
 			HostContext:       c.hostContext.Get(),
 			Report:            report,
 			HiddenUserMessage: message.HiddenUserMessage(ctx),
+			Notes:             pluginNotes(ctx),
 			Attachments:       attachments,
 			Model:             model,
 			MaxOutputTokens:   maxTokens,
@@ -1217,6 +1222,8 @@ func (c *coordinator) buildAgentWithModels(ctx context.Context, ready *errgroup.
 		RunComplete:            c.completionPublisher(agent.ID),
 		QueueChanged:           queueChanged,
 		Hooks:                  c.hookRunner,
+		Plugins:                c.plugins,
+		Headless:               func() bool { return !c.isInteractive() },
 		ShellEnv:               c.shellEnv,
 		titles:                 &c.titles,
 		Ledger:                 c.ledger,
@@ -1440,15 +1447,22 @@ func (c *coordinator) ownTools(ctx context.Context, agent config.Agent, isSubAge
 	return filteredTools, nil
 }
 
-// finishTools gets tools ready for a model.
-func (c *coordinator) finishTools(filteredTools []fantasy.AgentTool) []fantasy.AgentTool {
+// finishTools gets tools of the agent with the given toolset ready for a
+// model.
+func (c *coordinator) finishTools(set *toolset, filteredTools []fantasy.AgentTool) []fantasy.AgentTool {
 	slices.SortFunc(filteredTools, func(a, b fantasy.AgentTool) int {
 		return strings.Compare(a.Info().Name, b.Info().Name)
 	})
 
 	// Wrap tools with hook interception for every agent, subagents
-	// included, so a guard hook cannot be sidestepped by delegating.
-	filteredTools = wrapToolsWithHooks(filteredTools, c.hookRunner)
+	// included, so a guard hook or plugin cannot be sidestepped by
+	// delegating.
+	filteredTools = wrapToolsWithHooks(filteredTools, c.hookRunner, c.plugins)
+	for _, tool := range filteredTools {
+		if h, ok := tool.(*hookedTool); ok {
+			h.set = set
+		}
+	}
 
 	return filteredTools
 }
@@ -2097,6 +2111,7 @@ func (c *coordinator) UpdateModels(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	PostModel(ctx, c.plugins, c)
 	return c.updateAgentModels(ctx, agent, name, model)
 }
 

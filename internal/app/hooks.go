@@ -9,13 +9,14 @@ import (
 
 	"github.com/charmbracelet/crush/internal/agent"
 	"github.com/charmbracelet/crush/internal/hooks"
+	"github.com/charmbracelet/crush/internal/lua"
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/session"
 	"github.com/charmbracelet/crush/internal/shell"
 )
 
-// sessionEndTimeout bounds the SessionEnd hooks so a slow script cannot
-// hold the process open on exit.
+// sessionEndTimeout bounds the SessionEnd hooks, and the plugins' handlers,
+// so a slow script cannot hold the process open on exit.
 const sessionEndTimeout = 2 * time.Second
 
 // CreateSession creates a new session and fires SessionStart. Every
@@ -25,8 +26,30 @@ func (app *App) CreateSession(ctx context.Context, title string) (session.Sessio
 	if err != nil {
 		return session.Session{}, err
 	}
-	app.hookRunner.Run(ctx, hooks.Event{Name: hooks.EventSessionStart, SessionID: sess.ID, Source: "startup"})
+	app.sessionStarted(ctx, sess.ID, "startup")
 	return sess, nil
+}
+
+// ForkSession copies a session's messages up to but without the one with the
+// ID before, or all of them if that is "", into a new session.
+func (app *App) ForkSession(ctx context.Context, sessionID, before string) (session.Session, error) {
+	// What streams in right now may not be stored yet.
+	if err := app.Messages.FlushAll(ctx); err != nil {
+		return session.Session{}, err
+	}
+	sess, err := app.Sessions.Fork(ctx, sessionID, before)
+	if err != nil {
+		return session.Session{}, err
+	}
+	app.sessionStarted(ctx, sess.ID, "startup")
+	return sess, nil
+}
+
+// sessionStarted tells the hooks and the plugins about a session that is new
+// or goes on.
+func (app *App) sessionStarted(ctx context.Context, sessionID, source string) {
+	app.hookRunner.Run(ctx, hooks.Event{Name: hooks.EventSessionStart, SessionID: sessionID, Source: source})
+	app.Plugins.Post(lua.EventSessionStart, "", lua.Event{"session": sessionID, "source": source})
 }
 
 // DeleteSession deletes a session after stopping whatever the agent is doing
@@ -80,7 +103,7 @@ func (app *App) resolveSession(ctx context.Context, continueSessionID string, us
 	default:
 		return app.CreateSession(ctx, agent.DefaultSessionName)
 	}
-	app.hookRunner.Run(ctx, hooks.Event{Name: hooks.EventSessionStart, SessionID: sess.ID, Source: "resume"})
+	app.sessionStarted(ctx, sess.ID, "resume")
 	return sess, nil
 }
 
@@ -95,12 +118,46 @@ func (app *App) fireSessionEnd() {
 		SessionID: sessionID,
 		Reason:    "exit",
 	})
+	// A slow script does not take the plugins' time.
+	ctx, cancel = context.WithTimeout(context.Background(), sessionEndTimeout)
+	defer cancel()
+	app.Plugins.Emit(ctx, lua.EventSessionEnd, "", lua.Event{"session": sessionID, "reason": "exit"})
 }
 
 // permissionHooks fires PermissionRequest when a prompt is shown and
-// PermissionResult when it is granted, denied, or cancelled.
+// PermissionResult when it is granted, denied, or cancelled. Before that, the
+// plugins may answer in the user's place.
 type permissionHooks struct {
-	runner *hooks.Runner
+	runner  *hooks.Runner
+	plugins *lua.Manager
+}
+
+// Decide implements [permission.PromptDecider].
+func (p permissionHooks) Decide(ctx context.Context, req permission.PermissionRequest) permission.Outcome {
+	if !p.plugins.HandlesEvent(lua.EventPermissionRequest) {
+		return ""
+	}
+	fields := lua.Event{
+		"session":     req.SessionID,
+		"id":          req.ToolCallID,
+		"tool":        req.ToolName,
+		"action":      req.Action,
+		"path":        req.Path,
+		"description": req.Description,
+		"input":       json.RawMessage(permissionEvent("", req).Tool.Input),
+	}
+	if req.Danger != "" {
+		fields["danger"] = req.Danger
+	}
+	ev := p.plugins.Emit(ctx, lua.EventPermissionRequest, req.ToolName, fields)
+	switch {
+	case ev.Denied():
+		agent.ExplainDenial(ctx, ev)
+		return permission.OutcomeDenied
+	case ev.Allowed():
+		return permission.OutcomeGranted
+	}
+	return ""
 }
 
 func (p permissionHooks) PromptShown(ctx context.Context, req permission.PermissionRequest) {

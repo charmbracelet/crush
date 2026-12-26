@@ -75,9 +75,10 @@ type Plugin struct {
 	dir  string
 	m    *Manager
 
-	lock    gate
-	state   *glua.LState          // guarded by lock, as is resumed
-	resumed map[*glua.LState]bool // the coroutines that are running
+	lock     gate
+	state    *glua.LState          // guarded by lock, as are the next two
+	resumed  map[*glua.LState]bool // the coroutines that are running
+	returned *glua.LTable          // what a function of ours returned last
 
 	ctx    context.Context // ends when the plugin is unloaded
 	cancel context.CancelFunc
@@ -239,7 +240,7 @@ func (p *Plugin) run(ctx context.Context, cancel context.CancelCauseFunc, fn *gl
 	// The interpreter keeps the running thread in state all threads share.
 	previous := p.state.G.CurrentThread
 	p.state.G.CurrentThread = thread
-	defer func() { p.state.G.CurrentThread = previous }()
+	defer func() { p.state.G.CurrentThread, p.returned = previous, nil }()
 
 	var in []glua.LValue
 	if args != nil {
@@ -618,6 +619,7 @@ type (
 	drawingKey  struct{} // set for a view
 	loadingKey  struct{} // set while the plugin's file runs
 	stoppingKey struct{} // set for a stop handler
+	handledKey  struct{} // *handled, set for the handler of an event
 )
 
 // gate is a lock that a waiting goroutine can give up on. Whoever closed it

@@ -23,7 +23,24 @@ var (
 	ErrSessionBusy      = errors.New("session is currently processing another request")
 	ErrEmptyPrompt      = errors.New("prompt is empty")
 	ErrSessionMissing   = errors.New("session id is missing")
+	ErrNoCompaction     = errors.New("this session has no compaction to undo")
+	ErrNothingToCompact = errors.New("this session has nothing to compact yet")
+	ErrPreviewCanceled  = errors.New("the preview was canceled")
+	ErrPreviewDropped   = errors.New("the preview was dropped because a queued prompt ran")
+	ErrSummaryFailed    = errors.New("summarizing failed, keeping the original conversation")
 )
+
+// TurnError is the error [SessionAgent.Run] returns when a turn failed. That
+// can be a turn queued behind the one it was called for, so it says whose
+// RunID it failed under.
+type TurnError struct {
+	RunID string
+	Err   error
+}
+
+func (e *TurnError) Error() string { return e.Err.Error() }
+
+func (e *TurnError) Unwrap() error { return e.Err }
 
 // contextTooSmallError ends a request whose model's context window cannot
 // hold Crush's prompt, tools, and context files plus a compacted

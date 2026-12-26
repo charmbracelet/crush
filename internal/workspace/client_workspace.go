@@ -41,7 +41,7 @@ import (
 	"github.com/charmbracelet/crush/internal/ui/util"
 	"github.com/charmbracelet/crush/internal/usage"
 	"github.com/charmbracelet/crush/internal/version"
-	"github.com/charmbracelet/x/powernap/pkg/lsp/protocol"
+	"github.com/google/uuid"
 	"github.com/pkg/browser"
 )
 
@@ -70,6 +70,13 @@ type ClientWorkspace struct {
 	// runs the coder agent, so plan mode would otherwise get write tools
 	// while the UI still says plan.
 	mainAgent string
+	// unsentMode is a permission mode set while disconnected, empty when there
+	// is none. The subscription loop sends it once reconnected, so turning
+	// YOLO off meanwhile is not undone. It is never a looser mode, which must
+	// not come on later by itself.
+	unsentMode proto.WorkspacePermissionMode
+	// connected is set while the event stream is attached.
+	connected bool
 	// hyperBalance is the hypercredit balance HyperCredits last fetched.
 	hyperBalance *int
 	// usageMeters holds each provider's last fetched quota, kept when an older server lacks the route.
@@ -97,6 +104,12 @@ type ClientWorkspace struct {
 	// respawnServer brings a server back on the client's address after the
 	// previous one died. Nil leaves the loop retrying the address.
 	respawnServer func(context.Context) error
+	// initAgent readies the agent of a workspace recovery re-created. Nil
+	// readies the interactive agent the TUI runs.
+	initAgent func(ctx context.Context) error
+	// everySession reports that the client follows every session, not
+	// one it shows: it never reports a current session.
+	everySession bool
 
 	// terminals shows the interactive terminals this client runs for the
 	// agent to the TUI, and terminalCalls cancels the calls in flight by
@@ -104,6 +117,11 @@ type ClientWorkspace struct {
 	// server's.
 	terminals     terminal.Service
 	terminalCalls *csync.Map[string, context.CancelFunc]
+
+	// shellRuns gets the output of the '!' commands this client is running,
+	// by run ID, from the event stream. shellRunsMu is held during the call.
+	shellRunsMu sync.Mutex
+	shellRuns   map[string]func(output string, replace bool)
 }
 
 // ClientWorkspaceOption configures a ClientWorkspace at construction time.
@@ -119,6 +137,25 @@ type ClientWorkspaceOption func(*ClientWorkspace)
 func WithServerRespawn(respawn func(ctx context.Context) error) ClientWorkspaceOption {
 	return func(w *ClientWorkspace) {
 		w.respawnServer = respawn
+	}
+}
+
+// WithAgentInit sets how the agent of a workspace that recovery re-created
+// is made ready, for a client that does not run the TUI's interactive
+// agent.
+func WithAgentInit(init func(ctx context.Context) error) ClientWorkspaceOption {
+	return func(w *ClientWorkspace) {
+		w.initAgent = init
+	}
+}
+
+// WithEverySession makes a client that follows every session of the
+// workspace, rather than the one session the TUI shows, such as an editor
+// running several threads. It never reports a current session, so the
+// server hands it every session's permission prompts and questions.
+func WithEverySession() ClientWorkspaceOption {
+	return func(w *ClientWorkspace) {
+		w.everySession = true
 	}
 }
 
@@ -152,6 +189,7 @@ func NewClientWorkspace(c *client.Client, ws proto.Workspace, opts ...ClientWork
 		herdrClient:   herdr.Init(),
 		terminals:     terminal.NewService(),
 		terminalCalls: csync.NewMap[string, context.CancelFunc](),
+		shellRuns:     make(map[string]func(string, bool)),
 	}
 	for _, opt := range opts {
 		opt(w)
@@ -205,6 +243,21 @@ func (w *ClientWorkspace) cached() proto.Workspace {
 // workspaceID returns the cached workspace ID.
 func (w *ClientWorkspace) workspaceID() string {
 	return w.cached().ID
+}
+
+// ID returns the workspace's ID on the server, which changes when recovery
+// re-creates the workspace.
+func (w *ClientWorkspace) ID() string {
+	return w.workspaceID()
+}
+
+// Watch follows the workspace's events until Shutdown, handing send each
+// one as the TUI gets it, translated to Crush's own types, along with a
+// [ConnectionEvent] whenever the stream goes down or comes back. Events
+// sent while the stream was down are lost. Unlike [ClientWorkspace.Subscribe]
+// it does not offer to host the agent's interactive terminals.
+func (w *ClientWorkspace) Watch(send func(tea.Msg)) {
+	w.runSubscription(send)
 }
 
 // -- Sessions --
@@ -304,20 +357,27 @@ func (w *ClientWorkspace) sendCurrentSession(ctx context.Context, sessionID stri
 }
 
 // reportCurrentSession tells the server which session this client views
-// once its event stream has attached. The server sends a client that never
-// reported every session's permission and question prompts, and rejects a
-// report made before the stream attached, so without this a window on the
-// landing screen, or one whose first report lost that race, would pop up
-// prompts for sessions it does not show.
+// once its event stream has attached. The request for the stream names it
+// already, but it may have changed since, and older servers do not read it
+// there. The server sends a client that never reported every session's
+// permission and question prompts, and rejects a report made before the
+// stream attached, so without either a window on the landing screen, or one
+// whose first report lost that race, would pop up prompts for sessions it
+// does not show.
 func (w *ClientWorkspace) reportCurrentSession() {
 	w.presenceMu.Lock()
 	defer w.presenceMu.Unlock()
-	w.mu.RLock()
-	sid := w.lastSession
-	w.mu.RUnlock()
-	if err := w.sendCurrentSession(w.subCtx, sid); err != nil && w.subCtx.Err() == nil {
+	if err := w.sendCurrentSession(w.subCtx, w.viewedSession()); err != nil && w.subCtx.Err() == nil {
 		slog.Warn("Failed to report the current session", "error", err)
 	}
+}
+
+// viewedSession returns the session this client views, "" for the landing
+// screen.
+func (w *ClientWorkspace) viewedSession() string {
+	w.mu.RLock()
+	defer w.mu.RUnlock()
+	return w.lastSession
 }
 
 // RoutesChannelEvents reports true: the server backend injects each
@@ -372,8 +432,34 @@ func (w *ClientWorkspace) AgentRunChannel(ctx context.Context, channel, sessionI
 	return errors.New("channel-originated runs are injected server-side in client/server mode")
 }
 
-func (w *ClientWorkspace) AgentRunShellCommand(ctx context.Context, sessionID, command string, termWidth int, _ func(string), isFirstMessage bool) (proto.ShellCommandResponse, error) {
-	return w.client.RunShellCommand(ctx, w.workspaceID(), sessionID, command, termWidth, isFirstMessage)
+func (w *ClientWorkspace) AgentRunShellCommand(ctx context.Context, sessionID, command string, termWidth int, onProgress func(output string, replace bool), isFirstMessage bool) (proto.ShellCommandResponse, error) {
+	var runID string
+	if onProgress != nil {
+		runID = uuid.NewString()
+		w.watchShellRun(runID, onProgress)
+		defer w.watchShellRun(runID, nil)
+	}
+	return w.client.RunShellCommand(ctx, w.workspaceID(), sessionID, runID, command, termWidth, isFirstMessage)
+}
+
+// watchShellRun has onProgress called with the output of the '!' command that
+// runID names. A nil one ends that: once it is set, no call is made any more.
+func (w *ClientWorkspace) watchShellRun(runID string, onProgress func(output string, replace bool)) {
+	w.shellRunsMu.Lock()
+	defer w.shellRunsMu.Unlock()
+	if onProgress == nil {
+		delete(w.shellRuns, runID)
+		return
+	}
+	w.shellRuns[runID] = onProgress
+}
+
+func (w *ClientWorkspace) handleShellProgress(p proto.ShellProgress) {
+	w.shellRunsMu.Lock()
+	defer w.shellRunsMu.Unlock()
+	if onProgress := w.shellRuns[p.RunID]; onProgress != nil {
+		onProgress(p.Output, true)
+	}
 }
 
 func (w *ClientWorkspace) AgentCancel(sessionID string) {
@@ -611,7 +697,44 @@ func (w *ClientWorkspace) PermissionMode() permission.PermissionMode {
 }
 
 func (w *ClientWorkspace) PermissionSetMode(mode permission.PermissionMode) {
-	_ = w.client.SetPermissionMode(context.Background(), w.workspaceID(), proto.PermissionModeToProto(mode))
+	want := proto.PermissionModeToProto(mode)
+	err := w.client.SetPermissionMode(context.Background(), w.workspaceID(), want)
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.unsentMode = ""
+	if err == nil {
+		return // The server's event updates the cached mode.
+	}
+	slog.Error("Failed to set permission mode", "mode", want, "error", err)
+	if current, _ := proto.ProtoModeToPermission(w.ws.PermissionMode); !w.connected && mode < current {
+		w.ws.PermissionMode, w.unsentMode = want, want
+	}
+}
+
+func (w *ClientWorkspace) setConnected(connected bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.connected = connected
+}
+
+// sendUnsentMode sends the permission mode an earlier PermissionSetMode
+// could not deliver, if any.
+func (w *ClientWorkspace) sendUnsentMode(ctx context.Context) {
+	w.mu.RLock()
+	mode := w.unsentMode
+	w.mu.RUnlock()
+	if mode == "" {
+		return
+	}
+	if err := w.client.SetPermissionMode(ctx, w.workspaceID(), mode); err != nil {
+		slog.Error("Failed to restore permission mode after reconnect", "mode", mode, "error", err)
+		return
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.unsentMode == mode {
+		w.unsentMode = ""
+	}
 }
 
 // -- Host context --
@@ -743,7 +866,7 @@ func (w *ClientWorkspace) handleTerminalCall(call proto.TerminalCall) {
 		defer cancel()
 		defer w.terminalCalls.Del(call.ID)
 
-		result, err := tools.ExecTerminal(ctx, w.terminals, w.WorkingDir(), terminal.Call{
+		result, err := tools.ExecTerminal(ctx, w.terminals, w.WorkingDir(), nil, terminal.Call{
 			ID:         call.ID,
 			ClientID:   call.ClientID,
 			SessionID:  call.SessionID,
@@ -823,11 +946,10 @@ func (w *ClientWorkspace) LSPGetStates() map[string]LSPClientInfo {
 	result := make(map[string]LSPClientInfo, len(states))
 	for k, v := range states {
 		result[k] = LSPClientInfo{
-			Name:            v.Name,
-			State:           v.State,
-			Error:           v.Error,
-			DiagnosticCount: v.DiagnosticCount,
-			ConnectedAt:     v.ConnectedAt,
+			Name:        v.Name,
+			State:       v.State,
+			Error:       v.Error,
+			ConnectedAt: v.ConnectedAt,
 		}
 	}
 	return result
@@ -856,18 +978,7 @@ func (w *ClientWorkspace) LSPGetDiagnosticCounts(name string) lsp.DiagnosticCoun
 	}
 	var counts lsp.DiagnosticCounts
 	for _, fileDiags := range diags {
-		for _, d := range fileDiags {
-			switch d.Severity {
-			case protocol.SeverityError:
-				counts.Error++
-			case protocol.SeverityWarning:
-				counts.Warning++
-			case protocol.SeverityInformation:
-				counts.Information++
-			case protocol.SeverityHint:
-				counts.Hint++
-			}
-		}
+		counts.Add(fileDiags, 1)
 	}
 	return counts
 }
@@ -884,6 +995,17 @@ func (w *ClientWorkspace) ShouldOnboard() bool {
 
 func (w *ClientWorkspace) WorkingDir() string {
 	return w.cached().Path
+}
+
+func (w *ClientWorkspace) HasLocalFiles() bool { return !w.client.Remote() }
+
+// ListFiles asks the server only when the project is on its machine, not
+// this one, since the server caps how many files it sends.
+func (w *ClientWorkspace) ListFiles(ctx context.Context) ([]string, error) {
+	if w.HasLocalFiles() {
+		return listLocalFiles(w)
+	}
+	return w.client.ListFiles(ctx, w.workspaceID(), "", proto.MaxListedFiles)
 }
 
 // GitBranch asks the server for the branch checked out in the workspace's
@@ -1027,6 +1149,26 @@ func (w *ClientWorkspace) InitializePrompt() (string, error) {
 	return w.client.GetInitializePrompt(context.Background(), w.workspaceID())
 }
 
+func (w *ClientWorkspace) ListCustomCommands(ctx context.Context) ([]commands.CustomCommand, error) {
+	listed, err := w.client.ListCustomCommands(ctx, w.workspaceID())
+	if errors.Is(err, client.ErrUnsupported) {
+		// Clients of an older server read the files themselves, which finds
+		// the right ones as long as it runs on this machine.
+		return commands.LoadCustomCommands(w.Config())
+	}
+	if err != nil {
+		return nil, err
+	}
+	result := make([]commands.CustomCommand, len(listed))
+	for i, command := range listed {
+		result[i] = commands.CustomCommand{ID: command.ID, Name: command.ID, Content: command.Content}
+		for _, argument := range command.Arguments {
+			result[i].Arguments = append(result[i].Arguments, commands.Argument(argument))
+		}
+	}
+	return result, nil
+}
+
 func (w *ClientWorkspace) ListSkills(ctx context.Context) ([]skills.CatalogEntry, error) {
 	entries, err := w.client.ListSkills(ctx, w.workspaceID())
 	if err != nil {
@@ -1068,10 +1210,33 @@ func (w *ClientWorkspace) ReadSkill(ctx context.Context, skillID string) ([]byte
 // MCP sidebar. A var, not a const, so tests can shrink it.
 var mcpStatesTimeout = 10 * time.Second
 
-// MCPResources returns nil: the MCP clients live in the server process and
-// the protocol does not list their resources.
+// MCPResources asks the server, where the MCP clients live, for what the
+// session this client views can use. The completions wait for it before they
+// show anything, so it gives up early.
 func (w *ClientWorkspace) MCPResources() map[string][]*mcp.Resource {
-	return nil
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	w.mu.RLock()
+	sessionID := w.lastSession
+	w.mu.RUnlock()
+	listed, err := w.client.ListMCPResources(ctx, w.workspaceID(), sessionID)
+	if err != nil {
+		slog.Warn("Failed to fetch MCP resources", "error", err)
+		return nil
+	}
+	result := make(map[string][]*mcp.Resource, len(listed))
+	for name, resources := range listed {
+		for _, r := range resources {
+			result[name] = append(result[name], &mcp.Resource{
+				URI:         r.URI,
+				Name:        r.Name,
+				Title:       r.Title,
+				Description: r.Description,
+				MIMEType:    r.MIMEType,
+			})
+		}
+	}
+	return result
 }
 
 func (w *ClientWorkspace) MCPGetStates() map[string]mcp.ClientInfo {
@@ -1342,16 +1507,27 @@ func (w *ClientWorkspace) runSubscription(send func(tea.Msg)) {
 		}
 	}
 
+	// lastEventID is the last event seen of the workspace streamID, from which
+	// a dropped stream resumes: some events, such as a request to run a
+	// terminal, cannot be read back any other way.
+	var streamID, lastEventID string
+
 	for {
 		if w.subCtx.Err() != nil {
 			return
 		}
+		if id := w.workspaceID(); id != streamID {
+			streamID, lastEventID = id, ""
+		}
 
 		var opts []client.EventsOption
+		if !w.everySession {
+			opts = append(opts, client.ViewingSession(w.viewedSession()))
+		}
 		if w.terminals.Available() {
 			opts = append(opts, client.HostTerminals())
 		}
-		evc, err := w.client.SubscribeEvents(w.subCtx, w.workspaceID(), opts...)
+		stream, err := w.client.SubscribeEventStream(w.subCtx, streamID, lastEventID, opts...)
 		if err != nil {
 			if w.subCtx.Err() != nil {
 				return
@@ -1382,7 +1558,9 @@ func (w *ClientWorkspace) runSubscription(send func(tea.Msg)) {
 			continue
 		}
 
-		w.reportCurrentSession()
+		if !w.everySession {
+			w.reportCurrentSession()
+		}
 		if degraded {
 			degraded = false
 			recoveryFailures = 0
@@ -1399,7 +1577,17 @@ func (w *ClientWorkspace) runSubscription(send func(tea.Msg)) {
 			}
 		}
 		backoff = sseReconnectInitialBackoff
-		w.consumeEvents(evc, send)
+		w.setConnected(true)
+		for ev := range stream {
+			// The state a resync asks to be read again was read on attaching.
+			if _, ok := ev.Payload.(proto.Resync); !ok {
+				w.handleEvent(ev.Payload, send)
+			}
+			if ev.ID != "" {
+				lastEventID = ev.ID
+			}
+		}
+		w.setConnected(false)
 
 		// The event channel closed: the server restarted, the stream was
 		// interrupted, or the workspace briefly went away. Reconnect
@@ -1448,8 +1636,12 @@ func (w *ClientWorkspace) recoverWorkspace() error {
 	slog.Info("Re-registered workspace after server-side loss",
 		"old_id", oldID, "new_id", created.ID)
 
+	init := w.InitCoderAgent
+	if w.initAgent != nil {
+		init = w.initAgent
+	}
 	if created.Config != nil && created.Config.IsConfigured() {
-		if err := w.InitCoderAgent(w.subCtx); err != nil {
+		if err := init(w.subCtx); err != nil {
 			// Matches the startup handshake: agent init failure is
 			// logged, not fatal, since the user can still pick a model.
 			slog.Error("Failed to initialize coder agent after workspace recovery", "error", err)
@@ -1523,6 +1715,8 @@ func (w *ClientWorkspace) afterReconnect(send func(tea.Msg)) {
 	// Bound the reads so a wedged server cannot pin the subscription goroutine.
 	ctx, cancel := context.WithTimeout(w.subCtx, reconnectResyncTimeout)
 	defer cancel()
+	// Sent first, so the snapshot below carries it.
+	w.sendUnsentMode(ctx)
 	// Events lost while detached (e.g. permission mode) only reach a fresh snapshot.
 	if err := w.fetchWorkspace(ctx); err != nil {
 		slog.Warn("Failed to refresh workspace after reconnect", "error", err)
@@ -1565,29 +1759,34 @@ func (w *ClientWorkspace) sleepOrDone(d time.Duration) bool {
 	}
 }
 
-// consumeEvents drives the workspace event loop. It is split out from
-// Subscribe so tests can drive it without a real *tea.Program.
-// ConfigChanged events trigger a workspace refresh; all other events
-// are translated into domain types and forwarded to send.
-func (w *ClientWorkspace) consumeEvents(evc <-chan any, send func(tea.Msg)) {
-	for ev := range evc {
-		// Forward events to herdr if running inside a herdr pane.
-		if hev := herdr.Translate(ev); hev != nil {
-			w.herdrClient.HandleEvent(hev)
-		}
+// handleEvent handles one event of the workspace's stream, handing send what
+// the UI shows of it.
+func (w *ClientWorkspace) handleEvent(ev any, send func(tea.Msg)) {
+	// Forward events to herdr if running inside a herdr pane.
+	if hev := herdr.Translate(ev); hev != nil {
+		w.herdrClient.HandleEvent(hev)
+	}
 
-		if _, ok := ev.(pubsub.Event[proto.ConfigChanged]); ok {
-			w.refreshWorkspace()
-			continue
+	if _, ok := ev.(pubsub.Event[proto.ConfigChanged]); ok {
+		w.refreshWorkspace()
+		// A client following every session hears of it too, as what
+		// it shows of each, such as its model, may have changed.
+		if w.everySession && send != nil {
+			send(ev)
 		}
-		if call, ok := ev.(pubsub.Event[proto.TerminalCall]); ok {
-			w.handleTerminalCall(call.Payload)
-			continue
-		}
-		translated := w.translateEvent(ev)
-		if translated != nil && send != nil {
-			send(translated)
-		}
+		return
+	}
+	if call, ok := ev.(pubsub.Event[proto.TerminalCall]); ok {
+		w.handleTerminalCall(call.Payload)
+		return
+	}
+	if progress, ok := ev.(pubsub.Event[proto.ShellProgress]); ok {
+		w.handleShellProgress(progress.Payload)
+		return
+	}
+	translated := w.translateEvent(ev)
+	if translated != nil && send != nil {
+		send(translated)
 	}
 }
 
@@ -1674,11 +1873,10 @@ func (w *ClientWorkspace) translateEvent(ev any) tea.Msg {
 		return pubsub.Event[LSPEvent]{
 			Type: e.Type,
 			Payload: LSPEvent{
-				Type:            LSPEventType(e.Payload.Type),
-				Name:            e.Payload.Name,
-				State:           e.Payload.State,
-				Error:           e.Payload.Error,
-				DiagnosticCount: e.Payload.DiagnosticCount,
+				Type:  LSPEventType(e.Payload.Type),
+				Name:  e.Payload.Name,
+				State: e.Payload.State,
+				Error: e.Payload.Error,
 			},
 		}
 	case pubsub.Event[proto.MCPEvent]:
@@ -1860,11 +2058,26 @@ func (w *ClientWorkspace) translateEvent(ev any) tea.Msg {
 		// stale when another client or the server changes the mode.
 		w.mu.Lock()
 		w.ws.PermissionMode = e.Payload.Mode
+		w.unsentMode = ""
 		w.mu.Unlock()
-		return nil
+		mode, _ := proto.ProtoModeToPermission(e.Payload.Mode)
+		return pubsub.Event[permission.ModeChangedEvent]{
+			Type:    e.Type,
+			Payload: permission.ModeChangedEvent{Mode: mode},
+		}
+	case pubsub.Event[proto.HostCall]:
+		// For the client hosting the session's tools, which handles it.
+		return e
 	case pubsub.Event[proto.ClientSession]:
 		// Which session each client views is for host applications; the
 		// TUI does not show it.
+		return nil
+	case pubsub.Event[proto.PromptQueue]:
+		// The TUI fetches the queue itself, as it does without a server.
+		return nil
+	case pubsub.Event[proto.Terminal]:
+		// The server runs terminals for clients that cannot; the TUI shows
+		// the ones it runs itself.
 		return nil
 	default:
 		slog.Warn("Unknown event type in translateEvent", "type", fmt.Sprintf("%T", ev))

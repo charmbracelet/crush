@@ -192,7 +192,11 @@ func (mgr *Manager) refresh(name, kind string, count func(*Counts) *int, list fu
 	}
 	n, err := list(session)
 	if err != nil {
-		mgr.updateState(name, StateError, err, session, Counts{})
+		// A server busy with a tool call can be too slow to answer, and an
+		// error state would close its session and end the call.
+		if !errors.Is(err, context.DeadlineExceeded) {
+			mgr.updateState(name, StateError, err, session, Counts{})
+		}
 		return fmt.Errorf("refresh %s for MCP %s: %w", kind, name, err)
 	}
 	prev, _ := mgr.states.Get(name)

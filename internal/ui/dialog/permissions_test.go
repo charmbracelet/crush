@@ -225,6 +225,15 @@ func TestPermissions_BashSessionButtonNamesProgram(t *testing.T) {
 	require.NotContains(t, buttons(""), "git")
 }
 
+func TestPermissions_FetchSessionButtonNamesSite(t *testing.T) {
+	t.Parallel()
+	s := styles.CharmtonePantera()
+	p := NewPermissions(&common.Common{Styles: &s}, permission.PermissionRequest{
+		ID: "perm-test", ToolName: tools.FetchToolName, Params: tools.FetchPermissionsParams{URL: "https://Example.com:443/a"},
+	})
+	require.Contains(t, ansi.Strip(p.renderButtonGroup("  ", 0)), "Allow example.com for Session")
+}
+
 type permissionsTestWorkspace struct{ workspace.Workspace }
 
 func (permissionsTestWorkspace) WorkingDir() string { return "/tmp" }

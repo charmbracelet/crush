@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"charm.land/fantasy"
@@ -18,15 +19,17 @@ import (
 // tool's auto-background threshold.
 const subAgentBackgroundAfter = 60 * time.Second
 
-// AgentBackgroundMetadata marks a blocking subagent tool result as handed
-// off to the background. The parent transcript carries it so the subagent
-// can be replayed as a running dispatch: shown by agent_status, reconciled
-// after a restart, and reached by agent_send and agent_stop.
+// AgentBackgroundMetadata names a blocking subagent in its tool result:
+// handed off to the background (Backgrounded) or stopped early but still
+// continuable by label (ReadOnly records a plan-mode subagent). The parent
+// transcript carries it so agent_status, agent_send, and a restart can reach
+// the subagent again.
 type AgentBackgroundMetadata struct {
 	Label        string `json:"label"`
 	Backgrounded bool   `json:"backgrounded"`
 	Access       string `json:"access,omitempty"`
 	Task         string `json:"task,omitempty"`
+	ReadOnly     bool   `json:"read_only,omitempty"`
 }
 
 // backgroundLabel labels an auto-backgrounded subagent after its tool call.
@@ -56,17 +59,18 @@ func backgroundLabel(toolName, callID string) string {
 // and agent_status, agent_send, and agent_stop can reach it meanwhile.
 func (c *coordinator) runSubAgentMaybeBackground(
 	ctx context.Context,
-	toolName, access string,
+	toolName string,
 	params subAgentParams,
 ) (fantasy.ToolResponse, error) {
-	if !c.interactive {
+	params.Access = accessOrRead(params.Access)
+	if !c.isInteractive() {
 		return c.runSubAgent(ctx, params)
 	}
-	access = accessOrRead(access)
 
 	label := c.names.name(backgroundLabel(toolName, params.ToolCallID))
+	params.Label = label
 	childSessionID := c.sessions.CreateAgentToolSessionID(params.AgentMessageID, params.ToolCallID)
-	entry := newDispatchedAgent(label, access, childSessionID, params.SessionID, params.Agent)
+	entry := newDispatchedAgent(label, params.Access, childSessionID, params.SessionID, params.Agent)
 	// The subagent's runs trace under the caller's conversation and nest
 	// beneath the dispatching span, so a tracing back end files them with
 	// the run that asked for them.
@@ -90,18 +94,26 @@ func (c *coordinator) runSubAgentMaybeBackground(
 	done := entry.runInline(gen)
 	c.dispatchMu.Unlock()
 
+	// Whether the parent can continue this subagent, set by the run and read
+	// when an inline result is taken.
+	var continuable atomic.Bool
 	c.runDispatched(runCtx, entry, gen, func(ctx context.Context) (fantasy.ToolResponse, error) {
-		return c.runSubAgent(ctx, params)
+		run, err := c.runSubAgentWithOutcome(ctx, params)
+		continuable.Store(run.continuable)
+		return run.resp, err
 	})
 
-	// A call that finishes in the foreground leaves nothing in the registry.
+	// A foreground result the parent cannot continue leaves nothing in the
+	// registry. A step-limited or looping subagent keeps its entry so the
+	// parent can continue it with agent_send.
 	takeInline := func() (fantasy.ToolResponse, error) {
+		resp, err := entry.result()
 		c.dispatchMu.Lock()
-		if current, ok := c.dispatched.Get(key); ok && current == entry {
+		if current, ok := c.dispatched.Get(key); ok && current == entry && !continuable.Load() {
 			c.dispatched.Del(key)
 		}
 		c.dispatchMu.Unlock()
-		return entry.result()
+		return resp, err
 	}
 
 	timer := time.NewTimer(c.backgroundAfter)
@@ -114,7 +126,7 @@ func (c *coordinator) runSubAgentMaybeBackground(
 		if !entry.detach(gen) {
 			return takeInline()
 		}
-		return backgroundNotice(label, access, params.Prompt, c.backgroundAfter), nil
+		return backgroundNotice(label, params.Access, params.ReadOnly, params.Prompt, c.backgroundAfter), nil
 	case <-ctx.Done():
 		// Cancelled before the handoff: stop it and surface the
 		// cancellation, as a blocking call would; no report is written.
@@ -127,7 +139,7 @@ func (c *coordinator) runSubAgentMaybeBackground(
 
 // backgroundNotice is what the model gets when a subagent is moved to the
 // background. It names the label so the model can follow up on it.
-func backgroundNotice(label, access, prompt string, after time.Duration) fantasy.ToolResponse {
+func backgroundNotice(label, access string, readOnly bool, prompt string, after time.Duration) fantasy.ToolResponse {
 	notice := fmt.Sprintf(
 		"Still working after %s, so this subagent moved to the background as %q. "+
 			"Its report arrives under that label when it finishes and wakes you, so carry on "+
@@ -142,6 +154,7 @@ func backgroundNotice(label, access, prompt string, after time.Duration) fantasy
 			Backgrounded: true,
 			Access:       access,
 			Task:         prompt,
+			ReadOnly:     readOnly,
 		},
 	)
 }

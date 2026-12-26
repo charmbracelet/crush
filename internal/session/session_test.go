@@ -120,8 +120,8 @@ func TestRenameRejectsBlankTitles(t *testing.T) {
 	require.Equal(t, "old", fetched.Title)
 }
 
-// TestMissingSessionIsNotFound verifies that Get and Rename report a missing
-// session as ErrNotFound while still matching sql.ErrNoRows.
+// TestMissingSessionIsNotFound verifies that Get, Rename and Delete report a
+// missing session as ErrNotFound while still matching sql.ErrNoRows.
 func TestMissingSessionIsNotFound(t *testing.T) {
 	t.Parallel()
 	dataDir := t.TempDir()
@@ -136,6 +136,10 @@ func TestMissingSessionIsNotFound(t *testing.T) {
 	require.ErrorIs(t, err, sql.ErrNoRows)
 
 	_, err = sessions.Rename(t.Context(), "missing", "title")
+	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, sql.ErrNoRows)
+
+	err = sessions.Delete(t.Context(), "missing")
 	require.ErrorIs(t, err, ErrNotFound)
 	require.ErrorIs(t, err, sql.ErrNoRows)
 }
@@ -257,7 +261,7 @@ func TestSkillDisabledRoundTrip(t *testing.T) {
 	require.Empty(t, enabled)
 }
 
-func TestSaveDoesNotClobberChannelBinding(t *testing.T) {
+func TestSaveDoesNotClobberTitleOrChannel(t *testing.T) {
 	t.Parallel()
 	dataDir := t.TempDir()
 	t.Cleanup(func() {
@@ -275,16 +279,20 @@ func TestSaveDoesNotClobberChannelBinding(t *testing.T) {
 	require.NoError(t, err)
 	_, err = sessions.SetChannel(t.Context(), created.ID, "signal")
 	require.NoError(t, err)
+	_, err = sessions.Rename(t.Context(), created.ID, "renamed")
+	require.NoError(t, err)
 
-	// A fetch-modify-Save cycle whose snapshot predates the binding
-	// must not clear it: UpdateSession no longer writes the channel,
-	// SetSessionChannel owns it.
-	created.Title = "renamed"
+	// A fetch-modify-Save cycle whose snapshot predates the rename and the
+	// binding must not undo them: UpdateSession writes neither.
+	// RenameSession and SetSessionChannel own them.
+	created.Cost = 1
 	saved, err := sessions.Save(t.Context(), created)
 	require.NoError(t, err)
+	require.InDelta(t, 1, saved.Cost, 0)
 	require.Equal(t, "renamed", saved.Title)
 
 	fetched, err := sessions.Get(t.Context(), created.ID)
 	require.NoError(t, err)
+	require.Equal(t, "renamed", fetched.Title)
 	require.Equal(t, "signal", fetched.Channel)
 }

@@ -712,6 +712,8 @@ func TestMCPConfigEqual(t *testing.T) {
 			return m
 		}(), false},
 		{"different timeout", base, func() config.MCPConfig { m := base; m.Timeout = 60; return m }(), false},
+		{"different tool timeout", base, func() config.MCPConfig { m := base; m.ToolTimeout = new(60); return m }(), false},
+		{"default tool timeout spelled out", base, func() config.MCPConfig { m := base; m.ToolTimeout = new(600); return m }(), true},
 		{"different type", base, func() config.MCPConfig { m := base; m.Type = config.MCPStdio; return m }(), false},
 		{
 			"OAuthToken ignored",
@@ -1008,7 +1010,7 @@ func TestMain(m *testing.M) {
 				return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: id}}}, nil, nil
 			},
 		)
-		if err := server.Run(context.Background(), &mcp.StdioTransport{}); err != nil {
+		if err := server.Run(context.Background(), breakable(server)); err != nil {
 			os.Exit(1)
 		}
 		os.Exit(0)
@@ -1083,6 +1085,7 @@ func TestIsOAuthInitErr(t *testing.T) {
 		{"unauthorized_client string", errors.New(`oauth2: "unauthorized_client" "refresh_token is invalid"`), true},
 		{"invalid_grant string", errors.New(`oauth2: "invalid_grant"`), true},
 		{"no token", errors.New("no token available"), true},
+		{"expired without refresh token", errors.New("oauth2: token expired and refresh token is not set"), true},
 		{"interactive required", mcpoauth.ErrInteractiveAuthRequired, true},
 		{"server error", retrieveErr("server_error", ""), false},
 		{"unrelated", errors.New("connection refused"), false},

@@ -133,7 +133,7 @@ func TestSearchFilesWithRegexMatchesBefore(t *testing.T) {
 	for _, c := range []struct{ pattern, include string }{
 		{"err", ""}, {"err", "*.txt"}, {"^", ""}, {"func", "*.{go,txt}"},
 	} {
-		got, err := searchFilesWithRegex(c.pattern, dir, c.include)
+		got, err := searchFilesWithRegex(t.Context(), c.pattern, dir, c.include)
 		require.NoError(t, err)
 		re := regexp.MustCompile(c.pattern)
 		var want []grepMatch
@@ -226,7 +226,7 @@ func BenchmarkGrepFallback(b *testing.B) {
 		b.Run(c.name, func(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
-				if _, err := searchFilesWithRegex(c.pattern, "../../..", c.include); err != nil {
+				if _, err := searchFilesWithRegex(b.Context(), c.pattern, "../../..", c.include); err != nil {
 					b.Fatal(err)
 				}
 			}

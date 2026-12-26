@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/oauth"
@@ -22,8 +23,8 @@ func (c *Client) SetConfigField(ctx context.Context, id string, scope config.Sco
 		return fmt.Errorf("failed to set config field: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return fmt.Errorf("failed to set config field: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return fmt.Errorf("failed to set config field: %w", err)
 	}
 	return nil
 }
@@ -38,8 +39,8 @@ func (c *Client) RemoveConfigField(ctx context.Context, id string, scope config.
 		return fmt.Errorf("failed to remove config field: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return fmt.Errorf("failed to remove config field: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return fmt.Errorf("failed to remove config field: %w", err)
 	}
 	return nil
 }
@@ -55,8 +56,8 @@ func (c *Client) UpdatePreferredModel(ctx context.Context, id string, scope conf
 		return fmt.Errorf("failed to update preferred model: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return fmt.Errorf("failed to update preferred model: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return fmt.Errorf("failed to update preferred model: %w", err)
 	}
 	return nil
 }
@@ -71,8 +72,8 @@ func (c *Client) SetCompactMode(ctx context.Context, id string, scope config.Sco
 		return fmt.Errorf("failed to set compact mode: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return fmt.Errorf("failed to set compact mode: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return fmt.Errorf("failed to set compact mode: %w", err)
 	}
 	return nil
 }
@@ -118,8 +119,8 @@ func (c *Client) SetProviderAPIKey(ctx context.Context, id string, scope config.
 		return fmt.Errorf("failed to set provider API key: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return fmt.Errorf("failed to set provider API key: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return fmt.Errorf("failed to set provider API key: %w", err)
 	}
 	return nil
 }
@@ -132,8 +133,8 @@ func (c *Client) ImportCopilot(ctx context.Context, id string) (bool, error) {
 		return false, fmt.Errorf("failed to import copilot: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return false, fmt.Errorf("failed to import copilot: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return false, fmt.Errorf("failed to import copilot: %w", err)
 	}
 	var result proto.ImportCopilotResponse
 	if err := json.NewDecoder(rsp.Body).Decode(&result); err != nil {
@@ -153,8 +154,8 @@ func (c *Client) RefreshOAuthToken(ctx context.Context, id string, scope config.
 		return fmt.Errorf("failed to refresh OAuth token: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return fmt.Errorf("failed to refresh OAuth token: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return fmt.Errorf("failed to refresh OAuth token: %w", err)
 	}
 	return nil
 }
@@ -167,8 +168,8 @@ func (c *Client) ProjectNeedsInitialization(ctx context.Context, id string) (boo
 		return false, fmt.Errorf("failed to check project init: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return false, fmt.Errorf("failed to check project init: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return false, fmt.Errorf("failed to check project init: %w", err)
 	}
 	var result struct {
 		NeedsInit bool `json:"needs_init"`
@@ -187,8 +188,8 @@ func (c *Client) MarkProjectInitialized(ctx context.Context, id string) error {
 		return fmt.Errorf("failed to mark project initialized: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return fmt.Errorf("failed to mark project initialized: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return fmt.Errorf("failed to mark project initialized: %w", err)
 	}
 	return nil
 }
@@ -201,8 +202,8 @@ func (c *Client) GetInitializePrompt(ctx context.Context, id string) (string, er
 		return "", fmt.Errorf("failed to get init prompt: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("failed to get init prompt: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return "", fmt.Errorf("failed to get init prompt: %w", err)
 	}
 	var result struct {
 		Prompt string `json:"prompt"`
@@ -220,8 +221,8 @@ func (c *Client) ListSkills(ctx context.Context, id string) ([]proto.SkillInfo, 
 		return nil, fmt.Errorf("failed to list skills: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("failed to list skills: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return nil, fmt.Errorf("failed to list skills: %w", err)
 	}
 	var skills []proto.SkillInfo
 	if err := json.NewDecoder(rsp.Body).Decode(&skills); err != nil {
@@ -239,14 +240,32 @@ func (c *Client) ReadSkill(ctx context.Context, id, skillID string) (*proto.Read
 		return nil, fmt.Errorf("failed to read skill: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("failed to read skill: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return nil, fmt.Errorf("failed to read skill: %w", err)
 	}
 	var result proto.ReadSkillResponse
 	if err := json.NewDecoder(rsp.Body).Decode(&result); err != nil {
 		return nil, fmt.Errorf("failed to decode skill response: %w", err)
 	}
 	return &result, nil
+}
+
+// ListCustomCommands retrieves the custom commands of a workspace. A server
+// predating the route yields [ErrUnsupported].
+func (c *Client) ListCustomCommands(ctx context.Context, id string) ([]proto.CustomCommand, error) {
+	rsp, err := c.get(ctx, fmt.Sprintf("/workspaces/%s/commands", id), nil, nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list custom commands: %w", err)
+	}
+	defer rsp.Body.Close()
+	if err := checkRouteStatus(rsp); err != nil {
+		return nil, fmt.Errorf("failed to list custom commands: %w", err)
+	}
+	var commands []proto.CustomCommand
+	if err := json.NewDecoder(rsp.Body).Decode(&commands); err != nil {
+		return nil, fmt.Errorf("failed to decode custom commands: %w", err)
+	}
+	return commands, nil
 }
 
 // MCPResourceContents holds the contents of an MCP resource.
@@ -264,8 +283,8 @@ func (c *Client) EnableDockerMCP(ctx context.Context, id string) error {
 		return fmt.Errorf("failed to enable docker MCP: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return fmt.Errorf("failed to enable docker MCP: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return fmt.Errorf("failed to enable docker MCP: %w", err)
 	}
 	return nil
 }
@@ -277,8 +296,8 @@ func (c *Client) DisableDockerMCP(ctx context.Context, id string) error {
 		return fmt.Errorf("failed to disable docker MCP: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return fmt.Errorf("failed to disable docker MCP: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return fmt.Errorf("failed to disable docker MCP: %w", err)
 	}
 	return nil
 }
@@ -291,8 +310,8 @@ func (c *Client) MCPServersDisabled(ctx context.Context, id string) ([]string, e
 		return nil, fmt.Errorf("failed to get disabled MCP servers: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("failed to get disabled MCP servers: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return nil, fmt.Errorf("failed to get disabled MCP servers: %w", err)
 	}
 	var servers []string
 	if err := json.NewDecoder(rsp.Body).Decode(&servers); err != nil {
@@ -309,8 +328,8 @@ func (c *Client) MCPServersEnabled(ctx context.Context, id string) ([]string, er
 		return nil, fmt.Errorf("failed to get enabled MCP servers: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("failed to get enabled MCP servers: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return nil, fmt.Errorf("failed to get enabled MCP servers: %w", err)
 	}
 	var servers []string
 	if err := json.NewDecoder(rsp.Body).Decode(&servers); err != nil {
@@ -330,8 +349,8 @@ func (c *Client) SetMCPServerDisabled(ctx context.Context, id, name string, disa
 		return fmt.Errorf("failed to set disabled MCP server: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return fmt.Errorf("failed to set disabled MCP server: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return fmt.Errorf("failed to set disabled MCP server: %w", err)
 	}
 	return nil
 }
@@ -346,8 +365,8 @@ func (c *Client) StartMCPServer(ctx context.Context, id, name string) error {
 		return fmt.Errorf("failed to start MCP server: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return fmt.Errorf("failed to start MCP server: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return fmt.Errorf("failed to start MCP server: %w", err)
 	}
 	return nil
 }
@@ -363,8 +382,8 @@ func (c *Client) SetMCPServerConfigDisabled(ctx context.Context, id, name string
 		return fmt.Errorf("failed to set config-disabled MCP server: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return fmt.Errorf("failed to set config-disabled MCP server: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return fmt.Errorf("failed to set config-disabled MCP server: %w", err)
 	}
 	return nil
 }
@@ -394,8 +413,8 @@ func (c *Client) ReadMCPResource(ctx context.Context, id, name, uri string) ([]M
 		return nil, fmt.Errorf("failed to read MCP resource: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("failed to read MCP resource: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return nil, fmt.Errorf("failed to read MCP resource: %w", err)
 	}
 	var contents []MCPResourceContents
 	if err := json.NewDecoder(rsp.Body).Decode(&contents); err != nil {
@@ -404,20 +423,89 @@ func (c *Client) ReadMCPResource(ctx context.Context, id, name, uri string) ([]M
 	return contents, nil
 }
 
+// ListMCPResources returns the resources of the workspace's MCP servers by
+// server name. With a session, the servers clients added only for other
+// sessions are left out.
+func (c *Client) ListMCPResources(ctx context.Context, id, sessionID string) (map[string][]proto.MCPResource, error) {
+	rsp, err := c.get(ctx, fmt.Sprintf("/workspaces/%s/mcp/resources", id), url.Values{"session_id": {sessionID}}, nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list MCP resources: %w", err)
+	}
+	defer rsp.Body.Close()
+	if rsp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("failed to list MCP resources: status code %d", rsp.StatusCode)
+	}
+	var resources map[string][]proto.MCPResource
+	if err := json.NewDecoder(rsp.Body).Decode(&resources); err != nil {
+		return nil, fmt.Errorf("failed to decode MCP resources: %w", err)
+	}
+	return resources, nil
+}
+
 func (c *Client) ListMCPPrompts(ctx context.Context, id string) ([]proto.MCPPrompt, error) {
 	rsp, err := c.get(ctx, fmt.Sprintf("/workspaces/%s/mcp/prompts", id), nil, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to list MCP prompts: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("failed to list MCP prompts: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return nil, fmt.Errorf("failed to list MCP prompts: %w", err)
 	}
 	var prompts []proto.MCPPrompt
 	if err := json.NewDecoder(rsp.Body).Decode(&prompts); err != nil {
 		return nil, fmt.Errorf("failed to decode MCP prompts: %w", err)
 	}
 	return prompts, nil
+}
+
+// ListSessionMCPPrompts is [Client.ListMCPPrompts] for one session: the
+// prompts of MCP servers clients added only for other sessions are left
+// out.
+func (c *Client) ListSessionMCPPrompts(ctx context.Context, id, sessionID string) ([]proto.MCPPrompt, error) {
+	rsp, err := c.get(ctx, fmt.Sprintf("/workspaces/%s/mcp/prompts", id), url.Values{"session_id": {sessionID}}, nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list MCP prompts: %w", err)
+	}
+	defer rsp.Body.Close()
+	if err := checkStatus(rsp); err != nil {
+		return nil, fmt.Errorf("failed to list MCP prompts: %w", err)
+	}
+	var prompts []proto.MCPPrompt
+	if err := json.NewDecoder(rsp.Body).Decode(&prompts); err != nil {
+		return nil, fmt.Errorf("failed to decode MCP prompts: %w", err)
+	}
+	return prompts, nil
+}
+
+// SetSessionMCP sets the MCP servers this client added for one session,
+// keyed by the names it gave them, in place of the ones it set before.
+// No servers release the session's.
+func (c *Client) SetSessionMCP(ctx context.Context, id, sessionID string, servers map[string]config.MCPConfig) error {
+	rsp, err := c.put(ctx, fmt.Sprintf("/workspaces/%s/sessions/%s/mcp", id, sessionID), url.Values{"client_id": {c.clientID}},
+		jsonBody(proto.SessionMCPRequest{Servers: servers}), http.Header{"Content-Type": []string{"application/json"}})
+	if err != nil {
+		return fmt.Errorf("failed to set the session's MCP servers: %w", err)
+	}
+	defer rsp.Body.Close()
+	if err := checkRouteStatus(rsp); err != nil {
+		return fmt.Errorf("failed to set the session's MCP servers: %w", err)
+	}
+	return nil
+}
+
+// SetSessionContext sets what this client set for one session, in place of
+// what it set before. The zero request clears it.
+func (c *Client) SetSessionContext(ctx context.Context, id, sessionID string, req proto.SessionContextRequest) error {
+	rsp, err := c.put(ctx, fmt.Sprintf("/workspaces/%s/sessions/%s/context", id, sessionID), url.Values{"client_id": {c.clientID}},
+		jsonBody(req), http.Header{"Content-Type": []string{"application/json"}})
+	if err != nil {
+		return fmt.Errorf("failed to set the session's context: %w", err)
+	}
+	defer rsp.Body.Close()
+	if err := checkRouteStatus(rsp); err != nil {
+		return fmt.Errorf("failed to set the session's context: %w", err)
+	}
+	return nil
 }
 
 // GetMCPPrompt retrieves a prompt from a named MCP server.
@@ -431,8 +519,8 @@ func (c *Client) GetMCPPrompt(ctx context.Context, id, clientID, promptID string
 		return "", fmt.Errorf("failed to get MCP prompt: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("failed to get MCP prompt: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return "", fmt.Errorf("failed to get MCP prompt: %w", err)
 	}
 	var result struct {
 		Prompt string `json:"prompt"`
@@ -451,8 +539,8 @@ func (c *Client) SkillsDisabled(ctx context.Context, id string) ([]string, error
 		return nil, fmt.Errorf("failed to get disabled skills: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("failed to get disabled skills: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return nil, fmt.Errorf("failed to get disabled skills: %w", err)
 	}
 	var names []string
 	if err := json.NewDecoder(rsp.Body).Decode(&names); err != nil {
@@ -469,8 +557,8 @@ func (c *Client) SkillsEnabled(ctx context.Context, id string) ([]string, error)
 		return nil, fmt.Errorf("failed to get enabled skills: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("failed to get enabled skills: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return nil, fmt.Errorf("failed to get enabled skills: %w", err)
 	}
 	var names []string
 	if err := json.NewDecoder(rsp.Body).Decode(&names); err != nil {
@@ -490,8 +578,8 @@ func (c *Client) SetSkillDisabled(ctx context.Context, id, name string, disabled
 		return fmt.Errorf("failed to set disabled skill: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return fmt.Errorf("failed to set disabled skill: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return fmt.Errorf("failed to set disabled skill: %w", err)
 	}
 	return nil
 }
@@ -507,8 +595,8 @@ func (c *Client) SetSkillConfigDisabled(ctx context.Context, id, name string, di
 		return fmt.Errorf("failed to set config-disabled skill: %w", err)
 	}
 	defer rsp.Body.Close()
-	if rsp.StatusCode != http.StatusOK {
-		return fmt.Errorf("failed to set config-disabled skill: status code %d", rsp.StatusCode)
+	if err := checkStatus(rsp); err != nil {
+		return fmt.Errorf("failed to set config-disabled skill: %w", err)
 	}
 	return nil
 }

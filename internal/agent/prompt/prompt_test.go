@@ -88,3 +88,33 @@ func TestContextFilesKeepConfiguredOrder(t *testing.T) {
 		require.Equal(t, want, out)
 	}
 }
+
+func TestLoadContextFilesIncludesEachFileOnce(t *testing.T) {
+	workDir, dataDir := isolateSkillEnv(t)
+	store, err := config.Load(t.Context(), workDir, dataDir, false)
+	require.NoError(t, err)
+
+	agents := filepath.Join(workDir, "AGENTS.md")
+	require.NoError(t, os.WriteFile(agents, []byte("rules"), 0o644))
+	if err := os.Symlink("AGENTS.md", filepath.Join(workDir, "CLAUDE.md")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+
+	files := loadContextFiles([]string{"CLAUDE.md", "AGENTS.md"}, store)
+	require.Len(t, files, 1)
+	require.Equal(t, filepath.Join(workDir, "CLAUDE.md"), files[0].Path)
+}
+
+// A missing spelling must not hide a file that only exists under another one,
+// which matters on case-sensitive file systems.
+func TestLoadContextFilesMissingSpellingDoesNotHideFile(t *testing.T) {
+	workDir, dataDir := isolateSkillEnv(t)
+	store, err := config.Load(t.Context(), workDir, dataDir, false)
+	require.NoError(t, err)
+
+	require.NoError(t, os.WriteFile(filepath.Join(workDir, "agents.md"), []byte("rules"), 0o644))
+
+	files := loadContextFiles([]string{"AGENTS.md", "agents.md"}, store)
+	require.Len(t, files, 1)
+	require.Equal(t, "rules", files[0].Content)
+}

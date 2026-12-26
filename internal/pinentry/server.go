@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"time"
 
@@ -22,6 +23,7 @@ const (
 	opPrompt socketOp = ""
 	opSet    socketOp = "set"
 	opForget socketOp = "forget"
+	opTouch  socketOp = "touch"
 )
 
 // socketRequest is what the git wrapper subprocess sends to the Crush
@@ -86,38 +88,41 @@ func StartIntegration(ctx context.Context, executable string, cacheTimeout time.
 }
 
 func startIntegration(ctx context.Context, executable string, cacheTimeout time.Duration) (cleanup func(), err error) {
-	// The socket dir must have no spaces (git's gpg program is exec'd
-	// as a path); os.TempDir on macOS can contain none, but create a
-	// dedicated random dir to be certain.
-	wrapperPath, wrapperCleanup, err := WriteGPGWrapper(executable)
-	if err != nil {
-		return nil, err
+	// Windows has no wrapper, so neither git nor an intercepted gpg can reach
+	// the prompt: leave both to the system gpg.
+	if runtime.GOOS == "windows" {
+		return func() {}, nil
 	}
 
-	dir, removeDir, err := tempdir.Make("crush-pinentry-sock-")
-	if err != nil {
-		if wrapperCleanup != nil {
-			wrapperCleanup()
+	var wrapperPath, socketPath string
+	files, err := tempdir.Keep("crush-pinentry-", func(dir string) (stop func(), err error) {
+		wrapperPath, err = WriteGPGWrapper(dir, executable)
+		if err != nil {
+			return nil, err
 		}
-		return nil, err
-	}
-	socketPath := filepath.Join(dir, "pinentry.sock")
 
-	var lc net.ListenConfig
-	ln, err := lc.Listen(ctx, "unix", socketPath)
+		socketPath = filepath.Join(dir, "pinentry.sock")
+		var lc net.ListenConfig
+		ln, err := lc.Listen(ctx, "unix", socketPath)
+		if err != nil {
+			return nil, err
+		}
+		if err := os.Chmod(socketPath, 0o600); err != nil {
+			_ = ln.Close()
+			return nil, err
+		}
+
+		serveDone := make(chan struct{})
+		go func() {
+			defer close(serveDone)
+			serveConnections(ctx, ln)
+		}()
+		return func() {
+			_ = ln.Close()
+			<-serveDone
+		}, nil
+	})
 	if err != nil {
-		removeDir()
-		if wrapperCleanup != nil {
-			wrapperCleanup()
-		}
-		return nil, err
-	}
-	if err := os.Chmod(socketPath, 0o600); err != nil {
-		_ = ln.Close()
-		removeDir()
-		if wrapperCleanup != nil {
-			wrapperCleanup()
-		}
 		return nil, err
 	}
 
@@ -125,31 +130,13 @@ func startIntegration(ctx context.Context, executable string, cacheTimeout time.
 		CacheTimeout: cacheTimeout,
 		WrapperPath:  wrapperPath,
 		SocketPath:   socketPath,
+		files:        files,
 	})
 
-	serveDone := make(chan struct{})
-	go func() {
-		defer close(serveDone)
-		serveConnections(ctx, ln)
-	}()
-
-	var once bool
-	cleanup = func() {
-		if once {
-			return
-		}
-		once = true
-		_ = ln.Close()
-		<-serveDone
-		removeDir()
-		if wrapperCleanup != nil {
-			wrapperCleanup()
-		}
-		if wrapperPath != "" {
-			DisableIntegration()
-		}
-	}
-	return cleanup, nil
+	return func() {
+		files.Remove()
+		DisableIntegration()
+	}, nil
 }
 
 // serveConnections accepts and handles wrapper connections until the
@@ -181,21 +168,23 @@ func handleConnection(ctx context.Context, conn net.Conn) {
 		hostCache().forget(ctx, req.Key)
 	case opPrompt:
 		resp = servePrompt(ctx, conn, req.Scope, req.Request)
+	case opTouch:
+		touchCtx, cancel := untilHangup(ctx, conn)
+		defer cancel()
+		noticeScope(touchCtx, req.Scope, req.Request)
 	default:
 		resp.Error = fmt.Sprintf("pinentry: unknown socket op %q", req.Op)
 	}
 	_ = json.NewEncoder(conn).Encode(resp)
 }
 
-// servePrompt blocks on scope's prompt service until the user answers
-// or the wrapper hangs up.
-func servePrompt(ctx context.Context, conn net.Conn, scope string, req PromptRequest) socketResponse {
-	// Bound the wait so a stuck gpg cannot hold the socket forever.
-	reqCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
-	defer cancel()
+// untilHangup returns a context for a request that ends once the wrapper hangs
+// up, or after a while, so a stuck gpg cannot hold the socket forever.
+func untilHangup(ctx context.Context, conn net.Conn) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 
-	// The wrapper sends nothing after its request, so a read only
-	// returns once it hangs up: its GPG command was cancelled. Drop the
+	// The wrapper sends nothing after its request, so a read only returns
+	// once it hangs up: its GPG command was cancelled, or is over. Drop the
 	// prompt then, rather than leaving a stale dialog that holds up the
 	// next one.
 	go func() {
@@ -207,6 +196,14 @@ func servePrompt(ctx context.Context, conn net.Conn, scope string, req PromptReq
 			}
 		}
 	}()
+	return ctx, cancel
+}
+
+// servePrompt blocks on scope's prompt service until the user answers
+// or the wrapper hangs up.
+func servePrompt(ctx context.Context, conn net.Conn, scope string, req PromptRequest) socketResponse {
+	reqCtx, cancel := untilHangup(ctx, conn)
+	defer cancel()
 
 	secret, err := hostPrompt(reqCtx, scope, req)
 
@@ -222,6 +219,14 @@ func servePrompt(ctx context.Context, conn net.Conn, scope string, req PromptReq
 func socketPrompter(socketPath string) Prompter {
 	return func(ctx context.Context, scope string, req PromptRequest) (string, error) {
 		return AskCredentialOverSocket(ctx, socketPath, scope, req)
+	}
+}
+
+// socketNoticer has the Crush process hosting socketPath show a touch for as
+// long as the connection is open.
+func socketNoticer(socketPath string) Noticer {
+	return func(ctx context.Context, scope string, req PromptRequest) {
+		_, _ = roundTrip(ctx, socketPath, socketRequest{Op: opTouch, Request: req, Scope: scope})
 	}
 }
 

@@ -175,3 +175,21 @@ func TestRenderedToolNameListsJobsForJobOutputWithoutID(t *testing.T) {
 	require.Equal(t, tools.DownloadToolName, renderedToolName(message.ToolCall{Name: tools.FetchToolName, Input: `{"url":"https://x","file_path":"a.txt"}`}))
 	require.Equal(t, tools.FetchToolName, renderedToolName(message.ToolCall{Name: tools.FetchToolName, Input: `{"url":"https://x"}`}))
 }
+
+// Terminal graphics, clipboard and other commands in tool output must not
+// reach the terminal, whichever way the output is rendered.
+func TestToolOutputDropsTerminalCommands(t *testing.T) {
+	t.Parallel()
+
+	sty := styles.CharmtonePantera()
+	const content = "one\x1b_Ga=T,f=100;PAYLOAD\x1b\\ \x1bPqPAYLOAD\x1b\\two\n\x1bXPAYLOAD\x1b\\three\x1b^PAYLOAD\x1b\\ four"
+	for name, out := range map[string]string{
+		"plain":      toolOutputPlainContent(&sty, content, 80, true),
+		"code":       toolOutputCodeContent(&sty, "x.go", content, 0, 80, true),
+		"plain code": toolOutputCodeContent(&sty, "x.txt", content, 0, 80, true),
+	} {
+		require.NotContains(t, out, "PAYLOAD", name)
+		require.Contains(t, ansi.Strip(out), "one two", name)
+		require.Contains(t, ansi.Strip(out), "three four", name)
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"context"
 	_ "embed"
 	"fmt"
+	"io"
 	"log/slog"
 	"path/filepath"
 	"runtime"
@@ -278,9 +279,10 @@ func blockFuncs(blocked []string) []shell.BlockFunc {
 // NewBashTool returns the bash tool. Every shell it starts is tagged with
 // the scope jobs gives it, so the job tools can find it and the owner can
 // stop it with [shell.BackgroundShellManager.KillOwned]. env returns the
-// environment commands start with. terminal says whether the agent also
+// environment commands start with, and hostEnv what the config adds to the
+// environment of commands an editor runs. terminal says whether the agent also
 // has the terminal tool, which bash then sends interactive commands to.
-func NewBashTool(permissions permission.Service, workingDir, spillDir string, attribution *config.Attribution, modelID string, maxBackgroundJobs int, coreutils shell.CoreutilsMode, perms *config.Permissions, jobs BackgroundJobs, progress pubsub.Publisher[ToolProgress], env func() []string, terminal bool) fantasy.AgentTool {
+func NewBashTool(permissions permission.Service, workingDir, spillDir string, attribution *config.Attribution, modelID string, maxBackgroundJobs int, coreutils shell.CoreutilsMode, perms *config.Permissions, jobs BackgroundJobs, progress pubsub.Publisher[ToolProgress], env, hostEnv func() []string, terminal bool) fantasy.AgentTool {
 	blocked := resolveBlockedCommands(perms)
 	userSafe := userSafeCommands(perms)
 	return fantasy.NewAgentTool(
@@ -355,6 +357,15 @@ func NewBashTool(permissions permission.Service, workingDir, spillDir string, at
 			if mode != permission.PermissionModeSysadmin {
 				blocksToUse = shell.Approve(blockFuncs(blocked), check)
 			}
+			// An editor runs the command in a terminal of its own, where the
+			// user watches it, when its shell enforces nothing Crush would:
+			// the user is asked, or blocks nothing, and the command runs
+			// exactly what the check saw.
+			host := hostFor(ctx, HostRun)
+			sure := mode == permission.PermissionModeSysadmin || mode == permission.PermissionModeNormal && shell.IsStatic(params.Command)
+			if !sure {
+				host = nil
+			}
 			scope, err := jobs.Scope(ctx)
 			if err != nil {
 				return fantasy.NewTextErrorResponse(err.Error()), nil
@@ -368,6 +379,16 @@ func NewBashTool(permissions permission.Service, workingDir, spillDir string, at
 				// Nobody approved this command, so git runs hardened.
 				HardenGit: auto,
 			}
+			if host != nil {
+				shellOpts.Run = hostJob(host, CommandRequest{
+					SessionID:   sessionID,
+					ToolCallID:  call.ID,
+					Command:     params.Command,
+					WorkingDir:  execWorkingDir,
+					Env:         shell.CommandEnv(ctx, hostEnv(), auto),
+					OutputLimit: hostOutputLimit,
+				})
+			}
 			return executeBashCommand(ctx, params, shellOpts, spillDir, maxBackgroundJobs, jobs, scope, reporter)
 		},
 	)
@@ -377,7 +398,7 @@ func NewBashTool(permissions permission.Service, workingDir, spillDir string, at
 // read-only, the block list doesn't name it, and any git it runs sees only
 // inert repository config. gitReason says why git config stopped it.
 func autoApproved(ctx context.Context, command, dir string, check shell.CommandCheck, userSafe []safeCommand) (ok bool, gitReason string) {
-	programs, safe := safeCommandsIn(command, userSafe)
+	programs, safe := safeCommandsIn(command, dir, userSafe)
 	if !safe || check.Matched {
 		return false, ""
 	}
@@ -538,6 +559,28 @@ wait:
 	response := fmt.Sprintf("Command is taking longer than expected and has been moved to background.\n\nBackground shell ID: %s\n\n%s", bgShell.ID, jobs.nextSteps())
 	return fantasy.WithResponseMetadata(fantasy.NewTextResponse(response), metadata), nil
 }
+
+// hostJob runs a command in the editor's terminal, where the user
+// watches it, passing its output on as it comes.
+func hostJob(host Host, req CommandRequest) func(ctx context.Context, stdout, stderr io.Writer) error {
+	return func(ctx context.Context, stdout, _ io.Writer) error {
+		req.Output = stdout
+		res, err := host.RunCommand(ctx, req)
+		switch {
+		case err != nil:
+			return fmt.Errorf("failed to run the command in the editor's terminal: %w", err)
+		case res.Signal != "":
+			return fmt.Errorf("killed by signal %s", res.Signal)
+		case res.ExitCode != nil:
+			return shell.ExitStatus(*res.ExitCode)
+		}
+		return nil
+	}
+}
+
+// hostOutputLimit is the most output, in bytes, an editor's terminal keeps
+// of a command, as Crush keeps for its own.
+const hostOutputLimit = 4 * MaxOutputLength
 
 // formatOutput joins stdout, stderr, and how the command ended.
 func formatOutput(ctx context.Context, stdout, stderr string, execErr error, spillDir string) string {

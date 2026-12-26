@@ -94,6 +94,7 @@ func init() {
 
 	rootCmd.AddCommand(
 		runCmd,
+		acpCmd,
 		dirsCmd,
 		projectsCmd,
 		updateProvidersCmd,
@@ -676,7 +677,7 @@ func connectToServer(cmd *cobra.Command) (*client.Client, *proto.Workspace, func
 		return nil, nil, nil, err
 	}
 
-	c, err := client.NewClient(cwd, hostURL.Scheme, hostURL.Host)
+	c, err := newClient(cwd, hostURL)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -723,6 +724,19 @@ func connectToServer(cmd *cobra.Command) (*client.Client, *proto.Workspace, func
 	// workspaces this process created but never learned the ID of.
 	cleanup := func() { sayGoodbye(c, ws.ID) }
 	return c, ws, cleanup, nil
+}
+
+// newClient returns a client for the server at hostURL. Over TCP it sends the
+// token in the environment, if there is one.
+func newClient(path string, hostURL *url.URL) (*client.Client, error) {
+	c, err := client.NewClient(path, hostURL.Scheme, hostURL.Host)
+	if err != nil {
+		return nil, err
+	}
+	if server.IsTCP(hostURL) {
+		c.SetToken(strings.TrimSpace(os.Getenv(config.ServerTokenEnv)))
+	}
+	return c, nil
 }
 
 // goodbyeTimeout bounds the goodbye a command sends the server on exit. The

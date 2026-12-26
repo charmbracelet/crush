@@ -43,6 +43,10 @@ const (
 // interrupted instead.
 const stopForShutdown = "Crush is shutting down"
 
+// stopForDelete is the stop reason used when the parent session is being
+// deleted. A report would go into its transcript, so none is written.
+const stopForDelete = "the session was deleted"
+
 type AgentDispatchParams struct {
 	Prompt string `json:"prompt" description:"Self-contained task brief"`
 	Label  string `json:"label" description:"Short scope label"`
@@ -489,6 +493,10 @@ func (c *coordinator) agentDispatchTool(ctx context.Context, parentAgentID strin
 					Prompt:         params.Prompt,
 					SessionTitle:   "Subagent: " + label,
 					SkipCostRollup: true,
+					Label:          label,
+					Access:         access,
+					ReadOnly:       readOnly,
+					Tool:           AgentDispatchToolName,
 				})
 			})
 
@@ -532,7 +540,7 @@ func (c *coordinator) runDispatched(ctx context.Context, entry *dispatchedAgent,
 		switch stopReason {
 		case "":
 			c.reportDispatchResult(entry, resp, err)
-		case stopForShutdown:
+		case stopForShutdown, stopForDelete:
 		default:
 			// A stopped subagent has nothing to report and its parent
 			// already knows it was stopped, so record the outcome
@@ -600,11 +608,12 @@ func (c *coordinator) reopen(entry *dispatchedAgent, prompt string, agent Sessio
 	}
 
 	c.runDispatched(runCtx, entry, gen, func(ctx context.Context) (fantasy.ToolResponse, error) {
-		result, err := agent.Run(ctx, agentCall)
+		turn, err := c.runSubAgentTurn(ctx, agent, agentCall)
 		if err != nil {
 			return fantasy.NewTextErrorResponse(fmt.Sprintf("Subagent failed: %s", err)), nil
 		}
-		return subAgentResponse(result), nil
+		resp, _ := c.subAgentTurnResponse(ctx, agent, entry.SessionID, entry.Label, true, turn)
+		return resp, nil
 	})
 	return true
 }
@@ -621,16 +630,11 @@ func (c *coordinator) rollUpDispatchCost(ctx context.Context, entry *dispatchedA
 	if delta <= 0 {
 		return
 	}
-	entry.rolledUpCost.Store(math.Float64bits(child.Cost))
-
-	parent, err := c.sessions.Get(ctx, entry.ParentSessionID)
-	if err != nil {
+	if _, err := c.sessions.AddCost(ctx, entry.ParentSessionID, delta); err != nil {
+		slog.Warn("Failed to roll up subagent cost", "label", entry.Label, "error", err)
 		return
 	}
-	parent.Cost += delta
-	if _, err := c.sessions.Save(ctx, parent); err != nil {
-		slog.Warn("Failed to roll up subagent cost", "label", entry.Label, "error", err)
-	}
+	entry.rolledUpCost.Store(math.Float64bits(child.Cost))
 }
 
 // reportDispatchResult delivers a finished subagent's output to the parent:

@@ -265,6 +265,7 @@ func Load(ctx context.Context, workingDir, dataDir string, debug bool) (*ConfigS
 		globalDataPath: GlobalConfigData(),
 		workspacePath:  filepath.Join(cfg.Options.DataDirectory, fmt.Sprintf("%s.json", appName)),
 		loadedPaths:    loadedPaths,
+		loading:        true,
 	}
 
 	if debug {
@@ -352,6 +353,7 @@ func Load(ctx context.Context, workingDir, dataDir string, debug bool) (*ConfigS
 	// from triggering auto-reload via RemoveConfigField.
 	store.writeMu.Lock()
 	defer store.writeMu.Unlock()
+	store.loading = false
 
 	if err := cfg.configureProviders(ctx, store, providerEnv, providerResolver, store.knownProviders); err != nil {
 		return nil, fmt.Errorf("failed to configure providers: %w", err)
@@ -372,12 +374,7 @@ func Load(ctx context.Context, workingDir, dataDir string, debug bool) (*ConfigS
 	cfg.Models[SelectedModelTypeLarge] = resolved.Large
 	cfg.Models[SelectedModelTypeSmall] = resolved.Small
 
-	// A selection that resolved to nothing usable (signed out, catalog down)
-	// must not overwrite the user's saved choice.
 	if cfg.HasUsableSelection() {
-		if err := store.persistFallbacks(resolved); err != nil {
-			return nil, err
-		}
 		store.SetupAgents()
 	} else {
 		slog.Warn("No signed-in provider yet, sign in to one of the configured providers")
@@ -386,32 +383,9 @@ func Load(ctx context.Context, workingDir, dataDir string, debug bool) (*ConfigS
 	// Capture initial staleness snapshot. Track every discovered config path,
 	// not just the ones that loaded, so a config file created after startup
 	// (e.g. a crushrc added mid-session) is detected as a change.
-	store.captureStalenessSnapshot(append(slices.Clone(configPaths), loadedPaths...))
+	store.captureStalenessSnapshotLocked(append(slices.Clone(configPaths), loadedPaths...))
 
 	return store, nil
-}
-
-// persistFallbacks saves selections that fell back from the configured model.
-// The caller holds writeMu.
-func (s *ConfigStore) persistFallbacks(resolved resolvedModels) error {
-	for _, f := range []struct {
-		fell bool
-		typ  SelectedModelType
-		sel  SelectedModel
-	}{
-		{resolved.LargeFallback, SelectedModelTypeLarge, resolved.Large},
-		{resolved.SmallFallback, SelectedModelTypeSmall, resolved.Small},
-	} {
-		if !f.fell {
-			continue
-		}
-		if err := s.updateLocked(ScopeGlobal, func(c *Config) map[string]any {
-			return s.updatePreferredModelFields(c, f.typ, f.sel)
-		}); err != nil {
-			return fmt.Errorf("failed to update preferred %s model: %w", f.typ, err)
-		}
-	}
-	return nil
 }
 
 // mustMarshalConfig marshals the config to JSON bytes, returning empty JSON on
@@ -449,12 +423,19 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 			if len(config.Models) > 0 {
 				models := []catwalk.Model{}
 				seen := make(map[string]bool)
+				catalog := make(map[string]catwalk.Model, len(p.Models))
+				for _, model := range p.Models {
+					catalog[model.ID] = model
+				}
 
 				for _, model := range config.Models {
 					if seen[model.ID] {
 						continue
 					}
 					seen[model.ID] = true
+					if known, ok := catalog[model.ID]; ok {
+						model = inheritCatalogModel(model, known)
+					}
 					if model.Name == "" {
 						model.Name = model.ID
 					}
@@ -526,7 +507,11 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 			// state is kept consistent by the Providers.Del call below; any
 			// concurrent reload that races with this write will also see the
 			// removal because it re-reads from disk.
-			store.RemoveConfigField(ScopeGlobal, "providers.anthropic")
+			// If the login is another file's, such as a project's, the user's
+			// own entry has to stay: it may hold their API key.
+			if store.HasConfigField(ScopeGlobal, "providers.anthropic.oauth") {
+				store.RemoveConfigField(ScopeGlobal, "providers.anthropic")
+			}
 			c.Providers.Del(string(p.ID))
 			continue
 		case p.ID == catwalk.InferenceProviderCopilot && config.OAuthToken != nil:
@@ -772,6 +757,52 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 	}
 
 	return nil
+}
+
+// inheritCatalogModel fills the fields a user model leaves unset from the
+// catalog model with the same ID, so a partial override (a crushrc
+// `model add` that only sets a name or a default effort, say) doesn't drop
+// the catalog's effort levels, context window, pricing, or capabilities.
+// Fields the user did set always win.
+func inheritCatalogModel(user, known catwalk.Model) catwalk.Model {
+	user.Type = cmp.Or(user.Type, known.Type)
+	user.Name = cmp.Or(user.Name, known.Name)
+	user.Pricing.Input = cmp.Or(user.Pricing.Input, known.Pricing.Input)
+	user.Pricing.Output = cmp.Or(user.Pricing.Output, known.Pricing.Output)
+	user.Pricing.CacheCreate = cmp.Or(user.Pricing.CacheCreate, known.Pricing.CacheCreate)
+	user.Pricing.CacheHit = cmp.Or(user.Pricing.CacheHit, known.Pricing.CacheHit)
+	user.ContextWindow = cmp.Or(user.ContextWindow, known.ContextWindow)
+	user.DefaultMaxTokens = cmp.Or(user.DefaultMaxTokens, known.DefaultMaxTokens)
+	user.MaxAttachments = cmp.Or(user.MaxAttachments, known.MaxAttachments)
+	if user.Capabilities == (catwalk.Capabilities{}) {
+		user.Capabilities = known.Capabilities
+	}
+
+	// Effort levels only carry over while the user keeps the catalog's
+	// thinking mode: they make no sense on a model marked as never
+	// thinking, and a user's own levels replace the catalog's outright.
+	if user.Reasoning.Thinking == "" {
+		user.Reasoning.Thinking = known.Reasoning.Thinking
+	}
+	if len(user.Reasoning.EffortLevels) == 0 && user.Reasoning.Thinking == known.Reasoning.Thinking {
+		user.Reasoning.EffortLevels = slices.Clone(known.Reasoning.EffortLevels)
+	}
+	if user.Reasoning.DefaultEffortLevel == "" && slices.Contains(user.ReasoningEffortLevels(), known.Reasoning.DefaultEffortLevel) {
+		user.Reasoning.DefaultEffortLevel = known.Reasoning.DefaultEffortLevel
+	}
+
+	opts := &user.Options
+	opts.Temperature = cmp.Or(opts.Temperature, known.Options.Temperature)
+	opts.TopP = cmp.Or(opts.TopP, known.Options.TopP)
+	opts.TopK = cmp.Or(opts.TopK, known.Options.TopK)
+	opts.FrequencyPenalty = cmp.Or(opts.FrequencyPenalty, known.Options.FrequencyPenalty)
+	opts.PresencePenalty = cmp.Or(opts.PresencePenalty, known.Options.PresencePenalty)
+	if len(known.Options.ProviderOptions) > 0 {
+		merged := maps.Clone(known.Options.ProviderOptions)
+		maps.Copy(merged, opts.ProviderOptions)
+		opts.ProviderOptions = merged
+	}
+	return user
 }
 
 // prepareDeclaredSpecs expands OAuth and usage values and validates the gateway.
@@ -1119,17 +1150,16 @@ func (c *Config) defaultModelSelection(knownProviders []catwalk.Provider) (large
 // resolvedModels holds the result of resolving user-configured model
 // selections against the provider catalog.
 type resolvedModels struct {
-	Large         SelectedModel
-	Small         SelectedModel
-	LargeFallback bool // true if Large was corrected to a default
-	SmallFallback bool // true if Small was corrected to a default
+	Large SelectedModel
+	Small SelectedModel
 }
 
 // resolveSelectedModels validates the user's configured model selections
 // against the provider catalog, falling back to defaults when a model ID is
 // invalid. It is pure resolution logic: it does not mutate the store or
-// touch disk. The caller assigns the results to c.Models and persists any
-// fallback corrections as appropriate.
+// touch disk. The caller assigns the results to c.Models, but must not save
+// a fallback: the model may be missing only in this project or only for now,
+// and a saved one would replace the user's choice everywhere.
 func resolveSelectedModels(cfg *Config, knownProviders []catwalk.Provider) (resolvedModels, error) {
 	var result resolvedModels
 	defaultLarge, defaultSmall, err := cfg.defaultModelSelection(knownProviders)
@@ -1140,11 +1170,11 @@ func resolveSelectedModels(cfg *Config, knownProviders []catwalk.Provider) (reso
 
 	largeModelSelected, largeModelConfigured := cfg.Models[SelectedModelTypeLarge]
 	if largeModelConfigured {
-		large, result.LargeFallback = applySelection(cfg, defaultLarge, largeModelSelected)
+		large = applySelection(cfg, defaultLarge, largeModelSelected)
 	}
 	_, smallModelConfigured := cfg.Models[SelectedModelTypeSmall]
 	if smallModelConfigured {
-		small, result.SmallFallback = applySelection(cfg, defaultSmall, cfg.Models[SelectedModelTypeSmall])
+		small = applySelection(cfg, defaultSmall, cfg.Models[SelectedModelTypeSmall])
 	}
 
 	// When small isn't explicitly configured and the provider isn't a
@@ -1170,15 +1200,18 @@ func resolveSelectedModels(cfg *Config, knownProviders []catwalk.Provider) (reso
 	return result, nil
 }
 
-// applySelection overlays a configured selection onto def. It reports a
-// fallback, returning def unchanged, when the selection names no known model.
-func applySelection(cfg *Config, def, sel SelectedModel) (SelectedModel, bool) {
+// applySelection overlays a configured selection onto def. It returns def
+// unchanged when the selection names no known model.
+func applySelection(cfg *Config, def, sel SelectedModel) SelectedModel {
 	out := def
 	out.Model = cmp.Or(sel.Model, def.Model)
 	out.Provider = cmp.Or(sel.Provider, def.Provider)
 	model := cfg.GetModel(out.Provider, out.Model)
 	if model == nil {
-		return def, true
+		slog.Warn("Selected model is not available, using another one",
+			"provider", out.Provider, "model", out.Model,
+			"used_provider", def.Provider, "used_model", def.Model)
+		return def
 	}
 
 	out.MaxTokens = model.DefaultMaxTokens
@@ -1209,7 +1242,7 @@ func applySelection(cfg *Config, def, sel SelectedModel) (SelectedModel, bool) {
 	if sel.ProviderOptions != nil {
 		out.ProviderOptions = maps.Clone(sel.ProviderOptions)
 	}
-	return out, false
+	return out
 }
 
 // lookupConfigs searches config files starting at cwd and walking up

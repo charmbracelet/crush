@@ -67,6 +67,9 @@ Integer Keys:
   max-background-jobs int          background shell jobs allowed to run at
                                    once; finished jobs never count against it
                                    (default 50)
+  max-subagent-steps int           model steps a subagent may take in one
+                                   turn before it must wrap up and report
+                                   (default 350)
   pinentry-cache-timeout int       seconds Crush keeps an entered GPG
                                    passphrase in memory so repeated signing
                                    does not re-prompt; 0 disables it
@@ -126,6 +129,9 @@ A few details worth knowing:
   the root of the Git repository, or creates one in the working directory.
 - `max-background-jobs` applies per session. Across all sessions, at most 500
   jobs run at once, or this many if it is higher.
+- `max-subagent-steps` caps one subagent turn. A subagent that reaches the cap
+  gets one final tool-free step to report progress, and the parent can continue
+  it with `agent_send`. Zero or negative restores the default.
 - `auto-summarize-threshold` sets how full the model's context window may get,
   in percent, before Crush summarizes the conversation. `option
   auto-summarize-threshold 90` summarizes once 90% of the window is used.
@@ -166,6 +172,7 @@ Option keys are kebab-case in `crushrc` and snake_case under `options` in
 | `option default-mode`                | `options.default_mode`                      |
 | `option request-timeout`             | `options.request_timeout`                   |
 | `option max-background-jobs`         | `options.max_background_jobs`               |
+| `option max-subagent-steps`          | `options.max_subagent_steps`                |
 | `option pinentry-cache-timeout`      | `options.pinentry_cache_timeout`            |
 | `option cache-warming-interval`      | `options.cache_warming_interval`            |
 | `option auto-summarize-threshold`    | `options.auto_summarize_threshold`          |

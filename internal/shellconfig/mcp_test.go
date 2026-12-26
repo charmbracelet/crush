@@ -6,6 +6,14 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestMCPToolTimeout(t *testing.T) {
+	t.Parallel()
+
+	result := loadScript(t, `mcp add slow --command npx --tool-timeout 0`)
+	slow := result["mcp"].(map[string]any)["slow"].(map[string]any)
+	require.EqualValues(t, 0, slow["tool_timeout"])
+}
+
 func TestMCPRemove(t *testing.T) {
 	t.Parallel()
 

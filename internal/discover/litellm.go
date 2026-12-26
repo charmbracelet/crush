@@ -10,7 +10,7 @@ import (
 
 // litellmModelInfoResponse mirrors the response from LiteLLM's
 // /model/info endpoint, which returns rich metadata including context
-// windows, max tokens, and pricing.
+// windows, max tokens, pricing, and capabilities.
 type litellmModelInfoResponse struct {
 	Data []litellmModelInfo `json:"data"`
 }
@@ -29,6 +29,7 @@ type litellmModelMeta struct {
 	InputCostPerToken  *float64 `json:"input_cost_per_token"`
 	OutputCostPerToken *float64 `json:"output_cost_per_token"`
 	Mode               string   `json:"mode"`
+	SupportsVision     *bool    `json:"supports_vision"`
 }
 
 func init() {
@@ -36,8 +37,8 @@ func init() {
 }
 
 // litellmEnricher fetches model metadata from LiteLLM's /model/info
-// endpoint and populates context window, max tokens, and pricing on
-// discovered models.
+// endpoint and populates context window, max tokens, pricing, and
+// capabilities on discovered models.
 type litellmEnricher struct{}
 
 func (e *litellmEnricher) EnrichModels(ctx context.Context, cfg Config, resolver Resolver, models []catwalk.Model) ([]catwalk.Model, error) {
@@ -80,6 +81,9 @@ func (e *litellmEnricher) EnrichModels(ctx context.Context, cfg Config, resolver
 		}
 		if models[i].Pricing.Output == 0 && meta.OutputCostPerToken != nil {
 			models[i].Pricing.Output = *meta.OutputCostPerToken * 1_000_000
+		}
+		if !models[i].Capabilities.Vision && meta.SupportsVision != nil {
+			models[i].Capabilities.Vision = *meta.SupportsVision
 		}
 	}
 

@@ -33,6 +33,7 @@ func newPluginSpinner(base pluginDialog) (PluginDialog, tea.Cmd) {
 		ID:          d.id,
 		Size:        15,
 		CycleColors: true,
+		Fixed:       true,
 		Suffix: func() string {
 			if elapsed := common.ElapsedSince(d.started, time.Now()); elapsed > 0 {
 				return common.FormatDuration(elapsed)

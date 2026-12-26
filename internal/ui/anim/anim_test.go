@@ -116,3 +116,19 @@ func TestSetColorsRebuildsFrames(t *testing.T) {
 	b.SetColors(green, green, yellow, nil)
 	require.Equal(t, color.Color(green), b.suffixColor)
 }
+
+// A look can contain an animation, as when a plugin puts a spinner next to its
+// words. If that had the look too, drawing it would never end.
+//
+// Not parallel: the look is the same for all animations.
+func TestFixedIgnoresTheLook(t *testing.T) {
+	t.Cleanup(func() { SetLook(nil) })
+	fixed := New(Settings{ID: "test", Size: 5, Label: "Building", Fixed: true})
+	own := fixed.Render()
+	SetLook(&Look{
+		Frame: func() string { return "<" + fixed.Render() + ">" },
+		Text:  func() string { return "words" },
+	})
+	require.Equal(t, own, fixed.Render())
+	require.Equal(t, "<"+own+"> words", New(Settings{ID: "test", Size: 5, Label: "Building"}).Render())
+}

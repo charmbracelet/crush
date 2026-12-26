@@ -68,14 +68,29 @@ func CurrentElapsed() string {
 // Elapsed returns the formatted elapsed time for sessionID's turn, or an
 // empty string when that session is not timing one.
 func Elapsed(sessionID string) string {
-	turnClock.mu.Lock()
-	startTime, timing := turnClock.started[sessionID]
-	turnClock.mu.Unlock()
+	elapsed, timing := turnTime(sessionID)
 	if !timing {
 		return ""
 	}
 
-	return FormatDuration(ElapsedSince(startTime, time.Now()))
+	return FormatDuration(elapsed)
+}
+
+// TurnTime returns the elapsed time for sessionID's turn, or 0 when that
+// session is not timing one.
+func TurnTime(sessionID string) time.Duration {
+	elapsed, _ := turnTime(sessionID)
+	return elapsed
+}
+
+func turnTime(sessionID string) (elapsed time.Duration, timing bool) {
+	turnClock.mu.Lock()
+	startTime, timing := turnClock.started[sessionID]
+	turnClock.mu.Unlock()
+	if !timing {
+		return 0, false
+	}
+	return ElapsedSince(startTime, time.Now()), true
 }
 
 // FormatDuration formats a duration as a human friendly string.

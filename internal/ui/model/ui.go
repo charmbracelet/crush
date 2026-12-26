@@ -586,10 +586,10 @@ type UI struct {
 	pillsView      string
 
 	// todoIsSpinning animates the in-progress todo icon in the pills. Its
-	// frame is derived from the shared animation clock; lastTodoSpinnerFrame
-	// is the frame the pills were last rendered with.
-	todoIsSpinning       bool
-	lastTodoSpinnerFrame int
+	// frame is derived from the shared animation clock; lastTodoSpinner is
+	// the frame the pills were last rendered with.
+	todoIsSpinning  bool
+	lastTodoSpinner string
 
 	// pending is the turn this client sent; the placeholder items in the
 	// chat are derived from it by syncPendingItem.
@@ -677,6 +677,9 @@ type UI struct {
 	// pluginQueue is what plugins want to ask the user once another plugin
 	// has its answer; see plugin_dialogs.go.
 	pluginQueue []pluginRequestMsg
+	// pluginScreen is what they did to the main screen; see
+	// plugin_panels.go.
+	pluginScreen pluginScreen
 
 	// Prompt history for up/down navigation through previous messages.
 	promptHistory struct {
@@ -1117,6 +1120,9 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, cmd
 	}
 	if click, ok := msg.(tea.MouseClickMsg); ok {
+		if m.clickPanel(click) {
+			return m, nil
+		}
 		// We only use the left button for now, and the right one in the
 		// mode menu, where it sets the default mode.
 		if click.Button != tea.MouseLeft && (click.Button != tea.MouseRight || m.frontModeMenu() == nil) {
@@ -1802,18 +1808,19 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		switch m.state {
 		case uiChat:
-			// Edge-scroll only while dragging, never on hover, and not
-			// when an inline editor is active, to prevent accidental
-			// scrolling while hovering over question forms or other
-			// inline components.
-			if msg.Button != tea.MouseNone && (m.activeInline == nil || m.focus != uiFocusEditor) {
-				if msg.Y <= 0 {
+			// Edge-scroll only while dragging from the chat, never on
+			// hover, and not when an inline editor is active, to prevent
+			// accidental scrolling while hovering over question forms or
+			// other inline components.
+			if msg.Button != tea.MouseNone && m.chat.mouseDown && (m.activeInline == nil || m.focus != uiFocusEditor) {
+				chatY := msg.Y - m.pluginScreen.topRows
+				if chatY <= 0 {
 					m.chat.ScrollBy(-1)
 					if !m.chat.SelectedItemInView() {
 						m.chat.SelectPrev()
 						m.chat.ScrollToSelected()
 					}
-				} else if msg.Y >= m.chat.Height()-1 {
+				} else if chatY >= m.chat.Height()-1 {
 					m.chat.ScrollBy(1)
 					if !m.chat.SelectedItemInView() {
 						m.chat.SelectNext()
@@ -2206,7 +2213,7 @@ func (m *UI) handleAnimTick(msg animTickMsg) {
 		m.markScrollOnly()
 		return
 	}
-	todoMoved := m.todoSpinnerVisible() && spinnerFrameIndex(m.animClock.clock()) != m.lastTodoSpinnerFrame
+	todoMoved := m.todoSpinnerVisible() && subAgentSpinner(m.animClock.clock()) != m.lastTodoSpinner
 	if !m.chat.advanceVisible() && m.subAgentsRunning == 0 && !todoMoved {
 		// Nothing moved on screen, so the frame can be reused. It cannot be
 		// when the header or the todo pill is spinning: those spinners are
@@ -4376,6 +4383,7 @@ func (m *UI) drawTerminalHeader(scr uv.Screen, area uv.Rectangle) {
 }
 
 func (m *UI) drawHeaderWith(scr uv.Screen, area uv.Rectangle, compact bool, detailsKey string) {
+	m.header.hideLogo = m.hides("header.logo")
 	m.header.drawHeader(
 		scr,
 		area,
@@ -4413,6 +4421,13 @@ func (m *UI) drawLayers(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	}
 	if m.dialog.HasDialogs() {
 		cur = m.dialog.Draw(scr, area)
+	}
+	if m.state == uiOnboarding {
+		// Its dialogs are at the bottom too. They leave the row blank that
+		// messages are in, but not the one with the hints below it.
+		row := m.layout.status
+		row.Max.Y = row.Min.Y + 1
+		m.status.Draw(scr, row)
 	}
 	return cur
 }
@@ -4488,6 +4503,7 @@ func (m *UI) drawBackdrop(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 			editor.Draw(scr, layout.editor)
 			m.inlineCursor = nil
 		}
+		m.drawPanels(scr)
 
 	case uiChat:
 		if m.isCompact {
@@ -4520,6 +4536,8 @@ func (m *UI) drawBackdrop(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 			m.inlineCursor = nil
 		}
 
+		m.drawPanels(scr)
+
 		// Draw details overlay in compact mode when open
 		if m.isCompact && m.detailsOpen {
 			m.drawSessionDetails(scr, layout.sessionDetails)
@@ -4530,6 +4548,7 @@ func (m *UI) drawBackdrop(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 
 	// Add status and help layer
 	m.status.SetHideHelp(isOnboarding)
+	m.status.SetHidden(m.hides("help.keys"), m.hides("help.mode"))
 	m.status.SetMode(m.mode, m.permModeCached())
 	m.status.SetModeMenu(m.modeMenuAvailable(), m.dialog.ContainsDialog(dialog.ModeMenuID))
 	m.status.Draw(scr, layout.status)
@@ -5236,6 +5255,7 @@ func (m *UI) updateSize() {
 	m.status.SetWidth(m.layout.status.Dx())
 
 	m.chat.SetSize(m.layout.main.Dx(), m.layout.main.Dy())
+	m.keepChatRows()
 	m.textarea.MaxHeight = TextareaMaxHeight
 	m.textarea.SetWidth(m.layout.editor.Dx())
 	if resizable, ok := m.activeInline.(dialog.ResizableInlineEditor); ok {
@@ -5260,6 +5280,9 @@ func (m *UI) generateLayout(w, h int) uiLayout {
 
 	// The help height
 	helpHeight := 1
+	if m.hidesHelpRow() {
+		helpHeight = 0
+	}
 	// The editor height: textarea height + margin for attachments and bottom spacing.
 	// When an inline editor is active, use its height instead.
 	editorHeight := m.textarea.Height() + editorHeightMargin
@@ -5277,11 +5300,17 @@ func (m *UI) generateLayout(w, h int) uiLayout {
 	}
 	// The sidebar width
 	sidebarWidth := 32
+	if m.hidesSidebar() {
+		sidebarWidth = 0
+	}
 	// The header height
-	const landingHeaderHeight = 4
+	landingHeaderHeight := 4
+	if m.state == uiLanding && m.hides("landing.logo") {
+		landingHeaderHeight = 0
+	}
 
 	var helpKeyMap help.KeyMap = m
-	if m.status != nil && m.status.ShowingAll() {
+	if m.status != nil && m.status.ShowingAll() && !m.hides("help.keys") {
 		for _, row := range helpKeyMap.FullHelp() {
 			helpHeight = max(helpHeight, len(row))
 		}
@@ -5344,7 +5373,8 @@ func (m *UI) generateLayout(w, h int) uiLayout {
 		// the full landing layout does not fit without it.
 		mainRows := appRect.Dy() - landingHeaderHeight - editorHeight
 		modelRows := lipgloss.Height(m.modelInfo(appRect.Dx()))
-		if appRect.Min.Y > area.Min.Y && mainRows < landingFullHeight(modelRows) {
+		// It goes with the header if a plugin hid that, too.
+		if appRect.Min.Y > area.Min.Y && (landingHeaderHeight == 0 || mainRows < landingFullHeight(modelRows)) {
 			appRect.Min.Y--
 		}
 		var headerRect, mainRect image.Rectangle
@@ -5376,7 +5406,10 @@ func (m *UI) generateLayout(w, h int) uiLayout {
 			// editor
 			// ------
 			// help
-			const compactHeaderHeight = 1
+			compactHeaderHeight := 1
+			if m.hides("header") {
+				compactHeaderHeight = 0
+			}
 			var headerRect, mainRect image.Rectangle
 			layout.Vertical(
 				layout.Len(compactHeaderHeight),
@@ -5391,7 +5424,7 @@ func (m *UI) generateLayout(w, h int) uiLayout {
 			uiLayout.sessionDetails = sessionDetailsArea
 			uiLayout.sessionDetails.Min.Y += compactHeaderHeight // adjust for header
 			// Add one line gap between header and main content
-			mainRect.Min.Y += 1
+			mainRect.Min.Y += compactHeaderHeight
 			var editorRect image.Rectangle
 			editorHeight := m.fitInlineEditorHeight(editorHeight, mainRect.Dy(), inlineChatReserve)
 			layout.Vertical(
@@ -5444,7 +5477,9 @@ func (m *UI) generateLayout(w, h int) uiLayout {
 				layout.Fill(1),
 			).Split(mainRect).Assign(&mainRect, &editorRect)
 			mainRect.Max.X -= 1 // Add padding right
-			uiLayout.sidebar = sideRect
+			if sidebarWidth > 0 {
+				uiLayout.sidebar = sideRect
+			}
 			pillsHeight := m.pillsAreaHeight()
 			if pillsHeight > 0 {
 				pillsHeight = min(pillsHeight, mainRect.Dy())
@@ -5465,6 +5500,7 @@ func (m *UI) generateLayout(w, h int) uiLayout {
 			m.dockTerminal(&uiLayout, pillsHeight)
 		}
 	}
+	m.layoutPanels(&uiLayout)
 
 	return uiLayout
 }
@@ -5752,6 +5788,17 @@ func (m *UI) toggleModeAndReport(target permission.PermissionMode) tea.Cmd {
 // setEditorPrompt configures the textarea prompt function based on the current
 // permission mode, or whether plan or bang mode is enabled.
 func (m *UI) setEditorPrompt(mode permission.PermissionMode) {
+	if m.pluginScreen.hidden.Has("editor.icon") {
+		// The text starts where that of the chat does. Only bang mode keeps
+		// its icon, which is all that is left of the "!".
+		if m.bangMode {
+			m.textarea.SetPromptFunc(4, m.bangPromptFunc)
+		} else {
+			m.textarea.SetPromptFunc(2, func(textarea.PromptInfo) string { return "" })
+		}
+		m.textarea.SetWidth(m.layout.editor.Dx())
+		return
+	}
 	if m.bangMode {
 		m.textarea.SetPromptFunc(4, m.bangPromptFunc)
 		return
@@ -6277,8 +6324,8 @@ var workingPlaceholders = [...]string{
 // randomizePlaceholders selects random placeholder text for the textarea's
 // ready and working states.
 func (m *UI) randomizePlaceholders() {
-	m.workingPlaceholder = workingPlaceholders[rand.Intn(len(workingPlaceholders))]
-	m.readyPlaceholder = readyPlaceholders[rand.Intn(len(readyPlaceholders))]
+	m.workingPlaceholder = pickText(m.pluginScreen.placeholders.Working, workingPlaceholders[:])
+	m.readyPlaceholder = pickText(m.pluginScreen.placeholders.Ready, readyPlaceholders[:])
 }
 
 // renderEditorView renders the editor view with attachments if any.
@@ -7503,7 +7550,7 @@ func (m *UI) closeTerminalPanel(result dialog.TerminalResult) tea.Cmd {
 // and Height() queries.
 func (m *UI) editorContentWidth() int {
 	width := m.width - 2 // appRect horizontal margins
-	if m.state == uiChat && !m.isCompact {
+	if m.state == uiChat && !m.isCompact && !m.hidesSidebar() {
 		width -= 30 // sidebar column
 	}
 	return max(0, width)
@@ -8076,54 +8123,58 @@ func (m *UI) drawSessionDetails(scr uv.Screen, area uv.Rectangle) {
 	width := area.Dx() - s.CompactDetails.View.GetHorizontalFrameSize()
 	height := area.Dy() - s.CompactDetails.View.GetVerticalFrameSize()
 
-	title := s.CompactDetails.Title.Width(width).MaxHeight(2).Render(m.session.Title)
+	// The details stand in for the sidebar, so they leave out what plugins
+	// hid there.
+	var header, spacedHeader []string
+	if !m.hides("sidebar.session") {
+		title := s.CompactDetails.Title.Width(width).MaxHeight(2).Render(m.session.Title)
+		header, spacedHeader = append(header, title), append(spacedHeader, title, "")
+	}
+	if !m.hides("sidebar.model") {
+		model := m.modelInfo(width)
+		header, spacedHeader = append(header, model), append(spacedHeader, model, "")
+	}
 	version := s.CompactDetails.Version.Width(width).AlignHorizontal(lipgloss.Right).Render(version.Version)
 
 	// Spacers go first when the terminal is short, so the sections keep
 	// as many rows as possible. The sections normally leave a spare row
 	// so the panel stops short of the editor; a short terminal spends it
 	// on an item too.
-	detailsHeader := lipgloss.JoinVertical(lipgloss.Left, title, "", m.modelInfo(width), "")
-	remainingHeight := height - lipgloss.Height(detailsHeader) - lipgloss.Height(version)
+	detailsHeader := lipgloss.JoinVertical(lipgloss.Left, spacedHeader...)
+	remainingHeight := height - rowsOf(detailsHeader) - lipgloss.Height(version)
 	sectionChrome := 3 // section title, spacing and the spare row
 	if remainingHeight < 3 {
-		detailsHeader = lipgloss.JoinVertical(lipgloss.Left, title, m.modelInfo(width))
-		remainingHeight = height - lipgloss.Height(detailsHeader) - lipgloss.Height(version)
+		detailsHeader = lipgloss.JoinVertical(lipgloss.Left, header...)
+		remainingHeight = height - rowsOf(detailsHeader) - lipgloss.Height(version)
 		sectionChrome = 2
 	}
 
-	const maxSectionWidth = 50
 	// Subagents take the leading column when any exist, since a running
 	// subagent is the one thing here that changes while you watch.
-	subAgents := m.subAgentStatuses()
-	columns := 4
-	if len(subAgents) > 0 {
-		columns++
+	own := map[string]func(width, maxItems int) string{
+		"files":  func(w, n int) string { return m.filesInfo(m.com.Workspace.WorkingDir(), w, n, false) },
+		"lsp":    func(w, n int) string { return m.lspInfo(w, n, false) },
+		"mcp":    func(w, n int) string { return m.mcpInfo(w, n, false) },
+		"skills": func(w, n int) string { return m.skillsInfo(w, n, false) },
 	}
-	sectionWidth := max(1, min(maxSectionWidth, (width-(columns-1))/columns)) // one space between columns
-	maxItemsPerSection := remainingHeight - sectionChrome
-
-	var sections string
-	if maxItemsPerSection >= 1 {
-		lspSection := m.lspInfo(sectionWidth, maxItemsPerSection, false)
-		mcpSection := m.mcpInfo(sectionWidth, maxItemsPerSection, false)
-		skillsSection := m.skillsInfo(sectionWidth, maxItemsPerSection, false)
-		filesSection := m.filesInfo(m.com.Workspace.WorkingDir(), sectionWidth, maxItemsPerSection, false)
-		sections = lipgloss.JoinHorizontal(lipgloss.Top, filesSection, " ", lspSection, " ", mcpSection, " ", skillsSection)
-		if len(subAgents) > 0 {
-			sections = lipgloss.JoinHorizontal(lipgloss.Top, m.subAgentsInfo(subAgents, sectionWidth, maxItemsPerSection, false), " ", sections)
+	if subAgents := m.subAgentStatuses(); len(subAgents) > 0 {
+		own["agents"] = func(w, n int) string { return m.subAgentsInfo(subAgents, w, n, false) }
+	}
+	var body []string
+	for _, part := range []string{detailsHeader, m.detailsSections(own, width, remainingHeight, sectionChrome), version} {
+		if part != "" {
+			body = append(body, part)
 		}
-		sections = lipgloss.NewStyle().MaxWidth(width).MaxHeight(remainingHeight).Render(sections)
-	}
-	body := []string{detailsHeader, version}
-	if sections != "" {
-		body = []string{detailsHeader, sections, version}
 	}
 	uv.NewStyledString(
 		s.CompactDetails.View.
 			Width(area.Dx()).
 			Render(lipgloss.JoinVertical(lipgloss.Left, body...)),
 	).Draw(scr, area)
+	m.showSidebarPanels(area.Min.Add(image.Pt(
+		s.CompactDetails.View.GetBorderLeftSize()+s.CompactDetails.View.GetPaddingLeft(),
+		s.CompactDetails.View.GetBorderTopSize()+s.CompactDetails.View.GetPaddingTop()+rowsOf(detailsHeader),
+	)), area)
 }
 
 func (m *UI) runMCPPrompt(clientID, promptID string, arguments map[string]string) tea.Cmd {

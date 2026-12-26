@@ -129,6 +129,10 @@ crush run --continue "Follow up on your last response"
 				return fmt.Errorf("no providers configured - please run 'crush' to set up a provider interactively")
 			}
 
+			if err := refuseUnresolvedLarge(largeModel, ws.Config); err != nil {
+				return err
+			}
+
 			clientWs := workspace.NewClientWorkspace(c, *ws)
 			if err := clientWs.InitCoderAgentNonInteractive(ctx); err != nil {
 				return fmt.Errorf("failed to initialize agent: %w", err)
@@ -164,6 +168,10 @@ crush run --continue "Follow up on your last response"
 
 		if !ws.Config().IsConfigured() {
 			return fmt.Errorf("no providers configured - please run 'crush' to set up a provider interactively")
+		}
+
+		if err := refuseUnresolvedLarge(largeModel, ws.Config()); err != nil {
+			return err
 		}
 
 		if verbose {
@@ -240,6 +248,8 @@ func runNonInteractive(
 			return fmt.Errorf("failed to override models: %w", err)
 		}
 	}
+
+	fmt.Fprintln(os.Stderr, resolvedLargeLine(ws.Config, largeOverride))
 
 	var (
 		spinner   *format.Spinner
@@ -623,6 +633,31 @@ func waitForAgent(ctx context.Context, c *client.Client, wsID string) error {
 		case <-time.After(200 * time.Millisecond):
 		}
 	}
+}
+
+// refuseUnresolvedLarge fails crush run when models.large was set and
+// did not resolve. -m / --model wins and skips this check. Interactive
+// TUI is not gated here.
+func refuseUnresolvedLarge(cliLarge string, cfg *config.Config) error {
+	if cliLarge != "" || cfg == nil || !cfg.LargeFallback {
+		return nil
+	}
+	requested := cfg.LargeConfigured
+	id := requested.Model
+	if requested.Provider != "" && requested.Model != "" {
+		id = requested.Provider + "/" + requested.Model
+	}
+	return fmt.Errorf("models.large %s does not resolve; crush run refusing to start (pass -m provider/model to override)", id)
+}
+
+// resolvedLargeLine is the default-verbosity model pin for headless runs.
+// When -m / --model pins the session directly (without mutating ws.Config),
+// override wins so stderr reports the model that will actually run.
+func resolvedLargeLine(cfg *config.Config, override *config.SelectedModel) string {
+	if override != nil && override.Provider != "" && override.Model != "" {
+		return fmt.Sprintf("crush run: %s/%s", override.Provider, override.Model)
+	}
+	return cfg.ResolvedLargeLine()
 }
 
 // overrideModels resolves model strings for the caller to pin on its own

@@ -732,6 +732,7 @@ func TestGlobOutsideWorkingDirAsksPermission(t *testing.T) {
 	tests := []GlobParams{
 		{Pattern: "*", Path: outside},
 		{Pattern: "../outside/*"},
+		{Pattern: filepath.Join(outside, "*")},
 	}
 	for _, params := range tests {
 		perms := testutil.NewRecordingPermissionService(false)

@@ -2,7 +2,7 @@
 title: Events
 summary: Consume workspace activity as structured Server-Sent Events.
 description: Understand SSE envelopes, event IDs, event types, whole-message updates, resuming a dropped stream with Last-Event-ID, resync events, active session selection, and permission or question routing across clients.
-tags: Events, Event types, Shell commands, When you connect, Heartbeats, Resuming a stream, Prompts and sessions
+tags: Events, Event types, Shell commands, Messages from plugins, When you connect, Heartbeats, Resuming a stream, Prompts and sessions
 ---
 
 The event stream uses Server-Sent Events. Each event is an `id:` line and a
@@ -34,6 +34,7 @@ returns. A `session` event, for example, carries the same object as
 | `run_complete`                 | The agent finished a turn. See [Sending a prompt](/server/api/prompts).             |
 | `prompt_queue_changed`         | The prompts waiting in a session changed. See [Waiting prompts](/server/api/prompts#waiting-prompts). |
 | `agent_event`                  | Notices from the agent, like errors, retries, finished turns, and login requests.                     |
+| `plugin_notice`                | A plugin has something to say. See [Messages from plugins](#messages-from-plugins).                   |
 | `permission_request`           | A tool call needs permission. See [Permissions](/server/api/prompts#permissions).                    |
 | `permission_notification`      | A permission request was granted, denied, or cancelled.                                               |
 | `permission_mode_changed`      | Someone switched the workspace's permission mode.                                                     |
@@ -87,6 +88,26 @@ away sends none. When the command is done, a `message` event with its result
 follows, and no more progress. As in that message, secrets in `command` and
 `output` are hidden.
 
+### Messages from plugins
+
+[Lua plugins](/plugins/lua) run on the server. When one wants to tell the user
+something, or didn't load, you get a `plugin_notice` event. Its payload looks like
+this:
+
+```json
+{
+  "plugin": "deploy",
+  "text": "The site is live.",
+  "level": "success",
+  "duration_ms": 5000,
+  "desktop": true
+}
+```
+
+`level` is `info`, `success`, `warn`, or `error`. `duration_ms` is how long to show
+the message. If it's missing, that's up to you. `desktop` asks for a desktop
+notification too. `plugin` is missing when the message is about more than one.
+
 ### When you connect
 
 Right after you connect, the server sends the current theme, if a host has set
@@ -96,8 +117,10 @@ passphrase prompts, and security keys to touch. You only get the prompts
 [meant for you](#prompts-and-sessions). These events tell you how things stand
 now. They didn't happen just now, so they have no `id:` line.
 
-On a fresh connection, nothing else is sent from before you connected. To get
-what you missed after a dropped connection, resume the stream.
+On a fresh connection, you also hear which plugins didn't load, and what plugins
+said in the last few minutes if no client was there to hear it. Nothing else is
+sent from before you connected. To get what you missed after a dropped
+connection, resume the stream.
 
 ### Heartbeats
 

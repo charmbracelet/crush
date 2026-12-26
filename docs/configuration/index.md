@@ -260,9 +260,9 @@ with `--data-dir`, `--host`, `--session`, or `--continue`.
 ## How a crushrc runs
 
 A `crushrc` runs top to bottom, like any shell script. Each builtin
-(`provider`, `model`, `mcp`, `lsp`, `hook`, `permissions`, `option`) records a
-piece of config as it runs, so later lines win, and `remove`, `rm`, and
-`option reset` act on whatever was set before them.
+(`provider`, `model`, `mcp`, `lsp`, `hook`, `permissions`, `plugin`, `option`)
+records a piece of config as it runs, so later lines win, and `remove`, `rm`,
+and `option reset` act on whatever was set before them.
 
 - The script runs in the directory that holds it, so relative paths in
   `source` and `$(...)` resolve against the config file, not against where you
@@ -289,6 +289,7 @@ Available Commands:
   hook          Manage hooks
   tool          Manage custom agent tools
   permissions   Configure tool permissions
+  plugin        Set up Lua plugins, or turn them off
   option        Configure general Crush behavior
 ```
 
@@ -303,10 +304,12 @@ Detailed references live on their own pages:
 | `hook`        | [Commands](/configuration/commands#hook)        |
 | `tool`        | [Tool Reference](/plugins/tool-reference)       |
 | `permissions` | [Commands](/configuration/commands#permissions) |
+| `plugin`      | [Commands](/configuration/commands#plugin)      |
 | `option`      | [Options](/configuration/options)               |
 
-Plugins use the same builtins, plus a few of their own for signing in to
-providers and adding agent tools. See [Plugins](/plugins/index).
+Bash plugins use the same builtins, plus a few of their own for signing in to
+providers and adding agent tools. [Lua plugins](/plugins/lua) can change any part
+of the configuration while Crush runs. See [Plugins](/plugins/index).
 
 ## Composing configs
 

@@ -1000,6 +1000,9 @@ const stdioServerEnv = "CRUSH_TEST_MCP_STDIO_SERVER"
 const stdioServerIDEnv = "CRUSH_TEST_MCP_STDIO_ID"
 
 func TestMain(m *testing.M) {
+	if os.Getenv(stdioServerEnv) == stallingStdioServer {
+		serveStallingStdio()
+	}
 	if os.Getenv(stdioServerEnv) == "1" {
 		server := mcp.NewServer(&mcp.Implementation{Name: "stdio-test"}, nil)
 		mcp.AddTool(

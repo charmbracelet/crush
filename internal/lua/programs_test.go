@@ -312,7 +312,8 @@ func TestQuitStopsTheRest(t *testing.T) {
 	waiting := s.next(t)
 	pressKeys(program, "q")
 	requireOver(t, waiting)
-	s.WaitMessages(t, "got first", "finished")
+	require.Eventually(t, func() bool { return len(s.Messages()) == 2 }, 30*time.Second, time.Millisecond)
+	require.ElementsMatch(t, []string{"got first", "finished"}, s.Messages())
 }
 
 func TestClosingAProgramThatHangs(t *testing.T) {
@@ -334,6 +335,7 @@ func TestClosingAProgramThatHangs(t *testing.T) {
 
 func TestTicks(t *testing.T) {
 	t.Parallel()
+	start := time.Now()
 	_, s := playPrograms(t, `
 		crush.on("start", function()
 			crush.ui.run {
@@ -341,7 +343,7 @@ func TestTicks(t *testing.T) {
 				update = function(self, msg)
 					if msg.type == "tick" then self.ticks = self.ticks + 1 end
 					if msg.key == "s" then self.tick = nil end
-					if msg.key == "f" then self.tick, self.ticks = 0.000001, 0 end
+					if msg.key == "f" then self.tick = 0.000001 end
 				end,
 				view = function(self) return self.ticks end,
 			}
@@ -355,11 +357,10 @@ func TestTicks(t *testing.T) {
 		return n
 	}
 	// A busy machine may take longer for ten ticks, but none takes less.
-	comes := func(every time.Duration) {
+	tenMore := func(than int, since time.Time, every time.Duration) {
 		t.Helper()
-		start, before := time.Now(), ticks()
-		require.Eventually(t, func() bool { return ticks() >= before+10 }, 30*time.Second, time.Millisecond)
-		require.Greater(t, time.Since(start), 8*every)
+		require.Eventually(t, func() bool { return ticks() >= than+10 }, 30*time.Second, time.Millisecond)
+		require.Greater(t, time.Since(since), 8*every)
 	}
 	stops := func() {
 		t.Helper()
@@ -369,15 +370,17 @@ func TestTicks(t *testing.T) {
 			return ticks() == before
 		}, 30*time.Second, time.Millisecond)
 	}
-	comes(20 * time.Millisecond)
+	tenMore(0, start, 20*time.Millisecond)
 	program.SetVisible(false)
 	stops()
 	program.SetVisible(true)
 	pressKeys(program, "s")
 	stops()
 
+	before := ticks()
+	start = time.Now()
 	pressKeys(program, "f")
-	comes(time.Second / 60) // They come no faster than that.
+	tenMore(before, start, time.Second/60) // They come no faster than that.
 }
 
 // A program that needs longer for a tick than there is until the next one
@@ -406,13 +409,14 @@ func TestTicksOfABusyProgram(t *testing.T) {
 
 func TestOptionsFollowTheModel(t *testing.T) {
 	t.Parallel()
-	_, s := playPrograms(t, `
+	m, s := playPrograms(t, `
 		crush.on("start", function()
 			program = crush.ui.open {
 				title = "One\n\27[31mline\0", where = "editor", width = "80%", height = 5, help = { { "arrows", "move" } },
 				view = function() return "same" end,
 			}
-			crush.sleep(0.05)
+		end)
+		crush.on("change.it", function()
 			program.title, program.where, program.width, program.help, program.escape = "Two", "full", nil, nil, true
 		end)`)
 	program := s.next(t)
@@ -425,12 +429,13 @@ func TestOptionsFollowTheModel(t *testing.T) {
 	require.False(t, first.Escape)
 	programShows(t, program, "same")
 	redraws := s.Redraws()
+	m.Emit(t.Context(), "change.it", "", lua.Event{})
 	require.EventuallyWithT(t, func(c *collect) {
 		assert.Equal(c, lua.ProgramOptions{
 			Title: "Two", Where: lua.ProgramEditor, Anchor: "center", Height: lua.ProgramSize{Cells: 5}, Border: true, Escape: true,
 		}, program.Options())
 	}, 30*time.Second, time.Millisecond)
-	require.Greater(t, s.Redraws(), redraws, "a new title needs a new frame even if the view stayed the same")
+	require.Eventually(t, func() bool { return s.Redraws() > redraws }, 30*time.Second, time.Millisecond, "a new title needs a new frame even if the view stayed the same")
 }
 
 func TestProgramSize(t *testing.T) {
@@ -512,7 +517,9 @@ func TestProgramsAreRejectedWhereTheyCannotRun(t *testing.T) {
 // change what is on the screen.
 func TestOpenProgram(t *testing.T) {
 	t.Parallel()
-	_, s := playPrograms(t, `
+	m, s := playPrograms(t, `
+		local seen = false
+		crush.on("was.seen", function() seen = true end)
 		crush.on("start", function()
 			local bar = crush.ui.open {
 				done = 0,
@@ -524,7 +531,7 @@ func TestOpenProgram(t *testing.T) {
 			bar.done = 5
 			bar:send { type = "more" }
 			crush.sleep(0.02)
-			crush.spawn(function() crush.sleep(0.02) bar:quit("over") end)
+			crush.spawn(function() while not seen do crush.sleep(0.001) end bar:quit("over") end)
 			crush.notify("waited: " .. bar:wait() .. " " .. bar.wait())
 			-- Neither does anything any more.
 			bar:quit("again")
@@ -533,6 +540,7 @@ func TestOpenProgram(t *testing.T) {
 		end)`)
 	program := s.next(t)
 	programShows(t, program, "6")
+	m.Emit(t.Context(), "was.seen", "", lua.Event{})
 	s.WaitMessages(t, "opened", "waited: over over", "still over")
 }
 

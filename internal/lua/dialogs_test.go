@@ -348,7 +348,7 @@ func TestSpin(t *testing.T) {
 	require.Equal(t, []any{1.0, "nil", "three"}, results)
 	require.Empty(t, fake.Requests(), "what is quick must not flash a dialog")
 
-	results, fake = ask(t, `return "a", ui.spin("Working\n", function() crush.sleep(0.2) return "b" end)`, nil)
+	results, fake = ask(t, `return "a", ui.spin("Working\n", function() crush.sleep(1) return "b" end)`, nil)
 	require.Equal(t, []any{"a", "b"}, results)
 	require.Equal(t, lua.Spin{Plugin: "test", Title: "Working"}, fake.Requests()[0])
 }
@@ -374,6 +374,7 @@ func TestCanceledSpin(t *testing.T) {
 		`coroutine.wrap(function() crush.sleep(60) end)()`,
 		`ui.confirm("never answered")`,
 	} {
+		spinning := make(chan struct{})
 		results, _ := ask(t, `
 			local n = 0
 			local function count() n = n + 1 end
@@ -383,8 +384,10 @@ func TestCanceledSpin(t *testing.T) {
 			count()
 			return a, b, n`, func(request any) (any, error) {
 			if _, ok := request.(lua.Spin); ok {
+				close(spinning)
 				return nil, lua.ErrDismissed
 			}
+			<-spinning
 			time.Sleep(300 * time.Millisecond)
 			return true, nil
 		})

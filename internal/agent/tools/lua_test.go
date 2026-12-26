@@ -298,7 +298,7 @@ func TestLuaToolProgress(t *testing.T) {
 	p := newLuaPlugin(t, `crush.tool("slow", { description = "d", run = function(_, call)
 		for i = 1, 50 do call:progress("step " .. i) crush.sleep(0.01) end
 		call:progress("last\255")
-		crush.sleep(0.4)
+		crush.sleep(1)
 	end })`)
 	broker := pubsub.NewBroker[ToolProgress]()
 	events := broker.Subscribe(t.Context())

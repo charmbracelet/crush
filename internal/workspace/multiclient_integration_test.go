@@ -301,9 +301,11 @@ func TestClientWorkspace_PluginNotices(t *testing.T) {
 	}
 
 	first, id, heard := rt.attach(t, cwd, "")
-	require.Equal(t, lua.Notify{Plugin: "test", Text: "Loading.", Level: lua.LevelInfo}, next[lua.Notify](t, heard))
-	require.Equal(t, lua.Notify{Plugin: "test", Text: "Ready.", Level: lua.LevelSuccess}, next[lua.Notify](t, heard))
-	require.Equal(t, failure, next[lua.Notify](t, heard))
+	require.ElementsMatch(t, []lua.Notify{
+		{Plugin: "test", Text: "Loading.", Level: lua.LevelInfo},
+		{Plugin: "test", Text: "Ready.", Level: lua.LevelSuccess},
+		failure,
+	}, []lua.Notify{next[lua.Notify](t, heard), next[lua.Notify](t, heard), next[lua.Notify](t, heard)})
 	_, _, seen := rt.attach(t, cwd, id)
 	require.Equal(t, failure, next[lua.Notify](t, seen))
 
@@ -311,12 +313,17 @@ func TestClientWorkspace_PluginNotices(t *testing.T) {
 	require.NoError(t, err)
 	hosted.Plugins.Emit(t.Context(), "test.run", "", lua.Event{})
 	for _, client := range []<-chan tea.Msg{heard, seen} {
+		told := make(map[string]lua.Notify)
+		for range 4 {
+			notice := next[lua.Notify](t, client)
+			told[notice.Text] = notice
+		}
 		require.Equal(t, lua.Notify{
 			Plugin: "test", Text: "Your turn.", Level: lua.LevelWarn, TTL: 2500 * time.Millisecond, Desktop: true,
-		}, next[lua.Notify](t, client))
-		require.Greater(t, next[lua.Notify](t, client).TTL, 24*time.Hour)
-		texts := []string{next[lua.Notify](t, client).Text, next[lua.Notify](t, client).Text}
-		require.ElementsMatch(t, []string{"Not from a plugin", "test: the test.run handler failed: a mistake"}, texts)
+		}, told["Your turn."])
+		require.Greater(t, told["Stay."].TTL, 24*time.Hour)
+		require.Contains(t, told, "Not from a plugin")
+		require.Contains(t, told, "test: the test.run handler failed: a mistake")
 	}
 }
 

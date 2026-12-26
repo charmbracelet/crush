@@ -408,7 +408,7 @@ func TestToolAfterAReload(t *testing.T) {
 
 	kept, done := old.Current(t.Context())
 	require.Same(t, old, kept)
-	write(t, file, `crush.sleep(0.2) VERSION, AGENTS = "new", { "coder", "task" } `+tool)
+	write(t, file, `crush.sleep(1) VERSION, AGENTS = "new", { "coder", "task" } `+tool)
 	go m.Reload(context.Background())
 	require.Eventually(t, m.Reloading, waitFor, tick)
 	require.Equal(t, "old", run(kept), "its plugin stays for the call")

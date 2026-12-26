@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -157,12 +158,9 @@ func TestConfigOfAnUnloadedPluginStaysGone(t *testing.T) {
 	config := &fakeConfig{}
 	ui := &luatest.Fake{}
 	m := luatest.LoadFiles(t, map[string]string{"a.lua": `
-		local go = false
-		crush.on("stop", function() go = true end)
 		crush.on("a.wait", function(ev)
 			crush.notify("waiting")
-			while not go do crush.sleep(0.001) end
-			crush.sleep(0.05)
+			while not crush.fs.stat(crush.plugin.dir .. "/gone") do crush.sleep(0.001) end
 			crush.config.a.late = 1
 			ev.done = true
 		end)`}, lua.Options{Config: config}, ui)
@@ -170,6 +168,7 @@ func TestConfigOfAnUnloadedPluginStaysGone(t *testing.T) {
 	go func() { done <- m.Emit(context.Background(), "a.wait", "", lua.Event{}) }()
 	ui.WaitMessages(t, "waiting")
 	m.Reload(t.Context())
+	write(t, filepath.Dir(m.Plugins()[0].File)+"/gone", "")
 	require.Equal(t, true, (<-done)["done"])
 	require.NotContains(t, config.took(), "a sets a.late to 1")
 }

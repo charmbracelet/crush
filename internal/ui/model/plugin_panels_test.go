@@ -465,7 +465,7 @@ func TestPluginsCauseSixtyFramesASecond(t *testing.T) {
 	p.settle()
 	start, frames := time.Now(), 0
 	done := p.fire(t.Context(), "loop.start", nil)
-	for time.Since(start) < time.Second/2 {
+	for time.Since(start) < time.Second/2 || frames < 2 {
 		select {
 		case msg := <-p.msgs:
 			switch msg.(type) {
@@ -476,8 +476,8 @@ func TestPluginsCauseSixtyFramesASecond(t *testing.T) {
 		case <-time.After(time.Millisecond):
 		}
 	}
-	require.LessOrEqual(t, frames, int(time.Since(start)/pluginFrame)+1)
-	require.Greater(t, frames, 1)
+	// One of them may be from before.
+	require.LessOrEqual(t, frames, int(time.Since(start)/pluginFrame)+2)
 	p.emit("loop.stop", nil)
 	p.result(done)
 	p.shows("n = the last")

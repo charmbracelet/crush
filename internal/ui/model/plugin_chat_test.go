@@ -200,6 +200,8 @@ func TestExpandingADrawnCall(t *testing.T) {
 	// The user expands a call whose first row is out of view. It grows
 	// downwards, so that what they were looking at stays where it is.
 	p.chat.ScrollBy(-50)
+	p.update(nil)
+	p.showsNo("Bash")
 	first, line := p.chat.ScrollPosition()
 	p.chat.ScrollBy(1 - line)
 	p.update(nil)

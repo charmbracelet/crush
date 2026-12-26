@@ -205,14 +205,17 @@ func TestStuckKeyHandlerGetsNoMoreKeys(t *testing.T) {
 		require.True(t, press("a"), "it has worked since it hung before, which was not for long")
 	}
 	for range 2 {
-		hang(500 * time.Millisecond)
+		hang(360 * time.Millisecond)
 	}
-	const slow, stuck = "a: the key handler failed: it held up typing and was stopped; use crush.spawn for what takes time",
-		"a: the key handler failed: it keeps holding up typing, so it gets no more keys until you load the plugin again in Plugins"
-	ui.WaitMessages(t, slow, stuck)
 	require.False(t, press("a"))
 	require.False(t, press("x"))
-	ui.WaitMessages(t, slow, stuck, "b got a", "b got x")
+	require.EventuallyWithT(t, func(c *collect) {
+		require.Subset(c, ui.Messages(), []string{
+			"a: the key handler failed: it held up typing and was stopped; use crush.spawn for what takes time",
+			"a: the key handler failed: it keeps holding up typing, so it gets no more keys until you load the plugin again in Plugins",
+			"b got a", "b got x",
+		})
+	}, waitFor, tick)
 
 	m.Reload(t.Context())
 	require.True(t, press("a"))
@@ -325,11 +328,12 @@ func TestCompletions(t *testing.T) {
 // search goes on when nobody waits for it any more.
 func TestCompletionSearchesRunOneAtATime(t *testing.T) {
 	t.Parallel()
-	m, _ := load(t, `
+	m, ui := load(t, `
 		local running, cache, done = 0, nil, false
 		crush.editor.complete("#", function(query)
 			running = running + 1
 			if not cache then
+				crush.notify("searching")
 				while not done do crush.sleep(0.001) end
 				cache = "cached"
 			end
@@ -347,7 +351,7 @@ func TestCompletionSearchesRunOneAtATime(t *testing.T) {
 	}
 	first, giveUp := context.WithCancel(t.Context())
 	go ask(first, 0)
-	time.Sleep(20 * time.Millisecond)
+	ui.WaitMessages(t, "searching")
 	second, skip := context.WithCancel(t.Context())
 	go ask(second, 1)
 	giveUp()

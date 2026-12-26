@@ -329,16 +329,10 @@ func TestLuaReplyJoinsSplitCharacters(t *testing.T) {
 func TestLuaReplyEndsWithItsRequest(t *testing.T) {
 	t.Parallel()
 	coord, _ := newLuaCoordinator(t, newChatServer(t, echoModel), `
-		local late
-		crush.on("late.error", function(ev)
-			while not late do crush.sleep(0.001) end
-			ev.error = late
-		end)
+		local kept
+		crush.on("late.error", function(ev) ev.error = select(2, pcall(kept.text, kept, "too late")) end)
 		crush.provider("p", { models = { { id = "m" } }, run = function(request, reply)
-			crush.spawn(function()
-				crush.sleep(0.02)
-				late = select(2, pcall(reply.text, reply, "too late"))
-			end)
+			kept = reply
 			return "done"
 		end })`)
 	m, err := coord.selectionModel(config.SelectedModel{Provider: "p", Model: "m"}, false)

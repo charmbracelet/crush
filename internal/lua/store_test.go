@@ -142,7 +142,7 @@ func TestStoreIsWrittenAFewTimesASecondAtMost(t *testing.T) {
 			writes, last = writes+1, info.ModTime()
 		}
 	}
-	require.LessOrEqual(t, writes, 5)
+	require.LessOrEqual(t, writes, 1+int(time.Since(start)/(250*time.Millisecond)))
 	m.Close()
 	waitForFile(t, `{"n": `+toJSON(t, n)+`}`, file)
 	// Nothing new, nothing written.
@@ -409,16 +409,24 @@ func TestStoreSurvivesAReload(t *testing.T) {
 func TestStoreOfAStuckPluginIsSavedLater(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
+	ui := &luatest.Fake{}
 	m := luatest.LoadFiles(t, map[string]string{"test.lua": `
 		crush.on("get.stuck", function()
 			crush.store().kept = true
+			crush.notify("stuck")
 			stuck()
-		end)`}, lua.Options{GlobalDataDir: dir}, &luatest.Fake{})
+		end)`}, lua.Options{GlobalDataDir: dir}, ui)
 	until := make(chan struct{})
 	m.AddStuck("test", until)
-	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
-	defer cancel()
-	m.Emit(ctx, "get.stuck", "", lua.Event{})
+	ctx, cancel := context.WithCancel(t.Context())
+	left := make(chan struct{})
+	go func() {
+		defer close(left)
+		m.Emit(ctx, "get.stuck", "", lua.Event{})
+	}()
+	ui.WaitMessages(t, "stuck")
+	cancel()
+	<-left
 
 	start := time.Now()
 	m.Close()

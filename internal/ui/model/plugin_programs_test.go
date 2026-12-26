@@ -192,6 +192,7 @@ func TestPluginProgramOpensWhileTheUserTypes(t *testing.T) {
 	now := time.Now() // Unlike p.now, it stands still when the program shows.
 	p.dialog.SetClock(func() time.Time { return now })
 	p.press("h")
+	p.programs.typedAt = p.programs.typedAt.Add(time.Hour) // However long it takes to open.
 	p.open("popup", nil)
 	p.press("i")
 	now = now.Add(time.Second)

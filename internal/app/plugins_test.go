@@ -178,7 +178,7 @@ func lastReply(t *testing.T, app *App, sessionID string) string {
 // it, and nothing falls back to another model meanwhile.
 func TestModelOfAPluginDuringAReload(t *testing.T) {
 	app := newRunTestApp(t, newDoneServer(t), `
-		crush.sleep(0.2) -- as if it asked a server for its models
+		crush.sleep(0.5) -- as if it asked a server for its models
 		crush.provider("echo", { models = { { id = "echo-1" } }, run = function(request)
 			return #request.tools == 0 and "A title" or "here"
 		end })`)

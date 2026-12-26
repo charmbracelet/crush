@@ -289,7 +289,7 @@ func TestPluginSpinner(t *testing.T) {
 	p := newPluginUI(t, `
 		crush.on("test.quick", function(ev) ev.result = crush.ui.spin("Quick", function() crush.sleep(0.01) return "done" end) end)
 		crush.on("test.slow", function(ev)
-			ev.result = crush.ui.spin("Slow", function() crush.sleep(0.4) return "done" end)
+			ev.result = crush.ui.spin("Slow", function() crush.sleep(1.5) return "done" end)
 		end)
 		crush.on("test.stuck", function(ev)
 			local _, message = crush.ui.spin("Stuck", function() crush.sleep(60) end)
@@ -298,7 +298,7 @@ func TestPluginSpinner(t *testing.T) {
 		crush.on("test.asking", function(ev)
 			ev.result = crush.ui.spin("Asking", function()
 				local sure = crush.ui.confirm("Sure?")
-				crush.sleep(0.4)
+				crush.sleep(1.5)
 				return sure
 			end)
 		end)`)

@@ -565,7 +565,7 @@ func TestPluginsAndPrompts(t *testing.T) {
 		end)
 		crush.on("turn_end", function(ev)
 			if ev.text == "[test]" then assert(crush.agent.send("fix")) end
-			later = ev.text == "[later]"
+			if ev.text == "[later]" then later = true end
 		end)
 		crush.every(0.02, function()
 			-- No event says which thread this is about.

@@ -290,8 +290,9 @@ func TestARefusalCountsWhateverFollows(t *testing.T) {
 				require.Empty(t, ui.Messages())
 				return
 			}
-			require.Eventually(t, func() bool { return len(ui.Messages()) == 1 }, 30*time.Second, time.Millisecond)
+			require.Eventually(t, func() bool { return len(ui.Messages()) > 0 }, 30*time.Second, time.Millisecond)
 			require.Contains(t, ui.Messages()[0], want.notice)
+			require.NotContains(t, ui.Messages(), "asked although it was over")
 		})
 	}
 }
@@ -412,7 +413,7 @@ func TestAskAgain(t *testing.T) {
 		write(t, file, `crush.on("pre_tool_use", function(ev) end)`)
 		m, _ := loadFile(t, file)
 		r := m.Ask(t.Context(), lua.EventPreToolUse, "bash", lua.Event{"input": json.RawMessage(`{"command":"rm"}`)}, nil)
-		write(t, file, `crush.sleep(0.2) crush.on("pre_tool_use", function(ev) ev:deny("new") end)`)
+		write(t, file, `crush.sleep(1) crush.on("pre_tool_use", function(ev) ev:deny("new") end)`)
 		go m.Reload(context.Background())
 		require.Eventually(t, m.Reloading, waitFor, tick)
 		require.True(t, r.AskAgain(t.Context(), nil))

@@ -173,7 +173,7 @@ func (p *pluginApp) waitIdle(t *testing.T, sessionID string) {
 }
 
 func TestPluginSendsPrompts(t *testing.T) {
-	p := newPluginApp(t, ``)
+	p := newPluginApp(t, `held = true crush.on("prompt", function() while held do crush.sleep(0.001) end end)`)
 	id := p.open(t)
 	require.NoError(t, os.WriteFile(filepath.Join(p.config.WorkingDir(), "notes.txt"), []byte("in the notes"), 0o644))
 
@@ -185,6 +185,7 @@ func TestPluginSendsPrompts(t *testing.T) {
 		crush.agent.tell("for two")
 		assert(crush.agent.busy())
 		assert(crush.agent.send("two"))
+		held = false
 		assert(crush.agent.wait())
 		return crush.agent.busy()`)
 	require.Equal(t, false, busy)
@@ -339,8 +340,10 @@ func TestPluginAndModels(t *testing.T) {
 	model, err := p.Agent().SessionModel(t.Context(), id)
 	require.NoError(t, err)
 	require.Equal(t, "second", model.ModelCfg.Provider)
-	result, _ = p.eval(t, `crush.sleep(0.02) return changes`)
-	require.Equal(t, "second/org/fast;", result)
+	require.Eventually(t, func() bool {
+		changes, _ := p.eval(t, `return changes`)
+		return changes == "second/org/fast;"
+	}, 30*time.Second, 5*time.Millisecond)
 	require.Equal(t, "mock-model", p.config.Config().Models[config.SelectedModelTypeLarge].Model, "the user's config is theirs")
 }
 

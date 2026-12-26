@@ -866,6 +866,7 @@ func TestNoOriginalForAFailedReplacement(t *testing.T) {
 
 	for _, broken := range []string{`crush.typo()`, `this is not Lua`, sandbox + ` crush.typo()`, `crush.tool("bash", { replace = true, run = print })`} {
 		env.rewrite(t, broken)
+		env.ui.Forget()
 		env.plugins.Reload(t.Context())
 		results := env.prompt(t, touch, `tool:agent {"prompt":"x"}`, touch, "the subagent is done")
 		require.Contains(t, results[0].Content, "tool not found: bash", broken)
@@ -873,8 +874,11 @@ func TestNoOriginalForAFailedReplacement(t *testing.T) {
 		require.NotContains(t, env.model.offered[0], "bash")
 		require.NotContains(t, env.model.prompts[0], "- bash", "nor does the system prompt count on it")
 		require.NoFileExists(t, ran, broken)
-		messages := env.ui.Messages()
-		require.Contains(t, messages[len(messages)-1], "until that is fixed the agent has no bash, which the plugin replaces")
+		require.Eventually(t, func() bool {
+			return slices.ContainsFunc(env.ui.Messages(), func(message string) bool {
+				return strings.Contains(message, "until that is fixed the agent has no bash, which the plugin replaces")
+			})
+		}, 30*time.Second, 5*time.Millisecond, broken)
 	}
 	env.rewrite(t, sandbox)
 	env.plugins.Reload(t.Context())

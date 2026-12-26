@@ -231,15 +231,11 @@ func TestPluginProgramWheel(t *testing.T) {
 	p := newTestProgram(t, `height = 6`)
 	programScreen(t, p, 80, 12, "resize")
 	p.HandleMsg(common.CoalescedWheelMsg{Mouse: tea.Mouse{X: 40, Y: 5}, DeltaY: 3})
-	screen := strings.Join(programScreen(t, p, 80, 12, "wheel_down"), "\n")
-	for range 100 {
-		if strings.Count(screen, "wheel_down") == 3 {
-			return
-		}
-		time.Sleep(time.Millisecond)
+	screen := ""
+	for deadline := time.Now().Add(30 * time.Second); strings.Count(screen, "wheel_down") != 3; time.Sleep(time.Millisecond) {
+		require.True(t, time.Now().Before(deadline), screen)
 		screen = strings.Join(programScreen(t, p, 80, 12, "wheel_down"), "\n")
 	}
-	t.Fatal(screen)
 }
 
 func TestPluginProgramClosing(t *testing.T) {

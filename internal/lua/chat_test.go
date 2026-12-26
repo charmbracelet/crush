@@ -136,6 +136,7 @@ func TestDrawingDoesNotWait(t *testing.T) {
 			file:close()
 		end)
 		crush.ui.draw("bash", function() return "drawn" end)
+		crush.ui.rewrite("user", function(text) return "rewritten" end)
 	`)
 	m.Post("be.busy", "", nil)
 	ui.WaitMessages(t, "busy")
@@ -143,8 +144,15 @@ func TestDrawingDoesNotWait(t *testing.T) {
 	node, ok := d.Answer(20)
 	require.Nil(t, node)
 	require.False(t, ok)
+	rewriter := draw(m.Rewriters("user")[0], lua.ChatText{Text: "hi", Version: 1})
+	_, version := rewriter.Rewritten()
+	require.Zero(t, version)
 	write(t, done, "")
 	draws(t, d, "drawn")
+	require.Eventually(t, func() bool {
+		_, version := rewriter.Rewritten()
+		return version == 1
+	}, waitFor, tick)
 }
 
 // Whatever goes wrong in a drawing, there is nothing left of it, so that Crush
@@ -221,9 +229,6 @@ func TestRewriters(t *testing.T) {
 
 	text := lua.ChatText{Text: "hi ", Version: 1, Role: "assistant", ID: "m", Session: "s", Done: true}
 	first := draw(rewriters[0], text)
-	rewritten, version := first.Rewritten()
-	require.Equal(t, "", rewritten)
-	require.Zero(t, version, "there is no answer yet")
 	for i, step := range []struct{ text, want string }{
 		{"hi ", "hi assistantmstrue"},
 		{"same", "same"},

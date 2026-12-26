@@ -401,7 +401,8 @@ func TestKeyHandlerMayWaitForTheUser(t *testing.T) {
 			}
 			p.press("a")
 			p.hasText("a")
-			require.Equal(t, 2.0, p.ask("answers"))
+			// The handler goes on beside the editor once it has asked.
+			p.until("counting both answers", func() bool { return p.ask("answers") == 2.0 })
 		})
 	}
 }

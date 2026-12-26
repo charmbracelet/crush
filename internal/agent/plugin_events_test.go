@@ -863,7 +863,7 @@ func TestTurnEndWaitsInAHeadlessRun(t *testing.T) {
 	t.Parallel()
 	for _, headless := range []bool{true, false} {
 		sa, _, fake, id := pluginAgent(t, &finishStreamModel{text: "done"}, `
-			crush.on("turn_end", function() crush.sleep(0.2) crush.notify("handled") end)`)
+			crush.on("turn_end", function() crush.sleep(1) crush.notify("handled") end)`)
 		sa.headless = func() bool { return headless }
 		_, err := sa.Run(t.Context(), SessionAgentCall{SessionID: id, Prompt: "hi"})
 		require.NoError(t, err)

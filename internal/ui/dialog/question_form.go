@@ -29,6 +29,8 @@ type questionResponder interface {
 	Height(width int) int
 	Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor
 	HeightChanged() bool
+	// SetFocused runs on every frame, so it must not resume text entry
+	// the user has left.
 	SetFocused(focused bool)
 	Response() question.Answer
 	SetHover(x, y int)

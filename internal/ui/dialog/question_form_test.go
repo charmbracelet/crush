@@ -456,3 +456,31 @@ func TestFreeTextBracketsReachEditor(t *testing.T) {
 	f.HandleKey(printableKey(']'))
 	require.Equal(t, 1, f.activeIdx, "']' should switch tabs once editing stops")
 }
+
+// TestFreeTextEscSurvivesRedraw calls SetFocused(true) to mimic the
+// refocus the UI does on every frame.
+func TestFreeTextEscSurvivesRedraw(t *testing.T) {
+	t.Parallel()
+
+	f := newTestForm(t, freeTextQuestion("q1"), singleChoiceQuestion("q2"))
+	f.SetFocused(true)
+	answer := func() string { return f.questions[0].Response().FillInText }
+
+	f.HandleKey(tea.KeyPressMsg{Code: tea.KeyEsc})
+	f.SetFocused(true)
+	f.HandleKey(printableKey(']'))
+	require.Equal(t, 1, f.activeIdx, "']' should move to the next tab after esc")
+	require.Empty(t, answer(), "']' must not reach the answer after esc")
+
+	f.HandleKey(printableKey('['))
+	f.SetFocused(true)
+	require.Equal(t, 0, f.activeIdx)
+	require.False(t, f.activeEditing(), "returning to the tab must not resume typing")
+
+	f.HandleKey(enterKey)
+	f.SetFocused(false)
+	f.SetFocused(true)
+	f.HandleKey(printableKey(']'))
+	require.Equal(t, 0, f.activeIdx, "']' should be typed once enter resumes typing")
+	require.Equal(t, "]", answer(), "']' should reach the answer once enter resumes typing")
+}

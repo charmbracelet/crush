@@ -362,6 +362,7 @@ const gitStatusLines = 20
 func getGitStatusSummary(ctx context.Context, dir string) string {
 	out, err := shell.HardenedGit(ctx, dir, "status", "--short")
 	if err != nil {
+		// Omit the status rather than report a failed git as a clean tree.
 		return ""
 	}
 	if lines := strings.SplitAfterN(out, "\n", gitStatusLines+1); len(lines) > gitStatusLines {

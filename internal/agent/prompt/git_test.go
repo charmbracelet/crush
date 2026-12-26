@@ -205,3 +205,13 @@ func TestGetGitStatusOmitsFailedStatus(t *testing.T) {
 	require.NotContains(t, out, "Status")
 	require.Contains(t, out, "initial commit")
 }
+
+// A git that cannot be found on PATH is not a git that answered "clean".
+func TestGetGitStatusOmitsStatusWhenGitIsMissing(t *testing.T) {
+	dir := newRepo(t, "missing-git")
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "a.txt"), []byte("changed"), 0o644))
+	t.Setenv("PATH", t.TempDir())
+
+	out := getGitStatusSummary(context.Background(), dir)
+	require.Empty(t, out)
+}

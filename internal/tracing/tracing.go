@@ -31,6 +31,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
@@ -58,6 +59,11 @@ const (
 
 	// captureContentEnv turns off the input and output text of every span.
 	captureContentEnv = "CRUSH_OTEL_CAPTURE_CONTENT"
+
+	// maxMessageBytes caps the text of one message, or of one tool call's
+	// arguments, on a model step's span. A single huge paste or tool result
+	// would otherwise make a span too large for a back end to take.
+	maxMessageBytes = 60 * 1024
 
 	// protocolProtobuf and protocolJSON are the encodings a configured
 	// endpoint can be sent in.
@@ -507,6 +513,13 @@ func (r *Run) conversationAttr() attribute.KeyValue {
 	return attribute.String("gen_ai.conversation.id", r.conversation)
 }
 
+// hasStep reports whether the run has made a model request yet.
+func (r *Run) hasStep() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.step != nil
+}
+
 // stepParent is ctx with the run's latest model step as the span to parent a
 // child to. An agent runs its tools on the run's context, not on the one the
 // step's span is in, so without this a tool call would be a sibling of the
@@ -537,6 +550,80 @@ func (r *Run) End(ctx context.Context, output string, err error, cancelled bool)
 	end(ctx, r.span, err, cancelled)
 }
 
+// Prompt is what a model request sent, as far as its step's span records it.
+//
+// A request carries the whole conversation, so a span that recorded all of it
+// would repeat every earlier message on every step, and a session's trace
+// would grow with the square of its length. The earlier messages are already
+// in the trace, on the spans of the steps that first sent them.
+type Prompt struct {
+	// System is the system prompt and any other system messages from before
+	// New. Only a run's first step records it.
+	System []Message
+	// New is the model's last reply and the messages added since: all of the
+	// conversation when the model has not replied yet. The reply is kept
+	// because its reasoning is recorded nowhere else.
+	New []Message
+	// Total is how many messages the request carried.
+	Total int
+}
+
+// Message is one message of a Prompt.
+type Message struct {
+	Role      string
+	Content   string
+	ToolCalls []ToolCall
+}
+
+// ToolCall is a tool call a Message asked for.
+type ToolCall struct {
+	ID        string
+	Name      string
+	Arguments string
+}
+
+// attrs are the prompt's messages as OpenInference's flattened
+// llm.input_messages.* attributes. first says the step is its run's first,
+// which also records the system prompt.
+func (p Prompt) attrs(ctx context.Context, first bool) []attribute.KeyValue {
+	msgs := p.New
+	if first {
+		msgs = append(append([]Message(nil), p.System...), p.New...)
+	}
+	var attrs []attribute.KeyValue
+	for i, msg := range msgs {
+		prefix := fmt.Sprintf("llm.input_messages.%d.message.", i)
+		attrs = append(attrs,
+			attribute.String(prefix+"role", msg.Role),
+			attribute.String(prefix+"content", messageText(ctx, msg.Content)),
+		)
+		for c, call := range msg.ToolCalls {
+			prefix := fmt.Sprintf("%stool_calls.%d.tool_call.", prefix, c)
+			attrs = append(attrs,
+				attribute.String(prefix+"function.name", call.Name),
+				attribute.String(prefix+"function.arguments", messageText(ctx, call.Arguments)),
+				attribute.String(prefix+"id", call.ID),
+			)
+		}
+	}
+	return attrs
+}
+
+// messageText is s as a span may carry it: with its secrets hidden, and cut
+// to maxMessageBytes. Secrets are hidden first, since a cut could leave part
+// of one that redact no longer recognizes.
+func messageText(ctx context.Context, s string) string {
+	s = redact.Hide(ctx, s)
+	if len(s) <= maxMessageBytes {
+		return s
+	}
+	cut := maxMessageBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return fmt.Sprintf("%s\n[truncated: %d of %d bytes]", s[:cut], cut, len(s))
+}
+
 // Step is one request to a model. A nil Step means tracing is off.
 type Step struct {
 	span   trace.Span
@@ -558,10 +645,10 @@ func runSpanName(turn int, prompt string) string {
 
 // StartStep starts the span for a model request and returns the context to
 // make the request in. It is a child of the run, and the tool calls the
-// request goes on to make are its children. input is the prompt sent to the
-// model, recorded as input.value when text is captured; extra carries further
-// step attributes, such as the flattened OpenInference input messages.
-func (t *Tracer) StartStep(ctx context.Context, model, input string, extra ...attribute.KeyValue) (context.Context, *Step) {
+// request goes on to make are its children. Of prompt, the span records what
+// is new to the run (see Prompt), and only when text is captured; how many
+// messages the request carried is recorded either way.
+func (t *Tracer) StartStep(ctx context.Context, model string, prompt Prompt) (context.Context, *Step) {
 	if !t.Enabled() {
 		return ctx, nil
 	}
@@ -571,17 +658,18 @@ func (t *Tracer) StartStep(ctx context.Context, model, input string, extra ...at
 		attribute.String("gen_ai.request.model", model),
 		attribute.String("llm.model_name", model),
 		attribute.String("gen_ai.agent.name", t.agentName),
-		attribute.String("input.mime_type", "text/plain"),
 		attribute.String("output.mime_type", "text/plain"),
+		attribute.Int("crush.prompt.message_count", prompt.Total),
 	}
 	t.mu.Unlock()
+	first := true
 	if run := runFrom(ctx); run != nil {
 		attrs = append(attrs, run.sessionAttr(), run.conversationAttr())
+		first = !run.hasStep()
 	}
-	if t.capturesText() && input != "" {
-		attrs = append(attrs, attribute.String("input.value", redact.Hide(ctx, input)))
+	if t.capturesText() {
+		attrs = append(attrs, prompt.attrs(ctx, first)...)
 	}
-	attrs = append(attrs, extra...)
 	ctx, span := t.tracer().Start(ctx, "crush.llm_request", trace.WithAttributes(attrs...))
 	step := &Step{span: span, tracer: t}
 	if run := runFrom(ctx); run != nil {

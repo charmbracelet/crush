@@ -73,7 +73,7 @@ exporter is `otlp`: that would send every user's prompts to an unconfigured
 | Span | Attributes |
 | --- | --- |
 | The run | Named `Turn N: <prompt start>`, so a tracing back end groups and lists the turns of a session by number. `openinference.span.kind=agent`, `gen_ai.agent.name`, `session.id`, `gen_ai.conversation.id`, `input.value` (the prompt), `output.value` (the reply) |
-| Each model step | Named `crush.llm_request`. `openinference.span.kind=llm`, `gen_ai.request.model`, `llm.model_name`, `gen_ai.agent.name`, `session.id`, `gen_ai.conversation.id`, `gen_ai.usage.input_tokens` and the other token counts, `output.value` |
+| Each model step | Named `crush.llm_request`. `openinference.span.kind=llm`, `gen_ai.request.model`, `llm.model_name`, `gen_ai.agent.name`, `session.id`, `gen_ai.conversation.id`, `gen_ai.usage.input_tokens` and the other token counts, `crush.prompt.message_count`, `llm.input_messages.*` (what is new in the prompt, see below), `output.value` |
 | Each tool call | Named with the tool's canonical name (`Bash`, `Write`, `Edit`, `MultiEdit`, `Grep`, `Glob`, `WebSearch`, `TodoWrite`), so LiteLLM Lens sorts it into a task type. `openinference.span.kind=tool`, `tool.name`, `tool.id`, `gen_ai.operation.name=execute_tool`, `gen_ai.tool.name`, `gen_ai.agent.name`, `session.id`, `gen_ai.conversation.id`, `input.value`, `output.value` |
 
 A run that ends in an error is an error span; one the user cancelled is marked
@@ -82,6 +82,14 @@ a gateway in front of the model can tie what it spent to the step that spent
 it. A model request made outside any run, such as the one that titles a
 session, is not traced, and neither is one that is not a step of the run, such
 as the request that warms a provider's prompt cache.
+
+A model request carries the whole conversation, but its span records only what
+is new: the model's last reply and the messages since. The first step of a run
+also records the system prompt. Earlier messages are on the spans of the steps
+that first sent them, so a long session's trace grows with the conversation
+instead of repeating it on every step. `crush.prompt.message_count` is how many
+messages the request really carried. The text of one message, or of one tool
+call's arguments, is cut at 60 KiB, with a note of its full size.
 
 A tool call is a child of the model step that asked for it. When the model
 asks for several tools in one step, each is a child of that step.

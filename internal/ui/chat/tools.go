@@ -53,6 +53,10 @@ const (
 	ToolStatusSuccess
 	ToolStatusError
 	ToolStatusCanceled
+	// ToolStatusQueued is a call that has not started running, because
+	// the calls ahead of it, or the model's reply, are not done. It is
+	// derived for rendering; an item's own status stays ToolStatusRunning.
+	ToolStatusQueued
 )
 
 // ToolMessageItem represents a tool call message in the chat UI.
@@ -618,9 +622,19 @@ func (t *baseToolMessageItem) Status() ToolStatus {
 	return t.status
 }
 
-// computeStatus computes the effective status considering the result.
+// hasStarted reports whether the call is known to be running: the agent
+// stamped its start, it already streams output, or the provider runs it,
+// which leaves no local start.
+func (t *baseToolMessageItem) hasStarted() bool {
+	return t.toolCall.StartedAtMs != 0 || t.toolCall.ProviderExecuted || t.liveOutput != ""
+}
+
+// computeStatus computes the effective status considering the result. A
+// running call that has not started waits for the calls ahead of it.
 func (t *baseToolMessageItem) computeStatus() ToolStatus {
 	switch {
+	case t.result == nil && t.status == ToolStatusRunning && !t.hasStarted():
+		return ToolStatusQueued
 	case t.result == nil:
 		return t.status
 	case t.result.IsError && t.status == ToolStatusCanceled:
@@ -787,13 +801,16 @@ func unescapePartialString(s string) string {
 }
 
 // toolStateBlock renders everything a non-finished tool shows: the error,
-// cancellation or permission-wait text under its header. A running tool has
-// no body, so it is only the header, whose took= shows its progress.
+// cancellation, permission-wait or not-yet-started text under its header. A
+// running tool has no body, so it is only the header, whose took= shows its
+// progress.
 func toolStateBlock(sty *styles.Styles, opts *ToolRenderOpts, width int, header string) (string, bool) {
 	var msg string
 	switch opts.Status {
 	case ToolStatusError:
 		msg = toolErrorBlock(sty, opts.Result, width, opts.ExpandedContent)
+	case ToolStatusQueued:
+		msg = sty.Tool.StateQueued.Render("Waiting for tool to start...")
 	case ToolStatusCanceled:
 		msg = sty.Tool.StateCancelled.Render("Canceled.")
 	case ToolStatusAwaitingPermission:
@@ -933,6 +950,8 @@ func toolErrorBlock(sty *styles.Styles, result *message.ToolResult, width int, e
 // toolIcon returns the status icon for a tool call based on its status.
 func toolIcon(sty *styles.Styles, status ToolStatus) string {
 	switch status {
+	case ToolStatusQueued:
+		return sty.Tool.IconQueued.String()
 	case ToolStatusSuccess:
 		return sty.Tool.IconSuccess.String()
 	case ToolStatusError:

@@ -33,6 +33,10 @@ const (
 
 	// saveLockTimeout bounds the wait for another Crush that is saving.
 	saveLockTimeout = 2 * time.Second
+
+	// saveGateTimeout bounds the wait for code of the plugin that runs. If
+	// it goes on for longer, the save after it has to do.
+	saveGateTimeout = time.Second
 )
 
 // Scopes of a store.
@@ -169,7 +173,6 @@ func (p *Plugin) openStore(L *glua.LState, key storeKey, file string, fields map
 	}
 	if !p.stores.used.Swap(true) {
 		p.stores.open = make(map[storeKey]*store)
-		p.keep(p.saveStores)
 	}
 	s := &store{table: L.NewTable(), file: file, lost: make(map[string]bool)}
 	for _, name := range slices.Sorted(maps.Keys(fields)) {
@@ -209,6 +212,10 @@ func (m *Manager) changeSession(session string) {
 // adoptStore has the table that the plugin got for a session before there was
 // one, if it did, go on as that of the session that begins now.
 func (p *Plugin) adoptStore(session string) {
+	if !p.hold() {
+		return
+	}
+	defer p.letGo()
 	p.lock.close()
 	early := p.stores.open[storeKey{scope: scopeSession}]
 	p.lock.open()
@@ -219,9 +226,7 @@ func (p *Plugin) adoptStore(session string) {
 	file, fields := p.loadStore(key)
 	p.lock.close()
 	defer p.lock.open()
-	if !p.closed {
-		p.openStore(p.state, key, file, fields)
-	}
+	p.openStore(p.state, key, file, fields)
 }
 
 // ForgetSession removes what plugins kept for a session that was deleted.
@@ -251,6 +256,9 @@ func (p *Plugin) saveSoon() {
 
 // saveStores writes the stores that have changed.
 func (p *Plugin) saveStores() {
+	if !p.stores.used.Load() {
+		return
+	}
 	p.stores.saving.Lock()
 	defer p.stores.saving.Unlock()
 	// What changes from here on needs another save.
@@ -261,7 +269,11 @@ func (p *Plugin) saveStores() {
 		fields map[string]json.RawMessage
 	}
 	var changes []change
-	p.lock.close()
+	ctx, cancel := context.WithTimeout(context.Background(), saveGateTimeout)
+	defer cancel()
+	if p.lock.closeOr(ctx) != nil {
+		return
+	}
 	for _, s := range p.stores.open {
 		if s.file == "" {
 			continue

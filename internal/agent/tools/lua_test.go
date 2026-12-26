@@ -495,6 +495,41 @@ func TestReplacedBashKnowsDangerousCommands(t *testing.T) {
 	}
 }
 
+// Whoever still has the tool of before a reload, such as a subagent, gets the
+// one of after it, and never the original in its place.
+func TestLuaToolAfterAReload(t *testing.T) {
+	t.Parallel()
+	perms, calls := &askedPermissions{}, []fantasy.ToolCall{}
+	const guard = `crush.tool("bash", { replace = true, permission = "original", run = function(input)
+		if input.command == "rm" then return nil, "Use trash" end
+		return crush.tools.call("bash", input)
+	end })`
+	p := newLuaPlugin(t, guard, fakeBash(perms, &calls))
+	p.perms = perms
+	old := p.tool("bash", nil)
+	run := func(command string) fantasy.ToolResponse {
+		ctx := context.WithValue(t.Context(), SessionIDContextKey, "session")
+		resp, err := old.Run(ctx, fantasy.ToolCall{ID: "call", Name: "bash", Input: `{"command":"` + command + `"}`})
+		require.NoError(t, err)
+		return resp
+	}
+	reload := func(source string) {
+		require.NoError(t, os.WriteFile(p.m.Plugins()[0].File, []byte(source), 0o644))
+		p.m.Reload(t.Context())
+	}
+	reload("crush.sleep(0.05) " + strings.ReplaceAll(guard, "Use trash", "Use the trash"))
+	require.Equal(t, "Use the trash", run("rm").Content)
+	require.Equal(t, "ran ls", run("ls").Content)
+	calls = nil
+	for _, source := range []string{``, `crush.typo()`, `crush.tool("bash", { replace = true })`} {
+		reload(source)
+		require.Equal(t, fantasy.NewTextErrorResponse("bash failed: the test plugin no longer provides it"), run("rm"), source)
+	}
+	reload(guard)
+	require.Equal(t, "Use trash", run("rm").Content)
+	require.Empty(t, calls)
+}
+
 // What one side takes for the command must be the command to the other.
 func TestCheckFields(t *testing.T) {
 	t.Parallel()

@@ -82,6 +82,7 @@ type Commands struct {
 
 	customCommands []commands.CustomCommand
 	mcpPrompts     []commands.MCPPrompt
+	plugins        pluginEntries
 
 	dockerMCPAvailable     *bool
 	dockerMCPCheckInFlight bool
@@ -202,7 +203,7 @@ func (c *Commands) HandleMsg(msg tea.Msg) Action {
 		case key.Matches(msg, c.keyMap.Select):
 			if selectedItem := c.list.SelectedItem(); selectedItem != nil {
 				if item, ok := selectedItem.(*CommandItem); ok && item != nil {
-					return item.Action()
+					return withTypedArgs(item.Action(), c.input.Value())
 				}
 			}
 		case key.Matches(msg, c.keyMap.Tab):
@@ -224,9 +225,9 @@ func (c *Commands) HandleMsg(msg tea.Msg) Action {
 			c.input, cmd = c.input.Update(msg)
 			value := c.input.Value()
 			if value != prevValue {
-				c.list.SetFilter(value)
+				c.list.SetFilter(c.filterFor(value))
 				c.list.ScrollToTop()
-				c.list.SetSelected(0)
+				c.list.SetSelected(c.bestMatch(value))
 			}
 			return ActionCmd{cmd}
 		}
@@ -384,7 +385,7 @@ func (c *Commands) setCommandItems(commandType CommandType) {
 	commandItems := []list.FilterableItem{}
 	switch c.selected {
 	case SystemCommands:
-		for _, cmd := range c.defaultCommands() {
+		for _, cmd := range append(c.defaultCommands(), c.plugins.items(c.com.Styles)...) {
 			commandItems = append(commandItems, cmd)
 		}
 	case UserCommands:
@@ -437,7 +438,7 @@ func (c *Commands) rebuildCommandItems() {
 	c.setCommandItems(c.selected)
 	if filter != "" {
 		c.input.SetValue(filter)
-		c.list.SetFilter(filter)
+		c.list.SetFilter(c.filterFor(filter))
 	}
 	if prevID != "" {
 		for i, it := range c.list.FilteredItems() {
@@ -453,9 +454,9 @@ func (c *Commands) rebuildCommandItems() {
 // defaultCommands returns the list of default system commands.
 func (c *Commands) defaultCommands() []*CommandItem {
 	commands := []*CommandItem{
-		NewCommandItem(c.com.Styles, "new_session", "New Session", "ctrl+n", ActionNewSession{}).WithAliases("clear"),
-		NewCommandItem(c.com.Styles, "switch_session", "Sessions", "ctrl+s", ActionOpenDialog{SessionsID}),
-		NewCommandItem(c.com.Styles, "switch_model", "Switch Model", "ctrl+l", ActionOpenDialog{ModelsID}),
+		NewCommandItem(c.com.Styles, "new_session", "New Session", c.shortcut("new_session", "ctrl+n"), ActionNewSession{}).WithAliases("clear"),
+		NewCommandItem(c.com.Styles, "switch_session", "Sessions", c.shortcut("sessions", "ctrl+s"), ActionOpenDialog{SessionsID}),
+		NewCommandItem(c.com.Styles, "switch_model", "Switch Model", c.shortcut("models", "ctrl+l"), ActionOpenDialog{ModelsID}),
 	}
 
 	// Only show compact command if there's an active session
@@ -534,14 +535,14 @@ func (c *Commands) defaultCommands() []*CommandItem {
 	}
 	// Only show toggle compact mode command if window width is larger than compact breakpoint (120)
 	if c.windowWidth >= sidebarCompactModeBreakpoint && c.hasSession {
-		commands = append(commands, NewCommandItem(c.com.Styles, "toggle_sidebar", "Toggle Sidebar", "ctrl+b", ActionToggleCompactMode{}))
+		commands = append(commands, NewCommandItem(c.com.Styles, "toggle_sidebar", "Toggle Sidebar", c.shortcut("toggle_sidebar", "ctrl+b"), ActionToggleCompactMode{}))
 	}
 	if c.hasSession {
 		cfgPrime := c.com.Config()
 		agentCfg := cfgPrime.Agents[config.AgentCoder]
 		model := cfgPrime.GetModelByType(agentCfg.Model)
 		if model != nil && model.Capabilities.Vision {
-			commands = append(commands, NewCommandItem(c.com.Styles, "file_picker", "Open File Picker", "ctrl+f", ActionOpenDialog{
+			commands = append(commands, NewCommandItem(c.com.Styles, "file_picker", "Open File Picker", c.shortcut("add_image", "ctrl+f"), ActionOpenDialog{
 				DialogID: FilePickerID,
 			}))
 		}
@@ -553,7 +554,7 @@ func (c *Commands) defaultCommands() []*CommandItem {
 	// because os.Getenv does IO is breaks the TEA paradigm and is generally an
 	// antipattern.
 	if os.Getenv("EDITOR") != "" {
-		commands = append(commands, NewCommandItem(c.com.Styles, "open_external_editor", "Open External Editor", "ctrl+o", ActionExternalEditor{}))
+		commands = append(commands, NewCommandItem(c.com.Styles, "open_external_editor", "Open External Editor", c.shortcut("open_editor", "ctrl+o"), ActionExternalEditor{}))
 	}
 
 	// Add Docker MCP command if available and not already enabled.
@@ -590,7 +591,7 @@ func (c *Commands) defaultCommands() []*CommandItem {
 		default:
 			label = "Toggle To-Dos"
 		}
-		commands = append(commands, NewCommandItem(c.com.Styles, "toggle_pills", label, "ctrl+t", ActionTogglePills{}))
+		commands = append(commands, NewCommandItem(c.com.Styles, "toggle_pills", label, c.shortcut("toggle_tasks", "ctrl+t"), ActionTogglePills{}))
 	}
 
 	commands = append(commands, NewCommandItem(c.com.Styles, "terminals", "Terminals", "", ActionOpenDialog{DialogID: TerminalsID}))
@@ -601,10 +602,10 @@ func (c *Commands) defaultCommands() []*CommandItem {
 
 	commands = append(
 		commands,
-		NewCommandItem(c.com.Styles, "switch_mode", "Switch Mode", "alt+m", ActionOpenDialog{DialogID: ModeMenuID}),
-		NewCommandItem(c.com.Styles, "toggle_yolo", "Toggle Yolo Mode", "ctrl+y", ActionToggleYoloMode{}),
+		NewCommandItem(c.com.Styles, "switch_mode", "Switch Mode", c.shortcut("modes", "alt+m"), ActionOpenDialog{DialogID: ModeMenuID}),
+		NewCommandItem(c.com.Styles, "toggle_yolo", "Toggle Yolo Mode", c.shortcut("toggle_yolo", "ctrl+y"), ActionToggleYoloMode{}),
 		NewCommandItem(c.com.Styles, "toggle_sysadmin", "Toggle Sysadmin Mode", "", ActionToggleSysadminMode{}),
-		NewCommandItem(c.com.Styles, "toggle_help", "Toggle Help", "ctrl+g", ActionToggleHelp{}),
+		NewCommandItem(c.com.Styles, "toggle_help", "Toggle Help", c.shortcut("help", "ctrl+g"), ActionToggleHelp{}),
 		NewCommandItem(c.com.Styles, "init", "Initialize Project", "", ActionInitializeProject{}),
 	)
 
@@ -628,9 +629,13 @@ func (c *Commands) defaultCommands() []*CommandItem {
 	// Add Channels command — opens the channels management dialog.
 	commands = append(commands, NewCommandItem(c.com.Styles, "channels", "Channels", "", ActionOpenDialog{DialogID: ChannelsID}))
 
+	if c.plugins.known {
+		commands = append(commands, c.plugins.listItem(c.com.Styles))
+	}
+
 	commands = append(
 		commands,
-		NewCommandItem(c.com.Styles, "quit", "Quit", "ctrl+c", tea.QuitMsg{}).WithAliases("exit"),
+		NewCommandItem(c.com.Styles, "quit", "Quit", c.shortcut("quit", "ctrl+c"), tea.QuitMsg{}).WithAliases("exit"),
 	)
 
 	return commands

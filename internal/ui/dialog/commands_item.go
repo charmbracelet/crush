@@ -20,6 +20,9 @@ type CommandItem struct {
 	aliases     []string
 	t           *styles.Styles
 	hideInfo    bool
+	// note is shown after the title, and plugin where the shortcut goes if
+	// there is none. Commands of Lua plugins have them.
+	note, plugin string
 }
 
 var _ ListItem = &CommandItem{pickerRow: newPickerRow()}
@@ -58,6 +61,9 @@ func (c *CommandItem) Filter() string {
 	if c.description != "" {
 		base = base + " " + c.description
 	}
+	if c.note != "" {
+		base = base + " " + c.note
+	}
 	return base
 }
 
@@ -78,6 +84,10 @@ func (c *CommandItem) Shortcut() string {
 
 // InfoText implements infoColumnItem; the command shortcut is its info.
 func (c *CommandItem) InfoText() string {
+	if c.plugin != "" {
+		// However long a plugin's key is, Crush's stay visible.
+		return ""
+	}
 	return keyhint.Label(c.shortcut)
 }
 
@@ -96,6 +106,9 @@ func (c *CommandItem) Render(width int) string {
 	shortcut := keyhint.Label(c.shortcut)
 	if c.hideInfo {
 		shortcut = ""
+	}
+	if c.plugin != "" {
+		return c.renderPlugin(shortcut, width)
 	}
 	rendered := c.render(defaultListItemStyles(c.t), c.title, shortcut, width)
 	if c.description != "" {

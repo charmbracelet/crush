@@ -22,13 +22,17 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/charmbracelet/crush/internal/plugins"
 	"github.com/charmbracelet/crush/internal/shell"
 )
 
@@ -103,10 +107,17 @@ type Manager struct {
 	opts      Options
 	busyLimit time.Duration
 
-	mu      sync.RWMutex
-	plugins []*Plugin
-	started bool
-	changed []func()
+	mu       sync.RWMutex
+	plugins  []*Plugin
+	disabled map[string]bool     // plugins the user turned off, by name
+	replaced map[string][]string // tools that plugins last replaced, by file
+	started  bool
+	hung     map[string]time.Time // when plugins last hung, by name
+	changed  []func()
+
+	swap    swap            // see reload.go
+	open    context.Context // ends when Close begins
+	closing context.CancelFunc
 
 	ui      atomic.Pointer[UI]
 	uiReady chan struct{} // closed once a UI attached
@@ -119,6 +130,7 @@ type Manager struct {
 	providers    registry[*Provider]
 	tools        registry[*Tool]
 	toolSwitches registry[*ToolSwitch]
+	commandSet
 }
 
 // NewManager returns a manager without plugins. Load loads them.
@@ -126,7 +138,14 @@ func NewManager(opts Options) *Manager {
 	if opts.Env == nil {
 		opts.Env = os.Environ
 	}
-	return &Manager{opts: opts, busyLimit: busyLimit, uiReady: make(chan struct{})}
+	m := &Manager{
+		opts: opts, busyLimit: busyLimit, uiReady: make(chan struct{}),
+		hung: make(map[string]time.Time), replaced: make(map[string][]string),
+	}
+	m.keysKnown = make(chan struct{})
+	m.open, m.closing = context.WithCancel(context.Background())
+	m.swap.reload, m.swap.renew = m.reloadSoon, m.renew
+	return m
 }
 
 // Load runs every plugin's file. A plugin that fails is left out and keeps
@@ -136,38 +155,68 @@ func (m *Manager) Load(ctx context.Context) {
 	if m == nil {
 		return
 	}
+	end := m.swap.begin()
+	m.load(ctx)
+	end()
+	m.notifyChanged()
+}
+
+func (m *Manager) load(ctx context.Context) {
 	var files []string
-	if m.opts.Files != nil {
+	if m.opts.Files != nil && m.open.Err() == nil {
 		files = m.opts.Files()
 	}
 	var loaded []*Plugin
 	for _, file := range files {
-		p := newPlugin(m, file)
 		// The more specific of two plugins with one name wins, as for
 		// everything else in Crush. Those come later.
 		loaded = slices.DeleteFunc(loaded, func(other *Plugin) bool {
-			if other.name != p.name {
+			if other.name != plugins.LuaName(file) {
 				return false
 			}
-			slog.Info("Plugin replaced by one with the same name", "plugin", p.name, "old", other.file, "new", p.file)
+			slog.Info("Plugin replaced by one with the same name", "plugin", other.name, "old", other.file, "new", file)
 			other.close()
 			return true
 		})
-		if err := p.load(ctx); err != nil {
-			slog.Error("Failed to load plugin", "plugin", p.name, "file", p.file, "error", err)
-			p.close()
-			p.err = err
-		}
-		loaded = append(loaded, p)
+		loaded = append(loaded, m.loadFile(ctx, file))
 	}
 	m.mu.Lock()
 	m.plugins = loaded
 	started := m.started
 	m.mu.Unlock()
 	if started {
-		m.startPlugins(true)
+		m.startPlugins(loaded, true)
 	}
-	m.notifyChanged()
+}
+
+// loadFile runs a plugin's file, unless the user turned the plugin off.
+func (m *Manager) loadFile(ctx context.Context, file string) *Plugin {
+	p := newPlugin(m, file)
+	if m.isDisabled(p.name) {
+		p.disabled = true
+		p.close()
+		return p
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	defer context.AfterFunc(m.open, cancel)()
+	if err := p.load(ctx); err != nil {
+		slog.Error("Failed to load plugin", "plugin", p.name, "file", p.file, "error", err)
+		m.mu.RLock()
+		before := m.replaced[file]
+		m.mu.RUnlock()
+		for _, name := range append(p.replacedTools(), before...) {
+			p.setLost(name, true)
+		}
+		p.close()
+		if lost := p.lostTools(); len(lost) > 0 {
+			err = fmt.Errorf("%w; until that is fixed the agent has no %s, which the plugin replaces", err, joinWords(lost))
+		}
+		p.mu.Lock()
+		p.err = err
+		p.mu.Unlock()
+	}
+	return p
 }
 
 // Start lets the plugins run: their timers begin, and events reach them.
@@ -181,28 +230,23 @@ func (m *Manager) Start() {
 		return
 	}
 	m.started = true
+	plugins := m.plugins
 	m.mu.Unlock()
-	m.startPlugins(false)
+	m.startPlugins(plugins, false)
 }
 
-func (m *Manager) startPlugins(reload bool) {
-	for _, p := range m.all() {
-		if p.err != nil {
-			m.notify(Notify{Plugin: p.name, Text: "Plugin " + p.name + " did not load: " + p.err.Error(), Level: LevelError})
-			continue
+func (m *Manager) startPlugins(plugins []*Plugin, reload bool) {
+	for _, p := range plugins {
+		if p.failure() == nil && !p.disabled {
+			p.start()
 		}
-		p.start()
 	}
-	m.Post(EventStart, "", Event{"reload": reload})
-}
-
-// Reload loads the plugins again from their files.
-func (m *Manager) Reload(ctx context.Context) {
-	if m == nil {
-		return
+	for _, h := range m.handlers.all() {
+		if h.event == EventStart && slices.Contains(plugins, h.p) {
+			h.post("", Event{"reload": reload})
+		}
 	}
-	m.unload()
-	m.Load(ctx)
+	m.sayFailed(plugins)
 }
 
 // Close unloads the plugins, telling them first.
@@ -213,27 +257,42 @@ func (m *Manager) Close() {
 	m.mu.Lock()
 	m.changed = nil // Nobody has to act on what goes away for good.
 	m.mu.Unlock()
-	m.unload()
+	m.closing()
+	defer m.swap.begin()()
+	plugins := m.unload()
+	for _, p := range plugins {
+		p.kill()
+	}
+	// Crush may exit right after this, and nobody would be left to end what
+	// plugins have running.
+	timeout := time.After(closeTimeout)
+	for _, p := range plugins {
+		p.mu.Lock()
+		stuck := p.stuck
+		p.mu.Unlock()
+		if stuck {
+			continue
+		}
+		select {
+		case <-p.over:
+		case <-timeout:
+			slog.Warn("Leaving behind a plugin that does not stop", "plugin", p.name)
+			return
+		}
+	}
 }
 
-func (m *Manager) unload() {
-	ctx, cancel := context.WithTimeout(context.Background(), stopTimeout)
-	defer cancel()
-	m.mu.RLock()
-	started := m.started
-	m.mu.RUnlock()
-	if started {
-		m.Emit(ctx, EventStop, "", Event{})
-	}
+func (m *Manager) unload() []*Plugin {
 	m.mu.Lock()
 	plugins := m.plugins
 	m.plugins = nil
 	m.mu.Unlock()
 	var wg sync.WaitGroup
 	for _, p := range plugins {
-		wg.Go(p.close)
+		wg.Go(p.retire)
 	}
 	wg.Wait()
+	return plugins
 }
 
 // Info describes a plugin to the user.
@@ -243,13 +302,32 @@ type Info struct {
 	// Err is why the plugin did not load or had to be stopped, nil if it is
 	// fine.
 	Err error
+	// Disabled means that the user turned the plugin off.
+	Disabled bool
+	// Added counts what the plugin added, by kind in words for the user, such
+	// as "command".
+	Added map[string]int
 }
 
-// Plugins describes every plugin in load order, failed ones included.
+// Summary says what the plugin added, "" if that is nothing.
+func (i Info) Summary() string {
+	parts := make([]string, 0, len(i.Added))
+	for _, kind := range slices.Sorted(maps.Keys(i.Added)) {
+		n := i.Added[kind]
+		if n > 1 {
+			kind += "s"
+		}
+		parts = append(parts, fmt.Sprintf("%d %s", n, kind))
+	}
+	return strings.Join(parts, ", ")
+}
+
+// Plugins describes every plugin in load order, including those that failed
+// or are turned off.
 func (m *Manager) Plugins() []Info {
 	var infos []Info
 	for _, p := range m.all() {
-		infos = append(infos, Info{Name: p.name, File: p.file, Err: p.err})
+		infos = append(infos, Info{Name: p.name, File: p.file, Err: p.failure(), Disabled: p.disabled, Added: p.counts()})
 	}
 	return infos
 }
@@ -275,6 +353,10 @@ func (m *Manager) OnChange(fn func()) {
 }
 
 func (m *Manager) notifyChanged() {
+	if m.swap.running() {
+		// Once is enough, when it is over.
+		return
+	}
 	m.mu.RLock()
 	listeners := slices.Clone(m.changed)
 	m.mu.RUnlock()
@@ -476,9 +558,11 @@ func (r *registry[T]) all() []T {
 // telling the rest of Crush both times.
 func register[T any](p *Plugin, r *registry[T], value T) (remove func()) {
 	undo := r.add(value)
+	p.count(value, 1)
 	p.m.notifyChanged()
 	return func() {
 		undo()
+		p.count(value, -1)
 		p.m.notifyChanged()
 	}
 }

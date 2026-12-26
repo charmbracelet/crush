@@ -447,7 +447,7 @@ func (mgr *Manager) getOrRenewClient(ctx context.Context, name string) (*ClientS
 	// StateError closes the dead session and clears its tools, prompts, and
 	// resources from the registry. Report the failure against the exact
 	// session that failed the ping so only that session is torn down.
-	mgr.updateState(name, StateError, maybeTimeoutErr(pingErr, timeout), sess, state.Counts)
+	mgr.updateState(name, StateError, maybeTimeoutErr(ctx, pingErr, timeout), sess, state.Counts)
 
 	// Capture the generation so a reconcile teardown that lands mid-renewal
 	// invalidates this rebuild instead of letting it clobber the newer one.
@@ -710,7 +710,7 @@ func (mgr *Manager) createSession(ctx context.Context, name string, m config.MCP
 	session, err := client.Connect(mcpCtx, transport, nil)
 	if err != nil {
 		err = maybeStdioErr(err, transport)
-		mgr.updateState(name, StateError, maybeTimeoutErr(err, timeout), nil, Counts{})
+		mgr.updateState(name, StateError, maybeTimeoutErr(ctx, err, timeout), nil, Counts{})
 		slog.Error("MCP client failed to initialize", "error", err, "name", name)
 		cancel()
 		cancelTimer.Stop()

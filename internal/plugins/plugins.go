@@ -1,11 +1,11 @@
 // Package plugins installs and updates plugins from GitHub.
 //
 // A plugin is a Bash script that declares providers and tools with the same
-// builtins a
-// crushrc uses, and the config loader executes every non-hidden *.sh it finds
-// in a plugins directory. This package is the installer half: it fetches a
-// repository, records the exact commit each installed file came from, and
-// keeps that record in a hidden lock file beside the scripts.
+// builtins a crushrc uses, or a Lua file for everything else. The config
+// loader runs the ones it finds in a plugins directory. This package is the
+// installer half: it fetches a repository, records the exact commit each
+// installed file came from, and keeps that record in a hidden lock file beside
+// the plugins.
 package plugins
 
 import (
@@ -29,7 +29,7 @@ const (
 	// finds, and a lock file is not a plugin.
 	ManifestName = ".plugin.json"
 
-	// PluginExt is the only extension the loader is willing to run.
+	// PluginExt is the extension of plugins written in Bash.
 	PluginExt = ".sh"
 
 	// ProjectConfigDirName is the working directory's Crush config folder and
@@ -39,7 +39,8 @@ const (
 	PluginDirName        = "plugins"
 
 	// ManifestVersion is the lock file format this package reads and writes.
-	ManifestVersion = 1
+	// An install of version 1 has only the Bash plugins of its repository.
+	ManifestVersion = 2
 )
 
 // File modes for installed content, matching how a hand-dropped plugin is
@@ -238,8 +239,7 @@ func ProjectRoot(cwd string) string {
 	return filepath.Join(cwd, ProjectConfigDirName, PluginDirName)
 }
 
-// TrustNote is the standing warning for every installed plugin: a plugin is
-// Bash that runs at config load with the user's shell privileges, so the
-// review is the only check it gets.
-const TrustNote = `Plugins are trusted code: each one is a Bash script that runs at
-config load with your shell privileges. Review them before you use them.`
+// TrustNote is the standing warning for every installed plugin: it runs with
+// the user's privileges, so the review is the only check it gets.
+const TrustNote = `Plugins are trusted code: they run whenever Crush starts and can do
+whatever you can. Review them before you use them.`

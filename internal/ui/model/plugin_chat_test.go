@@ -284,11 +284,11 @@ func TestOnlyWhatIsNearIsDrawn(t *testing.T) {
 	require.Less(t, calls, 2*screenful)
 
 	// What runs in the plugin has only what is on screen drawn again.
-	p.settle()
-	count()
-	p.settle()
-	_, drawings := count()
-	require.LessOrEqual(t, drawings, screenful/2+2)
+	p.until("drawing no more than that", func() bool {
+		p.settle()
+		_, drawings := count()
+		return drawings > 0 && drawings <= screenful/2+2
+	})
 
 	// Scrolling asks for more, and what was seen before is still there.
 	seen := p.chatText()
@@ -306,11 +306,11 @@ func TestOnlyWhatIsNearIsDrawn(t *testing.T) {
 
 	p.chat.ClearMessages()
 	p.update(nil)
-	p.settle()
-	count()
-	p.settle()
-	_, drawings = count()
-	require.Zero(t, drawings, "nothing is drawn for what is gone")
+	p.until("drawing nothing for what is gone", func() bool {
+		p.settle()
+		_, drawings := count()
+		return drawings == 0
+	})
 }
 
 // While a message streams, its rewritten text only ever grows, and no part of

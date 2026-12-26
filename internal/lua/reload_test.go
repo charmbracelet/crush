@@ -178,7 +178,11 @@ func TestReloadHoldsBackEvents(t *testing.T) {
 		crush.emit("tool.check")
 		crush.notify("loading")
 		crush.sleep(1)`+source)
-	go m.Reload(context.Background())
+	reloaded := make(chan struct{})
+	go func() {
+		defer close(reloaded)
+		m.Reload(context.Background())
+	}()
 	ui.WaitMessages(t, "old starts", "loading")
 	require.True(t, m.Reloading())
 	require.True(t, m.HandlesEvent("tool.check"))
@@ -188,6 +192,7 @@ func TestReloadHoldsBackEvents(t *testing.T) {
 	require.Equal(t, "new", m.Emit(t.Context(), "tool.check", "", lua.Event{})["version"])
 	require.False(t, m.Reloading())
 	ui.WaitMessages(t, "old starts", "loading", "new starts", "new heard 1", "new runs", "new pressed")
+	<-reloaded
 	require.EqualValues(t, 1, changes.Load(), "one reload is one change")
 
 	// Whoever fired an event can give up on it.
@@ -260,10 +265,20 @@ func TestReloadInALoopIsSlow(t *testing.T) {
 	t.Parallel()
 	begin := time.Now()
 	_, ui := load(t, `crush.on("start", function() crush.notify("start") crush.reload() end)`)
-	require.Eventually(t, func() bool { return len(ui.Messages()) > 0 }, waitFor, tick)
+	require.Eventually(t, func() bool { return starts(ui) > 0 }, waitFor, tick)
 	time.Sleep(500 * time.Millisecond)
-	starts := len(ui.Messages())
-	require.LessOrEqual(t, starts, 1+int(time.Since(begin)/time.Second))
+	n := starts(ui)
+	require.LessOrEqual(t, n, 1+int(time.Since(begin)/time.Second))
+}
+
+// starts is how often a plugin has said "start".
+func starts(ui *luatest.Fake) (n int) {
+	for _, message := range ui.Messages() {
+		if message == "start" {
+			n++
+		}
+	}
+	return n
 }
 
 // Who asks during a reload waits as long, from its end on.
@@ -277,8 +292,8 @@ func TestReloadAskedForDuringAReloadIsSlow(t *testing.T) {
 	begin := time.Now()
 	m.Reload(t.Context())
 	time.Sleep(500 * time.Millisecond)
-	starts := len(ui.Messages()) - 1
-	require.LessOrEqual(t, starts, 1+int(time.Since(begin)/time.Second))
+	n := starts(ui) - 1
+	require.LessOrEqual(t, n, 1+int(time.Since(begin)/time.Second))
 }
 
 func TestReloadsAtTheSameTime(t *testing.T) {

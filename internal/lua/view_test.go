@@ -75,12 +75,15 @@ func TestViewFollowsTheState(t *testing.T) {
 	shows("1 in 10x2", 10, 2)
 	shows("1 in 20x2", 20, 2)
 
-	// Code that changes nothing on screen must not cause frames.
-	redraws, node := ui.Redraws(), view.Node(20, 2)
+	// Each of these asked for a frame. Code that changes nothing on screen
+	// must not.
+	const frames = 3
+	require.Eventually(t, func() bool { return ui.Redraws() == frames }, 30*time.Second, time.Millisecond)
+	node := view.Node(20, 2)
 	m.Emit(t.Context(), "nothing.here", "", lua.Event{})
 	m.Emit(t.Context(), "start.now", "", lua.Event{})
 	time.Sleep(20 * time.Millisecond)
-	require.Equal(t, redraws, ui.Redraws())
+	require.Equal(t, frames, ui.Redraws())
 	require.Same(t, node, view.Node(20, 2))
 }
 

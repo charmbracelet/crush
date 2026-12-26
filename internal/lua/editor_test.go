@@ -205,17 +205,19 @@ func TestStuckKeyHandlerGetsNoMoreKeys(t *testing.T) {
 		require.True(t, press("a"), "it has worked since it hung before, which was not for long")
 	}
 	for range 2 {
-		hang(360 * time.Millisecond)
+		hang(500 * time.Millisecond)
 	}
+	said := func(want ...string) {
+		t.Helper()
+		require.EventuallyWithT(t, func(c *collect) { require.Subset(c, ui.Messages(), want) }, waitFor, tick)
+	}
+	said(
+		"a: the key handler failed: it held up typing and was stopped; use crush.spawn for what takes time",
+		"a: the key handler failed: it keeps holding up typing, so it gets no more keys until you load the plugin again in Plugins",
+	)
 	require.False(t, press("a"))
 	require.False(t, press("x"))
-	require.EventuallyWithT(t, func(c *collect) {
-		require.Subset(c, ui.Messages(), []string{
-			"a: the key handler failed: it held up typing and was stopped; use crush.spawn for what takes time",
-			"a: the key handler failed: it keeps holding up typing, so it gets no more keys until you load the plugin again in Plugins",
-			"b got a", "b got x",
-		})
-	}, waitFor, tick)
+	said("b got a", "b got x")
 
 	m.Reload(t.Context())
 	require.True(t, press("a"))

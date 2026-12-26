@@ -3,6 +3,7 @@ package lua_test
 import (
 	"context"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -149,6 +150,7 @@ func TestProgramWithoutAUI(t *testing.T) {
 // lost.
 func TestProgramMessagesKeepTheirOrder(t *testing.T) {
 	t.Parallel()
+	sent := filepath.Join(t.TempDir(), "sent")
 	_, s := playPrograms(t, `
 		crush.on("start", function()
 			crush.ui.run {
@@ -157,8 +159,10 @@ func TestProgramMessagesKeepTheirOrder(t *testing.T) {
 				update = function(self, msg)
 					if msg.type == "own" then
 						-- Everything else arrives meanwhile.
-						local stop = os.clock() + 0.1
-						while os.clock() < stop do end
+						crush.notify("busy")
+						local file
+						repeat file = io.open([[`+sent+`]]) until file
+						file:close()
 					end
 					self.seen[#self.seen + 1] = (msg.key or msg.action or msg.type) .. (msg.x or msg.width or "")
 					if msg.key == "q" then crush.notify(table.concat(self.seen, " ")) end
@@ -167,7 +171,7 @@ func TestProgramMessagesKeepTheirOrder(t *testing.T) {
 			}
 		end)`)
 	program := s.next(t)
-	time.Sleep(20 * time.Millisecond)
+	s.WaitMessages(t, "busy")
 	mouse := func(action string, x int) {
 		program.Send(lua.Event{"type": "mouse", "action": action, "x": x})
 	}
@@ -185,7 +189,8 @@ func TestProgramMessagesKeepTheirOrder(t *testing.T) {
 	program.Send(lua.Event{"type": "resize", "width": 30})
 	program.Send(lua.Event{"type": "resize", "width": 40})
 	pressKeys(program, "a", "a", "q")
-	s.WaitMessages(t, "resize20 own own too move4 press5 drag7 release7 press8 drag9 wheel_down9 wheel_down9 resize40 a a q")
+	write(t, sent, "")
+	s.WaitMessages(t, "busy", "resize20 own own too move4 press5 drag7 release7 press8 drag9 wheel_down9 wheel_down9 resize40 a a q")
 }
 
 // A program that has yet to load something can't be drawn or handle a key.

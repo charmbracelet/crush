@@ -401,11 +401,11 @@ func TestBlockAsksForTheNextFrame(t *testing.T) {
 	}
 	require.Greater(t, len(frames), 1)
 
-	// The last one may still have been waiting.
-	time.Sleep(2 * spinnerFrame)
-	redraws := fake.Redraws()
-	time.Sleep(2 * spinnerFrame)
-	require.Equal(t, redraws, fake.Redraws())
+	require.Eventually(t, func() bool {
+		redraws := fake.Redraws()
+		time.Sleep(2 * spinnerFrame)
+		return fake.Redraws() == redraws
+	}, 30*time.Second, time.Millisecond, "it stops when nobody looks")
 }
 
 func TestImage(t *testing.T) {

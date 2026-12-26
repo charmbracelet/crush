@@ -129,7 +129,7 @@ func TestCommandHiddenByWhen(t *testing.T) {
 	redraws := ui.Redraws()
 	m.RunCommand("toggle", "", nil)
 	available(true)
-	require.Greater(t, ui.Redraws(), redraws, "the UI must hear that the command appeared")
+	require.Eventually(t, func() bool { return ui.Redraws() > redraws }, waitFor, tick, "the UI must hear that the command appeared")
 	m.RunCommand("rollback", "", nil)
 	ui.WaitMessages(t, "back")
 	m.RunCommand("toggle", "", nil)

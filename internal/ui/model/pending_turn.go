@@ -85,10 +85,15 @@ type turnTail struct {
 
 func (m *UI) turnTail() turnTail {
 	item := m.chat.lastItemBeforeTurnTimer()
-	if c, ok := item.(turnTimerCarrier); ok && c.CarriesTurnTimer() {
-		return turnTail{carrier: c}
-	}
 	tool, isTool := item.(chat.ToolMessageItem)
+	if c, ok := item.(turnTimerCarrier); ok && c.CarriesTurnTimer() {
+		if !chat.SpinnerCovered(item) {
+			return turnTail{carrier: c}
+		}
+		if isTool && !tool.ToolCall().Finished {
+			return turnTail{}
+		}
+	}
 	if isTool && tool.Status() == chat.ToolStatusAwaitingPermission {
 		return turnTail{waiting: true}
 	}

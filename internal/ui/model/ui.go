@@ -1309,6 +1309,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if cmd := m.setSessionMessagesWithBusy(msgs, msg.dispatchBusy); cmd != nil {
 			cmds = append(cmds, cmd)
 		}
+		cmds = append(cmds, m.replaySessionEvents())
 		cmds = append(cmds, m.scheduleMemRelease())
 		// The nested agent transcripts are read now, after the transcript
 		// is up, and attached when they land.
@@ -1453,6 +1454,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.autoExpandPillsIfReasonable()
 		}
 	case pubsub.Event[message.Message]:
+		m.bufferSessionEvent(msg)
 		// Check if this is a child session message for an agent tool.
 		if m.session == nil {
 			break
@@ -1465,9 +1467,8 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			break
 		}
-		switch msg.Type {
-		case pubsub.CreatedEvent:
-			cmds = append(cmds, m.appendSessionMessage(msg.Payload))
+		cmds = append(cmds, m.handleSessionMessage(msg))
+		if msg.Type == pubsub.CreatedEvent {
 			// A new message is a run boundary — a user prompt starting
 			// a turn or the agent replying/dequeueing. Drop the
 			// memoized busy state and re-fetch it and the queue
@@ -1482,11 +1483,6 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if cmd := m.dispatchPromptQueueRefresh(); cmd != nil {
 				cmds = append(cmds, cmd)
 			}
-		case pubsub.UpdatedEvent:
-			cmds = append(cmds, m.updateSessionMessage(msg.Payload))
-		case pubsub.DeletedEvent:
-			m.chat.RemoveMessage(msg.Payload.ID)
-			m.chat.RemoveMessage(chat.AssistantInfoID(msg.Payload.ID))
 		}
 		// start the spinner if there is a new message
 		if hasInProgressTodo(m.session.Todos) && m.isAgentBusy() && !m.todoIsSpinning {
@@ -2198,6 +2194,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			cmds = append(cmds, cmd)
 		}
 	}
+	m.chat.SyncPlugins(m.state == uiChat)
 	if cmd := m.endFrameUpdate(); cmd != nil {
 		cmds = append(cmds, cmd)
 	}
@@ -2476,6 +2473,20 @@ func (m *UI) setMessagePlanFlags(items []chat.MessageItem) {
 	}
 }
 
+// handleSessionMessage shows a change to the messages of the current session.
+func (m *UI) handleSessionMessage(event pubsub.Event[message.Message]) tea.Cmd {
+	switch event.Type {
+	case pubsub.CreatedEvent:
+		return m.appendSessionMessage(event.Payload)
+	case pubsub.UpdatedEvent:
+		return m.updateSessionMessage(event.Payload)
+	case pubsub.DeletedEvent:
+		m.chat.RemoveMessage(event.Payload.ID)
+		m.chat.RemoveMessage(chat.AssistantInfoID(event.Payload.ID))
+	}
+	return nil
+}
+
 // appendSessionMessage appends a new message to the current session in the chat
 // if the message is a tool result it will update the corresponding tool call message
 func (m *UI) appendSessionMessage(msg message.Message) tea.Cmd {
@@ -2548,6 +2559,8 @@ func (m *UI) appendSessionMessage(msg message.Message) tea.Cmd {
 				}
 			}
 		}
+	case message.Plugin:
+		m.appendCard(&msg)
 	}
 	return tea.Sequence(cmds...)
 }
@@ -2645,6 +2658,10 @@ func (m *UI) focusActiveInline(focus uiFocusState) {
 // calls as well that is why we need to handle creating/updating each tool call
 // message too.
 func (m *UI) updateSessionMessage(msg message.Message) tea.Cmd {
+	if msg.Role == message.Plugin {
+		m.updateCard(&msg)
+		return nil
+	}
 	// A message update means work is active; the animation clock may have
 	// been frozen by a non-busy session reload (ghost-spinner guard).
 	m.animClock.frozen = false
@@ -2658,21 +2675,13 @@ func (m *UI) updateSessionMessage(msg message.Message) tea.Cmd {
 		}
 	}
 
-	shouldRenderAssistant := chat.ShouldRenderAssistantMessage(&msg)
-	// If the message of the assistant does not have any response just tool
-	// calls we need to remove it, but keep the info item per finished turn
-	// renders so the footer (model/provider/duration) remains visible.
-	if !shouldRenderAssistant && len(msg.ToolCalls()) > 0 && existingItem != nil {
-		m.chat.RemoveMessage(msg.ID)
-	}
-
 	// The info item shows for every turn with a Prism-routed model, and
 	// for the final turn of the prompt. It is removed again when the
 	// turn no longer qualifies (e.g. a retry reset the stream).
 	if infoItem := m.chat.MessageItem(chat.AssistantInfoID(msg.ID)); chat.ShouldShowAssistantInfo(&msg) {
 		if infoItem == nil {
 			newInfoItem := chat.NewAssistantInfoItem(m.com.Styles, &msg, m.com.Config(), time.Unix(m.lastUserMessageTime, 0))
-			m.chat.AppendMessages(newInfoItem)
+			m.chat.AppendToMessage(msg.ID, newInfoItem)
 		}
 	} else if infoItem != nil {
 		m.chat.RemoveMessage(chat.AssistantInfoID(msg.ID))
@@ -2698,7 +2707,16 @@ func (m *UI) updateSessionMessage(msg message.Message) tea.Cmd {
 		}
 	}
 
-	m.chat.AppendMessages(items...)
+	m.chat.AppendToMessage(msg.ID, items...)
+
+	shouldRenderAssistant := chat.ShouldRenderAssistantMessage(&msg)
+	// If the message of the assistant does not have any response just tool
+	// calls we need to remove it, but keep the info item per finished turn
+	// renders so the footer (model/provider/duration) remains visible.
+	if !shouldRenderAssistant && len(msg.ToolCalls()) > 0 && existingItem != nil {
+		m.chat.RemoveMessage(msg.ID)
+	}
+
 	if m.chat.Follow() {
 		m.chat.ScrollToBottom()
 		m.chat.SelectLast()

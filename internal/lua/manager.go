@@ -126,7 +126,6 @@ type Manager struct {
 	notices line
 
 	handlers     registry[*handler]
-	drawers      registry[*drawer]
 	providers    registry[*Provider]
 	tools        registry[*Tool]
 	toolSwitches registry[*ToolSwitch]
@@ -134,6 +133,12 @@ type Manager struct {
 	screen screen
 	editor editorParts
 	themes themeParts
+
+	// What plugins make of the chat, see chat.go.
+	drawers    registry[*Drawer] // of tool calls
+	cards      registry[*Drawer]
+	rewriters  registry[*Drawer]
+	expansions registry[*bool]
 }
 
 // NewManager returns a manager without plugins. Load loads them.

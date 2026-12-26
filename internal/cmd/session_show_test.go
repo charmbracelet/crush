@@ -1,6 +1,8 @@
 package cmd
 
 import (
+	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -37,4 +39,16 @@ func TestOutputSessionHuman_InlineCodeIsPaddedWithPlainSpaces(t *testing.T) {
 	content := ansi.Strip(string(data))
 	require.Contains(t, content, "open  dir/example.js  now")
 	require.NotContains(t, content, styles.CodespanPadding)
+}
+
+func TestOutputSessionJSON_Card(t *testing.T) {
+	t.Parallel()
+
+	msg := &message.Message{ID: "m1", Role: message.Plugin, Parts: []message.ContentPart{
+		message.Card{Kind: "demo/deploy", Data: json.RawMessage(`{"name":"web"}`)},
+	}}
+	var out bytes.Buffer
+	require.NoError(t, outputSessionJSON(&out, session.Session{ID: "s1"}, []*message.Message{msg}))
+	require.Contains(t, out.String(), `"role":"plugin"`)
+	require.Contains(t, out.String(), `"parts":[{"type":"card","kind":"demo/deploy","data":{"name":"web"}}]`)
 }

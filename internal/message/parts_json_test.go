@@ -1,6 +1,7 @@
 package message
 
 import (
+	"encoding/json"
 	"testing"
 
 	"charm.land/fantasy"
@@ -24,6 +25,7 @@ func TestPartsRoundTrip(t *testing.T) {
 		ShellCommand{Command: "ls -la", Output: "total 0", ExitCode: 0},
 		SubAgentReport{Label: "auth-review", Output: "two findings", Failed: true},
 		SubAgentReport{Label: "go test", Output: "ok", Job: "07A"},
+		Card{Kind: "demo/deploy", Data: json.RawMessage(`{"steps":[1,2]}`), Tell: "deployed"},
 	}
 
 	encoded, err := marshalParts(parts)

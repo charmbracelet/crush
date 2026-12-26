@@ -204,6 +204,10 @@ type baseToolMessageItem struct {
 	// output so a plain click on a URL opens it in the browser (see
 	// parseHyperlinkSpans for why the app must handle this itself).
 	links hyperlinkIndex
+
+	// drawing is what Lua plugins draw instead, see plugin.go.
+	drawing      pluginDrawing
+	pluginResult pluginResult
 }
 
 // LiveOutputItem is implemented by tool items that can show output while
@@ -448,13 +452,17 @@ func (t *baseToolMessageItem) RawRender(width int) string {
 		// mid-render makes the next frame render again.
 		timer := t.timerKey()
 		t.anim.TakeDrawn()
-		content = t.appendImageRows(t.renderTool(toolItemWidth), toolItemWidth)
+		if t.drawing.drawn {
+			content = t.renderDrawing(toolItemWidth)
+		} else {
+			content = t.appendImageRows(t.renderTool(toolItemWidth, t.isCompact), toolItemWidth)
+		}
 		t.rendered = true
 		t.animDrawn = t.anim.TakeDrawn()
 		t.renderedTimer = timer
 
 		// Prepend hook indicator if hooks ran for this tool call.
-		if t.result != nil {
+		if t.result != nil && !t.drawing.bare {
 			if hookLine := toolOutputHookIndicator(t.sty, t.result.Metadata, toolItemWidth); hookLine != "" {
 				content = hookLine + "\n\n" + content
 			}
@@ -474,12 +482,13 @@ func (t *baseToolMessageItem) RawRender(width int) string {
 
 // renderTool renders the call with its tool's renderer, except a call that
 // failed before any input was written: its renderer would only say the
-// input is invalid, so it gets its name and the real error instead.
-func (t *baseToolMessageItem) renderTool(width int) string {
+// input is invalid, so it gets its name and the real error instead. A compact
+// call is just its header line.
+func (t *baseToolMessageItem) renderTool(width int, compact bool) string {
 	if t.result != nil && t.result.IsError && strings.TrimSpace(t.toolCall.Input) == "" {
 		width = cappedMessageWidth(width)
 		header := toolHeader(t.sty, t.computeStatus(), prettifyToolName(t.toolCall.Name), width, nil)
-		if t.isCompact {
+		if compact {
 			return header
 		}
 		return joinToolParts(header, toolErrorContent(t.sty, t.result, width))
@@ -489,7 +498,7 @@ func (t *baseToolMessageItem) renderTool(width int) string {
 		Result:          t.result,
 		Anim:            t.anim,
 		ExpandedContent: t.expandedContent,
-		Compact:         t.isCompact,
+		Compact:         compact,
 		IsSpinning:      t.isSpinning(),
 		Status:          t.computeStatus(),
 		Elapsed:         t.elapsed(),

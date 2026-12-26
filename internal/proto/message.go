@@ -50,6 +50,7 @@ const (
 	User      MessageRole = "user"
 	System    MessageRole = "system"
 	Tool      MessageRole = "tool"
+	Plugin    MessageRole = "plugin"
 )
 
 // MarshalText implements the [encoding.TextMarshaler] interface.
@@ -211,6 +212,15 @@ type SubAgentReport struct {
 }
 
 func (SubAgentReport) isPart() {}
+
+// Card is something a Lua plugin added to the chat.
+type Card struct {
+	// Kind is "plugin/kind".
+	Kind string          `json:"kind"`
+	Data json.RawMessage `json:"data"`
+}
+
+func (Card) isPart() {}
 
 // MarshalJSON implements the [json.Marshaler] interface.
 func (m Message) MarshalJSON() ([]byte, error) {
@@ -521,6 +531,7 @@ const (
 	finishType         partType = "finish"
 	shellCommandType   partType = "shell_command"
 	subAgentReportType partType = "sub_agent_report"
+	cardType           partType = "card"
 )
 
 type partWrapper struct {
@@ -554,6 +565,8 @@ func MarshalParts(parts []ContentPart) ([]byte, error) {
 			typ = shellCommandType
 		case SubAgentReport:
 			typ = subAgentReportType
+		case Card:
+			typ = cardType
 		default:
 			return nil, fmt.Errorf("unknown part type: %T", part)
 		}
@@ -639,6 +652,12 @@ func UnmarshalParts(data []byte) ([]ContentPart, error) {
 			parts = append(parts, part)
 		case subAgentReportType:
 			part := SubAgentReport{}
+			if err := json.Unmarshal(wrapper.Data, &part); err != nil {
+				return nil, err
+			}
+			parts = append(parts, part)
+		case cardType:
+			part := Card{}
 			if err := json.Unmarshal(wrapper.Data, &part); err != nil {
 				return nil, err
 			}

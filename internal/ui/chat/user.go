@@ -49,6 +49,9 @@ type UserMessageItem struct {
 	// (terminals defer link clicks to the app under mouse reporting;
 	// see parseHyperlinkSpans).
 	links hyperlinkIndex
+
+	// text is what Lua plugins make of the message, see plugin.go.
+	text pluginText
 }
 
 // newAttachmentRenderer builds the renderer user messages use to draw their
@@ -87,7 +90,7 @@ func (m *UserMessageItem) RawRender(width int) string {
 		return m.renderHighlighted(content, cappedWidth, height)
 	}
 
-	msgContent := strings.TrimSpace(m.message.Content().Text)
+	msgContent := strings.TrimSpace(m.text.of(m.message.Content().Text))
 
 	// Check if this is a skill invocation (loaded_skill XML)
 	if strings.HasPrefix(msgContent, "<loaded_skill>") {

@@ -324,6 +324,8 @@ func decodeEventPayload(p pubsub.Payload) (any, bool) {
 		return decodeAs[pubsub.Event[proto.SkillsEvent]](p.Payload)
 	case pubsub.PayloadTypeRunComplete:
 		return decodeAs[pubsub.Event[proto.RunComplete]](p.Payload)
+	case pubsub.PayloadTypePluginNotice:
+		return decodeAs[pubsub.Event[proto.PluginNotice]](p.Payload)
 	case pubsub.PayloadTypeUpdateAvailable:
 		return decodeAs[pubsub.Event[proto.UpdateAvailable]](p.Payload)
 	case pubsub.PayloadTypeHostTheme:

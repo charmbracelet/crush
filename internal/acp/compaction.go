@@ -7,6 +7,7 @@ import (
 	acp "github.com/coder/acp-go-sdk"
 
 	"github.com/charmbracelet/crush/internal/agent/notify"
+	"github.com/charmbracelet/crush/internal/lua"
 	"github.com/charmbracelet/crush/internal/message"
 )
 
@@ -130,18 +131,52 @@ func (a *agent) notice(w *workspace, n notify.Notification) {
 	default:
 		return
 	}
+	u := &acp.SessionUpdateNotice{Severity: severity, Title: title}
+	if description != "" {
+		u.Description = &description
+	}
 	for _, s := range a.sessionsOf(w) {
-		if n.SessionID != "" && n.SessionID != s.id {
-			continue
+		if n.SessionID == "" || n.SessionID == s.id {
+			s.notice(u)
 		}
-		s.mu.Lock()
-		if s.notices {
-			u := &acp.SessionUpdateNotice{Severity: severity, Title: title}
-			if description != "" {
-				u.Description = &description
-			}
-			s.sendLocked(acp.SessionUpdate{Notice: u})
+	}
+}
+
+// maxEarlyNotices bounds what plugins say before there is a session.
+const maxEarlyNotices = 20
+
+// pluginNotice is [agent.notice] for what the Lua plugins tell the user. They
+// start with the project, so its first session gets what came before it.
+func (a *agent) pluginNotice(w *workspace, n lua.Notify) {
+	if n.Text == "" {
+		return // A notice has to have a title.
+	}
+	u := &acp.SessionUpdateNotice{Severity: acp.NoticeSeverityInfo, Title: n.Text}
+	switch n.Level {
+	case lua.LevelWarn:
+		u.Severity = acp.NoticeSeverityWarning
+	case lua.LevelError:
+		u.Severity = acp.NoticeSeverityError
+	}
+	a.mu.Lock()
+	if w.early != nil {
+		if len(w.early) < maxEarlyNotices {
+			w.early = append(w.early, u)
 		}
-		s.mu.Unlock()
+		a.mu.Unlock()
+		return
+	}
+	a.mu.Unlock()
+	for _, s := range a.sessionsOf(w) {
+		s.notice(u)
+	}
+}
+
+// notice shows a notice in the session if the client shows any.
+func (s *session) notice(u *acp.SessionUpdateNotice) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.notices {
+		s.sendLocked(acp.SessionUpdate{Notice: u})
 	}
 }

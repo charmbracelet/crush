@@ -57,6 +57,7 @@ var loginCmd = &cobra.Command{
 	},
 	Args: cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
+		keepPluginsIdle(cmd)
 		ws, cleanup, err := setupWorkspaceWithProgressBar(cmd)
 		if err != nil {
 			return err

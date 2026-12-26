@@ -109,6 +109,13 @@ func (a *agent) Prompt(ctx context.Context, p acp.PromptRequest) (_ acp.PromptRe
 
 	select {
 	case res := <-done:
+		if res.complete.Denied != nil && res.complete.Error != "" {
+			// The reason reads like a reply. The stop reason for a refusal
+			// would have the client take the prompt out of the thread.
+			s.mu.Lock()
+			s.sendLocked(acp.UpdateAgentMessageText(res.complete.Error))
+			s.mu.Unlock()
+		}
 		return stopReason(res, cancelledSince())
 	case <-overflow:
 		_ = s.w.p.CancelSession(a.ctx, s.id)
@@ -157,6 +164,8 @@ func stopReason(res runResult, cancelled bool) (acp.PromptResponse, error) {
 		// The model still wanted to call tools when the run stopped: Crush
 		// stops a run whose model repeats the same tool calls.
 		stop = acp.StopReasonMaxTurnRequests
+	case res.complete.Denied != nil:
+		// A plugin held the prompt back, and the user knows why.
 	case res.complete.Error != "" || reason == message.FinishReasonError:
 		msg := res.complete.Error
 		if f := res.finish; f != nil && f.Message != "" {

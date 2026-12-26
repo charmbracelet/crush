@@ -161,6 +161,26 @@ func TestRunStream_ErrorRunComplete(t *testing.T) {
 	require.Contains(t, err.Error(), "model temporarily unavailable")
 }
 
+// TestRunStream_DeniedPrompt checks that `crush run` on a server ends as it
+// does without one when a plugin holds the prompt back: with the plugin's
+// reason, or well if the plugin has dealt with the prompt.
+func TestRunStream_DeniedPrompt(t *testing.T) {
+	t.Parallel()
+
+	for reason, want := range map[string]string{"": "", "Not today.": "Not today"} {
+		s := &runStream{sessionID: "S", runID: "R", out: &bytes.Buffer{}}
+		done, err := s.handle(pubsub.Event[proto.RunComplete]{Payload: proto.RunComplete{
+			SessionID: "S", RunID: "R", Error: reason, Denied: &proto.DeniedPrompt{Prompt: "hi"},
+		}}, nil)
+		require.True(t, done)
+		if want == "" {
+			require.NoError(t, err)
+			continue
+		}
+		require.EqualError(t, err, want)
+	}
+}
+
 // TestRunStream_CancelledRunCompleteIsClean ensures a cancelled
 // run (e.g. Ctrl+C while `crush run` waits) exits cleanly rather
 // than reporting the cancellation as a failure.

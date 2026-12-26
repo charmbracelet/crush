@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -54,6 +55,9 @@ type EncodedEvent struct {
 	ClientID string
 	// CallID is the call to that client the event carries, if it does.
 	CallID string
+	// Notice marks a message for the user, which a client that connects a
+	// moment later still shows if none was there.
+	Notice bool
 }
 
 // EventEncoder encodes a workspace event for client event streams. It
@@ -284,6 +288,9 @@ type eventSequencer struct {
 	// before it, or it is a live-only event too large to buffer, so
 	// resuming before it would replay a gapped sequence.
 	floor uint64
+	// quiet is what lastSeq was when the last stream left, 0 before there was
+	// one. Nobody got the notices after it, unless there is a stream.
+	quiet uint64
 	ring  eventRing
 	subs  map[*eventSub]struct{}
 	// subList is an immutable snapshot of subs for fan-out, replaced
@@ -457,6 +464,8 @@ func (s *eventSequencer) subscribe(ctx context.Context, lastEventID string) Even
 		if stream.Resync != "" {
 			stream.ResyncID = formatEventID(s.epoch, s.lastSeq)
 		}
+	} else if len(s.subs) == 0 {
+		stream.Replay = slices.DeleteFunc(s.ring.after(s.quiet, s.epoch), func(ev SequencedEvent) bool { return !ev.Notice })
 	}
 	s.subs[sub] = struct{}{}
 	s.rebuildLocked()
@@ -509,6 +518,9 @@ func (s *eventSequencer) remove(sub *eventSub) {
 	}
 	delete(s.subs, sub)
 	s.rebuildLocked()
+	if len(s.subs) == 0 {
+		s.quiet = s.lastSeq
+	}
 }
 
 func (s *eventSequencer) rebuildLocked() {

@@ -118,7 +118,8 @@ started this way does not reap itself or its workspaces when idle.
 			}
 		}
 
-		cfg, err := config.Load(cmd.Context(), config.GlobalWorkspaceDir(), dataDir, debug)
+		// Every workspace runs the plugins itself.
+		cfg, err := config.Load(config.WithoutPlugins(cmd.Context()), config.GlobalWorkspaceDir(), dataDir, debug)
 		if err != nil {
 			return fmt.Errorf("failed to load configuration: %v", err)
 		}

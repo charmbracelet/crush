@@ -14,6 +14,7 @@ import (
 	"github.com/charmbracelet/crush/internal/backend"
 	"github.com/charmbracelet/crush/internal/history"
 	"github.com/charmbracelet/crush/internal/lsp"
+	"github.com/charmbracelet/crush/internal/lua"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/pinentry"
@@ -25,6 +26,13 @@ import (
 	"github.com/charmbracelet/crush/internal/sshaskpass"
 	"github.com/charmbracelet/crush/internal/terminal"
 )
+
+func deniedPrompt(denied *notify.DeniedPrompt) *proto.DeniedPrompt {
+	if denied == nil {
+		return nil
+	}
+	return &proto.DeniedPrompt{ClientID: denied.ClientID, Prompt: denied.Prompt}
+}
 
 // wrapEvent converts a raw tea.Msg (a pubsub.Event[T] from the app
 // event fan-in) into a pubsub.Payload envelope with the correct
@@ -229,6 +237,18 @@ func wrapEvent(ev any) *pubsub.Payload {
 				Text:      e.Payload.Text,
 				Error:     e.Payload.Error,
 				Cancelled: e.Payload.Cancelled,
+				Denied:    deniedPrompt(e.Payload.Denied),
+			},
+		})
+	case pubsub.Event[lua.Notify]:
+		return envelope(pubsub.PayloadTypePluginNotice, pubsub.Event[proto.PluginNotice]{
+			Type: e.Type,
+			Payload: proto.PluginNotice{
+				Plugin:     e.Payload.Plugin,
+				Text:       e.Payload.Text,
+				Level:      string(e.Payload.Level),
+				DurationMs: e.Payload.TTL.Milliseconds(),
+				Desktop:    e.Payload.Desktop,
 			},
 		})
 	case pubsub.Event[proto.ConfigChanged]:

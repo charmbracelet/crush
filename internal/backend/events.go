@@ -11,6 +11,7 @@ import (
 	mcptools "github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/lsp"
+	"github.com/charmbracelet/crush/internal/lua"
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/pinentry"
 	"github.com/charmbracelet/crush/internal/proto"
@@ -134,6 +135,16 @@ func (b *Backend) PendingPromptEvents(workspaceID string) ([]any, error) {
 		events = append(events, ev)
 	}
 	return events, nil
+}
+
+// PluginFailure returns what to tell a client that connects about the plugins
+// of the workspace that did not load, if there are any.
+func (b *Backend) PluginFailure(workspaceID string) (n lua.Notify, failed bool) {
+	ws, err := b.GetWorkspace(workspaceID)
+	if err != nil || ws.App == nil {
+		return lua.Notify{}, false
+	}
+	return ws.Plugins.Failure()
 }
 
 // pendingSessionPrompts yields the permission requests and question batches

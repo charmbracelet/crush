@@ -117,7 +117,7 @@ type Manager struct {
 	started  bool
 	hung     map[string]time.Time // when plugins last hung, by name
 	changed  []func()
-	early    []func() // log records from before it started, see log
+	early    []func() // what waits for the start, see log and notify
 
 	swap    swap            // see reload.go
 	open    context.Context // ends when Close begins
@@ -127,6 +127,7 @@ type Manager struct {
 	uiReady chan struct{} // closed once a UI attached
 	host    atomic.Pointer[Host]
 	session atomic.Pointer[string]
+	moving  sync.Mutex // held while the session changes
 	notices line
 	notes   noteList
 	states  lastStates
@@ -181,17 +182,14 @@ func (m *Manager) load(ctx context.Context) {
 		files = m.opts.Files()
 	}
 	var loaded []*Plugin
-	for _, file := range files {
+	for i, file := range files {
 		// The more specific of two plugins with one name wins, as for
 		// everything else in Crush. Those come later.
-		loaded = slices.DeleteFunc(loaded, func(other *Plugin) bool {
-			if other.name != plugins.LuaName(file) {
-				return false
-			}
-			m.log(slog.LevelInfo, "Plugin replaced by one with the same name", "plugin", other.name, "old", other.file, "new", file)
-			other.close()
-			return true
-		})
+		name, rest := plugins.LuaName(file), files[i+1:]
+		if later := slices.IndexFunc(rest, func(other string) bool { return plugins.LuaName(other) == name }); later >= 0 {
+			m.log(slog.LevelInfo, "Plugin replaced by one with the same name", "plugin", name, "old", file, "new", rest[later])
+			continue
+		}
 		loaded = append(loaded, m.loadFile(ctx, file))
 	}
 	m.mu.Lock()
@@ -234,21 +232,25 @@ func (m *Manager) loadFile(ctx context.Context, file string) *Plugin {
 	return p
 }
 
-// maxEarlyLogs bounds the log records from before Crush has a log.
-const maxEarlyLogs = 1000
+// maxEarly bounds the log records and messages from before the start.
+const maxEarly = 1000
 
 // log is [slog.Log] for what can happen while the plugins load. Crush opens
 // its log after that, so until Start the records are kept.
 func (m *Manager) log(level slog.Level, msg string, args ...any) {
-	record := func() { slog.Log(context.Background(), level, msg, args...) }
+	m.onceStarted(func() { slog.Log(context.Background(), level, msg, args...) })
+}
+
+// onceStarted calls fn now or, if the plugins have yet to start, then.
+func (m *Manager) onceStarted(fn func()) {
 	m.mu.Lock()
 	started := m.started
-	if !started && len(m.early) < maxEarlyLogs {
-		m.early = append(m.early, record)
+	if !started && len(m.early) < maxEarly {
+		m.early = append(m.early, fn)
 	}
 	m.mu.Unlock()
 	if started {
-		record()
+		fn()
 	}
 }
 
@@ -266,11 +268,22 @@ func (m *Manager) Start() {
 	plugins, early := m.plugins, m.early
 	m.early = nil
 	m.mu.Unlock()
-	for _, record := range early {
-		record()
+	for _, fn := range early {
+		fn()
 	}
 	m.followConfig()
 	m.startPlugins(plugins, false)
+}
+
+// Started reports whether the plugins run. In a command that only needs what
+// their files add to the configuration, they never do.
+func (m *Manager) Started() bool {
+	if m == nil {
+		return false
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.started
 }
 
 func (m *Manager) startPlugins(plugins []*Plugin, reload bool) {
@@ -291,7 +304,10 @@ func (m *Manager) startPlugins(plugins []*Plugin, reload bool) {
 			})
 		}
 	}
-	m.sayFailed(plugins)
+	// On a server, each client hears of it when it connects.
+	if n, failed := m.failure(plugins); failed && (m.opts.Interactive || reload) {
+		m.notify(n)
+	}
 }
 
 // Close unloads the plugins, telling them first.
@@ -448,6 +464,10 @@ func (m *Manager) SetSession(id string) {
 	if m == nil {
 		return
 	}
+	// Two users of a server may go to other sessions at the same time. The
+	// last event has to be about the one that stays.
+	m.moving.Lock()
+	defer m.moving.Unlock()
 	var previous string
 	if old := m.session.Swap(&id); old != nil {
 		previous = *old
@@ -473,6 +493,10 @@ func (m *Manager) Session() string {
 func (m *Manager) do(ctx context.Context, request any) (any, error) {
 	if m.ui.Load() == nil {
 		if !m.opts.Interactive {
+			if n, ok := request.(Notify); ok {
+				// The clients of a server have a UI.
+				return m.doHost(ctx, n)
+			}
 			return nil, ErrNoUI
 		}
 		select {
@@ -487,12 +511,14 @@ func (m *Manager) do(ctx context.Context, request any) (any, error) {
 // notify shows a message without waiting for the UI. Messages keep their
 // order, so the last one is what stays on screen.
 func (m *Manager) notify(n Notify) {
-	m.notices.add(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-		defer cancel()
-		if _, err := m.do(ctx, n); err != nil {
-			slog.Info("Plugin message not shown", "plugin", n.Plugin, "message", n.Text, "error", err)
-		}
+	m.onceStarted(func() {
+		m.notices.add(func() {
+			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+			defer cancel()
+			if _, err := m.do(ctx, n); err != nil {
+				slog.Info("Plugin message not shown", "plugin", n.Plugin, "message", n.Text, "error", err)
+			}
+		})
 	})
 }
 
@@ -513,7 +539,7 @@ const (
 	LevelError   Level = "error"
 )
 
-// Notify asks the UI to show a short message.
+// Notify asks the UI to show a short message. Without one the [Host] gets it.
 type Notify struct {
 	Plugin string
 	Text   string

@@ -251,10 +251,10 @@ func (c *coordinator) ListTools(ctx context.Context) ([]lua.ToolInfo, error) {
 }
 
 // CallTool implements [lua.Toolbox]. A call that no tool made happens in the
-// session the user is in.
+// session that is the current one for the plugin.
 func (c *coordinator) CallTool(ctx context.Context, call lua.CallTool) (lua.ToolOutput, error) {
 	if tools.GetSessionFromContext(ctx) == "" {
-		sessionID := c.plugins.Session()
+		sessionID := c.plugins.SessionOf(ctx)
 		if sessionID == "" {
 			return lua.ToolOutput{}, errors.New("tools need a session, and there is none yet")
 		}

@@ -12,6 +12,7 @@ import (
 
 	"github.com/charmbracelet/crush/internal/acp"
 	"github.com/charmbracelet/crush/internal/client"
+	"github.com/charmbracelet/crush/internal/config"
 	crushlog "github.com/charmbracelet/crush/internal/log"
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/server"
@@ -64,7 +65,14 @@ func runACP(cmd *cobra.Command, in io.Reader, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	store, err := loadLocalConfig(cmd)
+	// The projects that the editor opens run the plugins. This configuration
+	// only tells the editor, before that, whether the user has to sign in and
+	// what the model can take. For that it needs the plugins just when no
+	// provider works without them.
+	store, err := loadLocalConfig(config.WithoutPlugins(cmd.Context()), cmd)
+	if err == nil && len(store.Config().UsableProviders()) == 0 {
+		store, err = loadLocalConfig(cmd.Context(), cmd)
+	}
 	if err != nil {
 		return err
 	}

@@ -82,7 +82,7 @@ func (p *Plugin) store(L *glua.LState) int {
 	switch key.scope {
 	case scopeGlobal, scopeProject:
 	case scopeSession:
-		key.session = p.m.Session()
+		key.session = p.session(L)
 	default:
 		L.ArgError(1, fmt.Sprintf("there is no scope %q; the scopes are global, project and session", key.scope))
 	}

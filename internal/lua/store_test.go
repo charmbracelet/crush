@@ -296,11 +296,13 @@ func TestSessionStores(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	m, _ := loadIn(t, inStores(dir), `
-		crush.on("test.run", function(ev)
+		local function count()
 			local store = crush.store("session")
 			store.n = (store.n or 0) + 1
-			ev.n = store.n
-		end)`)
+			return store.n
+		end
+		crush.on("test.run", function(ev) ev.n = count() end)
+		crush.on("turn_end", count)`)
 	run := func() any { return m.Emit(t.Context(), "test.run", "", lua.Event{})["n"] }
 	m.SetSession("a")
 	require.Equal(t, 1.0, run())
@@ -309,9 +311,12 @@ func TestSessionStores(t *testing.T) {
 	require.Equal(t, 1.0, run())
 	m.SetSession("a")
 	require.Equal(t, 3.0, run())
+	// What happens in a session counts for that one, wherever the user is.
+	m.Emit(t.Context(), lua.EventTurnEnd, "", lua.Event{"session": "b/../c"})
+	require.Equal(t, 4.0, run())
 	m.Close()
-	waitForFile(t, `{"n": 3}`, dir, "project", "test", "a.json")
-	waitForFile(t, `{"n": 1}`, dir, "project", "test", "b%2F..%2Fc.json")
+	waitForFile(t, `{"n": 4}`, dir, "project", "test", "a.json")
+	waitForFile(t, `{"n": 2}`, dir, "project", "test", "b%2F..%2Fc.json")
 	require.NoDirExists(t, dir+"/global")
 
 	m.ForgetSession("a")

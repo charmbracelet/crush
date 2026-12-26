@@ -171,6 +171,7 @@ func (s localSessionStore) Config() *config.Config {
 }
 
 func sessionSetup(cmd *cobra.Command) (context.Context, sessionStore, func(), error) {
+	keepPluginsIdle(cmd)
 	ctx := cmd.Context()
 
 	clientServer, cfg, err := clientServerMode(cmd)

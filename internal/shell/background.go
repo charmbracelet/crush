@@ -45,6 +45,8 @@ type BackgroundShell struct {
 	Shell       *Shell
 	WorkingDir  string
 	StartedAt   time.Time
+	// startedIn is set by MarkBackground.
+	startedIn   string
 	seq         uint64 // start order; StartedAt can tie on a coarse clock
 	scope       JobScope
 	ctx         context.Context
@@ -427,11 +429,37 @@ func (bs *BackgroundShell) GetOutputTail(maxBytes int) (stdout, stderr string) {
 	return bs.stdout.Tail(maxBytes), bs.stderr.Tail(maxBytes)
 }
 
-// MarkBackground records that the shell now runs in the background, so it
-// shows up in [BackgroundShellManager.Jobs] and
+// KillStartedIn terminates the background jobs still running that session
+// started, and waits for them to exit or for ctx to be done. Each stays tracked
+// until it exits.
+func (m *BackgroundShellManager) KillStartedIn(ctx context.Context, session string) {
+	m.mu.Lock()
+	shells := map[string]*BackgroundShell{}
+	for id, shell := range m.shells {
+		if shell.StartedIn() == session && !shell.IsDone() {
+			shells[id] = shell
+		}
+	}
+	m.mu.Unlock()
+
+	killShells(ctx, shells)
+}
+
+// MarkBackground records that the shell now runs in the background for the
+// session that started it, so it shows up in [BackgroundShellManager.Jobs] and
 // [BackgroundShellManager.Running].
-func (bs *BackgroundShell) MarkBackground() {
+func (bs *BackgroundShell) MarkBackground(startedIn string) {
+	bs.startedIn = startedIn
 	bs.background.Store(true)
+}
+
+// StartedIn returns the session that started the background job, which may be
+// a subagent of the one in its scope, or "".
+func (bs *BackgroundShell) StartedIn() string {
+	if !bs.background.Load() {
+		return ""
+	}
+	return bs.startedIn
 }
 
 // listed reports whether the shell is a background job of scope that has

@@ -40,7 +40,7 @@ func (c *coordinator) backgroundWork(ctx context.Context, sessionID string) (wor
 	}
 	for _, job := range shell.GetBackgroundShellManager().Jobs(shell.JobScope{Owner: c.shellOwner, Session: root}) {
 		switch {
-		case !job.WillReport():
+		case !job.WillReport() || job.StartedIn() != sessionID:
 		case job.IsDone():
 			work.agents++
 		default:

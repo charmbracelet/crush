@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync/atomic"
 	"time"
 
 	"charm.land/fantasy"
@@ -106,12 +107,27 @@ func (a *sessionAgent) whileIdle(ctx context.Context, sessionID string, work fun
 // last turn's result and the first error, as a [*TurnError], so a failure is
 // reported to the caller even when a queued turn succeeds after it.
 func (a *sessionAgent) runTurns(ctx context.Context, lease *sessionLease, call *SessionAgentCall) (result *fantasy.AgentResult, err error) {
+	var keeper runKeeper
+	var stepLimit *atomic.Bool
+	if call != nil {
+		keeper, stepLimit = call.keeper, call.stepLimit
+	}
+	steps := 0
 	for call != nil {
+		if keeper != nil {
+			// The step limit covers the whole run.
+			call.continuation.stepsTaken, call.stepLimit = steps, stepLimit
+		}
 		out := a.runTurn(ctx, lease.ctx, *call)
+		steps = max(steps, out.stepsTaken)
 		// Sent while the session is busy, so a push queued behind this turn
 		// cannot overtake it.
 		if !out.continued {
 			a.replyOnChannel(ctx, *call, out)
+		}
+		if keeper != nil && !out.continued {
+			keeper.turnEnded(*call, out)
+			a.keepOpen(lease.ctx, keeper, *call)
 		}
 		a.releaseIfDone(lease)
 		a.announceTurn(ctx, *call, out)
@@ -197,6 +213,10 @@ type turnOutcome struct {
 	sessionTitle string
 	// completedTools are the tools that succeeded in this turn.
 	completedTools map[string]struct{}
+	// stepsTaken counts the steps of the call, earlier continuations included.
+	stepsTaken int
+	// joined is set when a prompt or report was added to the call.
+	joined bool
 	// continued is set when the call was queued again to go on, which leaves
 	// its ending to the turn that finishes it.
 	continued bool

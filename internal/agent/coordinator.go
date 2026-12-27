@@ -1337,7 +1337,7 @@ func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubA
 		crushInfoSources.ModelCatalog = func() string { return dispatchModelCatalog(c.cfg.Config()) }
 	}
 	jobs := tools.NewBackgroundJobs(c.shellOwner, c.sessions, c.roots).WithInstance(c.instance)
-	if c.isInteractive() && !isSubAgent {
+	if c.isInteractive() {
 		jobs = jobs.WithReports(c.reportJob)
 	}
 	allTools = append(

@@ -354,9 +354,9 @@ func (d *dispatchedAgent) awaitSettled(timeout time.Duration) bool {
 	}
 }
 
-// awaitDeliverable waits until the subagent's session is actually running
-// and can accept a message, and reports whether it can. A run is claimed
-// before its goroutine has started the session, so a message sent right
+// awaitDeliverable waits until the subagent's session is actually running and
+// can accept a message. It reports whether it can. A run is claimed before its
+// goroutine has started the session, so a message sent right
 // after dispatching arrives while the session is not yet busy; treating that
 // window as "finished" would drop the message. Waiting closes the gap
 // without blocking indefinitely on a subagent that died on startup.
@@ -511,6 +511,8 @@ func (c *coordinator) runDispatched(ctx context.Context, entry *dispatchedAgent,
 	go func() {
 		defer c.dispatchRuns.done()
 		resp, err := run(ctx)
+		// A message can have started more during the wrap-up.
+		c.stopJobsOf(entry.SessionID)
 		untrack()
 		c.rollUpDispatchCost(context.Background(), entry)
 		// Settle before reporting: the report starts a parent turn, and
@@ -598,9 +600,9 @@ func (c *coordinator) reopen(entry *dispatchedAgent, prompt string, agent Sessio
 	}
 
 	c.runDispatched(runCtx, entry, gen, func(ctx context.Context) (fantasy.ToolResponse, error) {
-		turn, err := c.runSubAgentTurn(ctx, agent, agentCall)
+		turn, err := c.runSubAgentToEnd(ctx, agent, agentCall)
 		if err != nil {
-			return fantasy.NewTextErrorResponse(fmt.Sprintf("Subagent failed: %s", err)), nil
+			return fantasy.NewTextErrorResponse(withEarlierAnswer(fmt.Sprintf("Subagent failed: %s", err), turn)), nil
 		}
 		resp, _ := c.subAgentTurnResponse(ctx, agent, entry.SessionID, entry.Label, true, turn)
 		return resp, nil
@@ -654,11 +656,41 @@ func (c *coordinator) reportDispatchResult(entry *dispatchedAgent, resp fantasy.
 	c.deliverReport(entry.ParentSessionID, reportDelivery{report, handedOver})
 }
 
+// reportToSubAgent adds a report to a subagent's run. A job is of no use to
+// one that is gone, but what a subagent of its own found is kept.
+func (c *coordinator) reportToSubAgent(sessionID string, report reportDelivery) {
+	err := ErrSessionIdle
+	for _, entry := range c.dispatched.Seq2() {
+		if entry.SessionID != sessionID {
+			continue
+		}
+		agent := entry.runner()
+		var call SessionAgentCall
+		if call, err = c.subAgentCall(agent, sessionID, report.PromptText()); err == nil {
+			call.Report, call.handedOver, call.QueueOnly = &report.SubAgentReport, report.handedOver, true
+			_, err = agent.Run(context.Background(), call)
+		}
+		break
+	}
+	if err == nil {
+		return
+	}
+	slog.Warn("Failed to report to a subagent", "label", report.Label, "job", report.Job, "session", sessionID, "error", err)
+	if !report.IsJob() {
+		c.recordReport(sessionID, report.SubAgentReport)
+	}
+}
+
 // deliverReport folds report into sessionID's turn in progress or starts
 // one. If waking the session fails, the report is recorded anyway so it is
 // never lost.
 func (c *coordinator) deliverReport(sessionID string, report reportDelivery) {
 	ctx := context.Background()
+	// The main agent must not run in a subagent's session.
+	if root, err := c.roots.Resolve(ctx, c.sessions, sessionID); err == nil && root != sessionID {
+		c.reportToSubAgent(sessionID, report)
+		return
+	}
 	if _, err := c.runReport(ctx, sessionID, report); err != nil {
 		slog.Error(
 			"Failed to wake the session with a report",

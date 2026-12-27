@@ -56,7 +56,7 @@ interactions:
     proto: HTTP/1.1
     proto_major: 1
     proto_minor: 1
-    content_length: 17082
+    content_length: 17002
     host: ""
     body: "{\"max_tokens\":10000,\"messages\":[{\"content\":\"You are Crush, a powerful
       AI Assistant that runs in the CLI.\\n\\n\\u003ccritical_rules\\u003e\\nThese
@@ -110,21 +110,21 @@ interactions:
       if it takes multiple tool calls.\\n- Search before assuming\\n- Read files before
       editing\\n- Always use absolute paths for file operations (editing, reading,
       writing)\\n- Use Agent tool for complex searches\\n- Run tools in parallel when
-      safe (no dependencies)\\n- When making multiple independent bash calls, send
-      them in a single message with multiple tool calls for parallel execution\\n-
-      Summarize tool output for user (they don't see it)\\n- Never use `curl` through
-      the bash tool it is not allowed use the fetch tool instead.\\n- Only use the
-      tools you know exist.\\n\\n\\u003cbash_commands\\u003e\\n**CRITICAL**: The `description`
-      parameter is REQUIRED for all bash tool calls. Always provide it.\\n\\nWhen
-      running non-trivial bash commands (especially those that modify the system):\\n-
-      Briefly explain what the command does and why you're running it\\n- This ensures
-      the user understands potentially dangerous operations\\n- Simple read-only commands
-      (ls, cat, etc.) don't need explanation\\n- For processes that won't stop on
-      their own (servers, watchers), set run_in_background=true rather than appending
-      `\\u0026`, then keep working instead of immediately reading the job's output\\n-
-      Avoid interactive commands - use non-interactive versions (e.g., `npm init -y`
-      not `npm init`)\\n- Combine related commands to save time (e.g., `git status
-      \\u0026\\u0026 git diff HEAD \\u0026\\u0026 git log -n 3`)\\n\\u003c/bash_commands\\u003e\\n\\u003c/tool_usage\\u003e\\n\\n\\u003cenv\\u003e\\nWorking
+      safe (no dependencies)\\n- Send independent bash calls together in one message.
+      They run one after another, so start a slow one in the background if the others
+      do not need it\\n- Summarize tool output for user (they don't see it)\\n- Never
+      use `curl` through the bash tool it is not allowed use the fetch tool instead.\\n-
+      Only use the tools you know exist.\\n\\n\\u003cbash_commands\\u003e\\n**CRITICAL**:
+      The `description` parameter is REQUIRED for all bash tool calls. Always provide
+      it.\\n\\nWhen running non-trivial bash commands (especially those that modify
+      the system):\\n- Briefly explain what the command does and why you're running
+      it\\n- This ensures the user understands potentially dangerous operations\\n-
+      Simple read-only commands (ls, cat, etc.) don't need explanation\\n- For processes
+      that won't stop on their own (servers, watchers), set run_in_background=true
+      rather than appending `\\u0026`, then keep working instead of immediately reading
+      the job's output\\n- Avoid interactive commands - use non-interactive versions
+      (e.g., `npm init -y` not `npm init`)\\n- Combine related commands to save time
+      (e.g., `git status \\u0026\\u0026 git diff HEAD \\u0026\\u0026 git log -n 3`)\\n\\u003c/bash_commands\\u003e\\n\\u003c/tool_usage\\u003e\\n\\n\\u003cenv\\u003e\\nWorking
       directory: /tmp/crush-test/TestCoderAgent/prism-flash/update_a_file\\nIs directory
       a git repo: no\\nPlatform: linux\\nToday's date: 1/1/2025\\n\\n\\u003c/env\\u003e\\n\\n\\n\\n\\u003cavailable_skills\\u003e\\n
       \ \\u003cskill\\u003e\\n    \\u003cname\\u003ecrush-hooks\\u003c/name\\u003e\\n
@@ -145,8 +145,8 @@ interactions:
       pass them verbatim) before doing the task, then follow it. Files it mentions
       sit next to SKILL.md.\\n\\u003c/skills_usage\\u003e\\n\\n\\n\\n\\n\",\"role\":\"system\"},{\"content\":\"update
       the main.go file by changing the print to say hello from crush\",\"role\":\"user\"}],\"model\":\"prism-flash\",\"stream\":true,\"stream_options\":{\"include_usage\":true},\"tool_choice\":\"auto\",\"tools\":[{\"function\":{\"description\":\"Execute
-      shell commands. Commands that run past the timeout move to the background and
-      return a shell ID.\\n\\n\\u003cusage\\u003e\\n- Runs in mvdan/sh, a Bash-compatible
+      shell commands. A command still running after 300 seconds moves to the background
+      and returns a shell ID.\\n\\n\\u003cusage\\u003e\\n- Runs in mvdan/sh, a Bash-compatible
       interpreter, on every platform including Windows. Use forward slashes in paths.\\n-
       These coreutils are built in and behave the same on every platform and distro,
       including macOS and Windows:\\n  b2sum|base32|base64|basename|bc|cat|chgrp|chmod|chown|cksum|cmp|comm|compress|cp|csplit|cut|date|dd|diff|dirname|du|env|expand|expr|find|fmt|fold|grep|gunzip|gzcat|gzip|head|id|install|join|link|ln|logname|look|ls|md5sum|mkdir|mktemp|mv|nice|nl|nohup|nproc|numfmt|od|paste|patch|pr|printenv|readlink|realpath|rm|rmdir|sed|seq|sha1sum|sha224sum|sha256sum|sha384sum|sha512sum|shasum|shuf|sleep|sort|split|stat|strings|sum|sync|tac|tail|tar|tee|time|timeout|touch|tr|truncate|tsort|tty|uname|uncompress|unexpand|uniq|unlink|unzip|uudecode|uuencode|wc|which|whoami|xargs|yes|zcat|zip\\n-
@@ -189,8 +189,7 @@ interactions:
       a title and a 1-2 bullet body about why, covering all the changes, readable
       without the diff. Create it with a HEREDOC:\\n   gh pr create --title \\\"title\\\"
       --body \\\"$(cat \\u003c\\u003c'EOF'\\n\\u003csummary\\u003e\\n\\n\U0001F498
-      Generated with Crush\\nEOF\\n)\\\"\\n\\u003c/pull_requests\\u003e\\n\",\"name\":\"bash\",\"parameters\":{\"properties\":{\"auto_background_after\":{\"description\":\"Seconds
-      before it moves to the background (default 60)\",\"type\":\"integer\"},\"command\":{\"type\":\"string\"},\"description\":{\"description\":\"What
+      Generated with Crush\\nEOF\\n)\\\"\\n\\u003c/pull_requests\\u003e\\n\",\"name\":\"bash\",\"parameters\":{\"properties\":{\"command\":{\"type\":\"string\"},\"description\":{\"description\":\"What
       it does, under ~30 characters\",\"type\":\"string\"},\"run_in_background\":{\"description\":\"Start
       it as a background job\",\"type\":\"boolean\"},\"working_dir\":{\"description\":\"Defaults
       to the project directory\",\"type\":\"string\"}},\"required\":[\"description\",\"command\"],\"type\":\"object\"},\"strict\":false},\"type\":\"function\"},{\"function\":{\"description\":\"Edit
@@ -304,7 +303,7 @@ interactions:
     proto: HTTP/1.1
     proto_major: 1
     proto_minor: 1
-    content_length: 17663
+    content_length: 17583
     host: ""
     body: "{\"max_tokens\":10000,\"messages\":[{\"content\":\"You are Crush, a powerful
       AI Assistant that runs in the CLI.\\n\\n\\u003ccritical_rules\\u003e\\nThese
@@ -358,21 +357,21 @@ interactions:
       if it takes multiple tool calls.\\n- Search before assuming\\n- Read files before
       editing\\n- Always use absolute paths for file operations (editing, reading,
       writing)\\n- Use Agent tool for complex searches\\n- Run tools in parallel when
-      safe (no dependencies)\\n- When making multiple independent bash calls, send
-      them in a single message with multiple tool calls for parallel execution\\n-
-      Summarize tool output for user (they don't see it)\\n- Never use `curl` through
-      the bash tool it is not allowed use the fetch tool instead.\\n- Only use the
-      tools you know exist.\\n\\n\\u003cbash_commands\\u003e\\n**CRITICAL**: The `description`
-      parameter is REQUIRED for all bash tool calls. Always provide it.\\n\\nWhen
-      running non-trivial bash commands (especially those that modify the system):\\n-
-      Briefly explain what the command does and why you're running it\\n- This ensures
-      the user understands potentially dangerous operations\\n- Simple read-only commands
-      (ls, cat, etc.) don't need explanation\\n- For processes that won't stop on
-      their own (servers, watchers), set run_in_background=true rather than appending
-      `\\u0026`, then keep working instead of immediately reading the job's output\\n-
-      Avoid interactive commands - use non-interactive versions (e.g., `npm init -y`
-      not `npm init`)\\n- Combine related commands to save time (e.g., `git status
-      \\u0026\\u0026 git diff HEAD \\u0026\\u0026 git log -n 3`)\\n\\u003c/bash_commands\\u003e\\n\\u003c/tool_usage\\u003e\\n\\n\\u003cenv\\u003e\\nWorking
+      safe (no dependencies)\\n- Send independent bash calls together in one message.
+      They run one after another, so start a slow one in the background if the others
+      do not need it\\n- Summarize tool output for user (they don't see it)\\n- Never
+      use `curl` through the bash tool it is not allowed use the fetch tool instead.\\n-
+      Only use the tools you know exist.\\n\\n\\u003cbash_commands\\u003e\\n**CRITICAL**:
+      The `description` parameter is REQUIRED for all bash tool calls. Always provide
+      it.\\n\\nWhen running non-trivial bash commands (especially those that modify
+      the system):\\n- Briefly explain what the command does and why you're running
+      it\\n- This ensures the user understands potentially dangerous operations\\n-
+      Simple read-only commands (ls, cat, etc.) don't need explanation\\n- For processes
+      that won't stop on their own (servers, watchers), set run_in_background=true
+      rather than appending `\\u0026`, then keep working instead of immediately reading
+      the job's output\\n- Avoid interactive commands - use non-interactive versions
+      (e.g., `npm init -y` not `npm init`)\\n- Combine related commands to save time
+      (e.g., `git status \\u0026\\u0026 git diff HEAD \\u0026\\u0026 git log -n 3`)\\n\\u003c/bash_commands\\u003e\\n\\u003c/tool_usage\\u003e\\n\\n\\u003cenv\\u003e\\nWorking
       directory: /tmp/crush-test/TestCoderAgent/prism-flash/update_a_file\\nIs directory
       a git repo: no\\nPlatform: linux\\nToday's date: 1/1/2025\\n\\n\\u003c/env\\u003e\\n\\n\\n\\n\\u003cavailable_skills\\u003e\\n
       \ \\u003cskill\\u003e\\n    \\u003cname\\u003ecrush-hooks\\u003c/name\\u003e\\n
@@ -397,8 +396,8 @@ interactions:
       \\\"/tmp/crush-test/TestCoderAgent/prism-flash/update_a_file/main.go\\\"}\",\"name\":\"view\"},\"id\":\"call_83d6272adf7549d9bc072e7d\",\"type\":\"function\"}]},{\"content\":\"\\u003cfile\\u003e\\n
       \    1|package main\\n     2|\\n     3|import \\\"fmt\\\"\\n     4|\\n     5|func
       main() {\\n     6|\\tfmt.Println(\\\"Hello, World!\\\")\\n     7|}\\n     8|\\n\\u003c/file\\u003e\\n\",\"role\":\"tool\",\"tool_call_id\":\"call_83d6272adf7549d9bc072e7d\"}],\"model\":\"prism-flash\",\"stream\":true,\"stream_options\":{\"include_usage\":true},\"tool_choice\":\"auto\",\"tools\":[{\"function\":{\"description\":\"Execute
-      shell commands. Commands that run past the timeout move to the background and
-      return a shell ID.\\n\\n\\u003cusage\\u003e\\n- Runs in mvdan/sh, a Bash-compatible
+      shell commands. A command still running after 300 seconds moves to the background
+      and returns a shell ID.\\n\\n\\u003cusage\\u003e\\n- Runs in mvdan/sh, a Bash-compatible
       interpreter, on every platform including Windows. Use forward slashes in paths.\\n-
       These coreutils are built in and behave the same on every platform and distro,
       including macOS and Windows:\\n  b2sum|base32|base64|basename|bc|cat|chgrp|chmod|chown|cksum|cmp|comm|compress|cp|csplit|cut|date|dd|diff|dirname|du|env|expand|expr|find|fmt|fold|grep|gunzip|gzcat|gzip|head|id|install|join|link|ln|logname|look|ls|md5sum|mkdir|mktemp|mv|nice|nl|nohup|nproc|numfmt|od|paste|patch|pr|printenv|readlink|realpath|rm|rmdir|sed|seq|sha1sum|sha224sum|sha256sum|sha384sum|sha512sum|shasum|shuf|sleep|sort|split|stat|strings|sum|sync|tac|tail|tar|tee|time|timeout|touch|tr|truncate|tsort|tty|uname|uncompress|unexpand|uniq|unlink|unzip|uudecode|uuencode|wc|which|whoami|xargs|yes|zcat|zip\\n-
@@ -441,8 +440,7 @@ interactions:
       a title and a 1-2 bullet body about why, covering all the changes, readable
       without the diff. Create it with a HEREDOC:\\n   gh pr create --title \\\"title\\\"
       --body \\\"$(cat \\u003c\\u003c'EOF'\\n\\u003csummary\\u003e\\n\\n\U0001F498
-      Generated with Crush\\nEOF\\n)\\\"\\n\\u003c/pull_requests\\u003e\\n\",\"name\":\"bash\",\"parameters\":{\"properties\":{\"auto_background_after\":{\"description\":\"Seconds
-      before it moves to the background (default 60)\",\"type\":\"integer\"},\"command\":{\"type\":\"string\"},\"description\":{\"description\":\"What
+      Generated with Crush\\nEOF\\n)\\\"\\n\\u003c/pull_requests\\u003e\\n\",\"name\":\"bash\",\"parameters\":{\"properties\":{\"command\":{\"type\":\"string\"},\"description\":{\"description\":\"What
       it does, under ~30 characters\",\"type\":\"string\"},\"run_in_background\":{\"description\":\"Start
       it as a background job\",\"type\":\"boolean\"},\"working_dir\":{\"description\":\"Defaults
       to the project directory\",\"type\":\"string\"}},\"required\":[\"description\",\"command\"],\"type\":\"object\"},\"strict\":false},\"type\":\"function\"},{\"function\":{\"description\":\"Edit
@@ -598,7 +596,7 @@ interactions:
     proto: HTTP/1.1
     proto_major: 1
     proto_minor: 1
-    content_length: 18402
+    content_length: 18322
     host: ""
     body: "{\"max_tokens\":10000,\"messages\":[{\"content\":\"You are Crush, a powerful
       AI Assistant that runs in the CLI.\\n\\n\\u003ccritical_rules\\u003e\\nThese
@@ -652,21 +650,21 @@ interactions:
       if it takes multiple tool calls.\\n- Search before assuming\\n- Read files before
       editing\\n- Always use absolute paths for file operations (editing, reading,
       writing)\\n- Use Agent tool for complex searches\\n- Run tools in parallel when
-      safe (no dependencies)\\n- When making multiple independent bash calls, send
-      them in a single message with multiple tool calls for parallel execution\\n-
-      Summarize tool output for user (they don't see it)\\n- Never use `curl` through
-      the bash tool it is not allowed use the fetch tool instead.\\n- Only use the
-      tools you know exist.\\n\\n\\u003cbash_commands\\u003e\\n**CRITICAL**: The `description`
-      parameter is REQUIRED for all bash tool calls. Always provide it.\\n\\nWhen
-      running non-trivial bash commands (especially those that modify the system):\\n-
-      Briefly explain what the command does and why you're running it\\n- This ensures
-      the user understands potentially dangerous operations\\n- Simple read-only commands
-      (ls, cat, etc.) don't need explanation\\n- For processes that won't stop on
-      their own (servers, watchers), set run_in_background=true rather than appending
-      `\\u0026`, then keep working instead of immediately reading the job's output\\n-
-      Avoid interactive commands - use non-interactive versions (e.g., `npm init -y`
-      not `npm init`)\\n- Combine related commands to save time (e.g., `git status
-      \\u0026\\u0026 git diff HEAD \\u0026\\u0026 git log -n 3`)\\n\\u003c/bash_commands\\u003e\\n\\u003c/tool_usage\\u003e\\n\\n\\u003cenv\\u003e\\nWorking
+      safe (no dependencies)\\n- Send independent bash calls together in one message.
+      They run one after another, so start a slow one in the background if the others
+      do not need it\\n- Summarize tool output for user (they don't see it)\\n- Never
+      use `curl` through the bash tool it is not allowed use the fetch tool instead.\\n-
+      Only use the tools you know exist.\\n\\n\\u003cbash_commands\\u003e\\n**CRITICAL**:
+      The `description` parameter is REQUIRED for all bash tool calls. Always provide
+      it.\\n\\nWhen running non-trivial bash commands (especially those that modify
+      the system):\\n- Briefly explain what the command does and why you're running
+      it\\n- This ensures the user understands potentially dangerous operations\\n-
+      Simple read-only commands (ls, cat, etc.) don't need explanation\\n- For processes
+      that won't stop on their own (servers, watchers), set run_in_background=true
+      rather than appending `\\u0026`, then keep working instead of immediately reading
+      the job's output\\n- Avoid interactive commands - use non-interactive versions
+      (e.g., `npm init -y` not `npm init`)\\n- Combine related commands to save time
+      (e.g., `git status \\u0026\\u0026 git diff HEAD \\u0026\\u0026 git log -n 3`)\\n\\u003c/bash_commands\\u003e\\n\\u003c/tool_usage\\u003e\\n\\n\\u003cenv\\u003e\\nWorking
       directory: /tmp/crush-test/TestCoderAgent/prism-flash/update_a_file\\nIs directory
       a git repo: no\\nPlatform: linux\\nToday's date: 1/1/2025\\n\\n\\u003c/env\\u003e\\n\\n\\n\\n\\u003cavailable_skills\\u003e\\n
       \ \\u003cskill\\u003e\\n    \\u003cname\\u003ecrush-hooks\\u003c/name\\u003e\\n
@@ -698,8 +696,8 @@ interactions:
       \\\"\\\\tfmt.Println(\\\\\\\"Hello, World!\\\\\\\")\\\", \\\"new_string\\\":
       \\\"\\\\tfmt.Println(\\\\\\\"hello from crush\\\\\\\")\\\"}\",\"name\":\"edit\"},\"id\":\"call_a91cd3d194f94440905e7a8a\",\"type\":\"function\"}]},{\"content\":\"\\u003cresult\\u003e\\nContent
       replaced in file: /tmp/crush-test/TestCoderAgent/prism-flash/update_a_file/main.go\\n\\u003c/result\\u003e\\n\",\"role\":\"tool\",\"tool_call_id\":\"call_a91cd3d194f94440905e7a8a\"}],\"model\":\"prism-flash\",\"stream\":true,\"stream_options\":{\"include_usage\":true},\"tool_choice\":\"auto\",\"tools\":[{\"function\":{\"description\":\"Execute
-      shell commands. Commands that run past the timeout move to the background and
-      return a shell ID.\\n\\n\\u003cusage\\u003e\\n- Runs in mvdan/sh, a Bash-compatible
+      shell commands. A command still running after 300 seconds moves to the background
+      and returns a shell ID.\\n\\n\\u003cusage\\u003e\\n- Runs in mvdan/sh, a Bash-compatible
       interpreter, on every platform including Windows. Use forward slashes in paths.\\n-
       These coreutils are built in and behave the same on every platform and distro,
       including macOS and Windows:\\n  b2sum|base32|base64|basename|bc|cat|chgrp|chmod|chown|cksum|cmp|comm|compress|cp|csplit|cut|date|dd|diff|dirname|du|env|expand|expr|find|fmt|fold|grep|gunzip|gzcat|gzip|head|id|install|join|link|ln|logname|look|ls|md5sum|mkdir|mktemp|mv|nice|nl|nohup|nproc|numfmt|od|paste|patch|pr|printenv|readlink|realpath|rm|rmdir|sed|seq|sha1sum|sha224sum|sha256sum|sha384sum|sha512sum|shasum|shuf|sleep|sort|split|stat|strings|sum|sync|tac|tail|tar|tee|time|timeout|touch|tr|truncate|tsort|tty|uname|uncompress|unexpand|uniq|unlink|unzip|uudecode|uuencode|wc|which|whoami|xargs|yes|zcat|zip\\n-
@@ -742,8 +740,7 @@ interactions:
       a title and a 1-2 bullet body about why, covering all the changes, readable
       without the diff. Create it with a HEREDOC:\\n   gh pr create --title \\\"title\\\"
       --body \\\"$(cat \\u003c\\u003c'EOF'\\n\\u003csummary\\u003e\\n\\n\U0001F498
-      Generated with Crush\\nEOF\\n)\\\"\\n\\u003c/pull_requests\\u003e\\n\",\"name\":\"bash\",\"parameters\":{\"properties\":{\"auto_background_after\":{\"description\":\"Seconds
-      before it moves to the background (default 60)\",\"type\":\"integer\"},\"command\":{\"type\":\"string\"},\"description\":{\"description\":\"What
+      Generated with Crush\\nEOF\\n)\\\"\\n\\u003c/pull_requests\\u003e\\n\",\"name\":\"bash\",\"parameters\":{\"properties\":{\"command\":{\"type\":\"string\"},\"description\":{\"description\":\"What
       it does, under ~30 characters\",\"type\":\"string\"},\"run_in_background\":{\"description\":\"Start
       it as a background job\",\"type\":\"boolean\"},\"working_dir\":{\"description\":\"Defaults
       to the project directory\",\"type\":\"string\"}},\"required\":[\"description\",\"command\"],\"type\":\"object\"},\"strict\":false},\"type\":\"function\"},{\"function\":{\"description\":\"Edit
@@ -839,7 +836,7 @@ interactions:
     proto: HTTP/1.1
     proto_major: 1
     proto_minor: 1
-    content_length: 18887
+    content_length: 18807
     host: ""
     body: "{\"max_tokens\":10000,\"messages\":[{\"content\":\"You are Crush, a powerful
       AI Assistant that runs in the CLI.\\n\\n\\u003ccritical_rules\\u003e\\nThese
@@ -893,21 +890,21 @@ interactions:
       if it takes multiple tool calls.\\n- Search before assuming\\n- Read files before
       editing\\n- Always use absolute paths for file operations (editing, reading,
       writing)\\n- Use Agent tool for complex searches\\n- Run tools in parallel when
-      safe (no dependencies)\\n- When making multiple independent bash calls, send
-      them in a single message with multiple tool calls for parallel execution\\n-
-      Summarize tool output for user (they don't see it)\\n- Never use `curl` through
-      the bash tool it is not allowed use the fetch tool instead.\\n- Only use the
-      tools you know exist.\\n\\n\\u003cbash_commands\\u003e\\n**CRITICAL**: The `description`
-      parameter is REQUIRED for all bash tool calls. Always provide it.\\n\\nWhen
-      running non-trivial bash commands (especially those that modify the system):\\n-
-      Briefly explain what the command does and why you're running it\\n- This ensures
-      the user understands potentially dangerous operations\\n- Simple read-only commands
-      (ls, cat, etc.) don't need explanation\\n- For processes that won't stop on
-      their own (servers, watchers), set run_in_background=true rather than appending
-      `\\u0026`, then keep working instead of immediately reading the job's output\\n-
-      Avoid interactive commands - use non-interactive versions (e.g., `npm init -y`
-      not `npm init`)\\n- Combine related commands to save time (e.g., `git status
-      \\u0026\\u0026 git diff HEAD \\u0026\\u0026 git log -n 3`)\\n\\u003c/bash_commands\\u003e\\n\\u003c/tool_usage\\u003e\\n\\n\\u003cenv\\u003e\\nWorking
+      safe (no dependencies)\\n- Send independent bash calls together in one message.
+      They run one after another, so start a slow one in the background if the others
+      do not need it\\n- Summarize tool output for user (they don't see it)\\n- Never
+      use `curl` through the bash tool it is not allowed use the fetch tool instead.\\n-
+      Only use the tools you know exist.\\n\\n\\u003cbash_commands\\u003e\\n**CRITICAL**:
+      The `description` parameter is REQUIRED for all bash tool calls. Always provide
+      it.\\n\\nWhen running non-trivial bash commands (especially those that modify
+      the system):\\n- Briefly explain what the command does and why you're running
+      it\\n- This ensures the user understands potentially dangerous operations\\n-
+      Simple read-only commands (ls, cat, etc.) don't need explanation\\n- For processes
+      that won't stop on their own (servers, watchers), set run_in_background=true
+      rather than appending `\\u0026`, then keep working instead of immediately reading
+      the job's output\\n- Avoid interactive commands - use non-interactive versions
+      (e.g., `npm init -y` not `npm init`)\\n- Combine related commands to save time
+      (e.g., `git status \\u0026\\u0026 git diff HEAD \\u0026\\u0026 git log -n 3`)\\n\\u003c/bash_commands\\u003e\\n\\u003c/tool_usage\\u003e\\n\\n\\u003cenv\\u003e\\nWorking
       directory: /tmp/crush-test/TestCoderAgent/prism-flash/update_a_file\\nIs directory
       a git repo: no\\nPlatform: linux\\nToday's date: 1/1/2025\\n\\n\\u003c/env\\u003e\\n\\n\\n\\n\\u003cavailable_skills\\u003e\\n
       \ \\u003cskill\\u003e\\n    \\u003cname\\u003ecrush-hooks\\u003c/name\\u003e\\n
@@ -942,8 +939,8 @@ interactions:
       \\\"go run main.go\\\", \\\"description\\\": \\\"Run main.go to verify output\\\",
       \\\"working_dir\\\": \\\"/tmp/crush-test/TestCoderAgent/prism-flash/update_a_file\\\"}\",\"name\":\"bash\"},\"id\":\"chatcmpl-tool-9dd2490a37645fab\",\"type\":\"function\"}]},{\"content\":\"hello
       from crush\\n\\n\\n\\u003ccwd\\u003e/tmp/crush-test/TestCoderAgent/prism-flash/update_a_file\\u003c/cwd\\u003e\",\"role\":\"tool\",\"tool_call_id\":\"chatcmpl-tool-9dd2490a37645fab\"}],\"model\":\"prism-flash\",\"stream\":true,\"stream_options\":{\"include_usage\":true},\"tool_choice\":\"auto\",\"tools\":[{\"function\":{\"description\":\"Execute
-      shell commands. Commands that run past the timeout move to the background and
-      return a shell ID.\\n\\n\\u003cusage\\u003e\\n- Runs in mvdan/sh, a Bash-compatible
+      shell commands. A command still running after 300 seconds moves to the background
+      and returns a shell ID.\\n\\n\\u003cusage\\u003e\\n- Runs in mvdan/sh, a Bash-compatible
       interpreter, on every platform including Windows. Use forward slashes in paths.\\n-
       These coreutils are built in and behave the same on every platform and distro,
       including macOS and Windows:\\n  b2sum|base32|base64|basename|bc|cat|chgrp|chmod|chown|cksum|cmp|comm|compress|cp|csplit|cut|date|dd|diff|dirname|du|env|expand|expr|find|fmt|fold|grep|gunzip|gzcat|gzip|head|id|install|join|link|ln|logname|look|ls|md5sum|mkdir|mktemp|mv|nice|nl|nohup|nproc|numfmt|od|paste|patch|pr|printenv|readlink|realpath|rm|rmdir|sed|seq|sha1sum|sha224sum|sha256sum|sha384sum|sha512sum|shasum|shuf|sleep|sort|split|stat|strings|sum|sync|tac|tail|tar|tee|time|timeout|touch|tr|truncate|tsort|tty|uname|uncompress|unexpand|uniq|unlink|unzip|uudecode|uuencode|wc|which|whoami|xargs|yes|zcat|zip\\n-
@@ -986,8 +983,7 @@ interactions:
       a title and a 1-2 bullet body about why, covering all the changes, readable
       without the diff. Create it with a HEREDOC:\\n   gh pr create --title \\\"title\\\"
       --body \\\"$(cat \\u003c\\u003c'EOF'\\n\\u003csummary\\u003e\\n\\n\U0001F498
-      Generated with Crush\\nEOF\\n)\\\"\\n\\u003c/pull_requests\\u003e\\n\",\"name\":\"bash\",\"parameters\":{\"properties\":{\"auto_background_after\":{\"description\":\"Seconds
-      before it moves to the background (default 60)\",\"type\":\"integer\"},\"command\":{\"type\":\"string\"},\"description\":{\"description\":\"What
+      Generated with Crush\\nEOF\\n)\\\"\\n\\u003c/pull_requests\\u003e\\n\",\"name\":\"bash\",\"parameters\":{\"properties\":{\"command\":{\"type\":\"string\"},\"description\":{\"description\":\"What
       it does, under ~30 characters\",\"type\":\"string\"},\"run_in_background\":{\"description\":\"Start
       it as a background job\",\"type\":\"boolean\"},\"working_dir\":{\"description\":\"Defaults
       to the project directory\",\"type\":\"string\"}},\"required\":[\"description\",\"command\"],\"type\":\"object\"},\"strict\":false},\"type\":\"function\"},{\"function\":{\"description\":\"Edit

@@ -354,7 +354,7 @@ func TestCoordinatorBackgroundWork(t *testing.T) {
 	job, err := jobs.Start(t.Context(), scope, &shell.Options{WorkingDir: t.TempDir()}, "sleep 30", "", 5)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = jobs.Kill(context.Background(), job.ID) })
-	job.MarkBackground()
+	job.MarkBackground(parent.ID)
 	require.Empty(t, c.backgroundWork(t.Context(), parent.ID).jobs, "a job that never reports wakes nobody")
 	job.ReportWhenDone(func() {})
 	require.Len(t, c.backgroundWork(t.Context(), parent.ID).jobs, 1)

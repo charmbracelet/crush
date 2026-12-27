@@ -124,8 +124,7 @@ one is for a shell command:
     "description": "Run the tests",
     "command": "go test ./...",
     "working_dir": "/home/me/src/app",
-    "run_in_background": false,
-    "auto_background_after": 0
+    "run_in_background": false
   },
   "path": "/home/me/src/app"
 }

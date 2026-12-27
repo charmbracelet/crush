@@ -365,6 +365,8 @@ func (c *coordinator) summarizeDispatch(parentSessionID string, record *dispatch
 	case snap.State == dispatchRunning:
 		if snap.StopReason != "" {
 			sum.State = SubagentStopping
+		} else if len(c.backgroundWork(context.Background(), entry.SessionID).jobs) > 0 {
+			sum.Detail = "has a background job running"
 		}
 		sum.Timing = "for " + formatElapsed(time.Since(snap.Started))
 	case !snap.Ended.IsZero():

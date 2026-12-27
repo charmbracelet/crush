@@ -47,6 +47,9 @@ type continuation struct {
 	nudged bool
 	// followUp is the prompt of a continuationFollowUp call.
 	followUp string
+	// question is set while followUp asks the agent something about its work,
+	// which its reply answers. joined is set once a prompt or report was added.
+	question, joined bool
 	// fromReport is set when a report started the turn, not the user.
 	fromReport bool
 	// replies are the answers given before each follow-up.
@@ -124,6 +127,15 @@ func (c SessionAgentCall) followUp(prompt, reply string) SessionAgentCall {
 	return next
 }
 
+// ask returns a hidden call that asks the agent about its work.
+func (c SessionAgentCall) ask(question string) SessionAgentCall {
+	next := c.followUp(question, "")
+	next.continuation.question = true
+	next.continuation.joined = false
+	next.continuation.completedTools = nil
+	return next
+}
+
 // resumeAfterCompaction returns the call to queue after compaction cut its
 // turn short, counting compactions that left no room for even one step.
 func (c SessionAgentCall) resumeAfterCompaction(firstStep bool) SessionAgentCall {
@@ -159,6 +171,9 @@ func (c SessionAgentCall) modelPrompt() string {
 	case continuationFollowUp:
 		return c.continuation.followUp
 	case continuationResumed:
+		if c.continuation.question {
+			return c.continuation.followUp
+		}
 		if c.continuation.fromReport {
 			return "The session got too long and was summarized. Go on with the work that is left."
 		}

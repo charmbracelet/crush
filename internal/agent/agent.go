@@ -154,6 +154,8 @@ type SessionAgentCall struct {
 	// stepLimit, when non-nil, is set once the turn has used its MaxSteps
 	// budget. It is a pointer so it survives continuations of the call.
 	stepLimit *atomic.Bool
+	// keeper, when non-nil, decides when the run started by this call is over.
+	keeper runKeeper
 	// handedOver, when non-nil, is called once the call is queued or running.
 	handedOver func()
 	// continuation is set when Crush queued this call again on its own.
@@ -1035,6 +1037,7 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCal
 	a.fireTurnHook(genCtx, call, hooks.Event{Name: hooks.EventTurnStart})
 
 	var stepMessages []fantasy.Message
+	var early *earlyCalls
 	var foldedPromptInsertions []foldedPromptInsertion
 	var shouldSummarize bool
 	// stepsSeen counts this stream's completed steps against MaxSteps.
@@ -1091,7 +1094,7 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCal
 			// Use latest tools (updated by SetTools when MCP tools
 			// change), filtered for the session's channel and minus MCP
 			// servers disabled for this repository.
-			prepared.Tools = reportToolStarts(a.filterDisabledMCPTools(
+			prepared.Tools, early = reportToolStarts(a.filterDisabledMCPTools(
 				callContext,
 				withoutMCPServers(filterToolsForChannel(a.tools.Copy(), call.Channel, a.mcp.GetStates()), foreignMCP),
 			), startToolCall)
@@ -1268,6 +1271,7 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCal
 				Finished:         true,
 			}
 			currentAssistant.AddToolCall(toolCall)
+			early.add(tc)
 			// Use parent ctx instead of genCtx to ensure the update succeeds
 			// even if the request is canceled mid-stream
 			return a.messages.Update(ctx, *currentAssistant)
@@ -1400,6 +1404,7 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCal
 	}
 
 	call.continuation.stepsTaken += stepsSeen
+	call.continuation.joined = call.continuation.joined || todos.joined
 	// next is this call queued again, when Crush has to go on by itself.
 	var next *SessionAgentCall
 
@@ -1438,7 +1443,7 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCal
 			compactionBlocked = true
 			slog.Info("PreCompact hook blocked compaction", "session_id", call.SessionID)
 		case compactErr != nil:
-			return turnOutcome{err: compactErr, assistant: currentAssistant, completedTools: completedToolCalls.Copy()}
+			return turnOutcome{err: compactErr, assistant: currentAssistant, completedTools: completedToolCalls.Copy(), stepsTaken: call.continuation.stepsTaken, joined: call.continuation.joined}
 		case midTask:
 			next = new(call.resumeAfterCompaction(compactedOnFirstStep))
 		}
@@ -1457,7 +1462,7 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCal
 
 	if err != nil {
 		err = a.failTurn(ctx, call, currentAssistant, err)
-		return turnOutcome{err: err, assistant: currentAssistant, completedTools: completedToolCalls.Copy()}
+		return turnOutcome{err: err, assistant: currentAssistant, completedTools: completedToolCalls.Copy(), stepsTaken: call.continuation.stepsTaken, joined: call.continuation.joined}
 	}
 
 	if currentAssistant != nil && next == nil && call.stepLimit != nil && outOfSteps {
@@ -1468,6 +1473,8 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCal
 		assistant:      currentAssistant,
 		sessionTitle:   currentSession.Title,
 		completedTools: completedToolCalls.Copy(),
+		stepsTaken:     call.continuation.stepsTaken,
+		joined:         call.continuation.joined,
 		continued:      next != nil,
 	}
 }

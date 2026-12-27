@@ -192,6 +192,7 @@ func (a *sessionAgent) runSummarize(ctx context.Context, largeModel Model, sessi
 	// Compaction is a visible pause, and a failed one is worse than a silent
 	// one, so observers are always told how it ended.
 	a.publishSummarizing(sessionID, currentSession.Title, false, fmt.Sprintf("Compacting \u00b7 %d Messages", len(region)))
+	// Success needs no words, as the summary shows in the transcript.
 	outcome := "Compaction failed"
 	var summaryMessage message.Message
 	defer func() {
@@ -289,7 +290,7 @@ func (a *sessionAgent) runSummarize(ctx context.Context, largeModel Model, sessi
 	}
 
 	resp, err := agent.Stream(ctx, fantasy.AgentStreamCall{
-		Prompt:          summaryPromptText,
+		Prompt:          summaryPromptText + checkpointLengthNote(checkpointTokens),
 		MaxOutputTokens: &checkpointTokens,
 		Messages:        aiMsgs,
 		Headers:         sessionHeaders(sessionID, largeModel.SessionAffinityHeader),
@@ -405,6 +406,7 @@ func (a *sessionAgent) runSummarize(ctx context.Context, largeModel Model, sessi
 		KeptTokens:       cut.KeptTokens,
 		TranscriptPath:   transcriptPath,
 		Observed:         appendixCount,
+		CutShort:         finishReason == message.FinishReasonMaxTokens,
 	}.Render())
 
 	summaryMessage.AddFinish(finishReason, finishMessage, finishDetails)
@@ -436,14 +438,14 @@ func (a *sessionAgent) runSummarize(ctx context.Context, largeModel Model, sessi
 	// telemetry wait for acceptance.
 	if !commit {
 		a.pendingPreviews.Set(sessionID, summaryMessage.ID)
-		outcome = fmt.Sprintf("Previewed a checkpoint over %d messages", len(region))
+		outcome = ""
 		return preview, nil
 	}
 
 	if err := a.adoptCheckpoint(ctx, sessionID, trigger, preview); err != nil {
 		return compaction.Preview{}, err
 	}
-	outcome = fmt.Sprintf("Compacted %d messages, kept %d verbatim", len(region), cut.Kept)
+	outcome = ""
 	return preview, nil
 }
 
@@ -854,6 +856,13 @@ func (a *sessionAgent) compactionTranscriptDir() string {
 	return compaction.TranscriptDir(cfg.Options.DataDirectory)
 }
 
+// checkpointLengthNote gives the model its room in words, which it can judge.
+// It asks for well under the limit, as dense text takes more tokens per word.
+func checkpointLengthNote(tokens int64) string {
+	const tokensPerWord = 5
+	return fmt.Sprintf("\n\nWrite at most %d words. Anything past the limit is cut off, so if the session is long, shorten every section rather than dropping the last ones.", tokens/tokensPerWord)
+}
+
 // buildSummaryPrompt constructs the prompt text for session summarization.
 func buildSummaryPrompt(todos []session.Todo, instructions, previousCheckpoint, transcriptPath, durableMemory string) string {
 	var sb strings.Builder
@@ -881,8 +890,7 @@ func buildSummaryPrompt(todos []session.Todo, instructions, previousCheckpoint, 
 		sb.WriteString(previousCheckpoint)
 		sb.WriteString("\n</previous_checkpoint>\n\n")
 		sb.WriteString("A model earlier in this session wrote the checkpoint above, and the messages it replaced are gone. ")
-		sb.WriteString("Carry forward everything in it that still matters, correct anything the conversation above contradicts, and drop only what has clearly been settled. ")
-		sb.WriteString("Do not compress it into a shorter restatement.")
+		sb.WriteString("Keep what still matters, above all the user's constraints and rejected approaches. Correct what the conversation above contradicts, drop what is settled, and shorten the rest.")
 	}
 
 	if len(todos) > 0 {

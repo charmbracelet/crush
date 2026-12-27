@@ -7626,8 +7626,8 @@ func (m *UI) handleAgentNotification(n notify.Notification) tea.Cmd {
 	case notify.TypeSummarizing:
 		// While a compaction runs a pill in place of the todos and queue says
 		// what it is doing and how far along it is, so minutes of streaming
-		// are not mistaken for a hang; when it ends the toast reports the
-		// outcome. The session update refreshes the context meter.
+		// are not mistaken for a hang; a toast says so if it fails.
+		// The session update refreshes the context meter.
 		if m.session == nil || n.SessionID != m.session.ID {
 			return nil
 		}
@@ -7651,7 +7651,7 @@ func (m *UI) handleAgentNotification(n notify.Notification) tea.Cmd {
 		if n.Progress == "" {
 			return nil
 		}
-		return util.ReportInfo(n.Progress)
+		return util.ReportWarn(n.Progress)
 	default:
 		return nil
 	}

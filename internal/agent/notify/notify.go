@@ -58,7 +58,7 @@ type Notification struct {
 	// appears in the refresh command's output.
 	AWSSOURL string
 	// Progress carries a human-readable status for TypeSummarizing: what is
-	// about to happen as it starts, and the outcome once Done is set. For
+	// about to happen as it starts, and what went wrong once Done is set. For
 	// TypeRetrying it is the failure and the wait. It is deliberately not
 	// Message, which crosses the wire as an error and would make a
 	// successful compaction look like a failed run to non-interactive

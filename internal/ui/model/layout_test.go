@@ -13,6 +13,7 @@ import (
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/dialog"
 	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/stretchr/testify/require"
 )
 
 // testMessageItem is a minimal chat item used to populate the chat list
@@ -261,108 +262,24 @@ func TestFollowStaysAtBottomWhenContentGrows(t *testing.T) {
 	}
 }
 
-func TestAutoExpandPillsIfReasonable(t *testing.T) {
+func TestPillsOpenState(t *testing.T) {
 	t.Parallel()
+	u := newTestUI()
+	u.session = &session.Session{ID: "s1", Todos: []session.Todo{{Status: session.TodoStatusPending, Content: "do work"}}}
+	u.height = pillsOpenHeight
+	require.True(t, u.pillsExpanded(), "a tall terminal starts open")
+	u.height = pillsOpenHeight - 1
+	require.False(t, u.pillsExpanded(), "a short one starts closed")
 
-	t.Run("expands when terminal is tall enough and todos exist", func(t *testing.T) {
-		t.Parallel()
+	u.cyclePills()
+	require.True(t, u.pillsExpanded())
+	u.height = pillsOpenHeight
+	u.cyclePills()
+	require.False(t, u.pillsExpanded())
 
-		u := newTestUI()
-		u.height = 50
-		u.session = &session.Session{ID: "s1", Todos: []session.Todo{
-			{Status: session.TodoStatusInProgress, Content: "do work"},
-			{Status: session.TodoStatusPending, Content: "do more"},
-		}}
-
-		u.autoExpandPillsIfReasonable()
-
-		if !u.pillsExpanded {
-			t.Fatal("expected pillsExpanded to be true")
-		}
-		if u.focusedPillSection != pillSectionTodos {
-			t.Fatalf("expected focusedPillSection to be pillSectionTodos, got %d", u.focusedPillSection)
-		}
-	})
-
-	t.Run("does not expand when terminal is too short", func(t *testing.T) {
-		t.Parallel()
-
-		u := newTestUI()
-		u.height = 30
-		u.session = &session.Session{ID: "s1", Todos: []session.Todo{
-			{Status: session.TodoStatusInProgress, Content: "do work"},
-		}}
-
-		u.autoExpandPillsIfReasonable()
-
-		if u.pillsExpanded {
-			t.Fatal("expected pillsExpanded to be false when terminal height is below threshold")
-		}
-	})
-
-	t.Run("does not expand when all todos are completed", func(t *testing.T) {
-		t.Parallel()
-
-		u := newTestUI()
-		u.height = 50
-		u.session = &session.Session{ID: "s1", Todos: []session.Todo{
-			{Status: session.TodoStatusCompleted, Content: "done"},
-		}}
-
-		u.autoExpandPillsIfReasonable()
-
-		if u.pillsExpanded {
-			t.Fatal("expected pillsExpanded to be false when all todos are completed")
-		}
-	})
-
-	t.Run("does not expand when already expanded", func(t *testing.T) {
-		t.Parallel()
-
-		u := newTestUI()
-		u.height = 50
-		u.pillsExpanded = true
-		u.session = &session.Session{ID: "s1", Todos: []session.Todo{
-			{Status: session.TodoStatusInProgress, Content: "do work"},
-		}}
-		u.updateLayoutAndSize()
-
-		u.autoExpandPillsIfReasonable()
-
-		if !u.pillsExpanded {
-			t.Fatal("expected pillsExpanded to stay true")
-		}
-	})
-
-	t.Run("expands for prompt queue when no todos", func(t *testing.T) {
-		t.Parallel()
-
-		u := newTestUI()
-		u.height = 50
-		u.session = &session.Session{ID: "s1", Todos: []session.Todo{}}
-		u.promptQueue.SetFetched([]string{"a", "b"})
-
-		u.autoExpandPillsIfReasonable()
-
-		if !u.pillsExpanded {
-			t.Fatal("expected pillsExpanded to be true for prompt queue")
-		}
-		if u.focusedPillSection != pillSectionQueue {
-			t.Fatalf("expected focusedPillSection to be pillSectionQueue, got %d", u.focusedPillSection)
-		}
-	})
-
-	t.Run("does not expand when no session", func(t *testing.T) {
-		t.Parallel()
-
-		u := newTestUI()
-		u.height = 50
-		u.session = nil
-
-		u.autoExpandPillsIfReasonable()
-
-		if u.pillsExpanded {
-			t.Fatal("expected pillsExpanded to be false when there is no session")
-		}
-	})
+	// The choice outlives what was showing, and the session.
+	u.session = &session.Session{ID: "s2"}
+	u.cyclePills()
+	u.promptQueue.SetFetched([]string{"later"})
+	require.False(t, u.pillsExpanded(), "nothing to toggle leaves the choice alone")
 }

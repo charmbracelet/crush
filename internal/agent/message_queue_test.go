@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/charmbracelet/crush/internal/agent/notify"
+	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/stretchr/testify/require"
 )
@@ -51,4 +52,11 @@ func TestQueueChangesAreReported(t *testing.T) {
 	broker.Shutdown()
 	ev, open := <-changes
 	require.False(t, open, "reported without a change: %+v", ev.Payload)
+}
+
+func TestQueuedAttachmentsAreNamed(t *testing.T) {
+	t.Parallel()
+	sa, _ := newCancelTestAgent(t)
+	sa.enqueueCall(SessionAgentCall{SessionID: "s", Attachments: []message.Attachment{{FileName: "skill", MimeType: "text/markdown"}}})
+	require.Equal(t, []string{"skill"}, sa.QueuedPromptsList("s"))
 }

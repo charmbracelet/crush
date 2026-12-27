@@ -94,6 +94,7 @@ func TestTodoSpinner_TickRedrawsOnlyWhenTheGlyphChanges(t *testing.T) {
 func TestTodoPill_SaysWhyNothingMoves(t *testing.T) {
 	t.Parallel()
 	u, _ := newTodoSpinnerTestUI(t)
+	u.pills = pillsClosed
 	pill := func() string {
 		u.renderPills()
 		return ansi.Strip(u.pillsView)

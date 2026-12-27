@@ -2,7 +2,9 @@ package model
 
 import (
 	"fmt"
+	"image"
 	"slices"
+	"strconv"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
@@ -18,21 +20,12 @@ import (
 const (
 	// pillHeightWithBorder is the height of a pill including its border.
 	pillHeightWithBorder = 3
-	// minTodoPillWidth fits the to-do pill without a task name.
-	minTodoPillWidth = 16
+	// pillsPaddingLeft is the space left of the pills and their lists.
+	pillsPaddingLeft = 3
 	// maxTaskDisplayLength is the maximum length of a task name in the pill.
 	maxTaskDisplayLength = 40
 	// maxQueueDisplayLength is the maximum length of a queue item in the list.
 	maxQueueDisplayLength = 60
-)
-
-// pillSection represents which section of the pills panel is focused.
-type pillSection int
-
-const (
-	pillSectionTodos pillSection = iota
-	pillSectionInterrupted
-	pillSectionQueue
 )
 
 // hasIncompleteTodos returns true if there are any non-completed todos.
@@ -50,10 +43,8 @@ func hasInProgressTodo(todos []session.Todo) bool {
 	return false
 }
 
-// queuePill renders the queue count pill with gradient triangles. Pills always
-// render with a border; focus within the expanded panel is conveyed by the list
-// shown below the pills, not by hiding a pill's border.
-func queuePill(queue int, t *styles.Styles) string {
+// queuePill counts the prompts that wait. The short form is only the number.
+func queuePill(queue int, short bool, t *styles.Styles, frame lipgloss.Style) string {
 	if queue <= 0 {
 		return ""
 	}
@@ -62,16 +53,21 @@ func queuePill(queue int, t *styles.Styles) string {
 		triangles = triangles[:queue]
 	}
 
-	text := t.Pills.QueueLabel.Render(fmt.Sprintf("%d Queued", queue))
+	label := fmt.Sprintf("%d Queued", queue)
+	if short {
+		triangles, label = triangles[:1], strconv.Itoa(queue)
+	}
+	text := t.Pills.QueueLabel.Render(label)
 	content := fmt.Sprintf("%s %s", strings.Join(triangles, ""), text)
-	return t.Pills.Focused.Render(content)
+	return frame.Render(content)
 }
 
 // todoPill renders the todo progress pill with optional spinner and task name.
 // A note says why nothing is moving and takes the place of the task name.
 // maxWidth bounds the whole pill, frame included, so the text shrinks (or
-// drops) before it pushes the ctrl+t hint off the row.
-func todoPill(todos []session.Todo, note, spinnerView string, panelFocused bool, t *styles.Styles, maxWidth int) string {
+// drops) before it pushes the ctrl+t hint off the row, and the spinner drops
+// last.
+func todoPill(todos []session.Todo, note, spinnerView string, expanded bool, t *styles.Styles, frame lipgloss.Style, maxWidth int) string {
 	if !hasIncompleteTodos(todos) {
 		return ""
 	}
@@ -95,25 +91,20 @@ func todoPill(todos []session.Todo, note, spinnerView string, panelFocused bool,
 	progress := t.Pills.TodoProgress.Render(fmt.Sprintf("%d/%d", completed, total))
 
 	content := fmt.Sprintf("%s %s", label, progress)
+	room := maxWidth - frame.GetHorizontalFrameSize()
 	taskText := note
-	if note == "" && !panelFocused && currentTodo != nil {
-		content = spinnerView + " " + content
+	if spun := spinnerView + " " + content; note == "" && !expanded && currentTodo != nil && lipgloss.Width(spun) <= room {
+		content = spun
 		taskText = currentTodo.Content
 		if currentTodo.ActiveForm != "" {
 			taskText = currentTodo.ActiveForm
 		}
 	}
-	if taskText != "" {
-		taskWidth := min(maxTaskDisplayLength, maxWidth-t.Pills.Focused.GetHorizontalFrameSize()-lipgloss.Width(content)-2)
-		if taskWidth >= 4 {
-			if ansi.StringWidth(taskText) > taskWidth {
-				taskText = ansi.Truncate(taskText, taskWidth-1, "…")
-			}
-			content += "  " + t.Pills.TodoCurrentTask.Render(taskText)
-		}
+	if taskWidth := min(maxTaskDisplayLength, room-lipgloss.Width(content)-1); taskText != "" && taskWidth >= 4 {
+		content += " " + t.Pills.TodoCurrentTask.Render(ansi.Truncate(singleLine(taskText), taskWidth, "…"))
 	}
 
-	return t.Pills.Focused.Render(content)
+	return frame.Render(content)
 }
 
 // sessionWorking reports whether the session on screen runs a turn or a shell
@@ -168,34 +159,27 @@ func compactionPill(note, spinnerView string, t *styles.Styles, maxWidth int) st
 	return t.Pills.Focused.Render(ansi.Truncate(content, contentWidth, "\u2026"))
 }
 
-// todoList renders the expanded todo list.
-func todoList(sessionTodos []session.Todo, spinnerView string, t *styles.Styles, width int) string {
-	return chat.FormatTodosList(t, sessionTodos, spinnerView, width)
-}
-
 // queueList renders the expanded queue items list.
 func queueList(queueItems []string, t *styles.Styles, width int) string {
-	if len(queueItems) == 0 {
-		return ""
-	}
-
 	prefix := t.Pills.QueueItemPrefix.Render() + " "
-	lines := make([]string, 0, len(queueItems))
-	for _, item := range queueItems {
-		lines = append(lines, prefix+ansi.Truncate(queueItem(item, t), max(0, min(maxQueueDisplayLength, width-lipgloss.Width(prefix))), "…"))
+	room := max(0, min(maxQueueDisplayLength, width-lipgloss.Width(prefix)))
+	lines := make([]string, len(queueItems))
+	for i, item := range queueItems {
+		lines[i] = prefix + queueItem(item, t, room)
 	}
-
 	return strings.Join(lines, "\n")
 }
 
-// queueItem renders one queued prompt on a single line. A subagent report
-// reads like its transcript header, not the raw markup the model gets.
-func queueItem(item string, t *styles.Styles) string {
+// queueItem renders one queued prompt on a single line. A report is named for
+// the subagent or job that sent it.
+func queueItem(item string, t *styles.Styles, width int) string {
 	report, ok := message.ParseSubAgentReportPrompt(item)
 	if !ok {
-		return t.Pills.QueueItemText.Render(singleLine(item))
+		return ansi.Truncate(t.Pills.QueueItemText.Render(singleLine(item)), width, "…")
 	}
-	return chat.ReportTitle(t, report)
+	name := chat.RenderWorkLabel(t, singleLine(report.Label), report.IsJob())
+	const outcome = " finished"
+	return ansi.Truncate(ansi.Truncate(name, max(1, width-len(outcome)), "…")+t.Pills.HelpText.Render(outcome), width, "…")
 }
 
 // singleLine collapses runs of whitespace, newlines included, so a queued
@@ -204,15 +188,64 @@ func singleLine(s string) string {
 	return strings.Join(strings.Fields(s), " ")
 }
 
-// pillsHeightReasonableTerminalHeight is the minimum terminal height at which
-// we auto-expand pills when there are incomplete todos.
-const pillsHeightReasonableTerminalHeight = 40
+// pillsOpenHeight is the terminal height from which a list starts open.
+const pillsOpenHeight = 40
 
-// pillPanel is a pill's list, shown below the pills while it has the focus.
+// pillsState is what the user chose with ctrl+t or a click. It holds for
+// every session.
+type pillsState int
+
+const (
+	pillsAuto pillsState = iota
+	pillsOpened
+	pillsClosed
+)
+
+// pillsExpanded reports whether a list is open below the pills.
+func (m *UI) pillsExpanded() bool {
+	if m.pills == pillsAuto {
+		return m.height >= pillsOpenHeight
+	}
+	return m.pills == pillsOpened
+}
+
+type pillKind int
+
+const (
+	pillTodos pillKind = iota
+	pillInterrupted
+	pillQueue
+)
+
+// pillPanel is a pill and its list, one item to a line.
 type pillPanel struct {
-	section pillSection
-	rows    int
-	list    func(width int) string
+	kind pillKind
+	// hint names the list where ctrl+t opens it next.
+	hint string
+	// total is how many items there are, and rows how many lines they get.
+	total, rows int
+	// done is how many of the first items are finished, and hidden first.
+	done int
+	pill func(short, open bool, frame lipgloss.Style, maxWidth int) string
+	list func(width int) string
+}
+
+// pillHit is where a pill was drawn, for clicks.
+type pillHit struct {
+	kind pillKind
+	area image.Rectangle
+}
+
+// render cuts the list to its rows, the last saying how many are hidden.
+func (p pillPanel) render(t *styles.Styles, width int) string {
+	list := p.list(width)
+	if p.rows >= p.total {
+		return list
+	}
+	lines, shown := strings.Split(list, "\n"), p.rows-1
+	start := min(p.done, p.total-shown)
+	more := t.Pills.HelpText.Render(fmt.Sprintf("… %d more", p.total-shown))
+	return strings.Join(append(slices.Clone(lines[start:start+shown]), ansi.Truncate(more, width, "…")), "\n")
 }
 
 // pillPanels returns the panels that have content, in the order their pills
@@ -222,37 +255,50 @@ func (m *UI) pillPanels() []pillPanel {
 		return nil
 	}
 	t := m.com.Styles
-	todos := 0
+	todos, done := 0, 0
 	if hasIncompleteTodos(m.session.Todos) {
 		todos = len(m.session.Todos)
+		for _, todo := range m.session.Todos {
+			if todo.Status == session.TodoStatusCompleted {
+				done++
+			}
+		}
 	}
-	return slices.DeleteFunc([]pillPanel{
-		{pillSectionTodos, todos, func(width int) string {
-			return todoList(m.session.Todos, m.todoIcon(), t, width)
-		}},
-		{pillSectionInterrupted, len(m.interrupted), func(width int) string {
-			return interruptedList(m.interrupted, m.mode == uiInputModePlan, t, width)
-		}},
+	panels := slices.DeleteFunc([]pillPanel{
+		{
+			kind: pillTodos, hint: "to-do", total: todos, done: done,
+			pill: func(_, open bool, frame lipgloss.Style, maxWidth int) string {
+				return todoPill(m.session.Todos, m.todoNote(), m.todoIcon(), open, t, frame, maxWidth)
+			},
+			list: func(width int) string {
+				return chat.FormatTodosList(t, m.session.Todos, m.todoIcon(), width)
+			},
+		},
+		{
+			kind: pillInterrupted, hint: "interrupted", total: len(m.interrupted),
+			pill: func(short, _ bool, frame lipgloss.Style, _ int) string {
+				return interruptedPill(len(m.interrupted), short, t, frame)
+			},
+			list: func(width int) string {
+				return interruptedList(m.interrupted, m.mode == uiInputModePlan, t, width)
+			},
+		},
 		// The queue is memoized: rendering must not wait on the workspace.
-		{pillSectionQueue, m.promptQueue.Shown(), func(width int) string {
-			return queueList(m.promptQueue.Items(), t, width)
-		}},
-	}, func(p pillPanel) bool { return p.rows == 0 })
-}
-
-func (m *UI) pillSections() []pillSection {
-	var sections []pillSection
-	for _, panel := range m.pillPanels() {
-		sections = append(sections, panel.section)
+		{
+			kind: pillQueue, hint: "queued", total: m.promptQueue.Shown(),
+			pill: func(short, _ bool, frame lipgloss.Style, _ int) string {
+				return queuePill(m.promptQueue.Shown(), short, t, frame)
+			},
+			list: func(width int) string {
+				return queueList(m.promptQueue.Items(), t, width)
+			},
+		},
+	}, func(p pillPanel) bool { return p.total == 0 })
+	// A long list must not push the chat away.
+	for i := range panels {
+		panels[i].rows = min(panels[i].total, max(1, m.height/4))
 	}
-	return sections
-}
-
-// focusedPanel returns the panel that has the focus; there must be one.
-func (m *UI) focusedPanel() pillPanel {
-	panels := m.pillPanels()
-	i := slices.IndexFunc(panels, func(p pillPanel) bool { return p.section == m.focusedPillSection })
-	return panels[max(0, i)]
+	return panels
 }
 
 // todoIcon marks the item in progress, spinning while the agent works on it.
@@ -265,88 +311,65 @@ func (m *UI) todoIcon() string {
 	return t.Pills.TodoSpinner.Render(subAgentSpinnerFrames[m.lastTodoSpinnerFrame])
 }
 
-// openingPillSection prefers interrupted work, gone after the next message.
-func openingPillSection(sections []pillSection) pillSection {
-	if slices.Contains(sections, pillSectionInterrupted) {
-		return pillSectionInterrupted
+// openPanel returns the index of the open list, or -1. A list that emptied
+// makes way for the first.
+func (m *UI) openPanel(panels []pillPanel) int {
+	if len(panels) == 0 || !m.pillsExpanded() {
+		return -1
 	}
-	return sections[0]
+	return max(0, slices.IndexFunc(panels, func(p pillPanel) bool { return p.kind == m.pillOpen }))
 }
 
-// autoExpandPillsIfReasonable expands the pills panel if the terminal has
-// enough vertical space to show the expanded list comfortably.
-func (m *UI) autoExpandPillsIfReasonable() tea.Cmd {
-	if m.activeInline != nil || m.height < pillsHeightReasonableTerminalHeight {
-		return nil
+// cyclePills opens the next list, and closes the last. A compaction hides the
+// lists, so it leaves them as they are.
+func (m *UI) cyclePills() {
+	panels := m.pillPanels()
+	if len(panels) == 0 || m.compactionVisible() {
+		return
 	}
-	sections := m.pillSections()
-	if len(sections) == 0 || m.pillsExpanded || m.pillsAutoExpanded {
-		return nil
+	if next := m.openPanel(panels) + 1; next < len(panels) {
+		m.setPills(pillsOpened, panels[next].kind)
+	} else {
+		m.setPills(pillsClosed, m.pillOpen)
 	}
-	m.pillsExpanded = true
-	m.pillsAutoExpanded = true
-	m.focusedPillSection = openingPillSection(sections)
+}
+
+func (m *UI) setPills(state pillsState, open pillKind) {
+	m.pills, m.pillOpen = state, open
 	m.updateLayoutAndSize()
 	if m.chat.Follow() {
 		m.chat.ScrollToBottom()
 	}
-	return nil
 }
 
-// togglePillsExpanded toggles the pills panel expansion state.
-func (m *UI) togglePillsExpanded() tea.Cmd {
-	sections := m.pillSections()
-	if len(sections) == 0 {
-		return nil
+// clickPill opens the clicked pill's list, or closes it if it is open. The
+// ctrl+t hint does what the key does.
+func (m *UI) clickPill(p image.Point) bool {
+	if m.isCompact && m.detailsOpen && p.In(m.layout.sessionDetails) {
+		return false
 	}
-	m.pillsExpanded = !m.pillsExpanded
-	if m.pillsExpanded {
-		m.focusedPillSection = openingPillSection(sections)
+	if p.In(m.pillHint) {
+		m.cyclePills()
+		return true
 	}
-	m.updateLayoutAndSize()
-
-	// Make sure to follow scroll if follow is enabled when toggling pills.
-	// Note: uses ScrollToBottom (no scrollbar) since this is layout adjustment,
-	// not user-initiated scrolling.
-	if m.chat.Follow() {
-		m.chat.ScrollToBottom()
+	i := slices.IndexFunc(m.pillHits, func(hit pillHit) bool { return p.In(hit.area) })
+	if i < 0 {
+		return false
 	}
-
-	return nil
-}
-
-// switchPillSection moves the focus to the section dir pills over.
-func (m *UI) switchPillSection(dir int) tea.Cmd {
-	if !m.pillsExpanded || !m.hasSession() {
-		return nil
+	kind := m.pillHits[i].kind
+	panels := m.pillPanels()
+	if open := m.openPanel(panels); open >= 0 && panels[open].kind == kind {
+		m.setPills(pillsClosed, kind)
+	} else {
+		m.setPills(pillsOpened, kind)
 	}
-	sections := m.pillSections()
-	next := slices.Index(sections, m.effectiveFocusedSection()) + dir
-	if next < 0 || next >= len(sections) {
-		return nil
-	}
-	m.focusedPillSection = sections[next]
-	m.updateLayoutAndSize()
-	return nil
-}
-
-// effectiveFocusedSection returns the pill section that should be treated as
-// focused for rendering. The stored focusedPillSection can go stale when its
-// section loses all content (for example todos complete while the panel is open,
-// or it defaults to todos before any todos exist). In that case we fall through
-// to the first section that has content so the expanded list stays populated.
-func (m *UI) effectiveFocusedSection() pillSection {
-	sections := m.pillSections()
-	if len(sections) == 0 || slices.Contains(sections, m.focusedPillSection) {
-		return m.focusedPillSection
-	}
-	return sections[0]
+	return true
 }
 
 // pillsAttachmentGap reports whether the open list needs a blank row above
 // the attachments, which otherwise sit flush against it.
 func (m *UI) pillsAttachmentGap() bool {
-	return m.pillsExpanded && m.hasAttachments()
+	return m.pillsExpanded() && m.hasAttachments()
 }
 
 // hasAttachments reports whether the editor holds any attachments.
@@ -394,13 +417,14 @@ func (m *UI) pillsAreaHeight() int {
 	if m.compactionVisible() {
 		return pillHeightWithBorder
 	}
-	if len(m.pillSections()) == 0 {
+	panels := m.pillPanels()
+	if len(panels) == 0 {
 		return 0
 	}
 
 	pillsAreaHeight := pillHeightWithBorder
-	if m.pillsExpanded {
-		pillsAreaHeight += m.focusedPanel().rows
+	if open := m.openPanel(panels); open >= 0 {
+		pillsAreaHeight += panels[open].rows
 		if m.pillsAttachmentGap() {
 			pillsAreaHeight++
 		}
@@ -422,7 +446,7 @@ func (m *UI) todoSpinnerVisible() bool {
 
 // renderPills renders the pills panel and stores it in m.pillsView.
 func (m *UI) renderPills() {
-	m.pillsView = ""
+	m.pillsView, m.pillHits, m.pillHint = "", nil, image.Rectangle{}
 	if !m.hasSession() {
 		return
 	}
@@ -436,8 +460,7 @@ func (m *UI) renderPills() {
 		return
 	}
 
-	paddingLeft := 3
-	contentWidth := max(width-paddingLeft, 0)
+	contentWidth := max(width-pillsPaddingLeft, 0)
 	t := m.com.Styles
 
 	// A running compaction replaces the todos and the queue: until it
@@ -445,40 +468,72 @@ func (m *UI) renderPills() {
 	if m.compactionVisible() {
 		m.lastTodoSpinnerFrame = spinnerFrameIndex(m.animClock.clock())
 		spinner := t.Pills.TodoSpinner.Render(subAgentSpinnerFrames[m.lastTodoSpinnerFrame])
-		m.pillsView = t.Pills.Area.MaxWidth(width).PaddingLeft(paddingLeft).Render(
+		m.pillsView = t.Pills.Area.MaxWidth(width).PaddingLeft(pillsPaddingLeft).Render(
 			compactionPill(m.summarizingNote, spinner, t, contentWidth),
 		)
 		return
 	}
 
-	if len(m.pillSections()) == 0 {
+	panels := m.pillPanels()
+	if len(panels) == 0 {
 		return
 	}
-
+	open := m.openPanel(panels)
 	helpDesc := "open"
-	if m.pillsExpanded {
+	switch {
+	case open == len(panels)-1:
 		helpDesc = "close"
+	case open >= 0:
+		helpDesc = panels[open+1].hint
 	}
 	helpKey := t.Pills.HelpKey.Render(keyhint.Label("ctrl+t"))
 	helpText := t.Pills.HelpText.Render(helpDesc)
 	helpHint := lipgloss.JoinHorizontal(lipgloss.Center, helpKey, " ", helpText)
 
-	queue := queuePill(m.promptQueue.Shown(), t)
-	interrupted := interruptedPill(len(m.interrupted), false, t)
-	room := contentWidth - lipgloss.Width(queue) - lipgloss.Width(helpHint) - 1
-	if room < lipgloss.Width(interrupted)+minTodoPillWidth {
-		interrupted = interruptedPill(len(m.interrupted), true, t)
+	frames := make([]lipgloss.Style, len(panels))
+	for i := range panels {
+		frames[i] = t.Pills.Focused
+		// The pill of the open list stands out when there are others.
+		if i == open && len(panels) > 1 {
+			frames[i] = t.Pills.Selected
+		}
 	}
-	todos := todoPill(m.session.Todos, m.todoNote(), m.todoIcon(), m.pillsExpanded, t, room-lipgloss.Width(interrupted))
-	pills := slices.DeleteFunc([]string{todos, interrupted, queue}, func(pill string) bool { return pill == "" })
+	// least is how narrow the pills get, and with the hint what they need.
+	least := func(short bool) (widths []int, spare int) {
+		spare = contentWidth - lipgloss.Width(helpHint) - 1
+		for i, panel := range panels {
+			widths = append(widths, lipgloss.Width(panel.pill(short, i == open, frames[i], 0)))
+			spare -= widths[i]
+		}
+		return widths, spare
+	}
+	short := false
+	widths, spare := least(short)
+	if spare < 0 {
+		short = true
+		widths, spare = least(short)
+	}
+	pills := make([]string, len(panels))
+	x := m.layout.pills.Min.X + pillsPaddingLeft
+	for i, panel := range panels {
+		pills[i] = panel.pill(short, i == open, frames[i], widths[i]+max(0, spare))
+		w := lipgloss.Width(pills[i])
+		area := image.Rect(x, m.layout.pills.Min.Y, x+w, m.layout.pills.Min.Y+pillHeightWithBorder)
+		m.pillHits = append(m.pillHits, pillHit{panel.kind, area.Intersect(m.layout.pills)})
+		x += w
+	}
 
 	var expandedList string
-	if m.pillsExpanded {
-		expandedList = m.focusedPanel().list(contentWidth)
+	if open >= 0 {
+		expandedList = panels[open].render(t, contentWidth)
 	}
 
 	pillsRow := lipgloss.JoinHorizontal(lipgloss.Top, pills...)
-	pillsRow = lipgloss.JoinHorizontal(lipgloss.Center, pillsRow, " ", helpHint)
+	if lipgloss.Width(pillsRow)+1+lipgloss.Width(helpHint) <= contentWidth {
+		pillsRow = lipgloss.JoinHorizontal(lipgloss.Center, pillsRow, " ", helpHint)
+		y := m.layout.pills.Min.Y + pillHeightWithBorder/2
+		m.pillHint = image.Rect(x+1, y, x+1+lipgloss.Width(helpHint), y+1).Intersect(m.layout.pills)
+	}
 
 	pillsArea := pillsRow
 	if expandedList != "" {
@@ -488,5 +543,5 @@ func (m *UI) renderPills() {
 		pillsArea += "\n"
 	}
 
-	m.pillsView = t.Pills.Area.MaxWidth(width).PaddingLeft(paddingLeft).Render(pillsArea)
+	m.pillsView = t.Pills.Area.MaxWidth(width).PaddingLeft(pillsPaddingLeft).Render(pillsArea)
 }

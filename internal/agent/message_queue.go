@@ -5,6 +5,7 @@ import (
 	"sync"
 
 	"github.com/charmbracelet/crush/internal/agent/notify"
+	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/pubsub"
 )
 
@@ -52,7 +53,7 @@ func (q *messageQueue) Set(sessionID string, calls []SessionAgentCall) {
 	next := sessionQueue{calls: calls, prompts: make([]string, 0, len(calls))}
 	for _, call := range calls {
 		if !call.HiddenUserMessage {
-			next.prompts = append(next.prompts, call.Prompt)
+			next.prompts = append(next.prompts, message.QueuedLabel(call.Prompt, call.Attachments))
 		}
 	}
 	q.mu.Lock()

@@ -549,9 +549,12 @@ type UI struct {
 	detailsOpen bool
 
 	// pills state
-	pillsExpanded      bool
-	pillsAutoExpanded  bool
-	focusedPillSection pillSection
+	pills pillsState
+	// pillOpen is the list to show while one is open.
+	pillOpen pillKind
+	pillHits []pillHit
+	// pillHint is where the ctrl+t hint was drawn, for clicks.
+	pillHint image.Rectangle
 	// interrupted is cut-off work waiting for the next message.
 	interrupted []message.InterruptedWork
 	// recoveryGen counts prompts that took interrupted work, so an older
@@ -1294,9 +1297,6 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if cmd := m.loadNestedTranscriptsCmd(msgs); cmd != nil {
 			cmds = append(cmds, cmd)
 		}
-		if cmd := m.autoExpandPillsIfReasonable(); cmd != nil {
-			cmds = append(cmds, cmd)
-		}
 		cmds = append(cmds, m.startWaitingBang())
 		if hasInProgressTodo(m.session.Todos) {
 			m.updateLayoutAndSize()
@@ -1421,7 +1421,6 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			} else {
 				m.renderPills()
 			}
-			m.autoExpandPillsIfReasonable()
 		}
 	case pubsub.Event[message.Message]:
 		// Check if this is a child session message for an agent tool.
@@ -1662,7 +1661,8 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, tea.Batch(cmds...)
 		}
 		// Clicks in the textarea move the cursor, which re-checks its @word.
-		if m.completionsOpen && !image.Pt(msg.X, msg.Y).In(m.textareaArea()) {
+		dismissed := m.completionsOpen && !image.Pt(msg.X, msg.Y).In(m.textareaArea())
+		if dismissed {
 			m.closeCompletions()
 		}
 
@@ -1670,6 +1670,12 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// dragging onto a mode and releasing picks it.
 		if msg.Button == tea.MouseLeft && m.status.ModeBadgeContains(msg.X, msg.Y) {
 			m.openModeMenu(true)
+			return m, tea.Batch(cmds...)
+		}
+
+		// The completions may have covered the pills.
+		if msg.Button == tea.MouseLeft && !dismissed && m.clickPill(image.Pt(msg.X, msg.Y)) {
+			m.lastActivation = activatedBy(msg)
 			return m, tea.Batch(cmds...)
 		}
 
@@ -2981,9 +2987,7 @@ func (m *UI) handleDialogAction(action dialog.Action) tea.Cmd {
 		cmds = append(cmds, m.toggleCompactMode())
 		m.dialog.CloseDialog(dialog.CommandsID)
 	case dialog.ActionTogglePills:
-		if cmd := m.togglePillsExpanded(); cmd != nil {
-			cmds = append(cmds, cmd)
-		}
+		m.cyclePills()
 		m.dialog.CloseDialog(dialog.CommandsID)
 	case dialog.ActionToggleThinking:
 		cmds = append(cmds, m.updateCoderModel(func(model *config.SelectedModel) string {
@@ -3802,23 +3806,7 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 			}
 		case key.Matches(msg, m.keyMap.Chat.TogglePills):
 			if m.state == uiChat && m.hasSession() {
-				if cmd := m.togglePillsExpanded(); cmd != nil {
-					cmds = append(cmds, cmd)
-				}
-				return true
-			}
-		case key.Matches(msg, m.keyMap.Chat.PillLeft):
-			if m.state == uiChat && m.hasSession() && m.pillsExpanded && m.focus != uiFocusEditor {
-				if cmd := m.switchPillSection(-1); cmd != nil {
-					cmds = append(cmds, cmd)
-				}
-				return true
-			}
-		case key.Matches(msg, m.keyMap.Chat.PillRight):
-			if m.state == uiChat && m.hasSession() && m.pillsExpanded && m.focus != uiFocusEditor {
-				if cmd := m.switchPillSection(1); cmd != nil {
-					cmds = append(cmds, cmd)
-				}
+				m.cyclePills()
 				return true
 			}
 		case key.Matches(msg, m.keyMap.Suspend):
@@ -4791,9 +4779,6 @@ func (m *UI) ShortHelp() []key.Binding {
 				k.Chat.PageDown,
 				k.Chat.Copy,
 			)
-			if m.pillsExpanded && len(m.pillSections()) > 1 {
-				binds = append(binds, k.Chat.PillLeft)
-			}
 		}
 	default:
 		// TODO: other states
@@ -4969,9 +4954,6 @@ func (m *UI) FullHelp() [][]key.Binding {
 					k.Chat.ClearHighlight,
 				},
 			)
-			if m.pillsExpanded && len(m.pillSections()) > 1 {
-				binds = append(binds, []key.Binding{k.Chat.PillLeft})
-			}
 		}
 	default:
 		if m.session == nil {
@@ -6488,7 +6470,7 @@ func (m *UI) sendMessageInternal(content string, hidden bool, attachments ...mes
 	// prompts never show, matching the server's list.
 	var pendingID uint64
 	if queued && !hidden {
-		pendingID = m.promptQueue.Add(content)
+		pendingID = m.promptQueue.Add(message.QueuedLabel(content, attachments))
 		m.updateLayoutAndSize()
 	}
 	cmds = append(cmds, m.afterStop(func() tea.Msg {
@@ -6761,10 +6743,8 @@ func (m *UI) openCommandsDialog() tea.Cmd {
 	if hasSession {
 		sessionID = m.session.ID
 	}
-	hasTodos := hasSession && hasIncompleteTodos(m.session.Todos)
-	hasQueue := m.promptQueue.Shown() > 0
 
-	commands, err := dialog.NewCommands(m.com, sessionID, hasSession, hasTodos, hasQueue, m.isTransparent, m.customCommands, m.mcpPrompts)
+	commands, err := dialog.NewCommands(m.com, sessionID, hasSession, len(m.pillPanels()) > 0, m.isTransparent, m.customCommands, m.mcpPrompts)
 	if err != nil {
 		return util.ReportError(err)
 	}
@@ -7765,8 +7745,6 @@ func (m *UI) newSession() tea.Cmd {
 	m.textarea.Focus()
 	m.chat.Blur()
 	m.chat.ClearMessages()
-	m.pillsExpanded = false
-	m.pillsAutoExpanded = false
 	m.interrupted = nil
 	m.promptQueue.Reset()
 	m.promptQueueCheckedAt = time.Now()

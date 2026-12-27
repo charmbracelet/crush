@@ -16,7 +16,7 @@ import (
 )
 
 // interruptedPill counts the work that was cut off when Crush last closed.
-func interruptedPill(count int, short bool, t *styles.Styles) string {
+func interruptedPill(count int, short bool, t *styles.Styles, frame lipgloss.Style) string {
 	if count == 0 {
 		return ""
 	}
@@ -24,13 +24,13 @@ func interruptedPill(count int, short bool, t *styles.Styles) string {
 	if short {
 		label = strconv.Itoa(count)
 	}
-	return t.Pills.Focused.Render(t.Pills.InterruptedIcon.String() + " " + t.Pills.QueueLabel.Render(label))
+	return frame.Render(t.Pills.InterruptedIcon.String() + " " + t.Pills.QueueLabel.Render(label))
 }
 
 // interruptedList says what the next message does with each item. Names line
 // up, and shorten before the outcomes do.
 func interruptedList(items []message.InterruptedWork, planMode bool, t *styles.Styles, width int) string {
-	const indent, gap = 4, 2
+	const indent, gap = 2, 1
 	icons, outcomes := make([]string, len(items)), make([]string, len(items))
 	outcomeWidth, nameWidth := 0, 0
 	for i, item := range items {
@@ -42,14 +42,14 @@ func interruptedList(items []message.InterruptedWork, planMode bool, t *styles.S
 			outcomes[i] = "stopped (plan mode)"
 		}
 		outcomeWidth = max(outcomeWidth, lipgloss.Width(outcomes[i]))
-		nameWidth = max(nameWidth, lipgloss.Width(chat.RenderWorkLabel(t, item.Label, item.IsJob())))
+		nameWidth = max(nameWidth, lipgloss.Width(chat.RenderWorkLabel(t, singleLine(item.Label), item.IsJob())))
 	}
 	nameWidth = min(nameWidth, maxTaskDisplayLength, max(1, width-indent-gap-outcomeWidth))
 	lines := make([]string, len(items))
 	for i, item := range items {
-		name := ansi.Truncate(chat.RenderWorkLabel(t, item.Label, item.IsJob()), nameWidth, "…")
+		name := ansi.Truncate(chat.RenderWorkLabel(t, singleLine(item.Label), item.IsJob()), nameWidth, "…")
 		name = lipgloss.NewStyle().Width(nameWidth + gap).Render(name)
-		lines[i] = ansi.Truncate("  "+icons[i]+" "+name+t.Pills.HelpText.Render(outcomes[i]), max(0, width), "…")
+		lines[i] = ansi.Truncate(icons[i]+" "+name+t.Pills.HelpText.Render(outcomes[i]), max(0, width), "…")
 	}
 	return lipgloss.JoinVertical(lipgloss.Left, lines...)
 }

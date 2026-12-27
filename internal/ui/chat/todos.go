@@ -174,7 +174,7 @@ func formatTodos(sty *styles.Styles, text lipgloss.Style, todos []session.Todo, 
 		if todo.Status == session.TodoStatusInProgress && todo.ActiveForm != "" {
 			content = todo.ActiveForm
 		}
-		line := prefix + text.Render(content)
+		line := prefix + text.Render(strings.Join(strings.Fields(content), " "))
 		line = ansi.Truncate(line, width, "…")
 
 		lines = append(lines, line)

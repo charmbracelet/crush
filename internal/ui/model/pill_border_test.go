@@ -33,31 +33,30 @@ func queuePillHasBorder(view string) bool {
 }
 
 // TestQueuePillAlwaysHasBorder guards CHARM-1678: the queued-prompts pill must
-// render with its rounded border regardless of panel expansion or which pill
-// section is nominally focused.
+// render with its rounded border whether or not a list is open.
 func TestQueuePillAlwaysHasBorder(t *testing.T) {
 	incompleteTodos := []session.Todo{{Content: "a", Status: session.TodoStatusPending}}
 
 	cases := []struct {
-		name           string
-		expanded       bool
-		focusedSection pillSection
-		todos          []session.Todo
-		queue          int
+		name     string
+		expanded bool
+		todos    []session.Todo
+		queue    int
 	}{
-		{"collapsed only queue", false, pillSectionTodos, nil, 2},
-		{"collapsed queue+todos", false, pillSectionTodos, incompleteTodos, 2},
-		{"expanded queue focused", true, pillSectionQueue, nil, 2},
-		{"expanded stale todos focus only queue", true, pillSectionTodos, nil, 2},
-		{"expanded todos focused queue+todos", true, pillSectionTodos, incompleteTodos, 2},
+		{"collapsed only queue", false, nil, 2},
+		{"collapsed queue+todos", false, incompleteTodos, 2},
+		{"expanded only queue", true, nil, 2},
+		{"expanded queue+todos", true, incompleteTodos, 2},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			u := newTestUI()
 			u.session = &session.Session{ID: "s1", Todos: tc.todos}
 			u.promptQueue.SetFetched(make([]string, tc.queue))
-			u.pillsExpanded = tc.expanded
-			u.focusedPillSection = tc.focusedSection
+			u.pills = pillsClosed
+			if tc.expanded {
+				u.pills = pillsOpened
+			}
 			u.updateLayoutAndSize()
 			u.renderPills()
 
@@ -66,35 +65,6 @@ func TestQueuePillAlwaysHasBorder(t *testing.T) {
 			}
 			if !queuePillHasBorder(u.pillsView) {
 				t.Fatalf("expected the queue pill to have a border:\n%s", u.pillsView)
-			}
-		})
-	}
-}
-
-// TestEffectiveFocusedSectionFallsThrough verifies that a stale focused section
-// (pointing at a section with no content) resolves to the section that still
-// has content, so the expanded list stays populated.
-func TestEffectiveFocusedSectionFallsThrough(t *testing.T) {
-	cases := []struct {
-		name     string
-		stored   pillSection
-		todos    []session.Todo
-		queue    int
-		expected pillSection
-	}{
-		{"todos focus but only queue", pillSectionTodos, nil, 2, pillSectionQueue},
-		{"queue focus but only todos", pillSectionQueue, []session.Todo{{Content: "a", Status: session.TodoStatusPending}}, 0, pillSectionTodos},
-		{"todos focus with todos", pillSectionTodos, []session.Todo{{Content: "a", Status: session.TodoStatusPending}}, 2, pillSectionTodos},
-		{"queue focus with queue", pillSectionQueue, nil, 2, pillSectionQueue},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			u := newTestUI()
-			u.session = &session.Session{ID: "s1", Todos: tc.todos}
-			u.promptQueue.SetFetched(make([]string, tc.queue))
-			u.focusedPillSection = tc.stored
-			if got := u.effectiveFocusedSection(); got != tc.expected {
-				t.Fatalf("effectiveFocusedSection() = %d, want %d", got, tc.expected)
 			}
 		})
 	}

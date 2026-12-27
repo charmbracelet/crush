@@ -96,7 +96,8 @@ have to poll for them. Its payload looks like this:
 ```
 
 `prompts` is the same list `GET {id}/agent/sessions/{sid}/prompts/list` returns,
-in the order the prompts will run. `count` can be higher, because it includes
+in the order the prompts will run. A prompt that is only attachments is listed by
+their names. `count` can be higher, because it includes
 prompts Crush queues for itself, like the one that picks a turn up again after a
 compaction. Once nothing is waiting, `prompts` is empty and `count` is `0`.
 

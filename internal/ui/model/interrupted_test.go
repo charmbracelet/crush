@@ -30,11 +30,12 @@ func TestInterruptedPill(t *testing.T) {
 	u.session = &session.Session{ID: "s1", Todos: []session.Todo{{Content: "a", Status: session.TodoStatusPending}}}
 	u.setInterrupted(interruptedFixture())
 	u.promptQueue.SetFetched([]string{"later"})
-	u.togglePillsExpanded()
+	u.pills, u.pillOpen = pillsOpened, pillInterrupted
+	u.updateLayoutAndSize()
 
 	view := ansi.Strip(u.pillsView)
 	require.Contains(t, view, "3 Interrupted")
-	require.Contains(t, view, "will resume", "the panel opens on the interrupted work")
+	require.Contains(t, view, "will resume")
 	require.Equal(t, u.pillsAreaHeight(), lipgloss.Height(u.pillsView))
 
 	columns := map[int]bool{}
@@ -47,11 +48,12 @@ func TestInterruptedPill(t *testing.T) {
 	}
 	require.Len(t, columns, 1, "the outcomes line up")
 
-	u.switchPillSection(1)
-	require.Contains(t, ansi.Strip(u.pillsView), "later")
-	u.switchPillSection(-1)
-	u.switchPillSection(-1)
-	require.Equal(t, pillSectionTodos, u.effectiveFocusedSection())
+	require.NotContains(t, view, "later", "one list shows at a time")
+	for _, line := range strings.Split(view, "\n")[pillHeightWithBorder:] {
+		if row := strings.TrimSpace(line); row != "" {
+			require.Equal(t, 3, ansi.StringWidth(line[:strings.Index(line, row)]), "the list lines up with the pills: %q", line)
+		}
+	}
 
 	u.setInterrupted(nil)
 	require.NotContains(t, ansi.Strip(u.pillsView), "Interrupted")

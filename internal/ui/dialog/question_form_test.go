@@ -108,6 +108,56 @@ func TestQuestionFormEscInFillInKeepsBatch(t *testing.T) {
 	require.True(t, *cancelled)
 }
 
+func TestQuestionFormEscInEmptyFreeTextCancels(t *testing.T) {
+	t.Parallel()
+	s := styles.CharmtonePantera()
+	form := NewQuestionForm(&s, question.Request{
+		ID: "b1",
+		Questions: []question.Question{
+			{ID: "q1", Type: question.TypeFreeText, Text: "Why?"},
+		},
+	})
+	cancelled := false
+	form.OnCancel = func() { cancelled = true }
+	form.SetFocused(true)
+
+	ft := form.questions[0].(*FreeText)
+	require.True(t, ft.editor.Focused())
+	require.Equal(t, "cancel", helpFor(form.ShortHelp(), "esc"))
+
+	done, _ := form.HandleKey(tea.KeyPressMsg{Code: tea.KeyEscape})
+	require.True(t, done)
+	require.True(t, cancelled)
+}
+
+func TestQuestionFormEscInFilledFreeTextKeepsBatch(t *testing.T) {
+	t.Parallel()
+	s := styles.CharmtonePantera()
+	form := NewQuestionForm(&s, question.Request{
+		ID: "b1",
+		Questions: []question.Question{
+			{ID: "q1", Type: question.TypeFreeText, Text: "Why?"},
+		},
+	})
+	cancelled := false
+	form.OnCancel = func() { cancelled = true }
+	form.SetFocused(true)
+
+	ft := form.questions[0].(*FreeText)
+	form.HandleKey(tea.KeyPressMsg{Code: 'x', Text: "x"})
+	require.Equal(t, "back", helpFor(form.ShortHelp(), "esc"))
+
+	done, _ := form.HandleKey(tea.KeyPressMsg{Code: tea.KeyEscape})
+	require.False(t, done)
+	require.False(t, cancelled, "esc in a filled free-text field must not cancel the batch")
+	require.False(t, ft.editor.Focused())
+	require.Equal(t, "x", ft.editor.Value())
+
+	done, _ = form.HandleKey(tea.KeyPressMsg{Code: tea.KeyEscape})
+	require.True(t, done)
+	require.True(t, cancelled)
+}
+
 func TestQuestionFormEscInNoteKeepsBatch(t *testing.T) {
 	t.Parallel()
 	form, cancelled := newTestBatchForm(t)

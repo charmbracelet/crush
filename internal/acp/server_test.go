@@ -2,8 +2,10 @@ package acp
 
 import (
 	"context"
+	"net/http"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -527,4 +529,42 @@ func TestOverServerRestoresThreadsAfterARestart(t *testing.T) {
 	require.Contains(t, last.body, "unsaved")
 	require.Nil(t, tools.HostOf(string(closed)), "a closed thread was set up again")
 	eventually(t, func() bool { return len(mcpServersAt(probe.URL)) > 0 }, "the thread's MCP server did not start again")
+}
+
+// The first prompt must wait for the events that carry its reply, also when
+// following them does not work at once.
+func TestOverServerFirstPromptIsAnswered(t *testing.T) {
+	t.Parallel()
+	for name, status := range map[string]int{
+		"slow to follow": 0,
+		"server busy":    http.StatusServiceUnavailable,
+		"workspace gone": http.StatusNotFound,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			cwd := t.TempDir()
+			script(t, cwd, func(request) reply { return say("Hi") })
+			srv := newCrushServer(t)
+			next := *srv.handler.Load()
+			var tries atomic.Int32
+			var handler http.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasSuffix(r.URL.Path, "/events") {
+					if n := tries.Add(1); n == 1 && status != 0 {
+						http.Error(w, "{}", status)
+						return
+					} else if n <= 2 {
+						time.Sleep(300 * time.Millisecond)
+					}
+				}
+				next.ServeHTTP(w, r)
+			})
+			srv.handler.Store(&handler)
+
+			h := connectServer(t, cwd, srv)
+			h.init(acp.ClientCapabilities{})
+			stop, err := h.prompt(h.newSession().SessionId, acp.TextBlock("Hello"))
+			require.NoError(t, err)
+			require.Equal(t, acp.StopReasonEndTurn, stop)
+		})
+	}
 }

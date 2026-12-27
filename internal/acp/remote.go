@@ -107,14 +107,21 @@ func (p *remoteProject) Shared() bool { return true }
 // is back.
 func (p *remoteProject) Events(ctx context.Context) (<-chan any, <-chan struct{}, error) {
 	p.mu.Lock()
+	if !p.watching {
+		p.watching = true
+		go p.ws.Watch(p.receive)
+	}
+	p.mu.Unlock()
+	// A prompt sent sooner would run without its reply being seen. Watch
+	// takes the lock when its first try fails, so it must be free here.
+	if err := p.ws.AwaitWatch(ctx); err != nil {
+		return nil, nil, err
+	}
+	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.down {
 		p.lost = make(chan struct{})
 		p.down = false
-	}
-	if !p.watching {
-		p.watching = true
-		go p.ws.Watch(p.receive)
 	}
 	return p.events, p.lost, nil
 }

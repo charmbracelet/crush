@@ -96,6 +96,9 @@ type ClientWorkspace struct {
 	// minted.
 	subStarted atomic.Bool
 	subDone    chan struct{}
+	// attached is closed once the first subscription has gone through, or
+	// the workspace is shut down.
+	attached chan struct{}
 
 	// herdrClient reports agent state to herdr when running inside
 	// a herdr-managed pane. Nil when not in a herdr environment.
@@ -186,6 +189,7 @@ func NewClientWorkspace(c *client.Client, ws proto.Workspace, opts ...ClientWork
 		subCtx:        subCtx,
 		subCancel:     subCancel,
 		subDone:       make(chan struct{}),
+		attached:      make(chan struct{}),
 		herdrClient:   herdr.Init(),
 		terminals:     terminal.NewService(),
 		terminalCalls: csync.NewMap[string, context.CancelFunc](),
@@ -258,6 +262,17 @@ func (w *ClientWorkspace) ID() string {
 // it does not offer to host the agent's interactive terminals.
 func (w *ClientWorkspace) Watch(send func(tea.Msg)) {
 	w.runSubscription(send)
+}
+
+// AwaitWatch waits until a started [ClientWorkspace.Watch] gets the events
+// published from now on, however many tries that takes.
+func (w *ClientWorkspace) AwaitWatch(ctx context.Context) error {
+	select {
+	case <-w.attached:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // -- Sessions --
@@ -1486,6 +1501,8 @@ var recoveryCreateTimeout = 30 * time.Second
 func (w *ClientWorkspace) runSubscription(send func(tea.Msg)) {
 	w.subStarted.Store(true)
 	defer close(w.subDone)
+	attach := sync.OnceFunc(func() { close(w.attached) })
+	defer attach()
 
 	backoff := sseReconnectInitialBackoff
 	degraded := false
@@ -1558,6 +1575,7 @@ func (w *ClientWorkspace) runSubscription(send func(tea.Msg)) {
 			continue
 		}
 
+		attach()
 		if !w.everySession {
 			w.reportCurrentSession()
 		}

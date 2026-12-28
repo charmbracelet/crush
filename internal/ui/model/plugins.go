@@ -114,6 +114,18 @@ func (m *UI) attachPlugins(send func(tea.Msg)) {
 	plugins.AttachUI(m.pluginHost)
 	m.resetKeyMap()
 	m.syncPluginCommands()
+	m.syncPluginScreen()
+}
+
+// syncPlugins takes over what the plugins registered and removed. During a
+// reload it does nothing, as nothing must go away that comes back at once.
+// Another message comes when that is over.
+func (m *UI) syncPlugins() {
+	m.pluginCommands.manager.Steady(func() {
+		m.readPluginCommands()
+		m.syncPluginScreen()
+		m.updateLayoutAndSize()
+	})
 }
 
 // handlePluginMsg handles the messages of the Lua plugins.
@@ -126,8 +138,7 @@ func (m *UI) handlePluginMsg(msg tea.Msg) tea.Cmd {
 		m.syncPluginCommands()
 	case pluginsChangedMsg:
 		m.pluginHost.changing.Store(false)
-		m.syncPluginCommands()
-		m.updateLayoutAndSize()
+		m.syncPlugins()
 	case pluginsLoadedMsg:
 		m.showLoadedPlugins()
 	case pluginRequestMsg:

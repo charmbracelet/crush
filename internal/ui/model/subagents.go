@@ -1,6 +1,7 @@
 package model
 
 import (
+	"cmp"
 	"fmt"
 	"time"
 
@@ -9,6 +10,7 @@ import (
 	"github.com/charmbracelet/crush/internal/ui/anim"
 	"github.com/charmbracelet/crush/internal/ui/chat"
 	"github.com/charmbracelet/crush/internal/ui/common"
+	"github.com/charmbracelet/crush/internal/ui/styles"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -17,8 +19,12 @@ import (
 // frame from the clock is enough to make it move without its own ticker.
 var subAgentSpinnerFrames = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
 
-// subAgentSpinner returns the frame for the given moment.
+// subAgentSpinner returns the frame for the given moment, or what a plugin
+// wants to see in its place.
 func subAgentSpinner(now time.Time) string {
+	if frame, ok := anim.LookFrame(); ok {
+		return cmp.Or(frame, styles.SpinnerIcon)
+	}
 	return subAgentSpinnerFrames[spinnerFrameIndex(now)]
 }
 

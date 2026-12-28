@@ -88,5 +88,5 @@ func TestTodoSpinner_TickRedrawsOnlyWhenTheGlyphChanges(t *testing.T) {
 	second := u.View()
 	require.Equal(t, 1, u.frames.hits, "a moved todo glyph must not be served from cache")
 	require.NotEqual(t, first.Content, second.Content)
-	require.Equal(t, spinnerFrameIndex(*now), u.lastTodoSpinnerFrame)
+	require.Equal(t, subAgentSpinner(*now), u.lastTodoSpinner)
 }

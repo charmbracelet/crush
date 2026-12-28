@@ -41,6 +41,9 @@ type Status struct {
 	// so Dismiss only clears it while it is still the one on screen.
 	keyed map[string]uint64
 
+	// hideKeys and hideMode leave out the help hints and the mode badge.
+	hideKeys, hideMode bool
+
 	// inputMode and permMode drive the mode badge shown before the help
 	// hints.
 	inputMode uiInputMode
@@ -146,6 +149,8 @@ func (s *Status) modeBadge() string {
 	// Mirror the editor prompt precedence: planning wins over YOLO, which
 	// can be carried into plan mode.
 	switch {
+	case s.hideMode:
+		return ""
 	case s.inputMode == uiInputModePlan:
 		return s.renderBadge(t.Status.ModeBadgePlan)
 	case s.permMode == permission.PermissionModeSysadmin:
@@ -188,6 +193,11 @@ func (s *Status) ToggleHelp() {
 	s.help.ShowAll = !s.help.ShowAll
 }
 
+// SetHidden leaves out the help hints or the mode badge. Messages still show.
+func (s *Status) SetHidden(keys, mode bool) {
+	s.hideKeys, s.hideMode = keys, mode
+}
+
 // SetHideHelp sets whether the app is on the onboarding flow.
 func (s *Status) SetHideHelp(hideHelp bool) {
 	s.hideHelp = hideHelp
@@ -210,7 +220,10 @@ func (s *Status) Draw(scr uv.Screen, area uv.Rectangle) {
 			}
 		}
 		s.help.SetWidth(max(0, helpWidth))
-		helpView := helpStyle.Render(s.help.View(keyhint.Wrap(s.helpKm)))
+		helpView := ""
+		if !s.hideKeys {
+			helpView = helpStyle.Render(s.help.View(keyhint.Wrap(s.helpKm)))
+		}
 		if badge != "" {
 			// Indent the rows after the first so the expanded help lines up
 			// with the hints on the badge row.

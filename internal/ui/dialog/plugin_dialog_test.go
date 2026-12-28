@@ -11,6 +11,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/crush/internal/lua"
 	"github.com/charmbracelet/crush/internal/lua/luatest"
+	"github.com/charmbracelet/crush/internal/ui/anim"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
@@ -692,6 +693,14 @@ func TestPluginSpinner(t *testing.T) {
 	require.Nil(t, p.press("enter", "q", "x"))
 	p.open()
 	p.dismissed(p.press("esc"))
+}
+
+// How a plugin wants to see that the model works is not for this one. Not
+// parallel: the look is the same for all animations.
+func TestPluginSpinnerIgnoresTheWorkingLook(t *testing.T) {
+	t.Cleanup(func() { anim.SetLook(nil) })
+	anim.SetLook(&anim.Look{Text: func() string { return "Pondering" }})
+	require.NotContains(t, newPluginTest(t, lua.Spin{Title: "Building"}).screen(), "Pondering")
 }
 
 // The plugin hears of it however its dialog closes.

@@ -2,6 +2,7 @@
 package anim
 
 import (
+	"cmp"
 	"fmt"
 	"image/color"
 	"math/rand/v2"
@@ -93,6 +94,31 @@ func FrameInterval() time.Duration {
 	return time.Second / time.Duration(fps)
 }
 
+// Look is how a plugin wants the animations to look that say that the model
+// is working.
+type Look struct {
+	// Frame returns the picture to show in place of the scrambled runes, or
+	// "" for none. Nil keeps the runes.
+	Frame func() string
+	// Text returns what to write next to it in place of the label and the
+	// suffix. Nil keeps those.
+	Text func() string
+}
+
+var look atomic.Pointer[Look]
+
+// SetLook changes the look of all animations, and nil changes it back.
+func SetLook(l *Look) { look.Store(l) }
+
+// LookFrame returns the picture to show in place of the runes, if a [Look]
+// has one, for spinners that are not an [Anim].
+func LookFrame() (frame string, ok bool) {
+	if l := look.Load(); l != nil && l.Frame != nil {
+		return l.Frame(), true
+	}
+	return "", false
+}
+
 // Settings defines settings for the animation.
 type Settings struct {
 	ID          string
@@ -108,6 +134,11 @@ type Settings struct {
 	// animated ellipsis are visible. Useful for non-LLM contexts where
 	// scrambled glyphs imply "thinking" rather than "running".
 	NoScramble bool
+
+	// Fixed keeps the animation as it is, whatever a [Look] says. It is for
+	// those that do not stand for a working model, such as the ones that
+	// plugins draw, which a look can contain.
+	Fixed bool
 
 	// Suffix is an optional function that returns a dynamic suffix string
 	// to render after the label and ellipsis. Called on every Render().
@@ -453,6 +484,38 @@ func (a *Anim) Advance() bool {
 	return true
 }
 
+// renderLook draws the animation the way a plugin wants it. runes are what
+// it shows by itself.
+func (a *Anim) renderLook(l *Look, runes string) string {
+	if l.Frame != nil {
+		runes = l.Frame()
+	}
+	if l.Text != nil {
+		return joinWords(runes, l.Text())
+	}
+	label, suffix := a.settings.Label, ""
+	if a.suffix != nil {
+		suffix = a.suffix()
+	}
+	if runes == "" {
+		// Nothing moves, so the text has to say that work goes on.
+		label = cmp.Or(label, "Working")
+		suffix += "..."
+	}
+	return joinWords(runes, joinWords(
+		lipgloss.NewStyle().Foreground(a.labelColor).Render(label),
+		lipgloss.NewStyle().Foreground(a.suffixColor).Render(suffix),
+	))
+}
+
+// joinWords puts a space between a and b unless one of them is empty.
+func joinWords(a, b string) string {
+	if a == "" || b == "" {
+		return a + b
+	}
+	return a + " " + b
+}
+
 // TakeDrawn reports whether Render ran since the previous TakeDrawn call
 // and resets the record. Owners use it to learn whether a render of theirs
 // showed the animation, so frames that cannot change what they draw can
@@ -467,7 +530,14 @@ func (a *Anim) Render() string {
 	var b strings.Builder
 	step := int(a.step.Load())
 	frames := int(a.framesSinceStart.Load())
-	for i := range a.width {
+	look, width := look.Load(), a.width
+	if a.settings.NoScramble || a.settings.Fixed {
+		look = nil // It does not stand for a working model.
+	}
+	if look != nil {
+		width = a.cyclingCharWidth
+	}
+	for i := range width {
 		switch {
 		case !a.initialized.Load() && i < len(a.birthSteps) && frames < a.birthSteps[i]:
 			// Birth step not reached: render initial character.
@@ -488,6 +558,9 @@ func (a *Anim) Render() string {
 				b.WriteString(labelChar)
 			}
 		}
+	}
+	if look != nil {
+		return a.renderLook(look, b.String())
 	}
 	// Render animated ellipsis at the end of the label if all characters
 	// have been initialized. Skip when a suffix is active to avoid visual

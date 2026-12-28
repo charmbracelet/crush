@@ -9,6 +9,7 @@ import (
 	"charm.land/lipgloss/v2"
 	"charm.land/tone"
 	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/stringext"
 	"github.com/charmbracelet/x/term"
 	"github.com/spf13/cobra"
 )
@@ -74,7 +75,7 @@ func printDirs(cmd *cobra.Command, dirs []string) {
 	for i, d := range dirs {
 		lipgloss.Println(labelStyle.Render(labels[i]) +
 			strings.Repeat(" ", longest-len(labels[i])) +
-			" " + d)
+			" " + stringext.Printable(d))
 	}
 
 	lipgloss.Println(lipgloss.NewStyle().Foreground(tone.Squid).Render("Configs merge from top to bottom"))

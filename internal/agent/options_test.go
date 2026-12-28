@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"cmp"
 	"encoding/json/jsontext"
 	"testing"
 
@@ -419,11 +420,31 @@ func TestOpenRouterReplaysOldReasoning(t *testing.T) {
 	}
 }
 
+// A model with effort levels stays on adaptive thinking at its chosen or
+// default level, whatever budget is configured.
+func TestClaudeEffortWinsOverBudget(t *testing.T) {
+	t.Parallel()
+	cfg := config.ProviderConfig{ID: "anthropic", Type: catwalk.TypeMessages, APIKey: "k"}
+	for _, id := range []string{"claude-opus-5-5", "claude-sonnet-4-6", "claude-opus-4-8"} {
+		for _, selected := range []string{"", "high"} {
+			model := wireModel(id, toggleable("low", "high"))
+			model.ModelCfg.ReasoningEffort = selected
+			model.ModelCfg.ProviderOptions = map[string]any{"thinking": map[string]any{"budget_tokens": 4000}}
+			body := sendWire(t, cfg, model, getProviderOptions(model, cfg)).body
+
+			thinking := body["thinking"].(map[string]any)
+			require.Equal(t, "adaptive", thinking["type"], id)
+			require.NotContains(t, thinking, "budget_tokens", id)
+			require.Equal(t, map[string]any{"effort": cmp.Or(selected, "low")}, body["output_config"], id)
+		}
+	}
+}
+
 // Some models only need a display asked for and still take a manual budget.
 func TestClaudeManualBudgetKeepsDisplay(t *testing.T) {
 	t.Parallel()
 	for _, id := range []string{"claude-opus-5-5", "claude-sonnet-5", "claude-fable-5-1"} {
-		model := wireModel(id, toggleable("high"))
+		model := wireModel(id, toggleable())
 		model.ModelCfg.ProviderOptions = map[string]any{"thinking": map[string]any{"budget_tokens": 4000}}
 		require.Equal(t, map[string]any{
 			"type": "enabled", "budget_tokens": float64(4000), "display": "summarized",

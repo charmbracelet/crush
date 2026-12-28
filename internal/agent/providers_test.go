@@ -282,3 +282,59 @@ func TestObserverOutputCapOnTheWire(t *testing.T) {
 		})
 	}
 }
+
+// A credential in extra_headers, as for a proxy that wants its own, must not
+// be replaced by the API key, which is often a placeholder then.
+func TestExtraHeadersOverrideAPIKey(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name   string
+		id     string
+		typ    catwalk.Type
+		model  string
+		header string
+		sent   string // the header the API key would be sent in
+		keyed  string // what it carries for the key alone
+	}{
+		{"completions", "custom", catwalk.TypeCompletions, "m", "Authorization", "Authorization", "Bearer dummy"},
+		{"responses", "custom", catwalk.TypeResponses, "m", "Authorization", "Authorization", "Bearer dummy"},
+		{"lower case", "custom", catwalk.TypeCompletions, "m", "authorization", "Authorization", "Bearer dummy"},
+		{"openai completions", "openai", catwalk.TypeCompletions, "m", "Authorization", "Authorization", "Bearer dummy"},
+		{"openai responses", "openai", catwalk.TypeResponses, "gpt-5", "Authorization", "Authorization", "Bearer dummy"},
+		{"openrouter", "openrouter", catwalk.TypeCompletions, "vendor/model", "Authorization", "Authorization", "Bearer dummy"},
+		{"messages", "anthropic", catwalk.TypeMessages, "claude-sonnet-4", "X-Api-Key", "X-Api-Key", "dummy"},
+		{"azure completions", "azure", catwalk.Type("azure"), "m", "api-key", "Api-Key", "dummy"},
+		{"azure responses", "azure", catwalk.Type("azure"), "gpt-5", "api-key", "Api-Key", "dummy"},
+		{"gemini", "gemini", catwalk.Type("google"), "gemini-2.5-pro", "X-Goog-Api-Key", "X-Goog-Api-Key", "dummy"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			cfg := config.ProviderConfig{ID: tt.id, Type: tt.typ, APIKey: "dummy", BaseURL: "https://llm.example/v1"}
+			model := wireModel(tt.model, catwalk.Reasoning{})
+			header := sendWire(t, cfg, model, ProviderOptions{}).header
+			require.Equal(t, tt.keyed, header.Get(tt.sent), "the key alone authorizes")
+
+			real := "REALKEY"
+			if tt.sent == "Authorization" {
+				real = "Bearer REAL"
+			}
+			cfg.ExtraHeaders = map[string]string{tt.header: real}
+			header = sendWire(t, cfg, model, ProviderOptions{}).header
+			require.Equal(t, []string{real}, header.Values(tt.sent))
+		})
+	}
+}
+
+// A subscription login's token is the credential, whatever extra_headers says.
+func TestOAuthTokenBeatsExtraHeaders(t *testing.T) {
+	t.Parallel()
+	cfg := config.ProviderConfig{
+		ID:           "xai",
+		Type:         catwalk.TypeMessages,
+		Auth:         &oauth.AuthSpec{},
+		OAuthToken:   &oauth.Token{AccessToken: "token"},
+		ExtraHeaders: map[string]string{"Authorization": "Bearer STALE"},
+	}
+	header := sendWire(t, cfg, wireModel("m", catwalk.Reasoning{}), ProviderOptions{}).header
+	require.Equal(t, "Bearer token", header.Get("Authorization"))
+}

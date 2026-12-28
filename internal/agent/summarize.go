@@ -401,15 +401,12 @@ func (a *sessionAgent) runSummarize(ctx context.Context, largeModel Model, sessi
 
 	// A compaction summary that stopped short is the record the session
 	// goes on reading from, so record and log why it is incomplete
-	// rather than filing it under a clean end_turn. A provider's own name for
-	// a stop is a normal end when it came with a summary.
+	// rather than filing it under a clean end_turn.
 	finishReason, finishMessage, finishDetails := turnFinish(largeModel, sessionID, resp.Response)
 	// A summary cut off by the output limit is still adopted when it has text:
 	// refusing it would fail every later turn of a full session the same way.
 	empty := strings.TrimSpace(summaryMessage.Content().Text) == ""
-	ownStop := resp.Response.Finish == fantasy.FinishUnknown &&
-		!empty && !isFailedFinish(resp.Response.Info.FinishRaw)
-	if ownStop || finishReason == message.FinishReasonUnknown {
+	if finishReason == message.FinishReasonUnknown {
 		finishReason, finishMessage, finishDetails = message.FinishReasonEndTurn, "", ""
 	}
 	failed := finishReason == message.FinishReasonError || finishReason == message.FinishReasonContentFilter

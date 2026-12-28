@@ -55,6 +55,26 @@ func transportFor(baseURL string, auth transport.Authorizer, headers map[string]
 	return transport.Client{BaseURL: baseURL, Auth: auth, Header: headerFor(headers), HTTP: hc}
 }
 
+// hasHeader reports whether headers sets name, in any case, to a value.
+func hasHeader(headers map[string]string, name string) bool {
+	for k, v := range headers {
+		if v != "" && strings.EqualFold(k, name) {
+			return true
+		}
+	}
+	return false
+}
+
+// keyAuth is auth, the API key's authorizer writing the name header, unless
+// headers (extra_headers) sets that header: auth runs after the headers and
+// would replace the credential the user configured.
+func keyAuth(headers map[string]string, name string, auth transport.Authorizer) transport.Authorizer {
+	if hasHeader(headers, name) {
+		return nil
+	}
+	return auth
+}
+
 // debugHTTPClient returns the logging HTTP client when debug logging is on.
 func (c *coordinator) debugHTTPClient() *http.Client {
 	if c.cfg.Config().Options.Debug {
@@ -104,7 +124,7 @@ func (c *coordinator) buildAnthropicModel(ctx context.Context, baseURL, apiKey s
 	case bearer != "":
 		auth = transport.Header("Authorization", bearer)
 	case apiKey != "":
-		auth = transport.Header("x-api-key", apiKey)
+		auth = keyAuth(headers, "x-api-key", transport.Header("x-api-key", apiKey))
 	}
 	tr := transportFor(baseURL, auth, headers, hc)
 	if baseURL == "" {
@@ -141,20 +161,23 @@ func (c *coordinator) buildOpenAIModel(baseURL, apiKey string, headers map[strin
 	if wireType == catwalk.TypeResponses {
 		return c.buildResponsesModel(baseURL, apiKey, headers, hc)
 	}
-	tr := transportFor(cmp.Or(baseURL, "https://api.openai.com/v1"), transport.Bearer(apiKey), headers, hc)
+	auth := keyAuth(headers, "Authorization", transport.Bearer(apiKey))
+	tr := transportFor(cmp.Or(baseURL, "https://api.openai.com/v1"), auth, headers, hc)
 	return &chatcompletions.Client{Transport: tr}, nil
 }
 
 // buildResponsesModel builds a Responses API client on baseURL.
 func (c *coordinator) buildResponsesModel(baseURL, apiKey string, headers map[string]string, hc *http.Client) (fantasy.Model, error) {
-	tr := transportFor(cmp.Or(baseURL, responses.DefaultBaseURL), transport.Bearer(apiKey), headers, hc)
+	auth := keyAuth(headers, "Authorization", transport.Bearer(apiKey))
+	tr := transportFor(cmp.Or(baseURL, responses.DefaultBaseURL), auth, headers, hc)
 	return &responses.Client{Transport: tr}, nil
 }
 
 // buildGatewayModel builds a chat-completions client that runs through an
 // OpenRouter-style gateway adapter.
 func (c *coordinator) buildGatewayModel(baseURL, apiKey string, headers map[string]string, adapter chatcompletions.Adapter) (fantasy.Model, error) {
-	tr := transportFor(baseURL, transport.Bearer(apiKey), headers, c.debugHTTPClient())
+	auth := keyAuth(headers, "Authorization", transport.Bearer(apiKey))
+	tr := transportFor(baseURL, auth, headers, c.debugHTTPClient())
 	return &chatcompletions.Client{Transport: tr, Adapter: adapter}, nil
 }
 
@@ -184,7 +207,8 @@ func (c *coordinator) buildOpenaiCompatModel(baseURL, apiKey string, headers map
 	if wireType == catwalk.TypeResponses {
 		return c.buildResponsesModel(baseURL, apiKey, headers, hc)
 	}
-	tr := transportFor(baseURL, transport.Bearer(apiKey), headers, hc)
+	auth := keyAuth(headers, "Authorization", transport.Bearer(apiKey))
+	tr := transportFor(baseURL, auth, headers, hc)
 	var adapter chatcompletions.Adapter
 	if providerID == hyper.Name {
 		// Hyper may route requests through a Prism model; the adapter
@@ -197,12 +221,13 @@ func (c *coordinator) buildOpenaiCompatModel(baseURL, apiKey string, headers map
 }
 
 func (c *coordinator) buildAzureModel(baseURL, apiKey string, headers map[string]string, modelID string) (fantasy.Model, error) {
+	auth := keyAuth(headers, "Api-Key", azure.APIKey(apiKey))
 	if isAzureResponsesModel(modelID) {
-		client := azure.NewResponses(baseURL, azure.APIKey(apiKey))
+		client := azure.NewResponses(baseURL, auth)
 		c.configureClient(&client.Transport, headers)
 		return client, nil
 	}
-	client := azure.NewChatCompletions(baseURL, azure.APIKey(apiKey))
+	client := azure.NewChatCompletions(baseURL, auth)
 	c.configureClient(&client.Transport, headers)
 	return client, nil
 }
@@ -233,6 +258,7 @@ func geminiBaseURL(baseURL string) string {
 
 func (c *coordinator) buildGoogleModel(baseURL, apiKey string, headers map[string]string, providerCfg config.ProviderConfig) (fantasy.Model, error) {
 	client := generatecontent.New(apiKey)
+	client.Transport.Auth = keyAuth(headers, "x-goog-api-key", client.Transport.Auth)
 	if baseURL != "" {
 		client.Transport.BaseURL = geminiBaseURL(baseURL)
 	}

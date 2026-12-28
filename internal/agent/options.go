@@ -473,9 +473,10 @@ func (o *ProviderOptions) configureMessages(modelID string, merged map[string]an
 	}
 	adaptiveOnly, needsDisplay := claudeAdaptiveOnly(modelID), claudeNeedsDisplay(modelID)
 	// Effort levels use adaptive thinking; a manual budget uses the classic
-	// thinking parameter, on the models that still take one.
+	// thinking parameter, on the models that still take one. An effort, chosen
+	// or the model's default, wins over a budget, as in v1.
 	if rc := o.Reasoning; rc != nil {
-		if adaptiveOnly {
+		if adaptiveOnly || rc.Effort != fantasy.EffortAuto {
 			rc.Budget = 0
 		}
 		opts.AdaptiveThinking = adaptiveOnly ||

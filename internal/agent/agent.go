@@ -920,6 +920,11 @@ func turnFinish(largeModel Model, sessionID string, resp fantasy.Response) (mess
 		)
 		return message.FinishReasonContentFilter, "", ""
 	case fantasy.FinishUnknown:
+		// A provider's own name for a stop (eos_token, pause_turn) is a
+		// normal end.
+		if !isFailedFinish(resp.Info.FinishRaw) {
+			return message.FinishReasonEndTurn, "", ""
+		}
 		// The provider gave up on the response from its own side
 		// (e.g. insufficient_system_resource) but the stream still
 		// completed, so no error reaches the run's error path. Record

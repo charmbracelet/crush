@@ -122,9 +122,9 @@ func TestFailedSummaryIsBilled(t *testing.T) {
 
 // TestFinishReasonMapping locks in the step-finish mapping: the upstream
 // finish reason must land on the assistant message, abnormal finishes must
-// not be retried, and provider-side early stops must surface as an error
-// finish with banner copy rather than a turn that looks like it completed
-// normally.
+// not be retried, provider-side early stops must surface as an error finish
+// with banner copy rather than a turn that looks like it completed normally,
+// and a provider's own name for a stop must end the turn without one.
 func TestFinishReasonMapping(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -135,7 +135,11 @@ func TestFinishReasonMapping(t *testing.T) {
 		wantDetails string
 	}{
 		{"length maps to max_tokens", fantasy.FinishLength, "", message.FinishReasonMaxTokens, ""},
-		{"unknown maps to error", fantasy.FinishUnknown, "", message.FinishReasonError, "(finish_reason=unknown)"},
+		{"unnamed stop maps to end_turn", fantasy.FinishUnknown, "", message.FinishReasonEndTurn, ""},
+		{"eos_token maps to end_turn", fantasy.FinishUnknown, "eos_token", message.FinishReasonEndTurn, ""},
+		{"pause_turn maps to end_turn", fantasy.FinishUnknown, "pause_turn", message.FinishReasonEndTurn, ""},
+		{"unrecognized stop maps to end_turn", fantasy.FinishUnknown, "weird", message.FinishReasonEndTurn, ""},
+		{"error maps to error", fantasy.FinishUnknown, "error", message.FinishReasonError, "(finish_reason=error)"},
 		{"unknown names the provider's reason", fantasy.FinishUnknown, "network_error", message.FinishReasonError, "(finish_reason=network_error)"},
 		{"stop maps to end_turn", fantasy.FinishStop, "", message.FinishReasonEndTurn, ""},
 	} {
@@ -176,6 +180,9 @@ func TestFinishReasonMapping(t *testing.T) {
 					"error-like finishes carry banner details")
 				require.Equal(t, -1, strings.IndexFunc(finish.Message+finish.Details, unicode.IsControl),
 					"the banner is printable")
+			} else {
+				require.Empty(t, finish.Message, "no banner")
+				require.Empty(t, finish.Details, "no banner")
 			}
 		})
 	}

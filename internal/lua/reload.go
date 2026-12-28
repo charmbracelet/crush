@@ -354,6 +354,8 @@ func addedKind(value any) string {
 		return "provider"
 	case *Panel:
 		return "panel"
+	case *Drawer:
+		return "chat view"
 	case *Completer:
 		return "completion"
 	case *Theme:

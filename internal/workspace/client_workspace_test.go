@@ -79,6 +79,17 @@ func TestProtoToMessageToolResult(t *testing.T) {
 	require.Equal(t, message.ToolResultOutcomeInterrupted, tr.Outcome)
 }
 
+func TestProtoToMessageCard(t *testing.T) {
+	t.Parallel()
+
+	got := protoToMessage(proto.Message{
+		Role:  proto.Plugin,
+		Parts: []proto.ContentPart{proto.Card{Kind: "demo/deploy", Data: json.RawMessage(`1`)}},
+	})
+	require.Equal(t, message.Plugin, got.Role)
+	require.Equal(t, []message.ContentPart{message.Card{Kind: "demo/deploy", Data: json.RawMessage(`1`)}}, got.Parts)
+}
+
 // TestProtoToMessagePrismModel ensures the Prism-routed model fields survive
 // the conversion from proto. Without them the client TUI cannot show which
 // model actually served each turn on Hyper's model router.

@@ -28,6 +28,10 @@ const (
 	User      MessageRole = "user"
 	System    MessageRole = "system"
 	Tool      MessageRole = "tool"
+	// Plugin messages hold a [Card]. They are for the user to see and never
+	// sent to a model as messages, which is why they are not user messages:
+	// they start no turn and are no prompt.
+	Plugin MessageRole = "plugin"
 )
 
 // mediaLoadFailedPlaceholder is the text substituted for image data that
@@ -293,6 +297,31 @@ func parseReportTag(s, tag string, keys ...string) (values []string, body string
 		return nil, "", false
 	}
 	return values, strings.TrimSuffix(rest, "\n</"+tag+">"), true
+}
+
+// Card is something a Lua plugin added to the chat. It is the only part of a
+// message whose role is [Plugin]. The plugin draws it from Data.
+type Card struct {
+	// Kind says which plugin's card it is and which of its kinds, as
+	// "plugin/kind".
+	Kind string          `json:"kind"`
+	Data json.RawMessage `json:"data"`
+	// Tell is what the model hears of the card. It goes along with the next
+	// prompt, which keeps a copy, so it stays in the history even when the
+	// plugin removes the card.
+	Tell string `json:"tell,omitempty"`
+}
+
+func (Card) isPart() {}
+
+// Card returns the card the message holds, if it is one.
+func (m *Message) Card() (Card, bool) {
+	for _, part := range m.Parts {
+		if c, ok := part.(Card); ok {
+			return c, true
+		}
+	}
+	return Card{}, false
 }
 
 // HasSubAgentReport reports whether the message contains any SubAgentReport parts.

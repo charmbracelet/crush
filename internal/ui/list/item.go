@@ -95,6 +95,20 @@ type HeightStable interface {
 	HeightStable() bool
 }
 
+// Hideable is implemented by items that can have nothing to show. A hidden
+// item takes no room, not even that of a gap, and cannot be seen or clicked.
+type Hideable interface {
+	// Hidden reports whether the item is hidden, as of its last render. It
+	// changes with the item's version like everything else about it.
+	Hidden() bool
+}
+
+// Hidden reports whether an item is hidden.
+func Hidden(item Item) bool {
+	h, ok := item.(Hideable)
+	return ok && h.Hidden()
+}
+
 // ImageItem is implemented by items that show pictures.
 type ImageItem interface {
 	// Images returns the item's pictures as last rendered at the given

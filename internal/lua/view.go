@@ -77,6 +77,9 @@ type View struct {
 	fn   *glua.LFunction
 	// args are passed to fn before the size, if set.
 	args func(L *glua.LState) []glua.LValue
+	// clears means that the view shows nothing after a failure instead of
+	// its last nodes, for when the UI has something else to show.
+	clears bool
 
 	mu            sync.Mutex
 	node          *Node
@@ -182,7 +185,10 @@ func (v *View) draw(ctx context.Context) {
 	})
 	if err != nil {
 		v.p.report(v.what, err)
-		return
+		if !v.clears {
+			return
+		}
+		node = nil
 	}
 	v.show(node)
 }

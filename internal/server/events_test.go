@@ -55,6 +55,17 @@ func TestMessageToProtoToolResult(t *testing.T) {
 	require.Equal(t, "interrupted", tr.Outcome)
 }
 
+func TestMessageToProtoCard(t *testing.T) {
+	t.Parallel()
+
+	got := messageToProto(message.Message{
+		Role:  message.Plugin,
+		Parts: []message.ContentPart{message.Card{Kind: "demo/deploy", Data: json.RawMessage(`1`), Tell: "deployed"}},
+	})
+	require.Equal(t, proto.Plugin, got.Role)
+	require.Equal(t, []proto.ContentPart{proto.Card{Kind: "demo/deploy", Data: json.RawMessage(`1`)}}, got.Parts)
+}
+
 // TestMCPChannelEventToProto_RoundTrip verifies that a channel push survives
 // the SSE envelope conversion with its type and rendered <channel> body intact,
 // so client/server sessions receive channel events rather than dropping the

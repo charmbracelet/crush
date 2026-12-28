@@ -136,11 +136,12 @@ func (a *sessionAgent) distill(ctx context.Context, sessionID string) error {
 	// messages it rests on, so coverage is recorded by what was actually read.
 	// A turn whose distillation failed stays visible and is retried.
 	// Checkpoint rows are skipped so the observer never distills a summary
-	// (and its attached memory appendix) back into the ledger.
+	// (and its attached memory appendix) back into the ledger, and so are the
+	// cards of plugins, which are for the user only.
 	ids := make([]string, 0, len(msgs))
 	byID := make(map[string]message.Message, len(msgs))
 	for _, m := range msgs {
-		if m.IsSummaryMessage {
+		if m.IsSummaryMessage || m.Role == message.Plugin {
 			continue
 		}
 		ids = append(ids, m.ID)

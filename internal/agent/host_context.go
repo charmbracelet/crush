@@ -7,13 +7,13 @@ import (
 	"github.com/charmbracelet/crush/internal/proto"
 )
 
-// notesPrompt tells the model what the user did since its last turn, ahead
-// of the prompt. It is "" without notes.
+// notesPrompt tells the model what the user or a plugin did since its last
+// turn, ahead of the prompt. It is "" without notes.
 func notesPrompt(notes []string) string {
 	if len(notes) == 0 {
 		return ""
 	}
-	return "<user_notes>\nThings the user did since your last message. Take them into account.\n" +
+	return "<user_notes>\nWhat happened since your last message. Take it into account.\n" +
 		strings.Join(notes, "\n\n") + "\n</user_notes>\n\n"
 }
 

@@ -116,6 +116,7 @@ func (m *UI) attachPlugins(send func(tea.Msg)) {
 	plugins.AttachUI(m.pluginHost)
 	m.resetKeyMap()
 	m.syncPluginCommands()
+	m.chat.AttachPlugins(plugins)
 	m.syncPluginScreen()
 }
 
@@ -135,7 +136,7 @@ func (m *UI) syncPlugins() (cmd tea.Cmd) {
 		m.readPluginCommands()
 		m.syncPluginScreen()
 		m.updateLayoutAndSize()
-		cmd = m.syncPluginThemes()
+		cmd = tea.Batch(m.syncPluginThemes(), m.chat.RefreshPlugins())
 	})
 	return cmd
 }

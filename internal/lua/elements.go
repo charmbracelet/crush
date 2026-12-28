@@ -109,6 +109,7 @@ func init() {
 		"cells":  {part: "a row of crush.ui.table", content: cellsContent},
 
 		// What a function for crush.ui.rewrite returned, which is no drawing.
+		rewrittenKind: {part: "the rewritten text", content: textContent, options: map[string]option{rewrittenVersion: numberOption}},
 	}
 }
 

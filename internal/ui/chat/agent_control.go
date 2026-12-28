@@ -37,7 +37,7 @@ func (r *AgentControlToolRenderContext) RenderTool(sty *styles.Styles, width int
 	label, prose := agentControlParts(opts.ToolCall)
 	var header string
 	if label != "" {
-		header = subagentHeader(sty, opts.Status, name, label, sendRunModel(opts), cappedWidth, opts)
+		header = subagentHeader(sty, opts.Status, name, label, sendRun(opts), cappedWidth, opts)
 	} else {
 		header = toolHeader(sty, opts.Status, name, cappedWidth, opts)
 	}
@@ -63,16 +63,17 @@ func (r *AgentControlToolRenderContext) RenderTool(sty *styles.Styles, width int
 	return header
 }
 
-// sendRunModel is the model a follow-up moved its subagent to, if it did.
-func sendRunModel(opts *ToolRenderOpts) string {
+// sendRun is how a follow-up moved its subagent, if it did: to another
+// model, another reasoning level, or both.
+func sendRun(opts *ToolRenderOpts) subagentRun {
 	if opts.ToolCall.Name != agent.AgentSendToolName || !opts.HasResult() || opts.Result.Metadata == "" {
-		return ""
+		return subagentRun{}
 	}
 	var meta agent.AgentSendResponseMetadata
 	if json.Unmarshal([]byte(opts.Result.Metadata), &meta) != nil {
-		return ""
+		return subagentRun{}
 	}
-	return meta.RunModel
+	return subagentRun{Model: meta.RunModel, Reasoning: meta.Reasoning}
 }
 
 // agentControlParts returns the addressed label and the prose to show: a message, a stop reason, or none.

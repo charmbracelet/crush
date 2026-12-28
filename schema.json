@@ -719,12 +719,22 @@
         },
         "timeout": {
           "type": "integer",
-          "description": "Timeout in seconds for MCP server connections",
+          "description": "Timeout in seconds for an MCP server to connect, and to list its tools, prompts and resources",
           "default": 10,
           "examples": [
             30,
             60,
             120
+          ]
+        },
+        "tool_timeout": {
+          "type": "integer",
+          "description": "Timeout in seconds for one tool call, resource read or prompt. 0 or less disables it.",
+          "default": 600,
+          "examples": [
+            60,
+            1800,
+            0
           ]
         },
         "sessionless": {

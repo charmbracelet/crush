@@ -403,3 +403,9 @@ func TestSummarizeDropsSignedThinking(t *testing.T) {
 	require.NotNil(t, caller.Effort, "the caller's options are not mutated")
 	require.NotNil(t, caller.Thinking, "the caller's options are not mutated")
 }
+
+func TestCheckpointLengthNoteFollowsTheBudget(t *testing.T) {
+	t.Parallel()
+	require.Contains(t, checkpointLengthNote(compaction.MaxCheckpointTokens), "at most 1638 words")
+	require.Contains(t, checkpointLengthNote(compaction.MinCheckpointTokens), "at most 204 words")
+}

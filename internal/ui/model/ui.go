@@ -5194,9 +5194,6 @@ func (m *UI) updateTextareaWithPrevHeight(msg tea.Msg, prevHeight int) tea.Cmd {
 func (m *UI) updateSize() {
 	m.invalidateFrames()
 
-	// Set status width
-	m.status.SetWidth(m.layout.status.Dx())
-
 	m.chat.SetSize(m.layout.main.Dx(), m.layout.main.Dy())
 	m.textarea.MaxHeight = TextareaMaxHeight
 	m.textarea.SetWidth(m.layout.editor.Dx())
@@ -6242,7 +6239,7 @@ func (m *UI) renderEditorView(width int) string {
 	}
 	return strings.Join([]string{
 		attachmentsView,
-		m.textarea.View(),
+		common.TextareaView(m.textarea),
 		"", // margin at bottom of editor
 	}, "\n")
 }
@@ -7626,8 +7623,8 @@ func (m *UI) handleAgentNotification(n notify.Notification) tea.Cmd {
 	case notify.TypeSummarizing:
 		// While a compaction runs a pill in place of the todos and queue says
 		// what it is doing and how far along it is, so minutes of streaming
-		// are not mistaken for a hang; when it ends the toast reports the
-		// outcome. The session update refreshes the context meter.
+		// are not mistaken for a hang; a toast says so if it fails.
+		// The session update refreshes the context meter.
 		if m.session == nil || n.SessionID != m.session.ID {
 			return nil
 		}
@@ -7651,7 +7648,7 @@ func (m *UI) handleAgentNotification(n notify.Notification) tea.Cmd {
 		if n.Progress == "" {
 			return nil
 		}
-		return util.ReportInfo(n.Progress)
+		return util.ReportWarn(n.Progress)
 	default:
 		return nil
 	}

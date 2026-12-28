@@ -67,8 +67,7 @@ func TestOAuthPasteFieldFitsOneLine(t *testing.T) {
 	m.HandleMsg(ActionInitiateOAuth{VerificationURL: testOAuthURL})
 	lines := drawFits(t, m, 40, 30)
 	out := strings.Join(lines, "\n")
-	require.Contains(t, out, "> Paste the code from the browser")
-	require.NotContains(t, out, "browser..  ")
+	require.Contains(t, out, "> Paste the code from the browse…")
 }
 
 // TestOAuthBusyStatesShowTitleAndHelp verifies the initializing and

@@ -18,6 +18,7 @@ import (
 	"github.com/pkg/browser"
 
 	"github.com/charmbracelet/crush/internal/oauth"
+	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/keyhint"
 )
 
@@ -385,7 +386,7 @@ func (m authModel) content() string {
 			b.WriteString("\n\n  ")
 			b.WriteString(wrap.Render("Declined or browser didn't connect? Enter the code from the page:"))
 			b.WriteString("\n\n  ")
-			b.WriteString(m.codeInput.View())
+			b.WriteString(common.TextInputView(m.codeInput))
 			if m.codeErr != "" {
 				b.WriteString("\n\n  ")
 				b.WriteString(errorStyle.Render(wrap.Render(m.codeErr)))

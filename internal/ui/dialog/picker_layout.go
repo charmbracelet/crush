@@ -13,8 +13,8 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-// sizeDialogInput fits input to contentWidth, re-scrolls it and returns its text width.
-func sizeDialogInput(t *styles.Styles, input *textinput.Model, contentWidth int) int {
+// sizeDialogInput fits input to contentWidth and re-scrolls it.
+func sizeDialogInput(t *styles.Styles, input *textinput.Model, contentWidth int) {
 	const cursorPadding = 1
 	w := max(0, contentWidth-
 		t.Dialog.InputPrompt.GetHorizontalFrameSize()-
@@ -24,7 +24,6 @@ func sizeDialogInput(t *styles.Styles, input *textinput.Model, contentWidth int)
 		input.SetWidth(w)
 		input.SetCursor(input.Position())
 	}
-	return w
 }
 
 // sizer is a list that reports its content height and accepts a viewport size.
@@ -85,7 +84,6 @@ func renderPickerList(t *styles.Styles, l pickerList, innerWidth, bodyHeight int
 type pickerFrame struct {
 	*RenderContext
 	input      *textinput.Model
-	inputWidth int
 	innerWidth int
 	// height is the total dialog height, border included.
 	height     int
@@ -102,7 +100,7 @@ func newPickerFrame(t *styles.Styles, area uv.Rectangle, maxWidth, maxHeight int
 		innerWidth:    width - t.Dialog.View.GetHorizontalFrameSize(),
 	}
 	f.fitHeight(area, maxHeight)
-	f.inputWidth = sizeDialogInput(t, input, f.innerWidth)
+	sizeDialogInput(t, input, f.innerWidth)
 	f.Help = renderDialogHelp(t, h, km, f.innerWidth)
 	return f
 }
@@ -115,7 +113,7 @@ func (f *pickerFrame) fitHeight(area uv.Rectangle, maxHeight int) {
 
 // addInput adds the filter input.
 func (f *pickerFrame) addInput() {
-	f.AddPart(f.Styles.Dialog.InputPrompt.Render(f.input.View()))
+	f.AddPart(f.Styles.Dialog.InputPrompt.Render(common.TextInputView(*f.input)))
 }
 
 // addList adds l in the height left below the parts so far; see renderPickerList.

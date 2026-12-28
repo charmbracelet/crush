@@ -273,6 +273,12 @@ func (mgr *Manager) connectAndRegister(ctx context.Context, name string, m confi
 	if err != nil {
 		return nil, err
 	}
+	return mgr.register(ctx, name, m, gen, session)
+}
+
+// register lists what session offers and commits it with StateConnected. It
+// closes session if that fails or name was torn down since gen.
+func (mgr *Manager) register(ctx context.Context, name string, m config.MCPConfig, gen uint64, session *ClientSession) (*ClientSession, error) {
 	// Bail early if a teardown already superseded this attempt, so its
 	// errors below cannot clobber the newer attempt's state.
 	if mgr.currentGen(name) != gen {
@@ -298,9 +304,7 @@ func (mgr *Manager) connectAndRegister(ctx context.Context, name string, m confi
 
 	// Tools and prompts work without the resources, so a server that can't
 	// list them, or never answers, connects all the same.
-	listCtx, cancel := context.WithTimeout(ctx, mcpTimeout(m))
-	resources, err := getResources(listCtx, session)
-	cancel()
+	resources, err := getResources(ctx, session)
 	if err != nil {
 		slog.Warn("Failed to list MCP resources", "name", name, "error", err)
 	}
@@ -412,9 +416,11 @@ func (mgr *Manager) getOrRenewClient(ctx context.Context, name string) (*ClientS
 	// session the other just registered, or overwrite and leak a live
 	// replacement. Under this lock only the first arrival rebuilds; later
 	// arrivals re-check and reuse the healthy result.
-	mu := mgr.renewMus.Get(name)
-	mu.Lock()
-	defer mu.Unlock()
+	renewed, err := mgr.lockRenewal(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	defer renewed()
 
 	// Under the lock the map is stable: any in-flight renewal has finished and
 	// either re-registered its session or failed and left none. A renewal
@@ -460,46 +466,7 @@ func (mgr *Manager) getOrRenewClient(ctx context.Context, name string) (*ClientS
 		return nil, err
 	}
 
-	// Bail early if a reconcile teardown superseded this rebuild, so its
-	// errors below cannot clobber the newer attempt's state.
-	if mgr.currentGen(name) != gen {
-		closeSession(name, newSess)
-		return nil, context.Canceled
-	}
-
-	// StateError cleared this server's registries; re-list everything on the
-	// fresh session so the agent's tool list and counts match reality.
-	tools, err := getTools(ctx, newSess)
-	if err != nil {
-		mgr.updateState(name, StateError, err, nil, Counts{})
-		closeSession(name, newSess)
-		return nil, err
-	}
-	prompts, err := getPrompts(ctx, newSess)
-	if err != nil {
-		mgr.updateState(name, StateError, err, nil, Counts{})
-		closeSession(name, newSess)
-		return nil, err
-	}
-	resources, err := getResources(ctx, newSess)
-	if err != nil {
-		mgr.updateState(name, StateError, err, nil, Counts{})
-		closeSession(name, newSess)
-		return nil, err
-	}
-
-	if !mgr.commit(name, gen, newSess, func() {
-		counts := Counts{
-			Tools:     mgr.updateTools(name, tools),
-			Prompts:   mgr.updatePrompts(name, prompts),
-			Resources: mgr.updateResources(name, resources),
-		}
-		mgr.updateState(name, StateConnected, nil, newSess, counts, withConfig(m))
-	}) {
-		closeSession(name, newSess)
-		return nil, context.Canceled
-	}
-	return newSess, nil
+	return mgr.register(ctx, name, m, gen, newSess)
 }
 
 // maxPingTimeout leaves a caller that gives up after 30 seconds, as prompts
@@ -693,6 +660,9 @@ func (mgr *Manager) createSession(ctx context.Context, name string, m config.MCP
 	// otherwise it is closed (buffer discarded). This prevents early
 	// notifications from being lost.
 	channelGate := newChannelGate(mgr.broker)
+	if stdio, ok := transport.(*mcp.CommandTransport); ok {
+		transport = stdioTransport{stdio}
+	}
 	transport = &channelTransport{inner: transport, name: name, gate: channelGate}
 
 	// When the server is marked Sessionless, the tools/prompts/resources
@@ -736,6 +706,8 @@ func (mgr *Manager) createSession(ctx context.Context, name string, m config.MCP
 		},
 		opts,
 	)
+
+	client.AddSendingMiddleware(limitRequests(name, m, oauthHandler), mgr.retryStaleLists(name))
 
 	session, err := client.Connect(mcpCtx, transport, nil)
 	if err != nil {

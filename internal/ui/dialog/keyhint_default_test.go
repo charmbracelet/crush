@@ -5,6 +5,7 @@ import (
 
 	"charm.land/bubbles/v2/help"
 	"charm.land/bubbles/v2/key"
+	"github.com/charmbracelet/crush/internal/ui/keyhint"
 	"github.com/charmbracelet/crush/internal/ui/styles"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/require"
@@ -39,7 +40,7 @@ func TestDefaultHintLabels(t *testing.T) {
 			key.WithHelp("shift+tab", "mode"),
 		),
 	}
-	got := ansi.Strip(shortHelpLine(&h, bindings, 120))
+	got := ansi.Strip(keyhint.ShortHelpLine(&h, bindings, 120))
 	require.Contains(t, got, "ctrl+p commands")
 	require.Contains(t, got, "ctrl+shift+v paste text")
 	require.Contains(t, got, "alt+enter submit")

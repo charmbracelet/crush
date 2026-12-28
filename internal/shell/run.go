@@ -363,6 +363,23 @@ func WithEnv(ctx context.Context, env ...string) context.Context {
 	return context.WithValue(ctx, envKey{}, env)
 }
 
+type baseEnvKey struct{}
+
+// WithBaseEnv returns ctx under which commands start from the environment env
+// returns, for a client whose environment is not this process's own.
+func WithBaseEnv(ctx context.Context, env func() []string) context.Context {
+	return context.WithValue(ctx, baseEnvKey{}, env)
+}
+
+// BaseEnv returns the environment commands run under ctx start from: the one
+// [WithBaseEnv] set, or else what def returns.
+func BaseEnv(ctx context.Context, def func() []string) []string {
+	if env, ok := ctx.Value(baseEnvKey{}).(func() []string); ok {
+		return env()
+	}
+	return def()
+}
+
 // herdrEnvVars are the environment variables herdr injects into panes
 // so agents can report state over its Unix socket API. Subprocesses
 // must not inherit these: a child process that calls herdr.Init()

@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/lock"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
@@ -37,6 +38,7 @@ func TestSpawnAndWaitReady_LockWait(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("CRUSH_CACHE_DIR", t.TempDir())
 			t.Setenv("CRUSH_SERVER_READY_TIMEOUT", "500ms")
+			t.Setenv(config.ServerTokenEnv, "a-token-for-tests-only")
 			srv := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 			t.Cleanup(srv.Close)
 			hostURL := &url.URL{Scheme: "tcp", Host: srv.Listener.Addr().String()}

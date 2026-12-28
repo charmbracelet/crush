@@ -7,6 +7,20 @@ import (
 
 type clientIDContextKey struct{}
 
+type clientEnvironContextKey struct{}
+
+// WithClientEnviron returns ctx carrying the environment of the client whose
+// prompt the run under it answers. Commands start from it once the prompt's
+// turn runs, which can be long after it was sent.
+func WithClientEnviron(ctx context.Context, environ []string) context.Context {
+	return context.WithValue(ctx, clientEnvironContextKey{}, environ)
+}
+
+func clientEnvironFromContext(ctx context.Context) []string {
+	environ, _ := ctx.Value(clientEnvironContextKey{}).([]string)
+	return environ
+}
+
 // WithClientID returns ctx tagged with the client whose prompt the run under
 // it answers, so [Coordinator.CancelClient] can find the run.
 func WithClientID(ctx context.Context, clientID string) context.Context {

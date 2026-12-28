@@ -5,6 +5,7 @@ package client
 import (
 	"net"
 	"net/http"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -15,8 +16,12 @@ import (
 // serveLocal serves h on a unix socket owned by the current user.
 func serveLocal(t *testing.T, h http.Handler) (network, addr string) {
 	t.Helper()
-	// Keep it short: macOS caps socket paths at 104 bytes.
-	path := filepath.Join(t.TempDir(), "s.sock")
+	// Not t.TempDir(), which holds the test's name: macOS caps socket paths
+	// at 104 bytes.
+	dir, err := os.MkdirTemp("/tmp", "crush-test-")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	path := filepath.Join(dir, "s.sock")
 	ln, err := net.Listen("unix", path) //nolint:noctx
 	require.NoError(t, err)
 	srv := &http.Server{Handler: h, Protocols: clienttest.Protocols()}

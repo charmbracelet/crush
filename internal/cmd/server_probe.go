@@ -152,6 +152,7 @@ func readinessHTTPClient(hostURL *url.URL) (*http.Client, string, error) {
 	}
 
 	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.Proxy = nil
 	tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
 		return c.Dial(ctx, network, addr)
 	}
@@ -181,6 +182,9 @@ func probeHealth(ctx context.Context, h *http.Client, reqURL string, hostURL *ur
 	}
 	if hostURL.Scheme == "unix" || hostURL.Scheme == "npipe" {
 		req.Host = client.DummyHost
+	} else if token := serverToken(); token != "" {
+		// Health needs no token, but reaching the server by name can.
+		req.Header.Set("Authorization", "Bearer "+token)
 	}
 	rsp, err := h.Do(req)
 	if err != nil {

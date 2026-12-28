@@ -14,6 +14,8 @@ import (
 
 	"github.com/charmbracelet/crush/internal/client"
 	"github.com/charmbracelet/crush/internal/client/clienttest"
+	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/hostid"
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/version"
 	"github.com/spf13/cobra"
@@ -49,8 +51,17 @@ func (l *controlLog) all() []string {
 	return append([]string(nil), l.commands...)
 }
 
+// newControlServer serves opts over TCP, as a server on this machine unless
+// opts.vi names another, to a client that may start one there itself.
 func newControlServer(t *testing.T, opts controlServerOpts) (*url.URL, *controlLog) {
 	t.Helper()
+	t.Setenv("CRUSH_CACHE_DIR", t.TempDir())
+	t.Setenv(config.ServerTokenEnv, "a-token-for-tests-only")
+	if opts.vi.HostID == "" {
+		if opts.vi.HostID = hostid.Get(); opts.vi.HostID == "" {
+			t.Skip("this machine has no ID, so no server can be told to run on it")
+		}
+	}
 	log := &controlLog{}
 	srv := clienttest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -106,8 +117,6 @@ func versionCheckCmd(t *testing.T) *cobra.Command {
 // with it and stranding it on a dead workspace ID. Now the server has the
 // final say, and a refusal means "keep using me".
 func TestRestartIfStale_HonorsRefusedShutdown(t *testing.T) {
-	t.Parallel()
-
 	hostURL, log := newControlServer(t, controlServerOpts{
 		vi:   staleVersion(),
 		busy: true,
@@ -126,8 +135,6 @@ func TestRestartIfStale_HonorsRefusedShutdown(t *testing.T) {
 // sending that would kill every session it hosts. When the server
 // reports active workspaces, it must be left alone.
 func TestRestartIfStale_LeavesLegacyServerBusy(t *testing.T) {
-	t.Parallel()
-
 	hostURL, log := newControlServer(t, controlServerOpts{
 		vi:         staleVersion(),
 		legacy:     true,
@@ -146,8 +153,6 @@ func TestRestartIfStale_LeavesLegacyServerBusy(t *testing.T) {
 // verifies idleness via ListWorkspaces, then sends the unconditional
 // shutdown the old server understands.
 func TestRestartIfStale_ShutsDownLegacyServerWhenIdle(t *testing.T) {
-	t.Parallel()
-
 	hostURL, log := newControlServer(t, controlServerOpts{
 		vi:     staleVersion(),
 		legacy: true,
@@ -165,8 +170,6 @@ func TestRestartIfStale_ShutsDownLegacyServerWhenIdle(t *testing.T) {
 // TestRestartIfStale_RestartsWhenServerAgrees preserves the upgrade path:
 // a mismatched server that grants the shutdown is replaced promptly.
 func TestRestartIfStale_RestartsWhenServerAgrees(t *testing.T) {
-	t.Parallel()
-
 	hostURL, log := newControlServer(t, controlServerOpts{vi: staleVersion()})
 
 	restarted, err := restartIfStale(versionCheckCmd(t), hostURL)
@@ -178,11 +181,22 @@ func TestRestartIfStale_RestartsWhenServerAgrees(t *testing.T) {
 // TestRestartIfStale_MatchingServerUntouched is the control: same version
 // and build ID means no control request at all.
 func TestRestartIfStale_MatchingServerUntouched(t *testing.T) {
-	t.Parallel()
-
 	hostURL, log := newControlServer(t, controlServerOpts{
 		vi: proto.VersionInfo{Version: version.Version, BuildID: version.BuildID},
 	})
+
+	restarted, err := restartIfStale(versionCheckCmd(t), hostURL)
+	require.NoError(t, err)
+	require.False(t, restarted)
+	require.Empty(t, log.all())
+}
+
+// TestRestartIfStale_LeavesServerElsewhere covers a TCP address that leads
+// to another machine, where this client could not start a replacement.
+func TestRestartIfStale_LeavesServerElsewhere(t *testing.T) {
+	vi := staleVersion()
+	vi.HostID = "another-host"
+	hostURL, log := newControlServer(t, controlServerOpts{vi: vi})
 
 	restarted, err := restartIfStale(versionCheckCmd(t), hostURL)
 	require.NoError(t, err)

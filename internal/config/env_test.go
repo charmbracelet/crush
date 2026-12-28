@@ -141,7 +141,71 @@ func TestConfigStore_EnvNilStore(t *testing.T) {
 
 	var store *ConfigStore
 	require.Equal(t, os.Environ(), store.Env())
+	require.Equal(t, os.Environ(), store.SessionEnv("s")())
 	require.Equal(t, []string{"A=1"}, store.EnvOn([]string{"A=1"}))
+}
+
+// TestLoadWithEnviron covers a client opening a workspace on a server that
+// another terminal started: the client's variables reach the config and its
+// commands, the server's do not, and a reload changes neither.
+func TestLoadWithEnviron(t *testing.T) {
+	isolateEnvTest(t)
+	t.Setenv("CRUSH_TEST_WHERE", "server")
+	t.Setenv("CRUSH_TEST_SERVER_ONLY", "1")
+
+	work := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(work, "crushrc"), []byte(
+		`export SEEN_BY_CRUSHRC="$CRUSH_TEST_WHERE${CRUSH_TEST_SERVER_ONLY:-}"`+"\n",
+	), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(work, "crush.json"), []byte(`{
+		"env": {"SEEN_BY_JSON": "$CRUSH_TEST_WHERE"},
+		"providers": {"openai": {"api_key": "$CRUSH_TEST_CLIENT_KEY"}}
+	}`), 0o644))
+
+	environ := []string{
+		"PATH=" + os.Getenv("PATH"),
+		"CRUSH_TEST_WHERE=client",
+		"CRUSH_TEST_CLIENT_KEY=sk-test-123",
+		"CRUSH_DATA_DIR=client-data",
+	}
+	store, err := LoadWithEnviron(t.Context(), work, "", false, environ)
+	require.NoError(t, err)
+
+	check := func() {
+		t.Helper()
+		got := env.Parse(store.Env())
+		require.Equal(t, "client", got["CRUSH_TEST_WHERE"])
+		require.Equal(t, "client", got["SEEN_BY_CRUSHRC"])
+		require.Equal(t, "client", got["SEEN_BY_JSON"])
+		require.NotContains(t, got, "CRUSH_TEST_SERVER_ONLY")
+		resolved, err := store.Resolve("$CRUSH_TEST_CLIENT_KEY")
+		require.NoError(t, err)
+		require.Equal(t, "sk-test-123", resolved)
+		_, ok := store.Config().Providers.Get("openai")
+		require.True(t, ok, "provider keyed by the client's variable was dropped")
+		require.Equal(t, filepath.Join(work, "client-data"), store.Config().Options.DataDirectory)
+	}
+	check()
+	require.NoError(t, store.ReloadFromDisk(t.Context()))
+	check()
+}
+
+func TestConfigStore_SessionEnv(t *testing.T) {
+	t.Parallel()
+
+	store := NewTestStore(&Config{})
+	store.environ = []string{"WHERE=opener"}
+	store.envVars = map[string]string{"A": "config"}
+	require.Equal(t, []string{"WHERE=opener", "A=config"}, store.SessionEnv("s")())
+
+	before := store.SessionEnv("s")
+	store.SetSessionEnviron("s", []string{"A=other", "WHERE=other"})
+	require.Equal(t, []string{"WHERE=opener", "A=config"}, before(), "a running turn keeps its environment")
+	require.Equal(t, []string{"WHERE=other", "A=config"}, store.SessionEnv("s")())
+	require.Equal(t, []string{"WHERE=opener", "A=config"}, store.SessionEnv("another")())
+
+	store.SetSessionEnviron("s", nil)
+	require.Equal(t, []string{"WHERE=opener", "A=config"}, store.SessionEnv("s")())
 }
 
 func TestResolveEnv_SeesEarlierKeys(t *testing.T) {

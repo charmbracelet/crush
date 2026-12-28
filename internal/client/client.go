@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/charmbracelet/crush/internal/hostid"
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/server"
 	"github.com/google/uuid"
@@ -58,6 +59,8 @@ func NewClient(path, network, address string) (*Client, error) {
 	tr.Protocols = p
 	tr.HTTP2 = http2Config
 	tr.DialContext = c.dialer
+	// The address is the server's: a proxy meant for the web can't speak h2c, and would see the token.
+	tr.Proxy = nil
 	if c.network == "npipe" || c.network == "unix" {
 		tr.DisableCompression = true
 	}
@@ -109,10 +112,23 @@ func (c *Client) VersionInfo(ctx context.Context) (*proto.VersionInfo, error) {
 		return nil, err
 	}
 	defer rsp.Body.Close()
+	if err := checkStatus(rsp); err != nil {
+		return nil, err
+	}
 	if err := json.NewDecoder(rsp.Body).Decode(&vi); err != nil {
 		return nil, err
 	}
 	return &vi, nil
+}
+
+// SameHost reports whether the server vi describes runs on this machine as
+// this user. One that does not say is taken to, unless it is reached over
+// TCP, which can lead anywhere.
+func (c *Client) SameHost(vi *proto.VersionInfo) bool {
+	if vi.HostID == "" {
+		return c.network == "unix" || c.network == "npipe"
+	}
+	return vi.HostID == hostid.Get()
 }
 
 // ShutdownServerIfIdle asks the server to shut down, which it grants only

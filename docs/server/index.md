@@ -87,6 +87,10 @@ opened it, so a second window in the same project ignores its own `-y`,
 And if you switch permission modes from inside the TUI, the change applies to
 every window in the workspace.
 
+The environment isn't shared. The agent runs commands with the environment of the
+window you sent the prompt from. See
+[The server's environment](/server/configuration#the-servers-environment).
+
 ### When a workspace closes
 
 A workspace stays open while at least one client is connected to it. When the
@@ -101,7 +105,7 @@ its place for 10 seconds in case it comes back.
 The TUI reconnects by itself when it loses its connection. If it reconnects and
 finds its workspace gone, for instance because the server restarted, it opens
 the workspace again and carries on. Sessions are stored on disk, so none of them
-are lost. If the server itself dies, though, the TUI doesn't start a new one. It
-keeps trying until a server is back, for example the next time you start Crush
-in another terminal.
+are lost. If the server itself dies, the TUI starts a new one, as it does when you
+open Crush. If it can't, for instance because the server was on another machine,
+it keeps trying until the server is back.
 

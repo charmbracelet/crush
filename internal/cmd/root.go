@@ -683,7 +683,7 @@ func connectToServer(cmd *cobra.Command) (*client.Client, *proto.Workspace, func
 	}
 
 	if server.IsTCP(hostURL) {
-		fmt.Fprintf(os.Stderr, "Warning: the server at %s cannot be verified over TCP, and it will be sent your environment.\n", hostURL.Host)
+		fmt.Fprintf(os.Stderr, "Warning: the server at %s cannot be verified over TCP. If it says it runs on this machine, it will be sent your environment.\n", hostURL.Host)
 	}
 
 	// When the command line names no mode it is left unset, so the server
@@ -699,6 +699,7 @@ func connectToServer(cmd *cobra.Command) (*client.Client, *proto.Workspace, func
 		Prompts:        prompts,
 		Version:        version.Version,
 		Env:            os.Environ(),
+		FullEnv:        true,
 	}
 
 	ws, err := createWorkspaceOnLiveServer(cmd.Context(), c, wsReq, func() error {
@@ -734,9 +735,14 @@ func newClient(path string, hostURL *url.URL) (*client.Client, error) {
 		return nil, err
 	}
 	if server.IsTCP(hostURL) {
-		c.SetToken(strings.TrimSpace(os.Getenv(config.ServerTokenEnv)))
+		c.SetToken(serverToken())
 	}
 	return c, nil
+}
+
+// serverToken returns the token to send a TCP server, or "" if none is set.
+func serverToken() string {
+	return strings.TrimSpace(os.Getenv(config.ServerTokenEnv))
 }
 
 // goodbyeTimeout bounds the goodbye a command sends the server on exit. The
@@ -855,7 +861,7 @@ func awaitExitingServerGone(ctx context.Context, hostURL *url.URL) error {
 		attemptCtx, cancel := context.WithDeadline(ctx, deadline)
 		err := probeHealth(attemptCtx, httpClient, reqURL, hostURL)
 		cancel()
-		if err == nil || errors.Is(err, fs.ErrNotExist) || isConnRefused(err) {
+		if err == nil || errors.Is(err, fs.ErrNotExist) || server.IsConnRefused(err) {
 			return nil
 		}
 		if time.Now().After(deadline) {
@@ -882,6 +888,10 @@ func ensureServer(cmd *cobra.Command, hostURL *url.URL) error {
 	// to the workspace once it is known.
 	debug, _ := cmd.Flags().GetBool("debug")
 	crushlog.Setup(clientLogFile(hostURL), debug)
+
+	if server.IsTCP(hostURL) {
+		return ensureTCPServer(cmd, hostURL)
+	}
 
 	switch hostURL.Scheme {
 	case "unix", "npipe":
@@ -940,6 +950,75 @@ func ensureServer(cmd *cobra.Command, hostURL *url.URL) error {
 	return nil
 }
 
+// ensureTCPServer is [ensureServer] for a TCP address, which has no file to
+// look for and can lead to another machine, where nothing can be started.
+func ensureTCPServer(cmd *cobra.Command, hostURL *url.URL) error {
+	restarted, err := restartIfStale(cmd, hostURL)
+	if server.IsConnRefused(err) || err == nil && restarted {
+		return spawnAndWaitReady(cmd, hostURL)
+	}
+	if err == nil {
+		// A server that is exiting still tells its version.
+		err = probeHealthWithin(cmd.Context(), hostURL, versionCheckTimeout)
+	}
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, client.ErrServerShuttingDown) {
+		slog.Warn("Server is shutting down; replacing it", "error", err)
+		return replaceExitingServer(cmd, hostURL)
+	}
+	if wedged := checkWedged(cmd.Context(), hostURL, err); wedged != nil {
+		return wedged
+	}
+	return fmt.Errorf("no Crush server answered at %s: %w", hostURL.Host, err)
+}
+
+// checkMayStart returns why this client may not start a server at hostURL,
+// where none is listening, or nil if it may. That only concerns TCP: the
+// address must be this machine's, must not have led to another one so far,
+// which a tunnel that is down would do again, and needs a token, without
+// which anyone on the machine could use the server.
+func checkMayStart(ctx context.Context, hostURL *url.URL) error {
+	if !server.IsTCP(hostURL) {
+		return nil
+	}
+	if server.CheckLoopback(ctx, hostURL) != nil {
+		return fmt.Errorf("no Crush server is listening at %s; start one on that machine with `crush server`", hostURL.Host)
+	}
+	command := fmt.Sprintf("`crush server --host %s://%s`", hostURL.Scheme, hostURL.Host)
+	if _, err := os.Stat(elsewhereFile(hostURL)); err == nil {
+		return fmt.Errorf("nothing is listening at %s, which last led to a Crush server that does not seem to be on this machine; bring back the tunnel to it, or start a server here with %s", hostURL.Host, command)
+	}
+	if serverToken() == "" {
+		return fmt.Errorf("no Crush server is listening at %s; set %s to have Crush start one that takes only clients with that token, or start one yourself with %s", hostURL.Host, config.ServerTokenEnv, command)
+	}
+	return nil
+}
+
+// elsewhereFile returns the file whose presence says that the TCP address
+// hostURL last led to a server on another machine.
+func elsewhereFile(hostURL *url.URL) string {
+	return filepath.Join(config.GlobalCacheDir(), "server-"+safeHostName(hostURL), "elsewhere")
+}
+
+// rememberWhere records for [checkMayStart] whether the server at the TCP
+// address hostURL runs on this machine.
+func rememberWhere(hostURL *url.URL, here bool) {
+	path := elsewhereFile(hostURL)
+	if here {
+		_ = os.Remove(path)
+		return
+	}
+	_, err := perHostServerDir(hostURL)
+	if err == nil {
+		err = os.WriteFile(path, nil, 0o600)
+	}
+	if err != nil {
+		slog.Warn("Failed to remember that the server is on another machine", "addr", hostURL.Host, "error", err)
+	}
+}
+
 // spawnAndWaitReady serializes the spawn-and-wait-for-readiness sequence
 // across concurrent clients via an exclusive flock on
 // $XDG_CACHE_HOME/crush/server-<safeHost>/start.lock.
@@ -955,6 +1034,17 @@ func ensureServer(cmd *cobra.Command, hostURL *url.URL) error {
 // that: a holder that keeps it longer is stuck (e.g. suspended with
 // Ctrl+Z) and must not hang every other client too.
 func spawnAndWaitReady(cmd *cobra.Command, hostURL *url.URL) error {
+	start := func() error {
+		if err := checkMayStart(cmd.Context(), hostURL); err != nil {
+			return err
+		}
+		child, err := startDetachedServer(cmd, hostURL)
+		if err != nil {
+			return err
+		}
+		return waitForServerReady(cmd.Context(), hostURL, child)
+	}
+
 	chDir, err := perHostServerDir(hostURL)
 	if err != nil {
 		return err
@@ -972,11 +1062,7 @@ func spawnAndWaitReady(cmd *cobra.Command, hostURL *url.URL) error {
 		// If the lock itself is unavailable or its holder is stuck, fall
 		// back to the unsynchronized path rather than blocking the user.
 		slog.Warn("Failed to acquire spawn lock, proceeding without single-flight", "error", err)
-		child, err := startDetachedServer(cmd, hostURL)
-		if err != nil {
-			return err
-		}
-		return waitForServerReady(cmd.Context(), hostURL, child)
+		return start()
 	}
 	defer release()
 
@@ -989,12 +1075,7 @@ func spawnAndWaitReady(cmd *cobra.Command, hostURL *url.URL) error {
 	if probeErr == nil {
 		return nil
 	}
-
-	child, err := startDetachedServer(cmd, hostURL)
-	if err != nil {
-		return err
-	}
-	return waitForServerReady(cmd.Context(), hostURL, child)
+	return start()
 }
 
 // perHostServerDir returns (and creates) the cache directory used for
@@ -1134,10 +1215,13 @@ var versionCheckTimeout = 5 * time.Second
 // understand is unconditional. They shut themselves down when they go
 // idle, and the next client then finds no socket and spawns a current one.
 //
+// Nor does it ask a server that this client could not start again, such as
+// one on another machine, whose build differs even at the same version.
+//
 // It returns restarted=true only when the server accepted the shutdown and
 // the caller must spawn a replacement.
 func restartIfStale(cmd *cobra.Command, hostURL *url.URL) (restarted bool, err error) {
-	c, err := client.NewClient("", hostURL.Scheme, hostURL.Host)
+	c, err := newClient("", hostURL)
 	if err != nil {
 		return false, err
 	}
@@ -1147,7 +1231,11 @@ func restartIfStale(cmd *cobra.Command, hostURL *url.URL) (restarted bool, err e
 	if err != nil {
 		return false, err
 	}
-	if vi.Version == version.Version && vi.BuildID == version.BuildID {
+	here := c.SameHost(vi)
+	if server.IsTCP(hostURL) {
+		rememberWhere(hostURL, here)
+	}
+	if vi.Version == version.Version && (vi.BuildID == version.BuildID || !here) {
 		return false, nil
 	}
 	versionFields := []any{
@@ -1155,6 +1243,10 @@ func restartIfStale(cmd *cobra.Command, hostURL *url.URL) (restarted bool, err e
 		"client_version", version.Version,
 		"server_build_id", vi.BuildID,
 		"client_build_id", version.BuildID,
+	}
+	if !here || checkMayStart(ctx, hostURL) != nil {
+		slog.Warn("Server version differs but this client cannot replace it; reusing it", versionFields...)
+		return false, nil
 	}
 	// Every refusal — in use, too old to be asked, or unreachable — leads to
 	// the same safe outcome: keep using the running server. The wrapped
@@ -1210,6 +1302,9 @@ func shutdownLegacyStaleServer(ctx context.Context, c *client.Client, versionFie
 func awaitSocketGone(ctx context.Context, hostURL *url.URL) error {
 	if hostURL.Scheme == "unix" {
 		return server.AwaitSocketGone(ctx, hostURL.Host)
+	}
+	if server.IsTCP(hostURL) {
+		return awaitExitingServerGone(ctx, hostURL)
 	}
 	for range 20 {
 		if err := statServerEndpoint(ctx, hostURL); errors.Is(err, fs.ErrNotExist) {

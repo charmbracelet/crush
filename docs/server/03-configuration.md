@@ -1,31 +1,39 @@
 ---
 title: Server Configuration
 summary: Configure addresses, flags, inherited environment, cache files, and server security.
-description: Choose Unix sockets, named pipes, or loopback TCP; understand server environment capture, first-client flags, timeouts, logs, locks, and optional tokens for TCP.
+description: Choose Unix sockets, named pipes, or loopback TCP; understand whose environment commands get, first-client flags, timeouts, logs, locks, and optional tokens for TCP.
 tags: The server's environment, Addresses, Options, Files, Security
 ---
 
 ## The server's environment
 
-The server gets its environment from the terminal that started it, and it reads
-that environment once. Everything that runs inside the server uses it: your
-config (including any `$VARIABLES` in your [`crushrc`](/configuration)),
-LSPs, MCP servers, and the commands the agent runs.
+Every Crush window brings the environment of the terminal it runs in, and the
+server keeps them apart:
 
-That has a catch. Say you start Crush in one terminal, then open a second
-terminal, activate a Python virtualenv, and start Crush there too. The agent in
-the second window still runs commands with the first terminal's `PATH`. In the
-same way, an API key you export after the server started won't reach the server.
-The same goes for `CRUSH_DATA_DIR`: the server uses its own value, not the one
-in your terminal. Use `--data-dir` if you need a different data directory for
-one project.
+- The commands and hooks the agent runs for a prompt get the environment of the
+  window you sent it from. So do the commands you run with `!`. When you carry
+  on with a session in another window, it switches to that window's environment.
+  If the agent is still busy with another window's prompt, yours waits its turn.
+- Your config (including any `$VARIABLES` in your [`crushrc`](/configuration)),
+  LSPs, and MCP servers get the environment of the window that opened the
+  project, because all of its windows share them.
 
-So when you change an environment variable Crush depends on, restart the server.
-Close your Crush windows and wait for it to exit, or stop it yourself.
+So if you activate a Python virtualenv in one terminal but not in another, the
+agent uses the right `PATH` in both. And when you export an API key, the next
+project you open from that terminal can use it, even if the server was already
+running.
 
-The one exception is shell commands you run from the TUI prompt with `!`. They
-get the environment of the window that opened the workspace, on top of the
-server's.
+Variables that your config sets win over a window's own. They're worked out once,
+when the project opens, so they're the same in all of its windows.
+
+The server itself keeps the environment of the terminal that started it. It reads
+its own settings there (see [Environment variables](#environment-variables)), and
+so does the AWS SDK for its credentials.
+
+A window on [another machine](#other-machines) keeps its environment to itself,
+since its paths would mean nothing to the server. Its commands get the environment
+of the window that opened the project, or the server's if that window was on
+another machine too.
 
 ### Addresses
 
@@ -38,9 +46,16 @@ server's.
 | `tcp://`   | `tcp://127.0.0.1:8080`        | Open unless you set a [token](#tokens)        |
 | `http://`  | `http://127.0.0.1:8080`       | Same as `tcp://`                              |
 
-Clients only start servers on their own for Unix sockets and named pipes. With
-TCP, start the server yourself before you connect. Clients also skip the version
-check from [Upgrading](/server/operations#upgrading) on TCP.
+Clients start servers on their own for Unix sockets and named pipes. They also do
+it for a TCP address on this machine, like `127.0.0.1` or `localhost`, but only
+if you've set a [token](#tokens), since without one anyone on the machine could
+use the server. If you're fine with that, start the server yourself.
+
+A client can't start a server on another machine. When an address last led to one,
+as an SSH tunnel does, the client doesn't start one here either, so a tunnel that
+is down won't leave you working on the wrong machine.
+
+Clients always connect to a TCP address directly, whatever `HTTP_PROXY` says.
 
 The default socket is called `crush-<uid>.sock`, where `<uid>` is your user ID.
 Every terminal you open has to find the same one, so where it goes doesn't
@@ -140,7 +155,7 @@ workspace keeps the settings it was opened with. See
 | `CRUSH_SERVER_DETACH_GRACE`  | `10`             | server  | Seconds the server waits for a client that dropped off to come back. `0` means don't wait. |
 | `CRUSH_SERVER_AUTH_TOKEN`    | not set          | both    | Makes a TCP server require this token, and clients send it. See [Tokens](#tokens).         |
 | `CRUSH_SERVER_DIAL_TOKEN`    | not set          | server  | The token `crush server --dial` sends to the bridge. Required with `--dial`.               |
-| `CRUSH_DATA_DIR`             | `.crush`         | server  | Where project data goes when the client doesn't pass `--data-dir`.                         |
+| `CRUSH_DATA_DIR`             | `.crush`         | client  | Where project data goes when you don't pass `--data-dir`. Only the first window counts.    |
 | `CRUSH_SKIP_DATADIR_LOCK`    | off              | server  | Turns off the project lock file. Only for filesystems that don't support file locks.       |
 | `CRUSH_CACHE_DIR`            | `~/.cache/crush` | both    | Where the server folders go. See [Files](#files).                                          |
 | `XDG_CACHE_HOME`             | not set          | both    | When `CRUSH_CACHE_DIR` isn't set, the cache goes in `$XDG_CACHE_HOME/crush`.               |
@@ -168,6 +183,7 @@ named after the address, like `server-unix____tmp_crush-dev.sock`, and holds:
 | `client.log`               | What clients log while they connect. After that, they log to the project.   |
 | `stdout.log`, `stderr.log` | Output of a server that a client started. Check these if it fails to start. |
 | `start.lock`               | Keeps two clients from starting two servers at once.                        |
+| `elsewhere`                | Says that a TCP address last led to a server on another machine.            |
 
 The log is JSON, one entry per line. When it reaches 10 MB, Crush starts a new
 file. To follow it:
@@ -243,14 +259,20 @@ machine is to leave it on `127.0.0.1` and use an SSH tunnel:
 
 ```bash
 ssh -L 8080:127.0.0.1:8080 devbox
-crush --host tcp://127.0.0.1:8080
+crush --host tcp://127.0.0.1:8080 --cwd /home/me/app
 ```
+
+`--cwd` is the project's directory on that machine. Without it, Crush asks for the
+directory you're in, which may not exist there.
 
 `crush server` refuses a TCP address that isn't loopback, like `0.0.0.0`,
 `:8080`, or a LAN address, unless you pass `--allow-remote`. Only do that with
-a token, and on a network you trust, such as a VPN.
+a token, and on a network you trust, such as a VPN. With a token you can also use
+the machine's name in `--host`. Without one, the server only answers to
+`localhost`, an IP address, or the exact host it listens on, so that no web page
+can reach it under a name of its own.
 
-A client can't tell whether a TCP server is really yours, and opening a project
-sends the server your environment, including any API keys you exported. Clients
-print a warning when they connect over TCP.
+A client can't tell whether a TCP server is really yours, so it prints a warning
+when it connects over TCP. It sends its environment, including any API keys you
+exported, only to a server that says it runs on the same machine as the same user.
 

@@ -3,6 +3,8 @@ package env
 import (
 	"maps"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -119,6 +121,25 @@ func lookup(m map[string]string, key string, fold bool) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// LookPath is [exec.LookPath] for a command that runs with environ: it
+// searches the PATH there rather than this process's. Like exec, it does not
+// find programs through a relative PATH entry.
+func LookPath(environ []string, file string) (string, error) {
+	if filepath.Base(file) != file {
+		return exec.LookPath(file)
+	}
+	path, _ := Lookup(Parse(environ), "PATH")
+	for _, dir := range filepath.SplitList(path) {
+		if !filepath.IsAbs(dir) {
+			continue
+		}
+		if found, err := exec.LookPath(filepath.Join(dir, file)); err == nil {
+			return found, nil
+		}
+	}
+	return "", &exec.Error{Name: file, Err: exec.ErrNotFound}
 }
 
 // foldCase reports whether environment keys are case-insensitive, as on Windows.

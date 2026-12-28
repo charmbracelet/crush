@@ -84,7 +84,9 @@ type SessionAgentCall struct {
 	// ambiguous when concurrent turns share the same session.
 	RunID string
 	// ClientID names the client that sent the prompt, if one did.
-	ClientID          string
+	ClientID string
+	// ClientEnviron is that client's environment, if it sent a full one.
+	ClientEnviron     []string
 	Channel           string
 	HiddenUserMessage bool
 	// QueueOnly delivers the call only into an active turn; on an idle
@@ -578,7 +580,8 @@ func insertQueued(queue []SessionAgentCall, call SessionAgentCall) []SessionAgen
 // a RunID are left in the queue so each runs as its own turn (see
 // nextCall) and publishes its own RunComplete, giving every
 // RunID-bearing prompt an explicit lifecycle instead of being silently
-// absorbed into another turn. fold is processed by the caller without the
+// absorbed into another turn. So are calls whose commands need another
+// environment than the active turn's. fold is processed by the caller without the
 // lock held.
 func (a *sessionAgent) drainQueueForStep(sessionID string) (fold, canceled []SessionAgentCall) {
 	dispatchLock := a.sessionMu(sessionID)
@@ -591,7 +594,7 @@ func (a *sessionAgent) drainQueueForStep(sessionID string) (fold, canceled []Ses
 			canceled = append(canceled, queued)
 			continue
 		}
-		if queued.RunID != "" {
+		if queued.RunID != "" || !a.sharesEnviron(queued) {
 			keep = append(keep, queued)
 			continue
 		}

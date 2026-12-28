@@ -12,4 +12,7 @@ type VersionInfo struct {
 	Platform  string `json:"platform"`
 	// ProtocolVersion is the server's [ProtocolVersion]; older servers omit it.
 	ProtocolVersion int `json:"protocol_version,omitempty"`
+	// HostID is the server's [hostid.Get], from which a client tells whether
+	// they share a machine and user. It is empty if the server cannot say.
+	HostID string `json:"host_id,omitempty"`
 }

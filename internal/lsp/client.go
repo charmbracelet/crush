@@ -230,11 +230,17 @@ func (c *Client) createPowernapClient() error {
 	if err != nil {
 		return fmt.Errorf("invalid lsp env: %w", err)
 	}
-	// powernap lays Environment over the process environment, so pass the whole workspace one.
-	envs = env.Parse(env.Merge(c.env(), envs))
+	// powernap finds the command with the PATH of this process and lays
+	// Environment over its environment, so give it the workspace's for both.
+	environ := env.Merge(c.env(), envs)
+	command = home.Long(command)
+	if path, err := env.LookPath(environ, command); err == nil {
+		command = path
+	}
+	envs = env.Parse(environ)
 
 	clientConfig := powernap.ClientConfig{
-		Command:     home.Long(command),
+		Command:     command,
 		Args:        args,
 		RootURI:     rootURI,
 		Environment: envs,

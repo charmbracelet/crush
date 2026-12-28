@@ -177,6 +177,9 @@ type ConfigStore struct {
 	exportEnv bool              // see [ConfigStore.ExportEnvToProcess]; guarded by configMu
 	shellEnv  []string          // see [ConfigStore.SetShellEnv]; guarded by configMu
 
+	environ        []string            // see [LoadWithEnviron]; set once
+	sessionEnviron map[string][]string // see [ConfigStore.SetSessionEnviron]; guarded by configMu
+
 	mu      sync.Mutex   // serialises config file writes
 	writeMu sync.RWMutex // serialises in-memory config production (mutators + reload); RLock for readers
 
@@ -2093,7 +2096,7 @@ func (s *ConfigStore) reloadFromDiskLocked(ctx context.Context) error {
 	shellEnv := s.shellEnv
 	s.configMu.RUnlock()
 	configPaths := lookupConfigs(s.workingDir)
-	cfg, loadedPaths, err := loadFromConfigPaths(shell.WithEnv(ctx, shellEnv...), configPaths)
+	cfg, loadedPaths, err := loadFromConfigPaths(shell.WithEnv(ctx, shellEnv...), configPaths, s.environ...)
 	if err != nil {
 		return fmt.Errorf("failed to reload config: %w", err)
 	}
@@ -2150,7 +2153,7 @@ func (s *ConfigStore) reloadFromDiskLocked(ctx context.Context) error {
 		cfg.MCP[name] = m.Config
 	}
 
-	envVars, resolver, providerEnv, providerResolver := cfg.resolveEnvironment(s.workingDir)
+	envVars, resolver, providerEnv, providerResolver := cfg.resolveEnvironment(s.workingDir, s.environ...)
 
 	gens := currentProviderGens()
 	providers, err := Providers(cfg)

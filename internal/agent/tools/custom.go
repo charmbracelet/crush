@@ -47,7 +47,8 @@ func GetCustomTools(permissions permission.Service, cfg *config.ConfigStore, wd,
 }
 
 // NewCustomTool returns the agent tool for one custom tool declaration;
-// environ returns the environment its command starts from.
+// environ returns the environment its command starts from unless the call's
+// context sets one (see [shell.BaseEnv]).
 func NewCustomTool(name string, cfg config.CustomToolConfig, permissions permission.Service, wd, spillDir string, environ func() []string) *CustomTool {
 	return &CustomTool{name: name, cfg: cfg, permissions: permissions, workingDir: wd, spillDir: spillDir, environ: environ}
 }
@@ -243,7 +244,7 @@ func (c *CustomTool) Run(ctx context.Context, params fantasy.ToolCall) (fantasy.
 	stdout, stderr := shell.NewCappedBuffer(), shell.NewCappedBuffer()
 	run := runCustomShell
 	script := prelude(c.Info().Parameters, input) + command
-	env := c.env(sessionID, params.Input)
+	env := c.env(ctx, sessionID, params.Input)
 	if len(c.cfg.Actions) > 0 {
 		env = append(env, "CRUSH_TOOL_ACTION="+action)
 	}
@@ -304,8 +305,8 @@ func (c *CustomTool) interrupted(ctx context.Context, timeout time.Duration) fan
 
 // env is the command's environment: the workspace's, the declared extras,
 // and the call's context, so a command can read its input without stdin.
-func (c *CustomTool) env(sessionID, input string) []string {
-	env := c.environ()
+func (c *CustomTool) env(ctx context.Context, sessionID, input string) []string {
+	env := shell.BaseEnv(ctx, c.environ)
 	for _, k := range slices.Sorted(maps.Keys(c.cfg.Env)) {
 		env = append(env, k+"="+c.cfg.Env[k])
 	}

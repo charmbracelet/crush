@@ -912,6 +912,8 @@ func (c *Config) setDefaults(workingDir, dataDir string) {
 		c.Options.GlobalContextPaths = []string{
 			filepath.Join(crushConfigDir, "CRUSH.md"),
 			filepath.Join(filepath.Dir(crushConfigDir), "AGENTS.md"),
+			// follow the Agents Standard spec
+			filepath.Join(home.Dir(), ".agents", "AGENTS.md"),
 		}
 	}
 	slices.Sort(c.Options.GlobalContextPaths)

@@ -69,8 +69,7 @@ func runHooked(ctx context.Context, inner fantasyagent.RunFunc, call fantasy.Too
 
 	res, err := inner(ctx, call)
 
-	text := resultText(res)
-	ev = postToolEvent(ev, text, err)
+	ev = postToolEvent(ev, tools.ResultText(res), err)
 	post := runner.Run(ctx, ev)
 	if post.UpdatedOutput != "" && ev.Name == hooks.EventPostToolUse {
 		res.Parts = replaceResultText(res.Parts, post.UpdatedOutput)
@@ -88,57 +87,45 @@ func runHooked(ctx context.Context, inner fantasyagent.RunFunc, call fantasy.Too
 	if post.Blocked() && post.Reason != "" {
 		feedback = append(feedback, "Hook feedback: "+post.Reason)
 	}
-	if text := joinNonEmpty(resultText(res), feedback...); text != resultText(res) {
+	// A failed call without text reaches the model as its error, which any
+	// text added here would replace, so start from the error.
+	content := tools.ResultText(res)
+	if content == "" && err != nil {
+		content = err.Error()
+	}
+	if text := joinNonEmpty(content, feedback...); text != content {
 		res.Parts = replaceResultText(res.Parts, text)
 	}
 	return res, err
 }
 
 // postToolEvent turns the PreToolUse event into the one describing how
-// the call ended. A Go error and an error result both count as a failure, as
-// in Claude Code, so PostToolUse only ever sees output the model will treat
-// as a success.
+// the call ended. An error result carries a Go error, so any error counts as
+// a failure, as in Claude Code, and PostToolUse only ever sees output the
+// model will treat as a success.
 func postToolEvent(ev hooks.Event, text string, err error) hooks.Event {
-	switch {
-	case err != nil:
+	if err != nil {
 		ev.Name, ev.Error = hooks.EventPostToolUseFailure, err.Error()
-	case toolResultIsError(text, err):
-		ev.Name, ev.Error = hooks.EventPostToolUseFailure, text
-	default:
-		ev.Name, ev.ToolResponse = hooks.EventPostToolUse, new(text)
+		return ev
 	}
+	ev.Name, ev.ToolResponse = hooks.EventPostToolUse, new(text)
 	return ev
 }
 
-// toolResultIsError reports whether a result text marks an error result.
-func toolResultIsError(text string, err error) bool {
-	return err != nil && strings.TrimSpace(text) != ""
-}
-
 // replaceResultText replaces every text part with one holding text, keeping
-// the other parts.
+// the other parts. The text goes first: a file part is stored with only the
+// text that precedes it as its caption.
 func replaceResultText(parts []fantasy.Part, text string) []fantasy.Part {
-	out := make([]fantasy.Part, 0, len(parts))
+	out := make([]fantasy.Part, 0, len(parts)+1)
+	if text != "" {
+		out = append(out, fantasy.TextPart(text))
+	}
 	for _, p := range parts {
 		if p.Kind != fantasy.PartText {
 			out = append(out, p)
 		}
 	}
-	if text != "" {
-		out = append(out, fantasy.TextPart(text))
-	}
 	return out
-}
-
-// resultText joins the text parts of a result.
-func resultText(res fantasyagent.Result) string {
-	var b strings.Builder
-	for _, p := range res.Parts {
-		if p.Kind == fantasy.PartText {
-			b.WriteString(p.Text)
-		}
-	}
-	return b.String()
 }
 
 // resultMeta returns a result's metadata string.

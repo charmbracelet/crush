@@ -22,6 +22,9 @@ func toolMCP(t fantasyagent.Tool) string {
 // textResult is a tool result holding text only.
 func textResult(s string) fantasyagent.Result { return fantasyagent.Text(s) }
 
+// resultText joins the text parts of a result.
+func resultText(res fantasyagent.Result) string { return tools.ResultText(res) }
+
 // textErrorResult is an error tool result the model sees as text. The error
 // marks the result as an error without halting the run.
 func textErrorResult(s string) (fantasyagent.Result, error) {

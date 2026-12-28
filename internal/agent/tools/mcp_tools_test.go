@@ -110,7 +110,7 @@ func TestToolInfoInlinesRefs(t *testing.T) {
 		require.Equal(t, map[string]any{"type": "boolean"}, params["tilde"])
 		require.Equal(t, map[string]any{"type": "number"}, params["pct"])
 		require.Equal(t, map[string]any{"type": "null"}, params["nested"])
-		require.Equal(t, map[string]any{"type": "array"}, params["idx"])
+		require.Equal(t, map[string]any{"type": "array", "items": map[string]any{}}, params["idx"])
 	})
 
 	t.Run("diamond chain stays bounded", func(t *testing.T) {

@@ -25,7 +25,7 @@ type testResponse struct {
 
 func asTestResponse(res fantasyagent.Result, err error) testResponse {
 	r := testResponse{
-		Content:  resultText(res),
+		Content:  ResultText(res),
 		IsError:  err != nil,
 		StopTurn: res.Halt || errors.Is(err, fantasyagent.ErrHalt),
 	}

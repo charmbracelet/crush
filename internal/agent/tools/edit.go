@@ -115,7 +115,7 @@ func NewEditTool(
 
 			pending := notifyLSPs(ctx, lspManager, params.FilePath)
 
-			text := fmt.Sprintf("<result>\n%s\n</result>\n", resultText(response))
+			text := fmt.Sprintf("<result>\n%s\n</result>\n", ResultText(response))
 			text += getDiagnostics(params.FilePath, lspManager) + pending
 			response.Parts = []fantasy.Part{fantasy.TextPart(text)}
 			return response, nil

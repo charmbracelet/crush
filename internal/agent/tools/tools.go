@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"os/exec"
@@ -90,7 +91,8 @@ func GetRunModelFromContext(ctx context.Context) config.SelectedModel {
 // model's tool call (its ID and raw input), which it reads from the context
 // v2 injects. It delegates to fantasyagent.NewTool, so T's schema and strict
 // nested decoding (missing required members, unknown members, nulls) come
-// from v2 rather than a Crush-local copy.
+// from v2 rather than a Crush-local copy. The one leniency is a null for an
+// optional top-level member, which means the member was left out.
 func NewTool[T any](name, desc string, fn func(ctx context.Context, params T, call fantasy.ToolCall) (fantasyagent.Result, error)) fantasyagent.Tool {
 	return newTool(name, desc, false, fn)
 }
@@ -106,7 +108,56 @@ func newTool[T any](name, desc string, parallel bool, fn func(ctx context.Contex
 		return fn(ctx, params, call)
 	})
 	tool.Parallel = parallel
-	return tool
+	return tool.With(dropOptionalNulls(tool.Schema))
+}
+
+// dropOptionalNulls removes the top-level nulls a call sends for members
+// schema declares but does not require, which many models do instead of
+// omitting them and v2's strict decoding rejects. Nulls for required
+// members stay, to be rejected.
+func dropOptionalNulls(schema jsontext.Value) fantasyagent.Middleware {
+	var doc struct {
+		Properties map[string]jsontext.Value `json:"properties"`
+		Required   []string                  `json:"required"`
+	}
+	if err := json.Unmarshal(schema, &doc); err != nil {
+		panic("failed to read tool schema: " + err.Error())
+	}
+	for _, name := range doc.Required {
+		delete(doc.Properties, name)
+	}
+	optional := doc.Properties
+
+	return func(next fantasyagent.RunFunc) fantasyagent.RunFunc {
+		return func(ctx context.Context, call fantasy.ToolCall) (fantasyagent.Result, error) {
+			call.Input = editObject(call.Input, func(members map[string]jsontext.Value) bool {
+				changed := false
+				for name, value := range members {
+					if _, ok := optional[name]; ok && value.Kind() == 'n' {
+						delete(members, name)
+						changed = true
+					}
+				}
+				return changed
+			})
+			return next(ctx, call)
+		}
+	}
+}
+
+// editObject applies edit to the members of the JSON object in input and
+// returns the result. Input comes back untouched when it is not a valid
+// object or edit reports no change, leaving its errors to the decoder.
+func editObject(input jsontext.Value, edit func(map[string]jsontext.Value) bool) jsontext.Value {
+	var members map[string]jsontext.Value
+	if err := jsonv2.Unmarshal(input, &members); err != nil || !edit(members) {
+		return input
+	}
+	out, err := jsonv2.Marshal(members, jsonv2.Deterministic(true))
+	if err != nil {
+		return input
+	}
+	return out
 }
 
 // TextResult returns a result holding s as its text.
@@ -147,7 +198,8 @@ func WithMetadata(res fantasyagent.Result, metadata any) fantasyagent.Result {
 
 // objectSchema builds a JSON Schema object from properties and required
 // member names, for tools whose schema comes from config or an MCP server
-// rather than a Go type.
+// rather than a Go type. It normalizes a copy of the properties into the
+// shapes every provider accepts.
 func objectSchema(properties map[string]any, required []string) jsontext.Value {
 	if properties == nil {
 		properties = map[string]any{}
@@ -163,11 +215,60 @@ func objectSchema(properties map[string]any, required []string) jsontext.Value {
 	if err != nil {
 		panic("failed to marshal tool schema: " + err.Error())
 	}
+	// Decoding what was just encoded gives a deep copy made only of maps and
+	// []any, whatever the source used. UseNumber keeps large bounds exact.
+	var doc map[string]any
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	if err := decoder.Decode(&doc); err != nil {
+		panic("failed to decode tool schema: " + err.Error())
+	}
+	normalizeSchema(doc)
+	raw, err = json.Marshal(doc)
+	if err != nil {
+		panic("failed to marshal tool schema: " + err.Error())
+	}
 	return jsontext.Value(raw)
 }
 
-// resultText returns the text parts of res joined.
-func resultText(res fantasyagent.Result) string {
+// normalizeSchema rewrites node in place for providers, OpenAI among them,
+// that reject some valid JSON Schema: a list of types becomes anyOf, and an
+// array without items gets "items": {}.
+func normalizeSchema(node map[string]any) {
+	for _, child := range node {
+		switch v := child.(type) {
+		case map[string]any:
+			normalizeSchema(v)
+		case []any:
+			for _, item := range v {
+				if m, ok := item.(map[string]any); ok {
+					normalizeSchema(m)
+				}
+			}
+		}
+	}
+
+	types, ok := node["type"].([]any)
+	if !ok {
+		if _, has := node["items"]; node["type"] == "array" && !has {
+			node["items"] = map[string]any{}
+		}
+		return
+	}
+	anyOf := make([]any, 0, len(types))
+	for _, t := range types {
+		variant := map[string]any{"type": t}
+		if t == "array" {
+			variant["items"] = map[string]any{}
+		}
+		anyOf = append(anyOf, variant)
+	}
+	delete(node, "type")
+	node["anyOf"] = anyOf
+}
+
+// ResultText returns the text parts of res joined.
+func ResultText(res fantasyagent.Result) string {
 	var b strings.Builder
 	for _, part := range res.Parts {
 		if part.Kind == fantasy.PartText {

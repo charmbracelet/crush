@@ -240,7 +240,7 @@ func mcpToolResponse(ctx context.Context, result mcp.ToolResult) (fantasyagent.R
 		if result.Content == "" {
 			return unsupported, err
 		}
-		return TextResult(result.Content + "\n\n" + resultText(unsupported)), nil
+		return TextResult(result.Content + "\n\n" + ResultText(unsupported)), nil
 	}
 	response := MediaResult(result.MediaType, result.Data)
 	if result.Content != "" {

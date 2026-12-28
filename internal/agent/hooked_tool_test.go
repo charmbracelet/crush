@@ -7,9 +7,11 @@ import (
 
 	"charm.land/fantasy/v2"
 	fantasyagent "charm.land/fantasy/v2/agent"
+	"github.com/charmbracelet/crush/internal/agent/tools"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/hooks"
 	"github.com/charmbracelet/crush/internal/permission"
+	"github.com/charmbracelet/crush/internal/question"
 	"github.com/stretchr/testify/require"
 )
 
@@ -99,15 +101,19 @@ func TestWrapToolsWithHooks(t *testing.T) {
 	t.Parallel()
 
 	runner := newRunner(t, `echo "blocked" >&2; exit 2`)
-	inner := &fakeTool{name: "a", res: fantasyagent.Text("ok")}
-	inputs := []fantasyagent.Tool{fakeAgentTool(inner)}
+	fakes := []*fakeTool{{name: "a"}, {name: "b"}}
+	inputs := []fantasyagent.Tool{fakeAgentTool(fakes[0]), fakeAgentTool(fakes[1])}
 
 	t.Run("wraps every tool", func(t *testing.T) {
 		t.Parallel()
 		out := wrapToolsWithHooks(inputs, runner)
 		require.Len(t, out, len(inputs))
-		_, err := out[0].Run(t.Context(), fantasy.ToolCall{ID: "c", Name: "a"})
-		require.Error(t, err, "the wrapped tool runs the hook first")
+		for i, tool := range out {
+			resp, err := tool.Run(t.Context(), fantasy.ToolCall{ID: "c", Name: tool.Name})
+			require.Errorf(t, err, "%s should run the hook first", tool.Name)
+			require.Contains(t, resultText(resp), "Tool call blocked by hook")
+			require.False(t, fakes[i].called)
+		}
 	})
 
 	t.Run("nil runner skips the wrap", func(t *testing.T) {
@@ -170,6 +176,81 @@ func TestHookedTool_PostToolUse(t *testing.T) {
 
 var errBoom = errors.New("boom")
 
+// A tool that fails with a bare error, as a load or decode failure does,
+// still shows the model that error alongside what the hooks add.
+func TestHookedTool_BareErrorKeepsItsText(t *testing.T) {
+	t.Parallel()
+
+	inner := &fakeTool{name: "edit", err: errBoom}
+	runner := newRunner(t, `echo '{"context":"pre note"}'`)
+	tool := wrapToolsWithHooks([]fantasyagent.Tool{fakeAgentTool(inner)}, runner)[0]
+
+	resp, err := tool.Run(t.Context(), fantasy.ToolCall{ID: "c", Name: "edit", Input: []byte(`{}`)})
+	require.ErrorIs(t, err, errBoom)
+	require.Equal(t, "boom\npre note", resultText(resp))
+}
+
+// Only the text before a file part is stored as its caption, so hook
+// feedback has to go ahead of the media.
+func TestHookedTool_MediaKeepsHookFeedback(t *testing.T) {
+	t.Parallel()
+
+	image := fantasy.FilePart("image/png", []byte("png"))
+	for name, tc := range map[string]struct {
+		parts []fantasy.Part
+		want  string
+	}{
+		"captioned": {[]fantasy.Part{fantasy.TextPart("a chart"), image}, "a chart\nHook feedback: check it"},
+		"bare":      {[]fantasy.Part{image}, "Hook feedback: check it"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			inner := &fakeTool{name: "view", res: fantasyagent.Result{Parts: tc.parts}}
+			runner := newRunnerFor(t, map[string][]config.HookConfig{
+				hooks.EventPostToolUse: {{Command: `echo '{"decision":"block","reason":"check it"}'`}},
+			})
+			tool := wrapToolsWithHooks([]fantasyagent.Tool{fakeAgentTool(inner)}, runner)[0]
+
+			resp, err := tool.Run(t.Context(), fantasy.ToolCall{ID: "c", Name: "view", Input: []byte(`{}`)})
+			require.NoError(t, err)
+			require.Equal(t, []fantasy.Part{fantasy.TextPart(tc.want), image}, resp.Parts)
+
+			stored := (&sessionAgent{}).convertToToolResult(toolResultEvent{
+				Result: fantasy.ToolResult{CallID: "c", Name: "view", Parts: resp.Parts},
+			})
+			require.Equal(t, tc.want, stored.Content)
+			require.Equal(t, "image/png", stored.MIMEType)
+			require.NotEmpty(t, stored.Data)
+		})
+	}
+}
+
+// cancellingQuestions is a question service whose every question the user
+// cancels.
+type cancellingQuestions struct{ question.Service }
+
+func (cancellingQuestions) Ask(context.Context, question.Request) ([]question.Answer, error) {
+	return nil, question.ErrCancelled
+}
+
+func TestHookedTool_CancelledQuestionIsAFailure(t *testing.T) {
+	t.Parallel()
+
+	runner := newRunnerFor(t, map[string][]config.HookConfig{
+		hooks.EventPostToolUse:        {{Command: `echo '{"context":"saw success"}'`}},
+		hooks.EventPostToolUseFailure: {{Command: `echo '{"context":"saw failure"}'`}},
+	})
+	tool := wrapToolsWithHooks([]fantasyagent.Tool{tools.NewQuestionTool(cancellingQuestions{})}, runner)[0]
+
+	resp, err := tool.Run(t.Context(), fantasy.ToolCall{
+		ID:    "c",
+		Name:  tools.QuestionToolName,
+		Input: []byte(`{"questions":[{"type":"yes_no","question":"Proceed?"}]}`),
+	})
+	require.ErrorIs(t, err, fantasyagent.ErrHalt)
+	require.Equal(t, "User cancelled this question\nsaw failure", resultText(resp))
+}
+
 // A guard hook is a policy about the tool, so the tools a subagent is given
 // run it too.
 func TestSubagentToolsRunHooks(t *testing.T) {
@@ -177,17 +258,14 @@ func TestSubagentToolsRunHooks(t *testing.T) {
 	blocked := func(t *testing.T, agentTools []fantasyagent.Tool) {
 		t.Helper()
 		require.NotEmpty(t, agentTools)
-		ran := false
 		for _, tool := range agentTools {
-			if tool.Run == nil {
-				continue
-			}
-			_, err := tool.Run(t.Context(), fantasy.ToolCall{ID: "call-1", Name: tool.Name, Input: []byte(`{}`)})
-			require.Error(t, err, "%s should run the guard hook", tool.Name)
-			ran = true
-			break
+			require.NotNilf(t, tool.Run, "%s has nothing to hook", tool.Name)
+			// The reason is checked too: an unhooked tool would also fail
+			// on this empty input.
+			resp, err := tool.Run(t.Context(), fantasy.ToolCall{ID: "call-1", Name: tool.Name, Input: []byte(`{}`)})
+			require.Errorf(t, err, "%s should run the guard hook", tool.Name)
+			require.Containsf(t, resultText(resp), "Tool call blocked by hook", "%s should run the guard hook", tool.Name)
 		}
-		require.True(t, ran, "expected at least one runnable tool")
 	}
 
 	t.Run("task agent", func(t *testing.T) {
@@ -209,10 +287,5 @@ func TestSubagentToolsRunHooks(t *testing.T) {
 
 		agentTools := coord.fetchSubagentTools(t.TempDir(), nil, []string{"view", "grep", "glob"}, Model{})
 		blocked(t, agentTools)
-
-		tool := agentTools[0]
-		resp, err := tool.Run(t.Context(), fantasy.ToolCall{ID: "call-1", Name: tool.Name, Input: []byte(`{}`)})
-		require.Error(t, err)
-		require.Contains(t, resultText(resp), "Tool call blocked by hook")
 	})
 }

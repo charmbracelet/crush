@@ -4,11 +4,14 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 
+	"github.com/charmbracelet/crush/internal/env"
 	"github.com/charmbracelet/crush/internal/plugins"
 	"github.com/charmbracelet/crush/internal/version"
 	glua "github.com/yuin/gopher-lua"
@@ -20,6 +23,7 @@ var modules = []func(p *Plugin, L *glua.LState, crush *glua.LTable){
 	baseModule,
 	timerModule,
 	uiModule,
+	stdModule,
 }
 
 // newState returns an interpreter for the plugin, with Lua's own library
@@ -80,13 +84,16 @@ func (p *Plugin) adaptLibrary(L *glua.LState) {
 		return 0
 	}))
 	osLib.RawSetString("getenv", L.NewFunction(func(L *glua.LState) int {
-		if value, ok := lookupEnv(p.m.opts.Env(), L.CheckString(1)); ok {
+		if value, ok := env.Lookup(env.Parse(p.m.opts.Env()), L.CheckString(1)); ok {
 			L.Push(glua.LString(value))
 		} else {
 			L.Push(glua.LNil)
 		}
 		return 1
 	}))
+
+	osLib.RawSetString("date", L.NewFunction(osDate))
+	adaptPatterns(L.GetGlobal("string").(*glua.LTable))
 
 	// Reading or writing the terminal would garble the UI.
 	ioLib := L.GetGlobal("io").(*glua.LTable)
@@ -101,17 +108,6 @@ func (p *Plugin) adaptLibrary(L *glua.LState) {
 			ioLib.RawSetString(name, null)
 		}
 	}
-}
-
-// lookupEnv finds a variable in an environment. The last entry wins, as for
-// a child process.
-func lookupEnv(env []string, name string) (string, bool) {
-	for i := len(env) - 1; i >= 0; i-- {
-		if value, ok := strings.CutPrefix(env[i], name+"="); ok {
-			return value, true
-		}
-	}
-	return "", false
 }
 
 // baseModule adds what every plugin needs: where it runs, events, messages
@@ -185,8 +181,14 @@ func (p *Plugin) notifyUser(L *glua.LState) int {
 	return 0
 }
 
-// seconds converts Lua's way of giving a time to Go's.
-func seconds(n float64) time.Duration { return time.Duration(n * float64(time.Second)) }
+// seconds converts Lua's way of giving a time to Go's, which ends after 292
+// years.
+func seconds(n float64) time.Duration {
+	if n > math.MaxInt64/float64(time.Second) {
+		return math.MaxInt64
+	}
+	return time.Duration(n * float64(time.Second))
+}
 
 // timerModule adds waiting and running code later or alongside.
 func timerModule(p *Plugin, L *glua.LState, crush *glua.LTable) {
@@ -244,10 +246,11 @@ func (p *Plugin) timer(L *glua.LState, repeat bool) int {
 	fn := L.CheckFunction(2)
 	ctx, stop := context.WithCancel(p.ctx)
 	remove := p.keep(stop)
-	// The key keeps a plugin that is behind from piling up ticks. The
-	// context is what is different about each timer.
-	key := fmt.Sprintf("timer\x00%p", ctx)
+	// A tick is skipped while the one before is queued or still at work, such
+	// as waiting for a slow command. They would pile up without end.
+	var busy atomic.Bool
 	run := func(taskCtx context.Context) {
+		defer busy.Store(false)
 		// The timer may have been removed after this was queued.
 		if ctx.Err() != nil {
 			return
@@ -267,7 +270,9 @@ func (p *Plugin) timer(L *glua.LState, repeat bool) int {
 					return
 				case <-ticker.C:
 				}
-				p.post(key, run)
+				if busy.CompareAndSwap(false, true) {
+					p.post("", run)
+				}
 			}
 		}()
 	})

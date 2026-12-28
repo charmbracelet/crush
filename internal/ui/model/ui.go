@@ -4586,6 +4586,12 @@ func mouseMode(enabled, wantsMotion bool) tea.MouseMode {
 	}
 }
 
+// windowTitle names the working directory. The name of a directory can have
+// control characters, which would end the title and send the terminal commands.
+func windowTitle(dir string) string {
+	return "crush " + stringext.Printable(home.Short(dir))
+}
+
 // View renders the UI model's view.
 func (m *UI) View() tea.View {
 	var v tea.View
@@ -4595,7 +4601,7 @@ func (m *UI) View() tea.View {
 	}
 	v.MouseMode = mouseMode(m.mouseEnabled, m.activeInline != nil || m.dialog.HandlesHover() || m.hasAttachments())
 	v.ReportFocus = m.caps.ReportFocusEvents
-	v.WindowTitle = "crush " + home.Short(m.com.Workspace.WorkingDir())
+	v.WindowTitle = windowTitle(m.com.Workspace.WorkingDir())
 	// The mode menu reads its number keys by where they sit, so it works on
 	// any keyboard layout. Terminals that support it report that only while
 	// asked, and only for keys sent as escape codes, so the menu asks for

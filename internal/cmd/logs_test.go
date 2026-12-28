@@ -192,3 +192,21 @@ func TestPrintLogLineSource(t *testing.T) {
 	require.Contains(t, out, "internal/agent/agent.go:1168")
 	require.Contains(t, out, "Without source")
 }
+
+func TestPrintLogLineWithOddFields(t *testing.T) {
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	t.Cleanup(func() { log.SetOutput(os.Stdout) })
+
+	for _, line := range []string{
+		`{"time":"2026-01-02T03:04:05Z","level":"INFO","msg":"shown","source":{"file":"f.go"}}`,
+		`{"time":"2026-01-02T03:04:05Z","level":"INFO","msg":"shown","source":{"file":"f.go","line":"3"}}`,
+		`{"level":"INFO","msg":"shown","source":"f.go"}`,
+		`{"time":5,"level":"INFO","msg":"shown"}`,
+		`{"msg":"shown"}`,
+	} {
+		buf.Reset()
+		require.NotPanics(t, func() { printLogLine(line) }, line)
+		require.Contains(t, buf.String(), "shown", line)
+	}
+}

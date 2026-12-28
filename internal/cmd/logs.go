@@ -237,7 +237,10 @@ func printLogLine(lineText string) {
 			if !ok {
 				continue
 			}
-			sourceFile := fmt.Sprintf("%s:%d", source["file"], int(source["line"].(float64)))
+			sourceFile := fmt.Sprint(source["file"])
+			if line, ok := source["line"].(float64); ok {
+				sourceFile = fmt.Sprintf("%s:%d", sourceFile, int(line))
+			}
 			otherData = append(otherData, "source", sourceFile)
 
 		default:
@@ -246,7 +249,8 @@ func printLogLine(lineText string) {
 	}
 	log.SetTimeFunction(func(_ time.Time) time.Time {
 		// parse the timestamp from the log line if available
-		t, err := time.Parse(time.RFC3339, data["time"].(string))
+		logged, _ := data["time"].(string)
+		t, err := time.Parse(time.RFC3339, logged)
 		if err != nil {
 			return time.Now() // fallback to current time if parsing fails
 		}

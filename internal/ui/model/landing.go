@@ -27,15 +27,37 @@ func (m *UI) landingView() string {
 	cwd := common.PrettyPathInline(t, m.com.Workspace.WorkingDir(), m.gitBranchLabel(), width)
 	model := m.modelInfo(width)
 
+	parts := []string{cwd}
+
+	if m.isOnboarding() {
+		// Nothing is set up yet, so LSP, MCP and skills status would only
+		// be noise next to the first-run prompts. The instruction (or the
+		// held message) sits at the bottom, right above the editor. The
+		// provider card can grow into this area, so the welcome goes first
+		// when room runs out, and then the path.
+		height := m.layout.main.Dy() - 1
+		if height <= 0 {
+			return ""
+		}
+		prompt := m.firstRunPromptView(width)
+		if welcome := m.welcomeView(width); welcome != "" {
+			parts = append(parts, "", welcome)
+		}
+		top := lipgloss.JoinVertical(lipgloss.Left, parts...)
+		if 1+lipgloss.Height(top)+lipgloss.Height(prompt) > height {
+			top = cwd
+		}
+		return anchorBottom(width, height, top, prompt)
+	}
+
 	if short, ok := m.shortLandingView(cwd, model); ok {
 		return short
 	}
 
-	parts := []string{
-		cwd,
-	}
-
 	parts = append(parts, "", model)
+	if welcome := m.welcomeView(width); welcome != "" {
+		parts = append(parts, "", welcome)
+	}
 	infoSection := lipgloss.JoinVertical(lipgloss.Left, parts...)
 
 	// The columns get whatever the page frame (top padding, info section,

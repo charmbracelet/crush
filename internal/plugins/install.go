@@ -87,7 +87,8 @@ func Install(ctx context.Context, opts Options) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
-	if previous.Commit != "" && previous.Commit == commit.SHA && localDiff.Empty() {
+	sameCommit := previous.Commit != "" && previous.Commit == commit.SHA && localDiff.Empty()
+	if sameCommit && previous.Version == ManifestVersion {
 		return Result{Dir: dir, Manifest: previous, Previous: previous.Commit, UpToDate: true}, nil
 	}
 
@@ -131,6 +132,7 @@ func Install(ctx context.Context, opts Options) (Result, error) {
 		Removed:  subtract(before, after),
 		Changed:  intersect(before, after),
 	}
+	res.UpToDate = sameCommit && len(res.Added) == 0
 
 	if err := manifest.Save(stage); err != nil {
 		return Result{}, err
@@ -180,15 +182,15 @@ func publish(stage, dir string) error {
 	return nil
 }
 
-// stageRelease extracts one commit's archive into stage and prunes it to the
-// plugin scripts at the repository root, returning their digests.
+// stageRelease extracts the plugins of one commit's archive into stage, with
+// what they need, and returns the files' digests.
 func (g GitHub) stageRelease(ctx context.Context, src Source, sha, stage string) ([]File, error) {
 	body, err := g.Tarball(ctx, src, sha)
 	if err != nil {
 		return nil, err
 	}
 	defer body.Close()
-	if _, err := ExtractTarGz(body, stage); err != nil {
+	if _, err := ExtractTarGz(body, stage, isInstalled); err != nil {
 		return nil, err
 	}
 
@@ -196,22 +198,14 @@ func (g GitHub) stageRelease(ctx context.Context, src Source, sha, stage string)
 	if err != nil {
 		return nil, err
 	}
-	if len(files) == 0 {
-		return nil, fmt.Errorf("no plugins found: %s has no %s files at the repository root", src, PluginExt)
+	if len((Manifest{Files: files}).Plugins()) == 0 {
+		return nil, fmt.Errorf("no plugins found: %s has no %s or %s files at the repository root", src, LuaExt, PluginExt)
 	}
-	entries, err := os.ReadDir(stage)
-	if err != nil {
-		return nil, err
-	}
-	for _, entry := range entries {
-		path := filepath.Join(stage, entry.Name())
-		if !slices.ContainsFunc(files, func(f File) bool { return f.Path == entry.Name() }) {
-			err = os.RemoveAll(path)
-		} else {
-			err = os.Chmod(path, scriptPerm)
-		}
-		if err != nil {
-			return nil, err
+	for _, f := range files {
+		if strings.HasSuffix(f.Path, PluginExt) {
+			if err := os.Chmod(filepath.Join(stage, filepath.FromSlash(f.Path)), scriptPerm); err != nil {
+				return nil, err
+			}
 		}
 	}
 	return files, os.Chmod(stage, dirPerm)

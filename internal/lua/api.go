@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/charmbracelet/crush/internal/plugins"
 	"github.com/charmbracelet/crush/internal/version"
 	glua "github.com/yuin/gopher-lua"
 )
@@ -65,7 +66,7 @@ func namespace(L *glua.LState, crush *glua.LTable, name string) *glua.LTable {
 // its own: the terminal and the process belong to Crush.
 func (p *Plugin) adaptLibrary(L *glua.LState) {
 	paths := make([]string, 0, 4)
-	for _, dir := range []string{p.dir, filepath.Join(p.dir, "lua")} {
+	for _, dir := range []string{p.dir, filepath.Join(p.dir, plugins.LuaModules)} {
 		paths = append(paths, filepath.Join(dir, "?.lua"), filepath.Join(dir, "?", "init.lua"))
 	}
 	pkg := L.GetGlobal("package").(*glua.LTable)

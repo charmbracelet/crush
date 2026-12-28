@@ -89,6 +89,62 @@ func TestInstallWritesPluginsAndLock(t *testing.T) {
 	require.Len(t, f.seen, before+1)
 }
 
+// Lua plugins come with the modules they require, and only those.
+func TestInstallLuaPlugins(t *testing.T) {
+	root := t.TempDir()
+	f := newFakeGitHub(t)
+	f.publish(testRepo, DefaultRef, commitOne, map[string]string{
+		"clock.lua":           "require('faces.round')",
+		"snake.lua":           "-- a game",
+		"provider.sh":         oneScript,
+		"lua/faces/round.lua": "return {}",
+		"lua/levels.json":     "[]",
+		"lua/.cache/x.lua":    "hidden",
+		"tests/clock.lua":     "not a plugin",
+		".luarc.json":         "{}",
+		"demo.gif":            strings.Repeat("x", maxEntrySize+1),
+	})
+
+	res := install(t, root, f, testRepo)
+	require.Equal(t, []string{"clock.lua", "lua/faces/round.lua", "lua/levels.json", "provider.sh", "snake.lua"}, res.Manifest.FileNames())
+	require.Equal(t, []string{"clock.lua", "provider.sh", "snake.lua"}, res.Manifest.Plugins())
+	require.NoDirExists(t, filepath.Join(res.Dir, "tests"))
+	require.NoDirExists(t, filepath.Join(res.Dir, "lua", ".cache"))
+	require.Equal(t, []string{
+		filepath.Join(res.Dir, "clock.lua"),
+		filepath.Join(res.Dir, "snake.lua"),
+	}, LuaPlugins(root))
+	require.Equal(t, []string{filepath.Join(res.Dir, "provider.sh")}, Scripts(root), "Bash must never run a Lua file")
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(filepath.Join(res.Dir, "clock.lua"))
+		require.NoError(t, err)
+		require.Equal(t, os.FileMode(0o644), info.Mode().Perm())
+	}
+
+	// An edited module counts as a local change, and an update drops what the
+	// repository dropped.
+	module := filepath.Join(res.Dir, "lua", "faces", "round.lua")
+	require.NoError(t, os.WriteFile(module, []byte("return { edited = true }"), 0o644))
+	f.publish(testRepo, DefaultRef, commitTwo, map[string]string{"init.lua": "", "face.lua": "", "lua/x.lua": ""})
+	src, _, err := ParseSource(testRepo)
+	require.NoError(t, err)
+	_, err = Update(context.Background(), UpdateOptions{Root: root, Source: src, GitHub: f.client()})
+	require.ErrorContains(t, err, "has local changes (lua/faces/round.lua)")
+
+	res, err = Update(context.Background(), UpdateOptions{Root: root, Source: src, GitHub: f.client(), Force: true})
+	require.NoError(t, err)
+	require.Equal(t, []string{"init.lua"}, res.Manifest.Plugins())
+	require.Equal(t, []string{filepath.Join(res.Dir, "init.lua")}, LuaPlugins(root))
+	require.NoFileExists(t, module)
+}
+
+func TestInstallNeedsMoreThanModules(t *testing.T) {
+	f := newFakeGitHub(t)
+	f.publish(testRepo, DefaultRef, commitOne, map[string]string{"lua/x.lua": ""})
+	_, err := installErr(t, t.TempDir(), f, testRepo)
+	require.ErrorContains(t, err, "has no .lua or .sh files at the repository root")
+}
+
 func TestInstallFollowsPinnedRef(t *testing.T) {
 	root := t.TempDir()
 	f := newFakeGitHub(t)

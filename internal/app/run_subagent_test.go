@@ -121,8 +121,9 @@ func TestRunNonInteractiveApprovesSubAgentTools(t *testing.T) {
 
 // newRunTestApp builds an App the way crush run does. Its only provider is
 // the OpenAI-compatible one at baseURL, and it reads nothing from the
-// developer's own config or data.
-func newRunTestApp(t *testing.T, baseURL string) *App {
+// developer's own config or data. The project has the given Lua plugins,
+// called plugin1 and so on.
+func newRunTestApp(t *testing.T, baseURL string, plugins ...string) *App {
 	t.Helper()
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -141,6 +142,11 @@ func newRunTestApp(t *testing.T, baseURL string) *App {
              "small": {"provider": "mock", "model": "mock-model"}}
 }`, baseURL)
 	require.NoError(t, os.WriteFile(filepath.Join(workingDir, "crush.json"), []byte(crushJSON), 0o644))
+	for i, source := range plugins {
+		file := filepath.Join(workingDir, ".crush", "plugins", fmt.Sprintf("plugin%d.lua", i+1))
+		require.NoError(t, os.MkdirAll(filepath.Dir(file), 0o755))
+		require.NoError(t, os.WriteFile(file, []byte(source), 0o644))
+	}
 
 	store, err := config.Init(t.Context(), workingDir, dataDir, false)
 	require.NoError(t, err)

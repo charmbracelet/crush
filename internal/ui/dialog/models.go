@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"image"
 	"log/slog"
+	"maps"
 	"slices"
 	"time"
 
@@ -229,6 +230,10 @@ func (m *Models) HandleMsg(msg tea.Msg) Action {
 			}
 
 			isEdit := key.Matches(msg, m.keyMap.Edit)
+			if pc, _ := m.com.Config().Providers.Get(string(modelItem.prov.ID)); isEdit && pc.Type == config.TypeLua {
+				// A plugin's provider has no credential to edit.
+				break
+			}
 
 			return ActionSelectModel{
 				Provider:       modelItem.prov,
@@ -426,8 +431,8 @@ func (m *Models) isSelectedConfigured() bool {
 		return false
 	}
 	providerID := string(modelItem.prov.ID)
-	_, isConfigured := m.com.Config().Providers.Get(providerID)
-	return isConfigured
+	pc, isConfigured := m.com.Config().Providers.Get(providerID)
+	return isConfigured && pc.Type != config.TypeLua
 }
 
 // setProviderItems sets the provider items in the list.
@@ -462,7 +467,9 @@ func (m *Models) setProviderItems() error {
 	// itemsMap contains the keys of added model items.
 	itemsMap := make(map[string]*ModelItem)
 	groups := []ModelGroup{}
-	for id, p := range cfg.Providers.Seq2() {
+	providers := cfg.Providers.Copy()
+	for _, id := range slices.Sorted(maps.Keys(providers)) {
+		p := providers[id]
 		if p.Disable {
 			continue
 		}

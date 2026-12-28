@@ -100,6 +100,46 @@ func TestCtrlCClosesAProgramThatHangs(t *testing.T) {
 	p.shows("returned nil")
 }
 
+// A plugin that opens its program again as soon as it is closed must not keep
+// the user from quitting.
+func TestCtrlCTwiceLeavesAProgramThatReopens(t *testing.T) {
+	t.Parallel()
+	for _, where := range []string{"overlay", "full", "editor"} {
+		t.Run(where, func(t *testing.T) {
+			t.Parallel()
+			p := newProgramUI(t, `
+				crush.on("loop.on", function(ev)
+					crush.spawn(function()
+						while true do crush.ui.run { where = ev.where, view = function() return "again" end } end
+					end)
+				end)`)
+			p.emit("loop.on", lua.Event{"where": where})
+			p.shows("again")
+			reopens := func(key string) {
+				t.Helper()
+				before := p.programWithKeyboard()
+				require.NotNil(t, before)
+				p.press(key)
+				p.until("opening it again", func() bool { now := p.programWithKeyboard(); return now != nil && now != before })
+				require.False(t, p.dialog.ContainsDialog(dialog.QuitID))
+			}
+			reopens("esc")
+			reopens("ctrl+c")
+			p.programs.interruptedAt = time.Now().Add(-interruptPause)
+			reopens("ctrl+c")
+			p.press("ctrl+c")
+			require.IsType(t, &dialog.Quit{}, p.dialog.DialogLast())
+
+			// It stays in front of what opens now, and has the keyboard.
+			p.emit("show.program", lua.Event{"name": "late"})
+			p.until("opening another one", func() bool { return len(p.programs.open) == 2 })
+			require.IsType(t, &dialog.Quit{}, p.dialog.DialogLast())
+			p.press("ctrl+c")
+			require.True(t, p.quitting)
+		})
+	}
+}
+
 func TestPluginProgramEndsWithItsPlugin(t *testing.T) {
 	t.Parallel()
 	p := newProgramUI(t, "")

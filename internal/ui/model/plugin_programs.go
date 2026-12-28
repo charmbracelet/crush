@@ -52,19 +52,12 @@ func (p shownProgram) where() string { return p.view.Program().Options().Where }
 func (m *UI) openPluginProgram(request pluginRequestMsg, program *lua.Program) tea.Cmd {
 	view := dialog.NewPluginProgram(m.com, program, func() int { return m.height })
 	m.programs.open = append(m.programs.open, shownProgram{view: view, request: request})
-	// One in place of the editor shows as soon as nothing else is there, see
-	// syncPluginPrograms.
-	if program.Options().Where != lua.ProgramEditor {
-		if time.Since(m.programs.typedAt) < typingPause {
-			// The user is in the middle of typing, not waiting for this.
-			m.dialog.OpenDialogWithGrace(view)
-		} else {
-			m.dialog.OpenDialog(view)
-		}
-		// What needs an answer stays in front.
-		for _, id := range []string{dialog.PermissionsID, dialog.PinentryID, dialog.SSHID} {
-			m.dialog.BringToFront(id)
-		}
+	if program.Options().Where == lua.ProgramEditor {
+		// If something else is there, it shows later, see syncPluginPrograms.
+		m.showProgramInEditor()
+	} else {
+		// Someone in the middle of typing does not wait for this.
+		m.dialog.OpenPluginProgram(view, time.Since(m.programs.typedAt) >= typingPause)
 	}
 	return func() tea.Msg {
 		<-program.Done()

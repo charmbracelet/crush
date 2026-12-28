@@ -120,7 +120,14 @@ func pushFailure(L *glua.LState, err error) int {
 // optionsArg starts reading the table of options at argument n, which may be
 // missing. Once all fields are read, [checkOptions] raises what is wrong.
 func optionsArg(L *glua.LState, n int) *spec {
-	return &spec{table: L.OptTable(n, L.NewTable())}
+	switch v := L.Get(n).(type) {
+	case *glua.LTable:
+		return &spec{table: v}
+	case *glua.LNilType:
+	default:
+		L.ArgError(n, "expected a table of options, not "+describe(v))
+	}
+	return &spec{table: L.NewTable()}
 }
 
 // checkOptions raises the first problem with the options at argument n, if

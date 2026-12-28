@@ -87,6 +87,7 @@ type Plugin struct {
 	removers map[int]func() // undo what the plugin registered
 	nextID   int
 	views    map[*View]struct{} // redrawn whenever the plugin's code ran
+	lost     []string           // see Manager.LostTools
 	reported map[string]time.Time
 	started  bool
 	onStart  []func()
@@ -275,6 +276,7 @@ func (p *Plugin) release(L *glua.LState, wait func(ctx context.Context)) {
 // askUI sends the UI a request for a Lua function and waits for the answer.
 // Without a UI the error is [ErrNoUI].
 func (p *Plugin) askUI(L *glua.LState, request any) (any, error) {
+	defer pauseTimeLimit(L.Context())()
 	return p.ask(L, p.m.do, request)
 }
 

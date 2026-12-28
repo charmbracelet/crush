@@ -226,31 +226,7 @@ func NewViewTool(
 					return fantasy.NewTextErrorResponse(fmt.Sprintf("Failed to read image file: %s", readErr)), nil
 				}
 
-				// Some tools save files with a mismatched extension
-				// (e.g. pinchtab writes JPEG bytes to a .png file).
-				// Providers like Anthropic strictly validate the
-				// media type against the base64 magic bytes and 400
-				// on mismatch, so prefer the sniffed type whenever
-				// it identifies a supported image format.
-				mimeType = imagetype.Detect(imageData, mimeType)
-
-				// A corrupt image that reaches the history is rejected by
-				// the provider on every later request, so refuse it here.
-				cfg, _, cfgErr := image.DecodeConfig(bytes.NewReader(imageData))
-				if cfgErr != nil {
-					return fantasy.NewTextErrorResponse(fmt.Sprintf("Image file is corrupt or not a valid image: %s", cfgErr)), nil
-				}
-				// A tiny file can claim huge dimensions, so check them
-				// before a full decode allocates the pixel buffer.
-				if cfg.Width <= 0 || cfg.Height <= 0 || int64(cfg.Width)*int64(cfg.Height) > maxImagePixels {
-					return fantasy.NewTextErrorResponse(fmt.Sprintf("Image dimensions %dx%d are invalid or too large. Maximum is %d pixels",
-						cfg.Width, cfg.Height, maxImagePixels)), nil
-				}
-				if _, _, decodeErr := image.Decode(bytes.NewReader(imageData)); decodeErr != nil {
-					return fantasy.NewTextErrorResponse(fmt.Sprintf("Image file is corrupt or not a valid image: %s", decodeErr)), nil
-				}
-
-				return fantasy.NewImageResponse(imageData, mimeType), nil
+				return imageResponse(imageData, mimeType), nil
 			}
 
 			// Read the file content
@@ -293,6 +269,34 @@ func NewViewTool(
 			), nil
 		},
 	)
+}
+
+// imageResponse returns an image for the model, or why it is not one.
+func imageResponse(data []byte, mimeType string) fantasy.ToolResponse {
+	// Some tools save files with a mismatched extension
+	// (e.g. pinchtab writes JPEG bytes to a .png file).
+	// Providers like Anthropic strictly validate the
+	// media type against the base64 magic bytes and 400
+	// on mismatch, so prefer the sniffed type whenever
+	// it identifies a supported image format.
+	mimeType = imagetype.Detect(data, mimeType)
+
+	// A corrupt image that reaches the history is rejected by
+	// the provider on every later request, so refuse it here.
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil {
+		return fantasy.NewTextErrorResponse(fmt.Sprintf("Image file is corrupt or not a valid image: %s", err))
+	}
+	// A tiny file can claim huge dimensions, so check them
+	// before a full decode allocates the pixel buffer.
+	if cfg.Width <= 0 || cfg.Height <= 0 || int64(cfg.Width)*int64(cfg.Height) > maxImagePixels {
+		return fantasy.NewTextErrorResponse(fmt.Sprintf("Image dimensions %dx%d are invalid or too large. Maximum is %d pixels",
+			cfg.Width, cfg.Height, maxImagePixels))
+	}
+	if _, _, err := image.Decode(bytes.NewReader(data)); err != nil {
+		return fantasy.NewTextErrorResponse(fmt.Sprintf("Image file is corrupt or not a valid image: %s", err))
+	}
+	return fantasy.NewImageResponse(data, mimeType)
 }
 
 // viewOutput wraps the numbered lines of content, which starts at line

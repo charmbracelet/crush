@@ -181,22 +181,25 @@ func prelude(params map[string]any, input map[string]any) string {
 		if !shellIdentifier.MatchString(name) {
 			continue
 		}
-		var value string
-		switch v := input[name].(type) {
-		case nil:
-		case string:
-			value = v
-		default:
-			raw, _ := json.Marshal(v)
-			value = string(raw)
-		}
-		quoted, err := syntax.Quote(value, syntax.LangBash)
+		quoted, err := syntax.Quote(valueText(input[name]), syntax.LangBash)
 		if err != nil {
 			quoted = "''"
 		}
 		fmt.Fprintf(&b, "%s=%s\n", name, quoted)
 	}
 	return b.String()
+}
+
+// valueText is a parameter's value as text, "" if it is absent.
+func valueText(value any) string {
+	switch v := value.(type) {
+	case nil:
+		return ""
+	case string:
+		return v
+	}
+	raw, _ := json.Marshal(value)
+	return string(raw)
 }
 
 var shellIdentifier = regexp.MustCompile(`^[a-z_][a-z0-9_]*$`)
@@ -351,14 +354,7 @@ func CustomToolDisplay(cfg config.CustomToolConfig, name, inputJSON string) (tit
 		data[p] = ""
 	}
 	for k, v := range input {
-		switch v := v.(type) {
-		case nil:
-		case string:
-			data[k] = v
-		default:
-			raw, _ := json.Marshal(v)
-			data[k] = string(raw)
-		}
+		data[k] = valueText(v)
 	}
 
 	render := func(text string) string {
@@ -370,7 +366,7 @@ func CustomToolDisplay(cfg config.CustomToolConfig, name, inputJSON string) (tit
 		if err := tpl.Execute(&b, data); err != nil {
 			return ""
 		}
-		return strings.Join(strings.Fields(b.String()), " ")
+		return strings.Join(strings.Fields(printable(b.String())), " ")
 	}
 	title, summary = render(titleTpl), render(summaryTpl)
 	return title, summary, title != "" || summary != ""
@@ -383,14 +379,18 @@ func (c *CustomTool) permissionSummary(action, inputJSON string) string {
 	if a, ok := c.cfg.Actions[action]; ok {
 		what = a.Description
 	}
-	headline := c.name
-	if action != "execute" {
-		headline += " " + action
-	}
+	return c.headline(action, inputJSON) + "\n\n" + what
+}
+
+// headline names a call in the permission prompt as the chat does.
+func (c *CustomTool) headline(action, inputJSON string) string {
 	if title, summary, ok := CustomToolDisplay(c.cfg, c.name, inputJSON); ok {
-		headline = strings.TrimSpace(title + "\n" + summary)
+		return strings.TrimSpace(title + "\n" + summary)
 	}
-	return headline + "\n\n" + what
+	if action != "execute" {
+		return c.name + " " + action
+	}
+	return c.name
 }
 
 // printable keeps model-supplied text from styling or hiding parts of the
@@ -407,7 +407,7 @@ func printable(s string) string {
 
 // permissionDetails lists the call's parameters, one per line with long or
 // multi-line values indented under their name, followed by the command that
-// will run, so the prompt shows exactly what is being approved.
+// will run, if any, so the prompt shows exactly what is being approved.
 func (c *CustomTool) permissionDetails(action string, input map[string]any, command string) string {
 	var required []string
 	if a, ok := c.cfg.Actions[action]; ok {
@@ -447,6 +447,8 @@ func (c *CustomTool) permissionDetails(action string, input map[string]any, comm
 			fmt.Fprintf(&b, "%s: %s\n", name, value)
 		}
 	}
-	fmt.Fprintf(&b, "\nRuns:\n  %s", strings.ReplaceAll(strings.TrimSpace(command), "\n", "\n  "))
+	if command != "" {
+		fmt.Fprintf(&b, "\nRuns:\n  %s", strings.ReplaceAll(strings.TrimSpace(command), "\n", "\n  "))
+	}
 	return b.String()
 }

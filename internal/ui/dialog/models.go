@@ -18,7 +18,6 @@ import (
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/util"
 	uv "github.com/charmbracelet/ultraviolet"
-	"github.com/charmbracelet/x/ansi"
 )
 
 // ModelType represents the type of model to select.
@@ -354,20 +353,10 @@ func (m *Models) renderModelTypeRadio(largeLabel, smallLabel string) string {
 		smallRadio, textStyle.Render(smallLabel))
 }
 
-// basePlaceholder returns the untruncated input placeholder.
-func (m *Models) basePlaceholder() string {
-	if m.isOnboarding {
-		return onboardingModelInputPlaceholder
-	}
-	return m.modelType.Placeholder()
-}
-
 // Draw implements [Dialog].
 func (m *Models) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	t := m.com.Styles
 	f := newPickerFrame(t, area, defaultModelsDialogMaxWidth, defaultDialogHeight, &m.input, &m.help, m)
-	// Ellipsize the placeholder instead of letting it cut off mid-word.
-	m.input.Placeholder = ansi.Truncate(m.basePlaceholder(), f.inputWidth, "…")
 	if m.isOnboarding {
 		// Onboarding has no title or frame and sits below the logo.
 		f.IsOnboarding = true
@@ -432,6 +421,10 @@ func (m *Models) isSelectedConfigured() bool {
 
 // setProviderItems sets the provider items in the list.
 func (m *Models) setProviderItems() error {
+	if !m.isOnboarding {
+		m.input.Placeholder = m.modelType.Placeholder()
+	}
+
 	t := m.com.Styles
 	cfg := m.com.Config()
 
@@ -616,11 +609,6 @@ func (m *Models) setProviderItems() error {
 	// Set model groups in the list.
 	m.list.SetGroups(groups...)
 	m.selectInitialModel(selectedItemID)
-
-	// Update placeholder based on model type
-	if !m.isOnboarding {
-		m.input.Placeholder = m.modelType.Placeholder()
-	}
 
 	return nil
 }

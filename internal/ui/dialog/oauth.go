@@ -384,7 +384,7 @@ func (m *OAuth) body(innerWidth int) []authPart {
 			if m.codeInput.Focused() {
 				cur = m.codeInput.Cursor()
 			}
-			parts = append(parts, authInputParts(t, m.codeInput.View(), cur)...)
+			parts = append(parts, authInputParts(t, common.TextInputView(m.codeInput), cur)...)
 		}
 		return parts
 

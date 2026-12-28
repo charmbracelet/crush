@@ -5194,9 +5194,6 @@ func (m *UI) updateTextareaWithPrevHeight(msg tea.Msg, prevHeight int) tea.Cmd {
 func (m *UI) updateSize() {
 	m.invalidateFrames()
 
-	// Set status width
-	m.status.SetWidth(m.layout.status.Dx())
-
 	m.chat.SetSize(m.layout.main.Dx(), m.layout.main.Dy())
 	m.textarea.MaxHeight = TextareaMaxHeight
 	m.textarea.SetWidth(m.layout.editor.Dx())
@@ -6242,7 +6239,7 @@ func (m *UI) renderEditorView(width int) string {
 	}
 	return strings.Join([]string{
 		attachmentsView,
-		m.textarea.View(),
+		common.TextareaView(m.textarea),
 		"", // margin at bottom of editor
 	}, "\n")
 }

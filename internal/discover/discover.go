@@ -2,6 +2,7 @@ package discover
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -98,10 +99,15 @@ type Resolver interface {
 
 type modelsResponse struct {
 	Data []struct {
-		ID      string `json:"id"`
-		Object  string `json:"object"`
-		Created int64  `json:"created"`
-		OwnedBy string `json:"owned_by"`
+		ID            string `json:"id"`
+		Object        string `json:"object"`
+		Created       int64  `json:"created"`
+		OwnedBy       string `json:"owned_by"`
+		ContextLength int64  `json:"context_length"`
+		Meta          struct {
+			NCtx      int64 `json:"n_ctx"`
+			NCtxTrain int64 `json:"n_ctx_train"`
+		} `json:"meta"`
 	} `json:"data"`
 }
 
@@ -141,9 +147,16 @@ func DiscoverModels(ctx context.Context, cfg Config, resolver Resolver) ([]catwa
 		if _, ok := existing[e.ID]; ok {
 			continue
 		}
+		// Local servers may advertise the context window in the listing:
+		// llama-server embeds n_ctx / n_ctx_train under meta, and routers
+		// like llama-swap expose a top-level context_length. Without one
+		// of these the model has no context window and Crush cannot show
+		// the percentage of context used.
+		contextWindow := cmp.Or(e.Meta.NCtx, e.ContextLength, e.Meta.NCtxTrain)
 		result = append(result, catwalk.Model{
-			ID:   e.ID,
-			Name: e.ID,
+			ID:            e.ID,
+			Name:          e.ID,
+			ContextWindow: contextWindow,
 		})
 	}
 

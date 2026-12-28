@@ -42,12 +42,14 @@ func errDisabledTool(name string) error {
 }
 
 // buildTools builds the tools that an agent offers its model, with those of
-// Lua plugins.
+// Lua plugins. Nothing brings a subagent those that a plugin adds later, so it
+// waits for plugins that are being loaded.
 func (c *coordinator) buildTools(ctx context.Context, agent config.Agent, isSubAgent bool, model Model) ([]fantasy.AgentTool, error) {
 	own, err := c.ownTools(ctx, c.withSpareTools(agent), isSubAgent, model)
 	if err != nil {
 		return nil, err
 	}
+	c.plugins.Settle(ctx)
 	return c.offeredTools(toolset{cfg: agent, own: own}), nil
 }
 
@@ -72,9 +74,11 @@ func (c *coordinator) refreshTools() {
 	}
 }
 
-// offerTools gives a main agent its tools.
+// offerTools gives a main agent its tools, unless plugins are being loaded or
+// unloaded. Then the agent keeps those it has, or it would get tools without
+// what guards them by taking their place, until refreshTools follows.
 func (c *coordinator) offerTools(set toolset) {
-	set.agent.SetTools(c.offeredTools(set))
+	c.plugins.Steady(func() { set.agent.SetTools(c.offeredTools(set)) })
 }
 
 func (c *coordinator) offeredTools(set toolset) []fantasy.AgentTool {

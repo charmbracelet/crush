@@ -191,6 +191,31 @@ func (p *Plugin) setLost(name string, lost bool) {
 	}
 }
 
+// Current returns the tool as its plugin has it now, which after a reload is
+// another one, or nil if the plugin no longer has it, or only for others. The
+// plugin keeps running until done is called, even if it is unloaded.
+func (t *Tool) Current(ctx context.Context) (current *Tool, done func()) {
+	if t.hold() {
+		return t, t.p.letGo
+	}
+	t.p.m.Settle(ctx)
+	for _, other := range slices.Backward(t.p.m.Tools()) {
+		if other.Name == t.Name && other.p.name == t.p.name && slices.Equal(other.Agents, t.Agents) && other.hold() {
+			return other, other.p.letGo
+		}
+	}
+	return nil, func() {}
+}
+
+// hold is [Plugin.hold] for a plugin that is not unloaded.
+func (t *Tool) hold() (held bool) {
+	t.p.whileLoaded(func() {
+		t.p.held++
+		held = true
+	})
+	return held
+}
+
 // ToolSwitches returns which tools plugins turned on and off, oldest first.
 // The last one of a name counts.
 func (m *Manager) ToolSwitches() []*ToolSwitch {
@@ -623,10 +648,20 @@ func WithCaller(ctx context.Context, caller any) context.Context {
 // or nil. What the call spawns belongs to it, too.
 func Caller(ctx context.Context) any { return ctx.Value(callerKey{}) }
 
+// askTools is askHost for requests about the tools. While plugins are being
+// loaded or unloaded, a tool may be without the one that guards it by taking its
+// place, so it waits for that to be over.
+func (p *Plugin) askTools(L *glua.LState, request any) (any, error) {
+	return p.ask(L, func(ctx context.Context, request any) (any, error) {
+		p.m.Settle(ctx)
+		return p.m.doHost(ctx, request)
+	}, request)
+}
+
 // listTools implements crush.tools.list, which returns { name, description,
 // schema, enabled, plugin } for every tool that [ListTools] is about.
 func (p *Plugin) listTools(L *glua.LState) int {
-	answer, err := p.askHost(L, ListTools{})
+	answer, err := p.askTools(L, ListTools{})
 	if err != nil {
 		return pushFailure(L, err)
 	}
@@ -652,7 +687,7 @@ func (p *Plugin) callTool(L *glua.LState) int {
 		L.ArgError(2, err.Error())
 	}
 	defer pauseTimeLimit(L.Context())()
-	answer, err := p.askHost(L, CallTool{Name: name, Input: input})
+	answer, err := p.askTools(L, CallTool{Name: name, Input: input})
 	if err != nil {
 		return pushFailure(L, err)
 	}

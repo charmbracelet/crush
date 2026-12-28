@@ -44,7 +44,6 @@ import (
 	"github.com/charmbracelet/crush/internal/event"
 	"github.com/charmbracelet/crush/internal/fsext"
 	"github.com/charmbracelet/crush/internal/history"
-	"github.com/charmbracelet/crush/internal/home"
 	"github.com/charmbracelet/crush/internal/lsp"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/permission"
@@ -671,7 +670,10 @@ type UI struct {
 
 	// pluginHost connects the Lua plugins, nil without any; see plugins.go.
 	pluginHost *pluginHost
-	programs   pluginPrograms
+	// programs are what they run on the screen; see plugin_programs.go.
+	programs pluginPrograms
+	// pluginCommands are their commands and keys; see plugin_commands.go.
+	pluginCommands pluginCommands
 
 	// Prompt history for up/down navigation through previous messages.
 	promptHistory struct {
@@ -1651,10 +1653,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if menu, ok := m.dialog.Dialog(dialog.ModeMenuID).(*dialog.ModeMenu); ok {
 			menu.SetKeyPositions(msg.SupportsKeyDisambiguation())
 		}
-		if msg.SupportsKeyDisambiguation() {
-			m.keyMap.Models.SetHelp("ctrl+m", "models")
-			m.keyMap.Editor.Newline.SetHelp("shift+enter", "newline")
-		}
+		m.resetKeyMap()
 	case copyChatHighlightMsg:
 		cmds = append(cmds, m.copyChatHighlight())
 	case DelayedClickMsg:
@@ -2087,7 +2086,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				"response", string(msg.Payload),
 				"options", msg.Options)
 		}
-	case pluginRequestMsg, pluginRedrawMsg, pluginsChangedMsg:
+	case pluginRequestMsg, pluginRedrawMsg, pluginsChangedMsg, pluginsLoadedMsg:
 		cmds = append(cmds, m.handlePluginMsg(msg))
 	case dialog.ActionMCPAuthStarted:
 		cmds = append(cmds, m.authenticateMCP(msg.Ctx, msg.Name))
@@ -3345,6 +3344,11 @@ func (m *UI) handleDialogAction(action dialog.Action) tea.Cmd {
 			break
 		}
 		cmds = append(cmds, m.runMCPPrompt(msg.ClientID, msg.PromptID, msg.Args))
+	case dialog.ActionRunPluginCommand:
+		m.dialog.CloseFrontDialog()
+		cmds = append(cmds, m.runPluginCommand(msg))
+	case dialog.ActionEditPlugin, dialog.ActionTogglePlugin, dialog.ActionReloadPlugins:
+		cmds = append(cmds, m.handlePluginsAction(msg))
 	default:
 		cmds = append(cmds, util.CmdHandler(msg))
 	}
@@ -3767,6 +3771,7 @@ func (m *UI) openAuthenticationDialogWithMethod(provider catwalk.Provider, model
 
 func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 	var cmds []tea.Cmd
+	sequence := m.endKeySequence()
 
 	handleGlobalKeys := func(msg tea.KeyPressMsg) bool {
 		switch {
@@ -3939,6 +3944,10 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 		}
 	}
 
+	if cmd, ok := m.handlePluginKey(sequence, msg); ok {
+		return cmd
+	}
+
 	switch m.state {
 	case uiOnboarding:
 		return tea.Batch(cmds...)
@@ -4045,6 +4054,10 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 					return tea.Batch(m.runShellCommand(value))
 				}
 
+				if cmd, ok := m.runTypedCommand(value); ok {
+					return cmd
+				}
+
 				attachments := m.attachments.List()
 				m.changeAttachments(func() bool { m.attachments.Reset(); return true })
 				if len(value) == 0 && !message.ContainsTextAttachment(attachments) {
@@ -4092,7 +4105,9 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 				prevHeight := m.textarea.Height()
 				m.textarea.InsertRune('\n')
 				m.closeCompletions()
-				cmds = append(cmds, m.updateTextareaWithPrevHeight(msg, prevHeight))
+				// The textarea would add another line for enter, which
+				// plugins can bind this to.
+				cmds = append(cmds, m.updateTextareaWithPrevHeight(nil, prevHeight))
 			case key.Matches(msg, m.keyMap.Editor.CopySelection):
 				if m.textarea.HasSelection() {
 					cmds = append(cmds, common.CopyToClipboardWithCallback(
@@ -4292,7 +4307,7 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 			case key.Matches(msg, m.keyMap.Chat.End):
 				m.chat.ScrollToBottomAndSelectLast()
 			default:
-				if ok, cmd := m.chat.HandleKeyMsg(msg); ok {
+				if ok, cmd := m.chat.HandleKeyMsg(m.chatItemKey(msg)); ok {
 					cmds = append(cmds, cmd)
 				} else {
 					handleGlobalKeys(msg)
@@ -4342,24 +4357,24 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 
 // drawHeader draws the header section of the UI.
 func (m *UI) drawHeader(scr uv.Screen, area uv.Rectangle) {
-	m.drawHeaderWith(scr, area, m.isCompact, true)
+	m.drawHeaderWith(scr, area, m.isCompact, m.keyMap.Chat.Details.Help().Key)
 }
 
 // drawTerminalHeader draws the compact header above a terminal that covers
 // the whole window. The details panel cannot open there, so its keystroke
 // is left out.
 func (m *UI) drawTerminalHeader(scr uv.Screen, area uv.Rectangle) {
-	m.drawHeaderWith(scr, area, true, false)
+	m.drawHeaderWith(scr, area, true, "")
 }
 
-func (m *UI) drawHeaderWith(scr uv.Screen, area uv.Rectangle, compact, detailsToggle bool) {
+func (m *UI) drawHeaderWith(scr uv.Screen, area uv.Rectangle, compact bool, detailsKey string) {
 	m.header.drawHeader(
 		scr,
 		area,
 		m.session,
 		compact,
 		m.detailsOpen,
-		detailsToggle,
+		detailsKey,
 		area.Dx(),
 		m.lspDiagnosticCounts(),
 		m.hyperCredits,
@@ -4613,7 +4628,7 @@ func (m *UI) View() tea.View {
 	}
 	v.MouseMode = mouseMode(m.mouseEnabled, m.activeInline != nil || m.dialog.HandlesHover() || m.hasAttachments())
 	v.ReportFocus = m.caps.ReportFocusEvents
-	v.WindowTitle = "crush " + home.Short(m.com.Workspace.WorkingDir())
+	v.WindowTitle = m.windowTitle()
 	// The mode menu reads its number keys by where they sit, so it works on
 	// any keyboard layout. Terminals that support it report that only while
 	// asked, and only for keys sent as escape codes, so the menu asks for
@@ -4728,10 +4743,7 @@ func (m *UI) ShortHelp() []key.Binding {
 	}
 
 	tab := k.Tab
-	commands := k.Commands
-	if m.focus == uiFocusEditor && m.textarea.Value() == "" {
-		commands.SetHelp("/ or ctrl+p", "commands")
-	}
+	commands := m.commandsHelp()
 
 	switch m.state {
 	case uiInitialize:
@@ -4740,9 +4752,9 @@ func (m *UI) ShortHelp() []key.Binding {
 		if m.isAgentBusy() {
 			cancelBinding := k.Chat.Cancel
 			if m.isCanceling {
-				cancelBinding.SetHelp("esc", "press again to cancel")
+				cancelBinding.SetHelp(cancelBinding.Help().Key, "press again to cancel")
 			} else if m.promptQueue.ServerQueued() {
-				cancelBinding.SetHelp("esc", "clear queue")
+				cancelBinding.SetHelp(cancelBinding.Help().Key, "clear queue")
 			}
 			binds = append(binds, cancelBinding)
 		}
@@ -4752,12 +4764,12 @@ func (m *UI) ShortHelp() []key.Binding {
 			// A docked terminal sits between the editor and the chat in the
 			// focus ring.
 			if m.activeTerminal != nil && !m.activeTerminal.fullscreen {
-				tab.SetHelp("tab", "focus terminal")
+				tab.SetHelp(tab.Help().Key, "focus terminal")
 			} else {
-				tab.SetHelp("tab", "focus chat")
+				tab.SetHelp(tab.Help().Key, "focus chat")
 			}
 		default:
-			tab.SetHelp("tab", "focus editor")
+			tab.SetHelp(tab.Help().Key, "focus editor")
 		}
 
 		binds = append(
@@ -4859,13 +4871,10 @@ func (m *UI) FullHelp() [][]key.Binding {
 	var binds [][]key.Binding
 	k := &m.keyMap
 	help := k.Help
-	help.SetHelp("ctrl+g", "less")
+	help.SetHelp(help.Help().Key, "less")
 	hasAttachments := len(m.attachments.List()) > 0
 	hasSession := m.hasSession()
-	commands := k.Commands
-	if m.focus == uiFocusEditor && m.textarea.Value() == "" {
-		commands.SetHelp("/ or ctrl+p", "commands")
-	}
+	commands := m.commandsHelp()
 
 	switch m.state {
 	case uiInitialize:
@@ -4874,9 +4883,9 @@ func (m *UI) FullHelp() [][]key.Binding {
 		if m.isAgentBusy() {
 			cancelBinding := k.Chat.Cancel
 			if m.isCanceling {
-				cancelBinding.SetHelp("esc", "press again to cancel")
+				cancelBinding.SetHelp(cancelBinding.Help().Key, "press again to cancel")
 			} else if m.promptQueue.ServerQueued() {
-				cancelBinding.SetHelp("esc", "clear queue")
+				cancelBinding.SetHelp(cancelBinding.Help().Key, "clear queue")
 			}
 			binds = append(binds, []key.Binding{cancelBinding})
 		}
@@ -4885,9 +4894,9 @@ func (m *UI) FullHelp() [][]key.Binding {
 		tab := k.Tab
 		switch m.focus {
 		case uiFocusEditor:
-			tab.SetHelp("tab", "focus chat")
+			tab.SetHelp(tab.Help().Key, "focus chat")
 		default:
-			tab.SetHelp("tab", "focus editor")
+			tab.SetHelp(tab.Help().Key, "focus editor")
 		}
 
 		mainBinds = append(
@@ -4908,6 +4917,7 @@ func (m *UI) FullHelp() [][]key.Binding {
 		}
 
 		binds = append(binds, mainBinds)
+		binds = append(binds, m.pluginHelp()...)
 
 		switch m.focus {
 		case uiFocusEditor:
@@ -4989,6 +4999,7 @@ func (m *UI) FullHelp() [][]key.Binding {
 					k.ToggleYolo,
 				},
 			)
+			binds = append(binds, m.pluginHelp()...)
 			editorBinds := []key.Binding{
 				k.Editor.Newline,
 				k.Editor.MentionFile,
@@ -5035,7 +5046,7 @@ func (m *UI) inlineFocusHelp() key.Binding {
 	if collapsed, ok := m.activeInline.(dialog.CollapsibleInlineEditor); ok {
 		description = collapsed.CollapsedHelp()
 	}
-	tab.SetHelp("tab", description)
+	tab.SetHelp(tab.Help().Key, description)
 	return tab
 }
 
@@ -6710,6 +6721,8 @@ func (m *UI) openDialog(id string) tea.Cmd {
 		m.openChannelsDialog()
 	case dialog.TerminalsID:
 		m.openTerminalsDialog()
+	case dialog.PluginsID:
+		m.openPluginsDialog()
 	case dialog.QuitID:
 		if cmd := m.openQuitDialog(); cmd != nil {
 			cmds = append(cmds, cmd)
@@ -6778,6 +6791,7 @@ func (m *UI) openCommandsDialog() tea.Cmd {
 
 	commands.SetPendingPreview(m.pendingPreview)
 	commands.SetHasCheckpoint(m.session != nil && m.session.SummaryMessageID != "")
+	m.showPluginCommands(commands)
 
 	m.dialog.OpenDialog(commands)
 
@@ -7110,7 +7124,7 @@ func (m *UI) terminalHints() []key.Binding {
 		}
 	}
 	tab := m.keyMap.Tab
-	tab.SetHelp("tab", "chat")
+	tab.SetHelp(tab.Help().Key, "chat")
 	return append(binds, tab)
 }
 
@@ -7124,7 +7138,9 @@ func (m *UI) drawTerminalHints(scr uv.Screen, area uv.Rectangle) {
 
 	var parts []string
 	for _, binding := range m.terminalHints() {
-		parts = append(parts, binding.Help().Key+" "+binding.Help().Desc)
+		if binding.Enabled() {
+			parts = append(parts, binding.Help().Key+" "+binding.Help().Desc)
+		}
 	}
 	hints := strings.Join(parts, "   ")
 	row := m.com.Styles.Terminal.Hint.Render(hints)
@@ -7818,6 +7834,8 @@ func (m *UI) checkBangModeAfterPaste() {
 
 // handlePasteMsg handles a paste message.
 func (m *UI) handlePasteMsg(msg tea.PasteMsg) tea.Cmd {
+	m.endKeySequence()
+
 	// The focused terminal takes the paste; a terminal the user tabbed away
 	// from does not, so the paste lands in the focused view instead.
 	if m.terminalHasKeyboard() {

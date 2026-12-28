@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -386,6 +388,112 @@ func TestToolsGoWithTheirPlugin(t *testing.T) {
 	require.Nil(t, none.Tool("t"))
 }
 
+// Whoever still has a tool of before a reload gets the one of after it.
+func TestToolAfterAReload(t *testing.T) {
+	t.Parallel()
+	file := t.TempDir() + "/guard.lua"
+	const tool = `crush.tool("t", { description = "d", agents = AGENTS, run = function() crush.sleep(0.05) return VERSION end })`
+	write(t, file, `VERSION, AGENTS = "old", { "coder", "task" } `+tool)
+	m, _ := loadFile(t, file)
+	old := m.Tool("t")
+	run := func(tool *lua.Tool) string {
+		result, err := tool.Run(t.Context(), lua.ToolCall{})
+		require.NoError(t, err)
+		return result.Text
+	}
+	reload := func(source string) {
+		write(t, file, source)
+		m.Reload(t.Context())
+	}
+
+	kept, done := old.Current(t.Context())
+	require.Same(t, old, kept)
+	write(t, file, `crush.sleep(1) VERSION, AGENTS = "new", { "coder", "task" } `+tool)
+	go m.Reload(context.Background())
+	require.Eventually(t, m.Reloading, waitFor, tick)
+	require.Equal(t, "old", run(kept), "its plugin stays for the call")
+	done()
+	current, done := old.Current(t.Context())
+	require.False(t, m.Reloading(), "it waits for the plugins")
+	require.Equal(t, "new", run(current))
+	done()
+
+	for _, source := range []string{
+		`VERSION, AGENTS = "for others", { "coder" } ` + tool,
+		`crush.tool("other", { description = "d", run = function() end })`,
+		`this does not load`,
+	} {
+		reload(source)
+		gone, done := old.Current(t.Context())
+		require.Nil(t, gone, source)
+		done()
+	}
+	reload(`VERSION, AGENTS = "back", { "coder", "task" } ` + tool)
+	back, done := old.Current(t.Context())
+	require.Equal(t, "back", run(back))
+	done()
+	m.SetEnabled(t.Context(), "guard", false)
+	gone, _ := old.Current(t.Context())
+	require.Nil(t, gone)
+}
+
+// A plugin that fails to take the place of a tool must not leave the original
+// without what it was going to do about it.
+func TestLostTools(t *testing.T) {
+	t.Parallel()
+	file := t.TempDir() + "/guard.lua"
+	const good = `crush.tool("bash", { replace = true, permission = "ask", run = print }) `
+	const bad = `crush.tool("bash", { replace = true, run = print }) ` // no permission
+	write(t, file, good+`crush.tool("extra", { description = "d", run = print })
+		crush.on("tool.break", function() `+bad+` end)
+		crush.on("tool.mend", function() `+good+` end)`)
+	m, _ := loadFile(t, file)
+	require.Empty(t, m.LostTools())
+	var changes atomic.Int32
+	m.OnChange(func() { changes.Add(1) })
+	m.Emit(t.Context(), "tool.break", "", lua.Event{})
+	require.Equal(t, []string{"bash"}, m.LostTools())
+	require.Positive(t, changes.Load())
+	m.Emit(t.Context(), "tool.mend", "", lua.Event{})
+	require.Empty(t, m.LostTools())
+
+	for source, want := range map[string][]string{
+		good + `crush.typo()`: {"bash"},
+		bad:                   {"bash"},
+		good + `crush.tool("view", { replace = "yes" })`:                       {"view", "bash"},
+		`pcall(crush.tool, "bash", { replace = true })`:                        {"bash"},
+		`pcall(crush.tool, "bash", { replace = true }) ` + good:                nil,
+		`crush.tool("bash", { description = "d" })`:                            nil,
+		`crush.tool("extra", { description = "d", run = print }) crush.typo()`: nil,
+		good + `.remove()`: nil,
+	} {
+		m := luatest.LoadFiles(t, map[string]string{"guard.lua": strings.ReplaceAll(source, " .remove", ".remove")}, lua.Options{}, nil)
+		require.Equal(t, want, m.LostTools(), source)
+		if err := m.Plugins()[0].Err; len(want) > 0 && err != nil {
+			require.ErrorContains(t, err, "until that is fixed the agent has no "+strings.Join(want, " and ")+", which the plugin replaces", source)
+			m.SetEnabled(t.Context(), "guard", false)
+			require.Empty(t, m.LostTools(), "it is up to the user to do without the plugin")
+		}
+	}
+
+	// A file that worked before gives away what it is about.
+	for _, broken := range []string{`this is not Lua`, `crush.typo() ` + good, `crush.typo()`} {
+		write(t, file, broken)
+		m.Reload(t.Context())
+		require.Equal(t, []string{"bash"}, m.LostTools(), broken)
+		require.ErrorContains(t, m.Plugins()[0].Err, "until that is fixed the agent has no bash")
+	}
+	write(t, file, `crush.notify("no tools anymore")`)
+	m.Reload(t.Context())
+	require.Empty(t, m.LostTools())
+	write(t, file, `crush.typo()`)
+	m.Reload(t.Context())
+	require.Empty(t, m.LostTools())
+
+	var none *lua.Manager
+	require.Empty(t, none.LostTools())
+}
+
 // The plugin whose tool another one replaces may be loaded after that.
 func TestReplacementsComeLast(t *testing.T) {
 	t.Parallel()
@@ -414,6 +522,37 @@ func TestRejectedReplacementStays(t *testing.T) {
 	}
 	ui.WaitMessages(t, `test: the "deploy" tool failed: there is no tool "deploy"`)
 	require.NotNil(t, m.Tool("deploy"))
+}
+
+// While plugins are loaded again, those that guard a tool may be missing. But
+// one that is about to stop can't wait for the end of that.
+func TestCallingToolsDuringAReload(t *testing.T) {
+	t.Parallel()
+	var m *lua.Manager
+	fake := &luatest.Fake{Answer: func(request any) (any, error) {
+		switch request.(type) {
+		case lua.CallTool, lua.ListTools:
+			return nil, fmt.Errorf("reloading=%v", m.Reloading())
+		}
+		return nil, nil
+	}}
+	file := t.TempDir() + "/user.lua"
+	source := `
+		crush.on("tools.use", function(ev)
+			crush.notify("ready")
+			while not go do crush.sleep(0.001) end
+			ev.call, ev.list = select(2, crush.tools.call("bash")), select(2, crush.tools.list())
+		end)
+		crush.on("stop", function() go = true crush.notify("stopping " .. select(2, crush.tools.call("bash"))) end)`
+	write(t, file, source)
+	m = luatest.Start(t, lua.Options{Files: func() []string { return []string{file} }}, fake)
+	used := make(chan lua.Event, 1)
+	go func() { used <- m.Emit(context.Background(), "tools.use", "", lua.Event{}) }()
+	fake.WaitMessages(t, "ready")
+	write(t, file, `crush.sleep(0.1)`)
+	m.Reload(t.Context())
+	within(t, func() { require.Equal(t, lua.Event{"call": "reloading=false", "list": "reloading=false"}, <-used) })
+	fake.WaitMessages(t, "ready", "stopping reloading=true")
 }
 
 func TestRejectedToolLeavesNothingBehind(t *testing.T) {

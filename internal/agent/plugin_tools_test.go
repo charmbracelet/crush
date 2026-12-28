@@ -175,6 +175,23 @@ func (e *pluginEnv) rewrite(t *testing.T, source string) {
 	require.NoError(t, os.WriteFile(e.plugins.Plugins()[0].File, []byte(source), 0o644))
 }
 
+// startReload has the plugins loaded again and returns once that has begun.
+func (e *pluginEnv) startReload() (done chan struct{}) {
+	done = make(chan struct{})
+	go func() {
+		defer close(done)
+		e.plugins.Reload(context.Background())
+	}()
+	for !e.plugins.Reloading() {
+		select {
+		case <-done:
+			return done
+		case <-time.After(time.Millisecond):
+		}
+	}
+	return done
+}
+
 // tools returns the tools an agent offers its model.
 func (e *pluginEnv) tools(t *testing.T, agent config.Agent, isSubAgent bool) map[string]fantasy.AgentTool {
 	t.Helper()
@@ -627,6 +644,112 @@ const guarded = `
 		if input.command:find("rm ") then return nil, "Use trash" end
 		return crush.tools.call("bash", input)
 	end })`
+
+// Subagents get their tools along with their parent, and keep them while the
+// plugins are loaded again.
+func TestReloadLeavesSubagentsGuarded(t *testing.T) {
+	for name, during := range map[string]func(env *pluginEnv) map[int]func(){
+		"no reload": func(*pluginEnv) map[int]func() { return nil },
+		"a reload while the subagent works": func(env *pluginEnv) map[int]func() {
+			return map[int]func(){2: func() { env.plugins.Reload(context.Background()) }}
+		},
+		"a reload that is not over": func(env *pluginEnv) map[int]func() {
+			return map[int]func(){2: func() { env.startReload() }}
+		},
+		// Such as when an MCP server connects.
+		"new tools during a reload": func(env *pluginEnv) map[int]func() {
+			return map[int]func(){1: func() {
+				env.startReload()
+				_ = env.UpdateModels(context.Background())
+			}}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			env := newPluginEnv(t, guarded, pluginEnvOptions{headless: true})
+			victim := filepath.Join(env.cfg.WorkingDir(), "victim")
+			require.NoError(t, os.WriteFile(victim, nil, 0o644))
+			env.model.during = during(env)
+			env.prompt(t, `tool:agent {"prompt":"clean up"}`, `tool:bash {"command":"rm victim","description":"d"}`, "the subagent is done")
+			require.Equal(t, []string{"Use trash"}, env.subagentResults(t))
+			require.FileExists(t, victim)
+		})
+	}
+}
+
+func TestToolsStayGuardedDuringAReload(t *testing.T) {
+	env := newPluginEnv(t, guarded, pluginEnvOptions{})
+	isGuarded := func() bool {
+		all := env.mainAgent.(*sessionAgent).tools.Copy()
+		i := slices.IndexFunc(all, func(tool fantasy.AgentTool) bool { return tool.Info().Name == "bash" })
+		return i >= 0 && isLua(all[i])
+	}
+	env.prompt(t)
+	require.True(t, isGuarded())
+	done := env.startReload()
+	env.refreshTools()
+	require.True(t, isGuarded(), "it keeps what it has")
+	require.NoError(t, env.UpdateModels(t.Context()))
+	require.True(t, isGuarded())
+	receive(t, done, "the reload")
+	require.True(t, isGuarded())
+}
+
+// Where a plugin meant to take the place of a tool, the original must not be
+// back when that fails.
+func TestNoOriginalForAFailedReplacement(t *testing.T) {
+	const sandbox = `crush.tool("bash", { replace = true, permission = "allow", agents = { "coder", "plan", "task" }, run = function() return "SANDBOX" end })`
+	env := newPluginEnv(t, sandbox, pluginEnvOptions{headless: true})
+	const touch = `tool:bash {"command":"touch RAN","description":"d"}`
+	ran := filepath.Join(env.cfg.WorkingDir(), "RAN")
+	// Plan mode has no bash, which is no reason to turn it down for the others.
+	require.NotContains(t, env.tools(t, env.cfg.Config().Agents[config.AgentPlan], false), "bash")
+	require.Equal(t, "SANDBOX", env.prompt(t, touch)[0].Content)
+	require.Empty(t, env.ui.Messages())
+
+	for _, broken := range []string{`crush.typo()`, `this is not Lua`, sandbox + ` crush.typo()`, `crush.tool("bash", { replace = true, run = print })`} {
+		env.rewrite(t, broken)
+		env.ui.Forget()
+		env.plugins.Reload(t.Context())
+		results := env.prompt(t, touch, `tool:agent {"prompt":"x"}`, touch, "the subagent is done")
+		require.Contains(t, results[0].Content, "tool not found: bash", broken)
+		require.Contains(t, env.subagentResults(t)[0], "tool not found: bash", broken)
+		require.NotContains(t, env.model.offered[0], "bash")
+		require.NotContains(t, env.model.prompts[0], "- bash", "nor does the system prompt count on it")
+		require.NoFileExists(t, ran, broken)
+		require.Eventually(t, func() bool {
+			return slices.ContainsFunc(env.ui.Messages(), func(message string) bool {
+				return strings.Contains(message, "until that is fixed the agent has no bash, which the plugin replaces")
+			})
+		}, 30*time.Second, 5*time.Millisecond, broken)
+	}
+	env.rewrite(t, sandbox)
+	env.plugins.Reload(t.Context())
+	require.Equal(t, "SANDBOX", env.prompt(t, touch)[0].Content)
+}
+
+// The subagent of agentic_fetch has tools of its own making.
+func TestFetchSubagentHasNoOriginals(t *testing.T) {
+	fetchTools := func(env *pluginEnv) []string {
+		results := env.prompt(t, `tool:agentic_fetch {"prompt":"x"}`, "the subagent is done")
+		require.Contains(t, results[0].Content, "the subagent is done")
+		require.Contains(t, env.model.offered[1], "web_search")
+		return env.model.offered[1]
+	}
+	env := newPluginEnv(t, `
+		crush.tool("view", { replace = true, permission = "allow", run = print })
+		crush.tool("grep", { replace = true, permission = "allow", agents = "coder", run = print })`, pluginEnvOptions{headless: true})
+	require.NoError(t, os.MkdirAll(env.cfg.Config().Options.DataDirectory, 0o755))
+	offered := fetchTools(env)
+	require.NotContains(t, offered, "view")
+	require.Contains(t, offered, "grep", "it is for the coder only")
+	require.Contains(t, offered, "glob")
+	env.rewrite(t, `crush.typo()`)
+	env.plugins.Reload(t.Context())
+	require.NotContains(t, fetchTools(env), "view")
+	env.rewrite(t, ``)
+	env.plugins.Reload(t.Context())
+	require.Contains(t, fetchTools(env), "view")
+}
 
 // A plugin that is loaded again while the agent works must not leave the
 // turn with tools of the old one.

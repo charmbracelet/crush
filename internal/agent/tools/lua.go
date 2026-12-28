@@ -239,6 +239,17 @@ func (t *LuaTool) Run(ctx context.Context, params fantasy.ToolCall) (fantasy.Too
 		return fantasy.ToolResponse{}, errors.New("session ID is required for running a plugin's tool")
 	}
 
+	tool, done := t.tool.Current(ctx)
+	defer done()
+	if tool == nil {
+		// Nor does the tool run that it took the place of: that may be what
+		// the plugin was there to guard.
+		return fantasy.NewTextErrorResponse(fmt.Sprintf("%s failed: the %s plugin no longer provides it", t.name, t.tool.Plugin())), nil
+	}
+	if tool != t.tool {
+		t = NewLuaTool(tool, t.original, t.permissions, t.progress, t.workingDir, t.spillDir)
+	}
+
 	fitted, err := t.Fit(params.Input)
 	if err != nil {
 		return fantasy.NewTextErrorResponse(fmt.Sprintf("%s: %s", t.name, err)), nil

@@ -107,7 +107,8 @@ func (m *Manager) HandlesEvent(event string) bool {
 	if m == nil {
 		return false
 	}
-	return slices.ContainsFunc(m.handlers.all(), func(h *handler) bool { return h.event == event })
+	// The plugins a reload is about to bring may listen.
+	return m.swap.running() || slices.ContainsFunc(m.handlers.all(), func(h *handler) bool { return h.event == event })
 }
 
 // Emit runs the handlers of an event one after another and returns the event
@@ -122,10 +123,9 @@ func (m *Manager) Emit(ctx context.Context, event, name string, ev Event) Event 
 	if m == nil {
 		return ev
 	}
-	for _, h := range m.handlers.all() {
-		if !h.wants(event, name) {
-			continue
-		}
+	handlers, done := m.listeners(ctx, event, name)
+	defer done()
+	for _, h := range handlers {
 		after, err := h.run(ctx, ev)
 		if err != nil {
 			h.p.report("the "+event+" handler", err)
@@ -153,7 +153,7 @@ func (m *Manager) PostLatest(key, event, name string, ev Event) {
 }
 
 func (m *Manager) post(key, event, name string, ev Event) {
-	if m == nil {
+	if m == nil || m.swap.postpone(func() { m.deliver(key, event, name, ev) }) {
 		return
 	}
 	m.deliver(key, event, name, ev)
@@ -169,12 +169,17 @@ func (m *Manager) deliver(key, event, name string, ev Event) {
 			// Two handlers of one plugin are not each other's updates.
 			k = fmt.Sprintf("%s\x00%p", key, h)
 		}
-		h.p.post(k, func(ctx context.Context) {
-			if _, err := h.run(ctx, ev); err != nil {
-				h.p.report("the "+event+" handler", err)
-			}
-		})
+		h.post(k, ev)
 	}
+}
+
+// post runs the handler with ev in its plugin's queue, see [Plugin.post].
+func (h *handler) post(key string, ev Event) {
+	h.p.post(key, func(ctx context.Context) {
+		if _, err := h.run(ctx, ev); err != nil {
+			h.p.report("the "+h.event+" handler", err)
+		}
+	})
 }
 
 // run calls the handler with ev and returns ev as it left it.

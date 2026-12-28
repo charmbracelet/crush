@@ -98,9 +98,9 @@ func (p *Plugin) runShell(ctx context.Context, run shell.RunOptions, timeout tim
 		defer close(ended)
 		runErr = shell.Run(ctx, run)
 	}()
-	// The plugin's unloading waits for this too. Crush may exit right after
-	// it, and nobody would be left to kill a command that hangs on.
-	stop := p.keep(func() {
+	// Crush waits for this when it exits, see [Manager.Close]. After that,
+	// nobody would be left to kill a command that hangs on.
+	stop := sync.OnceFunc(func() {
 		cancel()
 		select {
 		case <-ended:

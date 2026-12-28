@@ -597,7 +597,7 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 		c.Providers.Set(string(p.ID), prepared)
 	}
 
-	c.addLuaProviders(store.luaPlugins, knownProviderNames)
+	c.addLuaProviders(store.pluginProviders(), knownProviderNames)
 
 	// A declared catalog is discovery in its own right: the provider publishes
 	// a listing whose shape only the plugin understands. Its program is

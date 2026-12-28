@@ -362,3 +362,67 @@ func DefaultKeyMap() KeyMap {
 
 	return km
 }
+
+// actions returns the bindings that plugins can change, by the names they
+// have in [lua.KeyActions]. What is left out only shows up in the help or
+// answers a question, which always takes the same keys.
+func (km *KeyMap) actions() map[string]*key.Binding {
+	return map[string]*key.Binding{
+		"cancel":                   &km.Chat.Cancel,
+		"change_focus":             &km.Tab,
+		"commands":                 &km.Commands,
+		"commands_in_empty_editor": &km.Editor.Commands,
+		"help":                     &km.Help,
+		"models":                   &km.Models,
+		"modes":                    &km.ModeMenu,
+		"new_session":              &km.Chat.NewSession,
+		"next_mode":                &km.ShiftTab,
+		"quit":                     &km.Quit,
+		"scroll_to_latest":         &km.Chat.EndFollow,
+		"sessions":                 &km.Sessions,
+		"suspend":                  &km.Suspend,
+		"toggle_details":           &km.Chat.Details,
+		"toggle_sidebar":           &km.Chat.ToggleSidebar,
+		"toggle_tasks":             &km.Chat.TogglePills,
+		"toggle_yolo":              &km.ToggleYolo,
+
+		"add_image":       &km.Editor.AddImage,
+		"copy_selection":  &km.Editor.CopySelection,
+		"cut_selection":   &km.Editor.CutSelection,
+		"newline":         &km.Editor.Newline,
+		"next_prompt":     &km.Editor.HistoryNext,
+		"open_editor":     &km.Editor.OpenEditor,
+		"paste_image":     &km.Editor.PasteImage,
+		"paste_text":      &km.Editor.PasteText,
+		"previous_prompt": &km.Editor.HistoryPrev,
+		"select_all":      &km.Editor.SelectAll,
+		"send":            &km.Editor.SendMessage,
+
+		"delete_all_attachments": &km.Editor.DeleteAllAttachments,
+		"delete_attachment":      &km.Editor.AttachmentDeleteMode,
+		"next_attachment":        &km.Editor.AttachmentRight,
+		"open_attachment":        &km.Editor.OpenAttachment,
+		"previous_attachment":    &km.Editor.AttachmentLeft,
+		"remove_attachment":      &km.Editor.RemoveAttachment,
+		"select_attachments":     &km.Editor.FocusAttachments,
+
+		"copy_message":     &km.Chat.Copy,
+		"expand":           &km.Chat.Expand,
+		"focus_chat":       &km.Chat.FocusChat,
+		"focus_sidebar":    &km.Chat.FocusSidebar,
+		"half_page_down":   &km.Chat.HalfPageDown,
+		"half_page_up":     &km.Chat.HalfPageUp,
+		"next_message":     &km.Chat.DownOneItem,
+		"next_tasks":       &km.Chat.PillRight,
+		"page_down":        &km.Chat.PageDown,
+		"page_up":          &km.Chat.PageUp,
+		"previous_message": &km.Chat.UpOneItem,
+		"previous_tasks":   &km.Chat.PillLeft,
+		"scroll_down":      &km.Chat.Down,
+		"scroll_left":      &km.Chat.ScrollLeft,
+		"scroll_right":     &km.Chat.ScrollRight,
+		"scroll_to_bottom": &km.Chat.End,
+		"scroll_to_top":    &km.Chat.Home,
+		"scroll_up":        &km.Chat.Up,
+	}
+}

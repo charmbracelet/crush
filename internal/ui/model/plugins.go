@@ -3,10 +3,13 @@ package model
 import (
 	"context"
 	"fmt"
+	"sync"
 	"sync/atomic"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/crush/internal/lua"
+	"github.com/charmbracelet/crush/internal/ui/dialog"
 	"github.com/charmbracelet/crush/internal/ui/notification"
 	"github.com/charmbracelet/crush/internal/ui/util"
 )
@@ -42,12 +45,21 @@ func (m pluginRequestMsg) reply(value any, err error) {
 	}
 }
 
+// pluginFrame is the shortest time between two frames that plugins cause.
+// Nobody would see more of them.
+const pluginFrame = time.Second / 60
+
 // pluginHost is the UI as Lua plugins see it. It turns their requests into
 // messages, so all of the UI's state stays on its own goroutine.
 type pluginHost struct {
 	send func(tea.Msg)
-	// redrawing is set while a pluginRedrawMsg is on its way.
-	redrawing atomic.Bool
+	// redrawing is set while a pluginRedrawMsg is on its way, and changing
+	// while a pluginsChangedMsg is.
+	redrawing, changing atomic.Bool
+
+	mu sync.Mutex
+	// nextFrame is when the next one of these may go out.
+	nextFrame time.Time
 }
 
 var _ lua.UI = (*pluginHost)(nil)
@@ -65,10 +77,27 @@ func (h *pluginHost) Do(ctx context.Context, request any) (any, error) {
 }
 
 // Redraw implements [lua.UI].
-func (h *pluginHost) Redraw() {
-	if h.redrawing.CompareAndSwap(false, true) {
-		go h.send(pluginRedrawMsg{})
+func (h *pluginHost) Redraw() { h.sendOnce(&h.redrawing, pluginRedrawMsg{}) }
+
+// changed says that plugins registered or removed something.
+func (h *pluginHost) changed() { h.sendOnce(&h.changing, pluginsChangedMsg{}) }
+
+// sendOnce sends a message that leads to a frame, unless it is on its way
+// already. It keeps a distance of [pluginFrame] to the one before, however
+// busy the plugins are. A frame that anything else causes comes when it comes,
+// and shows what is new of the plugins too.
+func (h *pluginHost) sendOnce(onItsWay *atomic.Bool, msg tea.Msg) {
+	if !onItsWay.CompareAndSwap(false, true) {
+		return
 	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	now := time.Now()
+	if h.nextFrame.Before(now) {
+		h.nextFrame = now
+	}
+	time.AfterFunc(h.nextFrame.Sub(now), func() { h.send(msg) })
+	h.nextFrame = h.nextFrame.Add(pluginFrame)
 }
 
 // attachPlugins connects the UI to the Lua plugins.
@@ -78,8 +107,13 @@ func (m *UI) attachPlugins(send func(tea.Msg)) {
 		return
 	}
 	m.pluginHost = &pluginHost{send: send}
-	plugins.OnChange(func() { go send(pluginsChangedMsg{}) })
+	plugins.OnChange(m.pluginHost.changed)
+	m.pluginCommands.manager = plugins
+	// What follows depends on what plugins decide, such as whether a command is
+	// available. From here on they say when that changes.
 	plugins.AttachUI(m.pluginHost)
+	m.resetKeyMap()
+	m.syncPluginCommands()
 }
 
 // handlePluginMsg handles the messages of the Lua plugins.
@@ -89,8 +123,13 @@ func (m *UI) handlePluginMsg(msg tea.Msg) tea.Cmd {
 		// The next frame reads the views. Anything that changes from here
 		// on asks for another one.
 		m.pluginHost.redrawing.Store(false)
+		m.syncPluginCommands()
 	case pluginsChangedMsg:
+		m.pluginHost.changing.Store(false)
+		m.syncPluginCommands()
 		m.updateLayoutAndSize()
+	case pluginsLoadedMsg:
+		m.showLoadedPlugins()
 	case pluginRequestMsg:
 		return m.handlePluginRequest(msg)
 	}
@@ -107,6 +146,9 @@ func (m *UI) handlePluginRequest(msg pluginRequestMsg) tea.Cmd {
 		return tea.SetClipboard(request.Text)
 	case *lua.Program:
 		return m.openPluginProgram(msg, request)
+	case lua.Quit:
+		msg.reply(nil, nil)
+		return m.handleDialogAction(dialog.ActionQuit{})
 	default:
 		msg.reply(nil, fmt.Errorf("the UI can't handle a %T", request))
 	}

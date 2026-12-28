@@ -208,6 +208,9 @@ func Preview(att message.Attachment) tea.Cmd {
 	return func() tea.Msg { return PreviewMsg{Attachment: att} }
 }
 
+// SetKeymap changes the keys the chips react to.
+func (m *Attachments) SetKeymap(keyMap Keymap) { m.keyMap = keyMap }
+
 // SetStyles updates the chip styles used when rendering.
 func (m *Attachments) SetStyles(s styles.AttachmentStyles) { m.renderer.SetStyles(s) }
 

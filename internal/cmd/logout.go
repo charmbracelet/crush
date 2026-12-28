@@ -9,6 +9,7 @@ import (
 
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/logout"
+	"github.com/charmbracelet/crush/internal/stringext"
 	"github.com/charmbracelet/crush/internal/ui/keyhint"
 	"github.com/charmbracelet/crush/internal/workspace"
 	"github.com/charmbracelet/x/ansi"
@@ -148,9 +149,9 @@ func logoutDisplayName(cfg *config.Config, provider string) string {
 		return name
 	}
 	if p, ok := cfg.Providers.Get(provider); ok && p.Name != "" {
-		return p.Name
+		return stringext.Printable(p.Name)
 	}
-	return provider
+	return stringext.Printable(provider)
 }
 
 // logoutConfiguredProvider clears the stored credentials of a provider that

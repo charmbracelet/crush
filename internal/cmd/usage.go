@@ -5,6 +5,7 @@ import (
 	"os"
 
 	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/stringext"
 	"github.com/spf13/cobra"
 )
 
@@ -57,17 +58,17 @@ crush usage example-plan`,
 			}
 			reported++
 
-			fmt.Printf("%s\n", pc.Name)
+			fmt.Printf("%s\n", stringext.Printable(pc.Name))
 			meters, _, err := store.ProviderUsage(cmd.Context(), id)
 			if err != nil {
-				fmt.Fprintf(os.Stderr, "  %v\n\n", err)
+				fmt.Fprintf(os.Stderr, "  %v\n\n", stringext.PrintableError(err))
 				if firstErr == nil {
 					firstErr = err
 				}
 				continue
 			}
 			for _, meter := range meters {
-				fmt.Printf("  %s\n", meter.Summary())
+				fmt.Printf("  %s\n", stringext.Printable(meter.Summary()))
 			}
 			fmt.Println()
 		}

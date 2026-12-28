@@ -138,6 +138,82 @@ func TestClientWorkspace_ConfigChangedRefreshesSiblingCache(t *testing.T) {
 		"client B cache must reflect A's compact-mode mutation via SSE")
 }
 
+// The plugins of a client's project run on the server. Its UI hears of what
+// they change in the config, once the client knows it too, but not of what
+// its own user does.
+func TestClientWorkspace_PluginConfigReachesUI(t *testing.T) {
+	xdgIsolate(t)
+	rt := newRuntimeServer(t)
+
+	cwd := t.TempDir()
+	plugin := filepath.Join(cwd, ".crush", "plugins", "compact.lua")
+	require.NoError(t, os.MkdirAll(filepath.Dir(plugin), 0o755))
+	require.NoError(t, os.WriteFile(plugin, []byte(`
+		crush.every(0.01, function()
+			local go = io.open(crush.cwd .. "/go")
+			if go then
+				go:close()
+				crush.config.options.tui.compact_mode = true
+			end
+		end)`), 0o644))
+
+	c := rt.newClient(t, cwd)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	wsProto, err := c.CreateWorkspace(ctx, proto.Workspace{Path: cwd, DataDir: t.TempDir()})
+	require.NoError(t, err)
+	ws := workspace.NewClientWorkspace(c, *wsProto)
+	evc, err := c.SubscribeEvents(ctx, wsProto.ID)
+	require.NoError(t, err)
+	compact := make(chan bool, 16)
+	go ws.ConsumeEventsForTest(evc, func(msg tea.Msg) {
+		if _, ok := msg.(pubsub.Event[proto.ConfigChanged]); ok {
+			compact <- compactMode(ws.Config())
+		}
+	})
+
+	require.NoError(t, ws.SetConfigField(config.ScopeGlobal, "options.tui.mouse", true))
+	require.NoError(t, os.WriteFile(filepath.Join(cwd, "go"), nil, 0o644))
+	select {
+	case on := <-compact:
+		require.True(t, on)
+	case <-time.After(30 * time.Second):
+		t.Fatal("the UI did not hear of the plugin's change")
+	}
+}
+
+// Plugins start with the workspace, so before a client can listen for what
+// they change.
+func TestClientWorkspace_EarlyPluginConfigReachesUI(t *testing.T) {
+	xdgIsolate(t)
+	rt := newRuntimeServer(t)
+
+	cwd := t.TempDir()
+	plugin := filepath.Join(cwd, ".crush", "plugins", "compact.lua")
+	require.NoError(t, os.MkdirAll(filepath.Dir(plugin), 0o755))
+	require.NoError(t, os.WriteFile(plugin, []byte(`crush.config.options.tui.compact_mode = true`), 0o644))
+	c := rt.newClient(t, cwd)
+	wsProto, err := c.CreateWorkspace(t.Context(), proto.Workspace{Path: cwd, DataDir: t.TempDir()})
+	require.NoError(t, err)
+
+	// The answer can be from before the change.
+	wsProto.Config.Options.TUI.CompactMode = false
+	ws := workspace.NewClientWorkspace(c, *wsProto)
+	t.Cleanup(ws.Shutdown)
+	compact := make(chan bool, 16)
+	go ws.RunSubscriptionForTest(func(msg tea.Msg) {
+		if _, ok := msg.(pubsub.Event[proto.ConfigChanged]); ok {
+			compact <- compactMode(ws.Config())
+		}
+	})
+	select {
+	case on := <-compact:
+		require.True(t, on)
+	case <-time.After(30 * time.Second):
+		t.Fatal("the UI was not told to look again")
+	}
+}
+
 // compactMode is a tiny accessor that survives nil intermediates so
 // the Eventually polling loop can call it on a transient cache state.
 func compactMode(cfg *config.Config) bool {

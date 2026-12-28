@@ -2,6 +2,7 @@ package lsp
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -350,6 +351,66 @@ func TestStopAllAfterViewLeavesNoServer(t *testing.T) {
 	client, ok := manager.clients.Get("fake")
 	require.True(t, ok)
 	require.Equal(t, StateReady, client.GetServerState())
+}
+
+// A change of the config restarts the servers it is about, and no others.
+func TestReconfigure(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("CRUSH_GLOBAL_CONFIG", t.TempDir())
+	t.Setenv("CRUSH_GLOBAL_DATA", t.TempDir())
+	t.Setenv("CRUSH_DISABLE_PROVIDER_AUTO_UPDATE", "1")
+	path := filepath.Join(dir, "main.go")
+	require.NoError(t, os.WriteFile(path, []byte("package main\n"), 0o644))
+	configure := func(servers config.LSPs) {
+		t.Helper()
+		data, err := json.Marshal(map[string]any{"lsp": servers, "options": map[string]any{"auto_lsp": false}})
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "crush.json"), data, 0o644))
+	}
+	server := lsptest.Config(t, "go")
+	changed := lsptest.Config(t, "go")
+	changed.Args = append(changed.Args, "-test.v")
+
+	configure(config.LSPs{"fake": server})
+	store, err := config.Load(t.Context(), dir, t.TempDir(), false)
+	require.NoError(t, err)
+	manager := NewManager(store)
+	t.Cleanup(func() { manager.KillAll(context.Background()) })
+	follow := func(servers config.LSPs) {
+		t.Helper()
+		configure(servers)
+		require.NoError(t, store.ReloadFromDisk(t.Context()))
+		manager.Reconfigure(t.Context())
+	}
+	start := func() *Client {
+		t.Helper()
+		manager.Start(t.Context(), path)
+		client, ok := manager.clients.Get("fake")
+		require.True(t, ok)
+		require.Equal(t, StateReady, client.GetServerState())
+		return client
+	}
+
+	first := start()
+	follow(config.LSPs{"fake": server})
+	require.Same(t, first, start(), "nothing changed")
+
+	follow(config.LSPs{"fake": changed})
+	require.Equal(t, StateStopped, first.GetServerState())
+	info, _ := manager.State("fake")
+	require.Equal(t, StateUnstarted, info.State)
+	require.NotSame(t, first, start())
+
+	// One that is only starting is not kept with the old config either.
+	follow(config.LSPs{"fake": server})
+	go manager.Start(t.Context(), path)
+	require.Eventually(t, func() bool { return manager.clients.Len() == 1 }, 30*time.Second, time.Millisecond)
+	follow(config.LSPs{"fake": changed})
+	start()
+
+	follow(nil)
+	require.Zero(t, manager.clients.Len())
+	require.Empty(t, manager.States())
 }
 
 // newManagerAt returns a manager for dir serving only the given servers.

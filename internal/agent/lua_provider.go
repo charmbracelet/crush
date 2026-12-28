@@ -60,7 +60,14 @@ type luaModelsKey struct{}
 
 // Stream implements [fantasy.LanguageModel].
 func (m luaModel) Stream(ctx context.Context, call fantasy.Call) (fantasy.StreamResponse, error) {
-	provider := m.c.cfg.Plugins().Provider(m.id)
+	plugins := m.c.cfg.Plugins()
+	// A reload brings the provider back, or else a start handler does.
+	plugins.Settle(ctx)
+	provider := plugins.Provider(m.id)
+	if provider == nil {
+		plugins.AwaitStart(ctx)
+		provider = plugins.Provider(m.id)
+	}
 	if provider == nil {
 		return nil, &fantasy.ProviderError{
 			Title:   "Plugin not loaded",

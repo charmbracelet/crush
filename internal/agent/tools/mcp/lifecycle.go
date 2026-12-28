@@ -83,14 +83,27 @@ func reconcile(current config.MCPs, running map[string]ClientInfo) map[string]re
 
 // Reinitialize reconciles running servers against the current config, coalescing concurrent calls.
 func (mgr *Manager) Reinitialize(ctx context.Context) {
-	mgr.reinit.Run(func() { mgr.reconcileOnce(ctx) })
+	mgr.reinit.Run(func() { mgr.reconcileOnce(ctx, nil) })
 }
 
-// reconcileOnce applies one reconciliation pass against the current config.
-func (mgr *Manager) reconcileOnce(ctx context.Context) {
+// ReinitializeServers is Reinitialize for the named servers only. Until
+// [Manager.ArmInit] it has nothing to do: Initialize starts what the config
+// has by then.
+func (mgr *Manager) ReinitializeServers(ctx context.Context, names []string) {
+	if armed, _ := mgr.init.state(); armed {
+		mgr.reconcileOnce(ctx, names)
+	}
+}
+
+// reconcileOnce applies one reconciliation pass against the current config,
+// to the named servers or, without names, to all.
+func (mgr *Manager) reconcileOnce(ctx context.Context, names []string) {
 	current := mgr.cfg.Config().MCP
 	actions := reconcile(current, mgr.states.Copy())
 	for name, action := range actions {
+		if names != nil && !slices.Contains(names, name) {
+			continue
+		}
 		switch action {
 		case reinitRemove:
 			slog.Info("Removing MCP server no longer in config", "name", name)

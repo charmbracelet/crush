@@ -294,7 +294,7 @@ func (p *Plugin) addCommand(L *glua.LState) int {
 
 	for _, other := range p.m.commands.all() {
 		if other.Name == name {
-			slog.Info("Command replaced by one with the same name", "command", name, "from", other.Plugin, "by", p.name)
+			p.m.log(slog.LevelInfo, "Command replaced by one with the same name", "command", name, "from", other.Plugin, "by", p.name)
 		}
 	}
 	removeCommand := register(p, &p.m.commands, c)

@@ -83,6 +83,26 @@ func TestPermissionService_AllowedCommands(t *testing.T) {
 	}
 }
 
+func TestSetAllowedTools(t *testing.T) {
+	t.Parallel()
+
+	svc := NewPermissionService("/tmp", []string{"view"}, nil).(*permissionService)
+	granted := func(tool string) bool {
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond)
+		defer cancel()
+		granted, _ := svc.Request(ctx, CreatePermissionRequest{SessionID: "s", ToolName: tool, Action: "run"})
+		return granted
+	}
+	require.True(t, granted("view"))
+	require.False(t, granted("bash"))
+	var wg sync.WaitGroup
+	wg.Go(func() { granted("bash") })
+	svc.SetAllowedTools([]string{"bash"})
+	wg.Wait()
+	require.False(t, granted("view"))
+	require.True(t, granted("bash"))
+}
+
 func TestModeRace(t *testing.T) {
 	svc := NewPermissionService("/tmp", nil, nil)
 	var wg sync.WaitGroup

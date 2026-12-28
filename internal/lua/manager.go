@@ -67,6 +67,9 @@ type Options struct {
 	// the project and those of the user. Without them, the tables last as
 	// long as the process.
 	DataDir, GlobalDataDir string
+	// Config is what plugins read and change as crush.config. Without it
+	// they have none, and no settings.
+	Config Config
 }
 
 type interactiveKey struct{}
@@ -114,6 +117,7 @@ type Manager struct {
 	started  bool
 	hung     map[string]time.Time // when plugins last hung, by name
 	changed  []func()
+	early    []func() // log records from before it started, see log
 
 	swap    swap            // see reload.go
 	open    context.Context // ends when Close begins
@@ -182,7 +186,7 @@ func (m *Manager) load(ctx context.Context) {
 			if other.name != plugins.LuaName(file) {
 				return false
 			}
-			slog.Info("Plugin replaced by one with the same name", "plugin", other.name, "old", other.file, "new", file)
+			m.log(slog.LevelInfo, "Plugin replaced by one with the same name", "plugin", other.name, "old", other.file, "new", file)
 			other.close()
 			return true
 		})
@@ -193,6 +197,7 @@ func (m *Manager) load(ctx context.Context) {
 	started := m.started
 	m.mu.Unlock()
 	if started {
+		m.followConfig()
 		m.startPlugins(loaded, true)
 	}
 }
@@ -209,7 +214,7 @@ func (m *Manager) loadFile(ctx context.Context, file string) *Plugin {
 	defer cancel()
 	defer context.AfterFunc(m.open, cancel)()
 	if err := p.load(ctx); err != nil {
-		slog.Error("Failed to load plugin", "plugin", p.name, "file", p.file, "error", err)
+		m.log(slog.LevelError, "Failed to load plugin", "plugin", p.name, "file", p.file, "error", err)
 		m.mu.RLock()
 		before := m.replaced[file]
 		m.mu.RUnlock()
@@ -227,6 +232,24 @@ func (m *Manager) loadFile(ctx context.Context, file string) *Plugin {
 	return p
 }
 
+// maxEarlyLogs bounds the log records from before Crush has a log.
+const maxEarlyLogs = 1000
+
+// log is [slog.Log] for what can happen while the plugins load. Crush opens
+// its log after that, so until Start the records are kept.
+func (m *Manager) log(level slog.Level, msg string, args ...any) {
+	record := func() { slog.Log(context.Background(), level, msg, args...) }
+	m.mu.Lock()
+	started := m.started
+	if !started && len(m.early) < maxEarlyLogs {
+		m.early = append(m.early, record)
+	}
+	m.mu.Unlock()
+	if started {
+		record()
+	}
+}
+
 // Start lets the plugins run: their timers begin, and events reach them.
 func (m *Manager) Start() {
 	if m == nil {
@@ -238,8 +261,13 @@ func (m *Manager) Start() {
 		return
 	}
 	m.started = true
-	plugins := m.plugins
+	plugins, early := m.plugins, m.early
+	m.early = nil
 	m.mu.Unlock()
+	for _, record := range early {
+		record()
+	}
+	m.followConfig()
 	m.startPlugins(plugins, false)
 }
 
@@ -251,7 +279,14 @@ func (m *Manager) startPlugins(plugins []*Plugin, reload bool) {
 	}
 	for _, h := range m.handlers.all() {
 		if h.event == EventStart && slices.Contains(plugins, h.p) {
-			h.post("", Event{"reload": reload})
+			done := make(chan struct{})
+			h.p.mu.Lock()
+			h.p.starting = append(h.p.starting, done)
+			h.p.mu.Unlock()
+			h.p.post("", func(ctx context.Context) {
+				defer close(done)
+				h.handle(ctx, Event{"reload": reload})
+			})
 		}
 	}
 	m.sayFailed(plugins)
@@ -310,7 +345,10 @@ type Info struct {
 	// Err is why the plugin did not load or had to be stopped, nil if it is
 	// fine.
 	Err error
-	// Disabled means that the user turned the plugin off.
+	// ConfigErr is why something that the plugin set in the configuration is
+	// not in effect, nil if nothing like that happened.
+	ConfigErr error
+	// Disabled means that the user turned the plugin off, so it did not run.
 	Disabled bool
 	// Added counts what the plugin added, by kind in words for the user, such
 	// as "command".
@@ -335,7 +373,10 @@ func (i Info) Summary() string {
 func (m *Manager) Plugins() []Info {
 	var infos []Info
 	for _, p := range m.all() {
-		infos = append(infos, Info{Name: p.name, File: p.file, Err: p.failure(), Disabled: p.disabled, Added: p.counts()})
+		p.mu.Lock()
+		failure, rejected := p.err, p.rejected
+		p.mu.Unlock()
+		infos = append(infos, Info{Name: p.name, File: p.file, Err: failure, ConfigErr: rejected, Disabled: p.disabled, Added: p.counts()})
 	}
 	return infos
 }

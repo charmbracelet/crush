@@ -288,6 +288,13 @@
           "type": "object",
           "description": "Agent tools backed by shell commands"
         },
+        "plugins": {
+          "additionalProperties": {
+            "$ref": "#/$defs/PluginConfig"
+          },
+          "type": "object",
+          "description": "Settings of the Lua plugins by their names"
+        },
         "env": {
           "additionalProperties": {
             "type": "string"
@@ -1202,6 +1209,21 @@
           },
           "type": "array",
           "description": "Exact command lines that skip the permission prompt. Matched literally with no extra arguments"
+        }
+      },
+      "additionalProperties": false,
+      "type": "object"
+    },
+    "PluginConfig": {
+      "properties": {
+        "disabled": {
+          "type": "boolean",
+          "description": "Whether this plugin is disabled",
+          "default": false
+        },
+        "settings": {
+          "type": "object",
+          "description": "Settings of the plugin by name"
         }
       },
       "additionalProperties": false,

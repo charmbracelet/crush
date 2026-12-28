@@ -175,14 +175,16 @@ func (m *Manager) deliver(key, event, name string, ev Event) {
 
 // post runs the handler with ev in its plugin's queue, see [Plugin.post].
 func (h *handler) post(key string, ev Event) {
-	h.p.post(key, func(ctx context.Context) {
-		if _, err := h.run(ctx, ev); err != nil {
-			h.p.report("the "+h.event+" handler", err)
-		}
-	})
+	h.p.post(key, func(ctx context.Context) { h.handle(ctx, ev) })
 }
 
-// run calls the handler with ev and returns ev as it left it.
+// handle runs the handler for an event that nobody waits for.
+func (h *handler) handle(ctx context.Context, ev Event) {
+	if _, err := h.run(ctx, ev); err != nil {
+		h.p.report("the "+h.event+" handler", err)
+	}
+}
+
 // run calls the handler with ev and returns ev as it left it. If it failed,
 // that is ev as it was, except that it is denied if the handler said so before
 // or the event fails closed.

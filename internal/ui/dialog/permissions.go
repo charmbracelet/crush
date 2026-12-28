@@ -7,6 +7,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/crush/internal/agent/tools"
+	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	uv "github.com/charmbracelet/ultraviolet"
@@ -187,6 +188,16 @@ func WithDiffMode(split bool) PermissionsOption {
 	return func(p *Permissions) {
 		p.diffSplitMode = &split
 	}
+}
+
+// SetDiffMode changes the diff mode of an open dialog. Without one, the width
+// decides.
+func (p *Permissions) SetDiffMode(mode string) {
+	p.diffSplitMode = nil
+	if mode != "" {
+		WithDiffMode(mode == config.DiffModeSplit)(p)
+	}
+	p.viewportDirty = true
 }
 
 // workingDir returns the session's working directory, or "" when the dialog

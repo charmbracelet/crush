@@ -235,6 +235,9 @@ type coordinator struct {
 	// sessionModels is the selection each session is pinned to.
 	sessionModelsMu sync.Mutex
 	sessionModels   map[string]config.SelectedModel
+	// missingModels is what sessions that run on a stand-in go back to once
+	// a plugin adds it. Guarded by sessionModelsMu.
+	missingModels map[string]config.SelectedModel
 	// sessionSmallModels is the same for the small model, for sessions that
 	// do not use the default. Guarded by sessionModelsMu.
 	sessionSmallModels map[string]config.SelectedModel

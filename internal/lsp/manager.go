@@ -7,8 +7,10 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"maps"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -45,7 +47,7 @@ type Manager struct {
 	// startFailures counts initialize failures in a row per server.
 	startFailures *csync.Map[string, *atomic.Int32]
 	cfg           *config.ConfigStore
-	manager       *powernapconfig.Manager
+	manager       *powernapconfig.Manager // replaced under mu, see servers
 	states        *csync.Map[string, ClientInfo]
 	// stateMu serializes recording client states, see handleClientUpdate.
 	stateMu  sync.Mutex
@@ -67,13 +69,12 @@ type Manager struct {
 	work *sync.WaitGroup
 }
 
-// NewManager creates a new LSP manager service.
-func NewManager(cfg *config.ConfigStore) *Manager {
+// newServers returns the bundled servers with the user's merged in.
+func newServers(cfg *config.Config) *powernapconfig.Manager {
 	manager := powernapconfig.NewManager()
 	manager.LoadDefaults()
 
-	// Merge user-configured LSPs into the manager.
-	for name, clientConfig := range cfg.Config().LSP {
+	for name, clientConfig := range cfg.LSP {
 		if clientConfig.Disabled {
 			slog.Debug("LSP disabled by user config", "name", name)
 			manager.RemoveServer(name)
@@ -93,7 +94,11 @@ func NewManager(cfg *config.ConfigStore) *Manager {
 			Settings:    clientConfig.Options,
 		})
 	}
+	return manager
+}
 
+// NewManager creates a new LSP manager service.
+func NewManager(cfg *config.ConfigStore) *Manager {
 	life, stop := context.WithCancel(context.Background())
 	return &Manager{
 		clients:       csync.NewMap[string, *Client](),
@@ -104,12 +109,50 @@ func NewManager(cfg *config.ConfigStore) *Manager {
 		stop:          stop,
 		work:          new(sync.WaitGroup),
 		cfg:           cfg,
-		manager:       manager,
+		manager:       newServers(cfg.Config()),
 		states:        csync.NewMap[string, ClientInfo](),
 		broker:        pubsub.NewBroker[Event](),
 		throttle:      newKeyedThrottle(diagnosticsPublishInterval),
 		now:           time.Now,
 		lookPath:      exec.LookPath,
+	}
+}
+
+// servers returns the configured servers by name.
+func (s *Manager) servers() map[string]*powernapconfig.ServerConfig {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.manager.GetServers()
+}
+
+// Reconfigure follows a change of the config. A server that is set up in
+// another way now stops, and starts anew when it is next needed.
+func (s *Manager) Reconfigure(ctx context.Context) {
+	before := s.servers()
+	s.mu.Lock()
+	s.manager = newServers(s.cfg.Config())
+	s.mu.Unlock()
+	after := s.servers()
+
+	names := maps.Clone(before)
+	maps.Copy(names, after)
+	for name := range names {
+		if reflect.DeepEqual(before[name], after[name]) {
+			continue
+		}
+		if client, ok := s.clients.Take(name); ok {
+			client.Shutdown()
+			// A start that this cuts short is recorded as a failure, which
+			// the rest forgets.
+			_ = client.WaitReady(ctx)
+			client.SetServerState(StateStopped)
+		}
+		s.ResetUnavailable(name)
+		if s.isUserConfigured(name) {
+			s.handleClientUpdate(name, nil)
+		} else if _, ok := s.states.Take(name); ok {
+			s.broker.Publish(pubsub.DeletedEvent, Event{Type: EventStateChanged, Name: name, State: StateStopped})
+		}
 	}
 }
 
@@ -125,8 +168,7 @@ func (s *Manager) Clients() *csync.Map[string, *Client] {
 // starting them. Servers start on demand via Start().
 func (s *Manager) TrackConfigured(ctx context.Context) {
 	var wg sync.WaitGroup
-	servers := s.manager.GetServers()
-	for name := range servers {
+	for name := range s.servers() {
 		if !s.isUserConfigured(name) {
 			continue
 		}
@@ -158,7 +200,7 @@ func (s *Manager) Start(ctx context.Context, path string) {
 		base = strings.ToLower(filepath.Base(path))
 		kind = powernap.DetectLanguage(path)
 	)
-	for name, server := range s.manager.GetServers() {
+	for name, server := range s.servers() {
 		if _, ok := s.clients.Get(name); !ok && !matchesFiletype(server.FileTypes, base, kind) {
 			continue
 		}
@@ -347,6 +389,8 @@ func (s *Manager) initialize(life context.Context, name string, client *Client, 
 	}()
 	initCtx, cancel := context.WithTimeout(life, time.Duration(cmp.Or(cfg.Timeout, 30))*time.Second)
 	defer cancel()
+	// Shutting down the client, as Reconfigure does, cuts the start short too.
+	defer context.AfterFunc(client.ctx, cancel)()
 
 	if _, err := client.Initialize(initCtx, s.cfg.WorkingDir()); err != nil {
 		client.Shutdown()

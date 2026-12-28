@@ -94,12 +94,14 @@ type Plugin struct {
 	lost     []string           // see Manager.LostTools
 	reported map[string]time.Time
 	added    map[string]int // see Info.Added
+	rejected error          // see Info.ConfigErr
 	started  bool
 	unloaded bool
 	held     int // see hold; being loaded is one
 	onStart  []func()
-	err      error // see Info.Err
-	stuck    bool  // see giveUp
+	starting []chan struct{} // closed as its start handlers end
+	err      error           // see Info.Err
+	stuck    bool            // see giveUp
 
 	disabled bool // by the user, so its file did not run
 }
@@ -529,7 +531,13 @@ func (p *Plugin) report(what string, err error) {
 	if errors.Is(err, context.DeadlineExceeded) {
 		err = errors.New("it took too long and was stopped")
 	}
-	message := fmt.Sprintf("%s: %s failed: %v", p.name, what, err)
+	p.complain(what, "failed", err, 0)
+}
+
+// complain is report for a part of the plugin that has something else wrong
+// with it than that it failed. ttl is that of the message, see [Notify].
+func (p *Plugin) complain(what, how string, err error, ttl time.Duration) {
+	message := fmt.Sprintf("%s: %s %s: %v", p.name, what, how, err)
 	p.mu.Lock()
 	maps.DeleteFunc(p.reported, func(_ string, at time.Time) bool { return time.Since(at) > reportInterval })
 	_, repeated := p.reported[message]
@@ -540,14 +548,15 @@ func (p *Plugin) report(what string, err error) {
 	if repeated {
 		return
 	}
-	slog.Error("Plugin failed", "plugin", p.name, "in", what, "error", err)
-	p.m.notify(Notify{Plugin: p.name, Text: message, Level: LevelError})
+	p.m.log(slog.LevelError, "Plugin failed", "plugin", p.name, "in", what, "error", err)
+	p.m.notify(Notify{Plugin: p.name, Text: message, Level: LevelError, TTL: ttl})
 }
 
-// refresh redraws the plugin's views and saves its stores, as its code may
-// have changed both.
+// refresh follows up on what the plugin's code may have changed: it saves the
+// plugin's stores, applies the configuration and redraws the plugin's views.
 func (p *Plugin) refresh() {
 	p.saveSoon()
+	p.applyConfig()
 	p.redrawViews()
 }
 

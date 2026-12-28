@@ -115,7 +115,7 @@ func (p *Plugin) addKey(L *glua.LState) int {
 func (p *Plugin) addShortcut(s *shortcut) (remove func()) {
 	for _, other := range p.m.shortcuts.all() {
 		if other.Key == s.Key {
-			slog.Info("Shortcut taken over by another", "key", s.Key, "from", other.Plugin, "by", s.Plugin)
+			p.m.log(slog.LevelInfo, "Shortcut taken over by another", "key", s.Key, "from", other.Plugin, "by", s.Plugin)
 		}
 	}
 	return register(p, &p.m.shortcuts, s)

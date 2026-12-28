@@ -1579,6 +1579,10 @@ func (w *ClientWorkspace) runSubscription(send func(tea.Msg)) {
 		}
 		backoff = sseReconnectInitialBackoff
 		w.setConnected(true)
+		if lastEventID == "" && !w.everySession {
+			// Plugins may have changed the config since the server sent it.
+			w.handleEvent(pubsub.Event[proto.ConfigChanged]{Payload: proto.ConfigChanged{Plugins: true}}, send)
+		}
 		for ev := range stream {
 			// The state a resync asks to be read again was read on attaching.
 			if _, ok := ev.Payload.(proto.Resync); !ok {
@@ -1768,11 +1772,12 @@ func (w *ClientWorkspace) handleEvent(ev any, send func(tea.Msg)) {
 		w.herdrClient.HandleEvent(hev)
 	}
 
-	if _, ok := ev.(pubsub.Event[proto.ConfigChanged]); ok {
+	if changed, ok := ev.(pubsub.Event[proto.ConfigChanged]); ok {
 		w.refreshWorkspace()
 		// A client following every session hears of it too, as what
-		// it shows of each, such as its model, may have changed.
-		if w.everySession && send != nil {
+		// it shows of each, such as its model, may have changed. Any UI
+		// hears of what plugins changed, or it would not show it.
+		if (w.everySession || changed.Payload.Plugins) && send != nil {
 			send(ev)
 		}
 		return

@@ -40,6 +40,7 @@ crush usage example-plan`,
 		if err != nil {
 			return err
 		}
+		warnPlugins(os.Stderr, store.Plugins())
 
 		wanted := ""
 		if len(args) == 1 {

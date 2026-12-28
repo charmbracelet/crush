@@ -162,15 +162,16 @@ crush run --continue "Follow up on your last response"
 
 		event.AppInitialized()
 
-		if !ws.Config().IsConfigured() {
+		warnPlugins(os.Stderr, ws.Plugins())
+
+		appWs := ws.(*workspace.AppWorkspace)
+		if !appWs.App().AwaitProvider(ctx) {
 			return fmt.Errorf("no providers configured - please run 'crush' to set up a provider interactively")
 		}
 
 		if verbose {
 			slog.SetDefault(slog.New(log.New(os.Stderr)))
 		}
-
-		appWs := ws.(*workspace.AppWorkspace)
 
 		if sessionID != "" {
 			sess, err := resolveSessionID(ctx, appWs, sessionID)
@@ -193,6 +194,7 @@ func init() {
 	runCmd.Flags().StringP("session", "s", "", "Continue a previous session by ID")
 	runCmd.Flags().BoolP("continue", "C", false, "Continue the most recent session")
 	runCmd.MarkFlagsMutuallyExclusive("session", "continue")
+	addPluginFlags(runCmd.Flags())
 }
 
 // useCoderAgent makes sure a headless run codes. The server shares one agent

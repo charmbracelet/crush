@@ -364,16 +364,23 @@ func joinWords(words []string) string {
 // suggest returns ` (did you mean "x"?)` for the known word closest to a
 // misspelled one, or "" if none is close.
 func suggest(word string, known []string) string {
+	best := closest(word, known)
+	if best == "" {
+		return ""
+	}
+	return fmt.Sprintf(" (did you mean %q?)", best)
+}
+
+// closest returns the known word a misspelled one stands for, or "" if none
+// is close.
+func closest(word string, known []string) string {
 	best, bestDistance := "", max(2, len(word)/3)+1
 	for _, candidate := range slices.Sorted(slices.Values(known)) {
 		if d := editDistance(word, candidate); d < bestDistance {
 			best, bestDistance = candidate, d
 		}
 	}
-	if best == "" {
-		return ""
-	}
-	return fmt.Sprintf(" (did you mean %q?)", best)
+	return best
 }
 
 // editDistance counts the edits that turn a into b.

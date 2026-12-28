@@ -75,11 +75,11 @@ func keyAuth(headers map[string]string, name string, auth transport.Authorizer) 
 	return auth
 }
 
-// bearerAuth authorizes an OpenAI-style client. A login's token is the
-// credential whatever extra_headers says; an API key gives way to it.
-func bearerAuth(headers map[string]string, providerID, apiKey string, token *oauth.Token) transport.Authorizer {
-	// HYPER_API_KEY replaces the key but leaves a stored Hyper login behind.
-	if token != nil && (providerID != hyper.Name || apiKey == "" || apiKey == token.AccessToken) {
+// bearerAuth authorizes an OpenAI-style client. A login's token wins over
+// extra_headers when it is the active credential; an explicitly configured
+// API key that differs from the stored login takes precedence over it.
+func bearerAuth(headers map[string]string, apiKey string, token *oauth.Token) transport.Authorizer {
+	if token != nil && (apiKey == "" || apiKey == token.AccessToken) {
 		return transport.Bearer(token.AccessToken)
 	}
 	return keyAuth(headers, "Authorization", transport.Bearer(apiKey))
@@ -181,7 +181,7 @@ func (c *coordinator) buildOpenAIModel(baseURL, apiKey string, headers map[strin
 		tr := transportFor(openaioauth.CodexBaseURL, transport.Bearer(token.AccessToken), h, hc)
 		return &responses.Client{Transport: tr, Adapter: codex.Adapter()}, nil
 	}
-	auth := bearerAuth(headers, providerID, apiKey, token)
+	auth := bearerAuth(headers, apiKey, token)
 	if wireType == catwalk.TypeResponses {
 		return c.buildResponsesModel(baseURL, auth, headers, hc)
 	}
@@ -226,7 +226,7 @@ func (c *coordinator) buildOpenaiCompatModel(baseURL, apiKey string, headers map
 	if hc == nil {
 		hc = c.debugHTTPClient()
 	}
-	auth := bearerAuth(headers, providerID, apiKey, token)
+	auth := bearerAuth(headers, apiKey, token)
 	if wireType == catwalk.TypeResponses {
 		return c.buildResponsesModel(baseURL, auth, headers, hc)
 	}

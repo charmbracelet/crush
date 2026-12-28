@@ -549,7 +549,7 @@ func (o *ProviderOptions) configureResponses(model Model, merged map[string]any,
 	opts.ReasoningSummary, _ = merged["reasoning_summary"].(string)
 	opts.Verbosity, _ = merged["text_verbosity"].(string)
 	o.passThroughExtras(merged,
-		"store", "reasoning_summary", "text_verbosity", "reasoning_effort", "reasoning")
+		"store", "reasoning_summary", "text_verbosity", "reasoning_effort", "reasoning", "thinking")
 	o.Options = append(o.Options, opts)
 }
 
@@ -575,7 +575,7 @@ func (o *ProviderOptions) configureChatCompletions(merged map[string]any) {
 	o.API = chatcompletions.API
 	o.Options = append(o.Options, chatCompletionsOptions(merged))
 	o.passThroughExtras(merged,
-		"user", "max_completion_tokens", "strict_tools", "reasoning_effort", "reasoning")
+		"user", "max_completion_tokens", "strict_tools", "reasoning_effort", "reasoning", "thinking")
 }
 
 func (o *ProviderOptions) configureOpenRouter(merged map[string]any) {
@@ -591,7 +591,7 @@ func (o *ProviderOptions) configureOpenRouter(merged map[string]any) {
 		o.mergeExtraBody(body)
 	}
 	o.passThroughExtras(merged,
-		"include_usage", "omit_usage", "extra_body", "reasoning_effort")
+		"include_usage", "omit_usage", "extra_body", "reasoning_effort", "thinking")
 	// Messages stored before producers were recorded replay only as text,
 	// and Kimi rejects a tool-call turn without its reasoning.
 	o.Options = append(o.Options, opts, &chatcompletions.Options{ReplayReasoning: true})
@@ -612,7 +612,7 @@ func (o *ProviderOptions) configureVercel(merged map[string]any) {
 		o.mergeExtraBody(body)
 	}
 	o.passThroughExtras(merged,
-		"providerOptions", "reasoning_effort", "extra_body")
+		"providerOptions", "reasoning_effort", "extra_body", "thinking")
 	// As for OpenRouter, older messages name no producer.
 	o.Options = append(o.Options, opts, &chatcompletions.Options{ReplayReasoning: true})
 }
@@ -660,7 +660,7 @@ func (o *ProviderOptions) configureGoogle(model Model, merged map[string]any, wi
 		o.setExtra("safetySettings", ss)
 	}
 	o.passThroughExtras(merged,
-		"thinking_config", "cached_content", "safety_settings", "reasoning_effort")
+		"thinking_config", "cached_content", "safety_settings", "reasoning_effort", "thinking")
 	o.Options = append(o.Options, opts)
 }
 
@@ -715,7 +715,7 @@ func (o *ProviderOptions) configureOpenAICompat(model Model, providerCfg config.
 
 	o.passThroughExtras(merged,
 		"user", "strict_tools", "max_completion_tokens", "reasoning_effort",
-		"reasoning", "extra_body", "reasoning_effort_levels")
+		"reasoning", "thinking", "extra_body", "reasoning_effort_levels")
 	o.mergeExtraBody(extraBody)
 	o.Options = append(o.Options, opts)
 }

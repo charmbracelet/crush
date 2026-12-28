@@ -366,15 +366,62 @@ func TestOAuthTokenBeatsExtraHeaders(t *testing.T) {
 	}
 }
 
-// HYPER_API_KEY is sent even when a login is still stored.
-func TestHyperEnvKeyBeatsStoredLogin(t *testing.T) {
+// An explicitly configured API key beats a stored OAuth login on every
+// provider, not just Hyper.
+func TestExplicitAPIKeyBeatsStoredLogin(t *testing.T) {
 	t.Parallel()
-	cfg := config.ProviderConfig{
-		ID:         "hyper",
-		Type:       catwalk.TypeCompletions,
-		APIKey:     "envkey",
-		OAuthToken: &oauth.Token{AccessToken: "token"},
+	for _, tt := range []struct {
+		name string
+		id   string
+		typ  catwalk.Type
+	}{
+		{"hyper completions", "hyper", catwalk.TypeCompletions},
+		{"xai completions", "xai", catwalk.TypeCompletions},
+		{"copilot completions", "copilot", catwalk.TypeCompletions},
+		{"copilot responses", "copilot", catwalk.TypeResponses},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			cfg := config.ProviderConfig{
+				ID:         tt.id,
+				Type:       tt.typ,
+				BaseURL:    "https://llm.example/v1",
+				APIKey:     "PROJECT_KEY",
+				OAuthToken: &oauth.Token{AccessToken: "GLOBAL_LOGIN"},
+			}
+			header := sendWire(t, cfg, wireModel("m", catwalk.Reasoning{}), ProviderOptions{}).header
+			require.Equal(t, "Bearer PROJECT_KEY", header.Get("Authorization"))
+		})
 	}
-	header := sendWire(t, cfg, wireModel("m", catwalk.Reasoning{}), ProviderOptions{}).header
-	require.Equal(t, "Bearer envkey", header.Get("Authorization"))
+}
+
+// provider_options.thinking is consumed by requestReasoning and must not
+// leak as a raw top-level field on OpenAI Responses or Gemini requests.
+func TestThinkingOptionDoesNotLeakToNonAnthropicAPIs(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name  string
+		id    string
+		typ   catwalk.Type
+		model string
+	}{
+		{"openai responses", "openai", catwalk.TypeResponses, "gpt-4.1"},
+		{"gemini", "gemini", catwalk.Type("google"), "gemini-2.5-pro"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			cfg := config.ProviderConfig{
+				ID:      tt.id,
+				Type:    tt.typ,
+				BaseURL: "https://llm.example/v1",
+				APIKey:  "k",
+			}
+			m := wireModel(tt.model, catwalk.Reasoning{})
+			m.ModelCfg.Provider = tt.id
+			m.ModelCfg.ProviderOptions = map[string]any{"thinking": map[string]any{"budget_tokens": 3000}}
+			opts := buildProviderOptions(m, cfg, true)
+			body := sendWire(t, cfg, m, opts).body
+			require.NotContains(t, body, "thinking")
+		})
+	}
 }

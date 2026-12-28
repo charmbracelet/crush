@@ -2,6 +2,7 @@ package agent
 
 import (
 	"slices"
+	"strings"
 
 	"charm.land/fantasy/v2"
 )
@@ -51,7 +52,7 @@ func dropEmptyToolMedia(messages []fantasy.Message) []fantasy.Message {
 			if empty {
 				// One text part carries whatever the tool said plus the
 				// note, replacing the original text parts.
-				kept = append(kept, fantasy.TextPart(emptyMediaText(joinText(texts))))
+				kept = append(kept, fantasy.TextPart(emptyMediaText(strings.Join(texts, "\n"))))
 				tr.Parts = kept
 				parts[j] = fantasy.ToolResultPart(tr)
 				changed = true
@@ -62,16 +63,4 @@ func dropEmptyToolMedia(messages []fantasy.Message) []fantasy.Message {
 		}
 	}
 	return messages
-}
-
-// joinText joins text parts with newlines.
-func joinText(texts []string) string {
-	out := ""
-	for i, t := range texts {
-		if i > 0 {
-			out += "\n"
-		}
-		out += t
-	}
-	return out
 }

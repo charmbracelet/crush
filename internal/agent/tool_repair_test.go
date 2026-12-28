@@ -8,6 +8,7 @@ import (
 	"charm.land/fantasy/v2"
 	fantasyagent "charm.land/fantasy/v2/agent"
 	"charm.land/fantasy/v2/fantasytest"
+	"github.com/charmbracelet/crush/internal/message"
 	"github.com/stretchr/testify/require"
 )
 
@@ -96,6 +97,7 @@ func TestRunRepairsMisnamedToolCall(t *testing.T) {
 	large := &fantasytest.Fake{Turns: []fantasytest.Turn{
 		{Parts: []fantasy.Part{fantasy.ToolCallPart(misnamed)}},
 		textTurn("done"),
+		textTurn("done again"),
 	}}
 	agent := testSessionAgent(env, large, textModel("title"), "system", view)
 	sess, err := env.sessions.Create(t.Context(), "s")
@@ -103,4 +105,30 @@ func TestRunRepairsMisnamedToolCall(t *testing.T) {
 	_, err = agent.Run(t.Context(), SessionAgentCall{SessionID: sess.ID, Prompt: "read it"})
 	require.NoError(t, err)
 	require.Equal(t, "/a.go", got, "the misnamed call ran view with the repaired input")
+
+	// The transcript and every later request hold the call that ran.
+	msgs, err := env.messages.List(t.Context(), sess.ID)
+	require.NoError(t, err)
+	var stored []message.ToolCall
+	for _, m := range msgs {
+		stored = append(stored, m.ToolCalls()...)
+	}
+	require.Len(t, stored, 1)
+	require.Equal(t, "view", stored[0].Name)
+	require.JSONEq(t, `{"file_path": "/a.go"}`, stored[0].Input)
+
+	_, err = agent.Run(t.Context(), SessionAgentCall{SessionID: sess.ID, Prompt: "and again"})
+	require.NoError(t, err)
+	reqs := large.Requests()
+	require.Len(t, reqs, 3)
+	for _, req := range reqs[1:] {
+		var replayed []fantasy.ToolCall
+		for _, m := range req.Messages {
+			replayed = append(replayed, m.ToolCalls()...)
+		}
+		require.Len(t, replayed, 1)
+		require.Equal(t, "view", replayed[0].Name)
+		require.False(t, replayed[0].Invalid)
+		require.JSONEq(t, `{"file_path": "/a.go"}`, string(replayed[0].Input))
+	}
 }

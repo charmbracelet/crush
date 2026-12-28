@@ -575,23 +575,46 @@ func (m *Message) AppendReasoningSignature(signature string) {
 	m.Parts = append(m.Parts, ReasoningContent{Signature: signature})
 }
 
-// AppendRedactedReasoning stores a redacted thinking block. It fills the
-// reasoning part the block started unless that part already holds a signed
-// or redacted block; blocks are never merged because each is replayed as one.
+// AppendRedactedReasoning stores a redacted thinking block, which has no
+// text. It fills the empty reasoning part the block started, if any; blocks
+// are never merged because each is replayed as one. Block metadata arrives in
+// order once the text has streamed, so thinking that is still unsigned belongs
+// to a later block and the redacted one goes ahead of it.
 func (m *Message) AppendRedactedReasoning(data string) {
+	redacted := ReasoningContent{RedactedData: data}
 	for i := len(m.Parts) - 1; i >= 0; i-- {
-		if c, ok := m.Parts[i].(ReasoningContent); ok {
-			if c.Signature == "" && c.RedactedData == "" {
-				c.RedactedData = data
-				m.Parts[i] = c
-				return
-			}
+		c, ok := m.Parts[i].(ReasoningContent)
+		if !ok {
+			continue
+		}
+		if c.Signature != "" || c.RedactedData != "" {
 			break
 		}
+		if c.Thinking != "" {
+			m.Parts = slices.Insert(m.Parts, i, ContentPart(redacted))
+			return
+		}
+		c.RedactedData = data
+		m.Parts[i] = c
+		return
+	}
+	m.Parts = append(m.Parts, redacted)
+}
+
+// SetReasoningEncrypted stores the encrypted form of the reasoning whose text
+// was streamed, on the same part, since both are replayed as one block.
+func (m *Message) SetReasoningEncrypted(data string) {
+	if i := m.textReasoning(); i >= 0 {
+		c := m.Parts[i].(ReasoningContent)
+		c.RedactedData = data
+		m.Parts[i] = c
+		return
 	}
 	m.Parts = append(m.Parts, ReasoningContent{RedactedData: data})
 }
 
+// SetReasoningResponsesData stores the replay data of a Responses reasoning
+// item. An item without a summary streams no text, so it may have no part yet.
 func (m *Message) SetReasoningResponsesData(data *ResponsesReasoningData) {
 	for i, part := range m.Parts {
 		if c, ok := part.(ReasoningContent); ok {
@@ -600,6 +623,7 @@ func (m *Message) SetReasoningResponsesData(data *ResponsesReasoningData) {
 			return
 		}
 	}
+	m.Parts = append(m.Parts, ReasoningContent{ResponsesData: data})
 }
 
 // SetReasoningProducer records the v2 producer (api:model) that owns the
@@ -614,14 +638,14 @@ func (m *Message) SetReasoningProducer(producer string) {
 	}
 }
 
+// FinishThinking marks every reasoning part that is still open as finished.
+// A redacted block may come before the visible thinking, so the first part is
+// not always the one being timed.
 func (m *Message) FinishThinking() {
 	for i, part := range m.Parts {
-		if c, ok := part.(ReasoningContent); ok {
-			if c.FinishedAt == 0 {
-				c.FinishedAt = time.Now().Unix()
-				m.Parts[i] = c
-			}
-			return
+		if c, ok := part.(ReasoningContent); ok && c.FinishedAt == 0 {
+			c.FinishedAt = time.Now().Unix()
+			m.Parts[i] = c
 		}
 	}
 }

@@ -54,7 +54,7 @@ func chatTemplateKwargs(t *testing.T, opts ProviderOptions) map[string]any {
 
 func requestAsProviderOptions(req *fantasy.Request) ProviderOptions {
 	opts := ProviderOptions{Options: req.Options, Reasoning: req.Reasoning, ParallelToolCalls: req.ParallelToolCalls}
-	// apply sets the same extra body fields on every API's options.
+	// Only chat completions requests are read back here.
 	if o, ok := fantasy.OptionFor[*chatcompletions.Options](req); ok {
 		opts.Extra = o.Extra
 	}

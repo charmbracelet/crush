@@ -4,14 +4,12 @@ import (
 	"cmp"
 	"context"
 	"database/sql"
-	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -567,7 +565,7 @@ func (c *coordinator) run(ctx context.Context, accept *AcceptedRun, report *repo
 	mergedOptions, temp, topP, topK, freqPenalty, presPenalty := mergeCallOptions(model, providerCfg)
 
 	// Inject session_id for OpenRouter sticky routing (no-op for other providers).
-	injectOpenrouterSessionID(&mergedOptions, sessionID)
+	injectOpenrouterSessionID(&mergedOptions, providerCfg, sessionID)
 
 	if err := c.refreshTokenIfExpired(ctx, providerCfg); err != nil {
 		// NOTE(@andreynering): We don't return here because the event handling to ask the user to reauthenticate
@@ -693,17 +691,14 @@ func userProviderOptions(model Model, providerCfg config.ProviderConfig) Provide
 	return buildProviderOptions(model, providerCfg, false)
 }
 
-// injectOpenrouterSessionID adds session_id to OpenRouter ProviderOptions
-// ExtraBody for sticky routing and upstream session grouping.
-func injectOpenrouterSessionID(opts *ProviderOptions, sessionID string) {
-	if opts == nil {
+// injectOpenrouterSessionID adds session_id to OpenRouter requests for sticky
+// routing and upstream session grouping. Other providers reject the field.
+func injectOpenrouterSessionID(opts *ProviderOptions, providerCfg config.ProviderConfig, sessionID string) {
+	if providerCfg.ID != string(catwalk.InferenceProviderOpenRouter) {
 		return
 	}
-	if opts.Extra == nil {
-		opts.Extra = map[string]jsontext.Value{}
-	}
 	if _, exists := opts.Extra["session_id"]; !exists {
-		opts.Extra["session_id"] = jsontext.Value(strconv.Quote(session.HashID(sessionID)))
+		opts.setExtra("session_id", session.HashID(sessionID))
 	}
 }
 
@@ -1344,7 +1339,7 @@ func (c *coordinator) Summarize(ctx context.Context, sessionID, instructions str
 	// Auth failures during summarize flow through fantasy's OnAuthRefresh,
 	// the same path used by regular turns.
 	opts := getProviderOptions(model, providerCfg)
-	injectOpenrouterSessionID(&opts, sessionID)
+	injectOpenrouterSessionID(&opts, providerCfg, sessionID)
 	err = agent.Summarize(ctx, sessionID, model, instructions, opts, c.makeAuthRefreshCallback(providerCfg))
 	c.askToSignInAgain(err, model)
 	return err
@@ -1366,7 +1361,7 @@ func (c *coordinator) SummarizePreview(ctx context.Context, sessionID, instructi
 		slog.Error("Failed to refresh OAuth2 token before summarize preview. Proceeding with existing token.", "error", err)
 	}
 	opts := getProviderOptions(model, providerCfg)
-	injectOpenrouterSessionID(&opts, sessionID)
+	injectOpenrouterSessionID(&opts, providerCfg, sessionID)
 	preview, err := agent.SummarizePreview(ctx, sessionID, model, instructions, opts, c.makeAuthRefreshCallback(providerCfg))
 	c.askToSignInAgain(err, model)
 	return preview, err

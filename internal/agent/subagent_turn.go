@@ -70,7 +70,7 @@ func (c *coordinator) subAgentCall(agent SessionAgent, sessionID, prompt string)
 	}
 
 	opts := getProviderOptions(model, providerCfg)
-	injectOpenrouterSessionID(&opts, sessionID)
+	injectOpenrouterSessionID(&opts, providerCfg, sessionID)
 
 	return SessionAgentCall{
 		SessionID:        sessionID,

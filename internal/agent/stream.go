@@ -5,23 +5,21 @@ import (
 	"errors"
 	"iter"
 	"log/slog"
+	"net/http"
+	"slices"
 	"time"
 
 	"charm.land/fantasy/v2"
 )
 
-// defaultRetryAttempts matches v1's DefaultRetryOptions.MaxRetries.
 const (
+	// defaultRetryAttempts is how many retries follow a failed first call.
 	defaultRetryAttempts = 3
-	defaultRetryInitial  = 5 * time.Second
+	// defaultRetryInitial is the first backoff, doubled for each later one.
+	defaultRetryInitial = 5 * time.Second
+	// maxRetryAfter is the first Retry-After too long to wait out.
+	maxRetryAfter = time.Minute
 )
-
-// authRefresh remembers the one credential refresh a call may try, so a
-// refreshed retry gets a fresh retry budget without refreshing twice.
-type authRefresh struct {
-	tried bool
-	ok    bool
-}
 
 // retryOptions configures withRetryModel.
 type retryOptions struct {
@@ -50,10 +48,10 @@ func withAuthRefresh(fn func(context.Context, *fantasy.Error) error) retryOption
 }
 
 // withRetryModel returns model wrapped with Crush's retry policy: transient
-// failures back off and retry, a rejected credential is refreshed once and
-// the call restarted with a fresh budget, and a refusal spends the turn's
-// refusal budget. The model is resolved through DynamicModel on every attempt
-// so a credential refresh reaches the retry.
+// failures back off and retry, also after output, and a rejected credential is
+// refreshed once and the call restarted with a fresh budget. The model is
+// resolved through DynamicModel on every attempt so a credential refresh
+// reaches the retry.
 func withRetryModel(ctx context.Context, model Model, opts ...retryOption) fantasy.Model {
 	var o retryOptions
 	for _, opt := range opts {
@@ -80,89 +78,96 @@ type retryModel struct {
 	opts    retryOptions
 }
 
-// Stream implements [fantasy.Model].
+// Stream implements [fantasy.Model]. Failures before and after output share
+// one retry budget: a retry restarts the response, which opens with another
+// EventStart, and onRetry tells the caller to drop what it streamed so far.
 func (m retryModel) Stream(ctx context.Context, req *fantasy.Request) iter.Seq2[fantasy.Event, error] {
 	return func(yield func(fantasy.Event, error) bool) {
 		if ctx == nil {
 			ctx = m.ctx
 		}
-		auth := &authRefresh{}
-		for {
-			next := fantasy.WithRetry(m.policy(auth))(fantasy.DynamicModel(m.resolve))
-			var streamErr error
-			for ev, err := range next.Stream(ctx, req) {
-				if err != nil {
-					streamErr = err
+		model := fantasy.DynamicModel(m.resolve)
+		refreshed := false
+		for attempt := 1; ; attempt++ {
+			finished, streamed := false, false
+			var err error
+			for ev, evErr := range model.Stream(ctx, req) {
+				if evErr != nil {
+					err = evErr
 					break
+				}
+				switch ev.Kind {
+				case fantasy.EventStart, fantasy.EventUsage, fantasy.EventKeepalive:
+				case fantasy.EventFinish:
+					finished = true
+				default:
+					streamed = true
 				}
 				if !yield(ev, nil) {
 					return
 				}
 			}
-			if streamErr == nil {
-				return
-			}
-			var refused *refusedError
-			if errors.As(streamErr, &refused) && refused.IsRetryable() {
-				if m.opts.onRetry != nil {
-					m.opts.onRetry(streamErr, defaultRetryInitial)
-				}
-				if !waitRetry(ctx, defaultRetryInitial) {
-					yield(fantasy.Event{}, ctx.Err())
+			if err == nil {
+				if finished {
 					return
 				}
-				continue
+				err = &fantasy.Error{Kind: fantasy.ErrTransient, Message: "stream ended without finish", Cause: fantasy.ErrNoFinish}
 			}
-			if auth.ok {
-				auth.ok = false
-				continue
-			}
-			fe, ok := errors.AsType[*fantasy.Error](streamErr)
-			if !ok || fe.Kind != fantasy.ErrAuth || auth.tried || m.opts.onAuthRefresh == nil || ctx.Err() != nil {
-				yield(fantasy.Event{}, streamErr)
+			if ctx.Err() != nil {
+				yield(fantasy.Event{}, err)
 				return
 			}
-			auth.tried = true
-			if m.opts.onAuthRefresh(ctx, fe) != nil {
-				yield(fantasy.Event{}, streamErr)
+			if fe, ok := rejectedCredential(err); ok && !refreshed && m.opts.onAuthRefresh != nil {
+				refreshed = true
+				if m.opts.onAuthRefresh(ctx, fe) == nil {
+					if streamed && m.opts.onRetry != nil {
+						m.opts.onRetry(err, 0) // drop the partial response
+					}
+					attempt = 0 // the refreshed call gets a fresh budget
+					continue
+				}
+			}
+			if attempt > defaultRetryAttempts || !retryable(err) {
+				if attempt > 1 {
+					err = &fantasy.RetryError{Attempts: attempt, Err: err}
+				}
+				yield(fantasy.Event{}, err)
+				return
+			}
+			delay := retryDelay(err, attempt)
+			if m.opts.onRetry != nil {
+				m.opts.onRetry(err, delay)
+			}
+			if !waitRetry(ctx, delay) {
+				yield(fantasy.Event{}, ctx.Err())
 				return
 			}
 		}
 	}
 }
 
-func (m retryModel) policy(auth *authRefresh) fantasy.RetryPolicy {
-	return fantasy.RetryPolicy{
-		Attempts: defaultRetryAttempts + 1,
-		Delay:    defaultRetryInitial,
-		OnRetry: func(ctx context.Context, r fantasy.Retry) *fantasy.Request {
-			fe, hasErr := errors.AsType[*fantasy.Error](r.Err)
-			if hasErr && fe.Kind == fantasy.ErrAuth && m.opts.onAuthRefresh != nil {
-				if auth.tried {
-					return nil
-				}
-				auth.tried = true
-				if m.opts.onAuthRefresh(ctx, fe) == nil {
-					auth.ok = true
-				}
-				return nil // Stream restarts with a fresh retry budget
-			}
-			if !retryable(r.Err) {
-				return nil
-			}
-			delay := r.Delay
-			if delay <= 0 {
-				delay = defaultRetryInitial << (r.Attempt - 1)
-			}
-			if m.opts.onRetry != nil {
-				m.opts.onRetry(r.Err, delay)
-			}
-			if r.Delay <= 0 && !waitRetry(ctx, delay) {
-				return nil
-			}
-			return r.Request
-		},
+// rejectedCredential returns the provider error of a credential worth
+// refreshing: a 401, or a credential that could not be obtained locally, which
+// has a cause but no status and is how an expired AWS SSO session surfaces. A
+// 403 is a permission the same account still lacks after a refresh.
+func rejectedCredential(err error) (*fantasy.Error, bool) {
+	fe, ok := errors.AsType[*fantasy.Error](err)
+	if !ok {
+		return nil, false
 	}
+	local := fe.Status == 0 && fe.Kind == fantasy.ErrAuth && fe.Cause != nil
+	return fe, fe.Status == http.StatusUnauthorized || local
+}
+
+// retryDelay returns the wait before the retry that follows attempt. It
+// honors the provider's Retry-After while that is short: some ask for hours,
+// which would leave the turn hanging, so those get Crush's own backoff.
+func retryDelay(err error, attempt int) time.Duration {
+	backoff := defaultRetryInitial << (attempt - 1)
+	if fe, ok := errors.AsType[*fantasy.Error](err); ok && fe.RetryAfter > 0 && fe.RetryAfter < maxRetryAfter {
+		return fe.RetryAfter
+	}
+	return backoff
 }
 
 // generateWithRetry runs a one-shot model call through withRetryModel.
@@ -205,6 +210,25 @@ func setSystem(req *fantasy.Request, promptPrefix, system string) {
 	}
 	if system != "" {
 		req.System = append(req.System, fantasy.TextPart(system))
+	}
+}
+
+// markLastPartCached puts a cache breakpoint on the last part that can hold
+// one, as [fantasy.CacheConversation] picks it: encoders drop the mark along
+// with reasoning, provider and empty text parts.
+func markLastPartCached(parts []fantasy.Part) {
+	for i, part := range slices.Backward(parts) {
+		switch part.Kind {
+		case fantasy.PartText:
+			if part.Text == "" {
+				continue
+			}
+		case fantasy.PartFile, fantasy.PartToolCall, fantasy.PartToolResult:
+		default:
+			continue
+		}
+		parts[i].Cache = &fantasy.CacheHint{}
+		return
 	}
 }
 

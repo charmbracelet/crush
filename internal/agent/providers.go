@@ -3,7 +3,9 @@ package agent
 import (
 	"cmp"
 	"context"
+	"fmt"
 	"net/http"
+	"regexp"
 	"strings"
 
 	"charm.land/catwalk/v3/pkg/catwalk"
@@ -25,6 +27,7 @@ import (
 	"charm.land/fantasy/v2/transport/brotli"
 	"github.com/charmbracelet/crush/internal/agent/hyper"
 	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/discover"
 	"github.com/charmbracelet/crush/internal/event"
 	"github.com/charmbracelet/crush/internal/gateway"
 	"github.com/charmbracelet/crush/internal/httpx"
@@ -110,9 +113,16 @@ func (c *coordinator) buildAnthropicModel(ctx context.Context, baseURL, apiKey s
 	return &messages.Client{Transport: tr}, nil
 }
 
-func (c *coordinator) buildOpenAIModel(baseURL, apiKey string, headers map[string]string, token *oauth.Token, wireType catwalk.Type) (fantasy.Model, error) {
+// usesCodex reports whether a provider's requests go to the ChatGPT Codex
+// backend: only OpenAI's own login does. Another provider's OAuth token
+// belongs to that provider and must never leave for ChatGPT.
+func usesCodex(providerID string, token *oauth.Token) bool {
+	return providerID == string(catwalk.InferenceProviderOpenAI) && token != nil
+}
+
+func (c *coordinator) buildOpenAIModel(baseURL, apiKey string, headers map[string]string, providerID string, token *oauth.Token, wireType catwalk.Type) (fantasy.Model, error) {
 	hc := c.debugHTTPClient()
-	if token != nil {
+	if usesCodex(providerID, token) {
 		// ChatGPT OAuth: requests go through the Codex backend.
 		h := make(map[string]string, len(headers)+2)
 		for k, v := range headers {
@@ -124,6 +134,9 @@ func (c *coordinator) buildOpenAIModel(baseURL, apiKey string, headers map[strin
 		}
 		tr := transportFor(openaioauth.CodexBaseURL, transport.Bearer(token.AccessToken), h, hc)
 		return &responses.Client{Transport: tr, Adapter: codex.Adapter()}, nil
+	}
+	if apiKey == "" && token != nil {
+		apiKey = token.AccessToken
 	}
 	if wireType == catwalk.TypeResponses {
 		return c.buildResponsesModel(baseURL, apiKey, headers, hc)
@@ -205,10 +218,23 @@ func (c *coordinator) buildBedrockModel(_ context.Context, apiKey string, header
 	return client, nil
 }
 
+// geminiVersion matches a base URL that already ends in an API version.
+var geminiVersion = regexp.MustCompile(`/v\d+(?:(?:alpha|beta)\d*)?$`)
+
+// geminiBaseURL adds the API version to a configured Gemini endpoint, which is
+// usually given as the bare host.
+func geminiBaseURL(baseURL string) string {
+	baseURL = strings.TrimRight(baseURL, "/")
+	if geminiVersion.MatchString(baseURL) {
+		return baseURL
+	}
+	return baseURL + "/v1beta"
+}
+
 func (c *coordinator) buildGoogleModel(baseURL, apiKey string, headers map[string]string, providerCfg config.ProviderConfig) (fantasy.Model, error) {
 	client := generatecontent.New(apiKey)
 	if baseURL != "" {
-		client.Transport.BaseURL = baseURL
+		client.Transport.BaseURL = geminiBaseURL(baseURL)
 	}
 	hc := c.debugHTTPClient()
 	if providerCfg.Gateway != nil {
@@ -313,7 +339,7 @@ func (c *coordinator) buildProvider(ctx context.Context, providerCfg config.Prov
 	// OpenAI is the one provider whose client is chosen by ID regardless of
 	// the model's wire type; everything else routes through servingProvider.
 	if providerCfg.ID == string(catwalk.InferenceProviderOpenAI) {
-		return c.buildOpenAIModel(baseURL, apiKey, headers, providerCfg.OAuthToken, wireType)
+		return c.buildOpenAIModel(baseURL, apiKey, headers, providerCfg.ID, providerCfg.OAuthToken, wireType)
 	}
 
 	switch servingProvider(providerCfg, catwalk.Model{ID: modelID, Type: wireType}) {
@@ -346,7 +372,7 @@ func (c *coordinator) buildProvider(ctx context.Context, providerCfg config.Prov
 		if isGatewayProvider(providerCfg.ID) {
 			return c.buildOpenaiCompatModel(baseURL, apiKey, headers, providerCfg.ID, isSubAgent, wireType)
 		}
-		return c.buildOpenAIModel(baseURL, apiKey, headers, providerCfg.OAuthToken, wireType)
+		return c.buildOpenAIModel(baseURL, apiKey, headers, providerCfg.ID, providerCfg.OAuthToken, wireType)
 	case apiHyper:
 		switch wireType {
 		case catwalk.TypeMessages:
@@ -356,20 +382,18 @@ func (c *coordinator) buildProvider(ctx context.Context, providerCfg config.Prov
 			}
 			return c.buildAnthropicModel(ctx, baseURL, apiKey, headers, providerCfg.ID, isSubAgent, token, providerCfg.Gateway)
 		case catwalk.TypeResponses:
-			return c.buildOpenAIModel(baseURL, apiKey, headers, providerCfg.OAuthToken, wireType)
+			return c.buildOpenAIModel(baseURL, apiKey, headers, providerCfg.ID, providerCfg.OAuthToken, wireType)
 		}
 		// Hyper speaks chat completions; its adapter maps paths and settings.
 		headers["x-crush-id"] = event.GetID()
 		return c.buildOpenaiCompatModel(hyper.BaseURL()+"/v1", apiKey, headers, providerCfg.ID, isSubAgent, wireType)
 	default:
 		// Known custom providers (litellm, llamacpp, lmstudio, ollama, omlx)
-		// are openai-compat under the hood.
-		if providerCfg.ID == string(catwalk.InferenceProviderZAI) &&
-			(wireType == catwalk.TypeCompletions || wireType == catwalk.Type(hyper.Name)) {
-			if providerCfg.ExtraBody == nil {
-				providerCfg.ExtraBody = map[string]any{}
-			}
-			providerCfg.ExtraBody["tool_stream"] = true
+		// are openai-compat under the hood, and Hyper's own type speaks chat
+		// completions.
+		if wireType != catwalk.TypeCompletions && wireType != catwalk.Type(hyper.Name) &&
+			!discover.IsKnownCustomProvider(string(providerCfg.Type)) {
+			return nil, fmt.Errorf("provider type not supported: %q", providerCfg.Type)
 		}
 		return c.buildOpenaiCompatModel(baseURL, apiKey, headers, providerCfg.ID, isSubAgent, wireType)
 	}

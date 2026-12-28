@@ -75,6 +75,9 @@ func newCacheWarmer(model Model, system, promptPrefix string, messages []fantasy
 		Header:    headerMap(headers),
 	}
 	setSystem(req, promptPrefix, system)
+	if cacheHintsEnabled() {
+		markLastPartCached(req.System)
+	}
 	if req.Header == nil {
 		req.Header = make(http.Header)
 	}

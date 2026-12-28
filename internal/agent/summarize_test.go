@@ -10,9 +10,12 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"charm.land/catwalk/v3/pkg/catwalk"
 	"charm.land/fantasy/v2"
+	"charm.land/fantasy/v2/api/messages"
+	"charm.land/fantasy/v2/api/responses"
 	"charm.land/fantasy/v2/fantasytest"
 	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/compaction"
@@ -363,7 +366,7 @@ func TestSummarizeDropsSignedThinking(t *testing.T) {
 		require.NoError(t, err)
 	}
 
-	opts := ProviderOptions{Reasoning: &fantasy.ReasoningConfig{
+	opts := ProviderOptions{API: messages.API, Reasoning: &fantasy.ReasoningConfig{
 		Effort: fantasy.EffortHigh,
 		Budget: 2_000,
 	}}
@@ -500,4 +503,39 @@ func TestSummarizeFitsSmallWindows(t *testing.T) {
 			require.NoError(t, sa.Summarize(t.Context(), sess.ID, large, "", ProviderOptions{}, nil))
 		})
 	}
+}
+
+func TestWithoutAnthropicThinkingOnlyTouchesMessages(t *testing.T) {
+	t.Parallel()
+	reasoning := &fantasy.ReasoningConfig{Effort: fantasy.EffortHigh}
+	require.Nil(t, withoutAnthropicThinking(ProviderOptions{API: messages.API, Reasoning: reasoning}).Reasoning)
+	require.Equal(t, reasoning, withoutAnthropicThinking(ProviderOptions{API: responses.API, Reasoning: reasoning}).Reasoning)
+}
+
+// A checkpoint retried after output must not begin with what the failed
+// attempt had written.
+func TestSummarizeRetryDropsPartialCheckpoint(t *testing.T) {
+	t.Parallel()
+	env := testEnv(t)
+	model := &fantasytest.Fake{Turns: []fantasytest.Turn{
+		partialTurn(&fantasy.Error{Kind: fantasy.ErrOverloaded, RetryAfter: time.Millisecond}),
+		textTurn("the checkpoint"),
+	}}
+	sa := testSessionAgent(env, model, nil, "test prompt").(*sessionAgent)
+	sess, err := env.sessions.Create(t.Context(), "test")
+	require.NoError(t, err)
+	seedSizedTurns(t, env, sess.ID, 2, 100)
+
+	require.NoError(t, sa.Summarize(t.Context(), sess.ID, sa.Model(), "", ProviderOptions{}, nil))
+	require.Len(t, model.Requests(), 2)
+	msgs, err := env.messages.List(t.Context(), sess.ID)
+	require.NoError(t, err)
+	var checkpoint string
+	for _, m := range msgs {
+		if m.IsSummaryMessage {
+			checkpoint = m.Content().Text
+		}
+	}
+	require.Contains(t, checkpoint, "the checkpoint")
+	require.NotContains(t, checkpoint, "partial")
 }

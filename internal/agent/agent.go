@@ -821,7 +821,7 @@ func (a *sessionAgent) persistCanceledTurn(ctx context.Context, call SessionAgen
 	assistant, err := a.messages.Create(writeCtx, call.SessionID, message.CreateMessageParams{
 		Role:      message.Assistant,
 		Parts:     []message.ContentPart{},
-		Model:     largeModel.modelID(),
+		Model:     largeModel.ModelCfg.Model,
 		ModelName: a.modelDisplayName(largeModel.ModelCfg),
 		Provider:  largeModel.ModelCfg.Provider,
 	})
@@ -1098,9 +1098,6 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCal
 	// for lack of room.
 	var compactedOnFirstStep bool
 	var tooSmall *contextTooSmallError
-	// Written from OnToolCall and read from OnToolResult, which fantasy
-	// invokes concurrently for parallel tool calls.
-	sanitizedToolCalls := csync.NewMap[string, bool]()
 	// Full names of tool calls that completed without error this turn.
 	// Written from OnToolResult, which runs concurrently for parallel
 	// tool calls, and read after Stream returns, where sendChannelReply
@@ -1111,7 +1108,9 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCal
 	answeredToolCalls := csync.NewMap[string, struct{}]()
 	// startToolCall stamps when a call begins running, so its duration
 	// covers the run and not the time spent streaming the response or
-	// queued behind other calls. Parallel calls start concurrently.
+	// queued behind other calls. Parallel calls start concurrently, and one
+	// may start while another's repair is recorded, so startMu guards
+	// currentAssistant while tools run.
 	var startMu sync.Mutex
 	startToolCall := func(callID string) {
 		startMu.Lock()
@@ -1194,11 +1193,11 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCal
 		preparedMessages = uniqueMessageToolCallIDs(preparedMessages)
 		preparedMessages = dropEmptyToolMedia(preparedMessages)
 		if cacheHintsEnabled() {
-			// Cache breakpoints on the last 2 messages; the system
-			// prompt is marked in the request builder.
+			// Cache breakpoints on the last 2 messages; newRequest marks
+			// the system prompt.
 			for i := range preparedMessages {
 				if i > len(preparedMessages)-3 {
-					markLastPartCached(&preparedMessages[i])
+					markLastPartCached(preparedMessages[i].Parts)
 				}
 			}
 		}
@@ -1218,7 +1217,7 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCal
 		assistantMsg, createErr := a.messages.Create(callContext, call.SessionID, message.CreateMessageParams{
 			Role:      message.Assistant,
 			Parts:     []message.ContentPart{},
-			Model:     largeModel.modelID(),
+			Model:     largeModel.ModelCfg.Model,
 			ModelName: a.modelDisplayName(largeModel.ModelCfg),
 			Provider:  largeModel.ModelCfg.Provider,
 		})
@@ -1316,10 +1315,13 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCal
 		TopK:        topKInt(call.TopK),
 		Header:      headerMap(sessionHeaders(call.SessionID, largeModel.SessionAffinityHeader)),
 	}
-	call.ProviderOptions.apply(&baseRequest)
+	call.ProviderOptions.withPenalties(call.FrequencyPenalty, call.PresencePenalty).apply(&baseRequest)
 	newRequest := func() fantasy.Request {
 		req := baseRequest.Clone()
 		setSystem(req, promptPrefix, systemPrompt)
+		if cacheHintsEnabled() {
+			markLastPartCached(req.System)
+		}
 		return *req
 	}
 
@@ -1371,6 +1373,9 @@ stepLoop:
 			}
 			switch e := ev.(type) {
 			case fantasyagent.TextDelta:
+				if e.Text != "" {
+					currentAssistant.FinishThinking()
+				}
 				currentAssistant.AppendContent(e.Text)
 				if err := a.messages.Update(genCtx, *currentAssistant); err != nil {
 					cbErr = err
@@ -1389,6 +1394,7 @@ stepLoop:
 					ProviderExecuted: false,
 					Finished:         false,
 				}
+				currentAssistant.FinishThinking()
 				currentAssistant.AddToolCall(toolCall)
 				// Use parent ctx instead of genCtx to ensure the update succeeds
 				// even if the request is canceled mid-stream
@@ -1423,15 +1429,11 @@ stepLoop:
 				}
 				for _, tc := range e.Calls {
 					dispatched[tc.ID] = true
-					input, wasSanitized := sanitizeToolInput(tc.Name, tc.ID, string(tc.Input))
-					if wasSanitized {
-						sanitizedToolCalls.Set(tc.ID, true)
-					}
 					early.add(tc)
 					toolCall := message.ToolCall{
 						ID:               tc.ID,
 						Name:             tc.Name,
-						Input:            input,
+						Input:            storedToolInput(tc),
 						ProviderExecuted: false,
 						Finished:         true,
 					}
@@ -1443,7 +1445,22 @@ stepLoop:
 						break events
 					}
 				}
-			case fantasyagent.ToolStart, fantasyagent.ToolRunning, fantasyagent.ToolWaiting, fantasyagent.ToolRepaired, fantasyagent.ResponseStart:
+			case fantasyagent.ToolRepaired:
+				step.recordRepair(e.Repaired)
+				startMu.Lock()
+				currentAssistant.AddToolCall(message.ToolCall{
+					ID:       e.Repaired.ID,
+					Name:     e.Repaired.Name,
+					Input:    storedToolInput(e.Repaired),
+					Finished: true,
+				})
+				err := a.messages.Update(ctx, *currentAssistant)
+				startMu.Unlock()
+				if err != nil {
+					cbErr = err
+					break events
+				}
+			case fantasyagent.ToolStart, fantasyagent.ToolRunning, fantasyagent.ToolWaiting, fantasyagent.ResponseStart:
 				// Progress and bookkeeping events; tool execution is reported
 				// through the wrapped tools and ToolDone.
 			case fantasyagent.ToolDone:
@@ -1453,10 +1470,7 @@ stepLoop:
 				toolResults[e.Call.ID] = e.Result
 				result := toolResultEvent{Result: e.Result, Meta: e.Meta, Err: e.Err}
 				toolResult := a.convertToToolResult(result)
-				if _, ok := sanitizedToolCalls.Get(result.Result.CallID); ok {
-					toolResult.Content = "Tool call failed: arguments were not valid JSON. Please check your tool call format and try again."
-					toolResult.IsError = true
-				} else if toolResult.IsError && genCtx.Err() != nil {
+				if toolResult.IsError && genCtx.Err() != nil {
 					// The turn was cancelled out from under the tool.
 					toolResult.Content = interruptedToolCallResult
 					toolResult.Outcome = message.ToolResultOutcomeInterrupted
@@ -1649,14 +1663,6 @@ func cacheHintsEnabled() bool {
 	return true
 }
 
-// markLastPartCached puts a cache breakpoint on the last part of msg.
-func markLastPartCached(msg *fantasy.Message) {
-	if len(msg.Parts) == 0 {
-		return
-	}
-	msg.Parts[len(msg.Parts)-1].Cache = &fantasy.CacheHint{}
-}
-
 // markLastToolForCache puts the cache marker on the last tool of a
 // request-local copy. Tool objects are shared across sessions and steps, so
 // setting it on them would leave stale markers behind once the last tool
@@ -1804,6 +1810,9 @@ func (a *sessionAgent) preparePrompt(msgs []message.Message, supportsImages, sup
 						"tool_call_id", tr.CallID,
 					)
 					continue
+				}
+				if !supportsImages {
+					tr.Parts = withoutToolFiles(tr.Parts)
 				}
 				// One result per call: a real result beats an error, since the
 				// usual duplicate is a premature "interrupted" then the output.
@@ -1967,6 +1976,22 @@ func filterFileParts(parts []fantasy.Part) []fantasy.Part {
 		filtered = append(filtered, part)
 	}
 	return filtered
+}
+
+// toolFileOmittedNote stands in for a file a tool returned to a model that
+// could see it, once the session moves to one that cannot.
+const toolFileOmittedNote = "[The tool returned a file that the current model cannot view.]"
+
+// withoutToolFiles replaces the file parts of a tool result with a note: the
+// call still needs a result, and it may have held nothing else.
+func withoutToolFiles(parts []fantasy.Part) []fantasy.Part {
+	out := slices.Clone(parts)
+	for i, part := range out {
+		if part.Kind == fantasy.PartFile {
+			out[i] = fantasy.TextPart(toolFileOmittedNote)
+		}
+	}
+	return out
 }
 
 // hasUserTextMessage reports whether any user message in msgs contains
@@ -2558,21 +2583,34 @@ func (a *sessionAgent) publishRetrying(call SessionAgentCall, title string, err 
 	})
 }
 
-// sanitizeToolInput validates tool call JSON from the provider.
-// Malformed input is replaced with an empty object to prevent
-// stuck conversations from truncated or malformed model output.
-// The second return value indicates whether sanitization occurred.
-func sanitizeToolInput(toolName, toolCallID, input string) (string, bool) {
-	if !json.Valid([]byte(input)) {
-		slog.Warn(
-			"Malformed tool call JSON from provider, replacing with empty object",
-			"tool", toolName,
-			"id", toolCallID,
-			"input_len", len(input),
-		)
-		return "{}", true
+// storedToolInput returns the arguments of call as the transcript keeps them.
+// fantasy holds arguments that do not parse as a JSON string; they are stored
+// as the text the model wrote, which replays as the same invalid call.
+func storedToolInput(call fantasy.ToolCall) string {
+	var raw string
+	if call.Invalid && json.Unmarshal(call.Input, &raw) == nil {
+		return raw
 	}
-	return input, false
+	return string(call.Input)
+}
+
+// recordRepair puts a repaired call in place of the one the model sent, so
+// the rest of the turn and its loop detection see the call that ran.
+func (s *StepResult) recordRepair(repaired fantasy.ToolCall) {
+	for i := range s.ToolCalls {
+		if s.ToolCalls[i].ID == repaired.ID {
+			s.ToolCalls[i] = repaired
+		}
+	}
+	for i := range s.Messages {
+		parts := slices.Clone(s.Messages[i].Parts)
+		for j := range parts {
+			if tc := parts[j].ToolCall; tc != nil && tc.ID == repaired.ID {
+				parts[j].ToolCall = &repaired
+			}
+		}
+		s.Messages[i].Parts = parts
+	}
 }
 
 // storeReasoningMetadata saves the provider data a finished reasoning block
@@ -2596,6 +2634,9 @@ func storeReasoningMetadata(msg *message.Message, reasoning fantasy.Reasoning) {
 				ItemID:           reasoning.ID,
 				EncryptedContent: &encrypted,
 			})
+		} else if reasoning.Text != "" {
+			// OpenRouter and Vercel return one block holding both.
+			msg.SetReasoningEncrypted(string(reasoning.Encrypted))
 		} else {
 			msg.AppendRedactedReasoning(string(reasoning.Encrypted))
 		}

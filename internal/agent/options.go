@@ -18,7 +18,6 @@ import (
 	"charm.land/fantasy/v2/api/generatecontent"
 	"charm.land/fantasy/v2/api/messages"
 	"charm.land/fantasy/v2/api/responses"
-	"charm.land/fantasy/v2/modelcatalog"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/discover"
 )
@@ -30,7 +29,10 @@ type ProviderOptions struct {
 	Options           []fantasy.Option
 	Reasoning         *fantasy.ReasoningConfig
 	ParallelToolCalls *bool
-	Extra             map[string]jsontext.Value
+	// API is the wire API that serves the request, such as messages.API.
+	// Extra is sent through that API's options only.
+	API   string
+	Extra map[string]jsontext.Value
 }
 
 // apply writes o onto req. It never mutates o.
@@ -56,14 +58,36 @@ func (o ProviderOptions) apply(req *fantasy.Request) {
 	if len(o.Extra) == 0 {
 		return
 	}
-	// Extra body fields live on each API's own options, and an encoder reads
-	// only its own type. Set them for every API Crush builds clients for: the
-	// serving client is not always the one the options were built for (Hyper,
-	// Codex and Claude on Vertex pick theirs by wire type, login or model).
-	addExtra(req, o.Extra, func(v *chatcompletions.Options) *map[string]jsontext.Value { return &v.Extra })
-	addExtra(req, o.Extra, func(v *responses.Options) *map[string]jsontext.Value { return &v.Extra })
-	addExtra(req, o.Extra, func(v *messages.Options) *map[string]jsontext.Value { return &v.Extra })
-	addExtra(req, o.Extra, func(v *generatecontent.Options) *map[string]jsontext.Value { return &v.Extra })
+	switch o.API {
+	case chatcompletions.API:
+		addExtra(req, o.Extra, func(v *chatcompletions.Options) *map[string]jsontext.Value { return &v.Extra })
+	case responses.API:
+		addExtra(req, o.Extra, func(v *responses.Options) *map[string]jsontext.Value { return &v.Extra })
+	case messages.API:
+		addExtra(req, o.Extra, func(v *messages.Options) *map[string]jsontext.Value { return &v.Extra })
+	case generatecontent.API:
+		addExtra(req, o.Extra, func(v *generatecontent.Options) *map[string]jsontext.Value { return &v.Extra })
+	}
+}
+
+// withPenalties returns o with the sampling penalties set as body fields.
+// fantasy has no request field for them, and of the APIs only chat
+// completions takes them at the top level. A penalty already configured
+// through provider_options wins.
+func (o ProviderOptions) withPenalties(frequency, presence *float64) ProviderOptions {
+	if o.API != chatcompletions.API {
+		return o
+	}
+	o.Extra = maps.Clone(o.Extra)
+	for key, penalty := range map[string]*float64{
+		"frequency_penalty": frequency,
+		"presence_penalty":  presence,
+	} {
+		if _, ok := o.Extra[key]; !ok && penalty != nil {
+			o.setExtra(key, *penalty)
+		}
+	}
+	return o
 }
 
 // addExtra sets extra on a copy of req's options of type *T, adding them if
@@ -117,6 +141,25 @@ const (
 	apiHyper        = "hyper"
 )
 
+// optionsProvider returns the api name whose options model's requests take. It
+// is servingProvider, except where buildProvider picks the client by wire type,
+// login or model instead: Hyper, a ChatGPT login and Claude on Vertex AI.
+func optionsProvider(providerCfg config.ProviderConfig, model catwalk.Model) string {
+	model.Type = config.NormalizeProviderType(model.EffectiveType(providerCfg.Type))
+	api := servingProvider(providerCfg, model)
+	switch {
+	case usesCodex(providerCfg.ID, providerCfg.OAuthToken):
+		return apiOpenAI
+	case providerCfg.ID == string(catwalk.InferenceProviderVertexAI) && isClaudeModelID(model.ID):
+		return apiAnthropic
+	case api == apiHyper && model.Type == catwalk.TypeMessages:
+		return apiAnthropic
+	case api == apiHyper && model.Type == catwalk.TypeResponses:
+		return apiOpenAI
+	}
+	return api
+}
+
 // buildProviderOptions builds the request options for model and providerCfg.
 func buildProviderOptions(model Model, providerCfg config.ProviderConfig, withDefaults bool) ProviderOptions {
 	// Merge catwalk defaults, provider options and model options, most
@@ -132,20 +175,15 @@ func buildProviderOptions(model Model, providerCfg config.ProviderConfig, withDe
 	if rc := requestReasoning(model, providerCfg, merged, withDefaults); rc != nil {
 		opts.Reasoning = rc
 	}
-	api := servingProvider(providerCfg, model.CatwalkCfg)
-	wireType := model.CatwalkCfg.EffectiveType(providerCfg.Type)
-
-	switch api {
+	switch optionsProvider(providerCfg, model.CatwalkCfg) {
 	case apiAnthropic, apiBedrock:
 		opts.configureMessages(merged)
-	case apiOpenAI, apiAzure:
+	case apiOpenAI:
+		opts.configureResponses(merged)
+	case apiAzure:
 		// Azure picks the responses API per model with a model-ID heuristic,
-		// as v1 did; every other provider follows the model's wire type.
-		responsesAPI := wireType == catwalk.TypeResponses
-		if api == apiAzure {
-			responsesAPI = isAzureResponsesModel(model.CatwalkCfg.ID)
-		}
-		if responsesAPI {
+		// as v1 did.
+		if isAzureResponsesModel(model.CatwalkCfg.ID) {
 			opts.configureResponses(merged)
 		} else {
 			opts.configureChatCompletions(merged)
@@ -218,8 +256,9 @@ func asInt(v any) (int, bool) {
 }
 
 // requestReasoning builds the reasoning configuration from the model's
-// catalog entry and the user's settings. Toggleable models only turn thinking
-// on when Think is set or an effort level was chosen explicitly.
+// catalog entry and the user's settings. A model with effort levels always gets
+// one, its default when none was chosen, as a resumed session has none. Think
+// only decides for models without levels, the ones the UI toggles it on.
 func requestReasoning(model Model, providerCfg config.ProviderConfig, merged map[string]any, withDefaults bool) *fantasy.ReasoningConfig {
 	var cfg *fantasy.ReasoningConfig
 	ensure := func() *fantasy.ReasoningConfig {
@@ -239,26 +278,15 @@ func requestReasoning(model Model, providerCfg config.ProviderConfig, merged map
 		}
 	}
 
-	base, canReason := modelcatalog.Reasoning(model.CatwalkCfg)
-	toggleable := model.CatwalkCfg.Reasoning.Thinking == catwalk.ThinkingToggleable
-	if withDefaults && canReason {
-		explicit := strings.TrimSpace(model.ModelCfg.ReasoningEffort)
-		if !toggleable || model.ModelCfg.Think || explicit != "" {
-			rc := fantasy.ReasoningConfig{Effort: base.Effort}
-			if !toggleable && model.ModelCfg.Think && explicit == "" {
-				// Manual extended thinking, as the Anthropic provider defaults
-				// to when Think is on without a level.
-				if api := servingProvider(providerCfg, model.CatwalkCfg); api == apiAnthropic || api == apiBedrock {
-					rc.Effort = fantasy.EffortAuto
-					rc.Budget = 2000
-				}
+	if withDefaults {
+		if effort, ok := effectiveReasoningEffort(model); ok {
+			ensure().Effort = effort
+		} else if model.ModelCfg.Think && model.CatwalkCfg.CanReason() {
+			ensure()
+			// The Messages API has no "on" without a level or a budget.
+			if api := optionsProvider(providerCfg, model.CatwalkCfg); api == apiAnthropic || api == apiBedrock {
+				cfg.Budget = 2000
 			}
-			if effort, ok := effectiveReasoningEffort(model); ok {
-				if e, ok := modelcatalog.Effort(model.CatwalkCfg, effort); ok {
-					rc.Effort = e
-				}
-			}
-			cfg = &rc
 		}
 	}
 
@@ -316,6 +344,7 @@ func isAzureResponsesModel(id string) bool {
 var azureResponsesGeneration = regexp.MustCompile(`gpt-(?:[4-9]|[1-9]\d)`)
 
 func (o *ProviderOptions) configureMessages(merged map[string]any) {
+	o.API = messages.API
 	opts := &messages.Options{}
 	opts.ThinkingDisplay, _ = merged["thinking_display"].(string)
 	if v, ok := merged["disable_parallel_tool_use"].(bool); ok {
@@ -338,6 +367,7 @@ func (o *ProviderOptions) configureMessages(merged map[string]any) {
 }
 
 func (o *ProviderOptions) configureResponses(merged map[string]any) {
+	o.API = responses.API
 	opts := &responses.Options{}
 	if v, ok := merged["store"].(bool); ok {
 		opts.Store = &v
@@ -352,7 +382,10 @@ func (o *ProviderOptions) configureResponses(merged map[string]any) {
 // chatCompletionsOptions reads the chat-completions fields every OpenAI-
 // compatible endpoint shares.
 func chatCompletionsOptions(merged map[string]any) *chatcompletions.Options {
-	opts := &chatcompletions.Options{}
+	// Reasoning is replayed whoever produced it: messages stored before
+	// producers were recorded have none, and Kimi rejects a tool-call turn
+	// without its reasoning.
+	opts := &chatcompletions.Options{ReplayReasoning: true}
 	opts.User, _ = merged["user"].(string)
 	if v, ok := merged["strict_tools"].(bool); ok {
 		opts.StrictTools = &v
@@ -364,12 +397,14 @@ func chatCompletionsOptions(merged map[string]any) *chatcompletions.Options {
 }
 
 func (o *ProviderOptions) configureChatCompletions(merged map[string]any) {
+	o.API = chatcompletions.API
 	o.Options = append(o.Options, chatCompletionsOptions(merged))
 	o.passThroughExtras(merged,
 		"user", "max_completion_tokens", "strict_tools", "reasoning_effort", "reasoning")
 }
 
 func (o *ProviderOptions) configureOpenRouter(merged map[string]any) {
+	o.API = chatcompletions.API
 	opts := &openrouter.Options{}
 	if v, ok := merged["include_usage"].(bool); ok && !v {
 		opts.OmitUsage = true
@@ -386,6 +421,7 @@ func (o *ProviderOptions) configureOpenRouter(merged map[string]any) {
 }
 
 func (o *ProviderOptions) configureVercel(merged map[string]any) {
+	o.API = chatcompletions.API
 	opts := &vercel.Options{}
 	if po, ok := merged["providerOptions"].(map[string]any); ok {
 		if gw, ok := po["gateway"].(map[string]any); ok {
@@ -404,6 +440,7 @@ func (o *ProviderOptions) configureVercel(merged map[string]any) {
 }
 
 func (o *ProviderOptions) configureGoogle(model Model, merged map[string]any, withDefaults bool) {
+	o.API = generatecontent.API
 	opts := &generatecontent.Options{}
 	if tc, ok := merged["thinking_config"].(map[string]any); ok {
 		if budget, ok := asInt(tc["thinking_budget"]); ok {
@@ -430,6 +467,7 @@ func (o *ProviderOptions) configureGoogle(model Model, merged map[string]any, wi
 }
 
 func (o *ProviderOptions) configureOpenAICompat(model Model, providerCfg config.ProviderConfig, merged map[string]any, withDefaults bool) {
+	o.API = chatcompletions.API
 	opts := chatCompletionsOptions(merged)
 	extraBody := map[string]any{}
 	if body, ok := merged["extra_body"].(map[string]any); ok {
@@ -437,19 +475,33 @@ func (o *ProviderOptions) configureOpenAICompat(model Model, providerCfg config.
 			extraBody[k] = v
 		}
 	}
-	reasoningEffort, hasEffort := effectiveReasoningEffort(model)
-	shouldSetEffort := withDefaults && hasEffort
-
-	if _, has := merged["reasoning_effort"]; !has && shouldSetEffort {
-		if o.Reasoning == nil {
-			o.Reasoning = &fantasy.ReasoningConfig{}
-		}
-		o.Reasoning.Effort = reasoningEffort
-	}
 
 	if withDefaults {
+		effort, hasEffort := effectiveReasoningEffort(model)
+		_, explicitEffort := merged["reasoning_effort"]
+		// Some models take the level in a field of their own, and
+		// reasoning_effort next to it would contradict or be rejected.
+		ownField := false
+		switch providerCfg.ID {
+		case string(catwalk.InferenceProviderIoNet):
+			ownField = model.CatwalkCfg.CanReason()
+			if o.Reasoning != nil && o.Reasoning.Effort != fantasy.EffortAuto {
+				effort, hasEffort = o.Reasoning.Effort, true
+			}
+		case string(catwalk.InferenceProviderOpenCodeGo), string(catwalk.InferenceProviderOpenCodeZen):
+			ownField = isMiniMaxModel(model) && !explicitEffort
+		}
 		if rule, ok := compatThinkingRules[providerCfg.ID]; ok {
-			rule(model, reasoningEffort, shouldSetEffort, extraBody)
+			rule(model, effort, hasEffort, extraBody)
+		}
+		if ownField {
+			o.Reasoning = nil
+		}
+	}
+	// Z.AI streams tool call arguments only when asked to.
+	if providerCfg.ID == string(catwalk.InferenceProviderZAI) {
+		if _, has := extraBody["tool_stream"]; !has {
+			extraBody["tool_stream"] = true
 		}
 	}
 	// Known custom providers put top_k under extra_body; hosted ones take
@@ -476,14 +528,17 @@ var compatThinkingRules = map[string]func(model Model, effort fantasy.Effort, ha
 	apiHyper: func(m Model, _ fantasy.Effort, _ bool, b map[string]any) {
 		b["thinking"] = m.ModelCfg.Think
 	},
-	string(catwalk.InferenceProviderIoNet): func(m Model, _ fantasy.Effort, _ bool, b map[string]any) {
-		if _, ok := b["reasoning"]; !ok && m.CatwalkCfg.CanReason() {
-			effort := "none"
-			if m.ModelCfg.Think {
-				effort = "medium"
-			}
-			b["reasoning"] = map[string]string{"effort": effort}
+	string(catwalk.InferenceProviderIoNet): func(m Model, effort fantasy.Effort, hasEffort bool, b map[string]any) {
+		if _, ok := b["reasoning"]; ok || !m.CatwalkCfg.CanReason() {
+			return
 		}
+		if !hasEffort {
+			effort = fantasy.EffortNone
+			if m.ModelCfg.Think {
+				effort = fantasy.EffortMedium
+			}
+		}
+		b["reasoning"] = map[string]string{"effort": effort.String()}
 	},
 	string(catwalk.InferenceProviderZAI):                    toggleThinking,
 	string(catwalk.InferenceProviderDeepSeek):               toggleThinking,
@@ -521,8 +576,12 @@ func basetenThinking(m Model, effort fantasy.Effort, hasEffort bool, b map[strin
 	}
 }
 
+func isMiniMaxModel(m Model) bool {
+	return strings.HasPrefix(strings.ToLower(m.CatwalkCfg.ID), "minimax")
+}
+
 func minimaxThinking(m Model, _ fantasy.Effort, hasEffort bool, b map[string]any) {
-	if !strings.HasPrefix(strings.ToLower(m.CatwalkCfg.ID), "minimax") {
+	if !isMiniMaxModel(m) {
 		return
 	}
 	if m.CatwalkCfg.CanReason() && (m.ModelCfg.Think || hasEffort) {

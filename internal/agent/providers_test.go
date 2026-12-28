@@ -1,0 +1,215 @@
+package agent
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+
+	"charm.land/catwalk/v3/pkg/catwalk"
+	"charm.land/fantasy/v2"
+	"charm.land/fantasy/v2/api/chatcompletions"
+	"charm.land/fantasy/v2/api/generatecontent"
+	"charm.land/fantasy/v2/api/messages"
+	"charm.land/fantasy/v2/api/responses"
+	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/oauth"
+	openaioauth "github.com/charmbracelet/crush/internal/oauth/openai"
+	"github.com/stretchr/testify/require"
+)
+
+// wireRequest is what a provider client put on the wire.
+type wireRequest struct {
+	url    string
+	header http.Header
+	body   map[string]any
+}
+
+// sendWire builds the client of providerCfg for model as production does and
+// returns the request it sends for msgs with opts applied.
+func sendWire(t *testing.T, providerCfg config.ProviderConfig, model Model, opts ProviderOptions, msgs ...fantasy.Message) wireRequest {
+	t.Helper()
+	c := &coordinator{cfg: config.NewTestStore(&config.Config{Options: &config.Options{}})}
+	client, err := c.buildProvider(t.Context(), providerCfg, model.ModelCfg, false, model.CatwalkCfg.EffectiveType(providerCfg.Type))
+	require.NoError(t, err)
+
+	var got wireRequest
+	hc := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		raw, err := io.ReadAll(r.Body)
+		if err != nil {
+			return nil, err
+		}
+		got.url, got.header = r.URL.String(), r.Header
+		if err := json.Unmarshal(raw, &got.body); err != nil {
+			return nil, err
+		}
+		return &http.Response{StatusCode: http.StatusBadRequest, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("{}")), Request: r}, nil
+	})}
+	switch client := client.(type) {
+	case *chatcompletions.Client:
+		client.Transport.HTTP = hc
+	case *responses.Client:
+		client.Transport.HTTP = hc
+	case *messages.Client:
+		client.Transport.HTTP = hc
+	case *generatecontent.Client:
+		client.Transport.HTTP = hc
+	default:
+		t.Fatalf("Unexpected client %T", client)
+	}
+
+	req := &fantasy.Request{
+		Model:     model.ModelCfg.Model,
+		MaxTokens: 8000,
+		Messages:  append([]fantasy.Message{fantasy.User("hi")}, msgs...),
+	}
+	opts.apply(req)
+	_, _ = fantasy.Generate(t.Context(), client, req)
+	require.NotEmpty(t, got.url, "the client sent a request")
+	return got
+}
+
+func wireModel(id string, reasoning catwalk.Reasoning) Model {
+	return Model{
+		CatwalkCfg: catwalk.Model{ID: id, Reasoning: reasoning},
+		ModelCfg:   config.SelectedModel{Model: id},
+	}
+}
+
+// OpenAI and Gemini answer 400 to a body field they do not know, so
+// session_id may only go to OpenRouter.
+func TestSessionIDOnlyReachesOpenRouter(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name  string
+		cfg   config.ProviderConfig
+		model string
+		want  bool
+	}{
+		{"openrouter", config.ProviderConfig{ID: "openrouter", Type: catwalk.TypeCompletions, APIKey: "k"}, "vendor/model", true},
+		{"anthropic", config.ProviderConfig{ID: "anthropic", Type: catwalk.TypeMessages, APIKey: "k"}, "claude-sonnet-4", false},
+		{"openai", config.ProviderConfig{ID: "openai", Type: catwalk.TypeResponses, APIKey: "k"}, "gpt-5", false},
+		{"openai login", config.ProviderConfig{ID: "openai", Type: catwalk.TypeResponses, OAuthToken: &oauth.Token{AccessToken: "t"}}, "gpt-5", false},
+		{"gemini", config.ProviderConfig{ID: "gemini", Type: catwalk.TypeCompletions, APIKey: "k"}, "gemini-3-pro", false},
+		{"openai-compatible", config.ProviderConfig{ID: "custom", Type: catwalk.TypeCompletions, BaseURL: "https://llm.example/v1", APIKey: "k"}, "m", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			model := wireModel(tt.model, catwalk.Reasoning{})
+			opts := getProviderOptions(model, tt.cfg)
+			injectOpenrouterSessionID(&opts, tt.cfg, "session")
+			body := sendWire(t, tt.cfg, model, opts).body
+			if tt.want {
+				require.NotEmpty(t, body["session_id"])
+			} else {
+				require.NotContains(t, body, "session_id")
+			}
+		})
+	}
+}
+
+// The configured extra body must reach the client that actually serves the
+// model, also where that is not the provider's usual API.
+func TestExtraBodyReachesTheServingAPI(t *testing.T) {
+	t.Parallel()
+	extra := map[string]any{"custom_field": "value"}
+	for _, tt := range []struct {
+		name  string
+		cfg   config.ProviderConfig
+		model string
+		api   string
+	}{
+		{"anthropic", config.ProviderConfig{ID: "anthropic", Type: catwalk.TypeMessages}, "claude-sonnet-4", messages.API},
+		{"claude on vertex", config.ProviderConfig{ID: "vertexai", Type: catwalk.TypeCompletions}, "claude-sonnet-4", messages.API},
+		{"gemini on vertex", config.ProviderConfig{ID: "vertexai", Type: catwalk.TypeCompletions}, "gemini-3-pro", generatecontent.API},
+		{"openai login", config.ProviderConfig{ID: "openai", Type: catwalk.TypeCompletions, OAuthToken: &oauth.Token{AccessToken: "t"}}, "gpt-5", responses.API},
+		{"hyper", config.ProviderConfig{ID: "hyper", Type: catwalk.TypeCompletions}, "m", chatcompletions.API},
+		{"hyper messages", config.ProviderConfig{ID: "hyper", Type: catwalk.TypeMessages}, "m", messages.API},
+		{"hyper responses", config.ProviderConfig{ID: "hyper", Type: catwalk.TypeResponses}, "m", responses.API},
+		{"vercel", config.ProviderConfig{ID: "vercel", Type: catwalk.TypeCompletions}, "m", chatcompletions.API},
+		{"local", config.ProviderConfig{ID: "local", Type: "ollama"}, "m", chatcompletions.API},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			tt.cfg.ExtraBody = extra
+			opts := getProviderOptions(wireModel(tt.model, catwalk.Reasoning{}), tt.cfg)
+			require.Equal(t, tt.api, opts.API)
+
+			req := &fantasy.Request{}
+			opts.apply(req)
+			got := map[string]bool{}
+			if o, ok := fantasy.OptionFor[*chatcompletions.Options](req); ok {
+				_, got[chatcompletions.API] = o.Extra["custom_field"]
+			}
+			if o, ok := fantasy.OptionFor[*responses.Options](req); ok {
+				_, got[responses.API] = o.Extra["custom_field"]
+			}
+			if o, ok := fantasy.OptionFor[*messages.Options](req); ok {
+				_, got[messages.API] = o.Extra["custom_field"]
+			}
+			if o, ok := fantasy.OptionFor[*generatecontent.Options](req); ok {
+				_, got[generatecontent.API] = o.Extra["custom_field"]
+			}
+			require.Equal(t, map[string]bool{tt.api: true}, got)
+		})
+	}
+}
+
+// Another provider's login must stay with that provider.
+func TestOAuthOnlyOpenAIUsesCodex(t *testing.T) {
+	t.Parallel()
+	token := &oauth.Token{AccessToken: "secret", AccountID: "acct"}
+	model := wireModel("m", catwalk.Reasoning{})
+
+	custom := config.ProviderConfig{ID: "custom", Type: catwalk.TypeResponses, BaseURL: "https://llm.example/v1", OAuthToken: token}
+	got := sendWire(t, custom, model, getProviderOptions(model, custom))
+	require.Equal(t, "https://llm.example/v1/responses", got.url)
+	require.Equal(t, "Bearer secret", got.header.Get("Authorization"))
+	require.Empty(t, got.header.Get("Chatgpt-Account-Id"))
+
+	openai := config.ProviderConfig{ID: "openai", Type: catwalk.TypeResponses, BaseURL: "https://llm.example/v1", OAuthToken: token}
+	got = sendWire(t, openai, model, getProviderOptions(model, openai))
+	require.True(t, strings.HasPrefix(got.url, openaioauth.CodexBaseURL), got.url)
+	require.Equal(t, "acct", got.header.Get("Chatgpt-Account-Id"))
+}
+
+func TestGeminiBaseURL(t *testing.T) {
+	t.Parallel()
+	const host = "https://generativelanguage.googleapis.com"
+	for in, want := range map[string]string{
+		host:                        host + "/v1beta",
+		host + "/":                  host + "/v1beta",
+		host + "/v1beta":            host + "/v1beta",
+		host + "/v1beta/":           host + "/v1beta",
+		host + "/v1":                host + "/v1",
+		host + "/v1alpha":           host + "/v1alpha",
+		"https://gw.example/gemini": "https://gw.example/gemini/v1beta",
+	} {
+		require.Equal(t, want, geminiBaseURL(in), in)
+	}
+
+	cfg := config.ProviderConfig{ID: "gemini", Type: catwalk.TypeCompletions, BaseURL: "https://gw.example", APIKey: "k"}
+	model := wireModel("gemini-3-pro", catwalk.Reasoning{})
+	got := sendWire(t, cfg, model, getProviderOptions(model, cfg))
+	require.True(t, strings.HasPrefix(got.url, "https://gw.example/v1beta/models/gemini-3-pro:"), got.url)
+}
+
+func TestBuildProviderRejectsUnknownType(t *testing.T) {
+	t.Parallel()
+	c := &coordinator{cfg: config.NewTestStore(&config.Config{Options: &config.Options{}})}
+	for providerType, wantErr := range map[catwalk.Type]bool{
+		"bogus":                 true,
+		"":                      true,
+		"ollama":                false,
+		"openai-compat":         false, // A catwalk v2 name.
+		catwalk.TypeCompletions: false,
+	} {
+		_, err := c.buildProvider(t.Context(), config.ProviderConfig{ID: "custom", Type: providerType}, config.SelectedModel{Model: "m"}, false, providerType)
+		if wantErr {
+			require.ErrorContains(t, err, "provider type not supported", string(providerType))
+		} else {
+			require.NoError(t, err, string(providerType))
+		}
+	}
+}

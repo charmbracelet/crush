@@ -599,3 +599,32 @@ func TestReasoningStatesAreDistinct(t *testing.T) {
 	require.False(t, msg.IsStreamingReasoning(), "the reasoning block closed")
 	require.True(t, msg.HasReasoningAwaitingAnswer(), "but no answer has arrived yet")
 }
+
+// An OpenAI reasoning item without a summary streams no text, so nothing has
+// started a part for its encrypted content yet.
+func TestSetReasoningResponsesDataWithoutText(t *testing.T) {
+	t.Parallel()
+
+	encrypted := "gAAAAABopaque"
+	msg := &Message{Role: Assistant, Model: "gpt-5"}
+	msg.AppendContent("answer")
+	msg.SetReasoningResponsesData(&ResponsesReasoningData{ItemID: "rs_1", EncryptedContent: &encrypted})
+
+	parts := msg.ToAIMessage()[0].Parts
+	require.Len(t, parts, 2)
+	require.Equal(t, "rs_1", parts[0].Reasoning.ID)
+	require.Equal(t, []byte(encrypted), parts[0].Reasoning.Encrypted)
+	require.Equal(t, "answer", parts[1].Text)
+}
+
+func TestFinishThinkingReachesTextAfterRedactedBlock(t *testing.T) {
+	t.Parallel()
+
+	msg := &Message{Role: Assistant, Parts: []ContentPart{
+		ReasoningContent{RedactedData: "opaque", FinishedAt: 1},
+		ReasoningContent{Thinking: "hmm", StartedAt: 1},
+	}}
+	msg.FinishThinking()
+	require.Equal(t, int64(1), msg.Parts[0].(ReasoningContent).FinishedAt)
+	require.NotZero(t, msg.ReasoningContent().FinishedAt)
+}

@@ -2,10 +2,13 @@ package agent
 
 import (
 	"bytes"
+	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"iter"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -17,10 +20,14 @@ import (
 	"testing"
 	"time"
 
+	"charm.land/catwalk/v3/pkg/catwalk"
 	"charm.land/fantasy/v2"
 	fantasyagent "charm.land/fantasy/v2/agent"
+	"charm.land/fantasy/v2/api/chatcompletions"
 	"charm.land/fantasy/v2/fantasytest"
 	"github.com/charmbracelet/crush/internal/agent/tools"
+	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/csync"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/session"
 	"github.com/stretchr/testify/assert"
@@ -1477,4 +1484,181 @@ func TestMCPInstructions_StableSortedOrder(t *testing.T) {
 	want := "\n\n<mcp-instructions>\nA\n\nB\n\nC\n\nD\n\n\n</mcp-instructions>"
 	require.Equal(t, want, mcpInstructions(byServer))
 	require.Empty(t, mcpInstructions(map[string]string{"empty": ""}))
+}
+
+// A session that moves from a vision model to a text-only one still holds the
+// images its tools returned; sending them would fail every later request.
+func TestPreparePrompt_ReplacesToolImagesForTextOnlyModels(t *testing.T) {
+	t.Parallel()
+	sa := &sessionAgent{}
+	image := base64.StdEncoding.EncodeToString([]byte("fake-image-data"))
+	msgs := []message.Message{
+		{Role: message.Assistant, Parts: []message.ContentPart{message.ToolCall{ID: "c1", Name: "view", Input: "{}", Finished: true}}},
+		{Role: message.Tool, Parts: []message.ContentPart{message.ToolResult{ToolCallID: "c1", Name: "view", Data: image, MIMEType: "image/png"}}},
+	}
+
+	resultParts := func(supportsImages bool) []fantasy.Part {
+		history, _ := sa.preparePrompt(msgs, supportsImages, false)
+		require.Len(t, history, 2)
+		result, ok := toolResultOf(history[1].Parts[0])
+		require.True(t, ok)
+		require.Equal(t, "c1", result.CallID)
+		require.Len(t, result.Parts, 1)
+		return result.Parts
+	}
+	textOnly := resultParts(false)[0]
+	require.Equal(t, fantasy.PartText, textOnly.Kind)
+	require.Equal(t, toolFileOmittedNote, textOnly.Text)
+	require.Equal(t, fantasy.PartFile, resultParts(true)[0].Kind)
+}
+
+// The penalties of a call reach its request, not just the options builder.
+func TestRunSendsPenalties(t *testing.T) {
+	t.Parallel()
+	env := testEnv(t)
+	model := textModel("done")
+	sa := testSessionAgent(env, model, textModel("title"), "system")
+	sess, err := env.sessions.Create(t.Context(), "s")
+	require.NoError(t, err)
+	_, err = sa.Run(t.Context(), SessionAgentCall{
+		SessionID:        sess.ID,
+		Prompt:           "hi",
+		ProviderOptions:  ProviderOptions{API: chatcompletions.API},
+		FrequencyPenalty: ptr(0.5),
+		PresencePenalty:  ptr(0.25),
+	})
+	require.NoError(t, err)
+	got, ok := fantasy.OptionFor[*chatcompletions.Options](&model.Requests()[0])
+	require.True(t, ok)
+	require.Equal(t, "0.5", string(got.Extra["frequency_penalty"]))
+	require.Equal(t, "0.25", string(got.Extra["presence_penalty"]))
+}
+
+// A turn retried after output keeps only the last attempt's reply.
+func TestRunRetryDropsPartialReply(t *testing.T) {
+	t.Parallel()
+	env := testEnv(t)
+	model := &fantasytest.Fake{Turns: []fantasytest.Turn{
+		partialTurn(&fantasy.Error{Kind: fantasy.ErrOverloaded, RetryAfter: time.Millisecond}),
+		textTurn("answer"),
+	}}
+	sa := testSessionAgent(env, model, textModel("title"), "system")
+	sess, err := env.sessions.Create(t.Context(), "s")
+	require.NoError(t, err)
+	_, err = sa.Run(t.Context(), SessionAgentCall{SessionID: sess.ID, Prompt: "hi"})
+	require.NoError(t, err)
+	msgs, err := env.messages.List(t.Context(), sess.ID)
+	require.NoError(t, err)
+	require.Len(t, msgs, 2)
+	require.Equal(t, "answer", msgs[1].Content().Text)
+}
+
+// Thinking ends when the answer starts, not when the whole response is done.
+func TestRunFinishesThinkingAtFirstText(t *testing.T) {
+	t.Parallel()
+	env := testEnv(t)
+	sess, err := env.sessions.Create(t.Context(), "s")
+	require.NoError(t, err)
+	reasoning := func() message.ReasoningContent {
+		require.NoError(t, env.messages.FlushAll(t.Context()))
+		msg, err := env.messages.GetLastAssistantMessage(t.Context(), sess.ID)
+		require.NoError(t, err)
+		return msg.ReasoningContent()
+	}
+	model := fantasy.ModelFunc(func(ctx context.Context, req *fantasy.Request) iter.Seq2[fantasy.Event, error] {
+		turn := fantasytest.Turn{Parts: []fantasy.Part{
+			{Kind: fantasy.PartReasoning, Reasoning: &fantasy.Reasoning{Text: "hmm"}},
+			fantasy.TextPart("answer"),
+		}}
+		return func(yield func(fantasy.Event, error) bool) {
+			for ev, err := range turnStream(ctx, req, turn) {
+				if !yield(ev, err) {
+					return
+				}
+				switch ev.Kind {
+				case fantasy.EventReasoningDelta:
+					require.Zero(t, reasoning().FinishedAt)
+				case fantasy.EventTextDelta:
+					require.NotZero(t, reasoning().FinishedAt)
+				}
+			}
+		}
+	})
+	sa := testSessionAgent(env, model, textModel("title"), "system")
+	_, err = sa.Run(t.Context(), SessionAgentCall{SessionID: sess.ID, Prompt: "hi"})
+	require.NoError(t, err)
+	require.Equal(t, "hmm", reasoning().Thinking)
+}
+
+// OpenRouter's :exacto suffix goes on the wire only: a session is resumed on
+// the model its last reply names, which the catalog lists without it.
+func TestExactoSessionResumesOnItsModel(t *testing.T) {
+	t.Parallel()
+	const modelID = "openai/gpt-oss-120b"
+	env := testEnv(t)
+	model := textModel("done")
+	sa := testSessionAgent(env, model, textModel("title"), "system").(*sessionAgent)
+	large := sa.Model()
+	large.ModelCfg = config.SelectedModel{Provider: "openrouter", Model: modelID}
+	large.RequestModelID = modelID + ":exacto"
+	c := &coordinator{messages: env.messages, cfg: config.NewTestStore(&config.Config{
+		Options: &config.Options{},
+		Models:  map[config.SelectedModelType]config.SelectedModel{config.SelectedModelTypeLarge: {Provider: "other", Model: "default"}},
+		Providers: csync.NewMapFrom(map[string]config.ProviderConfig{
+			"openrouter": {ID: "openrouter", Models: []catwalk.Model{{ID: modelID}}},
+		}),
+	})}
+	requireResumes := func(sessionID string) {
+		t.Helper()
+		sel, sticky, err := c.sessionSelection(t.Context(), sessionID)
+		require.NoError(t, err)
+		require.True(t, sticky)
+		require.Equal(t, large.ModelCfg, sel)
+	}
+
+	sess, err := env.sessions.Create(t.Context(), "s")
+	require.NoError(t, err)
+	call := SessionAgentCall{SessionID: sess.ID, Prompt: "hi", Model: large}
+	_, err = sa.Run(t.Context(), call)
+	require.NoError(t, err)
+	require.Equal(t, modelID+":exacto", model.Requests()[0].Model)
+	requireResumes(sess.ID)
+
+	canceled, err := env.sessions.Create(t.Context(), "canceled")
+	require.NoError(t, err)
+	call.SessionID = canceled.ID
+	require.NoError(t, sa.persistCanceledTurn(t.Context(), call, false))
+	requireResumes(canceled.ID)
+}
+
+// Reasoning metadata arrives after all text has streamed, so the redacted
+// block must not take over the thinking that followed it.
+func TestStoreReasoningMetadata_RedactedBeforeSigned(t *testing.T) {
+	t.Parallel()
+	msg := &message.Message{Role: message.Assistant}
+	msg.AppendReasoningContent("visible")
+	for _, reasoning := range []fantasy.Reasoning{
+		{Encrypted: []byte("opaque"), Producer: "messages:claude"},
+		{Text: "visible", Signature: []byte("sig"), Producer: "messages:claude"},
+	} {
+		storeReasoningMetadata(msg, reasoning)
+	}
+	parts := msg.ToAIMessage()[0].Parts
+	require.Len(t, parts, 2)
+	require.Equal(t, "opaque", string(parts[0].Reasoning.Encrypted))
+	require.Empty(t, parts[0].Reasoning.Text)
+	require.Equal(t, "visible", parts[1].Reasoning.Text)
+	require.Equal(t, "sig", string(parts[1].Reasoning.Signature))
+}
+
+// A gateway's encrypted reasoning comes with its text and stays one block.
+func TestStoreReasoningMetadata_EncryptedWithText(t *testing.T) {
+	t.Parallel()
+	msg := &message.Message{Role: message.Assistant}
+	msg.AppendReasoningContent("summary")
+	storeReasoningMetadata(msg, fantasy.Reasoning{Text: "summary", Encrypted: []byte("opaque"), Producer: "openrouter/openai-responses-v1:gpt"})
+	parts := msg.ToAIMessage()[0].Parts
+	require.Len(t, parts, 1)
+	require.Equal(t, "summary", parts[0].Reasoning.Text)
+	require.Equal(t, "opaque", string(parts[0].Reasoning.Encrypted))
 }

@@ -528,17 +528,18 @@ func (m *Message) AppendContent(delta string) {
 	}
 }
 
-func (m *Message) AppendReasoningContent(delta string) {
+func (m *Message) AppendReasoningContent(delta string) int {
 	if i := m.textReasoning(); i >= 0 {
 		c := m.Parts[i].(ReasoningContent)
 		c.Thinking += delta
 		m.Parts[i] = c
-		return
+		return i
 	}
 	m.Parts = append(m.Parts, ReasoningContent{
 		Thinking:  delta,
 		StartedAt: time.Now().Unix(),
 	})
+	return len(m.Parts) - 1
 }
 
 // textReasoning returns the index of the first reasoning part that is not a
@@ -553,26 +554,30 @@ func (m *Message) textReasoning() int {
 	return -1
 }
 
-func (m *Message) AppendThoughtSignature(signature string, toolCallID string) {
+// AppendThoughtSignature and the appenders below return the index of the
+// part they wrote to.
+func (m *Message) AppendThoughtSignature(signature string, toolCallID string) int {
 	for i, part := range m.Parts {
 		if c, ok := part.(ReasoningContent); ok {
 			c.ThoughtSignature += signature
-			c.ToolID = toolCallID
+			c.ToolID = cmp.Or(toolCallID, c.ToolID)
 			m.Parts[i] = c
-			return
+			return i
 		}
 	}
-	m.Parts = append(m.Parts, ReasoningContent{ThoughtSignature: signature})
+	m.Parts = append(m.Parts, ReasoningContent{ThoughtSignature: signature, ToolID: toolCallID})
+	return len(m.Parts) - 1
 }
 
-func (m *Message) AppendReasoningSignature(signature string) {
+func (m *Message) AppendReasoningSignature(signature string) int {
 	if i := m.textReasoning(); i >= 0 {
 		c := m.Parts[i].(ReasoningContent)
 		c.Signature += signature
 		m.Parts[i] = c
-		return
+		return i
 	}
 	m.Parts = append(m.Parts, ReasoningContent{Signature: signature})
+	return len(m.Parts) - 1
 }
 
 // AppendRedactedReasoning stores a redacted thinking block, which has no
@@ -580,7 +585,7 @@ func (m *Message) AppendReasoningSignature(signature string) {
 // are never merged because each is replayed as one. Block metadata arrives in
 // order once the text has streamed, so thinking that is still unsigned belongs
 // to a later block and the redacted one goes ahead of it.
-func (m *Message) AppendRedactedReasoning(data string) {
+func (m *Message) AppendRedactedReasoning(data string) int {
 	redacted := ReasoningContent{RedactedData: data}
 	for i := len(m.Parts) - 1; i >= 0; i-- {
 		c, ok := m.Parts[i].(ReasoningContent)
@@ -592,25 +597,40 @@ func (m *Message) AppendRedactedReasoning(data string) {
 		}
 		if c.Thinking != "" {
 			m.Parts = slices.Insert(m.Parts, i, ContentPart(redacted))
-			return
+			return i
 		}
 		c.RedactedData = data
 		m.Parts[i] = c
-		return
+		return i
 	}
 	m.Parts = append(m.Parts, redacted)
+	return len(m.Parts) - 1
 }
 
 // SetReasoningEncrypted stores the encrypted form of the reasoning whose text
 // was streamed, on the same part, since both are replayed as one block.
-func (m *Message) SetReasoningEncrypted(data string) {
+func (m *Message) SetReasoningEncrypted(data string) int {
 	if i := m.textReasoning(); i >= 0 {
 		c := m.Parts[i].(ReasoningContent)
 		c.RedactedData = data
 		m.Parts[i] = c
-		return
+		return i
 	}
 	m.Parts = append(m.Parts, ReasoningContent{RedactedData: data})
+	return len(m.Parts) - 1
+}
+
+// SetReasoningToolID records the provider's id of the reasoning part at i,
+// which OpenRouter's Gemini models use to pair it with a tool call. An empty
+// id or an index that holds no reasoning is ignored.
+func (m *Message) SetReasoningToolID(i int, id string) {
+	if id == "" || i < 0 || i >= len(m.Parts) {
+		return
+	}
+	if c, ok := m.Parts[i].(ReasoningContent); ok {
+		c.ToolID = id
+		m.Parts[i] = c
+	}
 }
 
 // SetReasoningResponsesData stores the replay data of a Responses reasoning
@@ -740,6 +760,7 @@ func (tc ReasoningContent) toReasoning(model string) fantasy.Part {
 	case tc.RedactedData != "":
 		r.Encrypted = []byte(tc.RedactedData)
 	}
+	r.ID = cmp.Or(r.ID, tc.ToolID)
 	return fantasy.Part{Kind: fantasy.PartReasoning, Reasoning: r}
 }
 

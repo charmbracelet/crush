@@ -271,3 +271,25 @@ func TestGenerateTitle_NonReasoningGemini(t *testing.T) {
 	require.True(t, ok, "options should carry generatecontent options")
 	require.Nil(t, got.ThinkingBudget, "no thinking budget for a title call")
 }
+
+// OpenRouter's :exacto suffix is part of the model a title is asked of.
+func TestGenerateTitle_KeepsRequestModelID(t *testing.T) {
+	t.Parallel()
+	env := testEnv(t)
+	small := textModel("title")
+	sa := NewSessionAgent(SessionAgentOptions{
+		MCP: mcp.NewManager(nil),
+		Models: fixedModels(
+			Model{Model: textModel("title"), CatwalkCfg: catwalk.Model{ID: "large"}},
+			Model{
+				Model:          small,
+				ModelCfg:       config.SelectedModel{Provider: "openrouter", Model: "openai/gpt-oss-120b"},
+				RequestModelID: "openai/gpt-oss-120b:exacto",
+			},
+		),
+		Sessions: env.sessions,
+		Messages: env.messages,
+	}).(*sessionAgent)
+
+	require.Equal(t, "openai/gpt-oss-120b:exacto", generateTitle(t, sa, env, small).Model)
+}

@@ -2102,7 +2102,7 @@ func (a *sessionAgent) generateTitle(ctx context.Context, sessionID string, user
 		// each attempt carries its own provider's session headers and
 		// provider options.
 		req := &fantasy.Request{
-			Model:     attempt.model.ModelCfg.Model,
+			Model:     attempt.model.modelID(),
 			MaxTokens: int(tok),
 			Header:    headerMap(sessionHeaders(sessionID, attempt.model.SessionAffinityHeader)),
 		}
@@ -2616,18 +2616,21 @@ func (s *StepResult) recordRepair(repaired fantasy.ToolCall) {
 // storeReasoningMetadata saves the provider data a finished reasoning block
 // needs to be replayed on later requests.
 func storeReasoningMetadata(msg *message.Message, reasoning fantasy.Reasoning) {
+	api, _, _ := strings.Cut(reasoning.Producer, ":")
+	// A Responses item id is kept with the item's replay data. Elsewhere the
+	// id, such as the tool call a Gemini signature belongs to, is kept in
+	// ToolID on the block that got the data.
+	stored := -1
 	switch {
 	case len(reasoning.Signature) > 0:
-		api, _, _ := strings.Cut(reasoning.Producer, ":")
 		if api == "generatecontent" {
 			// Gemini thought signatures are replayed as base64 text in the
 			// stored message.
-			msg.AppendThoughtSignature(base64.StdEncoding.EncodeToString(reasoning.Signature), "")
+			stored = msg.AppendThoughtSignature(base64.StdEncoding.EncodeToString(reasoning.Signature), "")
 		} else {
-			msg.AppendReasoningSignature(string(reasoning.Signature))
+			stored = msg.AppendReasoningSignature(string(reasoning.Signature))
 		}
 	case len(reasoning.Encrypted) > 0:
-		api, _, _ := strings.Cut(reasoning.Producer, ":")
 		if api == "responses" {
 			encrypted := string(reasoning.Encrypted)
 			msg.SetReasoningResponsesData(&message.ResponsesReasoningData{
@@ -2636,11 +2639,18 @@ func storeReasoningMetadata(msg *message.Message, reasoning fantasy.Reasoning) {
 			})
 		} else if reasoning.Text != "" {
 			// OpenRouter and Vercel return one block holding both.
-			msg.SetReasoningEncrypted(string(reasoning.Encrypted))
+			stored = msg.SetReasoningEncrypted(string(reasoning.Encrypted))
 		} else {
-			msg.AppendRedactedReasoning(string(reasoning.Encrypted))
+			stored = msg.AppendRedactedReasoning(string(reasoning.Encrypted))
 		}
 	case reasoning.ID != "":
-		msg.SetReasoningResponsesData(&message.ResponsesReasoningData{ItemID: reasoning.ID})
+		if api == "responses" {
+			msg.SetReasoningResponsesData(&message.ResponsesReasoningData{ItemID: reasoning.ID})
+		} else if reasoning.Text != "" {
+			stored = msg.AppendReasoningContent("")
+		}
+	}
+	if api != "responses" {
+		msg.SetReasoningToolID(stored, reasoning.ID)
 	}
 }

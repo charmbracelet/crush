@@ -8,6 +8,7 @@ import (
 	"maps"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"charm.land/catwalk/v3/pkg/catwalk"
@@ -33,6 +34,9 @@ type ProviderOptions struct {
 	// Extra is sent through that API's options only.
 	API   string
 	Extra map[string]jsontext.Value
+	// noSampling is set for OpenAI reasoning models, which reject the
+	// sampling parameters.
+	noSampling bool
 }
 
 // apply writes o onto req. It never mutates o.
@@ -55,6 +59,12 @@ func (o ProviderOptions) apply(req *fantasy.Request) {
 		parallel := *o.ParallelToolCalls
 		req.ParallelToolCalls = &parallel
 	}
+	if o.noSampling {
+		req.Temperature, req.TopP = nil, nil
+	}
+	if o.API == responses.API {
+		req.TopK = nil // the Responses API has no top_k
+	}
 	if len(o.Extra) == 0 {
 		return
 	}
@@ -75,7 +85,7 @@ func (o ProviderOptions) apply(req *fantasy.Request) {
 // completions takes them at the top level. A penalty already configured
 // through provider_options wins.
 func (o ProviderOptions) withPenalties(frequency, presence *float64) ProviderOptions {
-	if o.API != chatcompletions.API {
+	if o.API != chatcompletions.API || o.noSampling {
 		return o
 	}
 	o.Extra = maps.Clone(o.Extra)
@@ -177,7 +187,7 @@ func buildProviderOptions(model Model, providerCfg config.ProviderConfig, withDe
 	}
 	switch optionsProvider(providerCfg, model.CatwalkCfg) {
 	case apiAnthropic, apiBedrock:
-		opts.configureMessages(merged)
+		opts.configureMessages(requestModelID(model), merged)
 	case apiOpenAI:
 		opts.configureResponses(merged)
 	case apiAzure:
@@ -197,11 +207,107 @@ func buildProviderOptions(model Model, providerCfg config.ProviderConfig, withDe
 	default:
 		opts.configureOpenAICompat(model, providerCfg, merged, withDefaults)
 	}
+	opts.configureReasoningModel(requestModelID(model), merged)
 	// Provider-level extra body fields apply to every request.
 	for k, v := range providerCfg.ExtraBody {
 		opts.setExtra(k, v)
 	}
 	return opts
+}
+
+// requestModelID is the id of the model the options are built for.
+func requestModelID(model Model) string {
+	return cmp.Or(model.ModelCfg.Model, model.CatwalkCfg.ID)
+}
+
+// reasoningModelPattern, nonReasoningModelPattern and the two functions
+// below them are v1 fantasy's rules for which models reason.
+var (
+	reasoningModelPattern    = regexp.MustCompile(`(?:^|[-.])(?:o[134]|oss)|gpt-[5-9]|codex-|computer-use`)
+	nonReasoningModelPattern = regexp.MustCompile(`gpt-3|gpt-4|chatgpt-|-chat`)
+)
+
+// isReasoningModel reports whether a Chat Completions model reasons. Chat
+// Completions serves arbitrary models, so only known families qualify.
+func isReasoningModel(modelID string) bool {
+	id := strings.ToLower(modelID)
+	return reasoningModelPattern.MatchString(id) && !nonReasoningModelPattern.MatchString(id)
+}
+
+// isResponsesReasoningModel reports whether a Responses API model reasons.
+// Every current OpenAI generation does, so only known exceptions don't.
+func isResponsesReasoningModel(modelID string) bool {
+	return !nonReasoningModelPattern.MatchString(strings.ToLower(modelID))
+}
+
+// configureReasoningModel adapts the request for OpenAI reasoning models:
+// they take no sampling parameters, and on Chat Completions cap output with
+// max_completion_tokens instead of max_tokens. A configured cap field wins.
+func (o *ProviderOptions) configureReasoningModel(modelID string, merged map[string]any) {
+	switch o.API {
+	case responses.API:
+		o.noSampling = isResponsesReasoningModel(modelID)
+	case chatcompletions.API:
+		if !isReasoningModel(modelID) {
+			return
+		}
+		o.noSampling = true
+		_, maxTokens := merged["max_tokens"]
+		_, maxCompletionTokens := merged["max_completion_tokens"]
+		if !maxTokens && !maxCompletionTokens {
+			o.chatOptions().MaxCompletionTokens = true
+		}
+	}
+}
+
+// chatOptions returns o's chat completions options, adding them if o has
+// none.
+func (o *ProviderOptions) chatOptions() *chatcompletions.Options {
+	for _, opt := range o.Options {
+		if chat, ok := opt.(*chatcompletions.Options); ok {
+			return chat
+		}
+	}
+	chat := &chatcompletions.Options{}
+	o.Options = append(o.Options, chat)
+	return chat
+}
+
+// defaultsToAdaptiveThinking reports whether the model thinks adaptively
+// even when nothing asks for thinking.
+func defaultsToAdaptiveThinking(modelID string) bool {
+	return strings.Contains(strings.ToLower(modelID), "claude-mythos-preview")
+}
+
+// adaptiveOnlyFamilies are the model families, besides Opus 4.7 and later
+// 4.x, that reject a manual thinking budget and omit thinking text unless a
+// display is requested. They are matched by substring, so dated and
+// platform-qualified ids resolve like the bare alias.
+var adaptiveOnlyFamilies = []string{
+	"claude-opus-5",
+	"claude-sonnet-5",
+	"claude-fable-5",
+	"claude-mythos-5",
+}
+
+// opus4Minor captures the minor version of an Opus 4.x id; a longer number
+// is a date.
+var opus4Minor = regexp.MustCompile(`claude-opus-4[-.](\d{1,2})(?:\D|$)`)
+
+// requiresAdaptiveThinking reports whether the model must be sent adaptive
+// thinking, with a summarized display to get any thinking text back.
+func requiresAdaptiveThinking(modelID string) bool {
+	id := strings.ToLower(strings.TrimSpace(modelID))
+	if defaultsToAdaptiveThinking(id) ||
+		slices.ContainsFunc(adaptiveOnlyFamilies, func(family string) bool { return strings.Contains(id, family) }) {
+		return true
+	}
+	match := opus4Minor.FindStringSubmatch(id)
+	if match == nil {
+		return false
+	}
+	minor, err := strconv.Atoi(match[1])
+	return err == nil && minor >= 7
 }
 
 // mergeMaps deep-merges src into dst, with src winning. Nested maps are
@@ -343,7 +449,7 @@ func isAzureResponsesModel(id string) bool {
 // Responses API, as v1's heuristic did.
 var azureResponsesGeneration = regexp.MustCompile(`gpt-(?:[4-9]|[1-9]\d)`)
 
-func (o *ProviderOptions) configureMessages(merged map[string]any) {
+func (o *ProviderOptions) configureMessages(modelID string, merged map[string]any) {
 	o.API = messages.API
 	opts := &messages.Options{}
 	opts.ThinkingDisplay, _ = merged["thinking_display"].(string)
@@ -355,10 +461,18 @@ func (o *ProviderOptions) configureMessages(merged map[string]any) {
 	if betas, ok := merged["betas"]; ok {
 		_ = decodeInto(betas, &opts.Betas)
 	}
-	if o.Reasoning != nil && o.Reasoning.Effort != fantasy.EffortAuto && o.Reasoning.Budget == 0 {
-		// Effort levels use adaptive thinking; a manual budget uses the
-		// classic thinking parameter.
+	if o.Reasoning == nil && defaultsToAdaptiveThinking(modelID) {
+		o.Reasoning = &fantasy.ReasoningConfig{}
+	}
+	adaptiveOnly := requiresAdaptiveThinking(modelID)
+	// Effort levels use adaptive thinking; a manual budget uses the classic
+	// thinking parameter, on the models that still take one.
+	if rc := o.Reasoning; rc != nil && (adaptiveOnly || rc.Effort != fantasy.EffortAuto && rc.Budget == 0) {
 		opts.AdaptiveThinking = true
+		if adaptiveOnly {
+			rc.Budget = 0
+			opts.ThinkingDisplay = cmp.Or(opts.ThinkingDisplay, "summarized")
+		}
 	}
 	if body, ok := merged["extra_body"].(map[string]any); ok {
 		o.mergeExtraBody(body)
@@ -390,8 +504,9 @@ func chatCompletionsOptions(merged map[string]any) *chatcompletions.Options {
 	if v, ok := merged["strict_tools"].(bool); ok {
 		opts.StrictTools = &v
 	}
-	if _, ok := merged["max_completion_tokens"]; ok {
-		opts.MaxCompletionTokens = true
+	if v, ok := merged["max_completion_tokens"]; ok {
+		enabled, isBool := v.(bool)
+		opts.MaxCompletionTokens = !isBool || enabled
 	}
 	return opts
 }
@@ -417,7 +532,9 @@ func (o *ProviderOptions) configureOpenRouter(merged map[string]any) {
 	}
 	o.passThroughExtras(merged,
 		"include_usage", "omit_usage", "extra_body", "reasoning_effort")
-	o.Options = append(o.Options, opts)
+	// Messages stored before producers were recorded replay only as text,
+	// and Kimi rejects a tool-call turn without its reasoning.
+	o.Options = append(o.Options, opts, &chatcompletions.Options{ReplayReasoning: true})
 }
 
 func (o *ProviderOptions) configureVercel(merged map[string]any) {
@@ -456,6 +573,11 @@ func (o *ProviderOptions) configureGoogle(model Model, merged map[string]any, wi
 	if _, hasThinking := merged["thinking_config"]; withDefaults && !hasThinking && strings.HasPrefix(model.CatwalkCfg.ID, "gemini-2") {
 		budget := 2000
 		opts.ThinkingBudget = &budget
+	}
+	// fantasy asks for thought summaries only when the request configures
+	// reasoning, so a budget sent on its own would hide them.
+	if o.Reasoning == nil && !opts.HideThoughts && opts.ThinkingBudget != nil && *opts.ThinkingBudget != 0 {
+		o.Reasoning = &fantasy.ReasoningConfig{}
 	}
 	opts.CachedContent, _ = merged["cached_content"].(string)
 	if ss, ok := merged["safety_settings"]; ok {

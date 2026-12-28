@@ -34,6 +34,27 @@ func sendWire(t *testing.T, providerCfg config.ProviderConfig, model Model, opts
 	client, err := c.buildProvider(t.Context(), providerCfg, model.ModelCfg, false, model.CatwalkCfg.EffectiveType(providerCfg.Type))
 	require.NoError(t, err)
 
+	req := &fantasy.Request{
+		Model:     model.ModelCfg.Model,
+		MaxTokens: 8000,
+		Messages:  append([]fantasy.Message{fantasy.User("hi")}, msgs...),
+	}
+	opts.apply(req)
+	return sendRequest(t, client, req)
+}
+
+// sendRequest runs req through client, unwrapping middleware to reach its
+// transport, and captures what was put on the wire.
+func sendRequest(t *testing.T, client fantasy.Model, req *fantasy.Request) wireRequest {
+	t.Helper()
+	wire := client
+	for {
+		wrapper, ok := wire.(interface{ Unwrap() fantasy.Model })
+		if !ok {
+			break
+		}
+		wire = wrapper.Unwrap()
+	}
 	var got wireRequest
 	hc := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		raw, err := io.ReadAll(r.Body)
@@ -46,7 +67,7 @@ func sendWire(t *testing.T, providerCfg config.ProviderConfig, model Model, opts
 		}
 		return &http.Response{StatusCode: http.StatusBadRequest, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("{}")), Request: r}, nil
 	})}
-	switch client := client.(type) {
+	switch client := wire.(type) {
 	case *chatcompletions.Client:
 		client.Transport.HTTP = hc
 	case *responses.Client:
@@ -59,12 +80,6 @@ func sendWire(t *testing.T, providerCfg config.ProviderConfig, model Model, opts
 		t.Fatalf("Unexpected client %T", client)
 	}
 
-	req := &fantasy.Request{
-		Model:     model.ModelCfg.Model,
-		MaxTokens: 8000,
-		Messages:  append([]fantasy.Message{fantasy.User("hi")}, msgs...),
-	}
-	opts.apply(req)
 	_, _ = fantasy.Generate(t.Context(), client, req)
 	require.NotEmpty(t, got.url, "the client sent a request")
 	return got

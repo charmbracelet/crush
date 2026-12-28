@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"iter"
+	"net"
 	"net/http"
 	"testing"
 	"testing/synctest"
@@ -205,4 +206,24 @@ func TestMarkLastPartCached(t *testing.T) {
 	only := []fantasy.Part{reasoning}
 	markLastPartCached(only)
 	require.Nil(t, only[0].Cache)
+}
+
+// A TCP dial timeout matches context.DeadlineExceeded although the caller
+// has not given up.
+func TestRetryModel_RetriesDialTimeout(t *testing.T) {
+	t.Parallel()
+	_, dialErr := (&net.Dialer{Timeout: time.Nanosecond}).DialContext(t.Context(), "tcp", "127.0.0.1:9")
+	require.ErrorIs(t, dialErr, context.DeadlineExceeded)
+	failure := &fantasy.Error{Kind: fantasy.ErrTransient, Cause: dialErr}
+
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	require.False(t, retryable(canceled, failure))
+
+	synctest.Test(t, func(t *testing.T) {
+		model := &fantasytest.Fake{Turns: []fantasytest.Turn{{Err: failure}, textTurn("answer")}}
+		resp, err := retryCall(t.Context(), model)
+		require.NoError(t, err)
+		require.Equal(t, "answer", resp.Text())
+	})
 }

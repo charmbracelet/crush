@@ -354,9 +354,9 @@ func subAgentStoppedMessage(stop subAgentStop, label string) string {
 }
 
 // subAgentResponse turns a finished subagent run into the parent's tool
-// result. The run's last step decides: the loop falls back to an earlier
-// step's text when the last one has none, which after a cut-short step is
-// narration, not a report.
+// result. The run's last step decides how it ended: an earlier step's text
+// stands in for a blank last one only after a normal stop, since after a
+// cut-short step it is narration, not a report.
 func subAgentResponse(turn subAgentTurn) (fantasyagent.Result, error) {
 	last, stop := classifySubAgentStop(turn)
 	switch stop {
@@ -371,7 +371,13 @@ func subAgentResponse(turn subAgentTurn) (fantasyagent.Result, error) {
 	case subAgentStopStepLimit:
 		return textErrorResult(withLastWords(subAgentStepLimit, last))
 	}
-	if output := last.Response.Message.Text(); output != "" {
+	output := last.Response.Message.Text()
+	if strings.TrimSpace(output) == "" && turn.result != nil {
+		// The model reported before its last tool calls and then had nothing
+		// to add; the run's response is the last step that said something.
+		output = strings.TrimSpace(turn.result.Response.Message.Text())
+	}
+	if output != "" {
 		return textResult(output), nil
 	}
 	return textErrorResult(subAgentNoOutput)

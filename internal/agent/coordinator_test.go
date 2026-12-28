@@ -929,3 +929,26 @@ func TestCoordinatorSetMainAgent(t *testing.T) {
 		assert.ErrorIs(t, err, ErrMainAgentNotFound)
 	})
 }
+
+// A model that reports, calls a last tool and then says nothing still
+// reported.
+func TestSubAgentResponseBlankLastStep(t *testing.T) {
+	t.Parallel()
+	report := fantasy.Response{Finish: fantasy.FinishToolCalls, Message: fantasy.Message{
+		Role:  fantasy.RoleAssistant,
+		Parts: []fantasy.Part{fantasy.TextPart("the full report"), toolCallPart("todos", "{}")},
+	}}
+	for _, blank := range []string{"", " \n"} {
+		steps := []StepResult{{Response: report}, {Response: fantasy.Response{Finish: fantasy.FinishStop, Message: fantasy.Message{
+			Role:  fantasy.RoleAssistant,
+			Parts: []fantasy.Part{fantasy.TextPart(blank)},
+		}}}}
+		resp, err := subAgentResponse(subAgentTurn{result: &RunResult{Steps: steps, Response: finalResponse(steps)}})
+		require.NoError(t, err)
+		require.Equal(t, "the full report", resultText(resp), "%q", blank)
+
+		resp, err = subAgentResponse(subAgentTurn{result: &RunResult{Steps: steps[1:], Response: finalResponse(steps[1:])}})
+		require.Error(t, err)
+		require.Equal(t, subAgentNoOutput, resultText(resp), "%q", blank)
+	}
+}

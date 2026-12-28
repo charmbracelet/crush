@@ -127,7 +127,7 @@ func (m retryModel) Stream(ctx context.Context, req *fantasy.Request) iter.Seq2[
 					continue
 				}
 			}
-			if attempt > defaultRetryAttempts || !retryable(err) {
+			if attempt > defaultRetryAttempts || !retryable(ctx, err) {
 				if attempt > 1 {
 					err = &fantasy.RetryError{Attempts: attempt, Err: err}
 				}
@@ -175,9 +175,11 @@ func generateWithRetry(ctx context.Context, model Model, req *fantasy.Request, o
 	return fantasy.Generate(ctx, withRetryModel(ctx, model, opts...), req)
 }
 
-// retryable reports whether err is worth another attempt.
-func retryable(err error) bool {
-	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+// retryable reports whether err is worth another attempt. Only ctx says
+// whether the caller gave up: a TCP dial timeout also matches
+// context.DeadlineExceeded.
+func retryable(ctx context.Context, err error) bool {
+	if err == nil || ctx.Err() != nil || errors.Is(err, context.Canceled) {
 		return false
 	}
 	if errors.Is(err, fantasy.ErrNoFinish) {

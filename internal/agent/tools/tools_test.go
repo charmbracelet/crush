@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"charm.land/fantasy/v2"
 	fantasyagent "charm.land/fantasy/v2/agent"
@@ -115,5 +116,57 @@ func TestOptionalNullMembers(t *testing.T) {
 		_, err := tool.Run(t.Context(), newToolCall("c", "probe", `{"name":"n","count":null}`))
 		require.NoError(t, err)
 		require.Equal(t, params{Name: "n"}, got)
+	})
+}
+
+func TestNestedOptionalNullMembers(t *testing.T) {
+	t.Parallel()
+
+	edit := func(t *testing.T, edits string) (testResponse, string) {
+		t.Helper()
+		dir := t.TempDir()
+		file := filepath.Join(dir, "a.txt")
+		require.NoError(t, os.WriteFile(file, []byte("one\n"), 0o644))
+		tool := NewEditTool(nil, &mockPermissionService{}, &mockHistoryService{},
+			&mockEditFileTracker{lastRead: time.Now().Add(time.Hour)}, dir)
+		quoted, err := json.Marshal(file)
+		require.NoError(t, err)
+		ctx := context.WithValue(t.Context(), SessionIDContextKey, "s")
+		resp := asTestResponse(tool.Run(ctx, newToolCall("c", EditToolName,
+			`{"file_path":`+string(quoted)+`,"old_string":null,"new_string":null,"edits":`+edits+`}`)))
+		content, err := os.ReadFile(file)
+		require.NoError(t, err)
+		return resp, string(content)
+	}
+
+	t.Run("edit", func(t *testing.T) {
+		t.Parallel()
+		resp, content := edit(t, `[{"old_string":"one","new_string":"ONE","replace_all":null}]`)
+		require.False(t, resp.IsError, resp.Content)
+		require.Equal(t, "ONE\n", content)
+
+		resp, content = edit(t, `[{"old_string":"one","new_string":null}]`)
+		require.True(t, resp.IsError)
+		require.Contains(t, resp.Content, "new_string")
+		require.Equal(t, "one\n", content)
+	})
+
+	t.Run("question", func(t *testing.T) {
+		t.Parallel()
+		svc, resp := runQuestion(t, `{"questions":[
+			{"type":"yes_no","question":"Proceed?","label":null,"description":null,"choices":null},
+			{"type":"single_choice","question":"Pick","choices":[{"id":"a","label":"A","description":null}]}
+		]}`)
+		require.False(t, resp.IsError, resp.Content)
+		require.Len(t, svc.req.Questions, 2)
+
+		svc, resp = runQuestion(t, `{"questions":[{"type":"yes_no","question":null}]}`)
+		require.True(t, resp.IsError)
+		require.Contains(t, resp.Content, "question")
+		require.Empty(t, svc.req.Questions)
+
+		_, resp = runQuestion(t, `{"questions":[{"type":"single_choice","question":"Pick","choices":[{"id":null,"label":"A"}]}]}`)
+		require.True(t, resp.IsError)
+		require.Contains(t, resp.Content, "id")
 	})
 }

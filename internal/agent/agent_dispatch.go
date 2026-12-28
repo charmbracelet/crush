@@ -646,7 +646,7 @@ func (c *coordinator) reportDispatchResult(entry *dispatchedAgent, resp fantasya
 		} else {
 			body, failed = fmt.Sprintf("Subagent failed: %s", err), true
 		}
-	case resultText(resp) == "":
+	case strings.TrimSpace(resultText(resp)) == "":
 		body, failed = "Subagent completed but produced no text output.", true
 	default:
 		body, failed = resultText(resp), false

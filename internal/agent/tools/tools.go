@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 	"text/template"
@@ -92,7 +93,7 @@ func GetRunModelFromContext(ctx context.Context) config.SelectedModel {
 // v2 injects. It delegates to fantasyagent.NewTool, so T's schema and strict
 // nested decoding (missing required members, unknown members, nulls) come
 // from v2 rather than a Crush-local copy. The one leniency is a null for an
-// optional top-level member, which means the member was left out.
+// optional member, at any depth, which means the member was left out.
 func NewTool[T any](name, desc string, fn func(ctx context.Context, params T, call fantasy.ToolCall) (fantasyagent.Result, error)) fantasyagent.Tool {
 	return newTool(name, desc, false, fn)
 }
@@ -111,38 +112,79 @@ func newTool[T any](name, desc string, parallel bool, fn func(ctx context.Contex
 	return tool.With(dropOptionalNulls(tool.Schema))
 }
 
-// dropOptionalNulls removes the top-level nulls a call sends for members
-// schema declares but does not require, which many models do instead of
-// omitting them and v2's strict decoding rejects. Nulls for required
-// members stay, to be rejected.
+// dropOptionalNulls removes the nulls a call sends for members schema
+// declares but does not require, which many models do instead of omitting
+// them and v2's strict decoding rejects. It follows properties and items.
+// Nulls for required members stay, to be rejected.
 func dropOptionalNulls(schema jsontext.Value) fantasyagent.Middleware {
-	var doc struct {
-		Properties map[string]jsontext.Value `json:"properties"`
-		Required   []string                  `json:"required"`
-	}
+	var doc map[string]any
 	if err := json.Unmarshal(schema, &doc); err != nil {
 		panic("failed to read tool schema: " + err.Error())
 	}
-	for _, name := range doc.Required {
-		delete(doc.Properties, name)
-	}
-	optional := doc.Properties
 
 	return func(next fantasyagent.RunFunc) fantasyagent.RunFunc {
 		return func(ctx context.Context, call fantasy.ToolCall) (fantasyagent.Result, error) {
-			call.Input = editObject(call.Input, func(members map[string]jsontext.Value) bool {
-				changed := false
-				for name, value := range members {
-					if _, ok := optional[name]; ok && value.Kind() == 'n' {
-						delete(members, name)
-						changed = true
-					}
-				}
-				return changed
-			})
+			call.Input = withoutOptionalNulls(call.Input, doc)
 			return next(ctx, call)
 		}
 	}
+}
+
+// withoutOptionalNulls returns value without the nulls of the members schema
+// leaves optional. A value with none comes back untouched.
+func withoutOptionalNulls(value jsontext.Value, schema map[string]any) jsontext.Value {
+	switch value.Kind() {
+	case '{':
+		properties, _ := schema["properties"].(map[string]any)
+		required, _ := schema["required"].([]any)
+		if len(properties) == 0 {
+			return value
+		}
+		return editObject(value, func(members map[string]jsontext.Value) bool {
+			changed := false
+			for name, member := range members {
+				property, declared := properties[name]
+				if !declared {
+					continue
+				}
+				if member.Kind() == 'n' {
+					if !slices.Contains(required, any(name)) {
+						delete(members, name)
+						changed = true
+					}
+					continue
+				}
+				sub, _ := property.(map[string]any)
+				if out := withoutOptionalNulls(member, sub); !bytes.Equal(out, member) {
+					members[name] = out
+					changed = true
+				}
+			}
+			return changed
+		})
+	case '[':
+		itemSchema, ok := schema["items"].(map[string]any)
+		var items []jsontext.Value
+		if !ok || jsonv2.Unmarshal(value, &items) != nil {
+			return value
+		}
+		changed := false
+		for i, item := range items {
+			if out := withoutOptionalNulls(item, itemSchema); !bytes.Equal(out, item) {
+				items[i] = out
+				changed = true
+			}
+		}
+		if !changed {
+			return value
+		}
+		out, err := jsonv2.Marshal(items)
+		if err != nil {
+			return value
+		}
+		return out
+	}
+	return value
 }
 
 // editObject applies edit to the members of the JSON object in input and

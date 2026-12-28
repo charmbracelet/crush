@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"charm.land/fantasy/v2"
+	"charm.land/fantasy/v2/api/chatcompletions"
 	"github.com/charmbracelet/crush/internal/agent/notify"
 	"github.com/charmbracelet/crush/internal/compaction"
 	"github.com/charmbracelet/crush/internal/log"
@@ -257,6 +258,14 @@ func (a *sessionAgent) askObserver(ctx context.Context, sessionID, transcript st
 		Model:     model.modelID(),
 		MaxTokens: 2048,
 		Header:    headerMap(sessionHeaders(sessionID, model.SessionAffinityHeader)),
+	}
+	// The output cap field OpenAI reasoning models need is all the observer
+	// takes from the provider options: a thinking budget could exceed
+	// MaxTokens.
+	for _, opt := range a.titleProviderOptions(model).Options {
+		if chat, ok := opt.(*chatcompletions.Options); ok && chat.MaxCompletionTokens {
+			req.SetOption(&chatcompletions.Options{MaxCompletionTokens: true})
+		}
 	}
 	setSystem(req, "", observeSystemPrompt+"\n /no_think")
 	req.Messages = []fantasy.Message{fantasy.User(transcript)}

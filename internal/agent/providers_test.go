@@ -13,7 +13,9 @@ import (
 	"charm.land/fantasy/v2/api/generatecontent"
 	"charm.land/fantasy/v2/api/messages"
 	"charm.land/fantasy/v2/api/responses"
+	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/csync"
 	"github.com/charmbracelet/crush/internal/oauth"
 	openaioauth "github.com/charmbracelet/crush/internal/oauth/openai"
 	"github.com/stretchr/testify/require"
@@ -46,6 +48,13 @@ func sendWire(t *testing.T, providerCfg config.ProviderConfig, model Model, opts
 // sendRequest runs req through client, unwrapping middleware to reach its
 // transport, and captures what was put on the wire.
 func sendRequest(t *testing.T, client fantasy.Model, req *fantasy.Request) wireRequest {
+	t.Helper()
+	return captureWire(t, client, func() { _, _ = fantasy.Generate(t.Context(), client, req) })
+}
+
+// captureWire unwraps middleware to reach client's transport and captures
+// what send puts on the wire.
+func captureWire(t *testing.T, client fantasy.Model, send func()) wireRequest {
 	t.Helper()
 	wire := client
 	for {
@@ -80,7 +89,7 @@ func sendRequest(t *testing.T, client fantasy.Model, req *fantasy.Request) wireR
 		t.Fatalf("Unexpected client %T", client)
 	}
 
-	_, _ = fantasy.Generate(t.Context(), client, req)
+	send()
 	require.NotEmpty(t, got.url, "the client sent a request")
 	return got
 }
@@ -226,5 +235,50 @@ func TestBuildProviderRejectsUnknownType(t *testing.T) {
 		} else {
 			require.NoError(t, err, string(providerType))
 		}
+	}
+}
+
+// The observer keeps its small output cap, named as the model requires, and
+// takes no thinking budget that would not fit under it.
+func TestObserverOutputCapOnTheWire(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		cfg   config.ProviderConfig
+		model Model
+		field string
+	}{
+		{"openai reasoning model", compatProvider("custom"), wireModel("gpt-5-nano", toggleable("low", "high")), "max_completion_tokens"},
+		{"openrouter reasoning model", config.ProviderConfig{ID: "openrouter", Type: catwalk.TypeCompletions, APIKey: "k"}, wireModel("openai/gpt-5-nano", toggleable("high")), "max_completion_tokens"},
+		{"other chat model", compatProvider("custom"), wireModel("qwen3", catwalk.Reasoning{}), "max_tokens"},
+		{"claude", config.ProviderConfig{ID: "anthropic", Type: catwalk.TypeMessages, APIKey: "k"}, wireModel("claude-haiku-4-5", toggleable()), "max_tokens"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			model := tc.model
+			model.ModelCfg.Provider = tc.cfg.ID
+			model.ModelCfg.Think = true
+			c := &coordinator{cfg: config.NewTestStore(&config.Config{Options: &config.Options{}})}
+			client, err := c.buildProvider(t.Context(), tc.cfg, model.ModelCfg, false, model.CatwalkCfg.EffectiveType(tc.cfg.Type))
+			require.NoError(t, err)
+			model.Model = client
+
+			providers := csync.NewMap[string, config.ProviderConfig]()
+			providers.Set(tc.cfg.ID, tc.cfg)
+			sa := NewSessionAgent(SessionAgentOptions{
+				MCP:    mcp.NewManager(nil),
+				Models: fixedModels(model, model),
+				Cfg:    config.NewTestStore(&config.Config{Options: &config.Options{}, Providers: providers}),
+			}).(*sessionAgent)
+
+			got := captureWire(t, client, func() {
+				_, err := sa.askObserver(t.Context(), "session", "transcript")
+				require.Error(t, err, "the capture answers 400")
+			})
+			require.InDelta(t, 2048, got.body[tc.field], 0)
+			require.NotContains(t, got.body, "thinking")
+			other := map[string]string{"max_tokens": "max_completion_tokens", "max_completion_tokens": "max_tokens"}
+			require.NotContains(t, got.body, other[tc.field])
+		})
 	}
 }

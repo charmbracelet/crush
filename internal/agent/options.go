@@ -279,27 +279,34 @@ func defaultsToAdaptiveThinking(modelID string) bool {
 	return strings.Contains(strings.ToLower(modelID), "claude-mythos-preview")
 }
 
-// adaptiveOnlyFamilies are the model families, besides Opus 4.7 and later
-// 4.x, that reject a manual thinking budget and omit thinking text unless a
-// display is requested. They are matched by substring, so dated and
-// platform-qualified ids resolve like the bare alias.
-var adaptiveOnlyFamilies = []string{
+// omittedDisplayFamilies are the model families, besides the adaptive-only
+// ones, that omit thinking text unless a display is requested. They are
+// matched by substring, so dated and platform-qualified ids resolve like the
+// bare alias.
+var omittedDisplayFamilies = []string{
 	"claude-opus-5",
 	"claude-sonnet-5",
 	"claude-fable-5",
-	"claude-mythos-5",
 }
 
 // opus4Minor captures the minor version of an Opus 4.x id; a longer number
 // is a date.
 var opus4Minor = regexp.MustCompile(`claude-opus-4[-.](\d{1,2})(?:\D|$)`)
 
-// requiresAdaptiveThinking reports whether the model must be sent adaptive
-// thinking, with a summarized display to get any thinking text back.
-func requiresAdaptiveThinking(modelID string) bool {
+// claudeNeedsDisplay reports whether the model returns empty thinking text
+// unless a display is requested. A display is accepted with either kind of
+// thinking.
+func claudeNeedsDisplay(modelID string) bool {
+	id := strings.ToLower(modelID)
+	return claudeAdaptiveOnly(id) ||
+		slices.ContainsFunc(omittedDisplayFamilies, func(family string) bool { return strings.Contains(id, family) })
+}
+
+// claudeAdaptiveOnly reports whether the model rejects a manual thinking
+// budget and must be sent adaptive thinking.
+func claudeAdaptiveOnly(modelID string) bool {
 	id := strings.ToLower(strings.TrimSpace(modelID))
-	if defaultsToAdaptiveThinking(id) ||
-		slices.ContainsFunc(adaptiveOnlyFamilies, func(family string) bool { return strings.Contains(id, family) }) {
+	if strings.Contains(id, "claude-mythos") {
 		return true
 	}
 	match := opus4Minor.FindStringSubmatch(id)
@@ -464,13 +471,16 @@ func (o *ProviderOptions) configureMessages(modelID string, merged map[string]an
 	if o.Reasoning == nil && defaultsToAdaptiveThinking(modelID) {
 		o.Reasoning = &fantasy.ReasoningConfig{}
 	}
-	adaptiveOnly := requiresAdaptiveThinking(modelID)
+	adaptiveOnly, needsDisplay := claudeAdaptiveOnly(modelID), claudeNeedsDisplay(modelID)
 	// Effort levels use adaptive thinking; a manual budget uses the classic
 	// thinking parameter, on the models that still take one.
-	if rc := o.Reasoning; rc != nil && (adaptiveOnly || rc.Effort != fantasy.EffortAuto && rc.Budget == 0) {
-		opts.AdaptiveThinking = true
+	if rc := o.Reasoning; rc != nil {
 		if adaptiveOnly {
 			rc.Budget = 0
+		}
+		opts.AdaptiveThinking = adaptiveOnly ||
+			rc.Budget == 0 && (needsDisplay || rc.Effort != fantasy.EffortAuto)
+		if needsDisplay {
 			opts.ThinkingDisplay = cmp.Or(opts.ThinkingDisplay, "summarized")
 		}
 	}
@@ -553,14 +563,23 @@ func (o *ProviderOptions) configureVercel(merged map[string]any) {
 	}
 	o.passThroughExtras(merged,
 		"providerOptions", "reasoning_effort", "extra_body")
-	o.Options = append(o.Options, opts)
+	// As for OpenRouter, older messages name no producer.
+	o.Options = append(o.Options, opts, &chatcompletions.Options{ReplayReasoning: true})
 }
+
+// geminiProMinBudget is the smallest thinking budget Gemini 2.5 Pro takes.
+const geminiProMinBudget = 128
 
 func (o *ProviderOptions) configureGoogle(model Model, merged map[string]any, withDefaults bool) {
 	o.API = generatecontent.API
 	opts := &generatecontent.Options{}
 	if tc, ok := merged["thinking_config"].(map[string]any); ok {
 		if budget, ok := asInt(tc["thinking_budget"]); ok {
+			// 2.5 Pro cannot turn thinking off and rejects less than its
+			// minimum; -1 asks for a dynamic budget.
+			if budget >= 0 && strings.Contains(strings.ToLower(requestModelID(model)), "gemini-2.5-pro") {
+				budget = max(budget, geminiProMinBudget)
+			}
 			opts.ThinkingBudget = &budget
 		}
 		if s, ok := tc["thinking_level"].(string); ok && s != "" {

@@ -293,3 +293,16 @@ func TestGenerateTitle_KeepsRequestModelID(t *testing.T) {
 
 	require.Equal(t, "openai/gpt-oss-120b:exacto", generateTitle(t, sa, env, small).Model)
 }
+
+// The empty think block keeps local reasoning models from thinking about a
+// title.
+func TestGenerateTitle_PromptClosesThinking(t *testing.T) {
+	t.Parallel()
+	env := testEnv(t)
+	sa, small := titleAgentFor(t, env, csync.NewMap[string, config.ProviderConfig](),
+		catwalk.Model{ID: "small"}, config.SelectedModel{})
+
+	req := generateTitle(t, sa, env, small)
+	require.Equal(t, "Generate a concise title for the following content:\n\nadd a login page\n <think>\n\n</think>",
+		req.Messages[0].Text())
+}

@@ -244,7 +244,7 @@ func TestClaudeThinkingDisplayDefaultsToSummarized(t *testing.T) {
 func TestClaudeBudgetKeepsAdaptiveThinking(t *testing.T) {
 	t.Parallel()
 	budget := map[string]any{"thinking": map[string]any{"budget_tokens": 4000}}
-	for _, id := range []string{"claude-opus-4-8", "claude-opus-5-5", "anthropic.claude-opus-4-8-v1:0"} {
+	for _, id := range []string{"claude-opus-4-8", "claude-mythos-5", "anthropic.claude-opus-4-8-v1:0"} {
 		model := wireModel(id, toggleable("high"))
 		model.ModelCfg.ProviderOptions = budget
 		require.Equal(t, map[string]any{"type": "adaptive", "display": "summarized"}, claudeThinking(t, model), id)
@@ -416,5 +416,61 @@ func TestOpenRouterReplaysOldReasoning(t *testing.T) {
 		body := sendWire(t, cfg, model, getProviderOptions(model, cfg), stored.ToAIMessage()...).body
 		sent := body["messages"].([]any)
 		require.Equal(t, "I should look", sent[len(sent)-1].(map[string]any)["reasoning_content"], id)
+	}
+}
+
+// Some models only need a display asked for and still take a manual budget.
+func TestClaudeManualBudgetKeepsDisplay(t *testing.T) {
+	t.Parallel()
+	for _, id := range []string{"claude-opus-5-5", "claude-sonnet-5", "claude-fable-5-1"} {
+		model := wireModel(id, toggleable("high"))
+		model.ModelCfg.ProviderOptions = map[string]any{"thinking": map[string]any{"budget_tokens": 4000}}
+		require.Equal(t, map[string]any{
+			"type": "enabled", "budget_tokens": float64(4000), "display": "summarized",
+		}, claudeThinking(t, model), id)
+
+		model = wireModel(id, toggleable())
+		model.ModelCfg.ProviderOptions = map[string]any{"thinking": map[string]any{"type": "adaptive"}}
+		require.Equal(t, map[string]any{"type": "adaptive", "display": "summarized"}, claudeThinking(t, model), id)
+	}
+}
+
+func TestVercelReplaysOldReasoning(t *testing.T) {
+	t.Parallel()
+	const id = "moonshotai/kimi-k2"
+	stored := message.Message{Role: message.Assistant, Model: id, Parts: []message.ContentPart{
+		message.ReasoningContent{Thinking: "I should look"},
+		message.ToolCall{ID: "c1", Name: "view", Input: "{}", Finished: true},
+	}}
+	cfg := config.ProviderConfig{ID: string(catwalk.InferenceProviderVercel), Type: catwalk.TypeCompletions, APIKey: "k"}
+	model := wireModel(id, catwalk.Reasoning{})
+	body := sendWire(t, cfg, model, getProviderOptions(model, cfg), stored.ToAIMessage()...).body
+
+	sent := body["messages"].([]any)
+	require.Equal(t, "I should look", sent[len(sent)-1].(map[string]any)["reasoning_content"])
+}
+
+// Gemini 2.5 Pro answers 400 to a budget under 128, such as the 0 that turns
+// thinking off elsewhere.
+func TestGeminiProBudgetHasAFloor(t *testing.T) {
+	t.Parallel()
+	cfg := config.ProviderConfig{ID: "gemini", Type: catwalk.TypeCompletions, APIKey: "k"}
+	for _, tc := range []struct {
+		id           string
+		budget, want int
+	}{
+		{"gemini-2.5-pro", 0, 128},
+		{"gemini-2.5-pro-preview-06-05", 64, 128},
+		{"gemini-2.5-pro", 512, 512},
+		{"gemini-2.5-pro", -1, -1},
+		{"gemini-2.5-flash", 0, 0},
+	} {
+		model := wireModel(tc.id, catwalk.Reasoning{})
+		model.ModelCfg.ProviderOptions = map[string]any{
+			"thinking_config": map[string]any{"thinking_budget": tc.budget},
+		}
+		body := sendWire(t, cfg, model, getProviderOptions(model, cfg)).body
+		thinking := body["generationConfig"].(map[string]any)["thinkingConfig"].(map[string]any)
+		require.InDelta(t, tc.want, thinking["thinkingBudget"], 0, "%s budget %d", tc.id, tc.budget)
 	}
 }

@@ -887,7 +887,10 @@ func ValidateCall(call SessionAgentCall) error {
 // supplies its own). Abnormal stops are logged because they otherwise
 // look exactly like a turn that completed normally — the response just
 // stops short.
-func turnFinish(largeModel Model, sessionID string, reason fantasy.FinishReason) (message.FinishReason, string, string) {
+func turnFinish(largeModel Model, sessionID string, resp fantasy.Response) (message.FinishReason, string, string) {
+	reason := resp.Finish
+	// The provider's own word for the stop says more than fantasy's category.
+	raw := cmp.Or(resp.Info.FinishRaw, reason.String())
 	switch reason {
 	case fantasy.FinishStop:
 		return message.FinishReasonEndTurn, "", ""
@@ -902,7 +905,7 @@ func turnFinish(largeModel Model, sessionID string, reason fantasy.FinishReason)
 			"session_id", sessionID,
 			"provider", largeModel.ModelCfg.Provider,
 			"model", largeModel.ModelCfg.Model,
-			"finish_reason", string(reason),
+			"finish_reason", raw,
 		)
 		return message.FinishReasonMaxTokens, "", ""
 	case fantasy.FinishContentFilter:
@@ -913,7 +916,7 @@ func turnFinish(largeModel Model, sessionID string, reason fantasy.FinishReason)
 		slog.Warn(
 			"Provider content filter stopped the model",
 			"session_id", sessionID,
-			"finish_reason", string(reason),
+			"finish_reason", raw,
 		)
 		return message.FinishReasonContentFilter, "", ""
 	case fantasy.FinishUnknown:
@@ -928,11 +931,11 @@ func turnFinish(largeModel Model, sessionID string, reason fantasy.FinishReason)
 			"session_id", sessionID,
 			"provider", largeModel.ModelCfg.Provider,
 			"model", largeModel.ModelCfg.Model,
-			"finish_reason", string(reason),
+			"finish_reason", raw,
 		)
 		return message.FinishReasonError, providerStoppedTurnMessage, fmt.Sprintf(
 			"The provider ended this response before it was complete (finish_reason=%s). Try again, or use a different model.",
-			string(reason),
+			raw,
 		)
 	}
 	return message.FinishReasonUnknown, "", ""
@@ -1237,7 +1240,7 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCal
 
 	finishStep := func(stepResult StepResult) error {
 		stepsSeen++
-		finishReason, finishMessage, finishDetails := turnFinish(largeModel, call.SessionID, stepResult.Response.Finish)
+		finishReason, finishMessage, finishDetails := turnFinish(largeModel, call.SessionID, stepResult.Response)
 		// If a tool result halted the turn (e.g. a hook halt or a
 		// permission denial), the step ends on FinishReasonToolUse but
 		// the model will not be called again. Treat it as the end of the
@@ -2077,7 +2080,7 @@ func (a *sessionAgent) generateTitle(ctx context.Context, sessionID string, user
 	var systemPromptPrefix string
 	titlePrompt := promptOrBuiltin(a.prompts, "title")
 
-	titleRequestText := fmt.Sprintf("Generate a concise title for the following content:\n\n%s\n  thinking\n\n", userPrompt)
+	titleRequestText := fmt.Sprintf("Generate a concise title for the following content:\n\n%s\n <think>\n\n</think>", userPrompt)
 
 	type modelAttempt struct {
 		name  string

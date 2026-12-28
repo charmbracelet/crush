@@ -14,6 +14,8 @@ import (
 
 	"charm.land/catwalk/v3/pkg/catwalk"
 	"charm.land/fantasy/v2"
+	"charm.land/fantasy/v2/adapters/openrouter"
+	"charm.land/fantasy/v2/adapters/vercel"
 	"charm.land/fantasy/v2/api/messages"
 	"charm.land/fantasy/v2/api/responses"
 	"charm.land/fantasy/v2/fantasytest"
@@ -538,4 +540,56 @@ func TestSummarizeRetryDropsPartialCheckpoint(t *testing.T) {
 	}
 	require.Contains(t, checkpoint, "the checkpoint")
 	require.NotContains(t, checkpoint, "partial")
+}
+
+// A gateway serves Claude's thinking under its own producer, and Claude binds
+// it to the request it was written under just the same.
+func TestSummarizeStripsGatewayClaudeThinking(t *testing.T) {
+	t.Parallel()
+	const id = "anthropic/claude-sonnet-4.5"
+	for name, producer := range map[string]func(format, model string) string{
+		"openrouter": openrouter.Producer,
+		"vercel":     vercel.Producer,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			env := testEnv(t)
+			model := &recordingModel{text: "checkpoint"}
+			sa := testSessionAgent(env, model, nil, "test prompt").(*sessionAgent)
+			sess, err := env.sessions.Create(t.Context(), "test")
+			require.NoError(t, err)
+
+			claude := producer(openrouter.FormatAnthropic, id)
+			for _, reasoning := range []message.ReasoningContent{
+				{Thinking: "SIGNED_THINKING", Signature: "SIGNATURE", Producer: claude},
+				{RedactedData: "REDACTED_DATA", Producer: claude},
+				{Thinking: "PLAIN_THINKING", Producer: producer("unknown", "moonshotai/kimi-k2")},
+			} {
+				_, err := env.messages.Create(t.Context(), sess.ID, message.CreateMessageParams{
+					Role:  message.User,
+					Parts: []message.ContentPart{message.TextContent{Text: "look"}},
+				})
+				require.NoError(t, err)
+				_, err = env.messages.Create(t.Context(), sess.ID, message.CreateMessageParams{
+					Role:  message.Assistant,
+					Parts: []message.ContentPart{reasoning, message.TextContent{Text: "done"}},
+				})
+				require.NoError(t, err)
+			}
+			seedSizedTurns(t, env, sess.ID, 8, 5_000)
+
+			require.NoError(t, sa.Summarize(t.Context(), sess.ID, sa.Model(), "", ProviderOptions{}, nil))
+			require.Len(t, model.sent, 1)
+			var thinking []string
+			for _, msg := range model.sent[0].Messages {
+				for _, part := range msg.Parts {
+					if part.Kind == fantasy.PartReasoning {
+						require.Empty(t, part.Reasoning.Encrypted)
+						thinking = append(thinking, part.Reasoning.Text)
+					}
+				}
+			}
+			require.Equal(t, []string{"PLAIN_THINKING"}, thinking)
+		})
+	}
 }

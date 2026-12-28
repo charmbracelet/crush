@@ -82,6 +82,30 @@ func withoutAnthropicThinking(opts ProviderOptions) ProviderOptions {
 	return opts
 }
 
+// isSignedThinking reports whether r is reasoning bound to the request it was
+// written under: Messages or Gemini reasoning, or Claude's as returned by a
+// gateway, whose producers are "<gateway>/anthropic-<version>:<model>".
+func isSignedThinking(r *fantasy.Reasoning) bool {
+	api, _, _ := strings.Cut(r.Producer, ":")
+	return r.From("messages", "") || r.From("generatecontent", "") ||
+		strings.Contains(api, "/anthropic-")
+}
+
+// isFailedFinish reports whether a stop reason fantasy has no category for
+// says the response broke off, as opposed to a provider's own name for a
+// normal stop. A stream that broke off before finishing is reported
+// separately, so an unnamed stop is not a failure.
+func isFailedFinish(raw string) bool {
+	raw = strings.ToLower(raw)
+	switch raw {
+	case "insufficient_system_resource", "incomplete", "language", "other", "cancelled":
+		return true
+	}
+	return slices.ContainsFunc([]string{"error", "fail", "malformed", "abort"}, func(s string) bool {
+		return strings.Contains(raw, s)
+	})
+}
+
 // runSummarize compacts the session with largeModel, which must be the model
 // opts were built for. Unless commit is set, the checkpoint is written but the
 // session does not adopt it. The caller holds the session's lease; canceling
@@ -181,7 +205,7 @@ func (a *sessionAgent) runSummarize(ctx context.Context, largeModel Model, sessi
 	for i := range aiMsgs {
 		aiMsgs[i].Parts = slices.DeleteFunc(aiMsgs[i].Parts, func(part fantasy.Part) bool {
 			return part.Kind == fantasy.PartReasoning && part.Reasoning != nil &&
-				(part.Reasoning.From("messages", "") || part.Reasoning.From("generatecontent", ""))
+				isSignedThinking(part.Reasoning)
 		})
 	}
 	aiMsgs = slices.DeleteFunc(aiMsgs, func(msg fantasy.Message) bool { return len(msg.Parts) == 0 })
@@ -377,15 +401,17 @@ func (a *sessionAgent) runSummarize(ctx context.Context, largeModel Model, sessi
 
 	// A compaction summary that stopped short is the record the session
 	// goes on reading from, so record and log why it is incomplete
-	// rather than filing it under a clean end_turn. Unknown finishes
-	// (providers that never report one) keep the historical end_turn.
-	finishReason, finishMessage, finishDetails := turnFinish(largeModel, sessionID, resp.Response.Finish)
-	if finishReason == message.FinishReasonUnknown {
-		finishReason = message.FinishReasonEndTurn
-	}
+	// rather than filing it under a clean end_turn. A provider's own name for
+	// a stop is a normal end when it came with a summary.
+	finishReason, finishMessage, finishDetails := turnFinish(largeModel, sessionID, resp.Response)
 	// A summary cut off by the output limit is still adopted when it has text:
 	// refusing it would fail every later turn of a full session the same way.
 	empty := strings.TrimSpace(summaryMessage.Content().Text) == ""
+	ownStop := resp.Response.Finish == fantasy.FinishUnknown &&
+		!empty && !isFailedFinish(resp.Response.Info.FinishRaw)
+	if ownStop || finishReason == message.FinishReasonUnknown {
+		finishReason, finishMessage, finishDetails = message.FinishReasonEndTurn, "", ""
+	}
 	failed := finishReason == message.FinishReasonError || finishReason == message.FinishReasonContentFilter
 	if empty || failed {
 		if !failed {
@@ -396,7 +422,8 @@ func (a *sessionAgent) runSummarize(ctx context.Context, largeModel Model, sessi
 		if err := a.messages.Update(ctx, summaryMessage); err != nil {
 			return compaction.Preview{}, err
 		}
-		return compaction.Preview{}, fmt.Errorf("%w (finish_reason=%s)", ErrSummaryFailed, resp.Response.Finish)
+		return compaction.Preview{}, fmt.Errorf("%w (finish_reason=%s)", ErrSummaryFailed,
+			cmp.Or(resp.Response.Info.FinishRaw, resp.Response.Finish.String()))
 	}
 
 	// In the default mode the appendix follows the summary: it is appended

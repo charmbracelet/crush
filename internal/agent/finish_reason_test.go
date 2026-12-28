@@ -5,6 +5,7 @@ import (
 	"iter"
 	"strings"
 	"testing"
+	"unicode"
 
 	"charm.land/fantasy/v2"
 	"charm.land/fantasy/v2/fantasytest"
@@ -12,10 +13,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// finishTurn scripts a text reply ending with reason. fantasytest.Turn.Finish
-// reads the zero reason as "default", so the uncategorized finish is scripted
-// as raw events instead.
-func finishTurn(text string, reason fantasy.FinishReason) fantasytest.Turn {
+// finishTurn scripts a text reply ending with reason, which the provider
+// called raw. fantasytest.Turn cannot set the raw reason, so the
+// uncategorized finish is scripted as raw events instead.
+func finishTurn(text string, reason fantasy.FinishReason, raw string) fantasytest.Turn {
 	if reason != fantasy.FinishUnknown {
 		return fantasytest.Turn{Parts: []fantasy.Part{fantasy.TextPart(text)}, Finish: reason}
 	}
@@ -24,13 +25,13 @@ func finishTurn(text string, reason fantasy.FinishReason) fantasytest.Turn {
 		{Kind: fantasy.EventPartStart, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartText}},
 		{Kind: fantasy.EventTextDelta, Index: 0, Delta: text},
 		{Kind: fantasy.EventPartEnd, Index: 0, Part: &fantasy.Part{Kind: fantasy.PartText, Text: text}},
-		{Kind: fantasy.EventFinish, Finish: fantasy.FinishUnknown},
+		{Kind: fantasy.EventFinish, Finish: fantasy.FinishUnknown, Info: &fantasy.ResponseInfo{FinishRaw: raw}},
 	}}
 }
 
-func finishModel(text string, reason fantasy.FinishReason) *fantasytest.Fake {
+func finishModel(text string, reason fantasy.FinishReason, raw string) *fantasytest.Fake {
 	return &fantasytest.Fake{Reply: func(context.Context, int, *fantasy.Request) fantasytest.Turn {
-		return finishTurn(text, reason)
+		return finishTurn(text, reason, raw)
 	}}
 }
 
@@ -44,15 +45,21 @@ func TestSummarizeAdoptsOnlyUsableSummaries(t *testing.T) {
 		name    string
 		text    string
 		reason  fantasy.FinishReason
+		raw     string
 		want    message.FinishReason
 		adopted bool
 	}{
-		{"complete", "NEW_SUMMARY", fantasy.FinishStop, message.FinishReasonEndTurn, true},
-		{"truncated with text", "NEW_SUMMARY", fantasy.FinishLength, message.FinishReasonMaxTokens, true},
-		{"truncated and empty", "", fantasy.FinishLength, message.FinishReasonError, false},
-		{"complete but blank", " \n", fantasy.FinishStop, message.FinishReasonError, false},
-		{"error", "NEW_SUMMARY", fantasy.FinishUnknown, message.FinishReasonError, false},
-		{"refused", "NEW_SUMMARY", fantasy.FinishContentFilter, message.FinishReasonContentFilter, false},
+		{"complete", "NEW_SUMMARY", fantasy.FinishStop, "", message.FinishReasonEndTurn, true},
+		{"truncated with text", "NEW_SUMMARY", fantasy.FinishLength, "", message.FinishReasonMaxTokens, true},
+		{"truncated and empty", "", fantasy.FinishLength, "", message.FinishReasonError, false},
+		{"complete but blank", " \n", fantasy.FinishStop, "", message.FinishReasonError, false},
+		{"the provider's own stop", "NEW_SUMMARY", fantasy.FinishUnknown, "eos_token", message.FinishReasonEndTurn, true},
+		{"unnamed stop", "NEW_SUMMARY", fantasy.FinishUnknown, "", message.FinishReasonEndTurn, true},
+		{"the provider's own stop and empty", "", fantasy.FinishUnknown, "eos_token", message.FinishReasonError, false},
+		{"error", "NEW_SUMMARY", fantasy.FinishUnknown, "error", message.FinishReasonError, false},
+		{"failed", "NEW_SUMMARY", fantasy.FinishUnknown, "failed", message.FinishReasonError, false},
+		{"out of resources", "NEW_SUMMARY", fantasy.FinishUnknown, "insufficient_system_resource", message.FinishReasonError, false},
+		{"refused", "NEW_SUMMARY", fantasy.FinishContentFilter, "", message.FinishReasonContentFilter, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -68,7 +75,7 @@ func TestSummarizeAdoptsOnlyUsableSummaries(t *testing.T) {
 			seedSizedTurns(t, env, sess.ID, 2, 5_000)
 
 			model := sa.Model()
-			model.Model = finishModel(tc.text, tc.reason)
+			model.Model = finishModel(tc.text, tc.reason, tc.raw)
 			err = sa.Summarize(t.Context(), sess.ID, model, "", ProviderOptions{}, nil)
 			if tc.adopted {
 				require.NoError(t, err)
@@ -123,17 +130,19 @@ func TestFinishReasonMapping(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
 		reason      fantasy.FinishReason
+		raw         string
 		want        message.FinishReason
-		wantMessage bool
+		wantDetails string
 	}{
-		{"length maps to max_tokens", fantasy.FinishLength, message.FinishReasonMaxTokens, false},
-		{"unknown maps to error", fantasy.FinishUnknown, message.FinishReasonError, true},
-		{"stop maps to end_turn", fantasy.FinishStop, message.FinishReasonEndTurn, false},
+		{"length maps to max_tokens", fantasy.FinishLength, "", message.FinishReasonMaxTokens, ""},
+		{"unknown maps to error", fantasy.FinishUnknown, "", message.FinishReasonError, "(finish_reason=unknown)"},
+		{"unknown names the provider's reason", fantasy.FinishUnknown, "network_error", message.FinishReasonError, "(finish_reason=network_error)"},
+		{"stop maps to end_turn", fantasy.FinishStop, "", message.FinishReasonEndTurn, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			env := testEnv(t)
-			large := finishModel("partial", tc.reason)
+			large := finishModel("partial", tc.reason, tc.raw)
 			small := textModel("title")
 			sa := testSessionAgent(env, large, small, "system")
 
@@ -160,11 +169,13 @@ func TestFinishReasonMapping(t *testing.T) {
 				"streamed content up to the early stop is kept")
 			require.Len(t, large.Requests(), 1,
 				"an abnormal finish is not retried")
-			if tc.wantMessage {
+			if tc.wantDetails != "" {
 				require.NotEmpty(t, finish.Message,
 					"error-like finishes carry a banner title")
-				require.NotEmpty(t, finish.Details,
+				require.Contains(t, finish.Details, tc.wantDetails,
 					"error-like finishes carry banner details")
+				require.Equal(t, -1, strings.IndexFunc(finish.Message+finish.Details, unicode.IsControl),
+					"the banner is printable")
 			}
 		})
 	}

@@ -67,6 +67,7 @@ const (
 	TodoCompletedIcon  string = "✓"
 	TodoPendingIcon    string = "•"
 	TodoInProgressIcon string = "→"
+	TodoPausedIcon     string = "⏸"
 
 	ImageIcon  string = "■"
 	TextIcon   string = "≡"

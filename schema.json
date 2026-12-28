@@ -719,12 +719,22 @@
         },
         "timeout": {
           "type": "integer",
-          "description": "Timeout in seconds for MCP server connections",
+          "description": "Timeout in seconds for an MCP server to connect, and to list its tools, prompts and resources",
           "default": 10,
           "examples": [
             30,
             60,
             120
+          ]
+        },
+        "tool_timeout": {
+          "type": "integer",
+          "description": "Timeout in seconds for one tool call, resource read or prompt. 0 or less disables it.",
+          "default": 600,
+          "examples": [
+            60,
+            1800,
+            0
           ]
         },
         "sessionless": {
@@ -965,6 +975,17 @@
           "type": "array",
           "description": "List of built-in tools to disable and hide from the agent"
         },
+        "enabled_tools": {
+          "items": {
+            "type": "string",
+            "examples": [
+              "lsp_rename",
+              "lsp_replace_symbol"
+            ]
+          },
+          "type": "array",
+          "description": "Opt-in built-in tools to give the agent. Only the LSP refactoring and lookup tools are opt-in."
+        },
         "disable_provider_auto_update": {
           "type": "boolean",
           "description": "Disable providers auto-update",
@@ -1024,7 +1045,7 @@
             "bell",
             "disabled"
           ],
-          "description": "Notification style to use. Options: auto (default), native, osc, bell, disabled. Auto selects based on environment: native for local sessions, osc for SSH (with automatic OSC 99/777 detection).",
+          "description": "Notification style to use. Options: auto (default), native, osc, bell, disabled. Auto selects based on environment: native for local sessions, osc for SSH (with automatic OSC 99/777/9 detection).",
           "default": "auto"
         },
         "disabled_skills": {
@@ -1054,6 +1075,15 @@
           "examples": [
             10,
             200
+          ]
+        },
+        "max_subagent_steps": {
+          "type": "integer",
+          "description": "Maximum number of model steps a subagent may take in one turn before it must stop and report. 0 or negative restores the default.",
+          "default": 350,
+          "examples": [
+            100,
+            300
           ]
         },
         "pinentry_integrated": {
@@ -1105,6 +1135,11 @@
         "save_plans": {
           "type": "boolean",
           "description": "Save each finished plan from the plan agent as a Markdown file in .crush/plans",
+          "default": true
+        },
+        "compact_prompt": {
+          "type": "boolean",
+          "description": "Use the compact coder system prompt, which keeps the core rules and drops the extended guidance to save context on every request. Models with a context window of 64K tokens or less also go without a few optional tools. Set to false for the full prompt.",
           "default": true
         },
         "default_mode": {
@@ -1446,7 +1481,8 @@
             "gruvbox-dark",
             "rose-pine",
             "keanu",
-            "kitt"
+            "kitt",
+            "cyberpunk"
           ]
         },
         "completions": {
@@ -1509,6 +1545,11 @@
           ],
           "description": "Completion timestamp format. Off hides the timestamp.",
           "default": "24h"
+        },
+        "images": {
+          "type": "boolean",
+          "description": "Show pictures the agent views in the TUI. Terminals without graphics support get colored half blocks",
+          "default": true
         }
       },
       "additionalProperties": false,

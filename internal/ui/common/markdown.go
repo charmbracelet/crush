@@ -275,6 +275,13 @@ var (
 	rendererLocks   = map[*glamour.TermRenderer]*sync.Mutex{}
 )
 
+// BlankCodespanPadding replaces [styles.CodespanPadding] with plain spaces.
+// Call it on everything that goes to the terminal: terminals that open paths
+// on a click take the invisible sentinel as part of the path.
+func BlankCodespanPadding(s string) string {
+	return strings.ReplaceAll(s, styles.CodespanPadding, " ")
+}
+
 // LockMarkdownRenderer returns the per-renderer mutex used to
 // serialize concurrent Render calls on a shared
 // [glamour.TermRenderer] instance. The returned [*sync.Mutex] is

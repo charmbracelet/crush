@@ -5,16 +5,18 @@ import (
 	"cmp"
 	"context"
 	_ "embed"
+	"errors"
 	"fmt"
-	"html/template"
 	"io"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
+	"text/template"
 	"time"
 
 	"charm.land/fantasy"
@@ -66,10 +68,10 @@ var (
 )
 
 type GrepParams struct {
-	Pattern     string `json:"pattern" description:"The regex pattern to search for in file contents"`
-	Path        string `json:"path,omitempty" description:"The directory to search in. Defaults to the current working directory."`
-	Include     string `json:"include,omitempty" description:"File pattern to include in the search (e.g. \"*.js\", \"*.{ts,tsx}\")"`
-	LiteralText bool   `json:"literal_text,omitempty" description:"If true, the pattern will be treated as literal text with special regex characters escaped. Default is false."`
+	Pattern     string `json:"pattern" description:"Regex"`
+	Path        string `json:"path,omitempty" description:"Defaults to the project directory"`
+	Include     string `json:"include,omitempty" description:"Only files matching this glob, e.g. \"*.{ts,tsx}\""`
+	LiteralText bool   `json:"literal_text,omitempty" description:"Match the pattern literally, not as a regex"`
 }
 
 type grepMatch struct {
@@ -156,16 +158,19 @@ func NewGrepTool(permissions permission.Service, workingDir string, config confi
 				}
 			}
 
-			searchCtx, cancel := context.WithTimeout(ctx, config.GetTimeout())
-			defer cancel()
-
-			matches, truncated, err := searchFiles(searchCtx, searchPattern, realPath, params.Include, 100)
+			matches, truncated, err := searchFiles(ctx, config.GetTimeout(), searchPattern, realPath, params.Include, 100)
+			if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+				return fantasy.NewTextErrorResponse("the search timed out; narrow path or include, or ask the user to raise tools.grep.timeout"), nil
+			}
 			if err != nil {
 				return fantasy.NewTextErrorResponse(fmt.Sprintf("error searching files: %v", err)), nil
 			}
 			searched := fsext.Root{Lexical: searchPath, Physical: realPath}
 			for i := range matches {
 				matches[i].path = searched.Rebase(matches[i].path)
+			}
+			if h := hostFor(ctx, HostRead); h != nil {
+				matches = searchHost(ctx, h, matches, searchPattern, searchPath, params.Include, 100)
 			}
 
 			var output strings.Builder
@@ -211,13 +216,78 @@ func NewGrepTool(permissions permission.Service, workingDir string, config confi
 	)
 }
 
-func searchFiles(ctx context.Context, pattern, rootPath, include string, limit int) ([]grepMatch, bool, error) {
-	matches, truncated, err := searchWithRipgrep(ctx, pattern, rootPath, include, limit)
+// searchHost searches again, through the session's host, the files that
+// matched and the files the host read under root, as the user may not have
+// saved them: what the host has decides what matches. A file the host
+// cannot read keeps the matches found on disk.
+func searchHost(ctx context.Context, h Host, matches []grepMatch, pattern, root, include string, limit int) []grepMatch {
+	re, err := searchRegexCache.get(pattern)
+	if err != nil {
+		return matches
+	}
+	var includePattern *regexp.Regexp
+	if include != "" {
+		if includePattern, err = globRegexCache.get(globToRegex(include)); err != nil {
+			return matches
+		}
+	}
+	var paths []string
+	for _, m := range matches {
+		if !slices.Contains(paths, m.path) {
+			paths = append(paths, m.path)
+		}
+	}
+	for _, p := range readThrough(h) {
+		rel, err := filepath.Rel(root, p)
+		inside := err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+		if inside && (includePattern == nil || includePattern.MatchString(p)) && !slices.Contains(paths, p) {
+			paths = append(paths, p)
+		}
+	}
+	var found []grepMatch
+	for _, p := range paths {
+		content, err := h.ReadTextFile(ctx, p)
+		if err != nil {
+			for _, m := range matches {
+				if m.path == p {
+					found = append(found, m)
+				}
+			}
+			continue
+		}
+		for i, line := range strings.Split(content, "\n") {
+			line = strings.TrimSuffix(line, "\r")
+			if loc := re.FindStringIndex(line); loc != nil {
+				found = append(found, grepMatch{path: p, lineNum: i + 1, charNum: loc[0] + 1, lineText: line})
+			}
+		}
+	}
+	if len(found) > limit {
+		found = found[:limit]
+	}
+	return found
+}
+
+// fallbackSearchTimeout is the least time given to the search used without
+// ripgrep, which is many times slower.
+const fallbackSearchTimeout = time.Minute
+
+func searchFiles(ctx context.Context, timeout time.Duration, pattern, rootPath, include string, limit int) ([]grepMatch, bool, error) {
+	rgCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	matches, truncated, err := searchWithRipgrep(rgCtx, pattern, rootPath, include, limit)
 	if err == nil {
 		return matches, truncated, nil
 	}
 
-	matches, err = searchFilesWithRegex(pattern, rootPath, include)
+	// A search that was cancelled or timed out must not start a slower one.
+	if ctxErr := rgCtx.Err(); ctxErr != nil {
+		return nil, false, ctxErr
+	}
+
+	ctx, cancel = context.WithTimeout(ctx, max(timeout, fallbackSearchTimeout))
+	defer cancel()
+	matches, err = searchFilesWithRegex(ctx, pattern, rootPath, include)
 	if err != nil {
 		return nil, false, err
 	}
@@ -270,8 +340,14 @@ func searchWithRipgrepBinary(ctx context.Context, rg, pattern, path, include str
 	// stopped early, then reap it.
 	_ = stdout.Close()
 	if err := cmd.Wait(); err != nil {
-		if exitErr, ok := err.(*exec.ExitError); ok && exitErr.ExitCode() == 1 {
+		exitErr, ok := err.(*exec.ExitError)
+		if ok && exitErr.ExitCode() == 1 {
 			return []grepMatch{}, false, nil
+		}
+		// Status 2 also covers a file it could not read beside ones it could.
+		matches, truncated := collector.results()
+		if ok && exitErr.ExitCode() == 2 && readErr == nil && len(matches) > 0 {
+			return matches, truncated, nil
 		}
 		return nil, false, err
 	}
@@ -299,7 +375,7 @@ type ripgrepMatch struct {
 	} `json:"data"`
 }
 
-func searchFilesWithRegex(pattern, rootPath, include string) ([]grepMatch, error) {
+func searchFilesWithRegex(ctx context.Context, pattern, rootPath, include string) ([]grepMatch, error) {
 	matches := []grepMatch{}
 
 	// Use cached regex compilation
@@ -319,8 +395,12 @@ func searchFilesWithRegex(pattern, rootPath, include string) ([]grepMatch, error
 
 	// Create walker with gitignore and crushignore support
 	walker := fsext.NewFastGlobWalker(rootPath)
+	scanner := newGrepScanner()
 
 	err = filepath.Walk(rootPath, func(path string, info os.FileInfo, err error) error {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
 		if err != nil {
 			return nil // Skip errors
 		}
@@ -354,7 +434,7 @@ func searchFilesWithRegex(pattern, rootPath, include string) ([]grepMatch, error
 			return nil
 		}
 
-		lineMatches, err := fileMatches(path, regex)
+		lineMatches, err := scanner.fileMatches(path, regex)
 		if err != nil {
 			return nil // Skip files we can't read
 		}
@@ -390,38 +470,49 @@ type lineMatch struct {
 	lineText string
 }
 
+// grepScanner is the reader and line buffer one search reuses from file
+// to file.
+type grepScanner struct {
+	r    *bufio.Reader
+	line []byte
+}
+
+func newGrepScanner() *grepScanner {
+	return &grepScanner{r: bufio.NewReaderSize(nil, 64<<10)}
+}
+
 // fileMatches returns every line in filePath that matches pattern. Like
 // ripgrep, it reports one entry per matching line (using the first match
 // on the line for the column) instead of stopping at the first match in
 // the file.
-func fileMatches(filePath string, pattern *regexp.Regexp) ([]lineMatch, error) {
+func (s *grepScanner) fileMatches(filePath string, pattern *regexp.Regexp) ([]lineMatch, error) {
 	if pattern == nil {
 		return nil, nil
 	}
-	// Only search text files.
-	if !isTextFile(filePath) {
-		return nil, nil
-	}
-
 	file, err := os.Open(filePath)
 	if err != nil {
 		return nil, err
 	}
 	defer file.Close()
+	s.r.Reset(file)
+
+	// Only search text files.
+	head, err := s.r.Peek(512)
+	if err != nil && err != io.EOF {
+		return nil, nil
+	}
+	if !isText(head) {
+		return nil, nil
+	}
 
 	var matches []lineMatch
-	reader := bufio.NewReader(file)
-	lineNum := 0
-	for {
-		line, err := reader.ReadString('\n')
-		lineNum++
-		line = strings.TrimSuffix(line, "\n")
-		line = strings.TrimSuffix(line, "\r")
-		if loc := pattern.FindStringIndex(line); loc != nil {
+	for lineNum := 1; ; lineNum++ {
+		s.line, err = readLine(s.r, s.line[:0])
+		if loc := pattern.FindIndex(s.line); loc != nil {
 			matches = append(matches, lineMatch{
 				lineNum:  lineNum,
 				charNum:  loc[0] + 1,
-				lineText: line,
+				lineText: string(s.line),
 			})
 		}
 		if err == io.EOF {
@@ -435,25 +526,10 @@ func fileMatches(filePath string, pattern *regexp.Regexp) ([]lineMatch, error) {
 	return matches, nil
 }
 
-// isTextFile checks if a file is a text file by examining its MIME type.
-func isTextFile(filePath string) bool {
-	file, err := os.Open(filePath)
-	if err != nil {
-		return false
-	}
-	defer file.Close()
-
-	// Read first 512 bytes for MIME type detection.
-	buffer := make([]byte, 512)
-	n, err := file.Read(buffer)
-	if err != nil && err != io.EOF {
-		return false
-	}
-
-	// Detect content type.
-	contentType := http.DetectContentType(buffer[:n])
-
-	// Check if it's a text MIME type.
+// isText reports whether a file is text by the MIME type sniffed from its
+// first 512 bytes.
+func isText(head []byte) bool {
+	contentType := http.DetectContentType(head)
 	return strings.HasPrefix(contentType, "text/") ||
 		contentType == "application/json" ||
 		contentType == "application/xml" ||

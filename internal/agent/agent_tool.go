@@ -18,8 +18,8 @@ import (
 var agentToolDescription string
 
 type AgentParams struct {
-	Prompt string `json:"prompt" description:"The task for the agent to perform"`
-	Access string `json:"access,omitempty" description:"\"read\" (default) for a subagent that can only inspect the codebase, or \"write\" for one that can also edit files"`
+	Prompt string `json:"prompt" description:"Self-contained task brief"`
+	Access string `json:"access,omitempty" description:"read (default) or write"`
 }
 
 const (
@@ -162,13 +162,16 @@ func (c *coordinator) agentTool(ctx context.Context, parentAgentID string) (fant
 				return fantasy.ToolResponse{}, errors.New("agent message id missing from context")
 			}
 
-			return c.runSubAgentMaybeBackground(ctx, AgentToolName, params.Access, subAgentParams{
+			return c.runSubAgentMaybeBackground(ctx, AgentToolName, subAgentParams{
 				Agent:          agent,
 				SessionID:      sessionID,
 				AgentMessageID: agentMessageID,
 				ToolCallID:     call.ID,
 				Prompt:         params.Prompt,
 				SessionTitle:   "New Agent Session",
+				Access:         accessOrRead(params.Access),
+				ReadOnly:       readOnly,
+				Tool:           AgentToolName,
 			})
 		},
 	), nil

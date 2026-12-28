@@ -133,16 +133,6 @@ func (r Root) Resolve(path string) (physical string, inside bool) {
 	return resolved, inside
 }
 
-// Scope returns the path a permission prompt shows and the path a grant
-// covers: path and the root when inside, the physical target twice when not.
-func (r Root) Scope(path string) (shown, scope string, inside bool) {
-	resolved, inside := r.Resolve(path)
-	if inside {
-		return path, r.Lexical, true
-	}
-	return resolved, resolved, false
-}
-
 // Rebase returns a physical path below the root as the same path below
 // Lexical, so output keeps the paths that were asked for; other paths are
 // returned unchanged.

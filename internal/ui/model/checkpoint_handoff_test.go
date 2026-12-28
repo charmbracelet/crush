@@ -2,11 +2,14 @@ package model
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/crush/internal/compaction"
+	"github.com/charmbracelet/crush/internal/session"
 	"github.com/charmbracelet/crush/internal/ui/dialog"
+	"github.com/charmbracelet/crush/internal/ui/util"
 	"github.com/stretchr/testify/require"
 )
 
@@ -29,7 +32,8 @@ func (w *testWorkspace) AgentConfirmSummarize(_ context.Context, _ string, previ
 	return nil
 }
 
-func (w *testWorkspace) AgentDiscardSummarize(_ context.Context, _, checkpointID string) error {
+func (w *testWorkspace) AgentDiscardSummarize(_ context.Context, sessionID, checkpointID string) error {
+	w.discardSessions = append(w.discardSessions, sessionID)
 	w.discardCalls = append(w.discardCalls, checkpointID)
 	return nil
 }
@@ -149,12 +153,38 @@ func TestPreviewMessageOpensTheHandoff(t *testing.T) {
 	u, _, preview := newPreviewUI(t)
 	u.activeInline = nil
 
-	u.Update(previewCheckpointMsg{preview: preview})
+	u.Update(previewCheckpointMsg{sessionID: "sess-1", preview: preview})
 
 	_, ok := u.activeInline.(*dialog.CheckpointHandoffInline)
 	require.True(t, ok, "the previewed checkpoint asks in the foreground")
 	require.NotNil(t, u.pendingPreview)
 	require.Equal(t, preview.CheckpointID, u.pendingPreview.CheckpointID)
+}
+
+// TestCanceledPreviewAsksNothing: without a checkpoint there is nothing to
+// decide, and the user who canceled it needs no error about that.
+func TestCanceledPreviewAsksNothing(t *testing.T) {
+	t.Parallel()
+
+	for _, canceled := range []bool{false, true} {
+		u, _, _ := newPreviewUI(t)
+		u.pendingPreview = nil
+		u.agentReady = true
+		if canceled {
+			u.cancelAgent()
+			u.cancelAgent()
+		}
+
+		_, cmd := u.Update(previewCheckpointMsg{sessionID: "sess-1", err: errors.New("no preview")})
+		require.Nil(t, u.pendingPreview)
+		require.Nil(t, u.activeInline)
+		reported := false
+		for _, msg := range runCmdSync(cmd) {
+			info, ok := msg.(util.InfoMsg)
+			reported = reported || ok && info.Type == util.InfoTypeError
+		}
+		require.Equal(t, !canceled, reported)
+	}
 }
 
 // TestDiscardMessageClosesTheDecision, so accepting or discarding removes the
@@ -164,8 +194,43 @@ func TestDiscardMessageClosesTheDecision(t *testing.T) {
 	t.Parallel()
 
 	u, _, _ := newPreviewUI(t)
-	_, cmd := u.Update(discardPreviewMsg{})
+	_, cmd := u.Update(discardPreviewMsg{sessionID: "sess-1"})
 
 	require.Nil(t, u.pendingPreview)
 	require.NotNil(t, cmd, "must reload session to restore feed and bottom scroll")
+}
+
+// A checkpoint finished after its session was left must not be offered in
+// the session now open; it is discarded where it was staged.
+func TestPreviewFromAnotherSessionIsDiscarded(t *testing.T) {
+	t.Parallel()
+
+	u, ws, preview := newPreviewUI(t)
+	u.pendingPreview = nil
+
+	_, cmd := u.Update(previewCheckpointMsg{sessionID: "left", preview: preview})
+	require.Nil(t, u.pendingPreview)
+	require.Nil(t, u.activeInline)
+	runCmdSync(cmd)
+	require.Equal(t, []string{"left"}, ws.discardSessions)
+}
+
+// Every way of switching sessions drops the staged checkpoint, not just the
+// sessions dialog, and an answer from the session left behind is ignored.
+func TestSwitchingSessionsAbandonsThePreview(t *testing.T) {
+	t.Parallel()
+
+	u, ws, _ := newPreviewUI(t)
+	u.openCheckpointHandoff()
+
+	_, cmd := u.Update(loadSessionMsg{session: &session.Session{ID: "sess-2"}})
+	require.Nil(t, u.pendingPreview)
+	require.Nil(t, u.activeInline)
+	runCmdSync(cmd)
+	require.Equal(t, []string{"sess-1"}, ws.discardSessions)
+
+	staged := &compaction.Preview{CheckpointID: "staged-2"}
+	u.pendingPreview = staged
+	u.Update(discardPreviewMsg{sessionID: "sess-1"})
+	require.Same(t, staged, u.pendingPreview)
 }

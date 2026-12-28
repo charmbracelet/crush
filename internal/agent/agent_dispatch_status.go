@@ -22,7 +22,7 @@ var agentStatusToolDescription string
 const AgentStatusToolName = "agent_status"
 
 type AgentStatusParams struct {
-	Label string `json:"label,omitempty" description:"The name of one subagent, to show only its detail: its task, recent tool calls, and latest output. Omit to list every subagent in this session"`
+	Label string `json:"label,omitempty" description:"Subagent name for detail; omit to list all"`
 }
 
 // dispatchRecord is what a parent transcript says about one subagent label:
@@ -45,9 +45,12 @@ type dispatchRecord struct {
 	// ReadOnly is set for a subagent started from plan mode.
 	ReadOnly bool
 	// Open is true while the latest dispatch or follow-up has no report.
-	Open       bool
-	LastReport *message.SubAgentReport
-	prev       *dispatchRecord
+	Open bool
+	// StoppedEarly marks a blocking call whose inline result was an early
+	// stop, which reads as failed until a later report says otherwise.
+	StoppedEarly bool
+	LastReport   *message.SubAgentReport
+	prev         *dispatchRecord
 }
 
 // dispatchRecords indexes a transcript's dispatches by label, keeping the
@@ -164,12 +167,15 @@ func dispatchHistory(msgs []message.Message) dispatchRecords {
 					}
 				}
 			case AgentToolName, tools.AgenticFetchToolName:
-				// A blocking subagent that outran the threshold and was
-				// moved to the background behaves from here on exactly
-				// like a dispatch: its result carries the label it took,
-				// and its report lands later under that label.
+				// A blocking subagent's result carries its label: backgrounded
+				// calls were handed off, inline ones stopped early and stay
+				// continuable. Either way the record lets agent_send and
+				// rehydrate reach the subagent.
+				if result.Metadata == "" {
+					continue
+				}
 				var meta AgentBackgroundMetadata
-				if result.Metadata == "" || json.Unmarshal([]byte(result.Metadata), &meta) != nil || !meta.Backgrounded {
+				if json.Unmarshal([]byte(result.Metadata), &meta) != nil {
 					continue
 				}
 				label := strings.TrimSpace(meta.Label)
@@ -177,12 +183,14 @@ func dispatchHistory(msgs []message.Message) dispatchRecords {
 					continue
 				}
 				records.link(&dispatchRecord{
-					Access:    accessOrRead(meta.Access),
-					Task:      meta.Task,
-					MessageID: bgCallMsg[result.ToolCallID],
-					CallID:    result.ToolCallID,
-					Tool:      result.Name,
-					Open:      true,
+					Access:       accessOrRead(meta.Access),
+					Task:         meta.Task,
+					MessageID:    bgCallMsg[result.ToolCallID],
+					CallID:       result.ToolCallID,
+					Tool:         result.Name,
+					ReadOnly:     meta.ReadOnly,
+					Open:         meta.Backgrounded,
+					StoppedEarly: !meta.Backgrounded,
 				}, label)
 			}
 		}
@@ -334,7 +342,7 @@ func (c *coordinator) summarizeDispatch(parentSessionID string, record *dispatch
 		ToolCalls: activity.toolCalls,
 		Cost:      activity.cost,
 	}
-	if record.LastReport != nil && record.LastReport.Failed {
+	if (record.LastReport != nil && record.LastReport.Failed) || (record.LastReport == nil && record.StoppedEarly) {
 		sum.State = SubagentFailed
 	}
 	childID := c.sessions.CreateAgentToolSessionID(record.MessageID, record.CallID)

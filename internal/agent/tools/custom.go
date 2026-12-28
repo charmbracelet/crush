@@ -41,14 +41,15 @@ func GetCustomTools(permissions permission.Service, cfg *config.ConfigStore, wd,
 		if t.Disabled {
 			continue
 		}
-		result = append(result, NewCustomTool(name, t, permissions, wd, spillDir))
+		result = append(result, NewCustomTool(name, t, permissions, wd, spillDir, cfg.Env))
 	}
 	return result
 }
 
-// NewCustomTool returns the agent tool for one custom tool declaration.
-func NewCustomTool(name string, cfg config.CustomToolConfig, permissions permission.Service, wd, spillDir string) *CustomTool {
-	return &CustomTool{name: name, cfg: cfg, permissions: permissions, workingDir: wd, spillDir: spillDir}
+// NewCustomTool returns the agent tool for one custom tool declaration;
+// environ returns the environment its command starts from.
+func NewCustomTool(name string, cfg config.CustomToolConfig, permissions permission.Service, wd, spillDir string, environ func() []string) *CustomTool {
+	return &CustomTool{name: name, cfg: cfg, permissions: permissions, workingDir: wd, spillDir: spillDir, environ: environ}
 }
 
 // CustomTool is an agent tool implemented by a shell command, usually
@@ -60,6 +61,7 @@ type CustomTool struct {
 	workingDir      string
 	spillDir        string
 	providerOptions fantasy.ProviderOptions
+	environ         func() []string
 }
 
 func (c *CustomTool) SetProviderOptions(opts fantasy.ProviderOptions) {
@@ -300,10 +302,10 @@ func (c *CustomTool) interrupted(ctx context.Context, timeout time.Duration) fan
 	return fantasy.NewTextErrorResponse(fmt.Sprintf("%s timed out after %s", c.name, timeout))
 }
 
-// env is the command's environment: Crush's own, the declared extras, and
-// the call's context, so a command can read its input without stdin.
+// env is the command's environment: the workspace's, the declared extras,
+// and the call's context, so a command can read its input without stdin.
 func (c *CustomTool) env(sessionID, input string) []string {
-	env := os.Environ()
+	env := c.environ()
 	for _, k := range slices.Sorted(maps.Keys(c.cfg.Env)) {
 		env = append(env, k+"="+c.cfg.Env[k])
 	}
@@ -345,7 +347,7 @@ func CustomToolDisplay(cfg config.CustomToolConfig, name, inputJSON string) (tit
 	// Every declared parameter is present, so a template can test any of
 	// them without tripping over a missing key.
 	data := map[string]string{}
-	for p := range NewCustomTool(name, cfg, nil, "", "").Info().Parameters {
+	for p := range NewCustomTool(name, cfg, nil, "", "", os.Environ).Info().Parameters {
 		data[p] = ""
 	}
 	for k, v := range input {

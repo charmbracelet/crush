@@ -47,6 +47,9 @@ jobs:
           git diff --exit-code
       - run: go build -race ./...
       - run: go test -race -failfast ./...
+      # The tools' differential tests skip their large cases under the
+      # race detector, which makes them several times slower.
+      - run: go test -failfast ./internal/agent/tools/
       - if: github.event_name == 'push'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:

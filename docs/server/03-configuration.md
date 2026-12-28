@@ -1,7 +1,7 @@
 ---
 title: Server Configuration
 summary: Configure addresses, flags, inherited environment, cache files, and server security.
-description: Choose Unix sockets, named pipes, or loopback TCP; understand server environment capture, first-client flags, timeouts, logs, locks, and the risks of unauthenticated remote access.
+description: Choose Unix sockets, named pipes, or loopback TCP; understand server environment capture, first-client flags, timeouts, logs, locks, and optional tokens for TCP.
 tags: The server's environment, Addresses, Options, Files, Security
 ---
 
@@ -35,7 +35,7 @@ server's.
 | ---------- | ----------------------------- | --------------------------------------------- |
 | `unix://`  | `unix:///tmp/crush.sock`      | The default on macOS and Linux                |
 | `npipe://` | `npipe:////./pipe/crush.sock` | The default on Windows                        |
-| `tcp://`   | `tcp://127.0.0.1:8080`        | No authentication; read [Security](#security) |
+| `tcp://`   | `tcp://127.0.0.1:8080`        | Open unless you set a [token](#tokens)        |
 | `http://`  | `http://127.0.0.1:8080`       | Same as `tcp://`                              |
 
 Clients only start servers on their own for Unix sockets and named pipes. With
@@ -43,20 +43,35 @@ TCP, start the server yourself before you connect. Clients also skip the version
 check from [Upgrading](/server/operations#upgrading) on TCP.
 
 The default socket is called `crush-<uid>.sock`, where `<uid>` is your user ID.
-It goes in `$XDG_RUNTIME_DIR` if that's set, which on Linux is usually
-`/run/user/<uid>`. Otherwise it goes in `$TMPDIR`, a private per-user directory
-on macOS, and if that isn't set either, in `/tmp`.
+Every terminal you open has to find the same one, so where it goes doesn't
+depend on `$TMPDIR` or `$HOME`, which an SSH login, tmux, or `sudo` can set
+differently. It goes in `$XDG_RUNTIME_DIR` if that's set, or else in
+`/run/user/<uid>`, as long as the directory belongs to you, has mode `0700`, and
+the socket path fits in 104 bytes, the longest a Unix socket can be on macOS.
+Otherwise, which is the usual case on macOS, it goes in `/tmp/crush-<uid>`.
+Crush creates `/tmp/crush-<uid>` with mode `0700`, and the server won't start if
+it already exists but isn't a directory of yours with mode `0700`. On Windows,
+the default is the named pipe `\\.\pipe\crush-<user SID>.sock`.
 
-If the full path comes out longer than 104 bytes, which is too long for a Unix
-socket on macOS, Crush uses `/tmp/crush-<uid>.sock` instead. On Windows, the
-default is the named pipe `\\.\pipe\crush-<user SID>.sock`.
+Older versions put the socket in `$TMPDIR` on macOS, so the first time you run
+an upgraded Crush there, it starts a new server rather than reusing one an older
+version started. The old one exits once its windows close.
 
-To get the default socket path in a shell:
+`crush server --help` shows the default address. To get the default socket path
+in a shell:
 
 ```bash
-dir="${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}"
-sock="${dir%/}/crush-$(id -u).sock"
-[ ${#sock} -gt 104 ] && sock="/tmp/crush-$(id -u).sock"
+uid=$(id -u)
+sock="/tmp/crush-$uid/crush-$uid.sock"
+for dir in "$XDG_RUNTIME_DIR" "/run/user/$uid"; do
+  case "$dir" in /*) ;; *) continue ;; esac
+  mode=$(stat -c %a "$dir" 2>/dev/null || stat -f %Lp "$dir" 2>/dev/null)
+  cand="${dir%/}/crush-$uid.sock"
+  if [ -d "$dir" ] && [ -O "$dir" ] && [ "$mode" = 700 ] && [ ${#cand} -le 104 ]; then
+    sock="$cand"
+    break
+  fi
+done
 echo "$sock"
 ```
 
@@ -106,6 +121,11 @@ last column says what they do on `crush server`.
 | `--cwd`, `-c`      | The project directory to open.                                                                      | Not used.                                      |
 | `--yolo`, `-y`, `--sysadmin` | The workspace's permission mode: `-y` for yolo, `-yy` or `--sysadmin` for sysadmin. Only the first window counts. | Not used. |
 
+`crush server` also takes `--allow-remote`, which lets it listen on a TCP
+address that isn't loopback. Read [Security](#security) first. With `--dial`,
+it connects out to a bridge instead of listening. See
+[Dialing out to a bridge](/server/operations#dialing-out-to-a-bridge).
+
 "Only the first window counts" means that when a project is already open, the
 workspace keeps the settings it was opened with. See
 [Sharing a workspace](/server#sharing-a-workspace).
@@ -118,11 +138,13 @@ workspace keeps the settings it was opened with. See
 | `CRUSH_SERVER_READY_TIMEOUT` | `2m`, or `10s`   | client  | How long a client waits for a server: `2m` for one it just started, `10s` for one already running. Takes a duration like `30s` or `2m`. |
 | `CRUSH_SERVER_IDLE_TIMEOUT`  | `60`             | server  | Seconds the server stays up after its last workspace closes. `0` means exit right away.    |
 | `CRUSH_SERVER_DETACH_GRACE`  | `10`             | server  | Seconds the server waits for a client that dropped off to come back. `0` means don't wait. |
+| `CRUSH_SERVER_AUTH_TOKEN`    | not set          | both    | Makes a TCP server require this token, and clients send it. See [Tokens](#tokens).         |
+| `CRUSH_SERVER_DIAL_TOKEN`    | not set          | server  | The token `crush server --dial` sends to the bridge. Required with `--dial`.               |
 | `CRUSH_DATA_DIR`             | `.crush`         | server  | Where project data goes when the client doesn't pass `--data-dir`.                         |
 | `CRUSH_SKIP_DATADIR_LOCK`    | off              | server  | Turns off the project lock file. Only for filesystems that don't support file locks.       |
 | `CRUSH_CACHE_DIR`            | `~/.cache/crush` | both    | Where the server folders go. See [Files](#files).                                          |
 | `XDG_CACHE_HOME`             | not set          | both    | When `CRUSH_CACHE_DIR` isn't set, the cache goes in `$XDG_CACHE_HOME/crush`.               |
-| `XDG_RUNTIME_DIR`, `TMPDIR`  | not set          | both    | Where the default socket goes. See [Addresses](#addresses).                                |
+| `XDG_RUNTIME_DIR`            | not set          | both    | Where the default socket goes. See [Addresses](#addresses).                                |
 
 If a value doesn't make sense, Crush quietly uses the default. Watch the units:
 `CRUSH_SERVER_READY_TIMEOUT` needs one, like `30s`, but the other two timeouts
@@ -162,17 +184,73 @@ opening the same project. Crush in local mode doesn't use this lock.
 
 ## Security
 
-The server doesn't check who's connecting. Anyone who can reach it can do
-anything you can do in Crush: read your config, talk to the agent, and run
-commands on your machine as you.
+Anyone the server lets in can do anything you can do in Crush: read your config,
+talk to the agent, and run commands on your machine as you.
 
-With a Unix socket, file permissions decide who can connect. The default socket
-goes in a per-user directory when there is one: `$XDG_RUNTIME_DIR` on Linux,
-`$TMPDIR` on macOS. If it ends up in `/tmp` on a machine you share with other
-people, check the socket's permissions.
+With a Unix socket, only you can connect. On Linux, macOS and FreeBSD the server
+checks which user is on the other end of each connection and drops it unless
+it's you. The socket file is also created so only you can open it, which is all
+the protection there is on other systems.
 
-TCP has no such protection. Any process that can reach the port can connect,
-including other people's processes on the same machine. If you use TCP anyway,
-bind to `127.0.0.1`, never to `0.0.0.0` or a public address, and don't do it on
-shared machines.
+On Linux, `unix://@name` is an abstract socket. It has no file, so anyone on the
+machine (in the same network namespace) can reach it, and the user check is what
+keeps them out. On other systems `@name` is just a file name in the current
+directory.
+
+TCP has no such protection. Unless you set a token, any process that can reach
+the port can connect, including other people's processes on the same machine.
+
+### Tokens
+
+A token is a password for a TCP server. It's optional: there is none until you
+set `CRUSH_SERVER_AUTH_TOKEN`. Once you do, the server turns away every client
+that doesn't send the same token.
+
+Make a token once:
+
+```bash
+openssl rand -hex 32
+```
+
+Then set it wherever you run the server or a client:
+
+```bash
+export CRUSH_SERVER_AUTH_TOKEN=<your token>
+
+# In one terminal
+crush server --host tcp://127.0.0.1:8080
+
+# In another
+crush --host tcp://127.0.0.1:8080
+```
+
+A token has to be at least 16 characters. The server won't start with a shorter
+or empty one, so a mistake in a script can't leave it open. To change the token,
+restart the server with a new one.
+
+Set the variable in your shell, not in your Crush config. Clients don't look for
+it there, and the config's variables reach every command the agent runs. If a
+TCP server finds the token only in the config, it won't start.
+
+Even with a token, the health check and the API reference (`/v1/docs/`) are open
+to everyone. Unix sockets and named pipes don't use tokens.
+
+### Other machines
+
+Nothing sent over TCP is encrypted, not even the token, so anyone who can watch
+the network can read it. The safest way to reach a server on another
+machine is to leave it on `127.0.0.1` and use an SSH tunnel:
+
+```bash
+ssh -L 8080:127.0.0.1:8080 devbox
+crush --host tcp://127.0.0.1:8080
+```
+
+`crush server` refuses a TCP address that isn't loopback, like `0.0.0.0`,
+`:8080`, or a LAN address, unless you pass `--allow-remote`. Only do that with
+a token, and on a network you trust, such as a VPN.
+
+A client can't tell whether a TCP server is really yours, and opening a project
+sends the server your environment, including any API keys you exported. Clients
+print a warning when they connect over TCP.
 

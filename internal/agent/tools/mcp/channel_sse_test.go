@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/require"
 )
@@ -91,6 +92,7 @@ func newStreamableChannelServer(t *testing.T, name string, doorbell func(w http.
 // unwrapped so the stream opens and doorbells flow.
 func TestChannelStreamableStandaloneSSEOpens(t *testing.T) {
 	t.Parallel()
+	mgr := NewManager(nil)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
@@ -106,8 +108,8 @@ func TestChannelStreamableStandaloneSSEOpens(t *testing.T) {
 	const name = "chan-sse"
 	srv, rec := newStreamableChannelServer(t, name, doorbell)
 
-	sub := broker.Subscribe(ctx)
-	gate := newChannelGate()
+	sub := mgr.broker.Subscribe(ctx)
+	gate := newChannelGate(mgr.broker)
 	client := mcp.NewClient(&mcp.Implementation{Name: "crush", Version: "test"}, nil)
 	transport := &channelTransport{
 		inner: &mcp.StreamableClientTransport{Endpoint: srv.URL + "/mcp"},
@@ -127,14 +129,13 @@ func TestChannelStreamableStandaloneSSEOpens(t *testing.T) {
 	// Mirror createSession: resolve the gate after Connect and publish
 	// anything that arrived during negotiation.
 	for _, raw := range gate.resolve(true) {
-		publishChannelMessage(ctx, name, raw)
+		gate.publish(ctx, name, raw)
 	}
 
 	for {
 		select {
 		case ev := <-sub:
-			// The broker is package-global and other tests publish on it;
-			// only our own doorbell completes the test.
+			// Only our own doorbell completes the test.
 			if ev.Payload.Type != EventChannelMessage || ev.Payload.Name != name {
 				continue
 			}
@@ -167,7 +168,7 @@ func TestChannelSSEFilterLeavesNonChannelEventsForSDK(t *testing.T) {
 	}
 	srv, _ := newStreamableChannelServer(t, name, ping)
 
-	gate := newChannelGate()
+	gate := newChannelGate(pubsub.NewBroker[Event]())
 	gotLogging := make(chan struct{}, 1)
 	client := mcp.NewClient(&mcp.Implementation{Name: "crush", Version: "test"}, &mcp.ClientOptions{
 		//nolint:staticcheck // SA1019: only non-channel notification the SDK dispatches without extra capability negotiation
@@ -197,9 +198,9 @@ func TestChannelSSEFilterLeavesNonChannelEventsForSDK(t *testing.T) {
 // byte, including comment keepalives.
 func TestEventFilterStripsDoorbellAndKeepsKeepalive(t *testing.T) {
 	t.Parallel()
-	gate := newChannelGate()
+	gate := newChannelGate(pubsub.NewBroker[Event]())
 	// Resolve closed so the stripped doorbell is dropped instead of
-	// published to the package-global broker other tests subscribe to.
+	// published.
 	gate.resolve(false)
 	ctx := context.Background()
 	body := io.NopCloser(bytes.NewReader([]byte(
@@ -224,7 +225,7 @@ func TestEventFilterStripsDoorbellAndKeepsKeepalive(t *testing.T) {
 // leaves behind its id as a data-less event so the SDK tracks Last-Event-ID.
 func TestEventFilterKeepsDoorbellIDAsPrimingEvent(t *testing.T) {
 	t.Parallel()
-	gate := newChannelGate()
+	gate := newChannelGate(pubsub.NewBroker[Event]())
 	gate.resolve(false)
 	body := io.NopCloser(bytes.NewReader([]byte(
 		"id: 7\nevent: message\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/claude/channel\",\"params\":{\"content\":\"hi\"}}\n\n" +
@@ -245,13 +246,13 @@ func TestEventFilterKeepsDoorbellIDAsPrimingEvent(t *testing.T) {
 // gate resolves is published once it opens.
 func TestChannelDoorbellBufferedUntilGateResolves(t *testing.T) {
 	t.Parallel()
-	gate := newChannelGate()
+	gate := newChannelGate(pubsub.NewBroker[Event]())
 	raw := json.RawMessage(`{"content":"buffered"}`)
 	require.Nil(t, gate.accept(raw), "undecided gate must buffer")
 	require.Empty(t, gate.resolve(false))
 	require.Nil(t, gate.accept(raw), "resolved-closed gate must drop")
 
-	gate2 := newChannelGate()
+	gate2 := newChannelGate(pubsub.NewBroker[Event]())
 	require.Nil(t, gate2.accept(raw))
 	buffered := gate2.resolve(true)
 	require.Len(t, buffered, 1)

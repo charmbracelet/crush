@@ -99,12 +99,30 @@ func TestDispatchedAgentStaleRunCannotSettleNewerRun(t *testing.T) {
 func newDispatchTestCoordinator(t *testing.T) (*coordinator, fakeEnv) {
 	t.Helper()
 	sa, env := newStreamTestAgent(t)
-	return &coordinator{
+	c := &coordinator{
 		sessions:   env.sessions,
 		messages:   env.messages,
 		mainAgent:  sa,
 		dispatched: csync.NewMap[string, *dispatchedAgent](),
-	}, env
+	}
+	stopBackgroundOnCleanup(t, c)
+	return c, env
+}
+
+// stopBackgroundOnCleanup stops the subagents a test leaves running, and the
+// titles their sessions generate, and waits for their last database write
+// before the test's database is closed. A straggler would otherwise hold the
+// file open, which Windows refuses to delete. Call it after the database is
+// set up, so this cleanup runs first.
+func stopBackgroundOnCleanup(t *testing.T, c *coordinator) {
+	t.Helper()
+	t.Cleanup(func() {
+		c.stopAllDispatched("test done", 10*time.Second)
+		c.titles.shutdown()
+		if !c.titles.wait(10 * time.Second) {
+			t.Error("session titles still generating after the test")
+		}
+	})
 }
 
 // startBlockingDispatch registers a running subagent whose run blocks until
@@ -171,6 +189,43 @@ func TestCancelOnSubAgentSessionStopsIt(t *testing.T) {
 	}, 2*time.Second, 20*time.Millisecond)
 }
 
+// Deleting a session stops the subagents working for it too, and waits for
+// them. Nothing is reported, since the transcript goes away with the session.
+func TestStopSessionStopsItsSubAgents(t *testing.T) {
+	t.Parallel()
+	c, env := newDispatchTestCoordinator(t)
+	parent, err := env.sessions.Create(t.Context(), "parent")
+	require.NoError(t, err)
+	bystander, err := env.sessions.Create(t.Context(), "bystander")
+	require.NoError(t, err)
+	other := startBlockingDispatch(t, c, bystander.ID, "b")
+
+	entry := newDispatchedAgent("a", accessRead, "child-a", parent.ID, nil)
+	runCtx, gen, ok := entry.claim()
+	require.True(t, ok)
+	c.dispatched.Set(dispatchKey(parent.ID, "a"), entry)
+	unwind := make(chan struct{})
+	c.runDispatched(runCtx, entry, gen, func(ctx context.Context) (fantasy.ToolResponse, error) {
+		<-ctx.Done()
+		<-unwind
+		return fantasy.NewTextErrorResponse("canceled"), nil
+	})
+
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	require.ErrorIs(t, c.StopSession(ctx, parent.ID), context.DeadlineExceeded,
+		"the subagent has not stopped yet")
+	close(unwind)
+	require.NoError(t, c.StopSession(t.Context(), parent.ID))
+	require.False(t, entry.running())
+	require.True(t, other.running(), "another session's subagent must keep running")
+
+	time.Sleep(100 * time.Millisecond)
+	msgs, err := env.messages.List(t.Context(), parent.ID)
+	require.NoError(t, err)
+	require.Empty(t, msgs, "a deleted session gets no report")
+}
+
 func TestCancelAllStopsSubAgentsWithoutReporting(t *testing.T) {
 	t.Parallel()
 	c, env := newDispatchTestCoordinator(t)
@@ -188,6 +243,44 @@ func TestCancelAllStopsSubAgentsWithoutReporting(t *testing.T) {
 	msgs, err := env.messages.List(t.Context(), parent.ID)
 	require.NoError(t, err)
 	require.Empty(t, msgs, "shutdown must not write reports into a closing database")
+}
+
+// A subagent stopped just before shutdown records its report after it has
+// settled. CancelAll must wait for that write: the database closes right after.
+func TestCancelAllWaitsForStoppedSubAgentReports(t *testing.T) {
+	t.Parallel()
+	c, env := newDispatchTestCoordinator(t)
+	parent, err := env.sessions.Create(t.Context(), "parent")
+	require.NoError(t, err)
+
+	entry := startBlockingDispatch(t, c, parent.ID, "a")
+	// Hold the run between settling and recording its report.
+	c.dispatchMu.Lock()
+	require.True(t, entry.stop("not needed"))
+	require.True(t, entry.awaitSettled(2*time.Second))
+
+	cancelled := make(chan struct{})
+	go func() {
+		c.CancelAll()
+		close(cancelled)
+	}()
+	select {
+	case <-cancelled:
+		c.dispatchMu.Unlock()
+		t.Fatal("CancelAll returned before the stopped subagent recorded its report")
+	case <-time.After(200 * time.Millisecond):
+	}
+	c.dispatchMu.Unlock()
+	select {
+	case <-cancelled:
+	case <-time.After(5 * time.Second):
+		t.Fatal("CancelAll did not return")
+	}
+
+	msgs, err := env.messages.List(t.Context(), parent.ID)
+	require.NoError(t, err)
+	require.Len(t, msgs, 1, "the report is written before CancelAll returns")
+	require.Len(t, msgs[0].SubAgentReports(), 1)
 }
 
 func TestReconcileDispatchesReportsInterruptedOnce(t *testing.T) {
@@ -349,4 +442,39 @@ func TestReopenRestoresPrunedEntry(t *testing.T) {
 	entry.stop("test done")
 	close(release)
 	require.True(t, entry.awaitSettled(5*time.Second))
+}
+
+// A reopened subagent that hits its step limit gets the same wrap-up turn
+// as a fresh run.
+func TestReopenWrapsUpStepLimitedSubagent(t *testing.T) {
+	t.Parallel()
+	c, env := newOverrideTestCoordinator(t)
+	parent, err := env.sessions.Create(t.Context(), "parent")
+	require.NoError(t, err)
+
+	wrapCall := make(chan SessionAgentCall, 1)
+	agent := newMockAgent("mock", 4096, func(ctx context.Context, call SessionAgentCall) (*fantasy.AgentResult, error) {
+		if call.Prompt == subAgentWrapUpPrompt {
+			wrapCall <- call
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		return hitStepLimit(call, stepLimitedResult()), nil
+	})
+	entry := newDispatchedAgent("betty-wrap", accessRead, "child", parent.ID, agent)
+
+	require.True(t, c.reopen(entry, "keep going", nil))
+	var got SessionAgentCall
+	select {
+	case got = <-wrapCall:
+	case <-time.After(2 * time.Second):
+		t.Fatal("reopen did not run a wrap-up turn")
+	}
+	require.True(t, got.DisableTools)
+	require.Equal(t, subAgentWrapUpSteps, got.MaxSteps)
+
+	// Stopping during the wrap-up keeps the report from starting a parent turn.
+	require.True(t, entry.stop("test done"))
+	require.True(t, entry.awaitSettled(5*time.Second))
+	require.Equal(t, dispatchStopped, entry.snapshot().State)
 }

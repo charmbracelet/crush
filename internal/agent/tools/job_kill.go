@@ -17,7 +17,7 @@ const (
 var jobKillDescription string
 
 type JobKillParams struct {
-	ShellID string `json:"shell_id" description:"The ID of the background shell to terminate"`
+	ShellID string `json:"shell_id"`
 }
 
 type JobKillResponseMetadata struct {

@@ -86,7 +86,7 @@ func TestSafeCommandsIn_Allowed(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			_, ok := safeCommandsIn(tt.input, nil)
+			_, ok := safeCommandsIn(tt.input, "", nil)
 			assert.True(t, ok, "expected %q to be auto-approved", tt.input)
 		})
 	}
@@ -252,7 +252,7 @@ func TestSafeCommandsIn_Denied(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			_, ok := safeCommandsIn(tt.input, nil)
+			_, ok := safeCommandsIn(tt.input, "", nil)
 			assert.False(t, ok, "expected %q to require a permission prompt", tt.input)
 		})
 	}
@@ -262,10 +262,10 @@ func TestSafeCommandsIn_Denied(t *testing.T) {
 func TestSafeCommandsIn_WrapperDepth(t *testing.T) {
 	t.Parallel()
 
-	programs, ok := safeCommandsIn("nohup nohup nohup nohup nohup ls", nil)
+	programs, ok := safeCommandsIn("nohup nohup nohup nohup nohup ls", "", nil)
 	assert.True(t, ok)
 	assert.Equal(t, []string{"ls"}, programs)
-	_, ok = safeCommandsIn("nohup nohup nohup nohup nohup rm x", nil)
+	_, ok = safeCommandsIn("nohup nohup nohup nohup nohup rm x", "", nil)
 	assert.False(t, ok)
 }
 
@@ -345,7 +345,7 @@ func TestBashGrantKey(t *testing.T) {
 		{"timeout -- 5 git status", false, "timeout -- 5 git status"},
 		{"timeout -k 1 -- 5 git status", false, "timeout -k 1 -- 5 git status"},
 		{"nohup -- git status", false, "nohup -- git status"},
-		{"git -C repo switch -c feature", false, "git"},
+		{"git -C repo switch -c feature", false, "git -C repo switch -c feature"},
 		{"git log -c", false, "git"},
 		{"git bisect start", false, "git"},
 		{"rsync -avz a b", false, "rsync"},

@@ -158,6 +158,10 @@ func blendTint(fg, bg color.Color, fraction float64) color.Color {
 	return gradient[i]
 }
 
+// attachmentHighlightBlend is how far a highlighted attachment chip moves
+// toward the background color.
+const attachmentHighlightBlend = 0.4
+
 // minBadgeInkContrast is the WCAG contrast below which [badgeInk] looks for
 // a more legible ink: the 3:1 floor for bold and large text.
 const minBadgeInkContrast = 3.0
@@ -250,9 +254,8 @@ func quickStyle(o quickStyleOpts) Styles {
 	// Populate color fields
 	s.WorkingGradFromColor = o.primary
 	s.WorkingGradToColor = o.secondary
-	s.WorkingLabelColor = o.fgBase
 	s.WorkingTimerColor = o.fgMostSubtle
-	s.ThinkingLabelColor = s.WorkingTimerColor
+	s.WorkingLabelColor = s.WorkingTimerColor
 	s.CanceledLabelColor = o.fgMoreSubtle
 
 	s.TextInput = textinput.Styles{
@@ -1325,12 +1328,18 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Attachments.Text = attachmentIconStyle.SetString(TextIcon)
 	s.Attachments.Skill = attachmentIconStyle.SetString(SkillIcon)
 	s.Attachments.Normal = base.Padding(0, 1).Background(o.fgMoreSubtle).Foreground(o.fgBase)
+	// A highlighted chip darkens both halves toward the background.
+	nameDim := blendTint(o.bgBase, o.fgMoreSubtle, attachmentHighlightBlend)
+	s.Attachments.Focused = s.Attachments.Normal.Background(nameDim).Foreground(badgeInk(nameDim, o.fgBase, o.bgBase))
+	iconDim := blendTint(o.bgBase, o.success, attachmentHighlightBlend)
+	s.Attachments.IconFocused = base.Background(iconDim).Foreground(badgeInk(iconDim, o.bgLessVisible, o.fgBase))
 	// Remove and Deleting share the same slot on the right side of a chip
 	// and must keep the same geometry so toggling delete-mode doesn't
 	// shift the chips. Padding(0, 1) puts a colored cell on each side of the
 	// glyph so it isn't flush against the box edge, while MarginRight(1)
 	// keeps a transparent gap between adjacent chips.
 	s.Attachments.Remove = base.Padding(0, 1).MarginRight(1).Background(o.bgLessVisible).Foreground(o.fgSubtle).SetString(RemoveIcon)
+	s.Attachments.RemoveHover = s.Attachments.Remove.Background(o.destructive).Foreground(o.fgBase)
 	s.Attachments.Deleting = base.Padding(0, 1).MarginRight(1).Bold(true).Background(o.destructive).Foreground(o.fgBase)
 	s.Attachments.More = base.Foreground(o.fgSubtle)
 

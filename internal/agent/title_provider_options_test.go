@@ -13,6 +13,7 @@ import (
 	"charm.land/fantasy/providers/google"
 	"charm.land/fantasy/providers/openai"
 	"charm.land/fantasy/providers/openaicompat"
+	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/csync"
 	"github.com/charmbracelet/crush/internal/discover"
@@ -80,6 +81,7 @@ func titleAgentFor(t *testing.T, env fakeEnv, providers *csync.Map[string, confi
 	t.Helper()
 	small := &optCaptureModel{calls: make(chan fantasy.Call, 4)}
 	sa := NewSessionAgent(SessionAgentOptions{
+		MCP: mcp.NewManager(nil),
 		Models: fixedModels(
 			Model{Model: fastModel{}, CatwalkCfg: catwalk.Model{ID: "large"}},
 			Model{Model: small, CatwalkCfg: catwalkCfg, ModelCfg: modelCfg},

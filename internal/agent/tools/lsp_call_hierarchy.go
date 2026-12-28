@@ -14,7 +14,7 @@ import (
 type CallHierarchyParams struct {
 	Symbol    string `json:"symbol" description:"The symbol name to show call hierarchy for"`
 	Direction string `json:"direction" description:"Either 'incoming' (who calls this) or 'outgoing' (what does this call)"`
-	Path      string `json:"path,omitempty" description:"The directory to search in. Defaults to the current working directory."`
+	Path      string `json:"path,omitempty" description:"Defaults to the project directory"`
 }
 
 const CallHierarchyToolName = "lsp_call_hierarchy"

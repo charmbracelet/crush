@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"os"
 	"os/exec"
@@ -14,6 +13,7 @@ import (
 	"testing"
 
 	"charm.land/log/v2"
+	"github.com/charmbracelet/crush/internal/client/clienttest"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/server"
@@ -62,7 +62,7 @@ func TestConnectToServer_ClientStaysOutOfServerLog(t *testing.T) {
 // connectAndLog connects to a fake server the way the CLI does, logs before
 // and after, and checks where the records landed.
 func connectAndLog(t *testing.T, dataDir string) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := clienttest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		require.Equal(t, "/v1/workspaces", r.URL.Path)
 		require.NoError(t, json.NewEncoder(w).Encode(proto.Workspace{
 			ID:     "ws",

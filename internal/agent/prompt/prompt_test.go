@@ -3,8 +3,11 @@ package prompt
 import (
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 
+	"github.com/charmbracelet/crush/internal/config"
 	"github.com/stretchr/testify/require"
 )
 
@@ -56,4 +59,62 @@ func TestBuiltinTemplatesNeedGitStatus(t *testing.T) {
 			require.Equal(t, want, p.needsGitStatus)
 		})
 	}
+}
+
+// TestContextFilesKeepConfiguredOrder verifies that context files render in
+// the configured order on every build, since a reordered system prompt busts
+// the provider's prompt cache.
+func TestContextFilesKeepConfiguredOrder(t *testing.T) {
+	workDir, dataDir := isolateSkillEnv(t)
+	store, err := config.Load(t.Context(), workDir, dataDir, false)
+	require.NoError(t, err)
+
+	names := []string{"CRUSH.md", "AGENTS.md", "CLAUDE.md", "GEMINI.md", "NOTES.md"}
+	for _, name := range names {
+		path := filepath.Join(workDir, name)
+		require.NoError(t, os.WriteFile(path, []byte(name), 0o644))
+	}
+	// The duplicate differs only in case and must be dropped.
+	store.Config().Options.ContextPaths = append(slices.Clone(names), "agents.md")
+	store.Config().Options.GlobalContextPaths = nil
+
+	p, err := NewPrompt("test", "{{range .ContextFiles}}{{.Content}}\n{{end}}")
+	require.NoError(t, err)
+
+	want := strings.Join(names, "\n") + "\n"
+	for range 20 {
+		out, err := p.Build(t.Context(), "test", "test", store)
+		require.NoError(t, err)
+		require.Equal(t, want, out)
+	}
+}
+
+func TestLoadContextFilesIncludesEachFileOnce(t *testing.T) {
+	workDir, dataDir := isolateSkillEnv(t)
+	store, err := config.Load(t.Context(), workDir, dataDir, false)
+	require.NoError(t, err)
+
+	agents := filepath.Join(workDir, "AGENTS.md")
+	require.NoError(t, os.WriteFile(agents, []byte("rules"), 0o644))
+	if err := os.Symlink("AGENTS.md", filepath.Join(workDir, "CLAUDE.md")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+
+	files := loadContextFiles([]string{"CLAUDE.md", "AGENTS.md"}, store)
+	require.Len(t, files, 1)
+	require.Equal(t, filepath.Join(workDir, "CLAUDE.md"), files[0].Path)
+}
+
+// A missing spelling must not hide a file that only exists under another one,
+// which matters on case-sensitive file systems.
+func TestLoadContextFilesMissingSpellingDoesNotHideFile(t *testing.T) {
+	workDir, dataDir := isolateSkillEnv(t)
+	store, err := config.Load(t.Context(), workDir, dataDir, false)
+	require.NoError(t, err)
+
+	require.NoError(t, os.WriteFile(filepath.Join(workDir, "agents.md"), []byte("rules"), 0o644))
+
+	files := loadContextFiles([]string{"AGENTS.md", "agents.md"}, store)
+	require.Len(t, files, 1)
+	require.Equal(t, "rules", files[0].Content)
 }

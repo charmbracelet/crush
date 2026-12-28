@@ -95,6 +95,13 @@ type HeightStable interface {
 	HeightStable() bool
 }
 
+// ImageItem is implemented by items that show pictures.
+type ImageItem interface {
+	// Images returns the item's pictures as last rendered at the given
+	// width, placed relative to the item's top-left cell.
+	Images(width int) []tea.Image
+}
+
 // MouseClickable represents an item that can handle mouse click events.
 type MouseClickable interface {
 	// HandleMouseClick processes a mouse click event at the given coordinates.

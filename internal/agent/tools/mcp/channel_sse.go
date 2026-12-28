@@ -210,7 +210,7 @@ func (b *channelSSEBody) handleEvent(event []byte) {
 		return
 	}
 	if parsed := b.filter.gate.accept(req.Params); parsed != nil {
-		publishChannelMessage(b.ctx, b.filter.name, parsed)
+		b.filter.gate.publish(b.ctx, b.filter.name, parsed)
 	}
 	// Keep the event's id as a data-less "priming" event, which the SDK
 	// accepts and skips. Without it the SDK never learns the event was

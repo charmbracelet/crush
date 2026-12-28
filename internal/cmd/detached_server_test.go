@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"os"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -25,4 +26,16 @@ func TestDetachedServerCmd_MarksItSpawned(t *testing.T) {
 	c := detachedServerCmd("crush", t.TempDir(), "server")
 	require.Contains(t, c.Env, spawnedServerEnv+"=1",
 		"a spawned server must be marked so it still shuts down when idle")
+}
+
+// TestTakeSpawnedMarker_ClearsIt guards the spawned marker leaking from
+// the server into the children it runs, so a `crush server` started from
+// one of its shells would wrongly keep idle shutdown on.
+func TestTakeSpawnedMarker_ClearsIt(t *testing.T) {
+	t.Setenv(spawnedServerEnv, "1")
+
+	require.True(t, takeSpawnedMarker())
+	_, ok := os.LookupEnv(spawnedServerEnv)
+	require.False(t, ok, "the marker must not reach the server's children")
+	require.False(t, takeSpawnedMarker())
 }

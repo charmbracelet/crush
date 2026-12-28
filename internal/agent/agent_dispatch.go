@@ -41,16 +41,20 @@ const (
 // interrupted instead.
 const stopForShutdown = "Crush is shutting down"
 
+// stopForDelete is the stop reason used when the parent session is being
+// deleted. A report would go into its transcript, so none is written.
+const stopForDelete = "the session was deleted"
+
 type AgentDispatchParams struct {
-	Prompt string `json:"prompt" description:"The task for the subagent to perform"`
-	Label  string `json:"label" description:"A short label for this subagent's scope; the result returns the name to address it by"`
-	Access string `json:"access,omitempty" description:"\"read\" (default) for a subagent that can only inspect the codebase, or \"write\" for one that can also edit files"`
+	Prompt string `json:"prompt" description:"Self-contained task brief"`
+	Label  string `json:"label" description:"Short scope label"`
+	Access string `json:"access,omitempty" description:"read (default) or write"`
 
 	// Model override. When none of these is given the subagent runs on the
 	// session's subagent model with its configured settings.
-	Model     string `json:"model,omitempty" description:"The model ID for this subagent, as used by the provider API. Omit provider to use the parent agent's provider. Other settings default to the model's own"`
-	Provider  string `json:"provider,omitempty" description:"The provider ID for the overridden model; requires model. Defaults to the parent agent's provider when only model is given"`
-	Reasoning string `json:"reasoning,omitempty" description:"How hard the subagent reasons: one of the values listed in brackets after its model. Defaults to the model's own"`
+	Model     string `json:"model,omitempty" description:"Model ID override from the list"`
+	Provider  string `json:"provider,omitempty" description:"Provider ID; requires model"`
+	Reasoning string `json:"reasoning,omitempty" description:"Reasoning level from the list"`
 }
 
 // AgentSendResponseMetadata tells the UI which subagent a message went to,
@@ -84,14 +88,14 @@ type AgentDispatchResponseMetadata struct {
 }
 
 type AgentSendParams struct {
-	Label   string `json:"label" description:"The name of the subagent to send to, as returned when it was created"`
-	Message string `json:"message" description:"The message to deliver to that subagent"`
+	Label   string `json:"label" description:"Subagent name"`
+	Message string `json:"message" description:"Message to deliver"`
 
 	// Model switch, for a subagent that is not running. Same meaning as on
 	// agent_dispatch; the subagent keeps its session.
-	Model     string `json:"model,omitempty" description:"Move the subagent to this model before delivering, keeping its session. Only for a subagent that is not running. Same IDs as agent_dispatch's model list"`
-	Provider  string `json:"provider,omitempty" description:"The provider ID for model; requires model. Defaults to the parent agent's provider"`
-	Reasoning string `json:"reasoning,omitempty" description:"How hard the subagent reasons on its new model: one of the values in agent_dispatch's model list"`
+	Model     string `json:"model,omitempty" description:"Model ID to move a non-running subagent to"`
+	Provider  string `json:"provider,omitempty" description:"Provider ID; requires model"`
+	Reasoning string `json:"reasoning,omitempty" description:"Reasoning level from the list"`
 }
 
 func (p AgentSendParams) switchesModel() bool {
@@ -99,8 +103,8 @@ func (p AgentSendParams) switchesModel() bool {
 }
 
 type AgentStopParams struct {
-	Label  string `json:"label" description:"The name of the subagent to stop, as returned when it was created"`
-	Reason string `json:"reason,omitempty" description:"Why it is being stopped; recorded in its report"`
+	Label  string `json:"label" description:"Subagent name"`
+	Reason string `json:"reason,omitempty" description:"Reason, recorded in its report"`
 }
 
 // dispatchState is where a dispatched subagent is in its life.
@@ -394,7 +398,7 @@ func (c *coordinator) agentDispatchTool(ctx context.Context, parentAgentID strin
 
 	return fantasy.NewParallelAgentTool(
 		AgentDispatchToolName,
-		strings.TrimSpace(agentDispatchToolDescription)+dispatchModelCatalog(c.cfg.Config()),
+		c.agentDispatchDescription(),
 		func(ctx context.Context, params AgentDispatchParams, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
 			if params.Prompt == "" {
 				return fantasy.NewTextErrorResponse("prompt is required"), nil
@@ -466,6 +470,10 @@ func (c *coordinator) agentDispatchTool(ctx context.Context, parentAgentID strin
 					Prompt:         params.Prompt,
 					SessionTitle:   "Subagent: " + label,
 					SkipCostRollup: true,
+					Label:          label,
+					Access:         access,
+					ReadOnly:       readOnly,
+					Tool:           AgentDispatchToolName,
 				})
 			})
 
@@ -491,7 +499,9 @@ func (c *coordinator) runDispatched(ctx context.Context, entry *dispatchedAgent,
 	// Tracked from here, not from when the session starts, so the busy
 	// check never sees a claimed run as idle.
 	untrack := c.trackSubSession(entry.SessionID)
+	c.dispatchRuns.add()
 	go func() {
+		defer c.dispatchRuns.done()
 		resp, err := run(ctx)
 		untrack()
 		c.rollUpDispatchCost(context.Background(), entry)
@@ -507,7 +517,7 @@ func (c *coordinator) runDispatched(ctx context.Context, entry *dispatchedAgent,
 		switch stopReason {
 		case "":
 			c.reportDispatchResult(entry, resp, err)
-		case stopForShutdown:
+		case stopForShutdown, stopForDelete:
 		default:
 			// A stopped subagent has nothing to report and its parent
 			// already knows it was stopped, so record the outcome
@@ -575,11 +585,12 @@ func (c *coordinator) reopen(entry *dispatchedAgent, prompt string, agent Sessio
 	}
 
 	c.runDispatched(runCtx, entry, gen, func(ctx context.Context) (fantasy.ToolResponse, error) {
-		result, err := agent.Run(ctx, agentCall)
+		turn, err := c.runSubAgentTurn(ctx, agent, agentCall)
 		if err != nil {
 			return fantasy.NewTextErrorResponse(fmt.Sprintf("Subagent failed: %s", err)), nil
 		}
-		return subAgentResponse(result), nil
+		resp, _ := c.subAgentTurnResponse(ctx, agent, entry.SessionID, entry.Label, true, turn)
+		return resp, nil
 	})
 	return true
 }
@@ -596,16 +607,11 @@ func (c *coordinator) rollUpDispatchCost(ctx context.Context, entry *dispatchedA
 	if delta <= 0 {
 		return
 	}
-	entry.rolledUpCost.Store(math.Float64bits(child.Cost))
-
-	parent, err := c.sessions.Get(ctx, entry.ParentSessionID)
-	if err != nil {
+	if _, err := c.sessions.AddCost(ctx, entry.ParentSessionID, delta); err != nil {
+		slog.Warn("Failed to roll up subagent cost", "label", entry.Label, "error", err)
 		return
 	}
-	parent.Cost += delta
-	if _, err := c.sessions.Save(ctx, parent); err != nil {
-		slog.Warn("Failed to roll up subagent cost", "label", entry.Label, "error", err)
-	}
+	entry.rolledUpCost.Store(math.Float64bits(child.Cost))
 }
 
 // reportDispatchResult delivers a finished subagent's output to the parent:
@@ -958,7 +964,8 @@ func (c *coordinator) rehydrateDispatch(ctx context.Context, parentSessionID, la
 }
 
 // stopAllDispatched stops every running subagent and waits, up to timeout,
-// for them to unwind.
+// for them to unwind and for every run to finish writing its report, so
+// none writes into a database being closed.
 func (c *coordinator) stopAllDispatched(reason string, timeout time.Duration) {
 	var stopped []*dispatchedAgent
 	for _, entry := range c.dispatched.Seq2() {
@@ -971,6 +978,9 @@ func (c *coordinator) stopAllDispatched(reason string, timeout time.Duration) {
 		if !entry.awaitSettled(time.Until(deadline)) {
 			slog.Warn("Subagent still running after being stopped", "label", entry.Label)
 		}
+	}
+	if !c.dispatchRuns.wait(time.Until(deadline)) {
+		slog.Warn("Gave up waiting for subagents to record their reports")
 	}
 }
 
@@ -997,4 +1007,19 @@ func (c *coordinator) subSessionBusy(sessionID string) bool {
 	c.subSessionsMu.Lock()
 	defer c.subSessionsMu.Unlock()
 	return c.subSessions[sessionID] > 0
+}
+
+// agentDispatchDescription points the model at crush_info for the models it
+// can pick, or lists them inline when crush_info is disabled.
+func (c *coordinator) agentDispatchDescription() string {
+	desc := strings.TrimSpace(agentDispatchToolDescription)
+	if !slices.Contains(c.cfg.Config().Options.DisabledTools, tools.CrushInfoToolName) {
+		return desc
+	}
+	catalog := dispatchModelCatalog(c.cfg.Config())
+	if catalog == "" {
+		return desc
+	}
+	desc = strings.Replace(desc, "call the crush_info tool with `models: true` for", "the list below has", 1)
+	return desc + "\n\nModels available to `model`, by `provider`:\n" + catalog
 }

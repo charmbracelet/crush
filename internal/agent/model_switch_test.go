@@ -7,6 +7,7 @@ import (
 
 	"charm.land/catwalk/v3/pkg/catwalk"
 	"github.com/charmbracelet/crush/internal/agent/notify"
+	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/stretchr/testify/require"
@@ -35,6 +36,7 @@ func TestRun_ModelSwitchMidRunAppliesToNextPrompt(t *testing.T) {
 	current.Store(&ModelSet{Large: oldModel, Small: small})
 
 	sa := NewSessionAgent(SessionAgentOptions{
+		MCP:         mcp.NewManager(nil),
 		Models:      func() ModelSet { return *current.Load() },
 		Sessions:    env.sessions,
 		Messages:    env.messages,
@@ -83,6 +85,7 @@ func TestPersistCanceledTurn_RecordsCallModel(t *testing.T) {
 	newModel := Model{Model: &finishStreamModel{text: "new"}, CatwalkCfg: catwalkCfg, ModelCfg: config.SelectedModel{Provider: "fake", Model: "new"}}
 
 	sa := NewSessionAgent(SessionAgentOptions{
+		MCP:      mcp.NewManager(nil),
 		Models:   func() ModelSet { return ModelSet{Large: newModel, Small: newModel} },
 		Sessions: env.sessions,
 		Messages: env.messages,

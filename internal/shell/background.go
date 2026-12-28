@@ -150,7 +150,12 @@ func (m *BackgroundShellManager) Start(ctx context.Context, scope JobScope, opts
 			}
 		}()
 
-		err := shell.ExecStream(shellCtx, command, bgShell.stdout, bgShell.stderr)
+		var err error
+		if opts != nil && opts.Run != nil {
+			err = opts.Run(shellCtx, bgShell.stdout, bgShell.stderr)
+		} else {
+			err = shell.ExecStream(shellCtx, command, bgShell.stdout, bgShell.stderr)
+		}
 
 		bgShell.exitErr = err
 		bgShell.completedAt.Store(time.Now().UnixNano())

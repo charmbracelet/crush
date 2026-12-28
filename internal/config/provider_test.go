@@ -427,6 +427,10 @@ func TestProviders_OverridesHyperFromCatwalk(t *testing.T) {
 	require.Equal(t, []catwalk.Model{{ID: "fresh-model"}}, providers[0].Models, "the Hyper catalog wins over Catwalk's")
 	require.Equal(t, catwalk.InferenceProvider("anthropic"), providers[1].ID)
 	require.Equal(t, catwalk.InferenceProvider("openai"), providers[2].ID)
+
+	again, err := Providers(&Config{Options: &Options{}})
+	require.NoError(t, err)
+	require.Equal(t, providers, again, "building the list must not change the cached catalog")
 }
 
 // TestProviders_PrependsHyperWhenCatwalkLacksIt keeps the pre-Catwalk-Hyper

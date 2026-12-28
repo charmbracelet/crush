@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -17,6 +18,12 @@ import (
 	"github.com/google/uuid"
 	"github.com/zeebo/xxh3"
 )
+
+// ErrNotFound is returned when a session does not exist.
+var ErrNotFound = errors.New("session not found")
+
+// ErrEmptyTitle is returned when renaming a session to a blank title.
+var ErrEmptyTitle = errors.New("title is required")
 
 type TodoStatus string
 
@@ -84,9 +91,13 @@ type Service interface {
 	GetLast(ctx context.Context) (Session, error)
 	List(ctx context.Context) ([]Session, error)
 	Save(ctx context.Context, session Session) (Session, error)
+	// SaveCheckpoint writes only session's checkpoint pointers and token
+	// counters, so a rename or cost recorded meanwhile survives.
+	SaveCheckpoint(ctx context.Context, session Session) (Session, error)
+	AddCost(ctx context.Context, id string, cost float64) (Session, error)
 	SetChannel(ctx context.Context, sessionID, channel string) (Session, error)
 	UpdateTitleAndUsage(ctx context.Context, sessionID, title string, promptTokens, completionTokens int64, cost float64) error
-	Rename(ctx context.Context, id string, title string) error
+	Rename(ctx context.Context, id string, title string) (Session, error)
 	Delete(ctx context.Context, id string) error
 	// Close stops the reclaiming of deleted sessions' space that is still
 	// pending, and waits for one in progress. The database must stay open
@@ -181,7 +192,7 @@ func (s *service) Delete(ctx context.Context, id string) error {
 
 	dbSession, err := qtx.GetSessionByID(ctx, id)
 	if err != nil {
-		return err
+		return notFound(err)
 	}
 
 	// Sub-agent sessions point at their parent without a foreign key, so
@@ -279,8 +290,11 @@ func (s *service) reclaimLocked(ctx context.Context) {
 
 func (s *service) Get(ctx context.Context, id string) (Session, error) {
 	dbSession, err := s.q.GetSessionByID(ctx, id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Session{}, fmt.Errorf("%w: %w", ErrNotFound, err)
+	}
 	if err != nil {
-		return Session{}, err
+		return Session{}, notFound(err)
 	}
 	session := s.fromDBItem(dbSession)
 	s.applyEstimatedUsageState(&session)
@@ -304,58 +318,69 @@ func (s *service) Save(ctx context.Context, session Session) (Session, error) {
 	}
 
 	dbSession, err := s.q.UpdateSession(ctx, db.UpdateSessionParams{
-		ID:               session.ID,
-		Title:            session.Title,
-		PromptTokens:     session.PromptTokens,
-		CompletionTokens: session.CompletionTokens,
-		SummaryMessageID: sql.NullString{
-			String: session.SummaryMessageID,
-			Valid:  session.SummaryMessageID != "",
-		},
-		SummaryCutMessageID: sql.NullString{
-			String: session.SummaryCutMessageID,
-			Valid:  session.SummaryCutMessageID != "",
-		},
-		PrevSummaryMessageID: sql.NullString{
-			String: session.PrevSummaryMessageID,
-			Valid:  session.PrevSummaryMessageID != "",
-		},
-		PrevSummaryCutMessageID: sql.NullString{
-			String: session.PrevSummaryCutMessageID,
-			Valid:  session.PrevSummaryCutMessageID != "",
-		},
-		Cost: session.Cost,
-		Todos: sql.NullString{
-			String: todosJSON,
-			Valid:  todosJSON != "",
-		},
+		ID:                      session.ID,
+		PromptTokens:            session.PromptTokens,
+		CompletionTokens:        session.CompletionTokens,
+		SummaryMessageID:        nullString(session.SummaryMessageID),
+		SummaryCutMessageID:     nullString(session.SummaryCutMessageID),
+		PrevSummaryMessageID:    nullString(session.PrevSummaryMessageID),
+		PrevSummaryCutMessageID: nullString(session.PrevSummaryCutMessageID),
+		Cost:                    session.Cost,
+		Todos:                   nullString(todosJSON),
 	})
 	if err != nil {
 		return Session{}, err
 	}
-	estimatedUsage := session.EstimatedUsage
-	s.setEstimatedUsageState(session.ID, estimatedUsage)
-	session = s.fromDBItem(dbSession)
-	session.EstimatedUsage = estimatedUsage
+	s.setEstimatedUsageState(session.ID, session.EstimatedUsage)
+	return s.publishUpdated(dbSession), nil
+}
+
+func (s *service) SaveCheckpoint(ctx context.Context, session Session) (Session, error) {
+	dbSession, err := s.q.SetSessionCheckpoint(ctx, db.SetSessionCheckpointParams{
+		ID:                      session.ID,
+		SummaryMessageID:        nullString(session.SummaryMessageID),
+		SummaryCutMessageID:     nullString(session.SummaryCutMessageID),
+		PrevSummaryMessageID:    nullString(session.PrevSummaryMessageID),
+		PrevSummaryCutMessageID: nullString(session.PrevSummaryCutMessageID),
+		PromptTokens:            session.PromptTokens,
+		CompletionTokens:        session.CompletionTokens,
+	})
+	if err != nil {
+		return Session{}, notFound(err)
+	}
+	s.setEstimatedUsageState(session.ID, session.EstimatedUsage)
+	return s.publishUpdated(dbSession), nil
+}
+
+func (s *service) AddCost(ctx context.Context, id string, cost float64) (Session, error) {
+	dbSession, err := s.q.AddSessionCost(ctx, db.AddSessionCostParams{ID: id, Cost: cost})
+	if err != nil {
+		return Session{}, notFound(err)
+	}
+	return s.publishUpdated(dbSession), nil
+}
+
+// publishUpdated announces an updated row and returns it as a Session.
+func (s *service) publishUpdated(row db.Session) Session {
+	session := s.fromDBItem(row)
+	s.applyEstimatedUsageState(&session)
 	s.Publish(pubsub.UpdatedEvent, session)
-	return session, nil
+	return session
+}
+
+func nullString(s string) sql.NullString {
+	return sql.NullString{String: s, Valid: s != ""}
 }
 
 func (s *service) SetChannel(ctx context.Context, sessionID, channel string) (Session, error) {
 	dbSession, err := s.q.SetSessionChannel(ctx, db.SetSessionChannelParams{
-		ID: sessionID,
-		Channel: sql.NullString{
-			String: channel,
-			Valid:  channel != "",
-		},
+		ID:      sessionID,
+		Channel: nullString(channel),
 	})
 	if err != nil {
 		return Session{}, err
 	}
-	session := s.fromDBItem(dbSession)
-	s.applyEstimatedUsageState(&session)
-	s.Publish(pubsub.UpdatedEvent, session)
-	return session, nil
+	return s.publishUpdated(dbSession), nil
 }
 
 // UpdateTitleAndUsage updates only the title and usage fields atomically.
@@ -374,17 +399,36 @@ func (s *service) UpdateTitleAndUsage(ctx context.Context, sessionID, title stri
 	return nil
 }
 
+// ValidateTitle returns ErrEmptyTitle if title is empty or only whitespace.
+func ValidateTitle(title string) error {
+	if strings.TrimSpace(title) == "" {
+		return ErrEmptyTitle
+	}
+	return nil
+}
+
 // Rename updates only the title of a session without touching updated_at or
 // usage fields.
-func (s *service) Rename(ctx context.Context, id string, title string) error {
-	if err := s.q.RenameSession(ctx, db.RenameSessionParams{
+func (s *service) Rename(ctx context.Context, id string, title string) (Session, error) {
+	if err := ValidateTitle(title); err != nil {
+		return Session{}, err
+	}
+	dbSession, err := s.q.RenameSession(ctx, db.RenameSessionParams{
 		ID:    id,
 		Title: title,
-	}); err != nil {
-		return err
+	})
+	if err != nil {
+		return Session{}, notFound(err)
 	}
-	s.publishSessionUpdate(ctx, id)
-	return nil
+	return s.publishUpdated(dbSession), nil
+}
+
+// notFound wraps sql.ErrNoRows so it also matches [ErrNotFound].
+func notFound(err error) error {
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("%w: %w", ErrNotFound, err)
+	}
+	return err
 }
 
 func (s *service) List(ctx context.Context) ([]Session, error) {

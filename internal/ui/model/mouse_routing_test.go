@@ -31,7 +31,7 @@ func TestOnlyLeftClicksAct(t *testing.T) {
 	chatAt := func(at image.Point) target {
 		return func(t *testing.T) (*UI, image.Point, func() bool) {
 			u := newFrameTestUI(t)
-			u.chat.SetMessages(frameTestItems("message")[:12]...)
+			setChatMessages(t, u.chat, frameTestItems("message")[:12]...)
 			u.layout.main = image.Rect(3, 2, 43, 12)
 			u.chat.SetSize(40, 10)
 			u.chat.ScrollToTop()
@@ -89,7 +89,7 @@ func TestClickingInlineChoiceFocusesEditor(t *testing.T) {
 func TestDialogOpenedByUpdateEndsConversationDrag(t *testing.T) {
 	t.Parallel()
 	u := newFrameTestUI(t)
-	u.chat.SetMessages(frameTestItems("message")[:12]...)
+	setChatMessages(t, u.chat, frameTestItems("message")[:12]...)
 	u.layout.main = image.Rect(3, 2, 43, 12)
 	u.chat.SetSize(40, 10)
 	u.chat.ScrollToTop()
@@ -127,7 +127,7 @@ func TestDoubleClickGuardKeepsQuickClicksElsewhere(t *testing.T) {
 func TestDialogEndsConversationDragBeneathIt(t *testing.T) {
 	t.Parallel()
 	u := newFrameTestUI(t)
-	u.chat.SetMessages(frameTestItems("message")[:12]...)
+	setChatMessages(t, u.chat, frameTestItems("message")[:12]...)
 	u.layout.main = image.Rect(3, 2, 43, 12)
 	u.chat.SetSize(40, 10)
 	u.chat.ScrollToTop()

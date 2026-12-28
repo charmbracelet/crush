@@ -1,0 +1,54 @@
+package agent
+
+import (
+	"testing"
+	"time"
+
+	"github.com/charmbracelet/crush/internal/agent/notify"
+	"github.com/charmbracelet/crush/internal/pubsub"
+	"github.com/stretchr/testify/require"
+)
+
+// TestQueueChangesAreReported covers what a client showing a session's
+// waiting prompts relies on: every change arrives with the prompts still
+// waiting, and nothing arrives when they are the same as before.
+func TestQueueChangesAreReported(t *testing.T) {
+	t.Parallel()
+
+	broker := pubsub.NewBroker[notify.QueueChanged]()
+	t.Cleanup(broker.Shutdown)
+	changes := broker.Subscribe(t.Context())
+	sa, _ := newCancelTestAgent(t)
+	sa.messageQueue = newMessageQueue(broker)
+	requireReport := func(count int, prompts ...string) {
+		t.Helper()
+		require.ElementsMatch(t, prompts, sa.QueuedPromptsList("s"))
+		select {
+		case ev := <-changes:
+			require.Equal(t, notify.QueueChanged{
+				SessionID: "s", Count: count, Prompts: append([]string{}, prompts...),
+			}, ev.Payload)
+		case <-time.After(5 * time.Second):
+			t.Fatal("the change was not reported")
+		}
+	}
+
+	sa.enqueueCall(SessionAgentCall{SessionID: "s", RunID: "r1", Prompt: "first"})
+	requireReport(1, "first")
+
+	// A run looks at the queue at every step, and leaves a prompt that is to
+	// run as its own turn waiting.
+	sa.drainQueueForStep("s")
+	sa.drainQueueForStep("s")
+
+	sa.enqueueCall(SessionAgentCall{SessionID: "s", Prompt: "continue", HiddenUserMessage: true})
+	requireReport(2, "first")
+	sa.ClearQueue("s")
+	requireReport(0)
+
+	sa.ClearQueue("s")
+	sa.drainQueueForStep("s")
+	broker.Shutdown()
+	ev, open := <-changes
+	require.False(t, open, "reported without a change: %+v", ev.Payload)
+}

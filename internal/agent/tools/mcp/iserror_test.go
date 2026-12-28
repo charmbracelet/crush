@@ -61,19 +61,21 @@ func TestRunToolReportsIsError(t *testing.T) {
 	require.NoError(t, err)
 	sess := &ClientSession{ClientSession: clientSession, cancel: cancel}
 
-	sessions.Set(name, sess)
-	t.Cleanup(func() {
-		if s, ok := sessions.Take(name); ok {
-			_ = s.Close()
-		}
-		states.Del(name)
-	})
-
 	cfg := config.NewTestStore(&config.Config{
 		MCP:     config.MCPs{name: {Type: config.MCPStdio}},
 		Options: &config.Options{DataDirectory: t.TempDir()},
 	})
-	got, err := RunTool(context.Background(), cfg, name, "fail", `{}`)
+	mgr := NewManager(cfg)
+
+	mgr.sessions.Set(name, sess)
+	t.Cleanup(func() {
+		if s, ok := mgr.sessions.Take(name); ok {
+			_ = s.Close()
+		}
+		mgr.states.Del(name)
+	})
+
+	got, err := mgr.RunTool(context.Background(), name, "fail", `{}`)
 	require.NoError(t, err)
 	require.True(t, got.IsError)
 	require.Equal(t, "no such record", got.Content)

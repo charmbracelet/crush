@@ -12,31 +12,22 @@ import (
 
 	"charm.land/fantasy"
 	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
-	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/mcpname"
 	"github.com/charmbracelet/crush/internal/permission"
 )
 
-// whitelistDockerTools contains Docker MCP tools that don't require permission.
-var whitelistDockerTools = []string{
-	mcpname.Tool(config.DockerMCPName, "mcp-find"),
-	mcpname.Tool(config.DockerMCPName, "mcp-add"),
-	mcpname.Tool(config.DockerMCPName, "mcp-remove"),
-	mcpname.Tool(config.DockerMCPName, "mcp-config-set"),
-	mcpname.Tool(config.DockerMCPName, "code-mode"),
-}
-
-// GetMCPTools gets all the currently available MCP tools.
-func GetMCPTools(permissions permission.Service, cfg *config.ConfigStore, wd string) []*Tool {
+// GetMCPTools gets the currently available tools of the MCP servers mgr
+// manages.
+func GetMCPTools(mgr *mcp.Manager, permissions permission.Service, wd string) []*Tool {
 	var result []*Tool
-	for mcpName, tools := range mcp.Tools() {
+	for mcpName, tools := range mgr.Tools() {
 		for _, tool := range tools {
 			result = append(result, &Tool{
 				mcpName:     mcpName,
 				tool:        tool,
+				mgr:         mgr,
 				permissions: permissions,
 				workingDir:  wd,
-				cfg:         cfg,
 			})
 		}
 	}
@@ -47,7 +38,7 @@ func GetMCPTools(permissions permission.Service, cfg *config.ConfigStore, wd str
 type Tool struct {
 	mcpName         string
 	tool            *mcp.Tool
-	cfg             *config.ConfigStore
+	mgr             *mcp.Manager
 	permissions     permission.Service
 	workingDir      string
 	providerOptions fantasy.ProviderOptions
@@ -209,34 +200,30 @@ func (m *Tool) Run(ctx context.Context, params fantasy.ToolCall) (fantasy.ToolRe
 	// "", so the TUI user can ask the agent to send via Signal) and from
 	// turns originating on its own channel, but not from other channels.
 	ch := GetChannelFromContext(ctx)
-	if state, ok := mcp.GetState(m.mcpName); ok && state.Channel && ch != "" && ch != m.mcpName {
+	if state, ok := m.mgr.GetState(m.mcpName); ok && state.Channel && ch != "" && ch != m.mcpName {
 		return fantasy.NewTextErrorResponse("This channel tool is only available for messages from its originating channel."), nil
 	}
 
-	// Skip permission for whitelisted Docker MCP tools.
-	if !slices.Contains(whitelistDockerTools, params.Name) {
-		permissionDescription := fmt.Sprintf("execute %s with the following parameters:", m.Name())
-		p, err := m.permissions.Request(
-			ctx,
-			permission.CreatePermissionRequest{
-				SessionID:   sessionID,
-				ToolCallID:  params.ID,
-				Path:        m.workingDir,
-				ToolName:    m.Name(),
-				Action:      "execute",
-				Description: permissionDescription,
-				Params:      params.Input,
-			},
-		)
-		if err != nil {
-			return fantasy.ToolResponse{}, err
-		}
-		if !p {
-			return NewPermissionDeniedResponse(), nil
-		}
+	p, err := m.permissions.Request(
+		ctx,
+		permission.CreatePermissionRequest{
+			SessionID:   sessionID,
+			ToolCallID:  params.ID,
+			Path:        m.workingDir,
+			ToolName:    m.Name(),
+			Action:      "execute",
+			Description: fmt.Sprintf("execute %s with the following parameters:", m.Name()),
+			Params:      params.Input,
+		},
+	)
+	if err != nil {
+		return fantasy.ToolResponse{}, err
+	}
+	if !p {
+		return NewPermissionDeniedResponse(), nil
 	}
 
-	result, err := mcp.RunTool(ctx, m.cfg, m.mcpName, m.tool.Name, params.Input)
+	result, err := m.mgr.RunTool(ctx, m.mcpName, m.tool.Name, params.Input)
 	if err != nil {
 		return fantasy.NewTextErrorResponse(err.Error()), nil
 	}
@@ -245,21 +232,26 @@ func (m *Tool) Run(ctx context.Context, params fantasy.ToolCall) (fantasy.ToolRe
 		return fantasy.NewTextErrorResponse(result.Content), nil
 	}
 
-	switch result.Type {
-	case "image", "media":
-		if !GetSupportsImagesFromContext(ctx) {
-			return UnsupportedMediaResponse(GetModelNameFromContext(ctx)), nil
-		}
+	return mcpToolResponse(ctx, result), nil
+}
 
-		var response fantasy.ToolResponse
-		if result.Type == "image" {
-			response = fantasy.NewImageResponse(result.Data, result.MediaType)
-		} else {
-			response = fantasy.NewMediaResponse(result.Data, result.MediaType)
-		}
-		response.Content = result.Content
-		return response, nil
-	default:
-		return fantasy.NewTextResponse(result.Content), nil
+// mcpToolResponse hands a successful result to the model. One that cannot
+// see images still gets the text that came with them.
+func mcpToolResponse(ctx context.Context, result mcp.ToolResult) fantasy.ToolResponse {
+	if result.Type == "text" {
+		return fantasy.NewTextResponse(result.Content)
 	}
+	if !GetSupportsImagesFromContext(ctx) {
+		unsupported := UnsupportedMediaResponse(GetModelNameFromContext(ctx))
+		if result.Content == "" {
+			return unsupported
+		}
+		return fantasy.NewTextResponse(result.Content + "\n\n" + unsupported.Content)
+	}
+	response := fantasy.NewMediaResponse(result.Data, result.MediaType)
+	if result.Type == "image" {
+		response = fantasy.NewImageResponse(result.Data, result.MediaType)
+	}
+	response.Content = result.Content
+	return response
 }

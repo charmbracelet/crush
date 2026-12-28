@@ -21,6 +21,7 @@ import (
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/pubsub"
+	"github.com/charmbracelet/crush/internal/session"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 )
@@ -57,7 +58,7 @@ type e2eHarness struct {
 func (h *e2eHarness) installServer(t *testing.T) {
 	t.Helper()
 	srv := &Server{}
-	srv.backend = backend.New(context.Background(), nil, func() {
+	srv.backend = backend.New(context.Background(), nil, "", func() {
 		h.shutdownHit.Store(true)
 	})
 	srv.installHandler()
@@ -164,12 +165,16 @@ func (h *e2eHarness) postWorkspace(t *testing.T, args proto.Workspace) proto.Wor
 // subscribeSSE opens an SSE stream against the test server for the
 // given workspace and client ID. It returns a channel of decoded
 // envelopes plus a cancel function that closes the stream. The
-// returned channel is closed when the stream ends.
-func (h *e2eHarness) subscribeSSE(t *testing.T, ctx context.Context, workspaceID, clientID string) (<-chan any, context.CancelFunc) {
+// returned channel is closed when the stream ends. Each opt may add query
+// parameters.
+func (h *e2eHarness) subscribeSSE(t *testing.T, ctx context.Context, workspaceID, clientID string, opts ...func(url.Values)) (<-chan any, context.CancelFunc) {
 	t.Helper()
 	streamCtx, cancel := context.WithCancel(ctx)
 
 	q := url.Values{"client_id": []string{clientID}}
+	for _, opt := range opts {
+		opt(q)
+	}
 	reqURL := h.httpSrv.URL + "/v1/workspaces/" + workspaceID + "/events?" + q.Encode()
 	req, err := http.NewRequestWithContext(streamCtx, http.MethodGet, reqURL, nil)
 	require.NoError(t, err)
@@ -234,6 +239,12 @@ func decodeSSEEnvelope(p pubsub.Payload) (any, bool) {
 			return nil, false
 		}
 		return e, true
+	case pubsub.PayloadTypeQuestionRequest:
+		var e pubsub.Event[proto.QuestionRequest]
+		if err := json.Unmarshal(p.Payload, &e); err != nil {
+			return nil, false
+		}
+		return e, true
 	case pubsub.PayloadTypeQuestionNotification:
 		var e pubsub.Event[proto.QuestionNotification]
 		if err := json.Unmarshal(p.Payload, &e); err != nil {
@@ -266,6 +277,12 @@ func decodeSSEEnvelope(p pubsub.Payload) (any, bool) {
 		return e, true
 	case pubsub.PayloadTypeHostTheme:
 		var e pubsub.Event[proto.HostThemeState]
+		if err := json.Unmarshal(p.Payload, &e); err != nil {
+			return nil, false
+		}
+		return e, true
+	case pubsub.PayloadTypeSSHPromptRequest:
+		var e pubsub.Event[proto.SSHPromptRequest]
 		if err := json.Unmarshal(p.Payload, &e); err != nil {
 			return nil, false
 		}
@@ -694,11 +711,20 @@ func TestE2E_UnansweredPromptDoesNotBlockOtherSessions(t *testing.T) {
 func TestE2E_AutoApproveSession(t *testing.T) {
 	t.Parallel()
 	h := newE2EHarness(t)
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+
+	// The endpoint refuses unknown sessions, so back it with a real store; migrating it can be slow on CI, so it gets no deadline.
+	conn, err := db.Connect(t.Context(), t.TempDir())
+	require.NoError(t, err)
+	t.Cleanup(func() { conn.Close() })
+	h.app.Sessions = session.NewService(db.New(conn), conn)
+	sess, err := h.app.Sessions.Create(t.Context(), "run")
+	require.NoError(t, err)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	t.Cleanup(cancel)
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
-		h.httpSrv.URL+"/v1/workspaces/"+h.workspace.ID+"/sessions/s-run/auto-approve", nil)
+		h.httpSrv.URL+"/v1/workspaces/"+h.workspace.ID+"/sessions/"+sess.ID+"/auto-approve", nil)
 	require.NoError(t, err)
 	resp, err := h.httpSrv.Client().Do(req)
 	require.NoError(t, err)
@@ -706,7 +732,7 @@ func TestE2E_AutoApproveSession(t *testing.T) {
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 
 	granted, err := h.app.Permissions.Request(ctx, permission.CreatePermissionRequest{
-		SessionID:  "s-run",
+		SessionID:  sess.ID,
 		ToolCallID: "tc-run",
 		ToolName:   "write",
 		Action:     "write",

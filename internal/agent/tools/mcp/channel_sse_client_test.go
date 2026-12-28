@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/require"
 )
@@ -45,7 +46,7 @@ func TestInstallChannelSSEFilterKeepsClientConfig(t *testing.T) {
 	}
 	tr := &mcp.StreamableClientTransport{Endpoint: srv.URL + "/mcp", HTTPClient: base}
 
-	installChannelSSEFilter(tr, "chan", newChannelGate())
+	installChannelSSEFilter(tr, "chan", newChannelGate(pubsub.NewBroker[Event]()))
 
 	got := tr.HTTPClient
 	require.NotSame(t, base, got, "the configured client must not be mutated")
@@ -75,7 +76,7 @@ func TestInstallChannelSSEFilterKeepsClientConfig(t *testing.T) {
 func TestInstallChannelSSEFilterNilClient(t *testing.T) {
 	tr := &mcp.StreamableClientTransport{Endpoint: "http://127.0.0.1:1/mcp"}
 
-	installChannelSSEFilter(tr, "chan", newChannelGate())
+	installChannelSSEFilter(tr, "chan", newChannelGate(pubsub.NewBroker[Event]()))
 
 	filter, ok := tr.HTTPClient.Transport.(*channelSSEFilter)
 	require.True(t, ok, "expected *channelSSEFilter, got %T", tr.HTTPClient.Transport)
@@ -90,7 +91,7 @@ func TestInstallChannelSSEFilterWithoutTransport(t *testing.T) {
 		HTTPClient: &http.Client{Timeout: 3 * time.Second},
 	}
 
-	installChannelSSEFilter(tr, "chan", newChannelGate())
+	installChannelSSEFilter(tr, "chan", newChannelGate(pubsub.NewBroker[Event]()))
 
 	require.Equal(t, 3*time.Second, tr.HTTPClient.Timeout)
 	filter, ok := tr.HTTPClient.Transport.(*channelSSEFilter)
@@ -106,7 +107,7 @@ func TestInstallChannelSSEFilterIdempotent(t *testing.T) {
 	inner := &recordingTransport{}
 	base := &http.Client{Transport: inner, Timeout: time.Second}
 	tr := &mcp.StreamableClientTransport{Endpoint: "http://127.0.0.1:1/mcp", HTTPClient: base}
-	gate := newChannelGate()
+	gate := newChannelGate(pubsub.NewBroker[Event]())
 
 	for i := 0; i < 3; i++ {
 		installChannelSSEFilter(tr, "chan", gate)

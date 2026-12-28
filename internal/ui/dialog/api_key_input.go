@@ -147,7 +147,7 @@ func (m *APIKeyInput) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	textStyle := t.Dialog.SecondaryText
 	// The input is the first thing in the body; the note about where
 	// the key is saved gives way first on a short screen.
-	parts := authInputParts(t, m.input.View(), m.input.Cursor())
+	parts := authInputParts(t, common.TextInputView(m.input), m.input.Cursor())
 	parts = append(parts,
 		authClipPart(textStyle.Width(contentWidth).Render("This will be written in your global configuration:")),
 		// Break the path at any character: it has no spaces to wrap at,
@@ -239,11 +239,12 @@ func (m *APIKeyInput) verifyAPIKey() tea.Msg {
 	start := time.Now()
 
 	providerConfig := config.ProviderConfig{
-		ID:      string(m.provider.ID),
-		Name:    m.provider.Name,
-		APIKey:  m.input.Value(),
-		Type:    m.provider.Type,
-		BaseURL: m.provider.APIEndpoint,
+		ID:           string(m.provider.ID),
+		Name:         m.provider.Name,
+		APIKey:       m.input.Value(),
+		Type:         m.provider.Type,
+		BaseURL:      m.provider.APIEndpoint,
+		ExtraHeaders: m.provider.DefaultHeaders,
 	}
 	err := providerConfig.TestConnection(m.com.Workspace.Resolver())
 

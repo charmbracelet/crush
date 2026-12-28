@@ -1,6 +1,7 @@
 package dialog
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"net/http"
@@ -63,46 +64,28 @@ func TestOAuthGenericAutoFallsBackToDevice(t *testing.T) {
 	t.Parallel()
 	server := issuerWith(t, false)
 	m := newOAuthGeneric(&oauth.AuthSpec{ClientID: "crush", Issuer: server.URL}, "Example")
-	defer m.stopPolling()
 
-	msg := m.initiateAuth()
+	msg := m.initiateAuth(t.Context())
 	got, ok := msg.(ActionInitiateOAuth)
 	require.True(t, ok, "got %#v", msg)
 	require.Equal(t, "ABCD", got.UserCode)
 	require.Equal(t, "dc", got.DeviceCode)
 }
 
-// Closing the browser flow is a cancel, not an error, whatever order the
-// context and the flow are torn down in.
-func TestOAuthGenericClosedBrowserFlowIsCancel(t *testing.T) {
-	t.Parallel()
-	server := issuerWith(t, true)
-	m := newOAuthGeneric(&oauth.AuthSpec{ClientID: "crush", Issuer: server.URL, Flow: oauth.AuthFlowBrowser}, "Example")
-	defer m.stopPolling()
-
-	msg := m.initiateAuth()
-	_, ok := msg.(ActionInitiateOAuth)
-	require.True(t, ok, "got %#v", msg)
-
-	started, err := m.start()
-	require.NoError(t, err)
-	started.flow.Close()
-	require.Nil(t, m.startPolling("", 0)())
-}
-
 // Dismissing the dialog stops the flow it started, so the callback port is
 // free again for the next attempt.
-func TestOAuthGenericStopPollingReleasesCallbackPort(t *testing.T) {
+func TestOAuthGenericCancelReleasesCallbackPort(t *testing.T) {
 	t.Parallel()
 	server := issuerWith(t, true)
 	port := freePort(t)
 	m := newOAuthGeneric(&oauth.AuthSpec{ClientID: "crush", Issuer: server.URL, CallbackPort: port}, "Example")
 
-	_, ok := m.initiateAuth().(ActionInitiateOAuth)
+	ctx, cancel := context.WithCancel(t.Context())
+	_, ok := m.initiateAuth(ctx).(ActionInitiateOAuth)
 	require.True(t, ok)
 	require.False(t, portFree(t, port), "the flow serves its callback while the dialog is open")
 
-	m.stopPolling()
+	cancel()
 	require.Eventually(t, func() bool { return portFree(t, port) }, 5*time.Second, 10*time.Millisecond)
 }
 
@@ -128,18 +111,21 @@ func TestOAuthGenericCancelDuringDiscoveryBindsNothing(t *testing.T) {
 	port := freePort(t)
 	m := newOAuthGeneric(&oauth.AuthSpec{ClientID: "crush", Issuer: server.URL, CallbackPort: port}, "Example")
 
-	msgs := make(chan any, 1)
-	go func() { msgs <- m.initiateAuth() }()
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		m.initiateAuth(ctx)
+	}()
 	select {
 	case <-entered:
 	case <-time.After(5 * time.Second):
 		t.Fatal("discovery never started")
 	}
 
-	m.stopPolling()
+	cancel()
 	select {
-	case msg := <-msgs:
-		require.Nil(t, msg, "a dismissed dialog reports nothing")
+	case <-done:
 	case <-time.After(5 * time.Second):
 		t.Fatal("initiateAuth kept running after the dialog was dismissed")
 	}

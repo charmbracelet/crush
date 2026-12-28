@@ -14,6 +14,7 @@ import (
 	"charm.land/catwalk/v3/pkg/catwalk"
 	"charm.land/fantasy"
 	"github.com/charmbracelet/crush/internal/agent/tools"
+	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/csync"
 	"github.com/charmbracelet/crush/internal/message"
@@ -95,14 +96,15 @@ func runSecretsScenario(t *testing.T, redactSecrets bool) secretsRun {
 	model := Model{Model: large, CatwalkCfg: catwalk.Model{ContextWindow: 200000, DefaultMaxTokens: 10000}}
 	small := Model{Model: &finishStreamModel{text: "title"}, CatwalkCfg: catwalk.Model{ContextWindow: 200000, DefaultMaxTokens: 10000}}
 	agent := NewSessionAgent(SessionAgentOptions{
+		MCP:          mcp.NewManager(nil),
 		Models:       fixedModels(model, small),
 		SystemPrompt: "system",
 		Sessions:     env.sessions,
 		Messages:     env.messages,
 		Cfg:          cfg,
 		Tools: []fantasy.AgentTool{
-			tools.NewViewTool(nil, env.permissions, *env.filetracker, nil, env.workingDir),
-			tools.NewBashTool(env.permissions, env.workingDir, t.TempDir(), &config.Attribution{}, "fake-model", 1, shell.CoreutilsMode(""), nil, tools.BackgroundJobs{}, nil),
+			tools.NewViewTool(nil, env.permissions, *env.filetracker, nil, env.workingDir, 0),
+			tools.NewBashTool(env.permissions, env.workingDir, t.TempDir(), &config.Attribution{}, "fake-model", 1, shell.CoreutilsMode(""), nil, tools.BackgroundJobs{}, nil, os.Environ, nil, false),
 		},
 	})
 
@@ -262,7 +264,7 @@ func TestE2E_EditThroughAHiddenSecretKeepsIt(t *testing.T) {
 
 	large := &editThroughPlaceholderModel{finishStreamModel: finishStreamModel{text: "done"}, path: envFile}
 	agent := testSessionAgent(env, large, &finishStreamModel{text: "title"}, "system",
-		tools.NewViewTool(nil, env.permissions, *env.filetracker, nil, env.workingDir),
+		tools.NewViewTool(nil, env.permissions, *env.filetracker, nil, env.workingDir, 0),
 		tools.NewEditTool(nil, env.permissions, env.history, *env.filetracker, env.workingDir),
 	)
 	sess, err := env.sessions.Create(t.Context(), "session")

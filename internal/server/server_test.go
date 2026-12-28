@@ -3,6 +3,7 @@ package server
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -56,9 +57,14 @@ func TestParseHostURL_RelativeUnixSocketIsAbsolute(t *testing.T) {
 	wd, err := os.Getwd()
 	require.NoError(t, err)
 
+	// Only Linux has abstract sockets; elsewhere '@' starts a file name.
+	abstract := filepath.Join(wd, "@abstract")
+	if runtime.GOOS == "linux" {
+		abstract = "@abstract"
+	}
 	for host, want := range map[string]string{
 		"unix://sub/rel.sock": filepath.Join(wd, "sub", "rel.sock"),
-		"unix://@abstract":    "@abstract",
+		"unix://@abstract":    abstract,
 	} {
 		hostURL, err := ParseHostURL(host)
 		require.NoError(t, err)

@@ -54,28 +54,34 @@ func (c *blockingCoordinator) RunAccepted(ctx context.Context, accept *agent.Acc
 }
 
 func (c *blockingCoordinator) BeginAccepted(sessionID string) *agent.AcceptedRun { return nil }
-func (c *blockingCoordinator) Cancel(string)                                     {}
-func (c *blockingCoordinator) CancelAll()                                        {}
-func (c *blockingCoordinator) IsBusy() bool                                      { return c.busy }
-func (c *blockingCoordinator) IsSessionBusy(string) bool                         { return false }
-func (c *blockingCoordinator) QueuedPrompts(string) int                          { return 0 }
-func (c *blockingCoordinator) QueuedPromptsList(string) []string                 { return nil }
-func (c *blockingCoordinator) ClearQueue(string)                                 {}
-func (c *blockingCoordinator) AddNote(string, string)                            {}
-func (c *blockingCoordinator) Summarize(context.Context, string, string) error   { return nil }
-func (c *blockingCoordinator) RestoreSummarize(context.Context, string) error    { return nil }
-func (c *blockingCoordinator) Model() agent.Model                                { return agent.Model{} }
-func (c *blockingCoordinator) UpdateModels(context.Context) error                { return nil }
-func (c *blockingCoordinator) MainAgent() string                                 { return "" }
-func (c *blockingCoordinator) GenerateTitle(context.Context, string, string)     {}
-func (c *blockingCoordinator) SetHostContext(proto.HostContext)                  {}
-func (c *blockingCoordinator) HostContext() proto.HostContext                    { return proto.HostContext{} }
+func (c *blockingCoordinator) CancelClient(string, string)                       {}
+
+func (c *blockingCoordinator) Cancel(string)                                   {}
+func (c *blockingCoordinator) CancelAll()                                      {}
+func (c *blockingCoordinator) IsBusy() bool                                    { return c.busy }
+func (c *blockingCoordinator) IsSessionBusy(string) bool                       { return false }
+func (c *blockingCoordinator) QueuedPrompts(string) int                        { return 0 }
+func (c *blockingCoordinator) QueuedPromptsList(string) []string               { return nil }
+func (c *blockingCoordinator) ClearQueue(string)                               {}
+func (c *blockingCoordinator) AddNote(string, string)                          {}
+func (c *blockingCoordinator) Summarize(context.Context, string, string) error { return nil }
+func (c *blockingCoordinator) RestoreSummarize(context.Context, string) error  { return nil }
+func (c *blockingCoordinator) Model() agent.Model                              { return agent.Model{} }
+func (c *blockingCoordinator) UpdateModels(context.Context) error              { return nil }
+func (c *blockingCoordinator) MainAgent() string                               { return "" }
+func (c *blockingCoordinator) GenerateTitle(context.Context, string, string)   {}
+func (c *blockingCoordinator) SetHostContext(proto.HostContext)                {}
+func (c *blockingCoordinator) HostContext() proto.HostContext                  { return proto.HostContext{} }
 
 func (c *blockingCoordinator) SessionModel(context.Context, string) (agent.Model, error) {
 	return agent.Model{}, nil
 }
 
 func (c *blockingCoordinator) SetSessionModel(context.Context, string, config.SelectedModel) error {
+	return nil
+}
+
+func (c *blockingCoordinator) SetSessionSmallModel(context.Context, string, config.SelectedModel) error {
 	return nil
 }
 
@@ -256,6 +262,10 @@ func TestSetMainAgent_PropagatesCoordinatorError(t *testing.T) {
 	require.ErrorIs(t, err, wantErr)
 }
 
+func (*blockingCoordinator) SetInteractive() {}
+
 func (*blockingCoordinator) ListSettledMessages(context.Context, string) ([]message.Message, error) {
 	return nil, nil
 }
+
+func (*blockingCoordinator) StopSession(context.Context, string) error { return nil }

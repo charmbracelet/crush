@@ -18,6 +18,9 @@ func (m *UI) handleSSHPrompt(req sshaskpass.PromptRequest) []tea.Cmd {
 	req = sshaskpass.Describe(req)
 
 	if req.Kind == sshaskpass.KindTouch {
+		if m.status.Showing(sshTouchKey(req.ID)) {
+			return nil // a replay of the touch already on screen
+		}
 		// The physical touch is the approval, so there is nothing to
 		// answer: show a warning until the prompt server reports the
 		// touch landed (see handleSSHNotification).
@@ -31,8 +34,8 @@ func (m *UI) handleSSHPrompt(req sshaskpass.PromptRequest) []tea.Cmd {
 		return cmds
 	}
 
-	if cmd := m.openSSHDialog(req); cmd != nil {
-		cmds = append(cmds, cmd)
+	if !m.openSSHDialog(req) {
+		return nil // a replay of the prompt the dialog already shows
 	}
 	if cmd := m.sendNotification(sshWaitingNotification(req)); cmd != nil {
 		cmds = append(cmds, cmd)
@@ -42,12 +45,16 @@ func (m *UI) handleSSHPrompt(req sshaskpass.PromptRequest) []tea.Cmd {
 
 // openSSHDialog shows the integrated SSH askpass dialog for a credential
 // or confirmation request. Input is masked; the value is returned via
-// [dialog.ActionSSHSubmit].
-func (m *UI) openSSHDialog(req sshaskpass.PromptRequest) tea.Cmd {
+// [dialog.ActionSSHSubmit]. It reports false, changing nothing, when the
+// dialog already shows req, so a replay keeps the typed input.
+func (m *UI) openSSHDialog(req sshaskpass.PromptRequest) bool {
+	if d, ok := m.dialog.Dialog(dialog.SSHID).(*dialog.SSH); ok && d.RequestID() == req.ID {
+		return false
+	}
 	// Close any existing SSH dialog first to prevent stacking.
 	m.dialog.CloseDialog(dialog.SSHID)
 	m.dialog.OpenDialogWithGrace(dialog.NewSSH(m.com, req))
-	return nil
+	return true
 }
 
 // handleSSHNotification dismisses the SSH dialog once the prompt is

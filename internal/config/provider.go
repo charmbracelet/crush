@@ -181,13 +181,13 @@ func loadProviders(ctx context.Context, cfg *Config) ([]catwalk.Provider, error)
 	if hyperProvider.ID == "" {
 		return catwalkProviders, errors.Join(catwalkErr, hyperErr)
 	}
-	for i, p := range catwalkProviders {
-		if p.ID == hyperProvider.ID {
-			catwalkProviders = append(catwalkProviders[:i], catwalkProviders[i+1:]...)
-			break
+	providers := []catwalk.Provider{hyperProvider}
+	for _, p := range catwalkProviders {
+		if p.ID != hyperProvider.ID {
+			providers = append(providers, p)
 		}
 	}
-	return append([]catwalk.Provider{hyperProvider}, catwalkProviders...), errors.Join(catwalkErr, hyperErr)
+	return providers, errors.Join(catwalkErr, hyperErr)
 }
 
 func catwalkURL() string { return cmp.Or(os.Getenv("CATWALK_URL"), defaultCatwalkURL) }

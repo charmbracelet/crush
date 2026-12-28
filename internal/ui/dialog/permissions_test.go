@@ -225,6 +225,15 @@ func TestPermissions_BashSessionButtonNamesProgram(t *testing.T) {
 	require.NotContains(t, buttons(""), "git")
 }
 
+func TestPermissions_FetchSessionButtonNamesSite(t *testing.T) {
+	t.Parallel()
+	s := styles.CharmtonePantera()
+	p := NewPermissions(&common.Common{Styles: &s}, permission.PermissionRequest{
+		ID: "perm-test", ToolName: tools.FetchToolName, Params: tools.FetchPermissionsParams{URL: "https://Example.com:443/a"},
+	})
+	require.Contains(t, ansi.Strip(p.renderButtonGroup("  ", 0)), "Allow example.com for Session")
+}
+
 type permissionsTestWorkspace struct{ workspace.Workspace }
 
 func (permissionsTestWorkspace) WorkingDir() string { return "/tmp" }
@@ -448,6 +457,17 @@ func TestFitChromeKeepsBoxGapsWhenContentScrolls(t *testing.T) {
 	require.True(t, got.gapBelow)
 	require.Equal(t, "help", got.help)
 	require.Equal(t, "title\n\ntool", got.header)
+	require.True(t, got.helpGap, "one more row would not stop it scrolling")
+
+	// Content that fits once the help gap goes takes that row.
+	require.False(t, fitChrome(14, 7, 3, c, "").helpGap)
+
+	// So does content that needs both that row and the compact buttons.
+	stacked := c
+	stacked.buttons = "a\nb\nc"
+	got = fitChrome(14, 7, 3, stacked, "a b c")
+	require.Equal(t, "a b c", got.buttons)
+	require.False(t, got.helpGap)
 
 	// Content that fits with everything shown keeps everything.
 	got = fitChrome(14, 6, 3, c, "")

@@ -5,6 +5,7 @@ import (
 
 	"github.com/charmbracelet/crush/internal/pinentry"
 	"github.com/charmbracelet/crush/internal/ui/common"
+	"github.com/charmbracelet/crush/internal/ui/dialog"
 	"github.com/charmbracelet/crush/internal/ui/styles"
 	"github.com/charmbracelet/crush/internal/ui/util"
 	"github.com/stretchr/testify/require"
@@ -58,6 +59,25 @@ func TestHandlePinentryEvent(t *testing.T) {
 		require.True(t, ui.pinentryTouchPending)
 		require.Equal(t, pinentryTouchMessage, ui.status.msg.Msg)
 	})
+}
+
+// TestPinentryTouchPrompt checks that a touch a server reports is shown as the
+// hint, not as a dialog that asks for something, until that touch is over.
+func TestPinentryTouchPrompt(t *testing.T) {
+	t.Parallel()
+
+	com := &common.Common{Workspace: &testWorkspace{}, Styles: &styles.Styles{}}
+	ui := &UI{com: com, status: NewStatus(com, nil), dialog: dialog.NewOverlay()}
+	touch := pinentry.PromptRequest{ID: "t", Kind: pinentry.KindTouch}
+	require.NotNil(t, ui.handlePinentryPrompt(touch))
+	require.Equal(t, pinentryTouchMessage, ui.status.msg.Msg)
+	require.False(t, ui.dialog.HasDialogs())
+	require.Nil(t, ui.handlePinentryPrompt(touch), "a reconnect sends it again")
+
+	ui.handlePinentryNotification(pinentry.Notification{RequestID: "other"})
+	require.Equal(t, pinentryTouchMessage, ui.status.msg.Msg)
+	ui.handlePinentryNotification(pinentry.Notification{RequestID: "t"})
+	require.True(t, ui.status.msg.IsEmpty())
 }
 
 // TestPinentryTouchClearKeepsNewerMessage checks that the touch landing

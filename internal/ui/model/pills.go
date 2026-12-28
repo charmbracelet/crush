@@ -297,6 +297,22 @@ func (m *UI) hasAttachments() bool {
 	return m.attachments != nil && len(m.attachments.List()) > 0
 }
 
+// syncAttachmentsFocus hides the textarea cursor while the keyboard is on
+// the attachment chips and brings it back when it leaves them. wasFocused
+// is whether the chips had the keyboard before the change.
+func (m *UI) syncAttachmentsFocus(wasFocused bool) tea.Cmd {
+	switch focused := m.attachments.Focused(); {
+	case focused == wasFocused:
+		return nil
+	case focused:
+		m.textarea.Blur()
+		return nil
+	case m.focus == uiFocusEditor:
+		return m.textarea.Focus()
+	}
+	return nil
+}
+
 // changeAttachments runs change and relays out if it moved the pills gap.
 func (m *UI) changeAttachments(change func() bool) bool {
 	hadGap := m.pillsAttachmentGap()

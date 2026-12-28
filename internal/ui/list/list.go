@@ -1,7 +1,10 @@
 package list
 
 import (
+	"image"
 	"strings"
+
+	tea "charm.land/bubbletea/v2"
 )
 
 // List represents a list of items that can be lazily rendered. A list is
@@ -47,6 +50,9 @@ type List struct {
 	// dragItems are the items inside an active selection drag, whose
 	// entries are dropped when the drag begins and again when it ends.
 	dragItems map[Item]struct{}
+
+	// frame reuses the last Render output while the window is unchanged.
+	frame frameMemo
 }
 
 // listCacheEntry is the per-item entry in the list-level render memo.
@@ -175,20 +181,23 @@ func (l *List) TotalHeight() int {
 	return total
 }
 
-// Prewarm renders items in the range [from, from+batch) into the width
-// cache and returns the next index to warm (len(items) when done). It lets
-// a caller populate the per-item render cache incrementally across frames
-// so a later TotalHeight is instant instead of rendering everything at
-// once. Rendering is otherwise identical to what TotalHeight would do.
-func (l *List) Prewarm(from, batch int) int {
-	if from < 0 {
-		from = 0
-	}
-	end := min(from+batch, len(l.items))
-	for idx := from; idx < end; idx++ {
+// Prewarm renders items from index from into the width cache until stop
+// reports true or every item is cached, and returns the next index to warm
+// (len(items) when done). It always renders at least one item, so calls
+// with any stop make progress. It lets a caller populate the per-item
+// render cache incrementally across frames so a later TotalHeight is
+// instant instead of rendering everything at once. Rendering is otherwise
+// identical to what TotalHeight would do.
+func (l *List) Prewarm(from int, stop func() bool) int {
+	idx := max(from, 0)
+	for idx < len(l.items) {
 		l.itemHeight(idx)
+		idx++
+		if stop() {
+			break
+		}
 	}
-	return end
+	return idx
 }
 
 // Overflows reports whether the items' total height exceeds the given
@@ -452,13 +461,7 @@ func (l *List) EndSelectionDrag() {
 
 // ScrollToIndex scrolls the list to the given item index.
 func (l *List) ScrollToIndex(index int) {
-	if index < 0 {
-		index = 0
-	}
-	if index >= len(l.items) {
-		index = len(l.items) - 1
-	}
-	l.offsetIdx = index
+	l.offsetIdx = max(0, min(index, len(l.items)-1))
 	l.offsetLine = 0
 }
 
@@ -589,12 +592,12 @@ func (l *List) Render() string {
 		}
 	}
 
-	return strings.Join(lines, "\n")
+	return l.frame.join(lines)
 }
 
 // renderWindow collects at most budget lines starting at the scroll offset.
 func (l *List) renderWindow(budget int) []string {
-	lines := make([]string, 0, budget)
+	lines := l.frame.buf()
 	l.drawEntry(l.offsetIdx) // May anchor offsetLine, so draw before reading it.
 	currentIdx := l.offsetIdx
 	currentOffset := l.offsetLine
@@ -651,6 +654,32 @@ func (l *List) renderWindow(budget int) []string {
 	return lines
 }
 
+// Images returns the pictures of the visible items that implement
+// [ImageItem], placed relative to origin, the screen cell of the list's
+// top-left corner, and clipped to the viewport. Call it after [List.Render]
+// so the positions match the rendered frame. A reversed list shows none.
+func (l *List) Images(origin image.Point) []tea.Image {
+	if l.reverse {
+		return nil
+	}
+	var imgs []tea.Image
+	view := image.Rect(0, 0, l.width, l.height).Add(origin)
+	y := -l.offsetLine
+	for idx := l.offsetIdx; idx < len(l.items) && y < l.height; idx++ {
+		if item, ok := l.items[idx].(ImageItem); ok {
+			for _, img := range item.Images(l.width) {
+				img.X += origin.X
+				img.Y += origin.Y + y
+				clip := view
+				img.Clip = &clip
+				imgs = append(imgs, img)
+			}
+		}
+		y += l.itemHeight(idx) + l.gap
+	}
+	return imgs
+}
+
 // PrependItems prepends items to the list.
 func (l *List) PrependItems(items ...Item) {
 	l.items = append(items, l.items...)
@@ -671,7 +700,7 @@ func (l *List) PrependItems(items ...Item) {
 func (l *List) SetItems(items ...Item) {
 	l.items = items
 	l.selectedIdx = min(l.selectedIdx, len(l.items)-1)
-	l.offsetIdx = min(l.offsetIdx, len(l.items)-1)
+	l.offsetIdx = max(0, min(l.offsetIdx, len(l.items)-1))
 	l.offsetLine = 0
 	l.retainCacheFor(items)
 	l.totalHeightValid = false

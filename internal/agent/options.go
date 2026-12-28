@@ -65,6 +65,8 @@ func (o ProviderOptions) apply(req *fantasy.Request) {
 	if o.API == responses.API {
 		req.TopK = nil // the Responses API has no top_k
 	}
+	// Ahead of Extra, so a configured body field still wins.
+	o.keepMaxEffort(req)
 	if len(o.Extra) == 0 {
 		return
 	}
@@ -77,6 +79,46 @@ func (o ProviderOptions) apply(req *fantasy.Request) {
 		addExtra(req, o.Extra, func(v *messages.Options) *map[string]jsontext.Value { return &v.Extra })
 	case generatecontent.API:
 		addExtra(req, o.Extra, func(v *generatecontent.Options) *map[string]jsontext.Value { return &v.Extra })
+	}
+}
+
+// keepMaxEffort asks for the max effort by name where fantasy would lower it
+// to xhigh, the top of OpenAI's scale: chat completions, Responses and the
+// gateways' reasoning objects.
+func (o ProviderOptions) keepMaxEffort(req *fantasy.Request) {
+	if o.Reasoning == nil || o.Reasoning.Effort != fantasy.EffortMax {
+		return
+	}
+	name := fantasy.EffortMax.String()
+	switch o.API {
+	case responses.API:
+		next := &responses.Options{}
+		if current, ok := fantasy.OptionFor[*responses.Options](req); ok {
+			*next = *current
+		}
+		next.Effort = name
+		req.SetOption(next)
+	case chatcompletions.API:
+		// The gateways send a reasoning object in place of
+		// reasoning_effort, and in it a budget stands for the level.
+		if current, ok := fantasy.OptionFor[*openrouter.Options](req); ok {
+			if current.Reasoning == nil && o.Reasoning.Budget == 0 {
+				next := *current
+				next.Reasoning = &openrouter.Reasoning{Effort: name}
+				req.SetOption(&next)
+			}
+			return
+		}
+		if current, ok := fantasy.OptionFor[*vercel.Options](req); ok {
+			if current.Reasoning == nil && o.Reasoning.Budget == 0 {
+				next := *current
+				next.Reasoning = &vercel.Reasoning{Effort: name}
+				req.SetOption(&next)
+			}
+			return
+		}
+		extra := map[string]jsontext.Value{"reasoning_effort": jsontext.Value(strconv.Quote(name))}
+		addExtra(req, extra, func(v *chatcompletions.Options) *map[string]jsontext.Value { return &v.Extra })
 	}
 }
 
@@ -189,12 +231,12 @@ func buildProviderOptions(model Model, providerCfg config.ProviderConfig, withDe
 	case apiAnthropic, apiBedrock:
 		opts.configureMessages(requestModelID(model), merged)
 	case apiOpenAI:
-		opts.configureResponses(merged)
+		opts.configureResponses(model, merged, withDefaults)
 	case apiAzure:
 		// Azure picks the responses API per model with a model-ID heuristic,
 		// as v1 did.
 		if isAzureResponsesModel(model.CatwalkCfg.ID) {
-			opts.configureResponses(merged)
+			opts.configureResponses(model, merged, withDefaults)
 		} else {
 			opts.configureChatCompletions(merged)
 		}
@@ -491,8 +533,15 @@ func (o *ProviderOptions) configureMessages(modelID string, merged map[string]an
 	o.Options = append(o.Options, opts)
 }
 
-func (o *ProviderOptions) configureResponses(merged map[string]any) {
+func (o *ProviderOptions) configureResponses(model Model, merged map[string]any, withDefaults bool) {
 	o.API = responses.API
+	// Reasoning summaries and encrypted reasoning come only when the request
+	// configures reasoning, and a model whose catalog entry offers no control
+	// over it still reasons. Only known families: the API also serves models
+	// that reject a reasoning object.
+	if withDefaults && o.Reasoning == nil && isReasoningModel(model.CatwalkCfg.ID) {
+		o.Reasoning = &fantasy.ReasoningConfig{}
+	}
 	opts := &responses.Options{}
 	if v, ok := merged["store"].(bool); ok {
 		opts.Store = &v
@@ -590,9 +639,16 @@ func (o *ProviderOptions) configureGoogle(model Model, merged map[string]any, wi
 			opts.HideThoughts = true
 		}
 	}
-	if _, hasThinking := merged["thinking_config"]; withDefaults && !hasThinking && strings.HasPrefix(model.CatwalkCfg.ID, "gemini-2") {
-		budget := 2000
-		opts.ThinkingBudget = &budget
+	if _, hasThinking := merged["thinking_config"]; withDefaults && !hasThinking {
+		if strings.HasPrefix(model.CatwalkCfg.ID, "gemini-2") {
+			budget := 2000
+			opts.ThinkingBudget = &budget
+		} else if rc := o.Reasoning; rc != nil && rc.Effort != fantasy.EffortAuto {
+			// The level goes as chosen: fantasy would move it to the
+			// nearest it lists for the model's family, and sends none for a
+			// family it does not know.
+			opts.ThinkingLevel = strings.ToUpper(rc.Effort.String())
+		}
 	}
 	// fantasy asks for thought summaries only when the request configures
 	// reasoning, so a budget sent on its own would hide them.

@@ -75,6 +75,32 @@ func keyAuth(headers map[string]string, name string, auth transport.Authorizer) 
 	return auth
 }
 
+// bearerAuth authorizes an OpenAI-style client. A login's token is the
+// credential whatever extra_headers says; an API key gives way to it.
+func bearerAuth(headers map[string]string, providerID, apiKey string, token *oauth.Token) transport.Authorizer {
+	// HYPER_API_KEY replaces the key but leaves a stored Hyper login behind.
+	if token != nil && (providerID != hyper.Name || apiKey == "" || apiKey == token.AccessToken) {
+		return transport.Bearer(token.AccessToken)
+	}
+	return keyAuth(headers, "Authorization", transport.Bearer(apiKey))
+}
+
+// hyperAdapter is fantasy's Hyper adapter without its effort mapping: the
+// level the catalog offers and the user chose goes to Hyper unchanged.
+func hyperAdapter() chatcompletions.Adapter {
+	adapter := fantasyhyper.Adapter()
+	prepare := adapter.Prepare
+	adapter.Prepare = func(ctx context.Context, call *chatcompletions.Call) error {
+		effort := call.Request.ReasoningEffort
+		if err := prepare(ctx, call); err != nil {
+			return err
+		}
+		call.Request.ReasoningEffort = effort
+		return nil
+	}
+	return adapter
+}
+
 // debugHTTPClient returns the logging HTTP client when debug logging is on.
 func (c *coordinator) debugHTTPClient() *http.Client {
 	if c.cfg.Config().Options.Debug {
@@ -155,20 +181,16 @@ func (c *coordinator) buildOpenAIModel(baseURL, apiKey string, headers map[strin
 		tr := transportFor(openaioauth.CodexBaseURL, transport.Bearer(token.AccessToken), h, hc)
 		return &responses.Client{Transport: tr, Adapter: codex.Adapter()}, nil
 	}
-	if apiKey == "" && token != nil {
-		apiKey = token.AccessToken
-	}
+	auth := bearerAuth(headers, providerID, apiKey, token)
 	if wireType == catwalk.TypeResponses {
-		return c.buildResponsesModel(baseURL, apiKey, headers, hc)
+		return c.buildResponsesModel(baseURL, auth, headers, hc)
 	}
-	auth := keyAuth(headers, "Authorization", transport.Bearer(apiKey))
 	tr := transportFor(cmp.Or(baseURL, "https://api.openai.com/v1"), auth, headers, hc)
 	return &chatcompletions.Client{Transport: tr}, nil
 }
 
 // buildResponsesModel builds a Responses API client on baseURL.
-func (c *coordinator) buildResponsesModel(baseURL, apiKey string, headers map[string]string, hc *http.Client) (fantasy.Model, error) {
-	auth := keyAuth(headers, "Authorization", transport.Bearer(apiKey))
+func (c *coordinator) buildResponsesModel(baseURL string, auth transport.Authorizer, headers map[string]string, hc *http.Client) (fantasy.Model, error) {
 	tr := transportFor(cmp.Or(baseURL, responses.DefaultBaseURL), auth, headers, hc)
 	return &responses.Client{Transport: tr}, nil
 }
@@ -195,7 +217,7 @@ func openrouterHeaders(headers map[string]string) map[string]string {
 	return headers
 }
 
-func (c *coordinator) buildOpenaiCompatModel(baseURL, apiKey string, headers map[string]string, providerID string, isSubAgent bool, wireType catwalk.Type) (fantasy.Model, error) {
+func (c *coordinator) buildOpenaiCompatModel(baseURL, apiKey string, headers map[string]string, providerID string, isSubAgent bool, token *oauth.Token, wireType catwalk.Type) (fantasy.Model, error) {
 	var hc *http.Client
 	switch providerID {
 	case string(catwalk.InferenceProviderCopilot):
@@ -204,17 +226,18 @@ func (c *coordinator) buildOpenaiCompatModel(baseURL, apiKey string, headers map
 	if hc == nil {
 		hc = c.debugHTTPClient()
 	}
+	auth := bearerAuth(headers, providerID, apiKey, token)
 	if wireType == catwalk.TypeResponses {
-		return c.buildResponsesModel(baseURL, apiKey, headers, hc)
+		return c.buildResponsesModel(baseURL, auth, headers, hc)
 	}
-	auth := keyAuth(headers, "Authorization", transport.Bearer(apiKey))
 	tr := transportFor(baseURL, auth, headers, hc)
 	var adapter chatcompletions.Adapter
 	if providerID == hyper.Name {
 		// Hyper may route requests through a Prism model; the adapter
-		// renames the path under /v1, maps effort levels and its thinking
-		// switch. Compressed requests use brotli.
-		adapter = fantasyhyper.Adapter()
+		// puts the path under /v1, so the base URL must not have it, and
+		// adds the thinking switch. Compressed requests use brotli.
+		tr.BaseURL = strings.TrimSuffix(strings.TrimRight(baseURL, "/"), "/v1")
+		adapter = hyperAdapter()
 		tr.Compress = transport.Chain(brotli.Compressor{}, &transport.Gzip{})
 	}
 	return &chatcompletions.Client{Transport: tr, Adapter: adapter}, nil
@@ -396,7 +419,7 @@ func (c *coordinator) buildProvider(ctx context.Context, providerCfg config.Prov
 		return c.buildAnthropicModel(ctx, baseURL, apiKey, headers, providerCfg.ID, isSubAgent, token, providerCfg.Gateway)
 	case apiOpenAI:
 		if isGatewayProvider(providerCfg.ID) {
-			return c.buildOpenaiCompatModel(baseURL, apiKey, headers, providerCfg.ID, isSubAgent, wireType)
+			return c.buildOpenaiCompatModel(baseURL, apiKey, headers, providerCfg.ID, isSubAgent, providerCfg.OAuthToken, wireType)
 		}
 		return c.buildOpenAIModel(baseURL, apiKey, headers, providerCfg.ID, providerCfg.OAuthToken, wireType)
 	case apiHyper:
@@ -412,7 +435,7 @@ func (c *coordinator) buildProvider(ctx context.Context, providerCfg config.Prov
 		}
 		// Hyper speaks chat completions; its adapter maps paths and settings.
 		headers["x-crush-id"] = event.GetID()
-		return c.buildOpenaiCompatModel(hyper.BaseURL()+"/v1", apiKey, headers, providerCfg.ID, isSubAgent, wireType)
+		return c.buildOpenaiCompatModel(hyper.BaseURL(), apiKey, headers, providerCfg.ID, isSubAgent, providerCfg.OAuthToken, wireType)
 	default:
 		// Known custom providers (litellm, llamacpp, lmstudio, ollama, omlx)
 		// are openai-compat under the hood, and Hyper's own type speaks chat
@@ -421,7 +444,7 @@ func (c *coordinator) buildProvider(ctx context.Context, providerCfg config.Prov
 			!discover.IsKnownCustomProvider(string(providerCfg.Type)) {
 			return nil, fmt.Errorf("provider type not supported: %q", providerCfg.Type)
 		}
-		return c.buildOpenaiCompatModel(baseURL, apiKey, headers, providerCfg.ID, isSubAgent, wireType)
+		return c.buildOpenaiCompatModel(baseURL, apiKey, headers, providerCfg.ID, isSubAgent, providerCfg.OAuthToken, wireType)
 	}
 }
 

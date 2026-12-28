@@ -23,6 +23,7 @@ import (
 
 // wireRequest is what a provider client put on the wire.
 type wireRequest struct {
+	method string
 	url    string
 	header http.Header
 	body   map[string]any
@@ -70,7 +71,7 @@ func captureWire(t *testing.T, client fantasy.Model, send func()) wireRequest {
 		if err != nil {
 			return nil, err
 		}
-		got.url, got.header = r.URL.String(), r.Header
+		got.method, got.url, got.header = r.Method, r.URL.String(), r.Header
 		if err := json.Unmarshal(raw, &got.body); err != nil {
 			return nil, err
 		}
@@ -328,13 +329,52 @@ func TestExtraHeadersOverrideAPIKey(t *testing.T) {
 // A subscription login's token is the credential, whatever extra_headers says.
 func TestOAuthTokenBeatsExtraHeaders(t *testing.T) {
 	t.Parallel()
+	for _, tt := range []struct {
+		name   string
+		id     string
+		typ    catwalk.Type
+		apiKey string // as loaded: empty, or the token a login mirrors there
+		sent   string
+	}{
+		{"messages", "xai", catwalk.TypeMessages, "", "Bearer token"},
+		{"completions", "xai", catwalk.TypeCompletions, "token", "Bearer token"},
+		{"completions without a key", "xai", catwalk.TypeCompletions, "", "Bearer token"},
+		{"responses", "xai", catwalk.TypeResponses, "token", "Bearer token"},
+		{"responses without a key", "xai", catwalk.TypeResponses, "", "Bearer token"},
+		{"gateway completions", "copilot", catwalk.TypeCompletions, "token", "Bearer token"},
+		{"gateway responses", "copilot", catwalk.TypeResponses, "token", "Bearer token"},
+		{"hyper completions", "hyper", catwalk.TypeCompletions, "token", "Bearer token"},
+		{"hyper responses", "hyper", catwalk.TypeResponses, "token", "Bearer token"},
+		// HYPER_API_KEY outranks the stored login, and as an API key it
+		// gives way to extra_headers.
+		{"hyper env key", "hyper", catwalk.TypeCompletions, "envkey", "Bearer STALE"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			cfg := config.ProviderConfig{
+				ID:           tt.id,
+				Type:         tt.typ,
+				BaseURL:      "https://llm.example/v1",
+				APIKey:       tt.apiKey,
+				Auth:         &oauth.AuthSpec{},
+				OAuthToken:   &oauth.Token{AccessToken: "token"},
+				ExtraHeaders: map[string]string{"Authorization": "Bearer STALE"},
+			}
+			header := sendWire(t, cfg, wireModel("m", catwalk.Reasoning{}), ProviderOptions{}).header
+			require.Equal(t, []string{tt.sent}, header.Values("Authorization"))
+		})
+	}
+}
+
+// HYPER_API_KEY is sent even when a login is still stored.
+func TestHyperEnvKeyBeatsStoredLogin(t *testing.T) {
+	t.Parallel()
 	cfg := config.ProviderConfig{
-		ID:           "xai",
-		Type:         catwalk.TypeMessages,
-		Auth:         &oauth.AuthSpec{},
-		OAuthToken:   &oauth.Token{AccessToken: "token"},
-		ExtraHeaders: map[string]string{"Authorization": "Bearer STALE"},
+		ID:         "hyper",
+		Type:       catwalk.TypeCompletions,
+		APIKey:     "envkey",
+		OAuthToken: &oauth.Token{AccessToken: "token"},
 	}
 	header := sendWire(t, cfg, wireModel("m", catwalk.Reasoning{}), ProviderOptions{}).header
-	require.Equal(t, "Bearer token", header.Get("Authorization"))
+	require.Equal(t, "Bearer envkey", header.Get("Authorization"))
 }

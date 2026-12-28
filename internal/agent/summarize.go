@@ -98,7 +98,8 @@ func isSignedThinking(r *fantasy.Reasoning) bool {
 func isFailedFinish(raw string) bool {
 	raw = strings.ToLower(raw)
 	switch raw {
-	case "insufficient_system_resource", "incomplete", "language", "other", "cancelled":
+	case "insufficient_system_resource", "incomplete", "language", "other", "cancelled", "canceled",
+		"unexpected_tool_call", "too_many_tool_calls", "missing_thought_signature":
 		return true
 	}
 	return slices.ContainsFunc([]string{"error", "fail", "malformed", "abort"}, func(s string) bool {

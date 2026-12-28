@@ -2,13 +2,17 @@ package agent
 
 import (
 	"context"
+	"io"
 	"iter"
+	"net/http"
 	"strings"
 	"testing"
 	"unicode"
 
 	"charm.land/fantasy/v2"
+	"charm.land/fantasy/v2/api/generatecontent"
 	"charm.land/fantasy/v2/fantasytest"
+	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/stretchr/testify/require"
 )
@@ -141,6 +145,10 @@ func TestFinishReasonMapping(t *testing.T) {
 		{"unrecognized stop maps to end_turn", fantasy.FinishUnknown, "weird", message.FinishReasonEndTurn, ""},
 		{"error maps to error", fantasy.FinishUnknown, "error", message.FinishReasonError, "(finish_reason=error)"},
 		{"unknown names the provider's reason", fantasy.FinishUnknown, "network_error", message.FinishReasonError, "(finish_reason=network_error)"},
+		{"UNEXPECTED_TOOL_CALL maps to error", fantasy.FinishUnknown, "UNEXPECTED_TOOL_CALL", message.FinishReasonError, "(finish_reason=UNEXPECTED_TOOL_CALL)"},
+		{"TOO_MANY_TOOL_CALLS maps to error", fantasy.FinishUnknown, "TOO_MANY_TOOL_CALLS", message.FinishReasonError, "(finish_reason=TOO_MANY_TOOL_CALLS)"},
+		{"MISSING_THOUGHT_SIGNATURE maps to error", fantasy.FinishUnknown, "MISSING_THOUGHT_SIGNATURE", message.FinishReasonError, "(finish_reason=MISSING_THOUGHT_SIGNATURE)"},
+		{"canceled maps to error", fantasy.FinishUnknown, "canceled", message.FinishReasonError, "(finish_reason=canceled)"},
 		{"stop maps to end_turn", fantasy.FinishStop, "", message.FinishReasonEndTurn, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -183,6 +191,58 @@ func TestFinishReasonMapping(t *testing.T) {
 			} else {
 				require.Empty(t, finish.Message, "no banner")
 				require.Empty(t, finish.Details, "no banner")
+			}
+		})
+	}
+}
+
+// TestGeminiFailedFinishWire reads Gemini's failed stops off the wire: a turn
+// that ends on one is an error, not a completed answer. fantasy itself fails
+// the stream of a missing thought signature.
+func TestGeminiFailedFinishWire(t *testing.T) {
+	t.Parallel()
+	for _, raw := range []string{"UNEXPECTED_TOOL_CALL", "TOO_MANY_TOOL_CALLS", "MISSING_THOUGHT_SIGNATURE", "CANCELED"} {
+		t.Run(raw, func(t *testing.T) {
+			t.Parallel()
+			env := testEnv(t)
+			large := generatecontent.New("k")
+			large.Transport.HTTP = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				body := `data: {"candidates":[{"content":{"role":"model","parts":[{"text":"partial"}]},"finishReason":"` + raw + `"}]}` + "\n\n"
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": {"text/event-stream"}},
+					Body:       io.NopCloser(strings.NewReader(body)),
+					Request:    r,
+				}, nil
+			})}
+			// The client needs a model id, which the test agent's lacks.
+			model := testSessionAgent(env, large, textModel("title"), "system").Model()
+			model.ModelCfg.Model = "gemini-4-neon"
+			sa := NewSessionAgent(SessionAgentOptions{
+				MCP:      mcp.NewManager(nil),
+				Models:   fixedModels(model, model),
+				Sessions: env.sessions,
+				Messages: env.messages,
+				Cfg:      testConfigStore(),
+			})
+
+			sess, err := env.sessions.Create(t.Context(), "session")
+			require.NoError(t, err)
+			_, err = sa.Run(t.Context(), SessionAgentCall{SessionID: sess.ID, Prompt: "hi"})
+			if raw == "MISSING_THOUGHT_SIGNATURE" {
+				require.Equal(t, fantasy.ErrReasoningRejected, fantasy.KindOf(err))
+			} else {
+				require.NoError(t, err)
+			}
+
+			msgs, err := env.messages.List(t.Context(), sess.ID)
+			require.NoError(t, err)
+			asst := msgs[len(msgs)-1]
+			require.Equal(t, message.Assistant, asst.Role)
+			require.Equal(t, "partial", asst.Content().Text)
+			require.Equal(t, message.FinishReasonError, asst.FinishReason())
+			if raw != "MISSING_THOUGHT_SIGNATURE" {
+				require.Contains(t, asst.FinishPart().Details, raw)
 			}
 		})
 	}

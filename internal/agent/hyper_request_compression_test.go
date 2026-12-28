@@ -103,7 +103,7 @@ func testCoordinator(t *testing.T) *coordinator {
 
 func generateAgainst(t *testing.T, coord *coordinator, baseURL, providerID string, prompt []fantasy.Message) error {
 	t.Helper()
-	model, err := coord.buildOpenaiCompatModel(baseURL, "test-key", nil, providerID, false, catwalk.TypeCompletions)
+	model, err := coord.buildOpenaiCompatModel(baseURL, "test-key", nil, providerID, false, nil, catwalk.TypeCompletions)
 	require.NoError(t, err)
 	_, err = fantasy.Generate(t.Context(), model, &fantasy.Request{Model: "test-model", Messages: prompt})
 	return err

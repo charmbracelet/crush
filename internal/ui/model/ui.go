@@ -671,6 +671,7 @@ type UI struct {
 
 	// pluginHost connects the Lua plugins, nil without any; see plugins.go.
 	pluginHost *pluginHost
+	programs   pluginPrograms
 
 	// Prompt history for up/down navigation through previous messages.
 	promptHistory struct {
@@ -1102,6 +1103,10 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// breaks, so every input gets the paste with LF line endings.
 		paste.Content = strings.ReplaceAll(paste.Content, "\r\n", "\n")
 		msg = paste
+	}
+	defer m.syncPluginPrograms()
+	if cmd, handled := m.updatePluginPrograms(msg); handled {
+		return m, cmd
 	}
 	if click, ok := msg.(tea.MouseClickMsg); ok {
 		// We only use the left button for now, and the right one in the
@@ -3893,6 +3898,10 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 
 	// Route keys to active inline editor if one is showing.
 	if m.activeInline != nil && m.focus == uiFocusEditor {
+		// A plugin's program leaves Crush its shortcuts, as the textarea does.
+		if m.programInEditor() != nil && handleGlobalKeys(msg) {
+			return tea.Batch(cmds...)
+		}
 		if done, cmd := m.activeInline.HandleKey(msg); done {
 			prev := m.activeInline
 			m.activeInline = nil
@@ -4613,6 +4622,7 @@ func (m *UI) View() tea.View {
 			ReportAssociatedText:       true,
 		}
 	}
+	m.reportKeyReleases(&v)
 
 	key, cacheable := m.currentFrameKey()
 	if cacheable {

@@ -12,6 +12,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
+	"github.com/charmbracelet/crush/internal/lua"
 	"github.com/charmbracelet/crush/internal/ui/list"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/charmbracelet/x/exp/ordered"
@@ -48,12 +49,14 @@ type CompletionItemsLoadedMsg struct {
 // Completions represents the completions popup component.
 type Completions struct {
 	// Popup dimensions
-	width  int
-	height int
+	width    int
+	height   int
+	maxWidth int
 
 	// State
-	open  bool
-	query string
+	open    bool
+	query   string
+	loading bool
 
 	// Key bindings
 	keyMap KeyMap
@@ -66,8 +69,19 @@ type Completions struct {
 	focusedStyle lipgloss.Style
 	matchStyle   lipgloss.Style
 
+	// sources are where the items come from: first the project's files and
+	// MCP resources, then the Lua plugins. allItems is what they have.
+	sources  []source
 	allItems []list.FilterableItem
 	filtered []list.FilterableItem
+}
+
+type source struct {
+	items []list.FilterableItem
+	// searched means that the source looked for query by itself, so for
+	// that query its items are shown as they are.
+	searched bool
+	query    string
 }
 
 type namePriorityRule struct {
@@ -103,6 +117,7 @@ func New(normalStyle, focusedStyle, matchStyle lipgloss.Style) *Completions {
 	l.SetReverse(true)
 
 	return &Completions{
+		maxWidth:     maxWidth,
 		keyMap:       DefaultKeyMap(),
 		list:         l,
 		normalStyle:  normalStyle,
@@ -138,8 +153,19 @@ func (c *Completions) Query() string {
 
 // Size returns the visible size of the popup.
 func (c *Completions) Size() (width, height int) {
-	visible := len(c.filtered)
-	return c.width, min(visible, c.height)
+	height = min(len(c.filtered), c.height)
+	if c.loading {
+		height++
+	}
+	return c.width, height
+}
+
+// SetMaxWidth keeps the popup from getting wider than the screen.
+func (c *Completions) SetMaxWidth(width int) {
+	if width = ordered.Clamp(width, int(minWidth), int(maxWidth)); width != c.maxWidth {
+		c.maxWidth = width
+		c.keepSelection(c.updateSize)
+	}
 }
 
 // KeyMap returns the key bindings.
@@ -152,6 +178,7 @@ func (c *Completions) KeyMap() KeyMap {
 // application's open files, are listed first. All three are called off the UI
 // goroutine.
 func (c *Completions) Open(projectFiles, hostFiles func() []string, mcpResources func() map[string][]*mcp.Resource) tea.Cmd {
+	c.OpenEmpty()
 	return func() tea.Msg {
 		var msg CompletionItemsLoadedMsg
 		var wg sync.WaitGroup
@@ -164,6 +191,17 @@ func (c *Completions) Open(projectFiles, hostFiles func() []string, mcpResources
 		wg.Wait()
 		return msg
 	}
+}
+
+// OpenEmpty opens the completions without items, for those that plugins offer.
+func (c *Completions) OpenEmpty() {
+	c.open = true
+	c.query = ""
+	c.loading = false
+	c.sources, c.allItems = nil, nil
+	c.applyNamePriorityFilter("")
+	c.list.Focus()
+	c.updateSize()
 }
 
 // SetItems sets the files and MCP resources and rebuilds the merged list.
@@ -195,20 +233,57 @@ func (c *Completions) SetItems(files []FileCompletionValue, resources []Resource
 	}
 
 	c.open = true
-	c.query = ""
-	c.allItems = items
-	c.filtered = append([]list.FilterableItem(nil), items...)
-	c.list.SetItems(c.filtered...)
-	c.list.SetFilter("")
 	c.list.Focus()
+	c.setSource(0, source{items: items})
+}
 
-	c.width = maxWidth
-	c.height = ordered.Clamp(len(items), int(minHeight), int(maxHeight))
-	c.list.SetSize(c.width, c.height)
-	c.list.SelectFirst()
-	c.list.ScrollToSelected()
+// SetPluginItems sets what the Lua plugin with the given index, from 0,
+// offers for query. searched means that it looked for query by itself, so
+// that the items are not filtered by it.
+func (c *Completions) SetPluginItems(plugin int, offers []lua.Completion, query string, searched bool) {
+	items := make([]list.FilterableItem, len(offers))
+	for i, offer := range offers {
+		items[i] = newPluginItem(offer, c.normalStyle, c.focusedStyle, c.matchStyle)
+	}
+	c.setSource(1+plugin, source{items: items, query: query, searched: searched})
+}
 
-	c.updateSize()
+// SetLoading says whether more items are on their way.
+func (c *Completions) SetLoading(loading bool) { c.loading = loading }
+
+func (c *Completions) setSource(i int, s source) {
+	if missing := i + 1 - len(c.sources); missing > 0 {
+		c.sources = append(c.sources, make([]source, missing)...)
+	}
+	c.sources[i] = s
+	c.allItems = nil
+	for _, s := range c.sources {
+		c.allItems = append(c.allItems, s.items...)
+	}
+	c.keepSelection(func() {
+		c.applyNamePriorityFilter(c.query)
+		c.updateSize()
+	})
+}
+
+// keepSelection keeps what the user has selected while change alters the
+// list, so items that come in late don't slip under enter.
+func (c *Completions) keepSelection(change func()) {
+	var selected *CompletionItem
+	if c.list.Selected() > 0 {
+		selected, _ = c.list.SelectedItem().(*CompletionItem)
+	}
+	change()
+	if selected == nil {
+		return
+	}
+	i := slices.IndexFunc(c.filtered, func(item list.FilterableItem) bool {
+		return item.(*CompletionItem).value == selected.value
+	})
+	if i >= 0 {
+		c.list.SetSelected(i)
+		c.list.ScrollToSelected()
+	}
 }
 
 // Close closes the completions popup.
@@ -233,23 +308,39 @@ func (c *Completions) Filter(query string) {
 }
 
 func (c *Completions) applyNamePriorityFilter(query string) {
+	// What a source has found itself comes after what is filtered here.
+	items, found := c.allItems, []list.FilterableItem(nil)
+	if slices.ContainsFunc(c.sources, func(s source) bool { return s.searched && s.query == query }) {
+		items = nil
+		for _, s := range c.sources {
+			if s.searched && s.query == query {
+				found = append(found, s.items...)
+			} else {
+				items = append(items, s.items...)
+			}
+		}
+	}
 	if query == "" {
-		c.filtered = append([]list.FilterableItem(nil), c.allItems...)
-		c.list.SetItems(c.filtered...)
-		return
+		items, found = nil, c.allItems
 	}
 
 	// Match against every item once and set the list items once, with the
 	// final order. The list's own filter is bypassed: the popup renders the
 	// list directly, so nothing re-filters it.
-	matches := rank(query, list.FilterableItemsSource(c.allItems))
-	filtered := make([]list.FilterableItem, len(matches))
-	for i, match := range matches {
-		item := c.allItems[match.Index]
+	matches := rank(query, list.FilterableItemsSource(items))
+	filtered := make([]list.FilterableItem, 0, len(matches)+len(found))
+	for _, match := range matches {
+		item := items[match.Index]
 		if ms, ok := item.(list.MatchSettable); ok {
 			ms.SetMatch(match)
 		}
-		filtered[i] = item
+		filtered = append(filtered, item)
+	}
+	for _, item := range found {
+		if ms, ok := item.(list.MatchSettable); ok {
+			ms.SetMatch(fuzzy.Match{})
+		}
+		filtered = append(filtered, item)
 	}
 	c.filtered = filtered
 	c.list.SetItems(c.filtered...)
@@ -335,7 +426,11 @@ func hasPathSegment(pathLower, queryLower string) bool {
 }
 
 func (c *Completions) updateSize() {
-	items := c.filtered
+	// The height decides which items are visible, and those the width.
+	c.height = ordered.Clamp(len(c.filtered), int(minHeight), int(maxHeight))
+	c.list.SetSize(c.maxWidth, c.height)
+	c.list.SelectFirst()
+	c.list.ScrollToSelected()
 	start, end := c.list.VisibleItemIndices()
 	width := 0
 	for i := start; i <= end; i++ {
@@ -346,11 +441,8 @@ func (c *Completions) updateSize() {
 		s := item.(interface{ Text() string }).Text()
 		width = max(width, ansi.StringWidth(s))
 	}
-	c.width = ordered.Clamp(width+2, int(minWidth), int(maxWidth))
-	c.height = ordered.Clamp(len(items), int(minHeight), int(maxHeight))
+	c.width = ordered.Clamp(width+2, int(minWidth), c.maxWidth)
 	c.list.SetSize(c.width, c.height)
-	c.list.SelectFirst()
-	c.list.ScrollToSelected()
 }
 
 // HasItems returns whether there are visible items.
@@ -358,9 +450,21 @@ func (c *Completions) HasItems() bool {
 	return len(c.filtered) > 0
 }
 
+// Visible returns whether there is anything to show.
+func (c *Completions) Visible() bool {
+	return c.open && (c.HasItems() || c.loading)
+}
+
+// Takes returns whether the popup acts on a key, and not the editor. What it
+// doesn't show can't be picked, so enter then sends the prompt.
+func (c *Completions) Takes(msg tea.KeyPressMsg) bool {
+	return c.Visible() && key.Matches(msg, c.keyMap.Cancel) ||
+		c.open && c.HasItems() && key.Matches(msg, c.keyMap.Up, c.keyMap.Down, c.keyMap.UpInsert, c.keyMap.DownInsert, c.keyMap.Select)
+}
+
 // Update handles key events for the completions.
 func (c *Completions) Update(msg tea.KeyPressMsg) (tea.Msg, bool) {
-	if !c.open {
+	if !c.Takes(msg) {
 		return nil, false
 	}
 
@@ -448,6 +552,11 @@ func (c *Completions) selectCurrent(keepOpen bool) tea.Msg {
 			Value:    item,
 			KeepOpen: keepOpen,
 		}
+	case lua.Completion:
+		return SelectionMsg[lua.Completion]{
+			Value:    item,
+			KeepOpen: keepOpen,
+		}
 	default:
 		return nil
 	}
@@ -459,12 +568,14 @@ func (c *Completions) Render() string {
 		return ""
 	}
 
-	items := c.filtered
-	if len(items) == 0 {
-		return ""
+	var parts []string
+	if c.loading {
+		parts = append(parts, c.normalStyle.Faint(true).Padding(0, 1).Width(c.width).Render("Loading…"))
 	}
-
-	return c.list.List.Render()
+	if c.HasItems() {
+		parts = append(parts, c.list.List.Render())
+	}
+	return strings.Join(parts, "\n")
 }
 
 // loadFiles returns the items for files, with the open ones that are listed

@@ -243,19 +243,17 @@ func (ed *ThemeEditor) loadTheme() {
 		ed.name = "charmtone-panther"
 	}
 
-	// Check for a user theme file first.
-	if path, err := styles.FindThemeFile(ed.name); err == nil {
-		if tf, terr := styles.LoadThemeFile(path); terr == nil {
-			base := tf.Base
-			if base == "" {
-				base = "charmtone-panther"
-			}
-			merged, merr := styles.MergePalette(base, tf.Palette)
-			if merr == nil {
-				ed.base = base
-				ed.palette = merged
-				return
-			}
+	// A user theme file or a plugin's theme comes before a built-in one.
+	if tf, err := styles.FindTheme(ed.name); err == nil && tf != nil {
+		base := tf.Base
+		if base == "" {
+			base = "charmtone-panther"
+		}
+		merged, merr := styles.MergePalette(base, tf.Palette)
+		if merr == nil {
+			ed.base = base
+			ed.palette = merged
+			return
 		}
 	}
 

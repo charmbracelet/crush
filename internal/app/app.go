@@ -280,6 +280,7 @@ func New(ctx context.Context, conn *sql.DB, store *config.ConfigStore, skillsMgr
 
 	app.Plugins.AttachHost(pluginHost{app})
 	app.watchPluginProviders()
+	styles.UsePluginThemes(app.Plugins.Themes)
 	app.Plugins.Start()
 
 	// TODO: remove the concept of agent config, most likely. A provider

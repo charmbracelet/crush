@@ -77,6 +77,9 @@ func (m *UI) handleHostThemeEvent(msg workspace.HostThemeEvent) tea.Cmd {
 func (m *UI) buildHostThemeStyles(seq uint64, theme *proto.HostTheme) tea.Cmd {
 	return func() tea.Msg {
 		s, err := styles.HostThemeStyles(theme.Base, theme.Palette, theme.Syntax)
+		if err == nil {
+			s.Tokens.Name = theme.Name
+		}
 		return hostThemeStylesMsg{seq: seq, theme: theme, styles: s, err: err}
 	}
 }
@@ -128,8 +131,9 @@ func (m *UI) handleHostThemeStyles(msg hostThemeStylesMsg) tea.Cmd {
 // userAppliedTheme records that the user applied a theme inside Crush. It
 // wins over the host theme, including the host's transparency override,
 // until the host changes its theme again; host styles still being built
-// are dropped.
+// are dropped. It wins over a plugin's theme the same way.
 func (m *UI) userAppliedTheme() {
+	m.pluginTheme.name = ""
 	m.hostTheme.active = false
 	m.hostTheme.seq++
 	m.restoreConfigTransparency()

@@ -183,6 +183,9 @@ func ValidateThemeName(name string) error {
 	if IsBuiltinTheme(name) {
 		return fmt.Errorf("%q is a built-in theme; edit it instead", name)
 	}
+	if findPluginTheme(name) != nil {
+		return fmt.Errorf("%q is a theme of a plugin; edit it instead", name)
+	}
 	if _, err := FindThemeFile(name); err == nil {
 		return fmt.Errorf("theme %q already exists", name)
 	}
@@ -199,6 +202,9 @@ func ValidateThemeRename(oldName, newName string) error {
 	lower := strings.ToLower(newName)
 	if IsBuiltinTheme(lower) {
 		return fmt.Errorf("%q is a built-in theme", lower)
+	}
+	if findPluginTheme(lower) != nil {
+		return fmt.Errorf("%q is a theme of a plugin", lower)
 	}
 	if lower != strings.ToLower(oldName) {
 		if _, err := FindThemeFile(lower); err == nil {

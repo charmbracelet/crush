@@ -90,6 +90,7 @@ type ThemeItem struct {
 	name       string
 	label      string
 	isCurrent  bool
+	source     styles.ThemeSource
 	overridden bool
 	t          *styles.Styles
 	hideInfo   bool
@@ -316,7 +317,7 @@ func (th *Theme) HandleMsg(msg tea.Msg) Action {
 				if !ok || themeItem.name == newThemeItemName {
 					break
 				}
-				if styles.IsBuiltinTheme(themeItem.name) {
+				if themeItem.source != styles.ThemeSourceUser {
 					break
 				}
 				th.selectedIndex = th.list.Selected()
@@ -396,7 +397,7 @@ func (th *Theme) canDeleteSelected() bool {
 	if item == nil || item.name == newThemeItemName {
 		return false
 	}
-	return !styles.IsBuiltinTheme(item.name)
+	return item.source == styles.ThemeSourceUser
 }
 
 func (th *Theme) confirmRename() Action {
@@ -504,7 +505,7 @@ func (th *Theme) canRenameSelected() bool {
 	if item == nil || item.name == newThemeItemName {
 		return false
 	}
-	return !styles.IsBuiltinTheme(item.name)
+	return item.source == styles.ThemeSourceUser
 }
 
 // canEditSelected reports whether the currently selected theme item
@@ -514,9 +515,9 @@ func (th *Theme) canEditSelected() bool {
 	return item != nil && item.name != newThemeItemName
 }
 
-// canRevertSelected reports whether the currently selected theme item is a
-// built-in whose colors have been overridden, so it can be reset to the
-// original built-in palette.
+// canRevertSelected reports whether the currently selected theme item is one
+// of Crush or a plugin whose colors have been overridden, so it can be reset
+// to the original palette.
 func (th *Theme) canRevertSelected() bool {
 	item := th.selectedThemeItem()
 	return item != nil && item.name != newThemeItemName && item.overridden
@@ -583,17 +584,14 @@ func (th *Theme) setThemeItems() {
 	currentTheme := th.currentThemeName()
 	allThemes := styles.ListAllThemes()
 
-	// Separate builtin (including overridden) from user-only themes.
-	var systemThemes, userThemes []styles.ThemeInfo
+	// Group the themes by where they come from. One the user overrides
+	// stays where it was.
+	bySource := make(map[styles.ThemeSource][]styles.ThemeInfo)
 	for _, info := range allThemes {
-		if info.Source == styles.ThemeSourceBuiltin || info.Overridden {
-			systemThemes = append(systemThemes, info)
-		} else {
-			userThemes = append(userThemes, info)
-		}
+		bySource[info.Source] = append(bySource[info.Source], info)
 	}
 
-	items := make([]list.FilterableItem, 0, len(allThemes)+5)
+	items := make([]list.FilterableItem, 0, len(allThemes)+7)
 
 	// "New Theme…" sentinel — no divider above it.
 	items = append(items, &ThemeItem{
@@ -604,28 +602,26 @@ func (th *Theme) setThemeItems() {
 		mode:      th.mode,
 	})
 
-	// Spacer after "New Theme…".
-	items = append(items, &themeSpacer{Versioned: &list.Versioned{}, height: 1})
-
-	// System section.
-	items = append(items, &ThemeSectionHeader{
-		Versioned: &list.Versioned{},
-		title:     "System",
-		t:         th.com.Styles,
-	})
-	for _, info := range systemThemes {
-		items = append(items, th.newThemeItem(info, currentTheme))
-	}
-
-	// User section — only shown when custom themes exist.
-	if len(userThemes) > 0 {
+	// The sections, but only those that have themes.
+	for _, section := range []struct {
+		title  string
+		source styles.ThemeSource
+	}{
+		{"System", styles.ThemeSourceBuiltin},
+		{"Plugins", styles.ThemeSourcePlugin},
+		{"User", styles.ThemeSourceUser},
+	} {
+		themes := bySource[section.source]
+		if len(themes) == 0 {
+			continue
+		}
 		items = append(items, &themeSpacer{Versioned: &list.Versioned{}, height: 1})
 		items = append(items, &ThemeSectionHeader{
 			Versioned: &list.Versioned{},
-			title:     "User",
+			title:     section.title,
 			t:         th.com.Styles,
 		})
-		for _, info := range userThemes {
+		for _, info := range themes {
 			items = append(items, th.newThemeItem(info, currentTheme))
 		}
 	}
@@ -661,6 +657,7 @@ func (th *Theme) newThemeItem(info styles.ThemeInfo, currentTheme string) *Theme
 		name:       info.Name,
 		label:      label,
 		isCurrent:  strings.EqualFold(info.Name, currentTheme),
+		source:     info.Source,
 		overridden: info.Overridden,
 		t:          th.com.Styles,
 		mode:       th.mode,

@@ -132,6 +132,8 @@ type Manager struct {
 	toolSwitches registry[*ToolSwitch]
 	commandSet
 	screen screen
+	editor editorParts
+	themes themeParts
 }
 
 // NewManager returns a manager without plugins. Load loads them.

@@ -1123,7 +1123,7 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCal
 			slog.Error("Failed to record tool call start", "error", err)
 		}
 	}
-	onRetry := func(err *fantasy.Error, delay time.Duration) {
+	onRetry := func(err error, delay time.Duration) {
 		logRetryWarning(err, delay)
 		a.publishRetrying(call, currentSession.Title, err, delay)
 		// Reset streamed content so the retried response doesn't
@@ -2541,13 +2541,13 @@ func (a *sessionAgent) convertToToolResult(event toolResultEvent) message.ToolRe
 
 // publishRetrying tells observers that a failed provider request is about to
 // be sent again, so a turn that waits is not mistaken for one that hangs.
-func (a *sessionAgent) publishRetrying(call SessionAgentCall, title string, err *fantasy.Error, delay time.Duration) {
+func (a *sessionAgent) publishRetrying(call SessionAgentCall, title string, err error, delay time.Duration) {
 	if a.notify == nil {
 		return
 	}
 	reason := defaultFailureTitle
-	if err != nil {
-		reason = failureTitle(errorTitle(err))
+	if fe, ok := errors.AsType[*fantasy.Error](err); ok {
+		reason = failureTitle(errorTitle(fe))
 	}
 	a.notify.Publish(pubsub.CreatedEvent, notify.Notification{
 		SessionID:    call.SessionID,

@@ -52,7 +52,7 @@ func TestRefusalRetryModel_PassesOtherFinishesThrough(t *testing.T) {
 }
 
 // refusalStep runs one guarded step through the production retry loop.
-func refusalStep(ctx context.Context, model fantasy.Model, onRetry func(*fantasy.Error, time.Duration)) (*fantasy.Response, error) {
+func refusalStep(ctx context.Context, model fantasy.Model, onRetry func(error, time.Duration)) (*fantasy.Response, error) {
 	m := withRetryModel(ctx, Model{Model: newRefusalRetryModel(model)}, withRetryNotice(onRetry))
 	return fantasy.Generate(ctx, m, &fantasy.Request{})
 }
@@ -65,7 +65,7 @@ func TestRefusalRetryModel_RetriesRefusal(t *testing.T) {
 		model := newRefusingModel(1)
 		retries := 0
 		ctx := withRefusalRetries(t.Context(), refusalRetriesPerTurn)
-		result, err := refusalStep(ctx, model, func(*fantasy.Error, time.Duration) { retries++ })
+		result, err := refusalStep(ctx, model, func(error, time.Duration) { retries++ })
 		require.NoError(t, err)
 		require.Equal(t, 1, retries)
 		require.Len(t, model.Requests(), 2)

@@ -3,6 +3,7 @@ package agent
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -1421,6 +1422,28 @@ func TestLogRetryWarning(t *testing.T) {
 	require.Equal(t, float64(429), fields["status_code"])
 	require.Equal(t, "too many requests", fields["message"])
 	require.Equal(t, "1.5s", fields["retry_delay"])
+	require.Contains(t, fields["error"], "too many requests")
+
+	// Network drops put the error in Cause with an empty Message; plain
+	// errors (such as requestTimeoutError) are not *fantasy.Error at all.
+	// Both must still surface the reason in the log.
+	buf.Reset()
+	logRetryWarning(&fantasy.Error{
+		Kind:  fantasy.ErrTransient,
+		API:   "messages",
+		Cause: errors.New("remote error: tls: bad record MAC"),
+	}, time.Second)
+	var causeFields map[string]any
+	require.NoError(t, json.Unmarshal(bytes.TrimSpace(buf.Bytes()), &causeFields))
+	require.Equal(t, "transient", causeFields["kind"])
+	require.Contains(t, causeFields["error"], "tls: bad record MAC")
+
+	buf.Reset()
+	logRetryWarning(errors.New("request timed out after 30s"), 2*time.Second)
+	var plainFields map[string]any
+	require.NoError(t, json.Unmarshal(bytes.TrimSpace(buf.Bytes()), &plainFields))
+	require.Equal(t, "request timed out after 30s", plainFields["error"])
+	require.Equal(t, "2s", plainFields["retry_delay"])
 }
 
 func TestMarkLastToolForCacheLeavesSharedToolsUntouched(t *testing.T) {

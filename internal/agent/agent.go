@@ -1006,6 +1006,8 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCal
 	// for lack of room.
 	var compactedOnFirstStep bool
 	var tooSmall *contextTooSmallError
+	// attemptErr is why the latest provider request failed.
+	var attemptErr error
 	// Written from OnToolCall and read from OnToolResult, which fantasy
 	// invokes concurrently for parallel tool calls.
 	sanitizedToolCalls := csync.NewMap[string, bool]()
@@ -1184,7 +1186,7 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCal
 			return a.messages.Update(ctx, *currentAssistant)
 		},
 		OnRetry: func(err *fantasy.ProviderError, delay time.Duration) {
-			slog.Warn("Provider request failed, retrying", providerRetryLogFields(err, delay)...)
+			slog.Warn("Provider request failed, retrying", providerRetryLogFields(err, attemptErr, delay)...)
 			a.publishRetrying(call, currentSession.Title, err, delay)
 			// Reset streamed content so the retried response doesn't
 			// concatenate with partial content from the failed attempt.
@@ -1200,7 +1202,7 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCal
 			slog.Info("ModelProvider called",
 				"provider", largeModel.ModelCfg.Provider,
 				"model", largeModel.ModelCfg.Model)
-			return largeModel.latest()
+			return attemptErrorModel{LanguageModel: largeModel.latest(), err: &attemptErr}
 		},
 		OnToolCall: func(tc fantasy.ToolCallContent) error {
 			input, wasSanitized := sanitizeToolInput(tc.ToolName, tc.ToolCallID, tc.Input)
@@ -2495,11 +2497,14 @@ func (a *sessionAgent) publishRetrying(call SessionAgentCall, title string, err 
 	})
 }
 
-func providerRetryLogFields(err *fantasy.ProviderError, delay time.Duration) []any {
+func providerRetryLogFields(err *fantasy.ProviderError, attemptErr error, delay time.Duration) []any {
 	fields := []any{
 		"retry_delay", delay.String(),
 	}
 	if err == nil {
+		if attemptErr != nil {
+			fields = append(fields, "error", attemptErr)
+		}
 		return fields
 	}
 	fields = append(fields, "status_code", err.StatusCode)

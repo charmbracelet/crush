@@ -669,6 +669,9 @@ type UI struct {
 	// nerdFonts reports whether the terminal renders Nerd Font glyphs.
 	nerdFonts bool
 
+	// pluginHost connects the Lua plugins, nil without any; see plugins.go.
+	pluginHost *pluginHost
+
 	// Prompt history for up/down navigation through previous messages.
 	promptHistory struct {
 		messages []string
@@ -833,6 +836,7 @@ func New(com *common.Common, initialSessionID string, continueLast bool) *UI {
 // starts processing pinentry events.
 func (m *UI) SetProgram(program *tea.Program) {
 	m.program = program
+	m.attachPlugins(program.Send)
 }
 
 // Init initializes the UI model.
@@ -2075,6 +2079,8 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				"response", string(msg.Payload),
 				"options", msg.Options)
 		}
+	case pluginRequestMsg, pluginRedrawMsg, pluginsChangedMsg:
+		cmds = append(cmds, m.handlePluginMsg(msg))
 	case dialog.ActionMCPAuthStarted:
 		cmds = append(cmds, m.authenticateMCP(msg.Ctx, msg.Name))
 	case dialog.ActionMCPAuthComplete, dialog.ActionMCPAuthErrored:

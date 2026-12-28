@@ -17,6 +17,7 @@ import (
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/history"
 	"github.com/charmbracelet/crush/internal/lsp"
+	"github.com/charmbracelet/crush/internal/lua"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/proto"
@@ -340,6 +341,11 @@ type Workspace interface {
 	SkillSetDisabled(ctx context.Context, name string, disabled bool) error
 	SkillsEnabled(ctx context.Context) ([]string, error)
 	SkillSetConfigDisabled(ctx context.Context, name string, disabled bool) error
+
+	// Plugins returns the Lua plugins running in this process, or nil. A
+	// client of a server has none: they run on the server, out of reach of
+	// its UI.
+	Plugins() *lua.Manager
 
 	// Events
 	Subscribe(program *tea.Program)

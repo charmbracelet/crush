@@ -11,7 +11,8 @@ you'd put in a `crushrc`. If you've written a `crushrc` before, you already
 know most of this.
 
 This page walks through the common cases. For every flag in detail, see the
-[`provider` reference](/providers/reference#provider).
+[`provider` reference](/providers/reference#provider). For a service with a
+protocol of its own, write the [provider in Lua](/plugins/lua/models).
 
 ## The simplest one
 
@@ -302,7 +303,8 @@ flag.
   calls if you can.
 - Errors stop Crush from starting and tell you which plugin failed. Run
   `crush` from a terminal to see the message.
-- You can override anything a plugin sets from your own `crushrc`. To turn a
-  provider off without deleting the plugin: `provider add example --disable true`.
+- You can override anything a plugin sets from your project's `crushrc`. To turn
+  a provider off without deleting the plugin, put
+  `provider add example --disable true` there, or into your global `crushrc`.
 - Publishing your plugin? Put the `.sh` files at the root of a GitHub repo
   and people can install it with `crush plugin install you/your-repo`.

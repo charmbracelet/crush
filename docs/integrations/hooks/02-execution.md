@@ -167,6 +167,11 @@ by delegating the call. Turn events only fire for the **top-level agent**, so
 a notification hook on `TurnEnd` speaks once per prompt rather than once per
 delegated turn.
 
+**Lua plugins** get a tool call before `PreToolUse` hooks do, so your hooks see the
+input as [plugins](/plugins/lua) left it and have the last word on it. If a plugin
+that replaces a tool runs the original with other input, that is one more call for
+your hooks.
+
 **Permission events** fire only when a prompt is actually shown. Calls that a
 `PreToolUse` hook allowed, that are on the allow-list, or that run in YOLO
 mode never prompt and so fire neither. `PermissionResult` always follows its

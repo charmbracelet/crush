@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	_ "embed"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
@@ -285,7 +286,7 @@ func blockFuncs(blocked []string) []shell.BlockFunc {
 func NewBashTool(permissions permission.Service, workingDir, spillDir string, attribution *config.Attribution, modelID string, maxBackgroundJobs int, coreutils shell.CoreutilsMode, perms *config.Permissions, jobs BackgroundJobs, progress pubsub.Publisher[ToolProgress], env, hostEnv func() []string, terminal bool) fantasy.AgentTool {
 	blocked := resolveBlockedCommands(perms)
 	userSafe := userSafeCommands(perms)
-	return fantasy.NewAgentTool(
+	tool := fantasy.NewAgentTool(
 		BashToolName,
 		string(bashDescription(attribution, modelID, blocked, jobs.Reports(), coreutils, terminal)),
 		func(ctx context.Context, params BashParams, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
@@ -395,6 +396,34 @@ func NewBashTool(permissions permission.Service, workingDir, spillDir string, at
 			return executeBashCommand(ctx, params, shellOpts, spillDir, maxBackgroundJobs, jobs, scope, reporter)
 		},
 	)
+	return &bashTool{AgentTool: tool, workingDir: workingDir, blocked: blocked, userSafe: userSafe}
+}
+
+// riskyTool is a tool that knows which of its calls are dangerous, for one
+// that takes its place and asks the user itself.
+type riskyTool interface {
+	// risk returns what to warn the user about before a call, and what yolo
+	// mode turns the call down with, each "" for nothing.
+	risk(ctx context.Context, input string) (danger, refusal string)
+}
+
+type bashTool struct {
+	fantasy.AgentTool
+	workingDir string
+	blocked    []string
+	userSafe   []safeCommand
+}
+
+func (b *bashTool) risk(ctx context.Context, input string) (danger, refusal string) {
+	var params BashParams
+	// A replacement may have parameters of its own next to the command.
+	_ = json.Unmarshal([]byte(input), &params)
+	check := shell.CheckCommand(params.Command, blockFuncs(b.blocked))
+	_, gitReason := autoApproved(ctx, params.Command, cmp.Or(params.WorkingDir, b.workingDir), check, b.userSafe)
+	if check.Matched {
+		refusal = yoloBlockedMessage(check, b.blocked)
+	}
+	return cmp.Or(check.Reason, gitReason), refusal
 }
 
 // autoApproved reports whether command may run without a prompt: it is

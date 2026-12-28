@@ -1,0 +1,9 @@
+ui.badge("NEW")  -- 20
+ NEW 
+
+ui.row { ui.badge("A"), ui.badge("B"), gap = 1 }  -- 20
+ A   B 
+
+ui.badge("too long")  -- 5
+ to… 
+

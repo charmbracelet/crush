@@ -1,0 +1,15 @@
+ui.keys { { "enter", "run" }, { "esc", "close" } }  -- 40
+enter run • esc close
+
+ui.keys { { "enter", "run" }, { "esc", "close" } }  -- 17
+enter run …
+
+ui.keys { { "enter", "run" }, { "esc", "close" } }  -- 12
+enter run …
+
+ui.keys { { "enter", "run" }, { "esc", "close" } }  -- 5
+ente…
+
+ui.keys {}  -- 40
+
+

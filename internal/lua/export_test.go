@@ -26,29 +26,6 @@ func (m *Manager) AddFunction(plugin, name string, fn glua.LGFunction) {
 	}
 }
 
-// NewTestView makes a view of the function or nodes that the expression source
-// evaluates to in the named plugin.
-func (m *Manager) NewTestView(plugin, source string) (*View, error) {
-	for _, p := range m.all() {
-		if p.name != plugin {
-			continue
-		}
-		p.lock.close()
-		defer p.lock.open()
-		if err := p.state.DoString("return " + source); err != nil {
-			return nil, err
-		}
-		value := p.state.Get(-1)
-		p.state.Pop(1)
-		view, err := newView(p, "the test view", value)
-		if err == nil {
-			view.track()
-		}
-		return view, err
-	}
-	return nil, errClosed
-}
-
 // SetDesktop replaces the clipboard and the browser.
 func SetDesktop(read func() ([]byte, error), write, open func(string) error) {
 	clipboardRead, clipboardWrite, openURL = read, write, open

@@ -2,7 +2,6 @@ package lua
 
 import (
 	"context"
-	"fmt"
 	"reflect"
 	"slices"
 	"sync"
@@ -14,18 +13,18 @@ import (
 // want to show as a tree of nodes, and the UI lays it out and styles it, so
 // a plugin cannot draw outside its place and follows the theme by itself.
 type Node struct {
-	// Kind is one of nodeKinds.
+	// Kind is the name of the function of crush.ui that made it, see
+	// elements.
 	Kind string
 	// Text is the content of nodes that have one, such as text and code.
 	Text string
 	// Children are the nodes inside this one.
 	Children []*Node
-	// Props are the options the plugin gave, by name.
+	// Props are the options the plugin gave, by name, and content that is
+	// neither text nor nodes. What they hold is up to the readers in
+	// elements.go.
 	Props map[string]any
 }
-
-// nodeKinds are the functions of crush.ui that make nodes.
-var nodeKinds = []string{"text", "row", "col", "box"}
 
 // Str returns a string option, or "" if it is not one.
 func (n *Node) Str(name string) string {
@@ -64,108 +63,6 @@ func (n *Node) Equal(other *Node) bool {
 
 // textNode is a node that shows s as it is.
 func textNode(s string) *Node { return &Node{Kind: "text", Text: s} }
-
-// nodeFromLua reads what a view returned: nodes made with crush.ui, plain
-// strings and numbers, or a list of those, which stack from top to bottom.
-// Nil and false show nothing, so `cond and node` works.
-func nodeFromLua(value glua.LValue) (*Node, error) { return nodeAt(value, 0) }
-
-func nodeAt(value glua.LValue, depth int) (*Node, error) {
-	if depth > maxDepth {
-		return nil, errTooDeep
-	}
-	switch v := value.(type) {
-	case nil, *glua.LNilType:
-		return nil, nil
-	case glua.LBool:
-		if !v {
-			return nil, nil
-		}
-	case glua.LString:
-		return textNode(string(v)), nil
-	case glua.LNumber:
-		return textNode(v.String()), nil
-	case *glua.LTable:
-		return tableNode(v, depth)
-	}
-	return nil, fmt.Errorf("a view shows strings and what crush.ui returns, not %s", describe(value))
-}
-
-// kindField marks a table as a node and says which. It is not a name a
-// plugin would use for an option.
-const kindField = "__node"
-
-func tableNode(table *glua.LTable, depth int) (*Node, error) {
-	n := &Node{Kind: "col"}
-	if kind, ok := table.RawGetString(kindField).(glua.LString); ok {
-		n.Kind = string(kind)
-	}
-	var failed error
-	// Every item counts, holes included: `{ a, cond and b, c }` is a list
-	// of three however cond turns out.
-	last := 0
-	table.ForEach(func(key, value glua.LValue) {
-		if i, ok := key.(glua.LNumber); ok {
-			last = max(last, int(i))
-			return
-		}
-		name := keyString(key)
-		if name == kindField || failed != nil {
-			return
-		}
-		v, err := fromLuaAt(value, depth+1)
-		if err != nil {
-			failed = fmt.Errorf("crush.ui.%s: %s: %w", n.Kind, name, err)
-			return
-		}
-		if n.Props == nil {
-			n.Props = make(map[string]any)
-		}
-		n.Props[name] = v
-	})
-	if failed != nil {
-		return nil, failed
-	}
-	for i := 1; i <= last; i++ {
-		child, err := nodeAt(table.RawGetInt(i), depth+1)
-		if err != nil {
-			return nil, err
-		}
-		if child != nil {
-			n.Children = append(n.Children, child)
-		}
-	}
-	// A single plain string is the node's own text.
-	if len(n.Children) == 1 && n.Children[0].Kind == "text" && n.Children[0].Props == nil && len(n.Children[0].Children) == 0 {
-		n.Text, n.Children = n.Children[0].Text, nil
-	}
-	return n, nil
-}
-
-// uiModule adds crush.ui with the functions that make nodes. Each takes its
-// content and a table of options, or one table with both:
-//
-//	ui.text("hi", { bold = true })
-//	ui.row { "a", "b", gap = 1 }
-func uiModule(_ *Plugin, L *glua.LState, crush *glua.LTable) {
-	ui := namespace(L, crush, "ui")
-	for _, kind := range nodeKinds {
-		ui.RawSetString(kind, L.NewFunction(func(L *glua.LState) int {
-			node := L.NewTable()
-			if content, ok := L.Get(1).(*glua.LTable); ok && content.RawGetString(kindField) == glua.LNil {
-				content.ForEach(node.RawSet)
-			} else if L.Get(1) != glua.LNil {
-				node.RawSetInt(1, L.Get(1))
-			}
-			if opts, ok := L.Get(2).(*glua.LTable); ok {
-				opts.ForEach(node.RawSet)
-			}
-			node.RawSetString(kindField, glua.LString(kind))
-			L.Push(node)
-			return 1
-		}))
-	}
-}
 
 // View is something a plugin shows for as long as it is on screen: nodes, or
 // a function that returns them for a size.
@@ -301,4 +198,31 @@ func (v *View) show(node *Node) {
 	if !same {
 		v.p.m.redraw()
 	}
+}
+
+// Redraw asks the UI for a new frame, for a view that shows the time in some
+// way.
+func (v *View) Redraw() { v.p.m.redraw() }
+
+// NewTestView makes a view of the function or nodes that a Lua expression
+// evaluates to in the named plugin. It is for tests, see luatest.Node.
+func (m *Manager) NewTestView(plugin, source string) (*View, error) {
+	for _, p := range m.all() {
+		if p.name != plugin {
+			continue
+		}
+		p.lock.close()
+		defer p.lock.open()
+		if err := p.state.DoString("return " + source); err != nil {
+			return nil, err
+		}
+		value := p.state.Get(-1)
+		p.state.Pop(1)
+		view, err := newView(p, "the test view", value)
+		if err == nil {
+			view.track()
+		}
+		return view, err
+	}
+	return nil, errClosed
 }

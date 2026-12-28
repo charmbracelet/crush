@@ -1,0 +1,8 @@
+ui.gradient("Crush")  -- 20
+Crush
+
+ui.gradient("The quick brown fox jumps over the lazy dog", { from = "success", to = "error" })  -- 20
+The quick brown fox
+jumps over the lazy
+dog
+

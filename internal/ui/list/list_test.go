@@ -827,6 +827,25 @@ func (t *tallItem) Render(width int) string {
 	return strings.TrimSuffix(strings.Repeat("x\n", t.lines), "\n")
 }
 
+func TestListScrollByPreservesGapRows(t *testing.T) {
+	t.Parallel()
+	for _, gap := range []int{1, 3} {
+		t.Run(strconv.Itoa(gap), func(t *testing.T) {
+			t.Parallel()
+			l := NewList(newTallItem(2), newTallItem(10))
+			l.SetGap(gap)
+			l.SetSize(20, 3)
+			l.ScrollBy(2)
+			require.Equal(t, 2, l.Offset())
+			require.Equal(t, "", strings.Split(l.Render(), "\n")[0], "the gap must remain visible")
+			l.ScrollBy(1)
+			require.Equal(t, 3, l.Offset())
+			l.ScrollBy(-1)
+			require.Equal(t, 2, l.Offset())
+		})
+	}
+}
+
 // TestList_AtBottom_TallFirstVisibleItem covers the case where the item
 // at offsetIdx is taller than the viewport: the accumulated height passes
 // the viewport height long before the end of the list, but the lines
@@ -910,6 +929,17 @@ func TestList_SetItems_FewerItemsStaysFull(t *testing.T) {
 
 	require.Len(t, got, 8)
 	require.Equal(t, "c:3", got[len(got)-1])
+}
+
+func TestList_SetItems_RefillAfterEmptyShowsItems(t *testing.T) {
+	t.Parallel()
+	l := NewList()
+	l.SetSize(40, 2)
+
+	l.SetItems()
+	l.SetItems(newTrackedItem("a", "alpha"), newTrackedItem("b", "bravo"))
+
+	require.Equal(t, "alpha:w=40\nbravo:w=40", l.Render())
 }
 
 // TestList_Restyle_KeepsHeights covers the theme-swap path: scroll geometry

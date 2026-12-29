@@ -67,7 +67,7 @@ func TestSessionMessagesUseSessionIndex(t *testing.T) {
 		"ListUserMessagesBySession":        listUserMessagesBySession,
 	} {
 		got := queryPlan(t, conn, query, "s3")
-		require.Contains(t, got, "idx_messages_session_id",
+		require.Contains(t, got, "idx_messages_session_created_at",
 			"%s must look the session up through the session index", name)
 		require.NotContains(t, got, "idx_messages_role_created_at",
 			"%s: the role index walks every session's messages", name)
@@ -100,4 +100,24 @@ func queryPlan(t *testing.T, conn *sql.DB, query string, args ...any) string {
 	}
 	require.NoError(t, rows.Err())
 	return plan.String()
+}
+
+// TestSessionMessagesAreReadInOrder pins that reading a session needs no
+// sort. SQLite sorts whole rows in memory and its allocator keeps that memory,
+// which for a long session was tens of megabytes.
+func TestSessionMessagesAreReadInOrder(t *testing.T) {
+	t.Parallel()
+
+	conn, err := Connect(t.Context(), t.TempDir())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+
+	for name, query := range map[string]string{
+		"all":          listMessagesBySession,
+		"from summary": listMessagesBySessionFromSummary,
+	} {
+		plan := queryPlan(t, conn, strings.ReplaceAll(query, "?", "'x'"))
+		require.Contains(t, plan, "idx_messages_session_created_at", name)
+		require.NotContains(t, plan, "TEMP B-TREE", name)
+	}
 }

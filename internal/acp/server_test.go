@@ -2,6 +2,8 @@ package acp
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -12,6 +14,7 @@ import (
 
 	"github.com/charmbracelet/crush/internal/agent/notify"
 	"github.com/charmbracelet/crush/internal/agent/tools"
+	crushclient "github.com/charmbracelet/crush/internal/client"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/mcpname"
 	"github.com/charmbracelet/crush/internal/proto"
@@ -317,6 +320,82 @@ func TestOverServerReleasesWhatADepartedClientSetUp(t *testing.T) {
 	require.NoError(t, c.RetireClient(ctx))
 	eventually(t, func() bool { return len(mcpServersAt(probe.URL)) == 0 }, "the MCP server outlived its client")
 	eventually(t, func() bool { return tools.HostOf(sess.ID) == nil }, "the session kept a host that left")
+}
+
+// An editor that goes takes its tools along. A prompt a TUI has waiting
+// behind the editor's turn, and a turn of the TUI's that already runs, go on
+// with Crush's own, however long the editor's MCP servers take to stop.
+func TestOverServerGoesOnWithoutTheEditor(t *testing.T) {
+	t.Parallel()
+	for name, waiting := range map[string]bool{"a waiting prompt": true, "a running turn": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			cwd := t.TempDir()
+			file := filepath.Join(cwd, "notes.txt")
+			writeFile(t, file, "from the disk\n")
+			left := make(chan struct{})
+			p := script(t, cwd, func(r request) reply {
+				switch {
+				case r.prompt() == "From the editor":
+					return reply{text: "Working on it", hold: make(chan struct{})}
+				case r.last() == "":
+					return reply{calls: []call{{tools.ViewToolName, map[string]any{"file_path": file}}}, hold: left}
+				}
+				return say("Read it")
+			})
+			// An MCP server that does not stop until the test is over.
+			probe, over := mcpProbe(t), make(chan struct{})
+			slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodDelete {
+					<-over
+				}
+				probe.Config.Handler.ServeHTTP(w, r)
+			}))
+			t.Cleanup(slow.Close)
+			t.Cleanup(func() { close(over) })
+
+			srv := newCrushServer(t)
+			editor, tui := srv.client(cwd), srv.client(cwd)
+			ctx := t.Context()
+			ws, err := editor.CreateWorkspace(ctx, proto.Workspace{Path: cwd})
+			require.NoError(t, err)
+			_, err = tui.CreateWorkspace(ctx, proto.Workspace{Path: cwd})
+			require.NoError(t, err)
+			for _, c := range []*crushclient.Client{editor, tui} {
+				_, err = c.SubscribeEvents(ctx, ws.ID)
+				require.NoError(t, err)
+			}
+			require.NoError(t, tui.InitiateAgentProcessing(ctx, ws.ID, true))
+			sess, err := editor.CreateSession(ctx, ws.ID, "Editor")
+			require.NoError(t, err)
+			require.NoError(t, editor.SetSessionMCP(ctx, ws.ID, sess.ID, map[string]config.MCPConfig{"probe": {Type: config.MCPHttp, URL: slow.URL}}))
+			eventually(t, func() bool { return len(mcpServersAt(slow.URL)) == 1 }, "the MCP server never started")
+			require.NoError(t, editor.SetSessionContext(ctx, ws.ID, sess.ID, proto.SessionContextRequest{SystemPrompt: "The editor says so."}))
+			require.NoError(t, editor.SetSessionHost(ctx, ws.ID, sess.ID, []string{"read"}))
+
+			if waiting {
+				require.NoError(t, editor.SendMessage(ctx, ws.ID, sess.ID, "", "From the editor"))
+				eventually(t, func() bool { return len(p.sent()) == 1 }, "the editor's turn never started")
+			}
+			require.NoError(t, tui.SendMessage(ctx, ws.ID, sess.ID, "", "From the TUI"))
+			eventually(t, func() bool {
+				queued, err := tui.GetAgentSessionQueuedPrompts(ctx, ws.ID, sess.ID)
+				return err == nil && len(p.sent()) == 1 && (queued == 1) == waiting
+			}, "the TUI's prompt never arrived")
+			require.NoError(t, editor.RetireClient(ctx))
+			close(left)
+
+			eventually(t, func() bool {
+				msgs, err := tui.ListMessages(ctx, ws.ID, sess.ID)
+				return err == nil && len(msgs) > 0 && msgs[len(msgs)-1].Content().Text == "Read it"
+			}, "the TUI's prompt hangs on an editor that left")
+			sent := p.sent()
+			require.Contains(t, sent[len(sent)-1].body, "from the disk")
+			if waiting {
+				require.NotContains(t, sent[len(sent)-1].body, "The editor says so.", "the prompt got the instructions of an editor that left")
+			}
+		})
+	}
 }
 
 // A project open in a Crush server is shared: the editor's threads and a

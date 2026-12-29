@@ -79,7 +79,8 @@ func TestTerminalClientRoutingWithEditor(t *testing.T) {
 	t.Parallel()
 
 	ws := &Workspace{clients: map[string]*clientState{
-		"phone": {streams: 1, terminalStreams: 1, viewStreams: 1},
+		"phone":  {streams: 1, terminalStreams: 1, viewStreams: 1},
+		"editor": {streams: 1},
 	}}
 	// The hosts of sessions are shared by the whole process.
 	thread := t.Name()
@@ -105,6 +106,12 @@ func TestTerminalClientRoutingWithEditor(t *testing.T) {
 	got, err = ws.terminalClient(thread, "")
 	require.NoError(t, err)
 	require.Equal(t, "tui", got, "a TUI viewing the thread runs its terminals, as without a phone")
+
+	delete(ws.clients, "tui")
+	delete(ws.clients, "editor")
+	got, err = ws.terminalClient(thread, "")
+	require.NoError(t, err)
+	require.Equal(t, terminal.Here, got, "an editor that left runs nothing any more")
 }
 
 // TestTerminalClientRoutingToUsersTerminal guards a terminal the user opened

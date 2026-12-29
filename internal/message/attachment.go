@@ -25,15 +25,41 @@ func ContainsTextAttachment(attachments []Attachment) bool {
 	})
 }
 
-// QueuedLabel is how a waiting prompt reads in a list: its text, or the names
-// of its attachments when it has none, as a skill sent by itself does.
-func QueuedLabel(prompt string, attachments []Attachment) string {
-	if strings.TrimSpace(prompt) != "" {
-		return prompt
+// QueuedPrompt is a prompt waiting for the agent, as a list shows it.
+type QueuedPrompt struct {
+	Text        string             `json:"text"`
+	Attachments []QueuedAttachment `json:"attachments,omitempty"`
+}
+
+// QueuedAttachment names a file or skill sent with a waiting prompt.
+type QueuedAttachment struct {
+	Name     string `json:"name"`
+	MimeType string `json:"mime_type"`
+}
+
+// NewQueuedPrompt describes a prompt without the attachments' content.
+func NewQueuedPrompt(prompt string, attachments []Attachment) QueuedPrompt {
+	queued := QueuedPrompt{Text: prompt}
+	for _, a := range attachments {
+		queued.Attachments = append(queued.Attachments, QueuedAttachment{Name: cmp.Or(a.FileName, a.FilePath), MimeType: a.MimeType})
 	}
-	names := make([]string, len(attachments))
-	for i, a := range attachments {
-		names[i] = cmp.Or(a.FileName, a.FilePath)
+	return queued
+}
+
+// Label is the prompt as plain text: what it says, or the names of its
+// attachments when it says nothing, as a skill sent by itself does.
+func (p QueuedPrompt) Label() string {
+	if strings.TrimSpace(p.Text) != "" {
+		return p.Text
+	}
+	names := make([]string, len(p.Attachments))
+	for i, a := range p.Attachments {
+		names[i] = a.Name
 	}
 	return strings.Join(names, ", ")
+}
+
+// Equal reports whether two prompts look the same in a list.
+func (p QueuedPrompt) Equal(other QueuedPrompt) bool {
+	return p.Text == other.Text && slices.Equal(p.Attachments, other.Attachments)
 }

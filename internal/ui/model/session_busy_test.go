@@ -84,9 +84,9 @@ func (w *countingWorkspace) AgentInterrupted(context.Context, string) ([]message
 	return nil, nil
 }
 
-func (w *countingWorkspace) AgentQueuedPromptsList(string) []string {
+func (w *countingWorkspace) AgentQueuedPromptsList(string) []message.QueuedPrompt {
 	w.queueListCalls++
-	return w.queued
+	return queuedTexts(w.queued...)
 }
 
 func (w *countingWorkspace) PermissionMode() permission.PermissionMode {
@@ -384,7 +384,7 @@ func TestSessionSwitchRefreshesQueueAndBusy(t *testing.T) {
 	ws := &countingWorkspace{ready: true, queued: []string{"a", "b"}}
 	m := newBusyUI(ws)
 	warmCaches(m, true)
-	m.promptQueue.SetFetched([]string{"x", "y", "z", "w", "v"}) // stale queue pill from the previous session
+	m.promptQueue.SetFetched(queuedTexts("x", "y", "z", "w", "v")) // stale queue pill from the previous session
 	ws.resetCounters()
 
 	_, cmd := m.Update(loadSessionMsg{session: &session.Session{ID: "s2"}})
@@ -394,7 +394,7 @@ func TestSessionSwitchRefreshesQueueAndBusy(t *testing.T) {
 
 	runCmds(m, cmd)
 	require.Equal(t, 2, m.promptQueue.Shown(), "the new session's queue must be fetched")
-	require.Equal(t, []string{"a", "b"}, m.promptQueue.Items())
+	require.Equal(t, queuedTexts("a", "b"), m.promptQueue.Items())
 }
 
 // TestToggleYoloWritesThroughCache: both permission-mode toggle paths share
@@ -490,7 +490,7 @@ func TestCancelAgentClearsQueueFromCachedCount(t *testing.T) {
 	ws := &countingWorkspace{ready: true, queued: []string{"a"}}
 	m := newBusyUI(ws)
 	warmCaches(m, true)
-	m.promptQueue.SetFetched([]string{"a"})
+	m.promptQueue.SetFetched(queuedTexts("a"))
 	ws.resetCounters()
 
 	cmd := m.cancelAgent()
@@ -675,7 +675,7 @@ func TestStalePromptQueueDiscardedAndReDispatched(t *testing.T) {
 	ws := &countingWorkspace{ready: true, queued: []string{"real"}}
 	m := newBusyUI(ws)
 	warmCaches(m, false)
-	m.promptQueue.SetFetched([]string{"real"})
+	m.promptQueue.SetFetched(queuedTexts("real"))
 
 	// A fetch is in flight; capture its generation, then a newer transition
 	// (esc clears the queue) supersedes it.
@@ -688,7 +688,7 @@ func TestStalePromptQueueDiscardedAndReDispatched(t *testing.T) {
 	cmds := m.applyPromptQueue(promptQueueMsg{
 		forSession: "s1",
 		gen:        staleGen,
-		prompts:    []string{"stale"},
+		prompts:    queuedTexts("stale"),
 	})
 	require.Zero(t, m.promptQueue.Shown(),
 		"a stale queue result must not repopulate the cleared queue")
@@ -714,7 +714,7 @@ func TestStalePromptQueuePreservesSessionScoping(t *testing.T) {
 	cmds := m.applyPromptQueue(promptQueueMsg{
 		forSession: "other",
 		gen:        gen,
-		prompts:    []string{"from other session"},
+		prompts:    queuedTexts("from other session"),
 	})
 	require.Zero(t, m.promptQueue.Shown(),
 		"a result from a different session must never populate the queue")

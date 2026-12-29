@@ -51,7 +51,7 @@ func TestStopAgentDeliversInOrder(t *testing.T) {
 func TestClearedQueueDropsEarlierFetches(t *testing.T) {
 	m, ws := newQueueUI(t)
 	ws.queued = []string{"old"}
-	m.promptQueue.SetFetched(ws.queued)
+	m.promptQueue.SetFetched(queuedTexts(ws.queued...))
 	early := m.dispatchPromptQueueRefresh()().(promptQueueMsg)
 	m.cancelAgent()
 	require.Empty(t, m.promptQueue.Items())

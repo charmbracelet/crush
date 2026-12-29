@@ -23,7 +23,7 @@ func TestQueueChangesAreReported(t *testing.T) {
 	sa.messageQueue = newMessageQueue(broker)
 	requireReport := func(count int, prompts ...string) {
 		t.Helper()
-		require.ElementsMatch(t, prompts, sa.QueuedPromptsList("s"))
+		require.ElementsMatch(t, queuedTexts(prompts...), sa.QueuedPromptsList("s"))
 		select {
 		case ev := <-changes:
 			require.Equal(t, notify.QueueChanged{
@@ -54,9 +54,20 @@ func TestQueueChangesAreReported(t *testing.T) {
 	require.False(t, open, "reported without a change: %+v", ev.Payload)
 }
 
-func TestQueuedAttachmentsAreNamed(t *testing.T) {
+func TestQueuedAttachmentsAreListed(t *testing.T) {
 	t.Parallel()
 	sa, _ := newCancelTestAgent(t)
-	sa.enqueueCall(SessionAgentCall{SessionID: "s", Attachments: []message.Attachment{{FileName: "skill", MimeType: "text/markdown"}}})
-	require.Equal(t, []string{"skill"}, sa.QueuedPromptsList("s"))
+	sa.enqueueCall(SessionAgentCall{SessionID: "s", Attachments: []message.Attachment{{FileName: "skill", MimeType: "text/markdown", Content: []byte("x")}}})
+	prompts := sa.QueuedPromptsList("s")
+	require.Equal(t, []message.QueuedPrompt{{Attachments: []message.QueuedAttachment{{Name: "skill", MimeType: "text/markdown"}}}}, prompts)
+	require.Equal(t, "skill", prompts[0].Label())
+}
+
+// queuedTexts returns prompts with nothing attached.
+func queuedTexts(texts ...string) []message.QueuedPrompt {
+	prompts := make([]message.QueuedPrompt, len(texts))
+	for i, text := range texts {
+		prompts[i].Text = text
+	}
+	return prompts
 }

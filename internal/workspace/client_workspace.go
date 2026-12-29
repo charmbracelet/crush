@@ -574,7 +574,7 @@ func (w *ClientWorkspace) AgentInterrupted(ctx context.Context, sessionID string
 	return w.client.GetAgentSessionInterrupted(ctx, w.workspaceID(), sessionID)
 }
 
-func (w *ClientWorkspace) AgentQueuedPromptsList(sessionID string) []string {
+func (w *ClientWorkspace) AgentQueuedPromptsList(sessionID string) []message.QueuedPrompt {
 	prompts, err := w.client.GetAgentSessionQueuedPromptsList(context.Background(), w.workspaceID(), sessionID)
 	if err != nil {
 		return nil

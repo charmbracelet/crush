@@ -157,7 +157,7 @@ type Coordinator interface {
 	// tool calls a dead process left without a reply.
 	ListSettledMessages(ctx context.Context, sessionID string) ([]message.Message, error)
 	QueuedPrompts(sessionID string) int
-	QueuedPromptsList(sessionID string) []string
+	QueuedPromptsList(sessionID string) []message.QueuedPrompt
 	ClearQueue(sessionID string)
 	AddNote(sessionID, text string)
 	Summarize(context.Context, string, string) error
@@ -2104,7 +2104,7 @@ func (c *coordinator) QueuedPrompts(sessionID string) int {
 	return c.currentAgent().QueuedPrompts(sessionID)
 }
 
-func (c *coordinator) QueuedPromptsList(sessionID string) []string {
+func (c *coordinator) QueuedPromptsList(sessionID string) []message.QueuedPrompt {
 	return c.currentAgent().QueuedPromptsList(sessionID)
 }
 

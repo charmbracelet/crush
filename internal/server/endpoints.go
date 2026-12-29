@@ -676,6 +676,15 @@ func (c *controllerV1) endpoints() []apigen.Endpoint {
 			Fails(404, 500).
 			Handle(c.handleGetWorkspaceAgentSessionPromptList),
 
+		apigen.Get("/v1/workspaces/{id}/agent/sessions/{sid}/prompts/details").
+			Summary("List queued prompts with their attachments").
+			Tags("agent").
+			PathParam("id", "Workspace ID").
+			PathParam("sid", "Session ID").
+			Responds([]message.QueuedPrompt{}).
+			Fails(404, 500).
+			Handle(c.handleGetWorkspaceAgentSessionPromptDetails),
+
 		apigen.Post("/v1/workspaces/{id}/agent/sessions/{sid}/prompts/clear").
 			Summary("Clear prompt queue").
 			Tags("agent").

@@ -11,6 +11,7 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/session"
+	"github.com/charmbracelet/crush/internal/ui/attachments"
 	"github.com/charmbracelet/crush/internal/ui/chat"
 	"github.com/charmbracelet/crush/internal/ui/keyhint"
 	"github.com/charmbracelet/crush/internal/ui/styles"
@@ -160,7 +161,7 @@ func compactionPill(note, spinnerView string, t *styles.Styles, maxWidth int) st
 }
 
 // queueList renders the expanded queue items list.
-func queueList(queueItems []string, t *styles.Styles, width int) string {
+func queueList(queueItems []message.QueuedPrompt, t *styles.Styles, width int) string {
 	prefix := t.Pills.QueueItemPrefix.Render() + " "
 	room := max(0, min(maxQueueDisplayLength, width-lipgloss.Width(prefix)))
 	lines := make([]string, len(queueItems))
@@ -172,14 +173,33 @@ func queueList(queueItems []string, t *styles.Styles, width int) string {
 
 // queueItem renders one queued prompt on a single line. A report is named for
 // the subagent or job that sent it.
-func queueItem(item string, t *styles.Styles, width int) string {
-	report, ok := message.ParseSubAgentReportPrompt(item)
-	if !ok {
-		return ansi.Truncate(t.Pills.QueueItemText.Render(singleLine(item)), width, "…")
+func queueItem(item message.QueuedPrompt, t *styles.Styles, width int) string {
+	if report, ok := message.ParseSubAgentReportPrompt(item.Text); ok {
+		name := chat.RenderWorkLabel(t, singleLine(report.Label), report.IsJob())
+		const outcome = " finished"
+		return ansi.Truncate(ansi.Truncate(name, max(1, width-len(outcome)), "…")+t.Pills.HelpText.Render(outcome), width, "…")
 	}
-	name := chat.RenderWorkLabel(t, singleLine(report.Label), report.IsJob())
-	const outcome = " finished"
-	return ansi.Truncate(ansi.Truncate(name, max(1, width-len(outcome)), "…")+t.Pills.HelpText.Render(outcome), width, "…")
+	text := t.Pills.QueueItemText.Render(singleLine(item.Text))
+	files := queueAttachments(item.Attachments, t)
+	switch {
+	case files == "":
+		return ansi.Truncate(text, width, "…")
+	case singleLine(item.Text) == "":
+		return ansi.Truncate(files, width, "…")
+	}
+	// Long text leaves up to half the row to what is attached.
+	text = ansi.Truncate(text, width-1-min(lipgloss.Width(files), width/2), "…")
+	return ansi.Truncate(text+" "+files, width, "…")
+}
+
+// queueAttachments names files and skills, each behind the icon of its chip.
+func queueAttachments(files []message.QueuedAttachment, t *styles.Styles) string {
+	names := make([]string, len(files))
+	for i, file := range files {
+		icon := attachments.Icon(t.Attachments, message.Attachment{MimeType: file.MimeType}).Value()
+		names[i] = t.Pills.QueueAttachment.Render(icon) + " " + t.Pills.QueueItemText.Render(singleLine(file.Name))
+	}
+	return strings.Join(names, " ")
 }
 
 // singleLine collapses runs of whitespace, newlines included, so a queued

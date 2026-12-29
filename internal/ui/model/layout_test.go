@@ -280,6 +280,6 @@ func TestPillsOpenState(t *testing.T) {
 	// The choice outlives what was showing, and the session.
 	u.session = &session.Session{ID: "s2"}
 	u.cyclePills()
-	u.promptQueue.SetFetched([]string{"later"})
+	u.promptQueue.SetFetched(queuedTexts("later"))
 	require.False(t, u.pillsExpanded(), "nothing to toggle leaves the choice alone")
 }

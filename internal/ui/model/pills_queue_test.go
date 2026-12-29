@@ -24,7 +24,7 @@ func TestQueueItemRendersSubagentReport(t *testing.T) {
 		Label:  "nancy-roadrunner-recheck",
 		Output: "Verification complete.\n\nFinal verdict below.",
 	}
-	got := ansi.Strip(queueList([]string{report.PromptText()}, u.com.Styles, 80))
+	got := ansi.Strip(queueList(queuedTexts(report.PromptText()), u.com.Styles, 80))
 
 	require.Equal(t, "Nancy roadrunner-recheck finished", strings.TrimSpace(strings.TrimLeft(got, "•▶ ")))
 }
@@ -33,7 +33,7 @@ func TestQueueItemKeepsMultilinePromptOnOneRow(t *testing.T) {
 	t.Parallel()
 
 	u := newTestUI()
-	got := ansi.Strip(queueList([]string{"first\nsecond", "third"}, u.com.Styles, 80))
+	got := ansi.Strip(queueList(queuedTexts("first\nsecond", "third"), u.com.Styles, 80))
 	require.True(t, strings.HasPrefix(got, "  • first second"), "rows are indented: %q", got)
 	require.Equal(t, 2, strings.Count(got, "\n")+1)
 	require.Contains(t, got, "first second")
@@ -45,7 +45,7 @@ func TestExpandedPillsLeaveRoomForAttachments(t *testing.T) {
 	u := newTestUI()
 	u.attachments = attachments.New(attachments.NewRenderer(u.com.Styles.Attachments), attachments.Keymap{})
 	u.session = &session.Session{ID: "s1"}
-	u.promptQueue.SetFetched([]string{"queued"})
+	u.promptQueue.SetFetched(queuedTexts("queued"))
 	u.pills = pillsOpened
 
 	u.updateLayoutAndSize()
@@ -63,9 +63,9 @@ func TestExpandedPillsLeaveRoomForAttachments(t *testing.T) {
 // A skill sent by itself has no text, and used to queue as an empty row.
 func TestQueuedSkillShowsItsName(t *testing.T) {
 	t.Parallel()
-	label := message.QueuedLabel("", []message.Attachment{{FileName: "thermo-nuclear-code-review"}})
-	require.Contains(t, ansi.Strip(queueList([]string{label}, newTestUI().com.Styles, 80)), "thermo-nuclear-code-review")
-	require.Equal(t, "hi", message.QueuedLabel("hi", []message.Attachment{{FileName: "a.png"}}))
+	label := message.NewQueuedPrompt("", []message.Attachment{{FileName: "thermo-nuclear-code-review"}})
+	require.Contains(t, ansi.Strip(queueList([]message.QueuedPrompt{label}, newTestUI().com.Styles, 80)), "thermo-nuclear-code-review")
+	require.Equal(t, "hi", message.NewQueuedPrompt("hi", []message.Attachment{{FileName: "a.png"}}).Label())
 }
 
 func TestOpenListsLeaveRoomForTheChat(t *testing.T) {
@@ -83,7 +83,7 @@ func TestOpenListsLeaveRoomForTheChat(t *testing.T) {
 		u.session.Todos = append(u.session.Todos, session.Todo{Content: fmt.Sprintf("task %d.", i), Status: status})
 	}
 	u.setInterrupted(interruptedFixture())
-	u.promptQueue.SetFetched(slices.Repeat([]string{"later"}, 10))
+	u.promptQueue.SetFetched(slices.Repeat(queuedTexts("later"), 10))
 	u.updateLayoutAndSize()
 
 	view := ansi.Strip(u.pillsView)
@@ -100,7 +100,7 @@ func TestNarrowPillsAreNotCut(t *testing.T) {
 	u := newTestUI()
 	u.session = &session.Session{ID: "s1", Todos: []session.Todo{{Content: "a", Status: session.TodoStatusPending}}}
 	u.setInterrupted(interruptedFixture())
-	u.promptQueue.SetFetched([]string{"later"})
+	u.promptQueue.SetFetched(queuedTexts("later"))
 	for _, width := range []int{33, 40, 50, 60, 80} {
 		u.layout.pills.Max.X = u.layout.pills.Min.X + width
 		u.renderPills()
@@ -113,7 +113,7 @@ func TestCtrlTStepsThroughTheLists(t *testing.T) {
 	t.Parallel()
 	u := newTestUI()
 	u.session = &session.Session{ID: "s1", Todos: []session.Todo{{Content: "write it.", Status: session.TodoStatusPending}}}
-	u.promptQueue.SetFetched([]string{"and then."})
+	u.promptQueue.SetFetched(queuedTexts("and then."))
 	u.pills = pillsClosed
 	view := func() string { return ansi.Strip(u.pillsView) }
 
@@ -130,7 +130,7 @@ func TestCtrlTStepsThroughTheLists(t *testing.T) {
 	u.promptQueue.Reset()
 	u.updateLayoutAndSize()
 	require.Contains(t, view(), "write it.")
-	u.promptQueue.SetFetched([]string{"and then."})
+	u.promptQueue.SetFetched(queuedTexts("and then."))
 	u.updateLayoutAndSize()
 	u.cyclePills()
 	require.Equal(t, pillsClosed, u.pills)
@@ -141,7 +141,7 @@ func TestClickingAPillOpensItsList(t *testing.T) {
 	t.Parallel()
 	u := newTestUI()
 	u.session = &session.Session{ID: "s1", Todos: []session.Todo{{Content: "write it.", Status: session.TodoStatusPending}}}
-	u.promptQueue.SetFetched([]string{"and then."})
+	u.promptQueue.SetFetched(queuedTexts("and then."))
 	u.pills = pillsClosed
 	u.updateLayoutAndSize()
 	click := func(pill string) bool {
@@ -241,7 +241,7 @@ func TestCtrlTKeepsTheListsDuringACompaction(t *testing.T) {
 func TestClickingTheHintStepsThroughTheLists(t *testing.T) {
 	t.Parallel()
 	u := pillsClickUI(t, 100, 30)
-	u.promptQueue.SetFetched([]string{"later"})
+	u.promptQueue.SetFetched(queuedTexts("later"))
 	u.updateLayoutAndSize()
 	for _, want := range []struct {
 		state pillsState
@@ -251,5 +251,24 @@ func TestClickingTheHintStepsThroughTheLists(t *testing.T) {
 		require.True(t, u.clickPill(u.pillHint.Min))
 		require.Equal(t, want.state, u.pills)
 		require.Equal(t, want.open, u.pillOpen)
+	}
+}
+
+func TestQueueItemShowsWhatIsAttached(t *testing.T) {
+	t.Parallel()
+	sty := newTestUI().com.Styles
+	files := []message.QueuedAttachment{{Name: "paste_1.txt", MimeType: "text/plain"}, {Name: "shot.png", MimeType: "image/png"}}
+	row := func(item message.QueuedPrompt, width int) string { return ansi.Strip(queueItem(item, sty, width)) }
+
+	require.Equal(t, "≡ paste_1.txt ■ shot.png", row(message.QueuedPrompt{Attachments: files}, 60))
+	require.Equal(t, "why does this fail? ≡ paste_1.txt", row(message.QueuedPrompt{Text: "why does this fail?", Attachments: files[:1]}, 60))
+	require.Equal(t, "▲ jq", row(message.QueuedPrompt{Attachments: []message.QueuedAttachment{{Name: "jq", MimeType: "text/markdown"}}}, 60))
+
+	long := message.QueuedPrompt{Text: strings.Repeat("word ", 40), Attachments: files[:1]}
+	require.Contains(t, row(long, 60), "… ≡ paste_1.txt", "long text does not hide the file")
+	for _, item := range []message.QueuedPrompt{long, {Text: "数据库 " + long.Text, Attachments: files}, {Attachments: files}} {
+		for width := range 61 {
+			require.LessOrEqual(t, ansi.StringWidth(row(item, width)), width)
+		}
 	}
 }

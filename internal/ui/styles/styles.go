@@ -725,6 +725,7 @@ type Styles struct {
 		Selected           lipgloss.Style // Pill whose list is open
 		QueueItemPrefix    lipgloss.Style // Prefix for queue list items
 		QueueItemText      lipgloss.Style // Queue list item body text
+		QueueAttachment    lipgloss.Style // Icon of what is attached to a queue item
 		QueueLabel         lipgloss.Style // "N Queued" label text
 		InterruptedIcon    lipgloss.Style // Icon of the interrupted work pill
 		ResumeIcon         lipgloss.Style // Interrupted item that will resume

@@ -201,7 +201,7 @@ type SessionAgent interface {
 	HasPendingWork(sessionID string) bool
 	IsBusy() bool
 	QueuedPrompts(sessionID string) int
-	QueuedPromptsList(sessionID string) []string
+	QueuedPromptsList(sessionID string) []message.QueuedPrompt
 	ClearQueue(sessionID string)
 	AddNote(sessionID, text string)
 	Summarize(context.Context, string, Model, string, fantasy.ProviderOptions, func(context.Context, *fantasy.ProviderError) error) error
@@ -2351,7 +2351,7 @@ func (a *sessionAgent) QueuedPrompts(sessionID string) int {
 // QueuedPromptsList returns the queued prompts a user sees. Hidden
 // continuations are left out, as they are in the transcript, though
 // QueuedPrompts still counts them.
-func (a *sessionAgent) QueuedPromptsList(sessionID string) []string {
+func (a *sessionAgent) QueuedPromptsList(sessionID string) []message.QueuedPrompt {
 	return a.messageQueue.Prompts(sessionID)
 }
 

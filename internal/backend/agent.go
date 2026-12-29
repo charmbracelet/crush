@@ -516,9 +516,8 @@ func (b *Backend) AddNote(ctx context.Context, workspaceID, sessionID, text stri
 	return nil
 }
 
-// QueuedPromptsList returns the list of queued prompt strings for a
-// session.
-func (b *Backend) QueuedPromptsList(workspaceID, sessionID string) ([]string, error) {
+// QueuedPromptsList returns the queued prompts of a session.
+func (b *Backend) QueuedPromptsList(workspaceID, sessionID string) ([]message.QueuedPrompt, error) {
 	ws, err := b.GetWorkspace(workspaceID)
 	if err != nil {
 		return nil, err

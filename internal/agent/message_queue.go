@@ -19,11 +19,12 @@ type messageQueue struct {
 	changed pubsub.Publisher[notify.QueueChanged]
 }
 
-// sessionQueue is one session's waiting calls, and their prompts as a user
-// sees them.
+// sessionQueue is one session's waiting calls, and the prompts among them that
+// a user sees. labels are those prompts as text.
 type sessionQueue struct {
 	calls   []SessionAgentCall
-	prompts []string
+	prompts []message.QueuedPrompt
+	labels  []string
 }
 
 // newMessageQueue returns an empty queue that reports to changed, which may
@@ -42,7 +43,7 @@ func (q *messageQueue) Get(sessionID string) ([]SessionAgentCall, bool) {
 
 // Prompts returns the prompts waiting for the session that a user sees.
 // Hidden continuations are left out, as they are in the transcript.
-func (q *messageQueue) Prompts(sessionID string) []string {
+func (q *messageQueue) Prompts(sessionID string) []message.QueuedPrompt {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	return q.queues[sessionID].prompts
@@ -50,10 +51,12 @@ func (q *messageQueue) Prompts(sessionID string) []string {
 
 // Set replaces the calls waiting for the session.
 func (q *messageQueue) Set(sessionID string, calls []SessionAgentCall) {
-	next := sessionQueue{calls: calls, prompts: make([]string, 0, len(calls))}
+	next := sessionQueue{calls: calls, labels: make([]string, 0, len(calls))}
 	for _, call := range calls {
 		if !call.HiddenUserMessage {
-			next.prompts = append(next.prompts, message.QueuedLabel(call.Prompt, call.Attachments))
+			prompt := message.NewQueuedPrompt(call.Prompt, call.Attachments)
+			next.prompts = append(next.prompts, prompt)
+			next.labels = append(next.labels, prompt.Label())
 		}
 	}
 	q.mu.Lock()
@@ -69,19 +72,19 @@ func (q *messageQueue) Del(sessionID string) {
 	defer q.mu.Unlock()
 	was := q.queues[sessionID]
 	delete(q.queues, sessionID)
-	q.report(sessionID, was, sessionQueue{prompts: []string{}})
+	q.report(sessionID, was, sessionQueue{labels: []string{}})
 }
 
 // report publishes the session's queue, unless a client sees no difference.
 // A queue is set again unchanged at every step of a run that prompts wait
 // behind.
 func (q *messageQueue) report(sessionID string, was, now sessionQueue) {
-	if q.changed == nil || (len(was.calls) == len(now.calls) && slices.Equal(was.prompts, now.prompts)) {
+	if q.changed == nil || (len(was.calls) == len(now.calls) && slices.Equal(was.labels, now.labels)) {
 		return
 	}
 	q.changed.Publish(pubsub.UpdatedEvent, notify.QueueChanged{
 		SessionID: sessionID,
 		Count:     len(now.calls),
-		Prompts:   now.prompts,
+		Prompts:   now.labels,
 	})
 }

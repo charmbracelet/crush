@@ -6470,7 +6470,7 @@ func (m *UI) sendMessageInternal(content string, hidden bool, attachments ...mes
 	// prompts never show, matching the server's list.
 	var pendingID uint64
 	if queued && !hidden {
-		pendingID = m.promptQueue.Add(message.QueuedLabel(content, attachments))
+		pendingID = m.promptQueue.Add(message.NewQueuedPrompt(content, attachments))
 		m.updateLayoutAndSize()
 	}
 	cmds = append(cmds, m.afterStop(func() tea.Msg {

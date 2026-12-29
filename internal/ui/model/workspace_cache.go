@@ -125,7 +125,7 @@ type promptQueueMsg struct {
 	// busyStateMsg.gen it guards against a stale in-flight result
 	// overwriting newer optimistic or invalidated queue state.
 	gen     uint64
-	prompts []string
+	prompts []message.QueuedPrompt
 }
 
 // queueClearedMsg reports that the agent dropped its queued prompts, so a
@@ -348,15 +348,15 @@ func (m *UI) applyPromptQueue(msg promptQueueMsg) []tea.Cmd {
 	m.promptQueueCheckedAt = time.Now()
 	prevItems := m.promptQueue.Items()
 	m.promptQueue.SetFetched(msg.prompts)
-	itemsChanged := !slices.Equal(prevItems, m.promptQueue.Items())
+	itemsChanged := !slices.EqualFunc(prevItems, m.promptQueue.Items(), message.QueuedPrompt.Equal)
 	countChanged := len(prevItems) != m.promptQueue.Shown()
 	// A report waits in the queue until the model reads it, but its
 	// subagent is already done.
 	for _, prompt := range msg.prompts {
-		if slices.Contains(prevItems, prompt) {
+		if slices.ContainsFunc(prevItems, prompt.Equal) {
 			continue
 		}
-		if report, ok := message.ParseSubAgentReportPrompt(prompt); ok && !report.IsJob() {
+		if report, ok := message.ParseSubAgentReportPrompt(prompt.Text); ok && !report.IsJob() {
 			m.markDispatchReported(report.Label, time.Now())
 		}
 	}

@@ -363,7 +363,7 @@ func TestQueuedPromptsList_SkipsHidden(t *testing.T) {
 	})
 
 	require.Equal(t, 2, a.QueuedPrompts(sessionID))
-	require.Equal(t, []string{"visible"}, a.QueuedPromptsList(sessionID))
+	require.Equal(t, queuedTexts("visible"), a.QueuedPromptsList(sessionID))
 }
 
 // TestRun_ReportsEachFailureUnderItsRunID queues prompts that fail behind one

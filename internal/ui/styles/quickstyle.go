@@ -1350,6 +1350,7 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Pills.Focused = base.Padding(0, 1).BorderStyle(lipgloss.RoundedBorder()).BorderForeground(o.bgMostVisible)
 	s.Pills.Selected = s.Pills.Focused.BorderForeground(o.fgMoreSubtle)
 	s.Pills.QueueItemPrefix = lipgloss.NewStyle().Foreground(o.fgMoreSubtle).SetString("  " + TodoPendingIcon)
+	s.Pills.QueueAttachment = lipgloss.NewStyle().Foreground(o.success)
 	s.Pills.QueueItemText = lipgloss.NewStyle().Foreground(o.fgMoreSubtle)
 	s.Pills.QueueLabel = lipgloss.NewStyle().Foreground(o.fgBase)
 	s.Pills.InterruptedIcon = lipgloss.NewStyle().Foreground(o.attention).SetString(ToolPending)

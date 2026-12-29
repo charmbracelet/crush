@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/session"
 )
 
@@ -52,7 +53,7 @@ func TestQueuePillAlwaysHasBorder(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			u := newTestUI()
 			u.session = &session.Session{ID: "s1", Todos: tc.todos}
-			u.promptQueue.SetFetched(make([]string, tc.queue))
+			u.promptQueue.SetFetched(make([]message.QueuedPrompt, tc.queue))
 			u.pills = pillsClosed
 			if tc.expanded {
 				u.pills = pillsOpened

@@ -29,7 +29,7 @@ func TestInterruptedPill(t *testing.T) {
 	u := newTestUI()
 	u.session = &session.Session{ID: "s1", Todos: []session.Todo{{Content: "a", Status: session.TodoStatusPending}}}
 	u.setInterrupted(interruptedFixture())
-	u.promptQueue.SetFetched([]string{"later"})
+	u.promptQueue.SetFetched(queuedTexts("later"))
 	u.pills, u.pillOpen = pillsOpened, pillInterrupted
 	u.updateLayoutAndSize()
 

@@ -126,6 +126,28 @@ model add custom-anthropic/claude-sonnet-4-20250514 \
 
 </code-group>
 
+#### Jarbird
+
+Jarbird is an OpenRouter-compatible router for Claude and GPT models. Set
+`JARBIRD_API_KEY` in your environment.
+
+```json title="crush.json"
+{
+  "providers": {
+    "jarbird": {
+      "type": "completions",
+      "base_url": "https://jarbird.com/api/v1",
+      "api_key": "$JARBIRD_API_KEY",
+      "models": [
+        {
+          "id": "anthropic/claude-sonnet-5.6",
+          "name": "Claude Sonnet 5.6"
+        }
+      ]
+    }
+  }
+}
+```
 
 ## Session affinity headers
 

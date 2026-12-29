@@ -94,3 +94,60 @@ func TestList_ImagesAfterScrollToIndexOnEmptyList(t *testing.T) {
 	l.Render()
 	require.Len(t, l.Images(image.Point{}), 1)
 }
+
+func TestList_NearbyItemIndices(t *testing.T) {
+	t.Parallel()
+
+	items := make([]Item, 20)
+	for i := range items {
+		items[i] = &pictureItem{Versioned: NewVersioned(), height: 5, rows: 3}
+	}
+	l := NewList(items...)
+	l.SetSize(20, 10)
+
+	// Items out of view that were not rendered end the range.
+	start, end := l.NearbyItemIndices(10)
+	require.Equal(t, 0, start)
+	require.Equal(t, 1, end)
+	require.Len(t, l.cache, 2, "only visible items are rendered")
+
+	l.Prewarm(0, func() bool { return false })
+	l.ScrollToIndex(8)
+	start, end = l.NearbyItemIndices(10)
+	require.Equal(t, 6, start)
+	require.Equal(t, 11, end)
+
+	// Rows of a visible item that are out of view count towards the margin.
+	tall := &pictureItem{Versioned: NewVersioned(), height: 60, rows: 3}
+	l = NewList(items[0], tall, items[1])
+	l.SetSize(20, 10)
+	l.Prewarm(0, func() bool { return false })
+	l.ScrollBy(5 + 25)
+	start, end = l.NearbyItemIndices(10)
+	require.Equal(t, [2]int{1, 1}, [2]int{start, end})
+	start, end = l.NearbyItemIndices(26)
+	require.Equal(t, [2]int{0, 2}, [2]int{start, end})
+
+	start, end = NewList().NearbyItemIndices(10)
+	require.Zero(t, start)
+	require.Zero(t, end)
+}
+
+func TestList_SettleMatchesRender(t *testing.T) {
+	t.Parallel()
+
+	tall := &pictureItem{Versioned: NewVersioned(), height: 50, rows: 3}
+	l := NewList(&pictureItem{Versioned: NewVersioned(), height: 5, rows: 3}, tall)
+	l.SetSize(20, 10)
+	l.ScrollToBottom()
+
+	tall.height = 2
+	tall.Bump()
+	l.Settle()
+	idx, line := l.ScrollPosition()
+	require.Equal(t, 0, idx)
+	require.Zero(t, line)
+	l.Render()
+	drawnIdx, drawnLine := l.ScrollPosition()
+	require.Equal(t, [2]int{idx, line}, [2]int{drawnIdx, drawnLine})
+}

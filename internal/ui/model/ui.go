@@ -2173,6 +2173,10 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			cmds = append(cmds, cmd)
 		}
 	}
+	// Last, as anything above may have changed what is in view.
+	if cmd := m.chat.syncImages(); cmd != nil {
+		cmds = append(cmds, cmd)
+	}
 	if cmd := m.endFrameUpdate(); cmd != nil {
 		cmds = append(cmds, cmd)
 	}
@@ -2507,9 +2511,6 @@ func (m *UI) appendSessionMessage(msg message.Message) tea.Cmd {
 			}
 			if toolMsgItem, ok := toolItem.(chat.ToolMessageItem); ok {
 				toolMsgItem.SetResult(&tr)
-				if shower, ok := toolItem.(chat.ImageShower); ok {
-					cmds = append(cmds, shower.DecodeImage())
-				}
 				// Reopening a finished subagent puts it back to work, so
 				// its dispatch item has to start spinning again.
 				if tr.Name == agent.AgentSendToolName && tr.Metadata != "" {

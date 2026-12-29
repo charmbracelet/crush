@@ -112,8 +112,8 @@ github.com/charmbracelet/colorprofile v0.4.3 h1:QPa1IWkYI+AOB+fE+mg/5/4HRMZcaXex
 github.com/charmbracelet/colorprofile v0.4.3/go.mod h1:/zT4BhpD5aGFpqQQqw7a+VtHCzu+zrQtt1zhMt9mR4Q=
 github.com/charmbracelet/openai-go v0.0.0-20260921175203-216db9e71b83 h1:7k30XdmBd71VAErGCjTTiOAE9F1KUthN9jdCeqQtvZ4=
 github.com/charmbracelet/openai-go v0.0.0-20260921175203-216db9e71b83/go.mod h1:8xPfrTomjYl827L3QQay36djXcEkXc80bpH+790o8/A=
-github.com/charmbracelet/ultraviolet v0.0.0-20261216112014-4a8c41abade1 h1:Z9ApCiNzFXqSzJWAdwXOrss2LNM00b6X+I7yx+7QAdk=
-github.com/charmbracelet/ultraviolet v0.0.0-20261216112014-4a8c41abade1/go.mod h1:aJDVk+WOVM1K04rdc/71PMPoUGfjxjhvXfP3Pjz1Zio=
+github.com/charmbracelet/ultraviolet v0.0.0-20261229025949-248a43a2084f h1:rp7jctf3ywh6NCTX3LiF3SnOsOYi9+BJv6f8TYtp8bI=
+github.com/charmbracelet/ultraviolet v0.0.0-20261229025949-248a43a2084f/go.mod h1:aJDVk+WOVM1K04rdc/71PMPoUGfjxjhvXfP3Pjz1Zio=
 github.com/charmbracelet/x/ansi v0.12.1 h1:t526opocejCxlII/OZ3AAwl8VFsg8zyEo9QWJoPkl9U=
 github.com/charmbracelet/x/ansi v0.12.1/go.mod h1:DG/hpOnaI2QJ/KMMqLL2h0KVhluuJLazf8973P+Vy5w=
 github.com/charmbracelet/x/conpty v0.2.0 h1:eKtA2hm34qNfgJCDp/M6Dc0gLy7e07YEK4qAdNGOvVY=

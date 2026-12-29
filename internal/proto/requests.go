@@ -260,7 +260,7 @@ type SessionHostRequest struct {
 const HostCallCancel = "cancel"
 
 // HostCall asks the client hosting a session's tools to do one thing:
-// "read" or "write" Path, "run" Command, or "cancel" the call with the
+// "read" or "write" Path, "shell" to run Command, or "cancel" the call with the
 // same ID.
 type HostCall struct {
 	ID        string `json:"id"`
@@ -269,7 +269,7 @@ type HostCall struct {
 	Op        string `json:"op"`
 	Path      string `json:"path,omitempty"`
 	Content   string `json:"content,omitempty"`
-	// Command is what "run" runs. Stream asks for its output as it comes,
+	// Command is what "shell" runs. Stream asks for its output as it comes,
 	// sent to POST host-calls/{id}/output.
 	Command *tools.CommandRequest `json:"command,omitempty"`
 	Stream  bool                  `json:"stream,omitempty"`

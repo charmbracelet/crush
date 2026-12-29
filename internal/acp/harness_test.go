@@ -3,7 +3,9 @@ package acp
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -15,7 +17,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -27,6 +28,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/require"
 
+	"github.com/charmbracelet/crush/internal/agent/tools"
 	mcptools "github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/backend"
 	crushclient "github.com/charmbracelet/crush/internal/client"
@@ -365,10 +367,6 @@ func (c *client) WriteTextFile(_ context.Context, p acp.WriteTextFileRequest) (a
 	return acp.WriteTextFileResponse{}, os.WriteFile(p.Path, []byte(p.Content), 0o644)
 }
 
-// shellArgs is how Crush asks the client's terminal to run a command
-// line: through sh on Unix, and cmd on Windows.
-var shellArgs = map[bool]string{true: "/C", false: "-c"}[runtime.GOOS == "windows"]
-
 // terminal is a command the test client runs for the agent.
 type terminal struct {
 	cmd  *exec.Cmd
@@ -420,7 +418,19 @@ func (c *client) CreateTerminal(_ context.Context, p acp.CreateTerminalRequest) 
 	}
 	id := fmt.Sprintf("term-%d", len(c.terminals)+1)
 	c.terminals[id] = t
-	c.commands = append(c.commands, strings.Join(p.Args, " "))
+	var hosted tools.HostedShell
+	for _, e := range p.Env {
+		if e.Name == "CRUSH_HOSTED_SHELL" {
+			data, err := base64.StdEncoding.DecodeString(e.Value)
+			if err != nil || json.Unmarshal(data, &hosted) != nil {
+				return acp.CreateTerminalResponse{}, errors.New("the command does not decode")
+			}
+		}
+	}
+	if !slices.Equal(p.Args, []string{tools.HostedShellCommand}) {
+		return acp.CreateTerminalResponse{}, fmt.Errorf("the terminal was asked to run %q", p.Args)
+	}
+	c.commands = append(c.commands, hosted.Command)
 	if hold := c.holdTerminal; hold != nil {
 		c.mu.Unlock()
 		<-hold

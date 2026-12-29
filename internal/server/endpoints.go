@@ -980,7 +980,7 @@ func (c *controllerV1) endpoints() []apigen.Endpoint {
 		apigen.Put("/v1/workspaces/{id}/sessions/{sid}/host").
 			Summary("Host a session's tools").
 			Description("Makes a client the host of a session's tools for what it does: \"read\" and \"write\" files, "+
-				"and \"run\" commands. The session's tools then send it host_call events, which it answers with "+
+				"and run commands in Crush's \"shell\". The session's tools then send it host_call events, which it answers with "+
 				"POST host-calls/{cid}. No ops stop it hosting the session. Leaving stops it too.").
 			Tags("sessions").
 			PathParam("id", "Workspace ID").
@@ -1000,7 +1000,7 @@ func (c *controllerV1) endpoints() []apigen.Endpoint {
 
 		apigen.Post("/v1/workspaces/{id}/host-calls/{cid}/output").
 			Summary("Stream a host call's output").
-			Description("Passes on output of a run host call that asked for it as it comes (stream), as content.").
+			Description("Passes on output of a shell host call that asked for it as it comes (stream), as content.").
 			Tags("sessions").
 			PathParam("id", "Workspace ID").
 			PathParam("cid", "Host call ID").

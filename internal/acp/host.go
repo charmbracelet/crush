@@ -6,7 +6,8 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"runtime"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -34,9 +35,9 @@ func (a *agent) newHost(s *session) *host {
 	can := map[tools.HostOp]bool{
 		tools.HostRead:  caps.Fs.ReadTextFile,
 		tools.HostWrite: caps.Fs.WriteTextFile,
-		tools.HostRun:   caps.Terminal,
+		tools.HostShell: caps.Terminal,
 	}
-	if !can[tools.HostRead] && !can[tools.HostWrite] && !can[tools.HostRun] {
+	if !can[tools.HostRead] && !can[tools.HostWrite] && !can[tools.HostShell] {
 		return nil
 	}
 	return &host{a: a, s: s, can: can}
@@ -45,7 +46,7 @@ func (a *agent) newHost(s *session) *host {
 // ops lists what the host does.
 func (h *host) ops() []tools.HostOp {
 	var ops []tools.HostOp
-	for _, op := range []tools.HostOp{tools.HostRead, tools.HostWrite, tools.HostRun} {
+	for _, op := range []tools.HostOp{tools.HostRead, tools.HostWrite, tools.HostShell} {
 		if h.can[op] {
 			ops = append(ops, op)
 		}
@@ -70,13 +71,14 @@ func (h *host) WriteTextFile(ctx context.Context, path, content string) error {
 // kills it.
 func (h *host) RunCommand(ctx context.Context, req tools.CommandRequest) (tools.CommandResult, error) {
 	sid := acp.SessionId(h.s.id)
-	name, args := "sh", []string{"-c", req.Command}
-	if runtime.GOOS == "windows" {
-		name, args = "cmd", []string{"/C", req.Command}
+	exe, err := os.Executable()
+	if err != nil {
+		return tools.CommandResult{}, err
 	}
-	create := acp.CreateTerminalRequest{SessionId: sid, Command: name, Args: args}
-	if req.WorkingDir != "" {
-		create.Cwd = new(req.WorkingDir)
+	// Crush reads .env where it starts, which must not be the project's. The
+	// command still runs in its working directory, which Env carries.
+	create := acp.CreateTerminalRequest{
+		SessionId: sid, Command: exe, Args: []string{tools.HostedShellCommand}, Cwd: new(filepath.Dir(exe)),
 	}
 	for _, kv := range req.Env {
 		if name, value, ok := strings.Cut(kv, "="); ok {
@@ -204,7 +206,7 @@ func (a *agent) hostCall(ctx context.Context, w *workspace, call proto.HostCall)
 		res.Content, err = h.ReadTextFile(ctx, call.Path)
 	case call.Op == string(tools.HostWrite):
 		err = h.WriteTextFile(ctx, call.Path, call.Content)
-	case call.Op == string(tools.HostRun) && call.Command != nil:
+	case call.Op == string(tools.HostShell) && call.Command != nil:
 		req := *call.Command
 		if call.Stream {
 			req.Output = hostOutput(func(chunk string) error { return w.p.HostOutput(ctx, call.ID, chunk) })

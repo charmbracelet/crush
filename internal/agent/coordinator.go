@@ -815,7 +815,12 @@ func buildProviderOptions(model Model, providerCfg config.ProviderConfig, withDe
 		switch {
 		case !withDefaults:
 		case providerCfg.ID == string(catwalk.InferenceProviderAlibabaSingapore),
-			providerCfg.ID == string(catwalk.InferenceProviderAlibabaUS):
+			providerCfg.ID == string(catwalk.InferenceProviderAlibabaUS),
+			providerCfg.ID == string(catwalk.InferenceProviderQwenCloudTokenPlan),
+			providerCfg.ID == string(catwalk.InferenceProviderQwenCloudPaygSingapore),
+			providerCfg.ID == string(catwalk.InferenceProviderQwenCloudPaygUS),
+			providerCfg.ID == string(catwalk.InferenceProviderQianwenTokenPlan),
+			providerCfg.ID == string(catwalk.InferenceProviderQianwenPaygChina):
 			switch {
 			case !hasEffort && shouldSetEffort:
 				extraBody["reasoning_effort"] = reasoningEffort
@@ -959,7 +964,13 @@ func buildProviderOptions(model Model, providerCfg config.ProviderConfig, withDe
 				}
 			}
 
-		case string(catwalk.InferenceProviderAlibabaSingapore), string(catwalk.InferenceProviderAlibabaUS):
+		case string(catwalk.InferenceProviderAlibabaSingapore),
+			string(catwalk.InferenceProviderAlibabaUS),
+			string(catwalk.InferenceProviderQwenCloudTokenPlan),
+			string(catwalk.InferenceProviderQwenCloudPaygSingapore),
+			string(catwalk.InferenceProviderQwenCloudPaygUS),
+			string(catwalk.InferenceProviderQianwenTokenPlan),
+			string(catwalk.InferenceProviderQianwenPaygChina):
 			if model.CatwalkCfg.CanReason() && !shouldSetEffort {
 				extraBody["enable_thinking"] = model.ModelCfg.Think
 			}

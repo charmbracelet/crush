@@ -2294,21 +2294,21 @@ func (m *UI) setSessionMessagesWithBusy(msgs []message.Message, dispatchBusy map
 // it has not reported since. Even then it may have been cut off when Crush
 // last exited, so busy asks the backend whether its session is live.
 func replayDispatchReports(items []chat.MessageItem, msgs []*message.Message, busy func(messageID, toolCallID string) bool) {
-	latest := agent.LatestDispatches(msgs)
+	states := agent.DispatchStates(msgs)
 	forEachToolItem(items, func(item chat.ToolMessageItem) {
 		dispatch, ok := item.(*chat.AgentToolMessageItem)
 		if !ok || dispatch.DispatchLabel() == "" {
 			return
 		}
-		state, ok := latest[dispatch.DispatchLabel()]
 		callID := dispatch.ToolCall().ID
-		if ok && state.CallID == callID && state.Open && busy(dispatch.MessageID(), callID) {
+		state := states[agent.DispatchRun{MessageID: dispatch.MessageID(), CallID: callID}]
+		if state.Open && busy(dispatch.MessageID(), callID) {
 			// An inline continuation is built already reported; one that was
 			// reopened and is still live must spin again.
 			dispatch.MarkDispatchRunning()
 			return
 		}
-		dispatch.MarkDispatchReported()
+		dispatch.MarkDispatchReported(state.EndedAt)
 	})
 }
 
@@ -2417,7 +2417,7 @@ func (m *UI) loadNestedToolCalls(items []chat.MessageItem, transcripts map[strin
 						simplifiable.SetCompact(true)
 					}
 					if dispatch, ok := nestedToolItem.(*chat.AgentToolMessageItem); ok && dispatch.DispatchLabel() != "" {
-						dispatch.MarkDispatchReported()
+						dispatch.MarkDispatchReported(time.Now())
 					}
 					nestedTools = append(nestedTools, nestedToolItem)
 				}
@@ -2473,7 +2473,7 @@ func (m *UI) appendSessionMessage(msg message.Message) tea.Cmd {
 		// is the only signal that the subagent finished.
 		if msg.HasSubAgentReport() {
 			for _, report := range msg.DispatchReports() {
-				m.markDispatchReported(report.Label)
+				m.markDispatchReported(report.Label, time.Unix(msg.CreatedAt, 0))
 			}
 		} else {
 			m.lastUserMessageTime = msg.CreatedAt
@@ -8178,33 +8178,37 @@ func renderLogo(t *styles.Styles, compact, hyper bool, width int) string {
 	})
 }
 
-// markDispatchRunning puts the dispatch item for this label back into its
-// working state after its subagent was reopened with a follow-up. A label
-// can be reused, and only its latest dispatch is the one reopened.
-func (m *UI) markDispatchRunning(label string) {
+// latestDispatch returns the item of the latest dispatch under label, or nil.
+// A refused one never started a subagent.
+func (m *UI) latestDispatch(label string) *chat.AgentToolMessageItem {
 	if label == "" {
-		return
+		return nil
 	}
 	for i := m.chat.Len() - 1; i >= 0; i-- {
 		item, ok := m.chat.MessageItemAt(i).(*chat.AgentToolMessageItem)
-		if ok && item.DispatchLabel() == label {
-			item.MarkDispatchRunning()
-			break
+		if !ok || item.DispatchLabel() != label {
+			continue
 		}
+		if _, started := item.DispatchStatus(); started {
+			return item
+		}
+	}
+	return nil
+}
+
+// markDispatchRunning puts the dispatch item for this label back into its
+// working state after its subagent was reopened with a follow-up.
+func (m *UI) markDispatchRunning(label string) {
+	if item := m.latestDispatch(label); item != nil {
+		item.MarkDispatchRunning()
 	}
 	m.animClock.frozen = false
 }
 
 // markDispatchReported stops the spinner on the agent_dispatch item that
-// launched the subagent with this label.
-func (m *UI) markDispatchReported(label string) {
-	if label == "" {
-		return
-	}
-	for i := range m.chat.Len() {
-		item, ok := m.chat.MessageItemAt(i).(*chat.AgentToolMessageItem)
-		if ok && item.DispatchLabel() == label {
-			item.MarkDispatchReported()
-		}
+// launched the subagent with this label, which reported at the given time.
+func (m *UI) markDispatchReported(label string, at time.Time) {
+	if item := m.latestDispatch(label); item != nil {
+		item.MarkDispatchReported(at)
 	}
 }

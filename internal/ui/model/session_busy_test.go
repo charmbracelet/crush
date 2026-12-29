@@ -994,3 +994,7 @@ func TestRemoteYoloToggleUpdatesEditorPrompt(t *testing.T) {
 	require.Equal(t, normalPrompt, ansi.Strip(m.textarea.View()),
 		"toggling yolo off must restore the normal editor prompt")
 }
+
+func (w *countingWorkspace) CreateAgentToolSessionID(messageID, toolCallID string) string {
+	return messageID + "$$" + toolCallID
+}

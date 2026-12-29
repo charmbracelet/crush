@@ -68,9 +68,9 @@ func TestDispatchHistory(t *testing.T) {
 	require.Equal(t, "write", b.Access)
 	require.True(t, b.Open)
 
-	latest := LatestDispatches([]*message.Message{&msgs[0], &msgs[1], &msgs[2]})
-	require.False(t, latest["a"].Open)
-	require.True(t, latest["b"].Open)
+	states := DispatchStates([]*message.Message{&msgs[0], nil, &msgs[1], &msgs[2]})
+	require.False(t, states[DispatchRun{"m1", "c1"}].Open)
+	require.True(t, states[DispatchRun{"m1", "c2"}].Open)
 }
 
 func TestDispatchedAgentStaleRunCannotSettleNewerRun(t *testing.T) {

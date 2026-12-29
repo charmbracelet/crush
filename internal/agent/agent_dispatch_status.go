@@ -50,14 +50,19 @@ type dispatchRecord struct {
 	// stop, which reads as failed until a later report says otherwise.
 	StoppedEarly bool
 	LastReport   *message.SubAgentReport
-	prev         *dispatchRecord
+	// EndedAt is the last sign of the run, in Unix seconds: its report, or
+	// its start when it never reported.
+	EndedAt int64
+	prev    *dispatchRecord
 }
 
 // dispatchRecords indexes a transcript's dispatches by label, keeping the
 // order labels were first dispatched in.
 type dispatchRecords struct {
 	byLabel map[string]*dispatchRecord
-	order   []string
+	// runs holds every run, those whose label was used again included.
+	runs  []*dispatchRecord
+	order []string
 }
 
 // link files record as the latest under label.
@@ -123,10 +128,12 @@ func dispatchHistory(msgs []message.Message) dispatchRecords {
 				Provider:  strings.TrimSpace(params.Provider),
 				Reasoning: strings.TrimSpace(params.Reasoning),
 				Open:      true,
+				EndedAt:   msg.CreatedAt,
 			}
 			// Filed under the label asked for until the result names it.
 			records.link(record, label)
 			byCallID[call.ID] = record
+			records.runs = append(records.runs, record)
 		}
 		for _, result := range msg.ToolResults() {
 			switch result.Name {
@@ -161,7 +168,7 @@ func dispatchHistory(msgs []message.Message) dispatchRecords {
 					continue
 				}
 				if record, ok := records.byLabel[meta.Label]; ok {
-					record.Open = true
+					record.Open, record.EndedAt = true, msg.CreatedAt
 					if meta.Model != "" || meta.Reasoning != "" {
 						record.Model, record.Provider, record.Reasoning = meta.Model, meta.Provider, meta.Reasoning
 					}
@@ -182,7 +189,7 @@ func dispatchHistory(msgs []message.Message) dispatchRecords {
 				if label == "" {
 					continue
 				}
-				records.link(&dispatchRecord{
+				record := &dispatchRecord{
 					Access:       accessOrRead(meta.Access),
 					Task:         meta.Task,
 					MessageID:    bgCallMsg[result.ToolCallID],
@@ -191,12 +198,15 @@ func dispatchHistory(msgs []message.Message) dispatchRecords {
 					ReadOnly:     meta.ReadOnly,
 					Open:         meta.Backgrounded,
 					StoppedEarly: !meta.Backgrounded,
-				}, label)
+					EndedAt:      msg.CreatedAt,
+				}
+				records.link(record, label)
+				records.runs = append(records.runs, record)
 			}
 		}
 		for _, report := range msg.DispatchReports() {
 			if record, ok := records.byLabel[report.Label]; ok {
-				record.Open = false
+				record.Open, record.EndedAt = false, msg.CreatedAt
 				record.LastReport = &report
 			}
 		}
@@ -493,20 +503,24 @@ func formatElapsed(d time.Duration) string {
 	return d.Round(time.Second).String()
 }
 
-// DispatchState is where the latest dispatch under a label stands, as far as
-// a parent transcript can tell.
+// DispatchRun names a subagent run by the tool call that started it. The call
+// ID alone is not enough, as some providers repeat them.
+type DispatchRun struct{ MessageID, CallID string }
+
+// DispatchState is where one run of a subagent stands, as far as a parent
+// transcript can tell.
 type DispatchState struct {
-	// CallID is the agent_dispatch tool call that started it.
-	CallID string
-	// Open is true while it has not reported since it was dispatched or
-	// last reopened. An open dispatch is either still running or was cut
-	// off; only the backend can say which.
+	// Open is true for the latest run under a label while it has not reported
+	// since it was dispatched or last reopened. It is either still running or
+	// was cut off; only the backend can say which.
 	Open bool
+	// EndedAt is when it reported or, if it never did, was started.
+	EndedAt time.Time
 }
 
-// LatestDispatches returns, for each subagent label in a parent transcript,
-// the state of its latest dispatch.
-func LatestDispatches(msgs []*message.Message) map[string]DispatchState {
+// DispatchStates returns the state of each subagent run in a parent
+// transcript.
+func DispatchStates(msgs []*message.Message) map[DispatchRun]DispatchState {
 	plain := make([]message.Message, 0, len(msgs))
 	for _, msg := range msgs {
 		if msg != nil {
@@ -514,9 +528,12 @@ func LatestDispatches(msgs []*message.Message) map[string]DispatchState {
 		}
 	}
 	records := dispatchHistory(plain)
-	states := make(map[string]DispatchState, len(records.byLabel))
-	for label, record := range records.byLabel {
-		states[label] = DispatchState{CallID: record.CallID, Open: record.Open}
+	states := make(map[DispatchRun]DispatchState, len(records.runs))
+	for _, record := range records.runs {
+		states[DispatchRun{record.MessageID, record.CallID}] = DispatchState{
+			Open:    record.Open && records.byLabel[record.Label] == record,
+			EndedAt: time.Unix(record.EndedAt, 0),
+		}
 	}
 	return states
 }

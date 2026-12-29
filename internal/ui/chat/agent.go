@@ -160,14 +160,14 @@ func (a *AgentToolMessageItem) MarkDispatchRunning() {
 	a.Bump()
 }
 
-// MarkDispatchReported records that the dispatched subagent reported back,
-// which stops the item's spinner.
-func (a *AgentToolMessageItem) MarkDispatchReported() {
-	if a.dispatchReported {
+// MarkDispatchReported records that the dispatched subagent reported back at
+// the given time, which stops the item's spinner.
+func (a *AgentToolMessageItem) MarkDispatchReported(at time.Time) {
+	if a.dispatchReported && a.dispatchReportedAt.Equal(at) {
 		return
 	}
 	a.dispatchReported = true
-	a.dispatchReportedAt = time.Now()
+	a.dispatchReportedAt = at
 	a.clearCache()
 	a.Bump()
 }

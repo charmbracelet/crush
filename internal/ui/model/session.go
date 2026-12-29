@@ -399,28 +399,17 @@ func (m *UI) probeOpenDispatches(msgs []message.Message) map[string]bool {
 	for i := range msgs {
 		ptrs[i] = &msgs[i]
 	}
-	open := make(map[string]bool)
-	for _, state := range agent.LatestDispatches(ptrs) {
-		if state.Open {
-			open[state.CallID] = true
-		}
-	}
-	if len(open) == 0 {
-		return nil
-	}
 	ws := m.com.Workspace
-	busy := make(map[string]bool, len(open))
-	for i := range msgs {
-		if msgs[i].Role != message.Assistant {
+	var busy map[string]bool
+	for run, state := range agent.DispatchStates(ptrs) {
+		if !state.Open {
 			continue
 		}
-		for _, tc := range msgs[i].ToolCalls() {
-			if !open[tc.ID] {
-				continue
-			}
-			id := ws.CreateAgentToolSessionID(msgs[i].ID, tc.ID)
-			busy[id] = ws.AgentIsSessionBusy(id)
+		if busy == nil {
+			busy = make(map[string]bool)
 		}
+		id := ws.CreateAgentToolSessionID(run.MessageID, run.CallID)
+		busy[id] = ws.AgentIsSessionBusy(id)
 	}
 	return busy
 }

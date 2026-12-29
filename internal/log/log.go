@@ -5,6 +5,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"runtime/debug"
 	"strings"
 	"sync"
@@ -69,6 +70,9 @@ func Initialized() bool {
 	return initialized.Load()
 }
 
+// Dir returns the folder of the current log file, or "" before Setup.
+func Dir() string { return file.dir() }
+
 // SetFile moves file logging to logFile. It closes the file written so far,
 // so this process no longer holds it open. It does nothing before Setup.
 func SetFile(logFile string) error {
@@ -89,6 +93,16 @@ func (f *switchableFile) Write(p []byte) (int, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.w.Write(p)
+}
+
+// dir returns the folder of the file f writes to, or "" when it has none.
+func (f *switchableFile) dir() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.w == nil {
+		return ""
+	}
+	return filepath.Dir(f.w.Filename)
 }
 
 // set points f at path and closes the file it wrote to before, if any.

@@ -557,6 +557,54 @@ func (l *List) VisibleItemIndices() (startIdx, endIdx int) {
 	return startIdx, endIdx
 }
 
+// NearbyItemIndices widens [List.VisibleItemIndices] to the items within
+// margin rows of the viewport, stopping at items that were not rendered at
+// this width yet.
+func (l *List) NearbyItemIndices(margin int) (startIdx, endIdx int) {
+	startIdx, endIdx = l.VisibleItemIndices()
+	below := l.height + l.offsetLine
+	for idx := startIdx; idx <= endIdx && idx < len(l.items); idx++ {
+		below -= l.itemHeight(idx) + max(l.gap, 0)
+	}
+	// rows is what is left of the margin past the visible items' own rows.
+	reach := func(idx, step, rows int) int {
+		for ; rows > 0 && idx+step >= 0 && idx+step < len(l.items); idx += step {
+			entry := l.cache[l.items[idx+step]]
+			if entry == nil || entry.width != l.width {
+				break
+			}
+			rows -= entry.height + max(l.gap, 0)
+		}
+		return idx
+	}
+	return reach(startIdx, -1, margin-l.offsetLine), reach(endIdx, 1, margin+below)
+}
+
+// Settle renders the visible items and moves a scroll offset that ends up
+// past the end back to it, so positions read afterwards are those the next
+// [List.Render] draws.
+func (l *List) Settle() {
+	if len(l.items) > 0 {
+		l.settledWindow()
+	}
+}
+
+// settledWindow returns the visible lines after clamping the scroll offset.
+func (l *List) settledWindow() []string {
+	budget := max(l.height, 0)
+	lines := l.renderWindow(budget)
+	// A window that ends before the viewport is full while scrolled means
+	// the offset is past the end: content below it shrank or went away
+	// (an item removed, a tail that collapsed, a filter). Clamp so the
+	// view never sits lifted off the bottom. Checking only the underfilled
+	// case keeps the common path free of the tail walk.
+	if len(lines) < budget && (l.offsetIdx > 0 || l.offsetLine > 0) {
+		l.ScrollToBottom()
+		lines = l.renderWindow(budget)
+	}
+	return lines
+}
+
 // Render renders the list and returns the visible lines.
 //
 // F7: per-item slicing is bounded by the remaining viewport budget so
@@ -571,19 +619,8 @@ func (l *List) Render() string {
 		return ""
 	}
 
-	budget := max(l.height, 0)
-	lines := l.renderWindow(budget)
-	// A window that ends before the viewport is full while scrolled means
-	// the offset is past the end: content below it shrank or went away
-	// (an item removed, a tail that collapsed, a filter). Clamp so the
-	// view never sits lifted off the bottom. Checking only the underfilled
-	// case keeps the common path free of the tail walk.
-	if len(lines) < budget && (l.offsetIdx > 0 || l.offsetLine > 0) {
-		l.ScrollToBottom()
-		lines = l.renderWindow(budget)
-	}
-
-	l.height = budget
+	l.height = max(l.height, 0)
+	lines := l.settledWindow()
 
 	if l.reverse {
 		// Reverse the lines so the list renders bottom-to-top.

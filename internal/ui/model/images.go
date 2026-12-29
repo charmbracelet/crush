@@ -5,6 +5,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/crush/internal/message"
+	"github.com/charmbracelet/crush/internal/ui/chat"
 	"github.com/charmbracelet/crush/internal/ui/dialog"
 )
 
@@ -13,6 +14,42 @@ import (
 type attachmentImageMsg struct {
 	att message.Attachment
 	img image.Image
+}
+
+// applyShowImages tells an item that can show pictures whether it may.
+func (m *Chat) applyShowImages(msg chat.MessageItem) {
+	if item, ok := msg.(chat.ImageShower); ok {
+		item.SetShowImages(m.showImages)
+	}
+}
+
+// syncImages decodes the pictures within a screen of the viewport and drops
+// those further away, so a chat holds a few decoded pictures however many it
+// has. The viewport is settled first, as the draw that follows cannot start
+// decoding what it scrolls into view.
+func (m *Chat) syncImages() tea.Cmd {
+	if !m.showImages {
+		return nil
+	}
+	m.settle()
+	var cmds []tea.Cmd
+	near := make(map[chat.ImageShower]struct{})
+	start, end := m.list.NearbyItemIndices(m.list.Height())
+	for i := start; i <= end; i++ {
+		item, ok := m.list.ItemAt(i).(chat.ImageShower)
+		if !ok || !item.HasImage() {
+			continue
+		}
+		near[item] = struct{}{}
+		cmds = append(cmds, item.DecodeImage())
+	}
+	for item := range m.pictures {
+		if _, ok := near[item]; !ok {
+			item.ReleaseImage()
+		}
+	}
+	m.pictures = near
+	return tea.Batch(cmds...)
 }
 
 // viewImages returns the pictures shown in the current frame: the one in an

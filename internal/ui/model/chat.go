@@ -91,6 +91,10 @@ type Chat struct {
 	// viewed.
 	showImages bool
 
+	// pictures are the items near the viewport whose pictures are decoded
+	// or being decoded. See syncImages.
+	pictures map[chat.ImageShower]struct{}
+
 	// drawCache memoizes the decoded form of the last list.Render output so
 	// repeat frames with byte-identical content skip the per-cell ANSI
 	// reparse that uv.StyledString.Draw performs every call. See F9
@@ -197,19 +201,8 @@ func (m *Chat) Draw(scr uv.Screen, area uv.Rectangle) {
 		showScrollbar = false
 	}
 
+	m.settle()
 	rendered := m.list.Render()
-	// In follow mode the view stays pinned to the end. Re-anchor whenever
-	// the render moved the end: content growing past it (streaming), or
-	// shrinking away from it (an item removed, such as the prompt echo
-	// giving way to the stored prompt), which would otherwise leave the
-	// transcript lifted off the bottom until something else scrolls.
-	if m.follow {
-		idx, line := m.list.ScrollPosition()
-		m.list.ScrollToBottom()
-		if newIdx, newLine := m.list.ScrollPosition(); newIdx != idx || newLine != line {
-			rendered = m.list.Render()
-		}
-	}
 	method, ok := scr.WidthMethod().(ansi.Method)
 	if !ok {
 		// Width method isn't an ansi.Method (unlikely in practice — both
@@ -248,6 +241,18 @@ func (m *Chat) Draw(scr uv.Screen, area uv.Rectangle) {
 			}
 			uv.NewStyledString(scrollbar).Draw(scr, scrollbarArea)
 		}
+	}
+}
+
+// settle brings the scroll position to where the next draw shows it. In
+// follow mode the view stays pinned to the end, which rendering may have
+// moved: content growing past it (streaming), or shrinking away from it (an
+// item removed, such as the prompt echo giving way to the stored prompt).
+func (m *Chat) settle() {
+	m.list.Settle()
+	if m.follow {
+		m.list.ScrollToBottom()
+		m.list.Settle()
 	}
 }
 
@@ -381,15 +386,13 @@ func (m *Chat) Restyle() {
 }
 
 // SetMessages sets the chat messages to the provided list of message items.
-// It returns the commands that decode their pictures and warm their
-// heights, so the first scroll through a long transcript does not render
-// all of it at once.
+// It returns the command that warms their heights, so the first scroll
+// through a long transcript does not render all of it at once.
 func (m *Chat) SetMessages(msgs ...chat.MessageItem) tea.Cmd {
 	m.idInxMap = make(map[string]int)
 	m.resetScrollbar() // Reset scrollbar visibility on new session load
 
 	items := make([]list.Item, len(msgs))
-	var cmds []tea.Cmd
 	for i, msg := range msgs {
 		m.idInxMap[msg.ID()] = i
 		// Register nested tool IDs for tools that contain nested tools.
@@ -399,15 +402,11 @@ func (m *Chat) SetMessages(msgs ...chat.MessageItem) tea.Cmd {
 			}
 		}
 		m.applyShowImages(msg)
-		if item, ok := msg.(chat.ImageShower); ok {
-			cmds = append(cmds, item.DecodeImage())
-		}
 		items[i] = msg
 	}
 	m.list.SetItems(items...)
 	m.ScrollToBottom()
-	cmds = append(cmds, m.warmer.beginWarm(0))
-	return tea.Batch(cmds...)
+	return m.warmer.beginWarm(0)
 }
 
 // AppendMessages appends a new message item to the chat list.
@@ -435,13 +434,6 @@ func (m *Chat) AppendMessages(msgs ...chat.MessageItem) {
 		items[i] = msg
 	}
 	m.list.AppendItems(items...)
-}
-
-// applyShowImages tells an item that can show pictures whether it may.
-func (m *Chat) applyShowImages(msg chat.MessageItem) {
-	if item, ok := msg.(chat.ImageShower); ok {
-		item.SetShowImages(m.showImages)
-	}
 }
 
 // Images returns the pictures of the visible messages for a chat drawn in

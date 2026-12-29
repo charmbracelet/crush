@@ -3,8 +3,8 @@ package xchroma
 import (
 	"strings"
 
-	"github.com/alecthomas/chroma/v2"
-	"github.com/alecthomas/chroma/v2/lexers"
+	"github.com/alecthomas/chroma/v3"
+	"github.com/alecthomas/chroma/v3/lexers"
 )
 
 // heredoc matches up to the line that holds only the delimiter, or to the end
@@ -21,11 +21,15 @@ const shift = `<<(?=.*\)\)|[^()]*\)\))`
 
 // Chroma ends a heredoc at the first place its delimiter's letters appear,
 // even inside a word, and then colors the rest of the script wrong.
-// Remove this once Crush is on Chroma v3 and its rule passes these tests.
+// Remove this once a Chroma release passes these tests without it.
 func init() {
 	bash := lexers.Get("bash").(*chroma.RegexLexer)
 	lexers.Register(chroma.MustNewLexer(bash.Config(), func() chroma.Rules {
-		rules := bash.MustRules().Clone()
+		rules, err := bash.Rules()
+		if err != nil {
+			panic(err)
+		}
+		rules = rules.Clone()
 		for i, rule := range rules["basic"] {
 			if strings.HasPrefix(rule.Pattern, "<<-?") {
 				rules["basic"][i].Pattern = heredoc

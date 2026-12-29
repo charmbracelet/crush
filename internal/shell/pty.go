@@ -149,6 +149,9 @@ type InteractiveSession struct {
 	// String/Scrollback, so the session guards those itself.
 	emuMu sync.RWMutex
 
+	// frame is what the child last held back of its output, see [heldFrame].
+	frame heldFrame
+
 	mu      sync.Mutex
 	exitErr error
 	closed  bool
@@ -473,6 +476,7 @@ func NewInteractiveSession(opts InteractiveSessionOptions) (*InteractiveSession,
 		overrides:      make(map[int]color.Color),
 	}
 
+	session.followFrames()
 	emulator.SetCallbacks(cvt.Callbacks{
 		Title:            session.setTitle,
 		WorkingDirectory: session.setWorkingDir,
@@ -999,6 +1003,7 @@ func (s *InteractiveSession) Resize(cols, rows int) {
 
 	s.emuMu.Lock()
 	s.emu.Resize(cols, rows)
+	s.frame = heldFrame{}
 	s.emuMu.Unlock()
 
 	if err := s.pty.Resize(cols, rows); err != nil {
@@ -1197,25 +1202,6 @@ func (s *InteractiveSession) ScrollbackText() string {
 		}
 	}
 	return strings.TrimRight(b.String(), " \n")
-}
-
-// Screen returns a copy of the visible cells, row by row, all taken at one
-// moment so a frame never mixes two states of the screen.
-func (s *InteractiveSession) Screen() [][]uv.Cell {
-	s.emuMu.RLock()
-	defer s.emuMu.RUnlock()
-	width, height := s.emu.Width(), s.emu.Height()
-	rows := make([][]uv.Cell, height)
-	for y := range height {
-		row := make([]uv.Cell, width)
-		for x := range width {
-			if cell := s.emu.CellAt(x, y); cell != nil {
-				row[x] = *cell
-			}
-		}
-		rows[y] = row
-	}
-	return rows
 }
 
 // Cursor returns the emulator cursor position and whether it is hidden.

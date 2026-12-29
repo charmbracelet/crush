@@ -360,6 +360,32 @@ The server answers as soon as something changed after that version. If nothing
 did, you get the same version again when the time is up. A busy program changes
 its screen all the time, so take a short break between requests.
 
+### Scrolling back
+
+The server keeps up to 2,000 lines that left the screen at its top. While there
+are any, the screen has a `scrollback` that says how many. Get them all with
+`GET /v1/workspaces/{id}/terminals/{tid}/history`:
+
+```json
+{
+  "cols": 80,
+  "lines": [
+    [{ "text": "$ make test" }],
+    [{ "text": "ok", "fg": "2" }, { "text": " all tests pass" }]
+  ]
+}
+```
+
+The `lines` look like those of the screen. The oldest comes first, and the rows
+of the screen are at the end, even empty ones, so the last `rows` lines are what
+the terminal shows. A long history can take a few megabytes, so ask for it when
+the user starts to scroll, not whenever the screen changes. Once `scrollback`
+has reached its limit it stays the same while the lines move on, so tell by the
+screen's `version` if yours is out of date.
+
+A full-screen program like `vim` has no `scrollback`, and its history is just
+its screen. When it ends, the lines from before are back.
+
 ### Typing
 
 While the user holds the keyboard, send what they type to

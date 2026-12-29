@@ -156,6 +156,26 @@ func (c *controllerV1) handleGetWorkspaceTerminalScreen(w http.ResponseWriter, r
 	jsonEncode(w, screen)
 }
 
+// handleGetWorkspaceTerminalHistory returns every line a hosted terminal still
+// has.
+//
+//	@Summary		Get hosted terminal history
+//	@Tags			terminal
+//	@Param			id	path		string	true	"Workspace ID"
+//	@Param			tid	path		string	true	"Terminal ID"
+//	@Success		200	{object}	proto.TerminalHistory
+//	@Failure		404	{object}	proto.Error
+//	@Failure		500	{object}	proto.Error
+//	@Router			/workspaces/{id}/terminals/{tid}/history [get]
+func (c *controllerV1) handleGetWorkspaceTerminalHistory(w http.ResponseWriter, r *http.Request) {
+	history, err := c.backend.TerminalHistory(r.PathValue("id"), r.PathValue("tid"))
+	if err != nil {
+		c.handleError(w, r, err)
+		return
+	}
+	jsonEncode(w, history)
+}
+
 // handlePostWorkspaceTerminalInput types into a hosted terminal whose
 // keyboard the user holds.
 //

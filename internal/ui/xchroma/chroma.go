@@ -4,12 +4,13 @@ import (
 	"fmt"
 	"image/color"
 	"io"
+	"iter"
 	"strings"
 	"sync"
 
 	"charm.land/lipgloss/v2"
-	"github.com/alecthomas/chroma/v2"
-	"github.com/alecthomas/chroma/v2/lexers"
+	"github.com/alecthomas/chroma/v3"
+	"github.com/alecthomas/chroma/v3/lexers"
 )
 
 // lexers.Match glob-matches the filename against every registered lexer's
@@ -47,8 +48,8 @@ func MatchLexer(fileName string) chroma.Lexer {
 // Formatter is func that returns a custom formatter for Chroma that uses
 // Lip Gloss for foreground styling, while keeping a forced background color.
 func Formatter(bgColor color.Color, processValue func(string) string) chroma.Formatter {
-	return chroma.FormatterFunc(func(w io.Writer, style *chroma.Style, it chroma.Iterator) error {
-		for token := it(); token != chroma.EOF; token = it() {
+	return chroma.FormatterFunc(func(w io.Writer, style *chroma.Style, it iter.Seq[chroma.Token]) error {
+		for token := range it {
 			value := token.Value
 			if processValue != nil {
 				value = processValue(value)

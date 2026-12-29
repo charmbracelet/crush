@@ -7,8 +7,8 @@ import (
 	"strings"
 
 	"charm.land/lipgloss/v2"
-	"github.com/alecthomas/chroma/v2"
-	"github.com/alecthomas/chroma/v2/lexers"
+	"github.com/alecthomas/chroma/v3"
+	"github.com/alecthomas/chroma/v3/lexers"
 	"github.com/aymanbagabas/go-udiff"
 	"github.com/charmbracelet/crush/internal/ansiext"
 	"github.com/charmbracelet/crush/internal/diff"
@@ -791,7 +791,7 @@ func (dv *DiffView) hightlightCode(source string, bgColor color.Color) string {
 	l := dv.getChromaLexer()
 	f := dv.getChromaFormatter(bgColor)
 
-	it, err := l.Tokenise(nil, source)
+	it, err := l.Tokenise(source)
 	if err != nil {
 		return source
 	}

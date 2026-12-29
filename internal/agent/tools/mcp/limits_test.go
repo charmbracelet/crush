@@ -59,7 +59,13 @@ type breakableReader struct {
 func (r breakableReader) Read(p []byte) (int, error) {
 	switch r.broken.Load() {
 	case stopReading:
-		select {}
+		// Stop partway through a long message. The health check before it must
+		// get its answer, or a working server takes over too soon.
+		n, err := r.ReadCloser.Read(p)
+		if n > 0 && p[n-1] != '\n' {
+			select {}
+		}
+		return n, err
 	case readSlowly:
 		time.Sleep(20 * time.Millisecond)
 		p = p[:min(len(p), 32<<10)]
@@ -254,7 +260,7 @@ func TestServerThatStopsReadingIsReplaced(t *testing.T) {
 			return err
 		},
 		"when the user stops it": func(t *testing.T, mgr *Manager) error {
-			ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+			ctx, cancel := context.WithTimeout(t.Context(), 1500*time.Millisecond)
 			defer cancel()
 			_, err := mgr.RunTool(ctx, "srv", "whoami", huge)
 			return err
@@ -263,19 +269,15 @@ func TestServerThatStopsReadingIsReplaced(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			mgr := startBreakable(t, config.MCPConfig{ToolTimeout: new(2)}, stopReading)
+			stuck, _ := mgr.sessions.Get("srv")
 			require.Error(t, endsSoon(t, func() error { return call(t, mgr) }))
-			var err error
-			// The server can still answer a last health check when the huge
-			// request was given up before it was sent.
-			for range 2 {
-				if err = endsSoon(t, func() error {
-					_, err := mgr.RunTool(t.Context(), "srv", "whoami", "{}")
-					return err
-				}); err == nil {
-					break
-				}
-			}
-			require.NoError(t, err, "a new server takes over")
+			err := endsSoon(t, func() error {
+				_, err := mgr.RunTool(t.Context(), "srv", "whoami", "{}")
+				return err
+			})
+			require.NoError(t, err)
+			after, _ := mgr.sessions.Get("srv")
+			require.NotSame(t, stuck, after, "a new server takes over")
 		})
 	}
 }

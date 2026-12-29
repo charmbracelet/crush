@@ -118,6 +118,7 @@ var rootCmd = &cobra.Command{
 		if cmd == serverCmd || cmd == cmd.Root() && hasTerminal(term.IsTerminal, os.Stdin.Fd(), os.Stdout.Fd()) {
 			setSoftMemoryLimit(os.Getenv, debug.SetMemoryLimit, trackMemoryLimit)
 		}
+		go watchHeap(cmd.Context(), newHeapProfiler())
 		if clean, _ := cmd.Flags().GetBool("clean"); clean {
 			if err := startClean(); err != nil {
 				return err

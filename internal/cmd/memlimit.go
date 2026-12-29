@@ -67,23 +67,38 @@ func trackMemoryLimit() (stop func()) {
 // runs in a finalizer, where a panic kills the process, so if any metric is
 // not a uint64 it reports zero and the limit falls back to the floor.
 func readMemoryUse() (live, nonHeap uint64) {
-	s := []metrics.Sample{
-		{Name: "/gc/heap/live:bytes"},
-		{Name: "/memory/classes/total:bytes"},
-		{Name: "/memory/classes/heap/released:bytes"},
-		{Name: "/memory/classes/heap/free:bytes"},
-		{Name: "/memory/classes/heap/objects:bytes"},
-		{Name: "/memory/classes/heap/unused:bytes"},
+	s := readMetrics(
+		"/gc/heap/live:bytes",
+		"/memory/classes/total:bytes",
+		"/memory/classes/heap/released:bytes",
+		"/memory/classes/heap/free:bytes",
+		"/memory/classes/heap/objects:bytes",
+		"/memory/classes/heap/unused:bytes",
+	)
+	if s == nil {
+		return 0, 0
 	}
-	metrics.Read(s)
-	for _, m := range s {
-		if m.Value.Kind() != metrics.KindUint64 {
-			return 0, 0
-		}
-	}
-	heap := s[2].Value.Uint64() + s[3].Value.Uint64() + s[4].Value.Uint64() + s[5].Value.Uint64()
-	if total := s[1].Value.Uint64(); total > heap {
+	heap := s[2] + s[3] + s[4] + s[5]
+	if total := s[1]; total > heap {
 		nonHeap = total - heap
 	}
-	return s[0].Value.Uint64(), nonHeap
+	return s[0], nonHeap
+}
+
+// readMetrics returns the values of runtime metrics, or nil if any of them is
+// not a uint64.
+func readMetrics(names ...string) []uint64 {
+	samples := make([]metrics.Sample, len(names))
+	for i, name := range names {
+		samples[i].Name = name
+	}
+	metrics.Read(samples)
+	values := make([]uint64, len(names))
+	for i, sample := range samples {
+		if sample.Value.Kind() != metrics.KindUint64 {
+			return nil
+		}
+		values[i] = sample.Value.Uint64()
+	}
+	return values
 }

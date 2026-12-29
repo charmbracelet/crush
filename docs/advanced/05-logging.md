@@ -40,3 +40,16 @@ option debug-lsp true
 
 </code-group>
 
+## Heap Profiles
+
+If a Crush process grows past 1GiB of memory, it writes a heap profile next to
+its log, as `heap-<time>-<pid>.pb.gz`, and logs a warning with the path. It
+writes another each time its memory doubles from there, and keeps the last 10.
+
+A profile lists which functions allocated the memory in use, and how much. It
+holds none of your prompts, files, or keys, but it does include the path to the
+Crush binary, which may contain your username. To look at one yourself:
+
+```bash
+go tool pprof -top .crush/logs/heap-20261229T213000.000-4242.pb.gz
+```

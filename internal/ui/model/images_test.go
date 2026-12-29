@@ -264,3 +264,119 @@ func TestUndecodablePictureGivesItsRoomBack(t *testing.T) {
 	require.Equal(t, before-11, p.chat.list.TotalHeight())
 	require.Zero(t, p.requireShown())
 }
+
+// TestReleasedRendersDrawTheSame scrolls two copies of a long chat side by
+// side, one of which keeps every render, and compares every frame.
+func TestReleasedRendersDrawTheSame(t *testing.T) {
+	t.Parallel()
+
+	build := func() *UI {
+		m := newFrameTestUI(t)
+		var items []chat.MessageItem
+		for i := range 60 {
+			answer := &message.Message{ID: fmt.Sprintf("a%d", i), Role: message.Assistant}
+			answer.AppendReasoningContent("Thinking about **it**.\n\n- one\n- two\n")
+			answer.FinishThinking()
+			answer.AppendContent(fmt.Sprintf("# Answer %d\n\nWith `code` and a [link](https://example.com).\n\n```go\nfunc f() {}\n```\n", i))
+			answer.AddFinishAt(message.FinishReasonEndTurn, "", "", 1)
+			items = append(items,
+				chat.NewAssistantMessageItem(m.com.Styles, answer),
+				chat.NewToolMessageItem(m.com.Styles, answer.ID,
+					message.ToolCall{ID: fmt.Sprintf("t%d", i), Name: "bash", Input: `{"command":"seq"}`, Finished: true},
+					&message.ToolResult{ToolCallID: fmt.Sprintf("t%d", i), Content: strings.Repeat("row\n", 1+i%30)}, false, "/tmp"))
+		}
+		m.chat.SetMessages(items...)
+		m.chat.list.Prewarm(0, func() bool { return false })
+		m.chat.ScrollToBottom()
+		return m
+	}
+	released, kept := build(), build()
+	for step := range 200 {
+		by := -7
+		if step >= 120 {
+			by = 11
+		}
+		if step == 60 {
+			for _, m := range []*UI{released, kept} {
+				m.chat.MessageItem("t40").(chat.Expandable).ToggleExpanded()
+			}
+		}
+		for _, m := range []*UI{released, kept} {
+			m.chat.ScrollBy(by)
+		}
+		_ = released.chat.syncViewport()
+		kept.chat.settle()
+		require.Equal(t, kept.chat.list.Render(), released.chat.list.Render(), "step %d", step)
+		require.Equal(t, kept.chat.list.Offset(), released.chat.list.Offset(), "step %d", step)
+	}
+	require.Equal(t, kept.chat.list.TotalHeight(), released.chat.list.TotalHeight())
+}
+
+// renderCounter counts the renders and releases of an item in a chat.
+type renderCounter struct {
+	*testMessageItem
+	renders, releases int
+}
+
+func (r *renderCounter) Render(width int) string { r.renders++; return r.testMessageItem.Render(width) }
+
+func (r *renderCounter) RawRender(width int) string {
+	r.renders++
+	return r.testMessageItem.Render(width)
+}
+func (r *renderCounter) ReleaseRender() { r.releases++ }
+
+// TestUpdateReleasesFarRenders checks that updates let go of what is out of
+// reach, once, and do not render it again.
+func TestUpdateReleasesFarRenders(t *testing.T) {
+	t.Parallel()
+
+	m := newFrameTestUI(t)
+	items := make([]chat.MessageItem, 300)
+	for i := range items {
+		items[i] = &renderCounter{testMessageItem: &testMessageItem{id: fmt.Sprint(i), text: "line"}}
+	}
+	m.chat.SetMessages(items...)
+	m.chat.list.Prewarm(0, func() bool { return false })
+	for range 5 {
+		_, _ = m.Update(nil)
+		_ = m.View()
+	}
+	far := items[0].(*renderCounter)
+	require.Equal(t, 1, far.renders)
+	require.Equal(t, 1, far.releases)
+	near := items[len(items)-1].(*renderCounter)
+	require.Zero(t, near.releases)
+}
+
+// TestCopyingKeepsNoFarRenders copies a selection that reaches from out of
+// view into the viewport.
+func TestCopyingKeepsNoFarRenders(t *testing.T) {
+	t.Parallel()
+
+	m := newFrameTestUI(t)
+	items := make([]chat.MessageItem, 300)
+	for i := range items {
+		items[i] = &highlightCounter{
+			renderCounter: &renderCounter{testMessageItem: &testMessageItem{id: fmt.Sprint(i), text: "line"}},
+		}
+	}
+	m.chat.SetMessages(items...)
+	m.chat.list.Prewarm(0, func() bool { return false })
+	_, _ = m.Update(nil)
+	_ = m.View()
+
+	far, near := items[0].(*highlightCounter), items[len(items)-1].(*highlightCounter)
+	require.Equal(t, 1, far.releases)
+	m.chat.mouseDownItem, m.chat.mouseDownX, m.chat.mouseDownY = 0, 0, 0
+	m.chat.mouseDragItem, m.chat.mouseDragX, m.chat.mouseDragY = len(items)-1, 4, 0
+	require.Equal(t, len(items), strings.Count(m.chat.HighlightContent(), "line"))
+	require.Equal(t, 2, far.releases)
+	require.Zero(t, near.releases, "an item in view keeps its render")
+}
+
+// highlightCounter is a renderCounter that is selected as a whole.
+type highlightCounter struct{ *renderCounter }
+
+func (h *highlightCounter) SetHighlight(int, int, int, int) {}
+func (h *highlightCounter) Highlight() (int, int, int, int) { return 0, 0, 0, 4 }

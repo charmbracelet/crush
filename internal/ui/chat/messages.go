@@ -222,6 +222,12 @@ type cachedMessageItem struct {
 	prefixedRendered string
 	prefixedWidth    int
 	prefixedKey      uint64
+
+	// links indexes the OSC 8 hyperlink spans in the last rendered output, so
+	// a plain click on a link can open it in the browser. Terminals defer
+	// link handling to the application while mouse reporting is active, so
+	// terminal-level modifier-click never fires while Crush holds the mouse.
+	links hyperlinkIndex
 }
 
 // getCachedRender returns the cached render if it exists for the given width.
@@ -264,7 +270,11 @@ func (c *cachedMessageItem) clearCache() {
 	c.prefixedRendered = ""
 	c.prefixedWidth = 0
 	c.prefixedKey = 0
+	c.links = hyperlinkIndex{}
 }
+
+// ReleaseRender implements [list.RenderReleaser].
+func (c *cachedMessageItem) ReleaseRender() { c.clearCache() }
 
 // focusableMessageItem is a base struct for message items that can be focused.
 type focusableMessageItem struct {

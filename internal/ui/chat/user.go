@@ -43,12 +43,6 @@ type UserMessageItem struct {
 	attachments *attachments.Renderer
 	message     *message.Message
 	sty         *styles.Styles
-
-	// links indexes the OSC 8 hyperlink spans in the last rendered
-	// content, so a plain click on a link opens it in the browser
-	// (terminals defer link clicks to the app under mouse reporting;
-	// see parseHyperlinkSpans).
-	links hyperlinkIndex
 }
 
 // newAttachmentRenderer builds the renderer user messages use to draw their

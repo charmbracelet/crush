@@ -38,8 +38,7 @@ type ShellItem struct {
 	exitCode        int
 	expandedContent bool
 	xOffset         int
-	maxLineWidth    int            // computed during render, used to clamp xOffset
-	links           hyperlinkIndex // OSC 8 spans in the last render, for click-to-open
+	maxLineWidth    int // computed during render, used to clamp xOffset
 	sty             *styles.Styles
 	pending         bool
 	anim            *anim.Anim
@@ -65,6 +64,9 @@ func (s *ShellItem) clearCache() {
 	s.cachedMessageItem.clearCache()
 	s.pendingBody = ""
 }
+
+// ReleaseRender implements [list.RenderReleaser].
+func (s *ShellItem) ReleaseRender() { s.clearCache() }
 
 var (
 	_ Expandable         = (*ShellItem)(nil)

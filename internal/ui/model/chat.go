@@ -92,7 +92,7 @@ type Chat struct {
 	showImages bool
 
 	// pictures are the items near the viewport whose pictures are decoded
-	// or being decoded. See syncImages.
+	// or being decoded. See syncViewport.
 	pictures map[chat.ImageShower]struct{}
 
 	// drawCache memoizes the decoded form of the last list.Render output so
@@ -915,16 +915,20 @@ func (m *Chat) lastItemBeforeTurnTimer() chat.MessageItem {
 }
 
 // ToggleExpandedSelectedItem expands the selected message item if it is expandable.
-func (m *Chat) ToggleExpandedSelectedItem() {
+// The returned command must be run, see toggleExpanded.
+func (m *Chat) ToggleExpandedSelectedItem() tea.Cmd {
 	if expandable, ok := m.list.SelectedItem().(chat.Expandable); ok {
-		m.toggleExpanded(expandable)
+		return m.toggleExpanded(expandable)
 	}
+	return nil
 }
 
 // toggleExpanded expands or collapses an item in place. In follow mode Draw
-// re-pins the view to the bottom.
-func (m *Chat) toggleExpanded(expandable chat.Expandable) {
+// re-pins the view to the bottom. The returned command reads the nested calls
+// an expanded item lacks.
+func (m *Chat) toggleExpanded(expandable chat.Expandable) tea.Cmd {
 	m.list.KeepScrollPosition(func() { expandable.ToggleExpanded() })
+	return m.loadMissingNestedTools(expandable)
 }
 
 // IsSelectedShellItem returns true if the currently selected item is a
@@ -1048,7 +1052,7 @@ func (m *Chat) HandleDelayedClick(msg DelayedClickMsg) (bool, tea.Cmd) {
 		// like opening a link never also toggles the item.
 		if handled && cmd == nil {
 			if expandable, ok := selectedItem.(chat.Expandable); ok {
-				m.toggleExpanded(expandable)
+				cmd = m.toggleExpanded(expandable)
 			}
 		}
 		return handled, cmd
@@ -1061,7 +1065,7 @@ func (m *Chat) HandleDelayedClick(msg DelayedClickMsg) (bool, tea.Cmd) {
 		// toggling expansion for clicks outside the clickable area.
 		if handled {
 			if expandable, ok := selectedItem.(chat.Expandable); ok {
-				m.toggleExpanded(expandable)
+				return handled, m.toggleExpanded(expandable)
 			}
 		}
 		return handled, nil
@@ -1137,6 +1141,7 @@ func (m *Chat) HighlightContent() string {
 				endCol,
 			))
 			sb.WriteString(strings.Repeat("\n", m.list.Gap()))
+			m.list.ReleaseUndrawn(item)
 		}
 	}
 

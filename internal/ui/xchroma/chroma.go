@@ -7,11 +7,18 @@ import (
 	"iter"
 	"strings"
 	"sync"
+	"time"
 
 	"charm.land/lipgloss/v2"
 	"github.com/alecthomas/chroma/v3"
 	"github.com/alecthomas/chroma/v3/lexers"
 )
+
+// Highlighting runs while the UI draws, and code that is still streaming in can
+// have patterns that never finish. Chroma waits two seconds for each by default.
+func init() {
+	chroma.MatchTimeout = 250 * time.Millisecond
+}
 
 // lexers.Match glob-matches the filename against every registered lexer's
 // patterns, which is surprisingly expensive (hundreds of filepath.Match

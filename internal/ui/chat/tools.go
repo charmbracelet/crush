@@ -18,6 +18,7 @@ import (
 	"github.com/charmbracelet/crush/internal/diff"
 	"github.com/charmbracelet/crush/internal/fsext"
 	"github.com/charmbracelet/crush/internal/hooks"
+	"github.com/charmbracelet/crush/internal/mcpname"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/stringext"
 	"github.com/charmbracelet/crush/internal/ui/anim"
@@ -478,7 +479,11 @@ func (t *baseToolMessageItem) RawRender(width int) string {
 func (t *baseToolMessageItem) renderTool(width int) string {
 	if t.result != nil && t.result.IsError && strings.TrimSpace(t.toolCall.Input) == "" {
 		width = cappedMessageWidth(width)
-		header := toolHeader(t.sty, t.computeStatus(), prettifyToolName(t.toolCall.Name), width, nil)
+		name := prettifyToolName(t.toolCall.Name)
+		if parts, ok := mcpname.Parse(t.toolCall.Name); ok {
+			name = mcpHeaderName(t.sty, parts)
+		}
+		header := toolHeader(t.sty, t.computeStatus(), name, width, nil)
 		if t.isCompact {
 			return header
 		}
@@ -2148,7 +2153,9 @@ func prettifyToolName(name string) string {
 		return "View"
 	case tools.WriteToolName:
 		return "Write"
-	default:
-		return humanizedToolName(name)
 	}
+	if parts, ok := mcpname.Parse(name); ok {
+		return humanizedToolName(parts.Server) + " " + styles.ArrowRightIcon + " " + humanizedToolName(parts.Tool)
+	}
+	return humanizedToolName(name)
 }

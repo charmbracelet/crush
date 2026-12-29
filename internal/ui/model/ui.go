@@ -245,6 +245,9 @@ type (
 	// copyChatHighlightMsg is sent to copy the current chat highlight to clipboard.
 	copyChatHighlightMsg struct{}
 
+	// chatHighlightCopiedMsg is sent once the chat highlight is copied.
+	chatHighlightCopiedMsg struct{}
+
 	// sessionFilesUpdatesMsg is sent when the files for this session have been updated
 	sessionFilesUpdatesMsg struct {
 		sessionFiles []SessionFile
@@ -1644,7 +1647,15 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.keyMap.Editor.Newline.SetHelp("shift+enter", "newline")
 		}
 	case copyChatHighlightMsg:
-		cmds = append(cmds, m.copyChatHighlight())
+		// A newer click may be growing the selection to a word or a line.
+		if time.Since(m.lastClickTime) >= doubleClickThreshold {
+			cmds = append(cmds, m.copyChatHighlight())
+		}
+	case chatHighlightCopiedMsg:
+		// Leave a selection started since the copy alone.
+		if !m.chat.mouseDown {
+			m.chat.ClearMouse()
+		}
 	case DelayedClickMsg:
 		// Handle delayed single-click action (e.g., expansion) and run
 		// any command the click produced (e.g. opening a hyperlink).
@@ -1849,11 +1860,8 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			x -= m.layout.main.Min.X
 			y -= m.layout.main.Min.Y
 			if m.chat.HandleMouseUp(x, y) && m.chat.HasHighlight() {
-				cmds = append(cmds, tea.Tick(doubleClickThreshold, func(t time.Time) tea.Msg {
-					if time.Since(m.lastClickTime) >= doubleClickThreshold {
-						return copyChatHighlightMsg{}
-					}
-					return nil
+				cmds = append(cmds, tea.Tick(doubleClickThreshold, func(time.Time) tea.Msg {
+					return copyChatHighlightMsg{}
 				}))
 			}
 		}
@@ -8128,13 +8136,15 @@ func refreshMCPCmd(kind string, refresh func(context.Context, string) error, nam
 
 func (m *UI) copyChatHighlight() tea.Cmd {
 	text := m.chat.HighlightContent()
+	if text == "" {
+		// Copying nothing would empty the clipboard.
+		m.chat.ClearMouse()
+		return nil
+	}
 	return common.CopyToClipboardWithCallback(
 		text,
 		"Selected text copied to clipboard",
-		func() tea.Msg {
-			m.chat.ClearMouse()
-			return nil
-		},
+		func() tea.Msg { return chatHighlightCopiedMsg{} },
 	)
 }
 

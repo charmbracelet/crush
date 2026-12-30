@@ -15,9 +15,11 @@ import (
 	"time"
 
 	"charm.land/fantasy"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/charmbracelet/crush/internal/agent/tools"
 	"github.com/charmbracelet/crush/internal/message"
+	"github.com/charmbracelet/crush/internal/tracing"
 )
 
 //go:embed templates/agent_dispatch_tool.md
@@ -155,7 +157,13 @@ type dispatchedAgent struct {
 	Label           string
 	SessionID       string
 	ParentSessionID string
-	Access          string
+	// conversation is the gen_ai.conversation.id of the run that dispatched
+	// this subagent; its own runs carry it so a back end files them together.
+	conversation string
+	// parentSpan is the span context of the span that dispatched the
+	// subagent, so every run of it nests beneath the caller's trace.
+	parentSpan *trace.SpanContext
+	Access     string
 	// readOnly marks a subagent built for a read-only parent: no editing
 	// tools and no bash. Only these may be messaged from plan mode.
 	readOnly bool
@@ -216,6 +224,11 @@ func (d *dispatchedAgent) claim() (context.Context, uint64, bool) {
 		return nil, 0, false
 	}
 	ctx, cancel := context.WithCancel(context.Background())
+	// The run is detached from the dispatching turn so the subagent outlives
+	// it, but its spans still nest under the span that dispatched it.
+	if d.parentSpan != nil && d.parentSpan.IsValid() {
+		ctx = trace.ContextWithSpanContext(ctx, *d.parentSpan)
+	}
 	d.gen++
 	d.state = dispatchRunning
 	d.cancel = cancel
@@ -457,6 +470,15 @@ func (c *coordinator) agentDispatchTool(ctx context.Context, parentAgentID strin
 				agent,
 			)
 			entry.readOnly = readOnly
+			// The subagent's runs trace under the caller's conversation and nest
+			// beneath the dispatching span.
+			entry.conversation = tracing.ConversationID(ctx)
+			if entry.conversation == "" {
+				entry.conversation = parentSessionID
+			}
+			if sc := trace.SpanContextFromContext(ctx); sc.IsValid() {
+				entry.parentSpan = &sc
+			}
 			runCtx, gen, _ := entry.claim()
 			c.dispatched.Set(key, entry)
 			c.dispatchMu.Unlock()
@@ -465,6 +487,7 @@ func (c *coordinator) agentDispatchTool(ctx context.Context, parentAgentID strin
 				return c.runSubAgent(ctx, subAgentParams{
 					Agent:          agent,
 					SessionID:      parentSessionID,
+					ConversationID: entry.conversation,
 					AgentMessageID: agentMessageID,
 					ToolCallID:     toolCallID,
 					Prompt:         params.Prompt,
@@ -567,7 +590,7 @@ func (c *coordinator) reopen(entry *dispatchedAgent, prompt string, agent Sessio
 	if !swap {
 		agent = entry.runner()
 	}
-	agentCall, err := c.subAgentCall(agent, entry.SessionID, prompt)
+	agentCall, err := c.subAgentCall(agent, entry.SessionID, entry.conversation, prompt)
 	if err != nil {
 		c.dispatchMu.Unlock()
 		return false
@@ -755,7 +778,7 @@ func (c *coordinator) agentSendTool(parentAgentID string) fantasy.AgentTool {
 				}
 				if entry.awaitDeliverable(ctx) {
 					agent := entry.runner()
-					agentCall, err := c.subAgentCall(agent, entry.SessionID, params.Message)
+					agentCall, err := c.subAgentCall(agent, entry.SessionID, entry.conversation, params.Message)
 					if err != nil {
 						return fantasy.NewTextErrorResponse("Failed to deliver message: " + err.Error()), nil
 					}
@@ -949,6 +972,7 @@ func (c *coordinator) rehydrateDispatch(ctx context.Context, parentSessionID, la
 
 	entry := newDispatchedAgent(label, record.Access, sessionID, parentSessionID, agent)
 	entry.readOnly = record.ReadOnly
+	entry.conversation = parentSessionID
 	// Seed the roll-up with what the child has already cost. The parent was
 	// billed for all of it during the original run, so starting from zero
 	// would bill the whole total a second time.

@@ -485,3 +485,56 @@ func TestOption_PromptMissingPath(t *testing.T) {
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "usage: option prompt")
 }
+
+func TestOption_Tracing(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "crushrc")
+	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte(`
+option tracing endpoint https://collector.example/v1/traces
+option tracing protocol json
+option tracing service-name my-agent
+option tracing header 'Authorization=Bearer a token'
+option tracing header X-Scope=crush
+option tracing capture-content false
+`), nil)
+	require.NoError(t, err)
+
+	var result map[string]any
+	require.NoError(t, json.Unmarshal(jsonBytes, &result))
+
+	tracing := result["options"].(map[string]any)["tracing"].(map[string]any)
+	require.Equal(t, "https://collector.example/v1/traces", tracing["endpoint"])
+	require.Equal(t, "json", tracing["protocol"])
+	require.Equal(t, "my-agent", tracing["service_name"])
+	require.Equal(t, false, tracing["capture_content"])
+	require.Equal(t, map[string]any{
+		"Authorization": "Bearer a token",
+		"X-Scope":       "crush",
+	}, tracing["headers"])
+
+	// http/json is the protocol's name in the environment, and is taken too.
+	httpJSON, err := LoadShellConfig(t.Context(), path, []byte("option tracing protocol http/json"), nil)
+	require.NoError(t, err)
+	var opts struct {
+		Options struct {
+			Tracing map[string]any `json:"tracing"`
+		} `json:"options"`
+	}
+	require.NoError(t, json.Unmarshal(httpJSON, &opts))
+	require.Equal(t, "http/json", opts.Options.Tracing["protocol"])
+
+	for script, want := range map[string]string{
+		"option tracing endpoint collector.example": "expects an http or https URL",
+		"option tracing endpoint ://bad":            "not a URL",
+		"option tracing endpoint https://":          "no host",
+		"option tracing protocol grpc":              "expects http/protobuf or json",
+		"option tracing header token":               "expects Name=value",
+		"option tracing capture-content maybe":      "expects true/false",
+		"option tracing service-name":               "usage: option tracing",
+		"option tracing bogus 1":                    `unknown key "bogus"`,
+	} {
+		_, err := LoadShellConfig(t.Context(), path, []byte(script), nil)
+		require.ErrorContains(t, err, want, script)
+	}
+}

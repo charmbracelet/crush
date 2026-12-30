@@ -110,7 +110,12 @@ func TestSubAgentCall_PinsModel(t *testing.T) {
 
 	c, _ := newOverrideTestCoordinator(t)
 	model := c.mainModels().Large
-	call, err := c.subAgentCall(&mockSessionAgent{model: model}, "sess", "task")
+	call, err := c.subAgentCall(&mockSessionAgent{model: model}, "sess", "", "task")
 	require.NoError(t, err)
 	require.Equal(t, model.ModelCfg, call.Model.ModelCfg)
+	require.Equal(t, "sess", call.ConversationID, "an empty conversation id falls back to the session")
+
+	call, err = c.subAgentCall(&mockSessionAgent{model: model}, "sess", "conv-9", "task")
+	require.NoError(t, err)
+	require.Equal(t, "conv-9", call.ConversationID)
 }

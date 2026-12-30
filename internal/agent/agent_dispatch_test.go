@@ -14,6 +14,7 @@ import (
 	"github.com/charmbracelet/crush/internal/csync"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel/trace"
 )
 
 func dispatchCall(t *testing.T, id, label, access string) message.ToolCall {
@@ -92,6 +93,40 @@ func TestDispatchedAgentStaleRunCannotSettleNewerRun(t *testing.T) {
 
 	entry.settle(second, runOutcome{err: errors.New("failed")})
 	require.Equal(t, dispatchFailed, entry.snapshot().State)
+}
+
+// A dispatched subagent's run nests under the span that dispatched it and
+// shares its conversation id, even though the run's context is detached
+// from the turn. A follow-up run on the same subagent reuses the parent
+// span.
+func TestDispatchedAgentRunNestsUnderDispatchingSpan(t *testing.T) {
+	t.Parallel()
+
+	parent := trace.NewSpanContext(trace.SpanContextConfig{
+		TraceID: trace.TraceID{1},
+		SpanID:  trace.SpanID{2},
+	})
+	require.True(t, parent.IsValid())
+
+	entry := newDispatchedAgent("a", accessRead, "child", "parent", nil)
+	entry.conversation = "conv-1"
+	entry.parentSpan = &parent
+	ctx, gen, ok := entry.claim()
+	require.True(t, ok)
+	require.Equal(t, parent, trace.SpanContextFromContext(ctx))
+
+	// With no parent span the run is a root, as before.
+	bare := newDispatchedAgent("b", accessRead, "child", "parent", nil)
+	ctx, _, ok = bare.claim()
+	require.True(t, ok)
+	require.False(t, trace.SpanContextFromContext(ctx).IsValid())
+
+	// A follow-up run on the same subagent reuses the parent span.
+	entry.settle(gen, runOutcome{})
+	ctx, gen, ok = entry.claim()
+	require.True(t, ok)
+	require.Equal(t, uint64(2), gen)
+	require.Equal(t, parent, trace.SpanContextFromContext(ctx))
 }
 
 // newDispatchTestCoordinator returns a coordinator with just enough wiring to

@@ -621,6 +621,7 @@ type Styles struct {
 			PlanAccent     color.Color
 			YoloAccent     color.Color
 			SysadminAccent color.Color
+			AutoAccent     color.Color
 		}
 
 		APIKey struct {
@@ -683,6 +684,7 @@ type Styles struct {
 		ModeBadgePlan     lipgloss.Style
 		ModeBadgeYolo     lipgloss.Style
 		ModeBadgeSysadmin lipgloss.Style
+		ModeBadgeAuto     lipgloss.Style
 
 		// Full-width banners shown when switching modes.
 		ModeBannerPlan          lipgloss.Style
@@ -691,6 +693,8 @@ type Styles struct {
 		ModeBannerYoloBadge     lipgloss.Style
 		ModeBannerSysadmin      lipgloss.Style
 		ModeBannerSysadminBadge lipgloss.Style
+		ModeBannerAuto          lipgloss.Style
+		ModeBannerAutoBadge     lipgloss.Style
 		ModeBannerCode          lipgloss.Style
 		ModeBannerCodeBadge     lipgloss.Style
 

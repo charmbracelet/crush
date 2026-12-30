@@ -36,6 +36,7 @@ const (
 	InfoTypePlan
 	InfoTypeYolo
 	InfoTypeSysadmin
+	InfoTypeAuto
 	InfoTypeCode
 )
 

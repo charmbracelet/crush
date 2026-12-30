@@ -240,15 +240,8 @@ func TestSysadminBanner_VisibleOnEveryTheme(t *testing.T) {
 	// to end up with a nil fill and bgBase-colored text: an empty line. A
 	// fallback should keep the banner visible wherever it's rendered.
 	const minContrast = 3.0
-	themes := map[string]func() (Styles, error){}
-	for _, name := range BuiltinThemeNames() {
-		themes[name] = func() (Styles, error) { return LoadTheme(name) }
-	}
-	themes["overridden-charmtone"] = func() (Styles, error) {
-		return LoadPaletteTheme("charmtone-panther", Palette{Primary: "#ff0000"})
-	}
 
-	for name, load := range themes {
+	for name, load := range everyTheme(t) {
 		t.Run(name, func(t *testing.T) {
 			s, err := load()
 			if err != nil {
@@ -264,6 +257,52 @@ func TestSysadminBanner_VisibleOnEveryTheme(t *testing.T) {
 			}
 			if ratio := contrastRatio(*hex(fg), *hex(bg)); ratio < minContrast {
 				t.Errorf("sysadmin banner contrast %.2f is below %.1f", ratio, minContrast)
+			}
+		})
+	}
+}
+
+// everyTheme loads each built-in theme, and an overridden Charmtone.
+func everyTheme(t *testing.T) map[string]func() (Styles, error) {
+	t.Helper()
+	themes := map[string]func() (Styles, error){}
+	for _, name := range BuiltinThemeNames() {
+		themes[name] = func() (Styles, error) { return LoadTheme(name) }
+	}
+	themes["overridden-charmtone"] = func() (Styles, error) {
+		return LoadPaletteTheme("charmtone-panther", Palette{Primary: "#ff0000"})
+	}
+	return themes
+}
+
+// The auto badge and banner are filled and readable on every theme, as the
+// sysadmin banner is.
+func TestAutoBadgeAndBannerOnEveryTheme(t *testing.T) {
+	const minContrast = 3.0
+
+	for name, load := range everyTheme(t) {
+		t.Run(name, func(t *testing.T) {
+			s, err := load()
+			if err != nil {
+				t.Fatalf("load: %v", err)
+			}
+			for part, style := range map[string]lipgloss.Style{
+				"badge":        s.Status.ModeBadgeAuto,
+				"banner badge": s.Status.ModeBannerAutoBadge,
+				"banner":       s.Status.ModeBannerAuto,
+			} {
+				fg, bg := style.GetForeground(), style.GetBackground()
+				if fg == nil {
+					t.Errorf("auto %s has no foreground", part)
+					continue
+				}
+				if bg == nil {
+					t.Errorf("auto %s has no background fill", part)
+					continue
+				}
+				if ratio := contrastRatio(*hex(fg), *hex(bg)); ratio < minContrast {
+					t.Errorf("auto %s contrast %.2f is below %.1f", part, ratio, minContrast)
+				}
 			}
 		})
 	}

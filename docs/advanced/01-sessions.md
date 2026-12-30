@@ -27,7 +27,7 @@ session is "in progress" on another client and joining it will mirror that
 view live.
 
 The first client to create a workspace fixes its process-wide flags. In
-particular, `--yolo`, `--sysadmin`, `--debug`, and `--data-dir` follow a
+particular, `--yolo`, `--sysadmin`, `--auto`, `--debug`, and `--data-dir` follow a
 **first-wins** rule: later clients that arrive at the same `--cwd` with
 different values for those flags do not change the running workspace. A debug
 log line is emitted recording the mismatch, and the workspace keeps the flags

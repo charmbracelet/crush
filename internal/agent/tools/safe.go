@@ -281,6 +281,39 @@ func safeCommandsIn(command, dir string, extra []safeCommand) (programs []string
 	return w.programs, true
 }
 
+// runsGit reports whether a command runs git anywhere on the line, looking
+// through wrappers such as nice or timeout, and counting a command name
+// that a glob or brace could expand to git. It cannot see inside a wrapper
+// that hides its command, such as sh -c, so a command may still run git
+// without this saying so.
+func runsGit(command string) bool {
+	file, err := syntax.NewParser().Parse(strings.NewReader(command), "")
+	if err != nil {
+		return false
+	}
+	found := false
+	syntax.Walk(file, func(node syntax.Node) bool {
+		call, ok := node.(*syntax.CallExpr)
+		if found || !ok {
+			return !found
+		}
+		argv, globs, ok := literalArgs(call.Args)
+		if !ok || len(argv) == 0 {
+			return true
+		}
+		name := argv[0]
+		if inner, _, _ := shell.ResolveArgv(argv); len(inner) > 0 {
+			name = inner[0]
+		}
+		// A command name with a glob or brace in it may expand to git.
+		if (globs[0] != noGlob || strings.ContainsAny(name, "*?[{")) || filepath.Base(name) == "git" {
+			found = true
+		}
+		return !found
+	})
+	return found
+}
+
 // bashGrantKey returns what "allow for session" covers for a command. A
 // single plain command run by bare name is keyed by its program name, so
 // approving `git commit -m x` approves every later `git` call. Anything else

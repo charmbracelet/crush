@@ -46,12 +46,15 @@ func TestCommandsHelpHidesTabWithoutLists(t *testing.T) {
 	t.Parallel()
 	c := newPickerTestCommands(t)
 	text := strings.Join(drawFits(t, c, 100, 30), "\n")
-	require.NotContains(t, text, "tab")
+	require.NotContains(t, text, "switch selection")
 	require.Contains(t, text, "esc")
+	require.False(t, c.keyMap.Tab.Enabled())
+	require.NotContains(t, c.help.View(c), "tab")
 
 	c, err := NewCommands(newPickerTestCommon(), "", false, false, false, false,
 		[]commands.CustomCommand{{ID: "user:hi", Name: "hi"}}, nil)
 	require.NoError(t, err)
 	help := c.ShortHelp()
 	require.Equal(t, "tab", help[len(help)-1].Help().Key)
+	require.True(t, help[len(help)-1].Enabled())
 }

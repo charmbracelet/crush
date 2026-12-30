@@ -259,6 +259,7 @@ func (a *sessionAgent) completeTurn(ctx context.Context, call SessionAgentCall, 
 	}
 	if out.err != nil {
 		complete.Error = out.err.Error()
+		complete.ErrorCategory = RunErrorCategory(out.err)
 		complete.Cancelled = errors.Is(out.err, context.Canceled)
 	}
 	a.publishRunComplete(ctx, call, complete)

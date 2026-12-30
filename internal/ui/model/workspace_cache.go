@@ -141,6 +141,7 @@ type queueClearedMsg struct{}
 // rejected prompt gets no RunComplete, so err must end its turn.
 type agentRunSubmittedMsg struct {
 	sessionID string
+	runID     string
 	// pendingID is the optimistic queue entry for the prompt, or zero.
 	pendingID uint64
 	err       error
@@ -264,6 +265,10 @@ func (m *UI) applyBusyState(msg busyStateMsg) []tea.Cmd {
 	m.agentBusyCache.set(msg.agentBusy)
 	m.permModeCache.set(msg.permMode)
 	m.agentReady = msg.ready
+	if msg.ready && m.state != uiOnboarding && m.com != nil {
+		// A user can finish setup in their config between launches.
+		m.com.Onboarding.Completed("external")
+	}
 	// Follow the provider of the model in view, as on a session switch.
 	if prev, next := m.agentModel.ModelCfg.Provider, msg.model.ModelCfg.Provider; prev != "" && next != "" && next != prev {
 		m.applyThemeForProvider(next)

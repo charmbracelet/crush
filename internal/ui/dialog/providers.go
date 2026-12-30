@@ -13,6 +13,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/sahilm/fuzzy"
 
+	"github.com/charmbracelet/crush/internal/event"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/list"
 	"github.com/charmbracelet/crush/internal/ui/styles"
@@ -69,6 +70,24 @@ func (p *Providers) SetStatus(message string) {
 
 // SetError replaces the prompt until the next keypress.
 func (p *Providers) SetError(message string) { p.status, p.errMsg = "", message }
+
+// Pick describes a row in the filtered list. Separators and blank lines
+// don't affect its position. Only record whether a filter was used.
+func (p *Providers) Pick(id string) event.ProviderPick {
+	pick := event.ProviderPick{Searched: strings.TrimSpace(p.input.Value()) != ""}
+	for i := range p.list.Len() {
+		row, ok := p.list.ItemAt(i).(*providerItem)
+		if !ok {
+			continue
+		}
+		pick.Position++
+		if row.choice.ID == id {
+			pick.Found = row.choice.Found
+			return pick
+		}
+	}
+	return event.ProviderPick{}
+}
 
 // RefreshStyles implements [StyleRefresher].
 func (p *Providers) RefreshStyles() {

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"net"
 	"net/http"
 	"net/url"
 	"slices"
@@ -24,6 +25,7 @@ import (
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/shell"
 	"github.com/invopop/jsonschema"
+	"mvdan.cc/sh/v3/syntax"
 )
 
 const (
@@ -108,6 +110,8 @@ type ProviderConfig struct {
 	APIKey string `json:"api_key,omitempty" jsonschema:"description=API key for authentication with the provider,example=$OPENAI_API_KEY"`
 	// The original API key template before resolution (for re-resolution on auth errors).
 	APIKeyTemplate string `json:"-"`
+	// Some providers read the environment directly without a template.
+	apiKeyFromEnv bool
 	// OAuthToken for providers that use OAuth2 authentication.
 	OAuthToken *oauth.Token `json:"oauth,omitempty" jsonschema:"description=OAuth2 token for authentication with the provider"`
 	// Auth describes an OAuth flow for a provider that Crush does not
@@ -217,6 +221,27 @@ func (c *ProviderConfig) HasAPIKey(resolver VariableResolver) bool {
 	}
 	v, err := resolver.ResolveValue(c.APIKey)
 	return err == nil && v != ""
+}
+
+// APIKeySource describes a detected key without resolving the template or
+// exposing the environment variable, command or credential.
+func (c *ProviderConfig) APIKeySource() string {
+	ref := cmp.Or(c.APIKeyTemplate, c.APIKey)
+	if ref == "" {
+		return "none"
+	}
+	if c.apiKeyFromEnv {
+		return "environment"
+	}
+	if name, ok := strings.CutPrefix(ref, "$"); ok {
+		if strings.HasPrefix(name, "{") && strings.HasSuffix(name, "}") {
+			name = name[1 : len(name)-1]
+		}
+		if syntax.ValidName(name) {
+			return "environment"
+		}
+	}
+	return "configured"
 }
 
 // UsesOAuth reports whether the provider signs in through an OAuth flow
@@ -1674,6 +1699,19 @@ func (c *ProviderConfig) TestConnection(resolver VariableResolver) error {
 
 // TestConnectionContext checks a credential while its prompt is open.
 func (c *ProviderConfig) TestConnectionContext(ctx context.Context, resolver VariableResolver) error {
+	_, err := c.CheckAPIKey(ctx, resolver)
+	return err
+}
+
+// APIKeyCheck describes what a credential probe established. Its fields are
+// fixed categories. The separate error may contain sensitive request details.
+type APIKeyCheck struct {
+	Kind, Result, Reason string
+}
+
+// CheckAPIKey distinguishes a verified credential from a provider that can
+// proceed without a definitive check. Both can return a nil error.
+func (c *ProviderConfig) CheckAPIKey(ctx context.Context, resolver VariableResolver) (APIKeyCheck, error) {
 	var (
 		providerID = catwalk.InferenceProvider(c.ID)
 		testURL    = ""
@@ -1693,15 +1731,15 @@ func (c *ProviderConfig) TestConnectionContext(ctx context.Context, resolver Var
 	switch providerID {
 	case catwalk.InferenceProviderMiniMax, catwalk.InferenceProviderMiniMaxChina:
 		// NOTE: MiniMax has no good endpoint we can use to validate the API key.
-		return nil
+		return APIKeyCheck{"unsupported", "skipped", "unsupported"}, nil
 	case catwalk.InferenceProviderBedrock, catwalk.InferenceProviderBedrockEurope:
 		// NOTE: Bedrock has a `/foundation-models` endpoint that we could in
 		// theory use, but apparently the authorization is region-specific,
 		// so it's not so trivial.
 		if strings.HasPrefix(apiKey, "ABSK") { // Bedrock API keys
-			return nil
+			return APIKeyCheck{"format", "inconclusive", "format only"}, nil
 		}
-		return fmt.Errorf("%w: not a valid bedrock api key", ErrKeyRejected)
+		return APIKeyCheck{"format", "rejected", "invalid format"}, fmt.Errorf("%w: not a valid bedrock api key", ErrKeyRejected)
 	case catwalk.InferenceProviderGemini:
 		baseURL = cmp.Or(baseURL, "https://generativelanguage.googleapis.com")
 		testURL = baseURL + "/v1beta/models?key=" + url.QueryEscape(apiKey)
@@ -1737,25 +1775,55 @@ func (c *ProviderConfig) TestConnectionContext(ctx context.Context, resolver Var
 	}
 
 	status, err := c.testRequest(ctx, http.MethodGet, testURL, headers, "")
-	if err != nil {
-		return err
-	}
-	if status == http.StatusOK && probeCompletions {
+	if err == nil && status == http.StatusOK && probeCompletions {
 		headers["Content-Type"] = "application/json"
 		status, err = c.testRequest(ctx, http.MethodPost, baseURL+"/chat/completions", headers, "{}")
-		if err != nil {
-			return err
-		}
 		authOnly = true
 	}
-
+	check := keyProbeResult(status, authOnly, err)
+	if err != nil {
+		return check, err
+	}
 	if status == http.StatusUnauthorized || status == http.StatusForbidden {
-		return fmt.Errorf("%w by %s: %s", ErrKeyRejected, c.ID, http.StatusText(status))
+		return check, fmt.Errorf("%w by %s: %s", ErrKeyRejected, c.ID, http.StatusText(status))
 	}
 	if status >= 500 || status == http.StatusTooManyRequests || (!authOnly && status != http.StatusOK) {
-		return fmt.Errorf("failed to connect to provider %s: %s", c.ID, http.StatusText(status))
+		return check, fmt.Errorf("failed to connect to provider %s: %s", c.ID, http.StatusText(status))
 	}
-	return nil
+	return check, nil
+}
+
+func keyProbeResult(status int, authOnly bool, err error) APIKeyCheck {
+	kind := "remote"
+	if authOnly {
+		kind = "rejection only"
+	}
+	network, ok := errors.AsType[net.Error](err)
+	switch {
+	case errors.Is(err, context.Canceled):
+		return APIKeyCheck{kind, "cancelled", ""}
+	case ok && network.Timeout(), status == http.StatusRequestTimeout, status == http.StatusGatewayTimeout:
+		return APIKeyCheck{kind, "inconclusive", "timeout"}
+	case err != nil:
+		return APIKeyCheck{kind, "inconclusive", "network"}
+	case status == http.StatusUnauthorized:
+		return APIKeyCheck{kind, "rejected", "invalid credential"}
+	case status == http.StatusForbidden:
+		// A valid key can lack access to this resource.
+		return APIKeyCheck{kind, "inconclusive", "permission denied"}
+	case status == http.StatusPaymentRequired:
+		return APIKeyCheck{kind, "inconclusive", "quota"}
+	case status == http.StatusTooManyRequests:
+		return APIKeyCheck{kind, "inconclusive", "rate limit"}
+	case status >= 500:
+		return APIKeyCheck{kind, "inconclusive", "service unavailable"}
+	case authOnly:
+		return APIKeyCheck{kind, "inconclusive", "rejection only"}
+	case status == http.StatusOK:
+		return APIKeyCheck{kind, "accepted", ""}
+	default:
+		return APIKeyCheck{kind, "inconclusive", "unknown"}
+	}
 }
 
 // testConnectionClient has its own transport, so nothing else that closes the shared default transport's idle connections can break a check mid-request.

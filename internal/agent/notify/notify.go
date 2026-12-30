@@ -89,12 +89,13 @@ type Notification struct {
 // terminal event even when the session is busy and other turns are
 // finishing on the same session.
 type RunComplete struct {
-	SessionID string
-	RunID     string
-	MessageID string
-	Text      string
-	Error     string
-	Cancelled bool
+	SessionID     string
+	RunID         string
+	MessageID     string
+	Text          string
+	Error         string
+	ErrorCategory string
+	Cancelled     bool
 }
 
 // QueueChanged reports the prompts waiting for a session's agent after they

@@ -14,6 +14,7 @@ import (
 	"charm.land/catwalk/v3/pkg/catwalk"
 	"charm.land/x/nerdfont"
 	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/event"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/styles"
 	uv "github.com/charmbracelet/ultraviolet"
@@ -104,7 +105,15 @@ func NewDetectedAPIKey(com *common.Common, p catwalk.Provider, pc config.Provide
 
 type apiKeyResult struct {
 	from    *APIKeyInput
+	check   config.APIKeyCheck
 	problem string
+}
+
+func (m *APIKeyInput) onboardingMetrics() *event.Onboarding {
+	if !m.isOnboarding {
+		return nil
+	}
+	return m.com.Onboarding
 }
 
 // HandleMsg implements [Dialog].
@@ -114,14 +123,22 @@ func (m *APIKeyInput) HandleMsg(msg tea.Msg) Action {
 		if msg.from != m {
 			return nil
 		}
+		metrics := m.onboardingMetrics()
+		if m.state == APIKeyInputStateVerifying {
+			metrics.CheckFinished(msg.check.Kind, msg.check.Result, msg.check.Reason)
+		} else if m.state == APIKeyInputStateSaving && msg.problem != "" {
+			metrics.Failed("credential save", "write", true)
+		}
 		if msg.problem != "" {
 			m.state, m.problem = APIKeyInputStateError, msg.problem
+			metrics.Step("key entry")
 			return nil
 		}
 		if m.state == APIKeyInputStateSaving || m.detected != nil && m.input.Value() == "" {
 			return ActionSelectModel{Provider: m.provider, Model: m.model, ModelType: m.modelType}
 		}
 		m.state = APIKeyInputStateVerified
+		metrics.Step("key verified")
 	case spinner.TickMsg:
 		if m.state == APIKeyInputStateVerifying || m.state == APIKeyInputStateSaving {
 			return m.tickSpinner(msg)
@@ -137,6 +154,9 @@ func (m *APIKeyInput) HandleMsg(msg tea.Msg) Action {
 		case key.Matches(msg, CloseKey):
 			if m.cancel != nil {
 				m.cancel()
+			}
+			if m.state == APIKeyInputStateVerifying {
+				m.onboardingMetrics().CheckFinished("", "cancelled", "")
 			}
 			return ActionClose{}
 		case m.state == APIKeyInputStateVerifying:
@@ -312,21 +332,24 @@ func (m *APIKeyInput) verifyAPIKey() tea.Cmd {
 		BaseURL:      m.provider.APIEndpoint,
 		ExtraHeaders: m.provider.DefaultHeaders,
 	}
+	source := "entered"
 	if m.detected != nil && m.input.Value() == "" {
 		pc = *m.detected
+		source = pc.APIKeySource()
 	}
+	m.onboardingMetrics().CheckStarted(source)
 	ws := m.com.Workspace
 	return tea.Batch(m.spinner.Tick, func() tea.Msg {
 		defer cancel()
 		start := time.Now()
-		err := pc.TestConnectionContext(ctx, ws.Resolver())
+		check, err := pc.CheckAPIKey(ctx, ws.Resolver())
 		// Give the spinner time to appear even for a fast response.
 		select {
 		case <-ctx.Done():
 			return nil
 		case <-time.After(750*time.Millisecond - time.Since(start)):
 		}
-		result := apiKeyResult{from: m}
+		result := apiKeyResult{from: m, check: check}
 		switch {
 		case errors.Is(err, config.ErrKeyRejected):
 			result.problem = "API Key rejected. Try again?"
@@ -339,6 +362,7 @@ func (m *APIKeyInput) verifyAPIKey() tea.Cmd {
 
 func (m *APIKeyInput) saveKey() tea.Cmd {
 	m.state = APIKeyInputStateSaving
+	m.onboardingMetrics().Step("saving")
 	ws, provider, value, onboarding := m.com.Workspace, m.provider, m.input.Value(), m.isOnboarding
 	return tea.Batch(m.spinner.Tick, func() tea.Msg {
 		var err error

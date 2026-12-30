@@ -1,6 +1,7 @@
 package dialog
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/catwalk/v3/pkg/catwalk"
 	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/event"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/styles"
 	"github.com/charmbracelet/crush/internal/workspace"
@@ -258,4 +260,56 @@ func TestAPIKeyCancelAndSave(t *testing.T) {
 	result := m.HandleMsg(checkedKey(t, cmd))
 	require.Equal(t, "ABSK-test", ws.saved)
 	require.Equal(t, "bedrock", result.(ActionSelectModel).Model.Provider)
+}
+
+func TestAPIKeyOnboardingEvents(t *testing.T) {
+	t.Parallel()
+	com := newTestAPIKeyInput().com
+	com.Workspace = &keyTestWorkspace{}
+	var started, results, failures, steps []string
+	com.Onboarding = event.NewOnboarding(func(name string, props ...any) {
+		require.NotContains(t, fmt.Sprint(props...), "private")
+		values := make(map[string]any)
+		for i := 0; i < len(props); i += 2 {
+			values[props[i].(string)] = props[i+1]
+		}
+		switch name {
+		case "crush onboarding credential check started":
+			started = append(started, values["credential source"].(string))
+		case "crush onboarding credential check finished":
+			results = append(results, values["result"].(string))
+		case "crush onboarding failed":
+			failures = append(failures, values["operation"].(string))
+		case "crush onboarding step entered":
+			steps = append(steps, values["step"].(string))
+		}
+	})
+	com.Onboarding.Start()
+	p := catwalk.Provider{ID: "bedrock"}
+	enter := tea.KeyPressMsg{Code: tea.KeyEnter}
+	esc := tea.KeyPressMsg{Code: tea.KeyEsc}
+
+	// An existing key fails, then a replacement passes the format check.
+	m, cmd := NewDetectedAPIKey(com, p, config.ProviderConfig{
+		ID: "bedrock", APIKey: "private", APIKeyTemplate: "$private",
+	})
+	m.HandleMsg(checkedKey(t, cmd))
+	m.HandleMsg(tea.PasteMsg{Content: "ABSK-private"})
+	require.Len(t, started, 1)
+	m.HandleMsg(checkedKey(t, m.HandleMsg(enter).(ActionCmd).Cmd))
+	m.HandleMsg(enter)
+	m.HandleMsg(apiKeyResult{from: m, problem: "private save error"})
+	require.Equal(t, []string{"credential save"}, failures)
+	require.Equal(t, []string{"provider list", "key verification", "key entry", "key verification", "key verified", "saving", "key entry"}, steps)
+
+	// Cancelling a retry closes its check. Later key edits outside onboarding
+	// must never be included, even when they share the same UI context.
+	m.HandleMsg(enter)
+	m.HandleMsg(esc)
+	other, _ := NewAPIKeyInput(com, false, p, config.SelectedModel{}, config.SelectedModelTypeLarge)
+	other.HandleMsg(tea.PasteMsg{Content: "private"})
+	other.HandleMsg(enter)
+	other.HandleMsg(esc)
+	require.Equal(t, []string{"environment", "entered", "entered"}, started)
+	require.Equal(t, []string{"rejected", "inconclusive", "cancelled"}, results)
 }

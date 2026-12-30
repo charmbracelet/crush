@@ -165,9 +165,10 @@ func (b *Backend) runAgent(ws *Workspace, coord agent.Coordinator, msg proto.Age
 	}
 	if rc := ws.RunCompletions(); rc != nil {
 		rc.PublishMustDeliver(ctx, pubsub.UpdatedEvent, notify.RunComplete{
-			SessionID: msg.SessionID,
-			RunID:     msg.RunID,
-			Error:     err.Error(),
+			SessionID:     msg.SessionID,
+			RunID:         msg.RunID,
+			Error:         err.Error(),
+			ErrorCategory: agent.RunErrorCategory(err),
 		})
 	}
 }

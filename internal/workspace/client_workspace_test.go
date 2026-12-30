@@ -20,6 +20,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/crush/internal/agent"
 	"github.com/charmbracelet/crush/internal/agent/notify"
 	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/app"
@@ -377,6 +378,32 @@ func TestTranslateEvent_UnusedEventsAreQuiet(t *testing.T) {
 		Payload: proto.Terminal{ID: "001", SessionID: "s1"},
 	}))
 	require.Empty(t, logs.String())
+}
+
+func TestClientWorkspaceRunCorrelation(t *testing.T) {
+	t.Parallel()
+
+	got := make(chan proto.AgentMessage, 1)
+	srv := clienttest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req proto.AgentMessage
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		got <- req
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer srv.Close()
+
+	u, err := url.Parse(srv.URL)
+	require.NoError(t, err)
+	c, err := client.NewClient(t.TempDir(), "tcp", u.Host)
+	require.NoError(t, err)
+	ws := NewClientWorkspace(c, proto.Workspace{ID: "ws-1"})
+	require.NoError(t, ws.AgentRun(agent.WithRunID(t.Context(), "turn-1"), "s1", "hello"))
+	require.Equal(t, "turn-1", (<-got).RunID)
+	out := ws.translateEvent(pubsub.Event[proto.RunComplete]{
+		Payload: proto.RunComplete{SessionID: "s1", RunID: "turn-1", Error: "denied", ErrorCategory: "auth"},
+	}).(pubsub.Event[notify.RunComplete])
+	require.Equal(t, "turn-1", out.Payload.RunID)
+	require.Equal(t, "auth", out.Payload.ErrorCategory)
 }
 
 func TestTranslateReauthenticateEvent(t *testing.T) {

@@ -94,7 +94,7 @@ func PollForToken(ctx context.Context, dc *DeviceCode) (*oauth.Token, error) {
 		return token, nil
 	}
 
-	return nil, fmt.Errorf("authorization timed out")
+	return nil, &oauth.AuthorizationError{Code: "expired_token", Message: "authorization timed out"}
 }
 
 var (
@@ -142,7 +142,7 @@ func tryGetToken(ctx context.Context, deviceCode string) (*oauth.Token, error) {
 	case "slow_down":
 		return nil, errSlowDown
 	default:
-		return nil, fmt.Errorf("authorization failed: %s", result.Error)
+		return nil, &oauth.AuthorizationError{Code: result.Error, Message: "authorization failed: " + result.Error}
 	}
 }
 

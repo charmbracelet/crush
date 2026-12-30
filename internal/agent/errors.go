@@ -2,9 +2,11 @@ package agent
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"strings"
 	"unicode"
@@ -41,6 +43,42 @@ type TurnError struct {
 func (e *TurnError) Error() string { return e.Err.Error() }
 
 func (e *TurnError) Unwrap() error { return e.Err }
+
+// RunErrorCategory classifies a run before it crosses the client boundary.
+// A provider's error message can contain request data and is never a label.
+func RunErrorCategory(err error) string {
+	err = lastAttempt(err)
+	if err == nil || errors.Is(err, context.Canceled) {
+		return ""
+	}
+	if _, ok := errors.AsType[*requestTimeoutError](err); ok || errors.Is(err, context.DeadlineExceeded) {
+		return "timeout"
+	}
+	if p, ok := errors.AsType[*fantasy.ProviderError](err); ok {
+		switch p.StatusCode {
+		case http.StatusUnauthorized:
+			return "auth"
+		case http.StatusForbidden:
+			return "permission denied"
+		case http.StatusPaymentRequired:
+			return "quota"
+		case http.StatusTooManyRequests:
+			return "rate limit"
+		case http.StatusRequestTimeout, http.StatusGatewayTimeout:
+			return "timeout"
+		}
+		if p.StatusCode >= 500 {
+			return "service unavailable"
+		}
+	}
+	if e, ok := errors.AsType[net.Error](err); ok {
+		if e.Timeout() {
+			return "timeout"
+		}
+		return "network"
+	}
+	return "unknown"
+}
 
 // contextTooSmallError ends a request whose model's context window cannot
 // hold Crush's prompt, tools, and context files plus a compacted

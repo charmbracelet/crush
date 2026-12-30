@@ -72,6 +72,7 @@ func NewLocalSetup(com *common.Common, provider catwalk.Provider) (*LocalSetup, 
 	m.input.SetVirtualCursor(false)
 	m.input.SetStyles(com.Styles.TextInput)
 	m.input.Prompt = "> "
+	defer m.trackStep()
 
 	// Even a client on the same machine cannot write provider endpoints
 	// through the server API.
@@ -108,6 +109,20 @@ func NewLocalSetup(com *common.Common, provider catwalk.Provider) (*LocalSetup, 
 
 // ID implements Dialog.
 func (m *LocalSetup) ID() string { return LocalSetupID }
+
+func (m *LocalSetup) trackStep() {
+	step := [...]string{
+		localAddress:    "server address",
+		localProbing:    "model discovery",
+		localFailed:     "server error",
+		localChoosing:   "model selection",
+		localReady:      "model confirmation",
+		localSaving:     "saving",
+		localServerMode: "server configuration",
+		localConfigured: "configured endpoint",
+	}
+	m.com.Onboarding.Method("local", "none", step[m.step])
+}
 
 // Local addresses are saved as config values. Keep them literal even when
 // they pass through config's shell resolver on subsequent launches.
@@ -168,6 +183,7 @@ func (m *LocalSetup) showModels(msg localModelsMsg) {
 	m.models.ScrollToTop()
 	switch len(items) {
 	case 0:
+		m.com.Onboarding.Failed("model discovery", "no models", true)
 		m.problem = "No chat models found on " + m.provider.Name + "."
 		m.hint = "Load a model that supports tools, then try again."
 	case 1:
@@ -181,15 +197,23 @@ func (m *LocalSetup) probeError(err error) (string, string) {
 	name := m.provider.Name
 	response, ok := errors.AsType[*discover.ModelListError](err)
 	if !ok {
+		reason := "network"
+		if errors.Is(err, context.DeadlineExceeded) {
+			reason = "timeout"
+		}
+		m.com.Onboarding.Failed("model discovery", reason, true)
 		return "Couldn’t reach " + name + ".", "Start the server or edit the address, then try again."
 	}
 	switch response.StatusCode {
 	case http.StatusUnauthorized, http.StatusForbidden:
+		m.com.Onboarding.Failed("model discovery", "authentication required", true)
 		return name + " requires authentication.",
 			"In crushrc, use provider add " + string(m.provider.ID) + " with --base-url and --api-key, then restart Crush."
 	case http.StatusTooManyRequests, http.StatusInternalServerError, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		m.com.Onboarding.Failed("model discovery", "service unavailable", true)
 		return fmt.Sprintf("%s returned HTTP %d.", name, response.StatusCode), "Check the server, then try again."
 	default:
+		m.com.Onboarding.Failed("model discovery", "incompatible endpoint", true)
 		return "Couldn’t list models on " + name + ".",
 			"Check the API address or use provider add and model add in crushrc, then restart Crush."
 	}
@@ -253,6 +277,12 @@ func (m *LocalSetup) save() tea.Cmd {
 
 // HandleMsg implements Dialog.
 func (m *LocalSetup) HandleMsg(msg tea.Msg) Action {
+	previous := m.step
+	defer func() {
+		if m.step != previous {
+			m.trackStep()
+		}
+	}()
 	switch msg := msg.(type) {
 	case localModelsMsg:
 		if msg.from == m && m.step == localProbing {
@@ -263,6 +293,7 @@ func (m *LocalSetup) HandleMsg(msg tea.Msg) Action {
 			if msg.problem == "" {
 				return msg.action
 			}
+			m.com.Onboarding.Failed("server configuration", "save", true)
 			m.step, m.problem = localFailed, msg.problem
 			m.hint = "Check your Crush configuration, then try again."
 		}
@@ -276,6 +307,7 @@ func (m *LocalSetup) HandleMsg(msg tea.Msg) Action {
 		}
 		if key.Matches(msg, backKey) {
 			if m.step == localAddress && m.previous != localAddress {
+				m.com.Onboarding.Back()
 				m.step = m.previous
 				return nil
 			}
@@ -290,6 +322,7 @@ func (m *LocalSetup) HandleMsg(msg tea.Msg) Action {
 			}
 			address, ok := localEndpoint(cmp.Or(m.input.Value(), m.input.Placeholder))
 			if !ok {
+				m.com.Onboarding.InlineError("server address", "invalid endpoint")
 				m.input.Err = errInvalidServerAddress
 				return nil
 			}

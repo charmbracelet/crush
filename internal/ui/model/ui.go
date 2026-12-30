@@ -224,11 +224,11 @@ type (
 		disabled map[string]bool
 		enabled  map[string]bool
 	}
-	// sendMessageMsg is sent to send a message.
-	// currently only used for mcp prompts.
+	// sendMessageMsg carries a prompt loaded asynchronously.
 	sendMessageMsg struct {
 		Content     string
 		Attachments []message.Attachment
+		projectInit bool
 	}
 
 	// closeDialogMsg is sent to close the current dialog.
@@ -428,6 +428,7 @@ type UI struct {
 	// reported to the terminal until the user has seen it. See
 	// trackTurnOutcome.
 	turnOutcome tea.ProgramState
+	activation  map[string]onboardingTurn
 
 	// caps hold different terminal capabilities that we query for.
 	caps common.Capabilities
@@ -815,6 +816,19 @@ func New(com *common.Common, initialSessionID string, continueLast bool) *UI {
 
 	// set initial state
 	ui.setState(desiredState, desiredFocus)
+	// A clean launch has an intentionally disposable data directory.
+	if com.Onboarding == nil && !config.IsClean() {
+		cfg := com.Config()
+		id := cfg.Models[config.SelectedModelTypeLarge].Provider
+		var pc config.ProviderConfig
+		if cfg.Providers != nil {
+			pc, _ = cfg.Providers.Get(id)
+		}
+		com.Onboarding = event.OpenOnboarding(config.GlobalWorkspaceDir(), desiredState == uiOnboarding, id, onboardingMethod(pc))
+		if ui.agentReady && desiredState != uiOnboarding {
+			com.Onboarding.Completed("external")
+		}
+	}
 
 	opts := com.Config().Options
 
@@ -1179,8 +1193,10 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			cmds = append(cmds, cmd)
 		}
 	case pubsub.Event[notify.RunComplete]:
-		cmds = append(cmds, m.endPendingTurn(msg.Payload.SessionID))
-		if cmd := m.handlePlanHandoff(msg.Payload); cmd != nil {
+		rc := msg.Payload
+		m.finishOnboardingTurn(rc.SessionID, rc.RunID, rc.Cancelled, rc.Error != "" || rc.ErrorCategory != "", rc.ErrorCategory)
+		cmds = append(cmds, m.endPendingTurn(rc.SessionID))
+		if cmd := m.handlePlanHandoff(rc); cmd != nil {
 			cmds = append(cmds, cmd)
 		}
 	case busyStateMsg:
@@ -1208,7 +1224,11 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.pending.sessionID == msg.sessionID {
 			m.pending.submitting = false
 		}
-		if msg.err != nil {
+		cancelled := errors.Is(msg.err, context.Canceled)
+		if msg.err != nil && msg.runID != "" {
+			m.finishOnboardingTurn(msg.sessionID, msg.runID, cancelled, true, agent.RunErrorCategory(msg.err))
+		}
+		if msg.err != nil && !cancelled {
 			// The run never started, so no terminal event is coming to
 			// retire its spinner.
 			cmds = append(cmds, m.endPendingTurn(msg.sessionID), util.ReportError(msg.err))
@@ -1320,7 +1340,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmds = append(cmds, m.applyModeSwitch(msg)...)
 
 	case sendMessageMsg:
-		cmds = append(cmds, m.sendMessage(msg.Content, msg.Attachments...))
+		cmds = append(cmds, m.submitMessage(msg, false))
 
 	case userCommandsLoadedMsg:
 		m.customCommands = msg.Commands
@@ -2831,6 +2851,7 @@ func (m *UI) handleDialogAction(action dialog.Action) tea.Cmd {
 		if isOnboarding {
 			if _, root := m.dialog.DialogLast().(*dialog.Providers); !root {
 				m.dialog.CloseFrontDialog()
+				m.onboardingBack()
 			}
 			break
 		}
@@ -2847,6 +2868,9 @@ func (m *UI) handleDialogAction(action dialog.Action) tea.Cmd {
 		}
 	case dialog.ActionCloseOAuth:
 		m.dialog.CloseFrontDialog()
+		if isOnboarding {
+			m.onboardingBack()
+		}
 
 		if !isOnboarding && m.focus == uiFocusEditor {
 			cmds = append(cmds, m.textarea.Focus())
@@ -3264,6 +3288,9 @@ func (m *UI) handleDialogAction(action dialog.Action) tea.Cmd {
 		})
 		m.dialog.CloseDialog(dialog.CommandsID)
 	case dialog.ActionQuit:
+		if isOnboarding {
+			m.com.Onboarding.Exited()
+		}
 		m.quitting = true
 		cmds = append(cmds, tea.Quit)
 	case dialog.ActionEnableDockerMCP:
@@ -3744,6 +3771,9 @@ func (m *UI) openAuthenticationDialog(provider catwalk.Provider, model config.Se
 	}
 
 	m.dialog.OpenDialogWithGrace(dlg)
+	if isOnboarding {
+		m.onboardingAuth(dlg)
+	}
 	return cmd
 }
 
@@ -3785,6 +3815,9 @@ func (m *UI) openAuthenticationDialogWithMethod(provider catwalk.Provider, model
 	}
 
 	m.dialog.OpenDialogWithGrace(dlg)
+	if isOnboarding {
+		m.onboardingAuth(dlg)
+	}
 	return cmd
 }
 
@@ -6237,6 +6270,11 @@ func (m *UI) sendMessage(content string, attachments ...message.Attachment) tea.
 
 // sendMessageInternal can hide a generated continuation from the chat.
 func (m *UI) sendMessageInternal(content string, hidden bool, attachments ...message.Attachment) tea.Cmd {
+	return m.submitMessage(sendMessageMsg{Content: content, Attachments: attachments}, hidden)
+}
+
+func (m *UI) submitMessage(msg sendMessageMsg, hidden bool) tea.Cmd {
+	content, attachments := msg.Content, msg.Attachments
 	if err := m.com.Workspace.AgentReadyErr(); err != nil {
 		return util.ReportError(err)
 	}
@@ -6263,6 +6301,10 @@ func (m *UI) sendMessageInternal(content string, hidden bool, attachments ...mes
 	// turn's spinner and clock. A fresh turn gets its own, from now.
 	sessionID := m.currentSessionID()
 	queued := m.turnInFlight(sessionID)
+	var runID string
+	if !queued && !hidden && !msg.projectInit {
+		runID = m.beginOnboardingTurn(sessionID)
+	}
 	// Loading an idle session freezes ghost spinners; sending unfreezes.
 	m.animClock.frozen = false
 	if !queued {
@@ -6314,11 +6356,17 @@ func (m *UI) sendMessageInternal(content string, hidden bool, attachments ...mes
 		if hidden {
 			runCtx = message.WithHiddenUserMessage(runCtx)
 		}
-		err := m.com.Workspace.AgentRun(runCtx, sessionID, content, attachments...)
-		if errors.Is(err, context.Canceled) {
-			err = nil
+		if runID != "" {
+			runCtx = agent.WithRunCompleteMarker(agent.WithRunID(runCtx, runID))
 		}
-		return agentRunSubmittedMsg{sessionID: sessionID, pendingID: pendingID, err: err}
+		err := m.com.Workspace.AgentRun(runCtx, sessionID, content, attachments...)
+		// A local run can return an error from a later queued prompt.
+		// Prefer its own published result even if it arrives after this.
+		result := agentRunSubmittedMsg{sessionID: sessionID, pendingID: pendingID, err: err}
+		if !agent.RunCompletePublished(runCtx) {
+			result.runID = runID
+		}
+		return result
 	}))
 	return tea.Batch(cmds...)
 }

@@ -2,6 +2,7 @@ package dialog
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/csync"
+	"github.com/charmbracelet/crush/internal/event"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/workspace"
 )
@@ -57,6 +59,40 @@ func runLocalCmd(t *testing.T, m *LocalSetup, action Action) Action {
 	require.True(t, ok)
 	batch := cmd.Cmd().(tea.BatchMsg)
 	return m.HandleMsg(batch[1]())
+}
+
+func TestLocalSetupOnboardingEvents(t *testing.T) {
+	t.Parallel()
+	com := localTestCommon(&localTestWorkspace{})
+	var steps, reasons []string
+	com.Onboarding = event.NewOnboarding(func(name string, props ...any) {
+		require.NotContains(t, fmt.Sprint(props...), "private")
+		for i := 0; i < len(props); i += 2 {
+			if name == "crush onboarding step entered" && props[i] == "step" {
+				steps = append(steps, props[i+1].(string))
+			}
+			if name == "crush onboarding failed" && props[i] == "reason" {
+				reasons = append(reasons, props[i+1].(string))
+			}
+		}
+	})
+	com.Onboarding.Start()
+	m, _ := NewLocalSetup(com, catwalk.Provider{ID: "litellm"})
+	enter := tea.KeyPressMsg{Code: tea.KeyEnter}
+	m.HandleMsg(tea.PasteMsg{Content: "https://private.example/api"})
+	m.HandleMsg(enter)
+	m.HandleMsg(localModelsMsg{from: m, err: errors.New("private url")})
+	m.HandleMsg(enter)
+	m.HandleMsg(localModelsMsg{from: m})
+	m.HandleMsg(enter)
+	m.HandleMsg(localModelsMsg{from: m, models: []catwalk.Model{{ID: "private model"}}})
+	m.HandleMsg(enter)
+	m.HandleMsg(localSavedMsg{from: m, problem: "private error"})
+	require.Equal(t, []string{"network", "no models", "save"}, reasons)
+	require.Equal(t, []string{
+		"provider list", "server address", "model discovery", "server error",
+		"model discovery", "server error", "model discovery", "model confirmation", "saving", "server error",
+	}, steps)
 }
 
 func TestLocalSetupConnectAndPick(t *testing.T) {

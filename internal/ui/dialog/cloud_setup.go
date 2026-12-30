@@ -63,6 +63,7 @@ func (m *CloudSetup) RefreshStyles() {
 // NewCloudSetup starts setup with the workspace's provider configuration.
 func NewCloudSetup(com *common.Common, provider catwalk.Provider) (*CloudSetup, tea.Cmd) {
 	m := &CloudSetup{authBase: newAuthBase(com, com.Styles.Dialog.OAuth.Spinner), provider: provider}
+	defer m.TrackStep()
 	switch provider.ID {
 	case catwalk.InferenceProviderVertexAI:
 		m.step = vertexSetup
@@ -86,6 +87,27 @@ func NewCloudSetup(com *common.Common, provider catwalk.Provider) (*CloudSetup, 
 		}
 	}
 	return m, nil
+}
+
+// TrackStep also runs when returning from the nested key prompt.
+func (m *CloudSetup) TrackStep() {
+	tracker := m.com.Onboarding
+	if m.busy {
+		tracker.Step("cloud configuration")
+		return
+	}
+	switch m.step {
+	case bedrockMethod:
+		tracker.Method("", "", "aws method")
+	case awsProfile:
+		tracker.Method("aws chain", "sdk", "aws credentials")
+	case vertexSetup:
+		tracker.Method("google adc", "sdk", "google credentials")
+	case azureEndpoint:
+		tracker.Method("api key", "", "azure endpoint")
+	case azureServer:
+		tracker.Step("server configuration")
+	}
 }
 
 func cloudProvider(ws workspace.Workspace, id catwalk.InferenceProvider) (config.ProviderConfig, bool) {
@@ -112,6 +134,7 @@ type cloudResult struct {
 	provider catwalk.Provider
 	problem  string
 	needsKey bool
+	reason   string
 }
 
 // check reloads local configuration on retry, including profiles added
@@ -123,12 +146,14 @@ func (m *CloudSetup) check(reload bool) tea.Cmd {
 		result := cloudResult{from: m, provider: provider}
 		if local, ok := ws.(*workspace.AppWorkspace); ok && reload {
 			if err := local.Store().ReloadFromDisk(context.Background()); err != nil {
+				result.reason = "reload"
 				result.problem = "Couldn’t reload your Crush configuration."
 				return result
 			}
 		}
 		pc, ok := cloudProvider(ws, provider.ID)
 		if !ok {
+			result.reason = "missing configuration"
 			result.problem = "Crush couldn’t find this provider’s settings."
 		} else if provider.ID == catwalk.InferenceProviderAzure {
 			result.provider.APIEndpoint = pc.BaseURL
@@ -137,6 +162,7 @@ func (m *CloudSetup) check(reload bool) tea.Cmd {
 				// new key when it points at an Azure resource.
 				address := strings.TrimSuffix(strings.TrimSuffix(pc.BaseURL, "/"), "/openai/v1")
 				if !azureResource.MatchString(address) {
+					result.reason = "invalid endpoint"
 					result.problem = "Check the Azure resource endpoint in your configuration."
 				} else {
 					result.needsKey = true
@@ -150,6 +176,7 @@ func (m *CloudSetup) check(reload bool) tea.Cmd {
 // bedrockRegion loads the other region's catalog, including its own
 // default model IDs. The two regions do not share a model list.
 func (m *CloudSetup) bedrockRegion() tea.Cmd {
+	m.com.Onboarding.Step("aws region")
 	m.busy = true
 	ws := m.com.Workspace
 	target := catwalk.InferenceProviderBedrockEurope
@@ -161,7 +188,7 @@ func (m *CloudSetup) bedrockRegion() tea.Cmd {
 		cfg := ws.Config()
 		_, disabled := cfg.ProviderSetup(string(target))
 		if pc.Disable || disabled || (!configured && cfg != nil && cfg.Options != nil && cfg.Options.DisableDefaultProviders) {
-			return cloudResult{from: m, problem: "The other region is disabled."}
+			return cloudResult{from: m, reason: "disabled", problem: "The other region is disabled."}
 		}
 		providers, _ := ws.KnownProviders()
 		for _, p := range providers {
@@ -169,7 +196,7 @@ func (m *CloudSetup) bedrockRegion() tea.Cmd {
 				return cloudResult{from: m, provider: p}
 			}
 		}
-		return cloudResult{from: m, problem: "The other region is unavailable."}
+		return cloudResult{from: m, reason: "unavailable", problem: "The other region is unavailable."}
 	}
 }
 
@@ -196,10 +223,13 @@ func (m *CloudSetup) HandleMsg(msg tea.Msg) Action {
 		}
 		m.busy, m.problem = false, msg.problem
 		if msg.problem != "" {
+			m.com.Onboarding.Failed("cloud configuration", msg.reason, true)
+			m.TrackStep()
 			return nil
 		}
 		if m.step == bedrockMethod {
 			m.provider = msg.provider
+			m.TrackStep()
 			return nil
 		}
 		if msg.needsKey {
@@ -221,6 +251,8 @@ func (m *CloudSetup) HandleMsg(msg tea.Msg) Action {
 		if key.Matches(msg, backKey) {
 			if m.step == awsProfile && !m.busy {
 				m.step, m.problem = bedrockMethod, ""
+				m.com.Onboarding.Back()
+				m.TrackStep()
 				return nil
 			}
 			return ActionClose{}
@@ -263,18 +295,22 @@ func (m *CloudSetup) submit() Action {
 			return ActionCloudKey{Provider: m.provider}
 		}
 		if configured {
+			m.com.Onboarding.Method("aws chain", "sdk", "aws credentials")
 			return ActionCloudReady{Provider: m.provider}
 		}
 		m.step, m.problem = awsProfile, ""
+		m.TrackStep()
 		return nil
 	case azureEndpoint:
 		address := strings.TrimSuffix(strings.TrimSpace(m.input.Value()), "/")
 		if !azureResource.MatchString(address) {
+			m.com.Onboarding.InlineError("cloud configuration", "invalid endpoint")
 			m.problem = "Enter an HTTPS resource URL ending in .openai.azure.com."
 			return nil
 		}
 		if configured {
 			if strings.TrimSuffix(pc.BaseURL, "/") != address {
+				m.com.Onboarding.InlineError("cloud configuration", "configured endpoint")
 				m.problem = "To change your Azure endpoint, update your configuration."
 				return nil
 			}
@@ -288,6 +324,7 @@ func (m *CloudSetup) submit() Action {
 			return ActionCloudReady{Provider: m.provider}
 		}
 	}
+	m.com.Onboarding.Step("cloud configuration")
 	return ActionCmd{m.check(true)}
 }
 

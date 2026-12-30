@@ -121,7 +121,7 @@ func (f *BrowserFlow) Wait(ctx context.Context) (*oauth.Token, error) {
 
 	query := req.URL.Query()
 	if code := query.Get("error"); code != "" {
-		return nil, fmt.Errorf("authorization failed: %s: %s", code, query.Get("error_description"))
+		return nil, oauth.CallbackError(code, query.Get("error_description"))
 	}
 	if got := query.Get("state"); got != f.state {
 		return nil, fmt.Errorf("authorization state mismatch")
@@ -158,7 +158,7 @@ func (f *BrowserFlow) CompleteWithCode(ctx context.Context, input string) (*oaut
 	if u, err := url.Parse(input); err == nil && u.Scheme != "" && u.Host != "" {
 		query := u.Query()
 		if errCode := query.Get("error"); errCode != "" {
-			return nil, fmt.Errorf("authorization failed: %s: %s", errCode, query.Get("error_description"))
+			return nil, oauth.CallbackError(errCode, query.Get("error_description"))
 		}
 		code = query.Get("code")
 		if code == "" {

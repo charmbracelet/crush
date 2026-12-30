@@ -563,11 +563,13 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 			}
 			if prepared.APIKey == "" {
 				prepared.APIKey = env.Get("AWS_BEARER_TOKEN_BEDROCK")
+				prepared.apiKeyFromEnv = prepared.APIKey != ""
 			}
 		case catwalk.InferenceProvider("hyper"):
 			if apiKey := env.Get("HYPER_API_KEY"); apiKey != "" {
 				prepared.APIKey = apiKey
 				prepared.APIKeyTemplate = apiKey
+				prepared.apiKeyFromEnv = true
 			} else {
 				v, err := resolver.ResolveValue(p.APIKey)
 				if v == "" || err != nil {

@@ -13,6 +13,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/catwalk/v3/pkg/catwalk"
+	"github.com/charmbracelet/crush/internal/agent"
 	"github.com/charmbracelet/crush/internal/agent/notify"
 	"github.com/charmbracelet/crush/internal/agent/tools"
 	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
@@ -431,10 +432,7 @@ func (w *ClientWorkspace) ListAllUserMessages(ctx context.Context) ([]message.Me
 // -- Agent --
 
 func (w *ClientWorkspace) AgentRun(ctx context.Context, sessionID, prompt string, attachments ...message.Attachment) error {
-	// The interactive TUI matches notify.RunComplete by session, not
-	// RunID, so passing an empty RunID is correct here: it skips the
-	// correlator stamping path without functional consequences.
-	return w.client.SendMessage(ctx, w.workspaceID(), sessionID, "", prompt, attachments...)
+	return w.client.SendMessage(ctx, w.workspaceID(), sessionID, agent.RunIDFromContext(ctx), prompt, attachments...)
 }
 
 // AgentRunChannel is unreachable in client/server mode: the TUI skips
@@ -2046,12 +2044,13 @@ func (w *ClientWorkspace) translateEvent(ev any) tea.Msg {
 		return pubsub.Event[notify.RunComplete]{
 			Type: e.Type,
 			Payload: notify.RunComplete{
-				SessionID: e.Payload.SessionID,
-				RunID:     e.Payload.RunID,
-				MessageID: e.Payload.MessageID,
-				Text:      e.Payload.Text,
-				Error:     e.Payload.Error,
-				Cancelled: e.Payload.Cancelled,
+				SessionID:     e.Payload.SessionID,
+				RunID:         e.Payload.RunID,
+				MessageID:     e.Payload.MessageID,
+				Text:          e.Payload.Text,
+				Error:         e.Payload.Error,
+				ErrorCategory: e.Payload.ErrorCategory,
+				Cancelled:     e.Payload.Cancelled,
 			},
 		}
 	case pubsub.Event[proto.SkillsEvent]:

@@ -1,6 +1,8 @@
 package config
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -22,6 +24,7 @@ func TestTestConnection(t *testing.T) {
 		key       string
 		statusFor func(path, key string) int
 		wantErr   bool
+		check     APIKeyCheck
 	}{
 		{
 			name: "public models endpoint rejects bad key via completions",
@@ -33,6 +36,7 @@ func TestTestConnection(t *testing.T) {
 				return http.StatusUnauthorized
 			},
 			wantErr: true,
+			check:   APIKeyCheck{"rejection only", "rejected", "invalid credential"},
 		},
 		{
 			name: "public models endpoint accepts good key",
@@ -43,12 +47,14 @@ func TestTestConnection(t *testing.T) {
 				}
 				return http.StatusBadRequest
 			},
+			check: APIKeyCheck{"rejection only", "inconclusive", "rejection only"},
 		},
 		{
 			name: "models endpoint rejects bad key",
 			id:   "xai", typ: catwalk.TypeCompletions, key: "bad",
 			statusFor: func(string, string) int { return http.StatusBadRequest },
 			wantErr:   true,
+			check:     APIKeyCheck{"remote", "inconclusive", "unknown"},
 		},
 		{
 			name: "messages provider",
@@ -59,17 +65,20 @@ func TestTestConnection(t *testing.T) {
 				}
 				return http.StatusNotFound
 			},
+			check: APIKeyCheck{"remote", "accepted", ""},
 		},
 		{
 			name: "azure tolerates missing models endpoint",
 			id:   "azure", typ: catwalk.TypeCompletions, key: goodKey,
 			statusFor: func(string, string) int { return http.StatusNotFound },
+			check:     APIKeyCheck{"rejection only", "inconclusive", "rejection only"},
 		},
 		{
 			name: "azure rejects bad key",
 			id:   "azure", typ: catwalk.TypeCompletions, key: "bad",
 			statusFor: func(string, string) int { return http.StatusUnauthorized },
 			wantErr:   true,
+			check:     APIKeyCheck{"rejection only", "rejected", "invalid credential"},
 		},
 	}
 
@@ -97,13 +106,65 @@ func TestTestConnection(t *testing.T) {
 				BaseURL:      srv.URL + "/",
 				ExtraHeaders: map[string]string{"X-Source": "crush"},
 			}
-			err := pc.TestConnection(IdentityResolver())
+			check, err := pc.CheckAPIKey(t.Context(), IdentityResolver())
+			require.Equal(t, tt.check, check)
 			if tt.wantErr {
 				require.Error(t, err)
 			} else {
 				require.NoError(t, err)
 			}
 		})
+	}
+}
+
+func TestAPIKeyCheckLocal(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		id, key string
+		want    APIKeyCheck
+	}{
+		{"minimax", "key", APIKeyCheck{"unsupported", "skipped", "unsupported"}},
+		{"bedrock", "ABSK-test", APIKeyCheck{"format", "inconclusive", "format only"}},
+		{"bedrock-europe", "bad", APIKeyCheck{"format", "rejected", "invalid format"}},
+	} {
+		pc := ProviderConfig{ID: tc.id, APIKey: tc.key}
+		got, err := pc.CheckAPIKey(t.Context(), IdentityResolver())
+		require.Equal(t, tc.want, got, tc.id)
+		require.Equal(t, tc.want.Result == "rejected", errors.Is(err, ErrKeyRejected))
+	}
+}
+
+func TestKeyProbeInconclusive(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		status int
+		err    error
+		reason string
+	}{
+		{http.StatusForbidden, nil, "permission denied"},
+		{http.StatusTooManyRequests, nil, "rate limit"},
+		{http.StatusPaymentRequired, nil, "quota"},
+		{http.StatusServiceUnavailable, nil, "service unavailable"},
+		{0, context.DeadlineExceeded, "timeout"},
+		{0, errors.New("error containing a secret endpoint"), "network"},
+	} {
+		require.Equal(t, APIKeyCheck{"remote", "inconclusive", tc.reason}, keyProbeResult(tc.status, false, tc.err))
+	}
+}
+
+func TestAPIKeySource(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		key, template, want string
+	}{
+		{"", "", "none"},
+		{"secret", "", "configured"},
+		{"secret", "$(fetch-secret)", "configured"},
+		{"secret", "$PRIVATE_VARIABLE", "environment"},
+		{"${KEY}", "", "environment"},
+	} {
+		pc := ProviderConfig{APIKey: tc.key, APIKeyTemplate: tc.template}
+		require.Equal(t, tc.want, pc.APIKeySource())
 	}
 }
 

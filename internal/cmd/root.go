@@ -187,6 +187,11 @@ crush --continue
 		}
 
 		event.AppInitialized()
+		if _, client := ws.(*workspace.ClientWorkspace); client {
+			// Local sessions flush from App.Shutdown. A client owns its
+			// own telemetry queue, separate from the server.
+			defer event.AppExited()
+		}
 
 		com := common.DefaultCommon(ws)
 		model := ui.New(com, sessionID, continueLast)
@@ -220,6 +225,7 @@ crush --continue
 			slog.Error("TUI run error", "error", err)
 			return errors.New("Crush crashed. If metrics are enabled, we were notified about it. If you'd like to report it, please copy the stacktrace above and open an issue at https://github.com/charmbracelet/crush/issues/new?template=bug.yml") //nolint:staticcheck
 		}
+		com.Onboarding.Exited()
 		var banner config.ExitBanner
 		if cfg := com.Config(); cfg != nil {
 			banner = cfg.Options.TUI.ExitBanner
@@ -1352,16 +1358,8 @@ func detachedServerCmd(exe, dir string, args ...string) *exec.Cmd {
 }
 
 func shouldEnableMetrics(cfg *config.Config) bool {
-	if v, _ := strconv.ParseBool(os.Getenv("CRUSH_DISABLE_METRICS")); v {
-		return false
-	}
-	if v, _ := strconv.ParseBool(os.Getenv("DO_NOT_TRACK")); v {
-		return false
-	}
-	if cfg.Options.DisableMetrics {
-		return false
-	}
-	return true
+	// A client can also opt out independently of the server.
+	return !cfg.Options.DisableMetrics && !config.MetricsDisabledByEnv(os.Getenv)
 }
 
 // MaybePrependStdin prepends piped or redirected stdin to prompt. Reading

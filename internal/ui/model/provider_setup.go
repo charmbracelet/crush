@@ -29,7 +29,47 @@ type providersLoadedMsg struct {
 	err     error
 }
 
+func onboardingMethod(pc config.ProviderConfig) string {
+	switch {
+	case pc.OAuthToken != nil:
+		return "oauth"
+	case pc.APIKey != "":
+		return "api key"
+	case pc.ID == "bedrock" || pc.ID == "bedrock-europe":
+		return "aws chain"
+	case pc.ID == "vertexai":
+		return "google adc"
+	case slices.ContainsFunc(serverPresets, func(s dialog.ProviderChoice) bool { return s.ID == pc.ID }):
+		return "local"
+	case pc.ID != "":
+		return "configured"
+	default:
+		return ""
+	}
+}
+
+func (m *UI) onboardingAuth(d dialog.Dialog) {
+	switch d := d.(type) {
+	case *dialog.OAuth:
+		m.com.Onboarding.BeginOAuth(d.Flow())
+	case *dialog.APIKeyInput:
+		m.com.Onboarding.Method("api key", "entered", "key entry")
+	case *dialog.AuthMethod:
+		m.com.Onboarding.Step("auth method")
+	}
+}
+
+func (m *UI) onboardingBack() {
+	m.com.Onboarding.Back()
+	if cloud, ok := m.dialog.DialogLast().(*dialog.CloudSetup); ok {
+		cloud.TrackStep()
+	} else {
+		m.com.Onboarding.Step("provider list")
+	}
+}
+
 func (m *UI) openProviders() tea.Cmd {
+	m.com.Onboarding.Start()
 	// On a fresh install Crush may have inferred both models from an
 	// environment credential. Only carry over user selections made before
 	// a provider was usable.
@@ -64,6 +104,7 @@ func (m *UI) providersLoaded(msg providersLoadedMsg) {
 	m.onboarding.catalog = msg.catalog
 	picker.SetChoices(msg.catalog.featured, msg.catalog.more)
 	if len(msg.catalog.byID) == 0 {
+		m.com.Onboarding.InlineError("catalog", "no providers")
 		picker.SetError("No providers available. Check your Crush configuration.")
 	}
 }
@@ -93,6 +134,21 @@ func (m *UI) chooseProvider(id string) tea.Cmd {
 	}
 	ws := m.com.Workspace
 	pc, configured := m.com.Config().Providers.Get(id)
+	var localToken bool
+	if tracker := m.com.Onboarding; tracker != nil {
+		if picker, ok := m.dialog.Dialog(dialog.ProvidersID).(*dialog.Providers); ok {
+			pick := picker.Pick(id)
+			pick.Featured = slices.ContainsFunc(m.onboarding.catalog.featured, func(row dialog.ProviderChoice) bool { return row.ID == id })
+			method, source := onboardingMethod(pc), pc.APIKeySource()
+			if pc.OAuthToken != nil {
+				pick.Found, source = true, "configured"
+			} else if pick.Found && id == "copilot" && !configured {
+				method, source = "oauth", "local"
+				localToken = true
+			}
+			tracker.Chosen(id, method, source, pick)
+		}
+	}
 	switch p.ID {
 	case catwalk.InferenceProviderBedrock, catwalk.InferenceProviderBedrockEurope, catwalk.InferenceProviderVertexAI, catwalk.InferenceProviderAzure:
 		d, cmd := dialog.NewCloudSetup(m.com, p)
@@ -100,18 +156,20 @@ func (m *UI) chooseProvider(id string) tea.Cmd {
 		return cmd
 	case catwalk.InferenceProviderCopilot:
 		if !configured {
+			m.com.Onboarding.Step("token import")
 			m.connecting(p)
 			return func() tea.Msg {
-				return providerLoginMsg{p, ws.ImportCopilot()}
+				return providerLoginMsg{provider: p, ready: ws.ImportCopilot(), localToken: localToken}
 			}
 		}
 	case "hyper":
 		if pc.OAuthToken != nil && pc.OAuthToken.IsExpired() {
+			m.com.Onboarding.Step("token refresh")
 			m.connecting(p)
 			return func() tea.Msg {
 				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 				defer cancel()
-				return providerLoginMsg{p, ws.RefreshOAuthToken(ctx, config.ScopeGlobal, id) == nil}
+				return providerLoginMsg{provider: p, ready: ws.RefreshOAuthToken(ctx, config.ScopeGlobal, id) == nil}
 			}
 		}
 	}
@@ -131,6 +189,7 @@ func (m *UI) chooseProvider(id string) tea.Cmd {
 		return m.configuredProvider(p)
 	}
 	if p.ID == catwalk.InferenceProviderOpenAI || p.ID == catwalk.InferenceProviderXAI {
+		m.com.Onboarding.Step("auth method")
 		m.dialog.OpenDialog(dialog.NewAuthMethod(m.com, true, p, choice, config.SelectedModelTypeLarge))
 		return nil
 	}
@@ -138,8 +197,9 @@ func (m *UI) chooseProvider(id string) tea.Cmd {
 }
 
 type providerLoginMsg struct {
-	provider catwalk.Provider
-	ready    bool
+	provider   catwalk.Provider
+	ready      bool
+	localToken bool
 }
 
 func (m *UI) providerLoginResult(msg providerLoginMsg) tea.Cmd {
@@ -152,6 +212,11 @@ func (m *UI) providerLoginResult(msg providerLoginMsg) tea.Cmd {
 	}
 	if msg.ready {
 		return m.resolveProvider(msg.provider, config.SelectedModel{})
+	}
+	if msg.provider.ID == "hyper" {
+		m.com.Onboarding.Failed("token refresh", "unavailable", true)
+	} else if msg.localToken {
+		m.com.Onboarding.Failed("token import", "unavailable", true)
 	}
 	return m.openAuthenticationDialog(msg.provider, config.SelectedModel{Provider: string(msg.provider.ID)}, config.SelectedModelTypeLarge)
 }
@@ -212,6 +277,8 @@ func (m *UI) resolveProvider(p catwalk.Provider, selected config.SelectedModel) 
 	}
 	pc, configured := m.com.Config().Providers.Get(string(p.ID))
 	if !configured || pc.Disable || pc.NeedsSignIn() {
+		m.com.Onboarding.Failed("model resolution", "provider unavailable", true)
+		m.com.Onboarding.Step("provider list")
 		m.backToProviders().SetError("Couldn’t load the provider. Try again.")
 		return nil
 	}
@@ -221,29 +288,40 @@ func (m *UI) resolveProvider(p catwalk.Provider, selected config.SelectedModel) 
 	model, count := onboardingModel(p, pc.UsableModels(), selected)
 	switch {
 	case count == 0:
+		m.com.Onboarding.Failed("model resolution", "no models", true)
+		m.com.Onboarding.Step("provider list")
 		m.backToProviders().SetError("No models available for " + cmp.Or(p.Name, string(p.ID)) + ". Try again.")
 		return nil
 	case count > 1:
+		m.com.Onboarding.Step("model selection")
 		m.backToProviders()
 		m.dialog.OpenDialog(dialog.NewProviderModels(m.com, p))
 		return nil
 	}
 	// Keep the last step visible until the prompt is ready. Popping it
 	// here would expose the provider list while the agent starts.
+	m.com.Onboarding.Step("agent startup")
 	m.connecting(p)
 	ws, small := m.com.Workspace, m.onboarding.small
 	return func() tea.Msg {
-		return providerStartedMsg{model.Provider, startProvider(ws, model, small)}
+		if err := saveProviderModels(ws, model, small); err != nil {
+			return providerStartedMsg{id: model.Provider, err: err, saveFailed: true}
+		}
+		ctx := context.Background()
+		if ws.AgentIsReady() {
+			return providerStartedMsg{id: model.Provider, err: ws.UpdateAgentModel(ctx)}
+		}
+		return providerStartedMsg{id: model.Provider, err: ws.InitCoderAgent(ctx)}
 	}
 }
 
 type providerStartedMsg struct {
-	id  string
-	err error
+	id         string
+	err        error
+	saveFailed bool
 }
 
-func startProvider(ws workspace.Workspace, large, small config.SelectedModel) error {
-	ctx := context.Background()
+func saveProviderModels(ws workspace.Workspace, large, small config.SelectedModel) error {
 	if err := saveModelPick(ws, "", config.SelectedModelTypeLarge, large); err != nil {
 		return err
 	}
@@ -263,10 +341,7 @@ func startProvider(ws workspace.Workspace, large, small config.SelectedModel) er
 			return err
 		}
 	}
-	if ws.AgentIsReady() {
-		return ws.UpdateAgentModel(ctx)
-	}
-	return ws.InitCoderAgent(ctx)
+	return nil
 }
 
 func (m *UI) providerStarted(msg providerStartedMsg) tea.Cmd {
@@ -276,6 +351,12 @@ func (m *UI) providerStarted(msg providerStartedMsg) tea.Cmd {
 	m.onboarding.busy = false
 	picker := m.backToProviders()
 	if msg.err != nil {
+		if msg.saveFailed {
+			m.com.Onboarding.Failed("model save", "write", true)
+		} else {
+			m.com.Onboarding.Failed("agent startup", "unavailable", true)
+		}
+		m.com.Onboarding.Step("provider list")
 		slog.Warn("Failed to start provider", "provider", msg.id, "error", msg.err)
 		if picker != nil {
 			picker.SetError("Couldn’t start the selected provider. Try again.")
@@ -283,7 +364,14 @@ func (m *UI) providerStarted(msg providerStartedMsg) tea.Cmd {
 		return nil
 	}
 	m.dialog.CloseDialog(dialog.ProvidersID)
+	m.com.Onboarding.Completed("picker")
 	m.onboarding.catalog = providerCatalog{}
+	// The first prompt can arrive before the post-setup refresh. Drop
+	// the model inferred from the environment on the previous screen.
+	if m.agentModel.ModelCfg.Provider != msg.id {
+		m.agentModel = workspace.AgentModel{}
+		m.agentReady = false
+	}
 	m.setState(uiLanding, uiFocusEditor)
 	m.applyThemeForProvider(msg.id)
 	m.invalidateBusyCaches()

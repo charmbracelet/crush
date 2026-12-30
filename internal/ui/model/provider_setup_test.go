@@ -3,6 +3,7 @@ package model
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"github.com/charmbracelet/crush/internal/app"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/csync"
+	"github.com/charmbracelet/crush/internal/event"
 	"github.com/charmbracelet/crush/internal/oauth"
 	"github.com/charmbracelet/crush/internal/ui/dialog"
 	"github.com/charmbracelet/crush/internal/ui/util"
@@ -35,6 +37,7 @@ type onboardingWorkspace struct {
 func (w *onboardingWorkspace) Config() *config.Config { return &w.cfg }
 func (w *onboardingWorkspace) HasLocalFiles() bool    { return !w.remote }
 func (w *onboardingWorkspace) AgentIsReady() bool     { return false }
+func (w *onboardingWorkspace) ImportCopilot() bool    { return false }
 
 func (w *onboardingWorkspace) KnownProviders() ([]catwalk.Provider, error) {
 	return w.known, nil
@@ -119,6 +122,75 @@ func TestOnboardingQuit(t *testing.T) {
 	m.Update(quit)
 	m.Update(quit)
 	require.True(t, m.quitting)
+}
+
+func TestOnboardingMeasurement(t *testing.T) {
+	t.Parallel()
+	w := newOnboardingWorkspace("hyper", "openai", "bedrock")
+	m := providerUI(w)
+	var steps, outcomes []string
+	var picks, exits []map[string]any
+	m.com.Onboarding = event.NewOnboarding(func(name string, props ...any) {
+		require.NotContains(t, fmt.Sprint(props...), "private")
+		row := make(map[string]any)
+		for i := 0; i < len(props); i += 2 {
+			row[props[i].(string)] = props[i+1]
+		}
+		switch name {
+		case "crush onboarding step entered":
+			steps = append(steps, row["step"].(string))
+		case "crush onboarding step ended":
+			outcomes = append(outcomes, row["outcome"].(string))
+		case "crush onboarding provider chosen":
+			picks = append(picks, row)
+		case "crush onboarding exited":
+			exits = append(exits, row)
+		}
+	})
+	m.com.Onboarding.Start()
+	enter := tea.KeyPressMsg{Code: tea.KeyEnter}
+	esc := tea.KeyPressMsg{Code: tea.KeyEsc}
+	m.handleDialogMsg(tea.PasteMsg{Content: "private search"})
+	m.handleDialogMsg(esc)
+	m.handleDialogMsg(tea.PasteMsg{Content: "bedrock"})
+	m.handleDialogMsg(enter)
+	m.handleDialogMsg(enter)
+	m.handleDialogMsg(esc)
+	m.handleDialogMsg(tea.KeyPressMsg{Code: 'j', Text: "j"})
+	m.handleDialogMsg(enter)
+	m.handleDialogAction(dialog.ActionClose{})
+	m.handleDialogAction(dialog.ActionClose{})
+	m.handleDialogMsg(esc)
+	m.handleDialogMsg(tea.KeyPressMsg{Code: tea.KeyDown})
+	m.handleDialogMsg(enter)
+	m.handleDialogMsg(tea.KeyPressMsg{Code: 'l', Text: "l"})
+	m.handleDialogMsg(enter)
+	endDialogGrace(m)
+	m.handleDialogMsg(tea.PasteMsg{Content: "private key"})
+	quit := tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl}
+	m.Update(quit)
+	m.Update(esc)
+	require.Empty(t, exits)
+	m.Update(quit)
+	m.Update(quit)
+	require.Equal(t, []string{
+		"provider list", "aws method", "aws credentials", "aws method",
+		"key entry", "aws method", "provider list", "auth method", "key entry",
+	}, steps)
+	require.Len(t, outcomes, len(steps))
+	require.Equal(t, "back", outcomes[2])
+	require.Equal(t, "quit", outcomes[len(outcomes)-1])
+	require.Len(t, picks, 2)
+	require.Equal(t, "more", picks[0]["section"])
+	require.Equal(t, 1, picks[0]["position"])
+	require.Equal(t, true, picks[0]["searched"])
+	require.Equal(t, "featured", picks[1]["section"])
+	require.Equal(t, 2, picks[1]["position"])
+	require.Equal(t, false, picks[1]["searched"])
+	require.Len(t, exits, 1)
+	require.Equal(t, "openai", exits[0]["provider"])
+	require.Equal(t, "key entry", exits[0]["last step"])
+	require.Equal(t, false, exits[0]["submitted"])
 }
 
 func TestOnboardingQuitWhileConnecting(t *testing.T) {
@@ -248,7 +320,26 @@ func TestOnboardingCopilotToken(t *testing.T) {
 		return onboardingProviders(w.known, w).featured[0]
 	}
 
+	checkImport := func(found bool) {
+		t.Helper()
+		m := providerUI(w)
+		var failures int
+		m.com.Onboarding = event.NewOnboarding(func(name string, props ...any) {
+			require.NotContains(t, fmt.Sprint(props...), "test-token")
+			if name == "crush onboarding failed" {
+				require.Contains(t, props, "token import")
+				failures++
+			}
+		})
+		m.com.Onboarding.Start()
+		cmd := m.chooseProvider("copilot")
+		require.NotNil(t, cmd)
+		m.providerLoginResult(cmd().(providerLoginMsg))
+		require.Equal(t, found, failures == 1)
+	}
+
 	require.False(t, row().Found)
+	checkImport(false)
 	for _, data := range []string{
 		"invalid",
 		`{"other":{"oauth_token":"test-token"}}`,
@@ -265,6 +356,7 @@ func TestOnboardingCopilotToken(t *testing.T) {
 	choice := providerUI(w).onboarding.catalog.featured[0]
 	require.True(t, choice.Found)
 	require.Equal(t, "OAuth Token Found", choice.Hint)
+	checkImport(true)
 	require.Equal(t, "Token Found", choice.ShortHint)
 	require.Zero(t, w.cfg.Providers.Len())
 

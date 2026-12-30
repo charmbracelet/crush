@@ -3,12 +3,15 @@ package dialog
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/catwalk/v3/pkg/catwalk"
 	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/event"
+	"github.com/charmbracelet/crush/internal/oauth"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/styles"
 	uv "github.com/charmbracelet/ultraviolet"
@@ -257,4 +260,110 @@ func TestOAuthDismissCancelsSignIn(t *testing.T) {
 	require.IsType(t, ActionCloseOAuth{}, m.HandleMsg(tea.KeyPressMsg{Code: tea.KeyEscape}))
 	require.Nil(t, m.HandleMsg(step()))
 	require.Equal(t, OAuthStateInitializing, m.State)
+}
+
+type signInEvents struct {
+	steps, actions, failures []string
+}
+
+func trackSignIn(t *testing.T, m *OAuth) *signInEvents {
+	t.Helper()
+	var got signInEvents
+	m.isOnboarding = true
+	m.com.Onboarding = event.NewOnboarding(func(name string, props ...any) {
+		require.NotContains(t, fmt.Sprint(props...), "private")
+		values := make(map[string]any)
+		for i := 0; i < len(props); i += 2 {
+			values[props[i].(string)] = props[i+1]
+		}
+		switch name {
+		case "crush onboarding step entered":
+			got.steps = append(got.steps, values["step"].(string))
+		case "crush onboarding oauth action":
+			got.actions = append(got.actions, fmt.Sprint(values["flow"], "/", values["action"]))
+		case "crush onboarding failed":
+			got.failures = append(got.failures, fmt.Sprint(values["operation"], "/", values["reason"]))
+		}
+	})
+	m.com.Onboarding.Start()
+	m.com.Onboarding.BeginOAuth(m.Flow())
+	return &got
+}
+
+func TestOAuthOnboardingDeviceGrant(t *testing.T) {
+	t.Parallel()
+	m := newTestOAuth(false)
+	m.oAuthProvider = &OAuthHyper{}
+	require.Equal(t, "device", m.Flow())
+	got := trackSignIn(t, m)
+	m.HandleMsg(ActionInitiateOAuth{UserCode: "private", DeviceCode: "private", VerificationURL: "https://private"})
+	m.HandleMsg(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m.HandleMsg(oauthExchange(func(context.Context) tea.Msg { return nil }))
+	m.HandleMsg(ActionCompleteOAuth{Token: &oauth.Token{AccessToken: "private"}})
+	m.HandleMsg(oauthSaveDoneMsg{})
+	// A late result from the display step cannot change the saved grant.
+	m.HandleMsg(ActionOAuthErrored{Error: errBrowserOpen})
+	require.Equal(t, []string{"device/code displayed", "device/browser requested", "device/granted"}, got.actions)
+	require.Equal(t, []string{"provider list", "oauth initializing", "oauth device code", "oauth exchange", "saving", "oauth success"}, got.steps)
+	require.Empty(t, got.failures)
+}
+
+func TestOAuthOnboardingManualFallback(t *testing.T) {
+	t.Parallel()
+	m := newTestOAuth(true)
+	got := trackSignIn(t, m)
+	m.HandleMsg(ActionInitiateOAuth{VerificationURL: "https://private"})
+	m.HandleMsg(tea.KeyPressMsg{Code: tea.KeyTab})
+	m.HandleMsg(tea.PasteMsg{Content: "private"})
+	m.HandleMsg(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m.HandleMsg(ActionCompleteOAuth{Token: &oauth.Token{AccessToken: "private"}})
+	m.HandleMsg(oauthSaveErrMsg{err: errors.New("private")})
+	require.Equal(t, []string{"browser/manual shown", "browser/manual submitted", "browser/granted"}, got.actions)
+	require.Equal(t, []string{"provider list", "oauth initializing", "oauth browser wait", "oauth manual code", "oauth exchange", "saving", "oauth error"}, got.steps)
+	require.Equal(t, []string{"credential save/write"}, got.failures)
+}
+
+func TestOAuthOnboardingDeviceFallback(t *testing.T) {
+	t.Parallel()
+	m := newTestOAuth(true)
+	got := trackSignIn(t, m)
+	m.HandleMsg(ActionInitiateOAuth{VerificationURL: "https://private"})
+	m.HandleMsg(oauthDeviceFallback{
+		err:    oauth.CallbackError("access_denied", "private"),
+		device: ActionInitiateOAuth{UserCode: "private"},
+	})
+	m.HandleMsg(ActionOAuthErrored{Error: oauth.ErrDeviceCodeExpired})
+	require.Equal(t, []string{"browser/manual shown", "browser/denied", "device/code displayed", "device/expired"}, got.actions)
+	require.Equal(t, []string{"oauth authorization/denied", "oauth authorization/expired"}, got.failures)
+}
+
+func TestOAuthOnboardingFailureCategories(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		err     error
+		initial bool
+		failure string
+		actions []string
+	}{
+		{context.DeadlineExceeded, true, "oauth initialization/timeout", nil},
+		{oauth.CallbackError("private", "access_denied"), false, "oauth authorization/unknown", nil},
+		{fmt.Errorf("%w: private", errBrowserOpen), false, "oauth browser/browser", []string{"browser/browser failed"}},
+		{oauth.NewTokenExchangeError(400, "private"), false, "oauth exchange/exchange", []string{"browser/exchange failed"}},
+	} {
+		m := newTestOAuth(false)
+		got := trackSignIn(t, m)
+		if !tt.initial {
+			m.HandleMsg(ActionInitiateOAuth{VerificationURL: "https://private"})
+		}
+		m.HandleMsg(ActionOAuthErrored{Error: tt.err})
+		require.Equal(t, []string{tt.failure}, got.failures)
+		require.Equal(t, tt.actions, got.actions)
+		// Later credential edits can share the same UI context.
+		other := newTestOAuth(true)
+		other.com = m.com
+		other.HandleMsg(ActionInitiateOAuth{UserCode: "private"})
+		other.HandleMsg(ActionOAuthErrored{Error: tt.err})
+		require.Equal(t, []string{tt.failure}, got.failures)
+		require.Equal(t, tt.actions, got.actions)
+	}
 }

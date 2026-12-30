@@ -234,11 +234,12 @@ func TestRunCompleteToProto_Error(t *testing.T) {
 	src := pubsub.Event[notify.RunComplete]{
 		Type: pubsub.UpdatedEvent,
 		Payload: notify.RunComplete{
-			SessionID: "S",
-			MessageID: "M",
-			Text:      "partial",
-			Error:     "context canceled",
-			Cancelled: true,
+			SessionID:     "S",
+			MessageID:     "M",
+			Text:          "partial",
+			Error:         "context canceled",
+			ErrorCategory: "timeout",
+			Cancelled:     true,
 		},
 	}
 
@@ -247,6 +248,7 @@ func TestRunCompleteToProto_Error(t *testing.T) {
 	var decoded pubsub.Event[proto.RunComplete]
 	require.NoError(t, json.Unmarshal(env.Payload, &decoded))
 	require.Equal(t, "context canceled", decoded.Payload.Error)
+	require.Equal(t, "timeout", decoded.Payload.ErrorCategory)
 	require.True(t, decoded.Payload.Cancelled)
 }
 

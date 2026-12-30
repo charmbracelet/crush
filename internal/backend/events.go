@@ -270,8 +270,9 @@ func (b *Backend) GetWorkspaceProviders(workspaceID string) (any, error) {
 		return nil, err
 	}
 
-	providers, _ := config.Providers(ws.Cfg.Config())
-	return providers, nil
+	cfg := ws.Cfg.Config()
+	providers, _ := config.Providers(cfg)
+	return cfg.SetupProviders(providers, true), nil
 }
 
 // LSPStart starts an LSP server for the given path.

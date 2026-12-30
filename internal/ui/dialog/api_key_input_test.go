@@ -44,14 +44,17 @@ func TestAPIKeyInputLongValueStaysOnOneLine(t *testing.T) {
 			// mid-word still shows up as a second row.
 			rows := 0
 			for _, l := range lines {
-				if strings.Contains(l, "sk-") || strings.Contains(l, "abcd") || strings.Contains(l, "efgh") {
+				require.NotContains(t, l, "sk-")
+				require.NotContains(t, l, "abcd")
+				require.NotContains(t, l, "efgh")
+				if strings.Contains(l, "••") {
 					rows++
 				}
 			}
 			require.Equal(t, 1, rows, "key must sit on exactly one row (state %d, width %d)", st, w)
 			cur := m.Draw(uv.NewScreenBuffer(w, 30), uvRect(w, 30))
 			if cur != nil {
-				require.Contains(t, lines[cur.Y], "sk-abcdefgh")
+				require.Contains(t, lines[cur.Y], "••")
 			}
 		}
 	}
@@ -186,7 +189,9 @@ func TestDetectedAPIKey(t *testing.T) {
 	}{
 		{http.StatusOK, ""},
 		{http.StatusUnauthorized, "API Key rejected"},
-		{http.StatusServiceUnavailable, "Couldn’t verify"},
+		{http.StatusForbidden, "permissions"},
+		{http.StatusTooManyRequests, "Rate limit"},
+		{http.StatusServiceUnavailable, "Provider unavailable"},
 	} {
 		t.Run(http.StatusText(tc.status), func(t *testing.T) {
 			t.Parallel()
@@ -227,6 +232,23 @@ func TestDetectedAPIKey(t *testing.T) {
 			require.NotContains(t, draw(), "replacement-secret")
 			require.Empty(t, ws.saved)
 		})
+	}
+}
+
+func TestAPIKeyConfirmation(t *testing.T) {
+	t.Parallel()
+	for _, result := range []string{"accepted", "skipped", "inconclusive"} {
+		m := newTestAPIKeyInput()
+		m.state = APIKeyInputStateVerifying
+		m.input.SetValue("example")
+		m.HandleMsg(apiKeyResult{from: m, check: config.APIKeyCheck{Result: result}})
+		require.Equal(t, APIKeyInputStateVerified, m.state)
+		if result == "accepted" {
+			require.Contains(t, m.dialogTitle(), "validated")
+		} else {
+			require.Contains(t, m.dialogTitle(), "Save your")
+			require.NotContains(t, m.dialogTitle(), "validated")
+		}
 	}
 }
 

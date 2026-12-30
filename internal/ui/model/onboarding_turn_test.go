@@ -16,12 +16,14 @@ import (
 type onboardingTurnWorkspace struct {
 	*countingWorkspace
 	id        string
+	runID     string
 	err       error
 	published bool
 }
 
 func (w *onboardingTurnWorkspace) AgentRun(ctx context.Context, _, _ string, _ ...message.Attachment) error {
-	w.id = agent.RunIDFromContext(ctx)
+	w.id = message.SubmissionID(ctx)
+	w.runID = agent.RunIDFromContext(ctx)
 	if w.published {
 		agent.MarkRunCompletePublished(ctx)
 	}
@@ -56,18 +58,22 @@ func TestOnboardingTurnMatchesSubmittedRequest(t *testing.T) {
 	u.Update(submit(t, u, "private prompt"))
 	first := ws.id
 	require.NotEmpty(t, first)
+	require.Empty(t, ws.runID, "measurement cannot reserve an independent turn")
 	require.Len(t, *captured, 1)
 	require.Equal(t, "crush onboarding first prompt sent", (*captured)[0].name)
 	require.Contains(t, (*captured)[0].props, "openai")
 	require.NotContains(t, (*captured)[0].props, "private prompt")
 
 	// A follow-up can be folded into the active turn, so it gets no ID.
-	require.Empty(t, submit(t, u, "followup").runID)
-	u.Update(runCompleteMsg(notify.RunComplete{RunID: "other"}))
-	u.Update(runCompleteMsg(notify.RunComplete{RunID: first, SessionID: "other"}))
+	require.Empty(t, submit(t, u, "followup").submissionID)
+	require.Empty(t, ws.id)
+	require.Empty(t, ws.runID)
+	u.Update(runCompleteMsg(notify.RunComplete{RunID: first}))
+	u.Update(runCompleteMsg(notify.RunComplete{SubmissionID: "other"}))
+	u.Update(runCompleteMsg(notify.RunComplete{SubmissionID: first, SessionID: "other"}))
 	require.Len(t, *captured, 1)
 
-	rc := notify.RunComplete{RunID: first, Error: "private detail", ErrorCategory: "auth"}
+	rc := notify.RunComplete{SubmissionID: first, Error: "private detail", ErrorCategory: "auth"}
 	u.Update(runCompleteMsg(rc))
 	require.Len(t, *captured, 2)
 	require.Equal(t, "crush onboarding first turn finished", (*captured)[1].name)
@@ -79,16 +85,49 @@ func TestOnboardingTurnMatchesSubmittedRequest(t *testing.T) {
 	u.Update(submit(t, u, "retry"))
 	require.NotEmpty(t, ws.id)
 	require.NotEqual(t, first, ws.id)
-	u.Update(runCompleteMsg(notify.RunComplete{RunID: first}))
+	u.Update(runCompleteMsg(notify.RunComplete{SubmissionID: first}))
 	require.Len(t, *captured, 2)
-	u.Update(runCompleteMsg(notify.RunComplete{RunID: ws.id, Text: "private response"}))
-	u.Update(runCompleteMsg(notify.RunComplete{RunID: ws.id}))
+	u.Update(runCompleteMsg(notify.RunComplete{SubmissionID: ws.id, Text: "private response"}))
+	u.Update(runCompleteMsg(notify.RunComplete{SubmissionID: ws.id}))
 	require.Len(t, *captured, 3)
 	require.Equal(t, "crush onboarding first successful response", (*captured)[2].name)
 	require.Contains(t, (*captured)[2].props, "anthropic")
 	require.NotContains(t, (*captured)[2].props, "private response")
 	require.False(t, u.com.Onboarding.AwaitingResponse())
-	require.Empty(t, submit(t, u, "next").runID)
+	require.Empty(t, submit(t, u, "next").submissionID)
+}
+
+func TestOnboardingTurnHandoff(t *testing.T) {
+	u, ws, captured := newOnboardingTurnUI(t)
+	u.Update(submit(t, u, "first"))
+	first := ws.id
+	require.NotEmpty(t, first)
+	require.Empty(t, ws.runID)
+	u.Update(submit(t, u, "queued"))
+	require.Empty(t, ws.id)
+	require.True(t, u.turnInFlight("s1"))
+
+	// The agent announces a success and hands off to the queued prompt.
+	// Only the final turn will produce a RunComplete.
+	u.handleAgentNotification(notify.Notification{Type: notify.TypeAgentFinished, SessionID: "s1", SubmissionID: first})
+	require.True(t, u.turnInFlight("s1"))
+	require.Len(t, *captured, 3)
+	require.Equal(t, "crush onboarding first successful response", (*captured)[2].name)
+	u.Update(finished())
+	require.False(t, u.turnInFlight("s1"))
+	require.Len(t, *captured, 3)
+}
+
+func TestOnboardingTurnProviderStopped(t *testing.T) {
+	u, ws, captured := newOnboardingTurnUI(t)
+	u.Update(submit(t, u, "first"))
+	u.handleAgentNotification(notify.Notification{
+		Type: notify.TypeAgentFinished, SessionID: "s1", SubmissionID: ws.id, ErrorCategory: "content filter",
+	})
+	u.Update(runCompleteMsg(notify.RunComplete{SubmissionID: ws.id, ErrorCategory: "content filter"}))
+	require.Len(t, *captured, 2)
+	require.Contains(t, (*captured)[1].props, "content filter")
+	require.True(t, u.com.Onboarding.AwaitingResponse())
 }
 
 func TestOnboardingTurnConcurrentSessions(t *testing.T) {
@@ -161,7 +200,7 @@ func TestOnboardingTurnPrefersPublishedOutcome(t *testing.T) {
 	ws.err, ws.published = errors.New("later failure"), true
 	u.Update(submit(t, u, "first"))
 	require.Len(t, *captured, 1)
-	u.Update(runCompleteMsg(notify.RunComplete{RunID: ws.id, Error: "sensitive", ErrorCategory: "private field"}))
+	u.Update(runCompleteMsg(notify.RunComplete{SubmissionID: ws.id, Error: "sensitive", ErrorCategory: "private field"}))
 	require.Len(t, *captured, 2)
 	require.Contains(t, (*captured)[1].props, "unknown")
 	require.NotContains(t, (*captured)[1].props, "private field")

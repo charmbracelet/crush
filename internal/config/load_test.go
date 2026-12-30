@@ -2788,6 +2788,94 @@ func TestConfig_configureProviders_UnsetAzureEndpointSkipsProvider(t *testing.T)
 	require.False(t, exists)
 }
 
+func TestSignedOutProviderSmallModel(t *testing.T) {
+	t.Parallel()
+	models := []catwalk.Model{{ID: "model"}}
+	cfg := &Config{
+		Providers: csync.NewMapFrom(map[string]ProviderConfig{
+			"locked": {Models: models, Auth: &oauth.AuthSpec{TokenURL: "https://example.invalid/token"}},
+			"ready":  {Models: models, APIKey: "test"},
+		}),
+		Models: map[SelectedModelType]SelectedModel{
+			SelectedModelTypeLarge: {Provider: "locked", Model: "model"},
+		},
+	}
+	known := []catwalk.Provider{{ID: "ready", DefaultLargeModelID: "model", DefaultSmallModelID: "model"}}
+	resolved, err := resolveSelectedModels(cfg, known)
+	require.NoError(t, err)
+	require.Equal(t, "locked", resolved.Large.Provider)
+	require.Empty(t, resolved.Small)
+
+	cfg.Models[SelectedModelTypeSmall] = SelectedModel{Provider: "ready", Model: "model"}
+	resolved, err = resolveSelectedModels(cfg, known)
+	require.NoError(t, err)
+	require.Equal(t, "ready", resolved.Small.Provider)
+}
+
+func TestSetupProvidersWithoutAPIKey(t *testing.T) {
+	t.Parallel()
+	vars := env.NewFromMap(nil)
+	cfg := &Config{Providers: csync.NewMapFrom(map[string]ProviderConfig{
+		"openai": {BaseURL: "$MY_GATEWAY"},
+		"azure":  {BaseURL: "$MISSING_AZURE_RESOURCE"},
+		"gemini": {Disable: true},
+	})}
+	cfg.setDefaults(t.TempDir(), "")
+	catalog := []catwalk.Provider{
+		{ID: "openai", APIEndpoint: "https://public.invalid/v1"},
+		{ID: "azure"},
+		{ID: "gemini"},
+		{ID: "anthropic", APIEndpoint: "https://unchanged.invalid"},
+	}
+	resolver := NewShellVariableResolver(vars)
+	require.NoError(t, cfg.configureProviders(t.Context(), testStore(cfg), vars, resolver, catalog))
+	require.Zero(t, cfg.Providers.Len())
+	local := cfg.SetupProviders(catalog, false)
+	require.Len(t, local, 3)
+	require.Equal(t, "$MY_GATEWAY", local[0].APIEndpoint)
+	require.Equal(t, "$MISSING_AZURE_RESOURCE", local[1].APIEndpoint)
+	require.Equal(t, catalog[3], local[2])
+
+	remote := cfg.SetupProviders(catalog, true)
+	require.Len(t, remote, 3)
+	require.Equal(t, oauth.RedactedValue, remote[0].APIEndpoint)
+	require.Equal(t, oauth.RedactedValue, remote[1].APIEndpoint)
+	require.Equal(t, catalog[3], remote[2])
+	require.Equal(t, "https://public.invalid/v1", catalog[0].APIEndpoint)
+
+	pc := ProviderConfig{ID: "openai", APIKey: "test", BaseURL: remote[0].APIEndpoint}
+	check, err := pc.CheckAPIKey(t.Context(), IdentityResolver())
+	require.NoError(t, err)
+	require.Equal(t, APIKeyCheck{"unsupported", "skipped", "server endpoint"}, check)
+	pc.BaseURL = local[0].APIEndpoint
+	check, err = pc.CheckAPIKey(t.Context(), resolver)
+	require.Error(t, err)
+	require.Equal(t, "invalid endpoint", check.Reason)
+}
+
+func TestAzureKeyPresenceOnClient(t *testing.T) {
+	for _, key := range []string{"", "test-secret"} {
+		cfg := &Config{Providers: csync.NewMap[string, ProviderConfig]()}
+		cfg.setDefaults(t.TempDir(), "")
+		vars := env.NewFromMap(map[string]string{"AZURE_OPENAI_API_KEY": key})
+		known := []catwalk.Provider{{
+			ID:          catwalk.InferenceProviderAzure,
+			APIEndpoint: "https://test.openai.azure.com",
+			APIKey:      "$AZURE_OPENAI_API_KEY",
+			Models:      []catwalk.Model{{ID: "deployment"}},
+		}}
+		require.NoError(t, cfg.configureProviders(t.Context(), testStore(cfg), vars, NewShellVariableResolver(vars), known))
+		wire, err := json.Marshal(cfg.Redacted())
+		require.NoError(t, err)
+		require.NotContains(t, string(wire), "test-secret")
+		var client Config
+		require.NoError(t, json.Unmarshal(wire, &client))
+		pc, ok := client.Providers.Get("azure")
+		require.True(t, ok)
+		require.Equal(t, key != "", pc.HasAPIKey(IdentityResolver()))
+	}
+}
+
 func TestConfig_LoadFromBytes_Env(t *testing.T) {
 	data := []byte(`{"env": {"AWS_PROFILE": "my-profile", "AWS_REGION": "us-west-2"}}`)
 

@@ -140,8 +140,8 @@ type queueClearedMsg struct{}
 // agentRunSubmittedMsg reports whether AgentRun accepted a prompt. A
 // rejected prompt gets no RunComplete, so err must end its turn.
 type agentRunSubmittedMsg struct {
-	sessionID string
-	runID     string
+	sessionID    string
+	submissionID string
 	// pendingID is the optimistic queue entry for the prompt, or zero.
 	pendingID uint64
 	err       error

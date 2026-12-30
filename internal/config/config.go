@@ -184,6 +184,10 @@ type ProviderConfig struct {
 	// The provider models
 	Models []catwalk.Model `json:"models,omitempty" jsonschema:"description=List of models available from this provider"`
 
+	// HyperDefaultModelID is the large model default from the catalog
+	// fetched after sign-in. Nil means no refresh, empty means no default.
+	HyperDefaultModelID *string `json:"hyper_default_model_id,omitempty" jsonschema:"-"`
+
 	// ChatGPTModels lists the models the ChatGPT (Codex) backend grants
 	// when the provider is authenticated with a ChatGPT account. It is
 	// the provider's whole catalog in that case: the API-key models in
@@ -1716,17 +1720,27 @@ func (c *ProviderConfig) CheckAPIKey(ctx context.Context, resolver VariableResol
 		providerID = catwalk.InferenceProvider(c.ID)
 		testURL    = ""
 		headers    = make(map[string]string)
-		apiKey, _  = resolver.ResolveValue(c.APIKey)
-		baseURL, _ = resolver.ResolveValue(c.BaseURL)
-		// Only rejections count as failures, for providers whose test
-		// endpoint may not exist for a valid key.
+		// Some providers have no test endpoint even for a valid key.
 		authOnly = providerID == catwalk.InferenceProviderZAI
 		// Probe chat completions with an empty body when the models endpoint
 		// answers 200, because some providers serve it without checking the
 		// key. They reject a bad key with 401 before looking at the body.
 		probeCompletions = false
 	)
+	apiKey, err := resolver.ResolveValue(c.APIKey)
+	if err != nil || apiKey == "" || apiKey == oauth.RedactedValue {
+		return APIKeyCheck{"configuration", "inconclusive", "missing credential"}, errors.New("could not resolve the API key")
+	}
+	if c.BaseURL == oauth.RedactedValue {
+		return APIKeyCheck{"unsupported", "skipped", "server endpoint"}, nil
+	}
+	baseURL, err := resolver.ResolveValue(c.BaseURL)
 	baseURL = strings.TrimRight(baseURL, "/")
+	// An explicit endpoint that fails to resolve must never redirect a
+	// configured key to the provider's public default.
+	if err != nil || c.BaseURL != "" && baseURL == "" {
+		return APIKeyCheck{"configuration", "inconclusive", "invalid endpoint"}, errors.New("could not resolve the provider endpoint")
+	}
 
 	switch providerID {
 	case catwalk.InferenceProviderMiniMax, catwalk.InferenceProviderMiniMaxChina:
@@ -1784,10 +1798,10 @@ func (c *ProviderConfig) CheckAPIKey(ctx context.Context, resolver VariableResol
 	if err != nil {
 		return check, err
 	}
-	if status == http.StatusUnauthorized || status == http.StatusForbidden {
+	if status == http.StatusUnauthorized {
 		return check, fmt.Errorf("%w by %s: %s", ErrKeyRejected, c.ID, http.StatusText(status))
 	}
-	if status >= 500 || status == http.StatusTooManyRequests || (!authOnly && status != http.StatusOK) {
+	if status == http.StatusForbidden || status >= 500 || status == http.StatusTooManyRequests || (!authOnly && status != http.StatusOK) {
 		return check, fmt.Errorf("failed to connect to provider %s: %s", c.ID, http.StatusText(status))
 	}
 	return check, nil

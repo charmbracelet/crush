@@ -9,8 +9,8 @@ type onboardingTurn struct {
 	finish    func(outcome, reason string)
 }
 
-// Only independent user turns get an ID. Giving one to a queued follow-up
-// would prevent the agent from folding it into the current turn.
+// Track independent user submissions. Submission IDs are passive labels,
+// separate from the RunID used to request an independent agent turn.
 func (m *UI) beginOnboardingTurn(sessionID string) string {
 	// Submission has already verified readiness, even if the initial
 	// probe is still in flight after setup outside Crush.
@@ -35,17 +35,24 @@ func (m *UI) beginOnboardingTurn(sessionID string) string {
 	if m.activation == nil {
 		m.activation = make(map[string]onboardingTurn)
 	}
-	runID := uuid.NewString()
-	m.activation[runID] = onboardingTurn{sessionID: sessionID, finish: finish}
-	return runID
+	// A folded or dropped prompt can have no terminal event. A fresh
+	// submission in the same idle session supersedes that observation.
+	for id, turn := range m.activation {
+		if turn.sessionID == sessionID {
+			delete(m.activation, id)
+		}
+	}
+	id := uuid.NewString()
+	m.activation[id] = onboardingTurn{sessionID: sessionID, finish: finish}
+	return id
 }
 
-func (m *UI) finishOnboardingTurn(sessionID, runID string, cancelled, failed bool, reason string) {
-	turn, ok := m.activation[runID]
+func (m *UI) finishOnboardingTurn(sessionID, submissionID string, cancelled, failed bool, reason string) {
+	turn, ok := m.activation[submissionID]
 	if !ok || turn.sessionID != sessionID {
 		return
 	}
-	delete(m.activation, runID)
+	delete(m.activation, submissionID)
 	if len(m.activation) == 0 {
 		m.activation = nil
 	}
@@ -55,7 +62,7 @@ func (m *UI) finishOnboardingTurn(sessionID, runID string, cancelled, failed boo
 	case failed:
 		// A remote server can send arbitrary strings, including secrets.
 		switch reason {
-		case "auth", "permission denied", "quota", "rate limit", "network", "timeout", "service unavailable":
+		case "auth", "permission denied", "quota", "rate limit", "network", "timeout", "service unavailable", "provider error", "content filter":
 		default:
 			reason = "unknown"
 		}

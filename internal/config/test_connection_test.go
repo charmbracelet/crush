@@ -9,6 +9,9 @@ import (
 
 	"charm.land/catwalk/v3/pkg/catwalk"
 	"github.com/stretchr/testify/require"
+
+	"github.com/charmbracelet/crush/internal/env"
+	"github.com/charmbracelet/crush/internal/oauth"
 )
 
 func TestTestConnection(t *testing.T) {
@@ -165,6 +168,25 @@ func TestAPIKeySource(t *testing.T) {
 	} {
 		pc := ProviderConfig{APIKey: tc.key, APIKeyTemplate: tc.template}
 		require.Equal(t, tc.want, pc.APIKeySource())
+	}
+}
+
+func TestCheckAPIKeyResolution(t *testing.T) {
+	t.Parallel()
+	resolver := NewShellVariableResolver(env.NewFromMap(nil))
+	for _, tc := range []struct{ key, endpoint, reason string }{
+		{"secret", "$MISSING", "invalid endpoint"},
+		{"secret", "${MISSING:?private}", "invalid endpoint"},
+		{"$MISSING", "https://example.invalid", "missing credential"},
+		{oauth.RedactedValue, "https://example.invalid", "missing credential"},
+	} {
+		// A local format check needs no network even if resolution regresses.
+		pc := ProviderConfig{ID: "bedrock", BaseURL: tc.endpoint, APIKey: tc.key}
+		check, err := pc.CheckAPIKey(t.Context(), resolver)
+		require.Error(t, err)
+		require.NotErrorIs(t, err, ErrKeyRejected)
+		require.NotContains(t, err.Error(), "private")
+		require.Equal(t, APIKeyCheck{"configuration", "inconclusive", tc.reason}, check)
 	}
 }
 

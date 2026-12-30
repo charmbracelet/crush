@@ -414,11 +414,11 @@ func clientServerMode(cmd *cobra.Command) (bool, *config.ConfigStore, error) {
 		if err != nil {
 			return false, nil, err
 		}
-		opts, err := config.LoadExperimental(cmd.Context(), cwd)
+		opts, disableMetrics, err := config.LoadClientOptions(cmd.Context(), cwd)
 		if err != nil {
-			slog.Warn("Failed to read experimental options", "error", err)
+			slog.Warn("Failed to read client options", "error", err)
 		}
-		opts.ExportEnv()
+		applyClientOptions(cmd, opts, disableMetrics)
 		return true, nil, nil
 	}
 
@@ -430,8 +430,18 @@ func clientServerMode(cmd *cobra.Command) (bool, *config.ConfigStore, error) {
 	if !opts.GetClientServer() {
 		return false, store, nil
 	}
-	opts.ExportEnv()
+	applyClientOptions(cmd, opts, store.Config().Options.DisableMetrics)
 	return true, nil, nil
+}
+
+type clientMetricsDisabledKey struct{}
+
+// Keep the client's privacy preference on this command. Exporting it to
+// the process would also change the environment of a shared server.
+func applyClientOptions(cmd *cobra.Command, opts *config.ExperimentalOptions, disableMetrics bool) {
+	opts.ExportEnv()
+	ctx := cmp.Or(cmd.Context(), context.Background())
+	cmd.SetContext(context.WithValue(ctx, clientMetricsDisabledKey{}, disableMetrics))
 }
 
 // loadLocalConfig loads the full config for the command's working
@@ -716,11 +726,11 @@ func connectToServer(cmd *cobra.Command) (*client.Client, *proto.Workspace, func
 	}
 	warnPermissionMode(os.Stderr, wsPermMode, ws.PermissionMode)
 
-	if shouldEnableMetrics(ws.Config) {
+	if shouldEnableClientMetrics(cmd.Context(), ws.Config) {
 		event.Init()
 	}
 
-	if ws.Config != nil {
+	if ws.Config != nil && ws.Config.Options != nil {
 		logFile := filepath.Join(ws.Config.Options.DataDirectory, "logs", "crush.log")
 		if err := crushlog.SetFile(logFile); err != nil {
 			slog.Warn("Failed to close the client startup log", "error", err)
@@ -1358,8 +1368,12 @@ func detachedServerCmd(exe, dir string, args ...string) *exec.Cmd {
 }
 
 func shouldEnableMetrics(cfg *config.Config) bool {
-	// A client can also opt out independently of the server.
-	return !cfg.Options.DisableMetrics && !config.MetricsDisabledByEnv(os.Getenv)
+	return cfg != nil && cfg.Options != nil && !cfg.Options.DisableMetrics && !config.MetricsDisabledByEnv(os.Getenv)
+}
+
+func shouldEnableClientMetrics(ctx context.Context, serverConfig *config.Config) bool {
+	disabled, _ := ctx.Value(clientMetricsDisabledKey{}).(bool)
+	return !disabled && shouldEnableMetrics(serverConfig)
 }
 
 // MaybePrependStdin prepends piped or redirected stdin to prompt. Reading

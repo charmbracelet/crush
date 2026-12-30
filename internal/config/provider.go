@@ -17,6 +17,7 @@ import (
 	"charm.land/catwalk/v3/pkg/embedded"
 	"github.com/charmbracelet/crush/internal/agent/hyper"
 	"github.com/charmbracelet/crush/internal/fsext"
+	"github.com/charmbracelet/crush/internal/oauth"
 	"github.com/charmbracelet/x/etag"
 )
 
@@ -134,6 +135,31 @@ var (
 // advisory: the list is always usable.
 func Providers(cfg *Config) ([]catwalk.Provider, error) {
 	return loadProviders(context.Background(), cfg)
+}
+
+// SetupProviders applies the workspace's overrides even for providers
+// omitted from the active configuration because they don't yet have a key.
+// A remote client must not probe a server-owned destination or fall back
+// to the public endpoint. Never modify the shared provider catalog.
+func (c *Config) SetupProviders(catalog []catwalk.Provider, remote bool) []catwalk.Provider {
+	if len(c.providerSetup) == 0 {
+		return catalog
+	}
+	providers := make([]catwalk.Provider, 0, len(catalog))
+	for _, p := range catalog {
+		endpoint, disabled := c.ProviderSetup(string(p.ID))
+		if disabled {
+			continue
+		}
+		if endpoint != "" {
+			if remote {
+				endpoint = oauth.RedactedValue
+			}
+			p.APIEndpoint = endpoint
+		}
+		providers = append(providers, p)
+	}
+	return providers
 }
 
 // initSyncers configures the catalog syncers once per process. Hyper starts

@@ -1,6 +1,7 @@
 package dialog
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -11,6 +12,8 @@ import (
 
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/csync"
+	"github.com/charmbracelet/crush/internal/event"
+	"github.com/charmbracelet/crush/internal/oauth"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/workspace"
 )
@@ -27,6 +30,11 @@ func (w *cloudWorkspace) Config() *config.Config                      { return &
 func (w *cloudWorkspace) Resolver() config.VariableResolver           { return config.IdentityResolver() }
 func (w *cloudWorkspace) HasLocalFiles() bool                         { return !w.remote }
 func (w *cloudWorkspace) KnownProviders() ([]catwalk.Provider, error) { return w.catalog, nil }
+func (w *cloudWorkspace) SetProviderAPIKey(_ config.Scope, id string, apiKey any) error {
+	w.saved = map[string]any{config.ProviderPath(id, "api_key"): apiKey}
+	return nil
+}
+
 func (w *cloudWorkspace) SetConfigFields(_ config.Scope, fields map[string]any) error {
 	w.saved = fields
 	w.cfg.Providers.Set("azure", config.ProviderConfig{
@@ -166,6 +174,46 @@ func TestCloudSetupVertexAI(t *testing.T) {
 	require.Equal(t, ActionCloudReady{Provider: p}, m.HandleMsg(cloudKey(tea.KeyEnter)))
 }
 
+func TestCloudSetupVertexAIServer(t *testing.T) {
+	t.Parallel()
+
+	com, ws := cloudCommon()
+	ws.remote = true
+	p := catwalk.Provider{ID: "vertexai"}
+	m, _ := NewCloudSetup(com, p)
+	require.Contains(t, cloudScreen(m, 80, 20), "VERTEXAI_PROJECT")
+	retry := m.HandleMsg(cloudKey(tea.KeyEnter)).(ActionCmd)
+
+	// Simulate receiving the updated workspace on the client.
+	ws.cfg.Providers.Set("vertexai", config.ProviderConfig{
+		ID: "vertexai", ExtraParams: map[string]string{"project": "demo", "location": "us-central1"},
+	})
+	data, err := json.Marshal(ws.cfg.Redacted())
+	require.NoError(t, err)
+	ws.cfg = config.Config{}
+	require.NoError(t, json.Unmarshal(data, &ws.cfg))
+	pc, ok := ws.cfg.Providers.Get("vertexai")
+	require.True(t, ok)
+	require.Nil(t, pc.ExtraParams)
+	require.Equal(t, ActionCloudReady{Provider: p}, m.HandleMsg(retry.Cmd()))
+	require.Contains(t, cloudScreen(m, 80, 20), "Project and location found")
+	require.Equal(t, ActionCloudReady{Provider: p}, m.HandleMsg(cloudKey(tea.KeyEnter)))
+	require.Nil(t, ws.saved)
+
+	ws.remote = false
+	_, ready := cloudProvider(ws, p.ID)
+	require.False(t, ready, "local setup requires both values")
+	ws.remote = true
+	ws.cfg.Options = &config.Options{DisableDefaultProviders: true}
+	_, ready = cloudProvider(ws, p.ID)
+	require.False(t, ready, "a custom provider has no built-in checks")
+	ws.cfg.Options = nil
+	pc.Disable = true
+	ws.cfg.Providers.Set("vertexai", pc)
+	_, ready = cloudProvider(ws, p.ID)
+	require.False(t, ready)
+}
+
 func TestCloudSetupAzure(t *testing.T) {
 	t.Parallel()
 
@@ -227,6 +275,70 @@ func TestCloudSetupAzureServer(t *testing.T) {
 	ws.cfg.Providers.Set("azure", config.ProviderConfig{ID: "azure", BaseURL: p.APIEndpoint})
 	retry = m.HandleMsg(cloudKey(tea.KeyEnter)).(ActionCmd)
 	require.Equal(t, ActionCloudKey{Provider: p}, m.HandleMsg(retry.Cmd()))
+}
+
+func TestCloudSetupAzureVersionedEndpoint(t *testing.T) {
+	t.Parallel()
+
+	const root = "https://example.openai.azure.com"
+	for _, endpoint := range []string{root + "/openai/v1", root + "/openai/v1/"} {
+		com, ws := cloudCommon()
+		p := catwalk.Provider{ID: "azure", APIEndpoint: endpoint}
+		ws.cfg.Providers.Set("azure", config.ProviderConfig{ID: "azure", BaseURL: endpoint})
+		m, check := NewCloudSetup(com, p)
+		require.Equal(t, ActionCloudKey{Provider: p}, m.HandleMsg(check()))
+		// Returning from the key prompt must restore the editable root
+		// without changing the URL used to verify or save the key.
+		require.Equal(t, root, m.input.Value())
+		require.Equal(t, ActionCloudKey{Provider: p}, m.HandleMsg(cloudKey(tea.KeyEnter)))
+		m.input.SetValue("https://other.openai.azure.com")
+		require.Nil(t, m.HandleMsg(cloudKey(tea.KeyEnter)))
+		require.NotEmpty(t, m.problem)
+		require.Error(t, saveAzureSetup(ws, catwalk.Provider{ID: "azure", APIEndpoint: root}, "new-key"))
+		require.Nil(t, ws.saved)
+		require.NoError(t, saveAzureSetup(ws, p, "new-key"))
+		require.Equal(t, map[string]any{"providers.azure.api_key": "new-key"}, ws.saved)
+	}
+}
+
+func TestCloudSetupBedrockCredentialMethod(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		key, method, source string
+		retry               bool
+	}{
+		{"", "aws chain", "sdk", false},
+		{"$AWS_BEARER_TOKEN_BEDROCK", "api key", "environment", false},
+		{oauth.RedactedValue, "api key", "configured", false},
+		{"test-key", "api key", "configured", true},
+	} {
+		com, ws := cloudCommon()
+		ws.remote = tc.key == oauth.RedactedValue
+		var last map[string]any
+		com.Onboarding = event.NewOnboarding(func(name string, props ...any) {
+			if name == "crush onboarding step entered" {
+				last = make(map[string]any)
+				for i := 0; i < len(props); i += 2 {
+					last[props[i].(string)] = props[i+1]
+				}
+			}
+		})
+		com.Onboarding.Start()
+		m, _ := NewCloudSetup(com, ws.catalog[0])
+		enter := cloudKey(tea.KeyEnter)
+		if tc.retry {
+			require.Nil(t, m.HandleMsg(enter))
+		}
+		ws.cfg.Providers.Set("bedrock", config.ProviderConfig{ID: "bedrock", APIKey: tc.key})
+		action := m.HandleMsg(enter)
+		if tc.retry {
+			action = m.HandleMsg(action.(ActionCmd).Cmd())
+		}
+		require.Equal(t, ActionCloudReady{Provider: ws.catalog[0]}, action)
+		require.Equal(t, tc.method, last["method"])
+		require.Equal(t, tc.source, last["credential source"])
+	}
 }
 
 func TestCloudSetupExistingBedrockKey(t *testing.T) {

@@ -424,6 +424,37 @@ func TestOnboardingUsesOnlyAccountModels(t *testing.T) {
 	require.Equal(t, "plan-a", w.cfg.Models[config.SelectedModelTypeSmall].Model)
 }
 
+func TestOnboardingRefreshedHyperDefault(t *testing.T) {
+	t.Parallel()
+	for _, defaultID := range []string{"new", ""} {
+		t.Run("default="+defaultID, func(t *testing.T) {
+			t.Parallel()
+			w := newOnboardingWorkspace("hyper")
+			m := providerUI(w)
+			m.chooseProvider("hyper")
+			auth := m.dialog.DialogLast().(*dialog.OAuth)
+			auth.State = dialog.OAuthStateSuccess
+			// The old default is still available after authentication.
+			w.cfg.Providers.Set("hyper", config.ProviderConfig{
+				ID:                  "hyper",
+				OAuthToken:          &oauth.Token{},
+				Models:              []catwalk.Model{{ID: "large"}, {ID: "new"}},
+				HyperDefaultModelID: new(defaultID),
+			})
+			endDialogGrace(m)
+			start := m.handleDialogMsg(tea.KeyPressMsg{Code: tea.KeyEnter})
+			if defaultID == "" {
+				require.Nil(t, start)
+				require.Equal(t, dialog.ModelsID, m.dialog.DialogLast().ID())
+				return
+			}
+			require.NotNil(t, start)
+			require.NoError(t, start().(providerStartedMsg).err)
+			require.Equal(t, defaultID, w.cfg.Models[config.SelectedModelTypeLarge].Model)
+		})
+	}
+}
+
 func TestOnboardingDefault(t *testing.T) {
 	t.Parallel()
 	w := newOnboardingWorkspace("openai")

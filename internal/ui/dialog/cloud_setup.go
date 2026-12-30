@@ -76,11 +76,11 @@ func NewCloudSetup(com *common.Common, provider catwalk.Provider) (*CloudSetup, 
 		m.input.Placeholder = "https://example.openai.azure.com"
 		m.input.Focus()
 		// The server deliberately forbids changing credential destinations.
-		if _, client := com.Workspace.(*workspace.ClientWorkspace); client || !com.Workspace.HasLocalFiles() {
+		if serverCloudConfig(com.Workspace) {
 			m.step = azureServer
 		}
 		if pc, ok := cloudProvider(com.Workspace, provider.ID); ok {
-			if address := strings.TrimSuffix(pc.BaseURL, "/"); azureResource.MatchString(address) {
+			if address := azureResourceRoot(pc.BaseURL); azureResource.MatchString(address) {
 				m.input.SetValue(address)
 			}
 			return m, m.check(false)
@@ -110,6 +110,12 @@ func (m *CloudSetup) TrackStep() {
 	}
 }
 
+// A server owns its provider configuration even over a local socket.
+func serverCloudConfig(ws workspace.Workspace) bool {
+	_, client := ws.(*workspace.ClientWorkspace)
+	return client || !ws.HasLocalFiles()
+}
+
 func cloudProvider(ws workspace.Workspace, id catwalk.InferenceProvider) (config.ProviderConfig, bool) {
 	cfg := ws.Config()
 	if cfg == nil || cfg.Providers == nil {
@@ -121,6 +127,11 @@ func cloudProvider(ws workspace.Workspace, id catwalk.InferenceProvider) (config
 	}
 	switch id {
 	case catwalk.InferenceProviderVertexAI:
+		// The server only enables built-in Vertex AI when both values
+		// are set. ExtraParams stays private to the server.
+		if pc.ExtraParams == nil && serverCloudConfig(ws) && (cfg.Options == nil || !cfg.Options.DisableDefaultProviders) {
+			return pc, true
+		}
 		return pc, pc.ExtraParams["project"] != "" && pc.ExtraParams["location"] != ""
 	case catwalk.InferenceProviderAzure:
 		return pc, pc.BaseURL != ""
@@ -160,8 +171,7 @@ func (m *CloudSetup) check(reload bool) tea.Cmd {
 			if pc.APIKey == "" || !pc.HasAPIKey(ws.Resolver()) {
 				// A project may have supplied a URL. Only prompt for a
 				// new key when it points at an Azure resource.
-				address := strings.TrimSuffix(strings.TrimSuffix(pc.BaseURL, "/"), "/openai/v1")
-				if !azureResource.MatchString(address) {
+				if !azureResource.MatchString(azureResourceRoot(pc.BaseURL)) {
 					result.reason = "invalid endpoint"
 					result.problem = "Check the Azure resource endpoint in your configuration."
 				} else {
@@ -235,6 +245,10 @@ func (m *CloudSetup) HandleMsg(msg tea.Msg) Action {
 		if msg.needsKey {
 			return ActionCloudKey{Provider: msg.provider}
 		}
+		if m.step == awsProfile {
+			pc, _ := cloudProvider(m.com.Workspace, msg.provider.ID)
+			return m.bedrockReady(pc)
+		}
 		return ActionCloudReady{Provider: msg.provider}
 	case tea.MouseClickMsg:
 		if !m.busy && m.step == bedrockMethod && msg.Button == tea.MouseLeft && image.Pt(msg.X, msg.Y).In(m.rows) {
@@ -287,6 +301,15 @@ func (m *CloudSetup) HandleMsg(msg tea.Msg) Action {
 	return nil
 }
 
+func (m *CloudSetup) bedrockReady(pc config.ProviderConfig) Action {
+	if pc.APIKey != "" {
+		m.com.Onboarding.Method("api key", pc.APIKeySource(), "aws credentials")
+	} else if m.step == bedrockMethod {
+		m.com.Onboarding.Method("aws chain", "sdk", "aws credentials")
+	}
+	return ActionCloudReady{Provider: m.provider}
+}
+
 func (m *CloudSetup) submit() Action {
 	pc, configured := cloudProvider(m.com.Workspace, m.provider.ID)
 	switch m.step {
@@ -295,8 +318,7 @@ func (m *CloudSetup) submit() Action {
 			return ActionCloudKey{Provider: m.provider}
 		}
 		if configured {
-			m.com.Onboarding.Method("aws chain", "sdk", "aws credentials")
-			return ActionCloudReady{Provider: m.provider}
+			return m.bedrockReady(pc)
 		}
 		m.step, m.problem = awsProfile, ""
 		m.TrackStep()
@@ -309,12 +331,16 @@ func (m *CloudSetup) submit() Action {
 			return nil
 		}
 		if configured {
-			if strings.TrimSuffix(pc.BaseURL, "/") != address {
+			if azureResourceRoot(pc.BaseURL) != address {
 				m.com.Onboarding.InlineError("cloud configuration", "configured endpoint")
 				m.problem = "To change your Azure endpoint, update your configuration."
 				return nil
 			}
 			address = pc.BaseURL
+		} else if endpoint, disabled := m.com.Config().ProviderSetup(string(m.provider.ID)); endpoint != "" || disabled {
+			m.com.Onboarding.InlineError("cloud configuration", "invalid endpoint")
+			m.problem = "Check the Azure resource endpoint in your configuration."
+			return nil
 		}
 		p := m.provider
 		p.APIEndpoint = address
@@ -332,6 +358,12 @@ func (m *CloudSetup) submit() Action {
 // query parameters or any shell expansion in the saved configuration.
 var azureResource = regexp.MustCompile(`^https://[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.openai\.azure\.com$`)
 
+// Show the resource root in the input while keeping the configured API
+// path and trailing slash intact for verification and saving.
+func azureResourceRoot(endpoint string) string {
+	return strings.TrimSuffix(strings.TrimSuffix(endpoint, "/"), "/openai/v1")
+}
+
 // saveAzureSetup pairs a new endpoint with the freshly submitted key in
 // one write. Never redirect an existing credential to a new endpoint.
 func saveAzureSetup(ws workspace.Workspace, provider catwalk.Provider, apiKey string) error {
@@ -342,10 +374,13 @@ func saveAzureSetup(ws workspace.Workspace, provider catwalk.Provider, apiKey st
 		}
 		return ws.SetProviderAPIKey(config.ScopeGlobal, id, apiKey)
 	}
+	if endpoint, disabled := ws.Config().ProviderSetup(id); endpoint != "" || disabled {
+		return errors.New("the configured Azure endpoint is unavailable")
+	}
 	if !azureResource.MatchString(provider.APIEndpoint) {
 		return errors.New("invalid Azure OpenAI endpoint")
 	}
-	if _, client := ws.(*workspace.ClientWorkspace); client || !ws.HasLocalFiles() {
+	if serverCloudConfig(ws) {
 		return errors.New("set AZURE_OPENAI_API_ENDPOINT on the Crush server")
 	}
 	if err := ws.SetConfigFields(config.ScopeGlobal, map[string]any{

@@ -21,7 +21,6 @@ type onboardingState struct {
 	catalog               providerCatalog
 	large, small          config.SelectedModel
 	busy                  bool
-	pending               dialog.Action
 }
 
 type providersLoadedMsg struct {
@@ -284,6 +283,10 @@ func (m *UI) resolveProvider(p catwalk.Provider, selected config.SelectedModel) 
 	}
 	if selected.Model == "" {
 		selected = m.onboarding.large
+	}
+	// The chooser captured Hyper's catalog before sign-in.
+	if p.ID == "hyper" && pc.HyperDefaultModelID != nil {
+		p.DefaultLargeModelID = *pc.HyperDefaultModelID
 	}
 	model, count := onboardingModel(p, pc.UsableModels(), selected)
 	switch {

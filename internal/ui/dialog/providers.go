@@ -48,6 +48,7 @@ type Providers struct {
 }
 
 // NewProviders creates the first-run picker with the filter focused.
+// Two nil slices leave it loading until the first SetChoices call.
 func NewProviders(com *common.Common, featured, more []ProviderChoice) *Providers {
 	p := &Providers{com: com, input: textinput.New(), help: help.New(), list: list.NewList()}
 	p.input.SetVirtualCursor(false)
@@ -56,7 +57,9 @@ func NewProviders(com *common.Common, featured, more []ProviderChoice) *Provider
 	p.list.RegisterRenderCallback(list.FocusedRenderCallback(p.list))
 	p.list.Focus()
 	p.RefreshStyles()
-	p.SetChoices(featured, more)
+	if featured != nil || more != nil {
+		p.SetChoices(featured, more)
+	}
 	return p
 }
 
@@ -68,7 +71,8 @@ func (p *Providers) SetStatus(message string) {
 	p.status, p.errMsg = message, ""
 }
 
-// SetError replaces the prompt until the next keypress.
+// SetError replaces the prompt until the next keypress, or until the
+// catalog refreshes if there are no providers to choose from.
 func (p *Providers) SetError(message string) { p.status, p.errMsg = "", message }
 
 // Pick describes a row in the filtered list. Separators and blank lines
@@ -102,11 +106,10 @@ func (p *Providers) SetChoices(featured, more []ProviderChoice) {
 	if row, ok := p.list.SelectedItem().(*providerItem); ok {
 		selectedID = row.choice.ID
 	}
-	if featured == nil && more == nil {
-		p.items = nil
-	} else {
-		p.items = make([]list.Item, 0, len(featured)+len(more)+3)
+	if len(p.items) == 0 {
+		p.errMsg = ""
 	}
+	p.items = make([]list.Item, 0, len(featured)+len(more)+3)
 	add := func(choices []ProviderChoice) {
 		for _, c := range choices {
 			p.items = append(p.items, &providerItem{
@@ -184,6 +187,13 @@ func (p *Providers) move(delta int) {
 	}
 }
 
+func (p *Providers) resetInteraction() {
+	p.lastClickID = ""
+	if len(p.items) > 0 {
+		p.errMsg = ""
+	}
+}
+
 // HandleMsg implements [Dialog].
 func (p *Providers) HandleMsg(msg tea.Msg) Action {
 	switch msg := msg.(type) {
@@ -196,7 +206,7 @@ func (p *Providers) HandleMsg(msg tea.Msg) Action {
 		}
 		return nil
 	case tea.KeyPressMsg:
-		p.lastClickID, p.errMsg = "", ""
+		p.resetInteraction()
 		switch msg.String() {
 		case "up", "ctrl+p":
 			p.move(-1)
@@ -227,7 +237,7 @@ func (p *Providers) HandleMsg(msg tea.Msg) Action {
 	var cmd tea.Cmd
 	p.input, cmd = p.input.Update(msg)
 	if p.input.Value() != before {
-		p.lastClickID, p.errMsg = "", ""
+		p.resetInteraction()
 		p.filter("")
 	}
 	if cmd != nil {
@@ -270,8 +280,13 @@ func (p *Providers) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		title = p.status
 	}
 	empty := "No matching providers."
-	if p.items == nil && p.errMsg == "" {
+	switch {
+	case len(p.items) == 0 && p.errMsg != "":
+		empty = ""
+	case p.items == nil:
 		empty = "Loading providers…"
+	case len(p.items) == 0:
+		empty = "No providers available."
 	}
 	p.listArea, cur = f.drawOnboarding(scr, area, p.list, title, p.errMsg, empty)
 	if p.status != "" {

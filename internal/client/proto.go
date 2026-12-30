@@ -694,6 +694,7 @@ func (c *Client) SendMessage(ctx context.Context, id string, sessionID, runID, p
 	rsp, err := c.post(ctx, fmt.Sprintf("/workspaces/%s/agent", id), nil, jsonBody(proto.AgentMessage{
 		HiddenUserMessage: message.HiddenUserMessage(ctx),
 		Headless:          message.Headless(ctx),
+		SubmissionID:      message.SubmissionID(ctx),
 		SessionID:         sessionID,
 		RunID:             runID,
 		ClientID:          c.clientID,

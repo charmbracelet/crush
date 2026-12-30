@@ -13,7 +13,6 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/catwalk/v3/pkg/catwalk"
-	"github.com/charmbracelet/crush/internal/agent"
 	"github.com/charmbracelet/crush/internal/agent/notify"
 	"github.com/charmbracelet/crush/internal/agent/tools"
 	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
@@ -432,7 +431,9 @@ func (w *ClientWorkspace) ListAllUserMessages(ctx context.Context) ([]message.Me
 // -- Agent --
 
 func (w *ClientWorkspace) AgentRun(ctx context.Context, sessionID, prompt string, attachments ...message.Attachment) error {
-	return w.client.SendMessage(ctx, w.workspaceID(), sessionID, agent.RunIDFromContext(ctx), prompt, attachments...)
+	// Interactive prompts can fold into the current turn. A RunID would
+	// force a queued prompt to run separately.
+	return w.client.SendMessage(ctx, w.workspaceID(), sessionID, "", prompt, attachments...)
 }
 
 // AgentRunChannel is unreachable in client/server mode: the TUI skips
@@ -2020,15 +2021,17 @@ func (w *ClientWorkspace) translateEvent(ev any) tea.Msg {
 		}
 	case pubsub.Event[proto.AgentEvent]:
 		n := notify.Notification{
-			SessionID:    e.Payload.SessionID,
-			SessionTitle: e.Payload.SessionTitle,
-			RunID:        e.Payload.RunID,
-			Type:         notify.Type(e.Payload.Type),
-			ProviderID:   e.Payload.ProviderID,
-			AWSSOCommand: e.Payload.AWSSOCommand,
-			AWSSOURL:     e.Payload.AWSSOURL,
-			Progress:     e.Payload.Progress,
-			Done:         e.Payload.Done,
+			SessionID:     e.Payload.SessionID,
+			SessionTitle:  e.Payload.SessionTitle,
+			RunID:         e.Payload.RunID,
+			SubmissionID:  e.Payload.SubmissionID,
+			ErrorCategory: e.Payload.ErrorCategory,
+			Type:          notify.Type(e.Payload.Type),
+			ProviderID:    e.Payload.ProviderID,
+			AWSSOCommand:  e.Payload.AWSSOCommand,
+			AWSSOURL:      e.Payload.AWSSOURL,
+			Progress:      e.Payload.Progress,
+			Done:          e.Payload.Done,
 		}
 		if e.Payload.Error != nil {
 			n.Message = e.Payload.Error.Error()
@@ -2046,6 +2049,7 @@ func (w *ClientWorkspace) translateEvent(ev any) tea.Msg {
 			Payload: notify.RunComplete{
 				SessionID:     e.Payload.SessionID,
 				RunID:         e.Payload.RunID,
+				SubmissionID:  e.Payload.SubmissionID,
 				MessageID:     e.Payload.MessageID,
 				Text:          e.Payload.Text,
 				Error:         e.Payload.Error,

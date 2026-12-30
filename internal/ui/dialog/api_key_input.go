@@ -43,10 +43,11 @@ type APIKeyInput struct {
 	model     config.SelectedModel
 	modelType config.SelectedModelType
 
-	state    APIKeyInputState
-	detected *config.ProviderConfig
-	cancel   context.CancelFunc
-	problem  string
+	state     APIKeyInputState
+	detected  *config.ProviderConfig
+	cancel    context.CancelFunc
+	problem   string
+	validated bool
 
 	keyMap struct {
 		Submit key.Binding
@@ -74,10 +75,8 @@ func NewAPIKeyInput(
 
 	m.input = textinput.New()
 	m.input.SetVirtualCursor(false)
-	if isOnboarding {
-		m.input.EchoMode = textinput.EchoPassword
-		m.input.EchoCharacter = '•'
-	}
+	m.input.EchoMode = textinput.EchoPassword
+	m.input.EchoCharacter = '•'
 	m.input.Placeholder = "Paste your key..."
 	m.input.SetStyles(com.Styles.TextInput)
 	m.input.Focus()
@@ -138,6 +137,7 @@ func (m *APIKeyInput) HandleMsg(msg tea.Msg) Action {
 			return ActionSelectModel{Provider: m.provider, Model: m.model, ModelType: m.modelType}
 		}
 		m.state = APIKeyInputStateVerified
+		m.validated = msg.check.Result == "accepted"
 		metrics.Step("key verified")
 	case spinner.TickMsg:
 		if m.state == APIKeyInputStateVerifying || m.state == APIKeyInputStateSaving {
@@ -241,10 +241,8 @@ func (m *APIKeyInput) dialogTitle() string {
 	case APIKeyInputStateVerifying:
 		return textStyle.Render("Verifying your ") + accentStyle.Render(fmt.Sprintf("%s Key", m.provider.Name)) + textStyle.Render("...")
 	case APIKeyInputStateVerified:
-		// These providers have no live validation endpoint.
-		switch m.provider.ID {
-		case catwalk.InferenceProviderMiniMax, catwalk.InferenceProviderMiniMaxChina,
-			catwalk.InferenceProviderBedrock, catwalk.InferenceProviderBedrockEurope:
+		// A skipped or inconclusive check doesn't establish validity.
+		if !m.validated {
 			return textStyle.Render("Save your ") + accentStyle.Render(m.provider.Name+" API Key") + textStyle.Render("?")
 		}
 		return accentStyle.Render(fmt.Sprintf("%s Key", m.provider.Name)) + textStyle.Render(" validated.")
@@ -353,6 +351,14 @@ func (m *APIKeyInput) verifyAPIKey() tea.Cmd {
 		switch {
 		case errors.Is(err, config.ErrKeyRejected):
 			result.problem = "API Key rejected. Try again?"
+		case err != nil && check.Reason == "permission denied":
+			result.problem = "Access denied. Check the API Key’s permissions."
+		case err != nil && check.Reason == "rate limit":
+			result.problem = "Rate limit reached. Try again later."
+		case err != nil && check.Reason == "service unavailable":
+			result.problem = "Provider unavailable. Try again later."
+		case err != nil && check.Reason == "invalid endpoint":
+			result.problem = "Check the provider’s endpoint in your configuration."
 		case err != nil:
 			result.problem = "Couldn’t verify the API Key. Try again?"
 		}

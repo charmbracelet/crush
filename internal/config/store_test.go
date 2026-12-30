@@ -201,6 +201,54 @@ func TestConfigStore_ShouldOnboard(t *testing.T) {
 	})
 }
 
+func TestUpdatePreferredModel_InitializesAgentsAfterSwitchingFromSignedOutProvider(t *testing.T) {
+	t.Parallel()
+
+	locked := SelectedModel{Provider: "locked", Model: "first"}
+	ready := SelectedModel{Provider: "ready", Model: "second"}
+	cfg := &Config{
+		Options: &Options{},
+		Providers: csync.NewMapFrom(map[string]ProviderConfig{
+			"locked": {Auth: &oauth.AuthSpec{TokenURL: "https://example.com/token"}},
+			"ready":  {APIKey: "test-key"},
+		}),
+		Models: map[SelectedModelType]SelectedModel{SelectedModelTypeLarge: locked},
+		Agents: map[string]Agent{},
+	}
+	store := testStoreWithPath(cfg, t.TempDir())
+	require.False(t, cfg.HasUsableSelection())
+
+	require.NoError(t, store.UpdatePreferredModel(ScopeGlobal, SelectedModelTypeLarge, locked))
+	require.Empty(t, store.Config().Agents)
+	require.NoError(t, store.UpdatePreferredModel(ScopeGlobal, SelectedModelTypeSmall, ready))
+	before := store.Config()
+	require.Empty(t, before.Agents)
+
+	require.NoError(t, store.UpdatePreferredModel(ScopeGlobal, SelectedModelTypeLarge, ready))
+	after := store.Config()
+	require.True(t, after.HasUsableSelection())
+	for _, id := range []string{AgentCoder, AgentTask, AgentPlan} {
+		require.Equal(t, id, after.Agents[id].ID)
+	}
+	require.Empty(t, before.Agents)
+	require.Equal(t, locked, before.Models[SelectedModelTypeLarge])
+}
+
+func TestUpdatePreferredModel_PreservesExistingAgents(t *testing.T) {
+	t.Parallel()
+
+	coder := Agent{ID: AgentCoder, Name: "Existing coder"}
+	cfg := &Config{
+		Options:   &Options{},
+		Providers: csync.NewMapFrom(map[string]ProviderConfig{"ready": {APIKey: "test-key"}}),
+		Agents:    map[string]Agent{AgentCoder: coder},
+	}
+	store := testStoreWithPath(cfg, t.TempDir())
+	model := SelectedModel{Provider: "ready", Model: "second"}
+	require.NoError(t, store.UpdatePreferredModel(ScopeGlobal, SelectedModelTypeLarge, model))
+	require.Equal(t, coder, store.Config().Agents[AgentCoder])
+}
+
 func TestConfigStore_RuntimeOverrides_Independent(t *testing.T) {
 	t.Parallel()
 

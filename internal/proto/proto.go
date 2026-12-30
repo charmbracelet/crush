@@ -165,6 +165,7 @@ type HostContext struct {
 type RunComplete struct {
 	SessionID     string `json:"session_id"`
 	RunID         string `json:"run_id,omitempty"`
+	SubmissionID  string `json:"submission_id,omitempty"`
 	MessageID     string `json:"message_id"`
 	Text          string `json:"text,omitempty"`
 	Error         string `json:"error,omitempty"`
@@ -245,6 +246,9 @@ type AgentMessage struct {
 	Headless  bool   `json:"headless,omitempty"`
 	SessionID string `json:"session_id"`
 	RunID     string `json:"run_id,omitempty"`
+	// SubmissionID labels existing events without requesting an independent
+	// turn. A prompt folded into another turn may have no event of its own.
+	SubmissionID string `json:"submission_id,omitempty"`
 	// ClientID names the client that sent the prompt, so what it started
 	// can be told from other clients' work in the session.
 	ClientID    string       `json:"client_id,omitempty"`

@@ -361,6 +361,9 @@ type UI struct {
 	dialog *dialog.Overlay
 	status *Status
 
+	// A completed sign-in can advance once the user dismisses Quit.
+	pendingAfterQuit dialog.Action
+
 	// isCanceling tracks whether the user has pressed escape once to cancel.
 	isCanceling bool
 	// summarizingNote is the in-flight status of a compaction, surfaced
@@ -1194,7 +1197,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case pubsub.Event[notify.RunComplete]:
 		rc := msg.Payload
-		m.finishOnboardingTurn(rc.SessionID, rc.RunID, rc.Cancelled, rc.Error != "" || rc.ErrorCategory != "", rc.ErrorCategory)
+		m.finishOnboardingTurn(rc.SessionID, rc.SubmissionID, rc.Cancelled, rc.Error != "" || rc.ErrorCategory != "", rc.ErrorCategory)
 		cmds = append(cmds, m.endPendingTurn(rc.SessionID))
 		if cmd := m.handlePlanHandoff(rc); cmd != nil {
 			cmds = append(cmds, cmd)
@@ -1225,8 +1228,8 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.pending.submitting = false
 		}
 		cancelled := errors.Is(msg.err, context.Canceled)
-		if msg.err != nil && msg.runID != "" {
-			m.finishOnboardingTurn(msg.sessionID, msg.runID, cancelled, true, agent.RunErrorCategory(msg.err))
+		if msg.err != nil && msg.submissionID != "" {
+			m.finishOnboardingTurn(msg.sessionID, msg.submissionID, cancelled, true, agent.RunErrorCategory(msg.err))
 		}
 		if msg.err != nil && !cancelled {
 			// The run never started, so no terminal event is coming to
@@ -2829,18 +2832,23 @@ func (m *UI) handleDialogAction(action dialog.Action) tea.Cmd {
 	}
 
 	isOnboarding := m.state == uiOnboarding
-	if isOnboarding && m.dialog.ContainsDialog(dialog.QuitID) {
-		// Only one setup step can finish at a time. Wait for the user
-		// to dismiss the quit prompt before advancing to the next one.
+	if _, quitting := m.dialog.DialogLast().(*dialog.Quit); quitting {
+		// Authentication can finish under Quit, including when switching
+		// models. Run its background commands, but defer navigation.
 		switch action.(type) {
 		case dialog.ActionClose:
+			if !isOnboarding && m.pendingAfterQuit == nil {
+				break
+			}
 			m.dialog.CloseFrontDialog()
-			pending := m.onboarding.pending
-			m.onboarding.pending = nil
+			pending := m.pendingAfterQuit
+			m.pendingAfterQuit = nil
 			return m.handleDialogAction(pending)
-		case dialog.ActionQuit, dialog.ActionCmd:
+		case dialog.ActionQuit:
+			m.pendingAfterQuit = nil
+		case dialog.ActionCmd:
 		default:
-			m.onboarding.pending = action
+			m.pendingAfterQuit = action
 			return nil
 		}
 	}
@@ -6301,9 +6309,9 @@ func (m *UI) submitMessage(msg sendMessageMsg, hidden bool) tea.Cmd {
 	// turn's spinner and clock. A fresh turn gets its own, from now.
 	sessionID := m.currentSessionID()
 	queued := m.turnInFlight(sessionID)
-	var runID string
+	var submissionID string
 	if !queued && !hidden && !msg.projectInit {
-		runID = m.beginOnboardingTurn(sessionID)
+		submissionID = m.beginOnboardingTurn(sessionID)
 	}
 	// Loading an idle session freezes ghost spinners; sending unfreezes.
 	m.animClock.frozen = false
@@ -6356,15 +6364,18 @@ func (m *UI) submitMessage(msg sendMessageMsg, hidden bool) tea.Cmd {
 		if hidden {
 			runCtx = message.WithHiddenUserMessage(runCtx)
 		}
-		if runID != "" {
-			runCtx = agent.WithRunCompleteMarker(agent.WithRunID(runCtx, runID))
+		if submissionID != "" {
+			runCtx = agent.WithRunCompleteMarker(message.WithSubmissionID(runCtx, submissionID))
 		}
 		err := m.com.Workspace.AgentRun(runCtx, sessionID, content, attachments...)
 		// A local run can return an error from a later queued prompt.
 		// Prefer its own published result even if it arrives after this.
 		result := agentRunSubmittedMsg{sessionID: sessionID, pendingID: pendingID, err: err}
-		if !agent.RunCompletePublished(runCtx) {
-			result.runID = runID
+		if err != nil && !agent.RunCompletePublished(runCtx) {
+			result.submissionID = submissionID
+			if turn, ok := errors.AsType[*agent.TurnError](err); ok {
+				result.submissionID = turn.SubmissionID
+			}
 		}
 		return result
 	}))
@@ -7471,6 +7482,7 @@ func (m *UI) handleAgentNotification(n notify.Notification) tea.Cmd {
 	var cmds []tea.Cmd
 	switch n.Type {
 	case notify.TypeAgentFinished:
+		m.finishOnboardingTurn(n.SessionID, n.SubmissionID, false, n.ErrorCategory != "", n.ErrorCategory)
 		cmds = append(cmds, m.sendNotification(notification.Notification{
 			Title:   "Crush is waiting...",
 			Message: fmt.Sprintf("Agent's turn completed in \"%s\"", n.SessionTitle),
@@ -7483,6 +7495,7 @@ func (m *UI) handleAgentNotification(n notify.Notification) tea.Cmd {
 			cmds = append(cmds, m.fetchHyperCredits())
 		}
 	case notify.TypeAgentError:
+		m.finishOnboardingTurn(n.SessionID, n.SubmissionID, false, true, n.ErrorCategory)
 		// Terminal edge like TypeAgentFinished; fall through to the
 		// busy/queue refresh below.
 		cmds = append(cmds, m.endPendingTurn(n.SessionID))

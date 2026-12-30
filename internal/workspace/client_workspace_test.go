@@ -20,7 +20,6 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
-	"github.com/charmbracelet/crush/internal/agent"
 	"github.com/charmbracelet/crush/internal/agent/notify"
 	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/app"
@@ -397,12 +396,20 @@ func TestClientWorkspaceRunCorrelation(t *testing.T) {
 	c, err := client.NewClient(t.TempDir(), "tcp", u.Host)
 	require.NoError(t, err)
 	ws := NewClientWorkspace(c, proto.Workspace{ID: "ws-1"})
-	require.NoError(t, ws.AgentRun(agent.WithRunID(t.Context(), "turn-1"), "s1", "hello"))
-	require.Equal(t, "turn-1", (<-got).RunID)
+	require.NoError(t, ws.AgentRun(message.WithSubmissionID(t.Context(), "turn-1"), "s1", "hello"))
+	req := <-got
+	require.Empty(t, req.RunID)
+	require.Equal(t, "turn-1", req.SubmissionID)
+	n := ws.translateEvent(pubsub.Event[proto.AgentEvent]{
+		Payload: proto.AgentEvent{SessionID: "s1", SubmissionID: req.SubmissionID, ErrorCategory: "auth"},
+	}).(pubsub.Event[notify.Notification])
+	require.Equal(t, req.SubmissionID, n.Payload.SubmissionID)
+	require.Equal(t, "auth", n.Payload.ErrorCategory)
 	out := ws.translateEvent(pubsub.Event[proto.RunComplete]{
-		Payload: proto.RunComplete{SessionID: "s1", RunID: "turn-1", Error: "denied", ErrorCategory: "auth"},
+		Payload: proto.RunComplete{SessionID: "s1", SubmissionID: req.SubmissionID, Error: "denied", ErrorCategory: "auth"},
 	}).(pubsub.Event[notify.RunComplete])
-	require.Equal(t, "turn-1", out.Payload.RunID)
+	require.Empty(t, out.Payload.RunID)
+	require.Equal(t, "turn-1", out.Payload.SubmissionID)
 	require.Equal(t, "auth", out.Payload.ErrorCategory)
 }
 

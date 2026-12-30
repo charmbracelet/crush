@@ -203,10 +203,12 @@ func TestAgentErrorToProto_PreservesRunID(t *testing.T) {
 	src := pubsub.Event[notify.Notification]{
 		Type: pubsub.CreatedEvent,
 		Payload: notify.Notification{
-			SessionID: "S",
-			RunID:     "run-99",
-			Type:      notify.TypeAgentError,
-			Message:   "boom",
+			SessionID:     "S",
+			RunID:         "run-99",
+			SubmissionID:  "submit-1",
+			ErrorCategory: "network",
+			Type:          notify.TypeAgentError,
+			Message:       "boom",
 		},
 	}
 
@@ -218,6 +220,8 @@ func TestAgentErrorToProto_PreservesRunID(t *testing.T) {
 	require.NoError(t, json.Unmarshal(env.Payload, &decoded))
 	require.Equal(t, proto.AgentEventTypeError, decoded.Payload.Type)
 	require.Equal(t, "S", decoded.Payload.SessionID)
+	require.Equal(t, "submit-1", decoded.Payload.SubmissionID)
+	require.Equal(t, "network", decoded.Payload.ErrorCategory)
 	require.Equal(t, "run-99", decoded.Payload.RunID,
 		"RunID must survive so observers can attribute the error to its run")
 	require.NotNil(t, decoded.Payload.Error)
@@ -239,6 +243,7 @@ func TestRunCompleteToProto_Error(t *testing.T) {
 			Text:          "partial",
 			Error:         "context canceled",
 			ErrorCategory: "timeout",
+			SubmissionID:  "submit-2",
 			Cancelled:     true,
 		},
 	}
@@ -249,6 +254,7 @@ func TestRunCompleteToProto_Error(t *testing.T) {
 	require.NoError(t, json.Unmarshal(env.Payload, &decoded))
 	require.Equal(t, "context canceled", decoded.Payload.Error)
 	require.Equal(t, "timeout", decoded.Payload.ErrorCategory)
+	require.Equal(t, "submit-2", decoded.Payload.SubmissionID)
 	require.True(t, decoded.Payload.Cancelled)
 }
 

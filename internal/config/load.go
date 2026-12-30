@@ -552,6 +552,11 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 				continue
 			}
 			prepared.BaseURL = endpoint
+			// The endpoint alone enables Azure. An unset key variable must
+			// stay empty when the server redacts this config for a client.
+			if prepared.APIKeySource() == "environment" && !prepared.HasAPIKey(resolver) {
+				prepared.APIKey = ""
+			}
 			prepared.ExtraParams["apiVersion"] = env.Get("AZURE_OPENAI_API_VERSION")
 		case catwalk.InferenceProviderBedrock, catwalk.InferenceProviderBedrockEurope:
 			if p.APIKey == "" && !hasAWSCredentials(env) {
@@ -1205,6 +1210,12 @@ func resolveSelectedModels(cfg *Config, knownProviders []catwalk.Provider) (reso
 		}
 	}
 
+	// A signed-out selection sends the user through setup again. Leave
+	// an implicit small model for the chosen provider to supply, so an
+	// unrelated environment credential doesn't receive title prompts.
+	if pc, ok := cfg.Providers.Get(large.Provider); ok && pc.NeedsSignIn() && !smallModelConfigured {
+		small = SelectedModel{}
+	}
 	result.Large = large
 	result.Small = small
 	return result, nil

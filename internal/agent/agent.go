@@ -83,6 +83,9 @@ type SessionAgentCall struct {
 	// session that may be busy) MUST set it; SessionID alone is
 	// ambiguous when concurrent turns share the same session.
 	RunID string
+	// SubmissionID is only echoed on events the turn already produces.
+	// It must never affect admission, folding or handoff.
+	SubmissionID string
 	// ClientID names the client that sent the prompt, if one did.
 	ClientID          string
 	Channel           string
@@ -801,6 +804,7 @@ func (a *sessionAgent) publishRunComplete(ctx context.Context, call SessionAgent
 	// Firing on both paths is safe because observation is idempotent: a
 	// retried attempt reports the same messages, entry ids are content
 	// addressed, and covered messages are not read twice.
+	complete.SubmissionID = call.SubmissionID
 	if complete.Error == "" && !complete.Cancelled {
 		a.observeTurn(complete)
 	}

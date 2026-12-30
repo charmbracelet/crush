@@ -36,8 +36,9 @@ var (
 // can be a turn queued behind the one it was called for, so it says whose
 // RunID it failed under.
 type TurnError struct {
-	RunID string
-	Err   error
+	RunID        string
+	SubmissionID string
+	Err          error
 }
 
 func (e *TurnError) Error() string { return e.Err.Error() }

@@ -47,6 +47,37 @@ func TestProvidersLayout(t *testing.T) {
 	require.Empty(t, strings.TrimSpace(screenRow(scr, 25)))
 }
 
+func TestProvidersEmptyCatalog(t *testing.T) {
+	t.Parallel()
+	p := NewProviders(newPickerTestCommon(), nil, nil)
+	draw := func() string {
+		scr := uv.NewScreenBuffer(80, 26)
+		p.Draw(scr, image.Rect(1, 0, 80, 25))
+		return scr.String()
+	}
+	require.Contains(t, draw(), "Loading providers…")
+	p.HandleMsg(tea.PasteMsg{Content: "zz"})
+	p.SetChoices(nil, nil)
+	require.Contains(t, draw(), "No providers available.")
+
+	const problem = "No providers available. Check your Crush configuration."
+	p.SetError(problem)
+	backspace := tea.KeyPressMsg{Code: tea.KeyBackspace}
+	p.HandleMsg(backspace)
+	require.Equal(t, "z", p.input.Value())
+	empty := draw()
+	require.Contains(t, empty, problem)
+	require.NotContains(t, empty, "Loading providers…")
+	require.NotContains(t, empty, "No matching providers.")
+
+	p.SetChoices([]ProviderChoice{{ID: "hyper", Name: "Charm Hyper"}}, nil)
+	filtered := draw()
+	require.NotContains(t, filtered, problem)
+	require.Contains(t, filtered, "No matching providers.")
+	p.HandleMsg(backspace)
+	require.Contains(t, draw(), "Charm Hyper")
+}
+
 func TestProvidersSearch(t *testing.T) {
 	t.Parallel()
 	p := newTestProviders()

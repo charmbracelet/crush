@@ -42,9 +42,11 @@ WHERE parent_session_id is NULL
 ORDER BY updated_at DESC;
 
 -- name: UpdateSession :one
--- title and channel are deliberately not written here: RenameSession and
--- SetSessionChannel own them, so a load-modify-Save cycle with a stale
--- session cannot clobber a rename or the channel the coordinator just set.
+-- title, channel and rolled_up_cost are deliberately not written here:
+-- RenameSession, SetSessionChannel and MarkSessionCostRolledUp own them, so a
+-- load-modify-Save cycle with a stale session cannot clobber a rename, the
+-- channel the coordinator just set, or the record of what was already billed
+-- to the parent.
 UPDATE sessions
 SET
     prompt_tokens = ?,
@@ -98,6 +100,15 @@ RETURNING *;
 -- name: AddSessionCost :one
 UPDATE sessions
 SET cost = cost + ?
+WHERE id = ?
+RETURNING *;
+
+-- name: MarkSessionCostRolledUp :one
+-- Records that everything the session has cost so far is billed to its
+-- parent. Together with the parent's AddSessionCost it moves the cost up
+-- exactly once; see session.RollUpCost.
+UPDATE sessions
+SET rolled_up_cost = cost
 WHERE id = ?
 RETURNING *;
 

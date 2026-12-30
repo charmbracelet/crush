@@ -117,6 +117,9 @@ type Session struct {
 	Channel                 string
 	CreatedAt               int64
 	UpdatedAt               int64
+	// RolledUpCost is the part of Cost already added to the parent session.
+	// Only RollUpCost writes it; Save leaves it alone.
+	RolledUpCost float64
 }
 
 type Service interface {
@@ -132,6 +135,11 @@ type Service interface {
 	// counters, so a rename or cost recorded meanwhile survives.
 	SaveCheckpoint(ctx context.Context, session Session) (Session, error)
 	AddCost(ctx context.Context, id string, cost float64) (Session, error)
+	// RollUpCost adds what the child session has cost since it was last
+	// rolled up to the parent's cost, and records that it did so, in one
+	// transaction: a crash can neither bill the parent twice nor lose the
+	// charge. It returns the amount added, zero when nothing was owed.
+	RollUpCost(ctx context.Context, childID, parentID string) (float64, error)
 	// SetTodos writes only the todos, so a cost added meanwhile survives.
 	SetTodos(ctx context.Context, id string, todos []Todo) (Session, error)
 	SetChannel(ctx context.Context, sessionID, channel string) (Session, error)
@@ -399,6 +407,42 @@ func (s *service) AddCost(ctx context.Context, id string, cost float64) (Session
 	return s.publishUpdated(dbSession), nil
 }
 
+// RollUpCost implements [Service].
+func (s *service) RollUpCost(ctx context.Context, childID, parentID string) (float64, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, fmt.Errorf("beginning transaction: %w", err)
+	}
+	defer tx.Rollback() //nolint:errcheck
+
+	qtx := s.q.WithTx(tx)
+	child, err := qtx.GetSessionByID(ctx, childID)
+	if err != nil {
+		return 0, notFound(err)
+	}
+	// Check the parent even when nothing is owed, so a missing one is
+	// reported rather than silently ignored.
+	if _, err := qtx.GetSessionByID(ctx, parentID); err != nil {
+		return 0, notFound(err)
+	}
+	delta := child.Cost - child.RolledUpCost
+	if delta <= 0 {
+		return 0, nil
+	}
+	parent, err := qtx.AddSessionCost(ctx, db.AddSessionCostParams{ID: parentID, Cost: delta})
+	if err != nil {
+		return 0, notFound(err)
+	}
+	if _, err := qtx.MarkSessionCostRolledUp(ctx, childID); err != nil {
+		return 0, notFound(err)
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("committing transaction: %w", err)
+	}
+	s.publishUpdated(parent)
+	return delta, nil
+}
+
 func (s *service) SetTodos(ctx context.Context, id string, todos []Todo) (Session, error) {
 	todosJSON, err := marshalTodos(todos)
 	if err != nil {
@@ -547,6 +591,7 @@ func (s *service) fromDBItem(item db.Session) Session {
 		PrevSummaryMessageID:    item.PrevSummaryMessageID.String,
 		PrevSummaryCutMessageID: item.PrevSummaryCutMessageID.String,
 		Cost:                    item.Cost,
+		RolledUpCost:            item.RolledUpCost,
 		Todos:                   todos,
 		Channel:                 item.Channel.String,
 		CreatedAt:               item.CreatedAt,

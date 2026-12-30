@@ -180,6 +180,9 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	if q.listUserMessagesBySessionStmt, err = db.PrepareContext(ctx, listUserMessagesBySession); err != nil {
 		return nil, fmt.Errorf("error preparing query ListUserMessagesBySession: %w", err)
 	}
+	if q.markSessionCostRolledUpStmt, err = db.PrepareContext(ctx, markSessionCostRolledUp); err != nil {
+		return nil, fmt.Errorf("error preparing query MarkSessionCostRolledUp: %w", err)
+	}
 	if q.maxLedgerSeqStmt, err = db.PrepareContext(ctx, maxLedgerSeq); err != nil {
 		return nil, fmt.Errorf("error preparing query MaxLedgerSeq: %w", err)
 	}
@@ -472,6 +475,11 @@ func (q *Queries) Close() error {
 			err = fmt.Errorf("error closing listUserMessagesBySessionStmt: %w", cerr)
 		}
 	}
+	if q.markSessionCostRolledUpStmt != nil {
+		if cerr := q.markSessionCostRolledUpStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing markSessionCostRolledUpStmt: %w", cerr)
+		}
+	}
 	if q.maxLedgerSeqStmt != nil {
 		if cerr := q.maxLedgerSeqStmt.Close(); cerr != nil {
 			err = fmt.Errorf("error closing maxLedgerSeqStmt: %w", cerr)
@@ -608,6 +616,7 @@ type Queries struct {
 	listSkillsDisabledStmt               *sql.Stmt
 	listSkillsEnabledStmt                *sql.Stmt
 	listUserMessagesBySessionStmt        *sql.Stmt
+	markSessionCostRolledUpStmt          *sql.Stmt
 	maxLedgerSeqStmt                     *sql.Stmt
 	recordFileReadStmt                   *sql.Stmt
 	renameSessionStmt                    *sql.Stmt
@@ -675,6 +684,7 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		listSkillsDisabledStmt:               q.listSkillsDisabledStmt,
 		listSkillsEnabledStmt:                q.listSkillsEnabledStmt,
 		listUserMessagesBySessionStmt:        q.listUserMessagesBySessionStmt,
+		markSessionCostRolledUpStmt:          q.markSessionCostRolledUpStmt,
 		maxLedgerSeqStmt:                     q.maxLedgerSeqStmt,
 		recordFileReadStmt:                   q.recordFileReadStmt,
 		renameSessionStmt:                    q.renameSessionStmt,

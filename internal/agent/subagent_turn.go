@@ -376,14 +376,16 @@ func withLastWords(reason string, step fantasy.StepResult) string {
 	return reason + "\n\nIts last output before stopping:\n\n" + text
 }
 
-// updateParentSessionCost accumulates the cost from a child session to its parent session.
+// updateParentSessionCost accumulates the cost from a child session to its
+// parent session. It bills only what the child spent since it was last rolled
+// up, and records that, so a later roll-up of the same session, such as a
+// resumed dispatch's, cannot bill it again.
 func (c *coordinator) updateParentSessionCost(ctx context.Context, childSessionID, parentSessionID string) error {
-	childSession, err := c.sessions.Get(ctx, childSessionID)
-	if err != nil {
+	if _, err := c.sessions.Get(ctx, childSessionID); err != nil {
 		return fmt.Errorf("get child session: %w", err)
 	}
 
-	if _, err := c.sessions.AddCost(ctx, parentSessionID, childSession.Cost); err != nil {
+	if _, err := c.sessions.RollUpCost(ctx, childSessionID, parentSessionID); err != nil {
 		return fmt.Errorf("add cost to parent session: %w", err)
 	}
 	return nil

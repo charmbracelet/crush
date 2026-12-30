@@ -76,6 +76,10 @@ type Querier interface {
 	// Backs prompt history, which steps back one entry at a time. The unary +
 	// keeps SQLite on the session index; see GetLastAssistantMessageBySession.
 	ListUserMessagesBySession(ctx context.Context, sessionID string) ([]Message, error)
+	// Records that everything the session has cost so far is billed to its
+	// parent. Together with the parent's AddSessionCost it moves the cost up
+	// exactly once; see session.RollUpCost.
+	MarkSessionCostRolledUp(ctx context.Context, id string) (Session, error)
 	MaxLedgerSeq(ctx context.Context, sessionID string) (int64, error)
 	RecordFileRead(ctx context.Context, arg RecordFileReadParams) error
 	RenameSession(ctx context.Context, arg RenameSessionParams) (Session, error)
@@ -85,9 +89,11 @@ type Querier interface {
 	SetSessionCheckpoint(ctx context.Context, arg SetSessionCheckpointParams) (Session, error)
 	SetSessionTodos(ctx context.Context, arg SetSessionTodosParams) (Session, error)
 	UpdateMessage(ctx context.Context, arg UpdateMessageParams) error
-	// title and channel are deliberately not written here: RenameSession and
-	// SetSessionChannel own them, so a load-modify-Save cycle with a stale
-	// session cannot clobber a rename or the channel the coordinator just set.
+	// title, channel and rolled_up_cost are deliberately not written here:
+	// RenameSession, SetSessionChannel and MarkSessionCostRolledUp own them, so a
+	// load-modify-Save cycle with a stale session cannot clobber a rename, the
+	// channel the coordinator just set, or the record of what was already billed
+	// to the parent.
 	UpdateSession(ctx context.Context, arg UpdateSessionParams) (Session, error)
 	UpdateSessionTitleAndUsage(ctx context.Context, arg UpdateSessionTitleAndUsageParams) error
 }

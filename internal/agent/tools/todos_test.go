@@ -60,6 +60,10 @@ func (m *mockSessionService) AddCost(context.Context, string, float64) (session.
 	return session.Session{}, nil
 }
 
+func (m *mockSessionService) RollUpCost(context.Context, string, string) (float64, error) {
+	return 0, nil
+}
+
 func (m *mockSessionService) SetTodos(_ context.Context, id string, todos []session.Todo) (session.Session, error) {
 	s := m.sessions[id]
 	s.Todos = todos

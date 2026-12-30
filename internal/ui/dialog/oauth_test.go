@@ -18,8 +18,11 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// testOAuthProvider is a no-op OAuth provider for rendering tests.
-type testOAuthProvider struct{ codeEntry bool }
+// testOAuthProvider returns a preset code exchange result without network I/O.
+type testOAuthProvider struct {
+	codeEntry  bool
+	codeResult tea.Msg
+}
 
 func (p testOAuthProvider) name() string { return "Grok" }
 
@@ -29,7 +32,7 @@ func (p testOAuthProvider) startPolling(context.Context, string, int) tea.Msg { 
 
 func (p testOAuthProvider) supportsCodeEntry() bool { return p.codeEntry }
 
-func (p testOAuthProvider) submitCode(context.Context, string) tea.Msg { return nil }
+func (p testOAuthProvider) submitCode(context.Context, string) tea.Msg { return p.codeResult }
 
 const testOAuthURL = "https://accounts.x.ai/oauth2/authorize?client-id=abc-def-ghi&redirect-uri=http%3A%2F%2F127.0.0.1%3A5678&state=xyz-123"
 
@@ -321,6 +324,62 @@ func TestOAuthOnboardingManualFallback(t *testing.T) {
 	require.Equal(t, []string{"browser/manual shown", "browser/manual submitted", "browser/granted"}, got.actions)
 	require.Equal(t, []string{"provider list", "oauth initializing", "oauth browser wait", "oauth manual code", "oauth exchange", "saving", "oauth error"}, got.steps)
 	require.Equal(t, []string{"credential save/write"}, got.failures)
+}
+
+func TestOAuthManualCodePending(t *testing.T) {
+	t.Parallel()
+	m := newTestOAuth(true)
+	m.oAuthProvider = testOAuthProvider{codeEntry: true, codeResult: ActionCompleteOAuth{Token: &oauth.Token{}}}
+	got := trackSignIn(t, m)
+	m.HandleMsg(ActionInitiateOAuth{VerificationURL: testOAuthURL})
+	m.HandleMsg(tea.PasteMsg{Content: "private"})
+	enter := tea.KeyPressMsg{Code: tea.KeyEnter}
+	first := m.HandleMsg(enter).(ActionCmd)
+	require.NotNil(t, first.Cmd)
+
+	m.HandleMsg(tea.KeyPressMsg{Code: tea.KeyTab})
+	require.Nil(t, m.HandleMsg(enter))
+	m.HandleMsg(tea.PasteMsg{Content: "another"})
+	require.Nil(t, m.HandleMsg(tea.KeyPressMsg{Code: 'y', Mod: tea.ModCtrl}))
+	require.Equal(t, "private", m.codeInput.Value())
+	require.Equal(t, []string{"browser/manual shown", "browser/manual submitted"}, got.actions)
+	require.Equal(t, cancelKey.Help().Desc, escLabel(m.ShortHelp()))
+	screen := uv.NewScreenBuffer(80, 26)
+	require.Nil(t, m.Draw(screen, screen.Bounds()))
+	require.Contains(t, screen.String(), "Verifying code...")
+	require.NotContains(t, screen.String(), "private")
+	require.IsType(t, ActionCloseOAuth{}, m.HandleMsg(tea.KeyPressMsg{Code: tea.KeyEsc}))
+	require.ErrorIs(t, m.ctx.Err(), context.Canceled)
+	require.Nil(t, m.HandleMsg(first.Cmd()))
+}
+
+func TestOAuthManualCodeAndBrowserResults(t *testing.T) {
+	t.Parallel()
+	success := ActionCompleteOAuth{Token: &oauth.Token{AccessToken: "private"}}
+	failure := ActionOAuthErrored{Error: errors.New("exchange failed")}
+	for _, tc := range []struct {
+		name            string
+		browser, manual tea.Msg
+		want            OAuthState
+	}{
+		{"late browser error", failure, success, OAuthStateSaving},
+		{"late device fallback", oauthDeviceFallback{err: failure.Error, device: ActionInitiateOAuth{UserCode: "device"}}, success, OAuthStateSaving},
+		{"browser succeeds first", success, failure, OAuthStateSaving},
+		{"manual exchange fails", nil, failure, OAuthStateError},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			m := newTestOAuth(true)
+			m.oAuthProvider = testOAuthProvider{codeEntry: true, codeResult: tc.manual}
+			m.HandleMsg(ActionInitiateOAuth{VerificationURL: testOAuthURL})
+			m.HandleMsg(tea.PasteMsg{Content: "private"})
+			manual := m.HandleMsg(tea.KeyPressMsg{Code: tea.KeyEnter}).(ActionCmd).Cmd()
+			m.HandleMsg(oauthResultMsg{from: m, result: tc.browser})
+			require.False(t, m.deviceFlow())
+			m.HandleMsg(manual)
+			require.Equal(t, tc.want, m.State)
+		})
+	}
 }
 
 func TestOAuthOnboardingDeviceFallback(t *testing.T) {

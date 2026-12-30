@@ -21,6 +21,12 @@ func (c *captures) record(name string, args ...any) {
 	*c = append(*c, capturedEvent{name, pairsToProps(args...)})
 }
 
+func (c *captures) recordIf(claim func() bool, name string, args ...any) {
+	if claim == nil || claim() {
+		c.record(name, args...)
+	}
+}
+
 func (c captures) matching(suffix string) []map[string]any {
 	var out []map[string]any
 	for _, e := range c {
@@ -130,7 +136,7 @@ func TestOnboardingAcrossLaunches(t *testing.T) {
 	path := filepath.Join(dir, "onboarding.json")
 	var got captures
 	open := func(show bool) *Onboarding {
-		return openOnboarding(dir, show, "openai", "oauth", got.record, func(write func()) { write() })
+		return openOnboarding(dir, show, "openai", "oauth", got.recordIf)
 	}
 	o := open(true)
 	o.Start()
@@ -176,12 +182,78 @@ func TestOnboardingAcrossLaunches(t *testing.T) {
 	require.JSONEq(t, "{}", string(data))
 }
 
+func TestOnboardingConcurrentLaunches(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	var got captures
+	open := func(show bool) *Onboarding {
+		return openOnboarding(dir, show, "openai", "oauth", got.recordIf)
+	}
+
+	a, b := open(true), open(true)
+	a.Start()
+	b.Start()
+	require.Equal(t, a.record.ID, b.record.ID)
+	require.Equal(t, a.record.Launch+1, b.record.Launch)
+	a.Completed("picker")
+	b.Completed("picker")
+
+	// Both windows sent a prompt. The second gets a response while
+	// the first is still waiting. Each milestone belongs to its winner.
+	first := a.PromptSent("openai", "oauth")
+	second := b.PromptSent("anthropic", "api key")
+	second("done", "")
+	first("done", "")
+	require.Nil(t, open(false))
+	for _, event := range []string{"completed", "first prompt sent", "first turn finished", "first successful response"} {
+		require.Len(t, got.matching(event), 1, event)
+	}
+	require.Equal(t, "openai", got.matching("first turn finished")[0]["provider"])
+	require.Equal(t, "anthropic", got.matching("first successful response")[0]["provider"])
+}
+
+func TestOnboardingDelayedClaims(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	var got captures
+	var pending []func()
+	slow := openOnboarding(dir, true, "", "", func(claim func() bool, name string, props ...any) {
+		pending = append(pending, func() { got.recordIf(claim, name, props...) })
+	})
+	slow.Start()
+	slow.Completed("picker")
+	slow.PromptSent("openai", "api key")("done", "")
+
+	// Another process finishes before the first uploader drains its queue.
+	fast := openOnboarding(dir, true, "", "", got.recordIf)
+	require.Equal(t, slow.record.ID, fast.record.ID)
+	fast.Start()
+	fast.Completed("picker")
+	fast.PromptSent("anthropic", "api key")("done", "")
+	for _, capture := range pending {
+		capture()
+	}
+	first := 0
+	for _, e := range got {
+		if e.name == "crush first launch" {
+			first++
+		}
+	}
+	require.Equal(t, 1, first)
+	for _, name := range []string{"completed", "first prompt sent", "first turn finished", "first successful response"} {
+		rows := got.matching(name)
+		require.Len(t, rows, 1, name)
+		require.Equal(t, fast.record.Launch, rows[0]["launch"])
+	}
+	require.Nil(t, openOnboarding(dir, false, "", "", got.recordIf))
+}
+
 func TestOnboardingExpiryAndBypass(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	var got captures
 	open := func(show bool) *Onboarding {
-		return openOnboarding(dir, show, "", "configured", got.record, func(write func()) { write() })
+		return openOnboarding(dir, show, "", "configured", got.recordIf)
 	}
 	require.Nil(t, open(false))
 	require.Nil(t, open(false))
@@ -189,8 +261,10 @@ func TestOnboardingExpiryAndBypass(t *testing.T) {
 	require.Equal(t, false, got[0].props["onboarding shown"])
 	o := open(true)
 	o.Start()
-	o.record.Started = time.Now().Add(-8 * 24 * time.Hour)
-	o.checkpoint()
+	require.True(t, updateOnboarding(filepath.Join(dir, "onboarding.json"), func(r *onboardingRecord, _ bool) bool {
+		r.Started = time.Now().Add(-8 * 24 * time.Hour)
+		return true
+	}))
 	require.Nil(t, open(false))
 	next := open(true)
 	require.NotEqual(t, o.record.ID, next.record.ID)
@@ -204,7 +278,7 @@ func TestOnboardingStateNeverCapturesArbitraryIDs(t *testing.T) {
 	data := fmt.Sprintf(`{"id":"private","launch":1,"started":%q}`, time.Now().UTC().Format(time.RFC3339))
 	require.NoError(t, os.WriteFile(path, []byte(data), 0o600))
 	var got captures
-	o := openOnboarding(dir, true, "", "", got.record, func(write func()) { write() })
+	o := openOnboarding(dir, true, "", "", got.recordIf)
 	o.Start()
 	require.NotContains(t, fmt.Sprint(got), "private")
 	require.Equal(t, 1, got[0].props["launch"])

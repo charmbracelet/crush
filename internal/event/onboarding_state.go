@@ -2,6 +2,7 @@ package event
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/charmbracelet/crush/internal/fsext"
+	"github.com/charmbracelet/crush/internal/lock"
 )
 
 const onboardingLifetime = 7 * 24 * time.Hour
@@ -25,10 +27,8 @@ type onboardingRecord struct {
 	PromptSent bool      `json:"prompt_sent,omitempty"`
 }
 
-func (o *Onboarding) checkpoint() {
-	if o.save != nil {
-		o.save(o.record)
-	}
+func newOnboardingRecord() onboardingRecord {
+	return onboardingRecord{ID: uuid.NewString(), Started: time.Now(), Launch: 1}
 }
 
 // OpenOnboarding runs once at interactive startup, before the UI loop.
@@ -37,51 +37,121 @@ func OpenOnboarding(dir string, show bool, provider, method string) *Onboarding 
 	if !started.Load() {
 		return nil
 	}
-	return openOnboarding(dir, show, provider, method, send, func(write func()) {
-		enqueueItem(item{checkpoint: write})
-	})
+	return openOnboarding(dir, show, provider, method, sendIf)
 }
 
-func openOnboarding(dir string, show bool, provider, method string, capture func(string, ...any), schedule func(func())) *Onboarding {
+func openOnboarding(dir string, show bool, provider, method string, capture onboardingCapture) *Onboarding {
 	path := filepath.Join(dir, "onboarding.json")
-	data, err := os.ReadFile(path)
-	first := errors.Is(err, os.ErrNotExist)
+	// Most launches have already had a successful response.
+	if !show {
+		if data, err := os.ReadFile(path); err == nil && string(data) == "{}" {
+			return nil
+		}
+	}
+	if os.MkdirAll(dir, 0o700) != nil {
+		return nil
+	}
+	var first bool
 	var record onboardingRecord
-	if err == nil && json.Unmarshal(data, &record) != nil {
-		record = onboardingRecord{}
+	saved := updateOnboarding(path, func(r *onboardingRecord, missing bool) bool {
+		first = missing
+		age := time.Since(r.Started)
+		id, err := uuid.Parse(r.ID)
+		valid := err == nil && id.String() == r.ID && age >= 0 && age < onboardingLifetime && r.Launch > 0
+		switch {
+		case valid && (!show || r.Completed.IsZero()):
+			r.Launch++
+		case show:
+			*r = newOnboardingRecord()
+		default:
+			*r = onboardingRecord{}
+		}
+		record = *r
+		return true
+	})
+	if !saved {
+		return nil
 	}
 	if first {
-		capture("crush first launch", "flow version", "provider first", "onboarding shown", show, "set up with", cmp.Or(method, "none"))
+		capture(nil, "crush first launch", "flow version", "provider first", "onboarding shown", show, "set up with", cmp.Or(method, "none"))
 	}
-	if !show && record.ID == "" && !first {
+	if record.ID == "" {
 		return nil
 	}
-	o := NewOnboarding(capture)
-	o.save = func(snapshot onboardingRecord) {
-		schedule(func() {
-			data, err := json.Marshal(snapshot)
-			if err == nil && os.MkdirAll(dir, 0o700) == nil {
-				// Persistence is best effort. A read-only directory must
-				// never prevent normal setup.
-				_ = fsext.AtomicWriteFile(path, data, 0o600)
+	o := &Onboarding{record: record, capture: capture, store: onboardingStore{path: path, id: record.ID}}
+	if !show {
+		o.provider, o.method = onboardingProvider(provider), method
+	}
+	return o
+}
+
+// Serialize the read and replacement across processes. Lock a separate
+// file because the record itself is atomically renamed. Losing a metric
+// is preferable to blocking startup or emitting an unclaimed milestone.
+func updateOnboarding(path string, change func(*onboardingRecord, bool) bool) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+	defer cancel()
+	unlock, err := lock.File(ctx, path+".lock")
+	if err != nil {
+		return false
+	}
+	defer unlock()
+
+	var r onboardingRecord
+	data, err := os.ReadFile(path)
+	missing := errors.Is(err, os.ErrNotExist)
+	if err != nil && !missing {
+		return false
+	}
+	if !missing && json.Unmarshal(data, &r) != nil {
+		r = onboardingRecord{}
+	}
+	if !change(&r, missing) {
+		return false
+	}
+	data, err = json.Marshal(r)
+	return err == nil && fsext.AtomicWriteFile(path, data, 0o600) == nil
+}
+
+// Only the uploader runs these claims. Never write back a stale UI
+// snapshot over another window's progress or a newer onboarding.
+type onboardingStore struct {
+	path, id  string
+	sentFirst bool
+}
+
+func (s *onboardingStore) complete(at time.Time) func() bool {
+	return func() bool {
+		return updateOnboarding(s.path, func(r *onboardingRecord, _ bool) bool {
+			if r.ID != s.id || !r.Completed.IsZero() {
+				return false
 			}
+			r.Completed = at
+			return true
 		})
 	}
+}
 
-	age := time.Since(record.Started)
-	id, parseErr := uuid.Parse(record.ID)
-	valid := parseErr == nil && id.String() == record.ID && age >= 0 && age < onboardingLifetime && record.Launch > 0
-	switch {
-	case valid && (!show || record.Completed.IsZero()):
-		o.record = record
-		o.record.Launch++
-		if !show {
-			o.provider, o.method = onboardingProvider(provider), method
+func (s *onboardingStore) prompt() bool {
+	s.sentFirst = updateOnboarding(s.path, func(r *onboardingRecord, _ bool) bool {
+		if r.ID != s.id || r.PromptSent {
+			return false
 		}
-	case !show:
-		o.save(onboardingRecord{})
-		return nil
-	}
-	o.checkpoint()
-	return o
+		r.PromptSent = true
+		return true
+	})
+	return s.sentFirst
+}
+
+// The first turn may finish after a different window already succeeded.
+func (s *onboardingStore) firstTurn() bool { return s.sentFirst }
+
+func (s *onboardingStore) success() bool {
+	return updateOnboarding(s.path, func(r *onboardingRecord, _ bool) bool {
+		if r.ID != s.id {
+			return false
+		}
+		*r = onboardingRecord{}
+		return true
+	})
 }

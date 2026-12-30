@@ -6,15 +6,16 @@ import (
 	"time"
 
 	"charm.land/catwalk/v3/pkg/catwalk"
-	"github.com/google/uuid"
 )
 
+type onboardingCapture func(claim func() bool, name string, props ...any)
+
 // Onboarding follows a single interactive setup through the first successful
-// turn. Only the UI loop mutates it. Disabled metrics use a nil receiver.
+// turn. The UI owns the in-memory record. Disabled metrics use a nil receiver.
 type Onboarding struct {
 	record  onboardingRecord
-	capture func(string, ...any)
-	save    func(onboardingRecord)
+	capture onboardingCapture
+	store   onboardingStore
 
 	active, activated                bool
 	provider, method, source         string
@@ -27,8 +28,10 @@ type Onboarding struct {
 // NewOnboarding starts an in-memory tracker with the given event sink.
 func NewOnboarding(capture func(string, ...any)) *Onboarding {
 	return &Onboarding{
-		record:  onboardingRecord{ID: uuid.NewString(), Started: time.Now(), Launch: 1},
-		capture: capture,
+		record: newOnboardingRecord(),
+		capture: func(_ func() bool, name string, props ...any) {
+			capture(name, props...)
+		},
 	}
 }
 
@@ -47,6 +50,10 @@ func onboardingProvider(id string) string {
 }
 
 func (o *Onboarding) emit(name string, extra ...any) {
+	o.emitIf(nil, name, extra...)
+}
+
+func (o *Onboarding) emitIf(claim func() bool, name string, extra ...any) {
 	o.sequence++
 	props := []any{
 		"flow version", "provider first",
@@ -73,7 +80,7 @@ func (o *Onboarding) emit(name string, extra ...any) {
 	if o.source != "" {
 		props = append(props, "credential source", o.source)
 	}
-	o.capture("crush onboarding "+name, append(props, extra...)...)
+	o.capture(claim, "crush onboarding "+name, append(props, extra...)...)
 }
 
 // Start counts exposure once per launch, including a resumed setup.
@@ -254,8 +261,8 @@ func (o *Onboarding) Completed(via string) {
 	}
 	o.end("continued", "")
 	o.record.Completed, o.active = time.Now(), false
-	o.emit("completed", "via", via, "duration in seconds", int64(o.record.Completed.Sub(o.record.Started).Seconds()))
-	o.checkpoint()
+	o.emitIf(o.store.complete(o.record.Completed), "completed", "via", via,
+		"duration in seconds", int64(o.record.Completed.Sub(o.record.Started).Seconds()))
 }
 
 // AwaitingResponse remains true after a failed or cancelled turn.
@@ -284,8 +291,8 @@ func (o *Onboarding) PromptSent(provider, method string) func(outcome, reason st
 	if first {
 		o.record.PromptSent = true
 		o.provider, o.method, o.source = id, method, source
-		o.emit("first prompt sent", "seconds since onboarding completed", int64(time.Since(o.record.Completed).Seconds()))
-		o.checkpoint()
+		o.emitIf(o.store.prompt, "first prompt sent",
+			"seconds since onboarding completed", int64(time.Since(o.record.Completed).Seconds()))
 	}
 	finished := false
 	return func(outcome, reason string) {
@@ -296,14 +303,11 @@ func (o *Onboarding) PromptSent(provider, method string) func(outcome, reason st
 		finished = true
 		o.provider, o.method, o.source = id, method, source
 		if first {
-			o.emit("first turn finished", "outcome", outcome, "reason", reason)
+			o.emitIf(o.store.firstTurn, "first turn finished", "outcome", outcome, "reason", reason)
 		}
 		if outcome == "done" && !o.activated {
-			o.emit("first successful response")
+			o.emitIf(o.store.success, "first successful response")
 			o.activated = true
-			if o.save != nil {
-				o.save(onboardingRecord{})
-			}
 		}
 	}
 }

@@ -44,6 +44,7 @@ const (
 	OAuthStateSuccess
 	OAuthStateSaving
 	OAuthStateError
+	OAuthStateExchangingCode
 )
 
 // OAuthID is the identifier for the model selection dialog.
@@ -142,6 +143,9 @@ type oauthResultMsg struct {
 	result tea.Msg
 }
 
+// A pasted code and the browser callback can finish concurrently.
+type oauthManualResult struct{ result tea.Msg }
+
 // ownCmd tags cmd's result as this dialog's.
 func (m *OAuth) ownCmd(cmd tea.Cmd) tea.Cmd {
 	return func() tea.Msg {
@@ -173,15 +177,28 @@ func (m *OAuth) HandleMsg(msg tea.Msg) Action {
 		if msg.from != m {
 			return nil
 		}
+		if manual, ok := msg.result.(oauthManualResult); ok {
+			return m.HandleMsg(manual.result)
+		}
+		// A successful callback can still finish sign-in. A late browser
+		// error or device fallback must not interrupt the pasted code.
+		if m.State == OAuthStateExchangingCode {
+			if _, ok := msg.result.(ActionCompleteOAuth); !ok {
+				return nil
+			}
+		}
 		return m.HandleMsg(msg.result)
 
 	case spinner.TickMsg:
 		switch m.State {
-		case OAuthStateInitializing, OAuthStateDisplay, OAuthStateSaving:
+		case OAuthStateInitializing, OAuthStateDisplay, OAuthStateSaving, OAuthStateExchangingCode:
 			return m.tickSpinner(msg)
 		}
 
 	case tea.KeyPressMsg:
+		if m.State == OAuthStateExchangingCode && !key.Matches(msg, CloseKey) {
+			return nil
+		}
 		// The paste field swallows keys while focused so typing lands in
 		// it: enter submits the pasted code, esc steps back to the
 		// buttons.
@@ -190,10 +207,11 @@ func (m *OAuth) HandleMsg(msg tea.Msg) Action {
 			case key.Matches(msg, m.keyMap.Submit):
 				if value := m.codeInput.Value(); value != "" {
 					m.codeInput.Blur()
+					m.State = OAuthStateExchangingCode
 					metrics.OAuth("manual submitted")
 					metrics.Step("oauth exchange")
 					return ActionCmd{m.authCmd(func(ctx context.Context) tea.Msg {
-						return m.oAuthProvider.submitCode(ctx, value)
+						return oauthManualResult{m.oAuthProvider.submitCode(ctx, value)}
 					})}
 				}
 				cmd := m.copyCodeAndOpenURL()
@@ -395,6 +413,10 @@ func (m *OAuth) body(innerWidth int) []authPart {
 		status := authSpinnerLine(t, m.spinner, innerWidth, "Initializing...")
 		return []authPart{gap, authTextPart(status), gap}
 
+	case OAuthStateExchangingCode:
+		status := authSpinnerLine(t, m.spinner, innerWidth, "Verifying code...")
+		return []authPart{gap, authTextPart(status), gap}
+
 	case OAuthStateDisplay:
 		flow := m.flowCopy()
 		// Render each text segment with its own style. Wrapping the
@@ -486,7 +508,7 @@ func (m *OAuth) ShortHelp() []key.Binding {
 		// No actionable keys while the save completes.
 		return nil
 
-	case OAuthStateInitializing:
+	case OAuthStateInitializing, OAuthStateExchangingCode:
 		// Only esc does anything yet: it abandons the sign-in.
 		return []key.Binding{authEscKey(false)}
 

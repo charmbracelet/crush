@@ -136,6 +136,28 @@ func TestProvidersNavigation(t *testing.T) {
 	require.Equal(t, ActionChooseProvider{ID: "ollama"}, p.HandleMsg(click))
 }
 
+func TestProvidersPageUpAfterResize(t *testing.T) {
+	t.Parallel()
+	p := newTestProviders()
+	draw := func(height int) uv.ScreenBuffer {
+		scr := uv.NewScreenBuffer(80, height)
+		p.Draw(scr, image.Rect(1, 0, 80, height-1))
+		return scr
+	}
+	draw(18)
+	for range 2 {
+		p.HandleMsg(tea.KeyPressMsg{Code: tea.KeyUp})
+		draw(18)
+	}
+
+	// Growing the viewport at the bottom puts OpenAI just above the top row.
+	draw(20)
+	p.HandleMsg(tea.KeyPressMsg{Code: tea.KeyPgUp})
+	scr := draw(20)
+	require.Contains(t, screenRow(scr, p.listArea.Min.Y), "OpenAI")
+	require.Equal(t, ActionChooseProvider{ID: "openai"}, p.HandleMsg(tea.KeyPressMsg{Code: tea.KeyEnter}))
+}
+
 func TestProvidersNarrowRows(t *testing.T) {
 	t.Parallel()
 	p := newTestProviders()

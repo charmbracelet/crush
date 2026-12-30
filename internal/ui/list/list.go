@@ -266,7 +266,8 @@ func (l *List) lastOffsetItem() (int, int, int) {
 			itemHeight += l.gap
 		}
 		totalHeight += itemHeight
-		if totalHeight > l.height {
+		// On an exact fit the preceding item is entirely offscreen.
+		if totalHeight >= l.height {
 			break
 		}
 	}

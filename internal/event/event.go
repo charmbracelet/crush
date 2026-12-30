@@ -62,11 +62,11 @@ var (
 	ready   = make(chan struct{}) // Closed once client and distinctId are set.
 )
 
-// Serialize local checkpoints with captures so shutdown drains both.
 type item struct {
-	build      func(distinctID string) posthog.Message
-	checkpoint func()
-	flush      *flushRequest
+	build func(distinctID string) posthog.Message
+	// Claim one-time milestones on the uploader, in capture order.
+	claim func() bool
+	flush *flushRequest
 }
 
 type flushRequest struct {
@@ -96,8 +96,8 @@ func run() {
 
 	for it := range queue {
 		switch {
-		case it.checkpoint != nil:
-			it.checkpoint()
+		case it.claim != nil && !it.claim():
+			continue
 		case it.flush != nil:
 			flushAndClose(it.flush.deadline)
 			close(it.flush.done)
@@ -161,11 +161,15 @@ func GetID() string {
 
 // send logs an event to PostHog with the given event name and properties.
 func send(event string, props ...any) {
+	sendIf(nil, event, props...)
+}
+
+func sendIf(claim func() bool, event string, props ...any) {
 	at := time.Now()
 	properties := pairsToProps(props...).Merge(baseProps)
-	enqueue(func(id string) posthog.Message {
+	enqueueItem(item{claim: claim, build: func(id string) posthog.Message {
 		return posthog.Capture{DistinctId: id, Event: event, Properties: properties, Timestamp: at}
-	})
+	}})
 }
 
 // Error logs an error event to PostHog with the error type and message.

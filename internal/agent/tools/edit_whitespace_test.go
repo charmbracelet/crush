@@ -401,3 +401,21 @@ func TestMeasureDepth(t *testing.T) {
 	require.Equal(t, 0, measureDepth("", "  "))
 	require.Equal(t, 0, measureDepth("  ", ""))
 }
+
+func TestNormalizedReplaceKeepsNestedIndentation(t *testing.T) {
+	t.Parallel()
+
+	content := "def clean(paths, dry_run):\n    for p in paths:\n        size = stat(p) \n        remove(p)\n"
+	old := "        size = stat(p)\n        remove(p)"
+	new := "        size = stat(p)\n        if not dry_run:\n            remove(p)"
+	got, ok := normalizedReplace(content, old, new, false)
+	require.True(t, ok)
+	require.Equal(t, "def clean(paths, dry_run):\n    for p in paths:\n        size = stat(p)\n        if not dry_run:\n            remove(p)\n", got)
+
+	// Different base indentation: the unit comes from old and new together.
+	old2 := "    a\n    b"
+	new2 := "    a\n    if x:\n        b"
+	got, ok = normalizedReplace("\t\ta \n\t\tb\n", old2, new2, false)
+	require.True(t, ok)
+	require.Equal(t, "\t\ta\n\t\tif x:\n\t\t\tb\n", got)
+}

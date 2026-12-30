@@ -118,13 +118,17 @@ func adaptIndentation(actualStr, oldStr, newStr, fileUnit string) string {
 	oldLines := strings.Split(oldStr, "\n")
 	newLines := strings.Split(newStr, "\n")
 
-	// The unit the caller indented with. oldStr is the best signal, but it may
-	// have no indentation at all, in which case newStr's own indentation (and
-	// finally the file's) is the next best guess.
-	sourceUnit := detectIndentUnit(oldLines)
-	if sourceUnit == "" {
-		sourceUnit = detectIndentUnit(newLines)
+	// When the file's lines already carry the same leading whitespace as
+	// oldStr, the caller's indentation is right and newStr needs no changes.
+	if sameIndentation(actualLines, oldLines) {
+		return newStr
 	}
+
+	// The unit the caller indented with, taken from oldStr and newStr
+	// together: oldStr alone may be indented by more than one level on every
+	// line, which would hide the real unit. If neither is indented, fall back
+	// to the file's unit.
+	sourceUnit := detectIndentUnit(slices.Concat(oldLines, newLines))
 	if sourceUnit == "" {
 		sourceUnit = fileUnit
 	}
@@ -151,6 +155,25 @@ func adaptIndentation(actualStr, oldStr, newStr, fileUnit string) string {
 		result[i] = strings.Repeat(fileUnit, depth) + trimmed
 	}
 	return strings.Join(result, "\n")
+}
+
+// sameIndentation reports whether every non-empty line in a has the same
+// leading whitespace as the line at the same position in b.
+func sameIndentation(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		ta := strings.TrimLeft(a[i], " \t")
+		tb := strings.TrimLeft(b[i], " \t")
+		if ta == "" && tb == "" {
+			continue
+		}
+		if a[i][:len(a[i])-len(ta)] != b[i][:len(b[i])-len(tb)] {
+			return false
+		}
+	}
+	return true
 }
 
 // firstIndentDepth returns the indent depth of the first non-empty line.

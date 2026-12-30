@@ -146,6 +146,20 @@ func globWalkRoot(pattern, searchPath string) (string, string) {
 	return filepath.Join(searchPath, prefix), rest
 }
 
+// hiddenCheckPath returns the path to hand to fsext.SkipHidden for absPath, a
+// match found below searchRoot. SkipHidden rejects any path with an ignored
+// directory name in it, so it must only see the part inside the search root:
+// a root that merely lives under a directory named "build" or "bin" must
+// still yield results. If absPath cannot be made relative to searchRoot, it
+// is returned unchanged.
+func hiddenCheckPath(searchRoot, absPath string) string {
+	rel, err := filepath.Rel(searchRoot, absPath)
+	if err != nil {
+		return absPath
+	}
+	return rel
+}
+
 func runRipgrep(cmd *exec.Cmd, searchRoot string, limit int) ([]string, error) {
 	// Stream ripgrep's stdout instead of buffering the whole file list.
 	// Over a huge root (e.g. $HOME) the full --files listing can be
@@ -177,7 +191,7 @@ func runRipgrep(cmd *exec.Cmd, searchRoot string, limit int) ([]string, error) {
 			path = strings.TrimRight(path, "\x00")
 			if path != "" {
 				absPath := filepathext.SmartJoin(searchRoot, path)
-				if !fsext.SkipHidden(absPath) {
+				if !fsext.SkipHidden(hiddenCheckPath(searchRoot, absPath)) {
 					matches = append(matches, absPath)
 				}
 			}

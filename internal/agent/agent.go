@@ -908,6 +908,11 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCal
 	// currentAssistant is the message of the step in progress; PrepareStep
 	// replaces it for each step.
 	var currentAssistant *message.Message
+	// warmer keeps that step's cached prompt alive, or is nil.
+	var warmer *cacheWarmer
+	// A warm may outlive its tool, but its cost must land with the turn.
+	var warms sync.WaitGroup
+	defer warms.Wait()
 	// Debounced updates must land before the turn is announced as over.
 	defer func() {
 		flushCtx, cancel := finalWrites(ctx)
@@ -1121,10 +1126,14 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCal
 			if promptPrefix != "" {
 				prepared.Messages = append([]fantasy.Message{fantasy.NewSystemMessage(promptPrefix)}, prepared.Messages...)
 			}
-			prepared.Tools = wrapToolsWithCacheWarmer(
-				prepared.Tools,
-				newCacheWarmer(largeModel, prepared.Messages, prepared.Tools, call.ProviderOptions, sessionHeaders(call.SessionID, largeModel.SessionAffinityHeader), cacheWarmEvery),
-			)
+			warmer = newCacheWarmer(largeModel, prepared.Messages, prepared.Tools, call.ProviderOptions, sessionHeaders(call.SessionID, largeModel.SessionAffinityHeader), cacheWarmEvery)
+			warmer.report(&warms, func(resp *fantasy.Response) {
+				// The lock keeps a step being saved from undoing the cost.
+				sessionLock.Lock()
+				defer sessionLock.Unlock()
+				a.addWarmCost(ctx, largeModel, call.SessionID, resp)
+			})
+			prepared.Tools = wrapToolsWithCacheWarmer(prepared.Tools, warmer)
 
 			sessionLock.Lock()
 			stepMessages = cloneFantasyMessages(prepared.Messages)
@@ -1200,6 +1209,8 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCal
 			slog.Info("ModelProvider called",
 				"provider", largeModel.ModelCfg.Provider,
 				"model", largeModel.ModelCfg.Model)
+			// Called for each attempt, right before it is sent.
+			warmer.requestStarted()
 			return largeModel.latest()
 		},
 		OnToolCall: func(tc fantasy.ToolCallContent) error {
@@ -2130,6 +2141,16 @@ func (a *sessionAgent) billUsage(model Model, sessionID string, usage fantasy.Us
 		return *overrideCost
 	}
 	return cost
+}
+
+// addWarmCost adds what a cache warm cost to the session. It leaves the token
+// counts alone, as they size the conversation.
+func (a *sessionAgent) addWarmCost(ctx context.Context, model Model, sessionID string, resp *fantasy.Response) {
+	pricing := a.modelForStepCost(model, resp.ProviderMetadata)
+	cost := a.billUsage(pricing, sessionID, resp.Usage, a.openrouterCost(resp.ProviderMetadata), false)
+	if _, err := a.sessions.AddCost(context.WithoutCancel(ctx), sessionID, cost); err != nil {
+		slog.Error("Failed to record the cost of warming the cache", "session_id", sessionID, "cost", cost, "error", err)
+	}
 }
 
 // contextTokens returns the size of the prompt the provider processed for

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
 	"charm.land/fantasy"
@@ -99,9 +100,10 @@ func (a *sessionAgent) whileIdle(ctx context.Context, sessionID string, work fun
 	return cmp.Or(err, queuedErr)
 }
 
-// runTurns runs call and then every call queued behind it. It returns the
-// last turn's result and the first error, as a [*TurnError], so a failure is
-// reported to the caller even when a queued turn succeeds after it.
+// runTurns runs call and then every call queued behind it. It accumulates
+// results across turns in order and returns the first error, as a [*TurnError],
+// so a failure is reported to the caller even when a queued turn succeeds
+// after it.
 func (a *sessionAgent) runTurns(ctx context.Context, lease *sessionLease, call *SessionAgentCall) (result *fantasy.AgentResult, err error) {
 	for call != nil {
 		out := a.runTurn(ctx, lease.ctx, *call)
@@ -109,13 +111,76 @@ func (a *sessionAgent) runTurns(ctx context.Context, lease *sessionLease, call *
 		a.announceTurn(ctx, *call, out)
 		next := a.nextCall(ctx, lease)
 		a.completeTurn(ctx, *call, out, next != nil)
-		result = out.result
+		result = mergeTurnResults(result, out.result)
 		if err == nil && out.err != nil {
 			err = &TurnError{RunID: call.RunID, Err: out.err}
 		}
 		call = next
 	}
 	return result, err
+}
+
+func mergeTurnResults(prev, next *fantasy.AgentResult) *fantasy.AgentResult {
+	if prev == nil {
+		return next
+	}
+	if next == nil {
+		return prev
+	}
+	merged := *next
+	merged.Steps = append(slices.Clone(prev.Steps), next.Steps...)
+	merged.TotalUsage = addUsage(prev.TotalUsage, next.TotalUsage)
+	merged.Response = mergeResponses(prev.Response, next.Response)
+	return &merged
+}
+
+func mergeResponses(prev, next fantasy.Response) fantasy.Response {
+	merged := next
+	merged.FinishReason = cmp.Or(next.FinishReason, prev.FinishReason)
+	merged.Usage = addUsage(prev.Usage, next.Usage)
+	merged.Warnings = append(slices.Clone(prev.Warnings), next.Warnings...)
+	if merged.ProviderMetadata == nil {
+		merged.ProviderMetadata = prev.ProviderMetadata
+	}
+	merged.Content = mergeResponseContent(prev.Content, next.Content)
+	return merged
+}
+
+// mergeResponseContent joins text from consecutive turns in order because
+// ResponseContent.Text() returns only the first TextContent element.
+func mergeResponseContent(prev, next fantasy.ResponseContent) fantasy.ResponseContent {
+	prevText := prev.Text()
+	nextText := next.Text()
+	switch {
+	case prevText == "":
+		return next
+	case nextText == "":
+		return prev
+	default:
+		out := fantasy.ResponseContent{fantasy.TextContent{Text: prevText + "\n\n" + nextText}}
+		for _, c := range prev {
+			if c.GetType() != fantasy.ContentTypeText {
+				out = append(out, c)
+			}
+		}
+		for _, c := range next {
+			if c.GetType() != fantasy.ContentTypeText {
+				out = append(out, c)
+			}
+		}
+		return out
+	}
+}
+
+func addUsage(a, b fantasy.Usage) fantasy.Usage {
+	return fantasy.Usage{
+		InputTokens:         a.InputTokens + b.InputTokens,
+		OutputTokens:        a.OutputTokens + b.OutputTokens,
+		TotalTokens:         a.TotalTokens + b.TotalTokens,
+		ReasoningTokens:     a.ReasoningTokens + b.ReasoningTokens,
+		CacheCreationTokens: a.CacheCreationTokens + b.CacheCreationTokens,
+		CacheReadTokens:     a.CacheReadTokens + b.CacheReadTokens,
+	}
 }
 
 // releaseIfDone ends l when nothing is queued behind it, so that observers of

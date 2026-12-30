@@ -474,3 +474,99 @@ func TestCancelAllStopsTurnsQueuedMeanwhile(t *testing.T) {
 	require.False(t, sa.IsBusy())
 	require.Less(t, time.Since(start), 4*time.Second)
 }
+
+func textStreamResponse(text string, usage fantasy.Usage) fantasy.StreamResponse {
+	return func(yield func(fantasy.StreamPart) bool) {
+		_ = yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeTextStart, ID: "1"}) &&
+			yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeTextDelta, ID: "1", Delta: text}) &&
+			yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeTextEnd, ID: "1"}) &&
+			yield(fantasy.StreamPart{
+				Type:         fantasy.StreamPartTypeFinish,
+				FinishReason: fantasy.FinishReasonStop,
+				Usage:        usage,
+			})
+	}
+}
+
+func TestRun_QueuedTurnKeepsPreviousAnswer(t *testing.T) {
+	t.Parallel()
+
+	t.Run("single turn control", func(t *testing.T) {
+		t.Parallel()
+		model := &scriptedModel{
+			turn: func(context.Context) (fantasy.StreamResponse, error) {
+				return textStreamResponse("FINDINGS-A", fantasy.Usage{InputTokens: 10, OutputTokens: 5, TotalTokens: 15}), nil
+			},
+		}
+		sa, _, sid, _ := newLeaseTestAgent(t, model)
+
+		result, err := sa.Run(t.Context(), SessionAgentCall{SessionID: sid, Prompt: "find A"})
+		require.NoError(t, err)
+		require.Equal(t, "FINDINGS-A", result.Response.Content.Text())
+		require.Len(t, result.Steps, 1)
+		require.Equal(t, int64(15), result.TotalUsage.TotalTokens)
+
+		resp := subAgentResponse(subAgentTurn{result: result})
+		require.False(t, resp.IsError)
+		require.Equal(t, "FINDINGS-A", resp.Content)
+	})
+
+	t.Run("queued call during last step keeps both answers in order", func(t *testing.T) {
+		t.Parallel()
+		entered := make(chan struct{}, 1)
+		release := make(chan struct{})
+		var turnNum atomic.Int32
+		model := &scriptedModel{
+			turn: func(context.Context) (fantasy.StreamResponse, error) {
+				switch turnNum.Add(1) {
+				case 1:
+					entered <- struct{}{}
+					<-release
+					return textStreamResponse("FINDINGS-A", fantasy.Usage{InputTokens: 10, OutputTokens: 5, TotalTokens: 15}), nil
+				case 2:
+					return textStreamResponse("ANSWER-B", fantasy.Usage{InputTokens: 20, OutputTokens: 7, TotalTokens: 27}), nil
+				default:
+					return nil, errors.New("unexpected turn")
+				}
+			},
+		}
+		sa, _, sid, _ := newLeaseTestAgent(t, model)
+
+		type runOut struct {
+			result *fantasy.AgentResult
+			err    error
+		}
+		done := make(chan runOut, 1)
+		go func() {
+			res, err := sa.Run(t.Context(), SessionAgentCall{SessionID: sid, Prompt: "find A"})
+			done <- runOut{result: res, err: err}
+		}()
+
+		receive(t, entered, "the first turn")
+		// Queue a follow-up while the first turn is on its last step, as agent_send does.
+		qRes, qErr := sa.Run(t.Context(), SessionAgentCall{SessionID: sid, Prompt: "ask B", QueueOnly: true})
+		require.NoError(t, qErr)
+		require.Nil(t, qRes)
+		close(release)
+
+		out := receive(t, done, "the run")
+		require.NoError(t, out.err)
+		require.NotNil(t, out.result)
+
+		text := out.result.Response.Content.Text()
+		idxA := strings.Index(text, "FINDINGS-A")
+		idxB := strings.Index(text, "ANSWER-B")
+		require.NotEqual(t, -1, idxA, "missing FINDINGS-A in %q", text)
+		require.NotEqual(t, -1, idxB, "missing ANSWER-B in %q", text)
+		require.Less(t, idxA, idxB, "FINDINGS-A must appear before ANSWER-B in %q", text)
+
+		require.Len(t, out.result.Steps, 2)
+		require.Equal(t, int64(30), out.result.TotalUsage.InputTokens)
+		require.Equal(t, int64(12), out.result.TotalUsage.OutputTokens)
+		require.Equal(t, int64(42), out.result.TotalUsage.TotalTokens)
+
+		resp := subAgentResponse(subAgentTurn{result: out.result})
+		require.False(t, resp.IsError)
+		require.Equal(t, text, resp.Content)
+	})
+}

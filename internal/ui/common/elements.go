@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"charm.land/lipgloss/v2"
-	"charm.land/x/nerdfont"
 	"github.com/charmbracelet/crush/internal/agent/hyper"
 	"github.com/charmbracelet/crush/internal/home"
 	"github.com/charmbracelet/crush/internal/ui/styles"
@@ -145,25 +144,32 @@ func formatTokensAndCost(t *styles.Styles, tokens, contextWindow int64, cost flo
 		formattedTokens = strings.Replace(formattedTokens, ".0M", "M", 1)
 	}
 
-	var percentage float64
-	if contextWindow > 0 {
-		percentage = (float64(tokens) / float64(contextWindow)) * 100
-	}
-
 	formattedCost := t.ModelInfo.Cost.Render(fmt.Sprintf("$%.2f", cost))
 
 	formattedTokens = t.ModelInfo.TokenCount.Render(fmt.Sprintf("(%s)", formattedTokens))
-	percentageText := fmt.Sprintf("%d%%", int(percentage))
-	if estimated {
-		percentageText = "~" + percentageText
-	}
-	formattedPercentage := t.ModelInfo.TokenPercentage.Render(percentageText)
-	formattedTokens = fmt.Sprintf("%s %s", formattedPercentage, formattedTokens)
-	if percentage > 80 {
-		formattedTokens = fmt.Sprintf("%s %s", nerdfont.Glyph(styles.LSPWarningIcon, "W"), formattedTokens)
-	}
+	percentage := ContextUsage(t, t.ModelInfo.TokenPercentage, tokens, contextWindow, estimated)
+	return fmt.Sprintf("%s %s %s", percentage, formattedTokens, formattedCost)
+}
 
-	return fmt.Sprintf("%s %s", formattedTokens, formattedCost)
+// contextFullPercent is how much of the context window may be used before
+// [ContextUsage] calls it full.
+const contextFullPercent = 80
+
+// ContextUsage formats how much of the context window is used, in style until
+// it is nearly full. That is said in words too, as not everyone sees the color.
+func ContextUsage(t *styles.Styles, style lipgloss.Style, tokens, contextWindow int64, estimated bool) string {
+	var percentage float64
+	if contextWindow > 0 {
+		percentage = float64(tokens) / float64(contextWindow) * 100
+	}
+	text := fmt.Sprintf("%d%%", int(percentage))
+	if estimated {
+		text = "~" + text
+	}
+	if percentage > contextFullPercent {
+		return t.ModelInfo.ContextFull.Render(text + " Full")
+	}
+	return style.Render(text)
 }
 
 // FormatCredits formats an integer with comma separators for thousands.

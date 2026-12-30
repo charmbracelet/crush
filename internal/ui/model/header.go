@@ -182,13 +182,7 @@ func renderHeaderDetails(
 
 	// The window of the current session's model, which may not be the default.
 	if contextWindow > 0 {
-		percentage := (float64(session.CompletionTokens+session.PromptTokens) / float64(contextWindow)) * 100
-		percentageText := fmt.Sprintf("%d%%", int(percentage))
-		if session.EstimatedUsage {
-			percentageText = "~" + percentageText
-		}
-		formattedPercentage := t.Header.Percentage.Render(percentageText)
-		parts = append(parts, formattedPercentage)
+		parts = append(parts, common.ContextUsage(t, t.Header.Percentage, session.CompletionTokens+session.PromptTokens, contextWindow, session.EstimatedUsage))
 	}
 
 	if com.IsHyper() && hyperCredits != nil {

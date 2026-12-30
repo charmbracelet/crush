@@ -84,19 +84,14 @@ func TestAuthMethodClose(t *testing.T) {
 func TestAuthMethodVimKeysToggle(t *testing.T) {
 	t.Parallel()
 
-	m := newTestAuthMethod()
-	m.HandleMsg(tea.KeyPressMsg{Code: 'l', Text: "l"})
-	action := m.HandleMsg(tea.KeyPressMsg{Code: tea.KeyEnter})
-	selected, ok := action.(ActionSelectAuthMethod)
-	require.True(t, ok)
-	require.False(t, selected.UseOAuth)
-
-	m = newTestAuthMethod()
-	m.HandleMsg(tea.KeyPressMsg{Code: 'h', Text: "h"})
-	action = m.HandleMsg(tea.KeyPressMsg{Code: tea.KeyEnter})
-	selected, ok = action.(ActionSelectAuthMethod)
-	require.True(t, ok)
-	require.False(t, selected.UseOAuth)
+	for _, code := range "hjkl" {
+		m := newTestAuthMethod()
+		m.HandleMsg(tea.KeyPressMsg{Code: code, Text: string(code)})
+		action := m.HandleMsg(tea.KeyPressMsg{Code: tea.KeyEnter})
+		selected, ok := action.(ActionSelectAuthMethod)
+		require.True(t, ok)
+		require.False(t, selected.UseOAuth, "key %c", code)
+	}
 }
 
 func TestAuthMethodMouseClickFocusesCard(t *testing.T) {

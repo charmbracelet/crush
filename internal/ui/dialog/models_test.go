@@ -13,6 +13,7 @@ import (
 	"charm.land/catwalk/v3/pkg/catwalk"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/csync"
+	"github.com/charmbracelet/crush/internal/oauth"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/styles"
 	"github.com/charmbracelet/crush/internal/workspace"
@@ -100,6 +101,65 @@ func TestModelsOnboardingStartsAtTopAndShowsHyper(t *testing.T) {
 	m.Draw(scr, area)
 	require.Contains(t, m.list.Render(), "Hyper")
 	require.Less(t, m.list.Offset(), 2, "Hyper must remain visible at the top after drawing")
+}
+
+func TestProviderModels(t *testing.T) {
+	t.Parallel()
+	com := newModelsTestDialog(t, true).com
+	pc := config.ProviderConfig{
+		ID: "openai", Name: "OpenAI", OAuthToken: &oauth.Token{AccessToken: "test"},
+		Models:        []catwalk.Model{{ID: "api-only"}},
+		ChatGPTModels: []catwalk.Model{{Name: "no ID"}, {ID: "alpha", Name: "Alpha"}, {ID: "beta"}},
+	}
+	com.Config().Providers.Set(pc.ID, pc)
+	com.Config().Providers.Set("other", config.ProviderConfig{Models: []catwalk.Model{{ID: "other"}}})
+	m := NewProviderModels(com, catwalk.Provider{ID: "openai"})
+	scr := uv.NewScreenBuffer(80, 26)
+	cur := m.Draw(scr, image.Rect(1, 0, 80, 25))
+	require.Equal(t, image.Pt(4, 9), image.Pt(cur.X, cur.Y))
+	require.Equal(t, image.Pt(1, 11), m.listArea.Min)
+	require.Equal(t, "  Choose a model for OpenAI.", strings.TrimRight(screenRow(scr, 7), " "))
+	require.Equal(t, "  > Filter models", strings.TrimRight(screenRow(scr, 9), " "))
+	require.Equal(t, "  Alpha", strings.TrimRight(screenRow(scr, 11), " "))
+	require.Equal(t, "  beta", strings.TrimRight(screenRow(scr, 12), " "))
+	require.Equal(t, 2, m.list.Len())
+	require.Equal(t, "back", escLabel(m.ShortHelp()))
+	require.False(t, m.keyMap.Edit.Enabled())
+	m.HandleMsg(tea.PasteMsg{Content: "bet"})
+	require.Equal(t, 1, m.list.Len())
+	pc.ChatGPTModels = []catwalk.Model{{ID: "better"}, {ID: "beta"}, {ID: "alpha"}}
+	com.Config().Providers.Set(pc.ID, pc)
+	require.NoError(t, m.ReloadProviders())
+	require.Equal(t, 2, m.list.Len())
+	a := m.HandleMsg(tea.KeyPressMsg{Code: tea.KeyEnter}).(ActionSelectModel)
+	require.Equal(t, "beta", a.Model.Model)
+	require.Equal(t, "openai", a.Model.Provider)
+	require.Equal(t, config.SelectedModelTypeLarge, a.ModelType)
+	require.False(t, a.ReAuthenticate)
+	require.Equal(t, ActionClose{}, m.HandleMsg(tea.KeyPressMsg{Code: tea.KeyEsc}))
+}
+
+func TestProviderModelsNarrow(t *testing.T) {
+	t.Parallel()
+	com := newModelsTestDialog(t, true).com
+	name := strings.Repeat("Long", 30)
+	pc := config.ProviderConfig{ID: "custom", Models: []catwalk.Model{{ID: name}}}
+	com.Config().Providers.Set(pc.ID, pc)
+	m := NewProviderModels(com, catwalk.Provider{ID: "custom", Name: name})
+	scr := uv.NewScreenBuffer(36, 17)
+	m.Draw(scr, scr.Bounds())
+	require.Contains(t, screenRow(scr, 7), "…")
+	require.Contains(t, screenRow(scr, 11), "…")
+	require.Contains(t, screenRow(scr, 16), "back")
+	click := tea.MouseClickMsg{X: 2, Y: 11, Button: tea.MouseLeft}
+	require.Nil(t, m.HandleMsg(click))
+	require.Equal(t, name, m.HandleMsg(click).(ActionSelectModel).Model.Model)
+
+	pc.Disable = true
+	com.Config().Providers.Set(pc.ID, pc)
+	require.NoError(t, m.ReloadProviders())
+	require.Zero(t, m.list.Len())
+	require.Nil(t, m.HandleMsg(tea.KeyPressMsg{Code: tea.KeyEnter}))
 }
 
 func TestModelsListUsesAvailableHeight(t *testing.T) {

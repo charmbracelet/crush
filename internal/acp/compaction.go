@@ -113,8 +113,8 @@ func (a *agent) notice(w *workspace, n notify.Notification) {
 		title = n.Progress
 	case notify.TypeReAuthenticate:
 		severity = acp.NoticeSeverityWarning
-		title = fmt.Sprintf("Sign in to %s again", n.ProviderID)
-		description = fmt.Sprintf("Crush can no longer use your sign-in to %s. Sign in again with `crush login %s`.", n.ProviderID, n.ProviderID)
+		title = fmt.Sprintf("Sign In to %s again", n.ProviderID)
+		description = fmt.Sprintf("Crush can no longer use your sign-in to %s. Run `crush login %s` to reconnect.", n.ProviderID, n.ProviderID)
 	case notify.TypeAWSSSOAuth:
 		title = "Refreshing your AWS SSO sign-in"
 		description = n.AWSSOCommand

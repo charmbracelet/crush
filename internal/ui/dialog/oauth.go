@@ -317,7 +317,7 @@ func (m *OAuth) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	t := m.com.Styles
 	width, innerWidth := authWidths(t, area, authDialogMaxWidth)
 	title := fmt.Sprintf("Authenticate with %s", m.oAuthProvider.name())
-	help := renderDialogHelp(t, &m.help, m, innerWidth)
+	help := renderStepHelp(t, &m.help, m, innerWidth, area.Dx(), m.isOnboarding)
 	view, cur := authFrame(t, width, area.Dy(), title, m.body(innerWidth), help, m.isOnboarding)
 	authDraw(scr, area, view, cur, m.isOnboarding)
 	return cur
@@ -393,8 +393,10 @@ func (m *OAuth) body(innerWidth int) []authPart {
 
 	case OAuthStateSaving:
 		status := authSpinnerLine(t, m.spinner, innerWidth, "Fetching models...")
-		// No keys work while saving, so the empty help row below
-		// stands in for the trailing blank line.
+		if m.isOnboarding {
+			return []authPart{gap, authTextPart(status), gap}
+		}
+		// In a framed dialog the empty help row provides the gap.
 		return []authPart{gap, authTextPart(status)}
 
 	case OAuthStateError:

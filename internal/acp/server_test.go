@@ -237,7 +237,7 @@ func TestOverServer(t *testing.T) {
 			}
 		}
 		bws.AgentNotifications().Publish(pubsub.CreatedEvent, notify.Notification{Type: notify.TypeReAuthenticate, ProviderID: "mock"})
-		eventually(t, noticed("mock"), "the editor was not told to sign in again")
+		eventually(t, noticed("Sign In to mock again"), "the editor was not told to sign in again")
 		bws.AgentNotifications().Publish(pubsub.CreatedEvent, notify.Notification{Type: notify.TypeRetrying, SessionID: string(id), Progress: "Too Many Requests. Retrying in 5s."})
 		eventually(t, noticed("Too Many Requests. Retrying in 5s."), "the editor was not told of the retry")
 	})

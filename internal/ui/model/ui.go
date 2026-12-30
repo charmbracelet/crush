@@ -463,9 +463,7 @@ type UI struct {
 	chat *Chat
 
 	// onboarding state
-	onboarding struct {
-		yesInitializeSelected bool
-	}
+	onboarding onboardingState
 
 	// lspStates / lspDiagnostics memoize the workspace LSP state and
 	// per-server severity counts (each probe behind them is a synchronous
@@ -808,7 +806,7 @@ func New(com *common.Common, initialSessionID string, continueLast bool) *UI {
 	desiredFocus := uiFocusEditor
 	// Onboard while nothing can serve a request: that includes the case
 	// where every configured provider is waiting on a sign-in, so the
-	// picker still lists their models and selecting one opens the sign-in.
+	// provider picker can open their sign-in even before models are known.
 	if com.Workspace.ShouldOnboard() || !com.Config().HasUsableSelection() {
 		desiredState = uiOnboarding
 	} else if n, _ := com.Workspace.ProjectNeedsInitialization(); n {
@@ -845,7 +843,7 @@ func (m *UI) SetProgram(program *tea.Program) {
 func (m *UI) Init() tea.Cmd {
 	var cmds []tea.Cmd
 	if m.state == uiOnboarding {
-		if cmd := m.openModelsDialog(); cmd != nil {
+		if cmd := m.openProviders(); cmd != nil {
 			cmds = append(cmds, cmd)
 		}
 	}
@@ -1125,7 +1123,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		switch msg := msg.(type) {
 		case tea.MouseClickMsg:
 			m.releasePointerBeneathDialog()
-			action := m.dialog.Update(msg)
+			action := m.updateDialog(msg)
 			if dialog.Activates(action) {
 				m.lastActivation = activatedBy(msg)
 			}
@@ -1135,7 +1133,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// unless it ends a gesture begun beneath them.
 			m.dialogMotionOnly = !m.chat.mouseDown && !m.textareaMouseSelecting
 			m.releasePointerBeneathDialog()
-			m.dialog.Update(msg)
+			m.updateDialog(msg)
 			return m, nil
 		case tea.MouseReleaseMsg:
 			m.releasePointerBeneathDialog()
@@ -1144,10 +1142,10 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if m.frontModeMenu() != nil {
 				return m, m.handleDialogMsg(msg)
 			}
-			m.dialog.Update(msg)
+			m.updateDialog(msg)
 			return m, nil
 		case common.CoalescedWheelMsg:
-			m.dialog.Update(msg)
+			m.updateDialog(msg)
 			return m, nil
 		case tea.PasteMsg:
 			return m, m.handleDialogMsg(msg)
@@ -2031,6 +2029,9 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		cmds = append(cmds, m.status.Show(msg))
 	case app.UpdateAvailableMsg:
+		if m.state == uiOnboarding {
+			break
+		}
 		text := fmt.Sprintf("Crush update available: v%s → v%s.", msg.CurrentVersion, msg.LatestVersion)
 		if msg.IsDevelopment {
 			text = fmt.Sprintf("This is a development version of Crush. The latest version is v%s.", msg.LatestVersion)
@@ -2040,7 +2041,17 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			Msg:  text,
 			TTL:  10 * time.Second,
 		}))
+	case providersLoadedMsg:
+		m.providersLoaded(msg)
+	case providerLoginMsg, providerStartedMsg:
+		cmds = append(cmds, m.handleDialogAction(msg))
 	case app.CatalogsRefreshedMsg:
+		if m.state == uiOnboarding {
+			cmds = append(cmds, m.loadProviders())
+			if m.onboarding.busy {
+				break
+			}
+		}
 		if models, ok := m.dialog.Dialog(dialog.ModelsID).(*dialog.Models); ok {
 			if err := models.ReloadProviders(); err != nil {
 				slog.Warn("Failed to show the refreshed models", "error", err)
@@ -2765,10 +2776,32 @@ func (m *UI) handleChildSessionMessage(event pubsub.Event[message.Message]) tea.
 }
 
 func (m *UI) handleDialogMsg(msg tea.Msg) tea.Cmd {
-	return m.handleDialogAction(m.dialog.Update(msg))
+	return m.handleDialogAction(m.updateDialog(msg))
 }
 
-// handleDialogAction applies an action the front dialog returned.
+// Keep the final onboarding step visible and animated while the agent
+// starts, but only let the quit prompt accept input during that time.
+func (m *UI) updateDialog(msg tea.Msg) dialog.Action {
+	if m.state == uiOnboarding {
+		_, quitting := m.dialog.DialogLast().(*dialog.Quit)
+		switch msg.(type) {
+		case tea.KeyMsg, tea.MouseMsg, tea.PasteMsg, common.CoalescedWheelMsg:
+			if m.onboarding.busy && !quitting {
+				return nil
+			}
+		default:
+			// Ticks and connection results still belong to the step.
+			if quitting {
+				if step := m.dialog.DialogBelow(); step != nil {
+					return step.HandleMsg(msg)
+				}
+			}
+		}
+	}
+	return m.dialog.Update(msg)
+}
+
+// handleDialogAction applies a dialog action or a completed provider setup step.
 func (m *UI) handleDialogAction(action dialog.Action) tea.Cmd {
 	var cmds []tea.Cmd
 	if action == nil {
@@ -2776,11 +2809,29 @@ func (m *UI) handleDialogAction(action dialog.Action) tea.Cmd {
 	}
 
 	isOnboarding := m.state == uiOnboarding
+	if isOnboarding && m.dialog.ContainsDialog(dialog.QuitID) {
+		// Only one setup step can finish at a time. Wait for the user
+		// to dismiss the quit prompt before advancing to the next one.
+		switch action.(type) {
+		case dialog.ActionClose:
+			m.dialog.CloseFrontDialog()
+			pending := m.onboarding.pending
+			m.onboarding.pending = nil
+			return m.handleDialogAction(pending)
+		case dialog.ActionQuit, dialog.ActionCmd:
+		default:
+			m.onboarding.pending = action
+			return nil
+		}
+	}
 
 	switch msg := action.(type) {
 	// Generic dialog messages
 	case dialog.ActionClose:
-		if isOnboarding && m.dialog.ContainsDialog(dialog.ModelsID) {
+		if isOnboarding {
+			if _, root := m.dialog.DialogLast().(*dialog.Providers); !root {
+				m.dialog.CloseFrontDialog()
+			}
 			break
 		}
 
@@ -2790,12 +2841,6 @@ func (m *UI) handleDialogAction(action dialog.Action) tea.Cmd {
 
 		m.dialog.CloseFrontDialog()
 
-		if isOnboarding {
-			if cmd := m.openModelsDialog(); cmd != nil {
-				cmds = append(cmds, cmd)
-			}
-		}
-
 		// The chips keep the keyboard after their preview closes.
 		if m.focus == uiFocusEditor && !m.attachments.Focused() {
 			cmds = append(cmds, m.textarea.Focus())
@@ -2803,17 +2848,23 @@ func (m *UI) handleDialogAction(action dialog.Action) tea.Cmd {
 	case dialog.ActionCloseOAuth:
 		m.dialog.CloseFrontDialog()
 
-		if isOnboarding {
-			if cmd := m.openModelsDialog(); cmd != nil {
-				cmds = append(cmds, cmd)
-			}
-		}
-
-		if m.focus == uiFocusEditor {
+		if !isOnboarding && m.focus == uiFocusEditor {
 			cmds = append(cmds, m.textarea.Focus())
 		}
+	case dialog.ActionChooseProvider:
+		return m.chooseProvider(msg.ID)
+	case providerLoginMsg:
+		return m.providerLoginResult(msg)
+	case providerStartedMsg:
+		return m.providerStarted(msg)
+	case dialog.ActionCloudKey:
+		p := msg.Provider
+		return m.openAuthenticationDialogWithMethod(p, config.SelectedModel{Provider: string(p.ID)}, config.SelectedModelTypeLarge, false)
+	case dialog.ActionCloudReady:
+		return m.configuredProvider(msg.Provider)
 	case dialog.ActionSelectAuthMethod:
 		m.dialog.CloseDialog(dialog.AuthMethodID)
+		m.dialog.CloseDialog(dialog.APIKeyInputID)
 		if cmd := m.openAuthenticationDialogWithMethod(msg.Provider, msg.Model, msg.ModelType, msg.UseOAuth); cmd != nil {
 			cmds = append(cmds, cmd)
 		}
@@ -3237,6 +3288,9 @@ func (m *UI) handleDialogAction(action dialog.Action) tea.Cmd {
 		m.dialog.CloseDialog(dialog.CommandsID)
 
 	case dialog.ActionSelectModel:
+		if isOnboarding {
+			return m.resolveProvider(msg.Provider, msg.Model)
+		}
 		if cmd := m.handleSelectModel(msg); cmd != nil {
 			cmds = append(cmds, cmd)
 		}
@@ -3469,7 +3523,6 @@ func (m *UI) handleSelectModel(msg dialog.ActionSelectModel) tea.Cmd {
 		providerID   = msg.Model.Provider
 		isCopilot    = providerID == string(catwalk.InferenceProviderCopilot)
 		isConfigured = func() bool { _, ok := cfg.Providers.Get(providerID); return ok }
-		isOnboarding = m.state == uiOnboarding
 	)
 
 	// For Hyper, if the stored OAuth token is expired, try a silent
@@ -3567,7 +3620,7 @@ func (m *UI) handleSelectModel(msg dialog.ActionSelectModel) tea.Cmd {
 	// A large pick also switches the session it was made in; other
 	// sessions keep their models.
 	sessionID := ""
-	if msg.ModelType == config.SelectedModelTypeLarge && !isOnboarding {
+	if msg.ModelType == config.SelectedModelTypeLarge {
 		sessionID = m.currentSessionID()
 	}
 	if err := saveModelPick(m.com.Workspace, sessionID, msg.ModelType, msg.Model); err != nil {
@@ -3618,20 +3671,7 @@ func (m *UI) handleSelectModel(msg dialog.ActionSelectModel) tea.Cmd {
 	m.dialog.CloseDialog(dialog.OAuthID)
 	m.dialog.CloseDialog(dialog.ModelsID)
 
-	if isOnboarding {
-		m.setState(uiLanding, uiFocusEditor)
-		m.com.Config().SetupAgents()
-		if err := m.com.Workspace.InitCoderAgent(context.TODO()); err != nil {
-			cmds = append(cmds, util.ReportError(err))
-		}
-		// The agent just came up: re-fetch the memoized ready/model state
-		// so the landing view shows the selected model without waiting for
-		// the TTL backstop.
-		m.invalidateBusyCaches()
-		if cmd := m.dispatchBusyRefresh(); cmd != nil {
-			cmds = append(cmds, cmd)
-		}
-	} else if m.com.IsHyper() {
+	if m.com.IsHyper() {
 		cmds = append(cmds, m.fetchHyperCredits())
 	}
 
@@ -4332,9 +4372,38 @@ func (m *UI) drawLayers(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		}
 	}
 	if m.dialog.HasDialogs() {
+		if m.state == uiOnboarding {
+			// Align every step with the logo, leaving one cell for the
+			// selection highlight and an empty row below the help.
+			inset := area
+			inset.Min.X = min(area.Max.X, area.Min.X+1)
+			inset.Max.Y = max(area.Min.Y, area.Max.Y-1)
+			step := m.dialog.DialogLast()
+			quit, confirming := step.(*dialog.Quit)
+			if confirming {
+				step = m.dialog.DialogBelow()
+			}
+			if step != nil {
+				cur = step.Draw(scr, inset)
+			}
+			// Each step draws its own help. Notifications temporarily
+			// cover that row, beneath any quit confirmation.
+			m.drawStatus(scr)
+			if confirming {
+				return quit.Draw(scr, area)
+			}
+			return cur
+		}
 		cur = m.dialog.Draw(scr, area)
 	}
 	return cur
+}
+
+func (m *UI) drawStatus(scr uv.Screen) {
+	m.status.SetHideHelp(m.state == uiOnboarding)
+	m.status.SetMode(m.mode, m.permModeCached())
+	m.status.SetModeMenu(m.modeMenuAvailable(), m.dialog.ContainsDialog(dialog.ModeMenuID))
+	m.status.Draw(scr, m.layout.status)
 }
 
 // drawTerminal draws the interactive terminal docked in the chat column, or
@@ -4446,13 +4515,9 @@ func (m *UI) drawBackdrop(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		}
 	}
 
-	isOnboarding := m.state == uiOnboarding
-
-	// Add status and help layer
-	m.status.SetHideHelp(isOnboarding)
-	m.status.SetMode(m.mode, m.permModeCached())
-	m.status.SetModeMenu(m.modeMenuAvailable(), m.dialog.ContainsDialog(dialog.ModeMenuID))
-	m.status.Draw(scr, layout.status)
+	if m.state != uiOnboarding || !m.dialog.HasDialogs() {
+		m.drawStatus(scr)
+	}
 
 	// Draw completions popup if open
 	if rect, ok := m.completionsRect(); ok {
@@ -6486,8 +6551,7 @@ func (m *UI) openModelsDialog() tea.Cmd {
 		return nil
 	}
 
-	isOnboarding := m.state == uiOnboarding
-	modelsDialog, err := dialog.NewModels(m.com, isOnboarding)
+	modelsDialog, err := dialog.NewModels(m.com, false)
 	if err != nil {
 		return util.ReportError(err)
 	}

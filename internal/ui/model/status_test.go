@@ -7,10 +7,38 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/ui/attachments"
+	"github.com/charmbracelet/crush/internal/ui/util"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/require"
 )
+
+func TestOnboardingCopyFeedbackCoversHelp(t *testing.T) {
+	t.Parallel()
+
+	m := providerUI(newOnboardingWorkspace("vertexai"))
+	m.header = newHeader(m.com)
+	m.chooseProvider("vertexai")
+	draw := func() []string {
+		s := uv.NewScreenBuffer(100, 24)
+		m.drawBackdrop(s, s.Bounds())
+		m.drawLayers(s, s.Bounds())
+		return strings.Split(s.String(), "\n")
+	}
+	before := draw()
+	require.Contains(t, before[22], "c copy command")
+
+	const copied = "Command copied to clipboard"
+	m.Update(util.NewInfoMsg(copied))
+	feedback := draw()
+	require.Contains(t, feedback[22], copied)
+	require.NotContains(t, feedback[22], "c copy command")
+	require.Empty(t, strings.TrimSpace(feedback[23]))
+	require.Equal(t, before[:22], feedback[:22])
+
+	m.Update(util.ClearStatusMsg{Seq: m.status.msgSeq})
+	require.Equal(t, before, draw())
+}
 
 // leadingSpaces counts the spaces at the start of a stripped line.
 func leadingSpaces(line string) int {

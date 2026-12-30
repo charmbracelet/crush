@@ -13,6 +13,8 @@ import (
 type ModelsList struct {
 	*list.List
 	groups []ModelGroup
+	// A single provider already named in the prompt needs no section rows.
+	flat bool
 	// spacers holds one stable separator per group so filtering keeps
 	// hitting the list's per-item render cache.
 	spacers []list.Item
@@ -198,13 +200,16 @@ func (f *ModelsList) VisibleItems() []list.Item {
 		items := []list.Item{}
 		for gi := range f.groups {
 			g := &f.groups[gi]
-			items = append(items, g)
+			if !f.flat {
+				items = append(items, g)
+			}
 			for _, item := range g.Items {
 				item.SetMatch(fuzzy.Match{})
 				items = append(items, item)
 			}
-			// Add a space separator after each provider section
-			items = append(items, f.spacers[gi])
+			if !f.flat {
+				items = append(items, f.spacers[gi])
+			}
 		}
 		return items
 	}
@@ -233,8 +238,9 @@ func (f *ModelsList) VisibleItems() []list.Item {
 			return matches[i].Index < matches[j].Index
 		})
 
-		// Add section header
-		items = append(items, g)
+		if !f.flat {
+			items = append(items, g)
+		}
 		for _, match := range matches {
 			item := g.Items[match.Index]
 			idxs := []int{}
@@ -251,8 +257,9 @@ func (f *ModelsList) VisibleItems() []list.Item {
 			item.SetMatch(match)
 			items = append(items, item)
 		}
-		// Add a space separator after each provider section
-		items = append(items, f.spacers[gi])
+		if !f.flat {
+			items = append(items, f.spacers[gi])
+		}
 	}
 
 	return items

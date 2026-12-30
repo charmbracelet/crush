@@ -78,7 +78,7 @@ func (a *agent) mcpSignIn(w *workspace, name string) {
 		resp, err := a.conn.CreateElicitation(ctx, acp.CreateElicitationRequest{Url: &acp.CreateElicitationUrl{
 			ElicitationId: id,
 			Mode:          "url",
-			Message:       fmt.Sprintf("Sign in to the %s MCP server", name),
+			Message:       fmt.Sprintf("Sign In to the %s MCP server", name),
 			Url:           link,
 			Session:       &acp.ElicitationSessionScope{SessionId: acp.SessionId(s.id)},
 		}})

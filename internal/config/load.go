@@ -400,6 +400,14 @@ func mustMarshalConfig(cfg *Config) []byte {
 
 func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env env.Env, resolver VariableResolver, knownProviders []catwalk.Provider) error {
 	knownProviderNames := make(map[string]bool)
+	for id, pc := range c.Providers.Seq2() {
+		if pc.Disable || pc.BaseURL != "" {
+			if c.providerSetup == nil {
+				c.providerSetup = make(map[string]providerSetup)
+			}
+			c.providerSetup[id] = providerSetup{endpoint: pc.BaseURL, disabled: pc.Disable}
+		}
+	}
 
 	// When disable_default_providers is enabled, skip all default/embedded
 	// providers entirely. Users must fully specify any providers they want.

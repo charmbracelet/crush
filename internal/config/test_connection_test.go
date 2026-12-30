@@ -106,3 +106,19 @@ func TestTestConnection(t *testing.T) {
 		})
 	}
 }
+
+func TestKeyValidationRejectsCrossOriginRedirect(t *testing.T) {
+	t.Parallel()
+	destination := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("credential check followed a redirect to another server")
+	}))
+	t.Cleanup(destination.Close)
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, destination.URL, http.StatusFound)
+	}))
+	t.Cleanup(origin.Close)
+	pc := ProviderConfig{ID: "azure", BaseURL: origin.URL, APIKey: "test"}
+	err := pc.TestConnectionContext(t.Context(), IdentityResolver())
+	require.Error(t, err)
+	require.NotErrorIs(t, err, ErrKeyRejected)
+}

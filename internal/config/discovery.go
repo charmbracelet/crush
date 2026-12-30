@@ -86,7 +86,7 @@ func (s *ConfigStore) resolveDiscoveredModels(ctx context.Context, jobs []discov
 	for _, job := range misses {
 		models, ok := probed[job.id]
 		if !ok {
-			s.cacheModels(job, nil)
+			s.CacheDiscoveredModels(job.id, job.cfg.BaseURL, nil)
 			continue
 		}
 		found[job.id] = models
@@ -114,7 +114,7 @@ func (s *ConfigStore) probeAndCache(ctx context.Context, jobs []discoveryJob, re
 				models, _ = enricher.EnrichModels(ctx, job.cfg, resolver, models)
 			}
 			slog.Info("Discovered models for provider", "provider", job.id, "count", len(models))
-			s.cacheModels(job, models)
+			s.CacheDiscoveredModels(job.id, job.cfg.BaseURL, models)
 			mu.Lock()
 			found[job.id] = models
 			mu.Unlock()
@@ -145,14 +145,16 @@ func (s *ConfigStore) cachedModels(job discoveryJob) ([]catwalk.Model, bool) {
 	return entry.Models, true
 }
 
-func (s *ConfigStore) cacheModels(job discoveryJob, models []catwalk.Model) {
-	path := s.discoveryCachePath(job.id)
+// CacheDiscoveredModels records a server's latest model list so the next
+// config reload can use it without repeating a successful setup probe.
+func (s *ConfigStore) CacheDiscoveredModels(id, baseURL string, models []catwalk.Model) {
+	path := s.discoveryCachePath(id)
 	if path == "" {
 		return
 	}
-	entry := discoveredModels{BaseURL: job.cfg.BaseURL, Models: models}
+	entry := discoveredModels{BaseURL: baseURL, Models: models}
 	if err := newCache[discoveredModels](path).Store(entry); err != nil {
-		slog.Warn("Failed to cache discovered models", "provider", job.id, "error", err)
+		slog.Warn("Failed to cache discovered models", "provider", id, "error", err)
 	}
 }
 

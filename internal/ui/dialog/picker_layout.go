@@ -93,6 +93,11 @@ type pickerFrame struct {
 
 // newPickerFrame sizes a picker to area within maxWidth and maxHeight (border excluded), fitting input and rendering the help line.
 func newPickerFrame(t *styles.Styles, area uv.Rectangle, maxWidth, maxHeight int, input *textinput.Model, h *help.Model, km help.KeyMap) *pickerFrame {
+	return newPickerFrameForStep(t, area, maxWidth, maxHeight, input, h, km, false)
+}
+
+// newPickerFrameForStep also supports unframed onboarding pickers.
+func newPickerFrameForStep(t *styles.Styles, area uv.Rectangle, maxWidth, maxHeight int, input *textinput.Model, h *help.Model, km help.KeyMap, onboarding bool) *pickerFrame {
 	width := max(0, min(maxWidth, area.Dx()-t.Dialog.View.GetHorizontalBorderSize()))
 	f := &pickerFrame{
 		RenderContext: NewRenderContext(t, width),
@@ -101,7 +106,8 @@ func newPickerFrame(t *styles.Styles, area uv.Rectangle, maxWidth, maxHeight int
 	}
 	f.fitHeight(area, maxHeight)
 	sizeDialogInput(t, input, f.innerWidth)
-	f.Help = renderDialogHelp(t, h, km, f.innerWidth)
+	f.IsOnboarding = onboarding
+	f.Help = renderStepHelp(t, h, km, f.innerWidth, area.Dx(), onboarding)
 	return f
 }
 

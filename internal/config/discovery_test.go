@@ -96,6 +96,32 @@ func TestDiscovery_CacheServesLaterStartups(t *testing.T) {
 	require.Len(t, store.cachedDiscovery, 1)
 }
 
+func TestDiscovery_SetupReplacesCachedOfflineResult(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	server := newModelsServer(t)
+	server.down.Store(true)
+	pc := ProviderConfig{BaseURL: server.URL + "/v1"}
+	store, cfg := configureCustom(t, dir, pc)
+	require.False(t, cfg.IsConfigured())
+	endpoint, disabled := cfg.ProviderSetup("local")
+	require.Equal(t, pc.BaseURL, endpoint)
+	require.False(t, disabled)
+
+	store.CacheDiscoveredModels("local", pc.BaseURL, []catwalk.Model{{ID: "ready"}})
+	_, cfg = configureCustom(t, dir, pc)
+	require.True(t, cfg.IsModelAvailable("local", "ready"))
+	require.EqualValues(t, 1, server.requests.Load(), "saving setup should not repeat the probe")
+}
+
+func TestDiscoverySetupKeepsDisabledProviderHidden(t *testing.T) {
+	t.Parallel()
+	_, cfg := configureCustom(t, t.TempDir(), ProviderConfig{Disable: true})
+	require.False(t, cfg.IsConfigured())
+	_, disabled := cfg.ProviderSetup("local")
+	require.True(t, disabled)
+}
+
 func TestDiscovery_BaseURLChangeInvalidatesCache(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()

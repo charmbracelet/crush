@@ -5,10 +5,23 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 )
 
+// HasRefreshTokenOnDisk checks for a saved GitHub token without exchanging it.
+func HasRefreshTokenOnDisk() bool {
+	_, ok := RefreshTokenFromDisk()
+	return ok
+}
+
 func RefreshTokenFromDisk() (string, bool) {
-	data, err := os.ReadFile(tokenFilePath())
+	path := tokenFilePath()
+	// An unset home directory must not turn this into a project-relative
+	// credential lookup.
+	if !filepath.IsAbs(path) {
+		return "", false
+	}
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return "", false
 	}
@@ -20,10 +33,8 @@ func RefreshTokenFromDisk() (string, bool) {
 	if err := json.Unmarshal(data, &content); err != nil {
 		return "", false
 	}
-	if app, ok := content["github.com:Iv1.b507a08c87ecfe98"]; ok {
-		return app.OAuthToken, true
-	}
-	return "", false
+	token := strings.TrimSpace(content["github.com:Iv1.b507a08c87ecfe98"].OAuthToken)
+	return token, token != ""
 }
 
 func tokenFilePath() string {

@@ -96,6 +96,7 @@ func onboardingTopGap(height int) int {
 type Models struct {
 	com          *common.Common
 	isOnboarding bool
+	provider     *catwalk.Provider
 
 	modelType ModelType
 
@@ -121,6 +122,41 @@ var _ Dialog = (*Models)(nil)
 
 // NewModels creates a new Models dialog.
 func NewModels(com *common.Common, isOnboarding bool) (*Models, error) {
+	m := newModels(com, isOnboarding)
+	if err := m.setProviderItems(); err != nil {
+		return nil, err
+	}
+	return m, nil
+}
+
+// NewProviderModels limits a first-run choice to the account just connected.
+func NewProviderModels(com *common.Common, provider catwalk.Provider) *Models {
+	m := newModels(com, true)
+	m.provider = &provider
+	m.list.flat = true
+	m.keyMap.Close = backKey
+	m.keyMap.Edit.SetEnabled(false)
+	m.input.Placeholder = "Filter models"
+	m.setAccountModels()
+	return m
+}
+
+func (m *Models) setAccountModels() {
+	pc, _ := m.com.Config().Providers.Get(string(m.provider.ID))
+	m.provider.Name = cmp.Or(m.provider.Name, pc.Name, string(m.provider.ID))
+	group := NewModelGroup(m.com.Styles, "", false)
+	for _, model := range pc.UsableModels() {
+		if pc.Disable || model.ID == "" {
+			continue
+		}
+		model.Name = cmp.Or(model.Name, model.ID)
+		group.AppendItems(NewModelItem(m.com.Styles, *m.provider, model, ModelTypeLarge, false))
+	}
+	m.list.SetGroups(group)
+	m.selectInitialModel("")
+}
+
+func newModels(com *common.Common, isOnboarding bool) *Models {
 	t := com.Styles
 	m := &Models{}
 	m.com = com
@@ -165,11 +201,7 @@ func NewModels(com *common.Common, isOnboarding bool) (*Models, error) {
 	// Onboarding cannot be left before a model is chosen.
 	m.keyMap.Close.SetEnabled(!isOnboarding)
 
-	if err := m.setProviderItems(); err != nil {
-		return nil, err
-	}
-
-	return m, nil
+	return m
 }
 
 // ID implements Dialog.
@@ -248,17 +280,11 @@ func (m *Models) HandleMsg(msg tea.Msg) Action {
 				return ActionCmd{util.ReportError(err)}
 			}
 		default:
-			prevValue := m.input.Value()
-			var cmd tea.Cmd
-			m.input, cmd = m.input.Update(msg)
-			value := m.input.Value()
-			if value != prevValue {
-				m.list.Focus()
-				m.list.SetFilter(value)
-				m.list.SelectFirst()
-				m.list.ScrollToTop()
-			}
-			return ActionCmd{cmd}
+			return m.updateFilter(msg)
+		}
+	case tea.PasteMsg:
+		if m.provider != nil {
+			return m.updateFilter(msg)
 		}
 	case common.CoalescedWheelMsg:
 		if image.Pt(msg.Mouse.X, msg.Mouse.Y).In(m.listArea) {
@@ -268,6 +294,19 @@ func (m *Models) HandleMsg(msg tea.Msg) Action {
 		return m.handleMouseClick(msg)
 	}
 	return nil
+}
+
+func (m *Models) updateFilter(msg tea.Msg) Action {
+	prev := m.input.Value()
+	var cmd tea.Cmd
+	m.input, cmd = m.input.Update(msg)
+	if value := m.input.Value(); value != prev {
+		m.list.Focus()
+		m.list.SetFilter(value)
+		m.list.SelectFirst()
+		m.list.ScrollToTop()
+	}
+	return ActionCmd{cmd}
 }
 
 // handleMouseClick selects a model item under the pointer and selects it
@@ -356,37 +395,36 @@ func (m *Models) renderModelTypeRadio(largeLabel, smallLabel string) string {
 // Draw implements [Dialog].
 func (m *Models) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	t := m.com.Styles
-	f := newPickerFrame(t, area, defaultModelsDialogMaxWidth, defaultDialogHeight, &m.input, &m.help, m)
-	if m.isOnboarding {
-		// Onboarding has no title or frame and sits below the logo.
-		f.IsOnboarding = true
-		f.height = max(0, area.Dy()-t.Dialog.View.GetVerticalBorderSize()-
-			onboardingLogoHeight-onboardingTopGap(area.Dy()))
-		f.AddPart(t.Dialog.PrimaryText.Render("To start, let's choose a provider and model."))
-	} else {
-		f.Title = "Switch Model"
-		const titleGap = 1
-		f.TitleInfo = m.modelTypeRadioView(f.innerWidth - t.Dialog.Title.GetHorizontalFrameSize() -
-			lipgloss.Width(f.Title) - titleGap)
-	}
-	f.addInput()
-
+	f := newPickerFrameForStep(t, area, defaultModelsDialogMaxWidth, defaultDialogHeight, &m.input, &m.help, m, m.isOnboarding)
 	msg := emptyNoMatches
 	if !m.list.HasModels() {
 		msg = "No models available."
 	}
+	if m.isOnboarding {
+		title := "To start, let’s choose a provider and model."
+		if m.provider != nil {
+			title = "Choose a model for " + m.provider.Name + "."
+			if m.provider.ID == catwalk.InferenceProviderAzure {
+				title = "Choose your Azure deployment."
+			}
+		}
+		var cur *tea.Cursor
+		m.listArea, cur = f.drawOnboarding(scr, area, m.list.List, title, "", msg)
+		return cur
+	}
+
+	f.Title = "Switch Model"
+	const titleGap = 1
+	f.TitleInfo = m.modelTypeRadioView(f.innerWidth - t.Dialog.Title.GetHorizontalFrameSize() -
+		lipgloss.Width(f.Title) - titleGap)
+	f.addInput()
 	f.addList(m.list, m.list.VisibleCount() == 0, msg, nil)
 
 	cur := m.Cursor()
 	view := f.Render()
 	m.listArea = f.listArea(area, view)
 
-	if m.isOnboarding {
-		cur = adjustOnboardingInputCursor(t, cur)
-		DrawOnboardingCursor(scr, area, view, cur)
-	} else {
-		DrawCenterCursor(scr, area, view, cur)
-	}
+	DrawCenterCursor(scr, area, view, cur)
 	return cur
 }
 
@@ -421,6 +459,10 @@ func (m *Models) isSelectedConfigured() bool {
 
 // setProviderItems sets the provider items in the list.
 func (m *Models) setProviderItems() error {
+	if m.provider != nil {
+		m.setAccountModels()
+		return nil
+	}
 	if !m.isOnboarding {
 		m.input.Placeholder = m.modelType.Placeholder()
 	}
@@ -494,7 +536,7 @@ func (m *Models) setProviderItems() error {
 				// The catalog sits behind the login, which may also be
 				// stale or have failed to list models. The empty model ID
 				// marks the sign-in hand-off, as for ChatGPT and Grok.
-				group.AppendItems(NewModelItem(t, provider, catwalk.Model{Name: "Sign in to view the models"}, m.modelType, false))
+				group.AppendItems(NewModelItem(t, provider, catwalk.Model{Name: "Sign In to view the models"}, m.modelType, false))
 			}
 			for _, model := range models {
 				item := NewModelItem(t, provider, model, m.modelType, false)

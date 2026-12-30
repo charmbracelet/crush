@@ -1576,7 +1576,7 @@ func TestMCPSignIn(t *testing.T) {
 	asked := h.client.elicitations()
 	require.Len(t, asked, 1)
 	require.NotNil(t, asked[0].Url)
-	require.Contains(t, asked[0].Url.Message, name)
+	require.Equal(t, "Sign In to the "+name+" MCP server", asked[0].Url.Message)
 	require.Equal(t, id, asked[0].Url.Session.SessionId)
 	eventually(t, func() bool {
 		h.client.mu.Lock()

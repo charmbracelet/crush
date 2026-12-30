@@ -253,6 +253,14 @@ func (d *Overlay) DialogLast() Dialog {
 	return d.dialogs[len(d.dialogs)-1]
 }
 
+// DialogBelow returns the dialog immediately behind the front dialog.
+func (d *Overlay) DialogBelow() Dialog {
+	if len(d.dialogs) < 2 {
+		return nil
+	}
+	return d.dialogs[len(d.dialogs)-2]
+}
+
 // BringToFront brings the dialog with the specified ID to the front.
 func (d *Overlay) BringToFront(dialogID string) {
 	for i, dialog := range d.dialogs {

@@ -268,13 +268,6 @@ type (
 	}
 )
 
-// Messages for API key input dialog.
-type (
-	ActionChangeAPIKeyState struct {
-		State APIKeyInputState
-	}
-)
-
 // Messages for OAuth2 device flow dialog.
 type (
 	// ActionInitiateOAuth is sent when the device auth is initiated

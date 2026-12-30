@@ -1244,6 +1244,10 @@ type Config struct {
 	// The providers that are configured
 	Providers *csync.Map[string, ProviderConfig] `json:"providers,omitempty" jsonschema:"description=AI provider configurations"`
 
+	// Keep the user's destinations and opt-outs even when a provider is
+	// dropped from the usable set during discovery.
+	providerSetup map[string]providerSetup
+
 	MCP MCPs `json:"mcp,omitempty" jsonschema:"description=Model Context Protocol server configurations"`
 
 	LSP LSPs `json:"lsp,omitempty" jsonschema:"description=Language Server Protocol configurations"`
@@ -1262,6 +1266,22 @@ type Config struct {
 	Env map[string]string `json:"env,omitempty" jsonschema:"description=Environment variables to set on startup"`
 
 	Agents map[string]Agent `json:"-"`
+}
+
+type providerSetup struct {
+	endpoint string
+	disabled bool
+}
+
+// ProviderSetup returns the original endpoint and disabled flag before
+// discovery, so onboarding can retry an offline server without retargeting
+// its credentials. The endpoint may still contain a variable reference.
+func (c *Config) ProviderSetup(id string) (endpoint string, disabled bool) {
+	if c == nil {
+		return "", false
+	}
+	setup := c.providerSetup[id]
+	return setup.endpoint, setup.disabled
 }
 
 // cloneForWrite returns a copy of c that the store's typed field mutators
@@ -1644,7 +1664,16 @@ func (c *Config) SetupAgents() {
 	c.Agents = agents
 }
 
+// ErrKeyRejected distinguishes a credential rejection from an unavailable
+// service. Callers can offer a retry without displaying a sensitive URL.
+var ErrKeyRejected = errors.New("API key rejected")
+
 func (c *ProviderConfig) TestConnection(resolver VariableResolver) error {
+	return c.TestConnectionContext(context.Background(), resolver)
+}
+
+// TestConnectionContext checks a credential while its prompt is open.
+func (c *ProviderConfig) TestConnectionContext(ctx context.Context, resolver VariableResolver) error {
 	var (
 		providerID = catwalk.InferenceProvider(c.ID)
 		testURL    = ""
@@ -1672,7 +1701,7 @@ func (c *ProviderConfig) TestConnection(resolver VariableResolver) error {
 		if strings.HasPrefix(apiKey, "ABSK") { // Bedrock API keys
 			return nil
 		}
-		return errors.New("not a valid bedrock api key")
+		return fmt.Errorf("%w: not a valid bedrock api key", ErrKeyRejected)
 	case catwalk.InferenceProviderGemini:
 		baseURL = cmp.Or(baseURL, "https://generativelanguage.googleapis.com")
 		testURL = baseURL + "/v1beta/models?key=" + url.QueryEscape(apiKey)
@@ -1707,31 +1736,43 @@ func (c *ProviderConfig) TestConnection(resolver VariableResolver) error {
 		}
 	}
 
-	status, err := c.testRequest(http.MethodGet, testURL, headers, "")
+	status, err := c.testRequest(ctx, http.MethodGet, testURL, headers, "")
 	if err != nil {
 		return err
 	}
 	if status == http.StatusOK && probeCompletions {
 		headers["Content-Type"] = "application/json"
-		status, err = c.testRequest(http.MethodPost, baseURL+"/chat/completions", headers, "{}")
+		status, err = c.testRequest(ctx, http.MethodPost, baseURL+"/chat/completions", headers, "{}")
 		if err != nil {
 			return err
 		}
 		authOnly = true
 	}
 
-	rejected := status == http.StatusUnauthorized || status == http.StatusForbidden
-	if rejected || (!authOnly && status != http.StatusOK) {
+	if status == http.StatusUnauthorized || status == http.StatusForbidden {
+		return fmt.Errorf("%w by %s: %s", ErrKeyRejected, c.ID, http.StatusText(status))
+	}
+	if status >= 500 || status == http.StatusTooManyRequests || (!authOnly && status != http.StatusOK) {
 		return fmt.Errorf("failed to connect to provider %s: %s", c.ID, http.StatusText(status))
 	}
 	return nil
 }
 
 // testConnectionClient has its own transport, so nothing else that closes the shared default transport's idle connections can break a check mid-request.
-var testConnectionClient = &http.Client{Transport: http.DefaultTransport.(*http.Transport).Clone()}
+var testConnectionClient = &http.Client{
+	Transport: http.DefaultTransport.(*http.Transport).Clone(),
+	CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		// Custom credential headers must stay on the original endpoint.
+		origin := via[0].URL
+		if len(via) >= 10 || req.URL.Scheme != origin.Scheme || req.URL.Host != origin.Host {
+			return errors.New("unexpected provider redirect")
+		}
+		return nil
+	},
+}
 
-func (c *ProviderConfig) testRequest(method, testURL string, headers map[string]string, body string) (int, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+func (c *ProviderConfig) testRequest(ctx context.Context, method, testURL string, headers map[string]string, body string) (int, error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
 	req, err := http.NewRequestWithContext(ctx, method, testURL, strings.NewReader(body))

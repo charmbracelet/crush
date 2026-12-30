@@ -1,13 +1,17 @@
 package dialog
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
+	tea "charm.land/bubbletea/v2"
 	"charm.land/catwalk/v3/pkg/catwalk"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/styles"
+	"github.com/charmbracelet/crush/internal/workspace"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/stretchr/testify/require"
 )
@@ -103,7 +107,8 @@ func TestAPIKeyInputHelpMatchesState(t *testing.T) {
 	}{
 		APIKeyInputStateInitial:   {want: []string{"enter submit"}, esc: CloseKey.Help().Desc},
 		APIKeyInputStateError:     {want: []string{"enter submit"}, esc: CloseKey.Help().Desc},
-		APIKeyInputStateVerifying: {notWant: []string{"enter submit"}},
+		APIKeyInputStateVerifying: {notWant: []string{"enter submit"}, esc: cancelKey.Help().Desc},
+		APIKeyInputStateSaving:    {notWant: []string{"enter submit"}},
 		APIKeyInputStateVerified:  {want: []string{"enter save & continue"}},
 	}
 	for st, c := range cases {
@@ -147,4 +152,110 @@ func TestAPIKeyInputShrinksToShortScreen(t *testing.T) {
 			require.Contains(t, lines[cur.Y], "> Paste", "%dx%d", w, h)
 		}
 	}
+}
+
+type keyTestWorkspace struct {
+	workspace.Workspace
+	saved string
+}
+
+func (w *keyTestWorkspace) Resolver() config.VariableResolver { return config.IdentityResolver() }
+func (w *keyTestWorkspace) SetProviderAPIKey(_ config.Scope, _ string, value any) error {
+	w.saved = value.(string)
+	return nil
+}
+
+func checkedKey(t *testing.T, cmd tea.Cmd) apiKeyResult {
+	t.Helper()
+	for _, result := range runCmds(cmd) {
+		if r, ok := result.(apiKeyResult); ok {
+			return r
+		}
+	}
+	t.Fatal("missing API Key result")
+	return apiKeyResult{}
+}
+
+func TestDetectedAPIKey(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		status  int
+		message string
+	}{
+		{http.StatusOK, ""},
+		{http.StatusUnauthorized, "API Key rejected"},
+		{http.StatusServiceUnavailable, "Couldn’t verify"},
+	} {
+		t.Run(http.StatusText(tc.status), func(t *testing.T) {
+			t.Parallel()
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("Authorization") != "Bearer existing-secret" {
+					w.WriteHeader(http.StatusTeapot)
+					return
+				}
+				w.WriteHeader(tc.status)
+			}))
+			t.Cleanup(srv.Close)
+			ws := &keyTestWorkspace{}
+			com := newTestAPIKeyInput().com
+			com.Workspace = ws
+			p := catwalk.Provider{ID: "openai", Name: "OpenAI", APIEndpoint: srv.URL}
+			m, cmd := NewDetectedAPIKey(com, p, config.ProviderConfig{ID: "openai", APIKey: "existing-secret", BaseURL: srv.URL})
+			draw := func() string {
+				s := uv.NewScreenBuffer(80, 26)
+				m.Draw(s, s.Bounds())
+				return s.String()
+			}
+			result := checkedKey(t, cmd)
+			require.Empty(t, m.input.Value())
+			require.NotContains(t, draw(), "existing-secret")
+			action := m.HandleMsg(result)
+			require.Empty(t, ws.saved)
+			if tc.status == http.StatusOK {
+				require.Equal(t, "openai", action.(ActionSelectModel).Model.Provider)
+				return
+			}
+			require.Nil(t, action)
+			require.Equal(t, APIKeyInputStateError, m.state)
+			require.Contains(t, m.dialogTitle(), tc.message)
+			require.True(t, m.offerSignIn())
+			require.Contains(t, draw(), "Sign In")
+			m.HandleMsg(tea.PasteMsg{Content: "replacement-secret"})
+			require.Equal(t, "replacement-secret", m.input.Value())
+			require.NotContains(t, draw(), "replacement-secret")
+			require.Empty(t, ws.saved)
+		})
+	}
+}
+
+func TestAPIKeyCancelAndSave(t *testing.T) {
+	t.Parallel()
+	ws := &keyTestWorkspace{}
+	com := newTestAPIKeyInput().com
+	com.Workspace = ws
+	p := catwalk.Provider{ID: "bedrock", Name: "Amazon Bedrock"}
+	newPrompt := func() *APIKeyInput {
+		m, _ := NewAPIKeyInput(com, true, p, config.SelectedModel{Provider: "bedrock"}, config.SelectedModelTypeLarge)
+		m.HandleMsg(tea.PasteMsg{Content: "ABSK-test"})
+		return m
+	}
+	enter := tea.KeyPressMsg{Code: tea.KeyEnter}
+	first := newPrompt()
+	cmd := first.HandleMsg(enter).(ActionCmd).Cmd
+	require.Equal(t, ActionClose{}, first.HandleMsg(tea.KeyPressMsg{Code: tea.KeyEsc}))
+	for _, msg := range runCmds(cmd) {
+		_, delivered := msg.(apiKeyResult)
+		require.False(t, delivered)
+	}
+	m := newPrompt()
+	require.Nil(t, m.HandleMsg(apiKeyResult{from: first}))
+	require.Equal(t, APIKeyInputStateInitial, m.state)
+	m.HandleMsg(checkedKey(t, m.HandleMsg(enter).(ActionCmd).Cmd))
+	require.Equal(t, APIKeyInputStateVerified, m.state)
+	require.Empty(t, ws.saved)
+	cmd = m.HandleMsg(enter).(ActionCmd).Cmd
+	require.Nil(t, m.HandleMsg(enter))
+	result := m.HandleMsg(checkedKey(t, cmd))
+	require.Equal(t, "ABSK-test", ws.saved)
+	require.Equal(t, "bedrock", result.(ActionSelectModel).Model.Provider)
 }

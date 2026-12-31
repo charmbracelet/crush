@@ -30,10 +30,11 @@ const (
 // pendingSignIn is a server that needs a login with more scopes. commitMu
 // guards it, but done and session never change and err is set before done closes.
 type pendingSignIn struct {
-	session *ClientSession   // Goes on with the login it has.
+	session *ClientSession   // Goes on with the login it has; nil if the server never connected.
 	config  config.MCPConfig // What the server was refused with.
 	refused *mcpoauth.InsufficientScopeError
 	callers []string // What was refused.
+	listing bool     // Whether listing was refused, which asks without a waiter.
 	waiters []*waiter
 	cancel  context.CancelFunc // Stops the OAuth flow, if one is under way.
 	done    chan struct{}
@@ -154,7 +155,9 @@ func (mgr *Manager) askForScopes(name, caller string, w *waiter, session *Client
 		mgr.signIns[name] = pending
 	}
 	pending.refused = refused.Merge(pending.refused)
-	if !slices.Contains(pending.callers, caller) {
+	if caller == "" {
+		pending.listing = true
+	} else if !slices.Contains(pending.callers, caller) {
 		pending.callers = append(pending.callers, caller)
 	}
 	if w != nil {
@@ -164,15 +167,33 @@ func (mgr *Manager) askForScopes(name, caller string, w *waiter, session *Client
 	return pending, nil
 }
 
+// askToList asks for the scopes that listing what a server has needs. It does
+// so once per session: the server decides when to list, and could go on asking
+// a user who declined.
+func (mgr *Manager) askToList(name string, session *ClientSession, refused *mcpoauth.InsufficientScopeError) {
+	mgr.commitMu.Lock()
+	asked := session.askedToList
+	session.askedToList = true
+	mgr.commitMu.Unlock()
+	if !asked {
+		_, _ = mgr.askForScopes(name, "", nil, session, refused)
+	}
+}
+
 // leave forgets a call that waited for a sign-in, and the sign-in with the
 // last one.
 func (mgr *Manager) leave(name string, pending *pendingSignIn, w *waiter) {
 	mgr.commitMu.Lock()
 	defer mgr.commitMu.Unlock()
 	pending.waiters = slices.DeleteFunc(pending.waiters, func(other *waiter) bool { return other == w })
-	if len(pending.waiters) == 0 {
-		mgr.giveUp(name, pending, errSignInWithdrawn)
+	if len(pending.waiters) > 0 {
+		return
 	}
+	if pending.listing {
+		pending.callers = nil
+		return
+	}
+	mgr.giveUp(name, pending, errSignInWithdrawn)
 }
 
 func (mgr *Manager) signingIn(pending *pendingSignIn) bool {
@@ -219,9 +240,16 @@ func (mgr *Manager) endSignIn(name string, err error) {
 }
 
 // giveUp ends a sign-in, unless it is over, without a new login. The session
-// goes on with the one it has. The caller holds commitMu.
+// goes on with the one it has. A server without one goes on asking, but not
+// again by itself. The caller holds commitMu.
 func (mgr *Manager) giveUp(name string, pending *pendingSignIn, err error) {
 	if pending == nil || mgr.signIns[name] != pending {
+		return
+	}
+	if pending.session == nil {
+		if pending.cancel != nil {
+			pending.cancel()
+		}
 		return
 	}
 	mgr.endSignIn(name, err)
@@ -237,13 +265,24 @@ func (mgr *Manager) DeclineAuth(name string) {
 }
 
 // stepUp sends the user to sign in for more scopes, then connects with the new
-// login. The current session stays until then.
+// login. The current session, if there is one, stays until then.
 func (mgr *Manager) stepUp(ctx context.Context, name string, m config.MCPConfig, gen uint64, pending *pendingSignIn, refused *mcpoauth.InsufficientScopeError) error {
 	login, err := mgr.logIn(ctx, name, m, refused)
 	if err == nil {
 		m.OAuthToken = login
+		mgr.restart(name, pending, m)
 		// The user signed in, so this goes on even if nothing waits for it now.
 		_, err = mgr.connectAndRegister(mcpoauth.WithoutInteractive(context.WithoutCancel(ctx)), name, m, gen)
+		if err != nil && pending.session == nil {
+			if !isOAuthInitErr(err) {
+				mgr.connectFailed(name, m, gen, err, false)
+				return err
+			}
+			more := refused
+			errors.As(err, &more)
+			mgr.connectFailed(name, m, gen, more.Merge(refused), true)
+			return err
+		}
 	}
 
 	mgr.commitMu.Lock()
@@ -261,11 +300,22 @@ func (mgr *Manager) stepUp(ctx context.Context, name string, m config.MCPConfig,
 	if mgr.signIns[name] != pending {
 		return pending.err // Someone else ended it.
 	}
-	if more := (*mcpoauth.InsufficientScopeError)(nil); errors.As(err, &more) {
+	if more := (*mcpoauth.InsufficientScopeError)(nil); errors.As(err, &more) && pending.session != nil {
 		pending.session.wanted = more.Merge(pending.refused)
 	}
 	mgr.giveUp(name, pending, err)
 	return err
+}
+
+// restart shows that a server without a session connects. Not before there is
+// a login: one that goes back to asking asks a user who just declined again.
+func (mgr *Manager) restart(name string, pending *pendingSignIn, m config.MCPConfig) {
+	optIn := withChannelOptIn(mgr.channelOptIn(name, m))
+	mgr.commitMu.Lock()
+	defer mgr.commitMu.Unlock()
+	if pending.session == nil && mgr.signIns[name] == pending {
+		mgr.setState(name, StateStarting, nil, nil, Counts{}, withPending(m), optIn)
+	}
 }
 
 // logIn sends the user to sign in for more scopes.

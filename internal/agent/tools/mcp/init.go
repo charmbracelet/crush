@@ -53,6 +53,9 @@ type ClientSession struct {
 	// wanted is what a login the session could not be replaced with still
 	// lacked; guarded by commitMu.
 	wanted *mcpoauth.InsufficientScopeError
+	// askedToList reports whether listing asked the user for more access;
+	// guarded by commitMu.
+	askedToList bool
 }
 
 // Close cancels the session context and then closes the underlying session.
@@ -286,6 +289,9 @@ func (mgr *Manager) connectFailed(name string, m config.MCPConfig, gen uint64, e
 		// Clear first: a client may start the sign-in as soon as it hears of it,
 		// and clearing would end that.
 		dead = mgr.drop(name, err)
+		if refused := (*mcpoauth.InsufficientScopeError)(nil); errors.As(err, &refused) {
+			mgr.signIns[name] = &pendingSignIn{config: m, refused: refused, done: make(chan struct{})}
+		}
 		mgr.setState(name, StateNeedsAuth, nil, nil, Counts{}, optIn)
 	} else {
 		dead = mgr.setState(name, StateError, maybeTimeoutErr(err, mcpTimeout(m)), nil, Counts{})

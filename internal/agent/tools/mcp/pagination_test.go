@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/require"
 )
@@ -63,15 +64,45 @@ func names[T any](items []*T, name func(*T) string) []string {
 	return out
 }
 
-// A server that ignores the cursor must not be asked for pages forever.
-func TestListAllStopsAtARepeatedCursor(t *testing.T) {
+func TestListAllEnds(t *testing.T) {
 	t.Parallel()
-	asked := 0
-	tools, err := listAll(func(string) ([]*mcp.Tool, string, error) {
-		asked++
-		return []*mcp.Tool{{Name: "only"}}, "2", nil
-	}, func(t *mcp.Tool) string { return t.Name })
-	require.NoError(t, err)
-	require.Equal(t, 2, asked)
-	require.Equal(t, []string{"only"}, names(tools, func(t *mcp.Tool) string { return t.Name }))
+	only := []*mcp.Tool{nil, {Name: "only"}}
+	refused := &jsonrpc.Error{Code: jsonrpc.CodeMethodNotFound, Message: "no such page"}
+	for name, tt := range map[string]struct {
+		list  func(asked int) ([]*mcp.Tool, string, error)
+		asked int
+		err   error
+	}{
+		"the same cursor":        {func(int) ([]*mcp.Tool, string, error) { return only, "2", nil }, 2, nil},
+		"always a new cursor":    {func(asked int) ([]*mcp.Tool, string, error) { return only, fmt.Sprint(asked), nil }, maxListPages, nil},
+		"a refused first page":   {func(int) ([]*mcp.Tool, string, error) { return nil, "", refused }, 1, refused},
+		"an unanswered page":     {pages(only, context.DeadlineExceeded), 2, context.DeadlineExceeded},
+		"a refused further page": {pages(only, refused), 2, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			asked := 0
+			tools, err := listAll(func(string) ([]*mcp.Tool, string, error) {
+				asked++
+				return tt.list(asked)
+			}, func(t *mcp.Tool) string { return t.Name })
+			require.Equal(t, tt.asked, asked)
+			if tt.err != nil {
+				require.ErrorIs(t, err, tt.err)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, []string{"only"}, names(tools, func(t *mcp.Tool) string { return t.Name }))
+		})
+	}
+}
+
+// pages answers with first, then with err.
+func pages(first []*mcp.Tool, err error) func(asked int) ([]*mcp.Tool, string, error) {
+	return func(asked int) ([]*mcp.Tool, string, error) {
+		if asked == 1 {
+			return first, "2", nil
+		}
+		return nil, "", err
+	}
 }

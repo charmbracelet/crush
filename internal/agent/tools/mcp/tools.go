@@ -3,11 +3,14 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"iter"
+	"log/slog"
 	"slices"
 
 	"github.com/charmbracelet/crush/internal/config"
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -74,14 +77,54 @@ func (mgr *Manager) RefreshTools(ctx context.Context, name string) error {
 }
 
 func getTools(ctx context.Context, session *ClientSession) ([]*Tool, error) {
-	// Always call ListTools to get the actual available tools.
+	// Always list tools to get the actual available tools.
 	// The InitializeResult Capabilities.Tools field may be an empty object {},
 	// which is valid per MCP spec, but we still need to call ListTools to discover tools.
-	result, err := session.ListTools(ctx, &mcp.ListToolsParams{})
-	if err != nil {
-		return nil, err
+	return listAll(func(cursor string) ([]*Tool, string, error) {
+		result, err := session.ListTools(ctx, &mcp.ListToolsParams{Cursor: cursor})
+		if err != nil {
+			return nil, "", err
+		}
+		return result.Tools, result.NextCursor, nil
+	}, func(t *Tool) string { return t.Name })
+}
+
+// maxListPages ends the listing of a server that always has another page.
+const maxListPages = 100
+
+// listAll reads every page of a list. The SDK's own iterators never stop if a
+// server keeps returning a cursor. Items that a server repeats are dropped,
+// since providers reject two tools with one name. If a later page is refused,
+// the pages before it are returned.
+func listAll[T any](list func(cursor string) (page []*T, next string, err error), key func(*T) string) ([]*T, error) {
+	var items []*T
+	listed := map[string]bool{}
+	cursor := ""
+	for pages := range maxListPages {
+		page, next, err := list(cursor)
+		if refused := (*jsonrpc.Error)(nil); pages > 0 && errors.As(err, &refused) {
+			slog.Warn("MCP server refused a further page of a list", "pages", pages, "error", err)
+			return items, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		for _, item := range page {
+			if item != nil && !listed[key(item)] {
+				listed[key(item)] = true
+				items = append(items, item)
+			}
+		}
+		if next == "" {
+			return items, nil
+		}
+		if next == cursor {
+			break
+		}
+		cursor = next
 	}
-	return result.Tools, nil
+	slog.Warn("MCP server does not end a list; ignoring further pages", "items", len(items))
+	return items, nil
 }
 
 // updateTools records a server's tools after allow/deny filtering and returns how many remain.

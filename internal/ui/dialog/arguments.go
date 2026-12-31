@@ -59,6 +59,9 @@ type Arguments struct {
 	hideLabels bool
 	// suggestion is a proposed value, shown as the placeholder.
 	suggestion string
+	// suggesting is set while a suggestion is on its way. The field works
+	// meanwhile.
+	suggesting bool
 
 	help   help.Model
 	keyMap struct {
@@ -152,14 +155,35 @@ func NewCompactArguments(com *common.Common, action ActionSummarize, canPreview 
 	return a
 }
 
+// awaitingSuggestion is the placeholder until a suggestion arrives.
+const awaitingSuggestion = "Thinking of a suggestion…"
+
+// AwaitSuggestion shows that a suggestion is on its way, until SetSuggestion.
+func (a *Arguments) AwaitSuggestion() tea.Cmd {
+	a.suggesting = true
+	return a.spinner.Tick
+}
+
 // SetSuggestion offers a value for the first field, in place of its
-// placeholder. An empty suggestion changes nothing.
+// placeholder. An empty suggestion brings the placeholder back.
 func (a *Arguments) SetSuggestion(suggestion string) {
+	a.suggesting = false
 	if suggestion == "" || len(a.inputs) == 0 {
 		return
 	}
 	a.suggestion = suggestion
 	a.inputs[0].Placeholder = suggestion
+}
+
+// inputView renders an input. While a suggestion is on its way, the empty first
+// field spins in place of its prompt.
+func (a *Arguments) inputView(i int) string {
+	input := a.inputs[i]
+	if i == 0 && a.suggesting && input.Value() == "" {
+		input.Prompt = a.spinner.View()
+		input.Placeholder = awaitingSuggestion
+	}
+	return common.TextInputView(input)
 }
 
 // canAccept reports whether the suggestion is on screen to be accepted.
@@ -265,7 +289,7 @@ func (a *Arguments) findVisibleFieldByOffset(fromTop bool) int {
 func (a *Arguments) HandleMsg(msg tea.Msg) Action {
 	switch msg := msg.(type) {
 	case spinner.TickMsg:
-		if a.loading {
+		if a.loading || a.suggesting {
 			var cmd tea.Cmd
 			a.spinner, cmd = a.spinner.Update(msg)
 			return ActionCmd{Cmd: cmd}
@@ -416,7 +440,7 @@ func (a *Arguments) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 			a.inputs[i].SetWidth(inputWidth)
 			a.inputs[i].SetCursor(a.inputs[i].Position())
 		}
-		rows := []string{common.TextInputView(a.inputs[i]), ""}
+		rows := []string{a.inputView(i), ""}
 		if !a.hideLabels {
 			rows = append([]string{labels[i]}, rows...)
 		}

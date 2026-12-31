@@ -5,20 +5,25 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	"charm.land/catwalk/v3/pkg/catwalk"
 	"charm.land/fantasy"
+	"charm.land/fantasy/providers/anthropic"
 	"github.com/charmbracelet/crush/internal/compaction"
 	"github.com/charmbracelet/crush/internal/message"
+	"github.com/charmbracelet/crush/internal/session"
 )
 
 const (
-	// suggestionMaxTokens bounds the recent conversation a suggestion is
-	// made from. What to emphasize follows from the latest work.
-	suggestionMaxTokens = 8_000
+	// suggestionMaxTokens bounds the conversation a suggestion is made from:
+	// half for what the user said, half for the latest messages. More made
+	// suggestions slower without making them better.
+	suggestionMaxTokens = 4_000
 	// suggestionTimeout bounds one suggestion, which is of no use once the
 	// user has answered the dialog.
 	suggestionTimeout = 20 * time.Second
@@ -28,15 +33,21 @@ const (
 )
 
 const suggestionSystemPrompt = `A coding session is about to be summarized so it can continue with less context.
-You suggest what that summary should emphasize.
+Suggest what the summary should take most care to preserve.
 
 <rules>
-- Reply with one short instruction, such as: focus on the failing tests
-- Name the specific work that is unfinished or matters most for what comes next.
-- Use the language the user writes in.
-- At most 60 characters, on one line, without quotes or a final period.
-- Reply with the instruction only. Do not answer or continue the conversation.
-</rules>`
+- Reply with one phrase of 4 to 9 words that starts with "focus on" or "keep".
+- Name one thing, or two that belong together. Do not list everything.
+- Pick what the user cares about now: what they asked for last, a decision still open, or a constraint they set. A short reply such as "yes" agrees to what the assistant just proposed.
+- Say it in the user's words. Leave out file paths, IDs, commit hashes and tool output.
+- It guides a summary. It is not a task, so never say to fix, run, check or write something.
+- Use the language the user writes in. No quotes and no final period.
+</rules>
+
+<examples>
+focus on the retry design and why polling lost
+keep the login redirect bug and its failing test
+</examples>`
 
 // SuggestCompactInstructions asks the small model what a compaction of the
 // session should emphasize. It returns "" when there is nothing to suggest.
@@ -61,14 +72,15 @@ func (a *sessionAgent) SuggestCompactInstructions(ctx context.Context, sessionID
 	if window := int64(model.CatwalkCfg.ContextWindow); window > 0 {
 		budget = min(budget, window/2)
 	}
-	transcript := recentTranscript(msgs, budget)
+	transcript := suggestionTranscript(msgs, sess.Todos, budget)
 	if transcript == "" {
 		return "", nil
 	}
 
-	maxTokens := int64(60)
-	if model.CatwalkCfg.CanReason() {
-		maxTokens = model.CatwalkCfg.DefaultMaxTokens
+	// Room to think, as some models do so without the catalog saying it.
+	maxTokens := int64(2_000)
+	if limit := model.CatwalkCfg.DefaultMaxTokens; limit > 0 {
+		maxTokens = min(maxTokens, limit)
 	}
 	agent := fantasy.NewAgent(
 		model.Model,
@@ -79,7 +91,7 @@ func (a *sessionAgent) SuggestCompactInstructions(ctx context.Context, sessionID
 	resp, err := agent.Stream(ctx, fantasy.AgentStreamCall{
 		Prompt:          fmt.Sprintf("<conversation>\n%s</conversation>\n\nWhat should the summary emphasize?", transcript),
 		Headers:         sessionHeaders(sessionID, model.SessionAffinityHeader),
-		ProviderOptions: a.titleProviderOptions(model),
+		ProviderOptions: a.quickProviderOptions(model),
 		PrepareStep: func(callCtx context.Context, opts fantasy.PrepareStepFunctionOptions) (_ context.Context, prepared fantasy.PrepareStepResult, err error) {
 			prepared.Messages = opts.Messages
 			if model.SystemPromptPrefix != "" {
@@ -106,12 +118,61 @@ func (a *sessionAgent) SuggestCompactInstructions(ctx context.Context, sessionID
 	return cleanSuggestion(resp.Response.Content.Text()), nil
 }
 
-// recentTranscript renders the latest messages that fit in budget tokens,
-// oldest first.
-func recentTranscript(msgs []message.Message, budget int64) string {
+// quickProviderOptions are the options for a request whose reply is wanted
+// right away: without thinking where it can be turned off, else with as little
+// as the model offers.
+func (a *sessionAgent) quickProviderOptions(model Model) fantasy.ProviderOptions {
+	if a.cfg == nil || !model.CatwalkCfg.CanReason() {
+		return a.titleProviderOptions(model)
+	}
+	providerCfg, ok := a.cfg.Config().Providers.Get(model.ModelCfg.Provider)
+	if !ok {
+		return a.titleProviderOptions(model)
+	}
+	model.ModelCfg.Think = false
+	if levels := model.CatwalkCfg.ReasoningEffortLevels(); len(levels) > 0 {
+		model.ModelCfg.ReasoningEffort = levels[0]
+	}
+	if servingProvider(providerCfg, model.CatwalkCfg) != anthropic.Name || model.CatwalkCfg.Reasoning.Thinking == catwalk.ThinkingAlways {
+		return getProviderOptions(model, providerCfg)
+	}
+	// Newer Claude models think unless told not to, at any effort.
+	opts := userProviderOptions(model, providerCfg)
+	claude, ok := opts[anthropic.Name].(*anthropic.ProviderOptions)
+	if !ok || claude.Thinking != nil || claude.Effort != nil {
+		return opts
+	}
+	body := map[string]any{"thinking": map[string]any{"type": "disabled"}}
+	maps.Copy(body, claude.ExtraBody)
+	claude.ExtraBody = body
+	return opts
+}
+
+// suggestionTranscript renders what the user said, then the latest messages
+// and open todos, in budget tokens. It leaves out tool output, which otherwise
+// crowds out the user.
+func suggestionTranscript(msgs []message.Message, todos []session.Todo, budget int64) string {
+	latest := latestLines(msgs, budget/2)
+	if latest == "" {
+		return ""
+	}
+	for _, todo := range todos {
+		if todo.Status != session.TodoStatusCompleted {
+			latest += "open todo: " + clipLine(todo.Content, 100) + "\n"
+		}
+	}
+	said := slices.DeleteFunc(slices.Clone(msgs), func(m message.Message) bool {
+		return m.Role != message.User || m.IsSummaryMessage || m.HasSubAgentReport()
+	})
+	return fmt.Sprintf("<user_messages>\n%s</user_messages>\n<latest>\n%s</latest>\n", latestLines(said, budget/2), latest)
+}
+
+// latestLines renders the latest messages that fit in budget tokens, oldest
+// first.
+func latestLines(msgs []message.Message, budget int64) string {
 	var parts []string
 	for _, msg := range slices.Backward(msgs) {
-		part := renderForObservation([]message.Message{msg})
+		part := suggestionLines(msg)
 		budget -= compaction.Tokens(part)
 		if budget < 0 {
 			break
@@ -120,6 +181,34 @@ func recentTranscript(msgs []message.Message, budget int64) string {
 	}
 	slices.Reverse(parts)
 	return strings.Join(parts, "")
+}
+
+// suggestionLines renders a message as its text and the names of its calls.
+func suggestionLines(msg message.Message) string {
+	limit := 500
+	switch {
+	case msg.IsSummaryMessage:
+		limit = 2_000
+	case msg.Role == message.User:
+		limit = 1_200
+	}
+	var b strings.Builder
+	if text := clipLine(msg.Content().Text, limit); text != "" {
+		fmt.Fprintf(&b, "%s: %s\n", msg.Role, text)
+	}
+	for _, call := range msg.ToolCalls() {
+		fmt.Fprintf(&b, "tool: %s %s\n", call.Name, clipLine(call.Input, 100))
+	}
+	return b.String()
+}
+
+// clipLine puts text on one line of at most limit runes.
+func clipLine(text string, limit int) string {
+	runes := []rune(strings.Join(strings.Fields(text), " "))
+	if len(runes) > limit {
+		return string(runes[:limit]) + "…"
+	}
+	return string(runes)
 }
 
 // cleanSuggestion reduces a reply to the one-line instruction it holds, or ""

@@ -5,9 +5,15 @@ import (
 	"strings"
 	"testing"
 
+	"charm.land/catwalk/v3/pkg/catwalk"
 	"charm.land/fantasy"
+	"charm.land/fantasy/providers/anthropic"
+	"charm.land/fantasy/providers/openaicompat"
 	"github.com/charmbracelet/crush/internal/compaction"
+	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/csync"
 	"github.com/charmbracelet/crush/internal/message"
+	"github.com/charmbracelet/crush/internal/session"
 	"github.com/stretchr/testify/require"
 )
 
@@ -37,6 +43,7 @@ func TestSuggestCompactInstructions(t *testing.T) {
 	require.Equal(t, "focus on the login tests", got)
 	require.Empty(t, large.calls)
 	require.Len(t, small.calls, 1)
+	require.Equal(t, int64(2_000), small.maxOutput[0], "a model that thinks unannounced still has room to answer")
 	require.Contains(t, small.calls[0], "assistant turn 39 ")
 	require.NotContains(t, small.calls[0], "user turn 0 ", "old turns are over the budget")
 
@@ -53,15 +60,66 @@ func TestSuggestCompactInstructions(t *testing.T) {
 	require.Empty(t, large.calls, "a failed suggestion does not fall back to the large model")
 }
 
-func TestRecentTranscriptKeepsOrder(t *testing.T) {
+// TestSuggestionTranscript verifies the user's messages survive a long run of
+// tool calls, and that tool output is left out.
+func TestSuggestionTranscript(t *testing.T) {
 	t.Parallel()
-	var msgs []message.Message
-	for _, text := range []string{"first", "second", "third"} {
-		msgs = append(msgs, message.Message{ID: text, Role: message.User, Parts: []message.ContentPart{message.TextContent{Text: text}}})
+	text := func(role message.MessageRole, s string) message.Message {
+		return message.Message{Role: role, Parts: []message.ContentPart{message.TextContent{Text: s}}}
 	}
-	last := renderForObservation(msgs[1:])
-	require.Equal(t, last, recentTranscript(msgs, compaction.Tokens(last)+1))
-	require.Empty(t, recentTranscript(msgs, 0))
+	msgs := []message.Message{text(message.User, "keep the old API"), text(message.Assistant, "will do")}
+	for range 300 {
+		msgs = append(msgs,
+			message.Message{Role: message.Assistant, Parts: []message.ContentPart{message.ToolCall{ID: "c", Name: "view", Input: `{"file_path":"main.go"}`}}},
+			message.Message{Role: message.Tool, Parts: []message.ContentPart{message.ToolResult{ToolCallID: "c", Content: "OUTPUT"}}},
+		)
+	}
+	msgs = append(msgs, text(message.Assistant, "first"), text(message.Assistant, "second"))
+	todos := []session.Todo{{Content: "ship it", Status: session.TodoStatusPending}, {Content: "old", Status: session.TodoStatusCompleted}}
+
+	got := suggestionTranscript(msgs, todos, 1_000)
+	require.Contains(t, got, "<user_messages>\nuser: keep the old API\n</user_messages>")
+	require.Contains(t, got, "assistant: first\nassistant: second\nopen todo: ship it\n")
+	require.Contains(t, got, "tool: view")
+	require.NotContains(t, got, "OUTPUT")
+	require.NotContains(t, got, "will do", "old replies are over the budget")
+	require.NotContains(t, got, "old\n")
+	require.LessOrEqual(t, compaction.Tokens(got), int64(1_100))
+	require.Empty(t, suggestionTranscript(nil, todos, 1_000))
+}
+
+// TestQuickProviderOptions verifies a quick request turns thinking off where
+// the provider can, asks for the least of it elsewhere, and leaves what the
+// user configured alone.
+func TestQuickProviderOptions(t *testing.T) {
+	t.Parallel()
+	reasoning := catwalk.Reasoning{Thinking: catwalk.ThinkingToggleable, EffortLevels: catwalk.NewEffortLevels("low", "high"), DefaultEffortLevel: "high"}
+	options := func(typ catwalk.Type, r catwalk.Reasoning, user map[string]any) fantasy.ProviderOptions {
+		providers := csync.NewMap[string, config.ProviderConfig]()
+		providers.Set("p", config.ProviderConfig{ID: "p", Type: typ})
+		sa := &sessionAgent{cfg: config.NewTestStore(&config.Config{Options: &config.Options{}, Providers: providers})}
+		return sa.quickProviderOptions(Model{
+			CatwalkCfg: catwalk.Model{ID: "m", Reasoning: r},
+			ModelCfg:   config.SelectedModel{Provider: "p", ReasoningEffort: "high", Think: true, ProviderOptions: user},
+		})
+	}
+
+	claude := options(catwalk.TypeMessages, reasoning, nil)[anthropic.Name].(*anthropic.ProviderOptions)
+	require.Equal(t, map[string]any{"type": "disabled"}, claude.ExtraBody["thinking"])
+	require.Nil(t, claude.Effort)
+
+	claude = options(catwalk.TypeMessages, reasoning, map[string]any{"effort": "high"})[anthropic.Name].(*anthropic.ProviderOptions)
+	require.Equal(t, anthropic.EffortHigh, *claude.Effort)
+	require.NotContains(t, claude.ExtraBody, "thinking")
+
+	always := reasoning
+	always.Thinking = catwalk.ThinkingAlways
+	claude = options(catwalk.TypeMessages, always, nil)[anthropic.Name].(*anthropic.ProviderOptions)
+	require.Equal(t, anthropic.EffortLow, *claude.Effort)
+	require.NotContains(t, claude.ExtraBody, "thinking")
+
+	compat := options(catwalk.TypeCompletions, reasoning, nil)[openaicompat.Name].(*openaicompat.ProviderOptions)
+	require.EqualValues(t, "low", *compat.ReasoningEffort)
 }
 
 func TestCleanSuggestionDropsRambling(t *testing.T) {

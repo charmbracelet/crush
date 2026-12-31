@@ -12,7 +12,7 @@ import (
 	"github.com/charmbracelet/crush/internal/ui/util"
 )
 
-// compactSuggestionMsg carries proposed instructions to the dialog that was
+// compactSuggestionMsg carries proposed instructions, if any, to the dialog that was
 // opened for them, which may be closed by now.
 type compactSuggestionMsg struct {
 	dialog *dialog.Arguments
@@ -30,14 +30,13 @@ func (m *UI) openCompactDialog(action dialog.ActionSummarize) tea.Cmd {
 		// The compaction would be refused, so do not pay for a suggestion.
 		return nil
 	}
-	return func() tea.Msg {
+	return tea.Batch(d.AwaitSuggestion(), func() tea.Msg {
 		text, err := m.com.Workspace.AgentSuggestCompactInstructions(context.Background(), action.SessionID)
 		if err != nil {
 			slog.Debug("No compact suggestion", "session_id", action.SessionID, "error", err)
-			return nil
 		}
 		return compactSuggestionMsg{dialog: d, text: text}
-	}
+	})
 }
 
 // previewCheckpointMsg carries a checkpoint staged in sessionID back from the

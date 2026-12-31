@@ -3,10 +3,13 @@ package model
 import (
 	"context"
 	"errors"
+	"image"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/crush/internal/ui/dialog"
+	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/require"
 )
 
@@ -54,13 +57,32 @@ func TestCompactDialogFetchesASuggestion(t *testing.T) {
 	warmCaches(m, false)
 	cmd := m.openCompactDialog(action)
 	require.NotNil(t, cmd)
-	m.Update(cmd())
+	drawn := func() string {
+		scr := uv.NewScreenBuffer(100, 30)
+		m.dialog.DialogLast().Draw(scr, image.Rect(0, 0, 100, 30))
+		return ansi.Strip(scr.String())
+	}
+	require.Contains(t, drawn(), "Thinking of a suggestion")
+	deliver := func(cmd tea.Cmd) {
+		t.Helper()
+		for _, msg := range runCmdSync(cmd) {
+			if msg, ok := msg.(compactSuggestionMsg); ok {
+				m.Update(msg)
+				return
+			}
+		}
+		require.Fail(t, "the dialog was never told how it went")
+	}
+	deliver(cmd)
 	d := m.dialog.Dialog(dialog.ArgumentsID)
 	d.HandleMsg(tab)
 	require.Equal(t, "keep the plan", d.HandleMsg(enter).(dialog.ActionSummarize).Instructions)
 
 	ws.err = errors.New("offline")
-	require.Nil(t, m.openCompactDialog(action)())
+	ws.suggestion = ""
+	deliver(m.openCompactDialog(action))
+	require.NotContains(t, drawn(), "Thinking of a suggestion")
+	require.Contains(t, drawn(), "e.g. focus on the failing tests")
 	require.Equal(t, 2, ws.calls)
 
 	warmCaches(m, true)

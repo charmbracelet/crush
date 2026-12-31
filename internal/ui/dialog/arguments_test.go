@@ -205,6 +205,35 @@ func TestCompactDialogSuggestion(t *testing.T) {
 	require.Equal(t, "mine", d.HandleMsg(enter).(ActionSummarize).Instructions)
 }
 
+// TestCompactDialogAwaitsSuggestion verifies the dialog shows that a suggestion
+// is on its way without changing size or getting in the way of typing, and
+// goes back to the example when none comes.
+func TestCompactDialogAwaitsSuggestion(t *testing.T) {
+	t.Parallel()
+	d := compactDialog(t)
+	idle := drawFits(t, d, 100, 30)
+	draw := func() string { return strings.Join(drawFits(t, d, 100, 30), "\n") }
+
+	tick := d.AwaitSuggestion()
+	require.NotNil(t, tick)
+	require.Contains(t, draw(), awaitingSuggestion)
+	require.NotContains(t, draw(), "> ")
+	require.Len(t, drawFits(t, d, 100, 30), len(idle))
+	first := draw()
+	next, ok := d.HandleMsg(tick()).(ActionCmd)
+	require.True(t, ok)
+	require.NotNil(t, next.Cmd, "the spinner keeps going")
+	require.NotEqual(t, first, draw())
+
+	d.HandleMsg(tea.KeyPressMsg{Code: 'x', Text: "x"})
+	require.Contains(t, draw(), "> x")
+	d.inputs[0].SetValue("")
+
+	d.SetSuggestion("")
+	require.Equal(t, idle, drawFits(t, d, 100, 30))
+	require.Nil(t, d.HandleMsg(tick()), "the spinner stops")
+}
+
 // TestCompactDialogPreview verifies ctrl+r previews with the typed text, and
 // does nothing in a compact dialog that cannot preview or in other dialogs.
 func TestCompactDialogPreview(t *testing.T) {

@@ -510,7 +510,7 @@ func TestBackgroundShellManager_Scoped(t *testing.T) {
 	foreground, err := manager.Start(t.Context(), mine, &Options{WorkingDir: t.TempDir(), Coreutils: CoreutilsTurtle}, "sleep 10", "", testMaxJobs)
 	require.NoError(t, err)
 	for _, job := range []*BackgroundShell{running, finished, other} {
-		job.MarkBackground()
+		job.MarkBackground("")
 	}
 
 	_, ok := manager.Lookup(mine, other.ID)
@@ -521,9 +521,40 @@ func TestBackgroundShellManager_Scoped(t *testing.T) {
 	_, ok = manager.Lookup(mine, foreground.ID)
 	require.False(t, ok, "a foreground shell is not reachable by ID")
 
-	require.Equal(t, []*BackgroundShell{running, finished}, manager.Jobs(mine))
+	// Compare identities: require.Equal would deep-read the shells while
+	// the running one is still writing to itself.
+	jobs := manager.Jobs(mine)
+	require.Len(t, jobs, 2)
+	require.Same(t, running, jobs[0])
+	require.Same(t, finished, jobs[1])
 	require.Equal(t, 1, manager.Running(mine))
 	require.Equal(t, 1, manager.Running(theirs))
+}
+
+// TestBackgroundShellManager_JobsKeepStartOrderOnEqualTimes guards that jobs
+// started within one clock tick, as on Windows, still list in start order.
+func TestBackgroundShellManager_JobsKeepStartOrderOnEqualTimes(t *testing.T) {
+	t.Parallel()
+
+	manager := newBackgroundShellManager()
+	now := time.Now()
+	var want []*BackgroundShell
+	for i := range 20 {
+		track(manager, fmt.Sprintf("%03X", i), 0)
+		job := manager.shells[fmt.Sprintf("%03X", i)]
+		job.StartedAt = now
+		job.seq = uint64(i)
+		job.background.Store(true)
+		want = append(want, job)
+	}
+
+	for range 20 {
+		got := manager.Jobs(JobScope{})
+		require.Len(t, got, len(want))
+		for i := range want {
+			require.Same(t, want[i], got[i])
+		}
+	}
 }
 
 // stubbornCommand outlives a cancel until the SIGKILL after the grace
@@ -550,7 +581,7 @@ func TestBackgroundShellManager_KillTracksUntilExit(t *testing.T) {
 	requireStubbornProcesses(t)
 	job, err := manager.Start(t.Context(), scope, &Options{WorkingDir: t.TempDir(), Coreutils: CoreutilsTurtle}, stubbornCommand, "", testMaxJobs)
 	require.NoError(t, err)
-	job.MarkBackground()
+	job.MarkBackground("")
 	time.Sleep(200 * time.Millisecond)
 
 	gaveUp, cancel := context.WithCancel(t.Context())
@@ -628,7 +659,7 @@ func TestBackgroundShellManager_TotalCap(t *testing.T) {
 	requireStubbornProcesses(t)
 	stubborn, err := manager.Start(t.Context(), b, &Options{WorkingDir: t.TempDir(), Coreutils: CoreutilsTurtle}, stubbornCommand, "", 2)
 	require.NoError(t, err)
-	stubborn.MarkBackground()
+	stubborn.MarkBackground("")
 	time.Sleep(200 * time.Millisecond)
 
 	_, err = manager.Start(t.Context(), b, &Options{WorkingDir: t.TempDir(), Coreutils: CoreutilsTurtle}, "sleep 10", "", 2)

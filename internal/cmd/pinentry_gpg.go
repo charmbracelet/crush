@@ -8,6 +8,7 @@ import (
 	"os/exec"
 
 	"github.com/charmbracelet/crush/internal/pinentry"
+	"github.com/charmbracelet/crush/internal/stringext"
 	"github.com/spf13/cobra"
 )
 
@@ -36,17 +37,14 @@ func runPinentryGpg(ctx context.Context, args []string) error {
 	// Prepend the gpg argv so the runner sees a full command line.
 	gpgArgs := append([]string{"gpg"}, args...)
 
-	socketPath := os.Getenv("CRUSH_PINENTRY_SOCK")
-	if socketPath == "" {
+	runner := pinentry.WrapperRunner()
+	if runner == nil {
 		return runPlainGpg(ctx, gpgArgs)
 	}
 
 	// When loopback pinentry is unavailable (old GPG, agent without
 	// loopback support) the runner reverts to plain gpg itself, which
 	// triggers the terminal-handover watcher.
-	runner := &pinentry.Runner{
-		Prompter: pinentry.SocketPrompter(socketPath),
-	}
 	return exitWithStatus(runner.Run(ctx, pinentry.RunOptions{
 		Args:   gpgArgs,
 		Env:    os.Environ(),
@@ -84,7 +82,7 @@ func exitWithStatus(err error) error {
 	case errors.As(err, &ee):
 		os.Exit(ee.Code)
 	default:
-		fmt.Fprintln(os.Stderr, err)
+		fmt.Fprintln(os.Stderr, stringext.PrintableError(err))
 		os.Exit(1)
 	}
 	return nil

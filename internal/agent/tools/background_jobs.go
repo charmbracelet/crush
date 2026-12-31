@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/charmbracelet/crush/internal/session"
 	"github.com/charmbracelet/crush/internal/shell"
@@ -21,18 +22,45 @@ type BackgroundJobs struct {
 	sessions session.Getter
 	roots    *session.Roots
 	report   JobReporter
+	// after overrides when commands move to the background, for tests.
+	after    time.Duration
+	instance string
 }
 
 // JobReporter tells sessionID that one of its background jobs finished.
 type JobReporter func(sessionID string, job *shell.BackgroundShell)
 
-// WithReports returns b with finished jobs reported through report. Only
-// an interactive top-level agent should have them: a subagent's session is
-// not driven by the agent that delivers reports, and a headless run exits,
-// killing its jobs, before a report could arrive.
+// WithReports returns b with finished jobs reported through report. A
+// headless run should not have them, as it exits before one could arrive.
 func (b BackgroundJobs) WithReports(report JobReporter) BackgroundJobs {
 	b.report = report
 	return b
+}
+
+// WithInstance returns b with the jobs it starts marked as this instance's.
+func (b BackgroundJobs) WithInstance(id string) BackgroundJobs {
+	b.instance = id
+	return b
+}
+
+const (
+	// autoBackgroundAfter is when a command that reports back moves to the
+	// background.
+	autoBackgroundAfter = time.Minute
+	// unreportedBackgroundAfter is longer, as such an agent can only wait.
+	unreportedBackgroundAfter = 5 * time.Minute
+)
+
+// backgroundAfter is how long a command may hold up the agent.
+func (b BackgroundJobs) backgroundAfter() time.Duration {
+	switch {
+	case b.after > 0:
+		return b.after
+	case b.Reports():
+		return autoBackgroundAfter
+	default:
+		return unreportedBackgroundAfter
+	}
 }
 
 // Reports reports whether finished jobs report back.
@@ -47,13 +75,12 @@ func (b BackgroundJobs) nextSteps() string {
 	return "You will get a <job-report> when it finishes, so keep working, or end your turn if the rest of your work needs its result. Use job_output to check on it sooner or job_kill to terminate."
 }
 
-// watch arranges for job to be reported to the session in scope once it
-// finishes.
-func (b BackgroundJobs) watch(scope shell.JobScope, job *shell.BackgroundShell) {
-	if !b.Reports() || scope.Session == "" {
+// watch arranges for job to be reported to the session that started it.
+func (b BackgroundJobs) watch(job *shell.BackgroundShell) {
+	if !b.Reports() || job.StartedIn() == "" {
 		return
 	}
-	job.ReportWhenDone(func() { b.report(scope.Session, job) })
+	job.ReportWhenDone(func() { b.report(job.StartedIn(), job) })
 }
 
 // NewBackgroundJobs returns a scope for jobs started on behalf of owner.

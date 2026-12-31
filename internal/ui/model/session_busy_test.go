@@ -2,6 +2,7 @@ package model
 
 import (
 	"context"
+	"reflect"
 	"testing"
 	"time"
 
@@ -79,10 +80,13 @@ func (w *countingWorkspace) AgentQueuedPrompts(string) int {
 }
 
 func (w *countingWorkspace) AgentRunningBackgroundJobs(string) int { return 0 }
+func (w *countingWorkspace) AgentInterrupted(context.Context, string) ([]message.InterruptedWork, error) {
+	return nil, nil
+}
 
-func (w *countingWorkspace) AgentQueuedPromptsList(string) []string {
+func (w *countingWorkspace) AgentQueuedPromptsList(string) []message.QueuedPrompt {
 	w.queueListCalls++
-	return w.queued
+	return queuedTexts(w.queued...)
 }
 
 func (w *countingWorkspace) PermissionMode() permission.PermissionMode {
@@ -239,6 +243,15 @@ func runCmds(m *UI, cmd tea.Cmd) {
 	}
 }
 
+// runSequence runs the commands of a tea.Sequence, an unexported slice, in
+// order.
+func runSequence(m *UI, cmd tea.Cmd) {
+	seq := reflect.ValueOf(cmd())
+	for i := range seq.Len() {
+		runCmds(m, seq.Index(i).Interface().(tea.Cmd))
+	}
+}
+
 // plainMsg is an arbitrary tea.Msg standing in for keystroke/mouse/tick
 // traffic through Update.
 type plainMsg struct{}
@@ -371,7 +384,7 @@ func TestSessionSwitchRefreshesQueueAndBusy(t *testing.T) {
 	ws := &countingWorkspace{ready: true, queued: []string{"a", "b"}}
 	m := newBusyUI(ws)
 	warmCaches(m, true)
-	m.promptQueue.SetFetched([]string{"x", "y", "z", "w", "v"}) // stale queue pill from the previous session
+	m.promptQueue.SetFetched(queuedTexts("x", "y", "z", "w", "v")) // stale queue pill from the previous session
 	ws.resetCounters()
 
 	_, cmd := m.Update(loadSessionMsg{session: &session.Session{ID: "s2"}})
@@ -381,20 +394,19 @@ func TestSessionSwitchRefreshesQueueAndBusy(t *testing.T) {
 
 	runCmds(m, cmd)
 	require.Equal(t, 2, m.promptQueue.Shown(), "the new session's queue must be fetched")
-	require.Equal(t, []string{"a", "b"}, m.promptQueue.Items())
+	require.Equal(t, queuedTexts("a", "b"), m.promptQueue.Items())
 }
 
 // TestToggleYoloWritesThroughCache: both permission-mode toggle paths share
-// toggleMode, which must write the known new value through the cache —
-// no invalidation, no re-probe.
+// togglePermissionMode, which must write the known new value through the
+// cache: no invalidation, no re-probe.
 func TestToggleYoloWritesThroughCache(t *testing.T) {
 	pinTTLs(t)
 
 	ws := &countingWorkspace{ready: true, permMode: permission.PermissionModeNormal}
 	m := newBusyUI(ws)
 
-	got := m.toggleMode(permission.PermissionModeYolo)
-	require.True(t, got)
+	require.NotNil(t, m.togglePermissionMode(permission.PermissionModeYolo))
 	require.Equal(t, 1, ws.permSetCalls)
 	readsAfterToggle := ws.permCalls
 	require.Equal(t, 1, readsAfterToggle, "toggle reads the authoritative value exactly once")
@@ -404,15 +416,15 @@ func TestToggleYoloWritesThroughCache(t *testing.T) {
 	m.permModeCached()
 	require.Equal(t, readsAfterToggle, ws.permCalls, "reads after the toggle must not re-probe")
 
-	got = m.toggleMode(permission.PermissionModeYolo)
-	require.False(t, got)
+	require.NotNil(t, m.togglePermissionMode(permission.PermissionModeYolo))
 	require.Equal(t, permission.PermissionModeNormal, m.permModeCached())
 }
 
 // TestLocalYoloToggleSupersedesInFlightProbe pins the generation bump in
-// toggleMode: a busy/permission probe dispatched before the toggle carries
-// the old generation. Without advancing busyFetchGen its stale result would
-// land with a still-matching generation and clobber the just-toggled value.
+// setPermissionMode: a busy/permission probe dispatched before the toggle
+// carries the old generation. Without advancing busyFetchGen its stale result
+// would land with a still-matching generation and clobber the just-toggled
+// value.
 func TestLocalYoloToggleSupersedesInFlightProbe(t *testing.T) {
 	pinTTLs(t)
 
@@ -424,7 +436,7 @@ func TestLocalYoloToggleSupersedesInFlightProbe(t *testing.T) {
 	m.busyFetchInFlight = true
 	staleGen := m.busyFetchGen
 
-	require.True(t, m.toggleMode(permission.PermissionModeYolo))
+	require.NotNil(t, m.togglePermissionMode(permission.PermissionModeYolo))
 	require.NotEqual(t, staleGen, m.busyFetchGen,
 		"toggle must advance the busy generation to supersede in-flight probes")
 	require.Equal(t, permission.PermissionModeYolo, m.permModeCached(), "toggle must write the new value through the cache")
@@ -461,8 +473,10 @@ func TestSendMessageSetsOptimisticBusy(t *testing.T) {
 	m.cancelAgent()
 	require.True(t, m.isCanceling, "first esc press must arm cancellation")
 
-	// Second press must actually cancel.
-	m.cancelAgent()
+	// Second press must actually cancel, without blocking Update on it.
+	cmd = m.cancelAgent()
+	require.Zero(t, ws.cancelCalls)
+	runSequence(m, cmd)
 	require.Equal(t, 1, ws.cancelCalls, "second esc press must cancel the agent")
 }
 
@@ -475,17 +489,20 @@ func TestCancelAgentClearsQueueFromCachedCount(t *testing.T) {
 	ws := &countingWorkspace{ready: true, queued: []string{"a"}}
 	m := newBusyUI(ws)
 	warmCaches(m, true)
-	m.promptQueue.SetFetched([]string{"a"})
+	m.promptQueue.SetFetched(queuedTexts("a"))
 	ws.resetCounters()
 
 	cmd := m.cancelAgent()
-	require.Nil(t, cmd)
-	require.Equal(t, 1, ws.clearQueueCalls, "esc with a queue must clear it")
+	require.Zero(t, ws.clearQueueCalls, "the clear must not block Update")
 	require.Zero(t, ws.queuedCalls, "the decision must use the cached count, not a probe")
 	require.Zero(t, ws.queueListCalls, "the decision must use the cached count, not a probe")
 	require.Zero(t, m.promptQueue.Shown(), "the cached count must be zeroed immediately")
 	require.Empty(t, m.promptQueue.Items())
 	require.False(t, m.isCanceling, "clearing the queue must not arm cancellation")
+
+	runSequence(m, cmd)
+	require.Equal(t, 1, ws.clearQueueCalls, "esc with a queue must clear it")
+	require.Zero(t, m.promptQueue.Shown())
 }
 
 // TestBackstopRefreshesStaleCaches: when the memoized state outlives its TTL
@@ -518,6 +535,14 @@ func TestBackstopRefreshesStaleCaches(t *testing.T) {
 	require.False(t, m.busyFetchInFlight, "fresh caches must not re-dispatch the backstop")
 }
 
+// requireOnlyChatWarm checks that a session load's command does nothing
+// but start warming the chat's heights.
+func requireOnlyChatWarm(t *testing.T, cmd tea.Cmd, msgAndArgs ...any) {
+	t.Helper()
+	require.NotNil(t, cmd, msgAndArgs...)
+	require.IsType(t, chatWarmMsg{}, cmd(), msgAndArgs...)
+}
+
 // TestSetSessionMessagesGatesAnimationsOnBusy verifies that reloading a
 // session does not run spinner animations when the agent is not busy.
 // A session that was killed mid-generation can persist an assistant message
@@ -546,7 +571,7 @@ func TestSetSessionMessagesGatesAnimationsOnBusy(t *testing.T) {
 	// When the agent is not busy, setSessionMessages must freeze the
 	// animation clock so the ghost spinner stays still.
 	cmd := m.setSessionMessages(msgs)
-	require.Nil(t, cmd, "setSessionMessages must not start animations when agent is idle")
+	requireOnlyChatWarm(t, cmd, "setSessionMessages must not start animations when agent is idle")
 	require.True(t, m.animClock.frozen, "an idle session reload must freeze the animation clock")
 	require.Nil(t, m.ensureAnimating(), "a frozen clock must not arm while idle")
 	require.False(t, m.animClock.running)
@@ -554,7 +579,7 @@ func TestSetSessionMessagesGatesAnimationsOnBusy(t *testing.T) {
 	// When the agent is busy, the clock may run for the same message.
 	warmCaches(m, true)
 	cmd = m.setSessionMessages(msgs)
-	require.Nil(t, cmd, "setSessionMessages must not arm the clock itself")
+	requireOnlyChatWarm(t, cmd, "setSessionMessages must not arm the clock itself")
 	require.False(t, m.animClock.frozen, "setSessionMessages must allow animations when agent is busy")
 	require.NotNil(t, m.ensureAnimating(), "a visible spinning message must arm the clock")
 	require.True(t, m.animClock.running)
@@ -588,7 +613,7 @@ func TestBusyProbeReEnablesFrozenAnimationClock(t *testing.T) {
 	// freezes the animation clock even though the agent is working.
 	require.False(t, m.isAgentBusy(), "boot: the memoized busy state is not populated yet")
 	cmd := m.setSessionMessages(msgs)
-	require.Nil(t, cmd)
+	requireOnlyChatWarm(t, cmd)
 	require.True(t, m.animClock.frozen, "the boot reload must freeze the clock off the unpopulated cache")
 	require.Nil(t, m.ensureAnimating(), "the frozen clock must not arm")
 	require.False(t, m.animClock.running)
@@ -649,7 +674,7 @@ func TestStalePromptQueueDiscardedAndReDispatched(t *testing.T) {
 	ws := &countingWorkspace{ready: true, queued: []string{"real"}}
 	m := newBusyUI(ws)
 	warmCaches(m, false)
-	m.promptQueue.SetFetched([]string{"real"})
+	m.promptQueue.SetFetched(queuedTexts("real"))
 
 	// A fetch is in flight; capture its generation, then a newer transition
 	// (esc clears the queue) supersedes it.
@@ -662,7 +687,7 @@ func TestStalePromptQueueDiscardedAndReDispatched(t *testing.T) {
 	cmds := m.applyPromptQueue(promptQueueMsg{
 		forSession: "s1",
 		gen:        staleGen,
-		prompts:    []string{"stale"},
+		prompts:    queuedTexts("stale"),
 	})
 	require.Zero(t, m.promptQueue.Shown(),
 		"a stale queue result must not repopulate the cleared queue")
@@ -688,7 +713,7 @@ func TestStalePromptQueuePreservesSessionScoping(t *testing.T) {
 	cmds := m.applyPromptQueue(promptQueueMsg{
 		forSession: "other",
 		gen:        gen,
-		prompts:    []string{"from other session"},
+		prompts:    queuedTexts("from other session"),
 	})
 	require.Zero(t, m.promptQueue.Shown(),
 		"a result from a different session must never populate the queue")
@@ -697,7 +722,7 @@ func TestStalePromptQueuePreservesSessionScoping(t *testing.T) {
 
 // TestRenderHelpersDoNotProbeWorkspace pins the render-path side of the
 // invariant for the model and LSP info: selectedLargeModel, lspInfo, and
-// lspErrorCount render from memoized state only. They run on every frame
+// lspDiagnosticCounts render from memoized state only. They run on every frame
 // (landing view, sidebar, compact header), and the probes behind them
 // (AgentIsReady, AgentModel, LSPGetStates, LSPGetDiagnosticCounts) are
 // synchronous HTTP round-trips in client/server mode.
@@ -708,7 +733,7 @@ func TestRenderHelpersDoNotProbeWorkspace(t *testing.T) {
 	m := newBusyUI(ws)
 	m.agentReady = true
 	m.lspStates = map[string]workspace.LSPClientInfo{
-		"gopls": {Name: "gopls", State: lsp.StateReady, DiagnosticCount: 3},
+		"gopls": {Name: "gopls", State: lsp.StateReady},
 	}
 	m.lspDiagnostics = map[string]lsp.DiagnosticCounts{
 		"gopls": {Error: 2, Warning: 1},
@@ -717,7 +742,7 @@ func TestRenderHelpersDoNotProbeWorkspace(t *testing.T) {
 	for range 10 {
 		require.NotNil(t, m.selectedLargeModel())
 		m.lspInfo(40, 5, true)
-		require.Equal(t, 3, m.lspErrorCount())
+		require.Equal(t, lsp.DiagnosticCounts{Error: 2, Warning: 1}, m.lspDiagnosticCounts())
 	}
 
 	// modelInfo reaches provider config only through the memoized model;
@@ -910,7 +935,7 @@ func TestLSPEventRefreshIsOffThreadAndDeduped(t *testing.T) {
 
 	ws := &countingWorkspace{
 		ready:     true,
-		lspStates: map[string]workspace.LSPClientInfo{"gopls": {Name: "gopls", DiagnosticCount: 3}},
+		lspStates: map[string]workspace.LSPClientInfo{"gopls": {Name: "gopls", State: lsp.StateReady}},
 		lspDiags:  map[string]lsp.DiagnosticCounts{"gopls": {Error: 2, Warning: 1}},
 	}
 	m := newBusyUI(ws)
@@ -934,9 +959,9 @@ func TestLSPEventRefreshIsOffThreadAndDeduped(t *testing.T) {
 	runCmds(m, cmd)
 	require.False(t, m.lspFetchInFlight)
 	require.False(t, m.lspRefreshQueued, "the queued flag must clear once the re-dispatched fetch lands")
-	require.Equal(t, 3, m.lspStates["gopls"].DiagnosticCount, "fetched states must land in the cache")
+	require.Equal(t, lsp.StateReady, m.lspStates["gopls"].State, "fetched states must land in the cache")
 	require.Equal(t, 2, m.lspDiagnostics["gopls"].Error, "fetched severity counts must land in the cache")
-	require.Equal(t, 3, m.lspErrorCount())
+	require.Equal(t, lsp.DiagnosticCounts{Error: 2, Warning: 1}, m.lspDiagnosticCounts())
 	require.Equal(t, 2, ws.lspStateCalls, "one fetch plus the queued re-fetch")
 }
 
@@ -970,4 +995,8 @@ func TestRemoteYoloToggleUpdatesEditorPrompt(t *testing.T) {
 	require.Equal(t, permission.PermissionModeNormal, m.permModeCached())
 	require.Equal(t, normalPrompt, ansi.Strip(m.textarea.View()),
 		"toggling yolo off must restore the normal editor prompt")
+}
+
+func (w *countingWorkspace) CreateAgentToolSessionID(messageID, toolCallID string) string {
+	return messageID + "$$" + toolCallID
 }

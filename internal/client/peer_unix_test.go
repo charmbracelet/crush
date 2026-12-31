@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/charmbracelet/crush/internal/client/clienttest"
 	"github.com/stretchr/testify/require"
 )
 
@@ -18,7 +19,7 @@ func serveLocal(t *testing.T, h http.Handler) (network, addr string) {
 	path := filepath.Join(t.TempDir(), "s.sock")
 	ln, err := net.Listen("unix", path) //nolint:noctx
 	require.NoError(t, err)
-	srv := &http.Server{Handler: h}
+	srv := &http.Server{Handler: h, Protocols: clienttest.Protocols()}
 	go func() { _ = srv.Serve(ln) }()
 	t.Cleanup(func() { _ = srv.Close() })
 	return "unix", path

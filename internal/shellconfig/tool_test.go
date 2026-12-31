@@ -18,7 +18,7 @@ func TestToolAdd(t *testing.T) {
   --param jql "JQL query" \
   --required jql \
   --timeout 30 \
-  --env JIRA_URL https://jira.example`))
+  --env JIRA_URL https://jira.example`), nil)
 	require.NoError(t, err)
 	require.JSONEq(t, `{"custom_tools":{"jira_search":{
 		"description":"Search Jira",
@@ -69,10 +69,10 @@ func TestToolAddRejectsBadFlags(t *testing.T) {
 	t.Parallel()
 
 	path := filepath.Join(t.TempDir(), "crushrc")
-	_, err := LoadShellConfig(t.Context(), path, []byte(`tool add x --bogus d`))
+	_, err := LoadShellConfig(t.Context(), path, []byte(`tool add x --bogus d`), nil)
 	require.ErrorContains(t, err, "unknown flag")
 
-	_, err = LoadShellConfig(t.Context(), path, []byte(`tool add x --schema '[1]'`))
+	_, err = LoadShellConfig(t.Context(), path, []byte(`tool add x --schema '[1]'`), nil)
 	require.ErrorContains(t, err, "expects a JSON object")
 }
 

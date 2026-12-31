@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"image/color"
 	"io"
+	"iter"
 	"maps"
 	"slices"
 	"strings"
@@ -11,9 +12,9 @@ import (
 
 	"charm.land/glamour/v2"
 	"charm.land/glamour/v2/ansi"
-	"github.com/alecthomas/chroma/v2"
-	"github.com/alecthomas/chroma/v2/formatters"
-	chromastyles "github.com/alecthomas/chroma/v2/styles"
+	"github.com/alecthomas/chroma/v3"
+	"github.com/alecthomas/chroma/v3/formatters"
+	chromastyles "github.com/alecthomas/chroma/v3/styles"
 	"github.com/charmbracelet/crush/internal/ui/styles"
 	"github.com/charmbracelet/crush/internal/ui/xchroma"
 )
@@ -59,7 +60,7 @@ func init() {
 	var zero color.Color
 	inner := xchroma.Formatter(zero, nil)
 	formatters.Register(formatterName, chroma.FormatterFunc(
-		func(w io.Writer, style *chroma.Style, it chroma.Iterator) error {
+		func(w io.Writer, style *chroma.Style, it iter.Seq[chroma.Token]) error {
 			return inner.Format(w, codeBlockStyle(style), it)
 		},
 	))
@@ -274,6 +275,13 @@ var (
 	rendererLocksMu sync.Mutex
 	rendererLocks   = map[*glamour.TermRenderer]*sync.Mutex{}
 )
+
+// BlankCodespanPadding replaces [styles.CodespanPadding] with plain spaces.
+// Call it on everything that goes to the terminal: terminals that open paths
+// on a click take the invisible sentinel as part of the path.
+func BlankCodespanPadding(s string) string {
+	return strings.ReplaceAll(s, styles.CodespanPadding, " ")
+}
 
 // LockMarkdownRenderer returns the per-renderer mutex used to
 // serialize concurrent Render calls on a shared

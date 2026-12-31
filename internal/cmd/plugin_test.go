@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/charmbracelet/crush/internal/client/clienttest"
 	"github.com/charmbracelet/crush/internal/plugins"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
@@ -37,7 +38,7 @@ type fakePluginAPI struct {
 func newFakePluginAPI(t *testing.T) *fakePluginAPI {
 	t.Helper()
 	f := &fakePluginAPI{sha: pluginSHAOne, files: map[string]string{"one.sh": pluginOne}}
-	f.server = httptest.NewServer(http.HandlerFunc(f.serve))
+	f.server = clienttest.NewServer(http.HandlerFunc(f.serve))
 	t.Cleanup(f.server.Close)
 
 	prev := newGitHubClient

@@ -1,8 +1,8 @@
 ---
 title: CLI Reference
 summary: The crush command offers non-interactive and day-to-day operations beyond the TUI.
-description: Reference for the crush command and its subcommands, including server, logs, dirs, models, and update-providers.
-tags: CLI Reference, commands, flags, dirs, update-providers
+description: Reference for the crush command and its subcommands, including server, acp, logs, dirs, session vacuum, models, and update-providers.
+tags: CLI Reference, commands, flags, dirs, session vacuum, update-providers
 ---
 
 ## `crush`
@@ -11,7 +11,8 @@ Run Crush in the current directory. Useful flags:
 
 | Flag | Description |
 |------|-------------|
-| `-y`, `--yolo` | Skip permission prompts and block dangerous commands. Use `-yy` to allow those too. Be very, very careful. |
+| `-y`, `--yolo` | Skip permission prompts and block dangerous commands. Use `-yy` or `--sysadmin` to allow those too. Be very, very careful. |
+| `-yy`, `--sysadmin` | Skip permission prompts and allow dangerous commands too. Be very, very careful. |
 | `--normal` | Ask for permission again, overriding a `yolo` or `sysadmin` `default_mode`. |
 | `-d`, `--debug` | Enable debug logging |
 | `-c`, `--cwd <path>` | Set the working directory (also keys the shared [workspace](/advanced/sessions)) |
@@ -32,6 +33,34 @@ Run Crush as a shared backend that multiple clients can attach to. See
 the [Server API](/server/api) for its HTTP API, and
 [Sharing a workspace across clients](/advanced/sessions) for how clients group
 into workspaces.
+
+## `crush acp`
+
+Run Crush as an [Agent Client Protocol](https://agentclientprotocol.com) agent
+for editors such as Zed and JetBrains IDEs. The editor starts it and talks to
+it over stdin and stdout, and each thread in the editor is a Crush session of
+the project the editor has open. In Zed's `settings.json`:
+
+```json
+{
+  "agent_servers": {
+    "Crush": {
+      "type": "custom",
+      "command": "crush",
+      "args": ["acp"]
+    }
+  }
+}
+```
+
+JetBrains IDEs read the same `agent_servers`, without `type`, from
+`~/.jetbrains/acp.json`. Add flags such as `--normal` or `--yolo` to `args` to
+pick the permission mode. Stdout carries the protocol alone: logs go to Crush's
+log file, and with `--debug` to stderr too. Sign in with `crush login`, or
+from an editor that can run Crush in a terminal, which runs
+`crush acp login <platform>`. In
+[client/server mode](../server/index.md), `crush acp` works through the
+server, so the editor's threads share the project with the TUI windows on it.
 
 ## `crush logs`
 
@@ -59,6 +88,20 @@ root:
 ```bash
 crush dirs
 ```
+
+## `crush session vacuum`
+
+Shrink the project's database. Deleting a session frees its space on disk
+shortly after, but a database created by an older version of Crush can't do that
+until it is rewritten once, which this command does:
+
+```bash
+crush session vacuum
+```
+
+The rewrite can take a while on a large database and needs enough free disk
+space for a copy of it. Run it while no other Crush is using the project; it
+refuses to run while a Crush server owns the project's data directory.
 
 ## `crush models`
 

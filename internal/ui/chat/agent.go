@@ -50,11 +50,16 @@ type AgentToolMessageItem struct {
 	// landing says only that the subagent launched, not that it is done.
 	dispatchLabel    string
 	dispatchReported bool
-	dispatchStarted  time.Time
+	// dispatchInline marks a blocking call whose inline result carried a
+	// continuation label: its error result is a report, not a refusal.
+	dispatchInline  bool
+	dispatchStarted time.Time
 	// dispatchReportedAt is when the report landed. The sidebar retires a
 	// subagent that has been finished a while, so the section does not
 	// grow for the whole session.
 	dispatchReportedAt time.Time
+	// dispatchInterrupted means Crush closed before the subagent reported.
+	dispatchInterrupted bool
 }
 
 var (
@@ -101,7 +106,8 @@ func (a *AgentToolMessageItem) parseDispatchLabel(toolCall message.ToolCall) {
 
 // adoptDispatchName takes the subagent name the result gave, which is the
 // name the report arrives under. A blocking agent call that moved to the
-// background becomes a dispatched subagent here.
+// background becomes a dispatched subagent here; one that stopped early
+// keeps its label as a finished subagent until agent_send reopens it.
 func (a *AgentToolMessageItem) adoptDispatchName(result *message.ToolResult) {
 	if result == nil || result.Metadata == "" {
 		return
@@ -116,8 +122,13 @@ func (a *AgentToolMessageItem) adoptDispatchName(result *message.ToolResult) {
 	if a.dispatchLabel == "" && meta.Backgrounded {
 		a.dispatchStarted = time.Now()
 	}
-	if a.dispatchLabel != "" || meta.Backgrounded {
-		a.dispatchLabel = meta.Label
+	a.dispatchLabel = meta.Label
+	// An inline continuation result is already a report: mark it so a later
+	// agent_send can reopen the item instead of being ignored.
+	if !meta.Backgrounded && result.Name != agent.AgentDispatchToolName && !a.dispatchInline {
+		a.dispatchInline = true
+		a.dispatchReported = true
+		a.dispatchReportedAt = time.Now()
 	}
 }
 
@@ -145,20 +156,27 @@ func (a *AgentToolMessageItem) MarkDispatchRunning() {
 		return
 	}
 	a.dispatchReported = false
+	a.dispatchInterrupted = false
 	a.dispatchStarted = time.Now()
 	a.dispatchReportedAt = time.Time{}
 	a.clearCache()
 	a.Bump()
 }
 
-// MarkDispatchReported records that the dispatched subagent reported back,
-// which stops the item's spinner.
-func (a *AgentToolMessageItem) MarkDispatchReported() {
-	if a.dispatchReported {
+// MarkDispatchReported records that the dispatched subagent reported back at
+// the given time, which stops the item's spinner.
+func (a *AgentToolMessageItem) MarkDispatchReported(at time.Time) { a.settleDispatch(false, at) }
+
+// MarkDispatchInterrupted marks the subagent as cut off, not finished.
+func (a *AgentToolMessageItem) MarkDispatchInterrupted(at time.Time) { a.settleDispatch(true, at) }
+
+func (a *AgentToolMessageItem) settleDispatch(interrupted bool, at time.Time) {
+	if a.dispatchReported && a.dispatchInterrupted == interrupted && a.dispatchReportedAt.Equal(at) {
 		return
 	}
 	a.dispatchReported = true
-	a.dispatchReportedAt = time.Now()
+	a.dispatchInterrupted = interrupted
+	a.dispatchReportedAt = at
 	a.clearCache()
 	a.Bump()
 }
@@ -166,7 +184,13 @@ func (a *AgentToolMessageItem) MarkDispatchReported() {
 // dispatchSettled reports whether a dispatched subagent is done: it reported
 // back, or the dispatch was refused and nothing ever started.
 func (a *AgentToolMessageItem) dispatchSettled() bool {
-	return a.dispatchReported || (a.result != nil && a.result.IsError)
+	return a.dispatchReported || a.dispatchRefused()
+}
+
+// dispatchRefused reports whether the call failed without starting a
+// subagent. An inline continuation's error result is its report instead.
+func (a *AgentToolMessageItem) dispatchRefused() bool {
+	return !a.dispatchInline && a.result != nil && a.result.IsError
 }
 
 // CarriesTurnTimer reports whether the subagent's spinner is showing: until
@@ -266,7 +290,7 @@ func (a *AgentToolMessageItem) AddNestedTool(tool ToolMessageItem) {
 // DispatchStatus reports what a dispatched subagent is up to. The second
 // return is false for a synchronous agent call or a refused dispatch.
 func (a *AgentToolMessageItem) DispatchStatus() (DispatchStatus, bool) {
-	if a.dispatchLabel == "" || (a.result != nil && a.result.IsError) {
+	if a.dispatchLabel == "" || a.dispatchRefused() {
 		return DispatchStatus{}, false
 	}
 	status := DispatchStatus{
@@ -274,6 +298,8 @@ func (a *AgentToolMessageItem) DispatchStatus() (DispatchStatus, bool) {
 		Running:  !a.dispatchSettled() && a.Status() != ToolStatusCanceled,
 		Started:  a.dispatchStarted,
 		Finished: a.dispatchReportedAt,
+
+		Interrupted: a.dispatchInterrupted,
 	}
 	return status, true
 }
@@ -284,6 +310,8 @@ type DispatchStatus struct {
 	Running  bool
 	Started  time.Time
 	Finished time.Time // When its report landed; zero while running.
+	// Interrupted is set when Crush closed before it reported.
+	Interrupted bool
 }
 
 // AgentToolRenderContext renders agent tool messages.
@@ -310,7 +338,11 @@ func (r *AgentToolRenderContext) RenderTool(sty *styles.Styles, width int, opts 
 	// pairs with the report item that arrives later under the same label.
 	var header string
 	if r.agent.dispatchLabel != "" {
-		header = subagentHeader(sty, opts.Status, prettifyToolName(opts.ToolCall.Name), r.agent.dispatchLabel, dispatchRunModel(opts), cappedWidth, opts)
+		status := opts.Status
+		if r.agent.dispatchInterrupted {
+			status = ToolStatusCanceled
+		}
+		header = subagentHeader(sty, status, prettifyToolName(opts.ToolCall.Name), r.agent.dispatchLabel, dispatchRunModel(opts), cappedWidth, opts)
 	} else {
 		header = toolHeader(sty, opts.Status, "Agent", cappedWidth, opts)
 	}
@@ -358,13 +390,17 @@ func (r *AgentToolRenderContext) RenderTool(sty *styles.Styles, width int, opts 
 	if stillRunning && !opts.IsCanceled() {
 		parts = append(parts, "", opts.Anim.Render())
 	}
+	if r.agent.dispatchInterrupted {
+		parts = append(parts, "", sty.Tool.StateCancelled.Render("Interrupted."))
+	}
 
 	result := lipgloss.JoinVertical(lipgloss.Left, parts...)
 
 	// Add body content when completed. A dispatch result only says the
 	// subagent started, which is bookkeeping rather than output; its real
-	// output arrives later as its own report item.
-	if r.agent.dispatchLabel != "" {
+	// output arrives later as its own report item. An inline continuation is
+	// a real result and keeps its body.
+	if r.agent.dispatchLabel != "" && !r.agent.dispatchInline {
 		return result
 	}
 	if opts.HasResult() && opts.Result.Content != "" {
@@ -579,16 +615,6 @@ func subagentHeader(sty *styles.Styles, status ToolStatus, name, label, model st
 
 // jobReportName heads the report a finished background job sends.
 const jobReportName = "Job Report"
-
-// ReportTitle renders "Subagent Report → Name label", or "Job Report →
-// label" for a background job, as a report's header does, for places that
-// show a report without its status icon.
-func ReportTitle(sty *styles.Styles, report message.SubAgentReport) string {
-	if report.IsJob() {
-		return sty.Tool.NameNormal.Render(jobReportName) + " " + jobTarget(sty, report.Label)
-	}
-	return sty.Tool.NameNormal.Render("Subagent Report") + " " + subagentTarget(sty, report.Label)
-}
 
 // jobTarget renders "→ label" for a background job, whose label is a
 // command or description rather than a subagent's name.

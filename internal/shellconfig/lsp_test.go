@@ -31,7 +31,7 @@ func TestLSPUnknownSubcommand(t *testing.T) {
 	t.Parallel()
 
 	path := t.TempDir() + "/crushrc"
-	_, err := LoadShellConfig(t.Context(), path, []byte(`lsp gopls --command gopls`))
+	_, err := LoadShellConfig(t.Context(), path, []byte(`lsp gopls --command gopls`), nil)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "unknown subcommand")
 }

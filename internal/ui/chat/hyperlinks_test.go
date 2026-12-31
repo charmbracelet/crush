@@ -3,6 +3,7 @@ package chat
 import (
 	"strings"
 	"testing"
+	"unsafe"
 
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/ui/styles"
@@ -301,4 +302,16 @@ func TestNonHTTPMarkdownLinkProducesSpanButDoesNotOpen(t *testing.T) {
 	info, ok := cmd().(util.InfoMsg)
 	require.True(t, ok, "blocked click must produce an info toast, got %T", cmd())
 	require.Contains(t, info.Msg, "Blocked non-http link: file")
+}
+
+func TestParseHyperlinkSpans_URLDoesNotRetainSource(t *testing.T) {
+	t.Parallel()
+
+	s := "see " + ansi.SetHyperlink("https://stu.mp") + "link" + ansi.ResetHyperlink()
+	spans := parseHyperlinkSpans(s)
+	require.Len(t, spans, 1)
+	start := uintptr(unsafe.Pointer(unsafe.StringData(s)))
+	url := uintptr(unsafe.Pointer(unsafe.StringData(spans[0].url)))
+	require.False(t, url >= start && url < start+uintptr(len(s)),
+		"the URL must not point into the parsed string, or it keeps it alive")
 }

@@ -2,11 +2,13 @@ package cmd
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 
 	"charm.land/lipgloss/v2"
 	"charm.land/lipgloss/v2/table"
 	"github.com/charmbracelet/crush/internal/projects"
+	"github.com/charmbracelet/crush/internal/stringext"
 	"github.com/charmbracelet/x/term"
 	"github.com/spf13/cobra"
 )
@@ -39,12 +41,12 @@ crush projects --json
 			if err != nil {
 				return err
 			}
-			cmd.Println(string(data))
+			fmt.Fprintln(cmd.OutOrStdout(), string(data))
 			return nil
 		}
 
 		if len(projectList) == 0 {
-			cmd.Println("No projects tracked yet.")
+			fmt.Fprintln(cmd.OutOrStdout(), "No projects tracked yet.")
 			return nil
 		}
 
@@ -58,7 +60,7 @@ crush projects --json
 				Headers("Path", "Data Dir", "Last Accessed")
 
 			for _, p := range projectList {
-				t.Row(p.Path, p.DataDir, p.LastAccessed.Local().Format("2006-01-02 15:04"))
+				t.Row(stringext.Printable(p.Path), stringext.Printable(p.DataDir), p.LastAccessed.Local().Format("2006-01-02 15:04"))
 			}
 			lipgloss.Println(t)
 			return nil
@@ -66,7 +68,7 @@ crush projects --json
 
 		// Not a TTY: plain output
 		for _, p := range projectList {
-			cmd.Printf("%s\t%s\t%s\n", p.Path, p.DataDir, p.LastAccessed.Format("2006-01-02T15:04:05Z07:00"))
+			fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\t%s\n", p.Path, p.DataDir, p.LastAccessed.Format("2006-01-02T15:04:05Z07:00"))
 		}
 		return nil
 	},

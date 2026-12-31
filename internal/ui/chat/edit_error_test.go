@@ -37,7 +37,7 @@ func TestEditErrorWithoutDiffHasNoTrailingBlank(t *testing.T) {
 		{
 			name: "multiedit",
 			item: func() ToolMessageItem {
-				return NewMultiEditToolMessageItem(&sty,
+				return NewEditToolMessageItem(&sty,
 					message.ToolCall{ID: "1", Name: "multiedit", Input: `{"file_path":"/tmp/x.h","edits":[]}`, Finished: true},
 					&message.ToolResult{ToolCallID: "1", Content: "you must read the file before editing it", IsError: true, Metadata: noDiffMeta},
 					false)

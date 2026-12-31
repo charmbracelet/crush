@@ -27,8 +27,7 @@ func NewOAuthGrok(
 }
 
 type OAuthGrok struct {
-	flow       *grok.BrowserFlow
-	cancelFunc context.CancelFunc
+	flow *grok.BrowserFlow
 }
 
 var _ OAuthProvider = (*OAuthGrok)(nil)
@@ -37,10 +36,11 @@ func (m *OAuthGrok) name() string {
 	return "Grok"
 }
 
-func (m *OAuthGrok) initiateAuth() tea.Msg {
+func (m *OAuthGrok) initiateAuth(ctx context.Context) tea.Msg {
 	flow, err := grok.StartBrowserFlow()
 	if err == nil {
 		m.flow = flow
+		context.AfterFunc(ctx, flow.Close)
 
 		return ActionInitiateOAuth{
 			VerificationURL: flow.StartURL(),
@@ -50,79 +50,50 @@ func (m *OAuthGrok) initiateAuth() tea.Msg {
 	// The loopback callback listener could not start (port unavailable,
 	// remote machine): go straight to the device flow, where the user
 	// opens the verification page and enters the code themselves.
-	deviceCode, deviceErr := grok.RequestDeviceCode(context.Background())
+	deviceCode, deviceErr := grok.RequestDeviceCode(ctx)
 	if deviceErr != nil {
 		return ActionOAuthErrored{Error: fmt.Errorf("failed to start browser auth: %w (device auth: %v)", err, deviceErr)}
 	}
 	return deviceCodeInitiate(deviceCode)
 }
 
-func (m *OAuthGrok) startPolling(deviceCode string, expiresIn int) tea.Cmd {
-	return func() tea.Msg {
-		ctx, cancel := context.WithCancel(context.Background())
-		m.cancelFunc = cancel
-
-		if deviceCode != "" {
-			token, err := grok.PollForToken(ctx, deviceCode, expiresIn)
-			if err != nil {
-				if ctx.Err() != nil {
-					return nil // cancelled, don't report error.
-				}
-				return ActionOAuthErrored{Error: err}
-			}
-			return ActionCompleteOAuth{Token: token}
-		}
-
-		token, err := m.flow.Wait(ctx)
-		if err == nil {
-			return ActionCompleteOAuth{Token: token}
-		}
-		if ctx.Err() != nil {
-			return nil // cancelled, don't report error.
-		}
-
-		// The browser permission was declined (or the callback never
-		// arrived): offer the device flow instead, whose code the user
-		// enters on accounts.x.ai to finish signing in.
-		deviceCode, deviceErr := grok.RequestDeviceCode(ctx)
-		if deviceErr != nil {
+func (m *OAuthGrok) startPolling(ctx context.Context, deviceCode string, expiresIn int) tea.Msg {
+	if deviceCode != "" {
+		token, err := grok.PollForToken(ctx, deviceCode, expiresIn)
+		if err != nil {
 			return ActionOAuthErrored{Error: err}
 		}
-		return deviceCodeInitiate(deviceCode)
+		return ActionCompleteOAuth{Token: token}
 	}
-}
 
-func (m *OAuthGrok) stopPolling() tea.Msg {
-	if m.cancelFunc != nil {
-		m.cancelFunc()
+	token, err := m.flow.Wait(ctx)
+	if err == nil {
+		return ActionCompleteOAuth{Token: token}
 	}
-	if m.flow != nil {
-		m.flow.Close()
+
+	// The browser permission was declined (or the callback never
+	// arrived): offer the device flow instead, whose code the user
+	// enters on accounts.x.ai to finish signing in.
+	device, deviceErr := grok.RequestDeviceCode(ctx)
+	if deviceErr != nil {
+		return ActionOAuthErrored{Error: err}
 	}
-	return nil
+	return deviceCodeInitiate(device)
 }
 
 func (m *OAuthGrok) supportsCodeEntry() bool {
 	return true
 }
 
-func (m *OAuthGrok) submitCode(input string) tea.Cmd {
-	return func() tea.Msg {
-		if m.flow == nil {
-			return ActionOAuthErrored{Error: fmt.Errorf("no browser flow in progress")}
-		}
-		ctx, cancel := context.WithCancel(context.Background())
-		m.cancelFunc = cancel
-
-		token, err := m.flow.CompleteWithCode(ctx, input)
-		if err != nil {
-			if ctx.Err() != nil {
-				return nil // cancelled, don't report error.
-			}
-			return ActionOAuthErrored{Error: err}
-		}
-		return ActionCompleteOAuth{Token: token}
+func (m *OAuthGrok) submitCode(ctx context.Context, input string) tea.Msg {
+	if m.flow == nil {
+		return ActionOAuthErrored{Error: fmt.Errorf("no browser flow in progress")}
 	}
+	token, err := m.flow.CompleteWithCode(ctx, input)
+	if err != nil {
+		return ActionOAuthErrored{Error: err}
+	}
+	return ActionCompleteOAuth{Token: token}
 }
 
 // deviceCodeInitiate turns a device authorization into the message that

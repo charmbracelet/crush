@@ -73,8 +73,7 @@ func TestAutoCompactionContinuationKeepsOriginalPrompt(t *testing.T) {
 			summaries++
 		}
 	}
-	call.resumed = true
-	note := call.modelPrompt()
+	note := call.continueAs(continuationResumed).modelPrompt()
 	require.Equal(t, 2, summaries)
 	require.Equal(t, []string{"Inspect the workspace.", note, note}, prompts)
 }
@@ -110,4 +109,36 @@ func TestAutoSummarizeThreshold(t *testing.T) {
 		}
 		require.Equal(t, tt.summaries, summaries, "threshold %d%%", tt.threshold)
 	}
+}
+
+// TestAutoCompactionStopsWhenContextTooSmall verifies a request that keeps
+// overflowing on its first step after compacting ends with an explained
+// error instead of compacting forever.
+func TestAutoCompactionStopsWhenContextTooSmall(t *testing.T) {
+	t.Parallel()
+
+	env := testEnv(t)
+	large := &repeatedCompactionModel{finishStreamModel: finishStreamModel{text: "done"}, limit: 100}
+	probe := fantasy.NewAgentTool("probe", "Return a test result.", func(_ context.Context, _ struct{}, _ fantasy.ToolCall) (fantasy.ToolResponse, error) {
+		return fantasy.NewTextResponse("ok"), nil
+	})
+	agent := testSessionAgent(env, large, &finishStreamModel{text: "title"}, "system", probe)
+
+	sess, err := env.sessions.Create(t.Context(), "session")
+	require.NoError(t, err)
+	_, err = agent.Run(t.Context(), SessionAgentCall{SessionID: sess.ID, Prompt: "Inspect the workspace."})
+	var tooSmall *contextTooSmallError
+	require.ErrorAs(t, err, &tooSmall)
+	require.LessOrEqual(t, large.overflows, maxFirstStepCompactions+2)
+
+	msgs, err := env.messages.List(t.Context(), sess.ID)
+	require.NoError(t, err)
+	var last message.Message
+	for _, m := range msgs {
+		if m.Role == message.Assistant {
+			last = m
+		}
+	}
+	require.Equal(t, message.FinishReasonError, last.FinishReason())
+	require.Equal(t, "Context window too small", last.FinishPart().Message)
 }

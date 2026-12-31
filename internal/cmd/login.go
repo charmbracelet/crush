@@ -12,6 +12,7 @@ import (
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/login"
 	"github.com/charmbracelet/crush/internal/oauth/copilot"
+	"github.com/charmbracelet/crush/internal/stringext"
 	"github.com/charmbracelet/crush/internal/ui/keyhint"
 	"github.com/charmbracelet/crush/internal/workspace"
 	"github.com/spf13/cobra"
@@ -103,7 +104,7 @@ func loginDeclaredProvider(ws workspace.Workspace, provider string, force bool) 
 		)
 	}
 
-	name := cmp.Or(pc.Name, provider)
+	name := stringext.Printable(cmp.Or(pc.Name, provider))
 	if !force && pc.OAuthToken != nil {
 		fmt.Printf("You are already logged in to %s.\n", name)
 		fmt.Println("Use --force to re-authenticate.")

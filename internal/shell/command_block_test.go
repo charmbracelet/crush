@@ -895,3 +895,89 @@ func TestPathClearingEnvBlockedAtRuntime(t *testing.T) {
 		})
 	}
 }
+
+// A shell's script is judged like the line itself, so `sh -c` cannot carry
+// a denied command past the block list, statically or at run time.
+func TestShellBodyBlocked(t *testing.T) {
+	t.Parallel()
+
+	funcs := []BlockFunc{CommandsBlocker([]string{"curl"}), OpaqueWrapperBlocker()}
+	tests := []struct {
+		command string
+		names   []string
+	}{
+		{"sh -c 'curl x'", []string{"curl"}},
+		{"bash -lc 'echo ok; curl x'", []string{"curl"}},
+		{"/bin/sh -c 'curl x'", []string{"curl"}},
+		{"nice env X=1 bash -c 'curl x'", []string{"curl"}},
+		{"sh -c \"sh -c 'curl x'\"", []string{"curl"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.command, func(t *testing.T) {
+			t.Parallel()
+			check := CheckCommand(tt.command, funcs)
+			require.True(t, check.Matched)
+			require.Equal(t, tt.names, check.Names)
+
+			sh := NewShell(&Options{WorkingDir: t.TempDir(), BlockFuncs: funcs})
+			_, _, err := sh.Exec(t.Context(), tt.command)
+			require.ErrorIs(t, err, ErrCommandBlocked)
+		})
+	}
+
+	t.Run("runtime expansion", func(t *testing.T) {
+		t.Parallel()
+		sh := NewShell(&Options{WorkingDir: t.TempDir(), BlockFuncs: funcs})
+		_, _, err := sh.Exec(t.Context(), `CMD=curl; sh -c "$CMD x"`)
+		require.ErrorIs(t, err, ErrCommandBlocked)
+	})
+
+	t.Run("harmless script", func(t *testing.T) {
+		t.Parallel()
+		check := CheckCommand("sh -c 'echo curl'", funcs)
+		require.False(t, check.Matched)
+		sh := NewShell(&Options{WorkingDir: t.TempDir(), BlockFuncs: funcs})
+		stdout, _, err := sh.Exec(t.Context(), "sh -c 'echo curl'")
+		require.NoError(t, err)
+		require.Equal(t, "curl\n", stdout)
+	})
+
+	t.Run("unanalysable script is not blocked", func(t *testing.T) {
+		t.Parallel()
+		for command, want := range map[string]string{
+			"bash -c 'x=echo; $x ok'":      "ok\n",
+			`sh -c 'exec "$@"' sh echo ok`: "ok\n",
+		} {
+			check := CheckCommand(command, funcs)
+			require.False(t, check.Matched, command)
+			sh := NewShell(&Options{WorkingDir: t.TempDir(), BlockFuncs: funcs})
+			stdout, _, err := sh.Exec(t.Context(), command)
+			require.NoError(t, err, command)
+			require.Equal(t, want, stdout, command)
+		}
+	})
+
+	t.Run("approved nested script", func(t *testing.T) {
+		t.Parallel()
+		funcs := []BlockFunc{CommandsBlocker([]string{"echo"})}
+		command := `bash -c "sh -c 'echo ok'"`
+		approved := Approve(funcs, CheckCommand(command, funcs))
+		sh := NewShell(&Options{WorkingDir: t.TempDir(), BlockFuncs: approved})
+		stdout, _, err := sh.Exec(t.Context(), command)
+		require.NoError(t, err)
+		require.Equal(t, "ok\n", stdout)
+	})
+
+	t.Run("approved", func(t *testing.T) {
+		t.Parallel()
+		funcs := []BlockFunc{CommandsBlocker([]string{"echo", "printf"})}
+		approved := Approve(funcs, CheckCommand("sh -c 'echo ok'", funcs))
+		sh := NewShell(&Options{WorkingDir: t.TempDir(), BlockFuncs: approved})
+		stdout, _, err := sh.Exec(t.Context(), "sh -c 'echo ok'")
+		require.NoError(t, err)
+		require.Equal(t, "ok\n", stdout)
+
+		_, _, err = sh.Exec(t.Context(), "sh -c 'echo ok; printf no'")
+		require.ErrorIs(t, err, ErrCommandBlocked)
+	})
+}

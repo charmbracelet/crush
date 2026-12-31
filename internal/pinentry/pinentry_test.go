@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -116,6 +117,9 @@ func TestResolveFlavor(t *testing.T) {
 
 func newTestService() *Service {
 	s := NewService()
+	// Tests run without a terminal; treat every pinentry as drawing on
+	// Crush's unless a test says otherwise.
+	s.onTerminal = func(context.Context, int) bool { return true }
 	s.reopenWindow = 300 * time.Millisecond
 	s.touchGrace = 800 * time.Millisecond
 	s.touchMax = 3 * time.Minute
@@ -605,4 +609,54 @@ func TestServiceTouchAfterLingeringGPGExitsWhileIdle(t *testing.T) {
 	done = s.TrackCommand()
 	defer done()
 	expectEvent(Event{TouchPending: true})
+}
+
+// A pinentry drawing on another terminal is none of Crush's business:
+// handing the terminal over to it types a Ctrl-L into Crush, which opens
+// the model picker. It must be ignored, and checked only once.
+func TestServiceIgnoresPinentryOnAnotherTerminal(t *testing.T) {
+	t.Parallel()
+
+	s := newTestService()
+	s.pollInterval = time.Millisecond
+	var checks, polls atomic.Int64
+	s.onTerminal = func(context.Context, int) bool {
+		checks.Add(1)
+		return false
+	}
+	s.lister = func(context.Context) ([]Proc, error) {
+		polls.Add(1)
+		return []Proc{{PID: 10, Name: "pinentry-curses"}}, nil
+	}
+
+	ctx := t.Context()
+	s.Start(ctx)
+	sub := s.Subscribe(ctx)
+	done := s.TrackCommand()
+	defer done()
+
+	require.Eventually(t, func() bool { return polls.Load() >= 20 }, 5*time.Second, time.Millisecond)
+	select {
+	case ev := <-sub:
+		t.Fatalf("a pinentry on another terminal published %+v", ev.Payload)
+	default:
+	}
+	require.Equal(t, int64(1), checks.Load(), "the same pinentry is checked once")
+}
+
+// A pinentry that exits and a new one that takes its PID are checked
+// afresh rather than inheriting the old answer.
+func TestOwnProcsForgetsExitedPinentries(t *testing.T) {
+	t.Parallel()
+
+	s := newTestService()
+	own := false
+	s.onTerminal = func(context.Context, int) bool { return own }
+	pin := []Proc{{PID: 10, Name: "pinentry-curses"}, {PID: 20, Name: "gpg"}}
+
+	require.Equal(t, []Proc{{PID: 20, Name: "gpg"}}, s.ownProcs(t.Context(), slices.Clone(pin)))
+	require.Empty(t, s.ownProcs(t.Context(), nil))
+
+	own = true
+	require.Equal(t, pin, s.ownProcs(t.Context(), slices.Clone(pin)))
 }

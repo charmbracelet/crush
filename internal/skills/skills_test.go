@@ -9,6 +9,64 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestEffectiveDisabled(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name           string
+		configDisabled []string
+		repoDisabled   []string
+		repoEnabled    []string
+		want           []string
+	}{
+		{
+			name:           "no overrides returns the config list as-is",
+			configDisabled: []string{"a", "b"},
+			want:           []string{"a", "b"},
+		},
+		{
+			name:         "repo disable hides a config-enabled skill",
+			repoDisabled: []string{"a"},
+			want:         []string{"a"},
+		},
+		{
+			name:           "repo enable restores a config-disabled skill",
+			configDisabled: []string{"a"},
+			repoEnabled:    []string{"a"},
+			want:           nil,
+		},
+		{
+			name:           "repo disable wins over a conflicting repo enable",
+			configDisabled: []string{"a"},
+			repoDisabled:   []string{"a"},
+			repoEnabled:    []string{"a"},
+			want:           []string{"a"},
+		},
+		{
+			name:           "merges both sources and deduplicates",
+			configDisabled: []string{"a", "b"},
+			repoDisabled:   []string{"b", "c"},
+			repoEnabled:    []string{"a"},
+			want:           []string{"b", "c"},
+		},
+		{
+			name:           "repo disable wins over a conflicting repo enable",
+			configDisabled: []string{"a"},
+			repoDisabled:   []string{"a"},
+			repoEnabled:    []string{"a"},
+			want:           []string{"a"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			got := EffectiveDisabled(tt.configDisabled, tt.repoDisabled, tt.repoEnabled)
+			require.Equal(t, tt.want, got)
+		})
+	}
+}
+
 func TestParse(t *testing.T) {
 	t.Parallel()
 

@@ -33,7 +33,7 @@ func newAttachmentClickTestUI(t *testing.T) (*UI, int) {
 	_ = u.attachments.Render(u.layout.editor.Dx())
 
 	for x := range u.layout.editor.Dx() {
-		if renderer.HitTestRemove(u.attachments.List(), x) == 0 {
+		if i, onRemove := renderer.HitTest(x); i == 0 && onRemove {
 			return u, x
 		}
 	}

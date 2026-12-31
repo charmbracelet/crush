@@ -1,7 +1,6 @@
 package server
 
 import (
-	"encoding/json"
 	"net/http"
 
 	"github.com/charmbracelet/crush/internal/proto"
@@ -22,10 +21,8 @@ import (
 func (c *controllerV1) handlePostWorkspacePinentryAnswer(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 
-	var req proto.PinentryAnswer
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		c.server.logError(r, "Failed to decode request", "error", err)
-		jsonError(w, http.StatusBadRequest, "failed to decode request")
+	req, ok := decodeJSON[proto.PinentryAnswer](c, w, r)
+	if !ok {
 		return
 	}
 
@@ -52,10 +49,8 @@ func (c *controllerV1) handlePostWorkspacePinentryAnswer(w http.ResponseWriter, 
 func (c *controllerV1) handlePostWorkspacePinentryCancel(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 
-	var req proto.PinentryCancel
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		c.server.logError(r, "Failed to decode request", "error", err)
-		jsonError(w, http.StatusBadRequest, "failed to decode request")
+	req, ok := decodeJSON[proto.PinentryCancel](c, w, r)
+	if !ok {
 		return
 	}
 

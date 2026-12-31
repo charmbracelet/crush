@@ -263,3 +263,23 @@ func TestCompactionCardShowsTheWholeTranscriptPath(t *testing.T) {
 	require.Contains(t, joined.String(), info.TranscriptPath[len(home.Dir()):])
 	require.Contains(t, joined.String(), "~756.9K tokens", "the note wraps rather than being cut")
 }
+
+// A checkpoint cut off at its limit still replaced the conversation, and there
+// is no answer to retry, so it says so quietly.
+func TestCutOffCheckpointHasNoBanner(t *testing.T) {
+	sty := styles.CharmtonePantera()
+	item := NewAssistantMessageItem(&sty, &message.Message{
+		ID:   "cut-off",
+		Role: message.Assistant,
+		Parts: []message.ContentPart{
+			message.TextContent{Text: "summary\n\n" + compaction.Info{ReplacedMessages: 40, ReplacedTokens: 90000, CutShort: true}.Render()},
+			message.Finish{Reason: message.FinishReasonMaxTokens, Time: 1},
+		},
+		IsSummaryMessage: true,
+	}).(*AssistantMessageItem)
+	out := ansi.Strip(item.RawRender(76))
+	require.Contains(t, out, "Session Summary")
+	require.Contains(t, out, "Cut off at the length limit")
+	require.Contains(t, out, "Replaced 40 earlier messages")
+	require.NotContains(t, out, truncatedTagLabel)
+}

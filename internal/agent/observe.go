@@ -248,7 +248,7 @@ func uncitedOf(selected []message.Message, entries []compaction.Entry) []string 
 // retried next turn for free, so escalating to an expensive model to avoid a
 // delay nobody is waiting on would be the wrong trade.
 func (a *sessionAgent) askObserver(ctx context.Context, sessionID, transcript string) (string, error) {
-	model := a.models().Small
+	model := a.modelsFor(sessionID).Small
 	if model.Model == nil {
 		return "", fmt.Errorf("no small model configured")
 	}

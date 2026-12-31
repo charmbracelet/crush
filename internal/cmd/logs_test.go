@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"os"
 	"os/exec"
@@ -14,6 +13,7 @@ import (
 	"testing"
 
 	"charm.land/log/v2"
+	"github.com/charmbracelet/crush/internal/client/clienttest"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/server"
@@ -62,7 +62,7 @@ func TestConnectToServer_ClientStaysOutOfServerLog(t *testing.T) {
 // connectAndLog connects to a fake server the way the CLI does, logs before
 // and after, and checks where the records landed.
 func connectAndLog(t *testing.T, dataDir string) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := clienttest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		require.Equal(t, "/v1/workspaces", r.URL.Path)
 		require.NoError(t, json.NewEncoder(w).Encode(proto.Workspace{
 			ID:     "ws",
@@ -191,4 +191,22 @@ func TestPrintLogLineSource(t *testing.T) {
 	require.Contains(t, out, "With source")
 	require.Contains(t, out, "internal/agent/agent.go:1168")
 	require.Contains(t, out, "Without source")
+}
+
+func TestPrintLogLineWithOddFields(t *testing.T) {
+	var buf bytes.Buffer
+	log.SetOutput(&buf)
+	t.Cleanup(func() { log.SetOutput(os.Stdout) })
+
+	for _, line := range []string{
+		`{"time":"2026-01-02T03:04:05Z","level":"INFO","msg":"shown","source":{"file":"f.go"}}`,
+		`{"time":"2026-01-02T03:04:05Z","level":"INFO","msg":"shown","source":{"file":"f.go","line":"3"}}`,
+		`{"level":"INFO","msg":"shown","source":"f.go"}`,
+		`{"time":5,"level":"INFO","msg":"shown"}`,
+		`{"msg":"shown"}`,
+	} {
+		buf.Reset()
+		require.NotPanics(t, func() { printLogLine(line) }, line)
+		require.Contains(t, buf.String(), "shown", line)
+	}
 }

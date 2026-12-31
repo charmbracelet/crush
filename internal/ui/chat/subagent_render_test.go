@@ -213,8 +213,4 @@ func TestJobReportRendersPlainOutput(t *testing.T) {
 	require.Contains(t, lines[0], "Job Report")
 	require.Contains(t, lines[0], "build-it now", "the label is not split into a subagent name")
 	require.Contains(t, strings.Join(lines, "\n"), "# not a heading")
-
-	title := ansi.Strip(ReportTitle(&sty, report))
-	require.Contains(t, title, "Job Report")
-	require.Contains(t, title, "build-it now")
 }

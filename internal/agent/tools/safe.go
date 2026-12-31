@@ -1,6 +1,8 @@
 package tools
 
 import (
+	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -33,6 +35,12 @@ type safeCommand struct {
 	// denyFlags is the set of rejected flag names when restrictFlags is
 	// not set.
 	denyFlags []string
+	// localOperands rejects operands that may lie outside the working
+	// directory, which git diff reads whether or not they are tracked.
+	localOperands bool
+	// lineRanges says -L takes the rest of its word as a line range, so the
+	// letters in it are not flags.
+	lineRanges bool
 	// requireFlag demands that at least one flag be present. It exists
 	// for `git config`, where the read-only forms are distinguished from
 	// the write form by a flag rather than by a subcommand token:
@@ -69,7 +77,18 @@ var gitCodeExecFlags = []string{
 // any submodule a commit names under that submodule's own config, which
 // the repository config check can't enumerate. The other forms only change
 // formatting, but every spelling prompts rather than parse the value.
-var gitSafeDenyFlags = append(slices.Clone(gitCodeExecFlags), "--submodule")
+var gitSafeDenyFlags = append(slices.Clone(gitCodeExecFlags), "--submodule", "--show-signature")
+
+// Flags that read a file the command line names, tracked or not.
+var (
+	gitBlameDenyFlags = append(slices.Clone(gitSafeDenyFlags), "--contents", "--ignore-revs-file", "-S")
+	gitDiffDenyFlags  = append(slices.Clone(gitSafeDenyFlags), "--no-index")
+	gitGrepDenyFlags  = append(slices.Clone(gitSafeDenyFlags), "--no-index", "-f")
+)
+
+// signatureFormat matches git format placeholders that run the signature
+// program on data the repository supplies.
+var signatureFormat = regexp.MustCompile(`%[-+ ]?G|signature`)
 
 // safeCommands are the command forms that skip the permission prompt.
 //
@@ -94,8 +113,8 @@ var safeCommands = []safeCommand{
 	// Bash builtins and core utils. Every flag these accept is read-only,
 	// so they carry no flag restrictions.
 	{argv: []string{"cal"}, allowOperands: true},
-	// `date -s` sets the system clock.
-	{argv: []string{"date"}, denyFlags: []string{"-s", "--set"}, allowOperands: true},
+	// `date -s` sets the system clock, and -f prints a file's lines in errors.
+	{argv: []string{"date"}, denyFlags: []string{"-s", "--set", "-f", "--file"}, allowOperands: true},
 	{argv: []string{"df"}, allowOperands: true},
 	{argv: []string{"du"}, allowOperands: true},
 	// echo is safe only because redirections are rejected outright; with
@@ -122,7 +141,6 @@ var safeCommands = []safeCommand{
 	},
 	{argv: []string{"id"}, allowOperands: true},
 	{argv: []string{"ls"}, allowOperands: true},
-	{argv: []string{"printenv"}, allowOperands: true},
 	{argv: []string{"ps"}, allowOperands: true},
 	{argv: []string{"pwd"}, allowOperands: false},
 	{argv: []string{"top"}, allowOperands: true},
@@ -135,11 +153,11 @@ var safeCommands = []safeCommand{
 	{argv: []string{"whoami"}, allowOperands: false},
 
 	// Git — read-only porcelain.
-	{argv: []string{"git", "blame"}, denyFlags: gitSafeDenyFlags, allowOperands: true},
+	{argv: []string{"git", "blame"}, denyFlags: gitBlameDenyFlags, allowOperands: true, lineRanges: true},
 	{argv: []string{"git", "describe"}, denyFlags: gitSafeDenyFlags, allowOperands: true},
-	{argv: []string{"git", "diff"}, denyFlags: gitSafeDenyFlags, allowOperands: true},
-	{argv: []string{"git", "grep"}, denyFlags: gitSafeDenyFlags, allowOperands: true},
-	{argv: []string{"git", "log"}, denyFlags: gitSafeDenyFlags, allowOperands: true},
+	{argv: []string{"git", "diff"}, denyFlags: gitDiffDenyFlags, allowOperands: true, localOperands: true},
+	{argv: []string{"git", "grep"}, denyFlags: gitGrepDenyFlags, allowOperands: true},
+	{argv: []string{"git", "log"}, denyFlags: gitSafeDenyFlags, allowOperands: true, lineRanges: true},
 	{argv: []string{"git", "ls-files"}, denyFlags: gitSafeDenyFlags, allowOperands: true},
 	{argv: []string{"git", "rev-parse"}, denyFlags: gitSafeDenyFlags, allowOperands: true},
 	{argv: []string{"git", "shortlog"}, denyFlags: gitSafeDenyFlags, allowOperands: true},
@@ -238,8 +256,8 @@ func init() {
 }
 
 // safeCommandsIn reports whether command consists entirely of read-only
-// commands that may run without a permission prompt, and returns the
-// resolved program name of every command it matched.
+// commands that may run without a permission prompt in the project dir, and
+// returns the resolved program name of every command it matched.
 //
 // It parses the command rather than matching against its text. Matching
 // on text cannot see the difference between `echo hi` and
@@ -251,12 +269,12 @@ func init() {
 // assignment, a word that is not fully literal, or an argument that does
 // not match a [safeCommand] entry all result in false — which costs the
 // user a permission prompt and nothing more.
-func safeCommandsIn(command string, extra []safeCommand) (programs []string, ok bool) {
+func safeCommandsIn(command, dir string, extra []safeCommand) (programs []string, ok bool) {
 	file, err := syntax.NewParser().Parse(strings.NewReader(command), "")
 	if err != nil || len(file.Stmts) == 0 {
 		return nil, false
 	}
-	w := safeWalk{extra: extra}
+	w := safeWalk{dir: dir, extra: extra}
 	if !w.stmts(file.Stmts) {
 		return nil, false
 	}
@@ -287,7 +305,7 @@ func bashGrantKey(command string, dangerous bool) string {
 	if !ok || len(call.Assigns) > 0 || len(call.Args) == 0 {
 		return command
 	}
-	argv, ok := literalArgs(call.Args)
+	argv, globs, ok := literalArgs(call.Args)
 	if !ok {
 		return command
 	}
@@ -295,6 +313,12 @@ func bashGrantKey(command string, dangerous bool) string {
 	if opaque || assigns || len(inner) == 0 {
 		return command
 	}
+	// A glob can expand to a wrapper's option or the program itself.
+	wrapped := len(argv) - len(inner)
+	if slices.Max(globs[:wrapped+1]) != noGlob {
+		return command
+	}
+	globs = globs[wrapped+1:]
 	// A wrapper handed -- is an unusual enough spelling that it keeps the
 	// exact command rather than widening to the program it runs.
 	if slices.Contains(argv[:len(argv)-len(inner)], "--") {
@@ -310,6 +334,11 @@ func bashGrantKey(command string, dangerous bool) string {
 	}
 	name = shell.NormalizeCommandName(name)
 	if runsArbitraryCode(name) || runsCodeViaArgs(name, argv[1:]) {
+		return command
+	}
+	// Nor may one supply a flag that runs code, or git's subcommand.
+	if _, runner := codeRunnerFlags[name]; (runner || name == "git") && slices.Contains(globs, flagGlob) ||
+		name == "git" && len(globs) > 0 && (globs[0] != noGlob || isFlag(argv[1]) && slices.Contains(globs, operandGlob)) {
 		return command
 	}
 	return name
@@ -331,11 +360,12 @@ var codeRunnerFlags = map[string][]string{
 var gitRunFlags = append(slices.Clone(gitCodeExecFlags), "-x", "--extcmd")
 
 // gitGlobalRunFlags are git options, given before the subcommand, that set
-// config or the helper directory, either of which can name a program to run.
-var gitGlobalRunFlags = []string{"-c", "--config-env", "--exec-path"}
+// config, the helper directory or the repository, any of which can name a
+// program to run.
+var gitGlobalRunFlags = []string{"-c", "--config-env", "--exec-path", "-C", "--git-dir", "--work-tree"}
 
 // gitGlobalValueFlags are git options that take the next word as a value.
-var gitGlobalValueFlags = []string{"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--attr-source"}
+var gitGlobalValueFlags = []string{"--namespace", "--super-prefix", "--attr-source"}
 
 // runsCodeViaArgs reports whether a program that is ordinarily fine to
 // approve for the session has been told by its arguments to run another
@@ -418,6 +448,8 @@ func runsArbitraryCode(name string) bool {
 // safeWalk judges a parsed command against the safe list plus extra,
 // collecting the program of each command it matches.
 type safeWalk struct {
+	// dir is where the command runs.
+	dir      string
 	extra    []safeCommand
 	programs []string
 }
@@ -486,16 +518,17 @@ func (w *safeWalk) stmt(stmt *syntax.Stmt) bool {
 	if len(call.Assigns) > 0 || len(call.Args) == 0 {
 		return false
 	}
-	argv, ok := literalArgs(call.Args)
+	argv, globs, ok := literalArgs(call.Args)
 	if !ok {
 		return false
 	}
-	return w.argv(argv)
+	return w.argv(argv, globs)
 }
 
 // argv reports whether a fully-literal argv is a safe command, judging the
-// command behind any wrappers just as the block list does.
-func (w *safeWalk) argv(argv []string) bool {
+// command behind any wrappers just as the block list does. globs holds the risk
+// of each word.
+func (w *safeWalk) argv(argv []string, globs []globRisk) bool {
 	inner, opaque, assigns := shell.ResolveArgv(argv)
 	if opaque || assigns || len(inner) == 0 {
 		return false
@@ -508,7 +541,12 @@ func (w *safeWalk) argv(argv []string) bool {
 	if program == "git" && len(inner) != len(argv) {
 		return false
 	}
-	match := func(sc safeCommand) bool { return sc.matches(inner) }
+	// A glob among a wrapper's arguments can change which program runs.
+	wrapped := len(argv) - len(inner)
+	if wrapped > 0 && slices.Max(globs[:wrapped]) != noGlob {
+		return false
+	}
+	match := func(sc safeCommand) bool { return sc.matches(inner, globs[wrapped:], w.dir) }
 	if !slices.ContainsFunc(safeCommands, match) && !slices.ContainsFunc(w.extra, match) {
 		return false
 	}
@@ -548,33 +586,48 @@ func userSafeCommands(perms *config.Permissions) []safeCommand {
 	return out
 }
 
-// matches reports whether argv is an instance of this safe command form.
-func (sc safeCommand) matches(argv []string) bool {
+// hasFlagPolicy reports whether some flags take this command off the list.
+func (sc safeCommand) hasFlagPolicy() bool {
+	return sc.restrictFlags || len(sc.denyFlags) > 0
+}
+
+// matches reports whether argv, run in dir, is an instance of this safe command
+// form. The entry's own words are matched as written, globs included.
+func (sc safeCommand) matches(argv []string, globs []globRisk, dir string) bool {
 	if len(argv) < len(sc.argv) || !slices.Equal(argv[:len(sc.argv)], sc.argv) {
 		return false
 	}
-	rest := argv[len(sc.argv):]
 	operandsOnly := false
 	sawFlag := false
-	for _, arg := range rest {
+	for i := len(sc.argv); i < len(argv); i++ {
+		arg := argv[i]
 		if arg == "--" {
-			operandsOnly = true
+			// A flag before it may take it as a value, as in
+			// `git grep -e -- -Osh`, leaving later flags live.
+			operandsOnly = operandsOnly || !isFlag(argv[i-1])
 			continue
 		}
+		if !operandsOnly && globs[i] == flagGlob && sc.hasFlagPolicy() {
+			return false
+		}
 		if !operandsOnly && isFlag(arg) {
+			// Short flags and --grep take text to search for, not a format.
+			if strings.HasPrefix(arg, "--") && flagName(arg) != "--grep" && signatureFormat.MatchString(arg) {
+				return false
+			}
 			if sc.restrictFlags {
 				// Matched exactly: an unrecognized spelling, including a
 				// cluster of otherwise-allowed short flags, fails closed.
 				if !slices.Contains(sc.allowFlags, flagName(arg)) {
 					return false
 				}
-			} else if flagDenied(arg, sc.denyFlags) {
+			} else if (!sc.lineRanges || !strings.HasPrefix(arg, "-L")) && flagDenied(arg, sc.denyFlags) {
 				return false
 			}
 			sawFlag = true
 			continue
 		}
-		if !sc.allowOperands {
+		if !sc.allowOperands || sc.localOperands && !isLocalOperand(arg, dir) {
 			return false
 		}
 	}
@@ -586,6 +639,20 @@ func (sc safeCommand) matches(argv []string) bool {
 // a flag.
 func isFlag(tok string) bool {
 	return len(tok) > 1 && strings.HasPrefix(tok, "-") && tok != "--"
+}
+
+// isLocalOperand reports whether a path operand stays below dir. A revision
+// range such as a..b has no ".." element, so it does, and so does HEAD:file,
+// though Windows calls no path with a colon local.
+func isLocalOperand(arg, dir string) bool {
+	if filepath.IsAbs(arg) {
+		rel, err := filepath.Rel(dir, arg)
+		return dir != "" && err == nil && filepath.IsLocal(rel)
+	}
+	if filepath.VolumeName(arg) == "" {
+		arg = strings.ReplaceAll(arg, ":", "_")
+	}
+	return !strings.HasPrefix(arg, "~") && filepath.IsLocal(arg)
 }
 
 // flagName strips any =value suffix from a flag token.
@@ -624,18 +691,30 @@ func flagDenied(tok string, deny []string) bool {
 	return false
 }
 
+// globRisk ranks what the unquoted globs in a command can expand to.
+type globRisk int
+
+const (
+	noGlob globRisk = iota
+	// operandGlob has a literal start, so it only ever names files.
+	operandGlob
+	// flagGlob can become a flag: a brace that holds one, or a glob matching a
+	// file the repository named like one, as -Osh.
+	flagGlob
+)
+
 // literalArgs converts parsed words to plain strings, reporting false if
-// any word is not entirely literal.
-func literalArgs(words []*syntax.Word) ([]string, bool) {
-	out := make([]string, 0, len(words))
+// any word is not entirely literal. globs holds the risk of each word.
+func literalArgs(words []*syntax.Word) (argv []string, globs []globRisk, ok bool) {
 	for _, word := range words {
-		lit, ok := literalWord(word)
+		text, risk, ok := literalWord(word)
 		if !ok {
-			return nil, false
+			return nil, nil, false
 		}
-		out = append(out, lit)
+		argv = append(argv, text)
+		globs = append(globs, risk)
 	}
-	return out, true
+	return argv, globs, true
 }
 
 // literalWord flattens a word to its literal text, reporting false if any
@@ -644,8 +723,7 @@ func literalArgs(words []*syntax.Word) ([]string, bool) {
 // Command substitution, parameter expansion, arithmetic expansion and
 // process substitution are all rejected rather than evaluated: their
 // value is not knowable here, and `ls $(rm -rf /)` must never be treated
-// as an `ls`. Glob characters are left alone — they are expanded by the
-// shell against the filesystem and cannot introduce a new command.
+// as an `ls`. Unquoted globs and braces are kept and reported as glob.
 //
 // A literal containing a backslash is also rejected. syntax.Lit.Value keeps
 // unquoted escape sequences verbatim, so the text here is not the argv the
@@ -653,41 +731,56 @@ func literalArgs(words []*syntax.Word) ([]string, bool) {
 // after the shell strips the backslash, which would let a protected flag
 // slip past denyFlags. Failing closed on any backslash is cheaper than
 // re-implementing the shell's escape rules.
-func literalWord(word *syntax.Word) (string, bool) {
+func literalWord(word *syntax.Word) (text string, glob globRisk, ok bool) {
+	// SplitBraces replaces Parts, so give it a copy.
+	braces := *word
+	if syntax.SplitBraces(&braces) {
+		glob = flagGlob
+		if start, ok := braces.Parts[0].(*syntax.Lit); ok && start.Value != "" && start.Value[0] != '-' {
+			glob = operandGlob
+		}
+	}
 	var sb strings.Builder
 	for _, part := range word.Parts {
 		switch p := part.(type) {
 		case *syntax.Lit:
 			if strings.Contains(p.Value, `\`) {
-				return "", false
+				return "", noGlob, false
+			}
+			if at := strings.IndexAny(p.Value, "*?["); at >= 0 {
+				risk := operandGlob
+				if prefix := sb.String() + p.Value[:at]; prefix == "" || prefix[0] == '-' {
+					risk = flagGlob
+				}
+				glob = max(glob, risk)
 			}
 			sb.WriteString(p.Value)
 		case *syntax.SglQuoted:
 			// $'…' applies escape sequences, so Value is not the final
 			// text; only plain '…' is taken at face value.
 			if p.Dollar {
-				return "", false
+				return "", noGlob, false
 			}
 			sb.WriteString(p.Value)
 		case *syntax.DblQuoted:
 			if p.Dollar {
-				return "", false
+				return "", noGlob, false
 			}
 			for _, inner := range p.Parts {
 				lit, ok := inner.(*syntax.Lit)
 				if !ok {
-					return "", false
+					return "", noGlob, false
 				}
 				// Double-quoted literals keep backslash escapes verbatim
 				// too; reject them for the same reason as bare literals.
 				if strings.Contains(lit.Value, `\`) {
-					return "", false
+					return "", noGlob, false
 				}
 				sb.WriteString(lit.Value)
 			}
 		default:
-			return "", false
+			return "", noGlob, false
 		}
 	}
-	return sb.String(), true
+	return sb.String(), glob, true
 }

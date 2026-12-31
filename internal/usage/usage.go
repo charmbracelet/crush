@@ -27,21 +27,21 @@ var HTTPClient = &http.Client{Timeout: 15 * time.Second}
 type Meter struct {
 	// Group is the allowance group this meter belongs to, e.g. "Gemini
 	// Models", when the provider reports several.
-	Group string
+	Group string `json:"group,omitempty"`
 	// Label names the allowance within its group, e.g. "Weekly Limit".
-	Label string
+	Label string `json:"label,omitempty"`
 	// Short is the provider's own compact tag for the meter, such as "5h",
 	// for one-line displays.
-	Short string
+	Short string `json:"short,omitempty"`
 	// Left is the allowance remaining. Values up to 1 are read as a fraction
 	// of the limit; larger values are a raw amount, such as a credit balance.
-	Left float64
+	Left float64 `json:"left"`
 	// ResetAt is when the allowance refills, when the provider says.
-	ResetAt time.Time
+	ResetAt time.Time `json:"reset_at,omitzero"`
 	// HasReset reports whether ResetAt carries a real time.
-	HasReset bool
+	HasReset bool `json:"has_reset,omitempty"`
 	// Blocked is set once the provider refuses requests until ResetAt.
-	Blocked bool
+	Blocked bool `json:"blocked,omitempty"`
 }
 
 // IsFraction reports whether the provider expressed the allowance as a share

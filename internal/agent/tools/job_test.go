@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"runtime"
 	"strings"
 	"testing"
@@ -381,14 +382,15 @@ func TestJobTools_ScopedToSessionTree(t *testing.T) {
 	started, err := bgManager.Start(t.Context(), mustScope(t, jobs, "child"), &shell.Options{WorkingDir: t.TempDir(), Coreutils: shell.CoreutilsTurtle}, "sleep 10", "child job", testMaxJobs)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = bgManager.Kill(context.Background(), started.ID) })
-	started.MarkBackground()
+	started.MarkBackground("")
 	foreign, err := bgManager.Start(t.Context(), mustScope(t, jobs, "other"), &shell.Options{WorkingDir: t.TempDir(), Coreutils: shell.CoreutilsTurtle}, "sleep 10", "", testMaxJobs)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = bgManager.Kill(context.Background(), foreign.ID) })
-	foreign.MarkBackground()
+	foreign.MarkBackground("")
 
-	list := NewJobListTool(jobs)
-	resp, err := list.Run(sessionCtx(t, "parent"), fantasy.ToolCall{ID: "1", Name: JobListToolName, Input: "{}"})
+	// job_output without a shell_id lists the session's jobs.
+	list := NewJobOutputTool(t.TempDir(), jobs, nil)
+	resp, err := list.Run(sessionCtx(t, "parent"), fantasy.ToolCall{ID: "1", Name: JobOutputToolName, Input: "{}"})
 	require.NoError(t, err)
 	require.Contains(t, resp.Content, started.ID)
 	require.Contains(t, resp.Content, "running for")
@@ -428,7 +430,7 @@ func TestJobTools_ForegroundShellUnreachable(t *testing.T) {
 	require.True(t, resp.IsError)
 	require.False(t, foreground.IsDone())
 
-	foreground.MarkBackground()
+	foreground.MarkBackground("")
 	resp, err = NewJobKillTool(jobs).Run(sessionCtx(t, "s"), fantasy.ToolCall{ID: "3", Name: JobKillToolName, Input: input})
 	require.NoError(t, err)
 	require.False(t, resp.IsError, resp.Content)
@@ -448,7 +450,7 @@ func TestBackgroundJobs_ScopeRefusesToGuess(t *testing.T) {
 	_, err = jobs.Scope(sessionCtx(t, "missing"))
 	require.ErrorContains(t, err, "could not find the session")
 
-	resp, err := NewBashTool(&mockBashPermissionService{Broker: pubsub.NewBroker[permission.PermissionRequest]()}, t.TempDir(), t.TempDir(), &config.Attribution{TrailerStyle: config.TrailerStyleNone}, "test-model", testMaxJobs, shell.CoreutilsTurtle, nil, jobs, nil).
+	resp, err := NewBashTool(&mockBashPermissionService{Broker: pubsub.NewBroker[permission.PermissionRequest]()}, t.TempDir(), t.TempDir(), &config.Attribution{TrailerStyle: config.TrailerStyleNone}, "test-model", testMaxJobs, shell.CoreutilsTurtle, nil, jobs, nil, os.Environ, nil, false).
 		Run(sessionCtx(t, "missing"), fantasy.ToolCall{ID: "1", Name: BashToolName, Input: `{"command":"echo hi","description":"hi"}`})
 	require.NoError(t, err)
 	require.True(t, resp.IsError)
@@ -476,7 +478,7 @@ func (r jobReports) next(wait time.Duration) string {
 // returns the tool's reply and the job's ID.
 func startBackground(t *testing.T, jobs BackgroundJobs, command string) (string, string) {
 	t.Helper()
-	tool := NewBashTool(&mockBashPermissionService{Broker: pubsub.NewBroker[permission.PermissionRequest]()}, t.TempDir(), t.TempDir(), &config.Attribution{TrailerStyle: config.TrailerStyleNone}, "test-model", testMaxJobs, shell.CoreutilsTurtle, nil, jobs, nil)
+	tool := NewBashTool(&mockBashPermissionService{Broker: pubsub.NewBroker[permission.PermissionRequest]()}, t.TempDir(), t.TempDir(), &config.Attribution{TrailerStyle: config.TrailerStyleNone}, "test-model", testMaxJobs, shell.CoreutilsTurtle, nil, jobs, nil, os.Environ, nil, false)
 	input, err := json.Marshal(BashParams{Command: command, Description: "d", RunInBackground: true})
 	require.NoError(t, err)
 	resp, err := tool.Run(sessionCtx(t, "s"), fantasy.ToolCall{ID: "1", Name: BashToolName, Input: string(input)})
@@ -562,9 +564,9 @@ func TestJobReports(t *testing.T) {
 		jobs := NewBackgroundJobs(new(int), nil, nil)
 		reply, _ := startBackground(t, jobs, slowJob)
 		require.NotContains(t, reply, "job-report")
-		require.NotContains(t, bashDescription(&config.Attribution{}, "m", nil, false, shell.CoreutilsTurtle), "job-report")
+		require.NotContains(t, bashDescription(&config.Attribution{}, "m", nil, BackgroundJobs{}, shell.CoreutilsTurtle, false), "job-report")
 		require.NotContains(t, jobOutputToolDescription(false), "job-report")
-		require.Contains(t, bashDescription(&config.Attribution{}, "m", nil, true, shell.CoreutilsTurtle), "job-report")
+		require.Contains(t, bashDescription(&config.Attribution{}, "m", nil, BackgroundJobs{}.WithReports(func(string, *shell.BackgroundShell) {}), shell.CoreutilsTurtle, false), "job-report")
 		require.Contains(t, jobOutputToolDescription(true), "job-report")
 		require.NotContains(t, jobOutputToolDescription(true), "when you need the job's result", "the two descriptions do not mix")
 	})
@@ -603,7 +605,7 @@ func TestJobOutput_WaitLimit(t *testing.T) {
 		bgShell, err := bgManager.Start(t.Context(), mustScope(t, jobs, "s"), &shell.Options{WorkingDir: t.TempDir(), Coreutils: shell.CoreutilsTurtle}, "echo started && sleep 100", "", testMaxJobs)
 		require.NoError(t, err)
 		defer bgManager.Kill(context.Background(), bgShell.ID)
-		bgShell.MarkBackground()
+		bgShell.MarkBackground("")
 
 		resp := runJobOutput(t, sessionCtx(t, "s"), jobs, 2*time.Second, bgShell.ID)
 		require.Contains(t, resp.Content, "Status: running")
@@ -617,7 +619,7 @@ func TestJobOutput_WaitLimit(t *testing.T) {
 		bgShell, err := bgManager.Start(t.Context(), mustScope(t, jobs, "s"), &shell.Options{WorkingDir: t.TempDir(), Coreutils: shell.CoreutilsTurtle}, "echo hi", "", testMaxJobs)
 		require.NoError(t, err)
 		defer bgManager.Kill(context.Background(), bgShell.ID)
-		bgShell.MarkBackground()
+		bgShell.MarkBackground("")
 
 		resp := runJobOutput(t, sessionCtx(t, "s"), jobs, time.Minute, bgShell.ID)
 		require.Contains(t, resp.Content, "Status: completed")
@@ -629,7 +631,7 @@ func TestJobOutput_WaitLimit(t *testing.T) {
 		bgShell, err := bgManager.Start(t.Context(), mustScope(t, jobs, "s"), &shell.Options{WorkingDir: t.TempDir(), Coreutils: shell.CoreutilsTurtle}, "sleep 100", "", testMaxJobs)
 		require.NoError(t, err)
 		defer bgManager.Kill(context.Background(), bgShell.ID)
-		bgShell.MarkBackground()
+		bgShell.MarkBackground("")
 
 		cctx, cancel := context.WithCancel(sessionCtx(t, "s"))
 		time.AfterFunc(100*time.Millisecond, cancel)
@@ -637,4 +639,11 @@ func TestJobOutput_WaitLimit(t *testing.T) {
 		require.Contains(t, resp.Content, "Status: running")
 		require.NotContains(t, resp.Content, "Stopped waiting")
 	})
+}
+
+// TestJobOutputSchemaAllowsNoArguments verifies the listing call, which
+// passes nothing, survives schema validation.
+func TestJobOutputSchemaAllowsNoArguments(t *testing.T) {
+	t.Parallel()
+	require.Empty(t, NewJobOutputTool(t.TempDir(), BackgroundJobs{}, nil).Info().Required)
 }

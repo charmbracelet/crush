@@ -80,7 +80,7 @@ func CopyLogins(ctx context.Context, from, to string) error {
 	for id, provider := range signedIn {
 		for _, field := range loginFields {
 			if v := provider.Get(field); v.Exists() {
-				if out, err = sjson.SetRaw(out, "providers."+gjson.Escape(id)+"."+field, v.Raw); err != nil {
+				if out, err = sjson.SetRaw(out, ProviderPath(id, field), v.Raw); err != nil {
 					return err
 				}
 			}
@@ -123,7 +123,7 @@ func saveLoginBack(path, providerID string, fields map[string]any) error {
 	if err != nil {
 		return err
 	}
-	if !gjson.GetBytes(data, "providers."+gjson.Escape(providerID)+".oauth").Exists() {
+	if !gjson.GetBytes(data, ProviderPath(providerID, "oauth")).Exists() {
 		return nil
 	}
 	v := string(data)
@@ -150,7 +150,7 @@ func pluginProviders(ctx context.Context, signedIn map[string]gjson.Result) map[
 		if err != nil {
 			continue
 		}
-		out, err := shellconfig.LoadShellConfig(ctx, path, src)
+		out, err := shellconfig.LoadShellConfig(ctx, path, src, startEnviron())
 		if err != nil {
 			slog.Warn("Skipping plugin for --clean", "path", path, "error", err)
 			continue

@@ -218,37 +218,31 @@ func TestPlanIgnoresNonPositiveBudgets(t *testing.T) {
 
 func TestCheckpointOutputBudget(t *testing.T) {
 	t.Parallel()
-
-	// A model whose default is smaller than the cap keeps its default.
-	tokens, tight := CheckpointOutputBudget(200_000, 10_000, 4_096)
-	require.Equal(t, int64(4_096), tokens)
-	require.False(t, tight)
-
-	// A generous default is capped: a checkpoint longer than this is a
-	// transcript rather than a distillation.
-	tokens, tight = CheckpointOutputBudget(200_000, 10_000, 64_000)
-	require.Equal(t, int64(MaxCheckpointTokens), tokens)
-	require.False(t, tight)
-
-	// An unset model default falls back to the cap.
-	tokens, _ = CheckpointOutputBudget(200_000, 10_000, 0)
-	require.Equal(t, int64(MaxCheckpointTokens), tokens)
-
-	// A nearly-full window only gets what is actually left.
-	tokens, tight = CheckpointOutputBudget(200_000, 196_000, 0)
-	require.Equal(t, int64(4_000), tokens)
-	require.False(t, tight)
-
-	// Below the floor the request is still sent, flagged so the caller can
-	// warn that the checkpoint will be thin.
-	tokens, tight = CheckpointOutputBudget(200_000, 199_900, 0)
-	require.Equal(t, int64(MinCheckpointTokens), tokens)
-	require.True(t, tight)
-
-	// An unknown window cannot constrain anything.
-	tokens, tight = CheckpointOutputBudget(0, 0, 0)
-	require.Equal(t, int64(MaxCheckpointTokens), tokens)
-	require.False(t, tight)
+	for name, tc := range map[string]struct {
+		window, prompt, modelMax int64
+		cannotThink              bool
+		request, text            int64
+		tight                    bool
+	}{
+		"as much room to think as to write": {window: 200_000, prompt: 10_000, modelMax: 64_000, request: 16_384, text: 8_192},
+		"no model limit":                    {window: 200_000, prompt: 10_000, request: 16_384, text: 8_192},
+		"a small model limit is shared":     {window: 200_000, prompt: 10_000, modelMax: 4_096, request: 4_096, text: 2_048},
+		"cannot think":                      {window: 200_000, prompt: 10_000, cannotThink: true, request: 16_384, text: 8_192},
+		"cannot think, small model limit":   {window: 200_000, prompt: 10_000, modelMax: 4_096, cannotThink: true, request: 4_096, text: 4_096},
+		"no room to spare":                  {window: 32_000, prompt: 21_000, request: 8_192, text: 4_096},
+		"some room to spare":                {window: 64_000, prompt: 39_000, request: 12_000, text: 6_000},
+		"less than the old limit left":      {window: 32_000, prompt: 26_000, request: 6_000, text: 3_000},
+		"below the floor":                   {window: 200_000, prompt: 199_900, request: 1_024, text: 512, tight: true},
+		"an unknown window":                 {request: 16_384, text: 8_192},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			request, text, tight := CheckpointOutputBudget(tc.window, tc.prompt, tc.modelMax, !tc.cannotThink)
+			require.Equal(t, tc.request, request)
+			require.Equal(t, tc.text, text)
+			require.Equal(t, tc.tight, tight)
+		})
+	}
 }
 
 func TestEstimate(t *testing.T) {

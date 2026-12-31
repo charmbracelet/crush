@@ -1,11 +1,18 @@
 package mcp
 
 import (
+	"context"
+	"errors"
+	"maps"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/charmbracelet/crush/internal/config"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/require"
 )
 
@@ -54,4 +61,61 @@ func TestResourceTextCapsOversizedContents(t *testing.T) {
 	saved, err := os.ReadFile(path)
 	require.NoError(t, err)
 	require.Equal(t, full, string(saved))
+}
+
+// TestConnectListsResources checks a server's resources are known as soon as
+// it is connected, and that a server that fails to list them, or never
+// answers, still connects with its tools.
+func TestConnectListsResources(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct {
+		// fail answers resources/list instead of the server, given a context
+		// that ends with the test.
+		fail func(context.Context) error
+		want []string
+	}{
+		"lists them":    {nil, []string{"file:///notes.md"}},
+		"fails":         {func(context.Context) error { return errors.New("boom") }, nil},
+		"never answers": {func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			srv := mcp.NewServer(&mcp.Implementation{Name: "docs"}, nil)
+			mcp.AddTool(srv, &mcp.Tool{Name: "search"}, func(context.Context, *mcp.CallToolRequest, struct{}) (*mcp.CallToolResult, any, error) {
+				return &mcp.CallToolResult{}, nil, nil
+			})
+			srv.AddResource(&mcp.Resource{Name: "notes", URI: "file:///notes.md"}, func(context.Context, *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
+				return &mcp.ReadResourceResult{}, nil
+			})
+			srv.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
+				return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+					if method == "resources/list" && tc.fail != nil {
+						return nil, tc.fail(t.Context())
+					}
+					return next(ctx, method, req)
+				}
+			})
+			httpSrv := httptest.NewServer(mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv }, nil))
+			t.Cleanup(func() { httpSrv.CloseClientConnections(); httpSrv.Close() })
+
+			mgr := NewManager(config.NewTestStore(&config.Config{
+				Options: &config.Options{},
+				MCP:     config.MCPs{"docs": {Type: config.MCPHttp, URL: httpSrv.URL, Timeout: 1}},
+			}))
+			t.Cleanup(func() { _ = mgr.Close(context.Background()) })
+			require.NoError(t, mgr.InitializeSingle(t.Context(), "docs"))
+
+			info, ok := mgr.GetState("docs")
+			require.True(t, ok)
+			require.Equal(t, StateConnected, info.State)
+			require.Equal(t, Counts{Tools: 1, Resources: len(tc.want)}, info.Counts)
+			var got []string
+			for _, r := range maps.Collect(mgr.Resources())["docs"] {
+				got = append(got, r.URI)
+			}
+			require.Equal(t, tc.want, got)
+		})
+	}
 }

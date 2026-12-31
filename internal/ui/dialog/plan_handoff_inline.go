@@ -365,7 +365,7 @@ func (p *PlanHandoffInline) drawEditor(scr uv.Screen, area uv.Rectangle) *tea.Cu
 	prefixWidth := lipgloss.Width(promptPrefix)
 	p.SetWidth(area.Dx())
 	editorCursor := p.editor.Cursor()
-	editorView := p.editor.View()
+	editorView := common.TextareaView(p.editor)
 	if start, end, ok := p.visualSelectionRange(); ok {
 		editorView = list.Highlight(
 			editorView,

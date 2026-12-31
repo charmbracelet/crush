@@ -47,7 +47,7 @@ func (g *GlobToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *
 
 	toolParams := []string{params.Pattern}
 	if params.Path != "" {
-		toolParams = append(toolParams, "path", params.Path)
+		toolParams = append(toolParams, "path", fsext.PrettyPathIn(params.Path, opts.WorkingDir))
 	}
 
 	header := toolHeader(sty, opts.Status, "Glob", cappedWidth, opts, toolParams...)
@@ -123,7 +123,7 @@ func (g *GrepToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *
 
 	toolParams := []string{params.Pattern}
 	if params.Path != "" {
-		toolParams = append(toolParams, "path", params.Path)
+		toolParams = append(toolParams, "path", fsext.PrettyPathIn(params.Path, opts.WorkingDir))
 	}
 	if params.Include != "" {
 		toolParams = append(toolParams, "include", params.Include)
@@ -199,7 +199,7 @@ func (l *LSToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *To
 	if path == "" {
 		path = "."
 	}
-	path = fsext.PrettyPath(path)
+	path = fsext.PrettyPathIn(path, opts.WorkingDir)
 
 	header := toolHeader(sty, opts.Status, "List", cappedWidth, opts, path)
 	if opts.Compact {

@@ -9,6 +9,7 @@ import (
 	"charm.land/bubbles/v2/textarea"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/styles"
 	uv "github.com/charmbracelet/ultraviolet"
 )
@@ -176,7 +177,7 @@ func (e *questionEditor) drawFillIn(lines *[]contentLine, innerWidth int, bar, f
 
 	if isActive && e.fillIn.Focused() {
 		e.fillIn.SetWidth(innerWidth - 2 - prefixWidth)
-		for j, tl := range hangIndent(fillPrefix, strings.Split(e.fillIn.View(), "\n")) {
+		for j, tl := range hangIndent(fillPrefix, strings.Split(common.TextareaView(e.fillIn), "\n")) {
 			// The prompt leads only the first row, but the bar runs the
 			// whole height: a typed answer that spans lines is one item,
 			// and a gutter that stops partway reads as several.
@@ -212,7 +213,7 @@ func (e *questionEditor) drawNote(lines *[]contentLine, innerWidth int, bar, not
 	if isEditing && e.noteEditor.Focused() {
 		prefixWidth := lipgloss.Width(notePrefix)
 		e.noteEditor.SetWidth(innerWidth - 2 - prefixWidth)
-		for j, tl := range hangIndent(notePrefix, strings.Split(e.noteEditor.View(), "\n")) {
+		for j, tl := range hangIndent(notePrefix, strings.Split(common.TextareaView(e.noteEditor), "\n")) {
 			// As with the fill-in: prompt on the first row, bar on all
 			// of them.
 			*lines = append(*lines, contentLine{text: bar + tl, noteRow: j == 0, cursorItem: true, choiceIdx: -1})
@@ -282,7 +283,7 @@ func (e *questionEditor) standaloneNoteLines(width int, noteKey string) (lines [
 			tc.X += prefixWidth
 			cur = tc
 		}
-		return hangIndent(notePrefix, strings.Split(e.noteEditor.View(), "\n")), cur
+		return hangIndent(notePrefix, strings.Split(common.TextareaView(e.noteEditor), "\n")), cur
 	}
 	if saved, ok := e.notes[noteKey]; ok && saved != "" {
 		return wrapHanging(saved, width, notePrefix, e.Styles.Editor.QuestionNote), nil
@@ -300,7 +301,7 @@ func (e *questionEditor) drawStandaloneNote(scr uv.Screen, area uv.Rectangle, y 
 		y++
 		prefixWidth := lipgloss.Width(notePrefix)
 		e.noteEditor.SetWidth(area.Dx() - 2 - prefixWidth)
-		noteView := e.noteEditor.View()
+		noteView := common.TextareaView(e.noteEditor)
 		var cur *tea.Cursor
 		for j, text := range hangIndent(notePrefix, strings.Split(noteView, "\n")) {
 			lines := drawStyledText(scr, image.Rect(area.Min.X, y, area.Max.X, y+1), text)

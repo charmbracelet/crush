@@ -374,3 +374,35 @@ func TestRangesOverlap(t *testing.T) {
 		})
 	}
 }
+
+func TestEditContentLines(t *testing.T) {
+	t.Parallel()
+
+	edit := func(startLine, startChar, endLine, endChar uint32, text string) protocol.TextEdit {
+		return protocol.TextEdit{NewText: text, Range: protocol.Range{
+			Start: protocol.Position{Line: startLine, Character: startChar},
+			End:   protocol.Position{Line: endLine, Character: endChar},
+		}}
+	}
+	for name, tt := range map[string]struct {
+		content string
+		edits   []protocol.TextEdit
+		want    string
+	}{
+		"mixed endings hit the right line": {"a\nb\r\nc\nd\n", []protocol.TextEdit{edit(2, 0, 2, 1, "X")}, "a\nb\r\nX\nd\n"},
+		"new lines follow the line edited": {"a\nb\r\nc\n", []protocol.TextEdit{edit(1, 0, 1, 1, "x\ny"), edit(0, 0, 0, 1, "p\nq")}, "p\nq\nx\r\ny\r\nc\n"},
+		"crlf file stays crlf":             {"a\r\nb\r\n", []protocol.TextEdit{edit(1, 1, 1, 1, "\nc")}, "a\r\nb\r\nc\r\n"},
+		"past the end of a crlf line":      {"a\r\nb\r\n", []protocol.TextEdit{edit(0, 0, 0, 99, "x")}, "x\r\nb\r\n"},
+		"emptying a line keeps it":         {"a\nb\nc\n", []protocol.TextEdit{edit(1, 0, 1, 1, "")}, "a\n\nc\n"},
+		"deleting up to a blank line":      {"a\nb\n\nc\n", []protocol.TextEdit{edit(1, 0, 2, 0, "")}, "a\n\nc\n"},
+		"end past the last line":           {"a\nb", []protocol.TextEdit{edit(0, 0, 9, 0, "x")}, "x"},
+		"inserts at one place keep order":  {"z\n", []protocol.TextEdit{edit(0, 0, 0, 0, "1"), edit(0, 0, 0, 0, "2")}, "12z\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			got, err := editContent([]byte(tt.content), tt.edits, powernap.UTF16)
+			require.NoError(t, err)
+			require.Equal(t, tt.want, string(got))
+		})
+	}
+}

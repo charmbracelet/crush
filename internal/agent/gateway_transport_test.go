@@ -6,6 +6,8 @@ import (
 	"os"
 	"testing"
 
+	"charm.land/catwalk/v3/pkg/catwalk"
+	"charm.land/fantasy"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/httpx"
 	"github.com/charmbracelet/crush/internal/log"
@@ -34,35 +36,69 @@ func TestGatewayTransportHonoursHTTP1(t *testing.T) {
 	require.Same(t, httpx.HTTP1Transport(), logger.Transport)
 }
 
-func TestBuildAnthropicProviderWithTokenPreservesEnvAPIKey(t *testing.T) {
-	t.Setenv("ANTHROPIC_API_KEY", "sk-real-env-key")
-
-	var gotAPIKey, gotAuth string
+func TestStripAPIKeyTransportClonesRequest(t *testing.T) {
+	t.Parallel()
+	var gotAPIKey string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotAPIKey = r.Header.Get("X-Api-Key")
-		gotAuth = r.Header.Get("Authorization")
-		w.WriteHeader(http.StatusOK)
 	}))
 	defer server.Close()
 
-	store := config.NewTestStore(&config.Config{Options: &config.Options{}})
-	c := &coordinator{cfg: store}
-
-	headers := map[string]string{}
-	p, err := c.buildAnthropicProvider(server.URL, "", headers, "custom-sub", false, &oauth.Token{AccessToken: "oauth-tok"}, nil)
-	require.NoError(t, err)
-	require.NotNil(t, p)
-	require.Equal(t, "sk-real-env-key", os.Getenv("ANTHROPIC_API_KEY"))
-
-	// Verify the stripping transport removes X-Api-Key without mutating the caller's request.
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL, nil)
 	require.NoError(t, err)
-	req.Header.Set("X-Api-Key", "sk-real-env-key")
-	req.Header.Set("Authorization", "Bearer oauth-tok")
+	req.Header.Set("X-Api-Key", "sk-key")
 	resp, err := (stripAPIKeyTransport{}).RoundTrip(req)
 	require.NoError(t, err)
 	resp.Body.Close()
 	require.Empty(t, gotAPIKey)
-	require.Equal(t, "Bearer oauth-tok", gotAuth)
-	require.Equal(t, "sk-real-env-key", req.Header.Get("X-Api-Key"))
+	require.Equal(t, "sk-key", req.Header.Get("X-Api-Key"))
+}
+
+// Building a bearer-authenticated Anthropic provider must neither clear
+// ANTHROPIC_API_KEY for the whole process nor send it as x-api-key.
+func TestBuildAnthropicProviderBearerPreservesEnvAPIKey(t *testing.T) {
+	tests := []struct {
+		name       string
+		providerID string
+		apiKey     string
+		token      *oauth.Token
+		wantAuth   string
+	}{
+		{"copilot", string(catwalk.InferenceProviderCopilot), "cop-tok", nil, "Bearer cop-tok"},
+		{"oauth token", "custom-sub", "", &oauth.Token{AccessToken: "oauth-tok"}, "Bearer oauth-tok"},
+		{"bearer key", "custom", "Bearer custom-tok", nil, "Bearer custom-tok"},
+		{"minimax", string(catwalk.InferenceProviderMiniMax), "mm-tok", nil, "Bearer mm-tok"},
+		{"minimax china", string(catwalk.InferenceProviderMiniMaxChina), "mmc-tok", nil, "Bearer mmc-tok"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("ANTHROPIC_API_KEY", "sk-real-env-key")
+
+			var gotAPIKey, gotAuth string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				gotAPIKey = r.Header.Get("X-Api-Key")
+				gotAuth = r.Header.Get("Authorization")
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"id":"msg_1","type":"message","role":"assistant","model":"m","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`))
+			}))
+			defer server.Close()
+
+			store := config.NewTestStore(&config.Config{Options: &config.Options{}})
+			c := &coordinator{cfg: store}
+
+			p, err := c.buildAnthropicProvider(server.URL, tt.apiKey, map[string]string{}, tt.providerID, false, tt.token, nil)
+			require.NoError(t, err)
+			require.Equal(t, "sk-real-env-key", os.Getenv("ANTHROPIC_API_KEY"))
+
+			m, err := p.LanguageModel(t.Context(), "m")
+			require.NoError(t, err)
+			_, err = m.Generate(t.Context(), fantasy.Call{
+				Prompt: fantasy.Prompt{fantasy.NewUserMessage("hi")},
+			})
+			require.NoError(t, err)
+			require.Empty(t, gotAPIKey)
+			require.Equal(t, tt.wantAuth, gotAuth)
+			require.Equal(t, "sk-real-env-key", os.Getenv("ANTHROPIC_API_KEY"))
+		})
+	}
 }

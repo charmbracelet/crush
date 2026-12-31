@@ -4,9 +4,11 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"unicode/utf8"
 
 	"charm.land/fantasy"
 	"github.com/charmbracelet/crush/internal/agent/tools"
+	"github.com/charmbracelet/crush/internal/redact"
 	"github.com/charmbracelet/crush/internal/shell"
 )
 
@@ -17,44 +19,94 @@ import (
 // model's context window for good.
 const maxToolResultBytes = 256 << 10
 
-// cappedTool bounds the content returned by the wrapped tool.
+// minToolResultBytes keeps a capped result useful in even a tiny window.
+const minToolResultBytes = 6000
+
+// toolResultLimit sizes the cap to a model's context window: about a tenth
+// of it at four bytes a token, within minToolResultBytes and
+// maxToolResultBytes. One large result would otherwise fill most of a small
+// model's window.
+func toolResultLimit(contextWindow int64) int {
+	if contextWindow <= 0 {
+		return maxToolResultBytes
+	}
+	return int(min(max(contextWindow*4/10, minToolResultBytes), maxToolResultBytes))
+}
+
+// cappedTool hides secrets in the result of the wrapped tool, then bounds
+// its content.
 type cappedTool struct {
 	fantasy.AgentTool
 	spillDir string
+	limit    int
 }
 
-// capToolResults wraps each tool so its result is bounded before it
-// reaches the model. Wrapping happens after channel and MCP filtering,
-// which identify MCP tools by their concrete type.
-func capToolResults(agentTools []fantasy.AgentTool, spillDir string) []fantasy.AgentTool {
+// capToolResults wraps each tool so its result is free of secrets and
+// bounded before it reaches the model. Wrapping happens after channel and
+// MCP filtering, which identify MCP tools by their concrete type.
+func capToolResults(agentTools []fantasy.AgentTool, spillDir string, limit int) []fantasy.AgentTool {
 	if len(agentTools) == 0 {
 		return agentTools
 	}
 	capped := make([]fantasy.AgentTool, len(agentTools))
 	for i, tool := range agentTools {
-		capped[i] = &cappedTool{AgentTool: tool, spillDir: spillDir}
+		capped[i] = &cappedTool{AgentTool: tool, spillDir: spillDir, limit: limit}
 	}
 	return capped
 }
 
 func (t *cappedTool) Run(ctx context.Context, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
 	resp, err := t.AgentTool.Run(ctx, call)
-	resp.Content = capToolResult(resp.Content, t.spillDir)
+	// Secrets go before capping so a cut never leaves part of one behind.
+	// Only what the cap keeps needs them hidden, and hiding them in all of
+	// a large result is slow; reading the spilled file back hides the rest.
+	resp.Content = redact.Note(ctx, capToolResult(redact.Window(ctx, resp.Content, t.limit), t.spillDir, t.limit))
+	// Metadata never reaches the model, but it is what the UI shows and
+	// the session keeps.
+	resp.Metadata = redact.JSON(ctx, resp.Metadata)
+	// The model also sees the text of a returned error.
+	if err != nil {
+		if msg := redact.Secrets(ctx, err.Error()); msg != err.Error() {
+			err = redactedError{msg: msg, err: err}
+		}
+	}
 	return resp, err
 }
 
-// capToolResult keeps the head of oversized content and spills the full
-// text to a file the agent can read back.
-func capToolResult(content, spillDir string) string {
-	if len(content) <= maxToolResultBytes {
+// capToolResult keeps the head and tail of oversized content, where a
+// command's start and its result or error sit, and spills the full text to a
+// file the agent can read back.
+func capToolResult(content, spillDir string, limit int) string {
+	if len(content) <= limit {
 		return content
 	}
-	kept := tools.TruncateUTF8(content, maxToolResultBytes)
-	note := fmt.Sprintf("[Output truncated to its first %d of %d bytes.]", len(kept), len(content))
+	head := tools.TruncateUTF8(content, limit/2)
+	tail := tailUTF8(content, limit/2)
+	note := fmt.Sprintf("[%d of %d bytes cut from the middle.]", len(content)-len(head)-len(tail), len(content))
 	if path, err := shell.SpillOutput(content, spillDir); err == nil {
-		note = fmt.Sprintf("[Output truncated to its first %d of %d bytes. Full output: %s]", len(kept), len(content), path)
+		note = fmt.Sprintf("[%d of %d bytes cut from the middle. Full output: %s; read the part you need with view offset/limit, or grep it.]", len(content)-len(head)-len(tail), len(content), path)
 	} else {
 		slog.Debug("Could not spill tool result", "dir", spillDir, "error", err)
 	}
-	return kept + "\n\n" + note
+	return head + "\n\n" + note + "\n\n" + tail
 }
+
+// tailUTF8 returns at most n bytes from the end of s, starting on a rune.
+func tailUTF8(s string, n int) string {
+	start := max(len(s)-n, 0)
+	for start < len(s) && !utf8.RuneStart(s[start]) {
+		start++
+	}
+	return s[start:]
+}
+
+// redactedError shows a tool error's message with its secrets hidden while
+// keeping the original in its chain, so errors.Is and errors.As still reach
+// it.
+type redactedError struct {
+	msg string
+	err error
+}
+
+func (e redactedError) Error() string { return e.msg }
+func (e redactedError) Unwrap() error { return e.err }

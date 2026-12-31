@@ -50,33 +50,6 @@ func scrollbarHideCmd(seq int) tea.Cmd {
 	})
 }
 
-// resizeSettleDuration is how long after the last resize event the chat
-// waits before it starts warming the message cache it skipped mid-drag.
-const resizeSettleDuration = 120 * time.Millisecond
-
-// warmBatchSize is how many messages the chat renders into the width cache
-// per warming step. Kept small so no single step blocks the UI thread for
-// more than a frame or so, even on slow-to-render items.
-const warmBatchSize = 25
-
-// chatWarmMsg drives one incremental cache-warming step. The first one is
-// delayed until the resize settles; the rest fire immediately, one per
-// batch, so warming spreads across frames instead of blocking.
-type chatWarmMsg struct {
-	seq int // guards against stale timers from superseded resizes
-}
-
-// chatWarmCmd schedules the next warming step after delay (zero fires as
-// soon as the runtime delivers it).
-func chatWarmCmd(seq int, delay time.Duration) tea.Cmd {
-	if delay <= 0 {
-		return func() tea.Msg { return chatWarmMsg{seq: seq} }
-	}
-	return tea.Tick(delay, func(_ time.Time) tea.Msg {
-		return chatWarmMsg{seq: seq}
-	})
-}
-
 // sidebarScrollbarHideCmd returns a command that sends a sidebarScrollbarHideMsg
 // after the timeout.
 func sidebarScrollbarHideCmd(seq int) tea.Cmd {
@@ -114,6 +87,14 @@ type Chat struct {
 	// bottom on new messages.
 	follow bool
 
+	// showImages lets messages show pictures, such as images the agent
+	// viewed.
+	showImages bool
+
+	// pictures are the items near the viewport whose pictures are decoded
+	// or being decoded. See syncImages.
+	pictures map[chat.ImageShower]struct{}
+
 	// drawCache memoizes the decoded form of the last list.Render output so
 	// repeat frames with byte-identical content skip the per-cell ANSI
 	// reparse that uv.StyledString.Draw performs every call. See F9
@@ -138,13 +119,9 @@ type Chat struct {
 	// no longer lose the auto-hide.
 	scrollbarHideArmed int
 
-	// resizing suppresses the O(N) total-height scan while a resize is in
-	// flight (and during the incremental warm afterward), so a drag only
-	// reflows the visible items. resizeSettleSeq guards stale settle/warm
-	// timers; warmNext tracks warming progress through the message list.
-	resizing        bool
-	resizeSettleSeq int
-	warmNext        int
+	// warmer caches every message's height after a resize or a session
+	// load, a step at a time.
+	warmer heightWarmer
 }
 
 // scrollbarHideDuration is how long the scrollbar remains visible after scroll activity.
@@ -182,6 +159,8 @@ func NewChat(com *common.Common, scrollbarMode string) *Chat {
 	l.RegisterRenderCallback(c.applyHighlightRange)
 	l.RegisterRenderCallback(list.FocusedRenderCallback(l))
 	c.list = l
+	c.warmer.list = l
+	c.warmer.now = time.Now
 	c.mouseDownItem = -1
 	c.mouseDragItem = -1
 	return c
@@ -200,14 +179,14 @@ func (m *Chat) Height() int {
 // rendered string and the screen's width method; area / scroll changes do not
 // invalidate it.
 func (m *Chat) Draw(scr uv.Screen, area uv.Rectangle) {
-	// Determine scrollbar visibility. Skip it entirely while resizing: the
-	// thumb needs the exact total height (O(N) after a width change), which
-	// is the dominant resize cost. It returns once the resize settles and
-	// the cache has been warmed. The needs-scrollbar test itself uses the
-	// cheap bounded overflow check.
+	// Determine scrollbar visibility. Skip it entirely while warming: the
+	// thumb needs the exact total height (O(N) after a width change or a
+	// session load), which is the dominant resize and first-scroll cost.
+	// It returns once the cache has been warmed. The needs-scrollbar test
+	// itself uses the cheap bounded overflow check.
 	listHeight := m.list.Height() - 1
 	needsScrollbar := false
-	if !m.resizing {
+	if !m.warmer.warming {
 		needsScrollbar = m.list.Overflows(m.list.Height())
 	}
 
@@ -222,19 +201,8 @@ func (m *Chat) Draw(scr uv.Screen, area uv.Rectangle) {
 		showScrollbar = false
 	}
 
+	m.settle()
 	rendered := m.list.Render()
-	// In follow mode the view stays pinned to the end. Re-anchor whenever
-	// the render moved the end: content growing past it (streaming), or
-	// shrinking away from it (an item removed, such as the prompt echo
-	// giving way to the stored prompt), which would otherwise leave the
-	// transcript lifted off the bottom until something else scrolls.
-	if m.follow {
-		idx, line := m.list.ScrollPosition()
-		m.list.ScrollToBottom()
-		if newIdx, newLine := m.list.ScrollPosition(); newIdx != idx || newLine != line {
-			rendered = m.list.Render()
-		}
-	}
 	method, ok := scr.WidthMethod().(ansi.Method)
 	if !ok {
 		// Width method isn't an ansi.Method (unlikely in practice — both
@@ -250,7 +218,7 @@ func (m *Chat) Draw(scr uv.Screen, area uv.Rectangle) {
 		case m.drawCandidate == rendered && m.drawCandidateMethod == method:
 			// Second sighting of the same output: decode it once and
 			// serve the following identical frames from the cache.
-			m.drawCache = newChatDrawCache(rendered, method)
+			m.drawCache = newChatDrawCache(m.drawCache, rendered, method)
 			m.drawCandidate = ""
 			drawCachedBuffer(scr, area, m.drawCache.buf)
 		default:
@@ -263,7 +231,7 @@ func (m *Chat) Draw(scr uv.Screen, area uv.Rectangle) {
 		}
 	}
 
-	// Never drawn while resizing.
+	// Never drawn while warming.
 	if showScrollbar {
 		scrollbar := common.Scrollbar(m.com.Styles, listHeight, m.list.TotalHeight()-1, listHeight, m.list.Offset())
 		if scrollbar != "" {
@@ -276,11 +244,24 @@ func (m *Chat) Draw(scr uv.Screen, area uv.Rectangle) {
 	}
 }
 
+// settle brings the scroll position to where the next draw shows it. In
+// follow mode the view stays pinned to the end, which rendering may have
+// moved: content growing past it (streaming), or shrinking away from it (an
+// item removed, such as the prompt echo giving way to the stored prompt).
+func (m *Chat) settle() {
+	m.list.Settle()
+	if m.follow {
+		m.list.ScrollToBottom()
+		m.list.Settle()
+	}
+}
+
 // newChatDrawCache builds a chatDrawCache for the given rendered string by
-// running uv.StyledString.Draw into a fresh buffer sized to the text's
-// natural bounds under the active width method. This is the only place
-// ANSI decoding happens for cached frames — subsequent draws reuse buf
-// via drawCachedBuffer.
+// running uv.StyledString.Draw into a buffer sized to the text's natural
+// bounds under the active width method. This is the only place ANSI
+// decoding happens for cached frames — subsequent draws reuse buf via
+// drawCachedBuffer. It reuses prev's buffer, if any, to spare the GC a
+// fresh heap of cells on every scroll step.
 //
 // We can't use uv.StyledString.Bounds() here: it is hard-coded to
 // ansi.GraphemeWidth, while StyledString.Draw lays cells using the
@@ -292,7 +273,7 @@ func (m *Chat) Draw(scr uv.Screen, area uv.Rectangle) {
 // with `method.StringWidth` per line matches what printString tallies
 // cell-by-cell, since both decode ANSI sequences and use the same width
 // method.
-func newChatDrawCache(rendered string, method ansi.Method) *chatDrawCache {
+func newChatDrawCache(prev *chatDrawCache, rendered string, method ansi.Method) *chatDrawCache {
 	w, h := renderedBounds(rendered, method)
 	if w <= 0 {
 		w = 1
@@ -300,7 +281,14 @@ func newChatDrawCache(rendered string, method ansi.Method) *chatDrawCache {
 	if h <= 0 {
 		h = 1
 	}
-	buf := uv.NewScreenBuffer(w, h)
+	var buf uv.ScreenBuffer
+	if prev != nil {
+		buf = prev.buf
+		buf.Resize(w, h)
+		buf.Clear()
+	} else {
+		buf = uv.NewScreenBuffer(w, h)
+	}
 	buf.Method = method
 	uv.NewStyledString(rendered).Draw(buf, buf.Bounds())
 	return &chatDrawCache{
@@ -341,32 +329,18 @@ func drawCachedBuffer(scr uv.Screen, area uv.Rectangle, buf uv.ScreenBuffer) {
 	buf.Draw(scr, area)
 }
 
-// BeginResize marks the chat as actively resizing so the next draws skip
-// the full-height scan (and the scrollbar), reflowing only the visible
-// items. It returns a command that, once resizing settles, starts warming
-// the cache so the scrollbar can recompute without blocking.
+// BeginResize starts a warm, so the draws until the resize settles and
+// the warm finishes reflow only the visible items and skip the scrollbar.
+// It returns the command that takes the warm's first step once the resize
+// has settled.
 func (m *Chat) BeginResize() tea.Cmd {
-	m.resizing = true
-	m.resizeSettleSeq++
-	m.warmNext = 0
-	return chatWarmCmd(m.resizeSettleSeq, resizeSettleDuration)
+	return m.warmer.beginWarm(resizeSettleDuration)
 }
 
-// WarmStep renders the next batch of messages into the width cache and
-// returns a command to continue warming plus whether warming finished. On
-// completion the resize suppression is cleared so the next draw recomputes
-// the (now instant) total height and scrollbar. A stale seq — from a resize
-// that has since been superseded — is a no-op returning (nil, false).
+// WarmStep takes the next step of the warm seq, returning the command for
+// the step after and whether the warm finished.
 func (m *Chat) WarmStep(seq int) (cmd tea.Cmd, done bool) {
-	if seq != m.resizeSettleSeq {
-		return nil, false
-	}
-	m.warmNext = m.list.Prewarm(m.warmNext, warmBatchSize)
-	if m.warmNext >= m.list.Len() {
-		m.resizing = false
-		return nil, true
-	}
-	return chatWarmCmd(seq, 0), false
+	return m.warmer.step(seq)
 }
 
 // SetSize sets the size of the chat view port.
@@ -412,6 +386,8 @@ func (m *Chat) Restyle() {
 }
 
 // SetMessages sets the chat messages to the provided list of message items.
+// It returns the command that warms their heights, so the first scroll
+// through a long transcript does not render all of it at once.
 func (m *Chat) SetMessages(msgs ...chat.MessageItem) tea.Cmd {
 	m.idInxMap = make(map[string]int)
 	m.resetScrollbar() // Reset scrollbar visibility on new session load
@@ -425,11 +401,12 @@ func (m *Chat) SetMessages(msgs ...chat.MessageItem) tea.Cmd {
 				m.idInxMap[nested.ID()] = i
 			}
 		}
+		m.applyShowImages(msg)
 		items[i] = msg
 	}
 	m.list.SetItems(items...)
 	m.ScrollToBottom()
-	return nil
+	return m.warmer.beginWarm(0)
 }
 
 // AppendMessages appends a new message item to the chat list.
@@ -453,9 +430,16 @@ func (m *Chat) AppendMessages(msgs ...chat.MessageItem) {
 				m.idInxMap[nested.ID()] = indexOffset + i
 			}
 		}
+		m.applyShowImages(msg)
 		items[i] = msg
 	}
 	m.list.AppendItems(items...)
+}
+
+// Images returns the pictures of the visible messages for a chat drawn in
+// area, clipped to the list.
+func (m *Chat) Images(area image.Rectangle) []tea.Image {
+	return m.list.Images(area.Min)
 }
 
 // LastPromptID returns the id of the last stored prompt in view, or "".

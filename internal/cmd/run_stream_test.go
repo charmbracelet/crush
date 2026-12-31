@@ -151,14 +151,17 @@ func TestRunStream_IgnoresOtherSessions(t *testing.T) {
 func TestRunStream_ErrorRunComplete(t *testing.T) {
 	t.Parallel()
 
-	s := &runStream{sessionID: "S", out: &bytes.Buffer{}, seen: map[string]string{}}
+	var out bytes.Buffer
+	s := &runStream{sessionID: "S", out: &out, seen: map[string]string{}}
 	done, err := s.handle(pubsub.Event[proto.RunComplete]{Payload: proto.RunComplete{
 		SessionID: "S",
+		Text:      "the answer so far",
 		Error:     "model temporarily unavailable",
 	}}, nil)
 	require.True(t, done)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "model temporarily unavailable")
+	require.Equal(t, "the answer so far", out.String())
 }
 
 // TestRunStream_CancelledRunCompleteIsClean ensures a cancelled

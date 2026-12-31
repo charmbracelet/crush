@@ -104,7 +104,7 @@ func (d *ThemeNew) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 
 	rc := NewRenderContext(t, width)
 	rc.Title = "New Theme"
-	rc.AddPart(t.Dialog.InputPrompt.Render(d.input.View()))
+	rc.AddPart(t.Dialog.InputPrompt.Render(common.TextInputView(d.input)))
 	// Show the validation error only when there is one, wrapped to fit
 	// and followed by a blank line before the help.
 	if d.err != "" {

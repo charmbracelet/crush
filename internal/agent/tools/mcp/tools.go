@@ -43,15 +43,14 @@ func (mgr *Manager) RunTool(ctx context.Context, name, toolName string, input st
 		return ToolResult{}, fmt.Errorf("error parsing parameters: %s", err)
 	}
 
-	c, err := mgr.getOrRenewClient(ctx, name)
-	if err != nil {
-		return ToolResult{}, err
-	}
-	result, err := c.CallTool(ctx, &mcp.CallToolParams{
-		Name:      toolName,
-		Arguments: args,
-	})
-	if err != nil {
+	var result *mcp.CallToolResult
+	if err := mgr.call(ctx, name, toolName, func(c *ClientSession) (err error) {
+		result, err = c.CallTool(ctx, &mcp.CallToolParams{
+			Name:      toolName,
+			Arguments: args,
+		})
+		return err
+	}); err != nil {
 		return ToolResult{}, err
 	}
 

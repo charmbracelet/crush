@@ -334,6 +334,7 @@ type Workspace interface {
 	MCPServersEnabled(ctx context.Context) ([]string, error)
 	MCPStartServer(ctx context.Context, name string) error
 	MCPAuthenticate(ctx context.Context, name string) error
+	MCPDeclineAuth(ctx context.Context, name string) error
 	MCPPendingAuth() []mcptools.PendingAuthServer
 	MCPAuthURL(name string) string
 

@@ -41,7 +41,10 @@ const (
 //
 // Servers gone from config are removed entirely; enabled-in-config servers
 // marked disabled are disabled.
-func reconcile(current config.MCPs, running map[string]ClientInfo) map[string]reinitAction {
+//
+// asking has the configs of servers that wait for a login with more scopes.
+// Trying again would be refused again, and end the sign-in.
+func reconcile(current config.MCPs, running map[string]ClientInfo, asking map[string]config.MCPConfig) map[string]reinitAction {
 	actions := map[string]reinitAction{}
 
 	// Servers no longer in config are removed entirely.
@@ -60,6 +63,9 @@ func reconcile(current config.MCPs, running map[string]ClientInfo) map[string]re
 			continue
 		}
 
+		if asked, ok := asking[name]; ok && mcpConfigEqual(asked, m) {
+			continue
+		}
 		if exists {
 			switch info.State {
 			case StateStarting:
@@ -89,7 +95,8 @@ func (mgr *Manager) Reinitialize(ctx context.Context) {
 // reconcileOnce applies one reconciliation pass against the current config.
 func (mgr *Manager) reconcileOnce(ctx context.Context) {
 	current := mgr.cfg.Config().MCP
-	actions := reconcile(current, mgr.states.Copy())
+	states, asked := mgr.running()
+	actions := reconcile(current, states, asked)
 	for name, action := range actions {
 		switch action {
 		case reinitRemove:

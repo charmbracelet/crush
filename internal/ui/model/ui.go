@@ -2802,6 +2802,11 @@ func (m *UI) handleDialogAction(action dialog.Action) tea.Cmd {
 		if m.focus == uiFocusEditor && !m.attachments.Focused() {
 			cmds = append(cmds, m.textarea.Focus())
 		}
+	case dialog.ActionMCPAuthDeclined:
+		cmds = append(cmds, m.declineMCPAuth(msg.Names))
+		if msg.Close {
+			cmds = append(cmds, m.handleDialogAction(dialog.ActionClose{}))
+		}
 	case dialog.ActionCloseOAuth:
 		m.dialog.CloseFrontDialog()
 

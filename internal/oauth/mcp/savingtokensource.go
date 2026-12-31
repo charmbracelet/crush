@@ -14,7 +14,7 @@ import (
 type savingTokenSource struct {
 	src        oauth2.TokenSource
 	config     *oauth2.Config
-	save       func(*oauth2.Config, *oauth2.Token)
+	save       func(cfg *oauth2.Config, old, refreshed *oauth2.Token)
 	invalidate func(*oauth2.Token, error)
 
 	mu          sync.Mutex
@@ -22,7 +22,7 @@ type savingTokenSource struct {
 	invalidated sync.Once
 }
 
-func newSavingTokenSource(src oauth2.TokenSource, config *oauth2.Config, initial *oauth2.Token, save func(*oauth2.Config, *oauth2.Token), invalidate func(*oauth2.Token, error)) *savingTokenSource {
+func newSavingTokenSource(src oauth2.TokenSource, config *oauth2.Config, initial *oauth2.Token, save func(cfg *oauth2.Config, old, refreshed *oauth2.Token), invalidate func(*oauth2.Token, error)) *savingTokenSource {
 	return &savingTokenSource{
 		src:        src,
 		config:     config,
@@ -45,11 +45,11 @@ func (s *savingTokenSource) Token() (*oauth2.Token, error) {
 		return nil, err
 	}
 	s.mu.Lock()
-	changed := s.last.AccessToken != tok.AccessToken
+	old := s.last
 	s.last = tok
 	s.mu.Unlock()
-	if changed {
-		s.save(s.config, tok)
+	if old.AccessToken != tok.AccessToken {
+		s.save(s.config, old, tok)
 	}
 	return tok, nil
 }

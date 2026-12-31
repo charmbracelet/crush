@@ -1435,6 +1435,10 @@ func (w *ClientWorkspace) MCPAuthenticate(ctx context.Context, name string) erro
 	}
 }
 
+func (w *ClientWorkspace) MCPDeclineAuth(ctx context.Context, name string) error {
+	return w.client.MCPDeclineAuth(ctx, w.workspaceID(), name)
+}
+
 func (w *ClientWorkspace) MCPPendingAuth() []mcp.PendingAuthServer {
 	pending, err := w.client.MCPPendingAuth(context.Background(), w.workspaceID())
 	if err != nil {
@@ -1443,7 +1447,7 @@ func (w *ClientWorkspace) MCPPendingAuth() []mcp.PendingAuthServer {
 	}
 	result := make([]mcp.PendingAuthServer, len(pending))
 	for i, p := range pending {
-		result[i] = mcp.PendingAuthServer{Name: p.Name, URL: p.URL}
+		result[i] = mcp.PendingAuthServer{Name: p.Name, URL: p.URL, Scopes: p.Scopes, Callers: p.Callers}
 	}
 	return result
 }

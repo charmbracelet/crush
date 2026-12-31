@@ -558,7 +558,7 @@ func (c *controllerV1) handleGetWorkspaceMCPPendingAuth(w http.ResponseWriter, r
 	}
 	result := make([]proto.MCPPendingAuthServer, len(pending))
 	for i, p := range pending {
-		result[i] = proto.MCPPendingAuthServer{Name: p.Name, URL: p.URL}
+		result[i] = proto.MCPPendingAuthServer{Name: p.Name, URL: p.URL, Scopes: p.Scopes, Callers: p.Callers}
 	}
 	jsonEncode(w, result)
 }
@@ -604,6 +604,23 @@ func (c *controllerV1) handlePostWorkspaceMCPAuth(w http.ResponseWriter, r *http
 	// in-progress authorization URL to report; the client polls
 	// /mcp/auth-url for that while the flow runs.
 	jsonEncode(w, proto.MCPAuthResponse{})
+}
+
+// handlePostWorkspaceMCPDeclineAuth ends the calls that wait for the user to
+// sign in to a named MCP server.
+func (c *controllerV1) handlePostWorkspaceMCPDeclineAuth(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+
+	req, ok := decodeJSON[proto.MCPNameRequest](c, w, r)
+	if !ok {
+		return
+	}
+
+	if err := c.backend.MCPDeclineAuth(id, req.Name); err != nil {
+		c.handleError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
 }
 
 // handlePostWorkspaceMCPFinishAuth ends the OAuth flow of a named MCP server

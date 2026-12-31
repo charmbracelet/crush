@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
@@ -43,17 +44,31 @@ func (m *UI) authenticateMCP(ctx context.Context, name string) tea.Cmd {
 	}
 }
 
+// declineMCPAuth lets the calls go on that wait for the user to sign in to
+// the named MCP servers.
+func (m *UI) declineMCPAuth(names []string) tea.Cmd {
+	return func() tea.Msg {
+		for _, name := range names {
+			if err := m.com.Workspace.MCPDeclineAuth(context.Background(), name); err != nil {
+				slog.Warn("Failed to decline MCP sign-in", "name", name, "error", err)
+			}
+		}
+		return nil
+	}
+}
+
 // openMCPAuthDialog opens the MCP authentication dialog if any servers
 // are pending auth. Servers disabled for this repository or in the
 // config are skipped: disabling a server that requires auth must not
-// keep asking for authentication. If the dialog is already open, it is
-// brought to the front instead.
+// keep asking for authentication. If the dialog is already open, they
+// join its queue and it is brought to the front instead.
 func (m *UI) openMCPAuthDialog() tea.Cmd {
 	pending := m.filterAuthPending(m.com.Workspace.MCPPendingAuth())
 	if len(pending) == 0 {
 		return nil
 	}
-	if m.dialog.ContainsDialog(dialog.MCPAuthID) {
+	if open, ok := m.dialog.Dialog(dialog.MCPAuthID).(*dialog.MCPAuth); ok {
+		open.Add(pending)
 		m.dialog.BringToFront(dialog.MCPAuthID)
 		return nil
 	}

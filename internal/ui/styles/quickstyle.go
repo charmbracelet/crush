@@ -1263,6 +1263,7 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Dialog.OAuth.Success = lipgloss.NewStyle().Foreground(o.successMoreSubtle)
 	s.Dialog.OAuth.Link = lipgloss.NewStyle().Foreground(o.successMostSubtle).Underline(true)
 	s.Dialog.OAuth.Enter = lipgloss.NewStyle().Foreground(o.keyword)
+	s.Dialog.OAuth.Scope = lipgloss.NewStyle().Foreground(o.keyword)
 	s.Dialog.OAuth.ErrorText = lipgloss.NewStyle().Foreground(o.error)
 	s.Dialog.OAuth.StatusText = lipgloss.NewStyle().Foreground(o.fgMoreSubtle)
 	s.Dialog.OAuth.UserCodeBg = o.bgLeastVisible

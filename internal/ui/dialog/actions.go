@@ -256,6 +256,13 @@ type (
 		Ctx  context.Context
 	}
 
+	// ActionMCPAuthDeclined is sent when the user passes over servers
+	// without signing in to them.
+	ActionMCPAuthDeclined struct {
+		Names []string
+		Close bool
+	}
+
 	// ActionMCPAuthComplete is sent when MCP authentication succeeds.
 	ActionMCPAuthComplete struct {
 		Name string

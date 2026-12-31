@@ -717,6 +717,11 @@ func (w *AppWorkspace) MCPAuthenticate(ctx context.Context, name string) error {
 	return w.app.MCPManager.AuthenticateMCP(ctx, name)
 }
 
+func (w *AppWorkspace) MCPDeclineAuth(_ context.Context, name string) error {
+	w.app.MCPManager.DeclineAuth(name)
+	return nil
+}
+
 func (w *AppWorkspace) MCPPendingAuth() []mcptools.PendingAuthServer {
 	return w.app.MCPManager.PendingAuthMCPs()
 }
@@ -728,6 +733,7 @@ func (w *AppWorkspace) MCPAuthURL(name string) string {
 // -- Lifecycle --
 
 func (w *AppWorkspace) Subscribe(program *tea.Program) {
+	w.app.MCPManager.SetCanSignIn(func() bool { return true })
 	w.app.Subscribe(program)
 }
 

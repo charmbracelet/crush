@@ -90,6 +90,10 @@ func (s *runCoordinator) QueuedPrompts(string) int                        { retu
 func (s *runCoordinator) QueuedPromptsList(string) []message.QueuedPrompt { return nil }
 func (s *runCoordinator) ClearQueue(string)                               {}
 func (s *runCoordinator) AddNote(string, string)                          {}
+func (s *runCoordinator) SuggestCompactInstructions(context.Context, string) (string, error) {
+	return "", nil
+}
+
 func (s *runCoordinator) SummarizePreview(context.Context, string, string) (compaction.Preview, error) {
 	return compaction.Preview{}, nil
 }

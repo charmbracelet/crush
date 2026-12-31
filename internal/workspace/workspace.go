@@ -199,6 +199,9 @@ type Workspace interface {
 	// AgentRestoreSummarize undoes the session's most recent compaction,
 	// bringing back the messages its checkpoint replaced.
 	AgentRestoreSummarize(ctx context.Context, sessionID string) error
+	// AgentSuggestCompactInstructions proposes what a compaction should
+	// emphasize, or "" when there is nothing to propose.
+	AgentSuggestCompactInstructions(ctx context.Context, sessionID string) (string, error)
 	// AgentSummarizePreview writes a checkpoint the user can accept or discard.
 	AgentSummarizePreview(ctx context.Context, sessionID, instructions string) (compaction.Preview, error)
 	AgentConfirmSummarize(ctx context.Context, sessionID string, preview compaction.Preview) error

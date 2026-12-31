@@ -497,11 +497,11 @@ func (c *Commands) defaultCommands() []*CommandItem {
 	// whenever a checkpoint exists rather than only just after one.
 	if c.hasSession && c.hasCheckpoint {
 		commands = append(commands, NewCommandItem(
-			c.com.Styles, "restore", "Restore Checkpoint", "",
+			c.com.Styles, "restore", "Undo Compaction", "",
 			ActionRestoreSummarize{
 				SessionID: c.sessionID,
 			},
-		).WithAliases("uncompact", "undo"))
+		).WithAliases("uncompact", "undo", "restore checkpoint"))
 	}
 
 	// Add reasoning toggle for models that support it
@@ -677,6 +677,6 @@ func compactArguments() []commands.Argument {
 	return []commands.Argument{{
 		ID:          CompactInstructionsArg,
 		Title:       "Instructions",
-		Description: `e.g. "focus on the failing tests"`,
+		Description: "e.g. focus on the failing tests",
 	}}
 }

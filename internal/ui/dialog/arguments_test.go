@@ -141,13 +141,7 @@ func TestArgumentsShortScreenKeepsFocusedField(t *testing.T) {
 func compactDialog(t *testing.T) *Arguments {
 	t.Helper()
 	s := styles.CharmtonePantera()
-	return NewArguments(
-		&common.Common{Styles: &s},
-		"Compact Session",
-		"Optional: tell the checkpoint what to emphasize.",
-		compactArguments(),
-		ActionSummarize{SessionID: "s-1"},
-	)
+	return NewCompactArguments(&common.Common{Styles: &s}, "Compact Session", ActionSummarize{SessionID: "s-1"})
 }
 
 // TestCompactDialogSubmitsEmpty is the whole reason the field is optional: a
@@ -172,6 +166,42 @@ func TestCompactDialogCarriesInstructions(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, "focus on the failing tests", submitted.Instructions)
 	require.Equal(t, "focus on the failing tests", submitted.Args[CompactInstructionsArg])
+}
+
+// TestCompactDialogSuggestion verifies a suggestion is only a hint until tab
+// accepts it, never replaces typed text, and does not resize the dialog.
+func TestCompactDialogSuggestion(t *testing.T) {
+	t.Parallel()
+	enter, tab := tea.KeyPressMsg{Code: tea.KeyEnter}, tea.KeyPressMsg{Code: tea.KeyTab}
+	const suggestion = "keep the login redirect bug and its failing test"
+
+	d := compactDialog(t)
+	before := drawFits(t, d, 100, 30)
+	require.Contains(t, strings.Join(before, "\n"), "> e.g. focus on the failing tests")
+	require.NotContains(t, strings.Join(before, "\n"), "Instructions")
+	require.NotContains(t, strings.Join(before, "\n"), "tab")
+
+	d.SetSuggestion("")
+	require.Equal(t, before, drawFits(t, d, 100, 30))
+
+	d.SetSuggestion(suggestion)
+	after := drawFits(t, d, 100, 30)
+	require.Contains(t, strings.Join(after, "\n"), "> "+suggestion)
+	require.Contains(t, strings.Join(after, "\n"), "tab use suggestion")
+	require.Equal(t, lipgloss.Width(strings.TrimSpace(before[len(before)/2])), lipgloss.Width(strings.TrimSpace(after[len(after)/2])))
+	cur := d.Draw(uv.NewScreenBuffer(100, 30), image.Rect(0, 0, 100, 30))
+	require.NotNil(t, cur)
+	require.Contains(t, after[cur.Y], suggestion, "the cursor is on the input row")
+
+	require.Empty(t, d.HandleMsg(enter).(ActionSummarize).Instructions, "enter alone does not accept it")
+	d.HandleMsg(tab)
+	require.Equal(t, suggestion, d.HandleMsg(enter).(ActionSummarize).Instructions)
+
+	d = compactDialog(t)
+	d.inputs[0].SetValue("mine")
+	d.SetSuggestion(suggestion)
+	d.HandleMsg(tab)
+	require.Equal(t, "mine", d.HandleMsg(enter).(ActionSummarize).Instructions)
 }
 
 // TestCompactArgumentIsOptional is the data behind the label and the missing

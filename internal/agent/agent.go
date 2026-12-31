@@ -209,6 +209,7 @@ type SessionAgent interface {
 	Summarize(context.Context, string, Model, string, fantasy.ProviderOptions, func(context.Context, *fantasy.ProviderError) error) error
 	RestoreSummarize(context.Context, string) error
 	SummarizePreview(context.Context, string, Model, string, fantasy.ProviderOptions, func(context.Context, *fantasy.ProviderError) error) (compaction.Preview, error)
+	SuggestCompactInstructions(ctx context.Context, sessionID string) (string, error)
 	ConfirmSummarize(context.Context, string, compaction.Preview) error
 	DiscardSummarize(context.Context, string, string) error
 	Model() Model

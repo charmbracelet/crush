@@ -59,6 +59,10 @@ func (c *errorCoordinator) GenerateTitle(context.Context, string, string)   {}
 func (c *errorCoordinator) SetHostContext(proto.HostContext)                {}
 func (c *errorCoordinator) HostContext() proto.HostContext                  { return proto.HostContext{} }
 
+func (c *errorCoordinator) SuggestCompactInstructions(context.Context, string) (string, error) {
+	return "", nil
+}
+
 func (c *errorCoordinator) SummarizePreview(context.Context, string, string) (compaction.Preview, error) {
 	return compaction.Preview{}, nil
 }

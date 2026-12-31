@@ -106,6 +106,7 @@ server just goes without the usage meter and Hyper balance.
 | `POST`   | `{id}/agent/sessions/{sid}/notes`                    | Leaves a note for the next prompt.                                                              |
 | `POST`   | `{id}/agent/sessions/{sid}/summarize`                | Summarizes the session so it takes up less context.                                             |
 | `DELETE` | `{id}/agent/sessions/{sid}/summarize`                | Undoes the latest summary and brings back the messages it replaced. `400` if there is none.     |
+| `POST`   | `{id}/agent/sessions/{sid}/summarize/suggestion`     | Suggests what a summary should emphasize, without summarizing the session.                      |
 | `POST`   | `{id}/agent/sessions/{sid}/summarize/preview`        | Writes a checkpoint to read before keeping it. `409` if cancelled, `400` if nothing to compact. |
 | `POST`   | `{id}/agent/sessions/{sid}/summarize/preview/accept` | Keeps a previewed checkpoint. The body is the preview as the server returned it.                |
 | `DELETE` | `{id}/agent/sessions/{sid}/summarize/preview/{cid}`  | Throws a previewed checkpoint away.                                                             |

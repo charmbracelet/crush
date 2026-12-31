@@ -1000,6 +1000,17 @@ func (c *controllerV1) handlePostWorkspaceAgentSessionSummarize(w http.ResponseW
 	w.WriteHeader(http.StatusOK)
 }
 
+// handlePostWorkspaceAgentSessionSummarizeSuggestion proposes what a
+// compaction should emphasize.
+func (c *controllerV1) handlePostWorkspaceAgentSessionSummarizeSuggestion(w http.ResponseWriter, r *http.Request) {
+	instructions, err := c.backend.SuggestCompactInstructions(r.Context(), r.PathValue("id"), r.PathValue("sid"))
+	if err != nil {
+		c.handleError(w, r, err)
+		return
+	}
+	jsonEncode(w, proto.SummarizeSuggestion{Instructions: instructions})
+}
+
 // handlePostWorkspaceAgentSessionSummarizePreview writes a checkpoint
 // without adopting it.
 func (c *controllerV1) handlePostWorkspaceAgentSessionSummarizePreview(w http.ResponseWriter, r *http.Request) {

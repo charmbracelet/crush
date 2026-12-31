@@ -418,6 +418,20 @@ func (b *Backend) SummarizePreviewSession(ctx context.Context, workspaceID, sess
 	return coord.SummarizePreview(ctx, sessionID, instructions)
 }
 
+// SuggestCompactInstructions proposes what a compaction of the session should
+// emphasize.
+func (b *Backend) SuggestCompactInstructions(ctx context.Context, workspaceID, sessionID string) (string, error) {
+	ws, err := b.GetWorkspace(workspaceID)
+	if err != nil {
+		return "", err
+	}
+	coord := ws.Coordinator()
+	if coord == nil {
+		return "", ErrAgentNotInitialized
+	}
+	return coord.SuggestCompactInstructions(ctx, sessionID)
+}
+
 // ConfirmSummarizeSession adopts a previewed checkpoint.
 func (b *Backend) ConfirmSummarizeSession(ctx context.Context, workspaceID, sessionID string, preview compaction.Preview) error {
 	ws, err := b.GetWorkspace(workspaceID)

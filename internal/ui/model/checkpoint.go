@@ -3,12 +3,40 @@ package model
 import (
 	"context"
 	"fmt"
+	"log/slog"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/crush/internal/compaction"
 	"github.com/charmbracelet/crush/internal/ui/dialog"
 	"github.com/charmbracelet/crush/internal/ui/util"
 )
+
+// compactSuggestionMsg carries proposed instructions to the dialog that was
+// opened for them, which may be closed by now.
+type compactSuggestionMsg struct {
+	dialog *dialog.Arguments
+	text   string
+}
+
+// openCompactDialog asks what a compaction should emphasize before running
+// action, and fetches a suggestion for the answer. The dialog is usable
+// without one, so a failure is only logged.
+func (m *UI) openCompactDialog(title, sessionID string, action dialog.Action) tea.Cmd {
+	d := dialog.NewCompactArguments(m.com, title, action)
+	m.dialog.OpenDialog(d)
+	if m.isAgentBusy() {
+		// The compaction would be refused, so do not pay for a suggestion.
+		return nil
+	}
+	return func() tea.Msg {
+		text, err := m.com.Workspace.AgentSuggestCompactInstructions(context.Background(), sessionID)
+		if err != nil {
+			slog.Debug("No compact suggestion", "session_id", sessionID, "error", err)
+			return nil
+		}
+		return compactSuggestionMsg{dialog: d, text: text}
+	}
+}
 
 // previewCheckpointMsg carries a checkpoint staged in sessionID back from the
 // workspace so the model can hold it for the accept/discard commands, or why

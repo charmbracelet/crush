@@ -57,6 +57,10 @@ func (c *initFakeCoordinator) SessionModel(context.Context, string) (agent.Model
 	return agent.Model{}, nil
 }
 func (c *initFakeCoordinator) UpdateModels(context.Context) error { return nil }
+func (c *initFakeCoordinator) SuggestCompactInstructions(context.Context, string) (string, error) {
+	return "", nil
+}
+
 func (c *initFakeCoordinator) SummarizePreview(context.Context, string, string) (compaction.Preview, error) {
 	return compaction.Preview{}, nil
 }

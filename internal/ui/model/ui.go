@@ -1603,6 +1603,8 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.sendProgressBar = xstrings.ContainsAnyOf(termVersion, "ghostty", "iterm2", "rio")
 		}
 		return m, nil
+	case compactSuggestionMsg:
+		msg.dialog.SetSuggestion(msg.text)
 	case previewCheckpointMsg:
 		cmds = append(cmds, m.showCheckpointPreview(msg))
 	case discardPreviewMsg:
@@ -2883,14 +2885,7 @@ func (m *UI) handleDialogAction(action dialog.Action) tea.Cmd {
 		// the arguments dialog carries Args, so it runs straight through.
 		if len(msg.Arguments) > 0 && msg.Args == nil {
 			m.dialog.CloseFrontDialog()
-			m.dialog.OpenDialog(dialog.NewArguments(
-				m.com,
-				"Compact Session",
-				m.com.Styles.Dialog.Arguments.InputLabelBlurred.Render("Optional")+" "+
-					m.com.Styles.Dialog.Arguments.InputLabelFocused.Render("tell the checkpoint what to emphasize. Empty is fine, and means a general summary of the whole session."),
-				msg.Arguments,
-				msg,
-			))
+			cmds = append(cmds, m.openCompactDialog("Compact Session", msg.SessionID, msg))
 			break
 		}
 		if m.isAgentBusy() {
@@ -2914,14 +2909,7 @@ func (m *UI) handleDialogAction(action dialog.Action) tea.Cmd {
 		// action handed back carries Args and runs straight through.
 		if len(msg.Arguments) > 0 && msg.Args == nil {
 			m.dialog.CloseFrontDialog()
-			m.dialog.OpenDialog(dialog.NewArguments(
-				m.com,
-				"Compact (Preview First)",
-				m.com.Styles.Dialog.Arguments.InputLabelBlurred.Render("Optional")+" "+
-					m.com.Styles.Dialog.Arguments.InputLabelFocused.Render("tell the checkpoint what to emphasize. The result is written for reading, and only applied if you keep it."),
-				msg.Arguments,
-				msg,
-			))
+			cmds = append(cmds, m.openCompactDialog("Compact (Preview First)", msg.SessionID, msg))
 			break
 		}
 		if m.isAgentBusy() {
@@ -2945,7 +2933,7 @@ func (m *UI) handleDialogAction(action dialog.Action) tea.Cmd {
 		m.dialog.CloseDialog(dialog.CommandsID)
 	case dialog.ActionRestoreSummarize:
 		if m.isAgentBusy() {
-			cmds = append(cmds, util.ReportWarn("Agent is busy, please wait before restoring the checkpoint..."))
+			cmds = append(cmds, util.ReportWarn("Agent is busy, please wait before undoing the compaction..."))
 			break
 		}
 		cmds = append(cmds, tea.Sequence(

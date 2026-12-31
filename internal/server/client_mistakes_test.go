@@ -27,6 +27,10 @@ func (*refusingCoordinator) Summarize(context.Context, string, string) error {
 	return agent.ErrSessionBusy
 }
 
+func (*refusingCoordinator) SuggestCompactInstructions(context.Context, string) (string, error) {
+	return "", nil
+}
+
 func (*refusingCoordinator) SummarizePreview(context.Context, string, string) (compaction.Preview, error) {
 	return compaction.Preview{}, agent.ErrSessionBusy
 }

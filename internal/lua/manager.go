@@ -1,0 +1,465 @@
+// Package lua runs plugins written in Lua.
+//
+// A plugin is a Lua file that calls functions of the global crush table to
+// add to Crush or to change it. The package has three parts:
+//
+//   - [Manager] loads a project's plugins and keeps what they registered, in
+//     one registry per kind of thing. The rest of Crush reads those: the
+//     agent asks for tools, the UI for commands and panels.
+//   - [Plugin] is one plugin's interpreter, with the rules for running its
+//     code: one thread of it at a time, and never on the UI's goroutine.
+//   - Each remaining file adds one part of the crush table.
+//
+// What plugins act on is behind interfaces: [UI] is the terminal UI and
+// [Host] the rest of Crush, such as sessions and the agent. The package
+// imports neither, and a process without a UI still runs the rest of a
+// plugin.
+//
+// A nil [Manager] is valid and has no plugins.
+package lua
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"log/slog"
+	"os"
+	"slices"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+// stopTimeout bounds the stop handlers, so a plugin cannot keep Crush from
+// exiting or reloading.
+const stopTimeout = 2 * time.Second
+
+// ErrNoUI is returned for requests to the UI in a process without one, such
+// as crush run.
+var ErrNoUI = errors.New("there is no UI")
+
+// Options says which plugins a [Manager] loads and what they run with.
+type Options struct {
+	// Files returns the plugins' entry files in load order. It is asked
+	// again on every reload.
+	Files func() []string
+	// WorkingDir is the project directory.
+	WorkingDir string
+	// Interactive means a terminal UI is going to attach. Requests to it
+	// wait for that; without it they fail with [ErrNoUI].
+	Interactive bool
+	// Env returns the environment plugins see and their commands start
+	// with. Nil means the process's.
+	Env func() []string
+}
+
+type interactiveKey struct{}
+
+// WithInteractive marks ctx as belonging to a process that is going to show a
+// terminal UI, for whoever creates the [Manager].
+func WithInteractive(ctx context.Context) context.Context {
+	return context.WithValue(ctx, interactiveKey{}, true)
+}
+
+// IsInteractive reports whether [WithInteractive] marked ctx.
+func IsInteractive(ctx context.Context) bool {
+	interactive, _ := ctx.Value(interactiveKey{}).(bool)
+	return interactive
+}
+
+// UI is the terminal UI as plugins use it. Requests are the structs of this
+// package that say so, such as [Notify].
+type UI interface {
+	// Do carries out one request and returns its result once there is
+	// one, which for a dialog is when the user has answered. It is never
+	// called on the UI's goroutine.
+	Do(ctx context.Context, request any) (any, error)
+	// Redraw asks for a new frame because a view changed. It must not
+	// block.
+	Redraw()
+}
+
+// Host is Crush without its UI as plugins use it: sessions, the agent, the
+// config. Requests are structs of this package, as for [UI].
+type Host interface {
+	// Do carries out one request and returns its result.
+	Do(ctx context.Context, request any) (any, error)
+}
+
+// Manager holds the plugins of one project.
+type Manager struct {
+	opts      Options
+	busyLimit time.Duration
+
+	mu      sync.RWMutex
+	plugins []*Plugin
+	started bool
+	changed []func()
+
+	ui      atomic.Pointer[UI]
+	uiReady chan struct{} // closed once a UI attached
+	host    atomic.Pointer[Host]
+	session atomic.Pointer[string]
+	notices line
+
+	handlers registry[*handler]
+	drawers  registry[*drawer]
+}
+
+// NewManager returns a manager without plugins. Load loads them.
+func NewManager(opts Options) *Manager {
+	if opts.Env == nil {
+		opts.Env = os.Environ
+	}
+	return &Manager{opts: opts, busyLimit: busyLimit, uiReady: make(chan struct{})}
+}
+
+// Load runs every plugin's file. A plugin that fails is left out and keeps
+// its error, see [Manager.Plugins]; the others load regardless, so one bad
+// plugin never keeps Crush from starting.
+func (m *Manager) Load(ctx context.Context) {
+	if m == nil {
+		return
+	}
+	var files []string
+	if m.opts.Files != nil {
+		files = m.opts.Files()
+	}
+	var loaded []*Plugin
+	for _, file := range files {
+		p := newPlugin(m, file)
+		// The more specific of two plugins with one name wins, as for
+		// everything else in Crush. Those come later.
+		loaded = slices.DeleteFunc(loaded, func(other *Plugin) bool {
+			if other.name != p.name {
+				return false
+			}
+			slog.Info("Plugin replaced by one with the same name", "plugin", p.name, "old", other.file, "new", p.file)
+			other.close()
+			return true
+		})
+		if err := p.load(ctx); err != nil {
+			slog.Error("Failed to load plugin", "plugin", p.name, "file", p.file, "error", err)
+			p.close()
+			p.err = err
+		}
+		loaded = append(loaded, p)
+	}
+	m.mu.Lock()
+	m.plugins = loaded
+	started := m.started
+	m.mu.Unlock()
+	if started {
+		m.startPlugins(true)
+	}
+	m.notifyChanged()
+}
+
+// Start lets the plugins run: their timers begin, and events reach them.
+func (m *Manager) Start() {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	if m.started {
+		m.mu.Unlock()
+		return
+	}
+	m.started = true
+	m.mu.Unlock()
+	m.startPlugins(false)
+}
+
+func (m *Manager) startPlugins(reload bool) {
+	for _, p := range m.all() {
+		if p.err != nil {
+			m.notify(Notify{Plugin: p.name, Text: "Plugin " + p.name + " did not load: " + p.err.Error(), Level: LevelError})
+			continue
+		}
+		p.start()
+	}
+	m.Post(EventStart, "", Event{"reload": reload})
+}
+
+// Reload loads the plugins again from their files.
+func (m *Manager) Reload(ctx context.Context) {
+	if m == nil {
+		return
+	}
+	m.unload()
+	m.Load(ctx)
+}
+
+// Close unloads the plugins, telling them first.
+func (m *Manager) Close() {
+	if m == nil {
+		return
+	}
+	m.unload()
+}
+
+func (m *Manager) unload() {
+	ctx, cancel := context.WithTimeout(context.Background(), stopTimeout)
+	defer cancel()
+	m.mu.RLock()
+	started := m.started
+	m.mu.RUnlock()
+	if started {
+		m.Emit(ctx, EventStop, "", Event{})
+	}
+	m.mu.Lock()
+	plugins := m.plugins
+	m.plugins = nil
+	m.mu.Unlock()
+	var wg sync.WaitGroup
+	for _, p := range plugins {
+		wg.Go(p.close)
+	}
+	wg.Wait()
+}
+
+// Info describes a plugin to the user.
+type Info struct {
+	Name string
+	File string
+	// Err is why the plugin did not load or had to be stopped, nil if it is
+	// fine.
+	Err error
+}
+
+// Plugins describes every plugin in load order, failed ones included.
+func (m *Manager) Plugins() []Info {
+	var infos []Info
+	for _, p := range m.all() {
+		infos = append(infos, Info{Name: p.name, File: p.file, Err: p.err})
+	}
+	return infos
+}
+
+func (m *Manager) all() []*Plugin {
+	if m == nil {
+		return nil
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return slices.Clone(m.plugins)
+}
+
+// OnChange calls fn whenever plugins register or remove something, and after
+// a reload. fn runs on any goroutine and must not block.
+func (m *Manager) OnChange(fn func()) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.changed = append(m.changed, fn)
+}
+
+func (m *Manager) notifyChanged() {
+	m.mu.RLock()
+	listeners := slices.Clone(m.changed)
+	m.mu.RUnlock()
+	for _, fn := range listeners {
+		fn()
+	}
+}
+
+// AttachUI connects the terminal UI. Requests made before wait for it.
+func (m *Manager) AttachUI(ui UI) {
+	if m == nil {
+		return
+	}
+	if m.ui.Swap(&ui) == nil {
+		close(m.uiReady)
+	}
+}
+
+// AttachHost connects the rest of Crush. It comes before [Manager.Start].
+func (m *Manager) AttachHost(host Host) {
+	if m != nil {
+		m.host.Store(&host)
+	}
+}
+
+// doHost asks the host for something and waits for the result.
+func (m *Manager) doHost(ctx context.Context, request any) (any, error) {
+	host := m.host.Load()
+	if host == nil {
+		return nil, errLoading
+	}
+	return (*host).Do(ctx, request)
+}
+
+// SetSession says which session the user is in, "" for none yet. Plugins
+// hear of a change as [EventSessionChange].
+func (m *Manager) SetSession(id string) {
+	if m == nil {
+		return
+	}
+	var previous string
+	if old := m.session.Swap(&id); old != nil {
+		previous = *old
+	}
+	if previous != id {
+		m.Post(EventSessionChange, "", Event{"session": id, "previous": previous})
+	}
+}
+
+// Session returns the session the user is in, "" for none.
+func (m *Manager) Session() string {
+	if m == nil {
+		return ""
+	}
+	if id := m.session.Load(); id != nil {
+		return *id
+	}
+	return ""
+}
+
+// do asks the UI for something and waits for the result.
+func (m *Manager) do(ctx context.Context, request any) (any, error) {
+	if m.ui.Load() == nil {
+		if !m.opts.Interactive {
+			return nil, ErrNoUI
+		}
+		select {
+		case <-m.uiReady:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	return (*m.ui.Load()).Do(ctx, request)
+}
+
+// notify shows a message without waiting for the UI. Messages keep their
+// order, so the last one is what stays on screen.
+func (m *Manager) notify(n Notify) {
+	m.notices.add(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		if _, err := m.do(ctx, n); err != nil {
+			slog.Info("Plugin message not shown", "plugin", n.Plugin, "message", n.Text, "error", err)
+		}
+	})
+}
+
+func (m *Manager) redraw() {
+	if ui := m.ui.Load(); ui != nil {
+		(*ui).Redraw()
+	}
+}
+
+// Level says how a [Notify] message is meant.
+type Level string
+
+// Values of [Level].
+const (
+	LevelInfo    Level = "info"
+	LevelSuccess Level = "success"
+	LevelWarn    Level = "warn"
+	LevelError   Level = "error"
+)
+
+// Notify asks the UI to show a short message.
+type Notify struct {
+	Plugin string
+	Text   string
+	Level  Level
+	// TTL is how long to show it. Zero means the UI's default.
+	TTL time.Duration
+	// Desktop also sends it as a desktop notification, which the user
+	// only sees while Crush is not focused.
+	Desktop bool
+}
+
+// maxWaiting is how many functions wait in a [line]. If there are more, they
+// are messages from a loop, which would go on for a long time after it.
+const maxWaiting = 100
+
+// line runs functions one after another on a goroutine of its own. Of those
+// that wait only the last maxWaiting count.
+type line struct {
+	mu      sync.Mutex
+	tasks   []func()
+	running bool
+}
+
+func (l *line) add(task func()) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.tasks = append(l.tasks, task)
+	l.tasks = l.tasks[max(0, len(l.tasks)-maxWaiting):]
+	if !l.running {
+		l.running = true
+		go l.run()
+	}
+}
+
+func (l *line) run() {
+	for {
+		l.mu.Lock()
+		if len(l.tasks) == 0 {
+			l.running = false
+			l.mu.Unlock()
+			return
+		}
+		task := l.tasks[0]
+		l.tasks = l.tasks[1:]
+		l.mu.Unlock()
+		task()
+	}
+}
+
+// registry keeps what plugins registered of one kind, oldest first.
+type registry[T any] struct {
+	mu      sync.RWMutex
+	nextID  int
+	entries []entry[T]
+}
+
+type entry[T any] struct {
+	id    int
+	value T
+}
+
+// add registers value and returns how to take it back.
+func (r *registry[T]) add(value T) (remove func()) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	id := r.nextID
+	r.nextID++
+	// Readers keep the slice they got, so never change it in place.
+	r.entries = append(slices.Clip(r.entries), entry[T]{id: id, value: value})
+	return func() {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		i, found := slices.BinarySearchFunc(r.entries, id, func(e entry[T], id int) int { return cmp.Compare(e.id, id) })
+		if found {
+			r.entries = slices.Concat(r.entries[:i], r.entries[i+1:])
+		}
+	}
+}
+
+// all returns what is registered, oldest first.
+func (r *registry[T]) all() []T {
+	r.mu.RLock()
+	entries := r.entries
+	r.mu.RUnlock()
+	values := make([]T, len(entries))
+	for i, e := range entries {
+		values[i] = e.value
+	}
+	return values
+}
+
+// register adds value to r for the plugin and returns how to take it back,
+// telling the rest of Crush both times.
+func register[T any](p *Plugin, r *registry[T], value T) (remove func()) {
+	undo := r.add(value)
+	p.m.notifyChanged()
+	return func() {
+		undo()
+		p.m.notifyChanged()
+	}
+}

@@ -97,6 +97,9 @@ const (
 )
 
 type Styles struct {
+	// Tokens are the colors of the palette by name.
+	Tokens *Tokens
+
 	// ANSI holds the 16 standard ANSI colors (0-7 normal, 8-15 bright)
 	// used to remap legible colors onto raw terminal output, such as the
 	// output of bang-mode shell commands. Terminal programs emit the

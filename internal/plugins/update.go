@@ -64,7 +64,7 @@ func Update(ctx context.Context, opts UpdateOptions) (Result, error) {
 	// Pointing the same commit at a new ref is still a change worth
 	// recording, even when no file had to be rewritten.
 	if res.UpToDate && opts.Ref != "" && opts.Ref != recorded.Ref {
-		updated := recorded
+		updated := res.Manifest
 		updated.Ref = opts.Ref
 		if err := updated.Save(dir); err != nil {
 			return Result{}, err

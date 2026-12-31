@@ -9,9 +9,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// TestResetCache is not parallel: it asserts on the package-wide cache.
 func TestResetCache(t *testing.T) {
-	t.Parallel()
-
 	storeCached(imageKey{id: "a", cols: 10, rows: 10}, cachedImage{blocks: "a"})
 	storeCached(imageKey{id: "b", cols: 20, rows: 20}, cachedImage{blocks: "b"})
 
@@ -24,9 +23,8 @@ func TestResetCache(t *testing.T) {
 	require.Equal(t, 0, length)
 }
 
+// TestResetIdempotent is not parallel: it asserts on the package-wide cache.
 func TestResetIdempotent(t *testing.T) {
-	t.Parallel()
-
 	// Calling Reset on an empty cache should not panic.
 	ResetCache()
 

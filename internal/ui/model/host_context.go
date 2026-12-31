@@ -2,6 +2,7 @@ package model
 
 import (
 	"context"
+	"log/slog"
 	"time"
 
 	"github.com/charmbracelet/crush/internal/workspace"
@@ -23,5 +24,19 @@ func hostOpenFiles(ws workspace.Workspace) func() []string {
 			return hc.OpenFiles
 		}
 		return append([]string{hc.ActiveFile}, hc.OpenFiles...)
+	}
+}
+
+// projectFiles returns a function that lists the project's files for the
+// file completions, and none when that fails or is slow.
+func projectFiles(ws workspace.Workspace) func() []string {
+	return func() []string {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		files, err := ws.ListFiles(ctx)
+		if err != nil {
+			slog.Warn("Failed to list the project's files", "error", err)
+		}
+		return files
 	}
 }

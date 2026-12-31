@@ -344,7 +344,7 @@ func (a *Arguments) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 			a.inputs[i].SetWidth(inputWidth)
 			a.inputs[i].SetCursor(a.inputs[i].Position())
 		}
-		fields[i] = lipgloss.JoinVertical(lipgloss.Left, labels[i], a.inputs[i].View(), "")
+		fields[i] = lipgloss.JoinVertical(lipgloss.Left, labels[i], common.TextInputView(a.inputs[i]), "")
 	}
 
 	renderedFields := lipgloss.JoinVertical(lipgloss.Left, fields...)

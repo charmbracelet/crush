@@ -26,6 +26,12 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
+// sessionLoadFailedMsg reports that the session load seq failed.
+type sessionLoadFailedMsg struct {
+	seq uint64
+	err error
+}
+
 // loadSessionMsg is a message indicating that a session and its files have
 // been loaded.
 type loadSessionMsg struct {
@@ -40,6 +46,8 @@ type loadSessionMsg struct {
 	// subagent of each open latest dispatch is still working. A dispatch
 	// missing here is treated as finished.
 	dispatchBusy map[string]bool
+	// interrupted is the work cut off when Crush last closed.
+	interrupted []message.InterruptedWork
 }
 
 // nestedTranscriptsMsg carries the transcripts of the agent sessions started
@@ -71,6 +79,10 @@ type sessionLoad struct {
 	// so these are replayed on top of them once they land; otherwise an
 	// event between the read and the apply would be lost.
 	childEvents []pubsub.Event[message.Message]
+	// applied is set once the latest load puts its session on screen. A
+	// failed load leaves it unset: starting that load hid the open session's
+	// terminal and cancelled its nested reads, which only a reload restores.
+	applied bool
 }
 
 // nestedLoadConcurrency bounds the nested transcript reads of a session
@@ -155,12 +167,17 @@ func (m *UI) abandonSessionLoad() {
 }
 
 // finishSessionLoad releases the context of the latest load once nothing
-// more is read for it. Its sequence number stays current.
+// more is read for it. Its sequence number and applied flag stay current.
 func (m *UI) finishSessionLoad() {
 	if m.sessionLoad.cancel != nil {
 		m.sessionLoad.cancel()
 	}
-	m.sessionLoad = sessionLoad{seq: m.sessionLoad.seq}
+	m.sessionLoad = sessionLoad{seq: m.sessionLoad.seq, applied: m.sessionLoad.applied}
+}
+
+// showsSession reports whether the latest session load put id on screen.
+func (m *UI) showsSession(id string) bool {
+	return m.sessionLoad.applied && m.currentSessionID() == id
 }
 
 // sessionLoadCmd returns the commands of the session load seq, which read
@@ -174,6 +191,7 @@ func (m *UI) sessionLoadCmd(ctx context.Context, seq uint64, sessionID string) t
 			sessionFiles []SessionFile
 			readFiles    []string
 			messages     []message.Message
+			interrupted  []message.InterruptedWork
 		)
 		g, gctx := errgroup.WithContext(ctx)
 		g.Go(func() (err error) {
@@ -192,15 +210,22 @@ func (m *UI) sessionLoadCmd(ctx context.Context, seq uint64, sessionID string) t
 			return nil
 		})
 		g.Go(func() (err error) {
-			messages, err = m.com.Workspace.ListMessages(gctx, sessionID)
-			return err
+			if messages, err = m.com.Workspace.ListMessages(gctx, sessionID); err != nil {
+				return err
+			}
+			// Read after the messages, or a prompt stored in between would
+			// be shown next to the work it picked up.
+			if interrupted, err = m.com.Workspace.AgentInterrupted(gctx, sessionID); err != nil {
+				slog.Error("Failed to look for interrupted work", "session_id", sessionID, "error", err)
+			}
+			return nil
 		})
 		if err := g.Wait(); err != nil {
 			if ctx.Err() != nil {
 				// A newer load superseded this one.
 				return nil
 			}
-			return util.ReportError(err)
+			return sessionLoadFailedMsg{seq: seq, err: err}
 		}
 
 		return loadSessionMsg{
@@ -210,6 +235,7 @@ func (m *UI) sessionLoadCmd(ctx context.Context, seq uint64, sessionID string) t
 			readFiles:    readFiles,
 			messages:     messages,
 			dispatchBusy: m.probeOpenDispatches(messages),
+			interrupted:  interrupted,
 		}
 	}
 	return tea.Batch(load, m.refreshSkillOverrides(), m.reportCurrentSession(sessionID))
@@ -384,28 +410,17 @@ func (m *UI) probeOpenDispatches(msgs []message.Message) map[string]bool {
 	for i := range msgs {
 		ptrs[i] = &msgs[i]
 	}
-	open := make(map[string]bool)
-	for _, state := range agent.LatestDispatches(ptrs) {
-		if state.Open {
-			open[state.CallID] = true
-		}
-	}
-	if len(open) == 0 {
-		return nil
-	}
 	ws := m.com.Workspace
-	busy := make(map[string]bool, len(open))
-	for i := range msgs {
-		if msgs[i].Role != message.Assistant {
+	var busy map[string]bool
+	for run, state := range agent.DispatchStates(ptrs) {
+		if !state.Open {
 			continue
 		}
-		for _, tc := range msgs[i].ToolCalls() {
-			if !open[tc.ID] {
-				continue
-			}
-			id := ws.CreateAgentToolSessionID(msgs[i].ID, tc.ID)
-			busy[id] = ws.AgentIsSessionBusy(id)
+		if busy == nil {
+			busy = make(map[string]bool)
 		}
+		id := ws.CreateAgentToolSessionID(run.MessageID, run.CallID)
+		busy[id] = ws.AgentIsSessionBusy(id)
 	}
 	return busy
 }

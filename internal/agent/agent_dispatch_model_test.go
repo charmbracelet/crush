@@ -15,6 +15,7 @@ import (
 	"charm.land/fantasy"
 
 	"github.com/charmbracelet/crush/internal/agent/tools"
+	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/csync"
 	"github.com/charmbracelet/crush/internal/message"
@@ -56,6 +57,7 @@ func newOverrideTestCoordinator(t *testing.T) (*coordinator, fakeEnv) {
 	cfg.SetupAgents()
 
 	c := &coordinator{
+		mcp:         mcp.NewManager(cfg),
 		cfg:         cfg,
 		sessions:    env.sessions,
 		messages:    env.messages,
@@ -64,6 +66,7 @@ func newOverrideTestCoordinator(t *testing.T) (*coordinator, fakeEnv) {
 		filetracker: *env.filetracker,
 		dispatched:  csync.NewMap[string, *dispatchedAgent](),
 	}
+	stopBackgroundOnCleanup(t, c)
 	require.NoError(t, c.rebuildModels(context.Background()))
 	return c, env
 }
@@ -224,7 +227,7 @@ func TestOverrideDispatchAgent(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, agents, 2, "the read and write variants are built")
 
-	agent, sel, ok, refusal := c.overrideDispatchAgent(ctx, accessRead, AgentDispatchParams{
+	agent, sel, ok, refusal := c.overrideDispatchAgent(ctx, accessRead, false, AgentDispatchParams{
 		Model:    "other-model",
 		Provider: "other",
 	}, parent)
@@ -238,7 +241,7 @@ func TestOverrideDispatchAgent(t *testing.T) {
 	// The override model is shared, so a second dispatch on the same
 	// selection reuses the build instead of rebuilding the provider.
 	builds := len(c.builds)
-	_, _, _, refusal = c.overrideDispatchAgent(ctx, accessRead, AgentDispatchParams{
+	_, _, _, refusal = c.overrideDispatchAgent(ctx, accessRead, false, AgentDispatchParams{
 		Model:    "other-model",
 		Provider: "other",
 	}, parent)
@@ -246,12 +249,12 @@ func TestOverrideDispatchAgent(t *testing.T) {
 	require.Len(t, c.builds, builds)
 
 	// Without an override a parent on the default keeps the shared agent.
-	agent, _, ok, refusal = c.overrideDispatchAgent(ctx, accessRead, AgentDispatchParams{}, parent)
+	agent, _, ok, refusal = c.overrideDispatchAgent(ctx, accessRead, false, AgentDispatchParams{}, parent)
 	require.Empty(t, refusal)
 	require.False(t, ok)
 	require.Nil(t, agent)
 
-	_, _, _, refusal = c.overrideDispatchAgent(ctx, accessRead, AgentDispatchParams{
+	_, _, _, refusal = c.overrideDispatchAgent(ctx, accessRead, false, AgentDispatchParams{
 		Provider: "other",
 	}, parent)
 	require.Contains(t, refusal, "provider is given without model")
@@ -611,8 +614,7 @@ func TestDispatchModelCatalog(t *testing.T) {
 	cfg := c.cfg.Config()
 
 	catalog := dispatchModelCatalog(cfg)
-	require.Equal(t, "\n\nModels available to `model`, by `provider`:\n"+
-		"\n- `mock`: mock-model, mock-reasoner [low|high], mock-thinker [on|off]"+
+	require.Equal(t, "- `mock`: mock-model, mock-reasoner [low|high], mock-thinker [on|off]"+
 		"\n- `other`: other-model", catalog)
 
 	_, _, refusal := c.resolveModelOverride(AgentDispatchParams{Model: "gone-model", Provider: "mock"}, Model{})
@@ -653,7 +655,7 @@ func TestAgentSendMovesSubagentToAnotherModel(t *testing.T) {
 	ctx := t.Context()
 	dispatch, err := c.agentDispatchTool(ctx, config.AgentCoder)
 	require.NoError(t, err)
-	send := c.agentSendTool()
+	send := c.agentSendTool(config.AgentCoder)
 
 	parent, err := env.sessions.Create(ctx, "parent")
 	require.NoError(t, err)
@@ -734,4 +736,150 @@ func mustJSON(t *testing.T, v any) string {
 	b, err := json.Marshal(v)
 	require.NoError(t, err)
 	return string(b)
+}
+
+// subagentTools lists the tools a subagent was built with.
+func subagentTools(t *testing.T, agent SessionAgent) []string {
+	t.Helper()
+	sa, ok := agent.(*sessionAgent)
+	require.True(t, ok)
+	var names []string
+	for _, tl := range sa.tools.Copy() {
+		names = append(names, tl.Info().Name)
+	}
+	return names
+}
+
+// TestPlanModeSubagentsCannotRunCommands pins that plan mode, which has no
+// bash, cannot reach one through a subagent: not by dispatching one, not by
+// moving one to another model, not by messaging one a writing parent
+// started, and not by resuming one after a restart.
+func TestPlanModeSubagentsCannotRunCommands(t *testing.T) {
+	t.Parallel()
+	c, env := newOverrideTestCoordinator(t)
+	ctx := t.Context()
+
+	agents, err := c.taskAgents(ctx, false)
+	require.NoError(t, err)
+	require.Contains(t, subagentTools(t, agents[accessRead]), tools.BashToolName)
+	agents, err = c.taskAgents(ctx, true)
+	require.NoError(t, err)
+	require.NotContains(t, subagentTools(t, agents[accessRead]), tools.BashToolName)
+	require.NotContains(t, agents, accessWrite)
+
+	const (
+		planInput  = `{"prompt":"touch a file","label":"plan","access":"read","model":"mock-model"}`
+		coderInput = `{"prompt":"look","label":"coder"}`
+	)
+	parent, err := env.sessions.Create(ctx, "parent")
+	require.NoError(t, err)
+	assistant, err := env.messages.Create(ctx, parent.ID, message.CreateMessageParams{
+		Role: message.Assistant,
+		Parts: []message.ContentPart{
+			message.ToolCall{ID: "p1", Name: AgentDispatchToolName, Input: planInput, Finished: true},
+			message.ToolCall{ID: "c1", Name: AgentDispatchToolName, Input: coderInput, Finished: true},
+		},
+	})
+	require.NoError(t, err)
+	callCtx := context.WithValue(ctx, tools.SessionIDContextKey, parent.ID)
+	callCtx = context.WithValue(callCtx, tools.MessageIDContextKey, assistant.ID)
+
+	var results []message.ContentPart
+	dispatch := func(agentID, callID, input string) *dispatchedAgent {
+		tool, err := c.agentDispatchTool(ctx, agentID)
+		require.NoError(t, err)
+		resp, err := tool.Run(callCtx, fantasy.ToolCall{ID: callID, Name: AgentDispatchToolName, Input: input})
+		require.NoError(t, err)
+		require.False(t, resp.IsError, resp.Content)
+		results = append(results, message.ToolResult{ToolCallID: callID, Name: AgentDispatchToolName, Content: resp.Content, Metadata: resp.Metadata})
+		var meta AgentDispatchResponseMetadata
+		require.NoError(t, json.Unmarshal([]byte(resp.Metadata), &meta))
+		entry, ok := c.dispatched.Get(dispatchKey(parent.ID, meta.Label))
+		require.True(t, ok)
+		entry.stop("test")
+		require.True(t, entry.awaitSettled(10*time.Second))
+		return entry
+	}
+	send := func(tool fantasy.AgentTool, input string) fantasy.ToolResponse {
+		resp, err := tool.Run(callCtx, fantasy.ToolCall{ID: "s", Name: AgentSendToolName, Input: input})
+		require.NoError(t, err)
+		return resp
+	}
+
+	// A model override builds a dedicated agent; it is read-only too.
+	planned := dispatch(config.AgentPlan, "p1", planInput)
+	require.NotContains(t, subagentTools(t, planned.runner()), tools.BashToolName)
+
+	planSend := c.agentSendTool(config.AgentPlan)
+	resp := send(planSend, `{"label":"`+planned.Label+`","message":"go","model":"other-model","provider":"other"}`)
+	require.False(t, resp.IsError, resp.Content)
+	moved, ok := c.dispatched.Get(dispatchKey(parent.ID, planned.Label))
+	require.True(t, ok)
+	require.NotContains(t, subagentTools(t, moved.runner()), tools.BashToolName)
+	moved.stop("test")
+	require.True(t, moved.awaitSettled(10*time.Second))
+
+	coded := dispatch(config.AgentCoder, "c1", coderInput)
+	require.Contains(t, subagentTools(t, coded.runner()), tools.BashToolName)
+	refuse := `{"label":"` + coded.Label + `","message":"touch a file"}`
+	resp = send(planSend, refuse)
+	require.True(t, resp.IsError)
+	require.Contains(t, resp.Content, "plan mode cannot message it")
+	require.False(t, coded.running())
+
+	// After a restart each subagent comes back with the tools it had, so
+	// plan mode still cannot reach the coder's, and resuming plan mode's
+	// own from coder mode does not hand it bash either.
+	_, err = env.messages.Create(ctx, parent.ID, message.CreateMessageParams{Role: message.Tool, Parts: results})
+	require.NoError(t, err)
+	c.dispatched.Del(dispatchKey(parent.ID, planned.Label))
+	c.dispatched.Del(dispatchKey(parent.ID, coded.Label))
+	for _, entry := range []*dispatchedAgent{planned, coded} {
+		if _, err := env.sessions.Get(ctx, entry.SessionID); err != nil {
+			_, err = env.sessions.CreateTaskSession(ctx, entry.SessionID, parent.ID, "Subagent")
+			require.NoError(t, err)
+		}
+	}
+
+	resp = send(planSend, refuse)
+	require.True(t, resp.IsError)
+	require.Contains(t, resp.Content, "plan mode cannot message it")
+	rebuilt, ok := c.dispatched.Get(dispatchKey(parent.ID, coded.Label))
+	require.True(t, ok)
+	require.False(t, rebuilt.running())
+	require.Contains(t, subagentTools(t, rebuilt.runner()), tools.BashToolName)
+
+	resp = send(c.agentSendTool(config.AgentCoder), `{"label":"`+planned.Label+`","message":"go on"}`)
+	require.False(t, resp.IsError, resp.Content)
+	rebuilt, ok = c.dispatched.Get(dispatchKey(parent.ID, planned.Label))
+	require.True(t, ok)
+	require.NotContains(t, subagentTools(t, rebuilt.runner()), tools.BashToolName)
+	rebuilt.stop("test done")
+	require.True(t, rebuilt.awaitSettled(10*time.Second))
+}
+
+// TestDispatchDescriptionLeavesModelsToCrushInfo verifies the per-provider
+// model list, which grows with every configured provider, is no longer paid
+// on every request: agent_dispatch points to crush_info instead.
+func TestDispatchDescriptionLeavesModelsToCrushInfo(t *testing.T) {
+	t.Parallel()
+	c, _ := newOverrideTestCoordinator(t)
+	require.NotEmpty(t, dispatchModelCatalog(c.cfg.Config()))
+	tool, err := c.agentDispatchTool(t.Context(), "coder")
+	require.NoError(t, err)
+	desc := tool.Info().Description
+	require.NotContains(t, desc, "Models available to")
+	require.NotContains(t, desc, "mock-reasoner")
+	require.Contains(t, desc, "crush_info")
+}
+
+// TestDispatchDescriptionListsModelsWithoutCrushInfo verifies the model list
+// comes back inline when crush_info, which normally serves it, is disabled.
+func TestDispatchDescriptionListsModelsWithoutCrushInfo(t *testing.T) {
+	t.Parallel()
+	c, _ := newOverrideTestCoordinator(t)
+	c.cfg.Config().Options.DisabledTools = []string{"crush_info"}
+	desc := c.agentDispatchDescription()
+	require.NotContains(t, desc, "crush_info")
+	require.Contains(t, desc, "mock-reasoner")
 }

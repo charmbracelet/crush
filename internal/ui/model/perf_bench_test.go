@@ -24,7 +24,7 @@ func BenchmarkThemeSwitchDraw(b *testing.B) {
 			u.chat.scrollbarMode = config.ScrollbarAlways
 			const width, height = 140, 40
 			u.chat.SetSize(width, height)
-			u.chat.SetMessages(buildSession(n)...)
+			setChatMessages(b, u.chat, buildSession(n)...)
 			scr := uv.NewScreenBuffer(width, height)
 			area := uv.Rect(0, 0, width, height)
 			u.chat.Draw(scr, area)

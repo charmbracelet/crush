@@ -9,6 +9,7 @@ import (
 	"github.com/charmbracelet/crush/internal/agent/tools"
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/ui/common"
+	"github.com/charmbracelet/crush/internal/ui/keyhint"
 	uv "github.com/charmbracelet/ultraviolet"
 )
 
@@ -189,6 +190,15 @@ func WithDiffMode(split bool) PermissionsOption {
 	}
 }
 
+// workingDir returns the session's working directory, or "" when the dialog
+// has no workspace attached.
+func (p *Permissions) workingDir() string {
+	if p.com == nil || p.com.Workspace == nil {
+		return ""
+	}
+	return p.com.Workspace.WorkingDir()
+}
+
 // NewPermissions creates a new permissions dialog.
 func NewPermissions(com *common.Common, perm permission.PermissionRequest, opts ...PermissionsOption) *Permissions {
 	h := help.New()
@@ -339,7 +349,7 @@ func (p *Permissions) respond(action PermissionAction) tea.Msg {
 
 func (p *Permissions) hasDiffView() bool {
 	switch p.permission.ToolName {
-	case tools.EditToolName, tools.WriteToolName, tools.MultiEditToolName, tools.ReplaceSymbolToolName:
+	case tools.EditToolName, tools.WriteToolName, tools.ReplaceSymbolToolName:
 		return true
 	}
 	return false
@@ -380,7 +390,7 @@ func (p *Permissions) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	// of overflowing. The dialog frame supplies the padding, so this renders
 	// the hint line without the extra help view inset that renderDialogHelp
 	// applies for RenderContext dialogs.
-	helpView := shortHelpLine(&p.help, p.ShortHelp(), contentWidth)
+	helpView := keyhint.ShortHelpLine(&p.help, p.ShortHelp(), contentWidth)
 
 	p.defaultDiffSplitMode = width >= splitModeMinWidth
 

@@ -130,3 +130,34 @@ func TestCreateNoFollowRefusesLinkAmongSkippedDirs(t *testing.T) {
 	require.ErrorIs(t, err, ErrPathChanged)
 	requireEmpty(t, locked)
 }
+
+// A directory that can be entered but not listed still takes files.
+func TestCreateNoFollowInUnreadableDirectory(t *testing.T) {
+	t.Parallel()
+	if os.Geteuid() == 0 {
+		t.Skip("root can read any directory")
+	}
+
+	dir, err := ResolvePath(t.TempDir())
+	require.NoError(t, err)
+	locked, outside := filepath.Join(dir, "locked"), filepath.Join(dir, "outside")
+	require.NoError(t, os.Mkdir(locked, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(locked, "old"), []byte("before"), 0o600))
+	require.NoError(t, os.Symlink(outside, filepath.Join(locked, "link")))
+	require.NoError(t, os.Chmod(locked, 0o311))
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
+
+	for _, name := range []string{"old", "new"} {
+		f, err := CreateNoFollow(filepath.Join(locked, name), 0o644)
+		require.NoError(t, err, name)
+		_, err = f.WriteString("x")
+		require.NoError(t, err)
+		require.NoError(t, f.Close())
+		data, err := os.ReadFile(filepath.Join(locked, name))
+		require.NoError(t, err)
+		require.Equal(t, "x", string(data))
+	}
+	_, err = CreateNoFollow(filepath.Join(locked, "link"), 0o644)
+	require.Error(t, err)
+	require.NoFileExists(t, outside)
+}

@@ -16,6 +16,14 @@ type KeyMap struct {
 		AttachmentDeleteMode key.Binding
 		Escape               key.Binding
 		DeleteAllAttachments key.Binding
+		// FocusAttachments moves the keyboard to the attachment chips, where
+		// AttachmentLeft and AttachmentRight pick one, OpenAttachment
+		// previews it, and RemoveAttachment drops it.
+		FocusAttachments key.Binding
+		AttachmentLeft   key.Binding
+		AttachmentRight  key.Binding
+		OpenAttachment   key.Binding
+		RemoveAttachment key.Binding
 
 		// History navigation
 		HistoryPrev key.Binding
@@ -45,8 +53,6 @@ type KeyMap struct {
 		Details        key.Binding
 		TogglePills    key.Binding
 		ToggleSidebar  key.Binding
-		PillLeft       key.Binding
-		PillRight      key.Binding
 		Down           key.Binding
 		Up             key.Binding
 		UpDown         key.Binding
@@ -180,6 +186,26 @@ func DefaultKeyMap() KeyMap {
 		key.WithKeys("r"),
 		key.WithHelp("ctrl+r+r", "delete all attachments"),
 	)
+	km.Editor.FocusAttachments = key.NewBinding(
+		key.WithKeys("alt+a"),
+		key.WithHelp("alt+a", "select attachments"),
+	)
+	km.Editor.AttachmentLeft = key.NewBinding(
+		key.WithKeys("left"),
+		key.WithHelp("←/→", "choose"),
+	)
+	km.Editor.AttachmentRight = key.NewBinding(
+		key.WithKeys("right"),
+		key.WithHelp("←/→", "choose"),
+	)
+	km.Editor.OpenAttachment = key.NewBinding(
+		key.WithKeys("enter", "space"),
+		key.WithHelp("enter", "preview"),
+	)
+	km.Editor.RemoveAttachment = key.NewBinding(
+		key.WithKeys("backspace", "delete"),
+		key.WithHelp("del", "remove"),
+	)
 	km.Editor.HistoryPrev = key.NewBinding(
 		key.WithKeys("up"),
 	)
@@ -226,14 +252,6 @@ func DefaultKeyMap() KeyMap {
 	km.Chat.ToggleSidebar = key.NewBinding(
 		key.WithKeys("ctrl+b"),
 		key.WithHelp("ctrl+b", "toggle sidebar"),
-	)
-	km.Chat.PillLeft = key.NewBinding(
-		key.WithKeys("left"),
-		key.WithHelp("←/→", "switch section"),
-	)
-	km.Chat.PillRight = key.NewBinding(
-		key.WithKeys("right"),
-		key.WithHelp("←/→", "switch section"),
 	)
 
 	km.Chat.Down = key.NewBinding(

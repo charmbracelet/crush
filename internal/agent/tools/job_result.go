@@ -1,6 +1,8 @@
 package tools
 
 import (
+	"cmp"
+	"context"
 	"strings"
 
 	"github.com/charmbracelet/crush/internal/shell"
@@ -21,7 +23,7 @@ type JobResult struct {
 }
 
 // ReadJobResult reads job's output as job_output and job reports show it.
-func ReadJobResult(job *shell.BackgroundShell, spillDir string) JobResult {
+func ReadJobResult(ctx context.Context, job *shell.BackgroundShell, spillDir string) JobResult {
 	stdout, stderr, done, err := job.GetOutput()
 
 	var parts []string
@@ -39,7 +41,7 @@ func ReadJobResult(job *shell.BackgroundShell, spillDir string) JobResult {
 		parts = append(parts, msg)
 	}
 
-	text := TruncateOutput(strings.Join(parts, "\n"), spillDir)
+	text := TruncateOutput(ctx, strings.Join(parts, "\n"), spillDir)
 	if text == "" {
 		text = BashNoOutput
 	}
@@ -49,9 +51,11 @@ func ReadJobResult(job *shell.BackgroundShell, spillDir string) JobResult {
 // JobLabel names a job by its description, or else its command, on one
 // short line.
 func JobLabel(job *shell.BackgroundShell) string {
-	label := job.Description
-	if label == "" {
-		label = job.Command
-	}
+	return JobName(job.Description, job.Command)
+}
+
+// JobName is [JobLabel] for a job known only by what started it.
+func JobName(description, command string) string {
+	label := cmp.Or(description, command)
 	return ansi.Truncate(strings.Join(strings.Fields(label), " "), jobLabelWidth, "…")
 }

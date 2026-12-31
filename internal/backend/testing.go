@@ -11,9 +11,11 @@ import "context"
 // backend context (falling back to context.Background), mirroring the
 // initialization CreateWorkspace performs, so dispatched agent runs
 // have a non-nil ws.ctx. Its permission prompts are scoped per
-// top-level session the same way.
+// top-level session, and its credential prompts to attached TUIs, the
+// same way.
 func InsertWorkspaceForTest(b *Backend, ws *Workspace) {
 	scopePermissionPrompts(ws)
+	scopeCredentialPrompts(ws)
 	if ws.resolvedPath == "" {
 		ws.resolvedPath = ws.Path
 	}

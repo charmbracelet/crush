@@ -12,7 +12,7 @@ import (
 func loadEnv(t *testing.T, script string) map[string]any {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "crushrc")
-	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte(script))
+	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte(script), nil)
 	require.NoError(t, err)
 	var result map[string]any
 	require.NoError(t, json.Unmarshal(jsonBytes, &result))

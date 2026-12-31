@@ -140,6 +140,20 @@ func (m *InteractiveSessionManager) KillAll() {
 	}
 }
 
+// KillOwned terminates the sessions whose chat session owned accepts, closes
+// their PTYs and drops them. Dropping comes first, so that another session can
+// start without waiting for the programs to exit.
+func (m *InteractiveSessionManager) KillOwned(owned func(chat string) bool) {
+	for _, session := range slices.Collect(m.sessions.Seq()) {
+		if !owned(session.Chat()) {
+			continue
+		}
+		m.Remove(session.ID())
+		_ = session.Kill()
+		_ = session.Close()
+	}
+}
+
 // Cleanup drops completed sessions; it returns how many were dropped.
 func (m *InteractiveSessionManager) Cleanup() int {
 	m.mu.Lock()

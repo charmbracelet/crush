@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 )
 
 // Typed outcomes callers need to distinguish from ordinary transport
@@ -59,6 +60,17 @@ func checkStatus(rsp *http.Response, ok ...int) error {
 		return fmt.Errorf("%w: %w", ErrNotFound, err)
 	case http.StatusServiceUnavailable:
 		return fmt.Errorf("%w: %w", ErrServerShuttingDown, err)
+	}
+	return err
+}
+
+// checkRouteStatus is [checkStatus] for a route that older servers lack. Their
+// router answers it with a plain-text 404, where a handler's is JSON, and that
+// is reported as [ErrUnsupported].
+func checkRouteStatus(rsp *http.Response) error {
+	err := checkStatus(rsp)
+	if rsp.StatusCode == http.StatusNotFound && !strings.HasPrefix(rsp.Header.Get("Content-Type"), "application/json") {
+		return fmt.Errorf("%w: %w", ErrUnsupported, err)
 	}
 	return err
 }

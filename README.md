@@ -78,6 +78,60 @@ and paste your API key, or see
 
 [hyper]: https://hyper.charm.land
 
+## Use Crush in Your Editor (ACP)
+
+Crush speaks the [Agent Client Protocol][acp], so editors such as Zed and
+JetBrains IDEs can use it as their agent. They start `crush acp` and talk to it
+over stdin and stdout. Each thread is a Crush session of the open project, with
+Crush’s tools, permissions, and history.
+
+In Zed, add Crush to your `settings.json`:
+
+```json
+{
+  "agent_servers": {
+    "Crush": {
+      "type": "custom",
+      "command": "crush",
+      "args": ["acp"]
+    }
+  }
+}
+```
+
+In JetBrains IDEs, add it to `~/.jetbrains/acp.json`, with the full path that
+`which crush` prints:
+
+```json
+{
+  "agent_servers": {
+    "Crush": {
+      "command": "/usr/local/bin/crush",
+      "args": ["acp"]
+    }
+  }
+}
+```
+
+A few things to know:
+
+- Sign in with `crush login`, a provider API key, or from the editor, in
+  editors that can run Crush in a terminal.
+- In editors that offer it, Crush reads and searches your open files with
+  their unsaved changes, writes through the editor, and runs the commands you
+  approve in its terminal, background jobs included. Commands in Yolo mode,
+  and ones the shell rewrites, run in Crush, which blocks what it must.
+- Editors that support them also show how full the context window is and
+  what the thread cost, compactions, notices, a subagent's tool calls, and
+  sign-in links for MCP servers.
+- The mode you pick (Ask, Yolo, or Sysadmin) applies to every thread of the
+  project.
+- Crush only asks you questions in editors that can show forms.
+- In client/server mode, the editor works through the Crush server, so its
+  threads share the project with your TUI windows.
+
+[acp]: https://agentclientprotocol.com
+
 ## Documentation
 
 Everything else lives at [crush.charm.land](https://crush.charm.land):
@@ -91,7 +145,7 @@ Everything else lives at [crush.charm.land](https://crush.charm.land):
 - [Plugins](https://crush.charm.land/plugins/index): add providers and tools
   with a Bash script
 - [Advanced](https://crush.charm.land/advanced/sessions): sessions, logging,
-  metrics, and provider updates
+  metrics, provider updates, and secret redaction
 - [Server](https://crush.charm.land/server): client/server mode and its
   HTTP API
 - [Reference](https://crush.charm.land/reference/cli): CLI and environment
@@ -108,6 +162,7 @@ needs an update?
 Crush’s default model listing is managed in
 [Catwalk](https://github.com/charmbracelet/catwalk), a community-supported, open
 source repository of Crush-compatible models, and you’re welcome to contribute.
+You can browse the catalog online on [catwalk.charm.land](https://catwalk.charm.land/).
 
 <a href="https://github.com/charmbracelet/catwalk"><img width="174" height="174" alt="Catwalk Badge" src="https://github.com/user-attachments/assets/9e5bb360-218d-4f87-905c-3d8515fcab0a" /></a>
 

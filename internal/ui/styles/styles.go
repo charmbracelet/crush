@@ -14,7 +14,7 @@ import (
 	"charm.land/bubbles/v2/textinput"
 	"charm.land/glamour/v2/ansi"
 	"charm.land/lipgloss/v2"
-	"github.com/alecthomas/chroma/v2"
+	"github.com/alecthomas/chroma/v3"
 	"github.com/charmbracelet/crush/internal/ui/diffview"
 	uv "github.com/charmbracelet/ultraviolet"
 )
@@ -34,7 +34,8 @@ const (
 	// CodespanPadding is the padding rendered around inline code spans in
 	// markdown. It displays identically to the blank padding it replaced,
 	// but selection copies recognize it and turn it back into the original
-	// backticks (see list.HighlightContent).
+	// backticks (see list.HighlightContent). It never reaches the terminal,
+	// which gets plain spaces instead (see common.BlankCodespanPadding).
 	//
 	// It is a no-break space tagged with the text-presentation variation
 	// selector (U+FE0E): the pair is a single one-cell grapheme that
@@ -260,9 +261,8 @@ type Styles struct {
 	// tool-call pending, CLI generating, startup).
 	WorkingGradFromColor color.Color
 	WorkingGradToColor   color.Color
-	WorkingLabelColor    color.Color // Label text color next to the indicator
+	WorkingLabelColor    color.Color // Label text color next to every working spinner
 	WorkingTimerColor    color.Color // Elapsed timer suffix color
-	ThinkingLabelColor   color.Color // Label text color for thinking/summarizing spinners
 	CanceledLabelColor   color.Color // Label text color for canceled prompts
 
 	// Section Title
@@ -301,6 +301,7 @@ type Styles struct {
 		Reasoning            lipgloss.Style // Reasoning effort text
 		TokenCount           lipgloss.Style // "(42K)" token count
 		TokenPercentage      lipgloss.Style // "42%" percent of context window
+		ContextFull          lipgloss.Style // "81% Full" once the window is nearly used up
 		EstimatedUsagePrefix lipgloss.Style // "~" prefix for estimated usage
 		Cost                 lipgloss.Style // "$0.42" cost readout
 		HypercreditIcon      lipgloss.Style // Hypercredit icon (◆)
@@ -392,6 +393,8 @@ type Styles struct {
 		ChannelInfoSender    lipgloss.Style // Sender name in channel metadata line
 		ChannelInfoProvider  lipgloss.Style // "via <channel>" text
 		ChannelInfoTimestamp lipgloss.Style // "at <timestamp>" text
+		RecoveryIcon         lipgloss.Style // Glyph of the line about interrupted work
+		RecoveryText         lipgloss.Style // "Resumed" and "Stopped"
 	}
 
 	// Tool - styles for tool call rendering
@@ -477,8 +480,7 @@ type Styles struct {
 		TodoInProgressIcon lipgloss.Style // In-progress todo icon
 		TodoPendingIcon    lipgloss.Style // Pending todo icon
 		TodoStatusNote     lipgloss.Style // " · completed N" / " · starting task" trailing note
-		TodoItem           lipgloss.Style // Default body text for todo list items
-		TodoJustStarted    lipgloss.Style // Text of the just-started todo in tool-call bodies
+		TodoItem           lipgloss.Style // Todo text in tool-call bodies
 
 		// MCP tools
 		MCPName     lipgloss.Style // The mcp name
@@ -720,15 +722,21 @@ type Styles struct {
 	Pills struct {
 		Base               lipgloss.Style // Base pill style with padding
 		Focused            lipgloss.Style // Pill with visible rounded border
+		Selected           lipgloss.Style // Pill whose list is open
 		QueueItemPrefix    lipgloss.Style // Prefix for queue list items
 		QueueItemText      lipgloss.Style // Queue list item body text
+		QueueAttachment    lipgloss.Style // Icon of what is attached to a queue item
 		QueueLabel         lipgloss.Style // "N Queued" label text
+		InterruptedIcon    lipgloss.Style // Icon of the interrupted work pill
+		ResumeIcon         lipgloss.Style // Interrupted item that will resume
+		StoppedIcon        lipgloss.Style // Interrupted item that stays stopped
 		QueueIconBase      lipgloss.Style // Base style for queue gradient triangles
 		QueueGradFromColor color.Color    // Start color for queue indicator gradient
 		QueueGradToColor   color.Color    // End color for queue indicator gradient
 		TodoLabel          lipgloss.Style // "To-Do" label
 		TodoProgress       lipgloss.Style // Todo ratio (e.g. "2/5")
 		TodoCurrentTask    lipgloss.Style // Current in-progress task name
+		TodoItem           lipgloss.Style // Todo text in the open list
 		TodoSpinner        lipgloss.Style // Todo spinner style
 		HelpKey            lipgloss.Style // Keystroke hint style
 		HelpText           lipgloss.Style // Help action text style
@@ -803,13 +811,16 @@ func ChromaEntries(c *ansi.Chroma) chroma.StyleEntries {
 // passed to the attachments renderer as a unit so adding a style does not
 // mean touching every construction site.
 type AttachmentStyles struct {
-	Normal   lipgloss.Style
-	Image    lipgloss.Style
-	Text     lipgloss.Style
-	Skill    lipgloss.Style
-	Remove   lipgloss.Style
-	Deleting lipgloss.Style
-	More     lipgloss.Style // "N more…" hint for chips that didn't fit
+	Normal      lipgloss.Style
+	Focused     lipgloss.Style // Name of the chip under the pointer or selected with the keyboard.
+	Image       lipgloss.Style
+	Text        lipgloss.Style
+	Skill       lipgloss.Style
+	IconFocused lipgloss.Style // Colors of a highlighted chip's icon.
+	Remove      lipgloss.Style
+	RemoveHover lipgloss.Style // Remove button under the pointer.
+	Deleting    lipgloss.Style
+	More        lipgloss.Style // "N more…" hint for chips that didn't fit
 }
 
 // DialogHelpStyles returns the styles for dialog help.

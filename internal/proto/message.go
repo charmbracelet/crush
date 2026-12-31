@@ -111,6 +111,8 @@ func (ReasoningContent) isPart() {}
 type TextContent struct {
 	Text   string `json:"text"`
 	Hidden bool   `json:"hidden,omitempty"`
+	// Recovery is the interrupted work the prompt picked up again.
+	Recovery *message.Recovery `json:"recovery,omitempty"`
 }
 
 // String returns the text content as a string.
@@ -239,7 +241,7 @@ func (m *Message) UnmarshalJSON(data []byte) error {
 		Alias: (*Alias)(m),
 	}
 
-	if err := json.Unmarshal(data, &aux); err != nil {
+	if err := json.Unmarshal(data, aux); err != nil {
 		return err
 	}
 
@@ -721,7 +723,7 @@ func (a *Attachment) UnmarshalJSON(data []byte) error {
 	}{
 		Alias: (*Alias)(a),
 	}
-	if err := json.Unmarshal(data, &aux); err != nil {
+	if err := json.Unmarshal(data, aux); err != nil {
 		return err
 	}
 	content, err := base64.StdEncoding.DecodeString(aux.Content)

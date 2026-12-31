@@ -85,30 +85,28 @@ func (r *reportItem) status() ToolStatus {
 	return ToolStatusSuccess
 }
 
-// render puts raw, the report rendered at width-MessageLeftPaddingTotal, in
-// the same left gutter the tool items use, so a report lines up with the
+// render puts raw, the report rendered for a list of that width, in the same
+// left gutter the tool items use, so a report lines up with the
 // tool calls around it instead of sitting in its own column. The prefixed
-// output only depends on the width and the focus variant; a highlight is
-// applied on top and is never cached, since it changes on every step of a
-// selection drag.
+// output only depends on the width and the focus variant. A highlight is
+// placed in raw, without the gutter, and is never cached, since it changes on
+// every step of a selection drag.
 func (r *reportItem) render(raw func(int) string, width int) string {
 	var key uint64
+	prefix := r.sty.Messages.ToolCallBlurred.Render()
 	if r.focused {
-		key = 1
+		key, prefix = 1, r.sty.Messages.ToolCallFocused.Render()
+	}
+	if r.isHighlighted() {
+		content := raw(width)
+		return prefixLines(r.renderHighlighted(content, width, lipgloss.Height(content)), prefix)
 	}
 	out, ok := r.getCachedPrefixedRender(width, key)
 	if !ok {
-		prefix := r.sty.Messages.ToolCallBlurred.Render()
-		if r.focused {
-			prefix = r.sty.Messages.ToolCallFocused.Render()
-		}
-		out = prefixLines(raw(width-MessageLeftPaddingTotal), prefix)
+		out = prefixLines(raw(width), prefix)
 		r.setCachedPrefixedRender(out, width, key)
 	}
-	if !r.isHighlighted() {
-		return out
-	}
-	return r.renderHighlighted(out, width, lipgloss.Height(out))
+	return out
 }
 
 // SubAgentReportItem renders the result a detached subagent reported back.

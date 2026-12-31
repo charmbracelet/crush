@@ -27,6 +27,12 @@ Each entry under a `hooks.<EventName>` array:
 
   // number. Optional. Seconds before the hook is killed. Defaults to 30.
   "timeout": 10,
+
+  // string. Optional. "allow" (default) or "deny". With "deny", a failing
+  // PreToolUse hook (timeout, command that cannot run, or a non-blocking
+  // exit code without a JSON verdict) denies the tool call. Ignored on
+  // other events.
+  "on_error": "deny",
 }
 ```
 
@@ -199,7 +205,7 @@ blocks compaction and leaves the conversation as it was. Claude Code's
 | `0`   | Success. Stdout is parsed as the output envelope.                                                     |
 | `2`   | Block. Stderr becomes the reason, falling back to the envelope's `reason`.                            |
 | `49`  | Halt the whole turn. Stderr becomes the halt reason.                                                  |
-| other | Non-blocking error, logged and ignored. If stdout holds a JSON object it is applied all the same.     |
+| other | Non-blocking error, logged and ignored (denies on `PreToolUse` when `on_error` is `"deny"`). If stdout holds a JSON object it is applied all the same. |
 
 Exit `2` only blocks on events that can block something (`PreToolUse`,
 `PreCompact`). On `PostToolUse` it becomes feedback for the model; on

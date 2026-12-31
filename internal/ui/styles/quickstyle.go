@@ -158,6 +158,10 @@ func blendTint(fg, bg color.Color, fraction float64) color.Color {
 	return gradient[i]
 }
 
+// attachmentHighlightBlend is how far a highlighted attachment chip moves
+// toward the background color.
+const attachmentHighlightBlend = 0.4
+
 // minBadgeInkContrast is the WCAG contrast below which [badgeInk] looks for
 // a more legible ink: the 3:1 floor for bold and large text.
 const minBadgeInkContrast = 3.0
@@ -250,9 +254,8 @@ func quickStyle(o quickStyleOpts) Styles {
 	// Populate color fields
 	s.WorkingGradFromColor = o.primary
 	s.WorkingGradToColor = o.secondary
-	s.WorkingLabelColor = o.fgBase
 	s.WorkingTimerColor = o.fgMostSubtle
-	s.ThinkingLabelColor = s.WorkingTimerColor
+	s.WorkingLabelColor = s.WorkingTimerColor
 	s.CanceledLabelColor = o.fgMoreSubtle
 
 	s.TextInput = textinput.Styles{
@@ -889,8 +892,7 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Tool.TodoInProgressIcon = base.Foreground(o.successMostSubtle)
 	s.Tool.TodoPendingIcon = base.Foreground(o.fgMoreSubtle)
 	s.Tool.TodoStatusNote = lipgloss.NewStyle().Foreground(o.fgMostSubtle)
-	s.Tool.TodoItem = lipgloss.NewStyle().Foreground(o.fgBase)
-	s.Tool.TodoJustStarted = lipgloss.NewStyle().Foreground(o.fgBase)
+	s.Tool.TodoItem = muted
 
 	// MCP styles
 	s.Tool.MCPName = base.Foreground(o.info)
@@ -1071,6 +1073,7 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.ModelInfo.Reasoning = lipgloss.NewStyle().Foreground(o.fgMostSubtle).PaddingLeft(2)
 	s.ModelInfo.TokenCount = lipgloss.NewStyle().Foreground(o.fgMostSubtle)
 	s.ModelInfo.TokenPercentage = lipgloss.NewStyle().Foreground(o.fgMoreSubtle)
+	s.ModelInfo.ContextFull = lipgloss.NewStyle().Foreground(o.warning)
 	s.ModelInfo.EstimatedUsagePrefix = s.ModelInfo.TokenPercentage
 	s.ModelInfo.Cost = lipgloss.NewStyle().Foreground(o.fgMoreSubtle)
 	s.ModelInfo.HypercreditIcon = lipgloss.NewStyle().Foreground(o.secondary)
@@ -1153,6 +1156,8 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Messages.ChannelInfoSender = muted
 	s.Messages.ChannelInfoProvider = subtle
 	s.Messages.ChannelInfoTimestamp = subtle
+	s.Messages.RecoveryIcon = subtle
+	s.Messages.RecoveryText = subtle
 
 	// Compaction section styles. A checkpoint is not a reply, and the
 	// scissors rule is how the transcript says so; info rather than plan's
@@ -1325,26 +1330,38 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Attachments.Text = attachmentIconStyle.SetString(TextIcon)
 	s.Attachments.Skill = attachmentIconStyle.SetString(SkillIcon)
 	s.Attachments.Normal = base.Padding(0, 1).Background(o.fgMoreSubtle).Foreground(o.fgBase)
+	// A highlighted chip darkens both halves toward the background.
+	nameDim := blendTint(o.bgBase, o.fgMoreSubtle, attachmentHighlightBlend)
+	s.Attachments.Focused = s.Attachments.Normal.Background(nameDim).Foreground(badgeInk(nameDim, o.fgBase, o.bgBase))
+	iconDim := blendTint(o.bgBase, o.success, attachmentHighlightBlend)
+	s.Attachments.IconFocused = base.Background(iconDim).Foreground(badgeInk(iconDim, o.bgLessVisible, o.fgBase))
 	// Remove and Deleting share the same slot on the right side of a chip
 	// and must keep the same geometry so toggling delete-mode doesn't
 	// shift the chips. Padding(0, 1) puts a colored cell on each side of the
 	// glyph so it isn't flush against the box edge, while MarginRight(1)
 	// keeps a transparent gap between adjacent chips.
 	s.Attachments.Remove = base.Padding(0, 1).MarginRight(1).Background(o.bgLessVisible).Foreground(o.fgSubtle).SetString(RemoveIcon)
+	s.Attachments.RemoveHover = s.Attachments.Remove.Background(o.destructive).Foreground(o.fgBase)
 	s.Attachments.Deleting = base.Padding(0, 1).MarginRight(1).Bold(true).Background(o.destructive).Foreground(o.fgBase)
 	s.Attachments.More = base.Foreground(o.fgSubtle)
 
 	// Pills styles
 	s.Pills.Base = base.Padding(0, 1)
 	s.Pills.Focused = base.Padding(0, 1).BorderStyle(lipgloss.RoundedBorder()).BorderForeground(o.bgMostVisible)
-	s.Pills.QueueItemPrefix = lipgloss.NewStyle().Foreground(o.fgMoreSubtle).SetString("  •")
+	s.Pills.Selected = s.Pills.Focused.BorderForeground(o.fgMoreSubtle)
+	s.Pills.QueueItemPrefix = lipgloss.NewStyle().Foreground(o.fgMoreSubtle).SetString("  " + TodoPendingIcon)
+	s.Pills.QueueAttachment = lipgloss.NewStyle().Foreground(o.success)
 	s.Pills.QueueItemText = lipgloss.NewStyle().Foreground(o.fgMoreSubtle)
 	s.Pills.QueueLabel = lipgloss.NewStyle().Foreground(o.fgBase)
+	s.Pills.InterruptedIcon = lipgloss.NewStyle().Foreground(o.attention).SetString(ToolPending)
+	s.Pills.ResumeIcon = lipgloss.NewStyle().Foreground(o.successMostSubtle).SetString(LoadingIcon)
+	s.Pills.StoppedIcon = lipgloss.NewStyle().Foreground(o.fgMostSubtle).SetString(ToolError)
 	s.Pills.QueueIconBase = lipgloss.NewStyle().Foreground(o.fgBase)
 	s.Pills.QueueGradFromColor = o.error
 	s.Pills.QueueGradToColor = o.secondary
 	s.Pills.TodoLabel = lipgloss.NewStyle().Foreground(o.fgBase)
 	s.Pills.TodoProgress = lipgloss.NewStyle().Foreground(o.fgMoreSubtle)
+	s.Pills.TodoItem = lipgloss.NewStyle().Foreground(o.fgBase)
 	s.Pills.TodoCurrentTask = lipgloss.NewStyle().Foreground(o.fgMostSubtle)
 	s.Pills.TodoSpinner = lipgloss.NewStyle().Foreground(o.successMostSubtle)
 	s.Pills.HelpKey = lipgloss.NewStyle().Foreground(o.fgMoreSubtle)

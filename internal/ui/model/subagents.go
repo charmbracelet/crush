@@ -84,6 +84,8 @@ func (m *UI) subAgentRow(status chat.DispatchStatus, width int) string {
 	icon := t.Resource.WorkingIcon.Render(subAgentSpinner(now))
 	state := "starting"
 	switch {
+	case status.Interrupted:
+		icon, state = t.Resource.OfflineIcon.String(), "interrupted"
 	case !status.Running:
 		icon, state = t.Resource.OfflineIcon.String(), ""
 	case !status.Started.IsZero():
@@ -132,4 +134,45 @@ func (m *UI) subAgentsInfo(statuses []chat.DispatchStatus, width, maxItems int, 
 	return lipgloss.NewStyle().Width(width).Render(fmt.Sprintf(
 		"%s\n\n%s", title, lipgloss.JoinVertical(lipgloss.Left, rows...),
 	))
+}
+
+// latestDispatch returns the item of the latest dispatch under label, or nil.
+// A refused one never started a subagent.
+func (m *UI) latestDispatch(label string) *chat.AgentToolMessageItem {
+	if label == "" {
+		return nil
+	}
+	for i := m.chat.Len() - 1; i >= 0; i-- {
+		item, ok := m.chat.MessageItemAt(i).(*chat.AgentToolMessageItem)
+		if !ok || item.DispatchLabel() != label {
+			continue
+		}
+		if _, started := item.DispatchStatus(); started {
+			return item
+		}
+	}
+	return nil
+}
+
+// markDispatchRunning shows a subagent as working again.
+func (m *UI) markDispatchRunning(label string) {
+	if item := m.latestDispatch(label); item != nil {
+		item.MarkDispatchRunning()
+	}
+	m.animClock.frozen = false
+}
+
+// markDispatchInterrupted shows a subagent as cut off.
+func (m *UI) markDispatchInterrupted(label string) {
+	if item := m.latestDispatch(label); item != nil {
+		item.MarkDispatchInterrupted(time.Now())
+	}
+}
+
+// markDispatchReported stops the spinner on the agent_dispatch item that
+// launched the subagent with this label, which reported at the given time.
+func (m *UI) markDispatchReported(label string, at time.Time) {
+	if item := m.latestDispatch(label); item != nil {
+		item.MarkDispatchReported(at)
+	}
 }

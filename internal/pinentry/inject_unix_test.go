@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"os"
 	"os/exec"
 	"strings"
 	"testing"
@@ -64,12 +65,17 @@ func TestInjectCtrlL(t *testing.T) {
 func TestInjectCtrlLNoTTY(t *testing.T) {
 	t.Parallel()
 
+	// Probe before injecting: with a controlling terminal, InjectCtrlL
+	// would queue a real Ctrl-L that whatever reads the tty next (often
+	// Crush itself, where it opens the model picker) receives as a key.
+	if tty, err := os.OpenFile("/dev/tty", os.O_RDWR, 0); err == nil {
+		_ = tty.Close()
+		t.Skip("test environment has a controlling terminal")
+	}
+
 	// Without a controlling terminal (the typical test environment), the
 	// error must be a clean failure, not a panic.
 	err := InjectCtrlL()
-	if err == nil {
-		t.Skip("test environment unexpectedly has a controlling terminal")
-	}
 	require.Error(t, err)
 	require.True(t, errors.Is(err, unix.ENOENT) || errors.Is(err, unix.ENXIO) || errors.Is(err, unix.EIO), "unexpected error: %v", err)
 }

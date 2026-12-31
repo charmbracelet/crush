@@ -7,11 +7,15 @@ import (
 	"path/filepath"
 
 	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/tempdir"
 )
 
 // cleanDir is the scratch directory a --clean start keeps its config and
-// data in. Execute removes it on the way out.
-var cleanDir string
+// data in, and removeCleanDir removes it; Execute calls it on the way out.
+var (
+	cleanDir       string
+	removeCleanDir = func() {}
+)
 
 // startClean points every place Crush keeps its own config and data at a
 // fresh scratch directory and turns on clean mode, so nothing the user has
@@ -20,11 +24,11 @@ var cleanDir string
 // start stays signed in. The settings live in the environment so a Crush the
 // agent runs starts clean too.
 func startClean() error {
-	dir, err := os.MkdirTemp("", "crush-clean-*")
+	dir, remove, err := tempdir.Make("crush-clean-")
 	if err != nil {
 		return fmt.Errorf("failed to create a scratch directory for --clean: %w", err)
 	}
-	cleanDir = dir
+	cleanDir, removeCleanDir = dir, remove
 	// Stay signed in: copy just the saved provider logins over, with the
 	// definitions of providers a plugin adds, before the global paths move
 	// to the scratch directory.

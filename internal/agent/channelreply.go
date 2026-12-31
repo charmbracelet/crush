@@ -138,8 +138,8 @@ func channelErrorReplyWanted(channel string, err error) bool {
 // Returns nil when no suitable tool is found, which is a no-op fallback
 // that preserves the current behaviour when the server has no obvious
 // send-capable tools.
-func discoverChannelReply(channel string) *config.MCPChannelReply {
-	tools, ok := mcp.GetTools(channel)
+func discoverChannelReply(mgr *mcp.Manager, channel string) *config.MCPChannelReply {
+	tools, ok := mgr.GetTools(channel)
 	if !ok {
 		return nil
 	}
@@ -263,6 +263,25 @@ func channelReplyText(m *message.Message) string {
 	return strings.TrimSpace(m.Content().String()) + "\n\n(" + note + ")"
 }
 
+// replyOnChannel answers the channel a call came from once its last turn has
+// ended, also when that failed: the sender sees nothing else.
+func (a *sessionAgent) replyOnChannel(ctx context.Context, call SessionAgentCall, out turnOutcome) {
+	a.sendChannelReply(ctx, call, channelReply(call, out), call.deliveredTools(out.completedTools))
+}
+
+// channelReply is what the sender gets for a call that ended with out, or "".
+func channelReply(call SessionAgentCall, out turnOutcome) string {
+	var last string
+	switch {
+	// The answer can be finished when only compacting after it failed.
+	case out.assistant != nil && (out.err == nil || out.assistant.FinishReason() == message.FinishReasonEndTurn):
+		last = channelReplyText(out.assistant)
+	case out.err != nil && channelErrorReplyWanted(call.Channel, out.err):
+		last = "Something went wrong while handling your message. Please try again."
+	}
+	return call.fullReply(last)
+}
+
 // sendChannelReply routes the final assistant text of a channel-originated
 // turn back through the channel's configured reply tool. It is a no-op for
 // local turns, channels without a channel_reply config, empty responses,
@@ -287,7 +306,7 @@ func (a *sessionAgent) sendChannelReply(ctx context.Context, call SessionAgentCa
 	reply := mcpCfg.ChannelReply
 	autoDiscovered := false
 	if reply == nil {
-		reply = discoverChannelReply(call.Channel)
+		reply = discoverChannelReply(a.mcp, call.Channel)
 		if reply == nil {
 			return
 		}
@@ -332,8 +351,13 @@ func (a *sessionAgent) sendChannelReply(ctx context.Context, call SessionAgentCa
 	// racing this send must not lose the reply.
 	sendCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), channelReplyTimeout)
 	defer cancel()
-	if _, err := mcp.RunTool(sendCtx, a.cfg, call.Channel, tool, string(input)); err != nil {
+	result, err := a.mcp.RunTool(sendCtx, call.Channel, tool, string(input))
+	if err != nil {
 		slog.Error("Channel reply failed", "channel", call.Channel, "tool", tool, "error", err)
+		return
+	}
+	if result.IsError {
+		slog.Error("Channel reply failed", "channel", call.Channel, "tool", tool, "error", result.Content)
 		return
 	}
 	slog.Info("Routed reply to originating channel", "channel", call.Channel, "tool", tool)

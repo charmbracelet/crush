@@ -92,6 +92,36 @@ func TestHighlightContentMarkdownList(t *testing.T) {
 	require.Contains(t, result, "continuation)\n• Otherwise", "next list item must start on its own line, got:\n%s", result)
 }
 
+// TestHighlightContentHangingIndent guards against copying the indent that
+// lines up a wrapped list item with its text.
+func TestHighlightContentHangingIndent(t *testing.T) {
+	t.Parallel()
+
+	const content = "• a long item that wraps\n  onto a second row\n• next\n  indented"
+	result := HighlightContent(content, uv.Rect(0, 0, 30, 4), 0, 0, -1, -1)
+	require.Equal(t, "• a long item that wraps onto a second row\n• next\n  indented\n", result)
+}
+
+// TestHighlightContentKeepsCodeIndent guards against joining a long line of
+// code with the indented line below it.
+func TestHighlightContentKeepsCodeIndent(t *testing.T) {
+	t.Parallel()
+
+	const content = "description_of_the_service_here: long value\n  nested: 1"
+	result := HighlightContent(content, uv.Rect(0, 0, 60, 2), 0, 0, -1, -1)
+	require.Equal(t, content+"\n", result)
+}
+
+// TestHighlightContentPartialListItem checks a selection that starts after the
+// marker of a wrapped list item.
+func TestHighlightContentPartialListItem(t *testing.T) {
+	t.Parallel()
+
+	const content = "• a long item that wraps\n  onto a second row"
+	result := HighlightContent(content, uv.Rect(0, 0, 30, 2), 0, 4, -1, -1)
+	require.Equal(t, "long item that wraps onto a second row\n", result)
+}
+
 // TestHighlightContentRestoresCodespanBackticks guards the copy side of the
 // inline-code copy fix: markdown codespans render blank sentinel padding
 // instead of their backticks ([styles.CodespanPadding]), and a selection copy

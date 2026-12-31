@@ -4,7 +4,9 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
+	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/ui/chat"
@@ -60,7 +62,7 @@ func TestChatSetSize_ReservesScrollbarColumn(t *testing.T) {
 			require.Equal(t, tc.width, chatView.list.Width(), "empty chat")
 
 			_, msgs := newCountingItems(20)
-			chatView.SetMessages(msgs...)
+			setChatMessages(t, chatView, msgs...)
 			chatView.SetSize(80, 10)
 			require.Equal(t, tc.width, chatView.list.Width(), "overflowing chat")
 		})
@@ -101,7 +103,7 @@ func TestApplyTheme_RendersOnlyVisibleItems(t *testing.T) {
 	ui.chat.scrollbarMode = config.ScrollbarAlways
 	ui.chat.SetSize(width, height)
 	items, msgs := newCountingItems(50)
-	ui.chat.SetMessages(msgs...)
+	setChatMessages(t, ui.chat, msgs...)
 	scr := uv.NewScreenBuffer(width, height)
 	ui.chat.Draw(scr, scr.Bounds())
 	ui.chat.list.TotalHeight()
@@ -150,7 +152,7 @@ func TestApplyTheme_KeepsStreamedHeights(t *testing.T) {
 	ui := newHostThemeTestUI(t, nil)
 	ui.chat.SetSize(width, height)
 	item := chat.NewAssistantMessageItem(ui.com.Styles, assistantMessage("", false))
-	ui.chat.SetMessages(item)
+	setChatMessages(t, ui.chat, item)
 	scr := uv.NewScreenBuffer(width, height)
 	updater := item.(interface{ SetMessage(*message.Message) })
 	for end := 8; end < len(streamedDoc); end += 8 {
@@ -167,6 +169,87 @@ func TestApplyTheme_KeepsStreamedHeights(t *testing.T) {
 
 	fresh := NewChat(ui.com, config.ScrollbarDefault)
 	fresh.SetSize(width, height)
-	fresh.SetMessages(chat.NewAssistantMessageItem(ui.com.Styles, assistantMessage(streamedDoc, true)))
+	setChatMessages(t, fresh, chat.NewAssistantMessageItem(ui.com.Styles, assistantMessage(streamedDoc, true)))
 	require.Equal(t, fresh.list.TotalHeight(), kept)
+}
+
+// finishWarm runs the warm-up a chat command started to completion.
+func finishWarm(t *testing.T, c *Chat, cmd tea.Cmd) {
+	t.Helper()
+	for cmd != nil {
+		msg, ok := cmd().(chatWarmMsg)
+		require.True(t, ok, "expected a warm step")
+		var done bool
+		cmd, done = c.WarmStep(msg.seq)
+		require.True(t, done || cmd != nil, "warm-up stalled")
+	}
+	require.False(t, c.warmer.warming)
+}
+
+// TestChatSetMessages_WarmsInsteadOfRenderingOnDraw pins that opening a
+// long session leaves the full-height scan to the warm-up: the first
+// frame and the first scroll render only what they show, instead of
+// freezing to render every message for the scrollbar thumb.
+func TestChatSetMessages_WarmsInsteadOfRenderingOnDraw(t *testing.T) {
+	t.Parallel()
+
+	const width, height = 80, 10
+	chatView := NewChat(newTestUI().com, config.ScrollbarAlways)
+	chatView.SetSize(width, height)
+	items, msgs := newCountingItems(200)
+	cmd := chatView.SetMessages(msgs...)
+	scr := uv.NewScreenBuffer(width, height)
+	chatView.Draw(scr, scr.Bounds())
+	chatView.ScrollBy(-height)
+	chatView.Draw(scr, scr.Bounds())
+
+	rendered := 0
+	for _, item := range items {
+		if item.renders > 0 {
+			rendered++
+		}
+	}
+	require.Less(t, rendered, 20, "drawing before warm-up rendered the whole transcript")
+
+	require.NotNil(t, cmd, "loading a transcript must schedule the warm-up")
+	finishWarm(t, chatView, cmd)
+	for _, item := range items {
+		require.Positive(t, item.renders, "item %s was not warmed", item.id)
+	}
+	chatView.Draw(scr, scr.Bounds())
+	require.NotEqual(t, " ", scr.CellAt(width-1, 0).Content, "the scrollbar is back once warm")
+}
+
+// TestChatWarmStep_StopsAtBudget pins that a warming step renders for its
+// time budget and then yields, however few messages that covers, so heavy
+// messages cannot hold keystrokes behind a long step.
+func TestChatWarmStep_StopsAtBudget(t *testing.T) {
+	t.Parallel()
+
+	chatView := NewChat(newTestUI().com, config.ScrollbarAlways)
+	chatView.SetSize(80, 10)
+	// Every reading of the clock is a millisecond after the last, as if
+	// each message took a millisecond to render.
+	var clock time.Time
+	chatView.warmer.now = func() time.Time {
+		clock = clock.Add(time.Millisecond)
+		return clock
+	}
+	items, msgs := newCountingItems(100)
+	cmd := chatView.SetMessages(msgs...)
+	msg, ok := cmd().(chatWarmMsg)
+	require.True(t, ok)
+
+	perStep := int(warmBudget / time.Millisecond)
+	for step := 1; ; step++ {
+		next, done := chatView.WarmStep(msg.seq)
+		if done {
+			break
+		}
+		require.Equal(t, step*perStep, chatView.warmer.warmNext, "step %d", step)
+		msg = next().(chatWarmMsg)
+	}
+	for _, item := range items {
+		require.Equal(t, 1, item.renders, "item %s", item.id)
+	}
 }

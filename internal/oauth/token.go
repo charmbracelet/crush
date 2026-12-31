@@ -39,6 +39,34 @@ type OAuthClient struct {
 	AuthStyle    int    `json:"auth_style,omitempty"`
 }
 
+// RedactedValue replaces a secret in a copy served to clients; it is non-empty so "is it set" checks still hold.
+const RedactedValue = "[redacted]"
+
+// RedactSecret returns RedactedValue for any non-empty v.
+func RedactSecret(v string) string {
+	if v == "" {
+		return ""
+	}
+	return RedactedValue
+}
+
+// Redacted returns a copy of t with its credentials replaced and its expiry kept.
+func (t *Token) Redacted() *Token {
+	if t == nil {
+		return nil
+	}
+	nt := *t
+	nt.AccessToken = RedactSecret(t.AccessToken)
+	nt.RefreshToken = RedactSecret(t.RefreshToken)
+	nt.IDToken = RedactSecret(t.IDToken)
+	if t.Client != nil {
+		client := *t.Client
+		client.ClientSecret = RedactSecret(t.Client.ClientSecret)
+		nt.Client = &client
+	}
+	return &nt
+}
+
 // Token represents an OAuth2 token.
 type Token struct {
 	AccessToken  string `json:"access_token"`

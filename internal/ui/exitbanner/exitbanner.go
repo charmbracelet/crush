@@ -8,6 +8,7 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/session"
+	"github.com/charmbracelet/crush/internal/stringext"
 	"github.com/charmbracelet/crush/internal/ui/logo"
 	"github.com/charmbracelet/crush/internal/ui/styles"
 	"github.com/charmbracelet/crush/internal/version"
@@ -69,7 +70,7 @@ func logoSection(t *styles.Styles, contentWidth int) string {
 // sessionResumeLines returns the "Session  <title>\nContinue crush -s <hash>"
 // pair used by the exit banner.
 func sessionResumeLines(t *styles.Styles, sess *session.Session, contentWidth int) string {
-	title := strings.ReplaceAll(sess.Title, "\n", " ")
+	title := stringext.Printable(strings.ReplaceAll(sess.Title, "\n", " "))
 
 	labelWidth := lipgloss.Width("Session  ")
 	titleWidth := contentWidth - labelWidth

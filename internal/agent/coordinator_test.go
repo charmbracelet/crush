@@ -1,23 +1,104 @@
 package agent
 
 import (
+	"bufio"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"charm.land/catwalk/v3/pkg/catwalk"
 	"charm.land/fantasy"
 	"charm.land/fantasy/providers/anthropic"
 	"charm.land/fantasy/providers/bedrock"
 	"charm.land/fantasy/providers/openaicompat"
+	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/compaction"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/discover"
+	"github.com/charmbracelet/crush/internal/message"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+// Not parallel: it replaces the default transport, which the SDK clients clone.
+func TestProvidersAllowSlowResponseHeaders(t *testing.T) {
+	const url = "http://local-model.test/v1"
+	for name, build := range map[string]func(*coordinator) (fantasy.Provider, error){
+		"openai-compat": func(c *coordinator) (fantasy.Provider, error) {
+			return c.buildOpenaiCompatProvider(url, "key", nil, nil, "ollama", false, "")
+		},
+		"openai": func(c *coordinator) (fantasy.Provider, error) {
+			return c.buildOpenaiProvider(url, "key", nil, nil, catwalk.TypeResponses)
+		},
+		"anthropic": func(c *coordinator) (fantasy.Provider, error) {
+			return c.buildAnthropicProvider(url, "key", nil, "local", false, nil, nil)
+		},
+		"azure": func(c *coordinator) (fantasy.Provider, error) {
+			return c.buildAzureProvider(url, "key", nil, nil)
+		},
+		"openrouter": func(c *coordinator) (fantasy.Provider, error) {
+			return c.buildOpenrouterProvider("", "key", nil)
+		},
+		"vercel": func(c *coordinator) (fantasy.Provider, error) {
+			return c.buildVercelProvider("", "key", nil)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				original := http.DefaultTransport
+				t.Cleanup(func() { http.DefaultTransport = original })
+				transport := original.(*http.Transport).Clone()
+				transport.Proxy = nil
+				transport.DialContext = dialSlowServer(t, 11*time.Minute)
+				transport.DialTLSContext = transport.DialContext
+				http.DefaultTransport = transport
+
+				provider, err := build(&coordinator{cfg: config.NewTestStore(&config.Config{Options: &config.Options{}})})
+				require.NoError(t, err)
+				model, err := provider.LanguageModel(t.Context(), "model")
+				require.NoError(t, err)
+				stream, err := model.Stream(t.Context(), fantasy.Call{Prompt: fantasy.Prompt{fantasy.NewUserMessage("hi")}})
+				if err == nil {
+					for part := range stream {
+						err = cmp.Or(err, part.Error)
+					}
+				}
+				var answered *fantasy.ProviderError
+				require.ErrorAs(t, err, &answered)
+				require.Equal(t, http.StatusTeapot, answered.StatusCode, "the server's answer must arrive: %v", err)
+			})
+		})
+	}
+}
+
+// dialSlowServer dials an in-memory server, which a fake clock can wait on,
+// that answers each request with a 418 after delay.
+func dialSlowServer(t *testing.T, delay time.Duration) func(context.Context, string, string) (net.Conn, error) {
+	return func(context.Context, string, string) (net.Conn, error) {
+		client, server := net.Pipe()
+		go func() {
+			defer server.Close()
+			req, err := http.ReadRequest(bufio.NewReader(server))
+			if err != nil {
+				return
+			}
+			_, _ = io.Copy(io.Discard, req.Body)
+			select {
+			case <-time.After(delay):
+				_, _ = io.WriteString(server, "HTTP/1.1 418 I'm a teapot\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+			case <-t.Context().Done():
+			}
+		}()
+		return client, nil
+	}
+}
 
 // mockSessionAgent is a minimal mock for the SessionAgent interface.
 type mockSessionAgent struct {
@@ -38,18 +119,22 @@ func (m *mockSessionAgent) Model() Model                        { return m.model
 func (m *mockSessionAgent) SetTools(tools []fantasy.AgentTool)  {}
 func (m *mockSessionAgent) SetSystemPrompt(systemPrompt string) {}
 
+func (m *mockSessionAgent) CancelClient(string, string) {}
+
 func (m *mockSessionAgent) Cancel(sessionID string) {
 	m.cancelled = append(m.cancelled, sessionID)
 }
-func (m *mockSessionAgent) CancelAll()                                     {}
-func (m *mockSessionAgent) HasActiveTurn(sessionID string) bool            { return false }
-func (m *mockSessionAgent) HasPendingWork(sessionID string) bool           { return false }
-func (m *mockSessionAgent) IsBusy() bool                                   { return false }
-func (m *mockSessionAgent) QueuedPrompts(sessionID string) int             { return 0 }
-func (m *mockSessionAgent) QueuedPromptsList(sessionID string) []string    { return nil }
-func (m *mockSessionAgent) ClearQueue(sessionID string)                    {}
-func (m *mockSessionAgent) AddNote(sessionID, text string)                 {}
-func (m *mockSessionAgent) RestoreSummarize(context.Context, string) error { return nil }
+func (m *mockSessionAgent) CancelAll()                          {}
+func (m *mockSessionAgent) HasActiveTurn(sessionID string) bool { return false }
+
+func (m *mockSessionAgent) HasPendingWork(sessionID string) bool { return false }
+
+func (m *mockSessionAgent) IsBusy() bool                                              { return false }
+func (m *mockSessionAgent) QueuedPrompts(sessionID string) int                        { return 0 }
+func (m *mockSessionAgent) QueuedPromptsList(sessionID string) []message.QueuedPrompt { return nil }
+func (m *mockSessionAgent) ClearQueue(sessionID string)                               {}
+func (m *mockSessionAgent) AddNote(sessionID, text string)                            {}
+func (m *mockSessionAgent) RestoreSummarize(context.Context, string) error            { return nil }
 func (m *mockSessionAgent) SummarizePreview(context.Context, string, Model, string, fantasy.ProviderOptions, func(context.Context, *fantasy.ProviderError) error) (compaction.Preview, error) {
 	return compaction.Preview{}, nil
 }
@@ -70,6 +155,7 @@ func newTestCoordinator(t *testing.T, env fakeEnv, providerID string, providerCf
 	require.NoError(t, err)
 	cfg.Config().Providers.Set(providerID, providerCfg)
 	return &coordinator{
+		mcp:         mcp.NewManager(cfg),
 		cfg:         cfg,
 		sessions:    env.sessions,
 		messages:    env.messages,
@@ -211,21 +297,69 @@ func TestRunSubAgent(t *testing.T) {
 			{fantasy.FinishReasonContentFilter, subAgentRefused},
 			{fantasy.FinishReasonLength, subAgentTruncated},
 		} {
-			resp := subAgentResponse(&fantasy.AgentResult{
+			resp := subAgentResponse(subAgentTurn{result: &fantasy.AgentResult{
 				Steps: []fantasy.StepResult{
 					{Response: fantasy.Response{Content: narration, FinishReason: fantasy.FinishReasonToolCalls}},
 					{Response: fantasy.Response{FinishReason: tc.reason}},
 				},
 				Response: fantasy.Response{Content: narration},
-			})
+			}})
 			assert.True(t, resp.IsError, tc.reason)
 			assert.Equal(t, tc.want, resp.Content, "earlier narration must not pass for a report")
 		}
 
-		resp := subAgentResponse(&fantasy.AgentResult{
+		resp := subAgentResponse(subAgentTurn{result: &fantasy.AgentResult{
 			Steps: []fantasy.StepResult{{Response: fantasy.Response{Content: narration, FinishReason: fantasy.FinishReasonContentFilter}}},
-		})
+		}})
 		assert.Equal(t, subAgentRefused+"\n\nIts last output before stopping:\n\n"+narration.Text(), resp.Content)
+	})
+
+	t.Run("tool-call finish says whether a tool halted the turn", func(t *testing.T) {
+		toolStep := func(stopTurn bool) fantasy.StepResult {
+			return fantasy.StepResult{Response: fantasy.Response{
+				FinishReason: fantasy.FinishReasonToolCalls,
+				Content: fantasy.ResponseContent{fantasy.ToolResultContent{
+					ToolCallID: "call-1",
+					ToolName:   "bash",
+					Result:     fantasy.ToolResultOutputContentError{Error: errors.New("denied")},
+					StopTurn:   stopTurn,
+				}},
+			}}
+		}
+		for _, tc := range []struct {
+			name        string
+			stopTurn    bool
+			stepLimited bool
+			want        string
+		}{
+			{"step limit the run reported", false, true, subAgentStepLimit},
+			{"cut short without a step limit", false, false, subAgentStoppedMessage(subAgentStopCutShort, "")},
+			{"denied or halted", true, false, subAgentHalted},
+		} {
+			resp := subAgentResponse(subAgentTurn{
+				result:      &fantasy.AgentResult{Steps: []fantasy.StepResult{toolStep(tc.stopTurn)}},
+				stepLimited: tc.stepLimited,
+			})
+			assert.True(t, resp.IsError, tc.name)
+			assert.Equal(t, tc.want, resp.Content, tc.name)
+		}
+
+		loopStep := func() fantasy.StepResult {
+			return fantasy.StepResult{Response: fantasy.Response{
+				FinishReason: fantasy.FinishReasonToolCalls,
+				Content: fantasy.ResponseContent{
+					fantasy.ToolCallContent{ToolCallID: "call-1", ToolName: "bash", Input: `{"command":"ls"}`},
+					fantasy.ToolResultContent{ToolCallID: "call-1", ToolName: "bash", Result: fantasy.ToolResultOutputContentText{Text: "same"}},
+				},
+			}}
+		}
+		steps := make([]fantasy.StepResult, loopDetectionWindowSize)
+		for i := range steps {
+			steps[i] = loopStep()
+		}
+		resp := subAgentResponse(subAgentTurn{result: &fantasy.AgentResult{Steps: steps}, stepLimited: true})
+		assert.True(t, resp.IsError)
+		assert.Equal(t, subAgentStoppedMessage(subAgentStopLoop, ""), resp.Content, "a loop is a loop even on the last step")
 	})
 
 	t.Run("empty result returns error response", func(t *testing.T) {
@@ -479,7 +613,7 @@ func TestUpdateParentSessionCost(t *testing.T) {
 
 		err = coord.updateParentSessionCost(t.Context(), child.ID, "non-existent")
 		require.Error(t, err)
-		assert.Contains(t, err.Error(), "get parent session")
+		assert.Contains(t, err.Error(), "add cost to parent session")
 	})
 
 	t.Run("zero cost handled correctly", func(t *testing.T) {
@@ -830,6 +964,6 @@ func TestCoordinatorSetMainAgent(t *testing.T) {
 
 		err := coord.SetMainAgent("unknown")
 		require.Error(t, err)
-		assert.ErrorIs(t, err, errMainAgentNotFound)
+		assert.ErrorIs(t, err, ErrMainAgentNotFound)
 	})
 }

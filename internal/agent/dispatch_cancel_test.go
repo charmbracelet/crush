@@ -9,6 +9,7 @@ import (
 
 	"charm.land/fantasy"
 	"github.com/charmbracelet/crush/internal/agent/notify"
+	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/stretchr/testify/assert"
@@ -76,7 +77,7 @@ func TestCancel_ActiveAndAcceptedFiresBothBranches(t *testing.T) {
 
 	const sid = "sid"
 	var activeCanceled atomic.Bool
-	sa.activeRequests.Set(sid, &activeCancel{cancel: func() { activeCanceled.Store(true) }})
+	sa.activeRequests.Set(sid, &sessionLease{cancel: func() { activeCanceled.Store(true) }})
 
 	accept := sa.BeginAccepted(sid)
 	defer accept.Close()
@@ -100,7 +101,7 @@ func TestRun_BusyWithPendingCancelTakesCancelOnEntry(t *testing.T) {
 	require.NoError(t, err)
 
 	// Make the session look busy: an earlier prompt is active.
-	sa.activeRequests.Set(sess.ID, &activeCancel{cancel: func() {}})
+	sa.activeRequests.Set(sess.ID, &sessionLease{cancel: func() {}})
 
 	accept := sa.BeginAccepted(sess.ID)
 	// A cancel arrives while this follow-up is accepted-but-not-active.
@@ -209,6 +210,7 @@ func newCancelTestAgentWithRunComplete(t *testing.T) (*sessionAgent, fakeEnv, *p
 	broker := pubsub.NewBroker[notify.RunComplete]()
 	t.Cleanup(broker.Shutdown)
 	sa := NewSessionAgent(SessionAgentOptions{
+		MCP:         mcp.NewManager(nil),
 		Cfg:         testConfigStore(),
 		Models:      noModels,
 		Sessions:    env.sessions,

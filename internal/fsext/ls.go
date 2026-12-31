@@ -224,6 +224,11 @@ func (dl *directoryLister) getCombinedMatcher(dir string) gitignore.Matcher {
 // shouldIgnore checks if a path should be ignored based on gitignore rules.
 // This uses a combined matcher that includes all ancestor patterns for O(1) matching.
 func (dl *directoryLister) shouldIgnore(path string, ignorePatterns []string, isDir bool) bool {
+	// The root directory itself is never ignored, whatever its name.
+	if path == dl.rootPath {
+		return false
+	}
+
 	base := filepath.Base(path)
 
 	// Fast path: O(1) lookup for commonly ignored directories.
@@ -238,11 +243,6 @@ func (dl *directoryLister) shouldIgnore(path string, ignorePatterns []string, is
 				return true
 			}
 		}
-	}
-
-	// Don't apply gitignore rules to the root directory itself.
-	if path == dl.rootPath {
-		return false
 	}
 
 	relPath, err := filepath.Rel(dl.rootPath, path)
@@ -287,6 +287,11 @@ func ListDirectory(initialPath string, ignorePatterns []string, depth, limit int
 		}
 
 		isDir := d.IsDir()
+		if d.Type()&os.ModeSymlink != 0 {
+			// The walk follows a link to a folder, so it counts as one.
+			info, err := fastwalk.StatDirEntry(path, d)
+			isDir = err == nil && info.IsDir()
+		}
 		if dl.shouldIgnore(path, ignorePatterns, isDir) {
 			if isDir {
 				return filepath.SkipDir
@@ -313,4 +318,29 @@ func ListDirectory(initialPath string, ignorePatterns []string, depth, limit int
 
 	matches, truncated := truncate(slices.Collect(found.Seq()), limit)
 	return matches, truncated || errors.Is(err, filepath.SkipAll), nil
+}
+
+// ListFiles returns the files and folders under dir that aren't ignored,
+// sorted. The paths are relative to dir and use slashes, and a folder's ends
+// in one. Depth and limit bound the walk as in [ListDirectory].
+func ListFiles(dir string, depth, limit int) ([]string, error) {
+	dir = filepath.Clean(dir)
+	found, _, err := ListDirectory(dir, nil, depth, limit)
+	if err != nil {
+		return nil, err
+	}
+	files := make([]string, 0, len(found))
+	for _, path := range found {
+		rel, err := filepath.Rel(dir, path)
+		// Git Bash on Windows reports dir itself, spelled with slashes.
+		if err != nil || rel == "." {
+			continue
+		}
+		if strings.HasSuffix(path, string(filepath.Separator)) {
+			rel += "/"
+		}
+		files = append(files, filepath.ToSlash(rel))
+	}
+	slices.Sort(files)
+	return files, nil
 }

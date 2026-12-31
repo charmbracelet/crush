@@ -3,12 +3,12 @@ package cmd
 import (
 	"encoding/json"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"sync"
 	"testing"
 
 	"github.com/charmbracelet/crush/internal/client"
+	"github.com/charmbracelet/crush/internal/client/clienttest"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/spf13/cobra"
@@ -72,7 +72,7 @@ func TestUseCoderAgent(t *testing.T) {
 				mu   sync.Mutex
 				sets []string
 			)
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			srv := clienttest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case "/v1/workspaces/ws/agent":
 					require.NoError(t, json.NewEncoder(w).Encode(proto.AgentInfo{MainAgent: tt.main}))

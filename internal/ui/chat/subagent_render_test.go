@@ -160,7 +160,7 @@ func TestDispatchCollapsesOlderToolCalls(t *testing.T) {
 	}
 
 	out := strings.Join(renderPlain(t, item), "\n")
-	require.Contains(t, out, "… 5 earlier tool calls")
+	require.Contains(t, out, "── + 5 earlier tool calls")
 	require.NotContains(t, out, "f04.go")
 	require.Contains(t, out, "f05.go")
 	require.Contains(t, out, fmt.Sprintf("f%02d.go", collapsedNestedTools+4))
@@ -213,8 +213,4 @@ func TestJobReportRendersPlainOutput(t *testing.T) {
 	require.Contains(t, lines[0], "Job Report")
 	require.Contains(t, lines[0], "build-it now", "the label is not split into a subagent name")
 	require.Contains(t, strings.Join(lines, "\n"), "# not a heading")
-
-	title := ansi.Strip(ReportTitle(&sty, report))
-	require.Contains(t, title, "Job Report")
-	require.Contains(t, title, "build-it now")
 }

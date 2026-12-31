@@ -4333,6 +4333,11 @@ func (m *UI) drawLayers(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	}
 	if m.dialog.HasDialogs() {
 		cur = m.dialog.Draw(scr, area)
+		// The message takes one row, so the rest of a dialog that reaches the
+		// status area stays visible.
+		msgArea := m.layout.status
+		msgArea.Max.Y = min(msgArea.Max.Y, msgArea.Min.Y+1)
+		m.status.DrawMessage(scr, msgArea)
 	}
 	return cur
 }

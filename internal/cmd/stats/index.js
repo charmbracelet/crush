@@ -36,10 +36,11 @@ function formatCost(n) {
   return "$" + n.toFixed(2);
 }
 
-function formatDate(dateStr) {
-  // SQL returns UTC dates (YYYY-MM-DD); convert to local date.
+function formatUTCDate(dateStr) {
+  // SQL returns a UTC calendar bucket, not a local timestamp.
   const utc = new Date(dateStr + "T00:00:00Z");
   return utc.toLocaleDateString(undefined, {
+    timeZone: "UTC",
     year: "numeric",
     month: "short",
     day: "numeric",
@@ -103,17 +104,17 @@ if (stats.recent_activity?.length > 0) {
   new Chart(document.getElementById("recentActivityChart"), {
     type: "bar",
     data: {
-      labels: stats.recent_activity.map((d) => formatDate(d.day)),
+      labels: stats.recent_activity.map((d) => formatUTCDate(d.day)),
       datasets: [
         {
-          label: "Sessions",
+          label: "Sessions Started",
           data: stats.recent_activity.map((d) => d.session_count),
           backgroundColor: colors.charple,
           borderRadius: 4,
           yAxisID: "y",
         },
         {
-          label: "Tokens (K)",
+          label: "Recorded Tokens (K)",
           data: stats.recent_activity.map((d) => d.total_tokens / 1000),
           backgroundColor: colors.julep,
           borderRadius: 4,
@@ -127,10 +128,13 @@ if (stats.recent_activity?.length > 0) {
       animation: { duration: 800, easing: easeType },
       interaction: { mode: "index", intersect: false },
       scales: {
-        y: { position: "left", title: { display: true, text: "Sessions" } },
+        y: {
+          position: "left",
+          title: { display: true, text: "Sessions Started" },
+        },
         y1: {
           position: "right",
-          title: { display: true, text: "Tokens (K)" },
+          title: { display: true, text: "Recorded Tokens (K)" },
           grid: { drawOnChartArea: false },
         },
       },
@@ -362,13 +366,13 @@ if (stats.usage_by_model?.length > 0) {
   });
 }
 
-// Daily Usage Table
+// Session totals grouped by UTC start date
 const tableBody = document.querySelector("#daily-table tbody");
 if (stats.usage_by_day?.length > 0) {
   const fragment = document.createDocumentFragment();
   stats.usage_by_day.slice(0, 30).forEach((d) => {
     const row = document.createElement("tr");
-    row.innerHTML = `<td>${formatDate(d.day)}</td><td>${d.session_count}</td><td>${formatNumber(
+    row.innerHTML = `<td>${formatUTCDate(d.day)}</td><td>${d.session_count}</td><td>${formatNumber(
       d.prompt_tokens,
     )}</td><td>${formatNumber(
       d.completion_tokens,

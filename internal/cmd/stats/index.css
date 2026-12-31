@@ -208,6 +208,12 @@ body {
   color: var(--text);
 }
 
+.chart-note {
+  color: var(--text-muted);
+  font-size: 0.875rem;
+  margin-bottom: 1rem;
+}
+
 .chart-container {
   position: relative;
   height: 300px;

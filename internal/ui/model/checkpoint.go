@@ -19,19 +19,20 @@ type compactSuggestionMsg struct {
 }
 
 // openCompactDialog asks what a compaction should emphasize before running
-// action, and fetches a suggestion for the answer. The dialog is usable
+// action, and fetches a suggestion for the answer. It offers a preview unless
+// one is still waiting for the user's decision. The dialog is usable
 // without one, so a failure is only logged.
-func (m *UI) openCompactDialog(title, sessionID string, action dialog.Action) tea.Cmd {
-	d := dialog.NewCompactArguments(m.com, title, action)
+func (m *UI) openCompactDialog(action dialog.ActionSummarize) tea.Cmd {
+	d := dialog.NewCompactArguments(m.com, action, m.pendingPreview == nil)
 	m.dialog.OpenDialog(d)
 	if m.isAgentBusy() {
 		// The compaction would be refused, so do not pay for a suggestion.
 		return nil
 	}
 	return func() tea.Msg {
-		text, err := m.com.Workspace.AgentSuggestCompactInstructions(context.Background(), sessionID)
+		text, err := m.com.Workspace.AgentSuggestCompactInstructions(context.Background(), action.SessionID)
 		if err != nil {
-			slog.Debug("No compact suggestion", "session_id", sessionID, "error", err)
+			slog.Debug("No compact suggestion", "session_id", action.SessionID, "error", err)
 			return nil
 		}
 		return compactSuggestionMsg{dialog: d, text: text}

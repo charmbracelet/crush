@@ -2885,7 +2885,7 @@ func (m *UI) handleDialogAction(action dialog.Action) tea.Cmd {
 		// the arguments dialog carries Args, so it runs straight through.
 		if len(msg.Arguments) > 0 && msg.Args == nil {
 			m.dialog.CloseFrontDialog()
-			cmds = append(cmds, m.openCompactDialog("Compact Session", msg.SessionID, msg))
+			cmds = append(cmds, m.openCompactDialog(msg))
 			break
 		}
 		if m.isAgentBusy() {
@@ -2905,13 +2905,6 @@ func (m *UI) handleDialogAction(action dialog.Action) tea.Cmd {
 		// compaction that is already running.
 		m.dialog.CloseFrontDialog()
 	case dialog.ActionPreviewSummarize:
-		// The palette collects emphasis first, exactly as compact does; the
-		// action handed back carries Args and runs straight through.
-		if len(msg.Arguments) > 0 && msg.Args == nil {
-			m.dialog.CloseFrontDialog()
-			cmds = append(cmds, m.openCompactDialog("Compact (Preview First)", msg.SessionID, msg))
-			break
-		}
 		if m.isAgentBusy() {
 			cmds = append(cmds, util.ReportWarn("Agent is busy, please wait before previewing a checkpoint..."))
 			break

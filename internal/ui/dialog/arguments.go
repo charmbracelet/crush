@@ -66,6 +66,7 @@ type Arguments struct {
 		Next,
 		Previous,
 		Accept,
+		Preview,
 		ScrollUp,
 		ScrollDown,
 		Close key.Binding
@@ -105,6 +106,11 @@ func NewArguments(com *common.Common, title, description string, arguments []com
 		key.WithKeys("tab"),
 		key.WithHelp("tab", "use suggestion"),
 	)
+	a.keyMap.Preview = key.NewBinding(
+		key.WithKeys("ctrl+r"),
+		key.WithHelp("ctrl+r", "preview"),
+		key.WithDisabled(),
+	)
 	a.keyMap.Close = CloseKey
 
 	// Create input fields for each argument.
@@ -135,11 +141,14 @@ func NewArguments(com *common.Common, title, description string, arguments []com
 }
 
 // NewCompactArguments creates the dialog that asks what a compaction should
-// emphasize before running resultAction.
-func NewCompactArguments(com *common.Common, title string, resultAction Action) *Arguments {
+// emphasize before compacting. With canPreview, it also offers to write the
+// checkpoint for reading first.
+func NewCompactArguments(com *common.Common, action ActionSummarize, canPreview bool) *Arguments {
 	description := com.Styles.Dialog.Arguments.InputLabelBlurred.Render("Optional: tell the checkpoint what to emphasize.")
-	a := NewArguments(com, title, description, compactArguments(), resultAction)
+	a := NewArguments(com, "Compact Session", description, compactArguments(), action)
 	a.hideLabels = true
+	a.keyMap.Confirm.SetHelp("enter", "compact")
+	a.keyMap.Preview.SetEnabled(canPreview)
 	return a
 }
 
@@ -292,13 +301,13 @@ func (a *Arguments) HandleMsg(msg tea.Msg) Action {
 					action.Args = args
 					action.Instructions = args[CompactInstructionsArg]
 					return action
-				case ActionPreviewSummarize:
-					action.Args = args
-					action.Instructions = args[CompactInstructionsArg]
-					return action
 				}
 			}
 			a.focusInput(a.focused + 1)
+		case key.Matches(msg, a.keyMap.Preview):
+			if action, ok := a.resultAction.(ActionSummarize); ok {
+				return ActionPreviewSummarize{SessionID: action.SessionID, Instructions: a.inputs[0].Value()}
+			}
 		case a.canAccept() && key.Matches(msg, a.keyMap.Accept):
 			a.inputs[0].SetValue(a.suggestion)
 			a.inputs[0].CursorEnd()
@@ -515,11 +524,12 @@ func (a *Arguments) StopLoading() {
 
 // ShortHelp implements help.KeyMap.
 func (a *Arguments) ShortHelp() []key.Binding {
-	if a.canAccept() {
-		return dialogHelp(a.keyMap.Confirm, a.keyMap.Close, a.keyMap.Accept)
-	}
 	if a.hideLabels {
-		return dialogHelp(a.keyMap.Confirm, a.keyMap.Close)
+		help := dialogHelp(a.keyMap.Confirm, a.keyMap.Close, a.keyMap.Preview)
+		if a.canAccept() {
+			help = append(help, a.keyMap.Accept)
+		}
+		return help
 	}
 	return dialogHelp(a.keyMap.Confirm, a.keyMap.Close, a.keyMap.Next)
 }

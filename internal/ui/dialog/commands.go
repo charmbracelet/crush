@@ -464,18 +464,7 @@ func (c *Commands) defaultCommands() []*CommandItem {
 				SessionID: c.sessionID,
 				Arguments: compactArguments(),
 			},
-		).WithAliases("summarize", "compress"))
-	}
-	// Preview is offered next to the fast path rather than replacing it:
-	// sometimes a checkpoint should just happen.
-	if c.hasSession && c.pendingPreview == nil {
-		commands = append(commands, NewCommandItem(
-			c.com.Styles, "compact-preview", "Compact (Preview First)", "",
-			ActionPreviewSummarize{
-				SessionID: c.sessionID,
-				Arguments: compactArguments(),
-			},
-		))
+		).WithAliases("summarize", "compress", "preview"))
 	}
 	if c.pendingPreview != nil {
 		commands = append(commands, NewCommandItem(

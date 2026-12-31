@@ -18,7 +18,7 @@ func TestCompactClosesTheDialogItWasSubmittedFrom(t *testing.T) {
 	pinTTLs(t)
 
 	m := newBusyUI(&countingWorkspace{ready: true})
-	m.dialog.OpenDialog(dialog.NewCompactArguments(m.com, "Compact Session", dialog.ActionSummarize{SessionID: "s1"}))
+	m.dialog.OpenDialog(dialog.NewCompactArguments(m.com, dialog.ActionSummarize{SessionID: "s1"}, true))
 	require.True(t, m.dialog.HasDialogs())
 
 	_, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
@@ -52,7 +52,7 @@ func TestCompactDialogFetchesASuggestion(t *testing.T) {
 	ws := &suggestingWorkspace{countingWorkspace: countingWorkspace{ready: true}, suggestion: "keep the plan"}
 	m := newBusyUI(ws)
 	warmCaches(m, false)
-	cmd := m.openCompactDialog("Compact Session", "s1", action)
+	cmd := m.openCompactDialog(action)
 	require.NotNil(t, cmd)
 	m.Update(cmd())
 	d := m.dialog.Dialog(dialog.ArgumentsID)
@@ -60,10 +60,29 @@ func TestCompactDialogFetchesASuggestion(t *testing.T) {
 	require.Equal(t, "keep the plan", d.HandleMsg(enter).(dialog.ActionSummarize).Instructions)
 
 	ws.err = errors.New("offline")
-	require.Nil(t, m.openCompactDialog("Compact Session", "s1", action)())
+	require.Nil(t, m.openCompactDialog(action)())
 	require.Equal(t, 2, ws.calls)
 
 	warmCaches(m, true)
-	require.Nil(t, m.openCompactDialog("Compact Session", "s1", action))
+	require.Nil(t, m.openCompactDialog(action))
 	require.Equal(t, 2, ws.calls)
+}
+
+// TestCompactDialogPreviews verifies ctrl+r in the compact dialog closes it
+// and writes a preview, unless one is already waiting for an answer.
+func TestCompactDialogPreviews(t *testing.T) {
+	t.Parallel()
+	ctrlR := tea.KeyPressMsg{Code: 'r', Mod: tea.ModCtrl}
+	action := dialog.ActionSummarize{SessionID: "sess-1"}
+
+	u, _, _ := newPreviewUI(t)
+	u.dialog.OpenDialog(dialog.NewCompactArguments(u.com, action, true))
+	cmd := u.handleDialogMsg(ctrlR)
+	require.NotNil(t, cmd)
+	require.False(t, u.dialog.HasDialogs())
+
+	u.agentBusyCache.set(true)
+	require.Nil(t, u.openCompactDialog(action))
+	_, ok := u.dialog.Dialog(dialog.ArgumentsID).HandleMsg(ctrlR).(dialog.ActionPreviewSummarize)
+	require.False(t, ok, "a pending preview must be answered first")
 }

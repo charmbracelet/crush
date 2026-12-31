@@ -141,7 +141,7 @@ func TestArgumentsShortScreenKeepsFocusedField(t *testing.T) {
 func compactDialog(t *testing.T) *Arguments {
 	t.Helper()
 	s := styles.CharmtonePantera()
-	return NewCompactArguments(&common.Common{Styles: &s}, "Compact Session", ActionSummarize{SessionID: "s-1"})
+	return NewCompactArguments(&common.Common{Styles: &s}, ActionSummarize{SessionID: "s-1"}, true)
 }
 
 // TestCompactDialogSubmitsEmpty is the whole reason the field is optional: a
@@ -187,7 +187,7 @@ func TestCompactDialogSuggestion(t *testing.T) {
 	d.SetSuggestion(suggestion)
 	after := drawFits(t, d, 100, 30)
 	require.Contains(t, strings.Join(after, "\n"), "> "+suggestion)
-	require.Contains(t, strings.Join(after, "\n"), "tab use suggestion")
+	require.Contains(t, strings.Join(after, "\n"), "enter compact • esc exit • ctrl+r preview • tab use suggestion", "every hint fits")
 	require.Equal(t, lipgloss.Width(strings.TrimSpace(before[len(before)/2])), lipgloss.Width(strings.TrimSpace(after[len(after)/2])))
 	cur := d.Draw(uv.NewScreenBuffer(100, 30), image.Rect(0, 0, 100, 30))
 	require.NotNil(t, cur)
@@ -202,6 +202,24 @@ func TestCompactDialogSuggestion(t *testing.T) {
 	d.SetSuggestion(suggestion)
 	d.HandleMsg(tab)
 	require.Equal(t, "mine", d.HandleMsg(enter).(ActionSummarize).Instructions)
+}
+
+// TestCompactDialogPreview verifies ctrl+r previews with the typed text, and
+// does nothing in a compact dialog that cannot preview or in other dialogs.
+func TestCompactDialogPreview(t *testing.T) {
+	t.Parallel()
+	preview := tea.KeyPressMsg{Code: 'r', Mod: tea.ModCtrl}
+
+	d := compactDialog(t)
+	d.inputs[0].SetValue("the plan")
+	require.Equal(t, ActionPreviewSummarize{SessionID: "s-1", Instructions: "the plan"}, d.HandleMsg(preview))
+
+	d = NewCompactArguments(d.com, ActionSummarize{SessionID: "s-1"}, false)
+	require.NotContains(t, strings.Join(drawFits(t, d, 100, 30), "\n"), "preview")
+	for _, other := range []*Arguments{d, newTestArguments(t, "")} {
+		_, ok := other.HandleMsg(preview).(ActionPreviewSummarize)
+		require.False(t, ok)
+	}
 }
 
 // TestCompactArgumentIsOptional is the data behind the label and the missing

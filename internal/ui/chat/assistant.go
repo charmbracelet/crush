@@ -261,6 +261,9 @@ type AssistantMessageItem struct {
 
 	// turnTimer is set while the UI has handed this spinner the turn time.
 	turnTimer turnTimerSlot
+
+	// staged marks a checkpoint the user has not decided to keep.
+	staged bool
 }
 
 var _ Expandable = (*AssistantMessageItem)(nil)
@@ -626,6 +629,9 @@ func (a *AssistantMessageItem) contentKey() (uint64, uint64) {
 		// landed.
 		extra |= 4
 	}
+	if a.staged {
+		extra |= 8
+	}
 	return a.contentHashOf(a.message.Content().Text), uint64(extra)
 }
 
@@ -648,6 +654,26 @@ func (a *AssistantMessageItem) SetPlanAgent(plan bool) {
 		return
 	}
 	a.planAgent = plan
+	a.Bump()
+}
+
+// ContentLine is the line the content starts at, below the thinking, as of the
+// last render.
+func (a *AssistantMessageItem) ContentLine() int {
+	if strings.TrimSpace(a.message.ReasoningContent().Thinking) == "" {
+		return 0
+	}
+	// The section includes the "Thought for" line, which the box height does not.
+	return lipgloss.Height(a.thinkingSec.out) + 1
+}
+
+// SetStaged marks the message as a checkpoint waiting for the user to keep it,
+// which has not replaced anything yet.
+func (a *AssistantMessageItem) SetStaged(staged bool) {
+	if a.staged == staged {
+		return
+	}
+	a.staged = staged
 	a.Bump()
 }
 
@@ -1024,6 +1050,9 @@ func (a *AssistantMessageItem) renderCompactionCard(width int) string {
 	streaming := !a.message.IsFinished()
 
 	title := "Session Summary"
+	if a.staged {
+		title = "Summary Preview"
+	}
 	if streaming {
 		// The footer lands last, so there is nothing to report about what was
 		// replaced until the checkpoint is finished.
@@ -1080,18 +1109,22 @@ func (a *AssistantMessageItem) compactionNote(text string, streaming bool, width
 	// "Replaced 0 earlier messages" is a false statement about the session
 	// where saying nothing is merely quiet.
 	var lines []string
+	replaced, kept := "Replaced", "Kept"
+	if a.staged {
+		replaced, kept = "Would replace", "Would keep"
+	}
 	if a.message.IsTruncated() {
 		lines = append(lines, "Cut off at the length limit")
 	}
 	if info.ReplacedMessages > 0 {
 		lines = append(lines, fmt.Sprintf(
-			"Replaced %d earlier messages \u2022 ~%s tokens",
-			info.ReplacedMessages, formatTokenCount(info.ReplacedTokens)))
+			"%s %d earlier messages \u2022 ~%s tokens",
+			replaced, info.ReplacedMessages, formatTokenCount(info.ReplacedTokens)))
 	}
 	if info.KeptMessages > 0 {
 		lines = append(lines, fmt.Sprintf(
-			"Kept the %d most recent verbatim \u2022 ~%s tokens",
-			info.KeptMessages, formatTokenCount(info.KeptTokens)))
+			"%s the %d most recent verbatim \u2022 ~%s tokens",
+			kept, info.KeptMessages, formatTokenCount(info.KeptTokens)))
 	}
 	if info.Observed > 0 {
 		lines = append(lines, fmt.Sprintf(

@@ -7,6 +7,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/crush/internal/compaction"
+	"github.com/charmbracelet/crush/internal/ui/chat"
 	"github.com/charmbracelet/crush/internal/ui/dialog"
 	"github.com/charmbracelet/crush/internal/ui/util"
 )
@@ -77,11 +78,30 @@ func (m *UI) showCheckpointPreview(msg previewCheckpointMsg) tea.Cmd {
 		)
 	}
 	m.pendingPreview = &msg.preview
+	var cmd tea.Cmd
+	if m.pending.adopted && m.pending.sessionID == msg.sessionID {
+		// The busy probe took the compaction for a turn. It is over, so do
+		// not leave its spinner under the question until the next probe.
+		cmd = m.endPendingTurn(msg.sessionID)
+	}
 	m.openCheckpointHandoff()
-	return util.ReportInfo(fmt.Sprintf(
+	m.markStagedCheckpoint()
+	m.chat.ScrollToContent(msg.preview.CheckpointID)
+	return tea.Batch(cmd, util.ReportInfo(fmt.Sprintf(
 		"Checkpoint previewed: %d messages would be replaced, %d kept verbatim.",
 		msg.preview.Replaced, msg.preview.Kept,
-	))
+	)))
+}
+
+// markStagedCheckpoint makes the staged checkpoint's card say that it has not
+// replaced anything yet. Reloading the feed after the decision clears it.
+func (m *UI) markStagedCheckpoint() {
+	if m.pendingPreview == nil {
+		return
+	}
+	if item, ok := m.chat.MessageItem(m.pendingPreview.CheckpointID).(*chat.AssistantMessageItem); ok {
+		item.SetStaged(true)
+	}
 }
 
 // closeCheckpointPreview ends the decision and reloads the feed, which still

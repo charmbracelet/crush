@@ -283,3 +283,24 @@ func TestCutOffCheckpointHasNoBanner(t *testing.T) {
 	require.Contains(t, out, "Replaced 40 earlier messages")
 	require.NotContains(t, out, truncatedTagLabel)
 }
+
+// TestStagedCheckpointClaimsNothing verifies a checkpoint waiting for the
+// user's decision does not say it already replaced messages, and that its card
+// is drawn anew when it is marked after being rendered.
+func TestStagedCheckpointClaimsNothing(t *testing.T) {
+	t.Parallel()
+	sty := styles.CharmtonePantera()
+	item := checkpointItem(t, &sty, &sampleInfo, "checkpoint body", true)
+	kept := ansi.Strip(item.RawRender(76))
+	require.Contains(t, kept, "Session Summary")
+
+	item.SetStaged(true)
+	out := ansi.Strip(item.RawRender(76))
+	require.Contains(t, out, "Summary Preview")
+	require.Contains(t, out, "Would replace 332 earlier messages")
+	require.Contains(t, out, "Would keep the 231 most recent verbatim")
+	require.NotContains(t, out, "Replaced ")
+
+	item.SetStaged(false)
+	require.Equal(t, kept, ansi.Strip(item.RawRender(76)))
+}

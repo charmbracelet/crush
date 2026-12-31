@@ -2264,6 +2264,7 @@ func (m *UI) setSessionMessagesWithBusy(msgs []message.Message, dispatchBusy map
 	if cmd := m.chat.SetMessages(items...); cmd != nil {
 		cmds = append(cmds, cmd)
 	}
+	m.markStagedCheckpoint()
 	// SetMessages rebuilds the items from stored messages, which cannot
 	// include the placeholder. Put it back when this session is still
 	// waiting on one, so switching away and back does not lose the

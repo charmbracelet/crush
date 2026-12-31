@@ -3,13 +3,17 @@ package model
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/crush/internal/compaction"
+	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/session"
+	"github.com/charmbracelet/crush/internal/ui/chat"
 	"github.com/charmbracelet/crush/internal/ui/dialog"
 	"github.com/charmbracelet/crush/internal/ui/util"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/require"
 )
 
@@ -233,4 +237,49 @@ func TestSwitchingSessionsAbandonsThePreview(t *testing.T) {
 	u.pendingPreview = staged
 	u.Update(discardPreviewMsg{sessionID: "sess-1"})
 	require.Same(t, staged, u.pendingPreview)
+}
+
+// TestPreviewStartsAtTheTopOfTheCheckpoint verifies a long checkpoint opens at
+// its scissors line, below the thinking, without a leftover spinner, and that its card is marked as a
+// preview until the feed is reloaded after the decision.
+func TestPreviewStartsAtTheTopOfTheCheckpoint(t *testing.T) {
+	t.Parallel()
+
+	u, _, preview := newPreviewUI(t)
+	u.pendingPreview = nil
+	text := strings.Repeat("a line of the summary\n\n", 80) + compaction.Info{ReplacedMessages: 120}.Render()
+	msgs := []message.Message{
+		{ID: "u1", SessionID: "sess-1", Role: message.User, Parts: []message.ContentPart{message.TextContent{Text: "hello"}}},
+		{
+			ID: preview.CheckpointID, SessionID: "sess-1", Role: message.Assistant, IsSummaryMessage: true,
+			Parts: []message.ContentPart{
+				message.ReasoningContent{Thinking: "first\n\nthen", StartedAt: 1, FinishedAt: 2},
+				message.TextContent{Text: text},
+				message.Finish{Reason: message.FinishReasonEndTurn, Time: 1},
+			},
+		},
+	}
+	u.setSessionMessages(msgs)
+	u.width, u.height = 100, 40
+	u.updateLayoutAndSize()
+	u.chat.ScrollToBottom()
+	u.adoptRunningTurn("sess-1")
+	u.syncPendingItem()
+	require.NotNil(t, u.chat.MessageItem(chat.PendingAssistantID))
+
+	u.Update(previewCheckpointMsg{sessionID: "sess-1", preview: preview})
+
+	require.Nil(t, u.chat.MessageItem(chat.PendingAssistantID))
+	idx, line := u.chat.ScrollPosition()
+	require.Equal(t, preview.CheckpointID, u.chat.MessageItemAt(idx).ID())
+	require.False(t, u.chat.Follow())
+	card := func() string { return ansi.Strip(u.chat.MessageItem(preview.CheckpointID).Render(80)) }
+	require.Contains(t, strings.Split(card(), "\n")[line], "- >8 -")
+	require.Contains(t, card(), "Would replace 120 earlier messages")
+
+	u.setSessionMessages(msgs)
+	require.Contains(t, card(), "Would replace 120", "a reload keeps the open decision")
+	u.pendingPreview = nil
+	u.setSessionMessages(msgs)
+	require.Contains(t, card(), "Replaced 120 earlier messages")
 }

@@ -1536,9 +1536,17 @@ func (c *coordinator) hyperAPIKey() string {
 	return config.ResolveHyperAPIKey(c.cfg.Config())
 }
 
+// newHTTPClient avoids the SDK clients' fixed header timeout: Crush owns request timeouts.
+func (c *coordinator) newHTTPClient() *http.Client {
+	if c.cfg.Config().Options.Debug {
+		return log.NewHTTPClient()
+	}
+	return &http.Client{}
+}
+
 func (c *coordinator) buildAnthropicProvider(baseURL, apiKey string, headers map[string]string, providerID string, isSubAgent bool, token *oauth.Token, gw *oauth.GatewaySpec) (fantasy.Provider, error) {
 	var opts []anthropic.Option
-	var httpClient *http.Client
+	httpClient := c.newHTTPClient()
 	var bearer string
 
 	switch {
@@ -1573,9 +1581,6 @@ func (c *coordinator) buildAnthropicProvider(baseURL, apiKey string, headers map
 		opts = append(opts, anthropic.WithBaseURL(baseURL))
 	}
 
-	if httpClient == nil && c.cfg.Config().Options.Debug {
-		httpClient = log.NewHTTPClient()
-	}
 	if gw != nil {
 		gatewayToken := apiKey
 		if token != nil {
@@ -1589,14 +1594,9 @@ func (c *coordinator) buildAnthropicProvider(baseURL, apiKey string, headers map
 	}
 	// The SDK reads ANTHROPIC_API_KEY from env; strip x-api-key per client for bearer auth.
 	if bearer != "" {
-		if httpClient == nil {
-			httpClient = &http.Client{}
-		}
 		httpClient.Transport = stripAPIKeyTransport{base: httpClient.Transport}
 	}
-	if httpClient != nil {
-		opts = append(opts, anthropic.WithHTTPClient(httpClient))
-	}
+	opts = append(opts, anthropic.WithHTTPClient(httpClient))
 	return anthropic.New(opts...)
 }
 
@@ -1624,25 +1624,17 @@ func (c *coordinator) buildOpenaiProvider(baseURL, apiKey string, headers map[st
 			return wireType == catwalk.TypeResponses
 		}),
 	}
-	var httpClient *http.Client
-	if c.cfg.Config().Options.Debug {
-		httpClient = log.NewHTTPClient()
-	}
+	httpClient := c.newHTTPClient()
 	if token != nil {
 		// ChatGPT OAuth: requests go through the Codex backend, which
 		// expects account headers and rejects some request fields, so
 		// they pass through the Codex transport.
-		if httpClient == nil {
-			httpClient = &http.Client{}
-		}
 		httpClient.Transport = &openaioauth.Transport{
 			Base:  httpClient.Transport,
 			Token: token,
 		}
 	}
-	if httpClient != nil {
-		opts = append(opts, openai.WithHTTPClient(httpClient))
-	}
+	opts = append(opts, openai.WithHTTPClient(httpClient))
 	if len(headers) > 0 {
 		opts = append(opts, openai.WithHeaders(headers))
 	}
@@ -1664,10 +1656,7 @@ func (c *coordinator) buildOpenrouterProvider(_, apiKey string, headers map[stri
 	}
 	opts := []openrouter.Option{
 		openrouter.WithAPIKey(apiKey),
-	}
-	if c.cfg.Config().Options.Debug {
-		httpClient := log.NewHTTPClient()
-		opts = append(opts, openrouter.WithHTTPClient(httpClient))
+		openrouter.WithHTTPClient(c.newHTTPClient()),
 	}
 	if len(headers) > 0 {
 		opts = append(opts, openrouter.WithHeaders(headers))
@@ -1678,10 +1667,7 @@ func (c *coordinator) buildOpenrouterProvider(_, apiKey string, headers map[stri
 func (c *coordinator) buildVercelProvider(_, apiKey string, headers map[string]string) (fantasy.Provider, error) {
 	opts := []vercel.Option{
 		vercel.WithAPIKey(apiKey),
-	}
-	if c.cfg.Config().Options.Debug {
-		httpClient := log.NewHTTPClient()
-		opts = append(opts, vercel.WithHTTPClient(httpClient))
+		vercel.WithHTTPClient(c.newHTTPClient()),
 	}
 	if len(headers) > 0 {
 		opts = append(opts, vercel.WithHeaders(headers))
@@ -1695,8 +1681,7 @@ func (c *coordinator) buildOpenaiCompatProvider(baseURL, apiKey string, headers 
 		openaicompat.WithAPIKey(apiKey),
 	}
 
-	// Set HTTP client based on provider and debug mode.
-	var httpClient *http.Client
+	httpClient := c.newHTTPClient()
 	// Gateway providers route per model between chat completions and the
 	// responses API based on the model's catwalk type.
 	responsesFunc := func(string) bool { return wireType == catwalk.TypeResponses }
@@ -1731,14 +1716,6 @@ func (c *coordinator) buildOpenaiCompatProvider(baseURL, apiKey string, headers 
 			),
 		)
 	}
-	if httpClient == nil && c.cfg.Config().Options.Debug {
-		httpClient = log.NewHTTPClient()
-	}
-	if httpClient == nil {
-		// Crush owns request timeouts. The SDK's default client imposes a
-		// fixed header timeout even when request-timeout is disabled.
-		httpClient = &http.Client{}
-	}
 	opts = append(opts, openaicompat.WithHTTPClient(httpClient))
 
 	if len(headers) > 0 {
@@ -1757,10 +1734,7 @@ func (c *coordinator) buildAzureProvider(baseURL, apiKey string, headers map[str
 		azure.WithBaseURL(baseURL),
 		azure.WithAPIKey(apiKey),
 		azure.WithUseResponsesAPI(),
-	}
-	if c.cfg.Config().Options.Debug {
-		httpClient := log.NewHTTPClient()
-		opts = append(opts, azure.WithHTTPClient(httpClient))
+		azure.WithHTTPClient(c.newHTTPClient()),
 	}
 	if options == nil {
 		options = make(map[string]string)
@@ -1776,11 +1750,7 @@ func (c *coordinator) buildAzureProvider(baseURL, apiKey string, headers map[str
 }
 
 func (c *coordinator) buildBedrockProvider(apiKey string, headers map[string]string, providerID string) (fantasy.Provider, error) {
-	var opts []bedrock.Option
-	if c.cfg.Config().Options.Debug {
-		httpClient := log.NewHTTPClient()
-		opts = append(opts, bedrock.WithHTTPClient(httpClient))
-	}
+	opts := []bedrock.Option{bedrock.WithHTTPClient(c.newHTTPClient())}
 	if len(headers) > 0 {
 		opts = append(opts, bedrock.WithHeaders(headers))
 	}

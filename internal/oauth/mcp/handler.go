@@ -225,6 +225,8 @@ func NewHandler(
 				ClientName:   "Crush",
 				RedirectURIs: []string{redirectURL},
 				GrantTypes:   []string{"authorization_code", "refresh_token"},
+				// Optional, but some servers (e.g. Neon) refuse to register without it.
+				ResponseTypes: []string{"code"},
 			},
 		},
 	}

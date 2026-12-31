@@ -274,7 +274,7 @@ func (mgr *Manager) logIn(ctx context.Context, name string, m config.MCPConfig, 
 	if err != nil {
 		return nil, err
 	}
-	handler, err := newOAuthHandler(ctx, mgr.cfg, name, url, m, mgr.cfg.Resolver())
+	handler, err := newOAuthHandler(ctx, mgr.cfg, name, url, m, mgr.cfg.Resolver(), true)
 	if err != nil {
 		return nil, err
 	}

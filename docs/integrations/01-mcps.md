@@ -116,6 +116,14 @@ and authenticates as the specified client. When omitted, Crush attempts
 dynamic registration automatically (works with Linear, Notion, and other
 servers that support RFC 7591).
 
+Crush only uses a client with the authorization server it first signed in
+to. If the MCP server moves to another one, Crush registers again, or, when
+`oauth_client_id` is set, asks you for the client ID of the new server.
+If it asks for more access right after such a move, remove its saved
+`oauth_token` and sign in from scratch.
+A login with an `oauth_client_id` that an older version of Crush saved is not
+tied to a server until the next time you sign in.
+
 #### Sessionless servers
 
 Some HTTP MCP servers are sessionless — they never issue a

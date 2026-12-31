@@ -123,8 +123,8 @@ func startScoped(t *testing.T, server *scopedServer) (*Manager, *config.ConfigSt
 	t.Setenv("CRUSH_GLOBAL_DATA", filepath.Join(root, "data"))
 	saved := fmt.Sprintf(`{"mcp":{"srv":{"type":"http","url":%q,"oauth":true,"oauth_token":{
 		"access_token":"read","refresh_token":"r","expires_at":%d,"scopes":["read"],
-		"client":{"client_id":"crush","auth_url":%q,"token_url":%q}}}}}`,
-		base+"/mcp", time.Now().Add(time.Hour).Unix(), base+"/authorize", base+"/token")
+		"client":{"client_id":"crush","issuer":%q,"auth_url":%q,"token_url":%q}}}}}`,
+		base+"/mcp", time.Now().Add(time.Hour).Unix(), base, base+"/authorize", base+"/token")
 	require.NoError(t, os.MkdirAll(filepath.Dir(config.GlobalConfigData()), 0o755))
 	require.NoError(t, os.WriteFile(config.GlobalConfigData(), []byte(saved), 0o600))
 	store, err := config.Load(t.Context(), t.TempDir(), "", false)
@@ -164,7 +164,8 @@ func requireState(t *testing.T, mgr *Manager, want State) {
 }
 
 func TestStepUp(t *testing.T) {
-	mgr, store := startScoped(t, newScopedServer(t, false))
+	server := newScopedServer(t, false)
+	mgr, store := startScoped(t, server)
 	requireState(t, mgr, StateConnected)
 
 	_, err := mgr.RunTool(t.Context(), "srv", "write", "{}")
@@ -191,6 +192,9 @@ func TestStepUp(t *testing.T) {
 		require.Equal(t, "did "+tool, result.Content)
 	}
 	require.ElementsMatch(t, []string{"read", "write"}, store.Config().MCP["srv"].OAuthToken.Scopes)
+	client := store.Config().MCP["srv"].OAuthToken.Client
+	require.Equal(t, "crush", client.ClientID, "the saved registration is reused")
+	require.Equal(t, server.URL, client.Issuer)
 }
 
 func TestStepUpOnAnonymousServer(t *testing.T) {

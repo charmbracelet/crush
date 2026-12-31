@@ -46,6 +46,8 @@ type fakeASOpts struct {
 	issuerSuffix string
 	// noResourceMetadata leaves out the protected resource metadata.
 	noResourceMetadata bool
+	// tokenRequests, if set, sees every request to /token.
+	tokenRequests func(*http.Request)
 }
 
 // newFakeAS starts an httptest server speaking enough of the OAuth
@@ -109,6 +111,9 @@ func newFakeAS(t *testing.T, opts fakeASOpts) (base, mcpURL string) {
 	})
 	mux.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
 		_ = r.ParseForm()
+		if opts.tokenRequests != nil {
+			opts.tokenRequests(r)
+		}
 		access := opts.accessToken
 		if r.Form.Get("grant_type") == "refresh_token" && opts.refreshedToken != "" {
 			access = opts.refreshedToken
@@ -612,6 +617,7 @@ func browserDeclines(rawAuthURL string) error {
 	u, _ := url.Parse(rawAuthURL)
 	cb, _ := url.Parse(u.Query().Get("redirect_uri"))
 	q := cb.Query()
+	q.Set("state", u.Query().Get("state"))
 	q.Set("error", "access_denied")
 	q.Set("error_description", "user said no")
 	cb.RawQuery = q.Encode()
@@ -791,7 +797,7 @@ func TestCallbackReceiver_IgnoresNonCallbackPaths(t *testing.T) {
 
 	base := serveReceiver(t, r)
 
-	flight, owned, err := r.begin()
+	flight, owned, err := r.begin("xyz", authServer{})
 	require.NoError(t, err)
 	require.True(t, owned)
 
@@ -828,12 +834,12 @@ func TestCallbackReceiver_RendersFailurePage(t *testing.T) {
 
 	base := serveReceiver(t, r)
 
-	flight, owned, err := r.begin()
+	flight, owned, err := r.begin("xyz", authServer{})
 	require.NoError(t, err)
 	require.True(t, owned)
 
 	url := base + callbackPath +
-		"?error=access_denied&error_description=user+said+no"
+		"?error=access_denied&error_description=user+said+no&state=xyz"
 	resp, err := http.Get(url) //nolint:noctx
 	require.NoError(t, err)
 	body, err := io.ReadAll(resp.Body)
@@ -889,7 +895,7 @@ func TestCallbackReceiver_ConcurrentAuthorizeOpensOneTab(t *testing.T) {
 	errs := make(chan error, callers)
 	for range callers {
 		wg.Go(func() {
-			result, ferr := r.fetchAuthorizationCode(t.Context(), &auth.AuthorizationArgs{URL: base + "/authorize"})
+			result, ferr := r.fetchAuthorizationCode(t.Context(), &auth.AuthorizationArgs{URL: base + "/authorize?state=xyz"})
 			results <- result
 			errs <- ferr
 		})
@@ -1062,13 +1068,20 @@ func TestHandler_TrailingSlashIssuer(t *testing.T) {
 // endpoint URL.
 func newFakeMCP(t *testing.T, authServer string) string {
 	t.Helper()
+	return newMovingMCP(t, func() string { return authServer })
+}
+
+// newMovingMCP is newFakeMCP for a server that changes its authorization
+// server.
+func newMovingMCP(t *testing.T, authServer func() string) string {
+	t.Helper()
 	var srv *httptest.Server
 	mux := http.NewServeMux()
 	mux.HandleFunc("/.well-known/oauth-protected-resource/mcp", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"resource":              srv.URL + "/mcp",
-			"authorization_servers": []string{authServer},
+			"authorization_servers": []string{authServer()},
 		})
 	})
 	mux.HandleFunc("/mcp", func(w http.ResponseWriter, r *http.Request) {

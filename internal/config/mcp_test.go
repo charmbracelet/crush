@@ -9,6 +9,7 @@ import (
 
 	"github.com/charmbracelet/crush/internal/oauth"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 )
 
 func TestSetMCPServerDisabledConfigRequiresConfiguredServer(t *testing.T) {
@@ -43,6 +44,7 @@ func TestRemoveRejectedMCPToken(t *testing.T) {
 		"still rejected":       {`{"mcp":{"my.server":{"type":"http","oauth_token":{"access_token":"old","refresh_token":"r1"}}}}`, `{"mcp":{"my.server":{"type":"http"}}}`, ""},
 		"replaced by a peer":   {`{"mcp":{"my.server":{"oauth_token":{"access_token":"new","refresh_token":"r2"}}}}`, `{"mcp":{"my.server":{"oauth_token":{"access_token":"new","refresh_token":"r2"}}}}`, "new"},
 		"already removed":      {`{"mcp":{"my.server":{}}}`, `{"mcp":{"my.server":{}}}`, ""},
+		"only a client left":   {`{"mcp":{"my.server":{"oauth_token":{"client":{"client_id":"c"}}}}}`, `{"mcp":{"my.server":{"oauth_token":{"client":{"client_id":"c"}}}}}`, ""},
 		"only access replaced": {`{"mcp":{"my.server":{"oauth_token":{"access_token":"new","refresh_token":"r1"}}}}`, `{"mcp":{"my.server":{"oauth_token":{"access_token":"new","refresh_token":"r1"}}}}`, "new"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -107,4 +109,48 @@ func TestLoadPrunesLeftoverMCPs(t *testing.T) {
 
 	require.NoError(t, store.ReloadFromDisk(t.Context()))
 	check(store.Config())
+}
+
+// Which server a configured client belongs to outlives a rejected login.
+func TestRemoveRejectedMCPTokenKeepsConfiguredClientIssuer(t *testing.T) {
+	t.Parallel()
+
+	const disk = `{"mcp":{"my.server":{"oauth_token":{"access_token":"old","refresh_token":"r","client":{"client_id":"c","client_secret":"s","token_url":"https://as.example/token","issuer":"https://as.example"}}}}}`
+	for name, tt := range map[string]struct{ configured, want string }{
+		"configured": {"c", `{"mcp":{"my.server":{"oauth_token":{"client":{"client_id":"c","issuer":"https://as.example"}}}}}`},
+		"registered": {"", `{"mcp":{"my.server":{}}}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			path := filepath.Join(t.TempDir(), "crush.json")
+			require.NoError(t, os.WriteFile(path, []byte(disk), 0o600))
+			store := NewTestStore(&Config{MCP: MCPs{"my.server": {OAuthClientID: tt.configured}}})
+			store.globalDataPath = path
+
+			saved, err := store.RemoveRejectedMCPToken("my.server", &oauth.Token{AccessToken: "old", RefreshToken: "r"})
+			require.NoError(t, err)
+			require.Nil(t, saved)
+			data, err := os.ReadFile(path)
+			require.NoError(t, err)
+			require.JSONEq(t, tt.want, string(data))
+		})
+	}
+}
+
+// What is left of a rejected login must not pass for a newer one.
+func TestSaveRefreshedMCPTokenAfterRejection(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "crush.json")
+	require.NoError(t, os.WriteFile(path, []byte(`{"mcp":{"srv":{"oauth_token":{"access_token":"old","refresh_token":"r","client":{"client_id":"c","issuer":"https://as.example"}}}}}`), 0o600))
+	store := NewTestStore(&Config{MCP: MCPs{"srv": {OAuthClientID: "c"}}})
+	store.globalDataPath = path
+
+	old := &oauth.Token{AccessToken: "old", RefreshToken: "r"}
+	_, err := store.RemoveRejectedMCPToken("srv", old)
+	require.NoError(t, err)
+	require.NoError(t, store.SaveRefreshedMCPToken("srv", old, &oauth.Token{AccessToken: "new"}))
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, "new", gjson.GetBytes(data, "mcp.srv.oauth_token.access_token").String())
 }

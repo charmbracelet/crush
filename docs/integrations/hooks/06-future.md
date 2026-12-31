@@ -93,7 +93,7 @@ control features are still planned.
 
 ### Motivation
 
-Crush now supports 13 hook events including `TurnStart`, which covers the basic
+Crush now supports 14 hook events including `TurnStart`, which covers the basic
 observability use case. The remaining gap is **control**: letting hooks block
 prompts matching a policy or rewrite them before they reach the LLM. This would
 enable secret redaction from prompts, policy enforcement ("don't mention

@@ -19,7 +19,7 @@ Each entry under a `hooks.<EventName>` array:
   // command when omitted.
   "name": "no-rm-rf",
 
-  // string. Optional. Regex tested against the tool name. Omit to match all.
+  // string. Optional. Regex tested against the tool name or provider/model. Omit to match all.
   "matcher": "^bash$",
 
   // string. Required. Shell command to run.
@@ -53,6 +53,18 @@ Present in every hook event:
 
   // string. Working directory when invoked.
   "cwd": "/home/user/project",
+}
+```
+
+### Stdin payload — PreModelUse
+
+`PreModelUse` extends the common payload with the provider and model IDs:
+
+```jsonc
+{
+  // ...common fields...
+  "provider": "local",
+  "model": "qwen:32b"
 }
 ```
 

@@ -16,24 +16,26 @@ need to author correct hooks.
 
 ## Supported Events
 
-Crush supports 13 hook events: `PreToolUse`, `PostToolUse`,
+Crush supports 14 hook events: `PreModelUse`, `PreToolUse`, `PostToolUse`,
 `PostToolUseFailure`, `PermissionRequest`, `PermissionResult`,
 `SessionStart`, `SessionEnd`, `TurnStart`, `TurnEnd`, `StopFailure`,
 `Interrupt`, `PreCompact`, `PostCompact`. Event names are case-insensitive
 and accept snake_case (`PreToolUse`, `pretooluse`, `pre_tool_use` all work);
 an unknown name is a config error. The five events that carry a tool call
 (`PreToolUse`, `PostToolUse`, `PostToolUseFailure`, `PermissionRequest`,
-`PermissionResult`) accept `matcher`; the rest run every configured hook and
+`PermissionResult`) accept `matcher`; `PreModelUse` accepts a `provider/model`
+regex. The rest run every configured hook and
 reject `matcher`.
 
-Only `PreToolUse` (allow/deny/halt/rewrite/context), `PostToolUse`
+Only `PreModelUse` (block), `PreToolUse` (allow/deny/halt/rewrite/context), `PostToolUse`
 (halt/replace output/context/feedback), `PostToolUseFailure`
 (halt/context), and `PreCompact` (block) honor output. The rest are
-observe-only. Turn and tool events fire only for the top-level agent, never
-for subagents (`agentic_fetch`, the task tool), so a `TurnEnd` hook runs
-once per user prompt.
+observe-only. Model and tool events fire for subagents as well; turn events
+fire only for the top-level agent, so a `TurnEnd` hook runs once per prompt.
+`PreModelUse` runs before every matching model step, including title generation,
+compaction and model-step retries. Any nonzero exit or timeout blocks the request.
 
-Per-event payload extras: `PostToolUse` has `tool_response` (the output
+Per-event payload extras: `PreModelUse` has `provider` and `model`; `PostToolUse` has `tool_response` (the output
 string), `PostToolUseFailure` and `StopFailure` have `error`, `TurnEnd` has
 `last_assistant_message`, `PermissionResult` has `decision`
 (`granted`/`denied`/`cancelled`), `SessionStart` has `source`
@@ -75,6 +77,8 @@ the input/output contract is identical regardless of language.
 | Variable                     | Description                              |
 | ---------------------------- | ---------------------------------------- |
 | `CRUSH_EVENT`                | Event name (e.g. `PreToolUse`)           |
+| `CRUSH_PROVIDER`             | Provider ID (PreModelUse only)           |
+| `CRUSH_MODEL`                | Model ID (PreModelUse only)              |
 | `CRUSH_TOOL_NAME`            | Tool being called (e.g. `bash`)          |
 | `CRUSH_SESSION_ID`           | Current session ID                       |
 | `CRUSH_CWD`                  | Working directory                        |

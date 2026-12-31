@@ -19,6 +19,8 @@ The available environment variables are:
 | `AGENT`                      | Always `crush`.                                |
 | `AI_AGENT`                   | Always `crush`.                                |
 | `CRUSH_EVENT`                | The hook event name (e.g. `PreToolUse`).       |
+| `CRUSH_PROVIDER`             | Provider ID (PreModelUse only).                |
+| `CRUSH_MODEL`                | Model ID (PreModelUse only).                   |
 | `CRUSH_TOOL_NAME`            | The tool being called (e.g. `bash`).           |
 | `CRUSH_SESSION_ID`           | Current session ID.                            |
 | `CRUSH_CWD`                  | Working directory.                             |
@@ -89,6 +91,9 @@ if some_bad_condition; then
   exit 2
 fi
 ```
+
+For `PreModelUse`, any nonzero exit blocks the model request. Tool hooks use
+the following exit codes.
 
 | Exit Code | Meaning                                                                                                         |
 | --------- | --------------------------------------------------------------------------------------------------------------- |

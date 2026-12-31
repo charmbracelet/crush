@@ -1,7 +1,6 @@
 package sshaskpass
 
 import (
-	"math/rand/v2"
 	"os"
 	"os/user"
 	"regexp"
@@ -9,40 +8,40 @@ import (
 )
 
 // ClassifyPrompt maps an OpenSSH askpass prompt to the credential kind
-// and a short key/account hint for the dialog. Passive security key
-// touches become KindTouch (surfaced as a warning and confirmed
-// automatically); genuine decision questions (host key acceptance,
-// ssh-add key use) become KindConfirm; everything else is treated as a
-// secret prompt.
+// and, for secret prompts, a short key/account hint for the dialog.
+// Passive security key touches become KindTouch (surfaced as a warning
+// until the touch lands, never answered); genuine decision questions
+// (host key acceptance, ssh-add key use) become KindConfirm; everything
+// else is treated as a secret prompt.
 func ClassifyPrompt(prompt string) (kind Kind, keyInfo string) {
-	lower := strings.ToLower(strings.TrimSpace(prompt))
+	kind = promptKind(strings.ToLower(strings.TrimSpace(prompt)))
+	if kind == KindPassword {
+		keyInfo = keyInfoFromPrompt(prompt)
+	}
+	return kind, keyInfo
+}
+
+// promptKind classifies a lowercased prompt by the answer it needs.
+func promptKind(lower string) Kind {
 	switch {
 	case isTouchPrompt(lower):
-		return KindTouch, ""
+		return KindTouch
 	case isConfirmPrompt(lower):
-		return KindConfirm, ""
+		return KindConfirm
 	default:
-		return KindPassword, keyInfoFromPrompt(prompt)
+		return KindPassword
 	}
 }
 
 // ParsePrompt classifies an OpenSSH askpass prompt and fills in the
 // friendly copy Crush shows in place of OpenSSH's terse phrasing: a
 // short title for the dialog heading and a human-readable description
-// of what is being asked for, with a playful aside suited to the
-// moment. The raw prompt is preserved on the result.
+// of what is being asked for. The raw prompt is preserved on the result.
 func ParsePrompt(prompt string) PromptRequest {
-	kind, keyInfo := ClassifyPrompt(prompt)
 	lower := strings.ToLower(prompt)
-
-	// ssh-add asks "Allow use of key ...?" with the key path inline,
-	// which ClassifyPrompt leaves out because confirmations never hide
-	// an account behind it.
-	if kind == KindConfirm && strings.Contains(lower, "allow use of key") {
-		keyInfo = keyInfoFromPrompt(prompt)
-	}
-
+	kind := promptKind(lower)
 	style := classifyStyle(lower, kind)
+	keyInfo := style.keyInfo(prompt)
 	return PromptRequest{
 		Prompt:  prompt,
 		Kind:    kind,
@@ -56,10 +55,14 @@ func ParsePrompt(prompt string) PromptRequest {
 // for key-related prompts (passphrases, security keys), "Account" for
 // password prompts.
 func KeyInfoLabel(prompt string, kind Kind) string {
-	if classifyStyle(strings.ToLower(prompt), kind) == stylePassword {
+	switch classifyStyle(strings.ToLower(prompt), kind) {
+	case stylePassword:
 		return "Account"
+	case styleHostKey:
+		return "Fingerprint"
+	default:
+		return "Key"
 	}
-	return "Key"
 }
 
 // Describe returns a copy of req with the friendly copy filled in,
@@ -158,96 +161,57 @@ func (s promptStyle) title() string {
 	}
 }
 
-// message describes what OpenSSH is asking for, in friendly terms,
-// followed by a playful aside. Phrasing Crush does not recognize falls
-// back to the raw prompt text.
+// keyInfo extracts the hint shown under the message: the fingerprint for
+// host key questions (only answerable with it in view), nothing for
+// touches, and the account or key path for everything else.
+func (s promptStyle) keyInfo(prompt string) string {
+	switch s {
+	case styleTouch:
+		return ""
+	case styleHostKey:
+		_, _, fingerprint := hostKeyFromPrompt(prompt)
+		return fingerprint
+	default:
+		return keyInfoFromPrompt(prompt)
+	}
+}
+
+// message describes what OpenSSH is asking for, in friendly terms.
+// Phrasing Crush does not recognize falls back to the raw prompt text.
 func (s promptStyle) message(prompt, keyInfo string) string {
 	switch s {
 	case styleTouch:
-		return withAside("Tap your security key to continue.", s)
+		return "Tap your security key to continue."
 	case styleHostKey:
-		return withAside("OpenSSH has not seen this host before. Trust its key?", s)
+		if host, keyType, _ := hostKeyFromPrompt(prompt); host != "" {
+			return "OpenSSH has not seen " + host + " before. Trust its " +
+				strings.TrimSpace(keyType+" key") + "?"
+		}
+		return "OpenSSH has not seen this host before. Trust its key?"
 	case styleKeyUse:
 		if keyInfo != "" {
-			return withAside("Something wants to use the SSH key at "+keyInfo+".", s)
+			return "Something wants to use the SSH key at " + keyInfo + "."
 		}
-		return withAside("Something wants to use one of your SSH keys.", s)
+		return "Something wants to use one of your SSH keys."
 	case stylePassphrase:
 		if keyInfo != "" {
-			return withAside("Unlock the SSH key at "+keyInfo+".", s)
+			return "Unlock the SSH key at " + keyInfo + "."
 		}
-		return withAside("Unlock your SSH key.", s)
+		return "Unlock your SSH key."
 	case stylePIN:
-		return withAside("Your security key wants its PIN.", s)
+		return "Please enter the PIN for your security key:"
 	default:
 		if keyInfo != "" {
-			return withAside("OpenSSH needs the password for "+keyInfo+".", s)
+			return "OpenSSH needs the password for " + keyInfo + "."
 		}
 		if trimmed := tidy(prompt); trimmed != "" {
 			if !strings.HasSuffix(trimmed, "?") && !strings.HasSuffix(trimmed, ".") {
 				trimmed += "."
 			}
-			return withAside(trimmed, s)
+			return trimmed
 		}
-		return withAside("OpenSSH needs your input.", s)
+		return "OpenSSH needs your input."
 	}
-}
-
-// withAside appends a playful aside to the message, in the spirit of
-// Crush's exit messages.
-func withAside(message string, s promptStyle) string {
-	if aside := s.aside(); aside != "" {
-		return message + " " + aside
-	}
-	return message
-}
-
-// aside returns a random line of light banter that suits the prompt.
-func (s promptStyle) aside() string {
-	var asides []string
-	switch s {
-	case stylePIN:
-		asides = []string{
-			"It's not getting any younger.",
-			"It's been tapping its foot all day.",
-			"Your key promises not to tell.",
-			"A few digits of pure trust.",
-			"No judgments here.",
-		}
-	case stylePassphrase:
-		asides = []string{
-			"Only you can unlock this one.",
-			"Your keys, your castle.",
-			"The tumblers are ready when you are.",
-			"No peeking.",
-		}
-	case styleHostKey:
-		asides = []string{
-			"Trust is a two-way street.",
-			"Take your time.",
-			"We will wait.",
-		}
-	case styleKeyUse:
-		asides = []string{
-			"It says it comes in peace.",
-			"Just between us.",
-			"Nothing to see here.",
-		}
-	case styleTouch:
-		asides = []string{
-			"Your key is all ears.",
-			"A gentle tap will do.",
-			"Ready when you are.",
-		}
-	default:
-		asides = []string{
-			"No peeking.",
-			"I won't look, promise.",
-			"Your secret stays between us.",
-			"Just between us.",
-		}
-	}
-	return asides[rand.IntN(len(asides))]
 }
 
 // isTouchPrompt reports whether the prompt is a passive security key
@@ -301,6 +265,24 @@ func keyInfoFromPrompt(prompt string) string {
 		return tidy(prompt[i+len("password for "):])
 	}
 	return ""
+}
+
+var (
+	hostKeyHost        = regexp.MustCompile(`authenticity of host '([^']+)'`)
+	hostKeyFingerprint = regexp.MustCompile(`(?m)^(\S+) key fingerprint is:?\s+(\S+?)\.?\s*$`)
+)
+
+// hostKeyFromPrompt extracts the host, key type and fingerprint from
+// OpenSSH's unknown host key question. Each is empty when the prompt
+// does not carry it.
+func hostKeyFromPrompt(prompt string) (host, keyType, fingerprint string) {
+	if m := hostKeyHost.FindStringSubmatch(prompt); m != nil {
+		host = m[1]
+	}
+	if m := hostKeyFingerprint.FindStringSubmatch(prompt); m != nil {
+		keyType, fingerprint = m[1], m[2]
+	}
+	return host, keyType, fingerprint
 }
 
 // keyPath cleans the remainder of a prompt that names a key: quoted

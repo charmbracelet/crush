@@ -8,9 +8,12 @@ import (
 	"charm.land/bubbles/v2/textarea"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/session"
+	"github.com/charmbracelet/crush/internal/ui/attachments"
 	"github.com/charmbracelet/crush/internal/ui/chat"
 	"github.com/charmbracelet/crush/internal/ui/common"
+	"github.com/charmbracelet/crush/internal/ui/dialog"
 	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/stretchr/testify/require"
 )
 
 // testMessageItem is a minimal chat item used to populate the chat list
@@ -24,7 +27,6 @@ func (m testMessageItem) ID() string           { return m.id }
 func (m testMessageItem) Render(int) string    { return m.text }
 func (m testMessageItem) RawRender(int) string { return m.text }
 func (m testMessageItem) Version() uint64      { return 0 }
-func (m testMessageItem) Finished() bool       { return true }
 
 var _ chat.MessageItem = testMessageItem{}
 
@@ -46,7 +48,6 @@ func (m *mutableMessageItem) Render(width int) string {
 }
 func (m *mutableMessageItem) RawRender(width int) string { return m.Render(width) }
 func (m *mutableMessageItem) Version() uint64            { return m.version }
-func (m *mutableMessageItem) Finished() bool             { return false }
 
 var _ chat.MessageItem = (*mutableMessageItem)(nil)
 
@@ -67,17 +68,53 @@ func newTestUI() *UI {
 	ta.Focus()
 
 	u := &UI{
-		com:      com,
-		status:   NewStatus(com, nil),
-		chat:     NewChat(com, config.ScrollbarDefault),
-		textarea: ta,
-		state:    uiChat,
-		focus:    uiFocusEditor,
-		width:    140,
-		height:   45,
+		com:         com,
+		status:      NewStatus(com, nil),
+		chat:        NewChat(com, config.ScrollbarDefault),
+		textarea:    ta,
+		attachments: attachments.New(nil, attachments.Keymap{}),
+		dialog:      dialog.NewOverlay(),
+		state:       uiChat,
+		focus:       uiFocusEditor,
+		width:       140,
+		height:      45,
+		// Returning memory to the OS forces a full collection, which tests
+		// have no use for.
+		freeOSMemory: func() {},
 	}
 
 	return u
+}
+
+func TestGenerateLayout_HelpAndSidebarDoNotOverlap(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		fullHelp bool
+	}{
+		{name: "short help", fullHelp: false},
+		{name: "full help", fullHelp: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			u := newTestUI()
+			u.com.Workspace = &testWorkspace{}
+			u.attachments = attachments.New(nil, attachments.Keymap{})
+			if tt.fullHelp {
+				u.status.ToggleHelp()
+			}
+			l := u.generateLayout(120, 40)
+			if l.status.Max.X > l.sidebar.Min.X {
+				t.Fatalf("help ends at column %d, past the sidebar at %d", l.status.Max.X, l.sidebar.Min.X)
+			}
+			if l.sidebar.Max.Y != l.status.Max.Y-1 {
+				t.Fatalf("sidebar ends at row %d, want it to reach the last help row %d", l.sidebar.Max.Y, l.status.Max.Y-2)
+			}
+		})
+	}
 }
 
 func TestUpdateLayoutAndSize_EditorGrowthShrinksChat(t *testing.T) {
@@ -120,7 +157,7 @@ func TestHandleTextareaHeightChange_FollowModeStaysAtBottom(t *testing.T) {
 			text: "message " + strconv.Itoa(i),
 		})
 	}
-	u.chat.SetMessages(msgs...)
+	setChatMessages(t, u.chat, msgs...)
 	u.updateLayoutAndSize()
 
 	// Enter follow mode and verify we're anchored at the bottom first.
@@ -158,7 +195,7 @@ func TestScrollByDown_EnablesFollowAtBottom(t *testing.T) {
 			text: "message " + strconv.Itoa(i),
 		})
 	}
-	u.chat.SetMessages(msgs...)
+	setChatMessages(t, u.chat, msgs...)
 	u.updateLayoutAndSize()
 
 	// Start at the top with follow disabled, simulating a user that
@@ -202,7 +239,7 @@ func TestFollowStaysAtBottomWhenContentGrows(t *testing.T) {
 	}
 	streaming := &mutableMessageItem{id: "streaming", lines: 1, version: 1}
 	msgs = append(msgs, streaming)
-	u.chat.SetMessages(msgs...)
+	setChatMessages(t, u.chat, msgs...)
 	u.updateLayoutAndSize()
 
 	// Start at the bottom in follow mode.
@@ -225,108 +262,24 @@ func TestFollowStaysAtBottomWhenContentGrows(t *testing.T) {
 	}
 }
 
-func TestAutoExpandPillsIfReasonable(t *testing.T) {
+func TestPillsOpenState(t *testing.T) {
 	t.Parallel()
+	u := newTestUI()
+	u.session = &session.Session{ID: "s1", Todos: []session.Todo{{Status: session.TodoStatusPending, Content: "do work"}}}
+	u.height = pillsOpenHeight
+	require.True(t, u.pillsExpanded(), "a tall terminal starts open")
+	u.height = pillsOpenHeight - 1
+	require.False(t, u.pillsExpanded(), "a short one starts closed")
 
-	t.Run("expands when terminal is tall enough and todos exist", func(t *testing.T) {
-		t.Parallel()
+	u.cyclePills()
+	require.True(t, u.pillsExpanded())
+	u.height = pillsOpenHeight
+	u.cyclePills()
+	require.False(t, u.pillsExpanded())
 
-		u := newTestUI()
-		u.height = 50
-		u.session = &session.Session{ID: "s1", Todos: []session.Todo{
-			{Status: session.TodoStatusInProgress, Content: "do work"},
-			{Status: session.TodoStatusPending, Content: "do more"},
-		}}
-
-		u.autoExpandPillsIfReasonable()
-
-		if !u.pillsExpanded {
-			t.Fatal("expected pillsExpanded to be true")
-		}
-		if u.focusedPillSection != pillSectionTodos {
-			t.Fatalf("expected focusedPillSection to be pillSectionTodos, got %d", u.focusedPillSection)
-		}
-	})
-
-	t.Run("does not expand when terminal is too short", func(t *testing.T) {
-		t.Parallel()
-
-		u := newTestUI()
-		u.height = 30
-		u.session = &session.Session{ID: "s1", Todos: []session.Todo{
-			{Status: session.TodoStatusInProgress, Content: "do work"},
-		}}
-
-		u.autoExpandPillsIfReasonable()
-
-		if u.pillsExpanded {
-			t.Fatal("expected pillsExpanded to be false when terminal height is below threshold")
-		}
-	})
-
-	t.Run("does not expand when all todos are completed", func(t *testing.T) {
-		t.Parallel()
-
-		u := newTestUI()
-		u.height = 50
-		u.session = &session.Session{ID: "s1", Todos: []session.Todo{
-			{Status: session.TodoStatusCompleted, Content: "done"},
-		}}
-
-		u.autoExpandPillsIfReasonable()
-
-		if u.pillsExpanded {
-			t.Fatal("expected pillsExpanded to be false when all todos are completed")
-		}
-	})
-
-	t.Run("does not expand when already expanded", func(t *testing.T) {
-		t.Parallel()
-
-		u := newTestUI()
-		u.height = 50
-		u.pillsExpanded = true
-		u.session = &session.Session{ID: "s1", Todos: []session.Todo{
-			{Status: session.TodoStatusInProgress, Content: "do work"},
-		}}
-		u.updateLayoutAndSize()
-
-		u.autoExpandPillsIfReasonable()
-
-		if !u.pillsExpanded {
-			t.Fatal("expected pillsExpanded to stay true")
-		}
-	})
-
-	t.Run("expands for prompt queue when no todos", func(t *testing.T) {
-		t.Parallel()
-
-		u := newTestUI()
-		u.height = 50
-		u.session = &session.Session{ID: "s1", Todos: []session.Todo{}}
-		u.promptQueue = 2
-
-		u.autoExpandPillsIfReasonable()
-
-		if !u.pillsExpanded {
-			t.Fatal("expected pillsExpanded to be true for prompt queue")
-		}
-		if u.focusedPillSection != pillSectionQueue {
-			t.Fatalf("expected focusedPillSection to be pillSectionQueue, got %d", u.focusedPillSection)
-		}
-	})
-
-	t.Run("does not expand when no session", func(t *testing.T) {
-		t.Parallel()
-
-		u := newTestUI()
-		u.height = 50
-		u.session = nil
-
-		u.autoExpandPillsIfReasonable()
-
-		if u.pillsExpanded {
-			t.Fatal("expected pillsExpanded to be false when there is no session")
-		}
-	})
+	// The choice outlives what was showing, and the session.
+	u.session = &session.Session{ID: "s2"}
+	u.cyclePills()
+	u.promptQueue.SetFetched(queuedTexts("later"))
+	require.False(t, u.pillsExpanded(), "nothing to toggle leaves the choice alone")
 }

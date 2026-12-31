@@ -3,6 +3,7 @@ package config_test
 import (
 	"testing"
 
+	"github.com/charmbracelet/crush/internal/config"
 	"github.com/stretchr/testify/require"
 )
 
@@ -37,7 +38,10 @@ func TestShellConfigOptionUI(t *testing.T) {
 option ui diff split
 option ui transparent false
 option ui mouse false
+option ui nerd-fonts false
+option ui key-glyphs false
 option ui scrollbar always
+option ui timestamps 24h
 option ui completions-max-depth 4
 option ui completions-max-items 200`)
 
@@ -49,7 +53,12 @@ option ui completions-max-items 200`)
 	require.False(t, *ui.Transparent)
 	require.NotNil(t, ui.Mouse)
 	require.False(t, *ui.Mouse)
+	require.NotNil(t, ui.NerdFonts)
+	require.False(t, *ui.NerdFonts)
+	require.NotNil(t, ui.KeyGlyphs)
+	require.False(t, *ui.KeyGlyphs)
 	require.Equal(t, "always", ui.Scrollbar)
+	require.Equal(t, "24h", string(ui.Timestamps))
 	require.NotNil(t, ui.Completions.MaxDepth)
 	require.Equal(t, 4, *ui.Completions.MaxDepth)
 	require.NotNil(t, ui.Completions.MaxItems)
@@ -60,6 +69,20 @@ func TestShellConfigOptionUIRejectsInvalidValue(t *testing.T) {
 	_, err := loadCrushShErr(t, `option ui diff side-by-side`)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "expects unified or split")
+}
+
+func TestShellConfigOptionCompaction(t *testing.T) {
+	store := loadCrushSh(t, `option compaction tail-tokens 40000
+option compaction prune-tool-results false
+option compaction observe-memory true`)
+
+	compaction := store.Config().Options.Compaction
+	require.NotNil(t, compaction)
+	require.Equal(t, 40000, compaction.TailTokens)
+	require.NotNil(t, compaction.PruneToolResults)
+	require.False(t, *compaction.PruneToolResults)
+	require.NotNil(t, compaction.ObserveMemory)
+	require.True(t, *compaction.ObserveMemory)
 }
 
 func TestShellConfigOptionAttribution(t *testing.T) {
@@ -113,6 +136,17 @@ option skill-path ./mine`)
 	require.Contains(t, paths, "./mine")
 	require.NotContains(t, paths, "./inherited-a")
 	require.NotContains(t, paths, "./inherited-b")
+}
+
+func TestShellConfigOptionGlobalSkillPathReplacesDefaults(t *testing.T) {
+	t.Setenv("CRUSH_SKILLS_DIR", "")
+	store := loadCrushSh(t, `option global-skill-path /only/mine`)
+
+	paths := store.Config().Options.SkillsPaths
+	require.Contains(t, paths, "/only/mine")
+	for _, dir := range config.GlobalSkillsDirs(nil) {
+		require.NotContains(t, paths, dir)
+	}
 }
 
 func TestShellConfigOptionUnknownKeyFails(t *testing.T) {

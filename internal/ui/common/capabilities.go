@@ -9,8 +9,6 @@ import (
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 	xstrings "github.com/charmbracelet/x/exp/strings"
-
-	"github.com/charmbracelet/crush/internal/ui/notification"
 )
 
 // Capabilities define different terminal capabilities supported.
@@ -37,8 +35,6 @@ type Capabilities struct {
 	TerminalVersion string
 	// ReportFocusEvents indicates whether the terminal supports focus events.
 	ReportFocusEvents bool
-	// OSC99Notifications indicates whether the terminal supports OSC 99 notifications.
-	OSC99Notifications bool
 }
 
 // Update updates the capabilities based on the given message.
@@ -67,10 +63,6 @@ func (c *Capabilities) Update(msg any) {
 		case ansi.ModeFocusEvent:
 			c.ReportFocusEvents = modeSupported(m.Value)
 		}
-	case uv.UnknownOscEvent:
-		if notification.DetectOSC99Support(string(m)) {
-			c.OSC99Notifications = true
-		}
 	}
 }
 
@@ -81,7 +73,6 @@ func QueryCmd(env uv.Environ) tea.Cmd {
 	sb.WriteString(ansi.RequestPrimaryDeviceAttributes)
 	sb.WriteString(ansi.QueryModifyOtherKeys)
 	sb.WriteString(ansi.RequestModeFocusEvent)
-	sb.WriteString(notification.OSC99QuerySequence())
 
 	// Queries that should only be sent to "smart" normal terminals.
 	shouldQueryFor := shouldQueryCapabilities(env)

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -51,6 +52,27 @@ func TestConfigStore_ConfigPath_WorkspaceErrorsWhenEmpty(t *testing.T) {
 	_, err := store.configPath(ScopeWorkspace)
 	require.Error(t, err)
 	require.True(t, errors.Is(err, ErrNoWorkspaceConfig))
+}
+
+func TestConfigStore_ConfigPath_RejectsUnknownScope(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	globalPath := filepath.Join(dir, "global.json")
+	store := &ConfigStore{
+		config:         &Config{},
+		globalDataPath: globalPath,
+		workspacePath:  filepath.Join(dir, "workspace.json"),
+	}
+
+	for _, scope := range []Scope{-1, 2, 99} {
+		_, err := store.configPath(scope)
+		require.ErrorIs(t, err, ErrInvalidScope)
+		require.ErrorIs(t, store.SetConfigField(scope, "foo", "bar"), ErrInvalidScope)
+		require.ErrorIs(t, store.SetCompactMode(scope, true), ErrInvalidScope)
+		require.Nil(t, store.Config().Options, "in-memory config changed for scope %d", scope)
+	}
+	require.NoFileExists(t, globalPath)
 }
 
 func TestConfigStore_SetConfigField_WorkspaceScopeGuard(t *testing.T) {
@@ -112,6 +134,73 @@ func TestConfigStore_HasConfigField_WorkspaceScopeGuard(t *testing.T) {
 	require.False(t, has)
 }
 
+func TestConfigStore_ShouldOnboard(t *testing.T) {
+	t.Parallel()
+
+	t.Run("fresh install with environment credentials", func(t *testing.T) {
+		t.Parallel()
+
+		providers := csync.NewMap[string, ProviderConfig]()
+		providers.Set("openai", ProviderConfig{APIKey: "env-key"})
+		store := &ConfigStore{
+			config: &Config{Providers: providers},
+		}
+
+		require.True(t, store.ShouldOnboard())
+	})
+
+	t.Run("configured from a global user config", func(t *testing.T) {
+		t.Parallel()
+
+		providers := csync.NewMap[string, ProviderConfig]()
+		providers.Set("openai", ProviderConfig{APIKey: "key"})
+		store := &ConfigStore{
+			config:      &Config{Providers: providers},
+			loadedPaths: []string{GlobalConfigData()},
+		}
+
+		require.False(t, store.ShouldOnboard())
+	})
+
+	t.Run("project config alone does not mark the install onboarded", func(t *testing.T) {
+		t.Parallel()
+
+		providers := csync.NewMap[string, ProviderConfig]()
+		providers.Set("openai", ProviderConfig{APIKey: "env-key"})
+		store := &ConfigStore{
+			config:      &Config{Providers: providers},
+			loadedPaths: []string{"/project/crush.json"},
+		}
+
+		require.True(t, store.ShouldOnboard())
+	})
+
+	t.Run("project config with explicit provider setup marks the install onboarded", func(t *testing.T) {
+		t.Parallel()
+
+		providers := csync.NewMap[string, ProviderConfig]()
+		providers.Set("openai", ProviderConfig{APIKey: "env-key"})
+		store := &ConfigStore{
+			config:             &Config{Providers: providers},
+			loadedPaths:        []string{"/project/crushrc"},
+			configuredFromFile: true,
+		}
+
+		require.False(t, store.ShouldOnboard())
+	})
+
+	t.Run("config file without usable providers", func(t *testing.T) {
+		t.Parallel()
+
+		store := &ConfigStore{
+			config:      &Config{Providers: csync.NewMap[string, ProviderConfig]()},
+			loadedPaths: []string{GlobalConfigData()},
+		}
+
+		require.True(t, store.ShouldOnboard())
+	})
+}
+
 func TestConfigStore_RuntimeOverrides_Independent(t *testing.T) {
 	t.Parallel()
 
@@ -121,22 +210,58 @@ func TestConfigStore_RuntimeOverrides_Independent(t *testing.T) {
 	require.Equal(t, permission.PermissionModeNormal, store1.Overrides().PermissionMode)
 	require.Equal(t, permission.PermissionModeNormal, store2.Overrides().PermissionMode)
 
-	store1.Overrides().PermissionMode = permission.PermissionModeYolo
+	store1.UpdateOverrides(func(o *RuntimeOverrides) {
+		o.PermissionMode = permission.PermissionModeYolo
+	})
 
 	require.Equal(t, permission.PermissionModeYolo, store1.Overrides().PermissionMode)
 	require.Equal(t, permission.PermissionModeNormal, store2.Overrides().PermissionMode)
 }
 
-func TestConfigStore_RuntimeOverrides_MutableViaPointer(t *testing.T) {
+func TestConfigStore_RuntimeOverrides_ReturnsCopy(t *testing.T) {
 	t.Parallel()
 
 	store := &ConfigStore{config: &Config{}}
+	store.UpdateOverrides(func(o *RuntimeOverrides) {
+		o.EnabledChannels = []string{"a"}
+		o.Prompts = PromptPaths{"coder": "/a.md"}
+		o.Models = map[SelectedModelType]SelectedModel{SelectedModelTypeLarge: {Model: "a"}}
+	})
+
 	overrides := store.Overrides()
-
-	require.Equal(t, permission.PermissionModeNormal, overrides.PermissionMode)
-
 	overrides.PermissionMode = permission.PermissionModeYolo
-	require.Equal(t, permission.PermissionModeYolo, store.Overrides().PermissionMode)
+	overrides.EnabledChannels[0] = "b"
+	overrides.Prompts["coder"] = "/b.md"
+	overrides.Models[SelectedModelTypeLarge] = SelectedModel{Model: "b"}
+
+	got := store.Overrides()
+	require.Equal(t, permission.PermissionModeNormal, got.PermissionMode)
+	require.Equal(t, []string{"a"}, got.EnabledChannels)
+	require.Equal(t, "/a.md", got.Prompts["coder"])
+	require.Equal(t, "a", got.Models[SelectedModelTypeLarge].Model)
+}
+
+// Reading overrides while a reload replaces them must not race.
+func TestConfigStore_RuntimeOverrides_ConcurrentReadAndReplace(t *testing.T) {
+	t.Parallel()
+
+	store := &ConfigStore{config: &Config{}}
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for range 1000 {
+			store.writeMu.Lock()
+			overrides := store.overrides
+			overrides.EnabledChannels = []string{"server:x"}
+			store.overrides = overrides
+			store.writeMu.Unlock()
+		}
+	})
+	wg.Go(func() {
+		for range 1000 {
+			_ = len(store.Overrides().EnabledChannels)
+		}
+	})
+	wg.Wait()
 }
 
 func TestGlobalWorkspaceDir(t *testing.T) {
@@ -172,7 +297,7 @@ func TestConfigStaleness_CleanImmediatelyAfterSnapshot(t *testing.T) {
 		config:         &Config{},
 		globalDataPath: configPath,
 	}
-	store.captureStalenessSnapshot([]string{configPath})
+	store.CaptureStalenessSnapshot([]string{configPath})
 
 	result := store.ConfigStaleness()
 	require.False(t, result.Dirty)
@@ -193,7 +318,7 @@ func TestConfigStaleness_DetectsFileContentChange(t *testing.T) {
 		config:         &Config{},
 		globalDataPath: configPath,
 	}
-	store.captureStalenessSnapshot([]string{configPath})
+	store.CaptureStalenessSnapshot([]string{configPath})
 
 	// Modify the file
 	time.Sleep(10 * time.Millisecond) // Ensure different mtime
@@ -218,7 +343,7 @@ func TestConfigStaleness_DetectsFileDeletion(t *testing.T) {
 		config:         &Config{},
 		globalDataPath: configPath,
 	}
-	store.captureStalenessSnapshot([]string{configPath})
+	store.CaptureStalenessSnapshot([]string{configPath})
 
 	// Delete the file
 	require.NoError(t, os.Remove(configPath))
@@ -240,7 +365,7 @@ func TestConfigStaleness_DetectsNewFile(t *testing.T) {
 		config:         &Config{},
 		globalDataPath: configPath,
 	}
-	store.captureStalenessSnapshot([]string{configPath})
+	store.CaptureStalenessSnapshot([]string{configPath})
 
 	// Now create the file
 	time.Sleep(10 * time.Millisecond)
@@ -270,7 +395,7 @@ func TestConfigStaleness_SortedOutput(t *testing.T) {
 		globalDataPath: pathA,
 	}
 	// Add in reverse order to test sorting
-	store.captureStalenessSnapshot([]string{pathC, pathA, pathB})
+	store.CaptureStalenessSnapshot([]string{pathC, pathA, pathB})
 
 	// Modify all files
 	time.Sleep(10 * time.Millisecond)
@@ -282,6 +407,28 @@ func TestConfigStaleness_SortedOutput(t *testing.T) {
 	require.True(t, result.Dirty)
 	// Should be sorted alphabetically
 	require.Equal(t, []string{pathA, pathB, pathC}, result.Changed)
+}
+
+func TestConfigStaleness_ConcurrentWithCapture(t *testing.T) {
+	t.Parallel()
+
+	configPath := filepath.Join(t.TempDir(), "crush.json")
+	require.NoError(t, os.WriteFile(configPath, []byte(`{}`), 0o600))
+	store := &ConfigStore{config: &Config{}, globalDataPath: configPath}
+
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for range 100 {
+			store.CaptureStalenessSnapshot([]string{configPath})
+		}
+	})
+	wg.Go(func() {
+		for range 100 {
+			store.ConfigStaleness()
+		}
+	})
+	wg.Wait()
+	require.False(t, store.ConfigStaleness().Dirty)
 }
 
 func TestConfigStaleness_RefreshClearsDirtyState(t *testing.T) {
@@ -297,7 +444,7 @@ func TestConfigStaleness_RefreshClearsDirtyState(t *testing.T) {
 		config:         &Config{},
 		globalDataPath: configPath,
 	}
-	store.captureStalenessSnapshot([]string{configPath})
+	store.CaptureStalenessSnapshot([]string{configPath})
 
 	// Modify the file
 	time.Sleep(10 * time.Millisecond)
@@ -308,7 +455,7 @@ func TestConfigStaleness_RefreshClearsDirtyState(t *testing.T) {
 	require.True(t, result.Dirty)
 
 	// Refresh snapshot
-	require.NoError(t, store.RefreshStalenessSnapshot())
+	store.CaptureStalenessSnapshot([]string{configPath})
 
 	// Verify clean now
 	result = store.ConfigStaleness()

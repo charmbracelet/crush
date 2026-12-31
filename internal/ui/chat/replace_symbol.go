@@ -32,21 +32,21 @@ type ReplaceSymbolToolRenderContext struct{}
 // RenderTool implements the [ToolRenderer] interface.
 func (r *ReplaceSymbolToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *ToolRenderOpts) string {
 	// Replace symbol uses full width for diffs, like edit.
-	if opts.IsPending() {
+	if opts.IsStreamingInput() {
 		return pendingTool(sty, "Replace Symbol", opts.Anim, opts.Compact)
 	}
 
 	var params tools.ReplaceSymbolParams
 	_ = json.Unmarshal([]byte(opts.ToolCall.Input), &params)
 
-	file := fsext.PrettyPath(params.FilePath)
+	file := fsext.PrettyPathIn(params.FilePath, opts.WorkingDir)
 	header := toolHeader(sty, opts.Status, "Replace Symbol", width, opts, params.Symbol, file)
 	if opts.Compact {
 		return header
 	}
 
-	if earlyState, ok := toolEarlyStateContent(sty, opts, width); ok {
-		return joinToolParts(header, earlyState)
+	if block, ok := toolStateBlock(sty, opts, width, header); ok {
+		return block
 	}
 
 	if !opts.HasResult() {
@@ -55,8 +55,8 @@ func (r *ReplaceSymbolToolRenderContext) RenderTool(sty *styles.Styles, width in
 
 	// Try to render as a diff using metadata.
 	var meta tools.ReplaceSymbolResponseMetadata
-	if err := json.Unmarshal([]byte(opts.Result.Metadata), &meta); err == nil && meta.OldContent != "" || meta.NewContent != "" {
-		diff := toolOutputDiffContent(sty, file, meta.OldContent, meta.NewContent, width, opts.ExpandedContent)
+	if err := json.Unmarshal([]byte(opts.Result.Metadata), &meta); err == nil && (meta.Diff != "" || meta.OldContent != "" || meta.NewContent != "") {
+		diff := toolOutputDiffContent(sty, fileDiff(sty, file, meta.Diff, meta.OldContent, meta.NewContent), width, opts.ExpandedContent)
 
 		// On error, show error above the diff.
 		if opts.Result.IsError {

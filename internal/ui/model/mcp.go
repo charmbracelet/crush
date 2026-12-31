@@ -14,6 +14,7 @@ import (
 	"github.com/charmbracelet/crush/internal/ui/dialog"
 	"github.com/charmbracelet/crush/internal/ui/styles"
 	"github.com/charmbracelet/crush/internal/ui/util"
+	"github.com/charmbracelet/x/ansi"
 )
 
 // mcpStatesTTL bounds how long the memoized MCP state may go without a
@@ -174,7 +175,7 @@ func (m *UI) mcpInfo(width, maxItems int, isSection bool) string {
 		}
 	}
 
-	title := t.Resource.Heading.Render("MCPs")
+	title := t.Resource.Heading.Render(ansi.Truncate("MCPs", width, "…"))
 	if isSection {
 		title = common.Section(t, title, width)
 	}
@@ -204,9 +205,6 @@ func mcpCounts(t *styles.Styles, counts mcp.Counts) string {
 // mcpList renders a list of MCP clients with their status and counts,
 // truncating to maxItems if needed.
 func mcpList(t *styles.Styles, mcps []mcp.ClientInfo, width, maxItems int) string {
-	if maxItems <= 0 {
-		return ""
-	}
 	var renderedMcps []string
 
 	for _, m := range mcps {
@@ -259,13 +257,7 @@ func mcpList(t *styles.Styles, mcps []mcp.ClientInfo, width, maxItems int) strin
 		}, width))
 	}
 
-	if len(renderedMcps) > maxItems {
-		visibleItems := renderedMcps[:maxItems-1]
-		remaining := len(renderedMcps) - maxItems
-		visibleItems = append(visibleItems, t.Resource.AdditionalText.Render(fmt.Sprintf("…and %d more", remaining)))
-		return lipgloss.JoinVertical(lipgloss.Left, visibleItems...)
-	}
-	return lipgloss.JoinVertical(lipgloss.Left, renderedMcps...)
+	return lipgloss.JoinVertical(lipgloss.Left, truncateRows(renderedMcps, maxItems, width, t.Resource.AdditionalText)...)
 }
 
 // openMCPTogglesDialog opens the repository-scoped MCP toggles dialog.

@@ -29,6 +29,11 @@ func (c *Config) ValidateHooks() error {
 			if h.Command == "" {
 				return fmt.Errorf("hook %s[%d]: command is required", event, i)
 			}
+			switch h.OnError {
+			case "", hooks.OnErrorAllow, hooks.OnErrorDeny:
+			default:
+				return fmt.Errorf("hook %s[%d]: invalid on_error %q (expected allow or deny)", event, i, h.OnError)
+			}
 			if h.Matcher == "" {
 				continue
 			}

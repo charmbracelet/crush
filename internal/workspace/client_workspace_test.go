@@ -1,11 +1,18 @@
 package workspace
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"io"
+	"log/slog"
+	"net"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -13,15 +20,23 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/crush/internal/agent/notify"
 	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/app"
 	"github.com/charmbracelet/crush/internal/client"
+	"github.com/charmbracelet/crush/internal/client/clienttest"
 	"github.com/charmbracelet/crush/internal/commands"
+	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/csync"
+	"github.com/charmbracelet/crush/internal/lsp"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/charmbracelet/crush/internal/skills"
+	"github.com/charmbracelet/crush/internal/ui/util"
+	"github.com/charmbracelet/crush/internal/version"
+	"github.com/charmbracelet/x/powernap/pkg/lsp/protocol"
 	"github.com/stretchr/testify/require"
 )
 
@@ -45,6 +60,7 @@ func TestProtoToMessageToolResult(t *testing.T) {
 				MIMEType:   "image/png",
 				Metadata:   `{"file_path":"/tmp/x","content":"hi"}`,
 				IsError:    false,
+				Outcome:    "interrupted",
 			},
 		},
 	}
@@ -60,6 +76,7 @@ func TestProtoToMessageToolResult(t *testing.T) {
 	require.Equal(t, "image/png", tr.MIMEType)
 	require.Equal(t, `{"file_path":"/tmp/x","content":"hi"}`, tr.Metadata)
 	require.False(t, tr.IsError)
+	require.Equal(t, message.ToolResultOutcomeInterrupted, tr.Outcome)
 }
 
 // TestProtoToMessagePrismModel ensures the Prism-routed model fields survive
@@ -69,12 +86,14 @@ func TestProtoToMessagePrismModel(t *testing.T) {
 	t.Parallel()
 
 	src := proto.Message{
-		ID:             "m1",
-		Role:           proto.Assistant,
-		Model:          "prism-model",
-		Provider:       "hyper",
-		PrismModelID:   "prism-42",
-		PrismModelName: "GLM 5.3",
+		ID:                   "m1",
+		Role:                 proto.Assistant,
+		Model:                "prism-model",
+		Provider:             "hyper",
+		PrismModelID:         "prism-42",
+		PrismModelName:       "GLM 5.3",
+		PrismModelEffortID:   "high",
+		PrismModelEffortName: "High",
 
 		PrismHypercreditSavings: protoPtrFloat(1.5),
 		PrismDollarSavings:      protoPtrFloat(0.002),
@@ -83,6 +102,8 @@ func TestProtoToMessagePrismModel(t *testing.T) {
 	got := protoToMessage(src)
 	require.Equal(t, "prism-42", got.PrismModelID)
 	require.Equal(t, "GLM 5.3", got.PrismModelName)
+	require.Equal(t, "high", got.PrismModelEffortID)
+	require.Equal(t, "High", got.PrismModelEffortName)
 	require.NotNil(t, got.PrismHypercreditSavings)
 	require.Equal(t, 1.5, *got.PrismHypercreditSavings)
 	require.NotNil(t, got.PrismDollarSavings)
@@ -90,6 +111,27 @@ func TestProtoToMessagePrismModel(t *testing.T) {
 }
 
 func protoPtrFloat(v float64) *float64 { return &v }
+
+// TestClientWorkspace_ShouldOnboard verifies that the client reports the
+// onboarding flag from the server's workspace snapshot, so clients stay in
+// the same fresh-install flow as local mode.
+func TestClientWorkspace_ShouldOnboard(t *testing.T) {
+	t.Parallel()
+
+	t.Run("fresh install", func(t *testing.T) {
+		t.Parallel()
+
+		w := NewClientWorkspace(nil, proto.Workspace{ID: "ws-1", ShouldOnboard: true})
+		require.True(t, w.ShouldOnboard())
+	})
+
+	t.Run("already onboarded", func(t *testing.T) {
+		t.Parallel()
+
+		w := NewClientWorkspace(nil, proto.Workspace{ID: "ws-1"})
+		require.False(t, w.ShouldOnboard())
+	})
+}
 
 // TestClientWorkspace_PermissionGrantMapping verifies that
 // PermissionGrant on the ClientWorkspace serializes a one-time grant
@@ -133,7 +175,7 @@ func TestClientWorkspace_PermissionGrantMapping(t *testing.T) {
 			t.Parallel()
 
 			var got proto.PermissionGrant
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			srv := clienttest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				require.Equal(t, http.MethodPost, r.Method)
 				require.Equal(t, "/v1/workspaces/ws-1/permissions/grant", r.URL.Path)
 				body, err := io.ReadAll(r.Body)
@@ -158,6 +200,7 @@ func TestClientWorkspace_PermissionGrantMapping(t *testing.T) {
 				Description: "do thing",
 				Action:      "act",
 				Path:        "/tmp/p",
+				Params:      `{"repo":"charmbracelet/crush"}`,
 			}
 			tc.call(ws, perm)
 
@@ -168,6 +211,8 @@ func TestClientWorkspace_PermissionGrantMapping(t *testing.T) {
 			require.Equal(t, "tool", got.Permission.ToolName)
 			require.Equal(t, "act", got.Permission.Action)
 			require.Equal(t, "/tmp/p", got.Permission.Path)
+			// Older servers reject an MCP tool's string params.
+			require.Nil(t, got.Permission.Params)
 		})
 	}
 }
@@ -273,6 +318,16 @@ func TestNewClientWorkspace_SeedsSkillsCache(t *testing.T) {
 	require.Equal(t, "seeded", got[0].Name)
 }
 
+// TestSessionConversionKeepsEstimatedUsage verifies that the flag marking a
+// session's usage as estimated survives the trip from the server, so the TUI
+// can mark the numbers as estimates.
+func TestSessionConversionKeepsEstimatedUsage(t *testing.T) {
+	t.Parallel()
+
+	in := proto.Session{ID: "s1", PromptTokens: 10, EstimatedUsage: true}
+	require.True(t, protoToSession(in).EstimatedUsage)
+}
+
 // TestTranslateEvent_HostTheme verifies that host theme events reach the
 // TUI as HostThemeEvent: the theme for an update, nil for a clear.
 func TestTranslateEvent_HostTheme(t *testing.T) {
@@ -296,6 +351,45 @@ func TestTranslateEvent_HostTheme(t *testing.T) {
 	got, ok = out.(HostThemeEvent)
 	require.True(t, ok, "expected HostThemeEvent, got %T", out)
 	require.Nil(t, got.Theme)
+}
+
+// TestTranslateEvent_UnusedEventsAreQuiet verifies that the events the TUI
+// has no use for are dropped without a warning: the server sends them
+// whenever any client switches sessions, a prompt is queued or started, or a
+// terminal the server runs changes.
+func TestTranslateEvent_UnusedEventsAreQuiet(t *testing.T) {
+	var logs strings.Builder
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	w := NewClientWorkspace(nil, proto.Workspace{})
+	require.Nil(t, w.translateEvent(pubsub.Event[proto.ClientSession]{
+		Type:    pubsub.UpdatedEvent,
+		Payload: proto.ClientSession{ClientID: "c1", SessionID: "s1"},
+	}))
+	require.Nil(t, w.translateEvent(pubsub.Event[proto.PromptQueue]{
+		Type:    pubsub.UpdatedEvent,
+		Payload: proto.PromptQueue{SessionID: "s1", Count: 1, Prompts: []string{"p"}},
+	}))
+	require.Nil(t, w.translateEvent(pubsub.Event[proto.Terminal]{
+		Type:    pubsub.CreatedEvent,
+		Payload: proto.Terminal{ID: "001", SessionID: "s1"},
+	}))
+	require.Empty(t, logs.String())
+}
+
+func TestTranslateReauthenticateEvent(t *testing.T) {
+	t.Parallel()
+
+	event := pubsub.Event[proto.AgentEvent]{
+		Type:    pubsub.CreatedEvent,
+		Payload: proto.AgentEvent{Type: proto.AgentEventType(notify.TypeReAuthenticate), ProviderID: "example"},
+	}
+	w := NewClientWorkspace(nil, proto.Workspace{})
+	out := w.translateEvent(event).(pubsub.Event[notify.Notification])
+	require.Equal(t, notify.TypeReAuthenticate, out.Payload.Type)
+	require.Equal(t, "example", out.Payload.ProviderID)
 }
 
 // TestTranslateEvent_UpdateAvailable verifies that an incoming
@@ -326,7 +420,7 @@ func TestTranslateEvent_UpdateAvailable(t *testing.T) {
 func TestClientWorkspaceListMCPPrompts(t *testing.T) {
 	t.Parallel()
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := clienttest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		require.Equal(t, "/v1/workspaces/ws-1/mcp/prompts", r.URL.Path)
 		require.NoError(t, json.NewEncoder(w).Encode([]proto.MCPPrompt{
 			{
@@ -361,10 +455,118 @@ func TestClientWorkspaceListMCPPrompts(t *testing.T) {
 	}, got)
 }
 
+// TestClientWorkspaceListCustomCommands checks the custom commands come from
+// the server, and are read from this machine only for a server that predates
+// listing them.
+func TestClientWorkspaceListCustomCommands(t *testing.T) {
+	t.Parallel()
+
+	dataDir := t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(dataDir, "commands"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dataDir, "commands", "local.md"), []byte("Local."), 0o644))
+
+	list := func(t *testing.T, handler http.HandlerFunc) ([]commands.CustomCommand, error) {
+		t.Helper()
+		srv := clienttest.NewServer(handler)
+		t.Cleanup(srv.Close)
+		u, err := url.Parse(srv.URL)
+		require.NoError(t, err)
+		c, err := client.NewClient(t.TempDir(), "tcp", u.Host)
+		require.NoError(t, err)
+		workspace := NewClientWorkspace(c, proto.Workspace{
+			ID:     "ws-1",
+			Config: &config.Config{Options: &config.Options{DataDirectory: dataDir}},
+		})
+		return workspace.ListCustomCommands(t.Context())
+	}
+
+	got, err := list(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/workspaces/ws-1/commands" {
+			http.NotFound(w, r)
+			return
+		}
+		_ = json.NewEncoder(w).Encode([]proto.CustomCommand{{
+			ID:        "project:fix",
+			Content:   "Fix $ISSUE.",
+			Arguments: []proto.MCPPromptArgument{{ID: "ISSUE", Title: "ISSUE", Required: true}},
+		}})
+	})
+	require.NoError(t, err)
+	require.Equal(t, []commands.CustomCommand{{
+		ID:        "project:fix",
+		Name:      "project:fix",
+		Content:   "Fix $ISSUE.",
+		Arguments: []commands.Argument{{ID: "ISSUE", Title: "ISSUE", Required: true}},
+	}}, got)
+
+	got, err = list(t, http.NotFound)
+	require.NoError(t, err)
+	require.Equal(t, []commands.CustomCommand{{ID: "project:local", Name: "project:local", Content: "Local."}}, got)
+
+	_, err = list(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusNotFound)
+		_ = json.NewEncoder(w).Encode(proto.Error{Message: "workspace not found"})
+	})
+	require.ErrorContains(t, err, "workspace not found")
+}
+
+// A '!' command that starts a session must tell the server so, or the
+// session is never titled.
+func TestClientWorkspaceRunShellCommandSendsFirstMessage(t *testing.T) {
+	t.Parallel()
+
+	got := make(chan proto.ShellCommandRequest, 1)
+	srv := clienttest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req proto.ShellCommandRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		got <- req
+		_ = json.NewEncoder(w).Encode(proto.ShellCommandResponse{})
+	}))
+	defer srv.Close()
+
+	u, err := url.Parse(srv.URL)
+	require.NoError(t, err)
+	c, err := client.NewClient(t.TempDir(), "tcp", u.Host)
+	require.NoError(t, err)
+	workspace := NewClientWorkspace(c, proto.Workspace{ID: "ws-1"})
+
+	_, err = workspace.AgentRunShellCommand(t.Context(), "s1", "ls", 80, nil, true)
+	require.NoError(t, err)
+	require.Equal(t, proto.ShellCommandRequest{Command: "ls", TermWidth: 80, IsFirstMessage: true}, <-got)
+}
+
+func TestClientWorkspaceMCPResources(t *testing.T) {
+	t.Parallel()
+
+	srv := clienttest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/workspaces/ws-1/mcp/resources" || r.URL.Query().Get("session_id") != "sess-1" {
+			http.NotFound(w, r)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string][]proto.MCPResource{
+			"docs": {{URI: "file:///a.md", Name: "a", Title: "A", Description: "First", MIMEType: "text/markdown"}},
+		})
+	}))
+	defer srv.Close()
+
+	u, err := url.Parse(srv.URL)
+	require.NoError(t, err)
+	c, err := client.NewClient(t.TempDir(), "tcp", u.Host)
+	require.NoError(t, err)
+
+	ws := NewClientWorkspace(c, proto.Workspace{ID: "ws-1"})
+	ws.lastSession = "sess-1"
+	require.Equal(t, map[string][]*mcp.Resource{
+		"docs": {{URI: "file:///a.md", Name: "a", Title: "A", Description: "First", MIMEType: "text/markdown"}},
+	}, ws.MCPResources())
+	require.Empty(t, NewClientWorkspace(c, proto.Workspace{ID: "gone"}).MCPResources())
+}
+
 func TestClientWorkspaceListMCPPromptsServerError(t *testing.T) {
 	t.Parallel()
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := clienttest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
 	}))
 	defer srv.Close()
@@ -380,6 +582,70 @@ func TestClientWorkspaceListMCPPromptsServerError(t *testing.T) {
 	require.Contains(t, err.Error(), "status code 500")
 }
 
+// The diagnostic counts come from the server's cached counts, so the full
+// diagnostics are never fetched only to be counted.
+func TestClientWorkspace_LSPGetDiagnosticCounts(t *testing.T) {
+	t.Parallel()
+
+	var paths []string
+	var mu sync.Mutex
+	srv := clienttest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		paths = append(paths, r.URL.Path)
+		mu.Unlock()
+		require.Equal(t, "/v1/workspaces/ws-1/lsps/gopls/diagnostic-counts", r.URL.Path)
+		require.NoError(t, json.NewEncoder(w).Encode(proto.LSPDiagnosticCounts{
+			Error: 3, Warning: 2, Information: 1, Hint: 4,
+		}))
+	}))
+	defer srv.Close()
+
+	u, err := url.Parse(srv.URL)
+	require.NoError(t, err)
+	c, err := client.NewClient(t.TempDir(), "tcp", u.Host)
+	require.NoError(t, err)
+	workspace := NewClientWorkspace(c, proto.Workspace{ID: "ws-1"})
+
+	require.Equal(t, lsp.DiagnosticCounts{Error: 3, Warning: 2, Information: 1, Hint: 4},
+		workspace.LSPGetDiagnosticCounts("gopls"))
+	mu.Lock()
+	defer mu.Unlock()
+	require.Len(t, paths, 1)
+}
+
+// A server predating the counts endpoint answers 404 for it; the counts
+// then come from its full diagnostics, as before.
+func TestClientWorkspace_LSPGetDiagnosticCountsOlderServer(t *testing.T) {
+	t.Parallel()
+
+	srv := clienttest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/workspaces/ws-1/lsps/gopls/diagnostics" {
+			http.NotFound(w, r)
+			return
+		}
+		require.NoError(t, json.NewEncoder(w).Encode(map[protocol.DocumentURI][]protocol.Diagnostic{
+			"file:///a.go": {
+				{Severity: protocol.SeverityError},
+				{Severity: protocol.SeverityWarning},
+			},
+			"file:///b.go": {
+				{Severity: protocol.SeverityError},
+				{Severity: protocol.SeverityHint},
+			},
+		}))
+	}))
+	defer srv.Close()
+
+	u, err := url.Parse(srv.URL)
+	require.NoError(t, err)
+	c, err := client.NewClient(t.TempDir(), "tcp", u.Host)
+	require.NoError(t, err)
+	workspace := NewClientWorkspace(c, proto.Workspace{ID: "ws-1"})
+
+	require.Equal(t, lsp.DiagnosticCounts{Error: 2, Warning: 1, Hint: 1},
+		workspace.LSPGetDiagnosticCounts("gopls"))
+}
+
 // TestClientWorkspace_MCPGetStatesTimeout pins the probe deadline: a hung
 // server must not wedge MCPGetStates (and with it the UI's in-flight
 // refresh flag, freezing every later MCP refresh) forever. The fetch gives
@@ -389,7 +655,7 @@ func TestClientWorkspace_MCPGetStatesTimeout(t *testing.T) {
 
 	// The handler never answers; it unblocks when the client's deadline
 	// cancels the request.
-	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+	srv := clienttest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		<-r.Context().Done()
 	}))
 	defer srv.Close()
@@ -425,7 +691,7 @@ func TestClientWorkspace_ReconnectsOnStreamDrop(t *testing.T) {
 	})
 
 	var subscribes atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := clienttest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !strings.HasSuffix(r.URL.Path, "/events") {
 			// Any other bookkeeping call (e.g. GetWorkspace) just
 			// gets an empty OK; the test only cares about the stream.
@@ -537,11 +803,66 @@ func TestClientWorkspace_AgentReadyErr(t *testing.T) {
 	})
 }
 
+// The TUI's busy probe reads the shared main agent from the agent info it
+// already fetches for the model, so following another client's switch to
+// plan mode costs no extra request.
+func TestClientWorkspace_AgentModelReportsMainAgent(t *testing.T) {
+	t.Parallel()
+	ws := agentInfoWorkspace(t, proto.AgentInfo{IsReady: true, MainAgent: config.AgentPlan})
+	require.Equal(t, config.AgentPlan, ws.AgentModel().Agent)
+}
+
+// AgentStatus answers readiness, busy state and model from one agent info
+// request rather than one request each.
+func TestClientWorkspace_AgentStatus(t *testing.T) {
+	t.Parallel()
+
+	t.Run("ready", func(t *testing.T) {
+		t.Parallel()
+		var requests atomic.Int32
+		srv := clienttest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			requests.Add(1)
+			require.Equal(t, "/v1/workspaces/ws-1/agent", r.URL.Path)
+			require.NoError(t, json.NewEncoder(w).Encode(proto.AgentInfo{
+				IsReady: true, IsBusy: true, MainAgent: config.AgentPlan,
+			}))
+		}))
+		t.Cleanup(srv.Close)
+		u, err := url.Parse(srv.URL)
+		require.NoError(t, err)
+		c, err := client.NewClient(t.TempDir(), "tcp", u.Host)
+		require.NoError(t, err)
+		ws := NewClientWorkspace(c, proto.Workspace{ID: "ws-1"})
+
+		st := ws.AgentStatus()
+		require.NoError(t, st.ReadyErr)
+		require.True(t, st.Busy)
+		require.Equal(t, config.AgentPlan, st.Model.Agent)
+		require.Equal(t, int32(1), requests.Load())
+	})
+
+	t.Run("not initialized", func(t *testing.T) {
+		t.Parallel()
+		ws := agentInfoWorkspace(t, proto.AgentInfo{IsReady: false, IsBusy: true})
+		st := ws.AgentStatus()
+		require.ErrorIs(t, st.ReadyErr, ErrAgentNotInitialized)
+		require.False(t, st.Busy)
+	})
+
+	t.Run("server unreachable", func(t *testing.T) {
+		t.Parallel()
+		c, err := client.NewClient(t.TempDir(), "tcp", "127.0.0.1:1")
+		require.NoError(t, err)
+		ws := NewClientWorkspace(c, proto.Workspace{ID: "ws-1"})
+		require.ErrorIs(t, ws.AgentStatus().ReadyErr, ErrServerUnreachable)
+	})
+}
+
 // agentInfoWorkspace returns a ClientWorkspace whose server answers the
 // agent-info endpoint with the given info.
 func agentInfoWorkspace(t *testing.T, info proto.AgentInfo) *ClientWorkspace {
 	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := clienttest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		require.Equal(t, "/v1/workspaces/ws-1/agent", r.URL.Path)
 		require.NoError(t, json.NewEncoder(w).Encode(info))
 	}))
@@ -583,22 +904,47 @@ type recoveryServer struct {
 	// abortStreams kills each event stream mid-response, as a server
 	// that dies does, instead of ending it cleanly.
 	abortStreams bool
+	// config is the config creates report; a configured one makes
+	// recovery initialize the agent.
+	config *config.Config
+	// permissionMode is the permission mode workspace reads report.
+	permissionMode proto.WorkspacePermissionMode
+	// refuseMode fails requests to set the permission mode.
+	refuseMode bool
 
 	creates      int
+	createReqs   []proto.Workspace
 	streams      int
 	sessionPosts []string
 	retired      []string
 	deleted      []string
+	// agentCalls logs agent calls as "<call> <id> [<agent>]".
+	agentCalls []string
 }
 
 func (s *recoveryServer) start(t *testing.T) *client.Client {
 	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := clienttest.NewServer(s.handler(t))
+	t.Cleanup(srv.Close)
+
+	u, err := url.Parse(srv.URL)
+	require.NoError(t, err)
+	c, err := client.NewClient(t.TempDir(), "tcp", u.Host)
+	require.NoError(t, err)
+	return c
+}
+
+// handler serves the scripted API, so a test can put it on any listener.
+func (s *recoveryServer) handler(t *testing.T) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		switch {
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/workspaces":
 			s.creates++
+			var req proto.Workspace
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+			s.createReqs = append(s.createReqs, req)
 			if s.createErr != nil {
 				http.Error(w, "no", s.createErr())
 				return
@@ -608,16 +954,11 @@ func (s *recoveryServer) start(t *testing.T) *client.Client {
 				// can read the ID. This is the case no amount of client
 				// bookkeeping can name.
 				s.liveID = s.nextID
-				if hj, ok := w.(http.Hijacker); ok {
-					conn, _, err := hj.Hijack()
-					require.NoError(t, err)
-					_ = conn.Close()
-				}
-				return
+				panic(http.ErrAbortHandler)
 			}
 			s.liveID = s.nextID
 			require.NoError(t, json.NewEncoder(w).Encode(proto.Workspace{
-				ID: s.liveID, Path: "/tmp/recover",
+				ID: s.liveID, Path: "/tmp/recover", Config: s.config,
 			}))
 		case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/v1/clients/"):
 			s.retired = append(s.retired, strings.TrimPrefix(r.URL.Path, "/v1/clients/"))
@@ -631,7 +972,10 @@ func (s *recoveryServer) start(t *testing.T) *client.Client {
 				return
 			}
 			var req proto.CurrentSession
-			require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+			// A client shutting down may cancel the request mid-body.
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				return
+			}
 			s.sessionPosts = append(s.sessionPosts, req.SessionID)
 		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/theme"):
 			id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/v1/workspaces/"), "/theme")
@@ -642,6 +986,23 @@ func (s *recoveryServer) start(t *testing.T) *client.Client {
 			require.NoError(t, json.NewEncoder(w).Encode(proto.HostThemeState{
 				WorkspaceID: id, Theme: s.hostTheme,
 			}))
+		case strings.HasSuffix(r.URL.Path, "/permissions/mode"):
+			if s.refuseMode {
+				http.Error(w, "no", http.StatusInternalServerError)
+				return
+			}
+			var req proto.PermissionSetModeRequest
+			require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+			s.permissionMode = req.Mode
+		case strings.Contains(r.URL.Path, "/agent/"):
+			id, call, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/v1/workspaces/"), "/")
+			if id != s.liveID {
+				http.Error(w, "workspace not found", http.StatusNotFound)
+				return
+			}
+			var req proto.AgentSetMainRequest
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			s.agentCalls = append(s.agentCalls, strings.TrimSpace(call+" "+id+" "+req.AgentID))
 		case strings.HasSuffix(r.URL.Path, "/events"):
 			id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/v1/workspaces/"), "/events")
 			if id != s.liveID {
@@ -658,17 +1019,20 @@ func (s *recoveryServer) start(t *testing.T) *client.Client {
 				panic(http.ErrAbortHandler)
 			}
 			// Drop the stream so the loop keeps cycling.
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/workspaces/") &&
+			!strings.Contains(strings.TrimPrefix(r.URL.Path, "/v1/workspaces/"), "/"):
+			id := strings.TrimPrefix(r.URL.Path, "/v1/workspaces/")
+			if id != s.liveID {
+				http.Error(w, "workspace not found", http.StatusNotFound)
+				return
+			}
+			require.NoError(t, json.NewEncoder(w).Encode(proto.Workspace{
+				ID: id, Path: "/tmp/recover", PermissionMode: s.permissionMode,
+			}))
 		default:
 			w.WriteHeader(http.StatusOK)
 		}
-	}))
-	t.Cleanup(srv.Close)
-
-	u, err := url.Parse(srv.URL)
-	require.NoError(t, err)
-	c, err := client.NewClient(t.TempDir(), "tcp", u.Host)
-	require.NoError(t, err)
-	return c
+	})
 }
 
 func (s *recoveryServer) snapshot(f func(*recoveryServer)) {
@@ -715,6 +1079,18 @@ func (r *connectionRecorder) sawStuck() bool {
 	return false
 }
 
+// TestRecreateArgs_KeepsPromptOverrides verifies that re-registering a
+// workspace the server lost asks for the --prompt overrides the client
+// started with, so the agent does not silently fall back to the built-in
+// prompts after a server restart.
+func TestRecreateArgs_KeepsPromptOverrides(t *testing.T) {
+	t.Parallel()
+
+	prompts := config.PromptPaths{"coder": "/tmp/coder.md.tpl"}
+	ws := NewClientWorkspace(nil, proto.Workspace{ID: "ws-1", Path: "/tmp/p", Prompts: prompts})
+	require.Equal(t, prompts, ws.recreateArgs().Prompts)
+}
+
 // TestClientWorkspace_RecoversFromWorkspaceGone is the headline client
 // regression: a 404 for the cached workspace ID must make the client
 // re-register, adopt the new ID, re-assert the session it was viewing,
@@ -759,6 +1135,38 @@ func TestClientWorkspace_RecoversFromWorkspaceGone(t *testing.T) {
 		return degraded && recovered
 	}, 3*time.Second, 5*time.Millisecond,
 		"the UI must be told to resync after the workspace was re-created")
+
+	ws.Shutdown()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("runSubscription did not return after Shutdown")
+	}
+}
+
+// TestClientWorkspace_ReportsLandingScreenOnAttach covers a window that
+// opens on the landing screen: it must tell the server it views no session
+// as soon as its event stream attaches. The server sends a client that never
+// reported a session the permission and question prompts of every session.
+func TestClientWorkspace_ReportsLandingScreenOnAttach(t *testing.T) {
+	t.Cleanup(SetSSEBackoffForTest(time.Millisecond, 5*time.Millisecond))
+
+	srv := &recoveryServer{liveID: "ws-1"}
+	c := srv.start(t)
+	ws := NewClientWorkspace(c, proto.Workspace{ID: "ws-1", Path: "/tmp/landing"})
+
+	done := make(chan struct{})
+	go func() {
+		ws.runSubscription(func(tea.Msg) {})
+		close(done)
+	}()
+
+	require.Eventually(t, func() bool {
+		var posts []string
+		srv.snapshot(func(s *recoveryServer) { posts = append(posts, s.sessionPosts...) })
+		return len(posts) > 0 && posts[0] == ""
+	}, 3*time.Second, 5*time.Millisecond,
+		"the first attach must report the landing screen")
 
 	ws.Shutdown()
 	select {
@@ -876,6 +1284,62 @@ func TestClientWorkspace_ResyncsHostThemeAfterReconnect(t *testing.T) {
 	}
 }
 
+// TestClientWorkspace_RefreshesWorkspaceAfterReconnect covers a permission
+// mode switched by another client while this one was detached: the
+// permission_mode_changed event is lost with the stream, so a reconnect must
+// re-read the workspace, and do so before telling the UI it recovered.
+func TestClientWorkspace_RefreshesWorkspaceAfterReconnect(t *testing.T) {
+	t.Cleanup(SetSSEBackoffForTest(time.Millisecond, 5*time.Millisecond))
+
+	srv := &recoveryServer{
+		liveID:         "ws-1",
+		permissionMode: proto.WorkspacePermissionModeYolo,
+	}
+	c := srv.start(t)
+	ws := NewClientWorkspace(c, proto.Workspace{
+		ID:             "ws-1",
+		Path:           "/tmp/recover",
+		PermissionMode: proto.WorkspacePermissionModeNormal,
+	})
+
+	var (
+		mu          sync.Mutex
+		modeAtRecov []permission.PermissionMode
+	)
+	send := func(msg tea.Msg) {
+		if ev, ok := msg.(ConnectionEvent); ok && ev.State == ConnectionRecovered {
+			mu.Lock()
+			modeAtRecov = append(modeAtRecov, ws.PermissionMode())
+			mu.Unlock()
+		}
+	}
+
+	done := make(chan struct{})
+	go func() {
+		ws.runSubscription(send)
+		close(done)
+	}()
+
+	require.Eventually(t, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(modeAtRecov) > 0
+	}, 3*time.Second, 5*time.Millisecond)
+
+	ws.Shutdown()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("runSubscription did not return after Shutdown")
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.Equal(t, permission.PermissionModeYolo, modeAtRecov[0],
+		"a reconnect must refresh the cached permission mode before recovering")
+	require.Equal(t, "ws-1", ws.WorkspaceIDForTest())
+}
+
 // TestClientWorkspace_ResyncsHostThemeAfterAbortedStream covers a stream
 // that dies mid-response (the server was killed) instead of ending
 // cleanly: the loop must still resubscribe and re-read the host theme, so a
@@ -947,6 +1411,71 @@ func TestClientWorkspace_EscalatesUnrecoverableConnection(t *testing.T) {
 	}
 }
 
+// runSubscriptionUntilStreams runs the subscription loop until srv has
+// served n event streams, then shuts the workspace down.
+func runSubscriptionUntilStreams(t *testing.T, ws *ClientWorkspace, srv *recoveryServer, n int, send func(tea.Msg)) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() {
+		ws.runSubscription(send)
+		close(done)
+	}()
+	require.Eventually(t, func() bool {
+		var streams int
+		srv.snapshot(func(s *recoveryServer) { streams = s.streams })
+		return streams >= n
+	}, 3*time.Second, 5*time.Millisecond)
+	ws.Shutdown()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("runSubscription did not return after Shutdown")
+	}
+}
+
+// TestClientWorkspace_RespawnsDeadServer guards against the reconnect loop
+// retrying a dead server's address forever instead of respawning it.
+func TestClientWorkspace_RespawnsDeadServer(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows servers listen on named pipes; see the npipe twin")
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0") //nolint:noctx
+	require.NoError(t, err)
+	addr := ln.Addr().String()
+	require.NoError(t, ln.Close())
+	testRespawnsDeadServer(t, "tcp", addr, func() (net.Listener, error) {
+		return net.Listen("tcp", addr) //nolint:noctx
+	})
+}
+
+// testRespawnsDeadServer points a client at an address nothing listens on
+// and expects the respawn hook to bring up a server there, on which the
+// workspace is re-registered.
+func testRespawnsDeadServer(t *testing.T, network, addr string, listen func() (net.Listener, error)) {
+	t.Helper()
+	t.Cleanup(SetSSEBackoffForTest(time.Millisecond, 5*time.Millisecond))
+	c, err := client.NewClient(t.TempDir(), network, addr)
+	require.NoError(t, err)
+
+	next := &recoveryServer{nextID: "ws-2"}
+	var respawns atomic.Int32
+	ws := NewClientWorkspace(c, proto.Workspace{ID: "ws-1", Path: "/tmp/respawn"},
+		WithServerRespawn(func(context.Context) error {
+			ln, err := listen()
+			if err != nil {
+				return err
+			}
+			hs := &http.Server{Handler: next.handler(t), Protocols: clienttest.Protocols()}
+			go func() { _ = hs.Serve(ln) }()
+			t.Cleanup(func() { _ = hs.Close() })
+			respawns.Add(1)
+			return nil
+		}))
+	runSubscriptionUntilStreams(t, ws, next, 1, func(tea.Msg) {})
+	require.Equal(t, "ws-2", ws.workspaceID())
+	require.EqualValues(t, 1, respawns.Load())
+}
+
 // TestClientWorkspace_ShutdownRetiresAfterLostCreateResponse is the
 // quit-during-recovery case, in its nastiest form: the client asks for a
 // replacement workspace and the connection dies before it can read the
@@ -999,7 +1528,7 @@ func TestClientWorkspace_ShutdownFallsBackForLegacyServer(t *testing.T) {
 
 	var mu sync.Mutex
 	var deleted []string
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := clienttest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
 		switch {
@@ -1025,6 +1554,77 @@ func TestClientWorkspace_ShutdownFallsBackForLegacyServer(t *testing.T) {
 	require.Equal(t, []string{"ws-1"}, deleted)
 }
 
+// TestClientWorkspace_ShutdownIsBounded checks quitting cannot hang on a
+// server that accepts the goodbye and never answers it, such as one stopped
+// in a debugger or suspended with Ctrl+Z. The client SDK sets no request
+// timeout of its own, and by the time Shutdown runs the TUI is gone and the
+// root signal handler swallows Ctrl+C, so nothing else can end the wait.
+func TestClientWorkspace_ShutdownIsBounded(t *testing.T) {
+	// Shrink the bound so the test does not wait out the production window,
+	// keeping enough of it for the goodbye to reach the server on a loaded
+	// machine. Not parallel: other tests read the bound through Shutdown.
+	orig := shutdownRetireTimeout
+	shutdownRetireTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { shutdownRetireTimeout = orig })
+
+	for _, tc := range []struct {
+		name string
+		// wedged is the path of the goodbye request that never answers.
+		// Every other request gets a 404, which is how a server that
+		// predates client retirement answers the retire.
+		wedged string
+	}{
+		{name: "retire", wedged: "/v1/clients/"},
+		{name: "legacy server", wedged: "/v1/workspaces/ws-1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reached := make(chan struct{})
+			var once sync.Once
+			release := make(chan struct{})
+			srv := clienttest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodDelete || !strings.HasPrefix(r.URL.Path, tc.wedged) {
+					http.NotFound(w, r)
+					return
+				}
+				once.Do(func() { close(reached) })
+				// Accept the request and never answer it.
+				select {
+				case <-r.Context().Done():
+				case <-release:
+				}
+			}))
+			// Unwedge the handler first: closing the server waits on it.
+			t.Cleanup(func() {
+				close(release)
+				srv.Close()
+			})
+
+			u, err := url.Parse(srv.URL)
+			require.NoError(t, err)
+			c, err := client.NewClient(t.TempDir(), "tcp", u.Host)
+			require.NoError(t, err)
+			ws := NewClientWorkspace(c, proto.Workspace{ID: "ws-1"})
+
+			done := make(chan struct{})
+			go func() {
+				ws.Shutdown()
+				close(done)
+			}()
+
+			select {
+			case <-reached:
+			case <-time.After(5 * time.Second):
+				t.Fatal("Shutdown never said goodbye to the server")
+			}
+			select {
+			case <-done:
+			case <-time.After(5 * time.Second):
+				t.Fatal("Shutdown blocked on an unresponsive server")
+			}
+		})
+	}
+}
+
 // TestClientWorkspace_AgentReadyErr_WorkspaceGone checks the status the
 // UI is given while recovery runs. A 404 from a live server used to print
 // "lost connection to the crush server: ... status code 404", which is
@@ -1032,7 +1632,7 @@ func TestClientWorkspace_ShutdownFallsBackForLegacyServer(t *testing.T) {
 func TestClientWorkspace_AgentReadyErr_WorkspaceGone(t *testing.T) {
 	t.Parallel()
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := clienttest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 	}))
 	t.Cleanup(srv.Close)
@@ -1064,7 +1664,7 @@ func TestClientWorkspace_ShutdownWaitsForInFlightRecovery(t *testing.T) {
 	var once sync.Once
 	live := ""
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := clienttest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/workspaces":
 			once.Do(func() { close(creating) })
@@ -1134,7 +1734,7 @@ func TestClientWorkspace_RecoveryCreateIsBounded(t *testing.T) {
 	t.Parallel()
 
 	release := make(chan struct{})
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := clienttest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost && r.URL.Path == "/v1/workspaces" {
 			<-release // Accept the create and never answer it.
 			return
@@ -1170,6 +1770,91 @@ func TestClientWorkspace_RecoveryCreateIsBounded(t *testing.T) {
 	}
 }
 
+// TestClientWorkspace_RecoveryRestoresMainAgent guards against a
+// re-created workspace dropping plan mode.
+func TestClientWorkspace_RecoveryRestoresMainAgent(t *testing.T) {
+	t.Cleanup(SetSSEBackoffForTest(time.Millisecond, 5*time.Millisecond))
+
+	srv := &recoveryServer{
+		liveID: "ws-1",
+		nextID: "ws-2",
+		config: &config.Config{
+			Options: &config.Options{},
+			Providers: csync.NewMapFrom(map[string]config.ProviderConfig{
+				"fake": {ID: "fake"},
+			}),
+		},
+	}
+	ws := NewClientWorkspace(srv.start(t), proto.Workspace{ID: "ws-1", Path: "/tmp/recover"})
+	require.NoError(t, ws.AgentSetMain(config.AgentPlan))
+
+	srv.snapshot(func(s *recoveryServer) { s.liveID = "" })
+	runSubscriptionUntilStreams(t, ws, srv, 1, func(tea.Msg) {})
+
+	srv.snapshot(func(s *recoveryServer) {
+		require.Len(t, s.createReqs, 1)
+		require.Equal(t, []string{"agent/main ws-1 plan", "agent/init ws-2", "agent/main ws-2 plan"}, s.agentCalls)
+	})
+}
+
+// TestClientWorkspace_WarnsAboutServerVersionMismatch guards that the user
+// is warned, once, when the workspace's server runs another Crush version.
+func TestClientWorkspace_WarnsAboutServerVersionMismatch(t *testing.T) {
+	t.Cleanup(SetSSEBackoffForTest(time.Millisecond, 5*time.Millisecond))
+
+	otherVersion := "not-" + version.Version
+	srv := &recoveryServer{liveID: "ws-1"}
+	ws := NewClientWorkspace(srv.start(t), proto.Workspace{
+		ID: "ws-1", Path: "/tmp/version", Version: otherVersion,
+	})
+
+	var mu sync.Mutex
+	var msgs []util.InfoMsg
+	runSubscriptionUntilStreams(t, ws, srv, 3, func(msg tea.Msg) {
+		if info, ok := msg.(util.InfoMsg); ok {
+			mu.Lock()
+			msgs = append(msgs, info)
+			mu.Unlock()
+		}
+	})
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.Len(t, msgs, 1)
+	require.Equal(t, util.InfoTypeWarn, msgs[0].Type)
+	require.Contains(t, msgs[0].Msg, strconv.Quote(otherVersion))
+}
+
+// TestServerVersionWarning maps server version and protocol to the warning.
+func TestServerVersionWarning(t *testing.T) {
+	t.Parallel()
+
+	other := "not-" + version.Version
+	for _, tc := range []struct {
+		name     string
+		version  string
+		protocol int
+		want     string
+	}{
+		{"equal", version.Version, proto.ProtocolVersion, ""},
+		{"missing protocol, same version", version.Version, 0, ""},
+		{"missing protocol and version", "", 0, ""},
+		{"missing protocol, other version", other, 0, strconv.Quote(other)},
+		{"equal protocol, other version", other, proto.ProtocolVersion, strconv.Quote(other)},
+		{"newer protocol", other, proto.ProtocolVersion + 1, "Upgrade this crush"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := ServerVersionWarning(tc.version, tc.protocol)
+			if tc.want == "" {
+				require.Empty(t, got)
+				return
+			}
+			require.Contains(t, got, tc.want)
+		})
+	}
+}
+
 // TestTranslateEvent_PermissionNotification verifies that the
 // notification's session ID survives the proto-to-domain translation,
 // keeping it available for session-scoped consumers.
@@ -1201,7 +1886,7 @@ func TestClientWorkspace_GitBranch(t *testing.T) {
 	t.Parallel()
 
 	var hits atomic.Int64
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := clienttest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		require.Equal(t, "/v1/workspaces/ws-1/git/branch", r.URL.Path)
 		hits.Add(1)
 		require.NoError(t, json.NewEncoder(w).Encode(proto.GitBranchResponse{Branch: "feature/x"}))
@@ -1228,7 +1913,7 @@ func TestClientWorkspace_GitBranch(t *testing.T) {
 func TestClientWorkspace_GitBranchServerError(t *testing.T) {
 	t.Parallel()
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := clienttest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
 	}))
 	defer srv.Close()
@@ -1242,4 +1927,150 @@ func TestClientWorkspace_GitBranchServerError(t *testing.T) {
 	t.Cleanup(ws.Shutdown)
 	_, err = ws.GitBranch(t.Context())
 	require.Error(t, err)
+}
+
+// TestClientWorkspace_RenameSession sends a title-only body to protocol v1+
+// servers and a full read-modify-write session to older ones.
+func TestClientWorkspace_RenameSession(t *testing.T) {
+	t.Parallel()
+
+	for _, protocol := range []int{0, proto.ProtocolVersion} {
+		t.Run(strconv.Itoa(protocol), func(t *testing.T) {
+			t.Parallel()
+
+			current := proto.Session{ID: "s-1", Title: "old", MessageCount: 7, Cost: 1.5}
+			var gets atomic.Int64
+			var body map[string]any
+			srv := clienttest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				require.Equal(t, "/v1/workspaces/ws-1/sessions/s-1", r.URL.Path)
+				switch r.Method {
+				case http.MethodGet:
+					gets.Add(1)
+					require.NoError(t, json.NewEncoder(w).Encode(current))
+				case http.MethodPut:
+					require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+					saved := current
+					saved.Title, _ = body["title"].(string)
+					require.NoError(t, json.NewEncoder(w).Encode(saved))
+				default:
+					t.Errorf("unexpected %s", r.Method)
+				}
+			}))
+			defer srv.Close()
+
+			u, err := url.Parse(srv.URL)
+			require.NoError(t, err)
+			c, err := client.NewClient(t.TempDir(), "tcp", u.Host)
+			require.NoError(t, err)
+
+			ws := NewClientWorkspace(c, proto.Workspace{ID: "ws-1", ProtocolVersion: protocol})
+			t.Cleanup(ws.Shutdown)
+
+			saved, err := ws.RenameSession(t.Context(), "s-1", "new")
+			require.NoError(t, err)
+			require.Equal(t, "new", saved.Title)
+			require.Equal(t, "new", body["title"])
+			if protocol == 0 {
+				require.Equal(t, int64(1), gets.Load())
+				require.Equal(t, "s-1", body["id"])
+				require.EqualValues(t, 7, body["message_count"])
+				require.InDelta(t, 1.5, body["cost"], 0)
+				return
+			}
+			require.Zero(t, gets.Load())
+			require.Len(t, body, 1)
+		})
+	}
+}
+
+// A mode the server refused is not claimed, nor sent later, unless it is a
+// stricter one set while disconnected.
+func TestClientWorkspace_RefusedPermissionMode(t *testing.T) {
+	normal, yolo := proto.WorkspacePermissionModeNormal, proto.WorkspacePermissionModeYolo
+	for name, tt := range map[string]struct {
+		from         proto.WorkspacePermissionMode
+		to           permission.PermissionMode
+		connected    bool
+		want, unsent proto.WorkspacePermissionMode
+	}{
+		"looser while disconnected":   {normal, permission.PermissionModeYolo, false, normal, ""},
+		"stricter while connected":    {yolo, permission.PermissionModeNormal, true, yolo, ""},
+		"stricter while disconnected": {yolo, permission.PermissionModeNormal, false, normal, normal},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := &recoveryServer{liveID: "ws-1", permissionMode: tt.from, refuseMode: true}
+			ws := NewClientWorkspace(srv.start(t), proto.Workspace{ID: "ws-1", PermissionMode: tt.from})
+			ws.setConnected(tt.connected)
+			ws.PermissionSetMode(tt.to)
+			require.Equal(t, tt.want, ws.cached().PermissionMode)
+			require.Equal(t, tt.unsent, ws.unsentMode)
+		})
+	}
+}
+
+// Turning YOLO off while the server is unreachable must survive the
+// reconnect, both on the live workspace and on one recovery re-creates.
+func TestClientWorkspace_KeepsPermissionModeSetWhileDisconnected(t *testing.T) {
+	t.Cleanup(SetSSEBackoffForTest(time.Millisecond, 5*time.Millisecond))
+
+	srv := &recoveryServer{liveID: "ws-1", permissionMode: proto.WorkspacePermissionModeYolo, refuseMode: true}
+	ws := NewClientWorkspace(srv.start(t), proto.Workspace{
+		ID: "ws-1", Path: "/tmp/recover", PermissionMode: proto.WorkspacePermissionModeYolo,
+	})
+	ws.PermissionSetMode(permission.PermissionModeNormal)
+	require.Equal(t, proto.WorkspacePermissionModeNormal, ws.recreateArgs().PermissionMode)
+
+	srv.snapshot(func(s *recoveryServer) { s.refuseMode = false })
+	done := make(chan struct{})
+	go func() {
+		ws.runSubscription(func(tea.Msg) {})
+		close(done)
+	}()
+	require.Eventually(t, func() bool {
+		var mode proto.WorkspacePermissionMode
+		srv.snapshot(func(s *recoveryServer) { mode = s.permissionMode })
+		return mode == proto.WorkspacePermissionModeNormal
+	}, 3*time.Second, 5*time.Millisecond)
+	ws.Shutdown()
+	<-done
+	require.Equal(t, permission.PermissionModeNormal, ws.PermissionMode())
+}
+
+// A dropped stream resumes after the last event it delivered, so events that
+// cannot be read back, such as a request to run a terminal, are not lost.
+func TestClientWorkspace_ResumesADroppedStream(t *testing.T) {
+	t.Cleanup(SetSSEBackoffForTest(time.Millisecond, 5*time.Millisecond))
+
+	resumes := make(chan string, 8)
+	srv := clienttest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/events") {
+			http.NotFound(w, r)
+			return
+		}
+		resumes <- r.Header.Get("Last-Event-ID")
+		w.Header().Set("Content-Type", "text/event-stream")
+		if len(resumes) == 1 {
+			fmt.Fprint(w, "id: e-7\ndata: {\"type\":\"update_available\",\"payload\":{}}\n\n")
+			return
+		}
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}))
+	t.Cleanup(srv.Close)
+	u, err := url.Parse(srv.URL)
+	require.NoError(t, err)
+	c, err := client.NewClient(t.TempDir(), "tcp", u.Host)
+	require.NoError(t, err)
+
+	ws := NewClientWorkspace(c, proto.Workspace{ID: "ws-1"})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ws.runSubscription(func(tea.Msg) {})
+	}()
+	require.Eventually(t, func() bool { return len(resumes) == 2 }, 5*time.Second, 5*time.Millisecond)
+	require.Empty(t, <-resumes)
+	require.Equal(t, "e-7", <-resumes)
+	ws.Shutdown()
+	<-done
 }

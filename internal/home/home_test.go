@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/charmbracelet/crush/internal/lock"
 	"github.com/stretchr/testify/require"
 )
 
@@ -58,4 +59,11 @@ func TestDirIsScratchUnderTest(t *testing.T) {
 	for _, key := range testIgnoredEnv {
 		require.Emptyf(t, os.Getenv(key), "%s is inherited by tests", key)
 	}
+}
+
+// The next test process sweeps the scratch home once this one exits.
+func TestScratchHomeIsLocked(t *testing.T) {
+	t.Parallel()
+	_, err := lock.TryFile(filepath.Join(Dir(), ".owner.lock"))
+	require.ErrorIs(t, err, lock.ErrContended)
 }

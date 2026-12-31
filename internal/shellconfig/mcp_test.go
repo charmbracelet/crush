@@ -6,6 +6,14 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestMCPToolTimeout(t *testing.T) {
+	t.Parallel()
+
+	result := loadScript(t, `mcp add slow --command npx --tool-timeout 0`)
+	slow := result["mcp"].(map[string]any)["slow"].(map[string]any)
+	require.EqualValues(t, 0, slow["tool_timeout"])
+}
+
 func TestMCPRemove(t *testing.T) {
 	t.Parallel()
 
@@ -43,11 +51,33 @@ func TestMCPOAuthFlags(t *testing.T) {
 	require.Equal(t, float64(8085), m["oauth_callback_port"])
 }
 
+func TestMCPChannelFlags(t *testing.T) {
+	t.Parallel()
+
+	result := loadScript(t, `mcp add signal --command uv \
+  --channel true \
+  --channel-reply '{"user":{"tool":"send_message_to_user","target_param":"user_id"},"suppress_tools":["send"]}'`)
+
+	m := result["mcp"].(map[string]any)["signal"].(map[string]any)
+	require.Equal(t, true, m["channel_enabled"])
+	reply := m["channel_reply"].(map[string]any)
+	require.Equal(t, "send_message_to_user", reply["user"].(map[string]any)["tool"])
+	require.Equal(t, []any{"send"}, reply["suppress_tools"])
+}
+
+func TestMCPChannelReplyRejectsNonObject(t *testing.T) {
+	t.Parallel()
+
+	path := t.TempDir() + "/crushrc"
+	_, err := LoadShellConfig(t.Context(), path, []byte(`mcp add signal --command uv --channel-reply '[]'`), nil)
+	require.Error(t, err)
+}
+
 func TestMCPUnknownSubcommand(t *testing.T) {
 	t.Parallel()
 
 	path := t.TempDir() + "/crushrc"
-	_, err := LoadShellConfig(t.Context(), path, []byte(`mcp github --command npx`))
+	_, err := LoadShellConfig(t.Context(), path, []byte(`mcp github --command npx`), nil)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "unknown subcommand")
 }

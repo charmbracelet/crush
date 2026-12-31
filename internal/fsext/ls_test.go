@@ -48,6 +48,50 @@ func TestListDirectory(t *testing.T) {
 	})
 }
 
+func TestListFiles(t *testing.T) {
+	t.Parallel()
+
+	// A folder of this name is ignored inside a project, but not when it is
+	// the project.
+	dir := filepath.Join(t.TempDir(), ".cache")
+	for _, name := range []string{"a/b.go", "a/.cache/c.go", "a.go", "a.log"} {
+		path := filepath.Join(dir, name)
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+		require.NoError(t, os.WriteFile(path, nil, 0o644))
+	}
+
+	for _, root := range []string{dir, dir + string(filepath.Separator)} {
+		files, err := ListFiles(root, 0, 0)
+		require.NoError(t, err)
+		require.Equal(t, []string{"a.go", "a/", "a/b.go"}, files)
+	}
+
+	files, err := ListFiles(dir, 1, 0)
+	require.NoError(t, err)
+	require.Equal(t, []string{"a.go", "a/"}, files)
+
+	_, err = ListFiles(filepath.Join(dir, "missing"), 0, 0)
+	require.Error(t, err)
+}
+
+// TestListFilesThroughLinks checks a link to a folder is listed, or ignored,
+// as the folder it is.
+func TestListFilesThroughLinks(t *testing.T) {
+	t.Parallel()
+
+	dir, elsewhere := t.TempDir(), t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(elsewhere, "a.go"), nil, 0o644))
+	for _, name := range []string{"docs", "node_modules"} {
+		require.NoError(t, os.Symlink(elsewhere, filepath.Join(dir, name)))
+	}
+	require.NoError(t, os.Symlink(filepath.Join(elsewhere, "a.go"), filepath.Join(dir, "main.go")))
+	require.NoError(t, os.Symlink(filepath.Join(elsewhere, "gone"), filepath.Join(dir, "broken")))
+
+	files, err := ListFiles(dir, 0, 0)
+	require.NoError(t, err)
+	require.Equal(t, []string{"broken", "docs/", "docs/a.go", "main.go"}, files)
+}
+
 func relPaths(tb testing.TB, in []string, base string) []string {
 	tb.Helper()
 	out := make([]string, 0, len(in))

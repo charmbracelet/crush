@@ -7,9 +7,9 @@ import (
 	"sort"
 	"strings"
 
-	"charm.land/catwalk/v3/pkg/catwalk"
 	"charm.land/lipgloss/v2/tree"
 	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/stringext"
 	"github.com/mattn/go-isatty"
 	"github.com/spf13/cobra"
 )
@@ -48,29 +48,19 @@ crush models gpt5`,
 
 		entries := make(map[string]*providerEntry)
 
-		// Add configured providers first.
+		// Add configured providers first. A provider that declares an OAuth
+		// flow it has not completed is not configured yet: its models are
+		// listed, but a sign-in is what turns them on.
 		for providerID, provider := range cfg.Config().Providers.Seq2() {
 			if provider.Disable {
 				continue
 			}
 			entry := &providerEntry{
 				name:       provider.Name,
-				configured: true,
+				configured: !provider.NeedsSignIn(),
 			}
 
-			// The OpenAI and xAI providers each hold exactly one
-			// credential. Signed in with ChatGPT or Grok, only the
-			// models the subscription grants are usable; an API key
-			// lists the regular catalog.
-			var models []catwalk.Model
-			switch {
-			case providerID == string(catwalk.InferenceProviderOpenAI) && provider.OAuthToken != nil:
-				models = provider.ChatGPTModels
-			case providerID == string(catwalk.InferenceProviderXAI) && provider.OAuthToken != nil:
-				models = provider.GrokModels
-			default:
-				models = provider.Models
-			}
+			models := provider.UsableModels()
 
 			for _, model := range models {
 				if term != "" {
@@ -150,13 +140,13 @@ crush models gpt5`,
 		t := tree.New()
 		for _, providerID := range providerIDs {
 			entry := entries[providerID]
-			label := providerID
+			label := stringext.Printable(providerID)
 			if !entry.configured {
 				label += " (not configured)"
 			}
 			providerNode := tree.Root(label)
 			for _, modelID := range entry.models {
-				providerNode.Child(modelID)
+				providerNode.Child(stringext.Printable(modelID))
 			}
 			t.Child(providerNode)
 		}

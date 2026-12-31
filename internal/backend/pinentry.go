@@ -1,26 +1,25 @@
 package backend
 
 import (
-	"github.com/charmbracelet/crush/internal/pinentry"
 	"github.com/charmbracelet/crush/internal/proto"
 )
 
-// AnswerPinentry resolves the pending integrated pinentry prompt with
-// the user's secret. The returned bool reports whether this call
-// resolved the pending prompt (true) or found it already resolved by a
-// previous caller (false).
+// AnswerPinentry answers the workspace's pending GPG prompt, reporting false when it has no such prompt.
 func (b *Backend) AnswerPinentry(workspaceID string, req proto.PinentryAnswer) (bool, error) {
-	if _, err := b.GetWorkspace(workspaceID); err != nil {
+	ws, err := b.GetWorkspace(workspaceID)
+	if err != nil {
 		return false, err
 	}
-	return pinentry.DefaultPrompts().Respond(req.RequestID, req.Secret), nil
+	_, gpg := ws.credentialPrompts()
+	return gpg.Respond(req.RequestID, req.Secret), nil
 }
 
-// CancelPinentry dismisses the pending integrated pinentry prompt.
-// Returns true if a prompt was cancelled, false if none was pending.
+// CancelPinentry dismisses the workspace's pending GPG prompt, reporting false when it has no such prompt.
 func (b *Backend) CancelPinentry(workspaceID string, req proto.PinentryCancel) (bool, error) {
-	if _, err := b.GetWorkspace(workspaceID); err != nil {
+	ws, err := b.GetWorkspace(workspaceID)
+	if err != nil {
 		return false, err
 	}
-	return pinentry.DefaultPrompts().Cancel(req.RequestID), nil
+	_, gpg := ws.credentialPrompts()
+	return gpg.Cancel(req.RequestID), nil
 }

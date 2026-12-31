@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/charmbracelet/crush/internal/credprompt"
 	"github.com/charmbracelet/crush/internal/pinentry"
 	"github.com/stretchr/testify/require"
 )
@@ -27,51 +28,38 @@ func fakeGPGShim(t *testing.T) (path string) {
 }
 
 // configureIntegration enables the integrated pinentry against the fake
-// gpg shim and the default prompt service, and registers cleanup.
+// gpg shim, and registers cleanup.
 func configureIntegration(t *testing.T, gpgPath string) {
 	t.Helper()
 	t.Cleanup(pinentry.DisableIntegration)
-	pinentry.ConfigureIntegration(pinentry.IntegrationConfig{
-		Prompter: func(ctx context.Context, req pinentry.PromptRequest) (string, error) {
-			return pinentry.DefaultPrompts().Prompt(ctx, req)
-		},
-		GPGPath: gpgPath,
-	})
+	pinentry.ConfigureIntegration(pinentry.IntegrationConfig{GPGPath: gpgPath})
 }
 
-// answerPrompts responds to every prompt request from the default
-// prompt service with the given secret.
-func answerPrompts(t *testing.T, secret string) {
+// answerPrompts registers a prompt service for a new scope that answers
+// every prompt with secret, and returns a context whose commands are
+// tagged with the scope and a flag reporting whether anything prompted.
+func answerPrompts(t *testing.T, secret string) (context.Context, *atomic.Bool) {
 	t.Helper()
-	svc := pinentry.DefaultPrompts()
-	ch := svc.Subscribe(context.Background())
-	done := make(chan struct{})
-	t.Cleanup(func() {
-		select {
-		case <-done:
-		default:
-			close(done)
-		}
-	})
+	scope := t.Name()
+	svc := pinentry.NewPrompts()
+	t.Cleanup(pinentry.RegisterScope(scope, svc))
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	ch := svc.Subscribe(ctx)
+	var prompted atomic.Bool
 	go func() {
-		for {
-			select {
-			case <-done:
-				return
-			case ev, ok := <-ch:
-				if !ok {
-					return
-				}
-				svc.Respond(ev.Payload.ID, secret)
-			}
+		for ev := range ch {
+			prompted.Store(true)
+			svc.Respond(ev.Payload.ID, secret)
 		}
 	}()
+	return WithEnv(context.Background(), credprompt.ScopeEnv+"="+scope), &prompted
 }
 
 func TestGpgHandlerInterceptsCredentialOperations(t *testing.T) {
 	gpgPath := fakeGPGShim(t)
 	configureIntegration(t, gpgPath)
-	answerPrompts(t, "secret")
+	ctx, prompted := answerPrompts(t, "secret")
 
 	sh := NewShell(&Options{
 		WorkingDir: t.TempDir(),
@@ -79,8 +67,9 @@ func TestGpgHandlerInterceptsCredentialOperations(t *testing.T) {
 	})
 	// The pipeline gives gpg a closed stdin instead of the test's
 	// terminal, and --detach-sign marks a credential-relevant operation.
-	stdout, stderr, err := sh.Exec(context.Background(), "echo data | gpg --detach-sign")
+	stdout, stderr, err := sh.Exec(ctx, "echo data | gpg --detach-sign")
 	require.NoError(t, err, "stdout: %s stderr: %s", stdout, stderr)
+	require.True(t, prompted.Load(), "the command's scope collected the credential")
 }
 
 func TestGpgHandlerPassthroughWhenDisabled(t *testing.T) {
@@ -116,7 +105,7 @@ func TestGpgHandlerFallsBackOnUnsupportedLoopback(t *testing.T) {
 func TestGpgHandlerKeepsOperandsAndBlockList(t *testing.T) {
 	gpgPath := fakeGPGShim(t)
 	configureIntegration(t, gpgPath)
-	answerPrompts(t, "secret")
+	ctx, _ := answerPrompts(t, "secret")
 
 	dir := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "f.txt"), []byte("data"), 0o644))
@@ -125,7 +114,7 @@ func TestGpgHandlerKeepsOperandsAndBlockList(t *testing.T) {
 		Env:        append(os.Environ(), "FAKE_GPG_MODE=locked"),
 	})
 	// A file operand must not swallow the loopback flags.
-	_, stderr, err := sh.Exec(context.Background(), "gpg --clearsign f.txt")
+	_, stderr, err := sh.Exec(ctx, "gpg --clearsign f.txt")
 	require.NoError(t, err, "stderr: %s", stderr)
 
 	// Deny rules still apply to the gpg commands the runner drives.
@@ -134,32 +123,14 @@ func TestGpgHandlerKeepsOperandsAndBlockList(t *testing.T) {
 		Env:        append(os.Environ(), "FAKE_GPG_MODE=locked"),
 		BlockFuncs: []BlockFunc{CommandsBlocker([]string{"gpg"})},
 	})
-	_, _, err = blocked.Exec(context.Background(), "gpg --clearsign f.txt")
+	_, _, err = blocked.Exec(ctx, "gpg --clearsign f.txt")
 	require.Error(t, err)
 }
 
 func TestGpgHandlerLeavesNonCredentialGpgAlone(t *testing.T) {
 	gpgPath := fakeGPGShim(t)
 	configureIntegration(t, gpgPath)
-	var prompted atomic.Bool
-	svc := pinentry.DefaultPrompts()
-	ch := svc.Subscribe(context.Background())
-	done := make(chan struct{})
-	t.Cleanup(func() { close(done) })
-	go func() {
-		for {
-			select {
-			case <-done:
-				return
-			case ev, ok := <-ch:
-				if !ok {
-					return
-				}
-				prompted.Store(true)
-				svc.Respond(ev.Payload.ID, "secret")
-			}
-		}
-	}()
+	ctx, prompted := answerPrompts(t, "secret")
 
 	t.Setenv("PATH", filepath.Dir(gpgPath))
 	sh := NewShell(&Options{
@@ -167,7 +138,7 @@ func TestGpgHandlerLeavesNonCredentialGpgAlone(t *testing.T) {
 		Env:        append(os.Environ(), "FAKE_GPG_MODE=cached"),
 	})
 	// --list-keys is not a credential operation: runs the plain binary.
-	_, _, err := sh.Exec(context.Background(), "gpg --list-keys")
+	_, _, err := sh.Exec(ctx, "gpg --list-keys")
 	require.NoError(t, err)
 	require.False(t, prompted.Load(), "non-credential gpg must not prompt")
 }

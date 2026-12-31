@@ -38,7 +38,7 @@ type ViewToolRenderContext struct{}
 // RenderTool implements the [ToolRenderer] interface.
 func (v *ViewToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *ToolRenderOpts) string {
 	cappedWidth := cappedMessageWidth(width)
-	if opts.IsPending() {
+	if opts.IsStreamingInput() {
 		return pendingTool(sty, "View", opts.Anim, opts.Compact)
 	}
 
@@ -47,7 +47,7 @@ func (v *ViewToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *
 		return toolErrorContent(sty, &message.ToolResult{Content: "Invalid parameters"}, cappedWidth)
 	}
 
-	file := fsext.PrettyPath(params.FilePath)
+	file := fsext.PrettyPathIn(params.FilePath, opts.WorkingDir)
 	toolParams := []string{file}
 	if params.Limit != 0 {
 		toolParams = append(toolParams, "limit", fmt.Sprintf("%d", params.Limit))
@@ -61,8 +61,8 @@ func (v *ViewToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *
 		return header
 	}
 
-	if earlyState, ok := toolEarlyStateContent(sty, opts, cappedWidth); ok {
-		return joinToolParts(header, earlyState)
+	if block, ok := toolStateBlock(sty, opts, cappedWidth, header); ok {
+		return block
 	}
 
 	if !opts.HasResult() {
@@ -75,12 +75,8 @@ func (v *ViewToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *
 		return joinToolParts(header, body)
 	}
 
-	// Try to get content from metadata first (contains actual file content).
 	var meta tools.ViewResponseMetadata
-	content := opts.Result.Content
-	if err := json.Unmarshal([]byte(opts.Result.Metadata), &meta); err == nil && meta.Content != "" {
-		content = meta.Content
-	}
+	_ = json.Unmarshal([]byte(opts.Result.Metadata), &meta)
 
 	// Handle skill content.
 	if meta.ResourceType == tools.ViewResourceSkill {
@@ -88,6 +84,7 @@ func (v *ViewToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *
 		return joinToolParts(header, body)
 	}
 
+	content, _ := tools.ViewFileContent(opts.Result.Content, meta)
 	if content == "" {
 		return header
 	}
@@ -124,7 +121,7 @@ type WriteToolRenderContext struct{}
 // RenderTool implements the [ToolRenderer] interface.
 func (w *WriteToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *ToolRenderOpts) string {
 	cappedWidth := cappedMessageWidth(width)
-	if opts.IsPending() {
+	if opts.IsStreamingInput() {
 		return pendingTool(sty, "Write", opts.Anim, opts.Compact)
 	}
 
@@ -133,15 +130,15 @@ func (w *WriteToolRenderContext) RenderTool(sty *styles.Styles, width int, opts 
 		return toolErrorContent(sty, &message.ToolResult{Content: "Invalid parameters"}, cappedWidth)
 	}
 
-	file := fsext.PrettyPath(params.FilePath)
+	file := fsext.PrettyPathIn(params.FilePath, opts.WorkingDir)
 	header := toolHeader(sty, opts.Status, "Write", cappedWidth, opts, file)
 	if opts.Compact {
 		return header
 	}
 
 	if !opts.HasResult() {
-		if earlyState, ok := toolEarlyStateContent(sty, opts, cappedWidth); ok {
-			return joinToolParts(header, earlyState)
+		if block, ok := toolStateBlock(sty, opts, cappedWidth, header); ok {
+			return block
 		}
 		return header
 	}
@@ -193,7 +190,7 @@ type EditToolRenderContext struct{}
 // RenderTool implements the [ToolRenderer] interface.
 func (e *EditToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *ToolRenderOpts) string {
 	// Edit tool uses full width for diffs.
-	if opts.IsPending() {
+	if opts.IsStreamingInput() {
 		return pendingTool(sty, "Edit", opts.Anim, opts.Compact)
 	}
 
@@ -202,15 +199,19 @@ func (e *EditToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *
 		return toolErrorContent(sty, &message.ToolResult{Content: "Invalid parameters"}, width)
 	}
 
-	file := fsext.PrettyPath(params.FilePath)
-	header := toolHeader(sty, opts.Status, "Edit", width, opts, file)
+	file := fsext.PrettyPathIn(params.FilePath, opts.WorkingDir)
+	toolParams := []string{file}
+	if len(params.Edits) > 0 {
+		toolParams = append(toolParams, "edits", fmt.Sprintf("%d", len(params.Edits)))
+	}
+	header := toolHeader(sty, opts.Status, "Edit", width, opts, toolParams...)
 	if opts.Compact {
 		return header
 	}
 
 	if !opts.HasResult() {
-		if earlyState, ok := toolEarlyStateContent(sty, opts, width); ok {
-			return joinToolParts(header, earlyState)
+		if block, ok := toolStateBlock(sty, opts, width, header); ok {
+			return block
 		}
 		return header
 	}
@@ -223,7 +224,7 @@ func (e *EditToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *
 		return joinToolParts(header, body)
 	}
 
-	diff := toolOutputDiffContent(sty, file, meta.OldContent, meta.NewContent, width, opts.ExpandedContent)
+	diff := toolOutputDiffContent(sty, fileDiff(sty, file, meta.Diff, meta.OldContent, meta.NewContent), width, opts.ExpandedContent)
 
 	// On error (e.g. denied permission), show the error above the diff. An
 	// edit can also fail before there is any diff to show — refusing to touch
@@ -232,88 +233,7 @@ func (e *EditToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *
 	// reads as a stray blank line hanging under the error.
 	if opts.Result.IsError {
 		errLine := toolErrorContent(sty, opts.Result, width)
-		if meta.OldContent == "" && meta.NewContent == "" {
-			return joinToolParts(header, errLine)
-		}
-		return strings.Join([]string{header, "", errLine, "", diff}, "\n")
-	}
-
-	return joinToolParts(header, diff)
-}
-
-// -----------------------------------------------------------------------------
-// MultiEdit Tool
-// -----------------------------------------------------------------------------
-
-// MultiEditToolMessageItem is a message item that represents a multi-edit tool call.
-type MultiEditToolMessageItem struct {
-	*baseToolMessageItem
-}
-
-var _ ToolMessageItem = (*MultiEditToolMessageItem)(nil)
-
-// NewMultiEditToolMessageItem creates a new [MultiEditToolMessageItem].
-func NewMultiEditToolMessageItem(
-	sty *styles.Styles,
-	toolCall message.ToolCall,
-	result *message.ToolResult,
-	canceled bool,
-) ToolMessageItem {
-	return newBaseToolMessageItem(sty, toolCall, result, &MultiEditToolRenderContext{}, canceled)
-}
-
-// MultiEditToolRenderContext renders multi-edit tool messages.
-type MultiEditToolRenderContext struct{}
-
-// RenderTool implements the [ToolRenderer] interface.
-func (m *MultiEditToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *ToolRenderOpts) string {
-	// MultiEdit tool uses full width for diffs.
-	if opts.IsPending() {
-		return pendingTool(sty, "Multi-Edit", opts.Anim, opts.Compact)
-	}
-
-	var params tools.MultiEditParams
-	if err := json.Unmarshal([]byte(opts.ToolCall.Input), &params); err != nil {
-		return toolErrorContent(sty, &message.ToolResult{Content: "Invalid parameters"}, width)
-	}
-
-	file := fsext.PrettyPath(params.FilePath)
-	toolParams := []string{file}
-	if len(params.Edits) > 0 {
-		toolParams = append(toolParams, "edits", fmt.Sprintf("%d", len(params.Edits)))
-	}
-
-	header := toolHeader(sty, opts.Status, "Multi-Edit", width, opts, toolParams...)
-	if opts.Compact {
-		return header
-	}
-
-	if !opts.HasResult() {
-		if earlyState, ok := toolEarlyStateContent(sty, opts, width); ok {
-			return joinToolParts(header, earlyState)
-		}
-		return header
-	}
-
-	// Get diff content from metadata.
-	var meta tools.MultiEditResponseMetadata
-	if err := json.Unmarshal([]byte(opts.Result.Metadata), &meta); err != nil {
-		bodyWidth := width - toolBodyLeftPaddingTotal
-		body := sty.Tool.Body.Render(toolOutputPlainContent(sty, opts.Result.Content, bodyWidth, opts.ExpandedContent))
-		return joinToolParts(header, body)
-	}
-
-	// Render diff with optional failed edits note.
-	diff := toolOutputMultiEditDiffContent(sty, file, meta, len(params.Edits), width, opts.ExpandedContent)
-
-	// On error (e.g. denied permission), show the error above the diff. An
-	// edit can also fail before there is any diff to show — refusing to touch
-	// a file that was never read, for one — and then the metadata carries no
-	// content. Rendering a diff of nothing still emits its padding, which
-	// reads as a stray blank line hanging under the error.
-	if opts.Result.IsError {
-		errLine := toolErrorContent(sty, opts.Result, width)
-		if meta.OldContent == "" && meta.NewContent == "" {
+		if meta.Diff == "" && meta.OldContent == "" && meta.NewContent == "" {
 			return joinToolParts(header, errLine)
 		}
 		return strings.Join([]string{header, "", errLine, "", diff}, "\n")
@@ -349,7 +269,7 @@ type DownloadToolRenderContext struct{}
 // RenderTool implements the [ToolRenderer] interface.
 func (d *DownloadToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *ToolRenderOpts) string {
 	cappedWidth := cappedMessageWidth(width)
-	if opts.IsPending() {
+	if opts.IsStreamingInput() {
 		return pendingTool(sty, "Download", opts.Anim, opts.Compact)
 	}
 
@@ -360,7 +280,7 @@ func (d *DownloadToolRenderContext) RenderTool(sty *styles.Styles, width int, op
 
 	toolParams := []string{params.URL}
 	if params.FilePath != "" {
-		toolParams = append(toolParams, "file_path", fsext.PrettyPath(params.FilePath))
+		toolParams = append(toolParams, "file_path", fsext.PrettyPathIn(params.FilePath, opts.WorkingDir))
 	}
 	if params.Timeout != 0 {
 		toolParams = append(toolParams, "timeout", formatTimeout(params.Timeout))
@@ -371,8 +291,8 @@ func (d *DownloadToolRenderContext) RenderTool(sty *styles.Styles, width int, op
 		return header
 	}
 
-	if earlyState, ok := toolEarlyStateContent(sty, opts, cappedWidth); ok {
-		return joinToolParts(header, earlyState)
+	if block, ok := toolStateBlock(sty, opts, cappedWidth, header); ok {
+		return block
 	}
 
 	if opts.HasEmptyResult() {

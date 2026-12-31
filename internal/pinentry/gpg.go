@@ -2,7 +2,6 @@ package pinentry
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -13,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/charmbracelet/crush/internal/credprompt"
 )
 
 // maxPassphraseAttempts is the number of times a bad credential is
@@ -61,8 +62,13 @@ type RunOptions struct {
 	Stderr io.Writer
 }
 
-// Prompter supplies a credential for a PromptRequest.
-type Prompter func(ctx context.Context, req PromptRequest) (string, error)
+// Prompter supplies a credential for a PromptRequest from the app that
+// scope names.
+type Prompter func(ctx context.Context, scope string, req PromptRequest) (string, error)
+
+// Noticer shows a PromptRequest that needs no answer to the clients of the app
+// that scope names, until ctx ends.
+type Noticer func(ctx context.Context, scope string, req PromptRequest)
 
 // Runner drives GPG invocations through loopback pinentry. A nil
 // Prompter means credentials cannot be collected in-process, in which
@@ -70,27 +76,13 @@ type Prompter func(ctx context.Context, req PromptRequest) (string, error)
 type Runner struct {
 	// Prompter collects a credential; may be nil.
 	Prompter Prompter
-	// CacheTimeout enables the in-memory credential cache when > 0.
-	CacheTimeout time.Duration
+	// Notice shows that a security key waits to be touched; may be nil.
+	Notice Noticer
 	// GPGPath is the resolved gpg binary; overrides PATH lookup when set.
 	GPGPath string
 
-	cache *passphraseCache
-}
-
-func (r *Runner) initCache() {
-	if r.CacheTimeout > 0 && r.cache == nil {
-		r.cache = newPassphraseCache(r.CacheTimeout)
-	}
-}
-
-// ClearCache zeroes and drops any cached credentials. It doubles as the
-// integration shutdown hook.
-func (r *Runner) ClearCache() {
-	r.initCache()
-	if r.cache != nil {
-		r.cache.clear()
-	}
+	// store learns which credentials GPG accepted; nil disables caching.
+	store credentialStore
 }
 
 // Run executes the GPG command, prompting for a credential only when the
@@ -102,8 +94,7 @@ func (r *Runner) Run(ctx context.Context, opts RunOptions) error {
 		return errors.New("pinentry: empty gpg argv")
 	}
 
-	r.initCache()
-
+	scope := envValue(opts.Env, credprompt.ScopeEnv)
 	bin := r.GPGPath
 	if bin == "" {
 		var err error
@@ -149,9 +140,13 @@ func (r *Runner) Run(ctx context.Context, opts RunOptions) error {
 	// it reflects the empty-passphrase probe, not a user attempt, so
 	// only genuine retries (a user-provided credential GPG rejected)
 	// surface an error.
+	if r.Prompter == nil {
+		return aio.plain(ctx, bin, opts)
+	}
+	key := scopedCacheKey(scope, credentialRequest(st, 1, nil, opts.Args).cacheKey())
 	var lastErr error
 	for attempt := 1; attempt <= maxPassphraseAttempts; attempt++ {
-		secret, perr := r.collectCredential(ctx, st, attempt, lastErr)
+		secret, perr := r.Prompter(ctx, scope, credentialRequest(st, attempt, lastErr, opts.Args))
 		if perr != nil {
 			if errors.Is(perr, ErrNoPrompter) {
 				return aio.plain(ctx, bin, opts)
@@ -161,7 +156,9 @@ func (r *Runner) Run(ctx context.Context, opts RunOptions) error {
 		st = newStatus()
 		err = r.exec(ctx, bin, opts, aio, secret, st)
 		if err == nil {
-			r.storeCredential(st.cacheKey(), secret)
+			if r.store != nil {
+				r.store.set(ctx, key, secret)
+			}
 			return nil
 		}
 		if st.unsupported() && !st.credentialRequired() {
@@ -172,42 +169,52 @@ func (r *Runner) Run(ctx context.Context, opts RunOptions) error {
 		}
 		// Never replay a rejected secret from the cache: a stale security
 		// key PIN would burn the card's retry counter.
-		r.cache.forget(st.cacheKey())
+		if r.store != nil {
+			r.store.forget(ctx, key)
+		}
 		lastErr = err
 	}
 	return lastErr
 }
 
-// collectCredential returns a credential for the current attempt,
-// preferring the optional cache on the first attempt.
-func (r *Runner) collectCredential(ctx context.Context, st *status, attempt int, lastErr error) (string, error) {
-	if attempt == 1 {
-		if key := st.cacheKey(); key != "" {
-			if secret, ok := r.cache.get(key); ok {
-				return secret, nil
-			}
-		}
-	}
+// credentialRequest describes the credential GPG asked for on attempt.
+func credentialRequest(st *status, attempt int, lastErr error, args []string) PromptRequest {
 	req := PromptRequest{
 		Key:        st.key(),
 		Kind:       classifyKind(st),
 		RetryCount: attempt - 1,
 	}
+	// Security keys report no key ID in the status output, so fall back
+	// to the key the caller asked to sign with.
+	if req.Key.KeyID == "" && req.Key.Fingerprint == "" {
+		req.Key.KeyID = localUser(args)
+	}
 	req.Prompt = promptMessage(req.Kind)
 	if lastErr != nil {
 		req.Error = lastErr.Error()
 	}
-	if r.Prompter == nil {
-		return "", ErrNoPrompter
-	}
-	return r.Prompter(ctx, req)
+	return req
 }
 
-func (r *Runner) storeCredential(key, secret string) {
-	r.initCache()
-	if r.cache != nil {
-		r.cache.set(key, secret)
+// scopedCacheKey keys a cached credential by app and key, so one app
+// never gets a credential another app's user typed; "" (never cache)
+// when the key is unknown.
+func scopedCacheKey(scope, key string) string {
+	if key == "" {
+		return ""
 	}
+	return scope + "\x00" + key
+}
+
+// envValue returns the last value env gives name.
+func envValue(env []string, name string) string {
+	value := ""
+	for _, kv := range env {
+		if v, ok := strings.CutPrefix(kv, name+"="); ok {
+			value = v
+		}
+	}
+	return value
 }
 
 // exec runs a single gpg attempt through loopback pinentry. An empty
@@ -232,8 +239,66 @@ func (r *Runner) exec(ctx context.Context, bin string, opts RunOptions, aio *att
 	// The loopback flags go first: gpg stops parsing options at the
 	// first non-option argument, so flags after a file operand would be
 	// taken as more file names.
-	args := append([]string{"--batch", "--pinentry-mode", "loopback", "--passphrase-fd", passphraseFD()}, opts.Args[1:]...)
-	return aio.run(ctx, bin, args, opts, st, pr)
+	args := []string{"--batch", "--pinentry-mode", "loopback", "--passphrase-fd", passphraseFD()}
+	files := []*os.File{pr}
+
+	// Status lines name the key being unlocked. Callers like git ask for
+	// them on stderr, which st already records; for everyone else, ask
+	// gpg for them on a private pipe so the caller's stderr stays clean.
+	if !hasStatusFD(opts.Args) {
+		sr, sw, err := os.Pipe()
+		if err != nil {
+			return err
+		}
+		defer sr.Close()
+		done := make(chan struct{})
+		go func() {
+			_, _ = io.Copy(statusWriter{st: st}, sr)
+			close(done)
+		}()
+		defer func() {
+			_ = sw.Close()
+			<-done
+		}()
+		args = append(args, "--status-fd", "4")
+		files = append(files, sw)
+	}
+
+	args = append(args, opts.Args[1:]...)
+	defer r.awaitTouch(ctx, opts, st)()
+	return aio.run(ctx, bin, args, opts, st, files)
+}
+
+// awaitTouch shows that a security key waits to be touched when gpg still runs
+// after defaultTouchGrace, until done is called. It guesses, as [Service] does:
+// gpg does not say so, but with its credential at hand it rarely waits for
+// anything else.
+func (r *Runner) awaitTouch(ctx context.Context, opts RunOptions, st *status) (done func()) {
+	if r.Notice == nil {
+		return func() {}
+	}
+	ctx, cancel := context.WithTimeout(ctx, defaultTouchMax)
+	timer := time.AfterFunc(defaultTouchGrace, func() {
+		req := credentialRequest(st, 1, nil, opts.Args)
+		req.Kind, req.Prompt = KindTouch, promptMessage(KindTouch)
+		r.Notice(ctx, envValue(opts.Env, credprompt.ScopeEnv), req)
+	})
+	return func() {
+		timer.Stop()
+		cancel()
+	}
+}
+
+// hasStatusFD reports whether a gpg argv already routes status lines
+// somewhere; gpg honors only one status destination.
+func hasStatusFD(args []string) bool {
+	for _, a := range args {
+		if a == "--status-fd" || a == "--status-file" ||
+			strings.HasPrefix(a, "--status-fd=") || strings.HasPrefix(a, "--status-file=") {
+			return true
+		}
+	}
+	return false
 }
 
 // attemptIO is the stdio shared by the gpg attempts of one [Runner.Run]:
@@ -245,9 +310,9 @@ type attemptIO struct {
 }
 
 // run executes one gpg attempt with the given arguments (argv[0]
-// excluded), replacing the previous attempt's output. A non-nil
-// passphrase file is passed to gpg as fd 3.
-func (a *attemptIO) run(ctx context.Context, bin string, args []string, opts RunOptions, st *status, passphrase *os.File) error {
+// excluded), replacing the previous attempt's output. Extra files are
+// passed to gpg starting at fd 3.
+func (a *attemptIO) run(ctx context.Context, bin string, args []string, opts RunOptions, st *status, files []*os.File) error {
 	if _, err := a.stdin.Seek(0, io.SeekStart); err != nil {
 		return err
 	}
@@ -260,9 +325,7 @@ func (a *attemptIO) run(ctx context.Context, bin string, args []string, opts Run
 	cmd.Stdin = a.stdin
 	cmd.Stdout = &a.stdout
 	cmd.Stderr = statusWriter{inner: &a.stderr, st: st}
-	if passphrase != nil {
-		cmd.ExtraFiles = []*os.File{passphrase}
-	}
+	cmd.ExtraFiles = files
 	prepareProcess(cmd)
 
 	if err := cmd.Start(); err != nil {
@@ -347,15 +410,6 @@ func (s *status) body() string {
 
 func (s *status) excerpt() string { return s.body() }
 
-// cacheKey returns a stable identity for the key being unlocked, or ""
-// when GPG reported none. The fingerprint comes first: GPG 2.1+ reports
-// KEY_CONSIDERED but omits USERID_HINT when the passphrase comes from a
-// file descriptor.
-func (s *status) cacheKey() string {
-	k := s.key()
-	return cmp.Or(k.Fingerprint, k.KeyID, k.Holder)
-}
-
 // key parses the key details GPG reported for the credential. It reads
 // the status lines GPG emits alongside a credential request:
 // USERID_HINT (holder), NEED_PASSPHRASE (key ID), KEY_CONSIDERED
@@ -379,8 +433,14 @@ func (s *status) key() Key {
 			if k.KeyID == "" {
 				k.KeyID = fs[2]
 			}
-		case "KEY_CONSIDERED":
-			k.Fingerprint = fs[2]
+		case "ENC_TO":
+			if k.KeyID == "" {
+				k.KeyID = fs[2]
+			}
+		case "KEY_CONSIDERED", "DECRYPTION_KEY":
+			if k.Fingerprint == "" || fs[1] == "KEY_CONSIDERED" {
+				k.Fingerprint = fs[2]
+			}
 		case "CARDCTRL":
 			// CARDCTRL <what> [<serialno>]: the serial only rides
 			// along for the values that concern a specific card.
@@ -390,6 +450,28 @@ func (s *status) key() Key {
 		}
 	}
 	return k
+}
+
+// localUser returns the key named by -u/--local-user in a gpg argv
+// (including bundled short flags such as -bsau KEYID), or "".
+func localUser(args []string) string {
+	for i, arg := range args {
+		switch {
+		case arg == "--local-user" || arg == "--default-key":
+			if i+1 < len(args) {
+				return args[i+1]
+			}
+		case strings.HasPrefix(arg, "--local-user="):
+			return strings.TrimPrefix(arg, "--local-user=")
+		case strings.HasPrefix(arg, "--default-key="):
+			return strings.TrimPrefix(arg, "--default-key=")
+		case strings.HasPrefix(arg, "-") && !strings.HasPrefix(arg, "--") && strings.HasSuffix(arg, "u"):
+			if i+1 < len(args) {
+				return args[i+1]
+			}
+		}
+	}
+	return ""
 }
 
 // credentialRequired reports whether gpg rejected the attempt because of

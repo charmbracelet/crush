@@ -34,12 +34,11 @@ func TestStatusDrawExpandedHelpRowsAlignWithBadge(t *testing.T) {
 	u.attachments = attachments.New(nil, attachments.Keymap{})
 	st := u.status
 	st.helpKm = u
-	st.SetWidth(100)
 	st.ToggleHelp()
 	st.SetMode(uiInputModePlan, permission.PermissionModeNormal)
 
 	lines := drawStatusLines(t, st, 100, 6)
-	require.True(t, strings.HasPrefix(lines[0], strings.Repeat(" ", badgeLeftInset)+" "+"PLAN MODE"),
+	require.True(t, strings.HasPrefix(lines[0], strings.Repeat(" ", badgeLeftInset)+" "+"PLAN"),
 		"the badge row must start with the badge inset and its padding: %q", lines[0])
 
 	// Every subsequent help row must start at the same column as the hints
@@ -62,7 +61,6 @@ func TestStatusDrawExpandedHelpRowsAlignWithoutBadge(t *testing.T) {
 	u.attachments = attachments.New(nil, attachments.Keymap{})
 	st := u.status
 	st.helpKm = u
-	st.SetWidth(100)
 	st.ToggleHelp()
 	st.SetMode(uiInputModeCode, permission.PermissionModeNormal)
 
@@ -74,5 +72,25 @@ func TestStatusDrawExpandedHelpRowsAlignWithoutBadge(t *testing.T) {
 		}
 		require.Equal(t, wantCol, leadingSpaces(line),
 			"expanded help row %d must align with the first row", i)
+	}
+}
+
+func TestStatusNarrowHints(t *testing.T) {
+	t.Parallel()
+
+	u := newPrismTestUI()
+	u.attachments = attachments.New(nil, attachments.Keymap{})
+	st := u.status
+	st.helpKm = u
+	st.SetMode(uiInputModeCode, permission.PermissionModeSysadmin)
+
+	for range 2 {
+		for w := 1; w <= 100; w++ {
+			line := strings.TrimSpace(drawStatusLines(t, st, w, 1)[0])
+			if hints, ok := strings.CutPrefix(line, "SYSADMIN"); ok {
+				require.NotEqual(t, "…", strings.TrimSpace(hints), "width %d, expanded %t", w, st.ShowingAll())
+			}
+		}
+		st.ToggleHelp()
 	}
 }

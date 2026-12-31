@@ -8,7 +8,9 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/crush/internal/stringext"
 	"github.com/charmbracelet/crush/internal/ui/anim"
+	"github.com/charmbracelet/crush/internal/ui/styles"
 	"github.com/charmbracelet/x/ansi"
 )
 
@@ -48,12 +50,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// NewSpinner creates a new spinner with the given message
-func NewSpinner(ctx context.Context, cancel context.CancelFunc, animSettings anim.Settings) *Spinner {
-	m := model{
-		anim:   anim.New(animSettings),
-		cancel: cancel,
-	}
+// NewSpinner creates the "Generating" spinner in the theme's working colors.
+func NewSpinner(ctx context.Context, cancel context.CancelFunc, sty *styles.Styles) *Spinner {
+	m := model{anim: generatingAnim(sty), cancel: cancel}
 
 	p := tea.NewProgram(m, tea.WithOutput(os.Stderr), tea.WithContext(ctx))
 
@@ -71,7 +70,7 @@ func (s *Spinner) Start() {
 		// ensures line is cleared
 		fmt.Fprint(os.Stderr, ansi.EraseEntireLine)
 		if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, tea.ErrInterrupted) {
-			fmt.Fprintf(os.Stderr, "Error running spinner: %v\n", err)
+			fmt.Fprintf(os.Stderr, "Error running spinner: %v\n", stringext.PrintableError(err))
 		}
 	}()
 }
@@ -80,4 +79,15 @@ func (s *Spinner) Start() {
 func (s *Spinner) Stop() {
 	s.prog.Quit()
 	<-s.done
+}
+
+func generatingAnim(sty *styles.Styles) *anim.Anim {
+	return anim.New(anim.Settings{
+		Size:        10,
+		Label:       "Generating",
+		LabelColor:  sty.WorkingLabelColor,
+		GradColorA:  sty.WorkingGradFromColor,
+		GradColorB:  sty.WorkingGradToColor,
+		CycleColors: true,
+	})
 }

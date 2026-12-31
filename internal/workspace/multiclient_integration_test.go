@@ -2,14 +2,21 @@ package workspace_test
 
 import (
 	"context"
+	"fmt"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/crush/internal/app"
 	"github.com/charmbracelet/crush/internal/client"
+	"github.com/charmbracelet/crush/internal/client/clienttest"
 	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/charmbracelet/crush/internal/server"
@@ -38,7 +45,7 @@ type runtimeServer struct {
 func newRuntimeServer(t *testing.T) *runtimeServer {
 	t.Helper()
 	s := server.NewServer(nil, "tcp", "127.0.0.1:0")
-	hs := httptest.NewServer(s.Handler())
+	hs := clienttest.NewServer(s.Handler())
 	t.Cleanup(hs.Close)
 
 	u, err := url.Parse(hs.URL)
@@ -91,7 +98,7 @@ func TestClientWorkspace_ConfigChangedRefreshesSiblingCache(t *testing.T) {
 
 	// Both clients attach event streams. They run for the
 	// lifetime of the test; cancelling via context tears them
-	// down. consumeEvents is exercised by Subscribe in production;
+	// down. the event loop is exercised by Subscribe in production;
 	// here we run it inline so we don't need a real *tea.Program.
 	evcA, err := cA.SubscribeEvents(ctx, wsProto.ID)
 	require.NoError(t, err)
@@ -161,7 +168,7 @@ func TestClientWorkspace_ConfigChangedSignalArrives(t *testing.T) {
 	evc, err := c.SubscribeEvents(ctx, wsProto.ID)
 	require.NoError(t, err)
 
-	require.NoError(t, c.SetConfigField(ctx, wsProto.ID, config.ScopeGlobal, "options.debug", true))
+	require.NoError(t, c.SetConfigField(ctx, wsProto.ID, config.ScopeGlobal, "options.tui.mouse", true))
 
 	gotConfigChanged := false
 	deadline := time.After(3 * time.Second)
@@ -181,6 +188,80 @@ loop:
 		}
 	}
 	require.True(t, gotConfigChanged, "expected ConfigChanged event over SSE")
+}
+
+// TestClientWorkspace_GlobalTogglesRefreshCaches covers the Global scope
+// of the skill and MCP toggle dialogs. The toggling client must read its
+// change back as soon as the call returns, or the dialog re-reads the
+// stale config and flips the row back, and a sibling client must pick it
+// up from the ConfigChanged event.
+func TestClientWorkspace_GlobalTogglesRefreshCaches(t *testing.T) {
+	const name = "toggle-probe"
+	tests := []struct {
+		name     string
+		toggle   func(context.Context, *workspace.ClientWorkspace) error
+		disabled func(*config.Config) bool
+	}{
+		{
+			name: "skill",
+			toggle: func(ctx context.Context, w *workspace.ClientWorkspace) error {
+				return w.SkillSetConfigDisabled(ctx, name, true)
+			},
+			disabled: func(cfg *config.Config) bool {
+				return slices.Contains(cfg.Options.DisabledSkills, name)
+			},
+		},
+		{
+			name: "mcp",
+			toggle: func(ctx context.Context, w *workspace.ClientWorkspace) error {
+				return w.MCPSetServerConfigDisabled(ctx, name, true)
+			},
+			disabled: func(cfg *config.Config) bool {
+				return cfg.MCP[name].Disabled
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			xdgIsolate(t)
+			t.Setenv("CRUSH_DISABLE_PROVIDER_AUTO_UPDATE", "1")
+			// The command does not exist, so startup only records an
+			// error and no MCP server ever runs.
+			globalCfg := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "crush", "crush.json")
+			require.NoError(t, os.MkdirAll(filepath.Dir(globalCfg), 0o755))
+			require.NoError(t, os.WriteFile(globalCfg, fmt.Appendf(nil,
+				`{"mcp": {%q: {"type": "stdio", "command": "crush-toggle-probe-missing"}}}`, name), 0o644))
+
+			rt := newRuntimeServer(t)
+			cwd, dataDir := t.TempDir(), t.TempDir()
+			cA, cB := rt.newClient(t, cwd), rt.newClient(t, cwd)
+			ctx := t.Context()
+
+			wsProtoA, err := cA.CreateWorkspace(ctx, proto.Workspace{Path: cwd, DataDir: dataDir})
+			require.NoError(t, err)
+			wsProtoB, err := cB.CreateWorkspace(ctx, proto.Workspace{Path: cwd, DataDir: dataDir})
+			require.NoError(t, err)
+			require.Equal(t, wsProtoA.ID, wsProtoB.ID)
+			wsA := workspace.NewClientWorkspace(cA, *wsProtoA)
+			wsB := workspace.NewClientWorkspace(cB, *wsProtoB)
+
+			// Only B listens, so A can see its own toggle only through
+			// the refresh that follows the call.
+			evc, err := cB.SubscribeEvents(ctx, wsProtoB.ID)
+			require.NoError(t, err)
+			go wsB.ConsumeEventsForTest(evc, func(tea.Msg) {})
+
+			require.False(t, tt.disabled(wsA.Config()))
+			require.False(t, tt.disabled(wsB.Config()))
+
+			require.NoError(t, tt.toggle(ctx, wsA))
+			require.True(t, tt.disabled(wsA.Config()),
+				"the toggling client must see its global toggle at once")
+			require.Eventually(t, func() bool { return tt.disabled(wsB.Config()) },
+				3*time.Second, 25*time.Millisecond,
+				"a sibling client must see the global toggle via ConfigChanged")
+		})
+	}
 }
 
 // -- Concurrent session lifecycle --
@@ -239,6 +320,38 @@ func TestServer_ConcurrentSessionsDifferentDirsAreIndependent(t *testing.T) {
 	require.NoError(t, err, "a sibling session's workspace must survive")
 	_, err = cB.GetWorkspace(ctx, wsA.ID)
 	require.ErrorIs(t, err, client.ErrNotFound, "the retired client's workspace must be gone")
+}
+
+// TestClientWorkspaceListsTheProjectsFiles checks a client completes the
+// files of the server's project wherever it runs itself: a server reached
+// over TCP lists them, and one on this machine isn't needed to.
+func TestClientWorkspaceListsTheProjectsFiles(t *testing.T) {
+	xdgIsolate(t)
+	rt := newRuntimeServer(t)
+
+	project, elsewhere := t.TempDir(), t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(project, "docs"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(project, "docs", "guide.md"), nil, 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(elsewhere, "mine.txt"), nil, 0o644))
+	t.Chdir(elsewhere)
+
+	remote := rt.newClient(t, project)
+	wsProto, err := remote.CreateWorkspace(t.Context(), proto.Workspace{Path: project, DataDir: t.TempDir()})
+	require.NoError(t, err)
+	// Nothing listens at this address.
+	local, err := client.NewClient(project, "unix", filepath.Join(elsewhere, "crush.sock"))
+	require.NoError(t, err)
+
+	for _, tc := range []struct {
+		client *client.Client
+		local  bool
+	}{{remote, false}, {local, true}} {
+		ws := workspace.NewClientWorkspace(tc.client, *wsProto)
+		require.Equal(t, tc.local, ws.HasLocalFiles())
+		files, err := ws.ListFiles(t.Context())
+		require.NoError(t, err)
+		require.Equal(t, []string{"docs/", "docs/guide.md"}, files)
+	}
 }
 
 // TestServer_RefusesShutdownWhileWorkspaceLive is the invariant that keeps
@@ -358,6 +471,144 @@ func TestClientWorkspace_RecoversAfterServerSideTeardown(t *testing.T) {
 	case <-done:
 	case <-time.After(5 * time.Second):
 		t.Fatal("the subscription loop did not stop after Shutdown")
+	}
+}
+
+// TestClientWorkspace_NewWindowGetsOnlyItsSessionsPrompts checks a window
+// that opens while a permission request waits is asked it only when it shows
+// the session that raised it.
+func TestClientWorkspace_NewWindowGetsOnlyItsSessionsPrompts(t *testing.T) {
+	xdgIsolate(t)
+	rt := newRuntimeServer(t)
+
+	cwd, dataDir := t.TempDir(), t.TempDir()
+	first := rt.newClient(t, cwd)
+	wsProto, err := first.CreateWorkspace(t.Context(), proto.Workspace{Path: cwd, DataDir: dataDir})
+	require.NoError(t, err)
+	asking, err := first.CreateSession(t.Context(), wsProto.ID, "asking")
+	require.NoError(t, err)
+	other, err := first.CreateSession(t.Context(), wsProto.ID, "other")
+	require.NoError(t, err)
+
+	hosted, err := rt.srv.Backend().GetWorkspace(wsProto.ID)
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(t.Context())
+	t.Cleanup(cancel)
+	go func() {
+		_, _ = hosted.Permissions.Request(ctx, permission.CreatePermissionRequest{
+			SessionID: asking.ID, ToolCallID: "call", ToolName: "bash", Action: "execute", Path: cwd,
+		})
+	}()
+	require.Eventually(t, func() bool {
+		return len(hosted.Permissions.ActiveRequests()) == 1
+	}, 5*time.Second, 5*time.Millisecond)
+
+	for name, tc := range map[string]struct {
+		session string
+		asked   bool
+	}{
+		"the asking session": {asking.ID, true},
+		"another session":    {other.ID, false},
+		"the landing screen": {"", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := rt.newClient(t, cwd)
+			joined, err := c.CreateWorkspace(t.Context(), proto.Workspace{Path: cwd, DataDir: dataDir})
+			require.NoError(t, err)
+			window := workspace.NewClientWorkspace(c, *joined)
+			// Refused until the event stream attaches, but remembered for it.
+			_ = window.SetCurrentSession(t.Context(), tc.session)
+
+			msgs := make(chan tea.Msg, 100)
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				window.RunSubscriptionForTest(func(msg tea.Msg) { msgs <- msg })
+			}()
+			t.Cleanup(func() { window.Shutdown(); <-done })
+			require.Eventually(t, func() bool {
+				_, reported := rt.srv.Backend().ClientCurrentSession(joined.ID, c.ClientID())
+				return reported
+			}, 5*time.Second, 5*time.Millisecond)
+			// Whatever connecting brought arrives ahead of this.
+			hosted.SendEvent(app.UpdateAvailableMsg{LatestVersion: name})
+
+			asked := false
+			for {
+				select {
+				case msg := <-msgs:
+					switch msg := msg.(type) {
+					case pubsub.Event[permission.PermissionRequest]:
+						asked = true
+					case app.UpdateAvailableMsg:
+						if msg.LatestVersion == name {
+							require.Equal(t, tc.asked, asked)
+							return
+						}
+					}
+				case <-time.After(10 * time.Second):
+					require.FailNow(t, "timed out waiting for the window's events")
+				}
+			}
+		})
+	}
+}
+
+// TestClientWorkspace_ShellOutputComesAsItRuns runs a '!' command through the
+// real server: the window that runs it is told what it prints before it is
+// done, and so is every client that views the session.
+func TestClientWorkspace_ShellOutputComesAsItRuns(t *testing.T) {
+	xdgIsolate(t)
+	rt := newRuntimeServer(t)
+
+	cwd := t.TempDir()
+	c := rt.newClient(t, cwd)
+	joined, err := c.CreateWorkspace(t.Context(), proto.Workspace{Path: cwd, DataDir: t.TempDir()})
+	require.NoError(t, err)
+	sess, err := c.CreateSession(t.Context(), joined.ID, "shell")
+	require.NoError(t, err)
+	viewer := rt.newClient(t, cwd)
+	_, err = viewer.CreateWorkspace(t.Context(), proto.Workspace{Path: cwd, DataDir: joined.DataDir})
+	require.NoError(t, err)
+	events, err := viewer.SubscribeEvents(t.Context(), joined.ID, client.ViewingSession(sess.ID))
+	require.NoError(t, err)
+
+	window := workspace.NewClientWorkspace(c, *joined)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		window.Watch(func(tea.Msg) {})
+	}()
+	t.Cleanup(func() { window.Shutdown(); <-done })
+	require.Eventually(t, func() bool { return window.SetCurrentSession(t.Context(), sess.ID) == nil }, 5*time.Second, 5*time.Millisecond)
+
+	// The command ends only once its first output was seen here.
+	seen := filepath.Join(cwd, "seen")
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	resp, err := window.AgentRunShellCommand(ctx, sess.ID, "echo one; until [ -e seen ]; do sleep 0.05; done; echo two", 80, func(output string, replace bool) {
+		if output == "one" && replace {
+			_ = os.WriteFile(seen, nil, 0o600)
+		}
+	}, false)
+	require.NoError(t, err)
+	require.Equal(t, "one\ntwo\n", resp.Output)
+
+	// Its message comes after what it replaces.
+	progress := false
+	for {
+		select {
+		case ev := <-events:
+			switch ev.(type) {
+			case pubsub.Event[proto.ShellProgress]:
+				progress = true
+			case pubsub.Event[proto.Message]:
+				require.True(t, progress, "the viewer saw nothing before the result")
+				return
+			}
+		case <-time.After(10 * time.Second):
+			require.FailNow(t, "the viewer never got the result")
+		}
 	}
 }
 

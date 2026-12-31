@@ -5,7 +5,6 @@ import (
 	"errors"
 
 	"github.com/charmbracelet/crush/internal/hooks"
-	"github.com/charmbracelet/crush/internal/message"
 )
 
 // ErrCompactionBlocked is returned by Summarize when a PreCompact hook
@@ -18,9 +17,9 @@ const (
 	compactTriggerManual = "manual"
 )
 
-// fireTurnHook runs one hook for a top-level turn. Sub-agent turns (the
+// fireTurnHook runs one hook for a top-level turn. Subagent turns (the
 // task tool, agentic_fetch, etc.) are skipped so a delegated turn does
-// not fire the user's hook N times, matching the sub-agent exclusion
+// not fire the user's hook N times, matching the subagent exclusion
 // applied to tool hooks.
 func (a *sessionAgent) fireTurnHook(ctx context.Context, call SessionAgentCall, ev hooks.Event) {
 	if call.NonInteractive {
@@ -33,16 +32,12 @@ func (a *sessionAgent) fireTurnHook(ctx context.Context, call SessionAgentCall, 
 // turnEndEvent names how a turn ended so exactly one hook fires for it:
 // Interrupt when the user cancelled, StopFailure when the provider
 // failed, and TurnEnd otherwise.
-func turnEndEvent(err error, assistant *message.Message) hooks.Event {
+func turnEndEvent(err error, reply string) hooks.Event {
 	switch {
 	case errors.Is(err, context.Canceled):
 		return hooks.Event{Name: hooks.EventInterrupt}
 	case err != nil:
 		return hooks.Event{Name: hooks.EventStopFailure, Error: err.Error()}
 	}
-	ev := hooks.Event{Name: hooks.EventTurnEnd}
-	if assistant != nil {
-		ev.LastAssistantMessage = new(assistant.Content().String())
-	}
-	return ev
+	return hooks.Event{Name: hooks.EventTurnEnd, LastAssistantMessage: &reply}
 }

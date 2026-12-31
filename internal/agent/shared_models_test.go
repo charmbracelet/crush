@@ -12,13 +12,14 @@ import (
 	"testing"
 
 	"github.com/charmbracelet/crush/internal/agent/prompt"
+	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/stretchr/testify/require"
 )
 
-// A sub-agent outlives the credential it was built with: a refresh renews the
-// credential and revokes the old one while the sub-agent keeps working. The
-// refresh rebuilds the models every agent shares, so the sub-agent's retry
+// A subagent outlives the credential it was built with: a refresh renews the
+// credential and revokes the old one while the subagent keeps working. The
+// refresh rebuilds the models every agent shares, so the subagent's retry
 // must go out with the renewed credential rather than the rejected one.
 func TestSubAgentRetriesWithRenewedCredential(t *testing.T) {
 	const chunk = `{"id":"c","object":"chat.completion.chunk","created":0,"model":"mock-model","choices":[{"index":0,"delta":%s,"finish_reason":%s}]}`
@@ -31,7 +32,7 @@ func TestSubAgentRetriesWithRenewedCredential(t *testing.T) {
 		auth := r.Header.Get("Authorization")
 		body, _ := io.ReadAll(r.Body)
 		// Title generation runs in its own goroutine and can land after the
-		// sub-agent's retry, so only the sub-agent's requests are recorded.
+		// subagent's retry, so only the subagent's requests are recorded.
 		if !strings.Contains(string(body), "Generate a concise title") {
 			mu.Lock()
 			seen = append(seen, auth)
@@ -65,6 +66,7 @@ func TestSubAgentRetriesWithRenewedCredential(t *testing.T) {
 	cfg.SetupAgents()
 
 	coord := &coordinator{
+		mcp:         mcp.NewManager(cfg),
 		cfg:         cfg,
 		sessions:    env.sessions,
 		messages:    env.messages,
@@ -72,9 +74,9 @@ func TestSubAgentRetriesWithRenewedCredential(t *testing.T) {
 		history:     env.history,
 		filetracker: *env.filetracker,
 	}
-	p, err := taskPrompt(prompt.WithWorkingDir(env.workingDir))
+	p, err := loadPrompt(cfg, "task", prompt.WithWorkingDir(env.workingDir))
 	require.NoError(t, err)
-	sub, err := coord.buildAgent(t.Context(), p, cfg.Config().Agents[config.AgentTask], true)
+	sub, err := coord.buildAgent(t.Context(), &coord.readyWg, p, cfg.Config().Agents[config.AgentTask], true)
 	require.NoError(t, err)
 	require.NoError(t, coord.readyWg.Wait())
 
@@ -105,23 +107,16 @@ func TestSubAgentRetriesWithRenewedCredential(t *testing.T) {
 	require.Equal(t, "Bearer second", seen[len(seen)-1])
 }
 
+// A retry mid-turn uses a refreshed build of the model the turn started on,
+// never the model the default has switched to since.
 func TestTurnKeepsItsModelAcrossARebuild(t *testing.T) {
 	t.Parallel()
+	c, _ := newOverrideTestCoordinator(t)
 
-	model := func(provider, id string) Model {
-		return Model{
-			Model:    &finishStreamModel{text: provider + "/" + id},
-			ModelCfg: config.SelectedModel{Provider: provider, Model: id},
-		}
-	}
-	started := model("openai", "gpt")
-	current := started
-	a := &sessionAgent{models: func() ModelSet { return ModelSet{Large: current} }}
+	started := c.mainModels().Large
+	c.cfg.OverridePreferredModel(config.SelectedModelTypeLarge, config.SelectedModel{Provider: "other", Model: "other-model"})
 
-	rebuilt := model("openai", "gpt")
-	current = rebuilt
-	require.Same(t, rebuilt.Model, a.currentBuildOf(started), "a refreshed build of the same model is used")
-
-	current = model("anthropic", "claude")
-	require.Same(t, started.Model, a.currentBuildOf(started), "a model switch waits for the next turn")
+	retry := started.latest()
+	require.NotEqual(t, buildID(started.Model), buildID(retry), "a refreshed build of the same model is used")
+	require.Equal(t, "mock-reasoner", retry.Model())
 }

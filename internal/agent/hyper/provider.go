@@ -57,6 +57,12 @@ const (
 	PrismModelIDHeader = "X-Prism-Model-Id"
 	// PrismModelNameHeader is the header carrying the routed model name.
 	PrismModelNameHeader = "X-Prism-Model-Name"
+	// PrismModelEffortIDHeader is the header carrying the reasoning
+	// effort ID of the routed model.
+	PrismModelEffortIDHeader = "X-Prism-Model-Effort-Id"
+	// PrismModelEffortNameHeader is the header carrying the reasoning
+	// effort display name of the routed model.
+	PrismModelEffortNameHeader = "X-Prism-Model-Effort-Name"
 )
 
 // Prism savings headers. They are only known once the request has been
@@ -77,6 +83,12 @@ const (
 	PrismModelIDField = "x-prism-model-id"
 	// PrismModelNameField is the extra field for the routed model name.
 	PrismModelNameField = "x-prism-model-name"
+	// PrismModelEffortIDField is the extra field for the reasoning
+	// effort ID of the routed model.
+	PrismModelEffortIDField = "x-prism-model-effort-id"
+	// PrismModelEffortNameField is the extra field for the reasoning
+	// effort display name of the routed model.
+	PrismModelEffortNameField = "x-prism-model-effort-name"
 	// PrismHypercreditSavingsField is the extra field for the
 	// hypercredits saved by routing through Prism.
 	PrismHypercreditSavingsField = "x-prism-hypercredit-savings"
@@ -92,6 +104,8 @@ const (
 func HeaderFunc(header http.Header, metadata *openai.ProviderMetadata) {
 	copyHeaderField(header, metadata, PrismModelIDHeader, PrismModelIDField)
 	copyHeaderField(header, metadata, PrismModelNameHeader, PrismModelNameField)
+	copyHeaderField(header, metadata, PrismModelEffortIDHeader, PrismModelEffortIDField)
+	copyHeaderField(header, metadata, PrismModelEffortNameHeader, PrismModelEffortNameField)
 	copyHeaderField(header, metadata, PrismHypercreditSavingsHeader, PrismHypercreditSavingsField)
 	copyHeaderField(header, metadata, PrismDollarSavingsHeader, PrismDollarSavingsField)
 }

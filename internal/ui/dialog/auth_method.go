@@ -29,6 +29,10 @@ const (
 	// odd content height lets the one-line "API Key" label center exactly;
 	// the two-line OAuth label lands within half a row of center.
 	authMethodCardHeight = 13
+	// authMethodMinCardHeight is the smallest card height, border included,
+	// that still shows the two-line OAuth label; cards shrink toward it to
+	// fit short screens.
+	authMethodMinCardHeight = 4
 	// authMethodMinCardWidth is the smallest card width that keeps the
 	// two-line OAuth label legible; below it the cards stack vertically.
 	authMethodMinCardWidth = 20
@@ -91,10 +95,7 @@ func NewAuthMethod(
 		key.WithKeys("enter", "ctrl+y"),
 		key.WithHelp("enter", "accept"),
 	)
-	m.keyMap.Close = key.NewBinding(
-		key.WithKeys("esc", "alt+esc"),
-		key.WithHelp("esc", "back"),
-	)
+	m.keyMap.Close = backKey
 
 	return m
 }
@@ -166,109 +167,138 @@ func (m *AuthMethod) handleMouseClick(msg tea.MouseClickMsg) Action {
 	}
 }
 
+// cardLayout is how the two auth cards share the dialog: side by side
+// or stacked, each w by h cells, with gap cells between them when side
+// by side.
+type cardLayout struct {
+	stacked bool
+	w, h    int
+	gap     int
+}
+
+// authMethodLayout fits the cards to innerWidth, inset by
+// authMethodCardMargin on both sides, at full height.
+func authMethodLayout(innerWidth int) cardLayout {
+	l := cardLayout{h: authMethodCardHeight}
+	space := innerWidth - 2*authMethodCardMargin
+	l.w = max(0, (space-authMethodCardGap)/2)
+	if l.w < authMethodMinCardWidth {
+		l.stacked = true
+		l.w = max(0, space)
+		return l
+	}
+	// The gap takes up any odd leftover cell so the margins on both
+	// sides match and the pair sits exactly centered.
+	l.gap = space - 2*l.w
+	return l
+}
+
 // Draw implements Dialog.
 func (m *AuthMethod) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	t := m.com.Styles
-	width := max(0, min(defaultAuthMethodDialogMaxWidth, area.Dx()-t.Dialog.View.GetHorizontalBorderSize()))
-	innerWidth := width - t.Dialog.View.GetHorizontalFrameSize()
+	width, innerWidth := authWidths(t, area, defaultAuthMethodDialogMaxWidth)
 
-	rc := NewRenderContext(t, width)
-	rc.Title = "Let’s Auth " + cmp.Or(m.provider.Name, string(m.provider.ID))
+	promptText := t.Dialog.AuthMethod.Prompt.Width(innerWidth).Render("How would you like to authenticate?")
+	help := renderDialogHelp(t, &m.help, m, innerWidth)
 
-	prompt := t.Dialog.AuthMethod.Prompt.Width(innerWidth).Render("How would you like to authenticate?")
-	if !m.isOnboarding {
-		// Keep a single blank line under the title.
-		prompt = "\n" + prompt
-	}
-	prompt += "\n"
-	rc.AddPart(prompt)
-
-	cardWidth := max(0, (innerWidth-authMethodCardGap-2*authMethodCardMargin)/2)
-	sideBySide := cardWidth >= authMethodMinCardWidth
-	if !sideBySide {
-		cardWidth = innerWidth
-	}
 	// The OAuth card names the account the sign-in uses, which is
 	// provider-specific: ChatGPT for OpenAI, Grok for xAI.
 	oauthCardLabel := "ChatGPT Account\nwith Subscription"
 	if m.provider.ID == catwalk.InferenceProviderXAI {
 		oauthCardLabel = "Grok Account\nwith Subscription"
 	}
-	oauthCard := m.renderCard(oauthCardLabel, m.selected == 0, cardWidth)
-	apiKeyCard := m.renderCard("API Key", m.selected == 1, cardWidth)
 
-	var cards string
-	if sideBySide {
-		row := lipgloss.JoinHorizontal(lipgloss.Top, oauthCard, strings.Repeat(" ", authMethodCardGap), apiKeyCard)
-		cards = lipgloss.PlaceHorizontal(innerWidth, lipgloss.Center, row)
-	} else {
-		cards = lipgloss.JoinVertical(lipgloss.Left, oauthCard, "", apiKeyCard)
+	// gaps are the blank rows around the prompt and above the help:
+	// above the prompt (only under the title), below it, and above the
+	// help. A short screen sheds them once the cards are at their
+	// smallest.
+	gaps := [3]bool{!m.isOnboarding, true, true}
+	frame := func() *RenderContext {
+		prompt := promptText
+		if gaps[0] {
+			// Keep a single blank line under the title.
+			prompt = "\n" + prompt
+		}
+		if gaps[1] {
+			prompt += "\n"
+		}
+		rc := NewRenderContext(t, width)
+		rc.IsOnboarding = m.isOnboarding
+		if !m.isOnboarding {
+			rc.Title = "Authenticate with " + cmp.Or(m.provider.Name, string(m.provider.ID))
+		}
+		rc.AddPart(prompt)
+		rc.Help = help
+		if gaps[2] {
+			rc.Help = "\n" + help
+		}
+		return rc
 	}
-	rc.AddPart(cards)
 
-	rc.Help = "\n" + renderDialogHelp(t, &m.help, m, innerWidth)
-
-	view := rc.Render()
-	if m.isOnboarding {
-		rc.Title = ""
-		rc.IsOnboarding = true
-		view = rc.Render()
+	layout := authMethodLayout(innerWidth)
+	render := func(l cardLayout) string {
+		rc := frame()
+		oauthCard := m.renderCard(oauthCardLabel, m.selected == 0, l.w, l.h)
+		apiKeyCard := m.renderCard("API Key", m.selected == 1, l.w, l.h)
+		cards := lipgloss.JoinVertical(lipgloss.Left, oauthCard, apiKeyCard)
+		if !l.stacked {
+			cards = lipgloss.JoinHorizontal(lipgloss.Top, oauthCard, strings.Repeat(" ", l.gap), apiKeyCard)
+		}
+		rc.AddPart(lipgloss.NewStyle().Padding(0, authMethodCardMargin).Render(cards))
+		return rc.Render()
 	}
-	m.updateCardAreas(area, view, sideBySide, cardWidth, innerWidth)
-	if m.isOnboarding {
-		DrawOnboardingCursor(scr, area, view, nil)
-	} else {
-		DrawCenter(scr, area, view)
-	}
-	return nil
-}
 
-// updateCardAreas records where each card lands on screen so mouse clicks
-// can be mapped back to a choice.
-func (m *AuthMethod) updateCardAreas(area uv.Rectangle, view string, sideBySide bool, cardWidth, innerWidth int) {
-	m.oauthCardArea = image.Rectangle{}
-	m.apiKeyCardArea = image.Rectangle{}
+	// Shrink the cards to fit a short screen; stacked cards share the cut.
+	view := render(layout)
+	if over := lipgloss.Height(view) - area.Dy(); over > 0 {
+		cards := 1
+		if layout.stacked {
+			cards = 2
+		}
+		layout.h = max(authMethodMinCardHeight, layout.h-(over+cards-1)/cards)
+		view = render(layout)
+	}
+	// Still too tall with the cards at their smallest: drop the blank
+	// rows, the one above the help first, then those around the prompt.
+	for _, i := range []int{2, 1, 0} {
+		if lipgloss.Height(view) <= area.Dy() {
+			break
+		}
+		if gaps[i] {
+			gaps[i] = false
+			view = render(layout)
+		}
+	}
+	cardsAt := nextPartOrigin(frame())
 
 	viewWidth, viewHeight := lipgloss.Size(view)
 	viewWidth = min(viewWidth, area.Dx())
 	viewHeight = min(viewHeight, area.Dy())
-	var frame lipgloss.Style
-	var origin image.Point
+	origin := common.CenterRect(area, viewWidth, viewHeight).Min
 	if m.isOnboarding {
 		origin = common.BottomLeftRect(area, viewWidth, viewHeight).Min
-	} else {
-		frame = m.com.Styles.Dialog.View
-		origin = common.CenterRect(area, viewWidth, viewHeight).Min
 	}
-	contentLeft := origin.X + frame.GetMarginLeft() + frame.GetBorderLeftSize() + frame.GetPaddingLeft()
-	contentTop := origin.Y + frame.GetMarginTop() + frame.GetBorderTopSize() + frame.GetPaddingTop()
+	m.updateCardAreas(origin.Add(cardsAt).Add(image.Pt(authMethodCardMargin, 0)), layout)
 
-	// Lines above the cards: the prompt, plus the title and its blank line
-	// outside onboarding.
-	cardsTop := contentTop + 1
-	if !m.isOnboarding {
-		cardsTop += 2
-	}
+	authDraw(scr, area, view, nil, m.isOnboarding)
+	return nil
+}
 
-	groupWidth := cardWidth
-	if sideBySide {
-		groupWidth = 2*cardWidth + authMethodCardGap
+// updateCardAreas records where each card lands on screen, with the first
+// card's top-left corner at at, so mouse clicks can be mapped back to a
+// choice.
+func (m *AuthMethod) updateCardAreas(at image.Point, l cardLayout) {
+	m.oauthCardArea = image.Rect(at.X, at.Y, at.X+l.w, at.Y+l.h)
+	next := image.Pt(l.w+l.gap, 0)
+	if l.stacked {
+		next = image.Pt(0, l.h)
 	}
-	cardsLeft := contentLeft + max(0, (innerWidth-groupWidth)/2)
-
-	m.oauthCardArea = image.Rect(cardsLeft, cardsTop, cardsLeft+cardWidth, cardsTop+authMethodCardHeight)
-	if sideBySide {
-		left := cardsLeft + cardWidth + authMethodCardGap
-		m.apiKeyCardArea = image.Rect(left, cardsTop, left+cardWidth, cardsTop+authMethodCardHeight)
-	} else {
-		top := cardsTop + authMethodCardHeight + 1
-		m.apiKeyCardArea = image.Rect(cardsLeft, top, cardsLeft+cardWidth, top+authMethodCardHeight)
-	}
+	m.apiKeyCardArea = m.oauthCardArea.Add(next)
 }
 
 // renderCard renders one auth option as a bordered card with its label
 // centered both ways. The selected card gets the focused frame.
-func (m *AuthMethod) renderCard(label string, focused bool, width int) string {
+func (m *AuthMethod) renderCard(label string, focused bool, width, height int) string {
 	t := m.com.Styles
 	style := t.Dialog.AuthMethod.CardBlurred
 	if focused {
@@ -276,7 +306,7 @@ func (m *AuthMethod) renderCard(label string, focused bool, width int) string {
 	}
 	return style.
 		Width(width).
-		Height(authMethodCardHeight).
+		Height(height).
 		Align(lipgloss.Center, lipgloss.Center).
 		Render(label)
 }

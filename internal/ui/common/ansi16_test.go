@@ -96,6 +96,15 @@ func TestRemapANSI16(t *testing.T) {
 	}
 }
 
+func TestStripCursorControlUnendedString(t *testing.T) {
+	t.Parallel()
+
+	for _, start := range []string{"\x1bP", "\x1b_", "\x1bX", "\x1b^"} {
+		require.Equal(t, "building\n\nFAIL TestFoo\nexit", StripCursorControl("building\n"+start+"q...\nFAIL TestFoo\nexit"))
+		require.Equal(t, "ab", StripCursorControl("a"+start+"q\nmore\x1b\\b"))
+	}
+}
+
 func TestStripCursorControl(t *testing.T) {
 	t.Parallel()
 
@@ -183,6 +192,26 @@ func TestStripCursorControl(t *testing.T) {
 			name: "git push style progress",
 			in:   "Enumerating objects: 10\rEnumerating objects: 50\rEnumerating objects: 100, done.",
 			want: "Enumerating objects: 100, done.",
+		},
+		{
+			name: "kitty graphics APC stripped",
+			in:   "a\x1b_Ga=T,f=100;AAAA\x1b\\b",
+			want: "ab",
+		},
+		{
+			name: "sixel DCS stripped",
+			in:   "a\x1bPq#0;2;0;0;0~-\x1b\\b",
+			want: "ab",
+		},
+		{
+			name: "SOS and PM stripped",
+			in:   "a\x1bXsos\x1b\\b\x1b^pm\x1b\\c",
+			want: "abc",
+		},
+		{
+			name: "unterminated APC stripped",
+			in:   "a\x1b_Ga=T;AAAA",
+			want: "a",
 		},
 		{
 			name: "no escapes fast path",

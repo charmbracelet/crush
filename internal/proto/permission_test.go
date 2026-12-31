@@ -5,16 +5,17 @@ import (
 	"testing"
 
 	"github.com/charmbracelet/crush/internal/agent/tools"
+	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/stretchr/testify/require"
 )
 
 // TestPermissionRequestParamsTypeAssertable guards the permission
 // dialog's type assertions across the client/server boundary. The TUI
-// asserts PermissionRequest.Params to tools.*PermissionsParams; when
-// the request round-trips over the SSE wire (server → client), the
-// decoded value must be the same Go type, otherwise the dialog
-// renders empty content.
+// asserts PermissionRequest.Params to tools.*PermissionsParams (or to a
+// string for MCP tools); when the request round-trips over the SSE wire
+// (server → client), the decoded value must be the same Go type,
+// otherwise the dialog renders empty content.
 func TestPermissionRequestParamsTypeAssertable(t *testing.T) {
 	t.Parallel()
 
@@ -38,6 +39,21 @@ func TestPermissionRequestParamsTypeAssertable(t *testing.T) {
 				require.True(t, ok, "params must decode as tools.BashPermissionsParams, got %T", got)
 				require.Equal(t, "list files", v.Description)
 				require.Equal(t, "ls -la", v.Command)
+				require.Equal(t, "/tmp", v.WorkingDir)
+			},
+		},
+		{
+			name:     "terminal",
+			toolName: tools.TerminalToolName,
+			params: tools.TerminalPermissionsParams{
+				Description: "Hand your terminal to the agent",
+				Command:     "htop",
+				WorkingDir:  "/tmp",
+			},
+			assert: func(t *testing.T, got any) {
+				v, ok := got.(tools.TerminalPermissionsParams)
+				require.True(t, ok, "params must decode as tools.TerminalPermissionsParams, got %T", got)
+				require.Equal(t, "htop", v.Command)
 				require.Equal(t, "/tmp", v.WorkingDir)
 			},
 		},
@@ -69,20 +85,6 @@ func TestPermissionRequestParamsTypeAssertable(t *testing.T) {
 				require.True(t, ok, "params must decode as tools.WritePermissionsParams, got %T", got)
 				require.Equal(t, "/tmp/x.go", v.FilePath)
 				require.Equal(t, "new", v.NewContent)
-			},
-		},
-		{
-			name:     "multiedit",
-			toolName: tools.MultiEditToolName,
-			params: tools.MultiEditPermissionsParams{
-				FilePath:   "/tmp/x.go",
-				OldContent: "old",
-				NewContent: "new",
-			},
-			assert: func(t *testing.T, got any) {
-				v, ok := got.(tools.MultiEditPermissionsParams)
-				require.True(t, ok, "params must decode as tools.MultiEditPermissionsParams, got %T", got)
-				require.Equal(t, "/tmp/x.go", v.FilePath)
 			},
 		},
 		{
@@ -157,6 +159,24 @@ func TestPermissionRequestParamsTypeAssertable(t *testing.T) {
 				require.Equal(t, "summarize this page", v.Prompt)
 			},
 		},
+		{
+			name:     "replace_symbol",
+			toolName: tools.ReplaceSymbolToolName,
+			params:   tools.ReplaceSymbolPermissionsParams{FilePath: "/tmp/x.go"},
+			assert: func(t *testing.T, got any) {
+				v, ok := got.(tools.ReplaceSymbolPermissionsParams)
+				require.True(t, ok, "got %T", got)
+				require.Equal(t, "/tmp/x.go", v.FilePath)
+			},
+		},
+		{
+			name:     "mcp",
+			toolName: "mcp_github_create_issue",
+			params:   `{"repo":"charmbracelet/crush"}`,
+			assert: func(t *testing.T, got any) {
+				require.Equal(t, `{"repo":"charmbracelet/crush"}`, got)
+			},
+		},
 	}
 
 	for _, tc := range tests {
@@ -182,5 +202,22 @@ func TestPermissionRequestParamsTypeAssertable(t *testing.T) {
 
 			tc.assert(t, inbound.Params)
 		})
+	}
+}
+
+func TestProtoModeToPermissionRejectsUnknown(t *testing.T) {
+	t.Parallel()
+
+	for _, mode := range []proto.WorkspacePermissionMode{"", "bogus", "YOLO"} {
+		got, err := proto.ProtoModeToPermission(mode)
+		require.ErrorIs(t, err, proto.ErrInvalidPermissionMode, "mode %q", mode)
+		require.Equal(t, permission.PermissionModeNormal, got)
+	}
+	for _, mode := range []permission.PermissionMode{
+		permission.PermissionModeNormal, permission.PermissionModeYolo, permission.PermissionModeSysadmin,
+	} {
+		got, err := proto.ProtoModeToPermission(proto.PermissionModeToProto(mode))
+		require.NoError(t, err)
+		require.Equal(t, mode, got)
 	}
 }

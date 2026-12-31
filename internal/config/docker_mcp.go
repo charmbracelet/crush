@@ -121,13 +121,12 @@ func (s *ConfigStore) EnableDockerMCP() error {
 
 // DisableDockerMCP removes Docker MCP configuration and persists the change.
 func (s *ConfigStore) DisableDockerMCP() error {
-	return s.update(ScopeGlobal, func(c *Config) map[string]any {
-		if c.MCP == nil {
-			return nil
-		}
-		delete(c.MCP, DockerMCPName)
-		return map[string]any{"mcp": c.MCP}
-	})
+	if err := s.RemoveConfigField(ScopeGlobal, "mcp."+DockerMCPName); err != nil {
+		return fmt.Errorf("failed to remove docker mcp configuration: %w", err)
+	}
+	// The reload brings it back if another config file declares it too.
+	s.RemoveDockerMCPInMemory()
+	return nil
 }
 
 // RemoveDockerMCPInMemory removes the Docker MCP entry from the in-memory

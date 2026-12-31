@@ -26,6 +26,9 @@ func (m *Manager) AddFunction(plugin, name string, fn glua.LGFunction) {
 	}
 }
 
+// Drawers is how many tools' calls plugins draw.
+func (m *Manager) Drawers() int { return len(m.drawers.all()) }
+
 // SetDesktop replaces the clipboard and the browser.
 func SetDesktop(read func() ([]byte, error), write, open func(string) error) {
 	clipboardRead, clipboardWrite, openURL = read, write, open

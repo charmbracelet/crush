@@ -194,8 +194,8 @@ type agent struct {
 	// subagents are the open sessions subagents' sessions work for.
 	subagents map[string]*session
 	// pending cancels the client requests in flight for a permission
-	// prompt or question that Crush may resolve on its own, keyed by tool
-	// call ID or question batch ID.
+	// prompt or question that Crush may resolve on its own, keyed by
+	// permission request ID, its tool call ID or question batch ID.
 	pending map[string]context.CancelFunc
 	// runs ends the prompt turn waiting on a run, by run ID.
 	runs map[string]chan runResult

@@ -952,6 +952,7 @@ func (app *App) initCoderAgentWith(ctx context.Context, interactive, askQuestion
 		Ledger:       app.Ledger,
 		SessionRoots: app.SessionRoots,
 		ShellEnv:     app.shellEnv,
+		Plugins:      app.Plugins,
 	})
 	if err != nil {
 		slog.Error("Failed to create coder agent", "err", err)

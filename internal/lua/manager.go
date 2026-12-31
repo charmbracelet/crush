@@ -114,10 +114,11 @@ type Manager struct {
 	session atomic.Pointer[string]
 	notices line
 
-	handlers registry[*handler]
-	drawers  registry[*drawer]
-
-	providers registry[*Provider]
+	handlers     registry[*handler]
+	drawers      registry[*drawer]
+	providers    registry[*Provider]
+	tools        registry[*Tool]
+	toolSwitches registry[*ToolSwitch]
 }
 
 // NewManager returns a manager without plugins. Load loads them.

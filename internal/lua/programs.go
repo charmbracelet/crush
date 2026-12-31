@@ -305,6 +305,7 @@ func (g *Program) quit(L *glua.LState) int {
 // wait implements program:wait(), which returns what the program quit with
 // once it is off the screen.
 func (g *Program) wait(L *glua.LState) int {
+	defer pauseTimeLimit(L.Context())()
 	g.p.release(L, func(ctx context.Context) {
 		select {
 		case <-g.gone:

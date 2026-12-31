@@ -1,6 +1,8 @@
 package chat
 
 import (
+	"fmt"
+	"path/filepath"
 	"testing"
 
 	"github.com/charmbracelet/crush/internal/config"
@@ -36,4 +38,40 @@ func TestCustomToolRendersTitleAndSummary(t *testing.T) {
 	call.Name = "other"
 	out = stripStyle(NewGenericToolMessageItem(&sty, call, nil, false).Render(120))
 	require.Contains(t, out, `"action"`, "tools without templates keep the plain rendering")
+}
+
+func TestGenericToolShowsWhatItPutsOutWhileRunning(t *testing.T) {
+	t.Parallel()
+
+	sty := styles.CharmtonePantera()
+	call := message.ToolCall{ID: "c1", Name: "weather", Input: `{}`, Finished: true}
+	item := NewGenericToolMessageItem(&sty, call, nil, false)
+	require.True(t, item.(LiveOutputItem).SetLiveOutput("asking station 3"))
+	require.Contains(t, stripStyle(item.Render(80)), "asking station 3")
+
+	item.SetResult(&message.ToolResult{ToolCallID: "c1", Content: "sunny"})
+	out := stripStyle(item.Render(80))
+	require.Contains(t, out, "sunny")
+	require.NotContains(t, out, "asking")
+}
+
+// A plugin that takes the place of a tool may have its own words for the
+// calls. Without them they are drawn as ever. Not parallel: it swaps the
+// package-level lookup.
+func TestReplacedToolRendersWithItsOwnWords(t *testing.T) {
+	original := CustomToolLookup
+	t.Cleanup(func() { CustomToolLookup = original })
+	CustomToolLookup = func(name string) (config.CustomToolConfig, bool) {
+		return config.CustomToolConfig{Title: "SSH", Summary: "{{.command}} on prod"}, name != "view"
+	}
+
+	sty := styles.CharmtonePantera()
+	dir := t.TempDir()
+	render := func(name, input string) string {
+		call := message.ToolCall{ID: "c1", Name: name, Input: input, Finished: true}
+		return stripStyle(NewToolMessageItem(&sty, "m1", call, &message.ToolResult{ToolCallID: "c1", Content: "ok"}, false, dir).Render(80))
+	}
+	require.Contains(t, render("bash", `{"command":"ls"}`), "SSH ls on prod")
+	require.Contains(t, render("mcp__db__query", `{"command":"ls"}`), "SSH ls on prod")
+	require.Contains(t, render("view", fmt.Sprintf(`{"file_path":%q}`, filepath.Join(dir, "a.go"))), "View a.go")
 }

@@ -3,6 +3,8 @@ package herdr
 import (
 	"testing"
 
+	"github.com/charmbracelet/crush/internal/permission"
+	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/stretchr/testify/assert"
 )
 
@@ -75,6 +77,24 @@ func TestOtherCallsDoNotUnblock(t *testing.T) {
 	c.HandleEvent(PermissionResolved{ToolCallID: "already allowed"})
 	assert.Equal(t, []string{stateBlocked}, reportedStates(c))
 	c.HandleEvent(PermissionResolved{ToolCallID: "open"})
+	assert.Equal(t, []string{stateBlocked, stateWorking}, reportedStates(c))
+}
+
+func TestEarlierPromptOfTheCallDoesNotUnblock(t *testing.T) {
+	t.Parallel()
+	c := newTestClient()
+	resolve := func(requestID string) {
+		c.HandleEvent(Translate(pubsub.Event[permission.PermissionNotification]{
+			Payload: permission.PermissionNotification{RequestID: requestID, ToolCallID: "call", Granted: true},
+		}))
+	}
+
+	c.HandleEvent(Translate(pubsub.Event[permission.PermissionRequest]{
+		Payload: permission.PermissionRequest{ID: "second", ToolCallID: "call"},
+	}))
+	resolve("first")
+	assert.Equal(t, []string{stateBlocked}, reportedStates(c))
+	resolve("second")
 	assert.Equal(t, []string{stateBlocked, stateWorking}, reportedStates(c))
 }
 

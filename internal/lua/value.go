@@ -396,6 +396,45 @@ func editDistance(a, b string) int {
 	return row[len(b)]
 }
 
+// Same reports whether after is what a trip through Lua makes of before, so
+// that nobody changed it.
+func Same(before, after any) bool {
+	switch before := plain(before).(type) {
+	case nil:
+		return after == nil
+	case json.Number:
+		f, _ := before.Float64()
+		return after == f
+	case []any:
+		before = slices.DeleteFunc(slices.Clone(before), func(item any) bool { return item == nil })
+		if len(before) == 0 {
+			return isEmptyTable(after)
+		}
+		list, ok := after.([]any)
+		return ok && slices.EqualFunc(before, list, Same)
+	case map[string]any:
+		before = maps.Clone(before)
+		maps.DeleteFunc(before, func(_ string, field any) bool { return field == nil })
+		if len(before) == 0 {
+			return isEmptyTable(after)
+		}
+		fields, ok := after.(map[string]any)
+		return ok && maps.EqualFunc(before, fields, Same)
+	default:
+		return before == after
+	}
+}
+
+func isEmptyTable(value any) bool {
+	switch v := value.(type) {
+	case []any:
+		return len(v) == 0
+	case map[string]any:
+		return len(v) == 0
+	}
+	return false
+}
+
 // plain turns a value into what JSON is made of: nil, bool, string, a number,
 // []any and map[string]any.
 func plain(value any) any {

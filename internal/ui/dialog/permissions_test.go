@@ -528,3 +528,45 @@ func TestPermissions_ShortWindowUsesEveryRow(t *testing.T) {
 		}
 	}
 }
+
+// TestPermissions_ServerClaim verifies the prompt words a claim as the
+// server's, stays unchanged without one, and is not restyled by it.
+func TestPermissions_ServerClaim(t *testing.T) {
+	t.Parallel()
+	s := styles.CharmtonePantera()
+	com := &common.Common{Styles: &s, Workspace: permissionsTestWorkspace{}}
+	prompt := func(claim permission.ToolClaim) *Permissions {
+		return NewPermissions(com, permission.PermissionRequest{
+			ID: "p", ToolName: "mcp_linear_create_issue", Path: "/tmp",
+			Params: `{"title":"a","team":"b","priority":1}`, ServerClaim: claim,
+		})
+	}
+	plain := prompt("")
+	require.NotContains(t, strings.Join(drawFits(t, plain, 120, 30), "\n"), "Server")
+	require.Equal(t, plain.renderHeader(60), prompt("from_a_newer_server").renderHeader(60))
+
+	for claim, want := range map[permission.ToolClaim]string{
+		permission.ToolClaimReadOnly:    "Server says this tool is read-only",
+		permission.ToolClaimDestructive: "Server says this tool may be destructive",
+	} {
+		p := prompt(claim)
+		require.Contains(t, strings.Join(drawFits(t, p, 120, 30), "\n"), want)
+		require.Equal(t, plain.selectedOption, p.selectedOption)
+		require.Equal(t, plain.renderButtonGroup("  ", 0), p.renderButtonGroup("  ", 0))
+
+		// A narrow window wraps the claim rather than cutting it.
+		var words []string
+		for _, l := range drawFits(t, prompt(claim), 34, 30) {
+			words = append(words, strings.Fields(strings.Trim(strings.TrimSpace(l), "│"))...)
+		}
+		require.Contains(t, strings.Join(words, " "), want)
+
+		// A short one still shows what is being approved, and the buttons.
+		for _, sz := range [][2]int{{60, 14}, {40, 14}, {30, 10}, {100, 10}} {
+			p := prompt(claim)
+			text := strings.Join(drawFits(t, p, sz[0], sz[1]), "\n")
+			require.Contains(t, text, "Deny")
+			require.GreaterOrEqual(t, p.viewport.Height(), minContentLines, text)
+		}
+	}
+}

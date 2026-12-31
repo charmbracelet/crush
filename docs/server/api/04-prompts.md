@@ -132,6 +132,10 @@ one is for a shell command:
 
 When a command looks risky, there's also a `danger` field that says why.
 
+For an MCP tool, `server_claim` is `read_only` or `destructive` when the MCP
+server says so about its own tool. Crush doesn't check the claim, so show it as
+the server's word and don't approve anything because of it.
+
 To answer, send the request back to
 `POST /v1/workspaces/{id}/permissions/grant`, wrapped in an object with an
 `action`. With the request (the event's inner `payload`) in `$req`, that's:

@@ -210,6 +210,11 @@ func (p *Permissions) renderHeader(contentWidth int) string {
 		lines = append(lines, p.renderKeyValue("Path", fsext.PrettyPathIn(p.permission.Path, p.workingDir()), contentWidth))
 	}
 
+	// Last of the shared rows, so a very short window drops it first.
+	if claim := p.permission.ServerClaim.Text(); claim != "" {
+		lines = append(lines, p.renderKeyValue("Server", claim, contentWidth))
+	}
+
 	// Add tool-specific header info.
 	switch p.permission.ToolName {
 	case tools.BashToolName:

@@ -76,6 +76,7 @@ func wrapEvent(ev any) *pubsub.Payload {
 				Path:        e.Payload.Path,
 				Params:      e.Payload.Params,
 				Danger:      e.Payload.Danger,
+				ServerClaim: e.Payload.ServerClaim,
 			},
 		})
 	case pubsub.Event[permission.PermissionNotification]:

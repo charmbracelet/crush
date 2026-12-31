@@ -171,6 +171,33 @@ func TestLogs_ClientServerModeShowsServerLog(t *testing.T) {
 	require.IsIncreasing(t, order, "records must be shown in the order they were logged:\n%s", out)
 }
 
+func TestLogsRejectsNegativeTail(t *testing.T) {
+	const host = "tcp://127.0.0.1:1"
+	if os.Getenv(childTestEnv) == "1" {
+		rootCmd.SetArgs([]string{"logs", "--cwd", os.Getenv("CRUSH_TEST_PROJECT"), "--host", host, "--tail=-1"})
+		err := rootCmd.ExecuteContext(t.Context())
+		require.EqualError(t, err, "--tail must be non-negative")
+		return
+	}
+	t.Parallel()
+
+	hostURL, err := server.ParseHostURL(host)
+	require.NoError(t, err)
+	cacheDir := t.TempDir()
+	project := t.TempDir()
+	line := `{"time":"2026-01-02T03:04:04Z","level":"INFO","msg":"Example record"}`
+	writeLogLines(t, filepath.Join(project, ".crush", "logs", "crush.log"), line)
+	writeLogLines(t, filepath.Join(cacheDir, "server-"+safeHostName(hostURL), "crush.log"), line)
+
+	runChildTest(t,
+		"CRUSH_CACHE_DIR="+cacheDir,
+		"CRUSH_GLOBAL_CONFIG="+t.TempDir(),
+		"CRUSH_GLOBAL_DATA="+t.TempDir(),
+		"CRUSH_DISABLE_PROVIDER_AUTO_UPDATE=1",
+		"CRUSH_TEST_PROJECT="+project,
+	)
+}
+
 func writeLogLines(t *testing.T, path string, lines ...string) {
 	t.Helper()
 	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))

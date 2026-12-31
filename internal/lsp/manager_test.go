@@ -444,22 +444,35 @@ func TestSlowStartDoesNotHoldUpOtherServers(t *testing.T) {
 	env := map[string]string{lsptest.Env: "1"}
 	manager.manager.AddServer("slow", &powernapconfig.ServerConfig{Command: slow, FileTypes: []string{"slowext"}, Environment: env})
 	manager.manager.AddServer("fast", &powernapconfig.ServerConfig{Command: exe, FileTypes: []string{"fastext"}, Environment: env})
+	checking, release := make(chan struct{}), make(chan struct{})
 	manager.lookPath = func(cmd string) (string, error) {
 		if cmd == slow {
-			time.Sleep(2 * time.Second)
+			close(checking)
+			<-release
+			return "", exec.ErrNotFound
 		}
 		return cmd, nil
 	}
 
-	go manager.Start(t.Context(), filepath.Join(dir, "a.slowext"))
-	time.Sleep(100 * time.Millisecond)
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	defer close(release)
+	wg.Go(func() { manager.Start(t.Context(), filepath.Join(dir, "a.slowext")) })
+	<-checking
 
-	start := time.Now()
-	_, done := manager.track()
-	done()
-	require.Less(t, time.Since(start), 500*time.Millisecond, "tracking waited on the slow start")
-	manager.Start(t.Context(), filepath.Join(dir, "b.fastext"))
-	require.Less(t, time.Since(start), 1500*time.Millisecond, "starting waited on the slow start")
+	// The slow start is held until the test ends, so waiting on it never returns.
+	started := make(chan struct{})
+	wg.Go(func() {
+		_, done := manager.track()
+		done()
+		manager.Start(t.Context(), filepath.Join(dir, "b.fastext"))
+		close(started)
+	})
+	select {
+	case <-started:
+	case <-time.After(30 * time.Second):
+		t.Fatal("tracking or starting waited on the slow start")
+	}
 	client, ok := manager.clients.Get("fast")
 	require.True(t, ok)
 	require.Equal(t, StateReady, client.GetServerState())

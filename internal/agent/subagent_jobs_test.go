@@ -3,6 +3,8 @@ package agent
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -15,6 +17,10 @@ import (
 	"github.com/charmbracelet/crush/internal/shell"
 	"github.com/stretchr/testify/require"
 )
+
+// heldJob runs until the test calls [jobFixture.finishJob], then prints
+// it-passed. A job that ends on a timer can beat the turns before it.
+const heldJob = "until [ -e release ]; do sleep 0.05; done; echo it-passed"
 
 type jobFixture struct {
 	c     *coordinator
@@ -107,7 +113,8 @@ func (f *jobFixture) answer(t *testing.T) string {
 
 func TestSubAgentWaitsForItsJob(t *testing.T) {
 	t.Parallel()
-	f := startSubAgentWithJob(t, "sleep 1; echo it-passed", "noop", "Tests are running.", "Waiting.", "All tests pass.")
+	f := startSubAgentWithJob(t, heldJob, "noop", "Tests are running.", "Waiting.", "All tests pass.")
+	f.finishJob(t)
 	require.Equal(t, "All tests pass.", f.answer(t))
 	require.Contains(t, f.model.prompts[3], "it-passed", "the report reaches the subagent")
 
@@ -136,6 +143,13 @@ func (f *jobFixture) awaitWaiting(t *testing.T) {
 		return last.Role == message.Assistant && strings.HasPrefix(strings.ToLower(last.Content().Text), "waiting") && last.IsFinished()
 	}, 10*time.Second, 10*time.Millisecond)
 	require.True(t, f.entry.runner().HasActiveTurn(f.entry.SessionID), "the session stays held")
+}
+
+// finishJob ends a [heldJob] once the subagent waits for it.
+func (f *jobFixture) finishJob(t *testing.T) {
+	t.Helper()
+	f.awaitWaiting(t)
+	require.NoError(t, os.WriteFile(filepath.Join(f.env.workingDir, "release"), nil, 0o644))
 }
 
 func (f *jobFixture) send(t *testing.T, prompt string) {
@@ -176,7 +190,8 @@ func TestKilledJobEndsTheWait(t *testing.T) {
 
 func TestWordyWaitingStillWaits(t *testing.T) {
 	t.Parallel()
-	f := startSubAgentWithJob(t, "sleep 1; echo it-passed", "noop", "Tests are running.", "Waiting for the tests.", "All tests pass.")
+	f := startSubAgentWithJob(t, heldJob, "noop", "Tests are running.", "Waiting for the tests.", "All tests pass.")
+	f.finishJob(t)
 	require.Equal(t, "All tests pass.", f.answer(t))
 }
 
@@ -189,7 +204,8 @@ func TestUnclearReplyKeepsTheAnswer(t *testing.T) {
 
 func TestUnclearReplyIsAskedAgain(t *testing.T) {
 	t.Parallel()
-	f := startSubAgentWithJob(t, "sleep 1", "noop", "Running.", "I still need its result.", "waiting", "All tests pass.")
+	f := startSubAgentWithJob(t, heldJob, "noop", "Running.", "I still need its result.", "waiting", "All tests pass.")
+	f.finishJob(t)
 	require.Equal(t, "All tests pass.", f.answer(t))
 }
 
@@ -249,7 +265,8 @@ func TestQuestionSurvivesCompaction(t *testing.T) {
 func TestLaterFailureKeepsTheAnswer(t *testing.T) {
 	t.Parallel()
 	// The script ends when the report comes in, which fails that turn.
-	f := startSubAgentWithJob(t, "sleep 1", "noop", "The full answer.", "waiting")
+	f := startSubAgentWithJob(t, heldJob, "noop", "The full answer.", "waiting")
+	f.finishJob(t)
 	answer := f.answer(t)
 	require.Contains(t, answer, "the script has no step")
 	require.Contains(t, answer, "The full answer.")

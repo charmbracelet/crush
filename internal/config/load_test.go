@@ -349,10 +349,11 @@ func TestConfig_setDefaults(t *testing.T) {
 		require.Equal(t, TimestampFormatOff, cfg.Options.TUI.Timestamps)
 	})
 
-	t.Run("prunes orphaned OAuth token MCP entries but keeps real ones", func(t *testing.T) {
+	t.Run("prunes orphaned OAuth token MCP entries and what is left of them but keeps real ones", func(t *testing.T) {
 		cfg := &Config{
 			MCP: map[string]MCPConfig{
 				"orphan":     {OAuthToken: &oauth.Token{AccessToken: "stale"}},
+				"removed":    {},
 				"real-http":  {Type: MCPHttp, URL: "https://example.com/mcp", OAuthToken: &oauth.Token{AccessToken: "live"}},
 				"real-stdio": {Type: MCPStdio, Command: "npx"},
 				"malformed":  {Command: "npx"}, // missing type but has a command: surface the error, don't prune
@@ -362,6 +363,7 @@ func TestConfig_setDefaults(t *testing.T) {
 		cfg.setDefaults(t.TempDir(), "")
 
 		require.NotContains(t, cfg.MCP, "orphan", "orphaned token entry should be pruned")
+		require.NotContains(t, cfg.MCP, "removed", "the entry of a removed token should be pruned")
 		require.Contains(t, cfg.MCP, "real-http")
 		require.Contains(t, cfg.MCP, "real-stdio")
 		require.Contains(t, cfg.MCP, "malformed", "malformed entry should survive so its error surfaces")

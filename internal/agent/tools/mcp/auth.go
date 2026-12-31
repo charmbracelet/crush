@@ -180,6 +180,8 @@ func isOAuthInitErr(err error) bool {
 // openSession connects to an MCP server. If the server rejects the saved OAuth
 // token, it is removed, and one another process saved since is tried once.
 func (mgr *Manager) openSession(ctx context.Context, name string, m config.MCPConfig) (*ClientSession, error) {
+	var store configTokenStore
+	m.OAuthToken, store = mgr.ownToken(name, m)
 	var err error
 	for range 2 {
 		var session *ClientSession
@@ -194,7 +196,7 @@ func (mgr *Manager) openSession(ctx context.Context, name string, m config.MCPCo
 				rejected = &oauth.Token{AccessToken: tok.AccessToken, RefreshToken: tok.RefreshToken}
 			}
 		}
-		m.OAuthToken = configTokenStore{mgr.cfg, name}.Remove(rejected, err)
+		m.OAuthToken = store.Remove(rejected, err)
 		if !hasUsableToken(m.OAuthToken) {
 			break
 		}

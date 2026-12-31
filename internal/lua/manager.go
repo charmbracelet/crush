@@ -116,6 +116,8 @@ type Manager struct {
 
 	handlers registry[*handler]
 	drawers  registry[*drawer]
+
+	providers registry[*Provider]
 }
 
 // NewManager returns a manager without plugins. Load loads them.
@@ -207,6 +209,9 @@ func (m *Manager) Close() {
 	if m == nil {
 		return
 	}
+	m.mu.Lock()
+	m.changed = nil // Nobody has to act on what goes away for good.
+	m.mu.Unlock()
 	m.unload()
 }
 

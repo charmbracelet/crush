@@ -597,6 +597,8 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 		c.Providers.Set(string(p.ID), prepared)
 	}
 
+	c.addLuaProviders(store.luaPlugins, knownProviderNames)
+
 	// A declared catalog is discovery in its own right: the provider publishes
 	// a listing whose shape only the plugin understands. Its program is
 	// compiled before any fetching starts, so a jq typo is a load error naming

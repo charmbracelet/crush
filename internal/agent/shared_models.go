@@ -36,16 +36,18 @@ type buildKey struct {
 	provider, model string
 	// thinking adds Anthropic's interleaved-thinking header to the client.
 	thinking bool
-	// subAgent marks requests agent-initiated, which Copilot bills apart.
+	// subAgent marks requests agent-initiated, which Copilot bills apart. A
+	// plugin's route can lead there.
 	subAgent bool
 }
 
 func (c *coordinator) buildKeyFor(sel config.SelectedModel, subAgent bool) buildKey {
+	provider, _ := c.cfg.Config().Providers.Get(sel.Provider)
 	return buildKey{
 		provider: sel.Provider,
 		model:    sel.Model,
 		thinking: c.isAnthropicThinking(sel),
-		subAgent: subAgent && sel.Provider == string(catwalk.InferenceProviderCopilot),
+		subAgent: subAgent && (sel.Provider == string(catwalk.InferenceProviderCopilot) || provider.Type == config.TypeLua),
 	}
 }
 

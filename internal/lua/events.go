@@ -78,6 +78,8 @@ var eventSpecs = map[string]eventSpec{
 	EventStart:         {},
 	EventStop:          {},
 	EventSessionChange: {},
+	EventHTTPRequest:   {match: true},
+	EventHTTPResponse:  {match: true},
 }
 
 // handler is a function a plugin gave to crush.on.

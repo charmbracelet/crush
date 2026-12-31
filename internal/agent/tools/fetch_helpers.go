@@ -21,6 +21,19 @@ const BrowserUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/
 
 var multipleNewlinesRe = regexp.MustCompile(`\n{3,}`)
 
+// TruncateUTF8 returns the longest prefix of s that is at most maxBytes long
+// and does not split a UTF-8 rune.
+func TruncateUTF8(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
+}
+
 // FetchURLAndConvert fetches a URL and converts HTML content to markdown.
 func FetchURLAndConvert(ctx context.Context, client *http.Client, url string) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
@@ -67,12 +80,7 @@ func FetchURLAndConvert(ctx context.Context, client *http.Client, url string) (s
 		}
 		content = cleanupMarkdown(markdown)
 	} else if strings.Contains(contentType, "application/json") || strings.Contains(contentType, "text/json") {
-		// Format JSON for better readability.
-		formatted, err := FormatJSON(content)
-		if err == nil {
-			content = formatted
-		}
-		// If formatting fails, keep original content.
+		content = formatJSON(content)
 	}
 
 	return content, nil
@@ -157,19 +165,12 @@ func ConvertHTMLToMarkdown(htmlContent string) (string, error) {
 	return markdown, nil
 }
 
-// FormatJSON formats JSON content with proper indentation.
-func FormatJSON(content string) (string, error) {
-	var data any
-	if err := json.Unmarshal([]byte(content), &data); err != nil {
-		return "", err
-	}
-
+// formatJSON indents content when it is JSON and returns it unchanged
+// otherwise. Source bytes are kept, so numbers and key order survive.
+func formatJSON(content string) string {
 	var buf bytes.Buffer
-	encoder := json.NewEncoder(&buf)
-	encoder.SetIndent("", "  ")
-	if err := encoder.Encode(data); err != nil {
-		return "", err
+	if json.Indent(&buf, bytes.TrimSpace([]byte(content)), "", "  ") != nil {
+		return content
 	}
-
-	return buf.String(), nil
+	return buf.String()
 }

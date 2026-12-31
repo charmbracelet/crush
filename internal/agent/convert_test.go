@@ -2,11 +2,30 @@ package agent
 
 import (
 	"encoding/base64"
+	"errors"
 	"testing"
 
 	"charm.land/fantasy"
+	"github.com/charmbracelet/crush/internal/message"
 	"github.com/stretchr/testify/require"
 )
+
+func TestConvertToToolResult_Outcome(t *testing.T) {
+	t.Parallel()
+
+	result := fantasy.ToolResultContent{
+		ToolCallID:     "call_denied",
+		ToolName:       "write",
+		ClientMetadata: `{"outcome":"denied","diff":"unchanged"}`,
+		Result: fantasy.ToolResultOutputContentError{
+			Error: errors.New("User denied permission"),
+		},
+	}
+	tr := (&sessionAgent{}).convertToToolResult(result)
+	require.Equal(t, message.ToolResultOutcomeDenied, tr.Outcome)
+	require.Equal(t, result.ClientMetadata, tr.Metadata)
+	require.Equal(t, "User denied permission", tr.Content)
+}
 
 func TestConvertToToolResult_InvalidBase64(t *testing.T) {
 	t.Parallel()

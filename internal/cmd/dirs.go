@@ -1,13 +1,15 @@
 package cmd
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 
 	"charm.land/lipgloss/v2"
+	"charm.land/tone"
 	"github.com/charmbracelet/crush/internal/config"
-	"github.com/charmbracelet/x/exp/charmtone"
+	"github.com/charmbracelet/crush/internal/stringext"
 	"github.com/charmbracelet/x/term"
 	"github.com/spf13/cobra"
 )
@@ -29,7 +31,7 @@ crush dirs
 			return
 		}
 		for _, e := range entries {
-			cmd.Println(e)
+			fmt.Fprintln(cmd.OutOrStdout(), e)
 		}
 	},
 }
@@ -58,7 +60,7 @@ func collectDirs(cmd *cobra.Command) []string {
 }
 
 func printDirs(cmd *cobra.Command, dirs []string) {
-	labelStyle := lipgloss.NewStyle().Bold(true).Foreground(charmtone.Charple)
+	labelStyle := lipgloss.NewStyle().Bold(true).Foreground(tone.Charple)
 
 	labels := make([]string, len(dirs))
 	longest := 0
@@ -73,10 +75,10 @@ func printDirs(cmd *cobra.Command, dirs []string) {
 	for i, d := range dirs {
 		lipgloss.Println(labelStyle.Render(labels[i]) +
 			strings.Repeat(" ", longest-len(labels[i])) +
-			" " + d)
+			" " + stringext.Printable(d))
 	}
 
-	lipgloss.Println(lipgloss.NewStyle().Foreground(charmtone.Squid).Render("Configs merge from top to bottom"))
+	lipgloss.Println(lipgloss.NewStyle().Foreground(tone.Squid).Render("Configs merge from top to bottom"))
 }
 
 func dirLabel(i int) string {

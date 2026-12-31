@@ -9,6 +9,32 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestAssistantMessageItemLeadingNewlines(t *testing.T) {
+	t.Parallel()
+
+	sty := styles.CharmtonePantera()
+	for _, prefix := range []string{"\n", "\n\n"} {
+		plain := NewAssistantMessageItem(&sty, thinkingMessage("plain", "", "")).(*AssistantMessageItem)
+		prefixed := NewAssistantMessageItem(&sty, thinkingMessage("prefixed", "", "")).(*AssistantMessageItem)
+		for _, text := range []string{"", "Hello", "Hello **world**.\n\nSecond paragraph."} {
+			plain.SetMessage(thinkingMessage("plain", "", text))
+			prefixed.SetMessage(thinkingMessage("prefixed", "", prefix+text))
+			want, wantHeight := plain.renderMessageContent(80)
+			got, gotHeight := prefixed.renderMessageContent(80)
+			// Exact equality preserves blank rows that normalizeRender removes.
+			require.Equal(t, want, got, "prefix %q, text %q", prefix, text)
+			require.Equal(t, wantHeight, gotHeight)
+			require.Equal(t, prefix+text, prefixed.message.Content().Text)
+		}
+		for _, item := range []*AssistantMessageItem{plain, prefixed} {
+			msg := *item.message
+			msg.Parts = append(msg.Parts, message.Finish{Reason: message.FinishReasonEndTurn, Time: testFinishTime})
+			item.SetMessage(&msg)
+		}
+		require.Equal(t, plain.Render(80), prefixed.Render(80))
+	}
+}
+
 // TestAssistantMessageItemExpandable guards the Expandable contract on
 // AssistantMessageItem along the keyboard-driven expand path. The earlier
 // implementation returned no value, which meant the type silently did
@@ -139,4 +165,27 @@ func TestAssistantMessageItemHandleMouseClick(t *testing.T) {
 	// Non-left button is ignored.
 	require.False(t, item.HandleMouseClick(ansi.MouseRight, 0, 2))
 	require.Equal(t, thinkingCollapsed, item.thinkingViewMode)
+}
+
+// The spinner reads "Thinking" only while reasoning streams. Once the
+// reasoning block closes, the model may still be silent for a while before
+// its answer or tool calls start; the label must not linger then.
+func TestAssistantSpinnerLabelsOnlyStreamingThinking(t *testing.T) {
+	t.Parallel()
+
+	sty := styles.CharmtonePantera()
+	msg := &message.Message{
+		ID:   "a1",
+		Role: message.Assistant,
+		Parts: []message.ContentPart{
+			message.ReasoningContent{Thinking: "pondering", StartedAt: testStartedAt},
+		},
+	}
+	item := NewAssistantMessageItem(&sty, msg).(*AssistantMessageItem)
+	require.Contains(t, ansi.Strip(item.renderSpinning()), "Thinking")
+
+	msg.Parts[0] = message.ReasoningContent{Thinking: "pondering", StartedAt: testStartedAt, FinishedAt: testFinishedAt}
+	item.SetMessage(msg)
+	require.True(t, item.isSpinning(), "still waiting on the answer")
+	require.NotContains(t, ansi.Strip(item.renderSpinning()), "Thinking")
 }

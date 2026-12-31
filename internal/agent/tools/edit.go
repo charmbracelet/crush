@@ -7,12 +7,11 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
 	"charm.land/fantasy"
-	"github.com/charmbracelet/crush/internal/diff"
+	"github.com/aymanbagabas/go-udiff"
 	"github.com/charmbracelet/crush/internal/filepathext"
 	"github.com/charmbracelet/crush/internal/filetracker"
 	"github.com/charmbracelet/crush/internal/fsext"
@@ -23,10 +22,12 @@ import (
 )
 
 type EditParams struct {
-	FilePath   string `json:"file_path" description:"The absolute path to the file to modify"`
-	OldString  string `json:"old_string" description:"The text to replace"`
-	NewString  string `json:"new_string" description:"The text to replace it with"`
-	ReplaceAll bool   `json:"replace_all,omitempty" description:"Replace all occurrences of old_string (default false)"`
+	FilePath   string `json:"file_path" description:"Absolute path"`
+	OldString  string `json:"old_string,omitempty" description:"Exact text to find (omit when using edits)"`
+	NewString  string `json:"new_string,omitempty" description:"Replacement (omit when using edits)"`
+	ReplaceAll bool   `json:"replace_all,omitempty" description:"Replace every match (default false)"`
+	// Edits batches several replacements into one call.
+	Edits []MultiEditOperation `json:"edits,omitempty" description:"Several replacements for this file, applied in order and all-or-nothing. Leave old_string and new_string empty when using it."`
 }
 
 type EditPermissionsParams struct {
@@ -36,11 +37,21 @@ type EditPermissionsParams struct {
 }
 
 type EditResponseMetadata struct {
-	Additions  int    `json:"additions"`
-	Removals   int    `json:"removals"`
+	Additions int `json:"additions"`
+	Removals  int `json:"removals"`
+	// Diff is the change's unified diff, kept instead of both whole files.
+	Diff string `json:"diff,omitempty"`
+	// OldContent and NewContent are set only in sessions saved before edits
+	// kept just their diff.
 	OldContent string `json:"old_content,omitempty"`
 	NewContent string `json:"new_content,omitempty"`
+	// EditsApplied counts a batch's edits on success; they apply all or none.
+	EditsApplied int          `json:"edits_applied,omitempty"`
+	EditsFailed  []FailedEdit `json:"edits_failed,omitempty"`
 }
+
+// MultiEditResponseMetadata is how old multiedit transcripts named it.
+type MultiEditResponseMetadata = EditResponseMetadata
 
 const EditToolName = "edit"
 
@@ -53,6 +64,7 @@ type editContext struct {
 	files       history.Service
 	filetracker filetracker.Service
 	workingDir  string
+	root        fsext.Root
 }
 
 func NewEditTool(
@@ -62,6 +74,7 @@ func NewEditTool(
 	filetracker filetracker.Service,
 	workingDir string,
 ) fantasy.AgentTool {
+	root := fsext.NewRoot(workingDir)
 	return fantasy.NewAgentTool(
 		EditToolName,
 		editDescription,
@@ -72,17 +85,25 @@ func NewEditTool(
 
 			params.FilePath = filepathext.SmartJoin(workingDir, params.FilePath)
 
+			edits := params.Edits
+			if len(edits) > 0 {
+				if params.OldString != "" || params.NewString != "" || params.ReplaceAll {
+					return fantasy.NewTextErrorResponse("use either old_string/new_string/replace_all or edits, not both"), nil
+				}
+				if err := validateEdits(edits); err != nil {
+					return fantasy.NewTextErrorResponse(err.Error()), nil
+				}
+			} else {
+				edits = []MultiEditOperation{{OldString: params.OldString, NewString: params.NewString, ReplaceAll: params.ReplaceAll}}
+			}
+
+			editCtx := editContext{ctx, permissions, files, filetracker, workingDir, root}
 			var response fantasy.ToolResponse
 			var err error
-
-			editCtx := editContext{ctx, permissions, files, filetracker, workingDir}
-
-			if params.OldString == "" {
-				response, err = createNewFile(editCtx, params.FilePath, params.NewString, call)
-			} else if params.NewString == "" {
-				response, err = deleteContent(editCtx, params.FilePath, params.OldString, params.ReplaceAll, call)
+			if edits[0].OldString == "" {
+				response, err = createFile(editCtx, params.FilePath, edits, call)
 			} else {
-				response, err = replaceContent(editCtx, params.FilePath, params.OldString, params.NewString, params.ReplaceAll, call)
+				response, err = editFile(editCtx, params.FilePath, edits, call)
 			}
 
 			if err != nil {
@@ -94,102 +115,14 @@ func NewEditTool(
 				return response, nil
 			}
 
-			notifyLSPs(ctx, lspManager, params.FilePath)
+			pending := notifyLSPs(ctx, lspManager, params.FilePath)
 
 			text := fmt.Sprintf("<result>\n%s\n</result>\n", response.Content)
-			text += getDiagnostics(params.FilePath, lspManager)
+			text += getDiagnostics(params.FilePath, lspManager) + pending
 			response.Content = text
 			return response, nil
 		},
 	)
-}
-
-func createNewFile(edit editContext, filePath, content string, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
-	fileInfo, err := os.Stat(filePath)
-	if err == nil {
-		if fileInfo.IsDir() {
-			return fantasy.NewTextErrorResponse(fmt.Sprintf("path is a directory, not a file: %s", filePath)), nil
-		}
-		return fantasy.NewTextErrorResponse(fmt.Sprintf("file already exists: %s", filePath)), nil
-	} else if !os.IsNotExist(err) {
-		return fantasy.ToolResponse{}, fmt.Errorf("failed to access file: %w", err)
-	}
-
-	dir := filepath.Dir(filePath)
-	if err = os.MkdirAll(dir, 0o755); err != nil {
-		return fantasy.ToolResponse{}, fmt.Errorf("failed to create parent directories: %w", err)
-	}
-
-	sessionID := GetSessionFromContext(edit.ctx)
-	if sessionID == "" {
-		return fantasy.ToolResponse{}, fmt.Errorf("session ID is required for creating a new file")
-	}
-
-	_, additions, removals := diff.GenerateDiff(
-		"",
-		content,
-		strings.TrimPrefix(filePath, edit.workingDir),
-	)
-	p, err := edit.permissions.Request(
-		edit.ctx,
-		permission.CreatePermissionRequest{
-			SessionID:   sessionID,
-			Path:        fsext.PathOrPrefix(filePath, edit.workingDir),
-			ToolCallID:  call.ID,
-			ToolName:    EditToolName,
-			Action:      "write",
-			Description: fmt.Sprintf("Create file %s", filePath),
-			Params: EditPermissionsParams{
-				FilePath:   filePath,
-				OldContent: "",
-				NewContent: content,
-			},
-		},
-	)
-	if err != nil {
-		return fantasy.ToolResponse{}, err
-	}
-	if !p {
-		resp := NewPermissionDeniedResponse()
-		resp = fantasy.WithResponseMetadata(resp, EditResponseMetadata{
-			OldContent: "",
-			NewContent: content,
-			Additions:  additions,
-			Removals:   removals,
-		})
-		return resp, nil
-	}
-
-	err = os.WriteFile(filePath, []byte(content), 0o644)
-	if err != nil {
-		return fantasy.ToolResponse{}, fmt.Errorf("failed to write file: %w", err)
-	}
-
-	// File can't be in the history so we create a new file history
-	_, err = edit.files.Create(edit.ctx, sessionID, filePath, "")
-	if err != nil {
-		// Log error but don't fail the operation
-		return fantasy.ToolResponse{}, fmt.Errorf("error creating file history: %w", err)
-	}
-
-	// Add the new content to the file history
-	_, err = edit.files.CreateVersion(edit.ctx, sessionID, filePath, content)
-	if err != nil {
-		// Log error but don't fail the operation
-		slog.Error("Error creating file history version", "error", err)
-	}
-
-	edit.filetracker.RecordRead(edit.ctx, sessionID, filePath)
-
-	return fantasy.WithResponseMetadata(
-		fantasy.NewTextResponse("File created: "+filePath),
-		EditResponseMetadata{
-			OldContent: "",
-			NewContent: content,
-			Additions:  additions,
-			Removals:   removals,
-		},
-	), nil
 }
 
 // findAndReplace performs a find-and-replace on content. When replaceAll is
@@ -240,19 +173,20 @@ func notFoundError(content, old string) error {
 	return errors.New(msg)
 }
 
-// commitFileChange writes newContent to filePath, updates the file history,
+// commitFileChange writes newContent to target, updates the file history,
 // and records the read in the file tracker. Callers must convert line endings
 // before calling this function.
-func commitFileChange(edit editContext, sessionID, filePath, oldContent, newContent string) error {
-	if err := os.WriteFile(filePath, []byte(newContent), 0o644); err != nil {
-		return fmt.Errorf("failed to write file: %w", err)
+func commitFileChange(edit editContext, sessionID string, target writeTarget, oldContent, newContent string) error {
+	if err := target.replace(edit.ctx, oldContent, newContent); err != nil {
+		return err
 	}
+	filePath := target.path
 
 	file, err := edit.files.GetByPathAndSession(edit.ctx, filePath, sessionID)
 	if err != nil {
 		_, err = edit.files.Create(edit.ctx, sessionID, filePath, oldContent)
 		if err != nil {
-			return fmt.Errorf("error creating file history: %w", err)
+			slog.Error("Error creating file history", "error", err)
 		}
 	}
 	if file.Content != oldContent {
@@ -269,32 +203,32 @@ func commitFileChange(edit editContext, sessionID, filePath, oldContent, newCont
 	return nil
 }
 
-func loadExistingFile(edit editContext, filePath, sessionError string) (sessionID, oldContent string, isCrlf bool, resp fantasy.ToolResponse, err error) {
+func loadExistingFile(edit editContext, filePath, sessionError string) (sessionID, rawContent, oldContent string, resp fantasy.ToolResponse, err error) {
 	fileInfo, err := os.Stat(filePath)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return "", "", false, fantasy.NewTextErrorResponse(fmt.Sprintf("file not found: %s", filePath)), nil
+			return "", "", "", fantasy.NewTextErrorResponse(fmt.Sprintf("file not found: %s", filePath)), nil
 		}
-		return "", "", false, fantasy.ToolResponse{}, fmt.Errorf("failed to access file: %w", err)
+		return "", "", "", fantasy.NewTextErrorResponse(fmt.Sprintf("Failed to access file: %s", err)), nil
 	}
 
 	if fileInfo.IsDir() {
-		return "", "", false, fantasy.NewTextErrorResponse(fmt.Sprintf("path is a directory, not a file: %s", filePath)), nil
+		return "", "", "", fantasy.NewTextErrorResponse(fmt.Sprintf("path is a directory, not a file: %s", filePath)), nil
 	}
 
 	sessionID = GetSessionFromContext(edit.ctx)
 	if sessionID == "" {
-		return "", "", false, fantasy.ToolResponse{}, fmt.Errorf("%s", sessionError)
+		return "", "", "", fantasy.ToolResponse{}, fmt.Errorf("%s", sessionError)
 	}
 
 	lastRead := edit.filetracker.LastReadTime(edit.ctx, sessionID, filePath)
 	if lastRead.IsZero() {
-		return "", "", false, fantasy.NewTextErrorResponse("you must read the file before editing it. Use the View tool first"), nil
+		return "", "", "", fantasy.NewTextErrorResponse("you must read the file before editing it. Use the View tool first"), nil
 	}
 
 	modTime := fileInfo.ModTime().Truncate(time.Second)
 	if modTime.After(lastRead) {
-		return "", "", false, fantasy.NewTextErrorResponse(
+		return "", "", "", fantasy.NewTextErrorResponse(
 			fmt.Sprintf(
 				"file %s has been modified since it was last read (mod time: %s, last read: %s)",
 				filePath, modTime.Format(time.RFC3339), lastRead.Format(time.RFC3339),
@@ -302,154 +236,62 @@ func loadExistingFile(edit editContext, filePath, sessionError string) (sessionI
 		), nil
 	}
 
-	content, err := os.ReadFile(filePath)
+	content, err := readFile(edit.ctx, filePath)
 	if err != nil {
-		return "", "", false, fantasy.ToolResponse{}, fmt.Errorf("failed to read file: %w", err)
+		return "", "", "", fantasy.NewTextErrorResponse(fmt.Sprintf("Failed to read file: %s", err)), nil
 	}
 
-	oldContent, isCrlf = fsext.ToUnixLineEndings(string(content))
-	return sessionID, oldContent, isCrlf, fantasy.ToolResponse{}, nil
+	rawContent = string(content)
+	oldContent, _ = fsext.ToUnixLineEndings(rawContent)
+	return sessionID, rawContent, oldContent, fantasy.ToolResponse{}, nil
 }
 
-func deleteContent(edit editContext, filePath, oldString string, replaceAll bool, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
-	sessionID, oldContent, isCrlf, resp, err := loadExistingFile(edit, filePath, "session ID is required for deleting content")
-	if err != nil {
-		return fantasy.ToolResponse{}, err
+// restoreLineEndings returns newContent, an edit of oldContent (the LF
+// normalized form of raw), with the line endings of raw put back. Lines that
+// the edit left alone keep their exact ending. Lines it rewrote keep the
+// ending of the line they replace, and added lines take the ending that most
+// of raw uses.
+func restoreLineEndings(raw, oldContent, newContent string) string {
+	crlf := strings.Count(raw, "\r\n")
+	if crlf == 0 {
+		return newContent
 	}
-	if resp.Content != "" || resp.IsError {
-		return resp, nil
-	}
-
-	newContent, whitespaceCorrected, err := findAndReplace(oldContent, oldString, "", replaceAll)
-	if err != nil {
-		return fantasy.NewTextErrorResponse(err.Error()), nil
-	}
-
-	_, additions, removals := diff.GenerateDiff(
-		oldContent,
-		newContent,
-		strings.TrimPrefix(filePath, edit.workingDir),
-	)
-
-	p, err := edit.permissions.Request(
-		edit.ctx,
-		permission.CreatePermissionRequest{
-			SessionID:   sessionID,
-			Path:        fsext.PathOrPrefix(filePath, edit.workingDir),
-			ToolCallID:  call.ID,
-			ToolName:    EditToolName,
-			Action:      "write",
-			Description: fmt.Sprintf("Delete content from file %s", filePath),
-			Params: EditPermissionsParams{
-				FilePath:   filePath,
-				OldContent: oldContent,
-				NewContent: newContent,
-			},
-		},
-	)
-	if err != nil {
-		return fantasy.ToolResponse{}, err
-	}
-	if !p {
-		resp := NewPermissionDeniedResponse()
-		resp = fantasy.WithResponseMetadata(resp, EditResponseMetadata{
-			OldContent: oldContent,
-			NewContent: newContent,
-			Additions:  additions,
-			Removals:   removals,
-		})
-		return resp, nil
+	lf := strings.Count(raw, "\n")
+	if crlf == lf {
+		windows, _ := fsext.ToWindowsLineEndings(newContent)
+		return windows
 	}
 
-	writeContent := newContent
-	if isCrlf {
-		writeContent, _ = fsext.ToWindowsLineEndings(writeContent)
+	majority := "\r\n"
+	if crlf*2 < lf {
+		majority = "\n"
 	}
+	rawLines := strings.SplitAfter(raw, "\n")
+	var sb strings.Builder
+	line, offset := 0, 0
+	for _, e := range udiff.Lines(oldContent, newContent) {
+		first := line + strings.Count(oldContent[offset:e.Start], "\n")
+		last := first + strings.Count(oldContent[e.Start:e.End], "\n")
+		sb.WriteString(strings.Join(rawLines[line:first], ""))
 
-	if err := commitFileChange(edit, sessionID, filePath, oldContent, writeContent); err != nil {
-		return fantasy.ToolResponse{}, err
+		replaced := rawLines[first:last]
+		for i, part := range strings.SplitAfter(e.New, "\n") {
+			text, isLine := strings.CutSuffix(part, "\n")
+			sb.WriteString(text)
+			if !isLine {
+				continue
+			}
+			ending := majority
+			if i < len(replaced) && strings.HasSuffix(replaced[i], "\n") {
+				ending = "\n"
+				if strings.HasSuffix(replaced[i], "\r\n") {
+					ending = "\r\n"
+				}
+			}
+			sb.WriteString(ending)
+		}
+		line, offset = last, e.End
 	}
-
-	return fantasy.WithResponseMetadata(
-		fantasy.NewTextResponse(withWhitespaceNote("Content deleted from file: "+filePath, whitespaceCorrected)),
-		EditResponseMetadata{
-			OldContent: oldContent,
-			NewContent: writeContent,
-			Additions:  additions,
-			Removals:   removals,
-		},
-	), nil
-}
-
-func replaceContent(edit editContext, filePath, oldString, newString string, replaceAll bool, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
-	sessionID, oldContent, isCrlf, resp, err := loadExistingFile(edit, filePath, "session ID is required for editing a file")
-	if err != nil {
-		return fantasy.ToolResponse{}, err
-	}
-	if resp.Content != "" || resp.IsError {
-		return resp, nil
-	}
-
-	result, whitespaceCorrected, err := findAndReplace(oldContent, oldString, newString, replaceAll)
-	if err != nil {
-		return fantasy.NewTextErrorResponse(err.Error()), nil
-	}
-	if result == oldContent {
-		return fantasy.NewTextErrorResponse("new content is the same as old content. No changes made."), nil
-	}
-
-	_, additions, removals := diff.GenerateDiff(
-		oldContent,
-		result,
-		strings.TrimPrefix(filePath, edit.workingDir),
-	)
-
-	p, err := edit.permissions.Request(
-		edit.ctx,
-		permission.CreatePermissionRequest{
-			SessionID:   sessionID,
-			Path:        fsext.PathOrPrefix(filePath, edit.workingDir),
-			ToolCallID:  call.ID,
-			ToolName:    EditToolName,
-			Action:      "write",
-			Description: fmt.Sprintf("Replace content in file %s", filePath),
-			Params: EditPermissionsParams{
-				FilePath:   filePath,
-				OldContent: oldContent,
-				NewContent: result,
-			},
-		},
-	)
-	if err != nil {
-		return fantasy.ToolResponse{}, err
-	}
-	if !p {
-		resp := NewPermissionDeniedResponse()
-		resp = fantasy.WithResponseMetadata(resp, EditResponseMetadata{
-			OldContent: oldContent,
-			NewContent: result,
-			Additions:  additions,
-			Removals:   removals,
-		})
-		return resp, nil
-	}
-
-	writeContent := result
-	if isCrlf {
-		writeContent, _ = fsext.ToWindowsLineEndings(writeContent)
-	}
-
-	if err := commitFileChange(edit, sessionID, filePath, oldContent, writeContent); err != nil {
-		return fantasy.ToolResponse{}, err
-	}
-
-	return fantasy.WithResponseMetadata(
-		fantasy.NewTextResponse(withWhitespaceNote("Content replaced in file: "+filePath, whitespaceCorrected)),
-		EditResponseMetadata{
-			OldContent: oldContent,
-			NewContent: writeContent,
-			Additions:  additions,
-			Removals:   removals,
-		},
-	), nil
+	sb.WriteString(strings.Join(rawLines[line:], ""))
+	return sb.String()
 }

@@ -1,6 +1,7 @@
 package config
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -18,8 +19,8 @@ type ProjectInitFlag struct {
 	Initialized bool `json:"initialized"`
 }
 
-func Init(workingDir, dataDir string, debug bool) (*ConfigStore, error) {
-	store, err := Load(workingDir, dataDir, debug)
+func Init(ctx context.Context, workingDir, dataDir string, debug bool) (*ConfigStore, error) {
+	store, err := Load(ctx, workingDir, dataDir, debug)
 	if err != nil {
 		return nil, err
 	}
@@ -29,6 +30,12 @@ func Init(workingDir, dataDir string, debug bool) (*ConfigStore, error) {
 func ProjectNeedsInitialization(store *ConfigStore) (bool, error) {
 	if store == nil {
 		return false, fmt.Errorf("config not loaded")
+	}
+
+	// A clean start leaves the project's files alone, so it never offers
+	// to write context files into it.
+	if IsClean() {
+		return false, nil
 	}
 
 	cfg := store.Config()

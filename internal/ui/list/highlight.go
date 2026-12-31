@@ -2,6 +2,7 @@ package list
 
 import (
 	"image"
+	"regexp"
 	"strings"
 
 	"charm.land/lipgloss/v2"
@@ -43,7 +44,12 @@ func HighlightContent(content string, area image.Rectangle, startLine, startCol,
 	}
 
 	rows := extractRows(buf, startLine, startCol, endLine, endCol, height)
-	return joinRows(rows, width) + "\n"
+	column := 0
+	if startLine < buf.Height() {
+		// The selection can start after the indent and the marker.
+		column = textColumn(extractRow(buf.Line(startLine), 0, width))
+	}
+	return joinRows(rows, width, column) + "\n"
 }
 
 // renderBuffer draws content into a screen buffer of the given dimensions.
@@ -114,12 +120,24 @@ func extractRow(line uv.Line, colStart, colEnd int) string {
 
 // joinRows stitches screen rows back into text, deciding per row boundary
 // whether it was a real newline or a word wrap. Blank rows are paragraph
-// breaks; otherwise isWordWrap decides.
-func joinRows(rows []string, width int) string {
+// breaks, and so are rows indented further than the text above them, such as
+// nested code; otherwise isWordWrap decides. The text of the first row starts
+// at column.
+func joinRows(rows []string, width, column int) string {
 	var sb strings.Builder
+	wrapped := false
 	for i, row := range rows {
 		text := strings.TrimRight(row, " ")
-		sb.WriteString(text)
+		if wrapped {
+			// The indent only lines the row up with the one it continues.
+			sb.WriteString(strings.TrimLeft(text, " "))
+		} else {
+			sb.WriteString(text)
+		}
+		wrapped = false
+		if i > 0 {
+			column = textColumn(row)
+		}
 		if i == len(rows)-1 {
 			break
 		}
@@ -129,8 +147,9 @@ func joinRows(rows []string, width int) string {
 		case strings.TrimSpace(next) == "":
 			// Blank row: paragraph break.
 			sb.WriteString("\n")
-		case isWordWrap(text, next, width):
+		case indentOf(next) <= column && isWordWrap(text, next, width):
 			sb.WriteString(" ")
+			wrapped = true
 		default:
 			sb.WriteString("\n")
 		}
@@ -158,6 +177,18 @@ func isWordWrap(text, next string, width int) bool {
 		return false
 	}
 	return width > 0 && ansi.StringWidth(text) >= width*3/5
+}
+
+// marker matches the indent and the marker of a list item.
+var marker = regexp.MustCompile(`^ *(?:[-*+•] |\d+[.)] |\[[ ✓x]\] )?`)
+
+// textColumn returns the column at which the text of a row starts.
+func textColumn(row string) int {
+	return ansi.StringWidth(marker.FindString(row))
+}
+
+func indentOf(row string) int {
+	return len(row) - len(strings.TrimLeft(row, " "))
 }
 
 // startsBlock reports whether a row begins a new markdown block such as a

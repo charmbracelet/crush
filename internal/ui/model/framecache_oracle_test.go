@@ -34,7 +34,7 @@ func viewChecked(t *testing.T, u *UI, what string) tea.View {
 func TestDiagonalWheelOverShellItem(t *testing.T) {
 	u := newFrameTestUI(t)
 	wide := strings.Repeat("wide output column ", 30)
-	u.chat.SetMessages(chat.NewShellItem(u.com.Styles, "ls", wide+"\n"+wide, 0))
+	setChatMessages(t, u.chat, chat.NewShellItem(u.com.Styles, "ls", wide+"\n"+wide, 0))
 	u.updateLayoutAndSize()
 	u.chat.ScrollToBottom()
 	u.chat.SetSelected(0)
@@ -62,7 +62,7 @@ func TestScrollbarDefault_ClampedScrollRevealsScrollbar(t *testing.T) {
 	// ScrollBy still calls showScrollbar and sets scrollbarVisible.
 	u.beginFrameUpdate()
 	u.markScrollOnly()
-	_ = u.chat.ScrollBy(5)
+	u.chat.ScrollBy(5)
 	u.endFrameUpdate()
 	require.True(t, u.chat.scrollbarVisible, "scroll must reveal the scrollbar")
 	viewChecked(t, u, "clamped scroll that reveals the scrollbar")
@@ -142,7 +142,7 @@ func TestFrameSweep_WithShellItems(t *testing.T) {
 	items := frameTestItems("line")
 	items[3] = chat.NewShellItem(u.com.Styles, "ls -la", wide+"\n"+wide+"\n"+wide, 0)
 	items[40] = chat.NewShellItem(u.com.Styles, "cat big.txt", wide+"\n"+wide, 0)
-	u.chat.SetMessages(items...)
+	setChatMessages(t, u.chat, items...)
 	u.updateLayoutAndSize()
 	u.chat.ScrollToTop()
 	u.chat.SetSelected(3)

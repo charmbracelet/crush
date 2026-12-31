@@ -3,8 +3,9 @@
 // the permission service pattern: publish a request over pubsub,
 // block on a channel, and resolve when the UI sends back answers.
 //
-// Only one question can be pending at a time (the tool blocks until
-// answered), so no correlation IDs are needed in the domain model.
+// A session asks one question at a time (the tool blocks until
+// answered), but several sessions can ask at once, so answers and
+// cancellations name the batch they resolve by its request ID.
 package question
 
 import (
@@ -14,7 +15,6 @@ import (
 	"sync"
 
 	"github.com/charmbracelet/crush/internal/pubsub"
-	"github.com/google/uuid"
 )
 
 // ErrCancelled is returned by Ask when the user cancels the question.
@@ -47,6 +47,10 @@ type Question struct {
 	Choices     []Choice `json:"choices,omitempty"`
 }
 
+// QuestionNoteKey is the Answer.Notes key for a note on the question
+// itself; notes on individual choices are keyed by choice ID.
+const QuestionNoteKey = "_question"
+
 // Answer carries the user's response to a single Question.
 type Answer struct {
 	QuestionID  string            `json:"question_id"`
@@ -71,8 +75,8 @@ type Request struct {
 	ConfirmDescription string     `json:"confirm_description,omitempty"`
 }
 
-// Validate checks that a Request has valid fields. For multiple
-// questions, ConfirmTitle and ConfirmDescription are required.
+// Validate checks that a Request can be shown. Ask normalizes a request
+// first, filling in what is merely missing or loose.
 func (r Request) Validate() error {
 	if len(r.Questions) == 0 {
 		return fmt.Errorf("at least one question is required")
@@ -98,18 +102,12 @@ func (q Question) Validate() error {
 	if len(q.Text) > MaxQuestionLength {
 		return fmt.Errorf("%s: text exceeds %d characters (got %d)", label, MaxQuestionLength, len(q.Text))
 	}
-	if q.Description == "" {
-		return fmt.Errorf("%s: description is required", label)
-	}
-	if len(q.Description) > MaxDescriptionLength {
-		return fmt.Errorf("%s: description exceeds %d characters (got %d)", label, MaxDescriptionLength, len(q.Description))
-	}
 	switch q.Type {
 	case TypeYesNo, TypeFreeText:
 		// No choices needed.
 	case TypeSingleChoice, TypeMultiChoice:
 		if len(q.Choices) < 2 {
-			return fmt.Errorf("%s: %s requires at least 2 choices in the \"choices\" array (got %d). Use \"choices\", not \"options\"", label, q.Type, len(q.Choices))
+			return fmt.Errorf("%s: %s needs 2 to 5 choices in a \"choices\" array, each with a \"label\" (got %d). Send the choices, or use free_text for an open question", label, q.Type, len(q.Choices))
 		}
 		if len(q.Choices) > MaxChoices {
 			return fmt.Errorf("%s: choices exceed maximum of %d (got %d)", label, MaxChoices, len(q.Choices))
@@ -128,9 +126,6 @@ func (q Question) Validate() error {
 			}
 			if len(c.Label) > MaxChoiceLabelLength {
 				return fmt.Errorf("%s: choice %d label exceeds %d characters (got %d)", label, i+1, MaxChoiceLabelLength, len(c.Label))
-			}
-			if len(c.Description) > MaxChoiceDescriptionLength {
-				return fmt.Errorf("%s: choice %d description exceeds %d characters (got %d)", label, i+1, MaxChoiceDescriptionLength, len(c.Description))
 			}
 		}
 	default:
@@ -167,11 +162,13 @@ const (
 // Notification is published when a question batch is resolved so
 // that non-answering clients can dismiss their open forms.
 type Notification struct {
-	BatchID string `json:"batch_id"`
+	BatchID   string `json:"batch_id"`
+	SessionID string `json:"session_id"`
 }
 
-// Service manages the lifecycle of question requests. Only one
-// question can be pending at a time.
+// Service manages the lifecycle of question requests. Several
+// sessions can each have a batch pending at once, so answers and
+// cancellations name the batch they resolve.
 type Service interface {
 	pubsub.Subscriber[Request]
 
@@ -183,21 +180,34 @@ type Service interface {
 	// or the context is cancelled.
 	Ask(ctx context.Context, req Request) ([]Answer, error)
 
-	// Answer resolves the pending question with the given answers.
-	Answer(answers []Answer) bool
+	// Answer delivers answers to the pending batch with the given ID.
+	// An empty ID names the only pending batch, for callers that
+	// predate batch IDs. Returns false if no such batch is pending.
+	Answer(batchID string, answers []Answer) bool
 
-	// Cancel cancels the pending question. Returns false if no
-	// question is pending.
-	Cancel() bool
+	// Cancel cancels the pending batch with the given ID, treating an
+	// empty ID as Answer does. Returns false if no such batch is
+	// pending.
+	Cancel(batchID string) bool
+
+	// Pending returns the requests that are currently awaiting an
+	// answer, in no particular order.
+	Pending() []Request
 }
 
 type questionService struct {
 	broker             *pubsub.Broker[Request]
 	notificationBroker *pubsub.Broker[Notification]
 	mu                 sync.Mutex
-	pending            chan []Answer
-	cancelled          chan struct{}
-	pendingID          string
+	pending            map[string]*pendingBatch
+}
+
+// pendingBatch is a request awaiting an answer, with the channels its
+// Ask call waits on.
+type pendingBatch struct {
+	req       Request
+	answers   chan []Answer
+	cancelled chan struct{}
 }
 
 // NewService creates a new question service.
@@ -205,6 +215,7 @@ func NewService() *questionService {
 	return &questionService{
 		broker:             pubsub.NewBroker[Request](),
 		notificationBroker: pubsub.NewBroker[Notification](),
+		pending:            make(map[string]*pendingBatch),
 	}
 }
 
@@ -221,41 +232,41 @@ func (s *questionService) SubscribeNotifications(ctx context.Context) <-chan pub
 
 // Ask publishes a request and blocks until the user answers.
 func (s *questionService) Ask(ctx context.Context, req Request) ([]Answer, error) {
-	if req.ID == "" {
-		req.ID = uuid.New().String()
-	}
-	for i := range req.Questions {
-		if req.Questions[i].ID == "" {
-			req.Questions[i].ID = uuid.New().String()
-		}
-	}
-
-	// Apply defaults for multi-question confirm fields.
-	if len(req.Questions) >= 2 {
-		if req.ConfirmTitle == "" {
-			req.ConfirmTitle = "Ready to go?"
-		}
-		if req.ConfirmDescription == "" {
-			req.ConfirmDescription = "Review your answers above and confirm."
-		}
-	}
-
+	req.normalize()
 	if err := req.Validate(); err != nil {
 		return nil, err
 	}
 
+	p := &pendingBatch{
+		req:       req,
+		answers:   make(chan []Answer, 1),
+		cancelled: make(chan struct{}),
+	}
 	s.mu.Lock()
-	s.pending = make(chan []Answer, 1)
-	s.cancelled = make(chan struct{})
-	s.pendingID = req.ID
+	if _, ok := s.pending[req.ID]; ok {
+		s.mu.Unlock()
+		return nil, fmt.Errorf("question batch %q is already pending", req.ID)
+	}
+	s.pending[req.ID] = p
 	s.mu.Unlock()
 
 	defer func() {
+		// A resolver that took the batch already removed it, and its
+		// ID may since have been reused. Otherwise the batch was
+		// abandoned, as when the run asking was cancelled: tell
+		// subscribers, so a form they show for it is not left open.
 		s.mu.Lock()
-		s.pending = nil
-		s.cancelled = nil
-		s.pendingID = ""
+		abandoned := s.pending[req.ID] == p
+		if abandoned {
+			delete(s.pending, req.ID)
+		}
 		s.mu.Unlock()
+		if abandoned {
+			s.notificationBroker.Publish(pubsub.CreatedEvent, Notification{
+				BatchID:   req.ID,
+				SessionID: req.SessionID,
+			})
+		}
 	}()
 
 	s.broker.Publish(pubsub.CreatedEvent, req)
@@ -263,55 +274,78 @@ func (s *questionService) Ask(ctx context.Context, req Request) ([]Answer, error
 	select {
 	case <-ctx.Done():
 		return nil, ctx.Err()
-	case <-s.cancelled:
+	case <-p.cancelled:
 		return nil, ErrCancelled
-	case answers := <-s.pending:
+	case answers := <-p.answers:
 		return answers, nil
 	}
 }
 
-// Answer resolves the pending question. Returns false if no
-// question is pending (already answered or cancelled).
-func (s *questionService) Answer(answers []Answer) bool {
+// take removes the pending batch with the given ID and returns it.
+// Removing it under the lock makes the caller its only resolver. An
+// empty ID takes the only pending batch; with several pending it is
+// ambiguous and takes none.
+func (s *questionService) take(batchID string) (*pendingBatch, bool) {
 	s.mu.Lock()
-	batchID := s.pendingID
-	ch := s.pending
-	s.mu.Unlock()
+	defer s.mu.Unlock()
+	if batchID == "" && len(s.pending) == 1 {
+		for id := range s.pending {
+			batchID = id
+		}
+	}
+	p, ok := s.pending[batchID]
+	if ok {
+		delete(s.pending, batchID)
+	}
+	return p, ok
+}
 
-	if ch == nil {
+// Answer resolves the pending batch with the given ID. Returns false
+// if no such batch is pending (already answered or cancelled).
+func (s *questionService) Answer(batchID string, answers []Answer) bool {
+	p, ok := s.take(batchID)
+	if !ok {
 		return false
 	}
-	ch <- answers
+	// The channel is buffered and take made this its only sender, so
+	// this never blocks.
+	p.answers <- answers
 
 	// Publish a notification so non-answering clients can dismiss
 	// their open question forms.
-	if batchID != "" {
-		s.notificationBroker.Publish(pubsub.CreatedEvent, Notification{
-			BatchID: batchID,
-		})
-	}
+	s.notificationBroker.Publish(pubsub.CreatedEvent, Notification{
+		BatchID:   p.req.ID,
+		SessionID: p.req.SessionID,
+	})
 	return true
 }
 
-// Cancel cancels the pending question. Returns false if no
-// question is pending.
-func (s *questionService) Cancel() bool {
-	s.mu.Lock()
-	batchID := s.pendingID
-	cancelCh := s.cancelled
-	s.mu.Unlock()
-
-	if cancelCh == nil {
+// Cancel cancels the pending batch with the given ID. Returns false
+// if no such batch is pending.
+func (s *questionService) Cancel(batchID string) bool {
+	p, ok := s.take(batchID)
+	if !ok {
 		return false
 	}
-	close(cancelCh)
+	close(p.cancelled)
 
 	// Publish a notification so non-answering clients can dismiss
 	// their open question forms.
-	if batchID != "" {
-		s.notificationBroker.Publish(pubsub.CreatedEvent, Notification{
-			BatchID: batchID,
-		})
-	}
+	s.notificationBroker.Publish(pubsub.CreatedEvent, Notification{
+		BatchID:   p.req.ID,
+		SessionID: p.req.SessionID,
+	})
 	return true
+}
+
+// Pending returns the requests that are currently awaiting an answer,
+// in no particular order.
+func (s *questionService) Pending() []Request {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	reqs := make([]Request, 0, len(s.pending))
+	for _, p := range s.pending {
+		reqs = append(reqs, p.req)
+	}
+	return reqs
 }

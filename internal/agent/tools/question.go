@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"charm.land/fantasy"
+	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/question"
 )
 
@@ -19,9 +20,9 @@ var questionDescription string
 
 // QuestionParams defines the parameters for the question tool.
 type QuestionParams struct {
-	Questions          []QuestionItem `json:"questions" description:"List of questions to present. Single item = no tabs, multiple = tabbed form."`
-	ConfirmTitle       string         `json:"confirm_title,omitempty" description:"Title for the confirmation tab. Required for multi-question batches."`
-	ConfirmDescription string         `json:"confirm_description,omitempty" description:"Description for the confirmation tab. Required for multi-question batches."`
+	Questions          []QuestionItem `json:"questions" description:"Questions to ask, 1 to 5"`
+	ConfirmTitle       string         `json:"confirm_title,omitempty" description:"Confirmation tab title, for batches"`
+	ConfirmDescription string         `json:"confirm_description,omitempty" description:"Confirmation tab summary, for batches"`
 }
 
 // UnmarshalJSON handles models that double-serialize the questions field as a
@@ -56,12 +57,28 @@ func (p *QuestionParams) UnmarshalJSON(data []byte) error {
 
 // QuestionItem is a single question from the tool input.
 type QuestionItem struct {
-	Label       string           `json:"label,omitempty" description:"Short tab header label (3 words max)."`
-	Type        string           `json:"type" description:"The type of question: yes_no, single_choice, multi_choice, or free_text"`
-	Question    string           `json:"question" description:"The question text"`
-	Description string           `json:"description" description:"Required markdown description shown below the question"`
-	Choices     []QuestionChoice `json:"choices,omitempty" description:"List of choices"`
-	Options     []QuestionChoice `json:"options,omitempty"` // alias for Choices
+	Label       string           `json:"label,omitempty" description:"Tab header, 3 words max"`
+	Type        string           `json:"type" description:"yes_no, single_choice, multi_choice, or free_text"`
+	Question    string           `json:"question" description:"One-line question"`
+	Description string           `json:"description,omitempty" description:"Optional markdown context shown below the question"`
+	Choices     []QuestionChoice `json:"choices,omitempty" description:"2 to 5 choices, for choice types"`
+	Options     []QuestionChoice `json:"-"` // alias for Choices, accepted but not advertised
+}
+
+// UnmarshalJSON accepts "options" as an alias for "choices", which some
+// models send, without listing it in the schema.
+func (q *QuestionItem) UnmarshalJSON(b []byte) error {
+	type plain QuestionItem
+	var aux struct {
+		plain
+		Options []QuestionChoice `json:"options"`
+	}
+	if err := json.Unmarshal(b, &aux); err != nil {
+		return err
+	}
+	*q = QuestionItem(aux.plain)
+	q.Options = aux.Options
+	return nil
 }
 
 // GetChoices returns choices, preferring the Choices field over Options.
@@ -74,9 +91,16 @@ func (q QuestionItem) GetChoices() []QuestionChoice {
 
 // QuestionChoice represents a selectable option.
 type QuestionChoice struct {
-	ID          string `json:"id" description:"Unique identifier for this choice"`
-	Label       string `json:"label" description:"Display text for this choice"`
-	Description string `json:"description,omitempty" description:"Optional description for this choice"`
+	ID          string `json:"id" description:"Unique ID"`
+	Label       string `json:"label" description:"Display text"`
+	Description string `json:"description,omitempty" description:"Short detail"`
+}
+
+// QuestionResponseMetadata carries the structured questions and answers so
+// the UI can render them without parsing the LLM-facing text.
+type QuestionResponseMetadata struct {
+	Questions []question.Question `json:"questions"`
+	Answers   []question.Answer   `json:"answers"`
 }
 
 // NewQuestionTool creates a new question tool.
@@ -96,16 +120,8 @@ func NewQuestionTool(svc question.Service) fantasy.AgentTool {
 
 			questions := make([]question.Question, len(params.Questions))
 			for i, item := range params.Questions {
-				qType := question.Type(item.Type)
-				if qType != question.TypeYesNo && qType != question.TypeSingleChoice && qType != question.TypeMultiChoice && qType != question.TypeFreeText {
-					label := item.Label
-					if label == "" {
-						label = item.Question
-					}
-					return fantasy.NewTextErrorResponse(fmt.Sprintf("question %d [%s]: invalid type %q (must be yes_no, single_choice, multi_choice, or free_text)", i+1, label, item.Type)), nil
-				}
 				questions[i] = question.Question{
-					Type:        qType,
+					Type:        question.Type(item.Type),
 					Label:       item.Label,
 					Text:        item.Question,
 					Description: item.Description,
@@ -123,10 +139,11 @@ func NewQuestionTool(svc question.Service) fantasy.AgentTool {
 
 			answers, err := svc.Ask(ctx, req)
 			if err != nil {
-				if errors.Is(err, question.ErrCancelled) {
+				// The turn ending while the question is open cancels it too.
+				if errors.Is(err, question.ErrCancelled) || errors.Is(err, context.Canceled) {
 					resp := fantasy.NewTextErrorResponse("User cancelled this question")
 					resp.StopTurn = true
-					return resp, nil
+					return withToolOutcome(resp, message.ToolResultOutcomeCancelled), nil
 				}
 				return fantasy.NewTextErrorResponse(err.Error()), nil
 			}
@@ -157,7 +174,8 @@ func formatAnswers(answers []question.Answer, questions []question.Question) (fa
 		formatted, _ := formatAnswer(&answer, question.Type(""))
 		b.WriteString(formatted.Content)
 	}
-	return fantasy.NewTextResponse(b.String()), nil
+	meta := QuestionResponseMetadata{Questions: questions, Answers: answers}
+	return fantasy.WithResponseMetadata(fantasy.NewTextResponse(b.String()), meta), nil
 }
 
 // formatAnswer formats a single answer for the LLM.
@@ -190,7 +208,7 @@ func formatAnswer(answer *question.Answer, _ question.Type) (fantasy.ToolRespons
 	if len(answer.Notes) > 0 {
 		b.WriteString("\n\nNotes:")
 		for key, note := range answer.Notes {
-			if key == "_question" {
+			if key == question.QuestionNoteKey {
 				fmt.Fprintf(&b, "\n- %s", note)
 			} else {
 				fmt.Fprintf(&b, "\n- [%s]: %s", key, note)

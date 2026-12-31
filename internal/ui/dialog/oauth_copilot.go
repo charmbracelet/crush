@@ -6,7 +6,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
-	"charm.land/catwalk/pkg/catwalk"
+	"charm.land/catwalk/v3/pkg/catwalk"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/oauth/copilot"
 	"github.com/charmbracelet/crush/internal/ui/common"
@@ -24,7 +24,6 @@ func NewOAuthCopilot(
 
 type OAuthCopilot struct {
 	deviceCode *copilot.DeviceCode
-	cancelFunc func()
 }
 
 var _ OAuthProvider = (*OAuthCopilot)(nil)
@@ -33,8 +32,8 @@ func (m *OAuthCopilot) name() string {
 	return "GitHub Copilot"
 }
 
-func (m *OAuthCopilot) initiateAuth() tea.Msg {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+func (m *OAuthCopilot) initiateAuth(ctx context.Context) tea.Msg {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 
 	deviceCode, err := copilot.RequestDeviceCode(ctx)
@@ -53,26 +52,21 @@ func (m *OAuthCopilot) initiateAuth() tea.Msg {
 	}
 }
 
-func (m *OAuthCopilot) startPolling(deviceCode string, expiresIn int) tea.Cmd {
-	return func() tea.Msg {
-		ctx, cancel := context.WithCancel(context.Background())
-		m.cancelFunc = cancel
-
-		token, err := copilot.PollForToken(ctx, m.deviceCode)
-		if err != nil {
-			if ctx.Err() != nil {
-				return nil // cancelled, don't report error.
-			}
-			return ActionOAuthErrored{Error: err}
-		}
-
-		return ActionCompleteOAuth{Token: token}
+func (m *OAuthCopilot) startPolling(ctx context.Context, _ string, _ int) tea.Msg {
+	token, err := copilot.PollForToken(ctx, m.deviceCode)
+	if err != nil {
+		return ActionOAuthErrored{Error: err}
 	}
+	return ActionCompleteOAuth{Token: token}
 }
 
-func (m *OAuthCopilot) stopPolling() tea.Msg {
-	if m.cancelFunc != nil {
-		m.cancelFunc()
-	}
+// supportsCodeEntry reports whether the provider's flow can finish with
+// a pasted code. Only the Grok browser flow offers the manual fallback.
+func (m *OAuthCopilot) supportsCodeEntry() bool {
+	return false
+}
+
+// submitCode is unreachable for providers without code entry.
+func (m *OAuthCopilot) submitCode(context.Context, string) tea.Msg {
 	return nil
 }

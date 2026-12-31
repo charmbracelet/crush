@@ -21,6 +21,7 @@ import (
 	"github.com/charmbracelet/crush/internal/db"
 	"github.com/charmbracelet/crush/internal/event"
 	"github.com/charmbracelet/crush/internal/projects"
+	"github.com/charmbracelet/crush/internal/stringext"
 	"github.com/pkg/browser"
 	"github.com/spf13/cobra"
 )
@@ -160,7 +161,7 @@ func runStats(cmd *cobra.Command, _ []string) error {
 			return fmt.Errorf("failed to gather stats from projects: %w", err)
 		}
 	default:
-		cfg, err := config.Init(cwd, dataDir, false)
+		cfg, err := config.Init(cmd.Context(), cwd, dataDir, false)
 		if err != nil {
 			return fmt.Errorf("failed to initialize config: %w", err)
 		}
@@ -220,7 +221,7 @@ func runStats(cmd *cobra.Command, _ []string) error {
 
 	outputDataDir := dataDir
 	if outputDataDir == "" {
-		cfg, err := config.Init(cwd, "", false)
+		cfg, err := config.Init(cmd.Context(), cwd, "", false)
 		if err == nil {
 			outputDataDir = cfg.Config().Options.DataDirectory
 		}
@@ -234,10 +235,10 @@ func runStats(cmd *cobra.Command, _ []string) error {
 		return fmt.Errorf("failed to generate HTML: %w", err)
 	}
 
-	fmt.Printf("Stats generated: %s\n", htmlPath)
+	fmt.Printf("Stats generated: %s\n", stringext.Printable(htmlPath))
 
 	if err := browser.OpenFile(htmlPath); err != nil {
-		fmt.Printf("Could not open browser: %v\n", err)
+		fmt.Printf("Could not open browser: %v\n", stringext.PrintableError(err))
 		fmt.Println("Please open the file manually.")
 	}
 
@@ -363,14 +364,14 @@ func gatherStatsFromDBPaths(ctx context.Context, dbPaths []struct {
 
 			conn, err := db.ConnectReadOnly(ctx, dbPath)
 			if err != nil {
-				fmt.Fprintf(os.Stderr, "warn: skipping %s: %v\n", dbPath, err)
+				fmt.Fprintf(os.Stderr, "warn: skipping %s: %v\n", stringext.Printable(dbPath), stringext.PrintableError(err))
 				return
 			}
 			defer conn.Close()
 
 			stats, err := gatherStats(ctx, conn)
 			if err != nil {
-				fmt.Fprintf(os.Stderr, "warn: failed to gather stats from %s: %v\n", dbPath, err)
+				fmt.Fprintf(os.Stderr, "warn: failed to gather stats from %s: %v\n", stringext.Printable(dbPath), stringext.PrintableError(err))
 				return
 			}
 

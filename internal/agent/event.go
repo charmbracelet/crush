@@ -7,16 +7,16 @@ import (
 	"github.com/charmbracelet/crush/internal/event"
 )
 
-func (a *sessionAgent) eventPromptSent(sessionID string) {
+func (a *sessionAgent) eventPromptSent(sessionID string, model Model) {
 	event.PromptSent(
-		a.eventCommon(sessionID, a.largeModel.Get())...,
+		a.eventCommon(sessionID, model)...,
 	)
 }
 
-func (a *sessionAgent) eventPromptResponded(sessionID string, duration time.Duration) {
+func (a *sessionAgent) eventPromptResponded(sessionID string, model Model, duration time.Duration) {
 	event.PromptResponded(
 		append(
-			a.eventCommon(sessionID, a.largeModel.Get()),
+			a.eventCommon(sessionID, model),
 			"prompt duration pretty", duration.String(),
 			"prompt duration in seconds", int64(duration.Seconds()),
 		)...,
@@ -37,6 +37,18 @@ func (a *sessionAgent) eventTokensUsed(sessionID string, model Model, usage fant
 	)
 }
 
+// eventSessionCompacted records that a session was compacted and how much of
+// it the checkpoint stands in for.
+func (a *sessionAgent) eventSessionCompacted(sessionID string, replaced, kept int) {
+	event.SessionCompacted(
+		append(
+			a.eventCommon(sessionID, a.models().Large),
+			"messages replaced", replaced,
+			"messages kept", kept,
+		)...,
+	)
+}
+
 func (a *sessionAgent) eventCommon(sessionID string, model Model) []any {
 	m := model.ModelCfg
 
@@ -46,6 +58,5 @@ func (a *sessionAgent) eventCommon(sessionID string, model Model) []any {
 		"model", m.Model,
 		"reasoning effort", m.ReasoningEffort,
 		"thinking mode", m.Think,
-		"yolo mode", a.isYolo,
 	}
 }

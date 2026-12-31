@@ -2,3 +2,5 @@
 *
 !skills/
 !skills/**
+!plugins/
+!plugins/**

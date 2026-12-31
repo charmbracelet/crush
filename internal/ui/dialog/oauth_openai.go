@@ -5,7 +5,7 @@ import (
 	"fmt"
 
 	tea "charm.land/bubbletea/v2"
-	"charm.land/catwalk/pkg/catwalk"
+	"charm.land/catwalk/v3/pkg/catwalk"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/oauth/openai"
 	"github.com/charmbracelet/crush/internal/ui/common"
@@ -26,8 +26,7 @@ func NewOAuthOpenAI(
 }
 
 type OAuthOpenAI struct {
-	flow       *openai.BrowserFlow
-	cancelFunc context.CancelFunc
+	flow *openai.BrowserFlow
 }
 
 var _ OAuthProvider = (*OAuthOpenAI)(nil)
@@ -36,41 +35,34 @@ func (m *OAuthOpenAI) name() string {
 	return "ChatGPT"
 }
 
-func (m *OAuthOpenAI) initiateAuth() tea.Msg {
+func (m *OAuthOpenAI) initiateAuth(ctx context.Context) tea.Msg {
 	flow, err := openai.StartBrowserFlow()
 	if err != nil {
 		return ActionOAuthErrored{Error: fmt.Errorf("failed to start browser auth: %w", err)}
 	}
 	m.flow = flow
+	context.AfterFunc(ctx, flow.Close)
 
 	return ActionInitiateOAuth{
 		VerificationURL: flow.StartURL(),
 	}
 }
 
-func (m *OAuthOpenAI) startPolling(_ string, _ int) tea.Cmd {
-	return func() tea.Msg {
-		ctx, cancel := context.WithCancel(context.Background())
-		m.cancelFunc = cancel
-
-		token, err := m.flow.Wait(ctx)
-		if err != nil {
-			if ctx.Err() != nil {
-				return nil // cancelled, don't report error.
-			}
-			return ActionOAuthErrored{Error: err}
-		}
-
-		return ActionCompleteOAuth{Token: token}
+func (m *OAuthOpenAI) startPolling(ctx context.Context, _ string, _ int) tea.Msg {
+	token, err := m.flow.Wait(ctx)
+	if err != nil {
+		return ActionOAuthErrored{Error: err}
 	}
+	return ActionCompleteOAuth{Token: token}
 }
 
-func (m *OAuthOpenAI) stopPolling() tea.Msg {
-	if m.cancelFunc != nil {
-		m.cancelFunc()
-	}
-	if m.flow != nil {
-		m.flow.Close()
-	}
+// supportsCodeEntry reports whether the provider's flow can finish with
+// a pasted code. Only the Grok browser flow offers the manual fallback.
+func (m *OAuthOpenAI) supportsCodeEntry() bool {
+	return false
+}
+
+// submitCode is unreachable for providers without code entry.
+func (m *OAuthOpenAI) submitCode(context.Context, string) tea.Msg {
 	return nil
 }

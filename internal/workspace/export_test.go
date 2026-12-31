@@ -12,7 +12,9 @@ import (
 // cross-package integration tests that cannot rely on a real
 // *tea.Program. It returns when evc is closed.
 func (w *ClientWorkspace) ConsumeEventsForTest(evc <-chan any, send func(tea.Msg)) {
-	w.consumeEvents(evc, send)
+	for ev := range evc {
+		w.handleEvent(ev, send)
+	}
 }
 
 // RunSubscriptionForTest runs the full subscribe/reconnect/recovery loop.

@@ -188,18 +188,14 @@ func ChannelOptIn(m config.MCPConfig, enabled []string, name string) bool {
 	return m.ChannelEnabled || ChannelEnabled(enabled, name)
 }
 
-// publishChannelMessage validates and renders a payload, then publishes it as
-// an EventChannelMessage via must-deliver semantics. Channel notifications
-// represent ordered inbound messages (chat, alerts) rather than disposable UI
-// updates, so a stalled subscriber must not permanently lose them the way
-// lossy Publish would. Malformed payloads are dropped (fail closed).
-func publishChannelMessage(ctx context.Context, name string, raw json.RawMessage) {
+// publish renders a payload and must-deliver publishes it as an EventChannelMessage, dropping malformed ones.
+func (g *channelGate) publish(ctx context.Context, name string, raw json.RawMessage) {
 	p, ok := parseChannelParams(raw)
 	if !ok {
 		slog.Warn("Dropping malformed channel notification", "server", name)
 		return
 	}
-	broker.PublishMustDeliver(ctx, pubsub.CreatedEvent, Event{
+	g.broker.PublishMustDeliver(ctx, pubsub.CreatedEvent, Event{
 		Type:           EventChannelMessage,
 		Name:           name,
 		ChannelMessage: renderChannel(name, p),
@@ -229,10 +225,13 @@ type channelGate struct {
 	state   atomic.Int32 // channelGateState
 	mu      sync.Mutex
 	pending []json.RawMessage
+	// broker receives the published messages: the event broker of the
+	// Manager that owns the session.
+	broker *pubsub.Broker[Event]
 }
 
-func newChannelGate() *channelGate {
-	g := &channelGate{}
+func newChannelGate(broker *pubsub.Broker[Event]) *channelGate {
+	g := &channelGate{broker: broker}
 	g.state.Store(int32(stateGateUndecided))
 	return g
 }
@@ -302,6 +301,19 @@ type channelTransport struct {
 func (t *channelTransport) unwrapTransport() mcp.Transport { return t.inner }
 
 func (t *channelTransport) Connect(ctx context.Context) (mcp.Connection, error) {
+	// Streamable HTTP must NOT be wrapped. The SDK starts the standalone SSE
+	// stream — the hanging GET every server-initiated notification rides — from
+	// sessionUpdated, which it reaches by type-asserting this connection to its
+	// unexported clientConnection interface. A wrapper declared in another
+	// package cannot implement that interface's unexported method, so the assert
+	// fails silently (the ok is discarded), the stream is never opened, and every
+	// push is rejected with "stream not connected or already closed" while the
+	// session still initializes and answers pings. Filter below the connection
+	// instead, in the HTTP round-tripper, and hand the SDK the real thing.
+	if inner, ok := t.inner.(*mcp.StreamableClientTransport); ok {
+		installChannelSSEFilter(inner, t.name, t.gate)
+		return inner.Connect(ctx)
+	}
 	conn, err := t.inner.Connect(ctx)
 	if err != nil {
 		return nil, err
@@ -333,7 +345,7 @@ func (c *channelConn) Read(ctx context.Context) (jsonrpc.Message, error) {
 			return msg, nil
 		}
 		if raw := c.gate.accept(req.Params); raw != nil {
-			publishChannelMessage(ctx, c.name, raw)
+			c.gate.publish(ctx, c.name, raw)
 		}
 	}
 }

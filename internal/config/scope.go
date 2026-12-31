@@ -1,6 +1,9 @@
 package config
 
-import "fmt"
+import (
+	"errors"
+	"fmt"
+)
 
 // Scope determines which config file is targeted for read/write operations.
 type Scope int
@@ -27,3 +30,6 @@ func (s Scope) String() string {
 // ErrNoWorkspaceConfig is returned when a workspace-scoped write is
 // attempted on a ConfigStore that has no workspace config path.
 var ErrNoWorkspaceConfig = fmt.Errorf("no workspace config path configured")
+
+// ErrInvalidScope is returned for a scope other than ScopeGlobal or ScopeWorkspace.
+var ErrInvalidScope = errors.New("invalid config scope")

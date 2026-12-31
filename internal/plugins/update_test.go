@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -183,6 +184,38 @@ func TestUpdateForceRestoresLocalEditsAtSameCommit(t *testing.T) {
 	require.True(t, diff.Empty())
 }
 
+// Crush 1.2 kept only the Bash plugins of a repository. The others arrive with
+// the next update, although the commit is the same.
+func TestUpdateOfAnOldInstall(t *testing.T) {
+	t.Parallel()
+	for _, files := range []map[string]string{
+		{"one.sh": oneScript, "clock.lua": "-- hi", "lua/face.lua": ""},
+		{"one.sh": oneScript},
+	} {
+		root := t.TempDir()
+		f := newFakeGitHub(t)
+		f.publish(testRepo, DefaultRef, commitOne, files)
+		res := install(t, root, f, testRepo)
+		require.NoError(t, os.RemoveAll(filepath.Join(res.Dir, "clock.lua")))
+		require.NoError(t, os.RemoveAll(filepath.Join(res.Dir, "lua")))
+		old := res.Manifest
+		old.Version = 1
+		old.Files = slices.DeleteFunc(old.Files, func(f File) bool { return f.Path != "one.sh" })
+		require.NoError(t, old.Save(res.Dir))
+
+		update := func() Result {
+			res, err := Update(t.Context(), UpdateOptions{Root: root, Source: mustSource(t, testRepo), GitHub: f.client()})
+			require.NoError(t, err)
+			return res
+		}
+		updated := update()
+		require.Equal(t, len(files) == 1, updated.UpToDate)
+		require.Len(t, updated.Manifest.Files, len(files))
+		require.Equal(t, ManifestVersion, updated.Manifest.Version)
+		require.True(t, update().UpToDate)
+	}
+}
+
 func TestUpdateReportsMissingInstall(t *testing.T) {
 	root := t.TempDir()
 	_, err := Update(context.Background(), UpdateOptions{Root: root, Source: mustSource(t, testRepo), GitHub: newFakeGitHub(t).client()})
@@ -197,7 +230,7 @@ func TestTrustNeedsSomethingToTrust(t *testing.T) {
 
 	require.NoError(t, os.Remove(filepath.Join(Dir(root, mustSource(t, testRepo)), "one.sh")))
 	_, _, err := Trust(root, mustSource(t, testRepo))
-	require.ErrorContains(t, err, "no .sh files to trust")
+	require.ErrorContains(t, err, "no plugins to trust")
 }
 
 func TestTrustUninstalledFails(t *testing.T) {

@@ -403,7 +403,7 @@ func (r *AgentToolRenderContext) RenderTool(sty *styles.Styles, width int, opts 
 	if r.agent.dispatchLabel != "" && !r.agent.dispatchInline {
 		return result
 	}
-	if opts.HasResult() && opts.Result.Content != "" {
+	if opts.HasResult() && opts.Result.Content != "" && !blockedByHook(opts.Result.Metadata) {
 		body := toolOutputMarkdownContent(sty, opts.Result.Content, cappedWidth-toolBodyLeftPaddingTotal, opts.ExpandedContent)
 		return joinToolParts(result, body)
 	}
@@ -577,7 +577,7 @@ func (r *AgenticFetchToolRenderContext) RenderTool(sty *styles.Styles, width int
 	result := lipgloss.JoinVertical(lipgloss.Left, parts...)
 
 	// Add body content when completed.
-	if opts.HasResult() && opts.Result.Content != "" {
+	if opts.HasResult() && opts.Result.Content != "" && !blockedByHook(opts.Result.Metadata) {
 		body := toolOutputMarkdownContent(sty, opts.Result.Content, cappedWidth-toolBodyLeftPaddingTotal, opts.ExpandedContent)
 		return joinToolParts(result, body)
 	}
@@ -594,7 +594,7 @@ const collapsedNestedTools = 10
 // ones unless the item is expanded.
 func addNestedTools(sty *styles.Styles, root *tree.Tree, nested []ToolMessageItem, width int, expanded bool) {
 	if hidden := len(nested) - collapsedNestedTools; hidden > 0 && !expanded {
-		root.Child(sty.Tool.ParamMain.Render(fmt.Sprintf("… %d earlier tool calls", hidden)))
+		root.Child(sty.Tool.ParamMain.Render(fmt.Sprintf("+ %d earlier tool calls", hidden)))
 		nested = nested[hidden:]
 	}
 	for _, tool := range nested {

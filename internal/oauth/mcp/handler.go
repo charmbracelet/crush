@@ -715,10 +715,7 @@ func (r *callbackReceiver) fetchAuthorizationCode(ctx context.Context, args *aut
 	}
 	defer r.end(flight)
 
-	// Some authorization servers reject the "resource" query parameter in
-	// the authorization URL (RFC 8707) but accept it during token exchange.
-	// Strip it from the browser URL to avoid server_error responses.
-	authURL := stripResourceParam(args.URL)
+	authURL := args.URL
 	slog.Info("Opening browser for MCP OAuth authorization")
 
 	r.handler.mu.Lock()
@@ -896,22 +893,4 @@ func newOAuthMetadataClient(base http.RoundTripper, serverURL string) *http.Clie
 func isMetadataEndpoint(path string) bool {
 	return strings.Contains(path, "/.well-known/oauth-authorization-server") ||
 		strings.Contains(path, "/.well-known/oauth-protected-resource")
-}
-
-// stripResourceParam removes the "resource" query parameter from an
-// authorization URL. Some authorization servers reject it in the
-// authorize request but accept it during token exchange. Based on Bruno
-// Krugel's fix from PR #3396.
-func stripResourceParam(rawURL string) string {
-	u, err := url.Parse(rawURL)
-	if err != nil {
-		return rawURL
-	}
-	q := u.Query()
-	if q.Has("resource") {
-		q.Del("resource")
-		u.RawQuery = q.Encode()
-		slog.Debug("Stripped resource parameter from authorization URL")
-	}
-	return u.String()
 }

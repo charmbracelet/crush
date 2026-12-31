@@ -1085,3 +1085,23 @@ func TestConnect_DeclinedLoginIsNotRepeated(t *testing.T) {
 	require.ErrorContains(t, err, "access_denied")
 	require.Equal(t, int64(1), opens.Load())
 }
+
+// The token exchange names the resource, and servers refuse it if the
+// authorization request did not.
+func TestHandler_AuthorizationNamesTheResource(t *testing.T) {
+	base, mcpURL := newFakeAS(t, fakeASOpts{clientID: "c", accessToken: "a"})
+	h, err := NewHandler("test", mcpURL, nil, nil, funcStore(func(*oauth.Token) {}), true, 0)
+	require.NoError(t, err)
+	t.Cleanup(h.Close)
+
+	var opened string
+	h.openURL = func(u string) error {
+		opened = u
+		return browserRedirect("code123")(u)
+	}
+	require.NoError(t, authorizeWith401(t, h, base, mcpURL))
+
+	u, err := url.Parse(opened)
+	require.NoError(t, err)
+	require.Equal(t, mcpURL, u.Query().Get("resource"))
+}

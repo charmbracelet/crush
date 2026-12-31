@@ -747,6 +747,27 @@ func (app *App) StartMCP(ctx context.Context) {
 	go app.MCPManager.Initialize(ctx, forceStart, localDisabled)
 }
 
+// LetMCPServersAsk lets MCP servers ask the user for input, in the sessions
+// canAnswer reports someone is there for, and for as long as connected reports
+// that someone is left. Nil ones go by this process's TUI. Call it before
+// StartMCP, and not when nobody will ever answer: servers that know they cannot
+// ask often do without.
+func (app *App) LetMCPServersAsk(canAnswer func(sessionID string) bool, connected func() bool) {
+	if canAnswer == nil {
+		connected = app.hostsTUI.Load
+		canAnswer = func(string) bool { return connected() }
+	}
+	app.MCPManager.SetPrompter(mcp.Prompter{
+		Ask: app.Questions.Ask,
+		Root: func(ctx context.Context, sessionID string) string {
+			root, _ := app.SessionRoots.Resolve(ctx, app.Sessions, sessionID)
+			return root
+		},
+		CanAnswer: canAnswer,
+		Connected: connected,
+	})
+}
+
 // ChannelEvents streams channel pushes from servers this app both declares
 // and opted in (see mcp.ChannelOptIn).
 func (app *App) ChannelEvents(ctx context.Context) <-chan pubsub.Event[mcp.Event] {

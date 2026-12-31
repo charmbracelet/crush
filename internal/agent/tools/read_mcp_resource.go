@@ -67,7 +67,7 @@ func NewReadMCPResourceTool(mgr *mcp.Manager, permissions permission.Service, wo
 				return NewPermissionDeniedResponse(), nil
 			}
 
-			contents, err := mgr.ReadResource(ctx, params.MCPName, params.URI)
+			contents, err := mgr.ReadResource(mcp.WithCaller(ctx, sessionID, call.ID), params.MCPName, params.URI)
 			if err != nil {
 				return fantasy.NewTextErrorResponse(err.Error()), nil
 			}

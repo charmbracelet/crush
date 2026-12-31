@@ -335,6 +335,8 @@ type QuestionRequest struct {
 	Questions          []QuestionItem `json:"questions"`
 	ConfirmTitle       string         `json:"confirm_title,omitempty"`
 	ConfirmDescription string         `json:"confirm_description,omitempty"`
+	// MCPServer names the MCP server that asks, if it is not the agent.
+	MCPServer string `json:"mcp_server,omitempty"`
 }
 
 // QuestionItem is a single question within a batch.
@@ -345,6 +347,12 @@ type QuestionItem struct {
 	Question    string           `json:"question"`
 	Description string           `json:"description,omitempty"`
 	Choices     []QuestionChoice `json:"choices,omitempty"`
+	// Selected are the IDs of the choices to start with.
+	Selected []string `json:"selected,omitempty"`
+	// Optional questions may be left unanswered.
+	Optional bool `json:"optional,omitempty"`
+	// Default shows what a free-text question left empty is answered with.
+	Default string `json:"default,omitempty"`
 }
 
 // QuestionChoice is a selectable option.

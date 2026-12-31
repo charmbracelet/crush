@@ -264,21 +264,28 @@ func (a *agent) askQuestion(w *workspace, req question.Request) {
 	}
 	for _, q := range req.Questions {
 		schema.Properties[q.ID] = questionSchema(q)
-		schema.Required = append(schema.Required, q.ID)
+		if !q.Optional {
+			schema.Required = append(schema.Required, q.ID)
+		}
 	}
 	message := req.ConfirmTitle
 	if message == "" && len(req.Questions) > 0 {
 		message = req.Questions[0].Text
 	}
+	scope := &acp.ElicitationSessionScope{SessionId: acp.SessionId(s.id)}
+	if callID != "" {
+		scope.ToolCallId = new(acp.ToolCallId(callID))
+	}
 	resp, err := a.conn.CreateElicitation(ctx, acp.CreateElicitationRequest{Form: &acp.CreateElicitationForm{
 		Message:         message,
 		RequestedSchema: schema,
-		Session: &acp.ElicitationSessionScope{
-			SessionId:  acp.SessionId(s.id),
-			ToolCallId: new(acp.ToolCallId(callID)),
-		},
+		Session:         scope,
 	}})
 	if ctx.Err() != nil {
+		return
+	}
+	if err == nil && resp.Decline != nil && req.MCPServer != "" {
+		w.p.AnswerQuestion(a.ctx, req.ID, nil)
 		return
 	}
 	if err != nil || resp.Accept == nil {
@@ -302,6 +309,10 @@ func questionSchema(q question.Question) acp.ElicitationPropertySchema {
 	if q.Description != "" {
 		description = new(q.Description)
 	}
+	var selected *string
+	if len(q.Selected) > 0 {
+		selected = &q.Selected[0]
+	}
 	options := make([]acp.EnumOption, 0, len(q.Choices))
 	for _, c := range q.Choices {
 		o := acp.EnumOption{Const: c.ID, Title: c.Label}
@@ -314,11 +325,12 @@ func questionSchema(q question.Question) acp.ElicitationPropertySchema {
 	case question.TypeYesNo:
 		return acp.ElicitationPropertySchema{Boolean: &acp.ElicitationPropertySchemaBoolean{Title: &title, Description: description}}
 	case question.TypeSingleChoice:
-		return acp.ElicitationPropertySchema{String: &acp.ElicitationPropertySchemaString{Title: &title, Description: description, OneOf: options}}
+		return acp.ElicitationPropertySchema{String: &acp.ElicitationPropertySchemaString{Title: &title, Description: description, OneOf: options, Default: selected}}
 	case question.TypeMultiChoice:
 		return acp.ElicitationPropertySchema{Array: &acp.ElicitationPropertySchemaArray{
 			Title:       &title,
 			Description: description,
+			Default:     q.Selected,
 			Items:       acp.MultiSelectItems{Titled: &acp.TitledMultiSelectItems{AnyOf: options}},
 		}}
 	default:
@@ -338,6 +350,8 @@ func answer(q question.Question, v acp.ElicitationContentValue) question.Answer 
 		a.SelectedIDs = []string{string(*v.String)}
 	case v.String != nil:
 		a.FillInText = string(*v.String)
+	default:
+		a.SelectedIDs = q.Selected // Left out, rather than cleared.
 	}
 	return a
 }

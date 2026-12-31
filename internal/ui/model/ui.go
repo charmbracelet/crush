@@ -157,6 +157,9 @@ type openEditorMsg struct {
 	Text string
 }
 
+// questionSessionMsg names a session that asks.
+type questionSessionMsg struct{ id, title string }
+
 type (
 	// terminalSessionMsg delivers a freshly spawned interactive terminal
 	// session for the user's own shell ("!!").
@@ -443,6 +446,12 @@ type UI struct {
 
 	// Active inline editor replaces the textarea when non-nil.
 	activeInline dialog.InlineEditor
+	// questions are the forms awaiting an answer, oldest first. They keep what
+	// was typed while something else has the editor area. Only showNextQuestion
+	// shows them.
+	questions []*dialog.QuestionForm
+	// resolvedQuestions are the batches whose requests come too late.
+	resolvedQuestions []string
 	// inlineCursor stores the cursor from the last inline editor
 	// Draw call, used by the cursor positioning logic below.
 	inlineCursor *tea.Cursor
@@ -1091,6 +1100,7 @@ func (m *UI) loadMCPrompts() tea.Msg {
 // Update handles updates to the UI model.
 func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	var cmds []tea.Cmd
+	defer m.showNextQuestion()
 	m.beginFrameUpdate()
 	// Update terminal capabilities
 	m.caps.Update(msg)
@@ -1393,6 +1403,12 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			break
 		}
 		msg.picker.Load(msg.sessions, m.currentSessionID())
+	case questionSessionMsg:
+		for _, f := range m.questions {
+			if f.SessionID == msg.id && f.SessionTitle == "" { // Else an update was faster.
+				f.SessionTitle = msg.title
+			}
+		}
 	case pubsub.Event[session.Session]:
 		if msg.Type == pubsub.DeletedEvent {
 			if m.session != nil && m.session.ID == msg.Payload.ID {
@@ -1401,6 +1417,11 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 			}
 			break
+		}
+		for _, f := range m.questions {
+			if f.SessionID == msg.Payload.ID {
+				f.SessionTitle = msg.Payload.Title
+			}
 		}
 		if m.session != nil && msg.Payload.ID == m.session.ID {
 			prevPillsHeight := m.pillsAreaHeight()
@@ -1534,8 +1555,9 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			break
 		}
 		if !m.openBatchFormDialog(msg.Payload) {
-			break // a replay of the batch the form already shows
+			break // a replay
 		}
+		cmds = append(cmds, m.loadQuestionSession(msg.Payload.SessionID))
 		m.chat.ScrollToBottom()
 		if cmd := m.sendNotification(notification.Notification{
 			Title:   "Crush is waiting...",
@@ -2360,6 +2382,11 @@ func (m *UI) handleConnectionEvent(msg workspace.ConnectionEvent) []tea.Cmd {
 	cmds := []tea.Cmd{m.status.Show(info)}
 	if msg.State == workspace.ConnectionRecovered {
 		// Events published while detached are gone: re-probe busy/permission state, MCP states and the session.
+		for _, f := range slices.Clone(m.questions) {
+			if msg.Questions != nil && !slices.Contains(msg.Questions, f.BatchID) {
+				m.handleQuestionNotification(question.Notification{BatchID: f.BatchID})
+			}
+		}
 		m.invalidateBusyCaches()
 		if cmd := m.requestMCPRefresh(); cmd != nil {
 			cmds = append(cmds, cmd)
@@ -6623,45 +6650,93 @@ func (m *UI) openPermissionsDialog(perm permission.PermissionRequest) tea.Cmd {
 	return nil
 }
 
-// openBatchFormDialog activates a tabbed multi-question form in
-// the editor area. Single questions render without tabs or confirm.
-// It reports whether it opened a form, which it doesn't for a batch
-// the open form already shows.
+// openBatchFormDialog queues a tabbed multi-question form for the editor
+// area. Single questions render without tabs or confirm. It reports whether
+// the batch is new: the server re-sends a pending one whenever a client
+// reports its session, maybe just as it is resolved.
 func (m *UI) openBatchFormDialog(batch question.Request) bool {
-	// Close any existing question form first to prevent stacking.
-	if qf, ok := m.activeInline.(*dialog.QuestionForm); ok && qf != nil {
-		// The server re-sends a pending batch whenever a client reports
-		// its session; keep the form already showing it so the answers
-		// typed so far survive.
-		if qf.BatchID == batch.ID {
-			return false
-		}
-		m.activeInline = nil
+	if slices.Contains(m.resolvedQuestions, batch.ID) ||
+		slices.ContainsFunc(m.questions, func(f *dialog.QuestionForm) bool { return f.BatchID == batch.ID }) {
+		return false
 	}
-
 	form := dialog.NewQuestionForm(m.com.Styles, batch)
 	form.OnAnswer = func(responses []question.Answer) {
-		m.com.Workspace.QuestionAnswer(batch.ID, responses)
+		m.dropQuestion(batch.ID, m.com.Workspace.QuestionAnswer(batch.ID, responses))
 	}
 	form.OnCancel = func() {
-		m.com.Workspace.QuestionCancel(batch.ID)
+		m.dropQuestion(batch.ID, m.com.Workspace.QuestionCancel(batch.ID))
 	}
-	m.activeInline = form
-	if batch.SessionID == m.currentSessionID() {
-		m.focusActiveInline(uiFocusEditor)
-	} else {
-		// Keys typed for the session on screen must not answer it.
-		m.focusActiveInline(uiFocusMain)
+	if m.session != nil && m.session.ID == batch.SessionID {
+		form.SessionTitle = m.session.Title
 	}
+	m.questions = append(m.questions, form)
+	m.showNextQuestion()
 	return true
 }
 
-// handleQuestionNotification dismisses the open question form when the
-// batch it shows was resolved: answered or cancelled by any client, or
-// abandoned by the run that asked it. Another batch resolving, as when a
-// run in another session is cancelled, leaves the form alone.
+// showNextQuestion shows the form that has waited longest, those of the session
+// on screen first, unless another prompt has the editor area. Update ends with
+// it, since much can change that.
+func (m *UI) showNextQuestion() {
+	_, isForm := m.activeInline.(*dialog.QuestionForm)
+	if len(m.questions) == 0 || m.activeInline != nil && !isForm {
+		return
+	}
+	here := slices.IndexFunc(m.questions, func(f *dialog.QuestionForm) bool {
+		return f.SessionID == "" || f.SessionID == m.currentSessionID()
+	})
+	form := m.questions[max(0, here)]
+	if m.activeInline == form && form.Elsewhere == (here < 0) {
+		return
+	}
+	form.Elsewhere = here < 0
+	if m.activeInline != form {
+		form.RefreshStyles() // The theme may have changed while it waited.
+		m.activeInline = form
+	}
+	if form.Elsewhere {
+		// Keys typed for the session on screen must not answer it.
+		m.focusActiveInline(uiFocusMain)
+	} else {
+		m.focusActiveInline(uiFocusEditor)
+	}
+}
+
+// loadQuestionSession reads the title of a session that asks. Later changes
+// to it arrive as events.
+func (m *UI) loadQuestionSession(sessionID string) tea.Cmd {
+	if sessionID == "" || sessionID == m.currentSessionID() {
+		return nil
+	}
+	return func() tea.Msg {
+		sess, err := m.com.Workspace.GetSession(context.Background(), sessionID)
+		if err != nil {
+			slog.Warn("Failed to load the session of a question", "error", err)
+			return nil
+		}
+		return questionSessionMsg{sess.ID, sess.Title}
+	}
+}
+
+// dropQuestion removes a batch's form. One that was not resolved, as when the
+// server could not be reached, may be asked again.
+func (m *UI) dropQuestion(batchID string, resolved bool) {
+	if resolved {
+		m.resolvedQuestions = append(m.resolvedQuestions, batchID)
+	}
+	m.questions = slices.DeleteFunc(m.questions, func(f *dialog.QuestionForm) bool { return f.BatchID == batchID })
+}
+
+// handleQuestionNotification dismisses the form of a batch that was resolved:
+// answered or cancelled by any client, or abandoned by the run that asked it.
+// Older servers don't say which, and mean the one on screen.
 func (m *UI) handleQuestionNotification(n question.Notification) {
-	if qf, ok := m.activeInline.(*dialog.QuestionForm); ok && (n.BatchID == "" || qf.BatchID == n.BatchID) {
+	shown, ok := m.activeInline.(*dialog.QuestionForm)
+	if ok && n.BatchID == "" {
+		n.BatchID = shown.BatchID
+	}
+	m.dropQuestion(n.BatchID, true)
+	if ok && shown.BatchID == n.BatchID {
 		m.activeInline = nil
 		m.textarea.Focus()
 		m.updateLayoutAndSize()

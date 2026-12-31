@@ -68,6 +68,8 @@ const (
 // workspaces never emit it.
 type ConnectionEvent struct {
 	State ConnectionState
+	// Questions are the batches still pending once recovered, or nil if unknown.
+	Questions []string
 	// Err is the most recent failure, set when State is
 	// ConnectionDegraded.
 	Err error

@@ -53,6 +53,9 @@ func (r *Request) normalize() {
 	}
 	for i := range r.Questions {
 		r.Questions[i].normalize()
+		if r.MCPServer == "" {
+			r.Questions[i].clip()
+		}
 	}
 }
 
@@ -71,7 +74,6 @@ func (q *Question) normalize() {
 			q.Type = TypeSingleChoice
 		}
 	}
-	q.Description = clip(q.Description, MaxDescriptionLength)
 	seen := make(map[string]bool, len(q.Choices))
 	for i := range q.Choices {
 		c := &q.Choices[i]
@@ -82,7 +84,14 @@ func (q *Question) normalize() {
 			}
 		}
 		seen[c.ID] = true
-		c.Description = clip(c.Description, MaxChoiceDescriptionLength)
+	}
+}
+
+// clip shortens the descriptions to what a model may send.
+func (q *Question) clip() {
+	q.Description = clip(q.Description, MaxDescriptionLength)
+	for i := range q.Choices {
+		q.Choices[i].Description = clip(q.Choices[i].Description, MaxChoiceDescriptionLength)
 	}
 }
 

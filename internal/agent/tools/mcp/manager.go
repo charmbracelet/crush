@@ -14,6 +14,7 @@ import (
 	"github.com/charmbracelet/crush/internal/csync"
 	mcpoauth "github.com/charmbracelet/crush/internal/oauth/mcp"
 	"github.com/charmbracelet/crush/internal/pubsub"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"golang.org/x/sync/semaphore"
 )
 
@@ -43,6 +44,8 @@ type Manager struct {
 	// suppressMus allows one browser-suppressed OAuth flow per server.
 	suppressMus keyedMutex
 	reinit      coalescer
+	// prompter is nil when nobody will ever answer a server's questions.
+	prompter *Prompter
 
 	// commitMu makes committing a session atomic against teardown and Close.
 	commitMu sync.Mutex
@@ -55,6 +58,8 @@ type Manager struct {
 
 	// signInWait is how long a call waits for a sign-in to start; a seam for tests.
 	signInWait time.Duration
+	// newTransport connects to a server; a seam so tests can run one in memory.
+	newTransport func(ctx context.Context, cfg *config.ConfigStore, name string, m config.MCPConfig, resolver config.VariableResolver) (mcp.Transport, *mcpoauth.Handler, error)
 	// newSession creates a client session; a seam so tests can skip real transports.
 	newSession func(ctx context.Context, name string, m config.MCPConfig, resolver config.VariableResolver, channelOptIn bool) (*ClientSession, error)
 }
@@ -78,6 +83,7 @@ func NewManager(cfg *config.ConfigStore) *Manager {
 		signIns: map[string]*pendingSignIn{},
 	}
 	mgr.signInWait = signInWait
+	mgr.newTransport = createTransport
 	mgr.newSession = mgr.createSession
 	return mgr
 }

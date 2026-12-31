@@ -20,7 +20,7 @@ func TestYesNoShortHeightKeepsButtons(t *testing.T) {
 	for _, note := range []bool{false, true} {
 		for _, w := range []int{80, 40} {
 			for h := 2; h <= 8; h++ {
-				d := NewYesNo(&s, question.Question{
+				d := NewYesNo(&s, lookOf(question.Request{}), question.Question{
 					ID: "q", Type: question.TypeYesNo,
 					Text:        "Should we run the migration tonight?",
 					Description: "Downtime is about ten minutes.",

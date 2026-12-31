@@ -1,6 +1,7 @@
 package dialog
 
 import (
+	"slices"
 	"strings"
 
 	"charm.land/bubbles/v2/key"
@@ -24,11 +25,17 @@ type MultiChoice struct {
 }
 
 // NewMultiChoice creates a new inline multi-choice component.
-func NewMultiChoice(sty *styles.Styles, req question.Question) *MultiChoice {
-	cl := newChoiceList(sty, req)
+func NewMultiChoice(sty *styles.Styles, look questionLook, req question.Question) *MultiChoice {
+	cl := newChoiceList(sty, look, req)
+	selected := make(map[int]bool)
+	for i, ch := range req.Choices {
+		if slices.Contains(req.Selected, ch.ID) {
+			selected[i] = true
+		}
+	}
 	return &MultiChoice{
 		choiceList: cl,
-		selected:   make(map[int]bool),
+		selected:   selected,
 		keyToggle:  key.NewBinding(key.WithKeys(" ", "space"), key.WithHelp("space", "toggle")),
 		keyDone:    key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "done")),
 	}

@@ -18,8 +18,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestSessionScopedEventID verifies that exactly the four interactive
-// prompt event types are treated as session-scoped, and that their
+// TestSessionScopedEventID verifies that exactly the events that only
+// matter on screen are treated as session-scoped, and that their
 // session IDs are extracted for the delivery filter.
 func TestSessionScopedEventID(t *testing.T) {
 	t.Parallel()
@@ -32,7 +32,6 @@ func TestSessionScopedEventID(t *testing.T) {
 		{"permission request", pubsub.Event[permission.PermissionRequest]{Payload: permission.PermissionRequest{SessionID: "s1"}}, "s1"},
 		{"permission notification", pubsub.Event[permission.PermissionNotification]{Payload: permission.PermissionNotification{SessionID: "s2"}}, "s2"},
 		{"question request", pubsub.Event[question.Request]{Payload: question.Request{SessionID: "s3"}}, "s3"},
-		{"question notification", pubsub.Event[question.Notification]{Payload: question.Notification{SessionID: "s4"}}, "s4"},
 		{"tool progress", pubsub.Event[tools.ToolProgress]{Payload: tools.ToolProgress{SessionID: "s5", ToolCallID: "c1"}}, "s5"},
 		{"prompt queue", pubsub.Event[notify.QueueChanged]{Payload: notify.QueueChanged{SessionID: "s6"}}, "s6"},
 		{"shell progress", pubsub.Event[proto.ShellProgress]{Payload: proto.ShellProgress{SessionID: "s7"}}, "s7"},
@@ -57,7 +56,7 @@ func TestSessionScopedEventID(t *testing.T) {
 		{"empty permission request", pubsub.Event[permission.PermissionRequest]{}},
 		{"empty permission notification", pubsub.Event[permission.PermissionNotification]{}},
 		{"empty question request", pubsub.Event[question.Request]{}},
-		{"empty question notification", pubsub.Event[question.Notification]{}},
+		{"question notification", pubsub.Event[question.Notification]{Payload: question.Notification{SessionID: "s4"}}},
 		{"empty tool progress", pubsub.Event[tools.ToolProgress]{}},
 		{"empty prompt queue", pubsub.Event[notify.QueueChanged]{}},
 	}
@@ -107,10 +106,11 @@ func TestDeliverToClient(t *testing.T) {
 	t.Run("viewer receives, non-viewer does not", func(t *testing.T) {
 		t.Parallel()
 		c, ws, cidA, cidB := deliverFixture(t)
-		for _, ev := range []any{permReq, permNotif, qReq, qNotif, progressEv, queueEv} {
+		for _, ev := range []any{permReq, permNotif, qReq, progressEv, queueEv} {
 			require.True(t, c.deliverToClient(t.Context(), ws.ID, cidA, ev), "%T must reach the viewer", ev)
 			require.False(t, c.deliverToClient(t.Context(), ws.ID, cidB, ev), "%T must not reach the non-viewer", ev)
 		}
+		require.True(t, c.deliverToClient(t.Context(), ws.ID, cidB, qNotif), "its form may be open since it viewed the session")
 	})
 
 	t.Run("two clients viewing the same session both receive", func(t *testing.T) {
@@ -125,7 +125,7 @@ func TestDeliverToClient(t *testing.T) {
 		t.Parallel()
 		c, ws, cidA, _ := deliverFixture(t)
 		require.NoError(t, c.backend.SetCurrentSession(t.Context(), ws.ID, cidA, ""))
-		for _, ev := range []any{permReq, permNotif, qReq, qNotif} {
+		for _, ev := range []any{permReq, permNotif, qReq} {
 			require.False(t, c.deliverToClient(t.Context(), ws.ID, cidA, ev), "%T must not reach a session-less client", ev)
 		}
 	})

@@ -27,7 +27,7 @@ func TestSavedNotesAndAnswersWrap(t *testing.T) {
 		return strings.Join(strings.Fields(scr.String()), " ")
 	}
 
-	sc := NewSingleChoice(&s, question.Question{
+	sc := NewSingleChoice(&s, lookOf(question.Request{}), question.Question{
 		ID: "q", Type: question.TypeSingleChoice, Text: "Pick",
 		Choices: []question.Choice{{ID: "a", Label: "Alpha"}},
 	})
@@ -37,7 +37,7 @@ func TestSavedNotesAndAnswersWrap(t *testing.T) {
 	out := draw(sc)
 	require.Equal(t, 2, strings.Count(out, "ops first"), "note and answer must both be shown whole: %s", out)
 
-	yn := NewYesNo(&s, question.Question{ID: "q", Type: question.TypeYesNo, Text: "Sure?"})
+	yn := NewYesNo(&s, lookOf(question.Request{}), question.Question{ID: "q", Type: question.TypeYesNo, Text: "Sure?"})
 	yn.SetFocused(true)
 	yn.notes[question.QuestionNoteKey] = longNote
 	out = draw(yn)

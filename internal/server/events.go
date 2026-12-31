@@ -108,6 +108,7 @@ func wrapEvent(ev any) *pubsub.Payload {
 				Questions:          questionsToProto(e.Payload.Questions),
 				ConfirmTitle:       e.Payload.ConfirmTitle,
 				ConfirmDescription: e.Payload.ConfirmDescription,
+				MCPServer:          e.Payload.MCPServer,
 			},
 		})
 	case pubsub.Event[question.Notification]:
@@ -283,8 +284,10 @@ func wrapEvent(ev any) *pubsub.Payload {
 // sessionScopedEventID extracts the session ID from events that belong to a
 // single session (interactive prompts, live command output, and the prompt
 // queue). The second return value reports whether the event is session-scoped
-// at all. An event whose session ID is empty is treated as unscoped: it cannot
-// match any client's current session, so scoping it would drop it for everyone.
+// at all. How a question ended is not: a client may have left the session with
+// its form still waiting. An event whose session ID is empty is treated as
+// unscoped: it cannot match any client's current session, so scoping it would
+// drop it for everyone.
 func sessionScopedEventID(ev any) (string, bool) {
 	var id string
 	switch e := ev.(type) {
@@ -293,8 +296,6 @@ func sessionScopedEventID(ev any) (string, bool) {
 	case pubsub.Event[permission.PermissionNotification]:
 		id = e.Payload.SessionID
 	case pubsub.Event[question.Request]:
-		id = e.Payload.SessionID
-	case pubsub.Event[question.Notification]:
 		id = e.Payload.SessionID
 	case pubsub.Event[tools.ToolProgress]:
 		id = e.Payload.SessionID
@@ -621,6 +622,9 @@ func questionsToProto(qs []question.Question) []proto.QuestionItem {
 			Question:    q.Text,
 			Description: q.Description,
 			Choices:     choices,
+			Selected:    q.Selected,
+			Optional:    q.Optional,
+			Default:     q.Default,
 		}
 	}
 	return out

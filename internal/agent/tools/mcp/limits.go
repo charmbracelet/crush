@@ -32,8 +32,13 @@ func limitRequests(name string, m config.MCPConfig, oauth *mcpoauth.Handler) mcp
 				return next(ctx, method, req)
 			}
 			timedOut := fmt.Errorf("MCP server %q "+noAnswer+" %s within %s%s: %w", name, method, limit, hint, context.DeadlineExceeded)
-			ctx, cancel := context.WithTimeoutCause(ctx, limit, timedOut)
-			defer cancel()
+			ctx, cancel := context.WithCancelCause(ctx)
+			defer cancel(nil)
+			timer := time.AfterFunc(limit, func() { cancel(timedOut) })
+			defer timer.Stop()
+			if c, ok := ctx.Value(callKey{}).(*call); ok {
+				c.limitTo(timer, limit)
+			}
 			result, err := next(ctx, method, req)
 			if err != nil && context.Cause(ctx) == timedOut {
 				return nil, timedOut

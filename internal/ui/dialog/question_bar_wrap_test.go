@@ -44,7 +44,7 @@ func TestChoiceBarSurvivesWrapping(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			d := NewSingleChoice(&s, req)
+			d := NewSingleChoice(&s, lookOf(question.Request{}), req)
 			tc.setUp(d)
 
 			// A label of two rows, stated outright rather than by

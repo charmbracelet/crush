@@ -118,10 +118,11 @@ func (c *choiceList) clickedItem(x, y int) (idx int, ok bool) {
 
 // newChoiceList creates a choiceList with a configured fill-in
 // textarea and navigation bindings.
-func newChoiceList(sty *styles.Styles, req question.Question) choiceList {
+func newChoiceList(sty *styles.Styles, look questionLook, req question.Question) choiceList {
 	return choiceList{
-		questionEditor: newQuestionEditor(sty),
+		questionEditor: newQuestionEditor(sty, look),
 		Request:        req,
+		cursorIdx:      max(0, slices.IndexFunc(req.Choices, func(ch question.Choice) bool { return slices.Contains(req.Selected, ch.ID) })),
 		hoveredChoice:  -1,
 		hoverX:         -1,
 		hoverY:         -1,
@@ -134,7 +135,10 @@ func newChoiceList(sty *styles.Styles, req question.Question) choiceList {
 }
 
 func (c *choiceList) itemCount() int {
-	return len(c.Request.Choices) + 1 // +1 for fill-in
+	if c.look.custom {
+		return len(c.Request.Choices) + 1 // +1 for fill-in
+	}
+	return len(c.Request.Choices)
 }
 
 func (c *choiceList) isFillIn() bool {
@@ -334,13 +338,13 @@ func (c *choiceList) buildLines(innerWidth int, fillInPrefix string, itemFn choi
 	}
 
 	// Question header + blank separator.
-	push(questionHeader(c.Styles, c.focused, c.Request.Text, innerWidth))
+	push(c.look.header(c.Styles, c.focused, c.Request.Text, innerWidth))
 	c.headerRows = len(lines)
 	push("")
 
-	// Optional markdown description + blank separator.
+	// Optional description + blank separator.
 	if c.Request.Description != "" {
-		push(questionDescription(c.Styles, c.Request.Description, innerWidth))
+		push(c.look.description(c.Styles, c.Request.Description, innerWidth))
 		push("")
 	}
 
@@ -370,9 +374,24 @@ func (c *choiceList) buildLines(innerWidth int, fillInPrefix string, itemFn choi
 
 		// Blank separator — tag with current choice index so it's
 		// part of the clickable/hoverable zone.
-		lines = append(lines, contentLine{text: "", choiceIdx: i})
+		if c.look.spaced {
+			lines = append(lines, contentLine{text: "", choiceIdx: i})
+		}
 	}
 
+	c.fillInTop, c.fillInBottom = -1, -1
+	if c.look.custom {
+		lines = c.appendFillIn(lines, innerWidth, fillInPrefix)
+	}
+
+	// Trailing blank line for bottom padding.
+	push("")
+
+	return lines
+}
+
+// appendFillIn adds the row for an answer that is not among the choices.
+func (c *choiceList) appendFillIn(lines []contentLine, innerWidth int, fillInPrefix string) []contentLine {
 	// Fill-in: bar and prompt mirror a choice row. The prompt style
 	// is supplied by the component via fillInPrefix (pink when the
 	// fill-in is the selected item). The bar follows the active/hover
@@ -381,16 +400,14 @@ func (c *choiceList) buildLines(innerWidth int, fillInPrefix string, itemFn choi
 	fillInIdx := len(c.Request.Choices)
 	fillActive := c.isFillIn() && !c.mouseActive
 	fillHovered := c.mouseActive && c.hoveredChoice == fillInIdx
-	fillBar := barInactive
+	fillBar := "  "
 	if fillActive || fillHovered {
-		fillBar = barActive
+		fillBar = c.Styles.Editor.QuestionCursorBar.Render("┃ ")
 	}
 	linesBeforeFillIn := len(lines)
 	c.drawFillIn(&lines, innerWidth, fillBar, fillInPrefix, c.isFillIn(), false)
 
 	// Record fill-in row range for wheel-scroll bounds checking.
-	c.fillInTop = -1
-	c.fillInBottom = -1
 	for i := linesBeforeFillIn; i < len(lines); i++ {
 		if c.fillInTop < 0 {
 			c.fillInTop = i
@@ -403,10 +420,6 @@ func (c *choiceList) buildLines(innerWidth int, fillInPrefix string, itemFn choi
 	for i := linesBeforeFillIn; i < len(lines); i++ {
 		lines[i].choiceIdx = fillInIdx
 	}
-
-	// Trailing blank line for bottom padding.
-	push("")
-
 	return lines
 }
 

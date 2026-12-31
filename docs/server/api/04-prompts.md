@@ -189,6 +189,14 @@ A question's `type` is `yes_no`, `single_choice`, `multi_choice`, or
 }
 ```
 
+An MCP server can ask questions too. The request then has an `mcp_server` with
+its name. Show that name, and show the questions' text as plain text, since the
+server wrote it. Only the listed choices are valid, `selected` holds the IDs of the
+ones to preselect, and questions with `optional` may be left out. If one of those
+has a `default`, that's what is used then, so show it. There can be more questions
+and choices than the agent may send. To decline, answer with an empty
+`responses` list; to dismiss, cancel the batch.
+
 Use `selected_ids` for choices, `fill_in_text` for free text, and `yes` for yes
 or no questions. The server doesn't check `batch_request_id`. Your answer goes
 to whatever batch is waiting at that moment, so don't answer a batch that's

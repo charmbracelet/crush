@@ -39,3 +39,26 @@ func (b *Backend) CancelQuestion(workspaceID, batchID string) (bool, error) {
 	}
 	return ws.Questions.Cancel(batchID), nil
 }
+
+// canAnswerIn reports whether a client is there to answer questions in a
+// top-level session: a TUI, which can switch to it, one that shows it, or one
+// that never said what it shows and so gets every question. One that may still
+// connect again counts as well.
+func (ws *Workspace) canAnswerIn(sessionID string) bool {
+	ws.clientsMu.Lock()
+	defer ws.clientsMu.Unlock()
+	for _, cs := range ws.clients {
+		if cs.holdTimer != nil || cs.streams > 0 && (cs.terminalStreams > 0 || !cs.sessionReported || cs.currentSessionID == sessionID) {
+			return true
+		}
+	}
+	return false
+}
+
+// hasClient reports whether a client is connected, or may still connect again.
+// It could return to any session, whatever it shows now.
+func (ws *Workspace) hasClient() bool {
+	ws.clientsMu.Lock()
+	defer ws.clientsMu.Unlock()
+	return len(ws.clients) > 0
+}

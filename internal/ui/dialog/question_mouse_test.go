@@ -24,13 +24,13 @@ func TestQuestionButtonsRejectClippedCells(t *testing.T) {
 	sty := styles.CharmtonePantera()
 	narrow := image.Rect(5, 3, 12, 20)
 
-	d := NewYesNo(&sty, question.Question{ID: "yes", Text: "Continue?"})
+	d := NewYesNo(&sty, lookOf(question.Request{}), question.Question{ID: "yes", Text: "Continue?"})
 	yes := paintedTextPoint(t, drawScreen(d, narrow), "Yes")
 	done, handled := d.HandleMouseClick(narrow.Max.X, yes.Y)
 	require.False(t, done)
 	require.False(t, handled)
 
-	c := NewConfirmComponent(&sty, "Confirm", "Context", nil, nil, nil)
+	c := NewConfirmComponent(&sty, lookOf(question.Request{}), "Confirm", "Context", nil, nil, nil)
 	submitted := false
 	c.OnConfirm = func() { submitted = true }
 	yup := paintedTextPoint(t, drawScreen(c, narrow), "Yup!")

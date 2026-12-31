@@ -55,13 +55,13 @@ func TestQuestionAlignment(t *testing.T) {
 	text := "Should we migrate the analytics store to Postgres this sprint?"
 	desc := "This affects the nightly jobs and the dashboards team."
 	comps := map[string]questionResponder{
-		"single": NewSingleChoice(&s, question.Question{
+		"single": NewSingleChoice(&s, lookOf(question.Request{}), question.Question{
 			ID: "q", Type: question.TypeSingleChoice, Text: text, Description: desc,
 			Choices: []question.Choice{{ID: "a", Label: "Yes"}},
 		}),
-		"yesno":    NewYesNo(&s, question.Question{ID: "q", Type: question.TypeYesNo, Text: text, Description: desc}),
-		"freetext": NewFreeText(&s, question.Question{ID: "q", Type: question.TypeFreeText, Text: text, Description: desc}),
-		"confirm": NewConfirmComponent(&s, text, desc, []string{"One"},
+		"yesno":    NewYesNo(&s, lookOf(question.Request{}), question.Question{ID: "q", Type: question.TypeYesNo, Text: text, Description: desc}),
+		"freetext": NewFreeText(&s, lookOf(question.Request{}), question.Question{ID: "q", Type: question.TypeFreeText, Text: text, Description: desc}),
+		"confirm": NewConfirmComponent(&s, lookOf(question.Request{}), text, desc, []string{"One"},
 			[]question.Question{{ID: "q"}}, []*question.Answer{nil}),
 	}
 	for name, q := range comps {
@@ -147,7 +147,7 @@ func TestInlineQuestionEscLabels(t *testing.T) {
 func TestNewlineHintMatchesAcrossEditors(t *testing.T) {
 	t.Parallel()
 	s := styles.CharmtonePantera()
-	ft := NewFreeText(&s, question.Question{ID: "q", Type: question.TypeFreeText, Text: "Why?"})
+	ft := NewFreeText(&s, lookOf(question.Request{}), question.Question{ID: "q", Type: question.TypeFreeText, Text: "Why?"})
 	ft.SetFocused(true)
 	p := newTestPlanHandoff()
 	p.HandleKey(tea.KeyPressMsg{Code: 'n', Text: "n"})

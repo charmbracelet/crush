@@ -20,6 +20,7 @@ type FreeText struct {
 	Styles  *styles.Styles
 	Request question.Question
 	focused bool
+	look    questionLook
 
 	editor       textarea.Model
 	scrollOffset int  // lines scrolled past the top of the textarea viewport
@@ -43,8 +44,8 @@ const (
 )
 
 // NewFreeText creates a new free-text question component.
-func NewFreeText(sty *styles.Styles, req question.Question) *FreeText {
-	ta := newQuestionTextarea(sty, "Type your answer...", 1000)
+func NewFreeText(sty *styles.Styles, look questionLook, req question.Question) *FreeText {
+	ta := newQuestionTextarea(sty, "Type your answer...", look.textLimit)
 	ta.DynamicHeight = false
 	ta.MinHeight = freeTextMinEditorHeight
 	ta.MaxHeight = freeTextMaxEditorHeight
@@ -53,6 +54,7 @@ func NewFreeText(sty *styles.Styles, req question.Question) *FreeText {
 	return &FreeText{
 		Styles:   sty,
 		Request:  req,
+		look:     look,
 		editor:   ta,
 		keyEnter: key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "submit")),
 		// Hint ctrl+j like the main editor and plan feedback: it works
@@ -60,6 +62,8 @@ func NewFreeText(sty *styles.Styles, req question.Question) *FreeText {
 		keyNewline: key.NewBinding(key.WithKeys("shift+enter", "alt+enter", "ctrl+j"), key.WithHelp("ctrl+j", "newline")),
 		keyClose:   CloseKey,
 		keyEdit:    key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "edit")),
+
+		lastResponse: question.Answer{QuestionID: req.ID},
 	}
 }
 
@@ -92,6 +96,10 @@ func (d *FreeText) HandleKey(msg tea.KeyPressMsg) (done, handled bool, cmd tea.C
 			})
 			return true, true, nil
 		}
+		if d.Request.Optional {
+			d.answer(question.Answer{QuestionID: d.Request.ID})
+			return true, true, nil
+		}
 		return false, true, nil
 	case key.Matches(msg, d.keyNewline):
 		d.editor.InsertRune('\n')
@@ -117,6 +125,9 @@ func (d *FreeText) Response() question.Answer {
 	if val := strings.TrimSpace(d.editor.Value()); val != "" {
 		return question.Answer{QuestionID: d.Request.ID, FillInText: val}
 	}
+	if d.Request.Optional {
+		return question.Answer{QuestionID: d.Request.ID} // It may have been cleared.
+	}
 	return d.lastResponse
 }
 
@@ -140,10 +151,10 @@ func (d *FreeText) Height(width int) int {
 	if w <= 0 {
 		w = choiceListMaxWidth
 	}
-	h := lipgloss.Height(questionHeader(d.Styles, d.focused, d.Request.Text, w)) // question
-	h++                                                                          // blank
+	h := lipgloss.Height(d.look.header(d.Styles, d.focused, d.Request.Text, w)) // question
+	h++                                                                         // blank
 	if d.Request.Description != "" {
-		h += lipgloss.Height(questionDescription(d.Styles, d.Request.Description, w))
+		h += lipgloss.Height(d.look.description(d.Styles, d.Request.Description, w))
 		h++ // blank
 	}
 	h += freeTextMinEditorHeight // textarea (minimum; grows to fill at draw time)
@@ -154,12 +165,14 @@ func (d *FreeText) Height(width int) int {
 // Draw renders the free-text question directly to screen.
 // Returns the cursor position, or nil.
 //
-// The question header, description, and textarea share a single
-// scroll buffer so the title scrolls away as the answer grows,
-// matching the choice and confirm components. This keeps the
-// textarea from being permanently squeezed by fixed header rows.
+// The question header stays at the top, as in the choice and confirm
+// components. The description and textarea below it share a scroll buffer.
 func (d *FreeText) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	d.lastWidth = area.Dx()
+	rows := strings.Split(d.look.header(d.Styles, d.focused, d.Request.Text, area.Dx()), "\n")
+	pinned := max(0, min(len(rows), area.Dy()-1))
+	drawStyledText(scr, image.Rect(area.Min.X, area.Min.Y, area.Max.X, area.Min.Y+pinned), strings.Join(rows[:pinned], "\n"))
+	area.Min.Y += pinned
 	viewport := area.Dy()
 
 	barActive := d.Styles.Editor.QuestionCursorBar.Render("┃ ")
@@ -176,21 +189,17 @@ func (d *FreeText) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		cursorX int
 	}
 
-	// build renders the full content (header, description, textarea)
+	// build renders what scrolls (description, textarea)
 	// into a flat line buffer at the given content width. Returns
 	// the buffer and the row index of the cursor (-1 if none).
 	build := func(contentWidth int) ([]ftLine, int) {
 		var lines []ftLine
 		cursorRow := -1
 
-		header := questionHeader(d.Styles, d.focused, d.Request.Text, contentWidth)
-		for _, l := range strings.Split(header, "\n") {
-			lines = append(lines, ftLine{text: l, cursorX: -1})
-		}
 		lines = append(lines, ftLine{cursorX: -1}) // blank
 
 		if d.Request.Description != "" {
-			desc := questionDescription(d.Styles, d.Request.Description, contentWidth)
+			desc := d.look.description(d.Styles, d.Request.Description, contentWidth)
 			for _, l := range strings.Split(desc, "\n") {
 				lines = append(lines, ftLine{text: l, cursorX: -1})
 			}
@@ -257,7 +266,7 @@ func (d *FreeText) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		if ln.cursorX >= 0 && ln.cursorX < contentWidth && baseCursor != nil {
 			c := *baseCursor
 			c.X = ln.cursorX
-			c.Y = screenRow
+			c.Y = pinned + screenRow
 			cur = &c
 		}
 	}

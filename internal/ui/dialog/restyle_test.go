@@ -140,8 +140,8 @@ func TestRefreshStyles_QuestionForm(t *testing.T) {
 	t.Parallel()
 	old := styles.CharmtonePantera()
 	form := NewQuestionForm(&old, question.Request{})
-	single := NewSingleChoice(&old, question.Question{})
-	form.questions = append(form.questions, single, NewFreeText(&old, question.Question{}))
+	single := NewSingleChoice(&old, lookOf(question.Request{}), question.Question{})
+	form.questions = append(form.questions, single, NewFreeText(&old, lookOf(question.Request{}), question.Question{}))
 
 	fresh := restyleTheme(t)
 	old = fresh

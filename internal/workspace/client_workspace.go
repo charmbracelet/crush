@@ -1748,8 +1748,12 @@ func (w *ClientWorkspace) afterReconnect(send func(tea.Msg)) {
 		slog.Warn("Failed to refresh workspace after reconnect", "error", err)
 	}
 	w.resyncHostTheme(ctx, send)
+	pending, err := w.client.PendingPrompts(ctx, w.workspaceID())
+	if err != nil {
+		slog.Debug("Failed to list pending prompts after reconnect", "error", err)
+	}
 	// Sent last so the UI's re-probe sees the refreshed snapshot.
-	send(ConnectionEvent{State: ConnectionRecovered})
+	send(ConnectionEvent{State: ConnectionRecovered, Questions: pending.Questions})
 }
 
 // reconnectResyncTimeout bounds the reads afterReconnect makes.
@@ -1958,6 +1962,7 @@ func (w *ClientWorkspace) translateEvent(ev any) tea.Msg {
 				Questions:          protoQuestionsToDomain(e.Payload.Questions),
 				ConfirmTitle:       e.Payload.ConfirmTitle,
 				ConfirmDescription: e.Payload.ConfirmDescription,
+				MCPServer:          e.Payload.MCPServer,
 			},
 		}
 	case pubsub.Event[proto.QuestionNotification]:
@@ -2322,6 +2327,9 @@ func protoQuestionsToDomain(qs []proto.QuestionItem) []question.Question {
 			Text:        q.Question,
 			Description: q.Description,
 			Choices:     choices,
+			Selected:    q.Selected,
+			Optional:    q.Optional,
+			Default:     q.Default,
 		}
 	}
 	return out

@@ -1374,7 +1374,8 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCal
 			},
 			func([]fantasy.StepResult) bool { return todos.tickedOff },
 			func(steps []fantasy.StepResult) bool {
-				return hasRepeatedToolCalls(steps, loopDetectionWindowSize, loopDetectionMaxRepeats)
+				return hasRepeatedToolCalls(steps, loopDetectionWindowSize, loopDetectionMaxRepeats) ||
+					hasRepeatedToolErrors(steps, errorLoopDetectionMaxRepeats)
 			},
 			func(steps []fantasy.StepResult) bool {
 				return call.MaxSteps > 0 && call.continuation.stepsTaken+len(steps) >= call.MaxSteps

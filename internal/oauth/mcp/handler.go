@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -54,7 +55,8 @@ func WithoutInteractive(ctx context.Context) context.Context {
 const callbackPath = "/callback"
 
 // callbackPorts are the localhost ports tried, in order, for the OAuth
-// redirect listener. The first available one is used.
+// redirect listener. The first available one is used. The document at
+// clientMetadataURL lists them, so change it there first.
 var callbackPorts = []int{
 	40704, 40705, 40706, 40707, 40708,
 	40709, 40710, 40711, 40712, 40713,
@@ -255,7 +257,7 @@ func NewHandler(
 		},
 	}
 
-	cfg.Client.Transport = authServerRecorder{cfg.Client.Transport}
+	cfg.Client.Transport = publicClientTransport{authServerRecorder{cfg.Client.Transport}}
 
 	// An explicitly configured client is for servers without dynamic client
 	// registration, like GitHub or Slack.
@@ -269,6 +271,9 @@ func NewHandler(
 				ClientSecret: preregistered.ClientSecret,
 			}
 		}
+	} else if slices.Contains(callbackPorts, port) {
+		// The SDK prefers it to registering, if the server supports it.
+		cfg.ClientIDMetadataDocumentConfig = &auth.ClientIDMetadataDocumentConfig{URL: clientMetadataURL}
 	}
 
 	// Restore a saved token as the initial token source so the SDK uses

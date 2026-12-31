@@ -2,6 +2,7 @@ package dialog
 
 import (
 	"image"
+	"image/color"
 	"strings"
 	"testing"
 
@@ -242,4 +243,25 @@ func TestArgumentsInputFillsDialog(t *testing.T) {
 		require.Equalf(t, a.viewport.Width(), lipgloss.Width(in.Prompt)+in.Width()+1,
 			"input does not fill the dialog at %d cols", w)
 	}
+}
+
+// TestCompactDialogInstructionColor verifies the instruction is drawn like the
+// one in the other prompts, not like the label of an unfocused field.
+func TestCompactDialogInstructionColor(t *testing.T) {
+	t.Parallel()
+	d := compactDialog(t)
+	scr := uv.NewScreenBuffer(100, 30)
+	d.Draw(scr, image.Rect(0, 0, 100, 30))
+	for y, row := range strings.Split(scr.String(), "\n") {
+		before, _, found := strings.Cut(row, "Optional:")
+		if !found {
+			continue
+		}
+		cell := scr.CellAt(lipgloss.Width(before), y)
+		require.Equal(t, "O", cell.Content)
+		want := color.RGBAModel.Convert(d.com.Styles.Dialog.PromptMessage.GetForeground())
+		require.Equal(t, want, color.RGBAModel.Convert(cell.Style.Fg))
+		return
+	}
+	require.Fail(t, "instruction not drawn")
 }

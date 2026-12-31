@@ -144,7 +144,7 @@ func NewArguments(com *common.Common, title, description string, arguments []com
 // emphasize before compacting. With canPreview, it also offers to write the
 // checkpoint for reading first.
 func NewCompactArguments(com *common.Common, action ActionSummarize, canPreview bool) *Arguments {
-	description := com.Styles.Dialog.Arguments.InputLabelBlurred.Render("Optional: tell the checkpoint what to emphasize.")
+	description := com.Styles.Dialog.PromptMessage.UnsetPadding().Render("Optional: tell the checkpoint what to emphasize.")
 	a := NewArguments(com, "Compact Session", description, compactArguments(), action)
 	a.hideLabels = true
 	a.keyMap.Confirm.SetHelp("enter", "compact")

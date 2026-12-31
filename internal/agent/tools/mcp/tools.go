@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"iter"
+	"log/slog"
 	"slices"
 
 	"github.com/charmbracelet/crush/internal/config"
@@ -77,20 +78,43 @@ func getTools(ctx context.Context, session *ClientSession) ([]*Tool, error) {
 	// Always list tools to get the actual available tools.
 	// The InitializeResult Capabilities.Tools field may be an empty object {},
 	// which is valid per MCP spec, but we still need to call ListTools to discover tools.
-	return collect(session.Tools(ctx, nil))
+	return listAll(func(cursor string) ([]*Tool, string, error) {
+		result, err := session.ListTools(ctx, &mcp.ListToolsParams{Cursor: cursor})
+		if err != nil {
+			return nil, "", err
+		}
+		return result.Tools, result.NextCursor, nil
+	}, func(t *Tool) string { return t.Name })
 }
 
-// collect drains a paginated list iterator, so servers that split
-// tools/list, prompts/list or resources/list across pages are read in full.
-func collect[T any](seq iter.Seq2[*T, error]) ([]*T, error) {
+// listAll reads every page of a list. The SDK's own iterators never stop if a
+// server keeps returning the same cursor. Items that a server repeats are
+// dropped, since providers reject two tools with one name.
+func listAll[T any](list func(cursor string) (page []*T, next string, err error), key func(*T) string) ([]*T, error) {
 	var items []*T
-	for item, err := range seq {
+	listed := map[string]bool{}
+	cursors := map[string]bool{}
+	for cursor := ""; ; {
+		page, next, err := list(cursor)
 		if err != nil {
 			return nil, err
 		}
-		items = append(items, item)
+		for _, item := range page {
+			if !listed[key(item)] {
+				listed[key(item)] = true
+				items = append(items, item)
+			}
+		}
+		if next == "" {
+			return items, nil
+		}
+		if cursors[next] {
+			slog.Warn("MCP server repeated a list cursor; ignoring further pages")
+			return items, nil
+		}
+		cursors[next] = true
+		cursor = next
 	}
-	return items, nil
 }
 
 // updateTools records a server's tools after allow/deny filtering and returns how many remain.

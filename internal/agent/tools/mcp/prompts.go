@@ -53,7 +53,13 @@ func getPrompts(ctx context.Context, c *ClientSession) ([]*Prompt, error) {
 	if c.InitializeResult().Capabilities.Prompts == nil {
 		return nil, nil
 	}
-	return collect(c.Prompts(ctx, nil))
+	return listAll(func(cursor string) ([]*Prompt, string, error) {
+		result, err := c.ListPrompts(ctx, &mcp.ListPromptsParams{Cursor: cursor})
+		if err != nil {
+			return nil, "", err
+		}
+		return result.Prompts, result.NextCursor, nil
+	}, func(p *Prompt) string { return p.Name })
 }
 
 // updatePrompts records a server's prompts and returns how many there are.

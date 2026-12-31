@@ -62,3 +62,16 @@ func names[T any](items []*T, name func(*T) string) []string {
 	}
 	return out
 }
+
+// A server that ignores the cursor must not be asked for pages forever.
+func TestListAllStopsAtARepeatedCursor(t *testing.T) {
+	t.Parallel()
+	asked := 0
+	tools, err := listAll(func(string) ([]*mcp.Tool, string, error) {
+		asked++
+		return []*mcp.Tool{{Name: "only"}}, "2", nil
+	}, func(t *mcp.Tool) string { return t.Name })
+	require.NoError(t, err)
+	require.Equal(t, 2, asked)
+	require.Equal(t, []string{"only"}, names(tools, func(t *mcp.Tool) string { return t.Name }))
+}

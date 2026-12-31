@@ -86,9 +86,9 @@ func NewAuthMethod(
 	m.help = help.New()
 	m.help.Styles = com.Styles.DialogHelpStyles()
 
-	// Vim-style h/l work too, but stay out of the help bar.
+	// Vim movement keys work too, but stay out of the help bar.
 	m.keyMap.Choose = key.NewBinding(
-		key.WithKeys("left", "right", "up", "down", "tab", "shift+tab", "h", "l"),
+		key.WithKeys("left", "right", "up", "down", "tab", "shift+tab", "h", "j", "k", "l"),
 		key.WithHelp("←/→", "choose"),
 	)
 	m.keyMap.Select = key.NewBinding(
@@ -199,7 +199,7 @@ func (m *AuthMethod) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	width, innerWidth := authWidths(t, area, defaultAuthMethodDialogMaxWidth)
 
 	promptText := t.Dialog.AuthMethod.Prompt.Width(innerWidth).Render("How would you like to authenticate?")
-	help := renderDialogHelp(t, &m.help, m, innerWidth)
+	help := renderStepHelp(t, &m.help, m, innerWidth, area.Dx(), m.isOnboarding)
 
 	// The OAuth card names the account the sign-in uses, which is
 	// provider-specific: ChatGPT for OpenAI, Grok for xAI.

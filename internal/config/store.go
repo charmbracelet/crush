@@ -398,6 +398,7 @@ func (s *ConfigStore) RefetchHyperProvider(ctx context.Context) error {
 	nc := s.config.cloneForWrite()
 	if pc, ok := nc.Providers.Get(string(hyperProvider.ID)); ok {
 		pc.Models = hyperProvider.Models
+		pc.HyperDefaultModelID = new(hyperProvider.DefaultLargeModelID)
 		if hyperProvider.APIEndpoint != "" {
 			pc.BaseURL = hyperProvider.APIEndpoint
 		}
@@ -784,11 +785,19 @@ func (s *ConfigStore) RemoveConfigField(scope Scope, key string) error {
 //
 // The write skips the full disk reparse/reload (which would rebuild the
 // provider catalog and agents on every model switch and dominate selection
-// latency); agents are refreshed separately by the caller (see
+// latency); existing agents are refreshed separately by the caller (see
 // UpdateAgentModel).
 func (s *ConfigStore) UpdatePreferredModel(scope Scope, modelType SelectedModelType, model SelectedModel) error {
 	return s.update(scope, func(c *Config) map[string]any {
-		return s.updatePreferredModelFields(c, modelType, model)
+		fields := s.updatePreferredModelFields(c, modelType, model)
+		// Load skips agent setup while the selected provider needs sign-in.
+		// Picking a different provider can make the selection usable without
+		// a credential change to trigger a reload.
+		if modelType == SelectedModelTypeLarge && len(c.Agents) == 0 &&
+			c.Providers != nil && c.Options != nil && c.HasUsableSelection() {
+			c.SetupAgents()
+		}
+		return fields
 	})
 }
 

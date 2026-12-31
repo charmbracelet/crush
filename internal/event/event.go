@@ -29,6 +29,7 @@ var (
 	client posthog.Client
 
 	baseProps = posthog.NewProperties().
+			Set("product", "crush").
 			Set("GOOS", runtime.GOOS).
 			Set("GOARCH", runtime.GOARCH).
 			Set("TERM", os.Getenv("TERM")).
@@ -61,9 +62,10 @@ var (
 	ready   = make(chan struct{}) // Closed once client and distinctId are set.
 )
 
-// item is either an event to upload or a request to flush.
 type item struct {
 	build func(distinctID string) posthog.Message
+	// Claim one-time milestones on the uploader, in capture order.
+	claim func() bool
 	flush *flushRequest
 }
 
@@ -94,6 +96,8 @@ func run() {
 
 	for it := range queue {
 		switch {
+		case it.claim != nil && !it.claim():
+			continue
 		case it.flush != nil:
 			flushAndClose(it.flush.deadline)
 			close(it.flush.done)
@@ -125,11 +129,15 @@ func flushAndClose(deadline time.Time) {
 // enqueue hands an event to the uploader, dropping it when metrics are off or
 // the queue is full.
 func enqueue(build func(distinctID string) posthog.Message) {
+	enqueueItem(item{build: build})
+}
+
+func enqueueItem(it item) {
 	if !started.Load() {
 		return
 	}
 	select {
-	case queue <- item{build: build}:
+	case queue <- it:
 	default:
 		slog.Warn("Dropping a telemetry event: the queue is full")
 	}
@@ -153,10 +161,15 @@ func GetID() string {
 
 // send logs an event to PostHog with the given event name and properties.
 func send(event string, props ...any) {
+	sendIf(nil, event, props...)
+}
+
+func sendIf(claim func() bool, event string, props ...any) {
+	at := time.Now()
 	properties := pairsToProps(props...).Merge(baseProps)
-	enqueue(func(id string) posthog.Message {
-		return posthog.Capture{DistinctId: id, Event: event, Properties: properties}
-	})
+	enqueueItem(item{claim: claim, build: func(id string) posthog.Message {
+		return posthog.Capture{DistinctId: id, Event: event, Properties: properties, Timestamp: at}
+	}})
 }
 
 // Error logs an error event to PostHog with the error type and message.

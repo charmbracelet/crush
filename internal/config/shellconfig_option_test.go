@@ -29,6 +29,8 @@ func TestShellConfigOptionPositiveMetricsFalse(t *testing.T) {
 
 // The bare positive form defaults to true, which inverts to disable = false.
 func TestShellConfigOptionPositiveMetricsBare(t *testing.T) {
+	t.Setenv("CRUSH_DISABLE_METRICS", "")
+	t.Setenv("DO_NOT_TRACK", "")
 	store := loadCrushSh(t, `option metrics`)
 	require.False(t, store.Config().Options.DisableMetrics, "metrics on => disable_metrics false")
 }

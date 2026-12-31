@@ -163,12 +163,14 @@ type HostContext struct {
 // SessionID may arrive first, and filtering by SessionID alone
 // would terminate the caller before its own turn ran.
 type RunComplete struct {
-	SessionID string `json:"session_id"`
-	RunID     string `json:"run_id,omitempty"`
-	MessageID string `json:"message_id"`
-	Text      string `json:"text,omitempty"`
-	Error     string `json:"error,omitempty"`
-	Cancelled bool   `json:"cancelled,omitempty"`
+	SessionID     string `json:"session_id"`
+	RunID         string `json:"run_id,omitempty"`
+	SubmissionID  string `json:"submission_id,omitempty"`
+	MessageID     string `json:"message_id"`
+	Text          string `json:"text,omitempty"`
+	Error         string `json:"error,omitempty"`
+	ErrorCategory string `json:"error_category,omitempty"`
+	Cancelled     bool   `json:"cancelled,omitempty"`
 }
 
 // SkillInfo describes a visible skill exposed to a frontend.
@@ -244,6 +246,9 @@ type AgentMessage struct {
 	Headless  bool   `json:"headless,omitempty"`
 	SessionID string `json:"session_id"`
 	RunID     string `json:"run_id,omitempty"`
+	// SubmissionID labels existing events without requesting an independent
+	// turn. A prompt folded into another turn may have no event of its own.
+	SubmissionID string `json:"submission_id,omitempty"`
 	// ClientID names the client that sent the prompt, so what it started
 	// can be told from other clients' work in the session.
 	ClientID    string       `json:"client_id,omitempty"`

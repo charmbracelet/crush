@@ -56,12 +56,20 @@ func (m *OAuthHyper) initiateAuth(ctx context.Context) tea.Msg {
 	}
 }
 
+// oauthExchange separates device approval from the access token request.
+type oauthExchange func(context.Context) tea.Msg
+
 func (m *OAuthHyper) startPolling(ctx context.Context, deviceCode string, expiresIn int) tea.Msg {
 	refreshToken, err := hyper.PollForToken(ctx, deviceCode, expiresIn)
 	if err != nil {
 		return ActionOAuthErrored{err}
 	}
+	return oauthExchange(func(ctx context.Context) tea.Msg {
+		return exchangeHyperToken(ctx, refreshToken)
+	})
+}
 
+func exchangeHyperToken(ctx context.Context, refreshToken string) tea.Msg {
 	token, err := hyper.ExchangeToken(ctx, refreshToken)
 	if err != nil {
 		return ActionOAuthErrored{fmt.Errorf("token exchange failed: %w", err)}

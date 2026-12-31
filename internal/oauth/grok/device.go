@@ -107,15 +107,15 @@ func PollForToken(ctx context.Context, deviceCode string, expiresIn int) (*oauth
 		case "slow_down":
 			interval += pollInterval
 		case "expired_token":
-			return nil, fmt.Errorf("device code expired, please try again")
+			return nil, oauth.ErrDeviceCodeExpired
 		case "access_denied":
-			return nil, fmt.Errorf("authorization was denied")
+			return nil, oauth.ErrAccessDenied
 		default:
 			return nil, err
 		}
 
 		if !time.Now().Before(deadline) {
-			return nil, fmt.Errorf("device code expired, please try again")
+			return nil, oauth.ErrDeviceCodeExpired
 		}
 		select {
 		case <-ctx.Done():

@@ -5,6 +5,7 @@ import (
 	"maps"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -71,8 +72,20 @@ func (e crushAliasEnv) Env() []string {
 func (c *Config) resolveEnvironment(workingDir string) (vars map[string]string, resolver VariableResolver, providerEnv env.Env, providerResolver VariableResolver) {
 	vars = c.resolveEnv(workingDir)
 	overlay := overlayEnv{vars: vars}
+	// Keep either opt-out before exports can mask the process setting or
+	// redaction can hide the workspace setting from a client.
+	if MetricsDisabledByEnv(overlayEnv{}.Get) || MetricsDisabledByEnv(overlay.Get) {
+		c.Options.DisableMetrics = true
+	}
 	providerEnv = crushAliasEnv{overlay}
 	return vars, NewShellVariableResolver(overlay, WithWorkingDir(workingDir)), providerEnv, NewShellVariableResolver(providerEnv, WithWorkingDir(workingDir))
+}
+
+// MetricsDisabledByEnv reports whether the environment opts out of metrics.
+func MetricsDisabledByEnv(getenv func(string) string) bool {
+	disabled, _ := strconv.ParseBool(getenv("CRUSH_DISABLE_METRICS"))
+	doNotTrack, _ := strconv.ParseBool(getenv("DO_NOT_TRACK"))
+	return disabled || doNotTrack
 }
 
 // resolveEnv expands the config's env block in sorted key order, each key

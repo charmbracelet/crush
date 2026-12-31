@@ -193,6 +193,25 @@ func (t *Token) SetExpiresIn() {
 	t.ExpiresIn = int(time.Until(time.Unix(t.ExpiresAt, 0)).Seconds())
 }
 
+// AuthorizationError preserves the provider's grant outcome separately
+// from its display text, which can contain sensitive information.
+type AuthorizationError struct {
+	Code    string
+	Message string
+}
+
+func (e *AuthorizationError) Error() string { return e.Message }
+
+// CallbackError represents an error returned to the browser redirect URI.
+func CallbackError(code, description string) error {
+	return &AuthorizationError{Code: code, Message: fmt.Sprintf("authorization failed: %s: %s", code, description)}
+}
+
+var (
+	ErrDeviceCodeExpired = &AuthorizationError{Code: "expired_token", Message: "device code expired, please try again"}
+	ErrAccessDenied      = &AuthorizationError{Code: "access_denied", Message: "authorization was denied"}
+)
+
 // TokenExchangeError represents a failed OAuth token exchange. It carries
 // the HTTP status code and keeps the response body so callers can tell
 // recoverable failures (a temporary server error) from terminal ones (a

@@ -102,7 +102,7 @@ func (f *BrowserFlow) Wait(ctx context.Context) (*oauth.Token, error) {
 
 	query := req.URL.Query()
 	if code := query.Get("error"); code != "" {
-		return nil, fmt.Errorf("authorization failed: %s: %s", code, query.Get("error_description"))
+		return nil, oauth.CallbackError(code, query.Get("error_description"))
 	}
 	if got := query.Get("state"); got != f.state {
 		return nil, fmt.Errorf("authorization state mismatch")

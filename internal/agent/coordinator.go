@@ -619,6 +619,7 @@ func (c *coordinator) run(ctx context.Context, accept *AcceptedRun, report *repo
 		call := SessionAgentCall{
 			SessionID:         sessionID,
 			RunID:             runID,
+			SubmissionID:      message.SubmissionID(ctx),
 			ClientID:          clientIDFromContext(ctx),
 			Channel:           channel,
 			Prompt:            prompt,

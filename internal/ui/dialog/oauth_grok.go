@@ -78,7 +78,14 @@ func (m *OAuthGrok) startPolling(ctx context.Context, deviceCode string, expires
 	if deviceErr != nil {
 		return ActionOAuthErrored{Error: err}
 	}
-	return deviceCodeInitiate(device)
+	return oauthDeviceFallback{err: err, device: deviceCodeInitiate(device)}
+}
+
+// oauthDeviceFallback retains the reason for leaving the browser flow
+// when a device grant can still recover the sign-in.
+type oauthDeviceFallback struct {
+	err    error
+	device ActionInitiateOAuth
 }
 
 func (m *OAuthGrok) supportsCodeEntry() bool {
@@ -98,7 +105,7 @@ func (m *OAuthGrok) submitCode(ctx context.Context, input string) tea.Msg {
 
 // deviceCodeInitiate turns a device authorization into the message that
 // moves the dialog to its code-display state.
-func deviceCodeInitiate(deviceCode *grok.DeviceCode) tea.Msg {
+func deviceCodeInitiate(deviceCode *grok.DeviceCode) ActionInitiateOAuth {
 	return ActionInitiateOAuth{
 		DeviceCode:      deviceCode.DeviceCode,
 		UserCode:        deviceCode.UserCode,

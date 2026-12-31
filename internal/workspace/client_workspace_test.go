@@ -379,6 +379,40 @@ func TestTranslateEvent_UnusedEventsAreQuiet(t *testing.T) {
 	require.Empty(t, logs.String())
 }
 
+func TestClientWorkspaceRunCorrelation(t *testing.T) {
+	t.Parallel()
+
+	got := make(chan proto.AgentMessage, 1)
+	srv := clienttest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req proto.AgentMessage
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		got <- req
+		w.WriteHeader(http.StatusAccepted)
+	}))
+	defer srv.Close()
+
+	u, err := url.Parse(srv.URL)
+	require.NoError(t, err)
+	c, err := client.NewClient(t.TempDir(), "tcp", u.Host)
+	require.NoError(t, err)
+	ws := NewClientWorkspace(c, proto.Workspace{ID: "ws-1"})
+	require.NoError(t, ws.AgentRun(message.WithSubmissionID(t.Context(), "turn-1"), "s1", "hello"))
+	req := <-got
+	require.Empty(t, req.RunID)
+	require.Equal(t, "turn-1", req.SubmissionID)
+	n := ws.translateEvent(pubsub.Event[proto.AgentEvent]{
+		Payload: proto.AgentEvent{SessionID: "s1", SubmissionID: req.SubmissionID, ErrorCategory: "auth"},
+	}).(pubsub.Event[notify.Notification])
+	require.Equal(t, req.SubmissionID, n.Payload.SubmissionID)
+	require.Equal(t, "auth", n.Payload.ErrorCategory)
+	out := ws.translateEvent(pubsub.Event[proto.RunComplete]{
+		Payload: proto.RunComplete{SessionID: "s1", SubmissionID: req.SubmissionID, Error: "denied", ErrorCategory: "auth"},
+	}).(pubsub.Event[notify.RunComplete])
+	require.Empty(t, out.Payload.RunID)
+	require.Equal(t, "turn-1", out.Payload.SubmissionID)
+	require.Equal(t, "auth", out.Payload.ErrorCategory)
+}
+
 func TestTranslateReauthenticateEvent(t *testing.T) {
 	t.Parallel()
 

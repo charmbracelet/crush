@@ -105,15 +105,15 @@ func (f *DeviceFlow) Wait(ctx context.Context) (*oauth.Token, error) {
 		case "slow_down":
 			interval += pollInterval
 		case "expired_token":
-			return nil, errors.New("device code expired, please try again")
+			return nil, oauth.ErrDeviceCodeExpired
 		case "access_denied":
-			return nil, errors.New("authorization was denied")
+			return nil, oauth.ErrAccessDenied
 		default:
 			return nil, err
 		}
 
 		if !time.Now().Before(deadline) {
-			return nil, errors.New("device code expired, please try again")
+			return nil, oauth.ErrDeviceCodeExpired
 		}
 		select {
 		case <-ctx.Done():

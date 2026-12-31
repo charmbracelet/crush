@@ -135,7 +135,7 @@ func (a *sessionAgent) runTurns(ctx context.Context, lease *sessionLease, call *
 		a.completeTurn(ctx, *call, out, next != nil)
 		result = out.result
 		if err == nil && out.err != nil {
-			err = &TurnError{RunID: call.RunID, Err: out.err}
+			err = &TurnError{RunID: call.RunID, SubmissionID: call.SubmissionID, Err: out.err}
 		}
 		call = next
 	}
@@ -222,6 +222,24 @@ type turnOutcome struct {
 	continued bool
 }
 
+// A provider can stop with an error or content filter without failing
+// the request. Report the outcome without changing the error returned to
+// the caller.
+func (out turnOutcome) errorCategory() string {
+	if out.err != nil {
+		return RunErrorCategory(out.err)
+	}
+	if out.assistant != nil {
+		switch out.assistant.FinishReason() {
+		case message.FinishReasonError:
+			return "provider error"
+		case message.FinishReasonContentFilter:
+			return "content filter"
+		}
+	}
+	return ""
+}
+
 // announceTurn tells observers that a turn succeeded.
 func (a *sessionAgent) announceTurn(ctx context.Context, call SessionAgentCall, out turnOutcome) {
 	if out.err != nil {
@@ -231,11 +249,18 @@ func (a *sessionAgent) announceTurn(ctx context.Context, call SessionAgentCall, 
 		a.fireTurnHook(ctx, call, turnEndEvent(nil, call.fullReply(out.assistant.Content().String())))
 	}
 	if !out.continued && !call.NonInteractive && a.notify != nil {
-		a.notify.Publish(pubsub.CreatedEvent, notify.Notification{
+		n := notify.Notification{
 			SessionID:    call.SessionID,
 			SessionTitle: out.sessionTitle,
 			Type:         notify.TypeAgentFinished,
-		})
+		}
+		// A handoff to a queued prompt suppresses RunComplete. This
+		// existing notification still identifies the finished prompt.
+		if call.SubmissionID != "" && ctx.Err() == nil {
+			n.SubmissionID = call.SubmissionID
+			n.ErrorCategory = out.errorCategory()
+		}
+		a.notify.Publish(pubsub.CreatedEvent, n)
 	}
 }
 
@@ -256,6 +281,9 @@ func (a *sessionAgent) completeTurn(ctx context.Context, call SessionAgentCall, 
 	// A waiter on a RunID gets no other text than this.
 	if call.RunID != "" {
 		complete.Text = call.fullReply(complete.Text)
+	}
+	if call.SubmissionID != "" {
+		complete.ErrorCategory = out.errorCategory()
 	}
 	if out.err != nil {
 		complete.Error = out.err.Error()

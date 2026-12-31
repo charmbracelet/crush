@@ -400,6 +400,14 @@ func mustMarshalConfig(cfg *Config) []byte {
 
 func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env env.Env, resolver VariableResolver, knownProviders []catwalk.Provider) error {
 	knownProviderNames := make(map[string]bool)
+	for id, pc := range c.Providers.Seq2() {
+		if pc.Disable || pc.BaseURL != "" {
+			if c.providerSetup == nil {
+				c.providerSetup = make(map[string]providerSetup)
+			}
+			c.providerSetup[id] = providerSetup{endpoint: pc.BaseURL, disabled: pc.Disable}
+		}
+	}
 
 	// When disable_default_providers is enabled, skip all default/embedded
 	// providers entirely. Users must fully specify any providers they want.
@@ -544,6 +552,11 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 				continue
 			}
 			prepared.BaseURL = endpoint
+			// The endpoint alone enables Azure. An unset key variable must
+			// stay empty when the server redacts this config for a client.
+			if prepared.APIKeySource() == "environment" && !prepared.HasAPIKey(resolver) {
+				prepared.APIKey = ""
+			}
 			prepared.ExtraParams["apiVersion"] = env.Get("AZURE_OPENAI_API_VERSION")
 		case catwalk.InferenceProviderBedrock, catwalk.InferenceProviderBedrockEurope:
 			if p.APIKey == "" && !hasAWSCredentials(env) {
@@ -555,11 +568,13 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 			}
 			if prepared.APIKey == "" {
 				prepared.APIKey = env.Get("AWS_BEARER_TOKEN_BEDROCK")
+				prepared.apiKeyFromEnv = prepared.APIKey != ""
 			}
 		case catwalk.InferenceProvider("hyper"):
 			if apiKey := env.Get("HYPER_API_KEY"); apiKey != "" {
 				prepared.APIKey = apiKey
 				prepared.APIKeyTemplate = apiKey
+				prepared.apiKeyFromEnv = true
 			} else {
 				v, err := resolver.ResolveValue(p.APIKey)
 				if v == "" || err != nil {
@@ -1195,6 +1210,12 @@ func resolveSelectedModels(cfg *Config, knownProviders []catwalk.Provider) (reso
 		}
 	}
 
+	// A signed-out selection sends the user through setup again. Leave
+	// an implicit small model for the chosen provider to supply, so an
+	// unrelated environment credential doesn't receive title prompts.
+	if pc, ok := cfg.Providers.Get(large.Provider); ok && pc.NeedsSignIn() && !smallModelConfigured {
+		small = SelectedModel{}
+	}
 	result.Large = large
 	result.Small = small
 	return result, nil

@@ -49,6 +49,9 @@ type Notification struct {
 	// specific request rather than to any in-flight run on the
 	// session. Empty when no caller set one.
 	RunID string
+	// SubmissionID labels a prompt without requesting a terminal event.
+	SubmissionID  string
+	ErrorCategory string
 	// Message carries the error text for TypeAgentError. Other
 	// notification types ignore it.
 	Message string
@@ -89,12 +92,14 @@ type Notification struct {
 // terminal event even when the session is busy and other turns are
 // finishing on the same session.
 type RunComplete struct {
-	SessionID string
-	RunID     string
-	MessageID string
-	Text      string
-	Error     string
-	Cancelled bool
+	SessionID     string
+	RunID         string
+	SubmissionID  string
+	MessageID     string
+	Text          string
+	Error         string
+	ErrorCategory string
+	Cancelled     bool
 }
 
 // QueueChanged reports the prompts waiting for a session's agent after they

@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"charm.land/bubbles/v2/key"
+	"charm.land/bubbles/v2/spinner"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/crush/internal/ui/common"
@@ -253,6 +254,14 @@ func (d *Overlay) DialogLast() Dialog {
 	return d.dialogs[len(d.dialogs)-1]
 }
 
+// DialogBelow returns the dialog immediately behind the front dialog.
+func (d *Overlay) DialogBelow() Dialog {
+	if len(d.dialogs) < 2 {
+		return nil
+	}
+	return d.dialogs[len(d.dialogs)-2]
+}
+
 // BringToFront brings the dialog with the specified ID to the front.
 func (d *Overlay) BringToFront(dialogID string) {
 	for i, dialog := range d.dialogs {
@@ -276,13 +285,28 @@ func (d *Overlay) Update(msg tea.Msg) tea.Msg {
 		return nil
 	}
 
-	idx := len(d.dialogs) - 1 // active dialog is the last one
-	dialog := d.dialogs[idx]
-	if dialog == nil {
+	// Only the front dialog receives input. An authentication result
+	// belongs to the prompt that started it, even under another modal.
+	// The prompt checks the originating instance before applying it.
+	target := d.DialogLast()
+	switch msg.(type) {
+	case apiKeyResult:
+		target = d.Dialog(APIKeyInputID)
+	case oauthResultMsg, ActionInitiateOAuth, ActionCompleteOAuth, ActionOAuthErrored:
+		target = d.Dialog(OAuthID)
+	case spinner.TickMsg:
+		if _, quitting := target.(*Quit); quitting {
+			switch step := d.DialogBelow().(type) {
+			case *APIKeyInput, *OAuth:
+				target = step
+			}
+		}
+	}
+	if target == nil {
 		return nil
 	}
 
-	return dialog.HandleMsg(msg)
+	return target.HandleMsg(msg)
 }
 
 // StartLoading starts the loading state for the front dialog if it

@@ -27,14 +27,14 @@ func TestExperimentalExportEnvKeepsEnvPriority(t *testing.T) {
 	require.Empty(t, os.Getenv("CRUSH_SERVER_DETACH_GRACE"))
 }
 
-func TestLoadExperimental(t *testing.T) {
+func TestLoadClientOptions(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("CRUSH_GLOBAL_CONFIG", t.TempDir())
 	t.Setenv("CRUSH_GLOBAL_DATA", t.TempDir())
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "crush.json"),
 		[]byte(`{"options":{"experimental":{"client_server":true,"server_detach_grace":5}}}`), 0o644))
 
-	exp, err := LoadExperimental(t.Context(), dir)
+	exp, _, err := LoadClientOptions(t.Context(), dir)
 	require.NoError(t, err)
 	require.NotNil(t, exp)
 	require.True(t, *exp.ClientServer)

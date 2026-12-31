@@ -63,7 +63,7 @@ func (m *UI) initializeProject() tea.Cmd {
 				Msg:  fmt.Sprintf("Failed to initialize project: %v", err),
 			}
 		}
-		return sendMessageMsg{Content: initPrompt}
+		return sendMessageMsg{Content: initPrompt, projectInit: true}
 	}
 	// Mark the project as initialized
 	cmds = append(cmds, initialize, m.markProjectInitializedCmd())

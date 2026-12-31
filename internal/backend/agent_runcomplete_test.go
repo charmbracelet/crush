@@ -169,6 +169,45 @@ func TestRunAgent_NoFallbackWhenCoordinatorPublished(t *testing.T) {
 // TestRunAgent_ReportsAFailureUnderItsRunID verifies that the error of a
 // prompt queued behind the run is not reported as the run's own. The agent has
 // reported it already when the prompt has a RunID.
+func TestRunAgent_SubmissionDoesNotRequestCompletion(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		err  error
+		want string
+	}{
+		"before a turn":  {context.DeadlineExceeded, "first"},
+		"queued turn":    {&agent.TurnError{SubmissionID: "later", Err: context.DeadlineExceeded}, "later"},
+		"untracked turn": {&agent.TurnError{Err: context.DeadlineExceeded}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			b, _ := newTestBackend(t)
+			ws := insertRunCompleteWorkspace(t, b, t.Context(), &errorCoordinator{err: tc.err})
+			notifications := ws.AgentNotifications().Subscribe(t.Context())
+			completions := ws.RunCompletions().Subscribe(t.Context())
+			require.NoError(t, b.SendMessage(ws.ID, proto.AgentMessage{SessionID: "s", SubmissionID: "first", Prompt: "hi"}))
+			ws.runWG.Wait()
+			select {
+			case ev := <-notifications:
+				require.Empty(t, ev.Payload.RunID)
+				require.Equal(t, tc.want, ev.Payload.SubmissionID)
+				if tc.want != "" {
+					require.Equal(t, "timeout", ev.Payload.ErrorCategory)
+				} else {
+					require.Empty(t, ev.Payload.ErrorCategory)
+				}
+			case <-time.After(2 * time.Second):
+				t.Fatal("missing error notification")
+			}
+			select {
+			case <-completions:
+				t.Fatal("unexpected terminal event")
+			default:
+			}
+		})
+	}
+}
+
 func TestRunAgent_ReportsAFailureUnderItsRunID(t *testing.T) {
 	t.Parallel()
 	failure := errors.New("the provider fell over")

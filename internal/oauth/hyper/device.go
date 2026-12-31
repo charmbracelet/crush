@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -86,7 +85,7 @@ func deviceName() string {
 // PollForToken polls the /device/token endpoint until authorization is complete.
 // It respects the polling interval and handles various error states.
 func PollForToken(ctx context.Context, deviceCode string, expiresIn int) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, time.Duration(expiresIn)*time.Second)
+	ctx, cancel := context.WithTimeoutCause(ctx, time.Duration(expiresIn)*time.Second, oauth.ErrDeviceCodeExpired)
 	defer cancel()
 
 	d := 5 * time.Second
@@ -96,10 +95,16 @@ func PollForToken(ctx context.Context, deviceCode string, expiresIn int) (string
 	for {
 		select {
 		case <-ctx.Done():
-			return "", ctx.Err()
+			return "", context.Cause(ctx)
 		case <-ticker.C:
 			result, err := pollOnce(ctx, deviceCode)
 			if err != nil {
+				if ctx.Err() != nil {
+					return "", context.Cause(ctx)
+				}
+				if result.Error != "" {
+					return "", &oauth.AuthorizationError{Code: result.Error, Message: err.Error()}
+				}
 				return "", err
 			}
 			if result.RefreshToken != "" {
@@ -109,7 +114,7 @@ func PollForToken(ctx context.Context, deviceCode string, expiresIn int) (string
 			case "authorization_pending":
 				continue
 			default:
-				return "", errors.New(result.ErrorDescription)
+				return "", &oauth.AuthorizationError{Code: result.Error, Message: result.ErrorDescription}
 			}
 		}
 	}

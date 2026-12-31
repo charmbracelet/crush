@@ -187,6 +187,11 @@ crush --continue
 		}
 
 		event.AppInitialized()
+		if _, client := ws.(*workspace.ClientWorkspace); client {
+			// Local sessions flush from App.Shutdown. A client owns its
+			// own telemetry queue, separate from the server.
+			defer event.AppExited()
+		}
 
 		com := common.DefaultCommon(ws)
 		model := ui.New(com, sessionID, continueLast)
@@ -220,6 +225,7 @@ crush --continue
 			slog.Error("TUI run error", "error", err)
 			return errors.New("Crush crashed. If metrics are enabled, we were notified about it. If you'd like to report it, please copy the stacktrace above and open an issue at https://github.com/charmbracelet/crush/issues/new?template=bug.yml") //nolint:staticcheck
 		}
+		com.Onboarding.Exited()
 		var banner config.ExitBanner
 		if cfg := com.Config(); cfg != nil {
 			banner = cfg.Options.TUI.ExitBanner
@@ -408,11 +414,11 @@ func clientServerMode(cmd *cobra.Command) (bool, *config.ConfigStore, error) {
 		if err != nil {
 			return false, nil, err
 		}
-		opts, err := config.LoadExperimental(cmd.Context(), cwd)
+		opts, disableMetrics, err := config.LoadClientOptions(cmd.Context(), cwd)
 		if err != nil {
-			slog.Warn("Failed to read experimental options", "error", err)
+			slog.Warn("Failed to read client options", "error", err)
 		}
-		opts.ExportEnv()
+		applyClientOptions(cmd, opts, disableMetrics)
 		return true, nil, nil
 	}
 
@@ -424,8 +430,18 @@ func clientServerMode(cmd *cobra.Command) (bool, *config.ConfigStore, error) {
 	if !opts.GetClientServer() {
 		return false, store, nil
 	}
-	opts.ExportEnv()
+	applyClientOptions(cmd, opts, store.Config().Options.DisableMetrics)
 	return true, nil, nil
+}
+
+type clientMetricsDisabledKey struct{}
+
+// Keep the client's privacy preference on this command. Exporting it to
+// the process would also change the environment of a shared server.
+func applyClientOptions(cmd *cobra.Command, opts *config.ExperimentalOptions, disableMetrics bool) {
+	opts.ExportEnv()
+	ctx := cmp.Or(cmd.Context(), context.Background())
+	cmd.SetContext(context.WithValue(ctx, clientMetricsDisabledKey{}, disableMetrics))
 }
 
 // loadLocalConfig loads the full config for the command's working
@@ -710,11 +726,11 @@ func connectToServer(cmd *cobra.Command) (*client.Client, *proto.Workspace, func
 	}
 	warnPermissionMode(os.Stderr, wsPermMode, ws.PermissionMode)
 
-	if shouldEnableMetrics(ws.Config) {
+	if shouldEnableClientMetrics(cmd.Context(), ws.Config) {
 		event.Init()
 	}
 
-	if ws.Config != nil {
+	if ws.Config != nil && ws.Config.Options != nil {
 		logFile := filepath.Join(ws.Config.Options.DataDirectory, "logs", "crush.log")
 		if err := crushlog.SetFile(logFile); err != nil {
 			slog.Warn("Failed to close the client startup log", "error", err)
@@ -1352,16 +1368,12 @@ func detachedServerCmd(exe, dir string, args ...string) *exec.Cmd {
 }
 
 func shouldEnableMetrics(cfg *config.Config) bool {
-	if v, _ := strconv.ParseBool(os.Getenv("CRUSH_DISABLE_METRICS")); v {
-		return false
-	}
-	if v, _ := strconv.ParseBool(os.Getenv("DO_NOT_TRACK")); v {
-		return false
-	}
-	if cfg.Options.DisableMetrics {
-		return false
-	}
-	return true
+	return cfg != nil && cfg.Options != nil && !cfg.Options.DisableMetrics && !config.MetricsDisabledByEnv(os.Getenv)
+}
+
+func shouldEnableClientMetrics(ctx context.Context, serverConfig *config.Config) bool {
+	disabled, _ := ctx.Value(clientMetricsDisabledKey{}).(bool)
+	return !disabled && shouldEnableMetrics(serverConfig)
 }
 
 // MaybePrependStdin prepends piped or redirected stdin to prompt. Reading

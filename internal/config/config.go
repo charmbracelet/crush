@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"net"
 	"net/http"
 	"net/url"
 	"slices"
@@ -24,6 +25,7 @@ import (
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/shell"
 	"github.com/invopop/jsonschema"
+	"mvdan.cc/sh/v3/syntax"
 )
 
 const (
@@ -108,6 +110,8 @@ type ProviderConfig struct {
 	APIKey string `json:"api_key,omitempty" jsonschema:"description=API key for authentication with the provider,example=$OPENAI_API_KEY"`
 	// The original API key template before resolution (for re-resolution on auth errors).
 	APIKeyTemplate string `json:"-"`
+	// Some providers read the environment directly without a template.
+	apiKeyFromEnv bool
 	// OAuthToken for providers that use OAuth2 authentication.
 	OAuthToken *oauth.Token `json:"oauth,omitempty" jsonschema:"description=OAuth2 token for authentication with the provider"`
 	// Auth describes an OAuth flow for a provider that Crush does not
@@ -180,6 +184,10 @@ type ProviderConfig struct {
 	// The provider models
 	Models []catwalk.Model `json:"models,omitempty" jsonschema:"description=List of models available from this provider"`
 
+	// HyperDefaultModelID is the large model default from the catalog
+	// fetched after sign-in. Nil means no refresh, empty means no default.
+	HyperDefaultModelID *string `json:"hyper_default_model_id,omitempty" jsonschema:"-"`
+
 	// ChatGPTModels lists the models the ChatGPT (Codex) backend grants
 	// when the provider is authenticated with a ChatGPT account. It is
 	// the provider's whole catalog in that case: the API-key models in
@@ -217,6 +225,27 @@ func (c *ProviderConfig) HasAPIKey(resolver VariableResolver) bool {
 	}
 	v, err := resolver.ResolveValue(c.APIKey)
 	return err == nil && v != ""
+}
+
+// APIKeySource describes a detected key without resolving the template or
+// exposing the environment variable, command or credential.
+func (c *ProviderConfig) APIKeySource() string {
+	ref := cmp.Or(c.APIKeyTemplate, c.APIKey)
+	if ref == "" {
+		return "none"
+	}
+	if c.apiKeyFromEnv {
+		return "environment"
+	}
+	if name, ok := strings.CutPrefix(ref, "$"); ok {
+		if strings.HasPrefix(name, "{") && strings.HasSuffix(name, "}") {
+			name = name[1 : len(name)-1]
+		}
+		if syntax.ValidName(name) {
+			return "environment"
+		}
+	}
+	return "configured"
 }
 
 // UsesOAuth reports whether the provider signs in through an OAuth flow
@@ -1244,6 +1273,10 @@ type Config struct {
 	// The providers that are configured
 	Providers *csync.Map[string, ProviderConfig] `json:"providers,omitempty" jsonschema:"description=AI provider configurations"`
 
+	// Keep the user's destinations and opt-outs even when a provider is
+	// dropped from the usable set during discovery.
+	providerSetup map[string]providerSetup
+
 	MCP MCPs `json:"mcp,omitempty" jsonschema:"description=Model Context Protocol server configurations"`
 
 	LSP LSPs `json:"lsp,omitempty" jsonschema:"description=Language Server Protocol configurations"`
@@ -1262,6 +1295,22 @@ type Config struct {
 	Env map[string]string `json:"env,omitempty" jsonschema:"description=Environment variables to set on startup"`
 
 	Agents map[string]Agent `json:"-"`
+}
+
+type providerSetup struct {
+	endpoint string
+	disabled bool
+}
+
+// ProviderSetup returns the original endpoint and disabled flag before
+// discovery, so onboarding can retry an offline server without retargeting
+// its credentials. The endpoint may still contain a variable reference.
+func (c *Config) ProviderSetup(id string) (endpoint string, disabled bool) {
+	if c == nil {
+		return "", false
+	}
+	setup := c.providerSetup[id]
+	return setup.endpoint, setup.disabled
 }
 
 // cloneForWrite returns a copy of c that the store's typed field mutators
@@ -1644,35 +1693,67 @@ func (c *Config) SetupAgents() {
 	c.Agents = agents
 }
 
+// ErrKeyRejected distinguishes a credential rejection from an unavailable
+// service. Callers can offer a retry without displaying a sensitive URL.
+var ErrKeyRejected = errors.New("API key rejected")
+
 func (c *ProviderConfig) TestConnection(resolver VariableResolver) error {
+	return c.TestConnectionContext(context.Background(), resolver)
+}
+
+// TestConnectionContext checks a credential while its prompt is open.
+func (c *ProviderConfig) TestConnectionContext(ctx context.Context, resolver VariableResolver) error {
+	_, err := c.CheckAPIKey(ctx, resolver)
+	return err
+}
+
+// APIKeyCheck describes what a credential probe established. Its fields are
+// fixed categories. The separate error may contain sensitive request details.
+type APIKeyCheck struct {
+	Kind, Result, Reason string
+}
+
+// CheckAPIKey distinguishes a verified credential from a provider that can
+// proceed without a definitive check. Both can return a nil error.
+func (c *ProviderConfig) CheckAPIKey(ctx context.Context, resolver VariableResolver) (APIKeyCheck, error) {
 	var (
 		providerID = catwalk.InferenceProvider(c.ID)
 		testURL    = ""
 		headers    = make(map[string]string)
-		apiKey, _  = resolver.ResolveValue(c.APIKey)
-		baseURL, _ = resolver.ResolveValue(c.BaseURL)
-		// Only rejections count as failures, for providers whose test
-		// endpoint may not exist for a valid key.
+		// Some providers have no test endpoint even for a valid key.
 		authOnly = providerID == catwalk.InferenceProviderZAI
 		// Probe chat completions with an empty body when the models endpoint
 		// answers 200, because some providers serve it without checking the
 		// key. They reject a bad key with 401 before looking at the body.
 		probeCompletions = false
 	)
+	apiKey, err := resolver.ResolveValue(c.APIKey)
+	if err != nil || apiKey == "" || apiKey == oauth.RedactedValue {
+		return APIKeyCheck{"configuration", "inconclusive", "missing credential"}, errors.New("could not resolve the API key")
+	}
+	if c.BaseURL == oauth.RedactedValue {
+		return APIKeyCheck{"unsupported", "skipped", "server endpoint"}, nil
+	}
+	baseURL, err := resolver.ResolveValue(c.BaseURL)
 	baseURL = strings.TrimRight(baseURL, "/")
+	// An explicit endpoint that fails to resolve must never redirect a
+	// configured key to the provider's public default.
+	if err != nil || c.BaseURL != "" && baseURL == "" {
+		return APIKeyCheck{"configuration", "inconclusive", "invalid endpoint"}, errors.New("could not resolve the provider endpoint")
+	}
 
 	switch providerID {
 	case catwalk.InferenceProviderMiniMax, catwalk.InferenceProviderMiniMaxChina:
 		// NOTE: MiniMax has no good endpoint we can use to validate the API key.
-		return nil
+		return APIKeyCheck{"unsupported", "skipped", "unsupported"}, nil
 	case catwalk.InferenceProviderBedrock, catwalk.InferenceProviderBedrockEurope:
 		// NOTE: Bedrock has a `/foundation-models` endpoint that we could in
 		// theory use, but apparently the authorization is region-specific,
 		// so it's not so trivial.
 		if strings.HasPrefix(apiKey, "ABSK") { // Bedrock API keys
-			return nil
+			return APIKeyCheck{"format", "inconclusive", "format only"}, nil
 		}
-		return errors.New("not a valid bedrock api key")
+		return APIKeyCheck{"format", "rejected", "invalid format"}, fmt.Errorf("%w: not a valid bedrock api key", ErrKeyRejected)
 	case catwalk.InferenceProviderGemini:
 		baseURL = cmp.Or(baseURL, "https://generativelanguage.googleapis.com")
 		testURL = baseURL + "/v1beta/models?key=" + url.QueryEscape(apiKey)
@@ -1707,31 +1788,73 @@ func (c *ProviderConfig) TestConnection(resolver VariableResolver) error {
 		}
 	}
 
-	status, err := c.testRequest(http.MethodGet, testURL, headers, "")
-	if err != nil {
-		return err
-	}
-	if status == http.StatusOK && probeCompletions {
+	status, err := c.testRequest(ctx, http.MethodGet, testURL, headers, "")
+	if err == nil && status == http.StatusOK && probeCompletions {
 		headers["Content-Type"] = "application/json"
-		status, err = c.testRequest(http.MethodPost, baseURL+"/chat/completions", headers, "{}")
-		if err != nil {
-			return err
-		}
+		status, err = c.testRequest(ctx, http.MethodPost, baseURL+"/chat/completions", headers, "{}")
 		authOnly = true
 	}
-
-	rejected := status == http.StatusUnauthorized || status == http.StatusForbidden
-	if rejected || (!authOnly && status != http.StatusOK) {
-		return fmt.Errorf("failed to connect to provider %s: %s", c.ID, http.StatusText(status))
+	check := keyProbeResult(status, authOnly, err)
+	if err != nil {
+		return check, err
 	}
-	return nil
+	if status == http.StatusUnauthorized {
+		return check, fmt.Errorf("%w by %s: %s", ErrKeyRejected, c.ID, http.StatusText(status))
+	}
+	if status == http.StatusForbidden || status >= 500 || status == http.StatusTooManyRequests || (!authOnly && status != http.StatusOK) {
+		return check, fmt.Errorf("failed to connect to provider %s: %s", c.ID, http.StatusText(status))
+	}
+	return check, nil
+}
+
+func keyProbeResult(status int, authOnly bool, err error) APIKeyCheck {
+	kind := "remote"
+	if authOnly {
+		kind = "rejection only"
+	}
+	network, ok := errors.AsType[net.Error](err)
+	switch {
+	case errors.Is(err, context.Canceled):
+		return APIKeyCheck{kind, "cancelled", ""}
+	case ok && network.Timeout(), status == http.StatusRequestTimeout, status == http.StatusGatewayTimeout:
+		return APIKeyCheck{kind, "inconclusive", "timeout"}
+	case err != nil:
+		return APIKeyCheck{kind, "inconclusive", "network"}
+	case status == http.StatusUnauthorized:
+		return APIKeyCheck{kind, "rejected", "invalid credential"}
+	case status == http.StatusForbidden:
+		// A valid key can lack access to this resource.
+		return APIKeyCheck{kind, "inconclusive", "permission denied"}
+	case status == http.StatusPaymentRequired:
+		return APIKeyCheck{kind, "inconclusive", "quota"}
+	case status == http.StatusTooManyRequests:
+		return APIKeyCheck{kind, "inconclusive", "rate limit"}
+	case status >= 500:
+		return APIKeyCheck{kind, "inconclusive", "service unavailable"}
+	case authOnly:
+		return APIKeyCheck{kind, "inconclusive", "rejection only"}
+	case status == http.StatusOK:
+		return APIKeyCheck{kind, "accepted", ""}
+	default:
+		return APIKeyCheck{kind, "inconclusive", "unknown"}
+	}
 }
 
 // testConnectionClient has its own transport, so nothing else that closes the shared default transport's idle connections can break a check mid-request.
-var testConnectionClient = &http.Client{Transport: http.DefaultTransport.(*http.Transport).Clone()}
+var testConnectionClient = &http.Client{
+	Transport: http.DefaultTransport.(*http.Transport).Clone(),
+	CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		// Custom credential headers must stay on the original endpoint.
+		origin := via[0].URL
+		if len(via) >= 10 || req.URL.Scheme != origin.Scheme || req.URL.Host != origin.Host {
+			return errors.New("unexpected provider redirect")
+		}
+		return nil
+	},
+}
 
-func (c *ProviderConfig) testRequest(method, testURL string, headers map[string]string, body string) (int, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+func (c *ProviderConfig) testRequest(ctx context.Context, method, testURL string, headers map[string]string, body string) (int, error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
 	req, err := http.NewRequestWithContext(ctx, method, testURL, strings.NewReader(body))

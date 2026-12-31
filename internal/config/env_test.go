@@ -7,6 +7,7 @@ import (
 
 	"github.com/charmbracelet/crush/internal/credprompt"
 	"github.com/charmbracelet/crush/internal/env"
+	"github.com/charmbracelet/crush/internal/oauth"
 	"github.com/charmbracelet/crush/internal/shell"
 	"github.com/stretchr/testify/require"
 )
@@ -31,6 +32,40 @@ func isolateEnvTest(t *testing.T) {
 		clear(startEnv)
 		startEnvMu.Unlock()
 	})
+}
+
+func TestLoad_MetricsOptOut(t *testing.T) {
+	for _, tc := range []struct {
+		name, key, process, file, contents string
+		disabled                           bool
+	}{
+		{"workspace", "CRUSH_DISABLE_METRICS", "", "crushrc", "export CRUSH_DISABLE_METRICS=1", true},
+		{"resolved", "DO_NOT_TRACK", "", "crush.json", `{"env":{"DO_NOT_TRACK":"$TEST_OPT_OUT"}}`, true},
+		{"process", "CRUSH_DISABLE_METRICS", "1", "crushrc", "export CRUSH_DISABLE_METRICS=0", true},
+		{"process DNT", "DO_NOT_TRACK", "true", "crushrc", "export DO_NOT_TRACK=false", true},
+		{"enabled", "DO_NOT_TRACK", "", "crushrc", "export DO_NOT_TRACK=0", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			isolateEnvTest(t)
+			unsetEnv(t, "CRUSH_DISABLE_METRICS")
+			unsetEnv(t, "DO_NOT_TRACK")
+			t.Setenv(tc.key, tc.process)
+			t.Setenv("TEST_OPT_OUT", "true")
+			work := t.TempDir()
+			require.NoError(t, os.WriteFile(filepath.Join(work, tc.file), []byte(tc.contents), 0o644))
+			store, err := Load(t.Context(), work, "", false)
+			require.NoError(t, err)
+
+			client := store.Config().Redacted()
+			require.Equal(t, oauth.RedactedValue, client.Env[tc.key])
+			require.Equal(t, tc.disabled, client.Options.DisableMetrics)
+			require.Equal(t, tc.process, os.Getenv(tc.key))
+
+			store.ExportEnvToProcess()
+			require.NoError(t, store.ReloadFromDisk(t.Context()))
+			require.Equal(t, tc.disabled, store.Config().Options.DisableMetrics)
+		})
+	}
 }
 
 // TestLoad_EnvStaysInWorkspace covers a server hosting two projects in one

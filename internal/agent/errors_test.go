@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"net"
 	"net/http"
 	"testing"
 
@@ -12,6 +13,31 @@ import (
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/stretchr/testify/require"
 )
+
+func TestRunErrorCategory(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		err  error
+		want string
+	}{
+		{nil, ""},
+		{context.Canceled, ""},
+		{context.DeadlineExceeded, "timeout"},
+		{&net.DNSError{Server: "private-address"}, "network"},
+		{&fantasy.ProviderError{StatusCode: http.StatusForbidden}, "permission denied"},
+		{&fantasy.ProviderError{StatusCode: http.StatusPaymentRequired}, "quota"},
+		{&fantasy.ProviderError{StatusCode: http.StatusTooManyRequests}, "rate limit"},
+		{&fantasy.ProviderError{StatusCode: http.StatusServiceUnavailable}, "service unavailable"},
+		{&fantasy.RetryError{Errors: []error{
+			context.DeadlineExceeded,
+			&fantasy.ProviderError{StatusCode: http.StatusUnauthorized, Message: "secret"},
+		}}, "auth"},
+		{errors.New("401 Unauthorized: secret"), "unknown"},
+	} {
+		require.Equal(t, tc.want, RunErrorCategory(tc.err))
+	}
+}
 
 // Every arm of failureText reports the attempt count.
 func TestTurnFailureReportsTheAttemptCountForEveryKindOfFailure(t *testing.T) {

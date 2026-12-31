@@ -4,11 +4,37 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 
 	"charm.land/catwalk/v3/pkg/catwalk"
 	"github.com/stretchr/testify/require"
 )
+
+func TestDiscoverySameOriginRedirects(t *testing.T) {
+	t.Parallel()
+	var hits atomic.Int32
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+	}))
+	defer other.Close()
+	mux := http.NewServeMux()
+	mux.Handle("/v1/models", http.RedirectHandler("/models", http.StatusTemporaryRedirect))
+	mux.HandleFunc("/models", func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"data":[{"id":"local"}]}`))
+	})
+	mux.Handle("/other/models", http.RedirectHandler(other.URL, http.StatusTemporaryRedirect))
+	server := httptest.NewServer(mux)
+	defer server.Close()
+
+	ctx := WithSameOriginRedirects(t.Context())
+	models, err := DiscoverModels(ctx, Config{BaseURL: server.URL + "/v1"}, &mockResolver{})
+	require.NoError(t, err)
+	require.Len(t, models, 1)
+	_, err = DiscoverModels(ctx, Config{BaseURL: server.URL + "/other"}, &mockResolver{})
+	require.Error(t, err)
+	require.Zero(t, hits.Load())
+}
 
 func TestDiscoverModels(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

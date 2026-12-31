@@ -187,6 +187,7 @@ var safeFields = map[string]bool{
 	"config.Options.Prompts":                      true,
 	"config.ProviderConfig.AWSAuthRefresh":        true,
 	"config.ProviderConfig.BaseURL":               true,
+	"config.ProviderConfig.HyperDefaultModelID":   true,
 	"config.ProviderConfig.ID":                    true,
 	"config.ProviderConfig.Name":                  true,
 	"config.ProviderConfig.SessionAffinityHeader": true,
@@ -337,6 +338,9 @@ func collectPlanted(v reflect.Value, seen map[reflect.Type]bool, out map[string]
 	case reflect.Struct:
 		exportedFields(v, func(name string, f reflect.Value) {
 			field := v.Type().String() + "." + name
+			if f.Kind() == reflect.Pointer && !f.IsNil() && f.Elem().Kind() == reflect.String {
+				f = f.Elem()
+			}
 			switch {
 			case f.Kind() == reflect.String && f.String() == redactPlanted:
 				out[field] = true

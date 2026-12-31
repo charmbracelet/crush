@@ -537,7 +537,9 @@ func (w *AppWorkspace) HyperBalance() *int {
 }
 
 func (w *AppWorkspace) KnownProviders() ([]catwalk.Provider, error) {
-	return config.Providers(w.store.Config())
+	cfg := w.store.Config()
+	providers, err := config.Providers(cfg)
+	return cfg.SetupProviders(providers, false), err
 }
 
 // -- Project lifecycle --

@@ -128,6 +128,9 @@ func (b *Backend) runAgent(ws *Workspace, coord agent.Coordinator, msg proto.Age
 	if msg.RunID != "" {
 		ctx = agent.WithRunID(ctx, msg.RunID)
 	}
+	if msg.SubmissionID != "" {
+		ctx = message.WithSubmissionID(ctx, msg.SubmissionID)
+	}
 	if msg.ClientID != "" {
 		ctx = agent.WithClientID(ctx, msg.ClientID)
 	}
@@ -143,19 +146,24 @@ func (b *Backend) runAgent(ws *Workspace, coord agent.Coordinator, msg proto.Age
 
 	// The turn that failed may be one queued behind msg's. The agent reports
 	// those with a RunID itself, as soon as they fail.
-	runID := msg.RunID
+	runID, submissionID := msg.RunID, msg.SubmissionID
 	if turn, ok := errors.AsType[*agent.TurnError](err); ok {
 		if turn.RunID != "" {
 			return
 		}
-		runID = ""
+		runID, submissionID = "", turn.SubmissionID
 	}
-	ws.AgentNotifications().Publish(pubsub.CreatedEvent, notify.Notification{
-		SessionID: msg.SessionID,
-		RunID:     runID,
-		Type:      notify.TypeAgentError,
-		Message:   err.Error(),
-	})
+	n := notify.Notification{
+		SessionID:    msg.SessionID,
+		RunID:        runID,
+		SubmissionID: submissionID,
+		Type:         notify.TypeAgentError,
+		Message:      err.Error(),
+	}
+	if submissionID != "" {
+		n.ErrorCategory = agent.RunErrorCategory(err)
+	}
+	ws.AgentNotifications().Publish(pubsub.CreatedEvent, n)
 
 	// Reliable terminal fallback. Only needed when a RunID waiter
 	// exists and the coordinator has not already emitted the run's
@@ -165,9 +173,10 @@ func (b *Backend) runAgent(ws *Workspace, coord agent.Coordinator, msg proto.Age
 	}
 	if rc := ws.RunCompletions(); rc != nil {
 		rc.PublishMustDeliver(ctx, pubsub.UpdatedEvent, notify.RunComplete{
-			SessionID: msg.SessionID,
-			RunID:     msg.RunID,
-			Error:     err.Error(),
+			SessionID:     msg.SessionID,
+			RunID:         msg.RunID,
+			Error:         err.Error(),
+			ErrorCategory: agent.RunErrorCategory(err),
 		})
 	}
 }

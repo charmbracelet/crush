@@ -37,7 +37,9 @@ type AgentEvent struct {
 	// `crush run`) attribute an error event to a specific request
 	// instead of to any in-flight run on the session. Empty when no
 	// caller set one.
-	RunID string `json:"run_id,omitempty"`
+	RunID         string `json:"run_id,omitempty"`
+	SubmissionID  string `json:"submission_id,omitempty"`
+	ErrorCategory string `json:"error_category,omitempty"`
 
 	// ProviderID identifies the provider that needs reauthentication.
 	ProviderID string `json:"provider_id,omitempty"`

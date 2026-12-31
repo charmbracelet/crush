@@ -224,11 +224,11 @@ type (
 		disabled map[string]bool
 		enabled  map[string]bool
 	}
-	// sendMessageMsg is sent to send a message.
-	// currently only used for mcp prompts.
+	// sendMessageMsg carries a prompt loaded asynchronously.
 	sendMessageMsg struct {
 		Content     string
 		Attachments []message.Attachment
+		projectInit bool
 	}
 
 	// closeDialogMsg is sent to close the current dialog.
@@ -361,6 +361,9 @@ type UI struct {
 	dialog *dialog.Overlay
 	status *Status
 
+	// A completed sign-in can advance once the user dismisses Quit.
+	pendingAfterQuit dialog.Action
+
 	// isCanceling tracks whether the user has pressed escape once to cancel.
 	isCanceling bool
 	// summarizingNote is the in-flight status of a compaction, surfaced
@@ -428,6 +431,7 @@ type UI struct {
 	// reported to the terminal until the user has seen it. See
 	// trackTurnOutcome.
 	turnOutcome tea.ProgramState
+	activation  map[string]onboardingTurn
 
 	// caps hold different terminal capabilities that we query for.
 	caps common.Capabilities
@@ -463,9 +467,7 @@ type UI struct {
 	chat *Chat
 
 	// onboarding state
-	onboarding struct {
-		yesInitializeSelected bool
-	}
+	onboarding onboardingState
 
 	// lspStates / lspDiagnostics memoize the workspace LSP state and
 	// per-server severity counts (each probe behind them is a synchronous
@@ -808,7 +810,7 @@ func New(com *common.Common, initialSessionID string, continueLast bool) *UI {
 	desiredFocus := uiFocusEditor
 	// Onboard while nothing can serve a request: that includes the case
 	// where every configured provider is waiting on a sign-in, so the
-	// picker still lists their models and selecting one opens the sign-in.
+	// provider picker can open their sign-in even before models are known.
 	if com.Workspace.ShouldOnboard() || !com.Config().HasUsableSelection() {
 		desiredState = uiOnboarding
 	} else if n, _ := com.Workspace.ProjectNeedsInitialization(); n {
@@ -817,6 +819,19 @@ func New(com *common.Common, initialSessionID string, continueLast bool) *UI {
 
 	// set initial state
 	ui.setState(desiredState, desiredFocus)
+	// A clean launch has an intentionally disposable data directory.
+	if com.Onboarding == nil && !config.IsClean() {
+		cfg := com.Config()
+		id := cfg.Models[config.SelectedModelTypeLarge].Provider
+		var pc config.ProviderConfig
+		if cfg.Providers != nil {
+			pc, _ = cfg.Providers.Get(id)
+		}
+		com.Onboarding = event.OpenOnboarding(config.GlobalWorkspaceDir(), desiredState == uiOnboarding, id, onboardingMethod(pc))
+		if ui.agentReady && desiredState != uiOnboarding {
+			com.Onboarding.Completed("external")
+		}
+	}
 
 	opts := com.Config().Options
 
@@ -845,7 +860,7 @@ func (m *UI) SetProgram(program *tea.Program) {
 func (m *UI) Init() tea.Cmd {
 	var cmds []tea.Cmd
 	if m.state == uiOnboarding {
-		if cmd := m.openModelsDialog(); cmd != nil {
+		if cmd := m.openProviders(); cmd != nil {
 			cmds = append(cmds, cmd)
 		}
 	}
@@ -1125,7 +1140,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		switch msg := msg.(type) {
 		case tea.MouseClickMsg:
 			m.releasePointerBeneathDialog()
-			action := m.dialog.Update(msg)
+			action := m.updateDialog(msg)
 			if dialog.Activates(action) {
 				m.lastActivation = activatedBy(msg)
 			}
@@ -1135,7 +1150,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// unless it ends a gesture begun beneath them.
 			m.dialogMotionOnly = !m.chat.mouseDown && !m.textareaMouseSelecting
 			m.releasePointerBeneathDialog()
-			m.dialog.Update(msg)
+			m.updateDialog(msg)
 			return m, nil
 		case tea.MouseReleaseMsg:
 			m.releasePointerBeneathDialog()
@@ -1144,10 +1159,10 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if m.frontModeMenu() != nil {
 				return m, m.handleDialogMsg(msg)
 			}
-			m.dialog.Update(msg)
+			m.updateDialog(msg)
 			return m, nil
 		case common.CoalescedWheelMsg:
-			m.dialog.Update(msg)
+			m.updateDialog(msg)
 			return m, nil
 		case tea.PasteMsg:
 			return m, m.handleDialogMsg(msg)
@@ -1181,8 +1196,10 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			cmds = append(cmds, cmd)
 		}
 	case pubsub.Event[notify.RunComplete]:
-		cmds = append(cmds, m.endPendingTurn(msg.Payload.SessionID))
-		if cmd := m.handlePlanHandoff(msg.Payload); cmd != nil {
+		rc := msg.Payload
+		m.finishOnboardingTurn(rc.SessionID, rc.SubmissionID, rc.Cancelled, rc.Error != "" || rc.ErrorCategory != "", rc.ErrorCategory)
+		cmds = append(cmds, m.endPendingTurn(rc.SessionID))
+		if cmd := m.handlePlanHandoff(rc); cmd != nil {
 			cmds = append(cmds, cmd)
 		}
 	case busyStateMsg:
@@ -1210,7 +1227,11 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.pending.sessionID == msg.sessionID {
 			m.pending.submitting = false
 		}
-		if msg.err != nil {
+		cancelled := errors.Is(msg.err, context.Canceled)
+		if msg.err != nil && msg.submissionID != "" {
+			m.finishOnboardingTurn(msg.sessionID, msg.submissionID, cancelled, true, agent.RunErrorCategory(msg.err))
+		}
+		if msg.err != nil && !cancelled {
 			// The run never started, so no terminal event is coming to
 			// retire its spinner.
 			cmds = append(cmds, m.endPendingTurn(msg.sessionID), util.ReportError(msg.err))
@@ -1322,7 +1343,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmds = append(cmds, m.applyModeSwitch(msg)...)
 
 	case sendMessageMsg:
-		cmds = append(cmds, m.sendMessage(msg.Content, msg.Attachments...))
+		cmds = append(cmds, m.submitMessage(msg, false))
 
 	case userCommandsLoadedMsg:
 		m.customCommands = msg.Commands
@@ -2031,6 +2052,9 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		cmds = append(cmds, m.status.Show(msg))
 	case app.UpdateAvailableMsg:
+		if m.state == uiOnboarding {
+			break
+		}
 		text := fmt.Sprintf("Crush update available: v%s → v%s.", msg.CurrentVersion, msg.LatestVersion)
 		if msg.IsDevelopment {
 			text = fmt.Sprintf("This is a development version of Crush. The latest version is v%s.", msg.LatestVersion)
@@ -2040,7 +2064,17 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			Msg:  text,
 			TTL:  10 * time.Second,
 		}))
+	case providersLoadedMsg:
+		m.providersLoaded(msg)
+	case providerLoginMsg, providerStartedMsg:
+		cmds = append(cmds, m.handleDialogAction(msg))
 	case app.CatalogsRefreshedMsg:
+		if m.state == uiOnboarding {
+			cmds = append(cmds, m.loadProviders())
+			if m.onboarding.busy {
+				break
+			}
+		}
 		if models, ok := m.dialog.Dialog(dialog.ModelsID).(*dialog.Models); ok {
 			if err := models.ReloadProviders(); err != nil {
 				slog.Warn("Failed to show the refreshed models", "error", err)
@@ -2765,10 +2799,32 @@ func (m *UI) handleChildSessionMessage(event pubsub.Event[message.Message]) tea.
 }
 
 func (m *UI) handleDialogMsg(msg tea.Msg) tea.Cmd {
-	return m.handleDialogAction(m.dialog.Update(msg))
+	return m.handleDialogAction(m.updateDialog(msg))
 }
 
-// handleDialogAction applies an action the front dialog returned.
+// Keep the final onboarding step visible and animated while the agent
+// starts, but only let the quit prompt accept input during that time.
+func (m *UI) updateDialog(msg tea.Msg) dialog.Action {
+	if m.state == uiOnboarding {
+		_, quitting := m.dialog.DialogLast().(*dialog.Quit)
+		switch msg.(type) {
+		case tea.KeyMsg, tea.MouseMsg, tea.PasteMsg, common.CoalescedWheelMsg:
+			if m.onboarding.busy && !quitting {
+				return nil
+			}
+		default:
+			// Ticks and connection results still belong to the step.
+			if quitting {
+				if step := m.dialog.DialogBelow(); step != nil {
+					return step.HandleMsg(msg)
+				}
+			}
+		}
+	}
+	return m.dialog.Update(msg)
+}
+
+// handleDialogAction applies a dialog action or a completed provider setup step.
 func (m *UI) handleDialogAction(action dialog.Action) tea.Cmd {
 	var cmds []tea.Cmd
 	if action == nil {
@@ -2776,11 +2832,35 @@ func (m *UI) handleDialogAction(action dialog.Action) tea.Cmd {
 	}
 
 	isOnboarding := m.state == uiOnboarding
+	if _, quitting := m.dialog.DialogLast().(*dialog.Quit); quitting {
+		// Authentication can finish under Quit, including when switching
+		// models. Run its background commands, but defer navigation.
+		switch action.(type) {
+		case dialog.ActionClose:
+			if !isOnboarding && m.pendingAfterQuit == nil {
+				break
+			}
+			m.dialog.CloseFrontDialog()
+			pending := m.pendingAfterQuit
+			m.pendingAfterQuit = nil
+			return m.handleDialogAction(pending)
+		case dialog.ActionQuit:
+			m.pendingAfterQuit = nil
+		case dialog.ActionCmd:
+		default:
+			m.pendingAfterQuit = action
+			return nil
+		}
+	}
 
 	switch msg := action.(type) {
 	// Generic dialog messages
 	case dialog.ActionClose:
-		if isOnboarding && m.dialog.ContainsDialog(dialog.ModelsID) {
+		if isOnboarding {
+			if _, root := m.dialog.DialogLast().(*dialog.Providers); !root {
+				m.dialog.CloseFrontDialog()
+				m.onboardingBack()
+			}
 			break
 		}
 
@@ -2790,30 +2870,33 @@ func (m *UI) handleDialogAction(action dialog.Action) tea.Cmd {
 
 		m.dialog.CloseFrontDialog()
 
-		if isOnboarding {
-			if cmd := m.openModelsDialog(); cmd != nil {
-				cmds = append(cmds, cmd)
-			}
-		}
-
 		// The chips keep the keyboard after their preview closes.
 		if m.focus == uiFocusEditor && !m.attachments.Focused() {
 			cmds = append(cmds, m.textarea.Focus())
 		}
 	case dialog.ActionCloseOAuth:
 		m.dialog.CloseFrontDialog()
-
 		if isOnboarding {
-			if cmd := m.openModelsDialog(); cmd != nil {
-				cmds = append(cmds, cmd)
-			}
+			m.onboardingBack()
 		}
 
-		if m.focus == uiFocusEditor {
+		if !isOnboarding && m.focus == uiFocusEditor {
 			cmds = append(cmds, m.textarea.Focus())
 		}
+	case dialog.ActionChooseProvider:
+		return m.chooseProvider(msg.ID)
+	case providerLoginMsg:
+		return m.providerLoginResult(msg)
+	case providerStartedMsg:
+		return m.providerStarted(msg)
+	case dialog.ActionCloudKey:
+		p := msg.Provider
+		return m.openAuthenticationDialogWithMethod(p, config.SelectedModel{Provider: string(p.ID)}, config.SelectedModelTypeLarge, false)
+	case dialog.ActionCloudReady:
+		return m.configuredProvider(msg.Provider)
 	case dialog.ActionSelectAuthMethod:
 		m.dialog.CloseDialog(dialog.AuthMethodID)
+		m.dialog.CloseDialog(dialog.APIKeyInputID)
 		if cmd := m.openAuthenticationDialogWithMethod(msg.Provider, msg.Model, msg.ModelType, msg.UseOAuth); cmd != nil {
 			cmds = append(cmds, cmd)
 		}
@@ -3213,6 +3296,9 @@ func (m *UI) handleDialogAction(action dialog.Action) tea.Cmd {
 		})
 		m.dialog.CloseDialog(dialog.CommandsID)
 	case dialog.ActionQuit:
+		if isOnboarding {
+			m.com.Onboarding.Exited()
+		}
 		m.quitting = true
 		cmds = append(cmds, tea.Quit)
 	case dialog.ActionEnableDockerMCP:
@@ -3237,6 +3323,9 @@ func (m *UI) handleDialogAction(action dialog.Action) tea.Cmd {
 		m.dialog.CloseDialog(dialog.CommandsID)
 
 	case dialog.ActionSelectModel:
+		if isOnboarding {
+			return m.resolveProvider(msg.Provider, msg.Model)
+		}
 		if cmd := m.handleSelectModel(msg); cmd != nil {
 			cmds = append(cmds, cmd)
 		}
@@ -3469,7 +3558,6 @@ func (m *UI) handleSelectModel(msg dialog.ActionSelectModel) tea.Cmd {
 		providerID   = msg.Model.Provider
 		isCopilot    = providerID == string(catwalk.InferenceProviderCopilot)
 		isConfigured = func() bool { _, ok := cfg.Providers.Get(providerID); return ok }
-		isOnboarding = m.state == uiOnboarding
 	)
 
 	// For Hyper, if the stored OAuth token is expired, try a silent
@@ -3567,7 +3655,7 @@ func (m *UI) handleSelectModel(msg dialog.ActionSelectModel) tea.Cmd {
 	// A large pick also switches the session it was made in; other
 	// sessions keep their models.
 	sessionID := ""
-	if msg.ModelType == config.SelectedModelTypeLarge && !isOnboarding {
+	if msg.ModelType == config.SelectedModelTypeLarge {
 		sessionID = m.currentSessionID()
 	}
 	if err := saveModelPick(m.com.Workspace, sessionID, msg.ModelType, msg.Model); err != nil {
@@ -3618,20 +3706,7 @@ func (m *UI) handleSelectModel(msg dialog.ActionSelectModel) tea.Cmd {
 	m.dialog.CloseDialog(dialog.OAuthID)
 	m.dialog.CloseDialog(dialog.ModelsID)
 
-	if isOnboarding {
-		m.setState(uiLanding, uiFocusEditor)
-		m.com.Config().SetupAgents()
-		if err := m.com.Workspace.InitCoderAgent(context.TODO()); err != nil {
-			cmds = append(cmds, util.ReportError(err))
-		}
-		// The agent just came up: re-fetch the memoized ready/model state
-		// so the landing view shows the selected model without waiting for
-		// the TTL backstop.
-		m.invalidateBusyCaches()
-		if cmd := m.dispatchBusyRefresh(); cmd != nil {
-			cmds = append(cmds, cmd)
-		}
-	} else if m.com.IsHyper() {
+	if m.com.IsHyper() {
 		cmds = append(cmds, m.fetchHyperCredits())
 	}
 
@@ -3704,6 +3779,9 @@ func (m *UI) openAuthenticationDialog(provider catwalk.Provider, model config.Se
 	}
 
 	m.dialog.OpenDialogWithGrace(dlg)
+	if isOnboarding {
+		m.onboardingAuth(dlg)
+	}
 	return cmd
 }
 
@@ -3745,6 +3823,9 @@ func (m *UI) openAuthenticationDialogWithMethod(provider catwalk.Provider, model
 	}
 
 	m.dialog.OpenDialogWithGrace(dlg)
+	if isOnboarding {
+		m.onboardingAuth(dlg)
+	}
 	return cmd
 }
 
@@ -4332,9 +4413,38 @@ func (m *UI) drawLayers(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		}
 	}
 	if m.dialog.HasDialogs() {
+		if m.state == uiOnboarding {
+			// Align every step with the logo, leaving one cell for the
+			// selection highlight and an empty row below the help.
+			inset := area
+			inset.Min.X = min(area.Max.X, area.Min.X+1)
+			inset.Max.Y = max(area.Min.Y, area.Max.Y-1)
+			step := m.dialog.DialogLast()
+			quit, confirming := step.(*dialog.Quit)
+			if confirming {
+				step = m.dialog.DialogBelow()
+			}
+			if step != nil {
+				cur = step.Draw(scr, inset)
+			}
+			// Each step draws its own help. Notifications temporarily
+			// cover that row, beneath any quit confirmation.
+			m.drawStatus(scr)
+			if confirming {
+				return quit.Draw(scr, area)
+			}
+			return cur
+		}
 		cur = m.dialog.Draw(scr, area)
 	}
 	return cur
+}
+
+func (m *UI) drawStatus(scr uv.Screen) {
+	m.status.SetHideHelp(m.state == uiOnboarding)
+	m.status.SetMode(m.mode, m.permModeCached())
+	m.status.SetModeMenu(m.modeMenuAvailable(), m.dialog.ContainsDialog(dialog.ModeMenuID))
+	m.status.Draw(scr, m.layout.status)
 }
 
 // drawTerminal draws the interactive terminal docked in the chat column, or
@@ -4446,13 +4556,9 @@ func (m *UI) drawBackdrop(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		}
 	}
 
-	isOnboarding := m.state == uiOnboarding
-
-	// Add status and help layer
-	m.status.SetHideHelp(isOnboarding)
-	m.status.SetMode(m.mode, m.permModeCached())
-	m.status.SetModeMenu(m.modeMenuAvailable(), m.dialog.ContainsDialog(dialog.ModeMenuID))
-	m.status.Draw(scr, layout.status)
+	if m.state != uiOnboarding || !m.dialog.HasDialogs() {
+		m.drawStatus(scr)
+	}
 
 	// Draw completions popup if open
 	if rect, ok := m.completionsRect(); ok {
@@ -6172,6 +6278,11 @@ func (m *UI) sendMessage(content string, attachments ...message.Attachment) tea.
 
 // sendMessageInternal can hide a generated continuation from the chat.
 func (m *UI) sendMessageInternal(content string, hidden bool, attachments ...message.Attachment) tea.Cmd {
+	return m.submitMessage(sendMessageMsg{Content: content, Attachments: attachments}, hidden)
+}
+
+func (m *UI) submitMessage(msg sendMessageMsg, hidden bool) tea.Cmd {
+	content, attachments := msg.Content, msg.Attachments
 	if err := m.com.Workspace.AgentReadyErr(); err != nil {
 		return util.ReportError(err)
 	}
@@ -6198,6 +6309,10 @@ func (m *UI) sendMessageInternal(content string, hidden bool, attachments ...mes
 	// turn's spinner and clock. A fresh turn gets its own, from now.
 	sessionID := m.currentSessionID()
 	queued := m.turnInFlight(sessionID)
+	var submissionID string
+	if !queued && !hidden && !msg.projectInit {
+		submissionID = m.beginOnboardingTurn(sessionID)
+	}
 	// Loading an idle session freezes ghost spinners; sending unfreezes.
 	m.animClock.frozen = false
 	if !queued {
@@ -6249,11 +6364,20 @@ func (m *UI) sendMessageInternal(content string, hidden bool, attachments ...mes
 		if hidden {
 			runCtx = message.WithHiddenUserMessage(runCtx)
 		}
-		err := m.com.Workspace.AgentRun(runCtx, sessionID, content, attachments...)
-		if errors.Is(err, context.Canceled) {
-			err = nil
+		if submissionID != "" {
+			runCtx = agent.WithRunCompleteMarker(message.WithSubmissionID(runCtx, submissionID))
 		}
-		return agentRunSubmittedMsg{sessionID: sessionID, pendingID: pendingID, err: err}
+		err := m.com.Workspace.AgentRun(runCtx, sessionID, content, attachments...)
+		// A local run can return an error from a later queued prompt.
+		// Prefer its own published result even if it arrives after this.
+		result := agentRunSubmittedMsg{sessionID: sessionID, pendingID: pendingID, err: err}
+		if err != nil && !agent.RunCompletePublished(runCtx) {
+			result.submissionID = submissionID
+			if turn, ok := errors.AsType[*agent.TurnError](err); ok {
+				result.submissionID = turn.SubmissionID
+			}
+		}
+		return result
 	}))
 	return tea.Batch(cmds...)
 }
@@ -6486,8 +6610,7 @@ func (m *UI) openModelsDialog() tea.Cmd {
 		return nil
 	}
 
-	isOnboarding := m.state == uiOnboarding
-	modelsDialog, err := dialog.NewModels(m.com, isOnboarding)
+	modelsDialog, err := dialog.NewModels(m.com, false)
 	if err != nil {
 		return util.ReportError(err)
 	}
@@ -7359,6 +7482,7 @@ func (m *UI) handleAgentNotification(n notify.Notification) tea.Cmd {
 	var cmds []tea.Cmd
 	switch n.Type {
 	case notify.TypeAgentFinished:
+		m.finishOnboardingTurn(n.SessionID, n.SubmissionID, false, n.ErrorCategory != "", n.ErrorCategory)
 		cmds = append(cmds, m.sendNotification(notification.Notification{
 			Title:   "Crush is waiting...",
 			Message: fmt.Sprintf("Agent's turn completed in \"%s\"", n.SessionTitle),
@@ -7371,6 +7495,7 @@ func (m *UI) handleAgentNotification(n notify.Notification) tea.Cmd {
 			cmds = append(cmds, m.fetchHyperCredits())
 		}
 	case notify.TypeAgentError:
+		m.finishOnboardingTurn(n.SessionID, n.SubmissionID, false, true, n.ErrorCategory)
 		// Terminal edge like TypeAgentFinished; fall through to the
 		// busy/queue refresh below.
 		cmds = append(cmds, m.endPendingTurn(n.SessionID))

@@ -196,15 +196,17 @@ func wrapEvent(ev any) *pubsub.Payload {
 		})
 	case pubsub.Event[notify.Notification]:
 		payload := proto.AgentEvent{
-			SessionID:    e.Payload.SessionID,
-			SessionTitle: e.Payload.SessionTitle,
-			RunID:        e.Payload.RunID,
-			Type:         proto.AgentEventType(e.Payload.Type),
-			ProviderID:   e.Payload.ProviderID,
-			AWSSOCommand: e.Payload.AWSSOCommand,
-			AWSSOURL:     e.Payload.AWSSOURL,
-			Progress:     e.Payload.Progress,
-			Done:         e.Payload.Done,
+			SessionID:     e.Payload.SessionID,
+			SessionTitle:  e.Payload.SessionTitle,
+			RunID:         e.Payload.RunID,
+			SubmissionID:  e.Payload.SubmissionID,
+			ErrorCategory: e.Payload.ErrorCategory,
+			Type:          proto.AgentEventType(e.Payload.Type),
+			ProviderID:    e.Payload.ProviderID,
+			AWSSOCommand:  e.Payload.AWSSOCommand,
+			AWSSOURL:      e.Payload.AWSSOURL,
+			Progress:      e.Payload.Progress,
+			Done:          e.Payload.Done,
 		}
 		// Carry any human-readable message across the wire; the client
 		// maps Error back into Notification.Message.
@@ -222,12 +224,14 @@ func wrapEvent(ev any) *pubsub.Payload {
 		return envelope(pubsub.PayloadTypeRunComplete, pubsub.Event[proto.RunComplete]{
 			Type: e.Type,
 			Payload: proto.RunComplete{
-				SessionID: e.Payload.SessionID,
-				RunID:     e.Payload.RunID,
-				MessageID: e.Payload.MessageID,
-				Text:      e.Payload.Text,
-				Error:     e.Payload.Error,
-				Cancelled: e.Payload.Cancelled,
+				SessionID:     e.Payload.SessionID,
+				RunID:         e.Payload.RunID,
+				SubmissionID:  e.Payload.SubmissionID,
+				MessageID:     e.Payload.MessageID,
+				Text:          e.Payload.Text,
+				Error:         e.Payload.Error,
+				ErrorCategory: e.Payload.ErrorCategory,
+				Cancelled:     e.Payload.Cancelled,
 			},
 		})
 	case pubsub.Event[proto.ConfigChanged]:

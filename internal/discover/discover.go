@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -16,6 +17,22 @@ import (
 // has a reasonable timeout so individual requests cannot block forever
 // even if the caller forgets to set a context deadline.
 var httpClient = &http.Client{Timeout: 10 * time.Second}
+
+type sameOriginKey struct{}
+
+// WithSameOriginRedirects keeps initial discovery and enrichment requests
+// on the server the user selected, even if it redirects to another host.
+func WithSameOriginRedirects(ctx context.Context) context.Context {
+	return context.WithValue(ctx, sameOriginKey{}, true)
+}
+
+func sameOriginRedirect(req *http.Request, via []*http.Request) error {
+	origin := via[0].URL
+	if len(via) >= 10 || req.URL.Scheme != origin.Scheme || !strings.EqualFold(req.URL.Host, origin.Host) {
+		return http.ErrUseLastResponse
+	}
+	return nil
+}
 
 // stripV1Suffix removes a trailing /v1 from a base URL. Enricher
 // endpoints (e.g. Ollama's /api/show, LM Studio's /api/v1/models) are
@@ -77,6 +94,11 @@ func doRequest(ctx context.Context, method, baseURL, path, apiKey string, extraH
 		req.Header.Set(k, resolved)
 	}
 
+	if ctx.Value(sameOriginKey{}) != nil {
+		client := *httpClient
+		client.CheckRedirect = sameOriginRedirect
+		return client.Do(req)
+	}
 	return httpClient.Do(req)
 }
 
@@ -105,6 +127,16 @@ type modelsResponse struct {
 	} `json:"data"`
 }
 
+// ModelListError means the server responded but did not return a usable
+// model listing. StatusCode is 200 for an invalid response body.
+type ModelListError struct {
+	StatusCode int
+	err        error
+}
+
+func (e *ModelListError) Error() string { return e.err.Error() }
+func (e *ModelListError) Unwrap() error { return e.err }
+
 // DiscoverModels fetches available models from the provider's /models endpoint.
 // It uses the provided context for cancellation and timeout; callers should set
 // a deadline (e.g. context.WithTimeout) to avoid blocking indefinitely.
@@ -118,12 +150,16 @@ func DiscoverModels(ctx context.Context, cfg Config, resolver Resolver) ([]catwa
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("discover models for provider %s: %s", cfg.ID, resp.Status)
+		return nil, &ModelListError{resp.StatusCode, fmt.Errorf("discover models for provider %s: %s", cfg.ID, resp.Status)}
 	}
 
 	var modelsResp modelsResponse
-	if err := json.NewDecoder(resp.Body).Decode(&modelsResp); err != nil {
-		return nil, fmt.Errorf("discover models for provider %s: %w", cfg.ID, err)
+	err = json.NewDecoder(resp.Body).Decode(&modelsResp)
+	if err == nil && modelsResp.Data == nil {
+		err = errors.New("missing model list")
+	}
+	if err != nil {
+		return nil, &ModelListError{resp.StatusCode, fmt.Errorf("discover models for provider %s: %w", cfg.ID, err)}
 	}
 
 	// Build set of existing model IDs to skip.

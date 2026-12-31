@@ -44,6 +44,7 @@ const (
 	OAuthStateSuccess
 	OAuthStateSaving
 	OAuthStateError
+	OAuthStateExchangingCode
 )
 
 // OAuthID is the identifier for the model selection dialog.
@@ -74,6 +75,7 @@ type OAuth struct {
 	expiresIn       int
 	interval        int
 	token           *oauth.Token
+	grantReceived   bool
 	// ctx lasts from the dialog opening until the sign-in ends.
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -141,6 +143,9 @@ type oauthResultMsg struct {
 	result tea.Msg
 }
 
+// A pasted code and the browser callback can finish concurrently.
+type oauthManualResult struct{ result tea.Msg }
+
 // ownCmd tags cmd's result as this dialog's.
 func (m *OAuth) ownCmd(cmd tea.Cmd) tea.Cmd {
 	return func() tea.Msg {
@@ -166,20 +171,34 @@ func (m *OAuth) ID() string {
 
 // HandleMsg handles messages and state transitions.
 func (m *OAuth) HandleMsg(msg tea.Msg) Action {
+	metrics := m.onboardingMetrics()
 	switch msg := msg.(type) {
 	case oauthResultMsg:
 		if msg.from != m {
 			return nil
 		}
+		if manual, ok := msg.result.(oauthManualResult); ok {
+			return m.HandleMsg(manual.result)
+		}
+		// A successful callback can still finish sign-in. A late browser
+		// error or device fallback must not interrupt the pasted code.
+		if m.State == OAuthStateExchangingCode {
+			if _, ok := msg.result.(ActionCompleteOAuth); !ok {
+				return nil
+			}
+		}
 		return m.HandleMsg(msg.result)
 
 	case spinner.TickMsg:
 		switch m.State {
-		case OAuthStateInitializing, OAuthStateDisplay, OAuthStateSaving:
+		case OAuthStateInitializing, OAuthStateDisplay, OAuthStateSaving, OAuthStateExchangingCode:
 			return m.tickSpinner(msg)
 		}
 
 	case tea.KeyPressMsg:
+		if m.State == OAuthStateExchangingCode && !key.Matches(msg, CloseKey) {
+			return nil
+		}
 		// The paste field swallows keys while focused so typing lands in
 		// it: enter submits the pasted code, esc steps back to the
 		// buttons.
@@ -188,8 +207,11 @@ func (m *OAuth) HandleMsg(msg tea.Msg) Action {
 			case key.Matches(msg, m.keyMap.Submit):
 				if value := m.codeInput.Value(); value != "" {
 					m.codeInput.Blur()
+					m.State = OAuthStateExchangingCode
+					metrics.OAuth("manual submitted")
+					metrics.Step("oauth exchange")
 					return ActionCmd{m.authCmd(func(ctx context.Context) tea.Msg {
-						return m.oAuthProvider.submitCode(ctx, value)
+						return oauthManualResult{m.oAuthProvider.submitCode(ctx, value)}
 					})}
 				}
 				cmd := m.copyCodeAndOpenURL()
@@ -197,6 +219,7 @@ func (m *OAuth) HandleMsg(msg tea.Msg) Action {
 
 			case key.Matches(msg, CloseKey):
 				m.codeInput.Blur()
+				metrics.Step("oauth browser wait")
 				return nil
 
 			default:
@@ -211,6 +234,7 @@ func (m *OAuth) HandleMsg(msg tea.Msg) Action {
 
 		switch {
 		case m.codeEntryActive() && key.Matches(msg, m.keyMap.FocusCode):
+			metrics.Step("oauth manual code")
 			m.codeInput.Focus()
 			return nil
 
@@ -240,18 +264,53 @@ func (m *OAuth) HandleMsg(msg tea.Msg) Action {
 			return ActionCmd{m.copyCodeAndOpenURL()}
 		}
 
+	case oauthDeviceFallback:
+		if m.ctx.Err() != nil {
+			return nil
+		}
+		m.recordOAuthError(msg.err)
+		return m.HandleMsg(msg.device)
+
 	case ActionInitiateOAuth:
+		if m.ctx.Err() != nil {
+			return nil
+		}
 		m.deviceCode = msg.DeviceCode
 		m.userCode = msg.UserCode
 		m.expiresIn = msg.ExpiresIn
 		m.verificationURL = msg.VerificationURL
 		m.interval = msg.Interval
 		m.State = OAuthStateDisplay
+		if m.deviceFlow() {
+			metrics.Method("oauth device", "entered", "oauth device code")
+			metrics.OAuth("code displayed")
+		} else {
+			metrics.Method("oauth browser", "entered", "oauth browser wait")
+			if m.codeEntryActive() {
+				metrics.OAuth("manual shown")
+			}
+		}
 		return ActionCmd{m.authCmd(func(ctx context.Context) tea.Msg {
 			return m.oAuthProvider.startPolling(ctx, msg.DeviceCode, msg.ExpiresIn)
 		})}
 
+	case oauthExchange:
+		if m.ctx.Err() != nil || m.grantReceived {
+			return nil
+		}
+		m.grantReceived = true
+		metrics.OAuth("granted")
+		metrics.Step("oauth exchange")
+		return ActionCmd{m.authCmd(msg)}
+
 	case ActionCompleteOAuth:
+		if m.ctx.Err() != nil {
+			return nil
+		}
+		if !m.grantReceived {
+			metrics.OAuth("granted")
+		}
+		metrics.Step("saving")
 		// The device flow finished and we have a token. Immediately
 		// persist it and fetch models in the background (this triggers a
 		// config reload that can take a few seconds), showing a spinner.
@@ -267,6 +326,11 @@ func (m *OAuth) HandleMsg(msg tea.Msg) Action {
 		)}
 
 	case ActionOAuthErrored:
+		if m.ctx.Err() != nil {
+			return nil
+		}
+		m.recordOAuthError(msg.Error)
+		metrics.Step("oauth error")
 		m.State = OAuthStateError
 		m.errMsg = errText(msg.Error)
 		m.cancel()
@@ -276,6 +340,9 @@ func (m *OAuth) HandleMsg(msg tea.Msg) Action {
 		// Pasting into the dialog goes straight into the paste field,
 		// no focus step needed.
 		if m.codeEntryActive() {
+			if !m.codeInput.Focused() {
+				metrics.Step("oauth manual code")
+			}
 			m.codeInput.Focus()
 			var cmd tea.Cmd
 			m.codeInput, cmd = m.codeInput.Update(msg)
@@ -285,6 +352,10 @@ func (m *OAuth) HandleMsg(msg tea.Msg) Action {
 		}
 
 	case oauthSaveDoneMsg:
+		if m.State != OAuthStateSaving {
+			return nil
+		}
+		metrics.Step("oauth success")
 		// Credential saved and models fetched. Present the confirmation
 		// screen; the actual model selection happens when the user
 		// acknowledges it (fast, since the work is already done).
@@ -292,6 +363,11 @@ func (m *OAuth) HandleMsg(msg tea.Msg) Action {
 		return nil
 
 	case oauthSaveErrMsg:
+		if m.State != OAuthStateSaving {
+			return nil
+		}
+		metrics.Failed("credential save", "write", true)
+		metrics.Step("oauth error")
 		// Save failed; surface the error and move to the error state so
 		// the user can dismiss and retry the flow.
 		m.State = OAuthStateError
@@ -317,7 +393,7 @@ func (m *OAuth) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	t := m.com.Styles
 	width, innerWidth := authWidths(t, area, authDialogMaxWidth)
 	title := fmt.Sprintf("Authenticate with %s", m.oAuthProvider.name())
-	help := renderDialogHelp(t, &m.help, m, innerWidth)
+	help := renderStepHelp(t, &m.help, m, innerWidth, area.Dx(), m.isOnboarding)
 	view, cur := authFrame(t, width, area.Dy(), title, m.body(innerWidth), help, m.isOnboarding)
 	authDraw(scr, area, view, cur, m.isOnboarding)
 	return cur
@@ -335,6 +411,10 @@ func (m *OAuth) body(innerWidth int) []authPart {
 	switch m.State {
 	case OAuthStateInitializing:
 		status := authSpinnerLine(t, m.spinner, innerWidth, "Initializing...")
+		return []authPart{gap, authTextPart(status), gap}
+
+	case OAuthStateExchangingCode:
+		status := authSpinnerLine(t, m.spinner, innerWidth, "Verifying code...")
 		return []authPart{gap, authTextPart(status), gap}
 
 	case OAuthStateDisplay:
@@ -393,8 +473,10 @@ func (m *OAuth) body(innerWidth int) []authPart {
 
 	case OAuthStateSaving:
 		status := authSpinnerLine(t, m.spinner, innerWidth, "Fetching models...")
-		// No keys work while saving, so the empty help row below
-		// stands in for the trailing blank line.
+		if m.isOnboarding {
+			return []authPart{gap, authTextPart(status), gap}
+		}
+		// In a framed dialog the empty help row provides the gap.
 		return []authPart{gap, authTextPart(status)}
 
 	case OAuthStateError:
@@ -426,7 +508,7 @@ func (m *OAuth) ShortHelp() []key.Binding {
 		// No actionable keys while the save completes.
 		return nil
 
-	case OAuthStateInitializing:
+	case OAuthStateInitializing, OAuthStateExchangingCode:
 		// Only esc does anything yet: it abandons the sign-in.
 		return []key.Binding{authEscKey(false)}
 
@@ -520,10 +602,11 @@ func (m *OAuth) copyCodeAndOpenURL() tea.Cmd {
 	if m.State != OAuthStateDisplay {
 		return nil
 	}
+	m.onboardingMetrics().OAuth("browser requested")
 	url := m.verificationURL
 	openURL := m.ownCmd(func() tea.Msg {
 		if err := browser.OpenURL(url); err != nil {
-			return ActionOAuthErrored{fmt.Errorf("failed to open browser: %w", err)}
+			return ActionOAuthErrored{fmt.Errorf("%w: %w", errBrowserOpen, err)}
 		}
 		return nil
 	})

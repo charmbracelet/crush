@@ -55,7 +55,7 @@ Co-Authored-By: Crush <crush@charm.land>
 {{- end }}
 EOF
 )"
-5. If a pre-commit hook fails, fix and retry once. If the hook changed files, amend.
+5. If a pre-commit hook fails, no commit was made: fix the problem, stage the fixes, and create a new commit. Never amend, because that rewrites the previous commit.
 </git_commits>
 
 <pull_requests>

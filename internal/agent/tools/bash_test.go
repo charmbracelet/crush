@@ -1095,6 +1095,25 @@ func TestBashDescriptionCoreutils(t *testing.T) {
 	}
 }
 
+// TestBashDescriptionFailedHookDoesNotAmend verifies the commit guidance
+// does not tell the agent to amend after a failed pre-commit hook. A failed
+// hook means no commit was created, so amending would rewrite the previous,
+// unrelated commit.
+func TestBashDescriptionFailedHookDoesNotAmend(t *testing.T) {
+	t.Parallel()
+	description := bashDescription(&config.Attribution{}, "m", nil, BackgroundJobs{}, shell.CoreutilsTurtle, false)
+	var hookLine string
+	for line := range strings.SplitSeq(description, "\n") {
+		if strings.Contains(line, "pre-commit hook fails") {
+			hookLine = line
+		}
+	}
+	require.NotEmpty(t, hookLine)
+	require.Contains(t, hookLine, "create a new commit")
+	require.Contains(t, hookLine, "Never amend")
+	require.NotContains(t, hookLine, ", amend")
+}
+
 // TestBashDescriptionTerminalLine verifies bash only sends interactive
 // commands to the terminal tool when that tool exists.
 func TestBashDescriptionTerminalLine(t *testing.T) {

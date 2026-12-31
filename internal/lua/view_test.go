@@ -34,7 +34,7 @@ func TestNodes(t *testing.T) {
 		`{ "a", nil, false, "b" }`:             {Kind: "col", Children: []*lua.Node{text("a"), text("b")}},
 		`crush.ui.row { "a", crush.ui.text("b"), gap=1 }`: {Kind: "row", Props: map[string]any{"gap": 1.0}, Children: []*lua.Node{text("a"), text("b")}},
 		`crush.ui.box(crush.ui.text("in"), { pad = {1, 2} })`: {
-			Kind: "box", Text: "in", Props: map[string]any{"pad": []any{1.0, 2.0}},
+			Kind: "box", Text: "in", Props: map[string]any{"pad": [4]int{1, 2, 1, 2}},
 		},
 	} {
 		view, err := m.NewTestView("test", source)
@@ -44,7 +44,7 @@ func TestNodes(t *testing.T) {
 	for source, want := range map[string]string{
 		`true`:                               "not a boolean",
 		`{ io.stdin }`:                       "not userdata",
-		`crush.ui.text("x", { fg = print })`: "crush.ui.text: fg: can't use a function",
+		`crush.ui.text("x", { fg = print })`: "crush.ui.text: fg must be a color, not a function",
 	} {
 		_, err := m.NewTestView("test", source)
 		require.ErrorContains(t, err, want, source)

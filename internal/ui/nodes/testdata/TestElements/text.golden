@@ -1,0 +1,63 @@
+ui.text("The quick brown fox jumps over the lazy dog")  -- 20
+The quick brown fox
+jumps over the lazy
+dog
+
+ui.text("The quick brown fox jumps over the lazy dog", { wrap = false })  -- 20
+The quick brown fox…
+
+ui.text("The quick brown fox jumps over the lazy dog", { wrap = "start" })  -- 20
+…s over the lazy dog
+
+ui.text("The quick brown fox jumps over the lazy dog", { wrap = "middle" })  -- 20
+The quick… lazy dog
+
+ui.text("The quick brown fox jumps over the lazy dog", { height = 2 })  -- 20
+The quick brown fox
+jumps over the lazy…
+
+ui.text("The quick brown fox jumps over the lazy dog", { align = "center" })  -- 20
+The quick brown fox
+jumps over the lazy
+        dog
+
+ui.text("The quick brown fox jumps over the lazy dog", { align = "end", width = 12 })  -- 20
+   The quick
+   brown fox
+  jumps over
+the lazy dog
+
+ui.text { "Built in ", ui.text("3s", { bold = true }), ", ", { "never mind" } and nil, "twice as fast as before" }  -- 20
+Built in 3s, twice
+as fast as before
+
+ui.text("a well-known --flag, and averyveryverylongword")  -- 12
+a well-known
+--flag, and
+averyveryver
+ylongword
+
+ui.text("    indented text keeps its place")  -- 12
+    indented
+text keeps
+its place
+
+ui.text("漢字とかなの長い文章、です。")  -- 12
+漢字とかなの
+長い文章、で
+す。
+
+ui.text("tabs\tand\ttabs\nlines\n\nand one at the end\n")  -- 30
+tabs    and tabs
+lines
+
+and one at the end
+
+ui.text(12.5)  -- 30
+12.5
+
+{ "a view may be", nil, false, "a list", 3 }  -- 30
+a view may be
+a list
+3
+

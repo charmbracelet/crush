@@ -180,7 +180,8 @@ type baseToolMessageItem struct {
 	// only and is cleared once the result arrives.
 	liveOutput string
 
-	sty             *styles.Styles
+	sty *styles.Styles
+	// anim is nil until [baseToolMessageItem.spinner] makes it.
 	anim            *anim.Anim
 	expandedContent bool
 	// workingDir is the session's working directory, used to display
@@ -201,10 +202,6 @@ type baseToolMessageItem struct {
 	// showImages makes the item show the picture of an image result.
 	showImages bool
 	image      toolImage
-	// links indexes the OSC 8 hyperlink spans in the last rendered
-	// output so a plain click on a URL opens it in the browser (see
-	// parseHyperlinkSpans for why the app must handle this itself).
-	links hyperlinkIndex
 }
 
 // LiveOutputItem is implemented by tool items that can show output while
@@ -257,9 +254,22 @@ func newBaseToolMessageItem(
 		status:                   status,
 		hasCappedWidth:           hasCappedWidth,
 	}
-	t.anim = newTurnAnim(sty, toolCall.ID, t.turnTimer.text)
 
 	return t
+}
+
+// spinner returns the call's animation, made on first use: it takes more
+// memory than the rest of a finished call, which never shows one.
+func (t *baseToolMessageItem) spinner() *anim.Anim {
+	if t.anim == nil {
+		t.anim = newTurnAnim(t.sty, t.toolCall.ID, t.turnTimer.text)
+	}
+	return t.anim
+}
+
+// takeSpinnerDrawn reports whether the spinner was drawn since the last call.
+func (t *baseToolMessageItem) takeSpinnerDrawn() bool {
+	return t.anim != nil && t.anim.TakeDrawn()
 }
 
 // CarriesTurnTimer reports whether the call's spinner is showing, which for
@@ -382,8 +392,27 @@ func (t *baseToolMessageItem) SetCompact(compact bool) {
 		return
 	}
 	t.isCompact = compact
+	t.dropCompactOutput()
 	t.clearCache()
 	t.Bump()
+}
+
+// dropCompactOutput lets go of the output of a compact call, which shows as
+// its header alone. Subagents run thousands of calls in a long session.
+func (t *baseToolMessageItem) dropCompactOutput() {
+	if t.isCompact && t.result != nil {
+		result := *t.result
+		result.Content, result.Data = "", ""
+		t.result = &result
+	}
+}
+
+// ReleaseRender implements [list.RenderReleaser].
+func (t *baseToolMessageItem) ReleaseRender() {
+	if t.isSpinning() {
+		return // Rendered again on every frame.
+	}
+	t.clearCache()
 }
 
 // ID returns the unique identifier for this tool message item.
@@ -398,7 +427,9 @@ func (t *baseToolMessageItem) Spinning() bool {
 
 // restyleAnim implements [animRestyler].
 func (t *baseToolMessageItem) restyleAnim() {
-	restyleWorkingAnim(t.anim, t.sty)
+	if t.anim != nil {
+		restyleWorkingAnim(t.anim, t.sty)
+	}
 }
 
 // Advance implements [Animatable].
@@ -414,7 +445,7 @@ func (t *baseToolMessageItem) restyleAnim() {
 // out of date. The anim still advances, so it keeps its phase for when
 // it is drawn again.
 func (t *baseToolMessageItem) Advance() bool {
-	if !t.isSpinning() || !t.anim.Advance() {
+	if !t.isSpinning() || !t.spinner().Advance() {
 		return false
 	}
 	if !t.renderStale() {
@@ -448,10 +479,10 @@ func (t *baseToolMessageItem) RawRender(width int) string {
 		// Take the timer before rendering, so a second that ticks over
 		// mid-render makes the next frame render again.
 		timer := t.timerKey()
-		t.anim.TakeDrawn()
+		t.takeSpinnerDrawn()
 		content = t.appendImageRows(t.renderTool(toolItemWidth), toolItemWidth)
 		t.rendered = true
-		t.animDrawn = t.anim.TakeDrawn()
+		t.animDrawn = t.takeSpinnerDrawn()
 		t.renderedTimer = timer
 
 		if t.result != nil {
@@ -486,10 +517,14 @@ func (t *baseToolMessageItem) renderTool(width int) string {
 		}
 		return joinToolParts(header, toolErrorContent(t.sty, t.result, width))
 	}
+	var spinner *anim.Anim
+	if t.isSpinning() || !t.toolCall.Finished {
+		spinner = t.spinner()
+	}
 	return t.toolRenderer.RenderTool(t.sty, width, &ToolRenderOpts{
 		ToolCall:        t.toolCall,
 		Result:          t.result,
-		Anim:            t.anim,
+		Anim:            spinner,
 		ExpandedContent: t.expandedContent,
 		Compact:         t.isCompact,
 		IsSpinning:      t.isSpinning(),
@@ -583,6 +618,7 @@ const toolTimerThreshold = 2 * time.Second
 // SetResult sets the tool result associated with this message item.
 func (t *baseToolMessageItem) SetResult(res *message.ToolResult) {
 	t.result = res
+	t.dropCompactOutput()
 	if res != nil {
 		t.liveOutput = ""
 	}

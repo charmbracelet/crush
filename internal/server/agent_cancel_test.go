@@ -86,10 +86,10 @@ func (s *runCoordinator) IsBusy() bool { return s.busy }
 func (s *runCoordinator) IsSessionBusy(string) bool {
 	return false
 }
-func (s *runCoordinator) QueuedPrompts(string) int          { return 0 }
-func (s *runCoordinator) QueuedPromptsList(string) []string { return nil }
-func (s *runCoordinator) ClearQueue(string)                 {}
-func (s *runCoordinator) AddNote(string, string)            {}
+func (s *runCoordinator) QueuedPrompts(string) int                        { return 0 }
+func (s *runCoordinator) QueuedPromptsList(string) []message.QueuedPrompt { return nil }
+func (s *runCoordinator) ClearQueue(string)                               {}
+func (s *runCoordinator) AddNote(string, string)                          {}
 func (s *runCoordinator) SummarizePreview(context.Context, string, string) (compaction.Preview, error) {
 	return compaction.Preview{}, nil
 }

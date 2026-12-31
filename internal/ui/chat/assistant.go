@@ -502,7 +502,7 @@ func (a *AssistantMessageItem) renderMessageContent(width int) (string, int) {
 				break
 			}
 			banner = a.sty.Messages.AssistantCanceled.Render("Canceled")
-		case a.message.IsErrorLike(), a.message.IsTruncated():
+		case a.message.IsErrorLike(), a.message.IsTruncated() && !a.message.IsSummaryMessage:
 			// ERROR, REFUSED and TRUNCATED all render through the same
 			// banner section: a tag, a one-line title, and the details
 			// the finish part carries (or the TUI's defaults).
@@ -1063,6 +1063,9 @@ func (a *AssistantMessageItem) compactionNote(text string, streaming bool, width
 	// "Replaced 0 earlier messages" is a false statement about the session
 	// where saying nothing is merely quiet.
 	var lines []string
+	if a.message.IsTruncated() {
+		lines = append(lines, "Cut off at the length limit")
+	}
 	if info.ReplacedMessages > 0 {
 		lines = append(lines, fmt.Sprintf(
 			"Replaced %d earlier messages \u2022 ~%s tokens",

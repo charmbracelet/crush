@@ -7,6 +7,7 @@ import (
 	"github.com/charmbracelet/crush/internal/agent/notify"
 	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/charmbracelet/crush/internal/session"
+	"github.com/charmbracelet/crush/internal/ui/util"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/require"
 )
@@ -47,12 +48,14 @@ func TestSummarizingProgressDrivesPill(t *testing.T) {
 
 	// The closing notification clears the note whatever its outcome, so a
 	// canceled or failed compaction cannot leave a lie on screen.
-	runCmds(m, sendNote(t, m, notify.Notification{
+	failed := notify.Notification{
 		Type:      notify.TypeSummarizing,
 		SessionID: "s1",
-		Progress:  "Compacted 40 messages, kept 6 verbatim",
+		Progress:  "Compaction failed",
 		Done:      true,
-	}))
+	}
+	runCmds(m, sendNote(t, m, failed))
+	require.Equal(t, util.NewWarnMsg("Compaction failed"), m.handleAgentNotification(failed)())
 	require.Empty(t, m.summarizingNote)
 	require.NotEqual(t, "Hang on...", m.textarea.Placeholder)
 	require.Contains(t, ansi.Strip(m.pillsView), "To-Do", "the todos come back once it ends")

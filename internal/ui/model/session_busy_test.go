@@ -80,10 +80,13 @@ func (w *countingWorkspace) AgentQueuedPrompts(string) int {
 }
 
 func (w *countingWorkspace) AgentRunningBackgroundJobs(string) int { return 0 }
+func (w *countingWorkspace) AgentInterrupted(context.Context, string) ([]message.InterruptedWork, error) {
+	return nil, nil
+}
 
-func (w *countingWorkspace) AgentQueuedPromptsList(string) []string {
+func (w *countingWorkspace) AgentQueuedPromptsList(string) []message.QueuedPrompt {
 	w.queueListCalls++
-	return w.queued
+	return queuedTexts(w.queued...)
 }
 
 func (w *countingWorkspace) PermissionMode() permission.PermissionMode {
@@ -381,7 +384,7 @@ func TestSessionSwitchRefreshesQueueAndBusy(t *testing.T) {
 	ws := &countingWorkspace{ready: true, queued: []string{"a", "b"}}
 	m := newBusyUI(ws)
 	warmCaches(m, true)
-	m.promptQueue.SetFetched([]string{"x", "y", "z", "w", "v"}) // stale queue pill from the previous session
+	m.promptQueue.SetFetched(queuedTexts("x", "y", "z", "w", "v")) // stale queue pill from the previous session
 	ws.resetCounters()
 
 	_, cmd := m.Update(loadSessionMsg{session: &session.Session{ID: "s2"}})
@@ -391,20 +394,19 @@ func TestSessionSwitchRefreshesQueueAndBusy(t *testing.T) {
 
 	runCmds(m, cmd)
 	require.Equal(t, 2, m.promptQueue.Shown(), "the new session's queue must be fetched")
-	require.Equal(t, []string{"a", "b"}, m.promptQueue.Items())
+	require.Equal(t, queuedTexts("a", "b"), m.promptQueue.Items())
 }
 
 // TestToggleYoloWritesThroughCache: both permission-mode toggle paths share
-// toggleMode, which must write the known new value through the cache —
-// no invalidation, no re-probe.
+// togglePermissionMode, which must write the known new value through the
+// cache: no invalidation, no re-probe.
 func TestToggleYoloWritesThroughCache(t *testing.T) {
 	pinTTLs(t)
 
 	ws := &countingWorkspace{ready: true, permMode: permission.PermissionModeNormal}
 	m := newBusyUI(ws)
 
-	got := m.toggleMode(permission.PermissionModeYolo)
-	require.True(t, got)
+	require.NotNil(t, m.togglePermissionMode(permission.PermissionModeYolo))
 	require.Equal(t, 1, ws.permSetCalls)
 	readsAfterToggle := ws.permCalls
 	require.Equal(t, 1, readsAfterToggle, "toggle reads the authoritative value exactly once")
@@ -414,15 +416,15 @@ func TestToggleYoloWritesThroughCache(t *testing.T) {
 	m.permModeCached()
 	require.Equal(t, readsAfterToggle, ws.permCalls, "reads after the toggle must not re-probe")
 
-	got = m.toggleMode(permission.PermissionModeYolo)
-	require.False(t, got)
+	require.NotNil(t, m.togglePermissionMode(permission.PermissionModeYolo))
 	require.Equal(t, permission.PermissionModeNormal, m.permModeCached())
 }
 
 // TestLocalYoloToggleSupersedesInFlightProbe pins the generation bump in
-// toggleMode: a busy/permission probe dispatched before the toggle carries
-// the old generation. Without advancing busyFetchGen its stale result would
-// land with a still-matching generation and clobber the just-toggled value.
+// setPermissionMode: a busy/permission probe dispatched before the toggle
+// carries the old generation. Without advancing busyFetchGen its stale result
+// would land with a still-matching generation and clobber the just-toggled
+// value.
 func TestLocalYoloToggleSupersedesInFlightProbe(t *testing.T) {
 	pinTTLs(t)
 
@@ -434,7 +436,7 @@ func TestLocalYoloToggleSupersedesInFlightProbe(t *testing.T) {
 	m.busyFetchInFlight = true
 	staleGen := m.busyFetchGen
 
-	require.True(t, m.toggleMode(permission.PermissionModeYolo))
+	require.NotNil(t, m.togglePermissionMode(permission.PermissionModeYolo))
 	require.NotEqual(t, staleGen, m.busyFetchGen,
 		"toggle must advance the busy generation to supersede in-flight probes")
 	require.Equal(t, permission.PermissionModeYolo, m.permModeCached(), "toggle must write the new value through the cache")
@@ -487,7 +489,7 @@ func TestCancelAgentClearsQueueFromCachedCount(t *testing.T) {
 	ws := &countingWorkspace{ready: true, queued: []string{"a"}}
 	m := newBusyUI(ws)
 	warmCaches(m, true)
-	m.promptQueue.SetFetched([]string{"a"})
+	m.promptQueue.SetFetched(queuedTexts("a"))
 	ws.resetCounters()
 
 	cmd := m.cancelAgent()
@@ -672,7 +674,7 @@ func TestStalePromptQueueDiscardedAndReDispatched(t *testing.T) {
 	ws := &countingWorkspace{ready: true, queued: []string{"real"}}
 	m := newBusyUI(ws)
 	warmCaches(m, false)
-	m.promptQueue.SetFetched([]string{"real"})
+	m.promptQueue.SetFetched(queuedTexts("real"))
 
 	// A fetch is in flight; capture its generation, then a newer transition
 	// (esc clears the queue) supersedes it.
@@ -685,7 +687,7 @@ func TestStalePromptQueueDiscardedAndReDispatched(t *testing.T) {
 	cmds := m.applyPromptQueue(promptQueueMsg{
 		forSession: "s1",
 		gen:        staleGen,
-		prompts:    []string{"stale"},
+		prompts:    queuedTexts("stale"),
 	})
 	require.Zero(t, m.promptQueue.Shown(),
 		"a stale queue result must not repopulate the cleared queue")
@@ -711,7 +713,7 @@ func TestStalePromptQueuePreservesSessionScoping(t *testing.T) {
 	cmds := m.applyPromptQueue(promptQueueMsg{
 		forSession: "other",
 		gen:        gen,
-		prompts:    []string{"from other session"},
+		prompts:    queuedTexts("from other session"),
 	})
 	require.Zero(t, m.promptQueue.Shown(),
 		"a result from a different session must never populate the queue")
@@ -993,4 +995,8 @@ func TestRemoteYoloToggleUpdatesEditorPrompt(t *testing.T) {
 	require.Equal(t, permission.PermissionModeNormal, m.permModeCached())
 	require.Equal(t, normalPrompt, ansi.Strip(m.textarea.View()),
 		"toggling yolo off must restore the normal editor prompt")
+}
+
+func (w *countingWorkspace) CreateAgentToolSessionID(messageID, toolCallID string) string {
+	return messageID + "$$" + toolCallID
 }

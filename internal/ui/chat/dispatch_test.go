@@ -2,6 +2,7 @@ package chat
 
 import (
 	"testing"
+	"time"
 
 	"github.com/charmbracelet/crush/internal/agent"
 	"github.com/charmbracelet/crush/internal/message"
@@ -46,7 +47,7 @@ func TestDispatchRunsUntilItReports(t *testing.T) {
 	require.True(t, running(t, dispatch), "a launched subagent has not answered yet")
 	require.True(t, dispatch.Spinning())
 
-	dispatch.MarkDispatchReported()
+	dispatch.MarkDispatchReported(time.Now())
 	require.False(t, running(t, dispatch), "the report settles it")
 	require.False(t, dispatch.Spinning())
 }
@@ -106,7 +107,7 @@ func TestBackgroundedAgentCallIsADispatch(t *testing.T) {
 	require.True(t, running(t, item))
 	require.True(t, item.Spinning())
 
-	item.MarkDispatchReported()
+	item.MarkDispatchReported(time.Now())
 	require.False(t, running(t, item))
 }
 
@@ -135,7 +136,7 @@ func TestInlineContinuationCanReopen(t *testing.T) {
 	require.True(t, running(t, item), "agent_send can reopen the inline subagent")
 	require.True(t, item.Spinning())
 
-	item.MarkDispatchReported()
+	item.MarkDispatchReported(time.Now())
 	status, ok = item.DispatchStatus()
 	require.True(t, ok)
 	require.False(t, status.Running, "the new report settles it again")

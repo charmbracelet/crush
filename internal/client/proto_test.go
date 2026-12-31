@@ -351,3 +351,31 @@ func TestDecodeEventPayloadTerminal(t *testing.T) {
 		Payload: proto.Terminal{ID: "001", SessionID: "s1", Exited: true, ExitCode: 137},
 	}, ev)
 }
+
+func TestQueuedPromptsFromNewAndOldServers(t *testing.T) {
+	t.Parallel()
+	for name, tt := range map[string]struct {
+		path, body string
+		want       []message.QueuedPrompt
+	}{
+		"new": {"details", `[{"text":"hi","attachments":[{"name":"a.txt","mime_type":"text/plain"}]}]`, []message.QueuedPrompt{
+			{Text: "hi", Attachments: []message.QueuedAttachment{{Name: "a.txt", MimeType: "text/plain"}}},
+		}},
+		"old": {"list", `["hi"]`, []message.QueuedPrompt{{Text: "hi"}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			srv := clienttest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if !strings.HasSuffix(r.URL.Path, "/prompts/"+tt.path) {
+					http.NotFound(w, r)
+					return
+				}
+				_, _ = fmt.Fprint(w, tt.body)
+			}))
+			t.Cleanup(srv.Close)
+			got, err := captureClient(t, srv).GetAgentSessionQueuedPromptsList(t.Context(), "ws", "s1")
+			require.NoError(t, err)
+			require.Equal(t, tt.want, got)
+		})
+	}
+}

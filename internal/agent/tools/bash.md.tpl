@@ -1,4 +1,4 @@
-Execute shell commands. Commands that run past the timeout move to the background and return a shell ID.
+Execute shell commands. A command still running after {{ .BackgroundAfter }} seconds moves to the background and returns a shell ID.
 
 <usage>
 - Runs in mvdan/sh, a Bash-compatible interpreter, on every platform including Windows. Use forward slashes in paths.

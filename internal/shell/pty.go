@@ -148,6 +148,10 @@ type InteractiveSession struct {
 	// [cvt.SafeEmulator] locks its rendering and write paths, but not
 	// String/Scrollback, so the session guards those itself.
 	emuMu sync.RWMutex
+	// compacted is set once the session has ended and holds its older lines
+	// as text in scrolledOff. Guarded by emuMu.
+	compacted   bool
+	scrolledOff string
 
 	mu      sync.Mutex
 	exitErr error
@@ -632,9 +636,9 @@ func (s *InteractiveSession) readLoop() {
 	for {
 		n, err := s.pty.Read(buf)
 		if n > 0 {
-			s.emuMu.Lock()
-			_, _ = s.emu.Write(buf[:n])
-			s.emuMu.Unlock()
+			if !s.mirror(buf[:n]) {
+				return
+			}
 			s.signalDirty()
 			late.Reset(cvt.SyncTimeout)
 		}
@@ -642,6 +646,18 @@ func (s *InteractiveSession) readLoop() {
 			return
 		}
 	}
+}
+
+// mirror writes output into the emulator, and reports false once the session
+// is over: a process left behind may still print.
+func (s *InteractiveSession) mirror(output []byte) bool {
+	s.emuMu.Lock()
+	defer s.emuMu.Unlock()
+	if s.compacted {
+		return false
+	}
+	_, _ = s.emu.Write(output)
+	return true
 }
 
 // readDrainTimeout bounds how long waitLoop waits for the reader to drain
@@ -678,11 +694,18 @@ func (s *InteractiveSession) waitLoop() {
 	// the transcript.
 	_ = s.Close()
 
+	// Closing the PTY ends the reader, which may still hold output it read.
+	select {
+	case <-s.readDone:
+	case <-time.After(readDrainTimeout):
+	}
+
 	// A child that died while drawing a frame did not end it, and the
 	// emulator would hold back what it printed last. This comes after Close,
 	// which frees an emulator that is stuck with replies nobody reads.
 	s.emuMu.Lock()
 	_, _ = s.emu.Write([]byte(ansi.ResetModeSynchronizedOutput))
+	s.compactScrollback()
 	s.emuMu.Unlock()
 
 	close(s.done)
@@ -1063,18 +1086,7 @@ func (s *InteractiveSession) CaptureText() string {
 	defer s.emuMu.RUnlock()
 
 	var b strings.Builder
-
-	if scrollback := s.emu.Scrollback(); scrollback != nil {
-		for i := range scrollback.Len() {
-			line := scrollback.Line(i)
-			if line == nil {
-				continue
-			}
-			b.WriteString(strings.TrimRight(line.String(), " \t"))
-			b.WriteByte('\n')
-		}
-	}
-
+	s.writeScrollback(&b)
 	b.WriteString(strings.TrimRight(s.emu.String(), " \n"))
 	return strings.TrimRight(b.String(), " \n")
 }
@@ -1186,17 +1198,45 @@ func (s *InteractiveSession) ScrollbackText() string {
 	defer s.emuMu.RUnlock()
 
 	var b strings.Builder
-	if scrollback := s.emu.Scrollback(); scrollback != nil {
-		for i := range scrollback.Len() {
-			line := scrollback.Line(i)
-			if line == nil {
-				continue
-			}
-			b.WriteString(strings.TrimRight(line.String(), " \t"))
-			b.WriteByte('\n')
-		}
-	}
+	s.writeScrollback(&b)
 	return strings.TrimRight(b.String(), " \n")
+}
+
+// writeScrollback writes every line that scrolled off the visible screen to
+// b. Callers must hold emuMu.
+func (s *InteractiveSession) writeScrollback(b *strings.Builder) {
+	b.WriteString(s.scrolledOff)
+	writeLines(b, s.emu.Scrollback(), s.emu.ScrollbackLen())
+}
+
+// writeLines writes the oldest n lines of scrollback to b.
+func writeLines(b *strings.Builder, scrollback *cvt.Scrollback, n int) {
+	for i := range n {
+		b.WriteString(strings.TrimRight(scrollback.Line(i).String(), " \t"))
+		b.WriteByte('\n')
+	}
+}
+
+// finishedScrollback is how many scrolled-off lines a finished session keeps
+// as cells, which growing the terminal brings back on screen.
+const finishedScrollback = 200
+
+// compactScrollback turns all but the newest scrolled-off lines into text, as
+// a finished session is kept for hours and cells take 100 times the memory.
+// Callers must hold emuMu for writing.
+func (s *InteractiveSession) compactScrollback() {
+	s.compacted = true
+	scrollback := s.emu.Scrollback()
+	old := s.emu.ScrollbackLen() - finishedScrollback
+	if old <= 0 {
+		return
+	}
+	var b strings.Builder
+	writeLines(&b, scrollback, old)
+	s.scrolledOff = b.String()
+	limit := scrollback.MaxLines()
+	s.emu.SetScrollbackSize(finishedScrollback) // Frees the older lines.
+	s.emu.SetScrollbackSize(limit)              // Shrinking the terminal adds lines.
 }
 
 // Screen returns a copy of the visible cells, row by row, all taken at one

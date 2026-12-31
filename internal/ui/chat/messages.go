@@ -458,61 +458,17 @@ func ChannelInfoID(messageID string) string {
 }
 
 // ChannelInfoItem renders sender/channel/timestamp metadata for a
-// channel-originated user message. It is emitted as a separate list item
-// below the message body, mirroring how AssistantInfoItem appears below
-// assistant messages.
+// channel-originated user message, as an item below its body.
 type ChannelInfoItem struct {
-	*list.Versioned
-	*cachedMessageItem
-
-	id      string
+	*infoLineItem
 	message *message.Message
-	sty     *styles.Styles
 }
 
 // NewChannelInfoItem creates a new ChannelInfoItem.
 func NewChannelInfoItem(sty *styles.Styles, msg *message.Message) MessageItem {
-	return &ChannelInfoItem{
-		Versioned:         list.NewVersioned(),
-		cachedMessageItem: &cachedMessageItem{},
-		id:                ChannelInfoID(msg.ID),
-		message:           msg,
-		sty:               sty,
-	}
-}
-
-// Finished implements list.Item. Channel metadata is immutable once
-// rendered, so the entry is always safe to freeze.
-func (c *ChannelInfoItem) Finished() bool {
-	return true
-}
-
-// ID implements MessageItem.
-func (c *ChannelInfoItem) ID() string {
-	return c.id
-}
-
-// RawRender implements MessageItem.
-func (c *ChannelInfoItem) RawRender(width int) string {
-	innerWidth := max(0, width-MessageLeftPaddingTotal)
-	content, _, ok := c.getCachedRender(innerWidth)
-	if !ok {
-		content = c.renderContent(innerWidth)
-		height := lipgloss.Height(content)
-		c.setCachedRender(content, innerWidth, height)
-	}
-	return content
-}
-
-// Render implements MessageItem.
-func (c *ChannelInfoItem) Render(width int) string {
-	if cached, ok := c.getCachedPrefixedRender(width, 0); ok {
-		return cached
-	}
-	prefix := c.sty.Messages.SectionHeader.Render()
-	out := prefixLines(c.RawRender(width), prefix)
-	c.setCachedPrefixedRender(out, width, 0)
-	return out
+	c := &ChannelInfoItem{message: msg}
+	c.infoLineItem = newInfoLineItem(sty, ChannelInfoID(msg.ID), c.renderContent)
+	return c
 }
 
 func (c *ChannelInfoItem) renderContent(width int) string {
@@ -658,6 +614,9 @@ func ExtractMessageItems(sty *styles.Styles, msg *message.Message, toolResults m
 			return items
 		}
 		items = []MessageItem{NewUserMessageItem(sty, msg, newAttachmentRenderer(sty))}
+		if recovery := msg.Recovery(); recovery != nil {
+			items = append(items, NewRecoveryItem(sty, msg.ID, *recovery))
+		}
 		// Skip the info line when there is no metadata to show (or the
 		// element is malformed), rather than adding a blank row.
 		if IsChannelMessage(msg) {

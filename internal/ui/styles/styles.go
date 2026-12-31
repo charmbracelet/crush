@@ -14,7 +14,7 @@ import (
 	"charm.land/bubbles/v2/textinput"
 	"charm.land/glamour/v2/ansi"
 	"charm.land/lipgloss/v2"
-	"github.com/alecthomas/chroma/v2"
+	"github.com/alecthomas/chroma/v3"
 	"github.com/charmbracelet/crush/internal/ui/diffview"
 	uv "github.com/charmbracelet/ultraviolet"
 )
@@ -301,6 +301,7 @@ type Styles struct {
 		Reasoning            lipgloss.Style // Reasoning effort text
 		TokenCount           lipgloss.Style // "(42K)" token count
 		TokenPercentage      lipgloss.Style // "42%" percent of context window
+		ContextFull          lipgloss.Style // "81% Full" once the window is nearly used up
 		EstimatedUsagePrefix lipgloss.Style // "~" prefix for estimated usage
 		Cost                 lipgloss.Style // "$0.42" cost readout
 		HypercreditIcon      lipgloss.Style // Hypercredit icon (◆)
@@ -392,6 +393,8 @@ type Styles struct {
 		ChannelInfoSender    lipgloss.Style // Sender name in channel metadata line
 		ChannelInfoProvider  lipgloss.Style // "via <channel>" text
 		ChannelInfoTimestamp lipgloss.Style // "at <timestamp>" text
+		RecoveryIcon         lipgloss.Style // Glyph of the line about interrupted work
+		RecoveryText         lipgloss.Style // "Resumed" and "Stopped"
 	}
 
 	// Tool - styles for tool call rendering
@@ -477,8 +480,7 @@ type Styles struct {
 		TodoInProgressIcon lipgloss.Style // In-progress todo icon
 		TodoPendingIcon    lipgloss.Style // Pending todo icon
 		TodoStatusNote     lipgloss.Style // " · completed N" / " · starting task" trailing note
-		TodoItem           lipgloss.Style // Default body text for todo list items
-		TodoJustStarted    lipgloss.Style // Text of the just-started todo in tool-call bodies
+		TodoItem           lipgloss.Style // Todo text in tool-call bodies
 
 		// MCP tools
 		MCPName     lipgloss.Style // The mcp name
@@ -720,15 +722,21 @@ type Styles struct {
 	Pills struct {
 		Base               lipgloss.Style // Base pill style with padding
 		Focused            lipgloss.Style // Pill with visible rounded border
+		Selected           lipgloss.Style // Pill whose list is open
 		QueueItemPrefix    lipgloss.Style // Prefix for queue list items
 		QueueItemText      lipgloss.Style // Queue list item body text
+		QueueAttachment    lipgloss.Style // Icon of what is attached to a queue item
 		QueueLabel         lipgloss.Style // "N Queued" label text
+		InterruptedIcon    lipgloss.Style // Icon of the interrupted work pill
+		ResumeIcon         lipgloss.Style // Interrupted item that will resume
+		StoppedIcon        lipgloss.Style // Interrupted item that stays stopped
 		QueueIconBase      lipgloss.Style // Base style for queue gradient triangles
 		QueueGradFromColor color.Color    // Start color for queue indicator gradient
 		QueueGradToColor   color.Color    // End color for queue indicator gradient
 		TodoLabel          lipgloss.Style // "To-Do" label
 		TodoProgress       lipgloss.Style // Todo ratio (e.g. "2/5")
 		TodoCurrentTask    lipgloss.Style // Current in-progress task name
+		TodoItem           lipgloss.Style // Todo text in the open list
 		TodoSpinner        lipgloss.Style // Todo spinner style
 		HelpKey            lipgloss.Style // Keystroke hint style
 		HelpText           lipgloss.Style // Help action text style

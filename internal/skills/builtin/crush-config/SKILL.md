@@ -178,8 +178,9 @@ mcp remove <name>                              # alias: rm
 ```
 
 Flags: `--command CMD`, `--args ARG` (repeatable), `--env KEY VALUE`
-(repeatable), `--url URL`, `--header KEY VALUE` (repeatable), `--timeout N`,
-`--disabled BOOL`, `--disabled-tools TOOL` (repeatable), `--enabled-tools TOOL`
+(repeatable), `--url URL`, `--header KEY VALUE` (repeatable), `--timeout N`
+(seconds to connect or to list its tools), `--tool-timeout N` (seconds per tool
+call, resource read or prompt, default 600, 0 for no limit), `--disabled BOOL`, `--disabled-tools TOOL` (repeatable), `--enabled-tools TOOL`
 (repeatable), `--oauth BOOL`, `--oauth-client-id ID`, `--oauth-client-secret SECRET`,
 `--oauth-callback-port PORT`, `--channel BOOL` (opt the server in as a
 channel, like `--channels` on the CLI), `--channel-reply JSON` (the

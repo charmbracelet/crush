@@ -712,6 +712,8 @@ func TestMCPConfigEqual(t *testing.T) {
 			return m
 		}(), false},
 		{"different timeout", base, func() config.MCPConfig { m := base; m.Timeout = 60; return m }(), false},
+		{"different tool timeout", base, func() config.MCPConfig { m := base; m.ToolTimeout = new(60); return m }(), false},
+		{"default tool timeout spelled out", base, func() config.MCPConfig { m := base; m.ToolTimeout = new(600); return m }(), true},
 		{"different type", base, func() config.MCPConfig { m := base; m.Type = config.MCPStdio; return m }(), false},
 		{
 			"OAuthToken ignored",
@@ -950,7 +952,7 @@ func TestCreateSession_Sessionless(t *testing.T) {
 
 		_, err = sess.ListTools(t.Context(), &mcp.ListToolsParams{})
 		require.NoError(t, err, "a 404 on the listen stream must not break later RPCs")
-		require.GreaterOrEqual(t, listenTotal.Load(), int64(1), "expected the listen stream attempt")
+		require.Eventually(t, func() bool { return listenTotal.Load() >= 1 }, 5*time.Second, 10*time.Millisecond, "expected the listen stream attempt")
 	})
 }
 
@@ -1008,7 +1010,7 @@ func TestMain(m *testing.M) {
 				return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: id}}}, nil, nil
 			},
 		)
-		if err := server.Run(context.Background(), &mcp.StdioTransport{}); err != nil {
+		if err := server.Run(context.Background(), breakable(server)); err != nil {
 			os.Exit(1)
 		}
 		os.Exit(0)

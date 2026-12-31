@@ -289,6 +289,8 @@ func Load(ctx context.Context, workingDir, dataDir string, debug bool) (*ConfigS
 		}
 	}
 
+	cfg.pruneLeftoverMCPs()
+
 	// Validate hooks after all config merging is complete so workspace
 	// hooks also get their matcher regexes compiled.
 	if err := cfg.ValidateHooks(); err != nil {
@@ -936,13 +938,6 @@ func (c *Config) setDefaults(workingDir, dataDir string) {
 	}
 	if c.MCP == nil {
 		c.MCP = make(map[string]MCPConfig)
-	}
-	// Drop orphaned OAuth token entries left behind when a user removes
-	// an MCP from crush.json. See MCPConfig.isOrphanedToken.
-	for name, m := range c.MCP {
-		if m.isOrphanedToken() {
-			delete(c.MCP, name)
-		}
 	}
 	if c.LSP == nil {
 		c.LSP = make(map[string]LSPConfig)

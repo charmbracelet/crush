@@ -187,10 +187,12 @@ type Workspace interface {
 	// both cases into "agent offline".
 	AgentReadyErr() error
 	AgentQueuedPrompts(sessionID string) int
-	AgentQueuedPromptsList(sessionID string) []string
+	AgentQueuedPromptsList(sessionID string) []message.QueuedPrompt
 	// AgentRunningBackgroundJobs reports how many background shells the
 	// agent has running for the session's tree.
 	AgentRunningBackgroundJobs(sessionID string) int
+	// AgentInterrupted lists cut-off work waiting for the next prompt.
+	AgentInterrupted(ctx context.Context, sessionID string) ([]message.InterruptedWork, error)
 	AgentClearQueue(sessionID string)
 	AgentSetMain(agentID string) error
 	AgentSummarize(ctx context.Context, sessionID, instructions string) error

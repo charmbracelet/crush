@@ -15,6 +15,7 @@ import (
 	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/backend"
 	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/message"
 	mcpoauth "github.com/charmbracelet/crush/internal/oauth/mcp"
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/pubsub"
@@ -943,6 +944,17 @@ func (c *controllerV1) handleGetWorkspaceAgentSessionRunningJobs(w http.Response
 	jsonEncode(w, running)
 }
 
+// handleGetWorkspaceAgentSessionInterrupted returns the work that was cut off
+// when Crush last closed.
+func (c *controllerV1) handleGetWorkspaceAgentSessionInterrupted(w http.ResponseWriter, r *http.Request) {
+	work, err := c.backend.Interrupted(r.Context(), r.PathValue("id"), r.PathValue("sid"))
+	if err != nil {
+		c.handleError(w, r, err)
+		return
+	}
+	jsonEncode(w, work)
+}
+
 // handlePostWorkspaceAgentSessionPromptClear clears the prompt queue for a session.
 func (c *controllerV1) handlePostWorkspaceAgentSessionPromptClear(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
@@ -1059,7 +1071,7 @@ func (c *controllerV1) handlePostWorkspaceAgentSessionShell(w http.ResponseWrite
 	jsonEncode(w, resp)
 }
 
-// handleGetWorkspaceAgentSessionPromptList returns the list of queued prompts.
+// handleGetWorkspaceAgentSessionPromptList returns the queued prompts as text.
 func (c *controllerV1) handleGetWorkspaceAgentSessionPromptList(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	sid := r.PathValue("sid")
@@ -1068,8 +1080,23 @@ func (c *controllerV1) handleGetWorkspaceAgentSessionPromptList(w http.ResponseW
 		c.handleError(w, r, err)
 		return
 	}
+	labels := make([]string, len(prompts))
+	for i, prompt := range prompts {
+		labels[i] = prompt.Label()
+	}
+	jsonEncode(w, labels)
+}
+
+// handleGetWorkspaceAgentSessionPromptDetails returns the queued prompts along
+// with what is attached to them.
+func (c *controllerV1) handleGetWorkspaceAgentSessionPromptDetails(w http.ResponseWriter, r *http.Request) {
+	prompts, err := c.backend.QueuedPromptsList(r.PathValue("id"), r.PathValue("sid"))
+	if err != nil {
+		c.handleError(w, r, err)
+		return
+	}
 	if prompts == nil {
-		prompts = []string{}
+		prompts = []message.QueuedPrompt{}
 	}
 	jsonEncode(w, prompts)
 }

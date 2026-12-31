@@ -231,11 +231,15 @@ func (w *AppWorkspace) AgentQueuedPrompts(sessionID string) int {
 	return w.app.Agent().QueuedPrompts(sessionID)
 }
 
+func (w *AppWorkspace) AgentInterrupted(ctx context.Context, sessionID string) ([]message.InterruptedWork, error) {
+	return w.app.Interrupted(ctx, sessionID)
+}
+
 func (w *AppWorkspace) AgentRunningBackgroundJobs(sessionID string) int {
 	return w.app.RunningBackgroundJobs(context.Background(), sessionID)
 }
 
-func (w *AppWorkspace) AgentQueuedPromptsList(sessionID string) []string {
+func (w *AppWorkspace) AgentQueuedPromptsList(sessionID string) []message.QueuedPrompt {
 	if w.app.Agent() == nil {
 		return nil
 	}

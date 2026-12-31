@@ -182,8 +182,8 @@ func (s *ShellItem) Advance() bool {
 }
 
 func (s *ShellItem) Render(width int) string {
-	innerWidth := max(0, width-MessageLeftPaddingTotal)
-	content := s.RawRender(innerWidth)
+	content := s.RawRender(width)
+	content = s.renderHighlighted(content, width, lipgloss.Height(content))
 
 	var prefix string
 	if s.focused {
@@ -191,9 +191,7 @@ func (s *ShellItem) Render(width int) string {
 	} else {
 		prefix = s.sty.Messages.ShellBarBlurred.Render()
 	}
-	out := prefixLines(content, prefix)
-
-	return s.renderHighlighted(out, width, lipgloss.Height(out))
+	return prefixLines(content, prefix)
 }
 
 // HandleMouseClick implements MouseClickable so clicks select this item.

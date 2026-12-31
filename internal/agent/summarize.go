@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"charm.land/catwalk/v3/pkg/catwalk"
 	"charm.land/fantasy"
 	"charm.land/fantasy/providers/anthropic"
 
@@ -192,6 +193,7 @@ func (a *sessionAgent) runSummarize(ctx context.Context, largeModel Model, sessi
 	// Compaction is a visible pause, and a failed one is worse than a silent
 	// one, so observers are always told how it ended.
 	a.publishSummarizing(sessionID, currentSession.Title, false, fmt.Sprintf("Compacting \u00b7 %d Messages", len(region)))
+	// Success needs no words, as the summary shows in the transcript.
 	outcome := "Compaction failed"
 	var summaryMessage message.Message
 	defer func() {
@@ -236,21 +238,11 @@ func (a *sessionAgent) runSummarize(ctx context.Context, largeModel Model, sessi
 		transcriptPath = path
 	}
 
-	// Memory renders before the prompt is built so it can do two jobs at once:
-	// guide the summary, and take part of the room the summary would have had.
-	// Its budget is what a checkpoint over this region could occupy, so prose
-	// and memory share one allocation and carrying both cannot overflow the
-	// window either was sized for.
-	appendixBase, _ := compaction.CheckpointOutputBudget(
-		int64(largeModel.CatwalkCfg.ContextWindow),
-		compaction.EstimateAll(region),
-		largeModel.CatwalkCfg.DefaultMaxTokens,
-	)
-	// Memory keeps a small share of the window that is actually usable rather
-	// than everything a checkpoint could have held, so it cannot crowd out the
-	// verbatim tail; the share is a percentage because the same session moves
-	// between models with very different windows.
-	appendixBudget := compaction.RenderBudget(compaction.MemoryBudget(usable, appendixBase))
+	// Memory renders before the prompt is built so it can guide the summary. It
+	// is appended after the reply, so the model's output limit does not apply.
+	// Its share is a percentage of the usable window, so it cannot crowd out
+	// the verbatim tail in a small one.
+	appendixBudget := compaction.RenderBudget(compaction.MemoryBudget(usable, compaction.MaxCheckpointTokens))
 	appendixText, appendixCount := a.renderedCheckpoint(ctx, sessionID, appendixBudget)
 
 	// The division of labour is fixed: the model narrates the state of the
@@ -265,20 +257,22 @@ func (a *sessionAgent) runSummarize(ctx context.Context, largeModel Model, sessi
 	// session then fails as too long: the one failure compaction exists to
 	// prevent. The estimate omits tool definitions, so it runs a little
 	// optimistic rather than a little pessimistic.
-	checkpointTokens, tight := compaction.CheckpointOutputBudget(
+	requestTokens, checkpointTokens, tight := compaction.CheckpointOutputBudget(
 		int64(largeModel.CatwalkCfg.ContextWindow),
 		compaction.EstimateAll(region)+
 			compaction.Tokens(promptOrBuiltin(a.prompts, "summary"))+
 			compaction.Tokens(systemPromptPrefix)+
 			compaction.Tokens(summaryPromptText)+
-			compaction.Tokens(appendixText),
-		largeModel.CatwalkCfg.DefaultMaxTokens,
+			compaction.Tokens(checkpointLengthNote(compaction.MaxCheckpointTokens)),
+		// A low max_tokens is meant for replies, and must not cut summaries.
+		max(largeModel.ModelCfg.MaxTokens, largeModel.CatwalkCfg.DefaultMaxTokens),
+		largeModel.CatwalkCfg.Reasoning.Thinking != catwalk.ThinkingNever,
 	)
 	if tight {
 		slog.Warn("Very little room left for a session checkpoint",
 			"session_id", sessionID,
 			"context_window", largeModel.CatwalkCfg.ContextWindow,
-			"max_output_tokens", checkpointTokens,
+			"max_output_tokens", requestTokens,
 		)
 	}
 
@@ -289,8 +283,8 @@ func (a *sessionAgent) runSummarize(ctx context.Context, largeModel Model, sessi
 	}
 
 	resp, err := agent.Stream(ctx, fantasy.AgentStreamCall{
-		Prompt:          summaryPromptText,
-		MaxOutputTokens: &checkpointTokens,
+		Prompt:          summaryPromptText + checkpointLengthNote(checkpointTokens),
+		MaxOutputTokens: &requestTokens,
 		Messages:        aiMsgs,
 		Headers:         sessionHeaders(sessionID, largeModel.SessionAffinityHeader),
 		ProviderOptions: withoutAnthropicThinking(opts),
@@ -405,6 +399,7 @@ func (a *sessionAgent) runSummarize(ctx context.Context, largeModel Model, sessi
 		KeptTokens:       cut.KeptTokens,
 		TranscriptPath:   transcriptPath,
 		Observed:         appendixCount,
+		CutShort:         finishReason == message.FinishReasonMaxTokens,
 	}.Render())
 
 	summaryMessage.AddFinish(finishReason, finishMessage, finishDetails)
@@ -436,14 +431,14 @@ func (a *sessionAgent) runSummarize(ctx context.Context, largeModel Model, sessi
 	// telemetry wait for acceptance.
 	if !commit {
 		a.pendingPreviews.Set(sessionID, summaryMessage.ID)
-		outcome = fmt.Sprintf("Previewed a checkpoint over %d messages", len(region))
+		outcome = ""
 		return preview, nil
 	}
 
 	if err := a.adoptCheckpoint(ctx, sessionID, trigger, preview); err != nil {
 		return compaction.Preview{}, err
 	}
-	outcome = fmt.Sprintf("Compacted %d messages, kept %d verbatim", len(region), cut.Kept)
+	outcome = ""
 	return preview, nil
 }
 
@@ -854,6 +849,13 @@ func (a *sessionAgent) compactionTranscriptDir() string {
 	return compaction.TranscriptDir(cfg.Options.DataDirectory)
 }
 
+// checkpointLengthNote gives the model its room in words, which it can judge.
+// It asks for well under the limit, as dense text takes more tokens per word.
+func checkpointLengthNote(tokens int64) string {
+	const tokensPerWord = 5
+	return fmt.Sprintf("\n\nIf you reason first, keep it brief. Write at most %d words. Anything past the limit is cut off, so if the session is long, shorten every section rather than dropping the last ones.", tokens/tokensPerWord)
+}
+
 // buildSummaryPrompt constructs the prompt text for session summarization.
 func buildSummaryPrompt(todos []session.Todo, instructions, previousCheckpoint, transcriptPath, durableMemory string) string {
 	var sb strings.Builder
@@ -881,16 +883,15 @@ func buildSummaryPrompt(todos []session.Todo, instructions, previousCheckpoint, 
 		sb.WriteString(previousCheckpoint)
 		sb.WriteString("\n</previous_checkpoint>\n\n")
 		sb.WriteString("A model earlier in this session wrote the checkpoint above, and the messages it replaced are gone. ")
-		sb.WriteString("Carry forward everything in it that still matters, correct anything the conversation above contradicts, and drop only what has clearly been settled. ")
-		sb.WriteString("Do not compress it into a shorter restatement.")
+		sb.WriteString("Keep what still matters, above all the user's constraints and rejected approaches. Correct what the conversation above contradicts, drop what is settled, and shorten the rest.")
 	}
 
 	if len(todos) > 0 {
 		sb.WriteString("\n\n## Current Todo List\n\n")
-		for _, t := range todos {
-			fmt.Fprintf(&sb, "- [%s] %s\n", t.Status, t.Content)
+		for i, t := range todos {
+			fmt.Fprintf(&sb, "%d. [%s] %s\n", i+1, t.Status, t.Content)
 		}
-		sb.WriteString("\nInclude these tasks and their statuses in your summary. ")
+		sb.WriteString("\nInclude these tasks with their numbers and statuses in your summary. ")
 		sb.WriteString("Instruct the resuming assistant to use the `todos` tool to continue tracking progress on these tasks.")
 	}
 

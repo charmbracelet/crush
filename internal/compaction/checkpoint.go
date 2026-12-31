@@ -35,6 +35,8 @@ type Info struct {
 	// later compaction, which is how a session's rationale outlives generations
 	// of summaries.
 	Observed int
+	// CutShort is set when the summary hit its output limit.
+	CutShort bool
 }
 
 // Render returns the footer, without any surrounding model output.
@@ -57,6 +59,9 @@ func (i Info) Render() string {
 		"This checkpoint replaces %d earlier messages (~%d tokens).",
 		i.ReplacedMessages, i.ReplacedTokens,
 	)}
+	if i.CutShort {
+		lines = append(lines, "It was cut off at its length limit, so its last points may be missing.")
+	}
 	if i.KeptMessages > 0 {
 		lines = append(lines, fmt.Sprintf(
 			"The %d most recent messages (~%d tokens) were not summarized and follow verbatim.",

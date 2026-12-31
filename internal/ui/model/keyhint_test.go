@@ -112,7 +112,6 @@ func TestHintSurfacesFollowKeyGlyphsOption(t *testing.T) {
 						key.WithHelp("ctrl+shift+v", "paste text"),
 					),
 				}}
-				st.SetWidth(80)
 
 				lines := drawStatusLines(t, st, 80, 2)
 				require.Contains(t, strings.Join(lines, "\n"), tt.paste+" paste text")

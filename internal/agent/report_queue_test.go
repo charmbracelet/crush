@@ -20,7 +20,7 @@ func TestReportIsSavedEvenWhenWakingFails(t *testing.T) {
 	require.NoError(t, err)
 	entry := newDispatchedAgent("betty-review", accessRead, "child", parent.ID, newMockAgent("p", 4096, nil))
 
-	c.reportDispatchResult(entry, fantasy.NewTextResponse("all good"), nil)
+	c.reportDispatchResult(entry, fantasy.NewTextResponse("all good"), nil, func() {})
 
 	msgs, err := env.messages.List(t.Context(), parent.ID)
 	require.NoError(t, err)

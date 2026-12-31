@@ -116,9 +116,9 @@ func isBlankLine(l string) bool {
 	return strings.TrimSpace(ansi.Strip(l)) == ""
 }
 
-// fitChrome frees rows for the content. While the content can show in
-// full, only the help gap and stacked buttons give way. Below that the
-// content scrolls, and only when even minContent does not fit does more
+// fitChrome frees rows for the content. The help gap goes when that lets the
+// content show in full, and stacked buttons whenever it does not. Otherwise
+// the content scrolls, and only when even minContent does not fit does more
 // go, one row at a time: the header's blank rows, the gap above the box,
 // the help line, the gap below the box, and last the header lines.
 func fitChrome(innerHeight, wantContent, minContent int, c permChrome, compact string) permChrome {
@@ -126,11 +126,16 @@ func fitChrome(innerHeight, wantContent, minContent int, c permChrome, compact s
 	wantContent = max(wantContent, minContent)
 	short := func(c permChrome, n int) bool { return innerHeight-c.height() < n }
 	stacked := compact != "" && lipgloss.Height(c.buttons) > 1
-	if short(c, wantContent) {
+	tight := func(c permChrome) permChrome {
 		c.helpGap = false
+		return c
 	}
-	if short(c, wantContent) && stacked {
+	if stacked && short(tight(c), wantContent) {
 		c.buttons = compact
+	}
+	// Content that scrolls either way gains nothing from one more row.
+	if short(c, wantContent) && (!short(tight(c), wantContent) || short(c, minContent)) {
+		c = tight(c)
 	}
 	for short(c, minContent) && dropFirstBlankLine(&c.header) {
 	}

@@ -25,6 +25,7 @@ import (
 	"github.com/charmbracelet/crush/internal/event"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/session"
+	"github.com/charmbracelet/crush/internal/stringext"
 	"github.com/charmbracelet/crush/internal/ui/chat"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/workspace"
@@ -278,7 +279,7 @@ func runSessionList(cmd *cobra.Command, _ []string) error {
 	for _, s := range list {
 		hash := session.HashID(s.ID)[:7]
 		date := time.Unix(s.CreatedAt, 0).Format(time.RFC3339)
-		title := strings.ReplaceAll(s.Title, "\n", " ")
+		title := stringext.Printable(strings.ReplaceAll(s.Title, "\n", " "))
 		title = ansi.Truncate(title, titleWidth, "…")
 		_, writeErr = fmt.Fprintln(w, hashStyle.Render(hash), dateStyle.Render(date), title)
 		if writeErr != nil {
@@ -602,7 +603,7 @@ func outputSessionHuman(ctx context.Context, cfg *config.Config, sess session.Se
 
 	fmt.Fprintln(&buf, keyStyle.Render("ID:    ")+valStyle.Render(hash))
 	fmt.Fprintln(&buf, keyStyle.Render("UUID:  ")+valStyle.Render(sess.ID))
-	fmt.Fprintln(&buf, keyStyle.Render("Title: ")+valStyle.Render(sess.Title))
+	fmt.Fprintln(&buf, keyStyle.Render("Title: ")+valStyle.Render(stringext.Printable(sess.Title)))
 	fmt.Fprintln(&buf, keyStyle.Render("Date:  ")+valStyle.Render(created))
 	if len(skills) > 0 {
 		skillNames := make([]string, len(skills))
@@ -613,7 +614,7 @@ func outputSessionHuman(ctx context.Context, cfg *config.Config, sess session.Se
 					timestamp = t.Format("15:04:05 -0700")
 				}
 			}
-			skillNames[i] = fmt.Sprintf("%s (%s)", s.Name, timestamp)
+			skillNames[i] = fmt.Sprintf("%s (%s)", stringext.Printable(s.Name), timestamp)
 		}
 		fmt.Fprintln(&buf, keyStyle.Render("Skills: ")+valStyle.Render(strings.Join(skillNames, ", ")))
 	}
@@ -636,7 +637,7 @@ func outputSessionHuman(ctx context.Context, cfg *config.Config, sess session.Se
 	w, cleanup, usingPager := sessionWriter(ctx, contentHeight)
 	defer cleanup()
 
-	_, err := io.WriteString(w, common.BlankCodespanPadding(buf.String()))
+	_, err := io.WriteString(w, stringext.PrintableStyled(common.BlankCodespanPadding(buf.String())))
 	// Ignore broken pipe errors when using a pager. This happens when the user
 	// exits the pager early (e.g., pressing 'q' in less), which closes the pipe
 	// and causes subsequent writes to fail. These errors are expected user behavior.

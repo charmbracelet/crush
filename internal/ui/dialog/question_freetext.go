@@ -205,7 +205,7 @@ func (d *FreeText) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		d.editor.SetHeight(available)
 		d.editor.SetWidth(contentWidth - 2 - prefixWidth)
 		tc := d.editor.Cursor()
-		for j, ln := range strings.Split(d.editor.View(), "\n") {
+		for j, ln := range strings.Split(common.TextareaView(d.editor), "\n") {
 			text := bar + ln
 			cursorX := -1
 			if tc != nil && tc.Y == j {

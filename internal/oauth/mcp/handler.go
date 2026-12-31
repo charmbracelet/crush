@@ -220,6 +220,8 @@ func NewHandler(
 				ClientName:   "Crush",
 				RedirectURIs: []string{redirectURL},
 				GrantTypes:   []string{"authorization_code", "refresh_token"},
+				// Optional, but some servers (e.g. Neon) refuse to register without it.
+				ResponseTypes: []string{"code"},
 			},
 		},
 	}
@@ -385,7 +387,7 @@ func (h *Handler) Authorize(ctx context.Context, req *http.Request, resp *http.R
 	// Never open a browser for a background connection (e.g. startup). The
 	// caller surfaces a needs-auth state and the user triggers the
 	// interactive flow via a handler created with interactive=true.
-	if !h.interactive || !h.someoneAnswers(ctx) {
+	if !h.MaySignIn(ctx) {
 		return ErrInteractiveAuthRequired
 	}
 	if err := h.inner.Authorize(ctx, req, resp); err != nil {
@@ -413,6 +415,12 @@ func (h *Handler) Authorize(ctx context.Context, req *http.Request, resp *http.R
 	}
 	slog.Info("MCP OAuth token captured")
 	return nil
+}
+
+// MaySignIn reports whether a request may send the user to sign in. A nil
+// Handler never does.
+func (h *Handler) MaySignIn(ctx context.Context) bool {
+	return h != nil && h.interactive && h.someoneAnswers(ctx)
 }
 
 // someoneAnswers reports whether the user would see the browser flow of a
@@ -704,10 +712,7 @@ func (r *callbackReceiver) fetchAuthorizationCode(ctx context.Context, args *aut
 	}
 	defer r.end(flight)
 
-	// Some authorization servers reject the "resource" query parameter in
-	// the authorization URL (RFC 8707) but accept it during token exchange.
-	// Strip it from the browser URL to avoid server_error responses.
-	authURL := stripResourceParam(args.URL)
+	authURL := args.URL
 	slog.Info("Opening browser for MCP OAuth authorization")
 
 	r.handler.mu.Lock()
@@ -826,22 +831,4 @@ func newOAuthMetadataClient(base http.RoundTripper, serverURL string) *http.Clie
 func isMetadataEndpoint(path string) bool {
 	return strings.Contains(path, "/.well-known/oauth-authorization-server") ||
 		strings.Contains(path, "/.well-known/oauth-protected-resource")
-}
-
-// stripResourceParam removes the "resource" query parameter from an
-// authorization URL. Some authorization servers reject it in the
-// authorize request but accept it during token exchange. Based on Bruno
-// Krugel's fix from PR #3396.
-func stripResourceParam(rawURL string) string {
-	u, err := url.Parse(rawURL)
-	if err != nil {
-		return rawURL
-	}
-	q := u.Query()
-	if q.Has("resource") {
-		q.Del("resource")
-		u.RawQuery = q.Encode()
-		slog.Debug("Stripped resource parameter from authorization URL")
-	}
-	return u.String()
 }

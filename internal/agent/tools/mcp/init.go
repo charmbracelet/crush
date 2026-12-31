@@ -174,8 +174,14 @@ func (mgr *Manager) Initialize(ctx context.Context, forceStart, localDisabled []
 	start := time.Now()
 
 	var wg sync.WaitGroup
+	servers := mgr.cfg.Config().MCP
+	// Read after the config, so that every session server in it is known.
+	sessionServers := mgr.cfg.Overrides().SessionMCP
 	// Initialize states for all configured MCPs
-	for name, m := range mgr.cfg.Config().MCP {
+	for name, m := range servers {
+		if _, ok := sessionServers[name]; ok {
+			continue // Whoever adds one starts it.
+		}
 		if slices.Contains(localDisabled, name) {
 			mgr.updateState(name, StateDisabled, nil, nil, Counts{})
 			slog.Debug("Skipping MCP disabled for this repository", "name", name)

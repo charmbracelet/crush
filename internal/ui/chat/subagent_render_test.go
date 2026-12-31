@@ -160,7 +160,7 @@ func TestDispatchCollapsesOlderToolCalls(t *testing.T) {
 	}
 
 	out := strings.Join(renderPlain(t, item), "\n")
-	require.Contains(t, out, "… 5 earlier tool calls")
+	require.Contains(t, out, "── + 5 earlier tool calls")
 	require.NotContains(t, out, "f04.go")
 	require.Contains(t, out, "f05.go")
 	require.Contains(t, out, fmt.Sprintf("f%02d.go", collapsedNestedTools+4))

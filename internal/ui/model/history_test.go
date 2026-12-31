@@ -370,6 +370,57 @@ func TestPromptHistoryIgnoresHiddenContinuation(t *testing.T) {
 	require.Equal(t, "old prompt", u.textarea.Value())
 }
 
+func TestPromptHistoryRefreshKeepsUneditedSelection(t *testing.T) {
+	t.Parallel()
+	u := newBusyUI(&countingWorkspace{ready: true})
+	warmCaches(u, false)
+	history := promptHistoryLoadedMsg{
+		sessionID: "s1",
+		messages:  []promptHistoryEntry{{messageID: "old", text: "first\r\nsecond"}},
+	}
+	u.Update(history)
+	u.textarea.SetValue("unsent draft")
+	require.True(t, u.historyPrev())
+	u.Update(history)
+	require.True(t, u.historyNext())
+	require.Equal(t, "unsent draft", u.textarea.Value())
+}
+
+func TestPromptHistoryRefreshKeepsEdits(t *testing.T) {
+	t.Parallel()
+
+	for name, edit := range map[string]tea.Msg{
+		"editor": openEditorMsg{Text: "!!!ls -a"},
+		"paste":  tea.PasteMsg{Content: " -a"},
+	} {
+		for _, change := range []string{"retained", "removed"} {
+			t.Run(name+" "+change, func(t *testing.T) {
+				t.Parallel()
+				u := newBusyUI(&countingWorkspace{ready: true})
+				warmCaches(u, false)
+				u.textarea.Focus()
+				history := promptHistoryLoadedMsg{
+					sessionID: "s1",
+					messages:  []promptHistoryEntry{{messageID: "old", text: "!!!ls"}},
+				}
+				u.Update(history)
+				u.textarea.SetValue("unsent draft")
+				require.True(t, u.historyPrev())
+				u.textarea.MoveToEnd()
+				u.Update(edit)
+				require.Equal(t, "!!!ls -a", u.draftText())
+
+				if change == "removed" {
+					history.messages = nil
+				}
+				u.Update(history)
+				require.False(t, u.historyNext())
+				require.Equal(t, "!!!ls -a", u.draftText())
+			})
+		}
+	}
+}
+
 func TestPromptHistoryRefreshKeepsDuplicateSelection(t *testing.T) {
 	t.Parallel()
 

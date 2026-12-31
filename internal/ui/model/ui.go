@@ -680,6 +680,7 @@ type UI struct {
 		messages   []promptHistoryEntry
 		index      int
 		draft      string
+		recalled   string // Text as displayed after the editor normalizes it.
 		generation uint64
 	}
 }
@@ -1381,7 +1382,10 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.generation != m.promptHistory.generation || msg.sessionID != m.currentSessionID() {
 			break
 		}
-		if i := m.promptHistory.index; i >= 0 && i < len(m.promptHistory.messages) {
+		// A paste or an external edit can change the draft without a key press.
+		// Only keep navigating if the recalled text is still in the editor.
+		i := m.promptHistory.index
+		if i >= 0 && i < len(m.promptHistory.messages) && m.draftText() == m.promptHistory.recalled {
 			selected := m.promptHistory.messages[i]
 			index := slices.IndexFunc(msg.messages, func(entry promptHistoryEntry) bool {
 				return entry.messageID == selected.messageID && entry.shellIndex == selected.shellIndex

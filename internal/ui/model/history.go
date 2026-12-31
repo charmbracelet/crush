@@ -189,6 +189,7 @@ func (m *UI) historyPrev() bool {
 	m.textarea.InsertString(m.promptHistory.messages[nextIndex].text)
 	m.textarea.MoveToBegin()
 	m.syncBangModeFromTextarea()
+	m.promptHistory.recalled = m.draftText()
 	return true
 }
 
@@ -210,6 +211,7 @@ func (m *UI) historyNext() bool {
 	m.textarea.Reset()
 	m.textarea.InsertString(m.promptHistory.messages[nextIndex].text)
 	m.syncBangModeFromTextarea()
+	m.promptHistory.recalled = m.draftText()
 	return true
 }
 
@@ -218,6 +220,7 @@ func (m *UI) historyNext() bool {
 func (m *UI) historyReset() {
 	m.promptHistory.index = -1
 	m.promptHistory.draft = ""
+	m.promptHistory.recalled = ""
 }
 
 // isAtEditorStart returns true if we are at the 0 line and 0 col in the textarea.

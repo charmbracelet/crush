@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -83,6 +84,13 @@ func newFakeAS(t *testing.T, opts fakeASOpts) (base, mcpURL string) {
 	mux.HandleFunc("/register", func(w http.ResponseWriter, r *http.Request) {
 		if opts.failRegister {
 			http.Error(w, "registration not supported", http.StatusInternalServerError)
+			return
+		}
+		var client struct {
+			ResponseTypes []string `json:"response_types"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&client); err != nil || !slices.Equal(client.ResponseTypes, []string{"code"}) {
+			http.Error(w, "response_types is required", http.StatusBadRequest)
 			return
 		}
 		writeJSON(w, map[string]any{

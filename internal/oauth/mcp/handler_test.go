@@ -41,6 +41,8 @@ type fakeASOpts struct {
 	// in the authorization response, and the SDK rejects the authorization
 	// if no issuer comes back.
 	issSupported bool
+	// noResourceMetadata leaves out the protected resource metadata.
+	noResourceMetadata bool
 }
 
 // newFakeAS starts an httptest server speaking enough of the OAuth
@@ -62,6 +64,10 @@ func newFakeAS(t *testing.T, opts fakeASOpts) (base, mcpURL string) {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/.well-known/oauth-protected-resource/mcp", func(w http.ResponseWriter, r *http.Request) {
+		if opts.noResourceMetadata {
+			http.NotFound(w, r)
+			return
+		}
 		writeJSON(w, map[string]any{
 			"resource":              baseURL + "/mcp",
 			"authorization_servers": []string{baseURL},
@@ -1092,4 +1098,28 @@ func TestConnect_DeclinedLoginIsNotRepeated(t *testing.T) {
 	}, nil)
 	require.ErrorContains(t, err, "access_denied")
 	require.Equal(t, int64(1), opens.Load())
+}
+
+// The token exchange names the resource, and servers refuse it if the
+// authorization request did not.
+func TestHandler_AuthorizationNamesTheResource(t *testing.T) {
+	for name, noMetadata := range map[string]bool{"advertised": false, "not advertised": true} {
+		t.Run(name, func(t *testing.T) {
+			base, mcpURL := newFakeAS(t, fakeASOpts{clientID: "c", accessToken: "a", noResourceMetadata: noMetadata})
+			h, err := NewHandler("test", mcpURL, nil, nil, funcStore(func(*oauth.Token) {}), true, 0)
+			require.NoError(t, err)
+			t.Cleanup(h.Close)
+
+			var opened string
+			h.openURL = func(u string) error {
+				opened = u
+				return browserRedirect("code123")(u)
+			}
+			require.NoError(t, authorizeWith401(t, h, base, mcpURL))
+
+			u, err := url.Parse(opened)
+			require.NoError(t, err)
+			require.Equal(t, mcpURL, u.Query().Get("resource"))
+		})
+	}
 }

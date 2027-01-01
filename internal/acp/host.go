@@ -18,7 +18,7 @@ import (
 
 // host is the client a session runs in, doing the work of Crush's tools
 // that the client offered to do: reading the files it has open, writing
-// them, and running commands in its terminals.
+// them, running commands in its terminals, and signing in to MCP servers.
 type host struct {
 	a *agent
 	s *session
@@ -35,17 +35,20 @@ func (a *agent) newHost(s *session) *host {
 		tools.HostRead:  caps.Fs.ReadTextFile,
 		tools.HostWrite: caps.Fs.WriteTextFile,
 		tools.HostRun:   caps.Terminal,
+
+		tools.HostSignIn: a.opensLinks(),
 	}
-	if !can[tools.HostRead] && !can[tools.HostWrite] && !can[tools.HostRun] {
+	h := &host{a: a, s: s, can: can}
+	if len(h.ops()) == 0 {
 		return nil
 	}
-	return &host{a: a, s: s, can: can}
+	return h
 }
 
 // ops lists what the host does.
 func (h *host) ops() []tools.HostOp {
 	var ops []tools.HostOp
-	for _, op := range []tools.HostOp{tools.HostRead, tools.HostWrite, tools.HostRun} {
+	for _, op := range []tools.HostOp{tools.HostRead, tools.HostWrite, tools.HostRun, tools.HostSignIn} {
 		if h.can[op] {
 			ops = append(ops, op)
 		}

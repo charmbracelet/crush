@@ -395,8 +395,12 @@ type workspace struct {
 	// overflow is closed when the workspace's event stream dropped an
 	// event; the prompts running then can no longer be reported in full.
 	overflow chan struct{}
-	// signingIn names the MCP servers the user is being signed in to.
-	signingIn map[string]bool
+	// signIns are the MCP servers the user is being signed in to. A signal
+	// says to look again at who waits for it.
+	signIns map[string]chan struct{}
+	// declined are the IDs of the sign-ins the user declined, by server name,
+	// since a session was last opened.
+	declined map[string]string
 }
 
 func (w *workspace) overflowed() <-chan struct{} {
@@ -444,8 +448,12 @@ func (a *agent) workspace(cwd string) (*workspace, error) {
 	}
 	a.mu.Unlock()
 
-	w = &workspace{p: p, overflow: make(chan struct{})}
-	p.OnReconnect(func() { a.restoreSetup(w) })
+	w = &workspace{p: p, overflow: make(chan struct{}), declined: make(map[string]string)}
+	p.OnReconnect(func() {
+		a.restoreSetup(w)
+		// The event asking for a sign-in may have been lost.
+		a.goSafe("mcp sign-ins", func() { a.mcpSignIns(w) })
+	})
 	if err := a.watch(w); err != nil {
 		return nil, err
 	}

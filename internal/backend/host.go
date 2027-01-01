@@ -34,12 +34,28 @@ func (b *Backend) SetSessionHost(workspaceID, sessionID, clientID string, ops []
 		if h, ok := tools.HostOf(sessionID).(*hostProxy); ok && h.clientID == clientID {
 			tools.SetHost(sessionID, nil)
 		}
+		ws.recheckSignIns()
 		ws.disownIfClear(sessionID)
 		return nil
 	}
 	ws.ownSession(sessionID, clientID)
 	tools.SetHost(sessionID, &hostProxy{ws: ws, sessionID: sessionID, clientID: clientID, ops: ops})
+	ws.recheckSignIns()
 	return nil
+}
+
+// signInSession returns the top-level session of the call under ctx, and
+// whether its user can be asked to sign in to an MCP server: by a TUI, or by
+// the session's own host.
+func (ws *Workspace) signInSession(ctx context.Context) (string, bool) {
+	sessionID, _ := rootSessionID(ctx, ws, tools.GetSessionFromContext(ctx))
+	return sessionID, signsIn(sessionID) || ws.hasTUI()
+}
+
+// signsIn reports whether the session's host signs the user in to MCP servers.
+func signsIn(sessionID string) bool {
+	host := tools.HostOf(sessionID)
+	return host != nil && host.Can(tools.HostSignIn)
 }
 
 // RespondHost answers a host call with the result from clientID. It

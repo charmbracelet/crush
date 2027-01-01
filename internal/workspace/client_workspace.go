@@ -1278,6 +1278,7 @@ func (w *ClientWorkspace) MCPGetStates() map[string]mcp.ClientInfo {
 				Resources: v.ResourceCount,
 			},
 			ConnectedAt:    v.ConnectedAt,
+			SignInID:       v.SignInID,
 			Channel:        v.Channel,
 			ChannelOptIn:   v.ChannelOptIn,
 			ChannelCapable: v.ChannelCapable,
@@ -1418,6 +1419,9 @@ func (w *ClientWorkspace) MCPAuthenticate(ctx context.Context, name string) erro
 	for {
 		select {
 		case err := <-authErr:
+			if errors.Is(err, client.ErrAuthInProgress) {
+				return mcp.ErrAuthInProgress
+			}
 			return err
 		case <-ctx.Done():
 			return ctx.Err()
@@ -1435,8 +1439,8 @@ func (w *ClientWorkspace) MCPAuthenticate(ctx context.Context, name string) erro
 	}
 }
 
-func (w *ClientWorkspace) MCPDeclineAuth(ctx context.Context, name string) error {
-	return w.client.MCPDeclineAuth(ctx, w.workspaceID(), name)
+func (w *ClientWorkspace) MCPDeclineAuth(ctx context.Context, name, id string) error {
+	return w.client.MCPDeclineAuth(ctx, w.workspaceID(), proto.MCPDeclineAuthRequest{Name: name, ID: id})
 }
 
 func (w *ClientWorkspace) MCPPendingAuth() []mcp.PendingAuthServer {
@@ -1447,7 +1451,7 @@ func (w *ClientWorkspace) MCPPendingAuth() []mcp.PendingAuthServer {
 	}
 	result := make([]mcp.PendingAuthServer, len(pending))
 	for i, p := range pending {
-		result[i] = mcp.PendingAuthServer{Name: p.Name, URL: p.URL, Scopes: p.Scopes, Callers: p.Callers}
+		result[i] = mcp.PendingAuthServer{ID: p.ID, Name: p.Name, URL: p.URL, Scopes: p.Scopes, Callers: p.Callers, Sessions: p.Sessions}
 	}
 	return result
 }

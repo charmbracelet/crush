@@ -497,6 +497,9 @@ func (c *Client) MCPAuthenticate(ctx context.Context, id, name string) error {
 	if rsp.StatusCode != http.StatusOK {
 		var e proto.Error
 		if err := json.NewDecoder(rsp.Body).Decode(&e); err == nil && e.Message != "" {
+			if e.Code == proto.CodeAuthInProgress {
+				return fmt.Errorf("failed to authenticate MCP: %w: %s", ErrAuthInProgress, e.Message)
+			}
 			return fmt.Errorf("failed to authenticate MCP: %s", e.Message)
 		}
 		return fmt.Errorf("failed to authenticate MCP: status code %d", rsp.StatusCode)
@@ -505,10 +508,10 @@ func (c *Client) MCPAuthenticate(ctx context.Context, id, name string) error {
 }
 
 // MCPDeclineAuth tells the server that the user will not sign in to a named
-// MCP server.
-func (c *Client) MCPDeclineAuth(ctx context.Context, id, name string) error {
+// MCP server, or leaves asking them to another client.
+func (c *Client) MCPDeclineAuth(ctx context.Context, id string, req proto.MCPDeclineAuthRequest) error {
 	rsp, err := c.post(ctx, fmt.Sprintf("/workspaces/%s/mcp/decline-auth", id), nil,
-		jsonBody(proto.MCPNameRequest{Name: name}),
+		jsonBody(req),
 		http.Header{"Content-Type": []string{"application/json"}})
 	if err != nil {
 		return fmt.Errorf("failed to decline MCP login: %w", err)

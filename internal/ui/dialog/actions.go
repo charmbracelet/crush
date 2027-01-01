@@ -9,6 +9,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/catwalk/v3/pkg/catwalk"
+	mcptools "github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/commands"
 	"github.com/charmbracelet/crush/internal/compaction"
 	"github.com/charmbracelet/crush/internal/config"
@@ -259,8 +260,8 @@ type (
 	// ActionMCPAuthDeclined is sent when the user passes over servers
 	// without signing in to them.
 	ActionMCPAuthDeclined struct {
-		Names []string
-		Close bool
+		Servers []mcptools.PendingAuthServer
+		Close   bool
 	}
 
 	// ActionMCPAuthComplete is sent when MCP authentication succeeds.

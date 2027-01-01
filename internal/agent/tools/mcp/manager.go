@@ -40,7 +40,7 @@ type Manager struct {
 	// stale holds how to refresh the lists that failed, for when their server
 	// answers again.
 	stale     *csync.Map[staleList, func()]
-	canSignIn atomic.Pointer[func() bool]
+	canSignIn atomic.Pointer[func(context.Context) (string, bool)]
 	// suppressMus allows one browser-suppressed OAuth flow per server.
 	suppressMus keyedMutex
 	reinit      coalescer

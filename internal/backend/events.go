@@ -109,13 +109,14 @@ func (ws *Workspace) credentialPrompts() (*sshaskpass.Prompts, *pinentry.Prompts
 	return ws.SSHPrompts, ws.PinentryPrompts
 }
 
-// scopeCredentialPrompts makes the workspace's credential and MCP sign-in prompts fail fast unless a TUI is attached.
+// scopeCredentialPrompts makes the workspace's credential prompts fail fast unless a TUI is attached,
+// and its MCP sign-in prompts unless a TUI or the calling session's host shows them.
 func scopeCredentialPrompts(ws *Workspace) {
 	ssh, gpg := ws.credentialPrompts()
 	ssh.SetCanAnswer(ws.hasPromptClient)
 	gpg.SetCanAnswer(ws.hasPromptClient)
 	if ws.App != nil && ws.MCPManager != nil {
-		ws.MCPManager.SetCanSignIn(ws.hasPromptClient)
+		ws.MCPManager.SetCanSignIn(ws.signInSession)
 	}
 }
 
@@ -372,13 +373,17 @@ func (b *Backend) MCPAuthenticate(ctx context.Context, workspaceID, name string)
 }
 
 // MCPDeclineAuth tells a workspace's MCP server that the user will not sign
-// in, so calls stop waiting for it.
-func (b *Backend) MCPDeclineAuth(workspaceID, name string) error {
+// in, so calls stop waiting for it, or leaves asking them to another client.
+func (b *Backend) MCPDeclineAuth(workspaceID string, req proto.MCPDeclineAuthRequest) error {
 	ws, err := b.GetWorkspace(workspaceID)
 	if err != nil {
 		return err
 	}
-	ws.MCPManager.DeclineAuth(name)
+	if req.Release {
+		ws.MCPManager.ReleaseAuth(req.Name, req.ID)
+	} else {
+		ws.MCPManager.DeclineAuth(req.Name, req.ID)
+	}
 	return nil
 }
 

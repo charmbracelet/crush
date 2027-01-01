@@ -71,7 +71,12 @@ const MaxListedFiles = 10_000
 // Error represents an error response.
 type Error struct {
 	Message string `json:"message"`
+	// Code names an error that clients act on, such as [CodeAuthInProgress].
+	Code string `json:"code,omitempty"`
 }
+
+// CodeAuthInProgress says that the user is already signing in to an MCP server.
+const CodeAuthInProgress = "auth_in_progress"
 
 // ConfigChanged is published whenever the workspace's configuration is
 // mutated by a backend operation. Clients react by re-fetching the

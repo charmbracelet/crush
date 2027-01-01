@@ -235,6 +235,42 @@ a touch, so Crush assumes it when a GPG command that has its passphrase or PIN
 takes longer than 0.8 seconds. Signing or decrypting a very large file can look
 the same.
 
+### MCP logins
+
+When a tool needs more OAuth scopes than the login of its MCP server has, the
+call waits for the user to log in again, as long as someone can ask them. That's
+a client with an event stream opened with `terminal_host=1`, or the client that
+sent `sign_in` for the session:
+
+```bash
+curl --unix-socket "$sock" -X PUT \
+  "http://crush/v1/workspaces/$ws/sessions/$sid/host" \
+  -d "{\"client_id\": \"$client_id\", \"ops\": [\"sign_in\"]}"
+```
+
+Each call replaces the session's `ops`, so include `read`, `write`, or `run` if
+you do those too. Without such a client, the call fails right away.
+
+An `mcp_event` with the state `needs auth` tells you that a server wants a login.
+`GET {id}/mcp/pending-auth` then says why:
+
+- `scopes` are the added scopes. They're missing if the user isn't logged in yet.
+- `callers` are the tools, prompts, and resources that need them.
+- `session_ids` are the sessions whose calls wait for it, the latest first.
+- `id` names the request. A later request has another one.
+
+Start the login with `POST {id}/mcp/auth`, and send the user to the link that
+`GET {id}/mcp/auth-url` returns. If they don't want to log in, call
+`POST {id}/mcp/decline-auth`, with the request's `id` so you don't decline a later
+one. Always do one or the other, because calls wait for up to five minutes.
+
+If someone else is logging in already, `mcp/auth` fails with the code
+`auth_in_progress`. Another `mcp_event` with the state `needs auth` means the
+request changed. If none of your sessions wait for it any more, send `"release":
+true` with the decline to stop your login but leave the request to other clients.
+The request then gets a new `id`. `GET {id}/mcp/states` has the current one as
+`sign_in_id`.
+
 ## Terminals
 
 Some commands need a real terminal, like a login that asks for a code or a

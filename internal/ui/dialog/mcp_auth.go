@@ -2,6 +2,7 @@ package dialog
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	mcptools "github.com/charmbracelet/crush/internal/agent/tools/mcp"
+	"github.com/charmbracelet/crush/internal/stringext"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/pkg/browser"
@@ -27,6 +29,8 @@ const (
 	MCPAuthStateAuthenticating
 	MCPAuthStateSuccess
 	MCPAuthStateError
+	// MCPAuthStateElsewhere waits for someone who signs in in another client.
+	MCPAuthStateElsewhere
 )
 
 // MCPAuth handles the MCP OAuth authentication dialog.
@@ -37,6 +41,7 @@ type MCPAuth struct {
 	current   int
 	state     MCPAuthState
 	err       error
+	asked     string // The ID of the request that startAuth was for.
 	authURLFn func(name string) string
 
 	cancelAuth context.CancelFunc
@@ -96,8 +101,8 @@ func (m *MCPAuth) HandleMsg(msg tea.Msg) Action {
 	switch msg := msg.(type) {
 	case spinner.TickMsg:
 		switch m.state {
-		case MCPAuthStateAuthenticating:
-			// Only this state draws the spinner; ticking elsewhere would
+		case MCPAuthStateAuthenticating, MCPAuthStateElsewhere:
+			// Only these states draw the spinner; ticking elsewhere would
 			// redraw the screen for nothing.
 			return m.tickSpinner(msg)
 		}
@@ -106,7 +111,7 @@ func (m *MCPAuth) HandleMsg(msg tea.Msg) Action {
 		switch {
 		case key.Matches(msg, m.keyMap.Submit):
 			switch m.state {
-			case MCPAuthStatePrompt:
+			case MCPAuthStatePrompt, MCPAuthStateElsewhere:
 				return m.startAuth()
 			case MCPAuthStateAuthenticating:
 				return ActionCmd{m.openAuthURL()}
@@ -127,17 +132,14 @@ func (m *MCPAuth) HandleMsg(msg tea.Msg) Action {
 		case key.Matches(msg, m.keyMap.Skip):
 			switch {
 			case m.state == MCPAuthStatePrompt:
-				declined := m.currentServer().Name
-				if m.advance() != nil {
-					return ActionMCPAuthDeclined{Names: []string{declined}, Close: true}
-				}
-				return ActionMCPAuthDeclined{Names: []string{declined}}
-			case m.state == MCPAuthStateError && m.hasNext():
+				declined := []mcptools.PendingAuthServer{m.currentServer()}
+				return ActionMCPAuthDeclined{Servers: declined, Close: m.advance() != nil}
+			case (m.state == MCPAuthStateError || m.state == MCPAuthStateElsewhere) && m.hasNext():
 				return m.advance()
 			}
 		case key.Matches(msg, CloseKey):
 			m.CancelAuth()
-			return ActionMCPAuthDeclined{Names: m.unanswered(), Close: true}
+			return ActionMCPAuthDeclined{Servers: m.unanswered(), Close: true}
 		}
 
 	case ActionMCPAuthComplete:
@@ -147,6 +149,9 @@ func (m *MCPAuth) HandleMsg(msg tea.Msg) Action {
 
 	case ActionMCPAuthErrored:
 		m.state = MCPAuthStateError
+		if errors.Is(msg.Error, mcptools.ErrAuthInProgress) {
+			m.state = MCPAuthStateElsewhere
+		}
 		m.err = msg.Error
 		m.cancelAuth = nil
 		return nil
@@ -154,17 +159,33 @@ func (m *MCPAuth) HandleMsg(msg tea.Msg) Action {
 	return nil
 }
 
-// unanswered names the servers the user has not started to sign in to.
-func (m *MCPAuth) unanswered() []string {
+// Refresh looks whether someone still signs in in another client. If not, it
+// asks the user if the server still needs that, and otherwise moves on. It
+// reports whether the dialog is done.
+func (m *MCPAuth) Refresh(states map[string]mcptools.ClientInfo) (done bool) {
+	if m.state != MCPAuthStateElsewhere {
+		return false
+	}
+	switch info := states[m.currentServer().Name]; info.State {
+	case mcptools.StateStarting:
+		return false
+	case mcptools.StateNeedsAuth:
+		if info.SignInID != m.asked {
+			m.state = MCPAuthStatePrompt
+		}
+		return false
+	default:
+		return m.advance() != nil
+	}
+}
+
+// unanswered returns the servers the user has not started to sign in to.
+func (m *MCPAuth) unanswered() []mcptools.PendingAuthServer {
 	first := m.current
 	if m.state != MCPAuthStatePrompt {
 		first++ // Its sign-in reports how it ended itself.
 	}
-	var names []string
-	for _, server := range m.pending[min(first, len(m.pending)):] {
-		names = append(names, server.Name)
-	}
-	return names
+	return m.pending[min(first, len(m.pending)):]
 }
 
 // Add queues the servers that are not waiting for the user already.
@@ -191,6 +212,7 @@ func (m *MCPAuth) startAuth() Action {
 	m.state = MCPAuthStateAuthenticating
 	m.err = nil
 	name := m.pending[m.current].Name
+	m.asked = m.pending[m.current].ID
 
 	// Create a cancellable context owned by the dialog. The UI will
 	// use this context for the auth call, and we cancel it if the
@@ -293,6 +315,10 @@ func (m *MCPAuth) body(innerWidth int) []authPart {
 		}
 		return parts
 
+	case MCPAuthStateElsewhere:
+		waiting := authSpinnerLine(t, m.spinner, innerWidth, "Someone is signing in elsewhere...")
+		return []authPart{gap, authTextPart(waiting), gap}
+
 	case MCPAuthStateSuccess:
 		return authSuccessParts(t, innerWidth)
 
@@ -314,11 +340,11 @@ func (m *MCPAuth) reason(innerWidth int) []authPart {
 		return []authPart{authGapPart(), authTextPart(block.Render(text.Render("Sign in to let Crush use this server.")))}
 	}
 	// Named like the tool call that waits for this.
-	who := t.Tool.MCPName.Render(prettyName(server.Name))
+	who := t.Tool.MCPName.Render(stringext.PrettyName(server.Name))
 	if n := len(server.Callers); n > 0 {
 		caller := server.Callers[0]
 		if !strings.Contains(caller, "://") { // Not the URI of a resource.
-			caller = prettyName(caller)
+			caller = stringext.PrettyName(caller)
 		}
 		who += " " + t.Tool.MCPArrow.String() + " " + t.Tool.MCPToolName.Render(caller)
 		if n > 1 {
@@ -355,6 +381,12 @@ func (m *MCPAuth) ShortHelp() []key.Binding {
 		return append(bindings, m.keyMap.Copy)
 	case MCPAuthStateAuthenticating:
 		return []key.Binding{m.keyMap.Submit, authEscKey(false), m.keyMap.Copy}
+	case MCPAuthStateElsewhere:
+		bindings := []key.Binding{key.NewBinding(key.WithKeys("enter", "ctrl+y"), key.WithHelp("enter", "try again")), authEscKey(true)}
+		if m.hasNext() {
+			bindings = append(bindings, m.keyMap.Skip)
+		}
+		return bindings
 	case MCPAuthStateSuccess:
 		if !m.hasNext() {
 			return []key.Binding{finishKey("finish")}

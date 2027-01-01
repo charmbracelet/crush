@@ -1210,10 +1210,12 @@ func (c *controllerV1) handlePostWorkspacePermissionsMode(w http.ResponseWriter,
 // errors, so context.Canceled gets no special case and would fall through
 // to the default 500 like any other unexpected error.
 func (c *controllerV1) handleError(w http.ResponseWriter, r *http.Request, err error) {
-	status := http.StatusInternalServerError
+	status, code := http.StatusInternalServerError, ""
 	switch {
 	case errors.Is(err, backend.ErrWorkspaceNotFound):
 		status = http.StatusNotFound
+	case errors.Is(err, mcp.ErrAuthInProgress):
+		status, code = http.StatusConflict, proto.CodeAuthInProgress
 	case errors.Is(err, backend.ErrLSPClientNotFound), errors.Is(err, session.ErrNotFound),
 		errors.Is(err, backend.ErrTerminalNotFound):
 		status = http.StatusNotFound
@@ -1283,7 +1285,7 @@ func (c *controllerV1) handleError(w http.ResponseWriter, r *http.Request, err e
 		status = http.StatusServiceUnavailable
 	}
 	c.server.logError(r, err.Error())
-	jsonError(w, status, err.Error())
+	writeError(w, status, proto.Error{Message: err.Error(), Code: code})
 }
 
 func jsonEncode(w http.ResponseWriter, v any) {
@@ -1292,7 +1294,11 @@ func jsonEncode(w http.ResponseWriter, v any) {
 }
 
 func jsonError(w http.ResponseWriter, status int, message string) {
+	writeError(w, status, proto.Error{Message: message})
+}
+
+func writeError(w http.ResponseWriter, status int, e proto.Error) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(proto.Error{Message: message})
+	_ = json.NewEncoder(w).Encode(e)
 }

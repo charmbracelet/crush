@@ -117,8 +117,9 @@ func (m *UI) applyMCPStates(msg mcpStateChangedMsg) []tea.Cmd {
 		if info.State != mcp.StateNeedsAuth {
 			continue
 		}
-		// It may have connected and asked again between two fetches.
-		if prev, ok := m.mcpStates[name]; !ok || prev.State != mcp.StateNeedsAuth || !prev.ConnectedAt.Equal(info.ConnectedAt) {
+		// It may have connected and asked again between two fetches, or another
+		// client may have left the request to this one.
+		if prev, ok := m.mcpStates[name]; !ok || prev.State != mcp.StateNeedsAuth || !prev.ConnectedAt.Equal(info.ConnectedAt) || prev.SignInID != info.SignInID {
 			newlyNeedsAuth = true
 			break
 		}
@@ -126,6 +127,9 @@ func (m *UI) applyMCPStates(msg mcpStateChangedMsg) []tea.Cmd {
 	m.mcpStates = msg.states
 
 	var cmds []tea.Cmd
+	if open, ok := m.dialog.Dialog(dialog.MCPAuthID).(*dialog.MCPAuth); ok && open.Refresh(msg.states) {
+		m.dialog.CloseDialog(dialog.MCPAuthID)
+	}
 	if newlyNeedsAuth {
 		if cmd := m.openMCPAuthDialog(); cmd != nil {
 			cmds = append(cmds, cmd)

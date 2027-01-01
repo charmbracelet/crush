@@ -66,12 +66,10 @@ func (b *Backend) addTerminalStreams(workspaceID, clientID string, delta int) {
 		return
 	}
 	ws.clientsMu.Lock()
+	defer ws.clientsMu.Unlock()
 	if cs, ok := ws.clients[clientID]; ok {
 		cs.terminalStreams = max(cs.terminalStreams+delta, 0)
-	}
-	ws.clientsMu.Unlock()
-	if delta < 0 {
-		ws.recheckSignIns()
+		cs.tui = true
 	}
 }
 
@@ -145,6 +143,18 @@ func (ws *Workspace) hasPromptClient() bool {
 	defer ws.clientsMu.Unlock()
 	for _, cs := range ws.clients {
 		if cs.terminalStreams > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// hasTUI reports whether a TUI is attached, or may be back within its grace.
+func (ws *Workspace) hasTUI() bool {
+	ws.clientsMu.Lock()
+	defer ws.clientsMu.Unlock()
+	for _, cs := range ws.clients {
+		if cs.tui {
 			return true
 		}
 	}

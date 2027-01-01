@@ -45,12 +45,12 @@ func (m *UI) authenticateMCP(ctx context.Context, name string) tea.Cmd {
 }
 
 // declineMCPAuth lets the calls go on that wait for the user to sign in to
-// the named MCP servers.
-func (m *UI) declineMCPAuth(names []string) tea.Cmd {
+// MCP servers. A later request than the one they were shown is left alone.
+func (m *UI) declineMCPAuth(servers []mcp.PendingAuthServer) tea.Cmd {
 	return func() tea.Msg {
-		for _, name := range names {
-			if err := m.com.Workspace.MCPDeclineAuth(context.Background(), name); err != nil {
-				slog.Warn("Failed to decline MCP sign-in", "name", name, "error", err)
+		for _, server := range servers {
+			if err := m.com.Workspace.MCPDeclineAuth(context.Background(), server.Name, server.ID); err != nil {
+				slog.Warn("Failed to decline MCP sign-in", "name", server.Name, "error", err)
 			}
 		}
 		return nil

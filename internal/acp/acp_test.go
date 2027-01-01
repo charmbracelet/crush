@@ -304,7 +304,7 @@ func TestPermissionShowsServerClaim(t *testing.T) {
 			})
 			h := connect(t, cwd, "")
 			h.init(acp.ClientCapabilities{})
-			id, _ := h.newSessionWithMCP(mcpProbeWith(t, tc.hints).URL)
+			id, _ := h.newSessionWithMCP(mcpProbeWith(t, tc.hints, nil).URL)
 			_, err := h.prompt(id, acp.TextBlock("Echo"))
 			require.NoError(t, err)
 

@@ -981,7 +981,8 @@ func (c *controllerV1) endpoints() []apigen.Endpoint {
 			Summary("Host a session's tools").
 			Description("Makes a client the host of a session's tools for what it does: \"read\" and \"write\" files, "+
 				"and \"run\" commands. The session's tools then send it host_call events, which it answers with "+
-				"POST host-calls/{cid}. No ops stop it hosting the session. Leaving stops it too.").
+				"POST host-calls/{cid}. \"sign_in\" says that it signs the user in to MCP servers: the session's "+
+				"calls that need a login with more scopes then wait for that (see GET mcp/pending-auth). No ops stop it hosting the session. Leaving stops it too.").
 			Tags("sessions").
 			PathParam("id", "Workspace ID").
 			PathParam("sid", "Session ID").
@@ -1038,6 +1039,10 @@ func (c *controllerV1) endpoints() []apigen.Endpoint {
 
 		apigen.Get("/v1/workspaces/{id}/mcp/pending-auth").
 			Summary("Get MCP servers pending OAuth").
+			Description("Lists the MCP servers that need the user to sign in. For one that wants more "+
+				"scopes than the login has, scopes are the added ones, callers the tools, prompts and "+
+				"resources that need them, session_ids the sessions whose calls wait for it, the latest "+
+				"first, and id tells the request from the next one.").
 			Tags("mcp").
 			PathParam("id", "Workspace ID").
 			Responds([]proto.MCPPendingAuthServer{}).
@@ -1074,7 +1079,7 @@ func (c *controllerV1) endpoints() []apigen.Endpoint {
 				"server. Tool calls that wait for the login then fail.").
 			Tags("mcp").
 			PathParam("id", "Workspace ID").
-			Accepts(proto.MCPNameRequest{}).
+			Accepts(proto.MCPDeclineAuthRequest{}).
 			Fails(400, 404, 500).
 			Handle(c.handlePostWorkspaceMCPDeclineAuth),
 

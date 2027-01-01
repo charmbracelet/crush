@@ -9,6 +9,8 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/charmbracelet/crush/internal/agent/tools"
+	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	crushclient "github.com/charmbracelet/crush/internal/client"
 	"github.com/charmbracelet/crush/internal/commands"
 	"github.com/charmbracelet/crush/internal/config"
@@ -329,7 +331,13 @@ func (p *remoteProject) SetSessionHost(ctx context.Context, sessionID string, h 
 			ops = append(ops, string(op))
 		}
 	}
-	return p.supported(ctx, p.c.SetSessionHost(ctx, p.ID(), sessionID, ops))
+	err := p.c.SetSessionHost(ctx, p.ID(), sessionID, ops)
+	works := func(op string) bool { return op != string(tools.HostSignIn) }
+	if errors.Is(err, crushclient.ErrUnsupported) && !slices.ContainsFunc(ops, works) {
+		// On an older server, calls just do not wait for a sign-in.
+		return nil
+	}
+	return p.supported(ctx, err)
 }
 
 func (p *remoteProject) HostOutput(ctx context.Context, callID, chunk string) error {
@@ -340,17 +348,25 @@ func (p *remoteProject) AnswerHost(ctx context.Context, callID string, res proto
 	return p.c.RespondHost(ctx, p.ID(), callID, res)
 }
 
-func (p *remoteProject) MCPPendingAuth(ctx context.Context) ([]string, error) {
+func (p *remoteProject) MCPPendingAuth(ctx context.Context) ([]mcp.PendingAuthServer, error) {
 	pending, err := p.c.MCPPendingAuth(ctx, p.ID())
-	names := make([]string, 0, len(pending))
-	for _, s := range pending {
-		names = append(names, s.Name)
+	servers := make([]mcp.PendingAuthServer, len(pending))
+	for i, s := range pending {
+		servers[i] = mcp.PendingAuthServer{ID: s.ID, Name: s.Name, URL: s.URL, Scopes: s.Scopes, Callers: s.Callers, Sessions: s.Sessions}
 	}
-	return names, err
+	return servers, err
+}
+
+func (p *remoteProject) MCPDeclineAuth(ctx context.Context, req proto.MCPDeclineAuthRequest) error {
+	return p.c.MCPDeclineAuth(ctx, p.ID(), req)
 }
 
 func (p *remoteProject) MCPAuthenticate(ctx context.Context, name string) error {
-	return p.c.MCPAuthenticate(ctx, p.ID(), name)
+	err := p.c.MCPAuthenticate(ctx, p.ID(), name)
+	if errors.Is(err, crushclient.ErrAuthInProgress) {
+		return mcp.ErrAuthInProgress
+	}
+	return err
 }
 
 func (p *remoteProject) MCPAuthURL(ctx context.Context, name string) string {

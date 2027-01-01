@@ -6,6 +6,7 @@ import (
 
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/crush/internal/question"
+	"github.com/charmbracelet/crush/internal/stringext"
 	"github.com/charmbracelet/crush/internal/ui/styles"
 )
 
@@ -42,7 +43,7 @@ func serverHeader(req question.Request) func(*styles.Styles, bool, string, int) 
 			return questionHeader(sty, focused, text, width)
 		}
 		style := sty.Editor.QuestionUnselected
-		line := sty.Tool.MCPName.Render(prettyName(req.MCPServer)) + style.Render(after)
+		line := sty.Tool.MCPName.Render(stringext.PrettyName(req.MCPServer)) + style.Render(after)
 		if before != "" {
 			line = style.Render(before) + line
 		}

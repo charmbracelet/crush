@@ -180,6 +180,17 @@ type MCPNameRequest struct {
 	Name string `json:"name"`
 }
 
+// MCPDeclineAuthRequest says that the user will not sign in to an MCP server.
+type MCPDeclineAuthRequest struct {
+	Name string `json:"name"`
+	// ID is the request the user declined (see [MCPPendingAuthServer]), or
+	// empty for whichever is pending.
+	ID string `json:"id,omitempty"`
+	// Release only gives up the login the client started, for another client
+	// to ask: calls go on waiting.
+	Release bool `json:"release,omitempty"`
+}
+
 // MCPSetServerDisabledRequest toggles a repository-scoped MCP server
 // override for the workspace's Toggle MCPs dialog.
 type MCPSetServerDisabledRequest struct {
@@ -197,12 +208,16 @@ type SkillSetDisabledRequest struct {
 // MCPPendingAuthServer describes an MCP server awaiting OAuth
 // authentication, returned to clients so they can prompt the user.
 type MCPPendingAuthServer struct {
+	// ID tells one request for more scopes from the next.
+	ID   string `json:"id,omitempty"`
 	Name string `json:"name"`
 	URL  string `json:"url"`
 	// Scopes are what a server the user is signed in to wants on top, and
 	// Callers the tools, prompts and resources that need them.
 	Scopes  []string `json:"scopes,omitempty"`
 	Callers []string `json:"callers,omitempty"`
+	// Sessions are those whose calls wait for it, the latest first.
+	Sessions []string `json:"session_ids,omitempty"`
 }
 
 // MCPAuthResponse describes the result of an MCP authentication request.
@@ -254,7 +269,8 @@ type MCPGetPromptResponse struct {
 
 // SessionHostRequest makes the calling client the host of a session's
 // tools for what it does (see [HostCall]), or for nothing when Ops is
-// empty.
+// empty. The op "sign_in" is no call: it says the client signs the user in to
+// MCP servers.
 type SessionHostRequest struct {
 	ClientID string   `json:"client_id"`
 	Ops      []string `json:"ops,omitempty"`

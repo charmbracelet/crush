@@ -539,6 +539,7 @@ func (c *controllerV1) handleGetWorkspaceMCPStates(w http.ResponseWriter, r *htt
 			PromptCount:    v.Counts.Prompts,
 			ResourceCount:  v.Counts.Resources,
 			ConnectedAt:    v.ConnectedAt,
+			SignInID:       v.SignInID,
 			Channel:        v.Channel,
 			ChannelOptIn:   v.ChannelOptIn,
 			ChannelCapable: v.ChannelCapable,
@@ -558,7 +559,7 @@ func (c *controllerV1) handleGetWorkspaceMCPPendingAuth(w http.ResponseWriter, r
 	}
 	result := make([]proto.MCPPendingAuthServer, len(pending))
 	for i, p := range pending {
-		result[i] = proto.MCPPendingAuthServer{Name: p.Name, URL: p.URL, Scopes: p.Scopes, Callers: p.Callers}
+		result[i] = proto.MCPPendingAuthServer{ID: p.ID, Name: p.Name, URL: p.URL, Scopes: p.Scopes, Callers: p.Callers, Sessions: p.Sessions}
 	}
 	jsonEncode(w, result)
 }
@@ -611,12 +612,12 @@ func (c *controllerV1) handlePostWorkspaceMCPAuth(w http.ResponseWriter, r *http
 func (c *controllerV1) handlePostWorkspaceMCPDeclineAuth(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 
-	req, ok := decodeJSON[proto.MCPNameRequest](c, w, r)
+	req, ok := decodeJSON[proto.MCPDeclineAuthRequest](c, w, r)
 	if !ok {
 		return
 	}
 
-	if err := c.backend.MCPDeclineAuth(id, req.Name); err != nil {
+	if err := c.backend.MCPDeclineAuth(id, req); err != nil {
 		c.handleError(w, r, err)
 		return
 	}

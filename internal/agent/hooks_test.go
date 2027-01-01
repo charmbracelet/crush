@@ -189,13 +189,23 @@ func TestTurnHooks_CancelAllGivesUp(t *testing.T) {
 			model: &untilCanceledModel{}, messages: slowMessages{update: givesUp}, sessions: 8,
 			want: "Interrupt", takes: givesUp,
 		},
+		"run's own hook still running": {
+			model: &untilCanceledModel{}, messages: slowMessages{update: 4900 * time.Millisecond}, sessions: 3,
+			interrupt: "sleep 1; ",
+			want:      "Interrupt", takes: 5900 * time.Millisecond,
+		},
+		"run's own hook hanging": {
+			model: &untilCanceledModel{}, messages: slowMessages{update: 4900 * time.Millisecond}, sessions: 3,
+			interrupt: "sleep 20; ",
+			takes:     givesUp + interruptTimeout,
+		},
 		"run ends normally afterwards": {
 			model: &finishStreamModel{text: "done"}, messages: slowMessages{update: 20 * time.Second}, sessions: 1,
 			want: "Interrupt", takes: givesUp,
 		},
 		"finished turn still flushing": {
 			model: &finishStreamModel{}, messages: slowMessages{flush: 20 * time.Second}, sessions: 1,
-			want: "TurnEnd", takes: givesUp,
+			want: "TurnEnd", takes: givesUp + interruptTimeout,
 		},
 		"subagent": {
 			model: &untilCanceledModel{}, messages: slowMessages{update: 20 * time.Second}, sessions: 1,
@@ -226,7 +236,7 @@ func TestTurnHooks_CancelAllGivesUp(t *testing.T) {
 					require.NoError(t, err)
 					ids = append(ids, sess.ID)
 					runs.Go(func() {
-						_, _ = sa.Run(context.Background(), SessionAgentCall{SessionID: sess.ID, Prompt: "hi", NonInteractive: tc.nonInteractive})
+						_, _ = sa.Run(t.Context(), SessionAgentCall{SessionID: sess.ID, Prompt: "hi", NonInteractive: tc.nonInteractive})
 					})
 				}
 				synctest.Wait()
@@ -246,6 +256,7 @@ func TestTurnHooks_CancelAllGivesUp(t *testing.T) {
 				for _, id := range ids {
 					require.Equal(t, tc.want, sessionLog(dir, id), "the run and a second CancelAll add nothing")
 				}
+				require.Zero(t, sa.turnHooks.Len())
 			})
 		})
 	}
@@ -271,8 +282,9 @@ func TestTurnHooks_InterruptBeforeSubAgentsStop(t *testing.T) {
 		c.dispatched.Set(dispatchKey(sess.ID, "a"), stuck)
 
 		var work sync.WaitGroup
+		t.Cleanup(work.Wait)
 		work.Go(func() {
-			_, _ = sa.Run(context.Background(), SessionAgentCall{SessionID: sess.ID, Prompt: "hi"})
+			_, _ = sa.Run(t.Context(), SessionAgentCall{SessionID: sess.ID, Prompt: "hi"})
 		})
 		synctest.Wait()
 		start := time.Now()
@@ -288,9 +300,73 @@ func TestTurnHooks_InterruptBeforeSubAgentsStop(t *testing.T) {
 	})
 }
 
-// A turn that ends without an ending hook must not get an Interrupt when
-// CancelAll later gives up on another session.
-func TestTurnHooks_FailedCompactionIsNotInterruptedLater(t *testing.T) {
+// Workspace shutdown cancels the run's context first. A turn that had already
+// finished still gets its TurnEnd, which must not hold up quitting either.
+func TestTurnHooks_TurnEndOutlivesTheRunContext(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		turnEnd, want string
+		// takes is how long the run has left, which a workspace waits for.
+		takes time.Duration
+	}{
+		"finishes": {"sleep 1; ", "TurnEnd", 2 * time.Second},
+		"hangs":    {"sleep 20; ", "", time.Second + interruptTimeout},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				env := testEnv(t)
+				env.messages = &slowMessages{Service: env.messages, flush: time.Second}
+				sa := testSessionAgent(env, &finishStreamModel{text: "done"}, fastModel{}, "system").(*sessionAgent)
+				dir := t.TempDir()
+				sa.hooks = hooks.NewRunner(hooks.Static(map[string][]config.HookConfig{
+					hooks.EventTurnEnd: sessionLogHook(dir, tc.turnEnd),
+				}), dir, dir)
+				sess, err := env.sessions.Create(t.Context(), "session")
+				require.NoError(t, err)
+
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				var run sync.WaitGroup
+				t.Cleanup(run.Wait)
+				run.Go(func() { _, _ = sa.Run(ctx, SessionAgentCall{SessionID: sess.ID, Prompt: "hi"}) })
+				synctest.Wait()
+
+				start := time.Now()
+				cancel()
+				sa.CancelAll()
+				require.InDelta(t, tc.takes, time.Since(start), float64(10*time.Millisecond), "CancelAll polls every 10ms")
+				run.Wait()
+				require.InDelta(t, tc.takes, time.Since(start), float64(10*time.Millisecond))
+				require.Equal(t, tc.want, sessionLog(dir, sess.ID))
+			})
+		})
+	}
+}
+
+func TestTurnHooks_PanicLeavesNothingToInterrupt(t *testing.T) {
+	t.Parallel()
+	sa, _, sid, _ := newLeaseTestAgent(t, &scriptedModel{
+		turn: func(context.Context) (fantasy.StreamResponse, error) { panic("boom") },
+	})
+	require.PanicsWithValue(t, "boom", func() {
+		_, _ = sa.Run(t.Context(), SessionAgentCall{SessionID: sid, Prompt: "go"})
+	})
+	require.Zero(t, sa.turnHooks.Len())
+}
+
+// A turn that compacts halfway leaves its ending to the turn that goes on.
+func TestTurnHooks_ContinuedTurnEndsOnce(t *testing.T) {
+	t.Parallel()
+	sa, _, sid, _ := newLeaseTestAgent(t, &scriptedModel{turn: once(fullWindowToolCall)})
+	read := recordingHooks(t, sa, turnEvents...)
+	_, err := sa.Run(t.Context(), SessionAgentCall{SessionID: sid, Prompt: "go"})
+	require.NoError(t, err)
+	require.Equal(t, []string{"TurnStart", "TurnStart", "TurnEnd done"}, read())
+	require.Zero(t, sa.turnHooks.Len())
+}
+
+func TestTurnHooks_FailedCompactionFiresStopFailure(t *testing.T) {
 	t.Parallel()
 	failed := errors.New("no summary")
 	sa, _, sid, _ := newLeaseTestAgent(t, &scriptedModel{
@@ -301,7 +377,7 @@ func TestTurnHooks_FailedCompactionIsNotInterruptedLater(t *testing.T) {
 	_, err := sa.Run(t.Context(), SessionAgentCall{SessionID: sid, Prompt: "go"})
 	require.ErrorIs(t, err, failed)
 	sa.interruptBusyRuns()
-	require.Equal(t, []string{"TurnStart"}, read())
+	require.Equal(t, []string{"TurnStart", "StopFailure no summary"}, read())
 }
 
 // A turn that starts just as CancelAll gives up is still in its TurnStart
@@ -320,16 +396,16 @@ func TestTurnHooks_InterruptFollowsTurnStart(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
 				dir := t.TempDir()
-				sa := &sessionAgent{
-					turnHooks: csync.NewMap[string, *turnHook](),
-					hooks: hooks.NewRunner(hooks.Static(map[string][]config.HookConfig{
+				sa := NewSessionAgent(SessionAgentOptions{
+					Hooks: hooks.NewRunner(hooks.Static(map[string][]config.HookConfig{
 						hooks.EventTurnStart: sessionLogHook(dir, tc.turnStart),
 						hooks.EventInterrupt: sessionLogHook(dir, ""),
 					}), dir, dir),
-				}
-				var turn *turnHook
+				}).(*sessionAgent)
+				turn := newTurnHook(SessionAgentCall{SessionID: "s"})
 				var starting sync.WaitGroup
-				starting.Go(func() { turn = sa.startTurnHook(context.Background(), SessionAgentCall{SessionID: "s"}) })
+				t.Cleanup(starting.Wait)
+				starting.Go(func() { sa.startTurnHook(context.Background(), turn) })
 				synctest.Wait()
 
 				start := time.Now()
@@ -338,7 +414,7 @@ func TestTurnHooks_InterruptFollowsTurnStart(t *testing.T) {
 				require.Equal(t, tc.want, sessionLog(dir, "s"))
 
 				starting.Wait()
-				require.Equal(t, tc.want == "", sa.claimTurnHook(turn), "a hook that did not fire is left to the turn")
+				require.Equal(t, tc.want == "", turn.claim(), "a hook that did not fire is left to the turn")
 			})
 		})
 	}

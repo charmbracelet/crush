@@ -113,12 +113,15 @@ func (a *sessionAgent) runTurns(ctx context.Context, lease *sessionLease, call *
 		keeper, stepLimit = call.keeper, call.stepLimit
 	}
 	steps := 0
+	var turn *turnHook
+	defer func() { a.dropTurnHook(turn) }() // In case of a panic.
 	for call != nil {
 		if keeper != nil {
 			// The step limit covers the whole run.
 			call.continuation.stepsTaken, call.stepLimit = steps, stepLimit
 		}
-		out := a.runTurn(ctx, lease.ctx, *call)
+		turn = newTurnHook(*call)
+		out := a.runTurn(ctx, lease.ctx, *call, turn)
 		steps = max(steps, out.stepsTaken)
 		// Sent while the session is busy, so a push queued behind this turn
 		// cannot overtake it.
@@ -130,7 +133,8 @@ func (a *sessionAgent) runTurns(ctx context.Context, lease *sessionLease, call *
 			a.keepOpen(lease.ctx, keeper, *call)
 		}
 		a.releaseIfDone(lease)
-		a.announceTurn(ctx, *call, out)
+		a.announceTurn(ctx, *call, turn, out)
+		a.dropTurnHook(turn)
 		next := a.nextCall(ctx, lease)
 		a.completeTurn(ctx, *call, out, next != nil)
 		result = out.result
@@ -220,18 +224,19 @@ type turnOutcome struct {
 	// continued is set when the call was queued again to go on, which leaves
 	// its ending to the turn that finishes it.
 	continued bool
-	// turnEnded is set when this turn claimed and still owes its success
-	// ending hook.
-	turnEnded bool
+	// owesTurnEnd is set when the turn claimed its ending hook and still has
+	// to fire TurnEnd.
+	owesTurnEnd bool
 }
 
 // announceTurn tells observers that a turn succeeded.
-func (a *sessionAgent) announceTurn(ctx context.Context, call SessionAgentCall, out turnOutcome) {
+func (a *sessionAgent) announceTurn(ctx context.Context, call SessionAgentCall, turn *turnHook, out turnOutcome) {
 	if out.err != nil {
 		return
 	}
-	if out.turnEnded && out.assistant != nil {
-		a.fireTurnHook(ctx, call, turnEndEvent(nil, call.fullReply(out.assistant.Content().String())))
+	if out.owesTurnEnd && out.assistant != nil {
+		// Workspace shutdown cancels ctx before the turn gets here.
+		a.fireClaimedHook(context.WithoutCancel(ctx), turn, turnEndEvent(nil, call.fullReply(out.assistant.Content().String())))
 	}
 	if !out.continued && !call.NonInteractive && a.notify != nil {
 		a.notify.Publish(pubsub.CreatedEvent, notify.Notification{

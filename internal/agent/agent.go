@@ -277,9 +277,12 @@ type sessionAgent struct {
 	backgroundWork func(ctx context.Context, sessionID string) backgroundWork
 	// activeRequests holds the lease of every session being worked on.
 	activeRequests *csync.Map[string, *sessionLease]
-	// turnHooks holds, per session, the turn that has yet to fire its ending
-	// hook, so CancelAll can fire Interrupt for a run it gives up on.
-	turnHooks *csync.Map[string, *turnHook]
+	// turnHooks holds the turns whose ending hook has yet to finish, so that
+	// CancelAll can fire Interrupt for a run it gives up on.
+	turnHooks *csync.Map[*turnHook, struct{}]
+	// quitting is canceled by quit once CancelAll stops waiting for runs.
+	quitting context.Context
+	quit     context.CancelFunc
 	// pendingPreviews tracks staged, unaccepted checkpoint message IDs by
 	// session so they can be removed if the user keeps chatting or quits.
 	pendingPreviews *csync.Map[string, string]
@@ -383,7 +386,10 @@ type SessionAgentOptions struct {
 func NewSessionAgent(
 	opts SessionAgentOptions,
 ) SessionAgent {
+	quitting, quit := context.WithCancel(context.Background())
 	return &sessionAgent{
+		quitting:               quitting,
+		quit:                   quit,
 		todoRequests:           newTodoRequests(),
 		backgroundWork:         opts.BackgroundWork,
 		models:                 opts.Models,
@@ -408,7 +414,7 @@ func NewSessionAgent(
 		messageQueue:           newMessageQueue(opts.QueueChanged),
 		notes:                  csync.NewMap[string, []string](),
 		activeRequests:         csync.NewMap[string, *sessionLease](),
-		turnHooks:              csync.NewMap[string, *turnHook](),
+		turnHooks:              csync.NewMap[*turnHook, struct{}](),
 		pendingPreviews:        csync.NewMap[string, string](),
 		titles:                 cmp.Or(opts.titles, new(titleTracker)),
 		dispatchMu:             csync.NewMap[string, *sync.Mutex](),
@@ -915,7 +921,7 @@ func (a *sessionAgent) Run(ctx context.Context, call SessionAgentCall) (*fantasy
 // runTurn runs one turn. Canceling genCtx stops it; ctx outlives that, so
 // that what the turn did is still recorded. Everything is written by the time
 // it returns.
-func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCall) turnOutcome {
+func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCall, turn *turnHook) turnOutcome {
 	// The setting may have changed while the call was queued.
 	ctx, genCtx = a.withRedaction(ctx), a.withRedaction(genCtx)
 	call.Attachments = hideAttachmentSecrets(ctx, call.Attachments)
@@ -1038,8 +1044,7 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCal
 
 	startTime := time.Now()
 	a.eventPromptSent(call.SessionID, call.Model)
-	turn := a.startTurnHook(genCtx, call)
-	defer a.claimTurnHook(turn) // Not every way out fires an ending hook.
+	a.startTurnHook(genCtx, turn)
 
 	var stepMessages []fantasy.Message
 	var early *earlyCalls
@@ -1448,6 +1453,7 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCal
 			compactionBlocked = true
 			slog.Info("PreCompact hook blocked compaction", "session_id", call.SessionID)
 		case compactErr != nil:
+			a.endTurnHook(context.WithoutCancel(ctx), turn, turnEndEvent(compactErr, ""))
 			return turnOutcome{err: compactErr, assistant: currentAssistant, completedTools: completedToolCalls.Copy(), stepsTaken: call.continuation.stepsTaken, joined: call.continuation.joined}
 		case midTask:
 			next = new(call.resumeAfterCompaction(compactedOnFirstStep))
@@ -1476,8 +1482,8 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCal
 
 	// Claim the ending hook while the session is still busy, so CancelAll
 	// cannot take a finished turn for an interrupted one. A continued turn
-	// leaves its ending to the turn that finishes it.
-	turnEnded := next == nil && a.claimTurnHook(turn)
+	// fires none, as its ending is left to the turn that finishes it.
+	claimed := turn.claim()
 	return turnOutcome{
 		result:         result,
 		assistant:      currentAssistant,
@@ -1486,7 +1492,7 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCal
 		stepsTaken:     call.continuation.stepsTaken,
 		joined:         call.continuation.joined,
 		continued:      next != nil,
-		turnEnded:      turnEnded,
+		owesTurnEnd:    claimed && next == nil,
 	}
 }
 
@@ -2300,7 +2306,8 @@ func (a *sessionAgent) takeNotes(sessionID string) []string {
 
 // CancelAll cancels every run and waits, up to 5s in total, for the runs
 // and any in-flight title generation to finish writing. It is the shutdown
-// path, so a run that takes longer has its Interrupt hook fired here.
+// path, so a run that takes longer has its Interrupt hook fired here, and
+// hooks that end a turn get up to interruptTimeout more to finish.
 func (a *sessionAgent) CancelAll() {
 	deadline := time.Now().Add(5 * time.Second)
 	if a.IsBusy() {
@@ -2315,13 +2322,13 @@ func (a *sessionAgent) CancelAll() {
 			}
 			if time.Now().After(deadline) {
 				slog.Warn("Gave up waiting for agent runs to cancel; their final state may not be recorded")
-				a.interruptBusyRuns()
 				break
 			}
 			time.Sleep(10 * time.Millisecond)
 		}
 	}
-	a.titles.shutdown() // Don't wait on the model; stopped titles save a fallback.
+	a.interruptBusyRuns() // Even when idle, as TurnEnd fires after the release.
+	a.titles.shutdown()   // Don't wait on the model; stopped titles save a fallback.
 	if !a.titles.wait(time.Until(deadline)) {
 		slog.Warn("Gave up waiting for session title generation to finish")
 	}

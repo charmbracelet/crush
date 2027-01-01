@@ -34,6 +34,7 @@ func TestWorkspaceShutdown_InterruptsBusyRun(t *testing.T) {
 			defer close(done)
 			ws.Shutdown()
 		}()
+		t.Cleanup(func() { <-done })
 		time.Sleep(30 * time.Second)
 		select {
 		case <-done:

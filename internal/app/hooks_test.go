@@ -120,7 +120,8 @@ func TestShutdownInterruptsBusyRunBeforeSessionEnd(t *testing.T) {
 			LSPManager:       lsp.NewManager(config.NewTestStore(&config.Config{})),
 		}
 		var run sync.WaitGroup
-		run.Go(func() { _, _ = coord.RunAccepted(context.Background(), nil, coord.SessionID, "hi") })
+		t.Cleanup(run.Wait)
+		run.Go(func() { _, _ = coord.RunAccepted(t.Context(), nil, coord.SessionID, "hi") })
 		synctest.Wait()
 
 		want := "TurnStart\nInterrupt\nSessionEnd\n"

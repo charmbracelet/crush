@@ -583,6 +583,51 @@ func TestConfig_configureProvidersWithOverride(t *testing.T) {
 	require.Equal(t, "Updated", pc.Models[0].Name)
 }
 
+func TestConfig_configureProvidersHonorsUserType(t *testing.T) {
+	knownProviders := []catwalk.Provider{
+		{
+			ID:          "zai",
+			APIKey:      "$ZAI_API_KEY",
+			APIEndpoint: "https://api.z.ai/api/coding/paas/v4",
+			Type:        catwalk.TypeCompletions,
+			Models: []catwalk.Model{{
+				ID: "glm-5.2",
+			}},
+		},
+	}
+
+	tests := []struct {
+		name     string
+		userType catwalk.Type
+		want     catwalk.Type
+	}{
+		{"configured type wins over catalog", catwalk.TypeMessages, catwalk.TypeMessages},
+		{"configured legacy type is normalized", catwalk.Type("anthropic"), catwalk.TypeMessages},
+		{"unset type falls back to catalog", "", catwalk.TypeCompletions},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := &Config{
+				Providers: csync.NewMap[string, ProviderConfig](),
+			}
+			cfg.Providers.Set("zai", ProviderConfig{
+				APIKey: "mock",
+				Type:   tt.userType,
+			})
+			cfg.setDefaults("/tmp", "")
+
+			env := env.NewFromMap(map[string]string{})
+			resolver := NewShellVariableResolver(env)
+			err := cfg.configureProviders(context.Background(), testStore(cfg), env, resolver, knownProviders)
+			require.NoError(t, err)
+
+			pc, ok := cfg.Providers.Get("zai")
+			require.True(t, ok)
+			require.Equal(t, tt.want, pc.Type)
+		})
+	}
+}
+
 func TestConfig_configureProvidersOverrideInheritsCatalogModel(t *testing.T) {
 	temperature := 0.7
 	known := catwalk.Model{

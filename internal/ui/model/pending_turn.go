@@ -93,7 +93,7 @@ type turnTail struct {
 }
 
 func (m *UI) turnTail() turnTail {
-	item := m.chat.lastItemBeforeTurnTimer()
+	item := m.mainChatView().lastItemBeforeTurnTimer()
 	if c, ok := item.(turnTimerCarrier); ok && c.CarriesTurnTimer() {
 		return turnTail{carrier: c}
 	}
@@ -108,7 +108,7 @@ func (m *UI) turnTail() turnTail {
 // ahead of the agent storing the message and publishing it back. Reports
 // whether a placeholder was added.
 func (m *UI) showPendingTurn(sessionID, prompt string, attachments []message.Attachment) bool {
-	m.pending = pendingTurn{sessionID: sessionID, after: m.chat.LastPromptID(), submitting: true}
+	m.pending = pendingTurn{sessionID: sessionID, after: m.mainChatView().LastPromptID(), submitting: true}
 	if prompt != "" || len(attachments) > 0 {
 		m.pending.echo = chat.NewPendingUserItem(m.com.Styles, prompt, attachments)
 		if len(m.interrupted) > 0 {
@@ -154,23 +154,24 @@ func (m *UI) turnInFlight(sessionID string) bool {
 // it added the spinner. It is idempotent, so callers may run it on any path
 // that could have changed either the pending turn or the items in view.
 func (m *UI) syncPendingItem() bool {
+	main := m.mainChatView()
 	if m.pending.sessionID == "" || m.pending.sessionID != m.currentSessionID() {
 		m.setCarrier(nil)
-		m.chat.RemoveMessage(chat.PendingUserID)
-		m.chat.RemoveMessage(chat.PendingRecoveryID)
-		m.chat.RemoveMessage(chat.PendingAssistantID)
+		main.RemoveMessage(chat.PendingUserID)
+		main.RemoveMessage(chat.PendingRecoveryID)
+		main.RemoveMessage(chat.PendingAssistantID)
 		return false
 	}
 	// The echo stands in for the prompt until a newer stored one shows up.
-	if m.pending.echo != nil && m.chat.LastPromptID() != m.pending.after {
+	if m.pending.echo != nil && main.LastPromptID() != m.pending.after {
 		m.pending.echo, m.pending.recovery = nil, nil
-		m.chat.RemoveMessage(chat.PendingUserID)
-		m.chat.RemoveMessage(chat.PendingRecoveryID)
+		main.RemoveMessage(chat.PendingUserID)
+		main.RemoveMessage(chat.PendingRecoveryID)
 	}
-	if m.pending.echo != nil && m.chat.MessageItem(chat.PendingUserID) == nil {
-		m.chat.AppendMessages(m.pending.echo)
+	if m.pending.echo != nil && main.MessageItem(chat.PendingUserID) == nil {
+		main.AppendMessages(m.pending.echo)
 		if m.pending.recovery != nil {
-			m.chat.AppendMessages(m.pending.recovery)
+			main.AppendMessages(m.pending.recovery)
 		}
 	}
 	// The timer stays last: hidden while something spinning shows the time,
@@ -178,19 +179,19 @@ func (m *UI) syncPendingItem() bool {
 	tail := m.turnTail()
 	m.setCarrier(tail.carrier)
 	if tail.carrier != nil || tail.waiting {
-		m.chat.RemoveMessage(chat.PendingAssistantID)
+		main.RemoveMessage(chat.PendingAssistantID)
 		return false
 	}
 	if m.pending.spinner == nil {
 		m.pending.spinner = chat.NewPendingAssistantItem(m.com.Styles, m.pending.sessionID)
 	}
 	m.pending.spinner.SetLive(!tail.running)
-	if m.chat.MessageItem(chat.PendingAssistantID) != nil {
-		if m.chat.MessageItemAt(m.chat.Len()-1) == m.pending.spinner {
+	if main.MessageItem(chat.PendingAssistantID) != nil {
+		if main.MessageItemAt(main.Len()-1) == m.pending.spinner {
 			return false
 		}
-		m.chat.RemoveMessage(chat.PendingAssistantID)
+		main.RemoveMessage(chat.PendingAssistantID)
 	}
-	m.chat.AppendMessages(m.pending.spinner)
+	main.AppendMessages(m.pending.spinner)
 	return true
 }

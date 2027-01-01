@@ -66,6 +66,9 @@ type Commands struct {
 	// hasCheckpoint gates the undo entry: a session with no checkpoint has
 	// nothing to bring back.
 	hasCheckpoint bool
+	// hasChatLog gates the chat log switcher: without subagent logs there
+	// is nothing to switch to.
+	hasChatLog bool
 	// pendingPreview is a staged checkpoint awaiting the user's answer.
 	pendingPreview *compaction.Preview
 	selected       CommandType
@@ -455,6 +458,9 @@ func (c *Commands) defaultCommands() []*CommandItem {
 		NewCommandItem(c.com.Styles, "switch_session", "Sessions", "ctrl+s", ActionOpenDialog{SessionsID}),
 		NewCommandItem(c.com.Styles, "switch_model", "Switch Model", "ctrl+l", ActionOpenDialog{ModelsID}),
 	}
+	if c.hasChatLog {
+		commands = append(commands, NewCommandItem(c.com.Styles, "switch_chat_log", "Switch Chat Log", "alt+l", ActionOpenDialog{ChatLogsID}).WithAliases("subagent", "subagent log", "transcript", "chat logs"))
+	}
 
 	// Only show compact command if there's an active session
 	if c.hasSession {
@@ -671,6 +677,15 @@ func (c *Commands) SetPendingPreview(preview *compaction.Preview) {
 
 func (c *Commands) SetHasCheckpoint(has bool) {
 	c.hasCheckpoint = has
+}
+
+// SetHasChatLog records whether the current session has subagent chat logs
+// to switch to.
+func (c *Commands) SetHasChatLog(has bool) {
+	c.hasChatLog = has
+	if c.selected == SystemCommands {
+		c.rebuildCommandItems()
+	}
 }
 
 func compactArguments() []commands.Argument {

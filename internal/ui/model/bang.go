@@ -121,6 +121,9 @@ func (m *UI) startWaitingBang() tea.Cmd {
 // startShellCommand runs command in the current session. isFirstMessage
 // triggers title generation for a newly created session.
 func (m *UI) startShellCommand(command string, isFirstMessage bool) tea.Cmd {
+	if !m.chatLog.isMain() {
+		m.restoreMainChatView()
+	}
 	// Bang mode runs without the agent, so re-enable the animation clock
 	// that a non-busy session reload may have frozen.
 	m.animClock.frozen = false
@@ -167,9 +170,10 @@ func (m *UI) persistTerminalResult(command string, result dialog.TerminalResult)
 // addBangRun shows command as running in the current session. Every run
 // added must be answered by a shellResultMsg.
 func (m *UI) addBangRun(command string) (context.Context, *bangRun) {
+	main := m.mainChatView()
 	item := chat.NewPendingShellItem(m.com.Styles, command)
-	m.chat.AppendMessages(item)
-	m.chat.ScrollToBottom()
+	main.AppendMessages(item)
+	main.ScrollToBottom()
 
 	ctx, cancel := context.WithCancel(context.Background())
 	run := &bangRun{sessionID: m.currentSessionID(), command: command, itemID: item.ID(), cancel: cancel}
@@ -180,13 +184,14 @@ func (m *UI) addBangRun(command string) (context.Context, *bangRun) {
 
 // appendShellOutput shows a chunk of a running command's output.
 func (m *UI) appendShellOutput(msg shellStreamMsg) tea.Cmd {
-	if item, ok := m.chat.MessageItem(msg.itemID).(*chat.ShellItem); ok {
+	main := m.mainChatView()
+	if item, ok := main.MessageItem(msg.itemID).(*chat.ShellItem); ok {
 		if msg.replace {
 			item.SetOutput(msg.chunk)
 		} else {
 			item.AppendOutput(msg.chunk)
 		}
-		m.chat.ScrollToBottom()
+		main.ScrollToBottom()
 	}
 	return readShellStream(msg.chunks)
 }
@@ -206,9 +211,9 @@ func (m *UI) finishBangRun(msg shellResultMsg) tea.Cmd {
 		}
 		msg.exitCode = max(1, msg.exitCode)
 	}
-	if item, ok := m.chat.MessageItem(msg.run.itemID).(*chat.ShellItem); ok {
+	if item, ok := m.mainChatView().MessageItem(msg.run.itemID).(*chat.ShellItem); ok {
 		item.Complete(msg.output, msg.exitCode)
-		m.chat.ScrollToBottom()
+		m.mainChatView().ScrollToBottom()
 	}
 	if m.hasSession() {
 		// Storing the command already recorded it.
@@ -225,7 +230,7 @@ func (m *UI) takeLiveBangRun(msg message.Message) bool {
 		return false
 	}
 	m.bang.unstored = slices.DeleteFunc(m.bang.unstored, func(run *bangRun) bool {
-		return m.chat.MessageItem(run.itemID) == nil
+		return m.mainChatView().MessageItem(run.itemID) == nil
 	})
 	i := slices.IndexFunc(m.bang.unstored, func(run *bangRun) bool {
 		return run.sessionID == msg.SessionID && run.command == cmds[0].Command

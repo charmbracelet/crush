@@ -462,6 +462,14 @@ type UI struct {
 
 	// Chat components
 	chat *Chat
+	// mainChat is the main session's chat view. chat points to it while
+	// the main log is shown, or to a subagent's read-only log otherwise.
+	mainChat *Chat
+	// chatLog identifies the transcript chat is showing.
+	chatLog chatLogView
+	// nestedTranscripts holds the full transcripts of the nested agent
+	// sessions of the main session, keyed by agent tool session ID.
+	nestedTranscripts map[string][]message.Message
 
 	// onboarding state
 	onboarding struct {
@@ -747,6 +755,7 @@ func New(com *common.Common, initialSessionID string, continueLast bool) *UI {
 		keyMap:              keyMap,
 		textarea:            ta,
 		chat:                ch,
+		mainChat:            ch,
 		header:              header,
 		completions:         comp,
 		attachments:         attachments,
@@ -1237,6 +1246,10 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			// applying it would show a session the user has moved away from.
 			break
 		}
+		if !m.chatLog.isMain() {
+			m.restoreMainChatView()
+		}
+		m.nestedTranscripts = nil
 		if m.forceCompactMode {
 			m.isCompact = true
 		}
@@ -1453,8 +1466,9 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case pubsub.UpdatedEvent:
 			cmds = append(cmds, m.updateSessionMessage(msg.Payload))
 		case pubsub.DeletedEvent:
-			m.chat.RemoveMessage(msg.Payload.ID)
-			m.chat.RemoveMessage(chat.AssistantInfoID(msg.Payload.ID))
+			main := m.mainChatView()
+			main.RemoveMessage(msg.Payload.ID)
+			main.RemoveMessage(chat.AssistantInfoID(msg.Payload.ID))
 		}
 		// there is a number of things that could change the pills here so we want to re-render
 		m.renderPills()
@@ -1478,15 +1492,17 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.session == nil {
 			break
 		}
-		if msg.Payload.SessionID != "" && msg.Payload.SessionID != m.session.ID {
+		active := m.session.ID
+		if !m.chatLog.isMain() {
+			active = m.chatLog.sessionID
+		}
+		if msg.Payload.SessionID != "" && msg.Payload.SessionID != active &&
+			msg.Payload.SessionID != m.session.ID {
 			break
 		}
-		if item := m.chat.MessageItem(msg.Payload.ToolCallID); item != nil && item.ID() == msg.Payload.ToolCallID {
-			if live, ok := item.(chat.LiveOutputItem); ok && live.SetLiveOutput(msg.Payload.Output) {
-				if m.chat.Follow() {
-					m.chat.ScrollToBottom()
-				}
-			}
+		m.setLiveToolOutput(m.chat, msg.Payload)
+		if main := m.mainChatView(); main != m.chat {
+			m.setLiveToolOutput(main, msg.Payload)
 		}
 	case pubsub.Event[mcp.Event]:
 		switch msg.Payload.Type {
@@ -1995,6 +2011,10 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case chat.ImageDecodedMsg:
 		if item, ok := m.chat.MessageItem(msg.ID).(chat.ImageShower); ok {
 			item.SetImage(msg.Data, msg.Img)
+		} else if main := m.mainChatView(); main != m.chat {
+			if item, ok := main.MessageItem(msg.ID).(chat.ImageShower); ok {
+				item.SetImage(msg.Data, msg.Img)
+			}
 		}
 	case attachments.PreviewMsg:
 		// The dialog takes the pointer, so nothing under it stays hovered.
@@ -2017,7 +2037,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// Picture boxes were measured with a guessed cell size; measure
 		// them again with the terminal's.
 		if fimage.SetImageSupport(msg) {
-			m.chat.Restyle()
+			m.restyleChats()
 			m.invalidateFrames()
 		}
 	case gitBranchPollMsg:
@@ -2220,33 +2240,11 @@ func (m *UI) setSessionMessages(msgs []message.Message) tea.Cmd {
 // by applyNestedTranscripts.
 func (m *UI) setSessionMessagesWithBusy(msgs []message.Message, dispatchBusy map[string]bool) tea.Cmd {
 	var cmds []tea.Cmd
-	// Build tool result map to link tool calls with their results
 	msgPtrs := make([]*message.Message, len(msgs))
 	for i := range msgs {
 		msgPtrs[i] = &msgs[i]
 	}
-	toolResultMap := chat.BuildToolResultMap(msgPtrs)
-	if len(msgPtrs) > 0 {
-		m.lastUserMessageTime = msgPtrs[0].CreatedAt
-	}
-
-	// Add messages to chat with linked tool results
-	items := make([]chat.MessageItem, 0, len(msgs)*2)
-	for _, msg := range msgPtrs {
-		switch msg.Role {
-		case message.User:
-			m.lastUserMessageTime = msg.CreatedAt
-			items = append(items, chat.ExtractMessageItems(m.com.Styles, msg, toolResultMap, m.com.Workspace.WorkingDir())...)
-		case message.Assistant:
-			items = append(items, chat.ExtractMessageItems(m.com.Styles, msg, toolResultMap, m.com.Workspace.WorkingDir())...)
-			if chat.ShouldShowAssistantInfo(msg) {
-				infoItem := chat.NewAssistantInfoItem(m.com.Styles, msg, m.com.Config(), time.Unix(m.lastUserMessageTime, 0))
-				items = append(items, infoItem)
-			}
-		default:
-			items = append(items, chat.ExtractMessageItems(m.com.Styles, msg, toolResultMap, m.com.Workspace.WorkingDir())...)
-		}
-	}
+	items := m.messageItems(msgs, true)
 
 	m.setMessagePlanFlags(items)
 	replayDispatchReports(items, msgPtrs, func(messageID, toolCallID string) bool {
@@ -2275,6 +2273,40 @@ func (m *UI) setSessionMessagesWithBusy(msgs []message.Message, dispatchBusy map
 	}
 	m.chat.SelectLast()
 	return tea.Sequence(cmds...)
+}
+
+// messageItems builds the chat items of a transcript. When main is set,
+// it also tracks the last user message time and adds the assistant info
+// items that belong to the main conversation.
+func (m *UI) messageItems(msgs []message.Message, main bool) []chat.MessageItem {
+	msgPtrs := make([]*message.Message, len(msgs))
+	for i := range msgs {
+		msgPtrs[i] = &msgs[i]
+	}
+	toolResultMap := chat.BuildToolResultMap(msgPtrs)
+	if main && len(msgPtrs) > 0 {
+		m.lastUserMessageTime = msgPtrs[0].CreatedAt
+	}
+
+	items := make([]chat.MessageItem, 0, len(msgs)*2)
+	for _, msg := range msgPtrs {
+		switch msg.Role {
+		case message.User:
+			if main {
+				m.lastUserMessageTime = msg.CreatedAt
+			}
+			items = append(items, chat.ExtractMessageItems(m.com.Styles, msg, toolResultMap, m.com.Workspace.WorkingDir())...)
+		case message.Assistant:
+			items = append(items, chat.ExtractMessageItems(m.com.Styles, msg, toolResultMap, m.com.Workspace.WorkingDir())...)
+			if main && chat.ShouldShowAssistantInfo(msg) {
+				infoItem := chat.NewAssistantInfoItem(m.com.Styles, msg, m.com.Config(), time.Unix(m.lastUserMessageTime, 0))
+				items = append(items, infoItem)
+			}
+		default:
+			items = append(items, chat.ExtractMessageItems(m.com.Styles, msg, toolResultMap, m.com.Workspace.WorkingDir())...)
+		}
+	}
+	return items
 }
 
 // replayDispatchReports settles dispatch items whose subagent is no longer
@@ -2457,8 +2489,9 @@ func (m *UI) setMessagePlanFlags(items []chat.MessageItem) {
 // if the message is a tool result it will update the corresponding tool call message
 func (m *UI) appendSessionMessage(msg message.Message) tea.Cmd {
 	var cmds []tea.Cmd
+	target := m.mainChatView()
 
-	existing := m.chat.MessageItem(msg.ID)
+	existing := target.MessageItem(msg.ID)
 	if existing != nil {
 		// message already exists, skip
 		return nil
@@ -2490,28 +2523,28 @@ func (m *UI) appendSessionMessage(msg message.Message) tea.Cmd {
 			cmds = append(cmds, m.fetchInterrupted(msg.SessionID))
 		}
 		items := chat.ExtractMessageItems(m.com.Styles, &msg, nil, m.com.Workspace.WorkingDir())
-		m.chat.AppendMessages(items...)
+		target.AppendMessages(items...)
 		// A subagent report leaves a scrolled-up reader where they are.
-		if !msg.HasSubAgentReport() || m.chat.Follow() {
-			m.chat.ScrollToBottom()
+		if !msg.HasSubAgentReport() || target.Follow() {
+			target.ScrollToBottom()
 		}
 	case message.Assistant:
 		items := chat.ExtractMessageItems(m.com.Styles, &msg, nil, m.com.Workspace.WorkingDir())
 		m.setMessagePlanFlags(items)
-		m.chat.AppendMessages(items...)
-		if m.chat.Follow() {
-			m.chat.ScrollToBottom()
+		target.AppendMessages(items...)
+		if target.Follow() {
+			target.ScrollToBottom()
 		}
 		if chat.ShouldShowAssistantInfo(&msg) {
 			infoItem := chat.NewAssistantInfoItem(m.com.Styles, &msg, m.com.Config(), time.Unix(m.lastUserMessageTime, 0))
-			m.chat.AppendMessages(infoItem)
-			if m.chat.Follow() {
-				m.chat.ScrollToBottom()
+			target.AppendMessages(infoItem)
+			if target.Follow() {
+				target.ScrollToBottom()
 			}
 		}
 	case message.Tool:
 		for _, tr := range msg.ToolResults() {
-			toolItem := m.chat.MessageItem(tr.ToolCallID)
+			toolItem := target.MessageItem(tr.ToolCallID)
 			if toolItem == nil {
 				// we should have an item!
 				continue
@@ -2526,8 +2559,8 @@ func (m *UI) appendSessionMessage(msg message.Message) tea.Cmd {
 						m.markDispatchRunning(meta.Label)
 					}
 				}
-				if m.chat.Follow() {
-					m.chat.ScrollToBottom()
+				if target.Follow() {
+					target.ScrollToBottom()
 				}
 			}
 		}
@@ -2631,13 +2664,17 @@ func (m *UI) updateSessionMessage(msg message.Message) tea.Cmd {
 	// A message update means work is active; the animation clock may have
 	// been frozen by a non-busy session reload (ghost-spinner guard).
 	m.animClock.frozen = false
+	return m.updateChatMessage(m.mainChatView(), msg, true)
+}
+
+func (m *UI) updateChatMessage(target *Chat, msg message.Message, main bool) tea.Cmd {
 	var cmds []tea.Cmd
-	existingItem := m.chat.MessageItem(msg.ID)
+	existingItem := target.MessageItem(msg.ID)
 
 	if existingItem != nil {
 		if assistantItem, ok := existingItem.(*chat.AssistantMessageItem); ok {
 			assistantItem.SetMessage(&msg)
-			assistantItem.SetPlanAgent(m.mode == uiInputModePlan)
+			assistantItem.SetPlanAgent(main && m.mode == uiInputModePlan)
 		}
 	}
 
@@ -2646,26 +2683,28 @@ func (m *UI) updateSessionMessage(msg message.Message) tea.Cmd {
 	// calls we need to remove it, but keep the info item per finished turn
 	// renders so the footer (model/provider/duration) remains visible.
 	if !shouldRenderAssistant && len(msg.ToolCalls()) > 0 && existingItem != nil {
-		m.chat.RemoveMessage(msg.ID)
+		target.RemoveMessage(msg.ID)
 	}
 
-	// The info item shows for every turn with a Prism-routed model, and
-	// for the final turn of the prompt. It is removed again when the
-	// turn no longer qualifies (e.g. a retry reset the stream).
-	if infoItem := m.chat.MessageItem(chat.AssistantInfoID(msg.ID)); chat.ShouldShowAssistantInfo(&msg) {
-		if infoItem == nil {
-			newInfoItem := chat.NewAssistantInfoItem(m.com.Styles, &msg, m.com.Config(), time.Unix(m.lastUserMessageTime, 0))
-			m.chat.AppendMessages(newInfoItem)
+	if main {
+		// The info item shows for every turn with a Prism-routed model, and
+		// for the final turn of the prompt. It is removed again when the
+		// turn no longer qualifies (e.g. a retry reset the stream).
+		if infoItem := target.MessageItem(chat.AssistantInfoID(msg.ID)); chat.ShouldShowAssistantInfo(&msg) {
+			if infoItem == nil {
+				newInfoItem := chat.NewAssistantInfoItem(m.com.Styles, &msg, m.com.Config(), time.Unix(m.lastUserMessageTime, 0))
+				target.AppendMessages(newInfoItem)
+			}
+		} else if infoItem != nil {
+			target.RemoveMessage(chat.AssistantInfoID(msg.ID))
 		}
-	} else if infoItem != nil {
-		m.chat.RemoveMessage(chat.AssistantInfoID(msg.ID))
 	}
 
-	m.chat.RemoveStaleToolCalls(msg.ID, msg.ToolCalls())
+	target.RemoveStaleToolCalls(msg.ID, msg.ToolCalls())
 
 	var items []chat.MessageItem
 	for _, tc := range msg.ToolCalls() {
-		existingToolItem := m.chat.MessageItem(tc.ID)
+		existingToolItem := target.MessageItem(tc.ID)
 		if toolItem, ok := existingToolItem.(chat.ToolMessageItem); ok {
 			existingToolCall := toolItem.ToolCall()
 			// Only update when finished state, input, or start time changed,
@@ -2681,10 +2720,10 @@ func (m *UI) updateSessionMessage(msg message.Message) tea.Cmd {
 		}
 	}
 
-	m.chat.AppendMessages(items...)
-	if m.chat.Follow() {
-		m.chat.ScrollToBottom()
-		m.chat.SelectLast()
+	target.AppendMessages(items...)
+	if target.Follow() {
+		target.ScrollToBottom()
+		target.SelectLast()
 	}
 
 	return tea.Sequence(cmds...)
@@ -2692,75 +2731,47 @@ func (m *UI) updateSessionMessage(msg message.Message) tea.Cmd {
 
 // handleChildSessionMessage handles messages from child sessions (agent tools).
 func (m *UI) handleChildSessionMessage(event pubsub.Event[message.Message]) tea.Cmd {
-	var cmds []tea.Cmd
-
-	// Only process messages with tool calls or results.
-	if len(event.Payload.ToolCalls()) == 0 && len(event.Payload.ToolResults()) == 0 {
-		return nil
-	}
-
-	// Check if this is an agent tool session and parse it.
 	childSessionID := event.Payload.SessionID
-	_, toolCallID, ok := m.com.Workspace.ParseAgentToolSessionID(childSessionID)
-	if !ok {
-		return nil
-	}
 	// Nested tool activity means the agent is running; the animation clock
 	// may have been frozen by a non-busy session reload.
 	m.animClock.frozen = false
 
-	// Find the parent agent tool item. A nested tool's ID also maps to its
-	// parent, so the ID check keeps this to the item that owns the session.
-	item := m.chat.MessageItem(toolCallID)
-	agentItem, ok := item.(chat.NestedToolContainer)
-	if tool, isTool := item.(chat.ToolMessageItem); !ok || !isTool || tool.ToolCall().ID != toolCallID {
-		return nil
+	// Keep the stored transcript current while no snapshot read is in
+	// flight; buffered events replay on top of the snapshot.
+	if !m.sessionLoad.nestedPending {
+		m.recordNestedEvent(childSessionID, event)
 	}
 
-	// Get existing nested tools.
-	nestedTools := agentItem.NestedTools()
-
-	// Update or create nested tool calls.
-	for _, tc := range event.Payload.ToolCalls() {
-		found := false
-		for _, existingTool := range nestedTools {
-			// Some providers repeat call IDs in later messages.
-			if existingTool.ToolCall().ID == tc.ID && existingTool.MessageID() == event.Payload.ID {
-				existingTool.SetToolCall(tc)
-				found = true
-				break
-			}
-		}
-		if !found && !agentItem.DroppedNestedTool(event.Payload.ID, tc.ID) {
-			// Create a new nested tool item.
-			nestedItem := chat.NewToolMessageItem(m.com.Styles, event.Payload.ID, tc, nil, false, m.com.Workspace.WorkingDir())
-			if simplifiable, ok := nestedItem.(chat.Compactable); ok {
-				simplifiable.SetCompact(true)
-			}
-			nestedTools = append(nestedTools, nestedItem)
+	var cmds []tea.Cmd
+	if !m.chatLog.isMain() && m.chatLog.sessionID == childSessionID && !m.sessionLoad.nestedPending {
+		switch event.Type {
+		case pubsub.CreatedEvent:
+			cmds = append(cmds, m.appendSubagentMessage(event.Payload))
+		case pubsub.UpdatedEvent:
+			cmds = append(cmds, m.updateSubagentMessage(event.Payload))
+		case pubsub.DeletedEvent:
+			m.chat.RemoveMessage(event.Payload.ID)
+			m.chat.RemoveMessage(chat.AssistantInfoID(event.Payload.ID))
 		}
 	}
 
-	// Update nested tool results.
-	for _, tr := range event.Payload.ToolResults() {
-		// A result does not name its call's message: it is for the latest.
-		for _, nestedTool := range slices.Backward(nestedTools) {
-			if nestedTool.ToolCall().ID == tr.ToolCallID {
-				nestedTool.SetResult(&tr)
-				break
-			}
-		}
+	if len(event.Payload.ToolCalls()) == 0 && len(event.Payload.ToolResults()) == 0 {
+		return tea.Sequence(cmds...)
+	}
+	if m.com == nil || m.com.Workspace == nil {
+		return tea.Sequence(cmds...)
+	}
+	_, toolCallID, ok := m.com.Workspace.ParseAgentToolSessionID(childSessionID)
+	if !ok {
+		return tea.Sequence(cmds...)
 	}
 
-	// Update the agent item with the new nested tools.
-	agentItem.SetNestedTools(nestedTools)
-
-	// Update the chat so it updates the index map for animations to work as expected
-	m.chat.UpdateNestedToolIDs(toolCallID)
-
-	if m.chat.Follow() {
-		m.chat.ScrollToBottom()
-		m.chat.SelectLast()
+	// Update the nested tools of the parent tool call wherever it is on
+	// screen. The main chat is updated even when a subagent log hides it.
+	main := m.mainChatView()
+	m.updateNestedToolsForEvent(main, toolCallID, event.Payload, main == m.chat)
+	if m.chat != main {
+		m.updateNestedToolsForEvent(m.chat, toolCallID, event.Payload, true)
 	}
 
 	return tea.Sequence(cmds...)
@@ -2836,6 +2847,13 @@ func (m *UI) handleDialogAction(action dialog.Action) tea.Cmd {
 		m.dialog.CloseDialog(dialog.SessionsID)
 		if !m.showsSession(msg.Session.ID) {
 			cmds = append(cmds, m.loadSession(msg.Session.ID))
+		} else if !m.chatLog.isMain() {
+			cmds = append(cmds, m.showMainChatLog())
+		}
+	case dialog.ActionSelectChatLog:
+		m.dialog.CloseDialog(dialog.ChatLogsID)
+		if cmd := m.selectChatLog(msg.SessionID); cmd != nil {
+			cmds = append(cmds, cmd)
 		}
 
 	// Open dialog message.
@@ -3769,6 +3787,9 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 			if cmd := m.openSessionsDialog(); cmd != nil {
 				cmds = append(cmds, cmd)
 			}
+			return true
+		case key.Matches(msg, m.keyMap.ChatLogs) && m.chatLogsAvailable():
+			m.openChatLogsDialog()
 			return true
 		case key.Matches(msg, m.keyMap.Chat.Details) && m.isCompact:
 			m.detailsOpen = !m.detailsOpen
@@ -4836,6 +4857,9 @@ func (m *UI) FullHelp() [][]key.Binding {
 		if hasSession {
 			mainBinds = append(mainBinds, k.Chat.NewSession, k.Chat.EndFollow)
 		}
+		if m.chatLogsAvailable() {
+			mainBinds = append(mainBinds, k.ChatLogs)
+		}
 		if m.canToggleSidebar() {
 			mainBinds = append(mainBinds, k.Chat.ToggleSidebar)
 		}
@@ -5144,6 +5168,9 @@ func (m *UI) updateSize() {
 	m.invalidateFrames()
 
 	m.chat.SetSize(m.layout.main.Dx(), m.layout.main.Dy())
+	if main := m.mainChatView(); main != m.chat {
+		main.SetSize(m.layout.main.Dx(), m.layout.main.Dy())
+	}
 	m.textarea.MaxHeight = TextareaMaxHeight
 	m.textarea.SetWidth(m.layout.editor.Dx())
 	if resizable, ok := m.activeInline.(dialog.ResizableInlineEditor); ok {
@@ -6039,7 +6066,7 @@ func (m *UI) applyTheme(s styles.Styles) {
 	*m.com.Styles = s
 	common.InvalidateStyleCaches()
 	m.refreshStyles()
-	m.chat.Restyle()
+	m.restyleChats()
 }
 
 // previewTheme shows a theme from an open theme dialog, saving the theme in
@@ -6162,6 +6189,9 @@ func (m *UI) sendMessage(content string, attachments ...message.Attachment) tea.
 func (m *UI) sendMessageInternal(content string, hidden bool, attachments ...message.Attachment) tea.Cmd {
 	if err := m.com.Workspace.AgentReadyErr(); err != nil {
 		return util.ReportError(err)
+	}
+	if !m.chatLog.isMain() {
+		m.restoreMainChatView()
 	}
 
 	// Any new prompt supersedes a pending, unconfirmed plan or checkpoint preview.
@@ -6442,6 +6472,8 @@ func (m *UI) openDialog(id string) tea.Cmd {
 		m.openChannelsDialog()
 	case dialog.TerminalsID:
 		m.openTerminalsDialog()
+	case dialog.ChatLogsID:
+		m.openChatLogsDialog()
 	case dialog.QuitID:
 		if cmd := m.openQuitDialog(); cmd != nil {
 			cmds = append(cmds, cmd)
@@ -6508,6 +6540,7 @@ func (m *UI) openCommandsDialog() tea.Cmd {
 
 	commands.SetPendingPreview(m.pendingPreview)
 	commands.SetHasCheckpoint(m.session != nil && m.session.SummaryMessageID != "")
+	commands.SetHasChatLog(len(m.chatLogEntries()) > 0)
 
 	m.dialog.OpenDialog(commands)
 
@@ -7490,6 +7523,9 @@ func (m *UI) newSession() tea.Cmd {
 	if !m.hasSession() {
 		return nil
 	}
+	m.restoreMainChatView()
+	m.chatLog = chatLogView{}
+	m.nestedTranscripts = nil
 
 	// Runs go on in the background and may use the shared language servers.
 	// The workspace knows of its own runs, but not of these.
@@ -7801,7 +7837,7 @@ func (m *UI) drawSessionDetails(scr uv.Screen, area uv.Rectangle) {
 	width := area.Dx() - s.CompactDetails.View.GetHorizontalFrameSize()
 	height := area.Dy() - s.CompactDetails.View.GetVerticalFrameSize()
 
-	title := s.CompactDetails.Title.Width(width).MaxHeight(2).Render(m.session.Title)
+	title := s.CompactDetails.Title.Width(width).MaxHeight(2).Render(m.chatLogTitle())
 	version := s.CompactDetails.Version.Width(width).AlignHorizontal(lipgloss.Right).Render(version.Version)
 
 	// Spacers go first when the terminal is short, so the sections keep

@@ -6,7 +6,6 @@ import (
 	"image/color"
 	"math"
 	"strings"
-	"time"
 
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
@@ -71,9 +70,6 @@ type TerminalPanel struct {
 	closeKey    key.Binding
 	fullKey     key.Binding
 	handKey     key.Binding
-	now         func() time.Time
-	// grace keeps keys typed into the previous view out of the child.
-	grace inputGrace
 }
 
 // NewTerminalPanel creates an interactive terminal panel around an
@@ -84,9 +80,7 @@ func NewTerminalPanel(com *common.Common, session *shell.InteractiveSession, opt
 		session:     session,
 		command:     opts.Command,
 		agentDriven: opts.AgentDriven,
-		now:         time.Now,
 	}
-	t.grace.start(t.now())
 	t.closeKey = key.NewBinding(
 		key.WithKeys("ctrl+q"),
 		key.WithHelp("ctrl+q", "quit"),
@@ -122,12 +116,6 @@ func (t *TerminalPanel) applyTheme() {
 	for i, c := range sty.ANSI {
 		emu.SetIndexedColor(i, c)
 	}
-}
-
-// SetClock replaces the clock the input grace period reads, so tests can
-// move past the grace period without sleeping through it.
-func (t *TerminalPanel) SetClock(now func() time.Time) {
-	t.now = now
 }
 
 // Session returns the underlying interactive session.
@@ -166,9 +154,6 @@ func (t *TerminalPanel) SetAgentDriven(agentDriven bool) {
 func (t *TerminalPanel) HandleMsg(msg tea.Msg) Action {
 	switch msg := msg.(type) {
 	case tea.KeyPressMsg:
-		if t.grace.absorb(t.now()) {
-			return nil
-		}
 		if key.Matches(msg, t.closeKey) {
 			t.terminated = true
 			return ActionTerminalKill{}

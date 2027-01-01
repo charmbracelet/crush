@@ -133,7 +133,7 @@ func (m *UI) openPinentryDialog(req pinentry.PromptRequest) tea.Cmd {
 	}
 	// Close any existing pinentry dialog first to prevent stacking.
 	m.dialog.CloseDialog(dialog.PinentryID)
-	m.dialog.OpenDialogWithGrace(dialog.NewPinentry(m.com, req))
+	m.dialog.OpenDialog(dialog.NewPinentry(m.com, req))
 
 	what := "passphrase"
 	if req.Kind == pinentry.KindPIN {

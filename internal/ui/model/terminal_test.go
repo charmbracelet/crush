@@ -154,14 +154,10 @@ func newTerminalTestUI(t *testing.T) (*UI, *terminalTestWorkspace) {
 	return u, ws
 }
 
-// endDialogGrace moves the dialogs' and the open terminal's clocks past the
-// input grace period they open with, so keys reach them without sleeping.
-func endDialogGrace(u *UI) {
-	later := func() time.Time { return time.Now().Add(time.Hour) }
-	u.dialog.SetClock(later)
-	if u.activeTerminal != nil {
-		u.activeTerminal.view.SetClock(later)
-	}
+// endKeyGuard moves the clock past the guard of a prompt that just opened, so
+// keys reach it without sleeping.
+func endKeyGuard(u *UI) {
+	u.keyGuard.now = func() time.Time { return time.Now().Add(time.Hour) }
 }
 
 // requireLiveSession checks that the test's child is still running: the
@@ -526,7 +522,7 @@ func TestAgentDrivenTerminalCtrlFTogglesFullscreen(t *testing.T) {
 	u.attachments = attachments.New(nil, attachments.Keymap{})
 	u.keyMap = DefaultKeyMap()
 
-	endDialogGrace(u)
+	endKeyGuard(u)
 
 	// Focus the pane, then ctrl+f toggles fullscreen on and off.
 	u.focusTerminal()
@@ -860,7 +856,7 @@ func TestTerminalHandoverMovesTheKeyboard(t *testing.T) {
 	require.False(t, u.activeTerminal.agentDriven)
 	require.Equal(t, uiFocusTerminal, u.focus)
 
-	endDialogGrace(u)
+	endKeyGuard(u)
 	requireLiveSession(t, session)
 
 	ctrlT := tea.KeyPressMsg{Code: 't', Mod: tea.ModCtrl}
@@ -948,7 +944,7 @@ func TestTerminalOpensBeneathPendingPermission(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			u, _ := newTerminalTestUI(t)
 			u.keyMap = DefaultKeyMap()
-			u.dialog.OpenDialogWithGrace(dialog.NewPermissions(u.com, permission.PermissionRequest{
+			u.dialog.OpenDialog(dialog.NewPermissions(u.com, permission.PermissionRequest{
 				ID: "perm-1", ToolCallID: "call-perm", ToolName: "bash",
 			}))
 
@@ -967,7 +963,7 @@ func TestTerminalOpensBeneathPendingPermission(t *testing.T) {
 			require.NotContains(t, u.ShortHelp(), quit, "help shows the prompt's keys, not the terminal's")
 
 			// Tab belongs to the prompt, not the terminal focus ring.
-			endDialogGrace(u)
+			endKeyGuard(u)
 			focus := u.focus
 			u.handleKeyPressMsg(tea.KeyPressMsg{Code: tea.KeyTab})
 			require.Equal(t, focus, u.focus, "tab reaches the prompt")
@@ -1018,7 +1014,7 @@ func newEchoTerminalUI(t *testing.T) (*UI, *shell.InteractiveSession) {
 		ID: "req-echo", SessionID: "sess-A", Command: command, Session: session,
 	}))
 	require.Equal(t, uiFocusTerminal, u.focus)
-	endDialogGrace(u)
+	endKeyGuard(u)
 	require.Eventually(t, func() bool {
 		return strings.Contains(session.ScreenText(), "ready")
 	}, 15*time.Second, 20*time.Millisecond)

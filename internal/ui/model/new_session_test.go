@@ -13,6 +13,7 @@ import (
 	"github.com/charmbracelet/crush/internal/history"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/question"
+	"github.com/charmbracelet/crush/internal/session"
 	"github.com/charmbracelet/crush/internal/ui/dialog"
 	"github.com/charmbracelet/crush/internal/ui/util"
 )
@@ -340,6 +341,36 @@ func TestNewSessionWaitsForAnOpenQuestion(t *testing.T) {
 			info := msgs[0].(util.InfoMsg)
 			require.Equal(t, util.InfoTypeWarn, info.Type)
 			requireFitsStatus(t, m, info)
+		})
+	}
+}
+
+// A question from a session left running can arrive while the user types. It
+// must not take the next key as its answer, nor the draft.
+func TestBackgroundQuestionLeavesTheKeyboardAlone(t *testing.T) {
+	for name, leave := range map[string]func(*UI){
+		"new session":   func(m *UI) { m.newSession() },
+		"other session": func(m *UI) { m.session = &session.Session{ID: "s2"} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			m, ws, _ := newQuestionUI(t, "")
+			leave(m)
+			m.focus = uiFocusEditor
+			m.textarea.Focus()
+			m.textarea.SetValue("wh")
+
+			ask := questionEvent("b1")
+			ask.Payload.Questions[0].Type = question.TypeYesNo
+			m.Update(ask)
+			require.True(t, m.hasPendingQuestion())
+			m.handleKeyPressMsg(tea.KeyPressMsg{Code: 'y', Text: "y"})
+			m.handleKeyPressMsg(tea.KeyPressMsg{Code: tea.KeyEnter})
+			require.Empty(t, ws.answers)
+			require.Equal(t, "wh", m.textarea.Value())
+
+			m.handleKeyPressMsg(tea.KeyPressMsg{Code: tea.KeyTab})
+			m.handleKeyPressMsg(tea.KeyPressMsg{Code: 'y', Text: "y"})
+			require.Len(t, ws.answers, 1, "tab goes to the question")
 		})
 	}
 }

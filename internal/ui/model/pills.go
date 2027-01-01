@@ -112,12 +112,12 @@ func todoPill(todos []session.Todo, note, spinnerView string, expanded bool, t *
 // command. [UI.isAgentBusy] also counts other sessions.
 func (m *UI) sessionWorking() bool {
 	id := m.currentSessionID()
-	return m.bang.busyIn(id) || m.turnInFlight(id)
+	return m.hasSession() && (m.bang.busyIn(id) || m.turnInFlight(id))
 }
 
 // todoSpinning reports whether the session works on a todo.
 func (m *UI) todoSpinning() bool {
-	return m.hasSession() && hasInProgressTodo(m.session.Todos) && m.sessionWorking()
+	return m.sessionWorking() && hasInProgressTodo(m.session.Todos)
 }
 
 // todoNote says why the todos are not moving, or "" while the agent works on

@@ -3880,7 +3880,7 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 	// Handle cancel key when the session on screen is working.
 	// While the chips have the keyboard, esc goes back to typing instead.
 	if key.Matches(msg, m.keyMap.Chat.Cancel) && (m.focus != uiFocusEditor || !m.attachments.Focused()) {
-		if m.hasSession() && m.sessionWorking() {
+		if m.sessionWorking() {
 			if cmd := m.cancelAgent(); cmd != nil {
 				cmds = append(cmds, cmd)
 			}
@@ -4673,7 +4673,7 @@ func (m *UI) ShortHelp() []key.Binding {
 	case uiInitialize:
 	case uiChat:
 		// Show cancel binding if esc would cancel.
-		if m.hasSession() && m.sessionWorking() {
+		if m.sessionWorking() {
 			cancelBinding := k.Chat.Cancel
 			if m.isCanceling {
 				cancelBinding.SetHelp("esc", "press again to cancel")
@@ -4804,7 +4804,7 @@ func (m *UI) FullHelp() [][]key.Binding {
 	case uiInitialize:
 	case uiChat:
 		// Show cancel binding if esc would cancel.
-		if m.hasSession() && m.sessionWorking() {
+		if m.sessionWorking() {
 			cancelBinding := k.Chat.Cancel
 			if m.isCanceling {
 				cancelBinding.SetHelp("esc", "press again to cancel")
@@ -6642,10 +6642,12 @@ func (m *UI) openBatchFormDialog(batch question.Request) bool {
 		m.com.Workspace.QuestionCancel(batch.ID)
 	}
 	m.activeInline = form
-	m.textarea.Blur()
-	m.focus = uiFocusEditor
-	m.activeInline.SetFocused(true)
-	m.updateLayoutAndSize()
+	if batch.SessionID == m.currentSessionID() {
+		m.focusActiveInline(uiFocusEditor)
+	} else {
+		// Keys typed for the session on screen must not answer it.
+		m.focusActiveInline(uiFocusMain)
+	}
 	return true
 }
 

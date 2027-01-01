@@ -28,6 +28,7 @@ import (
 	crushagent "github.com/charmbracelet/crush/internal/agent"
 	"github.com/charmbracelet/crush/internal/agent/tools"
 	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/db"
 	"github.com/charmbracelet/crush/internal/mcpname"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/proto"
@@ -504,6 +505,20 @@ func TestLoadSessionReplaysHistory(t *testing.T) {
 	require.Equal(t, acp.StopReasonEndTurn, stop)
 	require.True(t, has(first.client.updates(id), "plan"), "the plan was not sent as it changed")
 	first.close()
+
+	// What Crush wrote itself is not replayed, nor are its attachments.
+	dataDir := filepath.Join(cwd, ".crush")
+	conn, err := db.Connect(t.Context(), dataDir)
+	require.NoError(t, err)
+	_, err = message.NewService(db.New(conn)).Create(t.Context(), string(id), message.CreateMessageParams{
+		Role: message.User,
+		Parts: []message.ContentPart{
+			message.TextContent{Text: "Go on.", Hidden: true},
+			message.BinaryContent{Path: "a.png", MIMEType: "image/png", Data: []byte("png")},
+		},
+	})
+	require.NoError(t, err)
+	require.NoError(t, db.Release(dataDir))
 
 	second := connect(t, cwd, "")
 	second.init(acp.ClientCapabilities{})

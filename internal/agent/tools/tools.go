@@ -38,6 +38,9 @@ const (
 	RunModelContextKey runModelKey = "run_model"
 )
 
+// EmptyResultText is what the model reads when a tool had nothing to say.
+const EmptyResultText = "(no output)"
+
 // getContextValue is a generic helper that retrieves a typed value from context.
 // If the value is not found or has the wrong type, it returns the default value.
 func getContextValue[T any](ctx context.Context, key any, defaultValue T) T {

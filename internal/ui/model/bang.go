@@ -201,6 +201,10 @@ func (m *UI) finishBangRun(msg shellResultMsg) tea.Cmd {
 		item.Complete(msg.output, msg.exitCode)
 		m.chat.ScrollToBottom()
 	}
+	if m.hasSession() {
+		// Storing the command already recorded it.
+		return report
+	}
 	return tea.Batch(report, m.loadPromptHistory())
 }
 

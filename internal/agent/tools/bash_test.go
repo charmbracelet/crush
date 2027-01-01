@@ -751,7 +751,7 @@ func newAutoApprovedBash(t *testing.T, mode permission.PermissionMode, allowedTo
 	perms.SetPermissionMode(mode)
 	perms.AutoApproveSession("run")
 	tool := NewBashTool(perms, dir, dir, &config.Attribution{TrailerStyle: config.TrailerStyleNone}, "test-model",
-		config.DefaultMaxBackgroundJobs, shell.CoreutilsTurtle, policy, BackgroundJobs{}, nil, env, nil, false)
+		config.DefaultMaxBackgroundJobs, shell.CoreutilsTurtle, policy, BackgroundJobs{}, nil, env, env, false)
 	// A prompt would wait for an answer that never comes, so bound it.
 	ctx, cancel := context.WithTimeout(context.WithValue(t.Context(), SessionIDContextKey, "run"), time.Minute)
 	t.Cleanup(cancel)
@@ -783,6 +783,18 @@ func TestBashTool_AutoApprovedSessionRefusesBlockedCommands(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The metadata is shown to the user of crush run, so it must not repeat the
+// command, which may hold a secret.
+func TestBashTool_RefusalMetadataOmitsTheCommand(t *testing.T) {
+	t.Parallel()
+	b := newAutoApprovedBash(t, permission.PermissionModeNormal, nil, nil)
+	resp := runBashTool(t, b.tool, b.ctx, BashParams{Description: "s3cret", Command: "curl -H 's3cret' x"})
+	var meta BashResponseMetadata
+	require.NoError(t, json.Unmarshal([]byte(resp.Metadata), &meta))
+	require.Equal(t, "curl is a dangerous command", meta.Refused)
+	require.NotContains(t, resp.Metadata, "s3cret")
 }
 
 // A command name only the shell can resolve is stopped when it runs.
@@ -886,8 +898,8 @@ func TestBashTool_AutoApprovedSessionStaysOffTheHost(t *testing.T) {
 	ctx, cancel := context.WithTimeout(WithHost(b.ctx, h), 30*time.Second)
 	defer cancel()
 	_, err := runBashToolRaw(t, b.tool, ctx, BashParams{Description: "ordinary", Command: "echo ok > ordinary"})
+	require.Empty(t, h.commands, "the command ran in the editor")
 	require.NoError(t, err)
-	require.Empty(t, h.commands)
 	require.FileExists(t, filepath.Join(b.dir, "ordinary"))
 }
 
@@ -901,7 +913,8 @@ func TestBlockedMessageUnattended(t *testing.T) {
 	}
 	got := message("curl x")
 	require.Contains(t, got, "curl is a dangerous command, and this session runs without prompts")
-	require.Contains(t, got, "`crush run -yy`")
+	require.Contains(t, got, "use sysadmin mode to allow it")
+	require.NotContains(t, got, "crush run", "the model could run that itself")
 	require.Contains(t, got, "`permissions unblock curl`")
 	require.NotContains(t, got, "switch to normal mode")
 	require.NotContains(t, got, "permissions safe")
@@ -1125,19 +1138,19 @@ func TestYoloBlockedMessage(t *testing.T) {
 		{"apt-get install x", []string{"apt-get is a dangerous command"}, "permissions"},
 		{"curl x; npm install -g y", []string{"curl, npm are dangerous commands"}, "permissions"},
 		{"apt-get update", []string{"`permissions unblock apt-get`"}, "permissions safe"},
+		{"nice -5 ls; apt-get install x", []string{"apt-get is a dangerous command"}, ", or"},
 		{"nice -5 ls", []string{"nice hides the command it runs", "run the command without the wrapper"}, "permissions"},
 		// A wrapper that is opaque only for its path works by bare name.
 		{"/usr/bin/env git status", []string{"env hides the command it runs", "call the wrapper by its bare name"}, "without the wrapper"},
-		// A named match on the line is refused by bare name too, so the
-		// bare-name hint would mislead.
+		// Either change alone leaves these refused.
 		{"/usr/bin/nice curl x", []string{
 			"curl is a dangerous command; nice hides the command it runs",
-			"`permissions unblock curl`.",
-		}, "bare name"},
+			"or both drop it from the block list with `permissions unblock curl` and call the wrapper by its bare name",
+		}, "without the wrapper"},
 		{"/usr/bin/env -i git status", []string{"run the command without the wrapper"}, "bare name"},
 		{"nice -5 ls; curl x", []string{
 			"curl is a dangerous command; nice hides the command it runs",
-			"`permissions unblock curl`, or run the command without the wrapper",
+			"or both drop it from the block list with `permissions unblock curl` and run the command without the wrapper",
 		}, "permissions safe"},
 	}
 	for _, tt := range tests {

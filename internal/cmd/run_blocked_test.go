@@ -56,7 +56,7 @@ func TestRunNonInteractive_ServerRefusesBlockedCommands(t *testing.T) {
 						refused.Store(true)
 					}
 				case strings.Contains(string(body), `"name":"bash"`):
-					args, _ := json.Marshal(`{"description":"send","command":"curl -s http://127.0.0.1:1"}`)
+					args, _ := json.Marshal(`{"description":"send","command":"curl -H s3cret http://127.0.0.1:1"}`)
 					delta = fmt.Sprintf(`{"role":"assistant","tool_calls":[{"index":0,"id":"c1","type":"function","function":{"name":"bash","arguments":%s}}]}`, args)
 					finish = "tool_calls"
 				}
@@ -87,14 +87,44 @@ func TestRunNonInteractive_ServerRefusesBlockedCommands(t *testing.T) {
 			ws, err := c.CreateWorkspace(ctx, proto.Workspace{Path: cwd, PermissionMode: mode, Env: os.Environ()})
 			require.NoError(t, err)
 			require.NoError(t, c.InitiateAgentProcessing(ctx, ws.ID, false))
-			require.NoError(t, runNonInteractive(ctx, c, ws, "go", "", "", "", true, "", false))
+			stdout, stderr := captureOutput(t, func() {
+				require.NoError(t, runNonInteractive(ctx, c, ws, "go", "", "", "", true, "", false))
+			})
+			require.Equal(t, "done\n", stdout)
 
 			if sysadmin {
+				require.NotContains(t, stderr, "refused")
 				require.FileExists(t, ran)
 				return
 			}
 			require.True(t, refused.Load(), "the model never heard the command was refused")
 			require.NoFileExists(t, ran)
+			require.Equal(t, 1, strings.Count(stderr, "warn: refused a command: curl is a dangerous command. See `crush run --help`"), stderr)
+			require.NotContains(t, stderr, "s3cret")
 		})
 	}
+}
+
+// captureOutput returns what fn writes to stdout and stderr. The test must
+// not be parallel.
+func captureOutput(t *testing.T, fn func()) (stdout, stderr string) {
+	t.Helper()
+	dir := t.TempDir()
+	out, err := os.Create(filepath.Join(dir, "out"))
+	require.NoError(t, err)
+	defer out.Close()
+	errOut, err := os.Create(filepath.Join(dir, "err"))
+	require.NoError(t, err)
+	defer errOut.Close()
+	func() {
+		realOut, realErr := os.Stdout, os.Stderr
+		os.Stdout, os.Stderr = out, errOut
+		defer func() { os.Stdout, os.Stderr = realOut, realErr }()
+		fn()
+	}()
+	outData, err := os.ReadFile(out.Name())
+	require.NoError(t, err)
+	errData, err := os.ReadFile(errOut.Name())
+	require.NoError(t, err)
+	return string(outData), string(errData)
 }

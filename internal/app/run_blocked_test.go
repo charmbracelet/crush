@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -46,7 +47,7 @@ func TestRunNonInteractiveRefusesBlockedCommands(t *testing.T) {
 
 			agentArgs, err := json.Marshal(agent.AgentParams{Prompt: "Send it"})
 			require.NoError(t, err)
-			bashArgs, err := json.Marshal(tools.BashParams{Description: "send", Command: "curl -s http://127.0.0.1:1"})
+			bashArgs, err := json.Marshal(tools.BashParams{Description: "send", Command: "curl -H s3cret http://127.0.0.1:1"})
 			require.NoError(t, err)
 
 			var refused atomic.Bool
@@ -90,14 +91,28 @@ func TestRunNonInteractiveRefusesBlockedCommands(t *testing.T) {
 				require.NoError(t, err)
 				sessionID = sess.ID
 			}
-			require.NoError(t, app.RunNonInteractive(ctx, io.Discard, "go", "", "", "", true, sessionID, false))
+			stderr, err := os.Create(filepath.Join(t.TempDir(), "stderr"))
+			require.NoError(t, err)
+			defer stderr.Close()
+			realStderr := os.Stderr
+			os.Stderr = stderr
+			defer func() { os.Stderr = realStderr }()
+			var stdout bytes.Buffer
+			require.NoError(t, app.RunNonInteractive(ctx, &stdout, "go", "", "", "", true, sessionID, false))
+			os.Stderr = realStderr
+			warned, err := os.ReadFile(stderr.Name())
+			require.NoError(t, err)
+			require.Equal(t, "done\n", stdout.String())
 
 			if sysadmin {
+				require.NotContains(t, string(warned), "refused")
 				require.FileExists(t, ran)
 				return
 			}
 			require.True(t, refused.Load(), "the model never heard the command was refused")
 			require.NoFileExists(t, ran)
+			require.Equal(t, 1, strings.Count(string(warned), "warn: refused a command: curl is a dangerous command. See `crush run --help`"), string(warned))
+			require.NotContains(t, string(warned), "s3cret")
 		})
 	}
 }

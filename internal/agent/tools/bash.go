@@ -58,6 +58,8 @@ type BashResponseMetadata struct {
 	// Output is set only in sessions saved before the output was kept
 	// once, in the result content; use BashDisplayOutput to read it.
 	Output string `json:"output,omitempty"`
+	// Refused says why the block list refused the command, if it did.
+	Refused string `json:"refused,omitempty"`
 }
 
 const (
@@ -310,7 +312,7 @@ func NewBashTool(permissions permission.Service, workingDir, spillDir string, at
 			mode, unattended := permissions.SessionMode(sessionID)
 			if !auto {
 				if check.Matched && mode.RefusesDangerous() {
-					return fantasy.NewTextErrorResponse(blockedMessage(params.Command, check, blocked, unattended)), nil
+					return refuse(params.Command, check, blocked, unattended), nil
 				}
 
 				// Path is only the working directory here, so key the
@@ -344,7 +346,7 @@ func NewBashTool(permissions permission.Service, workingDir, spillDir string, at
 					},
 				)
 				if errors.Is(err, permission.ErrDangerousAutoApproval) {
-					return fantasy.NewTextErrorResponse(blockedMessage(params.Command, check, blocked, true)), nil
+					return refuse(params.Command, check, blocked, true), nil
 				}
 				if err != nil {
 					return fantasy.ToolResponse{}, err
@@ -417,32 +419,49 @@ func autoApproved(ctx context.Context, command, dir string, check shell.CommandC
 	return true, ""
 }
 
+// refuse answers a call for a blocked command. The metadata tells the user of
+// a non-interactive run why, without the command, which may hold a secret.
+func refuse(command string, check shell.CommandCheck, blocked []string, unattended bool) fantasy.ToolResponse {
+	return fantasy.WithResponseMetadata(
+		fantasy.NewTextErrorResponse(blockedMessage(command, check, blocked, unattended)),
+		BashResponseMetadata{Refused: check.Blocked()},
+	)
+}
+
 // blockedMessage names the way out so the model doesn't retry variations.
 // unattended says the session is approved automatically, so switching it to
 // normal mode would not get the user asked.
-// `permissions unblock` only lifts the flat command list, so it is offered
-// only when no argument rule, such as the one on `apt-get install`, would
-// still refuse the command; those have no switch of their own.
 func blockedMessage(command string, check shell.CommandCheck, blocked []string, unattended bool) string {
-	var fix string
+	// What would still refuse the command with its names unblocked.
 	rest := slices.DeleteFunc(slices.Clone(blocked), func(name string) bool { return slices.Contains(check.Names, name) })
-	if len(check.Names) > 0 && len(shell.CheckCommand(command, blockFuncs(rest)).Names) == 0 {
-		fix += ", or drop it from the block list with `permissions unblock " + strings.Join(check.Names, " ") + "`"
+	after := shell.CheckCommand(command, blockFuncs(rest))
+
+	var steps []string
+	if len(check.Names) > 0 {
+		steps = append(steps, "drop it from the block list with `permissions unblock "+strings.Join(check.Names, " ")+"`")
 	}
 	// A wrapper named by path is opaque only because it may be any file,
 	// so the way out is its bare name; anything else needs the wrapper gone.
-	// The bare name only helps when no command on the line is refused by
-	// name: `nice curl x` is still refused for curl.
-	byPath := len(check.Names) == 0 && slices.ContainsFunc(check.Wrappers, shell.OpaqueOnlyByPath)
-	hides := slices.ContainsFunc(check.Wrappers, func(argv []string) bool { return !shell.OpaqueOnlyByPath(argv) })
-	if byPath {
-		fix += ", or call the wrapper by its bare name instead of a path"
+	hides := func(argv []string) bool { return !shell.OpaqueOnlyByPath(argv) }
+	switch {
+	case slices.ContainsFunc(after.Wrappers, hides):
+		steps = append(steps, "run the command without the wrapper")
+	case len(after.Wrappers) > 0:
+		steps = append(steps, "call the wrapper by its bare name instead of a path")
 	}
-	if hides || (check.Hidden && len(check.Wrappers) == 0) {
-		fix += ", or run the command without the wrapper"
+
+	var fix string
+	switch {
+	case len(after.Names) > 0:
+		// An argument rule, such as the one on `apt-get install`, has no
+		// switch of its own, so none of the steps would help.
+	case len(steps) == 1:
+		fix = ", or " + steps[0]
+	case len(steps) > 1:
+		fix = ", or both " + strings.Join(steps, " and ")
 	}
 	if unattended {
-		return fmt.Sprintf("blocked: %s, and this session runs without prompts, so it cannot ask for approval. Tell the user: they can run it in a new interactive session in normal mode to be asked about it or use sysadmin mode (`crush run -yy`) to allow it%s.", check.Blocked(), fix)
+		return fmt.Sprintf("blocked: %s, and this session runs without prompts, so it cannot ask for approval. Tell the user: they can run it in a new interactive session in normal mode to be asked about it or use sysadmin mode to allow it%s.", check.Blocked(), fix)
 	}
 	return fmt.Sprintf("blocked: %s, and yolo mode blocks dangerous commands without asking. Tell the user: they can switch to normal mode to be asked about it or use sysadmin mode to allow it%s.", check.Blocked(), fix)
 }

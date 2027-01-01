@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"charm.land/log/v2"
+	"github.com/charmbracelet/crush/internal/app"
 	"github.com/charmbracelet/crush/internal/client"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/event"
@@ -38,7 +39,8 @@ The prompt can be provided as arguments or piped from stdin.
 
 Tool calls run without asking for permission, since nobody is there to answer.
 Dangerous commands, such as curl and sudo, are refused. To allow one, add
-"permissions unblock <command>" to your crushrc. To allow all of them, use -yy.`,
+"permissions unblock <command>" to your crushrc. To allow all of them, use -yy.
+Refused commands are listed on stderr and do not change the exit code.`,
 	Example: `
 # Run a simple prompt
 crush run "Guess my 5 favorite Pokémon"
@@ -340,6 +342,14 @@ func runNonInteractive(
 	if err := c.SetCurrentSession(ctx, ws.ID, sess.ID); err != nil {
 		slog.Warn("Failed to report current session", "session_id", sess.ID, "error", err)
 	}
+
+	refusals, err := app.NewRefusals(ctx, sess.ID, continueSessionID != "" || useLast, workspace.NewClientWorkspace(c, *ws).ListMessages)
+	if err != nil {
+		return err
+	}
+	// Deferred before the newline that ends the answer and the cancel of an
+	// interrupted run, so it comes after both.
+	defer refusals.Print(ctx, os.Stderr)
 
 	// The server runs the prompt for the workspace, not for this request,
 	// so returning on an interrupt would leave the run going for as long

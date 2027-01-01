@@ -20,13 +20,13 @@ import (
 type Refusals struct {
 	sessionID string
 	list      func(ctx context.Context, sessionID string) ([]message.Message, error)
-	earlier   map[string]bool // IDs of the messages from before the run.
+	seen      map[string]bool // IDs of messages reported, or from before the run.
 }
 
 // NewRefusals returns the refusals of a run that is about to start in the
 // given session. Those already stored in a continued session do not count.
 func NewRefusals(ctx context.Context, sessionID string, continued bool, list func(ctx context.Context, sessionID string) ([]message.Message, error)) (*Refusals, error) {
-	r := &Refusals{sessionID: sessionID, list: list, earlier: make(map[string]bool)}
+	r := &Refusals{sessionID: sessionID, list: list, seen: make(map[string]bool)}
 	if !continued {
 		return r, nil
 	}
@@ -35,7 +35,7 @@ func NewRefusals(ctx context.Context, sessionID string, continued bool, list fun
 		return nil, fmt.Errorf("failed to list session messages: %w", err)
 	}
 	for _, msg := range msgs {
-		r.earlier[msg.ID] = true
+		r.seen[msg.ID] = true
 	}
 	return r, nil
 }
@@ -55,9 +55,11 @@ func (r *Refusals) print(ctx context.Context, w io.Writer, sessionID string) {
 		return
 	}
 	for _, msg := range msgs {
-		if r.earlier[msg.ID] {
+		if r.seen[msg.ID] {
 			continue
 		}
+		// The provider picks the call IDs, so one could lead back here.
+		r.seen[msg.ID] = true
 		for _, result := range msg.ToolResults() {
 			var meta tools.BashResponseMetadata
 			if json.Unmarshal([]byte(result.Metadata), &meta) == nil && meta.Refused != "" {

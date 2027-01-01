@@ -345,11 +345,13 @@ func runNonInteractive(
 
 	refusals, err := app.NewRefusals(ctx, sess.ID, continueSessionID != "" || useLast, workspace.NewClientWorkspace(c, *ws).ListMessages)
 	if err != nil {
-		return err
+		// The report is not worth losing the run for.
+		slog.Warn("Refused commands will not be reported", "session_id", sess.ID, "error", err)
+	} else {
+		// Deferred before the newline that ends the answer and the cancel of
+		// an interrupted run, so it comes after both.
+		defer refusals.Print(ctx, os.Stderr)
 	}
-	// Deferred before the newline that ends the answer and the cancel of an
-	// interrupted run, so it comes after both.
-	defer refusals.Print(ctx, os.Stderr)
 
 	// The server runs the prompt for the workspace, not for this request,
 	// so returning on an interrupt would leave the run going for as long

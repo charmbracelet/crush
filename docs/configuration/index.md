@@ -354,6 +354,16 @@ headers) are shell-expanded at load time. In `crushrc` there's no such list —
 it's all just Bash, and values are expanded once, by Bash. A single-quoted
 `'$FOO'` stays the literal text `$FOO`.
 
+The expansion in JSON also treats a backslash before another backslash, a `$`
+or a backtick as an escape, and drops it. JSON's own escaping comes on top, so
+some values need more backslashes in `crush.json` than in `crushrc`:
+
+| To pass              | In `crushrc`             | In `crush.json`                |
+| -------------------- | ------------------------ | ------------------------------ |
+| `\\.\pipe\example`   | `'\\.\pipe\example'`     | `"\\\\\\\\.\\pipe\\example"`   |
+| `C:\Users\me`        | `'C:\Users\me'`          | `"C:\\Users\\me"`              |
+| `$FOO`, not expanded | `'$FOO'`                 | `"\\$FOO"`                     |
+
 Both formats are trusted code: they run with your shell privileges before the UI
 appears. Don't launch Crush in a directory whose config you haven't read.
 [Plugins](/plugins/index) are trusted code in the same way.

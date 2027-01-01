@@ -511,6 +511,10 @@ Supported constructs: `$VAR`, `${VAR}`, `${VAR:-default}`, `${VAR:+alt}`,
 `$(command)` is a hard error. A header that resolves to empty is dropped from
 the request.
 
+A backslash before `\`, `$` or a backtick is an escape here, on top of JSON's
+own: write `"\\\\\\\\.\\pipe\\x"` for `\\.\pipe\x`, and `"\\$FOO"` for a literal
+`$FOO`. `crushrc` needs neither; single-quote the value.
+
 ### Security note
 
 Both formats are trusted code. `crushrc` runs entirely, and any `$(...)` in

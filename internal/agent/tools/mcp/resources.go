@@ -67,7 +67,13 @@ func getResources(ctx context.Context, c *ClientSession) ([]*Resource, error) {
 	if c.InitializeResult().Capabilities.Resources == nil {
 		return nil, nil
 	}
-	result, err := c.ListResources(ctx, &mcp.ListResourcesParams{})
+	resources, err := listAll(func(cursor string) ([]*Resource, string, error) {
+		result, err := c.ListResources(ctx, &mcp.ListResourcesParams{Cursor: cursor})
+		if err != nil {
+			return nil, "", err
+		}
+		return result.Resources, result.NextCursor, nil
+	}, func(r *Resource) string { return r.URI })
 	if err != nil {
 		// Handle "Method not found" errors from MCP servers that don't support resources/list.
 		if isMethodNotFoundError(err) {
@@ -76,7 +82,7 @@ func getResources(ctx context.Context, c *ClientSession) ([]*Resource, error) {
 		}
 		return nil, err
 	}
-	return result.Resources, nil
+	return resources, nil
 }
 
 // isMethodNotFoundError checks if the error is a JSON-RPC "Method not found" error.

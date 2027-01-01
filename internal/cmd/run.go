@@ -16,6 +16,7 @@ import (
 	"github.com/charmbracelet/crush/internal/event"
 	"github.com/charmbracelet/crush/internal/format"
 	"github.com/charmbracelet/crush/internal/herdr"
+	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/charmbracelet/crush/internal/session"
@@ -353,7 +354,7 @@ func runNonInteractive(
 	// loop would exit on whichever RunComplete arrived first for
 	// the same session and drop the queued prompt's output.
 	runID := uuid.New().String()
-	if err := c.SendMessage(ctx, ws.ID, sess.ID, runID, prompt); err != nil {
+	if err := c.SendMessage(message.WithHeadless(ctx), ws.ID, sess.ID, runID, prompt); err != nil {
 		return fmt.Errorf("failed to send message: %w", err)
 	}
 
@@ -519,19 +520,19 @@ func (s *runStream) handle(ev any, stopSpinner func()) (done bool, err error) {
 			return false, nil
 		}
 		stop()
-		if e.Payload.Error != "" && !e.Payload.Cancelled {
-			return true, fmt.Errorf("agent run failed: %s", e.Payload.Error)
-		}
-		s.cancelled = e.Payload.Cancelled
 		// Reconcile stdout against the authoritative final
 		// assistant text carried in the event. The pubsub fan-in
 		// does not serialize publishes across upstream brokers, so
 		// the final message event may not have reached this loop
 		// yet; the embedded Text field is the backstop that
 		// guarantees the full final text always appears on stdout.
-		if e.Payload.MessageID != "" {
+		if e.Payload.Text != "" {
 			s.write(e.Payload.MessageID, e.Payload.Text)
 		}
+		if e.Payload.Error != "" && !e.Payload.Cancelled {
+			return true, fmt.Errorf("agent run failed: %s", e.Payload.Error)
+		}
+		s.cancelled = e.Payload.Cancelled
 		return true, nil
 
 	case pubsub.Event[proto.AgentEvent]:

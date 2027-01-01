@@ -83,15 +83,14 @@ func TestBashTool_DefaultAutoBackgroundThreshold(t *testing.T) {
 	require.Equal(t, "done\n", BashDisplayOutput(resp.Content, meta))
 }
 
-func TestBashTool_CustomAutoBackgroundThreshold(t *testing.T) {
+func TestBashTool_MovesToTheBackground(t *testing.T) {
 	workingDir := t.TempDir()
-	tool := newBashToolForTest(workingDir)
+	tool := NewBashTool(&mockBashPermissionService{Broker: pubsub.NewBroker[permission.PermissionRequest]()}, workingDir, workingDir, &config.Attribution{TrailerStyle: config.TrailerStyleNone}, "test-model", config.DefaultMaxBackgroundJobs, shell.CoreutilsTurtle, nil, BackgroundJobs{after: time.Second}, nil, os.Environ, nil, false)
 	ctx := context.WithValue(context.Background(), SessionIDContextKey, "test-session")
 
 	resp := runBashTool(t, tool, ctx, BashParams{
-		Description:         "custom threshold",
-		Command:             "sleep 1.5 && echo done",
-		AutoBackgroundAfter: 1,
+		Description: "slow",
+		Command:     "sleep 1.5 && echo done",
 	})
 
 	require.False(t, resp.IsError)
@@ -1086,7 +1085,7 @@ func TestBashDescriptionCoreutils(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			description := bashDescription(&config.Attribution{}, "m", nil, false, tt.coreutils, false)
+			description := bashDescription(&config.Attribution{}, "m", nil, BackgroundJobs{}, tt.coreutils, false)
 			if tt.contains {
 				require.Contains(t, description, line)
 			} else {
@@ -1101,8 +1100,8 @@ func TestBashDescriptionCoreutils(t *testing.T) {
 func TestBashDescriptionTerminalLine(t *testing.T) {
 	t.Parallel()
 	attr := &config.Attribution{}
-	require.Contains(t, bashDescription(attr, "m", nil, false, shell.CoreutilsTurtle, true), "belong in the terminal tool")
-	without := bashDescription(attr, "m", nil, false, shell.CoreutilsTurtle, false)
+	require.Contains(t, bashDescription(attr, "m", nil, BackgroundJobs{}, shell.CoreutilsTurtle, true), "belong in the terminal tool")
+	without := bashDescription(attr, "m", nil, BackgroundJobs{}, shell.CoreutilsTurtle, false)
 	require.NotContains(t, without, "terminal tool")
 	require.Contains(t, without, "ask the user to run them")
 }

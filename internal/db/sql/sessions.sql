@@ -89,6 +89,12 @@ SET
 WHERE id = ?
 RETURNING *;
 
+-- name: SetSessionTodos :one
+UPDATE sessions
+SET todos = ?
+WHERE id = ?
+RETURNING *;
+
 -- name: AddSessionCost :one
 UPDATE sessions
 SET cost = cost + ?

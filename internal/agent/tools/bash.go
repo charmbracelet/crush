@@ -28,19 +28,17 @@ import (
 )
 
 type BashParams struct {
-	Description         string `json:"description" description:"What it does, under ~30 characters"`
-	Command             string `json:"command"`
-	WorkingDir          string `json:"working_dir,omitempty" description:"Defaults to the project directory"`
-	RunInBackground     bool   `json:"run_in_background,omitempty" description:"Start it as a background job"`
-	AutoBackgroundAfter int    `json:"auto_background_after,omitempty" description:"Seconds before it moves to the background (default 60)"`
+	Description     string `json:"description" description:"What it does, under ~30 characters"`
+	Command         string `json:"command"`
+	WorkingDir      string `json:"working_dir,omitempty" description:"Defaults to the project directory"`
+	RunInBackground bool   `json:"run_in_background,omitempty" description:"Start it as a background job"`
 }
 
 type BashPermissionsParams struct {
-	Description         string `json:"description"`
-	Command             string `json:"command"`
-	WorkingDir          string `json:"working_dir"`
-	RunInBackground     bool   `json:"run_in_background"`
-	AutoBackgroundAfter int    `json:"auto_background_after"`
+	Description     string `json:"description"`
+	Command         string `json:"command"`
+	WorkingDir      string `json:"working_dir"`
+	RunInBackground bool   `json:"run_in_background"`
 	// SessionProgram is set when "allow for session" would approve every
 	// later call of this program rather than only this exact command, so
 	// the prompt can say so.
@@ -54,6 +52,8 @@ type BashResponseMetadata struct {
 	WorkingDirectory string `json:"working_directory"`
 	Background       bool   `json:"background,omitempty"`
 	ShellID          string `json:"shell_id,omitempty"`
+	// Instance is the running Crush a background job belongs to.
+	Instance string `json:"instance,omitempty"`
 	// Output is set only in sessions saved before the output was kept
 	// once, in the result content; use BashDisplayOutput to read it.
 	Output string `json:"output,omitempty"`
@@ -62,9 +62,8 @@ type BashResponseMetadata struct {
 const (
 	BashToolName = "bash"
 
-	DefaultAutoBackgroundAfter = 60 // Commands taking longer automatically become background jobs
-	MaxOutputLength            = 30000
-	BashNoOutput               = "no output"
+	MaxOutputLength = 30000
+	BashNoOutput    = "no output"
 
 	// backgroundFastFailWait is how long a background command is watched
 	// for an early exit before it is reported as a running job.
@@ -87,6 +86,7 @@ type bashDescriptionData struct {
 	RgAvailable     bool
 	GhAvailable     bool
 	JobReports      bool
+	BackgroundAfter int // seconds
 	Coreutils       bool
 	Terminal        bool
 }
@@ -220,7 +220,7 @@ func resolveBlockedCommands(perms *config.Permissions) []string {
 	return deduped
 }
 
-func bashDescription(attribution *config.Attribution, modelID string, blocked []string, jobReports bool, coreutils shell.CoreutilsMode, terminal bool) string {
+func bashDescription(attribution *config.Attribution, modelID string, blocked []string, jobs BackgroundJobs, coreutils shell.CoreutilsMode, terminal bool) string {
 	var out bytes.Buffer
 	if err := bashDescriptionTpl.Execute(&out, bashDescriptionData{
 		BannedCommands:  strings.Join(blocked, ", "),
@@ -229,7 +229,8 @@ func bashDescription(attribution *config.Attribution, modelID string, blocked []
 		ModelID:         modelID,
 		RgAvailable:     getRg() != "",
 		GhAvailable:     ghAvailable,
-		JobReports:      jobReports,
+		JobReports:      jobs.Reports(),
+		BackgroundAfter: int(jobs.backgroundAfter().Seconds()),
 		Coreutils:       coreutils != shell.CoreutilsOff,
 		Terminal:        terminal,
 	}); err != nil {
@@ -287,7 +288,7 @@ func NewBashTool(permissions permission.Service, workingDir, spillDir string, at
 	userSafe := userSafeCommands(perms)
 	return fantasy.NewAgentTool(
 		BashToolName,
-		string(bashDescription(attribution, modelID, blocked, jobs.Reports(), coreutils, terminal)),
+		string(bashDescription(attribution, modelID, blocked, jobs, coreutils, terminal)),
 		func(ctx context.Context, params BashParams, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
 			if params.Command == "" {
 				return fantasy.NewTextErrorResponse("missing command"), nil
@@ -316,11 +317,10 @@ func NewBashTool(permissions permission.Service, workingDir, spillDir string, at
 				// command when a program-wide grant would be too broad.
 				grantKey := bashGrantKey(params.Command, check.Matched)
 				permParams := BashPermissionsParams{
-					Description:         params.Description,
-					Command:             params.Command,
-					WorkingDir:          params.WorkingDir,
-					RunInBackground:     params.RunInBackground,
-					AutoBackgroundAfter: params.AutoBackgroundAfter,
+					Description:     params.Description,
+					Command:         params.Command,
+					WorkingDir:      params.WorkingDir,
+					RunInBackground: params.RunInBackground,
 				}
 				description := fmt.Sprintf("Execute command: %s", params.Command)
 				if grantKey != params.Command {
@@ -449,7 +449,7 @@ func executeBashCommand(ctx context.Context, params BashParams, shellOpts *shell
 		if err != nil {
 			return fantasy.NewTextErrorResponse("Failed to start background shell: " + err.Error()), nil
 		}
-		bgShell.MarkBackground()
+		bgShell.MarkBackground(GetSessionFromContext(ctx))
 
 		// Wait a short time to detect fast failures (blocked commands,
 		// syntax errors, etc.), returning early when the command finishes
@@ -481,7 +481,7 @@ func executeBashCommand(ctx context.Context, params BashParams, shellOpts *shell
 		}
 
 		// Still running after fast-failure check - return as background job
-		jobs.watch(scope, bgShell)
+		jobs.watch(bgShell)
 		metadata := BashResponseMetadata{
 			StartTime:        startTime.UnixMilli(),
 			EndTime:          time.Now().UnixMilli(),
@@ -489,6 +489,7 @@ func executeBashCommand(ctx context.Context, params BashParams, shellOpts *shell
 			WorkingDirectory: bgShell.WorkingDir,
 			Background:       true,
 			ShellID:          bgShell.ID,
+			Instance:         jobs.instance,
 		}
 		response := fmt.Sprintf("Background shell started with ID: %s\n\n%s", bgShell.ID, jobs.nextSteps())
 		return fantasy.WithResponseMetadata(fantasy.NewTextResponse(response), metadata), nil
@@ -505,9 +506,7 @@ func executeBashCommand(ctx context.Context, params BashParams, shellOpts *shell
 	}
 
 	// Wait for either completion, auto-background threshold, or context cancellation
-	autoBackgroundAfter := cmp.Or(params.AutoBackgroundAfter, DefaultAutoBackgroundAfter)
-	autoBackgroundThreshold := time.Duration(autoBackgroundAfter) * time.Second
-	timer := time.NewTimer(autoBackgroundThreshold)
+	timer := time.NewTimer(jobs.backgroundAfter())
 	defer timer.Stop()
 	progressTicker := time.NewTicker(progressPollInterval)
 	defer progressTicker.Stop()
@@ -549,8 +548,8 @@ wait:
 	}
 
 	// Still running - keep as background job
-	bgShell.MarkBackground()
-	jobs.watch(scope, bgShell)
+	bgShell.MarkBackground(GetSessionFromContext(ctx))
+	jobs.watch(bgShell)
 	metadata := BashResponseMetadata{
 		StartTime:        startTime.UnixMilli(),
 		EndTime:          time.Now().UnixMilli(),
@@ -558,6 +557,7 @@ wait:
 		WorkingDirectory: bgShell.WorkingDir,
 		Background:       true,
 		ShellID:          bgShell.ID,
+		Instance:         jobs.instance,
 	}
 	response := fmt.Sprintf("Command is taking longer than expected and has been moved to background.\n\nBackground shell ID: %s\n\n%s", bgShell.ID, jobs.nextSteps())
 	return fantasy.WithResponseMetadata(fantasy.NewTextResponse(response), metadata), nil

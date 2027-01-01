@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -148,12 +149,12 @@ func TestBashOnHostMovesToTheBackground(t *testing.T) {
 	perms := &recordingPermissionService{Broker: pubsub.NewBroker[permission.PermissionRequest](), allow: true}
 	hostEnv := func() []string { return []string{"FROM_CONFIG=yes", "EDITOR=vim"} }
 	tool := NewBashTool(perms, dir, dir, &config.Attribution{TrailerStyle: config.TrailerStyleNone}, "test-model",
-		config.DefaultMaxBackgroundJobs, shell.CoreutilsTurtle, nil, BackgroundJobs{}, nil, os.Environ, hostEnv, false)
+		config.DefaultMaxBackgroundJobs, shell.CoreutilsTurtle, nil, BackgroundJobs{after: time.Second}, nil, os.Environ, hostEnv, false)
 	h := &fakeHost{commands: make(chan CommandRequest, 1), stopped: make(chan struct{})}
 	ctx := WithHost(context.WithValue(t.Context(), SessionIDContextKey, "host-session"), h)
 	ctx = shell.WithEnv(ctx, "FROM_RUN=yes")
 
-	resp := runBashTool(t, tool, ctx, BashParams{Description: "Serve", Command: "serve --port 1", AutoBackgroundAfter: 1})
+	resp := runBashTool(t, tool, ctx, BashParams{Description: "Serve", Command: "serve --port 1"})
 	require.False(t, resp.IsError, resp.Content)
 	require.Contains(t, resp.Content, "moved to background")
 	var meta BashResponseMetadata

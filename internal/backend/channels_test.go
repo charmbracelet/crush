@@ -166,7 +166,7 @@ func (c *recordingCoordinator) CancelAll()                                      
 func (c *recordingCoordinator) IsBusy() bool                                    { return false }
 func (c *recordingCoordinator) IsSessionBusy(string) bool                       { return false }
 func (c *recordingCoordinator) QueuedPrompts(string) int                        { return 0 }
-func (c *recordingCoordinator) QueuedPromptsList(string) []string               { return nil }
+func (c *recordingCoordinator) QueuedPromptsList(string) []message.QueuedPrompt { return nil }
 func (c *recordingCoordinator) ClearQueue(string)                               {}
 func (c *recordingCoordinator) AddNote(string, string)                          {}
 func (c *recordingCoordinator) Summarize(context.Context, string, string) error { return nil }

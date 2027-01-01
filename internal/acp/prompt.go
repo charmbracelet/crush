@@ -97,6 +97,8 @@ func (a *agent) Prompt(ctx context.Context, p acp.PromptRequest) (_ acp.PromptRe
 		RunID:       runID,
 		Prompt:      text,
 		Attachments: attachments,
+		// An editor cannot show what a resumed subagent reports later.
+		Headless: true,
 	})
 	if err != nil {
 		return acp.PromptResponse{}, err

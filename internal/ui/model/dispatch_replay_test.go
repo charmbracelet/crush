@@ -73,7 +73,7 @@ func TestQueuedReportSettlesItsDispatch(t *testing.T) {
 	m.chat.AppendMessages(item, other)
 
 	report := message.SubAgentReport{Label: "akiko-bugs", Output: "all good"}
-	m.applyPromptQueue(promptQueueMsg{forSession: "s1", gen: m.promptQueueGen, prompts: []string{"pw hunter2", report.PromptText()}})
+	m.applyPromptQueue(promptQueueMsg{forSession: "s1", gen: m.promptQueueGen, prompts: queuedTexts("pw hunter2", report.PromptText())})
 
 	status, ok := item.DispatchStatus()
 	require.True(t, ok)
@@ -155,7 +155,7 @@ func TestReopenedSessionListsOnlyRecentSubAgents(t *testing.T) {
 
 	// Its report was still on the way when the session was reopened.
 	queued := message.SubAgentReport{Label: "cut-off", Output: "ok"}
-	m.applyPromptQueue(promptQueueMsg{forSession: "s1", gen: m.promptQueueGen, prompts: []string{queued.PromptText()}})
+	m.applyPromptQueue(promptQueueMsg{forSession: "s1", gen: m.promptQueueGen, prompts: []message.QueuedPrompt{{Text: queued.PromptText()}}})
 	require.Contains(t, labels(), "cut-off")
 	require.NotContains(t, labels(), "old")
 }

@@ -99,7 +99,9 @@ server just goes without the usage meter and Hyper balance.
 | `POST`   | `{id}/agent/sessions/{sid}/cancel`                   | Cancels what the agent is doing in the session. With `client_id`, only what that client started. |
 | `GET`    | `{id}/agent/sessions/{sid}/prompts/queued`           | How many prompts are waiting.                                                                   |
 | `GET`    | `{id}/agent/sessions/{sid}/jobs/running`             | How many background shells the agent is running for the session.                                |
+| `GET`    | `{id}/agent/sessions/{sid}/interrupted`              | The subagents and jobs cut off when Crush last closed. The next prompt resumes what it can.     |
 | `GET`    | `{id}/agent/sessions/{sid}/prompts/list`             | The waiting prompts.                                                                            |
+| `GET`    | `{id}/agent/sessions/{sid}/prompts/details`          | The waiting prompts and their attachments.                                                      |
 | `POST`   | `{id}/agent/sessions/{sid}/prompts/clear`            | Throws the waiting prompts away.                                                                |
 | `POST`   | `{id}/agent/sessions/{sid}/notes`                    | Leaves a note for the next prompt.                                                              |
 | `POST`   | `{id}/agent/sessions/{sid}/summarize`                | Summarizes the session so it takes up less context.                                             |

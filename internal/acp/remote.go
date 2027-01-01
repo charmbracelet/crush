@@ -219,6 +219,9 @@ func (p *remoteProject) ParseAgentToolSessionID(id string) (string, string, bool
 }
 
 func (p *remoteProject) SendMessage(ctx context.Context, msg proto.AgentMessage) error {
+	if msg.Headless {
+		ctx = message.WithHeadless(ctx)
+	}
 	return p.c.SendMessage(ctx, p.ID(), msg.SessionID, msg.RunID, msg.Prompt, proto.AttachmentsToMessage(msg.Attachments)...)
 }
 

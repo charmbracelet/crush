@@ -243,7 +243,7 @@ If an edit fails with "old_string not found": view the file again at that spot, 
 - Always use absolute paths for file operations (editing, reading, writing)
 - Use Agent tool for complex searches
 - Run tools in parallel when safe (no dependencies)
-- When making multiple independent bash calls, send them in a single message with multiple tool calls for parallel execution
+- Send independent bash calls together in one message. They run one after another, so start a slow one in the background if the others do not need it
 - Summarize tool output for user (they don't see it)
 - Never use `curl` through the bash tool it is not allowed use the fetch tool instead.
 - Only use the tools you know exist.

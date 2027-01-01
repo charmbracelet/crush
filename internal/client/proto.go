@@ -574,6 +574,24 @@ func (c *Client) GetAgentSessionRunningJobs(ctx context.Context, id string, sess
 	return count, nil
 }
 
+// GetAgentSessionInterrupted retrieves the work in a session that was cut off
+// when Crush last closed.
+func (c *Client) GetAgentSessionInterrupted(ctx context.Context, id string, sessionID string) ([]message.InterruptedWork, error) {
+	rsp, err := c.get(ctx, fmt.Sprintf("/workspaces/%s/agent/sessions/%s/interrupted", id, sessionID), nil, nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get interrupted work: %w", err)
+	}
+	defer rsp.Body.Close()
+	if err := checkStatus(rsp); err != nil {
+		return nil, fmt.Errorf("failed to get interrupted work: %w", err)
+	}
+	var work []message.InterruptedWork
+	if err := json.NewDecoder(rsp.Body).Decode(&work); err != nil {
+		return nil, fmt.Errorf("failed to decode interrupted work: %w", err)
+	}
+	return work, nil
+}
+
 // ClearAgentSessionQueuedPrompts clears the queued prompts for a session.
 func (c *Client) ClearAgentSessionQueuedPrompts(ctx context.Context, id string, sessionID string) error {
 	rsp, err := c.post(ctx, fmt.Sprintf("/workspaces/%s/agent/sessions/%s/prompts/clear", id, sessionID), nil, nil, nil)
@@ -675,6 +693,7 @@ func (c *Client) SetMainAgent(ctx context.Context, id, agentID string) error {
 func (c *Client) SendMessage(ctx context.Context, id string, sessionID, runID, prompt string, attachments ...message.Attachment) error {
 	rsp, err := c.post(ctx, fmt.Sprintf("/workspaces/%s/agent", id), nil, jsonBody(proto.AgentMessage{
 		HiddenUserMessage: message.HiddenUserMessage(ctx),
+		Headless:          message.Headless(ctx),
 		SessionID:         sessionID,
 		RunID:             runID,
 		ClientID:          c.clientID,
@@ -1382,22 +1401,38 @@ func (c *Client) cancelAgentSession(ctx context.Context, id, sessionID string, q
 	return nil
 }
 
-// GetAgentSessionQueuedPromptsList retrieves the list of queued prompt
-// strings for a session.
-func (c *Client) GetAgentSessionQueuedPromptsList(ctx context.Context, id string, sessionID string) ([]string, error) {
-	rsp, err := c.get(ctx, fmt.Sprintf("/workspaces/%s/agent/sessions/%s/prompts/list", id, sessionID), nil, nil)
+// GetAgentSessionQueuedPromptsList retrieves the queued prompts of a session.
+func (c *Client) GetAgentSessionQueuedPromptsList(ctx context.Context, id string, sessionID string) ([]message.QueuedPrompt, error) {
+	base := fmt.Sprintf("/workspaces/%s/agent/sessions/%s/prompts/", id, sessionID)
+	var prompts []message.QueuedPrompt
+	err := c.getQueue(ctx, base+"details", &prompts)
+	if !errors.Is(err, ErrNotFound) {
+		return prompts, err
+	}
+	// An older server only has the text.
+	var labels []string
+	if err := c.getQueue(ctx, base+"list", &labels); err != nil {
+		return nil, err
+	}
+	for _, label := range labels {
+		prompts = append(prompts, message.QueuedPrompt{Text: label})
+	}
+	return prompts, nil
+}
+
+func (c *Client) getQueue(ctx context.Context, path string, into any) error {
+	rsp, err := c.get(ctx, path, nil, nil)
 	if err != nil {
-		return nil, fmt.Errorf("failed to get queued prompts list: %w", err)
+		return fmt.Errorf("failed to get queued prompts list: %w", err)
 	}
 	defer rsp.Body.Close()
 	if err := checkStatus(rsp); err != nil {
-		return nil, fmt.Errorf("failed to get queued prompts list: %w", err)
+		return fmt.Errorf("failed to get queued prompts list: %w", err)
 	}
-	var prompts []string
-	if err := json.NewDecoder(rsp.Body).Decode(&prompts); err != nil {
-		return nil, fmt.Errorf("failed to decode queued prompts list: %w", err)
+	if err := json.NewDecoder(rsp.Body).Decode(into); err != nil {
+		return fmt.Errorf("failed to decode queued prompts list: %w", err)
 	}
-	return prompts, nil
+	return nil
 }
 
 // GetDefaultSmallModel retrieves the default small model for a provider.

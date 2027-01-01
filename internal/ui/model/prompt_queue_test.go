@@ -17,16 +17,16 @@ func TestPromptQueue_DuplicateTextMatchesOneToOne(t *testing.T) {
 	t.Parallel()
 
 	var queue promptQueue
-	queue.SetFetched([]string{"continue"})
-	queue.Add("continue")
-	require.Equal(t, []string{"continue", "continue"}, queue.Items())
+	queue.SetFetched(queuedTexts("continue"))
+	queue.Add(message.QueuedPrompt{Text: "continue"})
+	require.Equal(t, queuedTexts("continue", "continue"), queue.Items())
 
 	// The fetch still reporting only the first one claims the pending
 	// copy: the known, brief under-count.
-	queue.SetFetched([]string{"continue"})
+	queue.SetFetched(queuedTexts("continue"))
 	require.Equal(t, 1, queue.Shown())
 
-	queue.SetFetched([]string{"continue", "continue"})
+	queue.SetFetched(queuedTexts("continue", "continue"))
 	require.Equal(t, 2, queue.Shown())
 }
 
@@ -34,9 +34,9 @@ func TestPromptQueue_SettledPrunedOnNextFetch(t *testing.T) {
 	t.Parallel()
 
 	var queue promptQueue
-	id := queue.Add("next")
+	id := queue.Add(message.QueuedPrompt{Text: "next"})
 	queue.Settle(id)
-	require.Equal(t, []string{"next"}, queue.Items(), "settled prompts show until the next fetch")
+	require.Equal(t, queuedTexts("next"), queue.Items(), "settled prompts show until the next fetch")
 	queue.ClearServer()
 	require.Zero(t, queue.Shown())
 }
@@ -89,14 +89,14 @@ func submit(t *testing.T, m *UI, prompt string) agentRunSubmittedMsg {
 
 // fetch applies a queue fetch of the workspace's current queue.
 func fetch(m *UI, ws *queueWorkspace) {
-	m.applyPromptQueue(promptQueueMsg{forSession: "s1", gen: m.promptQueueGen, prompts: ws.queued})
+	m.applyPromptQueue(promptQueueMsg{forSession: "s1", gen: m.promptQueueGen, prompts: queuedTexts(ws.queued...)})
 }
 
 func TestQueuedPrompt_ShowsOnSubmit(t *testing.T) {
 	m, ws := newQueueUI(t)
 
 	batch := m.sendMessage("next")
-	require.Equal(t, []string{"next"}, m.promptQueue.Items(), "the pill shows before the agent enqueues")
+	require.Equal(t, queuedTexts("next"), m.promptQueue.Items(), "the pill shows before the agent enqueues")
 
 	// The agent enqueues it; the confirming fetch shows it once.
 	for _, cmd := range batch().(tea.BatchMsg) {
@@ -109,7 +109,7 @@ func TestQueuedPrompt_ShowsOnSubmit(t *testing.T) {
 		}
 	}
 	require.Equal(t, []string{"next"}, ws.queued)
-	require.Equal(t, []string{"next"}, m.promptQueue.Items())
+	require.Equal(t, queuedTexts("next"), m.promptQueue.Items())
 }
 
 func TestQueuedPrompt_RejectedSubmitLeavesPill(t *testing.T) {
@@ -132,7 +132,7 @@ func TestQueuedPrompt_DequeuedBeforeSubmitSettles(t *testing.T) {
 
 	msg := submit(t, m, "next")
 	fetch(m, ws)
-	require.Equal(t, []string{"next"}, m.promptQueue.Items())
+	require.Equal(t, queuedTexts("next"), m.promptQueue.Items())
 
 	ws.queued = nil
 	fetch(m, ws)
@@ -202,4 +202,13 @@ func TestQueuedPrompt_HiddenNeverShows(t *testing.T) {
 
 	_ = m.sendMessageInternal("continue the plan", true)
 	require.Zero(t, m.promptQueue.Shown(), "a hidden prompt stays out of the pill")
+}
+
+// queuedTexts returns prompts with nothing attached.
+func queuedTexts(texts ...string) []message.QueuedPrompt {
+	prompts := make([]message.QueuedPrompt, len(texts))
+	for i, text := range texts {
+		prompts[i].Text = text
+	}
+	return prompts
 }

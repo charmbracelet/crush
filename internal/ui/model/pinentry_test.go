@@ -1,6 +1,7 @@
 package model
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/charmbracelet/crush/internal/pinentry"
@@ -31,7 +32,6 @@ func TestHandlePinentryEvent(t *testing.T) {
 		ui := newUI()
 		ui.handlePinentryEvent(pinentry.Event{Active: true, CtrlLRedraw: true})
 		require.True(t, ui.pinentryActive)
-		require.True(t, ui.pinentryCtrlL)
 
 		ui.handlePinentryEvent(pinentry.Event{})
 		require.False(t, ui.pinentryActive)
@@ -91,4 +91,34 @@ func TestPinentryTouchClearKeepsNewerMessage(t *testing.T) {
 	ui.status.Show(util.InfoMsg{Type: util.InfoTypeInfo, Msg: "newer"})
 	ui.handlePinentryEvent(pinentry.Event{})
 	require.Equal(t, "newer", ui.status.msg.Msg)
+}
+
+// Both events of a dialog that came and went while an external editor held
+// up the event loop are handled back to back, so their commands race. The
+// terminal must end up with Crush whichever runs first.
+func TestTerminalHandoverSettlesOnTheLatestEvent(t *testing.T) {
+	t.Parallel()
+
+	var h terminalHandover
+	var calls []string
+	settle := func() {
+		h.settle(
+			func(ctrlL bool) { calls = append(calls, fmt.Sprintf("release ctrlL=%v", ctrlL)) },
+			func() { calls = append(calls, "restore") },
+		)
+	}
+	open, closed := pinentry.Event{Active: true, CtrlLRedraw: true}, pinentry.Event{}
+
+	h.want.Store(&open)
+	h.want.Store(&closed)
+	settle()
+	settle()
+	require.Empty(t, calls, "the dialog is already gone, so the terminal is never released")
+
+	h.want.Store(&open)
+	settle()
+	h.want.Store(&closed)
+	settle()
+	settle()
+	require.Equal(t, []string{"release ctrlL=true", "restore"}, calls)
 }

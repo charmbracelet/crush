@@ -28,19 +28,6 @@ func TestCommandItemRenderUsesPlatformLabel(t *testing.T) {
 	require.Contains(t, got, keyhint.Label("ctrl+p"))
 }
 
-func TestShortHelpLineUsesPlatformLabel(t *testing.T) {
-	h := help.New()
-	bindings := []key.Binding{
-		key.NewBinding(
-			key.WithKeys("ctrl+p"),
-			key.WithHelp("ctrl+p", "commands"),
-		),
-	}
-
-	got := ansi.Strip(shortHelpLine(&h, bindings, 80))
-	require.Contains(t, got, keyhint.Label("ctrl+p"))
-}
-
 func TestQuitHintUsesPlatformLabel(t *testing.T) {
 	q := newTestQuit()
 	scr := drawQuit(t, q)
@@ -94,7 +81,7 @@ func TestHintLabelsFollowKeyGlyphsOption(t *testing.T) {
 				key.NewBinding(key.WithKeys("alt+enter"), key.WithHelp("alt+enter", "submit")),
 				key.NewBinding(key.WithKeys("shift+tab"), key.WithHelp("shift+tab", "mode")),
 			}
-			line := ansi.Strip(shortHelpLine(&h, bindings, 120))
+			line := ansi.Strip(keyhint.ShortHelpLine(&h, bindings, 120))
 			for i, desc := range []string{"paste text", "submit", "mode"} {
 				require.Contains(t, line, tt.chords[i]+" "+desc)
 			}

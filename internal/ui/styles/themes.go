@@ -755,6 +755,116 @@ func kittOverrides(s Styles) Styles {
 	return s
 }
 
+// cyberpunkOpts returns the quickStyleOpts for the Cyberpunk theme, a deep
+// midnight-indigo backdrop lit by neon cyan, hot magenta, and electric yellow
+// accents. Plan mode uses violet, YOLO uses yellow, and Sysadmin uses hot red
+// so each mode stays distinct at a glance.
+func cyberpunkOpts() quickStyleOpts {
+	return quickStyleOpts{
+		primary:   lipgloss.Color("#00f5ff"), // neon cyan
+		secondary: lipgloss.Color("#ff2a9d"), // hot magenta
+		accent:    lipgloss.Color("#fcee0a"), // electric yellow
+		keyword:   lipgloss.Color("#bd5cff"), // neon violet
+
+		fgBase:       lipgloss.Color("#e8f7ff"), // ice white
+		fgSubtle:     lipgloss.Color("#9bb8cc"), // cool steel
+		fgMoreSubtle: lipgloss.Color("#66849a"), // muted slate
+		fgMostSubtle: lipgloss.Color("#42576b"), // deep slate
+
+		onPrimary: lipgloss.Color("#061018"), // near-black ink on bright chips
+
+		bgBase:         lipgloss.Color("#070812"), // midnight black
+		bgLeastVisible: lipgloss.Color("#111225"), // deep indigo surface
+		bgLessVisible:  lipgloss.Color("#211c3d"), // elevated violet surface
+		bgMostVisible:  lipgloss.Color("#35305c"), // brightest indigo surface
+
+		separator: lipgloss.Color("#3a2d66"), // violet rule
+
+		destructive:       lipgloss.Color("#ff3864"), // neon crimson
+		destructiveSubtle: lipgloss.Color("#6e1530"), // deep crimson banner
+		error:             lipgloss.Color("#ff4f6d"), // bright coral red
+		warningSubtle:     lipgloss.Color("#c8b900"), // dark cyber yellow
+		warning:           lipgloss.Color("#fcee0a"), // electric yellow
+		attention:         lipgloss.Color("#ff7a00"), // neon orange
+		busy:              lipgloss.Color("#fcee0a"), // electric yellow
+		info:              lipgloss.Color("#00d9ff"), // sky cyan
+		infoMoreSubtle:    lipgloss.Color("#008fb3"), // mid cyan
+		infoMostSubtle:    lipgloss.Color("#14566e"), // deep cyan
+		success:           lipgloss.Color("#53ffc0"), // neon mint
+		successMoreSubtle: lipgloss.Color("#00fcc1"), // mid aqua green
+		successMostSubtle: lipgloss.Color("#0cad8c"), // deep aqua green
+
+		yolo:           lipgloss.Color("#fcee0a"), // electric yellow
+		plan:           lipgloss.Color("#9662ff"), // neon violet
+		planMoreSubtle: lipgloss.Color("#47266e"), // deep violet
+
+		diffInsertFg:       lipgloss.Color("#67ffa2"), // bright mint
+		diffInsertCodeBg:   lipgloss.Color("#0a2b21"), // deep emerald
+		diffInsertGutterBg: lipgloss.Color("#0d3b2b"), // dark emerald
+		diffDeleteFg:       lipgloss.Color("#ff6b8a"), // bright rose
+		diffDeleteCodeBg:   lipgloss.Color("#35101f"), // deep crimson
+		diffDeleteGutterBg: lipgloss.Color("#4a1429"), // dark crimson
+
+		button:         lipgloss.Color("#ff2a9d"), // hot magenta
+		buttonSubtle:   lipgloss.Color("#211c3d"), // elevated violet surface
+		buttonInactive: lipgloss.Color("#42576b"), // deep slate
+		buttonHovered:  lipgloss.Color("#00f5ff"), // neon cyan
+
+		// ANSI 16-color palette for remapping raw terminal output
+		// (e.g. bang-mode shell commands) onto legible Cyberpunk colors.
+		ansiBlack:   lipgloss.Color("#070812"),
+		ansiRed:     lipgloss.Color("#d62955"),
+		ansiGreen:   lipgloss.Color("#00b864"),
+		ansiYellow:  lipgloss.Color("#c8b900"),
+		ansiBlue:    lipgloss.Color("#008fb3"),
+		ansiMagenta: lipgloss.Color("#c22983"),
+		ansiCyan:    lipgloss.Color("#00b7c7"),
+		ansiWhite:   lipgloss.Color("#9bb8cc"),
+
+		ansiBrightBlack:   lipgloss.Color("#42576b"),
+		ansiBrightRed:     lipgloss.Color("#ff4f6d"),
+		ansiBrightGreen:   lipgloss.Color("#39ff88"),
+		ansiBrightYellow:  lipgloss.Color("#fcee0a"),
+		ansiBrightBlue:    lipgloss.Color("#00d9ff"),
+		ansiBrightMagenta: lipgloss.Color("#ff2a9d"),
+		ansiBrightCyan:    lipgloss.Color("#00f5ff"),
+		ansiBrightWhite:   lipgloss.Color("#e8f7ff"),
+	}
+}
+
+// cyberpunkOverrides applies Cyberpunk tweaks that don't fit the token model.
+func cyberpunkOverrides(s Styles) Styles {
+	opts := cyberpunkOpts()
+
+	// Neon cyan primary is very bright, so light text and the yellow H1
+	// ink would disappear on primary-filled badges. Switch them to the
+	// near-black onPrimary ink.
+	s = legibleBadges(s, opts)
+
+	// Give Plan mode its own violet fill so Plan (violet), YOLO (yellow),
+	// and Sysadmin (crimson) each stay distinct and match the Plan banner.
+	// Re-copy the banner badge since quickStyle copies it before overrides.
+	ink := opts.onPrimary
+	planViolet := opts.plan
+	s.Editor.PromptPlanIconFocused = s.Editor.PromptPlanIconFocused.Foreground(ink).Background(planViolet)
+	s.Editor.PromptPlanDotsFocused = s.Editor.PromptPlanDotsFocused.Foreground(planViolet)
+	s.Status.ModeBadgePlan = s.Status.ModeBadgePlan.Foreground(ink).Background(planViolet)
+	s.Status.ModeBannerPlanBadge = s.Status.ModeBadgePlan
+	s.Dialog.ModeMenu.PlanAccent = planViolet
+
+	// Sysadmin mode gets its own crimson, kept apart from the destructive
+	// token so error and delete colors stay as they were.
+	sysadminCrimson := lipgloss.Color("#ff2e7b")
+	sysInk := badgeInk(sysadminCrimson, opts.bgBase, opts.fgBase)
+	s.Editor.PromptSysadminIconFocused = s.Editor.PromptSysadminIconFocused.Background(sysadminCrimson)
+	s.Editor.PromptSysadminDotsFocused = s.Editor.PromptSysadminDotsFocused.Foreground(sysadminCrimson)
+	s.Status.ModeBadgeSysadmin = s.Status.ModeBadgeSysadmin.Foreground(sysInk).Background(sysadminCrimson)
+	s.Status.ModeBannerSysadminBadge = s.Status.ModeBadgeSysadmin
+	s.Dialog.ModeMenu.SysadminAccent = sysadminCrimson
+
+	return s
+}
+
 // builtinThemes maps theme names to their quickStyleOpts palette definitions.
 var builtinThemes = map[string]func() quickStyleOpts{
 	"charmtone-panther": charmtoneOpts,
@@ -764,6 +874,7 @@ var builtinThemes = map[string]func() quickStyleOpts{
 	"rose-pine-moon":    rosePineMoonOpts,
 	"rose-pine-dawn":    rosePineDawnOpts,
 	"kitt":              kittOpts,
+	"cyberpunk":         cyberpunkOpts,
 }
 
 // builtinThemeOverrides maps theme names to functions that apply
@@ -775,6 +886,7 @@ var builtinThemeOverrides = map[string]func(Styles) Styles{
 	"keanu":             keanuOverrides,
 	"rose-pine-dawn":    rosePineDawnOverrides,
 	"kitt":              kittOverrides,
+	"cyberpunk":         cyberpunkOverrides,
 }
 
 // deprecatedThemeNames maps legacy built-in theme names to their current

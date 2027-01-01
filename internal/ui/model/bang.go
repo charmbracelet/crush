@@ -60,21 +60,23 @@ type shellResultMsg struct {
 	err      error
 }
 
-// shellStreamMsg carries incremental output for the shell item itemID.
+// shellStreamMsg carries output for the shell item itemID: what is new, or,
+// with replace set, what takes the place of all that came before.
 type shellStreamMsg struct {
-	itemID string
-	chunk  string
-	chunks <-chan string
+	itemID  string
+	chunk   string
+	replace bool
+	chunks  <-chan shellStreamMsg
 }
 
 // readShellStream waits for the next chunk of a command's output.
-func readShellStream(itemID string, chunks <-chan string) tea.Cmd {
+func readShellStream(chunks <-chan shellStreamMsg) tea.Cmd {
 	return func() tea.Msg {
-		chunk, ok := <-chunks
+		msg, ok := <-chunks
 		if !ok {
 			return nil
 		}
-		return shellStreamMsg{itemID: itemID, chunk: chunk, chunks: chunks}
+		return msg
 	}
 }
 
@@ -118,10 +120,10 @@ func (m *UI) startShellCommand(command string, isFirstMessage bool) tea.Cmd {
 
 	ws := m.com.Workspace
 	contentWidth := min(m.layout.main.Dx()-2, 120)
-	chunks := make(chan string, 64)
-	onProgress := func(chunk string) {
+	chunks := make(chan shellStreamMsg, 64)
+	onProgress := func(output string, replace bool) {
 		select {
-		case chunks <- chunk:
+		case chunks <- shellStreamMsg{itemID: run.itemID, chunk: output, replace: replace, chunks: chunks}:
 		default:
 			// Drop if UI can't keep up.
 		}
@@ -135,7 +137,7 @@ func (m *UI) startShellCommand(command string, isFirstMessage bool) tea.Cmd {
 		}
 		return shellResultMsg{run: run, output: resp.Output, exitCode: resp.ExitCode, err: err}
 	}
-	return tea.Batch(execute, readShellStream(run.itemID, chunks))
+	return tea.Batch(execute, readShellStream(chunks))
 }
 
 // persistTerminalResult stores a user-run interactive session the same way
@@ -170,10 +172,14 @@ func (m *UI) addBangRun(command string) (context.Context, *bangRun) {
 // appendShellOutput shows a chunk of a running command's output.
 func (m *UI) appendShellOutput(msg shellStreamMsg) tea.Cmd {
 	if item, ok := m.chat.MessageItem(msg.itemID).(*chat.ShellItem); ok {
-		item.AppendOutput(msg.chunk)
+		if msg.replace {
+			item.SetOutput(msg.chunk)
+		} else {
+			item.AppendOutput(msg.chunk)
+		}
 		m.chat.ScrollToBottom()
 	}
-	return readShellStream(msg.itemID, msg.chunks)
+	return readShellStream(msg.chunks)
 }
 
 // finishBangRun releases a run and completes its transcript item. A run

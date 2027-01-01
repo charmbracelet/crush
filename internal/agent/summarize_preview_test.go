@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"testing"
@@ -194,4 +195,89 @@ func TestConfirmSummarizeRunsPostCompactHookAndMemoryDecay(t *testing.T) {
 	afterCount, err := env.ledger.Count(ctx, sess.ID)
 	require.NoError(t, err)
 	require.Greater(t, afterCount, beforeCount, "accepting a preview must record memory decay")
+}
+
+// TestSummarizePreview_SaysWhyThereIsNone pins that a preview without a
+// checkpoint is an error: clients took the empty one for a summary to accept.
+func TestSummarizePreview_SaysWhyThereIsNone(t *testing.T) {
+	t.Parallel()
+	entered := make(chan struct{}, 1)
+	sa, env, sid, _ := newLeaseTestAgent(t, &scriptedModel{summary: holdUntilCanceled(entered)})
+
+	_, err := sa.SummarizePreview(t.Context(), sid, sa.Model(), "", nil, nil)
+	require.ErrorIs(t, err, ErrNothingToCompact)
+
+	seedSizedTurns(t, env, sid, 6, 5_000)
+	done := make(chan error, 1)
+	go func() {
+		_, err := sa.SummarizePreview(t.Context(), sid, sa.Model(), "", nil, nil)
+		done <- err
+	}()
+	receive(t, entered, "the compaction")
+	sa.Cancel(sid)
+	require.ErrorIs(t, receive(t, done, "the preview"), ErrPreviewCanceled)
+	requireNoCheckpoint(t, env, sid)
+}
+
+// TestCompaction_QueuedPromptsOutliveItsCaller hangs up on a compaction, as a
+// client does that goes away. A prompt somebody else sent meanwhile must run
+// all the same, whether it still waits then or is running already.
+func TestCompaction_QueuedPromptsOutliveItsCaller(t *testing.T) {
+	t.Parallel()
+	for name, compact := range map[string]func(ctx context.Context, sa *sessionAgent, sid string) error{
+		"compaction": func(ctx context.Context, sa *sessionAgent, sid string) error {
+			return sa.Summarize(ctx, sid, sa.Model(), "", nil, nil)
+		},
+		"preview": func(ctx context.Context, sa *sessionAgent, sid string) error {
+			_, err := sa.SummarizePreview(ctx, sid, sa.Model(), "", nil, nil)
+			return err
+		},
+	} {
+		for _, running := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, prompt running %v", name, running), func(t *testing.T) {
+				t.Parallel()
+				compacting, prompted, release := make(chan struct{}, 1), make(chan struct{}, 2), make(chan struct{})
+				model := &scriptedModel{summary: func(ctx context.Context) (fantasy.StreamResponse, error) {
+					compacting <- struct{}{}
+					select {
+					case <-release:
+						return nil, nil
+					case <-ctx.Done():
+						return nil, ctx.Err()
+					}
+				}}
+				hungUp := make(chan struct{})
+				model.turn = func(ctx context.Context) (fantasy.StreamResponse, error) {
+					prompted <- struct{}{}
+					<-hungUp
+					return nil, ctx.Err()
+				}
+				sa, env, sid, completes := newLeaseTestAgent(t, model)
+				seedSizedTurns(t, env, sid, 6, 5_000)
+
+				ctx, hangUp := context.WithCancel(t.Context())
+				done := make(chan error, 1)
+				go func() { done <- compact(ctx, sa, sid) }()
+				receive(t, compacting, "the compaction")
+				_, err := sa.Run(t.Context(), SessionAgentCall{SessionID: sid, RunID: "run", Prompt: "next"})
+				require.NoError(t, err)
+				_, err = sa.Run(t.Context(), SessionAgentCall{SessionID: sid, Prompt: "typed"})
+				require.NoError(t, err)
+
+				if running {
+					close(release)
+					receive(t, prompted, "the prompt")
+				}
+				hangUp()
+				close(hungUp)
+				receive(t, done, "the caller")
+
+				require.Zero(t, sa.QueuedPrompts(sid), "a prompt was left behind")
+				complete := receive(t, completes, "the prompt's end").Payload
+				require.Equal(t, "run", complete.RunID)
+				require.False(t, complete.Cancelled, "the prompt went with the client that hung up")
+				require.Equal(t, "done", complete.Text)
+			})
+		}
+	}
 }

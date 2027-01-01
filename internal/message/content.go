@@ -87,6 +87,9 @@ type TextContent struct {
 	// context and user notes. It is stored so the replayed history matches
 	// what the model saw, which signed thinking blocks depend on.
 	Context string `json:"context,omitempty"`
+	// Recovery is a field and not a part of its own, so that an older Crush
+	// can still read the message.
+	Recovery *Recovery `json:"recovery,omitempty"`
 }
 
 func (tc TextContent) String() string {
@@ -220,6 +223,8 @@ type SubAgentReport struct {
 	// Job is the ID of the background shell this reports on, set when the
 	// report comes from a finished background job rather than a subagent.
 	Job string `json:"job,omitempty"`
+	// Instance is the Crush the job ran in, as job IDs repeat between them.
+	Instance string `json:"instance,omitempty"`
 }
 
 func (SubAgentReport) isPart() {}

@@ -11,10 +11,19 @@ import (
 )
 
 // previewCheckpointMsg carries a checkpoint staged in sessionID back from the
-// workspace so the model can hold it for the accept/discard commands.
+// workspace so the model can hold it for the accept/discard commands, or why
+// there is none.
 type previewCheckpointMsg struct {
 	sessionID string
 	preview   compaction.Preview
+	err       error
+}
+
+// previewCheckpoint has the workspace write a checkpoint of the session for
+// the user to decide about.
+func (m *UI) previewCheckpoint(sessionID, instructions string) tea.Msg {
+	preview, err := m.com.Workspace.AgentSummarizePreview(context.Background(), sessionID, instructions)
+	return previewCheckpointMsg{sessionID: sessionID, preview: preview, err: err}
 }
 
 // discardPreviewMsg clears sessionID's staged checkpoint once it has been
@@ -25,6 +34,13 @@ type discardPreviewMsg struct{ sessionID string }
 // showCheckpointPreview holds the staged checkpoint and asks about it in the
 // foreground, where the question waits for an answer.
 func (m *UI) showCheckpointPreview(msg previewCheckpointMsg) tea.Cmd {
+	if msg.err != nil {
+		if m.previewCanceled {
+			// The compaction's own notice says so already.
+			return nil
+		}
+		return util.ReportError(msg.err)
+	}
 	if msg.sessionID != m.currentSessionID() {
 		return tea.Batch(
 			m.dropCheckpoint(msg.sessionID, msg.preview.CheckpointID),
@@ -137,14 +153,11 @@ func (m *UI) redoCheckpoint(checkpointID, comments string) tea.Cmd {
 	}
 	sessionID := m.session.ID
 	m.pendingPreview = nil
+	m.previewCanceled = false
 	return m.afterStop(func() tea.Msg {
 		if err := m.com.Workspace.AgentDiscardSummarize(context.Background(), sessionID, checkpointID); err != nil {
 			return util.NewErrorMsg(err)
 		}
-		fresh, err := m.com.Workspace.AgentSummarizePreview(context.Background(), sessionID, comments)
-		if err != nil {
-			return util.NewErrorMsg(err)
-		}
-		return previewCheckpointMsg{sessionID: sessionID, preview: fresh}
+		return m.previewCheckpoint(sessionID, comments)
 	})
 }

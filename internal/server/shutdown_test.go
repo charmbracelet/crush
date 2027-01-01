@@ -168,8 +168,10 @@ func TestShutdown_CancelsInFlightRequests(t *testing.T) {
 	ws := &backend.Workspace{
 		ID:   uuid.New().String(),
 		Path: t.TempDir(),
-		App:  &app.App{Messages: message.NewService(db.New(conn))},
+		App:  app.NewForTest(t.Context()), // The command's output is published.
 	}
+	ws.Messages = message.NewService(db.New(conn))
+	t.Cleanup(ws.ShutdownForTest)
 	backend.SetWorkspaceShutdownFnForTest(ws, func() {})
 	backend.InsertWorkspaceForTest(srv.backend, ws)
 

@@ -367,3 +367,14 @@ func (b *Backend) MCPAuthenticate(ctx context.Context, workspaceID, name string)
 	defer cancel()
 	return finish(ctx)
 }
+
+// MCPFinishAuth ends the OAuth flow that MCPAuthenticate runs for a named
+// MCP server with the address the user's browser was sent to. A client calls
+// it when that browser runs on another machine than this server.
+func (b *Backend) MCPFinishAuth(workspaceID, name, address string) error {
+	ws, err := b.GetWorkspace(workspaceID)
+	if err != nil {
+		return err
+	}
+	return ws.MCPManager.FinishAuth(name, address)
+}

@@ -5,11 +5,22 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
+	"reflect"
 
 	"github.com/charmbracelet/crush/internal/oauth"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 )
+
+// pruneLeftoverMCPs drops entries holding only state Crush saved for a server
+// that is no longer configured. Call it once every config file is merged.
+func (c *Config) pruneLeftoverMCPs() {
+	maps.DeleteFunc(c.MCP, func(_ string, m MCPConfig) bool {
+		m.OAuthToken, m.Disabled = nil, false
+		return reflect.ValueOf(m).IsZero()
+	})
+}
 
 // SetMCPServerDisabledConfig persists the disabled flag of a single MCP
 // server in the given scope's config file. It does not touch the running

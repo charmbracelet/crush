@@ -73,8 +73,10 @@ Integer Keys:
                                    passphrase in memory so repeated signing
                                    does not re-prompt; 0 disables it
                                    (default 0)
-  cache-warming-interval int       seconds a tool runs before each cache
-                                   warming request (default 240)
+  cache-warming-interval int       seconds since the last request before
+                                   the cache is warmed while a tool runs;
+                                   Claude models use 240 when it is 300 or
+                                   more (default 240)
   auto-summarize-threshold int     percentage of the context window that may
                                    fill before the conversation is
                                    summarized, 1 to 99 (default: 20k tokens

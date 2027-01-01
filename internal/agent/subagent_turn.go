@@ -93,6 +93,8 @@ func (c *coordinator) subAgentCall(agent SessionAgent, sessionID, prompt string)
 type subAgentTurn struct {
 	result      *fantasy.AgentResult
 	stepLimited bool
+	// earlier is the last full answer, when this turn failed to give one.
+	earlier string
 }
 
 // runSubAgentTurn runs one model turn for a subagent and asks the user to
@@ -147,9 +149,9 @@ func (c *coordinator) runSubAgentWithOutcome(ctx context.Context, params subAgen
 	done := c.trackSubSession(session.ID)
 	defer done()
 
-	turn, err := c.runSubAgentTurn(ctx, params.Agent, call)
+	turn, err := c.runSubAgentToEnd(ctx, params.Agent, call)
 	if err != nil {
-		return subAgentRun{resp: fantasy.NewTextErrorResponse(fmt.Sprintf("Failed to generate response: %s", err))}, nil
+		return subAgentRun{resp: fantasy.NewTextErrorResponse(withEarlierAnswer(fmt.Sprintf("Failed to generate response: %s", err), turn))}, nil
 	}
 
 	resumable := params.Tool != tools.AgenticFetchToolName
@@ -243,6 +245,20 @@ func classifySubAgentStop(turn subAgentTurn) (fantasy.StepResult, subAgentStop) 
 // turn gets a wrap-up step so the model reads its last tool results and reports
 // progress; a loop or cut-short turn gets the same continuation handle.
 func (c *coordinator) subAgentTurnResponse(ctx context.Context, agent SessionAgent, sessionID, label string, resumable bool, turn subAgentTurn) (fantasy.ToolResponse, bool) {
+	resp, continuable := c.subAgentStopResponse(ctx, agent, sessionID, label, resumable, turn)
+	resp.Content = withEarlierAnswer(resp.Content, turn)
+	return resp, continuable
+}
+
+// withEarlierAnswer adds the answer given before turn failed or stopped early.
+func withEarlierAnswer(text string, turn subAgentTurn) string {
+	if turn.earlier == "" {
+		return text
+	}
+	return text + "\n\nIts last full answer, from before that:\n\n" + turn.earlier
+}
+
+func (c *coordinator) subAgentStopResponse(ctx context.Context, agent SessionAgent, sessionID, label string, resumable bool, turn subAgentTurn) (fantasy.ToolResponse, bool) {
 	last, stop := classifySubAgentStop(turn)
 	continuable := label != "" && resumable
 	switch stop {
@@ -270,36 +286,46 @@ func (c *coordinator) subAgentTurnResponse(ctx context.Context, agent SessionAge
 // subAgentWrapUpReport asks a step-limited subagent for a progress report,
 // falling back to the text of its last step when the wrap-up cannot run.
 func (c *coordinator) subAgentWrapUpReport(ctx context.Context, agent SessionAgent, sessionID string, last fantasy.StepResult) string {
-	if wrapped, ok := c.wrapUpSubAgent(ctx, agent, sessionID); ok {
+	var parts []string
+	for _, wrapped := range c.wrapUpSubAgent(ctx, agent, sessionID) {
 		if resp := subAgentResponse(wrapped); !resp.IsError {
-			return strings.TrimSpace(resp.Content)
+			parts = append(parts, strings.TrimSpace(resp.Content))
+			continue
 		}
 		wlast, _ := classifySubAgentStop(wrapped)
 		if text := strings.TrimSpace(wlast.Content.Text()); text != "" {
-			return text
+			parts = append(parts, text)
 		}
 	}
-	return strings.TrimSpace(last.Content.Text())
+	if len(parts) == 0 {
+		return strings.TrimSpace(last.Content.Text())
+	}
+	return strings.Join(parts, "\n\n")
 }
 
 // wrapUpSubAgent runs one tool-free turn on a subagent that exhausted its
 // step budget, so it can read its last tool results and report progress. The
 // prompt is harness scaffolding, so it stays out of the visible transcript.
-func (c *coordinator) wrapUpSubAgent(ctx context.Context, agent SessionAgent, sessionID string) (subAgentTurn, bool) {
+// Messages sent meanwhile get turns of their own after it.
+func (c *coordinator) wrapUpSubAgent(ctx context.Context, agent SessionAgent, sessionID string) []subAgentTurn {
 	call, err := c.subAgentCall(agent, sessionID, subAgentWrapUpPrompt)
 	if err != nil {
 		slog.Warn("Failed to build wrap-up call", "session_id", sessionID, "error", err)
-		return subAgentTurn{}, false
+		return nil
 	}
+	recorder := &turnRecorder{}
+	call.keeper = recorder
 	call.MaxSteps = subAgentWrapUpSteps
 	call.DisableTools = true
 	call.HiddenUserMessage = true
 	turn, err := c.runSubAgentTurn(ctx, agent, call)
 	if err != nil {
 		slog.Warn("Failed to wrap up step-limited subagent", "session_id", sessionID, "error", err)
-		return subAgentTurn{}, false
 	}
-	return turn, true
+	if len(recorder.turns) == 0 && err == nil {
+		return []subAgentTurn{turn}
+	}
+	return recorder.turns
 }
 
 // subAgentStoppedMessage explains a loop or cut-short stop and how to move

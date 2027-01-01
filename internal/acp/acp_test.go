@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"image"
 	"image/png"
 	"io"
@@ -20,6 +21,7 @@ import (
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/goleak"
 
@@ -30,6 +32,7 @@ import (
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/proto"
 	sess "github.com/charmbracelet/crush/internal/session"
+	"github.com/charmbracelet/crush/internal/shell"
 )
 
 func TestPromptEndTurn(t *testing.T) {
@@ -476,9 +479,9 @@ func TestLoadSessionReplaysHistory(t *testing.T) {
 	file := filepath.Join(cwd, "notes.txt")
 	writeFile(t, file, "hello world\n")
 	todos := tools.TodosParams{Todos: []tools.TodoItem{
-		{Content: "Fix the greeting", Status: "completed", ActiveForm: "Fixing the greeting"},
-		{Content: "Tell the user", Status: "in_progress", ActiveForm: "Telling the user"},
-	}}
+		{Content: "Fix the greeting", Status: "completed"},
+		{Content: "Tell the user", Status: "in_progress"},
+	}, Blocked: "a reply"}
 	script(t, cwd, func(r request) reply {
 		switch len(r.steps()) {
 		case 0:
@@ -1178,7 +1181,36 @@ func TestRecoverTo(t *testing.T) {
 	require.ErrorContains(t, err, "boom")
 }
 
+// heldJobArg makes the test binary act as a job, see [runHeldJob].
+const heldJobArg = "held-job"
+
+// runHeldJob prints started, then finished once a release file is in its directory.
+func runHeldJob() int {
+	fmt.Println("started")
+	for range 1200 {
+		if _, err := os.Stat("release"); err == nil {
+			fmt.Println("finished")
+			return 0
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	return 1
+}
+
+// heldJobCommand runs the test binary by name, so no shell has to quote its path.
+func heldJobCommand() string {
+	return filepath.Base(os.Args[0]) + " " + heldJobArg
+}
+
 func TestMain(m *testing.M) {
+	if len(os.Args) == 2 && os.Args[1] == heldJobArg {
+		os.Exit(runHeldJob())
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		panic(err)
+	}
+	_ = os.Setenv("PATH", filepath.Dir(exe)+string(os.PathListSeparator)+os.Getenv("PATH"))
 	// Keep the tests off the network: the provider list is never fetched.
 	_ = os.Setenv("CRUSH_DISABLE_PROVIDER_AUTO_UPDATE", "1")
 	// Keep them off the user's own config too, which signing out writes.
@@ -1555,8 +1587,11 @@ func TestMCPSignIn(t *testing.T) {
 	cwd := t.TempDir()
 	script(t, cwd, func(request) reply { return say("Hi") })
 	mcpURL := oauthMCP(t)
-	name := "signin-" + strings.ReplaceAll(t.Name(), "/", "-")
-	addMCP(t, cwd, name, map[string]any{"type": "http", "url": mcpURL, "oauth": true})
+	// Its own port: the ones Crush picks from are shared by every Crush on
+	// the machine. The name has it too, as sign-ins are kept by name.
+	port := freePort(t)
+	name := fmt.Sprintf("signin-%d", port)
+	addMCP(t, cwd, name, map[string]any{"type": "http", "url": mcpURL, "oauth": true, "oauth_callback_port": port})
 	h := connect(t, cwd, "")
 	h.client.setAnswer(func(_ context.Context, p acp.CreateElicitationRequest) acp.CreateElicitationResponse {
 		if p.Url == nil {
@@ -1663,10 +1698,7 @@ func TestBackgroundJobInTheClientsTerminal(t *testing.T) {
 func backgroundJob(t *testing.T, connect func(cwd string) *harness) {
 	t.Helper()
 	cwd := t.TempDir()
-	command := "echo started; sleep 3; echo finished"
-	if runtime.GOOS == "windows" {
-		command = "echo started & ping -n 4 127.0.0.1 > nul & echo finished"
-	}
+	command := heldJobCommand()
 	var job string
 	p := script(t, cwd, func(r request) reply {
 		switch len(r.steps()) {
@@ -1676,8 +1708,17 @@ func backgroundJob(t *testing.T, connect func(cwd string) *harness) {
 			m := regexp.MustCompile(`ID: (\w+)`).FindStringSubmatch(string(r.Messages[len(r.Messages)-1].Content))
 			require.NotNil(t, m, "no job was started")
 			job = m[1]
+			assert.Eventually(t, func() bool {
+				bg, ok := shell.GetBackgroundShellManager().Get(job)
+				if !ok {
+					return false
+				}
+				out, _, _, _ := bg.GetOutput()
+				return strings.Contains(out, "started")
+			}, 30*time.Second, 10*time.Millisecond, "the job's output never came")
 			return use(tools.JobOutputToolName, map[string]any{"shell_id": job, "wait": false})
 		case 2:
+			assert.NoError(t, os.WriteFile(filepath.Join(cwd, "release"), nil, 0o644))
 			return use(tools.JobOutputToolName, map[string]any{"shell_id": job, "wait": true})
 		}
 		return say("Done")
@@ -1747,4 +1788,56 @@ func TestTerminalBeforeItsToolCall(t *testing.T) {
 	require.Len(t, ran.content, 1)
 	require.NotNil(t, ran.content[0].Terminal)
 	require.Equal(t, "term-9", string(ran.content[0].Terminal.TerminalId))
+}
+
+// A quick command can be over, and its terminal released, before the event of
+// its tool call arrives. The client no longer knows the terminal then, so the
+// call shows what the command printed.
+func TestTerminalGoneBeforeItsToolCall(t *testing.T) {
+	t.Parallel()
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	t.Cleanup(func() {
+		_ = inW.Close()
+		_ = outW.Close()
+	})
+	c := &client{}
+	acp.NewClientSideConnection(c, inW, outR)
+	a := &agent{ctx: t.Context()}
+	a.conn = acp.NewAgentSideConnection(a, outW, inR)
+	s := &session{a: a, w: &workspace{p: pathProject{}}} // Not announced, so it holds its updates.
+	s.reset(sess.Session{}, "", false)
+	s.held = nil
+
+	_, err := (&host{a: a, s: s}).RunCommand(t.Context(), tools.CommandRequest{ToolCallID: "quick", Command: "echo it"})
+	require.NoError(t, err)
+	require.Equal(t, []string{"term-1"}, c.released)
+	s.toolCallLocked(message.ToolCall{ID: "quick", Name: tools.BashToolName, Input: `{"command":"echo it"}`, Finished: true}, false)
+	s.toolResultLocked(message.ToolResult{ToolCallID: "quick", Name: tools.BashToolName, Content: "it"})
+
+	for i := range s.held {
+		for _, shown := range callOf(s.held[:i+1], "quick").content {
+			require.Nil(t, shown.Terminal, "the client is shown a terminal it no longer has")
+		}
+	}
+	quick := callOf(s.held, "quick")
+	require.Equal(t, acp.ToolCallStatusCompleted, quick.status)
+	require.Equal(t, "it", quick.content[0].Content.Content.Text.Text)
+}
+
+// The call of a background job can be over before the client has opened its
+// terminal. The call shows the terminal, and stays over.
+func TestTerminalAfterItsToolCall(t *testing.T) {
+	t.Parallel()
+	s := &session{w: &workspace{p: pathProject{}}} // Not announced, so it holds its updates.
+	s.reset(sess.Session{}, "", false)
+	s.held = nil
+
+	s.toolCallLocked(message.ToolCall{ID: "job", Name: tools.BashToolName, Input: `{"command":"serve"}`, Finished: true}, false)
+	s.toolResultLocked(message.ToolResult{ToolCallID: "job", Name: tools.BashToolName, Content: "Background shell started"})
+	s.showTerminal("job", "term-9")
+
+	job := callOf(s.held, "job")
+	require.Equal(t, "term-9", string(job.content[0].Terminal.TerminalId))
+	require.Equal(t, acp.ToolCallStatusCompleted, job.status, "the call runs again")
 }

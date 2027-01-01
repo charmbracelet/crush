@@ -12,6 +12,7 @@ import (
 	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/compaction"
 	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/csync"
 	"github.com/charmbracelet/crush/internal/lsp"
 	"github.com/charmbracelet/crush/internal/skills"
 	"github.com/google/uuid"
@@ -54,7 +55,10 @@ func TestClientMistakes(t *testing.T) {
 	t.Parallel()
 
 	c, ws := newValidateWorkspace(t)
-	ws.Cfg = config.NewTestStore(&config.Config{Options: &config.Options{}})
+	ws.Cfg = config.NewTestStore(&config.Config{
+		Options:   &config.Options{},
+		Providers: csync.NewMapFrom(map[string]config.ProviderConfig{"p": {ID: "p", APIKey: "key"}}),
+	})
 	ws.Skills = skills.NewManager(nil, nil, nil)
 	ws.MCPManager = mcp.NewManager(ws.Cfg)
 	ws.LSPManager = lsp.NewManager(ws.Cfg)
@@ -88,11 +92,17 @@ func TestClientMistakes(t *testing.T) {
 		{"resource of an unknown MCP server", "POST", "/mcp/read-resource", "", `{"name":"bogus","uri":"x"}`, 409, "MCP client not found: bogus"},
 		{"prompt of an unknown MCP server", "POST", "/mcp/get-prompt", "", `{"client_id":"bogus","prompt_id":"x"}`, 409, "MCP client not found: bogus"},
 		{"sign in to an unknown MCP server", "POST", "/mcp/auth", "", `{"name":"bogus"}`, 409, "MCP client not found: bogus"},
+		{"finish a sign-in that nobody started", "POST", "/mcp/finish-auth", "", `{"name":"bogus","url":"http://localhost:40704/callback?code=a&state=b"}`, 409, "no sign-in waits for this address"},
 		{"model of an unknown type", "POST", "/config/model", "", `{"model_type":"medium","model":{"provider":"p","model":"m"}}`, 400, "model_type must be"},
 		{"model without a provider", "POST", "/config/model", "", `{"model_type":"large","model":{"model":"m"}}`, 400, "provider and model are required"},
+		{"refresh the login of an unknown provider", "POST", "/config/refresh-oauth", "", `{"provider_id":"bogus"}`, 400, "provider bogus not found"},
+		{"refresh without a login", "POST", "/config/refresh-oauth", "", `{"provider_id":"p"}`, 400, "provider p does not have an OAuth token"},
 		{"current session without a stream", "POST", "/current-session", "client_id=" + uuid.NewString(), `{"session_id":"s"}`, 409, "client not attached"},
 		{"release without a client", "DELETE", "", "", "", 400, "client_id is required"},
 		{"answer to an unknown host call", "POST", "/host-calls/{cid}", "client_id=" + uuid.NewString(), `{}`, 404, "no such host call"},
+		{"terminal without a session", "POST", "/terminals", "", `{"command":"top"}`, 400, "session id is missing"},
+		{"terminal in an unknown session", "POST", "/terminals", "", `{"session_id":"bogus"}`, 404, "session not found"},
+		{"terminal of an impossible size", "POST", "/terminals", "", `{"session_id":"s","cols":5}`, 400, "5x24 is outside 20x5 to 500x200"},
 		{"output of an unknown host call", "POST", "/host-calls/{cid}/output", "client_id=" + uuid.NewString(), `{}`, 404, "no such host call"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

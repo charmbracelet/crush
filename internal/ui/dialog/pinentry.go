@@ -118,7 +118,7 @@ func (m *Pinentry) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		header:  m.headerView(),
 		message: t.Dialog.PromptMessage.Width(contentWidth).Render(m.req.Prompt),
 		keyRows: m.keyRows(contentWidth),
-		body:    t.Dialog.InputPrompt.UnsetMarginTop().UnsetMarginBottom().Render(m.input.View()),
+		body:    t.Dialog.InputPrompt.UnsetMarginTop().UnsetMarginBottom().Render(common.TextInputView(m.input)),
 		help:    renderDialogHelp(t, &m.help, m, contentWidth),
 	}.fit(area.Dy() - t.Dialog.View.GetVerticalFrameSize())
 

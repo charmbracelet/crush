@@ -1,8 +1,10 @@
 package config
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/charmbracelet/crush/internal/oauth"
@@ -62,4 +64,47 @@ func TestRemoveRejectedMCPToken(t *testing.T) {
 			require.JSONEq(t, tt.want, string(data))
 		})
 	}
+}
+
+func TestLoadPrunesLeftoverMCPs(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("HOME", root)
+	t.Setenv("CRUSH_GLOBAL_CONFIG", filepath.Join(root, "config"))
+	t.Setenv("CRUSH_GLOBAL_DATA", filepath.Join(root, "data"))
+	workingDir := filepath.Join(root, "work")
+	workspacePath := filepath.Join(workingDir, ".crush", "crush.json")
+	for path, content := range map[string]string{
+		GlobalConfigData(): `{"mcp":{
+			"empty":{},
+			"orphaned-token":{"oauth_token":{"access_token":"stale"}},
+			"orphaned-toggle":{"disabled":true},
+			"missing-type":{"command":"npx"},
+			"only-args":{"args":["server"]},
+			"signed-in":{"oauth_token":{"access_token":"live"}},
+			"turned-off":{"disabled":true}
+		}}`,
+		workspacePath: `{"mcp":{
+			"signed-in":{"type":"http","url":"https://a.example/mcp","oauth":true},
+			"turned-off":{"type":"http","url":"https://b.example/mcp"}
+		}}`,
+	} {
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+		require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+	}
+
+	check := func(cfg *Config) {
+		t.Helper()
+		// Broken entries survive so their errors reach the user.
+		require.ElementsMatch(t, []string{"missing-type", "only-args", "signed-in", "turned-off"}, slices.Collect(maps.Keys(cfg.MCP)))
+		require.NotNil(t, cfg.MCP["signed-in"].OAuthToken)
+		require.Equal(t, "live", cfg.MCP["signed-in"].OAuthToken.AccessToken)
+		require.True(t, cfg.MCP["turned-off"].Disabled)
+	}
+
+	store, err := Load(t.Context(), workingDir, "", false)
+	require.NoError(t, err)
+	check(store.Config())
+
+	require.NoError(t, store.ReloadFromDisk(t.Context()))
+	check(store.Config())
 }

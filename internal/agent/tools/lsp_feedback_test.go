@@ -27,22 +27,11 @@ import (
 func TestEditReportsDiagnosticsItCausesPromptly(t *testing.T) {
 	t.Parallel()
 
-	root := t.TempDir()
-	path := filepath.Join(root, "main.fake")
-	require.NoError(t, os.WriteFile(path, []byte("ok\n"), 0o644))
-	tool := NewEditTool(fakeLSPManager(t, root), &testutil.MockPermissionService{}, &mockHistoryService{}, mockFileTrackerService{}, root)
-
-	input, err := json.Marshal(EditParams{FilePath: path, OldString: "ok", NewString: lsptest.Broken})
-	require.NoError(t, err)
-	ctx := context.WithValue(t.Context(), SessionIDContextKey, "session")
-	start := time.Now()
-	resp, err := tool.Run(ctx, fantasy.ToolCall{ID: "call", Name: EditToolName, Input: string(input)})
-	elapsed := time.Since(start)
-	require.NoError(t, err)
-	require.False(t, resp.IsError, resp.Content)
-	require.Contains(t, resp.Content, "<file_diagnostics>")
-	require.Contains(t, resp.Content, lsptest.BrokenMessage)
-	require.Less(t, elapsed, 800*time.Millisecond)
+	underASecond(t, "ok\n", func(mgr *lsp.Manager, root, path string) {
+		out := runEdit(t, mgr, root, path, "ok", lsptest.Broken)
+		require.Contains(t, out, "<file_diagnostics>")
+		require.Contains(t, out, lsptest.BrokenMessage)
+	})
 }
 
 // Viewing changes nothing, so view must not wait on a server for fresh
@@ -51,6 +40,12 @@ func TestEditReportsDiagnosticsItCausesPromptly(t *testing.T) {
 func TestViewDoesNotWaitForDiagnostics(t *testing.T) {
 	t.Parallel()
 
+	// The server never publishes this file, so a wait for it would last a
+	// second at least.
+	underASecond(t, lsptest.Stuck+"\n", func(mgr *lsp.Manager, root, path string) {
+		viewFile(t, mgr, root, path)
+	})
+
 	root := t.TempDir()
 	path := filepath.Join(root, "main.fake")
 	require.NoError(t, os.WriteFile(path, []byte("ok\n"), 0o644))
@@ -58,9 +53,7 @@ func TestViewDoesNotWaitForDiagnostics(t *testing.T) {
 	tool := NewViewTool(fakeLSPManager(t, root), permissions, mockFileTracker{}, nil, root, 0)
 	ctx := context.WithValue(t.Context(), SessionIDContextKey, "session")
 
-	start := time.Now()
 	resp := runViewTool(t, tool, ctx, ViewParams{FilePath: path})
-	require.Less(t, time.Since(start), 800*time.Millisecond)
 	require.False(t, resp.IsError, resp.Content)
 	require.Contains(t, resp.Content, "ok")
 
@@ -69,6 +62,30 @@ func TestViewDoesNotWaitForDiagnostics(t *testing.T) {
 		content := runViewTool(t, tool, ctx, ViewParams{FilePath: path}).Content
 		return strings.Contains(content, "<file_diagnostics>") && strings.Contains(content, "fake")
 	}, 5*time.Second, 20*time.Millisecond)
+}
+
+// underASecond checks that call does not sit out the second a silent server
+// gets. A busy machine can slow down any run of call, but one that waits is
+// never faster than the wait, so a single quick run is proof. Each run gets a
+// new server and a new file holding text.
+func underASecond(t *testing.T, text string, call func(mgr *lsp.Manager, root, path string)) {
+	t.Helper()
+	var took []time.Duration
+	for range 10 {
+		root := t.TempDir()
+		path := filepath.Join(root, "main.fake")
+		require.NoError(t, os.WriteFile(path, []byte(text), 0o644))
+		mgr := fakeLSPManager(t, root)
+
+		start := time.Now()
+		call(mgr, root, path)
+		elapsed := time.Since(start)
+		if elapsed < time.Second {
+			return
+		}
+		took = append(took, elapsed)
+	}
+	require.Fail(t, "every run took a second or more", "%v", took)
 }
 
 // runEdit runs the edit tool on path and returns its output.
@@ -89,9 +106,7 @@ func viewFile(t *testing.T, mgr *lsp.Manager, root, path string) {
 	t.Helper()
 	view := NewViewTool(mgr, testutil.NewRecordingPermissionService(true), mockFileTracker{}, nil, root, 0)
 	ctx := context.WithValue(t.Context(), SessionIDContextKey, "session")
-	start := time.Now()
 	require.False(t, runViewTool(t, view, ctx, ViewParams{FilePath: path}).IsError)
-	require.Less(t, time.Since(start), 800*time.Millisecond, "view waited on the server")
 }
 
 // A server still loading when the first edit lands publishes nothing for
@@ -213,9 +228,10 @@ func TestEditReportsGoplsCallerError(t *testing.T) {
 	require.Contains(t, out, "not enough arguments in call to A")
 }
 
-// A server that has published other files but never publishes this one
-// costs each edit at most a second, and the edit is not reported pending.
-func TestEditOfFileServerNeverPublishesIsPrompt(t *testing.T) {
+// A server that has published other files but never publishes this one is
+// not waited on for the whole timeout, so the edit is not reported pending.
+// The lsp package tests how long the wait is, on a fake clock.
+func TestEditOfFileServerNeverPublishesIsNotPending(t *testing.T) {
 	t.Parallel()
 
 	root := t.TempDir()
@@ -232,16 +248,14 @@ func TestEditOfFileServerNeverPublishesIsPrompt(t *testing.T) {
 	}, 5*time.Second, 10*time.Millisecond)
 
 	for _, edit := range [][2]string{{"a", "b"}, {"b", "c"}} {
-		start := time.Now()
 		out := runEdit(t, mgr, root, path, edit[0], edit[1])
-		require.Less(t, time.Since(start), 1500*time.Millisecond)
 		require.NotContains(t, out, "<diagnostics_pending>")
 	}
 }
 
 // A server that can be asked for diagnostics may never publish any, so an
 // edit does not wait the whole timeout on it.
-func TestEditWithPullServerIsPrompt(t *testing.T) {
+func TestEditWithPullServerIsNotPending(t *testing.T) {
 	t.Parallel()
 
 	root := t.TempDir()
@@ -251,9 +265,7 @@ func TestEditWithPullServerIsPrompt(t *testing.T) {
 	cfg.Env[lsptest.PullEnv] = "1"
 	mgr := fakeLSPManagerFor(t, root, cfg)
 
-	start := time.Now()
 	out := runEdit(t, mgr, root, path, "ok", "ko")
-	require.Less(t, time.Since(start), 1500*time.Millisecond)
 	require.NotContains(t, out, "<diagnostics_pending>")
 }
 

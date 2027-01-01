@@ -71,7 +71,7 @@ func TestRunAccepted_QueuesInAcceptOrder(t *testing.T) {
 		200*time.Millisecond, 5*time.Millisecond, "the second prompt overtook the first")
 	close(held.release)
 	wg.Wait()
-	require.Equal(t, []string{"first", "second"}, sa.QueuedPromptsList(sessionID))
+	require.Equal(t, queuedTexts("first", "second"), sa.QueuedPromptsList(sessionID))
 }
 
 // TestAwaitTurn_StopsWithItsContext guards that a prompt waiting for the one
@@ -112,7 +112,7 @@ func TestRun_PromptsSentAsATurnEnds(t *testing.T) {
 			send(t, sa, sessionID, "three")
 		}, []string{"one", "three"}},
 		{"cleared prompt does not run", func(t *testing.T, sa *sessionAgent, sessionID string) {
-			require.Equal(t, []string{"two"}, sa.QueuedPromptsList(sessionID))
+			require.Equal(t, queuedTexts("two"), sa.QueuedPromptsList(sessionID))
 			sa.ClearQueue(sessionID)
 		}, []string{"one"}},
 	} {
@@ -202,7 +202,7 @@ func TestRun_EndingTurnLeavesTheNextTurnsQueue(t *testing.T) {
 
 	_, err = sa.Run(t.Context(), call("one"))
 	require.NoError(t, err)
-	require.Equal(t, []string{"three", "four"}, sa.QueuedPromptsList(sessionID))
+	require.Equal(t, queuedTexts("three", "four"), sa.QueuedPromptsList(sessionID))
 
 	close(next.gate)
 	require.NoError(t, <-nextDone)
@@ -253,7 +253,7 @@ func TestRun_StaysBusyWhileCompacting(t *testing.T) {
 }
 
 // TestRun_CompactedTurnStillCompletes sends another prompt while a turn
-// compacts, so the rest of that turn runs after it. Whoever waits for either
+// compacts, which waits for the rest of that turn. Whoever waits for either
 // prompt must still hear of its end.
 func TestRun_CompactedTurnStillCompletes(t *testing.T) {
 	t.Parallel()
@@ -288,12 +288,13 @@ func TestRun_CompactedTurnStillCompletes(t *testing.T) {
 	_, err = sa.Run(t.Context(), SessionAgentCall{
 		SessionID: sessionID, RunID: "one", Prompt: "one",
 		OnComplete: func(rc notify.RunComplete) {
-			require.Equal(t, "late", (<-completions).Payload.RunID, "the late prompt goes before the rest of the first")
+			require.NotContains(t, userPrompts(t, env, sessionID), "late", "the late prompt goes after the rest of the first")
 			ended = append(ended, rc.RunID)
 		},
 	})
 	require.NoError(t, err)
 	require.Equal(t, []string{"one"}, ended)
+	require.Equal(t, "late", receive(t, completions, "the late prompt's end").Payload.RunID)
 	require.False(t, sa.IsBusy())
 }
 

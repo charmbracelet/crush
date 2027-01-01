@@ -393,6 +393,41 @@ func (q *Queries) SetSessionCheckpoint(ctx context.Context, arg SetSessionCheckp
 	return i, err
 }
 
+const setSessionTodos = `-- name: SetSessionTodos :one
+UPDATE sessions
+SET todos = ?
+WHERE id = ?
+RETURNING id, parent_session_id, title, message_count, prompt_tokens, completion_tokens, cost, updated_at, created_at, summary_message_id, todos, channel, summary_cut_message_id, prev_summary_message_id, prev_summary_cut_message_id
+`
+
+type SetSessionTodosParams struct {
+	Todos sql.NullString `json:"todos"`
+	ID    string         `json:"id"`
+}
+
+func (q *Queries) SetSessionTodos(ctx context.Context, arg SetSessionTodosParams) (Session, error) {
+	row := q.queryRow(ctx, q.setSessionTodosStmt, setSessionTodos, arg.Todos, arg.ID)
+	var i Session
+	err := row.Scan(
+		&i.ID,
+		&i.ParentSessionID,
+		&i.Title,
+		&i.MessageCount,
+		&i.PromptTokens,
+		&i.CompletionTokens,
+		&i.Cost,
+		&i.UpdatedAt,
+		&i.CreatedAt,
+		&i.SummaryMessageID,
+		&i.Todos,
+		&i.Channel,
+		&i.SummaryCutMessageID,
+		&i.PrevSummaryMessageID,
+		&i.PrevSummaryCutMessageID,
+	)
+	return i, err
+}
+
 const updateSession = `-- name: UpdateSession :one
 UPDATE sessions
 SET

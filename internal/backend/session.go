@@ -247,14 +247,18 @@ func (b *Backend) StartMCPServer(ctx context.Context, workspaceID, name string) 
 }
 
 // DeleteSession deletes a session from the given workspace, stopping its
-// run first.
+// run and ending the terminals the server hosts for it first.
 func (b *Backend) DeleteSession(ctx context.Context, workspaceID, sessionID string) error {
 	ws, err := b.GetWorkspace(workspaceID)
 	if err != nil {
 		return err
 	}
 
-	return ws.DeleteSession(ctx, sessionID)
+	if err := ws.DeleteSession(ctx, sessionID); err != nil {
+		return err
+	}
+	ws.forgetDroppedTerminals()
+	return nil
 }
 
 // ListUserMessages returns user-role messages for a session.

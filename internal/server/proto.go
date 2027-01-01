@@ -15,9 +15,12 @@ import (
 	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/backend"
 	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/message"
+	mcpoauth "github.com/charmbracelet/crush/internal/oauth/mcp"
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/charmbracelet/crush/internal/session"
+	"github.com/charmbracelet/crush/internal/shell"
 	"github.com/charmbracelet/crush/internal/skills"
 	"github.com/google/uuid"
 )
@@ -71,6 +74,16 @@ func (c *controllerV1) handlePostControl(w http.ResponseWriter, r *http.Request)
 // handleGetWorkspaces lists all workspaces.
 func (c *controllerV1) handleGetWorkspaces(w http.ResponseWriter, _ *http.Request) {
 	jsonEncode(w, c.backend.ListWorkspaces())
+}
+
+// handleGetProjects lists the projects Crush was used in.
+func (c *controllerV1) handleGetProjects(w http.ResponseWriter, r *http.Request) {
+	projects, err := c.backend.ListProjects()
+	if err != nil {
+		c.handleError(w, r, err)
+		return
+	}
+	jsonEncode(w, projects)
 }
 
 // handleGetWorkspace returns a single workspace by ID.
@@ -258,6 +271,12 @@ func (c *controllerV1) handleGetWorkspaceEvents(w http.ResponseWriter, r *http.R
 	if r.URL.Query().Get("terminal_host") == "1" {
 		c.backend.AttachTerminalHost(id, clientID)
 		defer c.backend.DetachTerminalHost(id, clientID)
+	}
+	// A client that shows terminals but cannot run them asks the server
+	// to run them.
+	if r.URL.Query().Get("terminal_view") == "1" {
+		c.backend.AttachTerminalViewer(id, clientID)
+		defer c.backend.DetachTerminalViewer(id, clientID)
 	}
 
 	w.Header().Set("Content-Type", "text/event-stream")
@@ -925,6 +944,17 @@ func (c *controllerV1) handleGetWorkspaceAgentSessionRunningJobs(w http.Response
 	jsonEncode(w, running)
 }
 
+// handleGetWorkspaceAgentSessionInterrupted returns the work that was cut off
+// when Crush last closed.
+func (c *controllerV1) handleGetWorkspaceAgentSessionInterrupted(w http.ResponseWriter, r *http.Request) {
+	work, err := c.backend.Interrupted(r.Context(), r.PathValue("id"), r.PathValue("sid"))
+	if err != nil {
+		c.handleError(w, r, err)
+		return
+	}
+	jsonEncode(w, work)
+}
+
 // handlePostWorkspaceAgentSessionPromptClear clears the prompt queue for a session.
 func (c *controllerV1) handlePostWorkspaceAgentSessionPromptClear(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
@@ -1041,7 +1071,7 @@ func (c *controllerV1) handlePostWorkspaceAgentSessionShell(w http.ResponseWrite
 	jsonEncode(w, resp)
 }
 
-// handleGetWorkspaceAgentSessionPromptList returns the list of queued prompts.
+// handleGetWorkspaceAgentSessionPromptList returns the queued prompts as text.
 func (c *controllerV1) handleGetWorkspaceAgentSessionPromptList(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	sid := r.PathValue("sid")
@@ -1050,8 +1080,23 @@ func (c *controllerV1) handleGetWorkspaceAgentSessionPromptList(w http.ResponseW
 		c.handleError(w, r, err)
 		return
 	}
+	labels := make([]string, len(prompts))
+	for i, prompt := range prompts {
+		labels[i] = prompt.Label()
+	}
+	jsonEncode(w, labels)
+}
+
+// handleGetWorkspaceAgentSessionPromptDetails returns the queued prompts along
+// with what is attached to them.
+func (c *controllerV1) handleGetWorkspaceAgentSessionPromptDetails(w http.ResponseWriter, r *http.Request) {
+	prompts, err := c.backend.QueuedPromptsList(r.PathValue("id"), r.PathValue("sid"))
+	if err != nil {
+		c.handleError(w, r, err)
+		return
+	}
 	if prompts == nil {
-		prompts = []string{}
+		prompts = []message.QueuedPrompt{}
 	}
 	jsonEncode(w, prompts)
 }
@@ -1169,9 +1214,22 @@ func (c *controllerV1) handleError(w http.ResponseWriter, r *http.Request, err e
 	switch {
 	case errors.Is(err, backend.ErrWorkspaceNotFound):
 		status = http.StatusNotFound
-	case errors.Is(err, backend.ErrLSPClientNotFound), errors.Is(err, session.ErrNotFound):
+	case errors.Is(err, backend.ErrLSPClientNotFound), errors.Is(err, session.ErrNotFound),
+		errors.Is(err, backend.ErrTerminalNotFound):
 		status = http.StatusNotFound
+	case errors.Is(err, backend.ErrAgentHoldsKeyboard),
+		errors.Is(err, shell.ErrInteractiveActive),
+		errors.Is(err, shell.ErrInteractiveClosed):
+		status = http.StatusConflict
+	case errors.Is(err, backend.ErrInvalidTerminal):
+		status = http.StatusBadRequest
 	case errors.Is(err, mcp.ErrClientNotFound), errors.Is(err, agent.ErrSessionBusy):
+		status = http.StatusConflict
+	case errors.Is(err, mcpoauth.ErrNotWaiting):
+		status = http.StatusConflict
+	case errors.Is(err, mcpoauth.ErrOtherRedirect):
+		status = http.StatusBadRequest
+	case errors.Is(err, agent.ErrPreviewCanceled), errors.Is(err, agent.ErrPreviewDropped):
 		status = http.StatusConflict
 	case errors.Is(err, backend.ErrAgentNotInitialized):
 		status = http.StatusBadRequest
@@ -1179,12 +1237,13 @@ func (c *controllerV1) handleError(w http.ResponseWriter, r *http.Request, err e
 		errors.Is(err, agent.ErrSessionMissing),
 		errors.Is(err, agent.ErrMainAgentNotFound),
 		errors.Is(err, skills.ErrSkillNotFound),
-		errors.Is(err, backend.ErrInvalidModel):
+		errors.Is(err, backend.ErrInvalidModel),
+		errors.Is(err, config.ErrNoLogin):
 		status = http.StatusBadRequest
-	case errors.Is(err, agent.ErrNoCompaction):
+	case errors.Is(err, agent.ErrNoCompaction), errors.Is(err, agent.ErrNothingToCompact):
 		// 400, not 409: undoing answers 409 while the session is busy, and
 		// clients turn that into "wait and try again", which never helps a
-		// session with nothing to undo.
+		// session with nothing to undo or to compact.
 		status = http.StatusBadRequest
 	case errors.Is(err, backend.ErrAgentBusy):
 		// Switching the main agent mid-run could strand the run's

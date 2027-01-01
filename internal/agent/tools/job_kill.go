@@ -21,6 +21,7 @@ type JobKillParams struct {
 }
 
 type JobKillResponseMetadata struct {
+	Instance    string `json:"instance,omitempty"`
 	ShellID     string `json:"shell_id"`
 	Command     string `json:"command"`
 	Description string `json:"description"`
@@ -47,13 +48,14 @@ func NewJobKillTool(jobs BackgroundJobs) fantasy.AgentTool {
 			}
 
 			metadata := JobKillResponseMetadata{
+				Instance:    jobs.instance,
 				ShellID:     params.ShellID,
 				Command:     bgShell.Command,
 				Description: bgShell.Description,
 			}
 
 			if err := bgManager.Kill(ctx, params.ShellID); err != nil {
-				return fantasy.NewTextErrorResponse(err.Error()), nil
+				return fantasy.WithResponseMetadata(fantasy.NewTextErrorResponse(err.Error()), metadata), nil
 			}
 
 			result := fmt.Sprintf("Background shell %s terminated successfully", params.ShellID)

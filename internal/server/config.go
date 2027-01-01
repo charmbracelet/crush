@@ -606,6 +606,23 @@ func (c *controllerV1) handlePostWorkspaceMCPAuth(w http.ResponseWriter, r *http
 	jsonEncode(w, proto.MCPAuthResponse{})
 }
 
+// handlePostWorkspaceMCPFinishAuth ends the OAuth flow of a named MCP server
+// with the address the user's browser was sent to.
+func (c *controllerV1) handlePostWorkspaceMCPFinishAuth(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+
+	req, ok := decodeJSON[proto.MCPFinishAuthRequest](c, w, r)
+	if !ok {
+		return
+	}
+
+	if err := c.backend.MCPFinishAuth(id, req.Name, req.URL); err != nil {
+		c.handleError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+}
+
 // handlePostWorkspaceMCPRefreshPrompts refreshes prompts for a named MCP server.
 func (c *controllerV1) handlePostWorkspaceMCPRefreshPrompts(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")

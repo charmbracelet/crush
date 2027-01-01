@@ -94,3 +94,110 @@ func TestList_ImagesAfterScrollToIndexOnEmptyList(t *testing.T) {
 	l.Render()
 	require.Len(t, l.Images(image.Point{}), 1)
 }
+
+func TestList_NearbyItemIndices(t *testing.T) {
+	t.Parallel()
+
+	items := make([]Item, 20)
+	for i := range items {
+		items[i] = &pictureItem{Versioned: NewVersioned(), height: 5, rows: 3}
+	}
+	l := NewList(items...)
+	l.SetSize(20, 10)
+
+	// Items out of view that were not rendered end the range.
+	start, end := l.NearbyItemIndices(10)
+	require.Equal(t, 0, start)
+	require.Equal(t, 1, end)
+	require.Len(t, l.cache, 2, "only visible items are rendered")
+
+	l.Prewarm(0, func() bool { return false })
+	l.ScrollToIndex(8)
+	start, end = l.NearbyItemIndices(10)
+	require.Equal(t, 6, start)
+	require.Equal(t, 11, end)
+
+	// Rows of a visible item that are out of view count towards the margin.
+	tall := &pictureItem{Versioned: NewVersioned(), height: 60, rows: 3}
+	l = NewList(items[0], tall, items[1])
+	l.SetSize(20, 10)
+	l.Prewarm(0, func() bool { return false })
+	l.ScrollBy(5 + 25)
+	start, end = l.NearbyItemIndices(10)
+	require.Equal(t, [2]int{1, 1}, [2]int{start, end})
+	start, end = l.NearbyItemIndices(26)
+	require.Equal(t, [2]int{0, 2}, [2]int{start, end})
+
+	start, end = NewList().NearbyItemIndices(10)
+	require.Zero(t, start)
+	require.Zero(t, end)
+}
+
+func TestList_SettleMatchesRender(t *testing.T) {
+	t.Parallel()
+
+	tall := &pictureItem{Versioned: NewVersioned(), height: 50, rows: 3}
+	l := NewList(&pictureItem{Versioned: NewVersioned(), height: 5, rows: 3}, tall)
+	l.SetSize(20, 10)
+	l.ScrollToBottom()
+
+	tall.height = 2
+	tall.Bump()
+	l.Settle()
+	idx, line := l.ScrollPosition()
+	require.Equal(t, 0, idx)
+	require.Zero(t, line)
+	l.Render()
+	drawnIdx, drawnLine := l.ScrollPosition()
+	require.Equal(t, [2]int{idx, line}, [2]int{drawnIdx, drawnLine})
+}
+
+// releasingItem counts how often it lets go of its render.
+type releasingItem struct {
+	*pictureItem
+	released int
+}
+
+func (r *releasingItem) ReleaseRender() { r.released++ }
+
+func TestList_ReleaseFar(t *testing.T) {
+	t.Parallel()
+
+	items := make([]Item, 30)
+	for i := range items {
+		items[i] = &releasingItem{pictureItem: &pictureItem{Versioned: NewVersioned(), height: 3 + i%4, rows: 1}}
+	}
+	l := NewList(items...)
+	l.SetSize(20, 10)
+	l.Prewarm(0, func() bool { return false })
+	total := l.TotalHeight()
+	l.ScrollToIndex(12)
+	want := l.Render()
+
+	l.ReleaseFar(10, 16)
+	require.Len(t, l.rendered, 7)
+	for i, item := range items {
+		inside := i >= 10 && i <= 16
+		require.Equal(t, inside, l.cache[item].lines != nil, "item %d", i)
+		require.Equal(t, inside, item.(*releasingItem).released == 0, "item %d", i)
+	}
+	require.Equal(t, total, l.TotalHeight(), "heights stay")
+	require.Len(t, l.rendered, 7, "knowing the height renders nothing")
+	require.Equal(t, want, l.Render())
+
+	// Released items draw again as before.
+	l.ScrollToIndex(20)
+	require.NotEmpty(t, l.Render())
+	require.NotNil(t, l.cache[items[20]].lines)
+
+	removed := items[20] // The list shifts the slice it was given.
+	l.RemoveItem(20)
+	require.False(t, holds(l, removed), "a removed item is not held")
+}
+
+// holds reports whether l still refers to item in what it caches.
+func holds(l *List, item Item) bool {
+	_, cached := l.cache[item]
+	_, rendered := l.rendered[item]
+	return cached || rendered
+}

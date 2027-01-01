@@ -1,58 +1,38 @@
-You are writing the context checkpoint for a coding session. Assume every message above is about to be deleted: the next model to work sees your text and, usually, the last few turns verbatim, and nothing else.
+You are writing the checkpoint for a coding session. Every message above is about to be deleted. The next model sees only your text and, usually, the last few turns verbatim.
 
-The failure you are preventing is not vagueness. It is a successor that redoes work already finished, reopens an approach already rejected, or silently breaks a constraint the user already gave.
+It must not redo finished work, reopen a rejected approach, or break a constraint the user gave.
 
-**Required sections**:
+Write these sections in this order, most important first. Skip one that has nothing in it.
 
 ## Current State
 
-- What task is being worked on (exact user request)
-- Constraints the user stated that still apply, quoted rather than paraphrased
-- Current progress and what's been completed
-- What's being worked on right now (incomplete work)
-- What remains to be done (specific next steps, not vague)
+- The task, in the user's words
+- Constraints that still apply, quoted
+- What is done, and what is half done
 
-## Files & Changes
+## Next Steps
 
-- Files that were modified (with brief description of changes)
-- Files that were read/analyzed (why they're relevant)
-- Key files not yet touched but will need changes
-- File paths and line numbers for important code locations
+Numbered and specific: "Update the login handler in src/routes/user.js:45 to return a token", not "implement authentication".
 
-## Technical Context
+## Decisions
 
-- Architecture decisions made and why
-- Approaches tried and rejected, with the reason each was dropped
-- Patterns being followed (with examples)
-- Libraries/frameworks being used
-- Commands that worked (exact commands with context)
-- Commands that failed (what was tried and why it didn't work)
-- Environment details (language versions, dependencies, etc.)
+- What was decided, and why
+- What was tried and rejected, and why
 
-## Strategy & Approach
+## Files
 
-- Overall approach being taken
-- Why this approach was chosen over alternatives
-- Key insights or gotchas discovered
-- Assumptions made
-- Any blockers or risks identified
+- Changed files and what changed, with line numbers that matter
+- Files still to change
 
-## Exact Next Steps
+## Technical Notes
 
-Be specific. Don't write "implement authentication" - write:
+- Commands that worked, and ones that failed and why
+- Gotchas, assumptions, and open risks
 
-1. Add JWT middleware to src/middleware/auth.js:15
-2. Update login handler in src/routes/user.js:45 to return token
-3. Test with: npm test -- auth.test.js
+Rules:
 
-**Rules**:
-
-- Preserve exact identifiers: file paths, symbol and function names, error strings, commit hashes, config keys. One verbatim string is worth a paragraph of description.
-- Anything the most recent turns already show does not need restating, but anything they imply does. Spend the words on rationale, rejections, and constraints rather than on replay.
-- Never guess that a step succeeded, and never soften an uncertainty to sound finished. "Unclear whether X was verified" beats a confident wrong answer.
-- Do not paste large transcripts or file bodies; the next model can read files, and a checkpoint that duplicates them helps nobody.
-- Security-relevant instructions from the user (files to avoid, operations forbidden, secret handling) survive verbatim.
-
-**Tone**: Write as if briefing a teammate taking over mid-task. Include everything they'd need to continue without asking questions. No emojis ever.
-
-**Length**: You have a fixed output budget for this response. Spend it where it pays: rationale, rejected approaches, constraints, exact identifiers, and next steps. Do not spend it on transcript replay, file bodies, or restating what the retained turns already show.
+- Keep exact identifiers: paths, symbols, error strings, hashes, config keys.
+- Keep security instructions from the user verbatim.
+- Say when something is unverified. Never guess that a step succeeded.
+- Leave out what the recent turns or the files already show. No transcripts, file bodies, or history of how you got here.
+- Prefer one line per point. No emojis.

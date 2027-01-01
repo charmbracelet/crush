@@ -296,3 +296,20 @@ func TestSaveDoesNotClobberTitleOrChannel(t *testing.T) {
 	require.Equal(t, "renamed", fetched.Title)
 	require.Equal(t, "signal", fetched.Channel)
 }
+
+func TestSetTodosKeepsACostAddedMeanwhile(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	conn, err := db.Connect(t.Context(), dir)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Release(dir)) })
+	sessions := NewService(db.New(conn), conn)
+	sess, err := sessions.Create(t.Context(), "s")
+	require.NoError(t, err)
+	_, err = sessions.AddCost(t.Context(), sess.ID, 1.5)
+	require.NoError(t, err)
+	got, err := sessions.SetTodos(t.Context(), sess.ID, []Todo{{Content: "a", Status: TodoStatusPending}})
+	require.NoError(t, err)
+	require.InDelta(t, 1.5, got.Cost, 0.001)
+	require.Len(t, got.Todos, 1)
+}

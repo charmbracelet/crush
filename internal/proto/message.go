@@ -111,6 +111,8 @@ func (ReasoningContent) isPart() {}
 type TextContent struct {
 	Text   string `json:"text"`
 	Hidden bool   `json:"hidden,omitempty"`
+	// Recovery is the interrupted work the prompt picked up again.
+	Recovery *message.Recovery `json:"recovery,omitempty"`
 }
 
 // String returns the text content as a string.

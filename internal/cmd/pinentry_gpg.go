@@ -8,6 +8,7 @@ import (
 	"os/exec"
 
 	"github.com/charmbracelet/crush/internal/pinentry"
+	"github.com/charmbracelet/crush/internal/stringext"
 	"github.com/spf13/cobra"
 )
 
@@ -81,7 +82,7 @@ func exitWithStatus(err error) error {
 	case errors.As(err, &ee):
 		os.Exit(ee.Code)
 	default:
-		fmt.Fprintln(os.Stderr, err)
+		fmt.Fprintln(os.Stderr, stringext.PrintableError(err))
 		os.Exit(1)
 	}
 	return nil

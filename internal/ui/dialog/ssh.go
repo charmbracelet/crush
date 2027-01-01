@@ -144,7 +144,7 @@ func (m *SSH) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	// have no input, just a blank row before the help.
 	var body string
 	if !m.confirm {
-		body = t.Dialog.InputPrompt.UnsetMarginTop().UnsetMarginBottom().Render(m.input.View())
+		body = t.Dialog.InputPrompt.UnsetMarginTop().UnsetMarginBottom().Render(common.TextInputView(m.input))
 	}
 	content, above := credentialLayout{
 		header:  m.headerView(),

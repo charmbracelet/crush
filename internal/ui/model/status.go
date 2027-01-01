@@ -167,13 +167,6 @@ func (s *Status) renderBadge(badge lipgloss.Style) string {
 	}
 }
 
-// SetWidth sets the width of the status bar and help view.
-func (s *Status) SetWidth(width int) {
-	helpStyle := s.com.Styles.Status.Help
-	horizontalPadding := helpStyle.GetPaddingLeft() + helpStyle.GetPaddingRight()
-	s.help.SetWidth(width - horizontalPadding)
-}
-
 // ShowingAll returns whether the full help view is shown.
 func (s *Status) ShowingAll() bool {
 	return s.help.ShowAll
@@ -205,8 +198,7 @@ func (s *Status) Draw(scr uv.Screen, area uv.Rectangle) {
 				s.badgeArea = image.Rect(badgeX, area.Min.Y, badgeX+lipgloss.Width(badge), area.Min.Y+1)
 			}
 		}
-		s.help.SetWidth(max(0, helpWidth))
-		helpView := helpStyle.Render(s.help.View(keyhint.Wrap(s.helpKm)))
+		helpView := helpStyle.Render(keyhint.HelpView(&s.help, s.helpKm, helpWidth))
 		if badge != "" {
 			// Indent the rows after the first so the expanded help lines up
 			// with the hints on the badge row.

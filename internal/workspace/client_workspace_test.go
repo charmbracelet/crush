@@ -355,7 +355,8 @@ func TestTranslateEvent_HostTheme(t *testing.T) {
 
 // TestTranslateEvent_UnusedEventsAreQuiet verifies that the events the TUI
 // has no use for are dropped without a warning: the server sends them
-// whenever any client switches sessions, or a prompt is queued or started.
+// whenever any client switches sessions, a prompt is queued or started, or a
+// terminal the server runs changes.
 func TestTranslateEvent_UnusedEventsAreQuiet(t *testing.T) {
 	var logs strings.Builder
 	prev := slog.Default()
@@ -370,6 +371,10 @@ func TestTranslateEvent_UnusedEventsAreQuiet(t *testing.T) {
 	require.Nil(t, w.translateEvent(pubsub.Event[proto.PromptQueue]{
 		Type:    pubsub.UpdatedEvent,
 		Payload: proto.PromptQueue{SessionID: "s1", Count: 1, Prompts: []string{"p"}},
+	}))
+	require.Nil(t, w.translateEvent(pubsub.Event[proto.Terminal]{
+		Type:    pubsub.CreatedEvent,
+		Payload: proto.Terminal{ID: "001", SessionID: "s1"},
 	}))
 	require.Empty(t, logs.String())
 }

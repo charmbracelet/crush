@@ -337,3 +337,45 @@ func TestSubscribeEventsDecodesPromptQueue(t *testing.T) {
 		Payload: proto.PromptQueue{SessionID: "s1", Count: 2, Prompts: []string{"first"}},
 	}, <-events)
 }
+
+func TestDecodeEventPayloadTerminal(t *testing.T) {
+	t.Parallel()
+
+	ev, ok := decodeEventPayload(pubsub.Payload{
+		Type:    pubsub.PayloadTypeTerminal,
+		Payload: []byte(`{"type":"deleted","payload":{"id":"001","session_id":"s1","exited":true,"exit_code":137}}`),
+	})
+	require.True(t, ok)
+	require.Equal(t, pubsub.Event[proto.Terminal]{
+		Type:    pubsub.DeletedEvent,
+		Payload: proto.Terminal{ID: "001", SessionID: "s1", Exited: true, ExitCode: 137},
+	}, ev)
+}
+
+func TestQueuedPromptsFromNewAndOldServers(t *testing.T) {
+	t.Parallel()
+	for name, tt := range map[string]struct {
+		path, body string
+		want       []message.QueuedPrompt
+	}{
+		"new": {"details", `[{"text":"hi","attachments":[{"name":"a.txt","mime_type":"text/plain"}]}]`, []message.QueuedPrompt{
+			{Text: "hi", Attachments: []message.QueuedAttachment{{Name: "a.txt", MimeType: "text/plain"}}},
+		}},
+		"old": {"list", `["hi"]`, []message.QueuedPrompt{{Text: "hi"}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			srv := clienttest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if !strings.HasSuffix(r.URL.Path, "/prompts/"+tt.path) {
+					http.NotFound(w, r)
+					return
+				}
+				_, _ = fmt.Fprint(w, tt.body)
+			}))
+			t.Cleanup(srv.Close)
+			got, err := captureClient(t, srv).GetAgentSessionQueuedPromptsList(t.Context(), "ws", "s1")
+			require.NoError(t, err)
+			require.Equal(t, tt.want, got)
+		})
+	}
+}

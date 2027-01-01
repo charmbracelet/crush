@@ -61,14 +61,16 @@ func TestBuildAnthropicProviderBearerPreservesEnvAPIKey(t *testing.T) {
 		name       string
 		providerID string
 		apiKey     string
+		bearer     bool
 		token      *oauth.Token
 		wantAuth   string
 	}{
-		{"copilot", string(catwalk.InferenceProviderCopilot), "cop-tok", nil, "Bearer cop-tok"},
-		{"oauth token", "custom-sub", "", &oauth.Token{AccessToken: "oauth-tok"}, "Bearer oauth-tok"},
-		{"bearer key", "custom", "Bearer custom-tok", nil, "Bearer custom-tok"},
-		{"minimax", string(catwalk.InferenceProviderMiniMax), "mm-tok", nil, "Bearer mm-tok"},
-		{"minimax china", string(catwalk.InferenceProviderMiniMaxChina), "mmc-tok", nil, "Bearer mmc-tok"},
+		{"copilot", string(catwalk.InferenceProviderCopilot), "cop-tok", false, nil, "Bearer cop-tok"},
+		{"managed bearer", "custom", "managed-tok", true, nil, "Bearer managed-tok"},
+		{"oauth token", "custom-sub", "", false, &oauth.Token{AccessToken: "oauth-tok"}, "Bearer oauth-tok"},
+		{"bearer key", "custom", "Bearer custom-tok", false, nil, "Bearer custom-tok"},
+		{"minimax", string(catwalk.InferenceProviderMiniMax), "mm-tok", false, nil, "Bearer mm-tok"},
+		{"minimax china", string(catwalk.InferenceProviderMiniMaxChina), "mmc-tok", false, nil, "Bearer mmc-tok"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -86,7 +88,7 @@ func TestBuildAnthropicProviderBearerPreservesEnvAPIKey(t *testing.T) {
 			store := config.NewTestStore(&config.Config{Options: &config.Options{}})
 			c := &coordinator{cfg: store}
 
-			p, err := c.buildAnthropicProvider(server.URL, tt.apiKey, map[string]string{}, tt.providerID, false, tt.token, nil)
+			p, err := c.buildAnthropicProvider(server.URL, tt.apiKey, map[string]string{}, tt.providerID, false, tt.bearer, false, tt.token, nil)
 			require.NoError(t, err)
 			require.Equal(t, "sk-real-env-key", os.Getenv("ANTHROPIC_API_KEY"))
 

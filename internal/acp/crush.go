@@ -55,8 +55,9 @@ type project interface {
 	// InitAgent makes the agent ready to take prompts. With
 	// askQuestions, a new agent gets the question tool.
 	InitAgent(ctx context.Context, askQuestions bool) error
-	// RemoveGlobalConfig removes a key from the user's global config.
-	RemoveGlobalConfig(ctx context.Context, key string) error
+	// SignOut removes what signing in to a provider stored in the user's
+	// global config.
+	SignOut(ctx context.Context, provider string) error
 	PermissionMode() permission.PermissionMode
 	SetPermissionMode(ctx context.Context, mode permission.PermissionMode) error
 
@@ -204,8 +205,8 @@ func (p *localProject) InitAgent(ctx context.Context, askQuestions bool) error {
 	return p.b.InitAgent(ctx, p.ws.ID, false)
 }
 
-func (p *localProject) RemoveGlobalConfig(_ context.Context, key string) error {
-	return p.b.RemoveConfigField(p.ws.ID, config.ScopeGlobal, key)
+func (p *localProject) SignOut(ctx context.Context, provider string) error {
+	return p.b.SignOut(ctx, p.ws.ID, config.ScopeGlobal, provider)
 }
 
 func (p *localProject) PermissionMode() permission.PermissionMode {

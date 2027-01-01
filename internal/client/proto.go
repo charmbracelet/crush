@@ -262,6 +262,11 @@ func (c *Client) SubscribeEventStream(ctx context.Context, id, lastEventID strin
 				continue
 			}
 
+			if p.Type == pubsub.PayloadTypeCredentialsRequired {
+				// Addressed to the owner of a managed credential, not to
+				// interactive clients.
+				continue
+			}
 			ev, ok := decodeEventPayload(p)
 			if !ok {
 				slog.Warn("Unknown event type", "type", p.Type)

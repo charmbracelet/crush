@@ -94,6 +94,31 @@ func (c *controllerV1) handlePostWorkspaceConfigRemove(w http.ResponseWriter, r 
 	w.WriteHeader(http.StatusOK)
 }
 
+// handlePostWorkspaceConfigSignOut removes a provider's stored credential.
+func (c *controllerV1) handlePostWorkspaceConfigSignOut(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+
+	req, ok := decodeJSON[proto.ConfigSignOutRequest](c, w, r)
+	if !ok {
+		return
+	}
+	if !checkProviderID(w, req.ProviderID) {
+		return
+	}
+	for _, field := range req.ExtraFields {
+		if !slices.Contains(removableProviderFields, field) {
+			forbidKey(w, config.ProviderPath(req.ProviderID, field))
+			return
+		}
+	}
+
+	if err := c.backend.SignOut(r.Context(), id, req.Scope, req.ProviderID, req.ExtraFields...); err != nil {
+		c.handleError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+}
+
 // handlePostWorkspaceConfigModel updates the preferred model.
 func (c *controllerV1) handlePostWorkspaceConfigModel(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")

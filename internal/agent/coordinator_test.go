@@ -32,22 +32,22 @@ func TestProvidersAllowSlowResponseHeaders(t *testing.T) {
 	const url = "http://local-model.test/v1"
 	for name, build := range map[string]func(*coordinator) (fantasy.Provider, error){
 		"openai-compat": func(c *coordinator) (fantasy.Provider, error) {
-			return c.buildOpenaiCompatProvider(url, "key", nil, nil, "ollama", false, "")
+			return c.buildOpenaiCompatProvider(url, "key", nil, nil, "ollama", false, "", false)
 		},
 		"openai": func(c *coordinator) (fantasy.Provider, error) {
-			return c.buildOpenaiProvider(url, "key", nil, nil, catwalk.TypeResponses)
+			return c.buildOpenaiProvider(url, "key", nil, nil, catwalk.TypeResponses, false)
 		},
 		"anthropic": func(c *coordinator) (fantasy.Provider, error) {
-			return c.buildAnthropicProvider(url, "key", nil, "local", false, nil, nil)
+			return c.buildAnthropicProvider(url, "key", nil, "local", false, false, false, nil, nil)
 		},
 		"azure": func(c *coordinator) (fantasy.Provider, error) {
-			return c.buildAzureProvider(url, "key", nil, nil)
+			return c.buildAzureProvider(url, "key", nil, nil, false)
 		},
 		"openrouter": func(c *coordinator) (fantasy.Provider, error) {
-			return c.buildOpenrouterProvider("", "key", nil)
+			return c.buildOpenrouterProvider("", "key", nil, false)
 		},
 		"vercel": func(c *coordinator) (fantasy.Provider, error) {
-			return c.buildVercelProvider("", "key", nil)
+			return c.buildVercelProvider("", "key", nil, false)
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

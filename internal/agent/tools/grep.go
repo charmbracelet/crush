@@ -270,7 +270,7 @@ func searchHost(ctx context.Context, h Host, matches []grepMatch, pattern, root,
 
 // fallbackSearchTimeout is the least time given to the search used without
 // ripgrep, which is many times slower.
-const fallbackSearchTimeout = time.Minute
+const fallbackSearchTimeout = 15 * time.Second
 
 func searchFiles(ctx context.Context, timeout time.Duration, pattern, rootPath, include string, limit int) ([]grepMatch, bool, error) {
 	rgCtx, cancel := context.WithTimeout(ctx, timeout)
@@ -419,6 +419,11 @@ func searchFilesWithRegex(ctx context.Context, pattern, rootPath, include string
 			return nil // Continue into directory
 		}
 
+		// Opening a FIFO blocks until something writes to it.
+		if !info.Mode().IsRegular() {
+			return nil
+		}
+
 		// Use walker's shouldSkip method for files
 		if walker.ShouldSkip(path) {
 			return nil
@@ -434,8 +439,11 @@ func searchFilesWithRegex(ctx context.Context, pattern, rootPath, include string
 			return nil
 		}
 
-		lineMatches, err := scanner.fileMatches(path, regex)
+		lineMatches, err := scanner.fileMatches(ctx, path, regex)
 		if err != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return ctxErr
+			}
 			return nil // Skip files we can't read
 		}
 
@@ -485,7 +493,7 @@ func newGrepScanner() *grepScanner {
 // ripgrep, it reports one entry per matching line (using the first match
 // on the line for the column) instead of stopping at the first match in
 // the file.
-func (s *grepScanner) fileMatches(filePath string, pattern *regexp.Regexp) ([]lineMatch, error) {
+func (s *grepScanner) fileMatches(ctx context.Context, filePath string, pattern *regexp.Regexp) ([]lineMatch, error) {
 	if pattern == nil {
 		return nil, nil
 	}
@@ -507,6 +515,11 @@ func (s *grepScanner) fileMatches(filePath string, pattern *regexp.Regexp) ([]li
 
 	var matches []lineMatch
 	for lineNum := 1; ; lineNum++ {
+		if lineNum&63 == 1 {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+		}
 		s.line, err = readLine(s.r, s.line[:0])
 		if loc := pattern.FindIndex(s.line); loc != nil {
 			matches = append(matches, lineMatch{

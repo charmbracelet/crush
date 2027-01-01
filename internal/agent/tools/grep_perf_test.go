@@ -118,7 +118,7 @@ func TestFileMatchesMatchesBefore(t *testing.T) {
 		for _, p := range patterns {
 			re := regexp.MustCompile(p)
 			want, wantErr := fileMatchesBefore(path, re)
-			got, gotErr := scanner.fileMatches(path, re)
+			got, gotErr := scanner.fileMatches(t.Context(), path, re)
 			require.Equal(t, wantErr == nil, gotErr == nil, "%s %q", path, p)
 			require.Equal(t, want, got, "%s %q", path, p)
 		}

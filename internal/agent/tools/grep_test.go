@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -494,4 +495,34 @@ func TestSearchFilesStopsWhenCancelled(t *testing.T) {
 	require.ErrorIs(t, err, context.Canceled)
 	_, err = searchFilesWithRegex(ctx, "needle", dir, "")
 	require.ErrorIs(t, err, context.Canceled)
+	_, err = newGrepScanner().fileMatches(ctx, filepath.Join(dir, "f.txt"), regexp.MustCompile("needle"))
+	require.ErrorIs(t, err, context.Canceled)
+}
+
+func TestSearchFilesWithRegexStopsMidFile(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "long.txt")
+	require.NoError(t, os.WriteFile(path, []byte(strings.Repeat("nothing to find here\n", 200)), 0o644))
+
+	// The checks that pass are for the directory, the file and its first line.
+	ctx := &cancelAfterChecksContext{Context: t.Context(), passes: 3}
+	_, err := searchFilesWithRegex(ctx, "needle", dir, "")
+	require.ErrorIs(t, err, context.Canceled)
+}
+
+// cancelAfterChecksContext reports cancellation once Err has been called
+// passes times, so a scan can be cancelled partway without timing it.
+type cancelAfterChecksContext struct {
+	context.Context
+	passes int
+}
+
+func (c *cancelAfterChecksContext) Err() error {
+	if c.passes == 0 {
+		return context.Canceled
+	}
+	c.passes--
+	return nil
 }

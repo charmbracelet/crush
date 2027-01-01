@@ -68,3 +68,10 @@ func TestShellConfigOptionCoreutilsRejectsInvalidValue(t *testing.T) {
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "expects turtle, system, auto, or off")
 }
+
+func TestDefaultCoreutilsIsTurtle(t *testing.T) {
+	t.Parallel()
+
+	require.Equal(t, config.CoreutilsTurtle, config.DefaultCoreutils)
+	require.Equal(t, config.CoreutilsTurtle, (&config.Options{}).GetCoreutils())
+}

@@ -14,6 +14,7 @@ func TestPartsRoundTrip(t *testing.T) {
 
 	parts := []ContentPart{
 		ReasoningContent{Thinking: "hmm", Signature: "sig", ToolID: "t1", StartedAt: 1, FinishedAt: 2},
+		ReasoningContent{RedactedData: "opaque", StartedAt: 1, FinishedAt: 2},
 		TextContent{Text: "hello"},
 		ImageURLContent{URL: "https://example.test/a.png", Detail: "high"},
 		BinaryContent{Path: "/tmp/a.bin", MIMEType: "application/octet-stream", Data: []byte{0, 1, 2}},
@@ -22,6 +23,7 @@ func TestPartsRoundTrip(t *testing.T) {
 		Finish{Reason: FinishReasonEndTurn, Time: 42, Message: "done"},
 		ShellCommand{Command: "ls -la", Output: "total 0", ExitCode: 0},
 		SubAgentReport{Label: "auth-review", Output: "two findings", Failed: true},
+		SubAgentReport{Label: "go test", Output: "ok", Job: "07A"},
 	}
 
 	encoded, err := marshalParts(parts)

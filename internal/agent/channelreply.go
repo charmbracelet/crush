@@ -6,13 +6,13 @@ import (
 	"encoding/json"
 	"encoding/xml"
 	"errors"
-	"fmt"
 	"log/slog"
 	"strings"
 	"time"
 
 	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/mcpname"
 	"github.com/charmbracelet/crush/internal/message"
 )
 
@@ -96,8 +96,9 @@ func resolveChannelReply(reply *config.MCPChannelReply, meta map[string]string, 
 
 // channelReplyDelivered reports whether the model already delivered a reply
 // through the channel itself during the turn: completedTools holds the full
-// names (mcp_<server>_<tool>) of tool calls that finished without error, and
-// a call to either route tool or any configured suppress tool counts.
+// wire names (see mcpname.Tool) of tool calls that finished without
+// error, and a call to either route tool or any configured suppress tool
+// counts.
 func channelReplyDelivered(reply *config.MCPChannelReply, channel string, completedTools map[string]struct{}) bool {
 	names := make([]string, 0, 2+len(reply.SuppressTools))
 	if reply.User != nil {
@@ -111,7 +112,7 @@ func channelReplyDelivered(reply *config.MCPChannelReply, channel string, comple
 		if name == "" {
 			continue
 		}
-		if _, ok := completedTools[fmt.Sprintf("mcp_%s_%s", channel, name)]; ok {
+		if _, ok := completedTools[mcpname.Tool(channel, name)]; ok {
 			return true
 		}
 	}
@@ -137,8 +138,8 @@ func channelErrorReplyWanted(channel string, err error) bool {
 // Returns nil when no suitable tool is found, which is a no-op fallback
 // that preserves the current behaviour when the server has no obvious
 // send-capable tools.
-func discoverChannelReply(channel string) *config.MCPChannelReply {
-	tools, ok := mcp.GetTools(channel)
+func discoverChannelReply(mgr *mcp.Manager, channel string) *config.MCPChannelReply {
+	tools, ok := mgr.GetTools(channel)
 	if !ok {
 		return nil
 	}
@@ -262,6 +263,25 @@ func channelReplyText(m *message.Message) string {
 	return strings.TrimSpace(m.Content().String()) + "\n\n(" + note + ")"
 }
 
+// replyOnChannel answers the channel a call came from once its last turn has
+// ended, also when that failed: the sender sees nothing else.
+func (a *sessionAgent) replyOnChannel(ctx context.Context, call SessionAgentCall, out turnOutcome) {
+	a.sendChannelReply(ctx, call, channelReply(call, out), call.deliveredTools(out.completedTools))
+}
+
+// channelReply is what the sender gets for a call that ended with out, or "".
+func channelReply(call SessionAgentCall, out turnOutcome) string {
+	var last string
+	switch {
+	// The answer can be finished when only compacting after it failed.
+	case out.assistant != nil && (out.err == nil || out.assistant.FinishReason() == message.FinishReasonEndTurn):
+		last = channelReplyText(out.assistant)
+	case out.err != nil && channelErrorReplyWanted(call.Channel, out.err):
+		last = "Something went wrong while handling your message. Please try again."
+	}
+	return call.fullReply(last)
+}
+
 // sendChannelReply routes the final assistant text of a channel-originated
 // turn back through the channel's configured reply tool. It is a no-op for
 // local turns, channels without a channel_reply config, empty responses,
@@ -286,7 +306,7 @@ func (a *sessionAgent) sendChannelReply(ctx context.Context, call SessionAgentCa
 	reply := mcpCfg.ChannelReply
 	autoDiscovered := false
 	if reply == nil {
-		reply = discoverChannelReply(call.Channel)
+		reply = discoverChannelReply(a.mcp, call.Channel)
 		if reply == nil {
 			return
 		}
@@ -301,11 +321,12 @@ func (a *sessionAgent) sendChannelReply(ctx context.Context, call SessionAgentCa
 	if text == "" {
 		return
 	}
-	if call.channelMeta == nil {
+	meta, _ := parseChannelMeta(call.Prompt)
+	if meta == nil {
 		slog.Warn("Channel reply skipped: prompt has no channel metadata", "channel", call.Channel)
 		return
 	}
-	tool, args, ok := resolveChannelReply(reply, call.channelMeta, text)
+	tool, args, ok := resolveChannelReply(reply, meta, text)
 	if !ok {
 		slog.Warn("Channel reply skipped: no reply route matches the push metadata", "channel", call.Channel)
 		return
@@ -330,8 +351,13 @@ func (a *sessionAgent) sendChannelReply(ctx context.Context, call SessionAgentCa
 	// racing this send must not lose the reply.
 	sendCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), channelReplyTimeout)
 	defer cancel()
-	if _, err := mcp.RunTool(sendCtx, a.cfg, call.Channel, tool, string(input)); err != nil {
+	result, err := a.mcp.RunTool(sendCtx, call.Channel, tool, string(input))
+	if err != nil {
 		slog.Error("Channel reply failed", "channel", call.Channel, "tool", tool, "error", err)
+		return
+	}
+	if result.IsError {
+		slog.Error("Channel reply failed", "channel", call.Channel, "tool", tool, "error", result.Content)
 		return
 	}
 	slog.Info("Routed reply to originating channel", "channel", call.Channel, "tool", tool)

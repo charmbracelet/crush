@@ -63,10 +63,11 @@ const EditToolName = "edit"
 
 // EditParams represents the parameters for the edit tool.
 type EditParams struct {
-	FilePath   string `json:"file_path"`
-	OldString  string `json:"old_string"`
-	NewString  string `json:"new_string"`
-	ReplaceAll bool   `json:"replace_all,omitempty"`
+	FilePath   string               `json:"file_path"`
+	OldString  string               `json:"old_string"`
+	NewString  string               `json:"new_string"`
+	ReplaceAll bool                 `json:"replace_all,omitempty"`
+	Edits      []MultiEditOperation `json:"edits,omitempty"`
 }
 
 // EditPermissionsParams represents the permission parameters for the edit tool.
@@ -76,6 +77,7 @@ type EditPermissionsParams = tools.EditPermissionsParams
 type EditResponseMetadata struct {
 	Additions  int    `json:"additions"`
 	Removals   int    `json:"removals"`
+	Diff       string `json:"diff,omitempty"`
 	OldContent string `json:"old_content,omitempty"`
 	NewContent string `json:"new_content,omitempty"`
 }
@@ -137,6 +139,13 @@ type LSParams struct {
 	Ignore []string `json:"ignore"`
 }
 
+// TerminalToolName is the name of the interactive terminal tool.
+const TerminalToolName = tools.TerminalToolName
+
+// TerminalPermissionsParams represents the permission parameters for the
+// terminal tool.
+type TerminalPermissionsParams = tools.TerminalPermissionsParams
+
 // LSPermissionsParams represents the permission parameters for the ls tool.
 type LSPermissionsParams = tools.LSPermissionsParams
 
@@ -169,13 +178,11 @@ type MultiEditParams struct {
 	Edits    []MultiEditOperation `json:"edits"`
 }
 
-// MultiEditPermissionsParams represents the permission parameters for the multi-edit tool.
-type MultiEditPermissionsParams = tools.MultiEditPermissionsParams
-
 // MultiEditResponseMetadata represents the metadata for a multi-edit tool response.
 type MultiEditResponseMetadata struct {
 	Additions    int    `json:"additions"`
 	Removals     int    `json:"removals"`
+	Diff         string `json:"diff,omitempty"`
 	OldContent   string `json:"old_content,omitempty"`
 	NewContent   string `json:"new_content,omitempty"`
 	EditsApplied int    `json:"edits_applied"`

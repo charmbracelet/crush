@@ -46,7 +46,7 @@ func (d *DiagnosticsToolRenderContext) RenderTool(sty *styles.Styles, width int,
 	// Show "project" if no file path, otherwise show the file path.
 	mainParam := "project"
 	if params.FilePath != "" {
-		mainParam = fsext.PrettyPath(params.FilePath)
+		mainParam = fsext.PrettyPathIn(params.FilePath, opts.WorkingDir)
 	}
 
 	header := toolHeader(sty, opts.Status, "Diagnostics", cappedWidth, opts, mainParam)
@@ -54,8 +54,8 @@ func (d *DiagnosticsToolRenderContext) RenderTool(sty *styles.Styles, width int,
 		return header
 	}
 
-	if earlyState, ok := toolEarlyStateContent(sty, opts, cappedWidth); ok {
-		return joinToolParts(header, earlyState)
+	if block, ok := toolStateBlock(sty, opts, cappedWidth, header); ok {
+		return block
 	}
 
 	if opts.HasEmptyResult() {

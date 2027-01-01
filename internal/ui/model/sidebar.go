@@ -4,13 +4,16 @@ import (
 	"cmp"
 	"fmt"
 	"image"
+	"slices"
 	"strings"
+	"unsafe"
 
 	"charm.land/lipgloss/v2"
 	mcp "github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/logo"
+	"github.com/charmbracelet/crush/internal/ui/styles"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/ultraviolet/layout"
 )
@@ -22,9 +25,11 @@ func (m *UI) modelInfo(width int) string {
 	reasoningInfo := ""
 	providerName := ""
 
-	if model != nil {
+	// Layout measures the model info too, so it must not depend on a
+	// loaded config.
+	if cfg := m.com.Config(); model != nil && cfg != nil && cfg.Providers != nil {
 		// Get provider name first
-		providerConfig, ok := m.com.Config().Providers.Get(model.ModelCfg.Provider)
+		providerConfig, ok := cfg.Providers.Get(model.ModelCfg.Provider)
 		if ok {
 			providerName = providerConfig.Name
 
@@ -57,7 +62,71 @@ func (m *UI) modelInfo(width int) string {
 	if model != nil {
 		modelName = model.CatwalkCfg.Name
 	}
-	return common.ModelInfo(m.com.Styles, modelName, providerName, reasoningInfo, modelContext, width, m.hyperCredits)
+	return common.ModelInfo(m.com.Styles, modelName, providerName, reasoningInfo, modelContext, width, m.hyperCredits, m.usageForCurrentModel())
+}
+
+// sidebarFilesKey identifies the inputs of a rendered sidebar files section.
+// m.sessionFiles is only ever replaced as a whole, never changed in place, so
+// its backing array and length identify its contents. The key's pointer
+// keeps that array alive, so a later slice can never reuse its address.
+type sidebarFilesKey struct {
+	files  *SessionFile
+	n      int
+	cwd    string
+	width  int
+	styles *styles.Styles
+}
+
+// sidebarFilesCache holds the last rendered sidebar files section. It is
+// reset by refreshStyles, since a theme change replaces the styles in place.
+type sidebarFilesCache struct {
+	key     sidebarFilesKey
+	section string
+	valid   bool
+}
+
+// sidebarFilesSection returns the sidebar's modified files section,
+// rendering it only when the session files, working directory, width or
+// styles changed. The section lists every changed file, so rebuilding it on
+// every frame would make each frame cost grow with the number of files.
+func (m *UI) sidebarFilesSection(cwd string, width int) string {
+	key := sidebarFilesKey{
+		files:  unsafe.SliceData(m.sessionFiles),
+		n:      len(m.sessionFiles),
+		cwd:    cwd,
+		width:  width,
+		styles: m.com.Styles,
+	}
+	if m.sidebarFiles.valid && m.sidebarFiles.key == key {
+		return m.sidebarFiles.section
+	}
+	section := m.filesInfo(cwd, width, fileChangeCount(m.sessionFiles), true)
+	m.sidebarFiles = sidebarFilesCache{key: key, section: section, valid: true}
+	return section
+}
+
+// sidebarSkillsSection returns the sidebar's skills section, rendering it
+// only when the skill list or width changed. It lists every skill, built-in
+// ones included, so it is the costliest section to rebuild per frame.
+func (m *UI) sidebarSkillsSection(width int) string {
+	items := m.skillStatusItems()
+	if m.skillsSection == "" || m.skillsSectionWidth != width {
+		m.skillsSection = m.skillsInfo(width, len(items), true)
+		m.skillsSectionWidth = width
+	}
+	return m.skillsSection
+}
+
+// sidebarMemo holds what the sidebar was last joined and clipped from, and
+// the results, so frames that change none of it reuse them.
+type sidebarMemo struct {
+	// sections are the sections sidebarContent was joined from.
+	sections []string
+	// logoOut and contentOut are the clipped logo and content drawn for the
+	// inputs beside them.
+	logo, content         string
+	offset, width, height int
+	logoOut, contentOut   string
 }
 
 // updateSidebarScrollState renders the sidebar content and computes scroll
@@ -96,9 +165,9 @@ func (m *UI) updateSidebarScrollState() {
 	// Render all items without truncation; virtual scrolling handles overflow.
 	lspSection := m.lspInfo(contentWidth, len(m.lspStates), true)
 	mcpSection := m.mcpInfo(contentWidth, mcpCount(m.com.Config().MCP.Sorted(), m.mcpStates), true)
-	skillsSection := m.skillsInfo(contentWidth, len(m.skillStatusItems()), true)
+	skillsSection := m.sidebarSkillsSection(contentWidth)
 	channels := m.channelStatusItems()
-	filesSection := m.filesInfo(m.com.Workspace.WorkingDir(), contentWidth, fileChangeCount(m.sessionFiles), true)
+	filesSection := m.sidebarFilesSection(m.com.Workspace.WorkingDir(), contentWidth)
 
 	// Build the scrollable content. The subagent section renders empty
 	// until something is dispatched, so it takes no space in a session
@@ -115,6 +184,9 @@ func (m *UI) updateSidebarScrollState() {
 	if subAgentSection := m.subAgentsInfo(subAgents, contentWidth, len(subAgents), true); subAgentSection != "" {
 		sections = append(sections, subAgentSection, "")
 	}
+	if m.backgroundJobs > 0 {
+		sections = append(sections, t.Resource.AdditionalText.Render(backgroundJobsLabel(m.backgroundJobs)+" running in background"), "")
+	}
 	sections = append(sections,
 		filesSection,
 		"",
@@ -129,7 +201,13 @@ func (m *UI) updateSidebarScrollState() {
 	if len(channels) > 0 {
 		sections = append(sections, "", m.channelsInfo(channels, contentWidth, len(channels), true))
 	}
-	content := lipgloss.JoinVertical(lipgloss.Left, sections...)
+	// Sections rarely change between frames, and joining them pads every
+	// line to the widest one.
+	content := m.sidebarContent
+	if !slices.Equal(sections, m.sidebarMemo.sections) {
+		content = lipgloss.JoinVertical(lipgloss.Left, sections...)
+		m.sidebarMemo.sections = sections
+	}
 
 	totalLines := strings.Count(content, "\n") + 1
 	m.sidebarContent = content
@@ -166,37 +244,42 @@ func (m *UI) drawSidebar(scr uv.Screen, area uv.Rectangle) {
 	contentHeight := m.sidebarContentHeight
 	totalLines := m.sidebarTotalLines
 
+	logoHeight := lipgloss.Height(sidebarLogo)
 	var logoRect, contentRect image.Rectangle
 	layout.Vertical(
-		layout.Len(lipgloss.Height(sidebarLogo)),
+		layout.Len(logoHeight),
 		layout.Fill(1),
 	).Split(area).Assign(&logoRect, &contentRect)
-
-	// Slice visible lines.
-	end := min(m.sidebarOffset+contentHeight, totalLines)
-	lines := strings.Split(m.sidebarContent, "\n")
-	visibleLines := lines[m.sidebarOffset:end]
-	visibleStr := strings.Join(visibleLines, "\n")
 
 	// Determine scrollbar visibility: always visible when focused, otherwise
 	// auto-hide.
 	scrollbarVisible := totalLines > contentHeight && (m.sidebarScrollbarVisible || m.focus == uiFocusSidebar)
 
-	// Draw the fixed logo.
-	uv.NewStyledString(
-		lipgloss.NewStyle().
+	// Clipping the logo and the visible content restyles every line, so it
+	// is redone only when what is drawn changed.
+	c := &m.sidebarMemo
+	if c.logo != sidebarLogo || c.content != m.sidebarContent || c.offset != m.sidebarOffset ||
+		c.width != contentWidth || c.height != contentHeight {
+		end := min(m.sidebarOffset+contentHeight, totalLines)
+		lines := strings.Split(m.sidebarContent, "\n")
+		visibleStr := strings.Join(lines[m.sidebarOffset:end], "\n")
+		c.logo, c.content, c.offset = sidebarLogo, m.sidebarContent, m.sidebarOffset
+		c.width, c.height = contentWidth, contentHeight
+		c.logoOut = lipgloss.NewStyle().
 			MaxWidth(contentWidth).
-			MaxHeight(lipgloss.Height(sidebarLogo)).
-			Render(sidebarLogo),
-	).Draw(scr, logoRect)
-
-	// Draw the visible content in the scrollable area.
-	uv.NewStyledString(
-		lipgloss.NewStyle().
+			MaxHeight(logoHeight).
+			Render(sidebarLogo)
+		c.contentOut = lipgloss.NewStyle().
 			MaxWidth(contentWidth).
 			MaxHeight(contentHeight).
-			Render(visibleStr),
-	).Draw(scr, contentRect)
+			Render(visibleStr)
+	}
+
+	// Draw the fixed logo.
+	uv.NewStyledString(c.logoOut).Draw(scr, logoRect)
+
+	// Draw the visible content in the scrollable area.
+	uv.NewStyledString(c.contentOut).Draw(scr, contentRect)
 
 	// Draw scrollbar in the reserved column.
 	if scrollbarVisible {

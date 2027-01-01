@@ -158,6 +158,10 @@ func blendTint(fg, bg color.Color, fraction float64) color.Color {
 	return gradient[i]
 }
 
+// attachmentHighlightBlend is how far a highlighted attachment chip moves
+// toward the background color.
+const attachmentHighlightBlend = 0.4
+
 // minBadgeInkContrast is the WCAG contrast below which [badgeInk] looks for
 // a more legible ink: the 3:1 floor for bold and large text.
 const minBadgeInkContrast = 3.0
@@ -250,9 +254,8 @@ func quickStyle(o quickStyleOpts) Styles {
 	// Populate color fields
 	s.WorkingGradFromColor = o.primary
 	s.WorkingGradToColor = o.secondary
-	s.WorkingLabelColor = o.fgBase
 	s.WorkingTimerColor = o.fgMostSubtle
-	s.ThinkingLabelColor = o.fgMoreSubtle
+	s.WorkingLabelColor = s.WorkingTimerColor
 	s.CanceledLabelColor = o.fgMoreSubtle
 
 	s.TextInput = textinput.Styles{
@@ -865,6 +868,14 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Tool.JobPID = muted
 	s.Tool.JobDescription = subtle
 
+	// Terminal tool header styles. The action chip is colored by what the
+	// agent did to the session; keystrokes it sent get their own accent.
+	s.Tool.TerminalActionStart = base.Foreground(o.success)
+	s.Tool.TerminalActionWrite = base.Foreground(o.info)
+	s.Tool.TerminalActionRead = base.Foreground(o.fgMoreSubtle)
+	s.Tool.TerminalActionKill = base.Foreground(o.destructive)
+	s.Tool.TerminalKeys = base.Foreground(o.secondary)
+
 	// Agent task styles
 	s.Tool.AgentTaskTag = base.Bold(true).Padding(0, 1).MarginLeft(2).Background(o.infoMoreSubtle).Foreground(o.onPrimary)
 	s.Tool.AgentPrompt = muted
@@ -881,8 +892,7 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Tool.TodoInProgressIcon = base.Foreground(o.successMostSubtle)
 	s.Tool.TodoPendingIcon = base.Foreground(o.fgMoreSubtle)
 	s.Tool.TodoStatusNote = lipgloss.NewStyle().Foreground(o.fgMostSubtle)
-	s.Tool.TodoItem = lipgloss.NewStyle().Foreground(o.fgBase)
-	s.Tool.TodoJustStarted = lipgloss.NewStyle().Foreground(o.fgBase)
+	s.Tool.TodoItem = muted
 
 	// MCP styles
 	s.Tool.MCPName = base.Foreground(o.info)
@@ -1063,6 +1073,7 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.ModelInfo.Reasoning = lipgloss.NewStyle().Foreground(o.fgMostSubtle).PaddingLeft(2)
 	s.ModelInfo.TokenCount = lipgloss.NewStyle().Foreground(o.fgMostSubtle)
 	s.ModelInfo.TokenPercentage = lipgloss.NewStyle().Foreground(o.fgMoreSubtle)
+	s.ModelInfo.ContextFull = lipgloss.NewStyle().Foreground(o.warning)
 	s.ModelInfo.EstimatedUsagePrefix = s.ModelInfo.TokenPercentage
 	s.ModelInfo.Cost = lipgloss.NewStyle().Foreground(o.fgMoreSubtle)
 	s.ModelInfo.HypercreditIcon = lipgloss.NewStyle().Foreground(o.secondary)
@@ -1145,6 +1156,16 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Messages.ChannelInfoSender = muted
 	s.Messages.ChannelInfoProvider = subtle
 	s.Messages.ChannelInfoTimestamp = subtle
+	s.Messages.RecoveryIcon = subtle
+	s.Messages.RecoveryText = subtle
+
+	// Compaction section styles. A checkpoint is not a reply, and the
+	// scissors rule is how the transcript says so; info rather than plan's
+	// hue keeps the two distinguishable when a plan gets summarized later.
+	s.Messages.CompactionScissors = lipgloss.NewStyle().Foreground(o.fgMostSubtle)
+	s.Messages.CompactionHeader = lipgloss.NewStyle().
+		Foreground(o.info).Bold(true)
+	s.Messages.CompactionNote = lipgloss.NewStyle().Foreground(o.fgMoreSubtle)
 
 	// Thinking section styles
 	s.Messages.ThinkingBox = subtle.Background(o.bgLeastVisible)
@@ -1168,7 +1189,7 @@ func quickStyle(o quickStyleOpts) Styles {
 	// secondary hints like keybind shortcuts, so mute it when blurred and
 	// keep it readable on the focused row.
 	s.Dialog.ListItem.InfoBlurred = lipgloss.NewStyle().Foreground(o.fgMostSubtle)
-	s.Dialog.ListItem.InfoFocused = lipgloss.NewStyle().Foreground(o.fgBase)
+	s.Dialog.ListItem.InfoFocused = lipgloss.NewStyle().Foreground(o.onPrimary)
 
 	// Dialog.Models
 	s.Dialog.Models.ConfiguredText = lipgloss.NewStyle().Foreground(o.fgMostSubtle)
@@ -1182,7 +1203,21 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Dialog.Quit.Content = lipgloss.NewStyle().Foreground(o.fgBase)
 	s.Dialog.Quit.Hint = lipgloss.NewStyle().Foreground(o.fgMostSubtle)
 	s.Dialog.Quit.Warning = lipgloss.NewStyle().Foreground(o.destructive)
-	s.Dialog.Quit.Frame = lipgloss.NewStyle().BorderForeground(o.primary).Border(lipgloss.RoundedBorder()).Padding(1, 2)
+	s.Dialog.Quit.Frame = lipgloss.NewStyle().BorderForeground(o.primary).Border(lipgloss.RoundedBorder()).Padding(1, 1)
+
+	// Dialog.ModeMenu. Each mode's accent is the fill of its status badge,
+	// so the menu previews the badge a choice leads to.
+	s.Dialog.ModeMenu.Border = lipgloss.NewStyle().Foreground(o.primary)
+	s.Dialog.ModeMenu.Title = base.Foreground(o.primary)
+	s.Dialog.ModeMenu.Name = lipgloss.NewStyle().Foreground(o.fgBase)
+	s.Dialog.ModeMenu.Desc = lipgloss.NewStyle().Foreground(o.fgMoreSubtle)
+	s.Dialog.ModeMenu.Key = lipgloss.NewStyle().Foreground(o.fgMoreSubtle)
+	s.Dialog.ModeMenu.DefaultTag = lipgloss.NewStyle().Foreground(o.fgMoreSubtle).SetString("(default)")
+	s.Dialog.ModeMenu.Check = lipgloss.NewStyle().Foreground(o.successMoreSubtle).SetString(CheckIcon)
+	s.Dialog.ModeMenu.NormalAccent = o.success
+	s.Dialog.ModeMenu.PlanAccent = o.primary
+	s.Dialog.ModeMenu.YoloAccent = o.busy
+	s.Dialog.ModeMenu.SysadminAccent = o.destructive
 	s.Dialog.View = base.Border(lipgloss.RoundedBorder()).BorderForeground(o.primary)
 	s.Dialog.PrimaryText = base.Padding(0, 1).Foreground(o.primary)
 	s.Dialog.SecondaryText = base.Padding(0, 1).Foreground(o.fgMostSubtle)
@@ -1201,6 +1236,7 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Dialog.PromptKey = base.Foreground(o.fgSubtle).Padding(0, 1)
 	s.Dialog.SSHMessage = base.Foreground(o.fgSubtle).Padding(0, 1)
 	s.Dialog.SSHKey = base.Foreground(o.fgSubtle).Padding(0, 1)
+	s.Dialog.SSHKeyValue = base.Foreground(o.fgMoreSubtle)
 
 	s.Dialog.List = base.Margin(0, 0, 1, 0)
 	s.Dialog.ContentPanel = base.Background(o.bgLessVisible).Foreground(o.fgBase).Padding(1, 2)
@@ -1232,9 +1268,9 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Dialog.OAuth.UserCodeBg = o.bgLeastVisible
 
 	s.Dialog.Arguments.Content = base.Padding(1)
-	s.Dialog.Arguments.Description = base.MarginBottom(1).MaxHeight(3)
+	s.Dialog.Arguments.Description = base.MarginBottom(1)
 	s.Dialog.Arguments.InputLabelBlurred = base.Foreground(o.fgMoreSubtle)
-	s.Dialog.Arguments.InputLabelFocused = base.Bold(true)
+	s.Dialog.Arguments.InputLabelFocused = base
 	s.Dialog.Arguments.InputRequiredMarkBlurred = base.Foreground(o.fgMoreSubtle).SetString("*")
 	s.Dialog.Arguments.InputRequiredMarkFocused = base.Foreground(o.primary).Bold(true).SetString("*")
 
@@ -1255,18 +1291,21 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Dialog.Sessions.RenamingingItemFocused = s.Dialog.SelectedItem.UnsetBackground().UnsetForeground()
 	s.Dialog.Sessions.RenamingPlaceholder = base.Foreground(o.fgMoreSubtle)
 	s.Dialog.Sessions.InfoBlurred = lipgloss.NewStyle().Foreground(o.fgMostSubtle)
-	s.Dialog.Sessions.InfoFocused = lipgloss.NewStyle().Foreground(o.fgBase)
+	s.Dialog.Sessions.InfoFocused = lipgloss.NewStyle().Foreground(o.onPrimary)
 
 	s.Status.Help = lipgloss.NewStyle().Padding(0, 1)
-	s.Status.ModeBadgePlan = lipgloss.NewStyle().Foreground(o.fgBase).Background(o.primary).Padding(0, 1).Bold(true).SetString("PLAN MODE")
-	s.Status.ModeBadgeYolo = lipgloss.NewStyle().Foreground(badgeInk(o.busy, o.bgBase, o.fgBase)).Background(o.busy).Padding(0, 1).Bold(true).SetString("YOLO MODE")
-	s.Status.ModeBadgeSysadmin = lipgloss.NewStyle().Foreground(badgeInk(o.destructive, o.bgBase, o.fgBase)).Background(o.destructive).Padding(0, 1).Bold(true).SetString("SYSADMIN MODE")
+	s.Status.ModeBadgeNormal = lipgloss.NewStyle().Foreground(badgeInk(o.success, o.bgBase, o.fgBase)).Background(o.success).Padding(0, 1).Bold(true).SetString("NORMAL")
+	s.Status.ModeBadgePlan = lipgloss.NewStyle().Foreground(o.fgBase).Background(o.primary).Padding(0, 1).Bold(true).SetString("PLAN")
+	s.Status.ModeBadgeYolo = lipgloss.NewStyle().Foreground(badgeInk(o.busy, o.bgBase, o.fgBase)).Background(o.busy).Padding(0, 1).Bold(true).SetString("YOLO")
+	s.Status.ModeBadgeSysadmin = lipgloss.NewStyle().Foreground(badgeInk(o.destructive, o.bgBase, o.fgBase)).Background(o.destructive).Padding(0, 1).Bold(true).SetString("SYSADMIN")
 	s.Status.ModeBannerPlanBadge = s.Status.ModeBadgePlan
 	s.Status.ModeBannerPlan = lipgloss.NewStyle().Foreground(o.fgBase).Background(o.planMoreSubtle).Padding(0, 1)
 	s.Status.ModeBannerYoloBadge = s.Status.ModeBadgeYolo
 	s.Status.ModeBannerYolo = lipgloss.NewStyle().Foreground(badgeInk(o.yolo, o.bgBase, o.fgBase)).Background(o.yolo).Padding(0, 1)
 	s.Status.ModeBannerSysadminBadge = s.Status.ModeBadgeSysadmin
 	s.Status.ModeBannerSysadmin = lipgloss.NewStyle().Foreground(badgeInk(o.destructiveSubtle, o.bgBase, o.fgBase)).Background(o.destructiveSubtle).Padding(0, 1)
+	s.Status.ModeBannerCodeBadge = s.Status.ModeBadgeNormal
+	s.Status.ModeBannerCode = lipgloss.NewStyle().Foreground(badgeInk(o.bgMostVisible, o.fgBase, o.bgBase)).Background(o.bgMostVisible).Padding(0, 1)
 	// The badges and toasts write a background role on a status fill;
 	// badgeInk swaps it for fgBase where that reads better (light themes).
 	s.Status.SuccessIndicator = base.Foreground(badgeInk(o.success, o.bgLessVisible, o.fgBase)).Background(o.success).Padding(0, 1).Bold(true).SetString("OKAY!")
@@ -1291,31 +1330,62 @@ func quickStyle(o quickStyleOpts) Styles {
 	s.Attachments.Text = attachmentIconStyle.SetString(TextIcon)
 	s.Attachments.Skill = attachmentIconStyle.SetString(SkillIcon)
 	s.Attachments.Normal = base.Padding(0, 1).Background(o.fgMoreSubtle).Foreground(o.fgBase)
+	// A highlighted chip darkens both halves toward the background.
+	nameDim := blendTint(o.bgBase, o.fgMoreSubtle, attachmentHighlightBlend)
+	s.Attachments.Focused = s.Attachments.Normal.Background(nameDim).Foreground(badgeInk(nameDim, o.fgBase, o.bgBase))
+	iconDim := blendTint(o.bgBase, o.success, attachmentHighlightBlend)
+	s.Attachments.IconFocused = base.Background(iconDim).Foreground(badgeInk(iconDim, o.bgLessVisible, o.fgBase))
 	// Remove and Deleting share the same slot on the right side of a chip
 	// and must keep the same geometry so toggling delete-mode doesn't
 	// shift the chips. Padding(0, 1) puts a colored cell on each side of the
 	// glyph so it isn't flush against the box edge, while MarginRight(1)
 	// keeps a transparent gap between adjacent chips.
 	s.Attachments.Remove = base.Padding(0, 1).MarginRight(1).Background(o.bgLessVisible).Foreground(o.fgSubtle).SetString(RemoveIcon)
+	s.Attachments.RemoveHover = s.Attachments.Remove.Background(o.destructive).Foreground(o.fgBase)
 	s.Attachments.Deleting = base.Padding(0, 1).MarginRight(1).Bold(true).Background(o.destructive).Foreground(o.fgBase)
 	s.Attachments.More = base.Foreground(o.fgSubtle)
 
 	// Pills styles
 	s.Pills.Base = base.Padding(0, 1)
 	s.Pills.Focused = base.Padding(0, 1).BorderStyle(lipgloss.RoundedBorder()).BorderForeground(o.bgMostVisible)
-	s.Pills.QueueItemPrefix = lipgloss.NewStyle().Foreground(o.fgMoreSubtle).SetString("  •")
+	s.Pills.Selected = s.Pills.Focused.BorderForeground(o.fgMoreSubtle)
+	s.Pills.QueueItemPrefix = lipgloss.NewStyle().Foreground(o.fgMoreSubtle).SetString("  " + TodoPendingIcon)
+	s.Pills.QueueAttachment = lipgloss.NewStyle().Foreground(o.success)
 	s.Pills.QueueItemText = lipgloss.NewStyle().Foreground(o.fgMoreSubtle)
 	s.Pills.QueueLabel = lipgloss.NewStyle().Foreground(o.fgBase)
+	s.Pills.InterruptedIcon = lipgloss.NewStyle().Foreground(o.attention).SetString(ToolPending)
+	s.Pills.ResumeIcon = lipgloss.NewStyle().Foreground(o.successMostSubtle).SetString(LoadingIcon)
+	s.Pills.StoppedIcon = lipgloss.NewStyle().Foreground(o.fgMostSubtle).SetString(ToolError)
 	s.Pills.QueueIconBase = lipgloss.NewStyle().Foreground(o.fgBase)
 	s.Pills.QueueGradFromColor = o.error
 	s.Pills.QueueGradToColor = o.secondary
 	s.Pills.TodoLabel = lipgloss.NewStyle().Foreground(o.fgBase)
 	s.Pills.TodoProgress = lipgloss.NewStyle().Foreground(o.fgMoreSubtle)
+	s.Pills.TodoItem = lipgloss.NewStyle().Foreground(o.fgBase)
 	s.Pills.TodoCurrentTask = lipgloss.NewStyle().Foreground(o.fgMostSubtle)
 	s.Pills.TodoSpinner = lipgloss.NewStyle().Foreground(o.successMostSubtle)
 	s.Pills.HelpKey = lipgloss.NewStyle().Foreground(o.fgMoreSubtle)
 	s.Pills.HelpText = lipgloss.NewStyle().Foreground(o.fgMostSubtle)
 	s.Pills.Area = base
+
+	// Terminal styles. The embedded interactive terminal gets a
+	// low-contrast frame like the pills, and its emulator defaults come
+	// from the theme so child output stays legible on the themed
+	// background.
+	s.Terminal.Border = base.
+		BorderStyle(lipgloss.RoundedBorder()).
+		BorderForeground(o.bgMostVisible)
+	s.Terminal.BorderFocused = s.Terminal.Border.BorderForeground(o.primary)
+	s.Terminal.Header = lipgloss.NewStyle().Foreground(o.fgMoreSubtle)
+	s.Terminal.Hint = lipgloss.NewStyle().Foreground(o.fgMostSubtle)
+	s.Terminal.Owner = lipgloss.NewStyle().Foreground(o.fgMoreSubtle)
+	s.Terminal.Running = lipgloss.NewStyle().Foreground(o.ansiBrightGreen)
+	s.Terminal.RunningLabel = lipgloss.NewStyle().Foreground(o.successMoreSubtle)
+	s.Terminal.Exited = lipgloss.NewStyle().Foreground(o.error)
+	s.Terminal.TooSmall = lipgloss.NewStyle().Foreground(o.fgSubtle)
+	s.Terminal.Fg = o.fgSubtle
+	s.Terminal.Bg = o.bgBase
+	s.Terminal.Cursor = o.secondary
 
 	return s
 }

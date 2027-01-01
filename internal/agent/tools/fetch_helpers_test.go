@@ -67,7 +67,7 @@ func TestWebFetchPreservesJSONNumbers(t *testing.T) {
 	}))
 	defer server.Close()
 
-	tool := NewWebFetchTool(t.TempDir(), server.Client())
+	tool := NewWebFetchTool(t.TempDir(), server.Client(), nil)
 	input, err := json.Marshal(WebFetchParams{URL: server.URL})
 	require.NoError(t, err)
 	response, err := tool.Run(context.Background(), fantasy.ToolCall{

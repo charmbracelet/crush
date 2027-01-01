@@ -68,6 +68,12 @@ builds:
       - arm
     goarm:
       - "7"
+    # With CGO_ENABLED=0, Go can internally link an Android PIE only on arm64.
+    # Go's internal/platform.MustLinkExternal requires external (cgo) linking
+    # for android/amd64, android/arm, and android/386.
+    # Run both builds with Go 1.27 to verify.
+    #   GOOS=android GOARCH=amd64 CGO_ENABLED=0 go build .  # cgo linking error
+    #   GOOS=android GOARCH=arm64 CGO_ENABLED=0 go build .  # aarch64 PIE
     ignore:
       - goos: android
         goarch: amd64

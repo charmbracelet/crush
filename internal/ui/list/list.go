@@ -1,7 +1,10 @@
 package list
 
 import (
+	"image"
 	"strings"
+
+	tea "charm.land/bubbletea/v2"
 )
 
 // List represents a list of items that can be lazily rendered. A list is
@@ -43,10 +46,15 @@ type List struct {
 	// cache is the F6 list-level render memo, keyed by item pointer and
 	// valid while the item's width and version match.
 	cache map[Item]*listCacheEntry
+	// rendered are the items whose entries hold lines.
+	rendered map[Item]struct{}
 
 	// dragItems are the items inside an active selection drag, whose
 	// entries are dropped when the drag begins and again when it ends.
 	dragItems map[Item]struct{}
+
+	// frame reuses the last Render output while the window is unchanged.
+	frame frameMemo
 }
 
 // listCacheEntry is the per-item entry in the list-level render memo.
@@ -65,6 +73,7 @@ func NewList(items ...Item) *List {
 	l.items = items
 	l.selectedIdx = -1
 	l.cache = make(map[Item]*listCacheEntry)
+	l.rendered = make(map[Item]struct{})
 	l.dragItems = make(map[Item]struct{})
 	return l
 }
@@ -88,6 +97,15 @@ func (l *List) SetSize(width, height int) {
 	}
 	l.width = width
 	l.height = height
+}
+
+// KeepScrollPosition runs fn, an in-place change the user made such as
+// expanding an item, without anchoring the rows below the first item.
+func (l *List) KeepScrollPosition(fn func()) {
+	idx, line := l.offsetIdx, l.offsetLine
+	fn()
+	l.itemHeight(idx)
+	l.offsetIdx, l.offsetLine = idx, line
 }
 
 // SetGap sets the gap between items.
@@ -166,20 +184,23 @@ func (l *List) TotalHeight() int {
 	return total
 }
 
-// Prewarm renders items in the range [from, from+batch) into the width
-// cache and returns the next index to warm (len(items) when done). It lets
-// a caller populate the per-item render cache incrementally across frames
-// so a later TotalHeight is instant instead of rendering everything at
-// once. Rendering is otherwise identical to what TotalHeight would do.
-func (l *List) Prewarm(from, batch int) int {
-	if from < 0 {
-		from = 0
-	}
-	end := min(from+batch, len(l.items))
-	for idx := from; idx < end; idx++ {
+// Prewarm renders items from index from into the width cache until stop
+// reports true or every item is cached, and returns the next index to warm
+// (len(items) when done). It always renders at least one item, so calls
+// with any stop make progress. It lets a caller populate the per-item
+// render cache incrementally across frames so a later TotalHeight is
+// instant instead of rendering everything at once. Rendering is otherwise
+// identical to what TotalHeight would do.
+func (l *List) Prewarm(from int, stop func() bool) int {
+	idx := max(from, 0)
+	for idx < len(l.items) {
 		l.itemHeight(idx)
+		idx++
+		if stop() {
+			break
+		}
 	}
-	return end
+	return idx
 }
 
 // Overflows reports whether the items' total height exceeds the given
@@ -268,9 +289,30 @@ func (l *List) itemHeight(idx int) int {
 		return 0
 	}
 	if entry == nil {
+		if h, ok := l.stableHeight(idx); ok {
+			return h
+		}
 		entry = l.render(idx, item)
 	}
 	return entry.height
+}
+
+// stableHeight returns the cached height of the item at idx when only its
+// version is out of date and the item reports that version bumps keep its
+// height (see [HeightStable]). The entry keeps its old version, so the
+// item still re-renders when drawn, and that render corrects the height
+// should it have changed after all.
+func (l *List) stableHeight(idx int) (int, bool) {
+	rawItem := l.items[idx]
+	hs, ok := rawItem.(HeightStable)
+	if !ok || !hs.HeightStable() {
+		return 0, false
+	}
+	entry := l.cache[rawItem]
+	if entry == nil || entry.width != l.width {
+		return 0, false
+	}
+	return entry.height, true
 }
 
 // drawEntry returns a current, drawable entry for the given index,
@@ -325,17 +367,36 @@ func (l *List) render(idx int, item Item) *listCacheEntry {
 	}
 	if entry.height != len(lines) {
 		l.totalHeightValid = false
+		// A partly scrolled-out first item grows into the offset, so the
+		// rows below it stay where the user is reading.
+		if idx == l.offsetIdx && l.offsetLine > 0 && l.rowsBelowVisible(entry.height) {
+			l.offsetLine = max(0, l.offsetLine+len(lines)-entry.height)
+		}
 	}
 	// The version is read after Render so a bump Render itself causes is
 	// not mistaken for a later mutation.
 	*entry = listCacheEntry{width: l.width, version: rawItem.Version(), height: len(lines), lines: lines}
+	l.rendered[rawItem] = struct{}{}
 	return entry
+}
+
+// rowsBelowVisible reports whether a later item shows under a first item
+// that was firstHeight lines tall.
+func (l *List) rowsBelowVisible(firstHeight int) bool {
+	return firstHeight > 0 && l.offsetIdx < len(l.items)-1 &&
+		firstHeight-l.offsetLine+max(l.gap, 0) < l.height
+}
+
+// forget drops what is cached for item.
+func (l *List) forget(item Item) {
+	delete(l.cache, item)
+	delete(l.rendered, item)
 }
 
 // invalidateAll drops every cache entry. Called on width changes.
 func (l *List) invalidateAll() {
 	for k := range l.cache {
-		delete(l.cache, k)
+		l.forget(k)
 	}
 	l.totalHeightValid = false
 }
@@ -343,7 +404,7 @@ func (l *List) invalidateAll() {
 // Invalidate drops the cache entry for the given item, forcing a re-render
 // on next use. No-op if the item is not in the cache.
 func (l *List) Invalidate(item Item) {
-	delete(l.cache, item)
+	l.forget(item)
 }
 
 // Restyle runs restyle on every item for a change that affects colours but
@@ -375,7 +436,7 @@ func (l *List) retainCacheFor(items []Item) {
 	}
 	for k := range l.cache {
 		if _, ok := keep[k]; !ok {
-			delete(l.cache, k)
+			l.forget(k)
 		}
 	}
 }
@@ -395,7 +456,7 @@ func (l *List) BeginSelectionDrag(startIdx, endIdx int) {
 	endIdx = min(endIdx, len(l.items)-1)
 	for _, it := range l.items[startIdx : endIdx+1] {
 		l.dragItems[it] = struct{}{}
-		delete(l.cache, it)
+		l.forget(it)
 	}
 }
 
@@ -404,19 +465,13 @@ func (l *List) BeginSelectionDrag(startIdx, endIdx int) {
 func (l *List) EndSelectionDrag() {
 	for it := range l.dragItems {
 		delete(l.dragItems, it)
-		delete(l.cache, it)
+		l.forget(it)
 	}
 }
 
 // ScrollToIndex scrolls the list to the given item index.
 func (l *List) ScrollToIndex(index int) {
-	if index < 0 {
-		index = 0
-	}
-	if index >= len(l.items) {
-		index = len(l.items) - 1
-	}
-	l.offsetIdx = index
+	l.offsetIdx = max(0, min(index, len(l.items)-1))
 	l.offsetLine = 0
 }
 
@@ -512,6 +567,89 @@ func (l *List) VisibleItemIndices() (startIdx, endIdx int) {
 	return startIdx, endIdx
 }
 
+// NearbyItemIndices widens [List.VisibleItemIndices] to the items within
+// margin rows of the viewport, stopping at items that were not rendered at
+// this width yet.
+func (l *List) NearbyItemIndices(margin int) (startIdx, endIdx int) {
+	startIdx, endIdx = l.VisibleItemIndices()
+	below := l.height + l.offsetLine
+	for idx := startIdx; idx <= endIdx && idx < len(l.items); idx++ {
+		below -= l.itemHeight(idx) + max(l.gap, 0)
+	}
+	// rows is what is left of the margin past the visible items' own rows.
+	reach := func(idx, step, rows int) int {
+		for ; rows > 0 && idx+step >= 0 && idx+step < len(l.items); idx += step {
+			entry := l.cache[l.items[idx+step]]
+			if entry == nil || entry.width != l.width {
+				break
+			}
+			rows -= entry.height + max(l.gap, 0)
+		}
+		return idx
+	}
+	return reach(startIdx, -1, margin-l.offsetLine), reach(endIdx, 1, margin+below)
+}
+
+// ReleaseFar drops the renders of all items but those from startIdx to endIdx.
+// Their heights stay, and they render again once drawn.
+func (l *List) ReleaseFar(startIdx, endIdx int) {
+	if len(l.rendered) <= endIdx-startIdx+1 {
+		return
+	}
+	near := make(map[Item]struct{}, endIdx-startIdx+1)
+	for idx := startIdx; idx <= endIdx && idx < len(l.items); idx++ {
+		near[l.items[idx]] = struct{}{}
+	}
+	for item := range l.rendered {
+		if _, ok := near[item]; ok {
+			continue
+		}
+		delete(l.rendered, item)
+		if entry := l.cache[item]; entry != nil {
+			entry.lines, entry.stale = nil, true
+		}
+		if r, ok := item.(RenderReleaser); ok {
+			r.ReleaseRender()
+		}
+	}
+}
+
+// ReleaseUndrawn drops the caches of an item that was rendered for something
+// other than drawing it, such as copying its text.
+func (l *List) ReleaseUndrawn(item Item) {
+	if _, drawn := l.rendered[item]; drawn {
+		return
+	}
+	if r, ok := item.(RenderReleaser); ok {
+		r.ReleaseRender()
+	}
+}
+
+// Settle renders the visible items and moves a scroll offset that ends up
+// past the end back to it, so positions read afterwards are those the next
+// [List.Render] draws.
+func (l *List) Settle() {
+	if len(l.items) > 0 {
+		l.settledWindow()
+	}
+}
+
+// settledWindow returns the visible lines after clamping the scroll offset.
+func (l *List) settledWindow() []string {
+	budget := max(l.height, 0)
+	lines := l.renderWindow(budget)
+	// A window that ends before the viewport is full while scrolled means
+	// the offset is past the end: content below it shrank or went away
+	// (an item removed, a tail that collapsed, a filter). Clamp so the
+	// view never sits lifted off the bottom. Checking only the underfilled
+	// case keeps the common path free of the tail walk.
+	if len(lines) < budget && (l.offsetIdx > 0 || l.offsetLine > 0) {
+		l.ScrollToBottom()
+		lines = l.renderWindow(budget)
+	}
+	return lines
+}
+
 // Render renders the list and returns the visible lines.
 //
 // F7: per-item slicing is bounded by the remaining viewport budget so
@@ -526,19 +664,8 @@ func (l *List) Render() string {
 		return ""
 	}
 
-	budget := max(l.height, 0)
-	lines := l.renderWindow(budget)
-	// A window that ends before the viewport is full while scrolled means
-	// the offset is past the end: content below it shrank or went away
-	// (an item removed, a tail that collapsed, a filter). Clamp so the
-	// view never sits lifted off the bottom. Checking only the underfilled
-	// case keeps the common path free of the tail walk.
-	if len(lines) < budget && (l.offsetIdx > 0 || l.offsetLine > 0) {
-		l.ScrollToBottom()
-		lines = l.renderWindow(budget)
-	}
-
-	l.height = budget
+	l.height = max(l.height, 0)
+	lines := l.settledWindow()
 
 	if l.reverse {
 		// Reverse the lines so the list renders bottom-to-top.
@@ -547,12 +674,13 @@ func (l *List) Render() string {
 		}
 	}
 
-	return strings.Join(lines, "\n")
+	return l.frame.join(lines)
 }
 
 // renderWindow collects at most budget lines starting at the scroll offset.
 func (l *List) renderWindow(budget int) []string {
-	lines := make([]string, 0, budget)
+	lines := l.frame.buf()
+	l.drawEntry(l.offsetIdx) // May anchor offsetLine, so draw before reading it.
 	currentIdx := l.offsetIdx
 	currentOffset := l.offsetLine
 
@@ -608,6 +736,32 @@ func (l *List) renderWindow(budget int) []string {
 	return lines
 }
 
+// Images returns the pictures of the visible items that implement
+// [ImageItem], placed relative to origin, the screen cell of the list's
+// top-left corner, and clipped to the viewport. Call it after [List.Render]
+// so the positions match the rendered frame. A reversed list shows none.
+func (l *List) Images(origin image.Point) []tea.Image {
+	if l.reverse {
+		return nil
+	}
+	var imgs []tea.Image
+	view := image.Rect(0, 0, l.width, l.height).Add(origin)
+	y := -l.offsetLine
+	for idx := l.offsetIdx; idx < len(l.items) && y < l.height; idx++ {
+		if item, ok := l.items[idx].(ImageItem); ok {
+			for _, img := range item.Images(l.width) {
+				img.X += origin.X
+				img.Y += origin.Y + y
+				clip := view
+				img.Clip = &clip
+				imgs = append(imgs, img)
+			}
+		}
+		y += l.itemHeight(idx) + l.gap
+	}
+	return imgs
+}
+
 // PrependItems prepends items to the list.
 func (l *List) PrependItems(items ...Item) {
 	l.items = append(items, l.items...)
@@ -628,7 +782,7 @@ func (l *List) PrependItems(items ...Item) {
 func (l *List) SetItems(items ...Item) {
 	l.items = items
 	l.selectedIdx = min(l.selectedIdx, len(l.items)-1)
-	l.offsetIdx = min(l.offsetIdx, len(l.items)-1)
+	l.offsetIdx = max(0, min(l.offsetIdx, len(l.items)-1))
 	l.offsetLine = 0
 	l.retainCacheFor(items)
 	l.totalHeightValid = false
@@ -653,7 +807,7 @@ func (l *List) RemoveItem(idx int) {
 
 	// Drop the cache entry for the removed item; entries for stable
 	// items stay valid because they are keyed by pointer, not index.
-	delete(l.cache, removed)
+	l.forget(removed)
 	delete(l.dragItems, removed)
 
 	// Adjust selection if needed

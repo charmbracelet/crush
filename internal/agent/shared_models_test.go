@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/charmbracelet/crush/internal/agent/prompt"
+	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/stretchr/testify/require"
 )
@@ -65,6 +66,7 @@ func TestSubAgentRetriesWithRenewedCredential(t *testing.T) {
 	cfg.SetupAgents()
 
 	coord := &coordinator{
+		mcp:         mcp.NewManager(cfg),
 		cfg:         cfg,
 		sessions:    env.sessions,
 		messages:    env.messages,
@@ -105,23 +107,16 @@ func TestSubAgentRetriesWithRenewedCredential(t *testing.T) {
 	require.Equal(t, "Bearer second", seen[len(seen)-1])
 }
 
+// A retry mid-turn uses a refreshed build of the model the turn started on,
+// never the model the default has switched to since.
 func TestTurnKeepsItsModelAcrossARebuild(t *testing.T) {
 	t.Parallel()
+	c, _ := newOverrideTestCoordinator(t)
 
-	model := func(provider, id string) Model {
-		return Model{
-			Model:    &finishStreamModel{text: provider + "/" + id},
-			ModelCfg: config.SelectedModel{Provider: provider, Model: id},
-		}
-	}
-	started := model("openai", "gpt")
-	current := started
-	a := &sessionAgent{models: func() ModelSet { return ModelSet{Large: current} }}
+	started := c.mainModels().Large
+	c.cfg.OverridePreferredModel(config.SelectedModelTypeLarge, config.SelectedModel{Provider: "other", Model: "other-model"})
 
-	rebuilt := model("openai", "gpt")
-	current = rebuilt
-	require.Same(t, rebuilt.Model, a.currentBuildOf(started), "a refreshed build of the same model is used")
-
-	current = model("anthropic", "claude")
-	require.Same(t, started.Model, a.currentBuildOf(started), "a model switch waits for the next turn")
+	retry := started.latest()
+	require.NotEqual(t, buildID(started.Model), buildID(retry), "a refreshed build of the same model is used")
+	require.Equal(t, "mock-reasoner", retry.Model())
 }

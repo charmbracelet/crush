@@ -1,15 +1,13 @@
-Start a subagent that runs on its own and reports back later.
+Start a background subagent. It returns at once with the subagent's name (your `label` with a first name added, e.g. `betty-date-impl`). The result arrives later as a `<subagent-report>` under that name and wakes you with a new turn. Do other independent work, then end your turn. Do not poll or sleep.
 
-The call returns as soon as the subagent starts. It returns the subagent's name, which is your `label` with a first name in front (`date-impl` becomes something like `betty-date-impl`). Its result arrives as a `<subagent-report>` message under that name, once it finishes. Keep working on whatever does not depend on it. When nothing is left that does not, end your turn: the report wakes you with a new turn, so ending one here is not abandoning the task.
+Use it to fan out work or offload heavy reading. For an answer you need before continuing, use `agent`, which blocks.
 
-Use it to fan work out (a review, a search, an investigation across several scopes) or to hand off reading that would otherwise fill your context. For a quick lookup you need before doing anything else, use `agent` instead, which blocks and returns the answer.
+`label` names the scope (`auth-review`). Address the subagent by the returned name in `agent_send`, `agent_status`, and `agent_stop`.
 
-`label` describes the subagent's scope: `auth-review`, `db-layer`. Use the returned name for `agent_send`, `agent_status`, and `agent_stop`. Names are unique per session.
+`access`: `read` (default) inspects and runs but cannot edit; `write` can edit. In plan mode only `read` is available, and its subagents cannot run commands. Give parallel write subagents non-overlapping scopes.
 
-`access` is `read` (default) for a subagent that inspects and runs things but cannot edit, or `write` for one that makes a change. Give parallel `write` subagents scopes that do not overlap.
+The prompt is all it sees, not this conversation or other subagents. Say what to examine, what to do, and what to return.
 
-`model` runs this subagent on a different model than the session default. Name one from the list at the end of this description; it holds every provider you can use and the models each can serve. Omit `provider` to use the parent agent's provider; `provider` requires `model`. `reasoning` sets how hard the subagent thinks, using one of the values in brackets after its model in that list; when omitted the model's default applies. Without any of these the subagent runs on the session's model. The override is remembered: `agent_send` follow-ups and later resumes of the subagent keep running on it.
+`model` picks another model; call the crush_info tool with `models: true` for the providers you can use, their models, and each model's reasoning levels. `provider` requires `model` and defaults to the parent's. `reasoning` sets how hard the subagent thinks. The override persists for follow-ups and resumes.
 
-The prompt is all the subagent sees. It cannot see this conversation or other subagents. Say what to examine, what to do, and what shape the answer should take.
-
-Subagents keep running if the user interrupts your turn. After it reports, a subagent can still take follow-ups through `agent_send`.
+Subagents survive user interrupts and accept `agent_send` follow-ups after reporting. A subagent that reaches its step limit wraps up with a progress report, and one that loops keeps its session too; continue either with `agent_send` using its name.

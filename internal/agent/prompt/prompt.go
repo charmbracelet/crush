@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"text/template"
 	"time"
 
@@ -31,6 +32,11 @@ type Prompt struct {
 	canWrite   bool
 	toolNames  []string
 
+	// needsGitStatus reports whether the template mentions GitStatus.
+	// Collecting it spawns git twice, and prompts such as the task
+	// subagent's are rebuilt on every turn without ever rendering it.
+	needsGitStatus bool
+
 	// skillOverrides fetches the repository-scoped skill toggle state at
 	// Build time: which skills the repository disabled and which it
 	// re-enabled over the config. Nil means no overrides.
@@ -50,9 +56,22 @@ type PromptDat struct {
 	GlobalContextFiles []ContextFile
 	AvailSkillXML      string
 	CanWrite           bool
+	// Compact asks for the short form of the prompt, the default: the core
+	// rules without the extended guidance.
+	Compact bool
 	// ToolNames are the tools the agent is actually given, which is not
 	// always its whole configured set: some tools depend on the run mode.
 	ToolNames []string
+}
+
+// HasTool reports whether the agent is given the named tool.
+func (d PromptDat) HasTool(name string) bool {
+	return slices.Contains(d.ToolNames, name)
+}
+
+// Tools returns the subset of names the agent is given, in the order asked.
+func (d PromptDat) Tools(names ...string) []string {
+	return slices.DeleteFunc(slices.Clone(names), func(name string) bool { return !d.HasTool(name) })
 }
 
 type ContextFile struct {
@@ -116,7 +135,7 @@ func WithSkillOverrides(disabled, enabled func(ctx context.Context) []string) Op
 // NewPrompt parses promptTemplate up front, so a malformed template fails
 // here instead of on every turn that builds it.
 func NewPrompt(name, promptTemplate string, opts ...Option) (*Prompt, error) {
-	t, err := template.New(name).Parse(promptTemplate)
+	t, err := template.New(name).Funcs(template.FuncMap{"join": strings.Join}).Parse(promptTemplate)
 	if err != nil {
 		return nil, fmt.Errorf("parsing %s prompt template: %w", name, err)
 	}
@@ -124,6 +143,9 @@ func NewPrompt(name, promptTemplate string, opts ...Option) (*Prompt, error) {
 		name:     name,
 		template: t,
 		now:      time.Now,
+		// A plain text match is deliberately conservative: any template
+		// that could reach the field names it, so none goes without.
+		needsGitStatus: strings.Contains(promptTemplate, "GitStatus"),
 	}
 	for _, opt := range opts {
 		opt(p)
@@ -131,9 +153,11 @@ func NewPrompt(name, promptTemplate string, opts ...Option) (*Prompt, error) {
 	return p, nil
 }
 
-func (p *Prompt) Build(ctx context.Context, provider, model string, store *config.ConfigStore) (string, error) {
+// Build renders the prompt. omitTools names tools the agent is built
+// without for this model, so the prompt does not advertise them.
+func (p *Prompt) Build(ctx context.Context, provider, model string, store *config.ConfigStore, omitTools ...string) (string, error) {
 	var sb strings.Builder
-	d, err := p.promptData(ctx, provider, model, store)
+	d, err := p.promptData(ctx, provider, model, store, omitTools)
 	if err != nil {
 		return "", err
 	}
@@ -196,28 +220,35 @@ func ExpandPath(path string, store *config.ConfigStore) string {
 	return path
 }
 
-// loadContextFiles loads and deduplicates context files from a list of paths.
-func loadContextFiles(paths []string, store *config.ConfigStore) map[string][]ContextFile {
-	files := map[string][]ContextFile{}
+// loadContextFiles loads context files from a list of paths, including each
+// file once even if several paths lead to it, such as a symlink or another
+// spelling on a case-insensitive file system. The result follows the
+// configured order, since any reordering changes the system prompt and busts
+// the provider's prompt cache.
+func loadContextFiles(paths []string, store *config.ConfigStore) []ContextFile {
+	var seen []os.FileInfo
+	var out []ContextFile
 	for _, pth := range paths {
-		expanded := ExpandPath(pth, store)
-		pathKey := strings.ToLower(expanded)
-		if _, ok := files[pathKey]; ok {
-			continue
+		for _, file := range processContextPath(ExpandPath(pth, store), store) {
+			info, err := os.Stat(file.Path)
+			if err != nil {
+				continue
+			}
+			sameFile := func(other os.FileInfo) bool { return os.SameFile(info, other) }
+			if !slices.ContainsFunc(seen, sameFile) {
+				seen = append(seen, info)
+				out = append(out, file)
+			}
 		}
-		files[pathKey] = processContextPath(expanded, store)
 	}
-	return files
+	return out
 }
 
-func (p *Prompt) promptData(ctx context.Context, provider, model string, store *config.ConfigStore) (PromptDat, error) {
+func (p *Prompt) promptData(ctx context.Context, provider, model string, store *config.ConfigStore, omitTools []string) (PromptDat, error) {
 	workingDir := cmp.Or(p.workingDir, store.WorkingDir())
 	platform := cmp.Or(p.platform, runtime.GOOS)
 
 	cfg := store.Config()
-	contextFiles := loadContextFiles(cfg.Options.ContextPaths, store)
-	globalContextFiles := loadContextFiles(cfg.Options.GlobalContextPaths, store)
-
 	// Discover and load skills metadata.
 	var availSkillXML string
 
@@ -245,30 +276,16 @@ func (p *Prompt) promptData(ctx context.Context, provider, model string, store *
 	// Deduplicate: user skills override builtins with the same name.
 	allSkills = skills.Deduplicate(allSkills)
 
-	// Filter out disabled skills.
-	allSkills = skills.Filter(allSkills, cfg.Options.DisabledSkills)
-
-	// Apply repository-scoped toggle overrides on top: repo-disabled
-	// skills hide too, and config-disabled skills with a repository
-	// enabled override come back for this repository.
+	// Filter out disabled skills. Repository-scoped overrides merge into
+	// the config list: repo-disabled skills hide even without a config
+	// entry, and a repo-enabled override restores a config-disabled
+	// skill unless the repository also disables it.
+	disabled := cfg.Options.DisabledSkills
 	if p.skillOverrides != nil {
 		repoDisabled, repoEnabled := p.skillOverrides(ctx)
-		effective := make(map[string]bool, len(repoDisabled))
-		for _, name := range repoDisabled {
-			effective[name] = true
-		}
-		for _, name := range repoEnabled {
-			delete(effective, name)
-		}
-		if len(effective) > 0 {
-			disabled := make([]string, 0, len(effective))
-			for name := range effective {
-				disabled = append(disabled, name)
-			}
-			slices.Sort(disabled)
-			allSkills = skills.Filter(allSkills, disabled)
-		}
+		disabled = skills.EffectiveDisabled(disabled, repoDisabled, repoEnabled)
 	}
+	allSkills = skills.Filter(allSkills, disabled)
 
 	if len(allSkills) > 0 {
 		availSkillXML = skills.ToPromptXML(allSkills)
@@ -285,9 +302,15 @@ func (p *Prompt) promptData(ctx context.Context, provider, model string, store *
 		Date:          p.now().Format("1/2/2006"),
 		AvailSkillXML: availSkillXML,
 		CanWrite:      p.canWrite,
-		ToolNames:     p.toolNames,
+		Compact:       cfg.Options.UseCompactPrompt(),
+		ToolNames: slices.DeleteFunc(slices.Clone(p.toolNames), func(name string) bool {
+			return slices.Contains(omitTools, name)
+		}),
+
+		ContextFiles:       loadContextFiles(cfg.Options.ContextPaths, store),
+		GlobalContextFiles: loadContextFiles(cfg.Options.GlobalContextPaths, store),
 	}
-	if isGit {
+	if isGit && p.needsGitStatus {
 		var err error
 		data.GitStatus, err = getGitStatus(ctx, store.WorkingDir())
 		if err != nil {
@@ -295,12 +318,6 @@ func (p *Prompt) promptData(ctx context.Context, provider, model string, store *
 		}
 	}
 
-	for _, files := range contextFiles {
-		data.ContextFiles = append(data.ContextFiles, files...)
-	}
-	for _, files := range globalContextFiles {
-		data.GlobalContextFiles = append(data.GlobalContextFiles, files...)
-	}
 	return data, nil
 }
 
@@ -310,18 +327,19 @@ func isGitRepo(dir string) bool {
 }
 
 func getGitStatus(ctx context.Context, dir string) (string, error) {
-	sh := shell.NewShell(&shell.Options{
-		WorkingDir: dir,
-	})
 	branch := getGitBranch(dir)
-	status, err := getGitStatusSummary(ctx, sh)
-	if err != nil {
-		return "", err
+	// Nobody approved these commands, so git runs hardened, and not at all
+	// unless the repository's config is known to be inert.
+	if _, untrusted := shell.UntrustedGitConfig(ctx, dir); untrusted {
+		return branch, nil
 	}
-	commits, err := getGitRecentCommits(ctx, sh)
-	if err != nil {
-		return "", err
-	}
+	// The first request waits on this, so both commands run at once and
+	// straight from os/exec: the shell interpreter costs more than git.
+	var status string
+	var wg sync.WaitGroup
+	wg.Go(func() { status = getGitStatusSummary(ctx, dir) })
+	commits := getGitRecentCommits(ctx, dir)
+	wg.Wait()
 	return branch + status + commits, nil
 }
 
@@ -337,25 +355,32 @@ func getGitBranch(dir string) string {
 	return fmt.Sprintf("Current branch: %s\n", branch)
 }
 
-func getGitStatusSummary(ctx context.Context, sh *shell.Shell) (string, error) {
-	out, _, err := sh.Exec(ctx, "git status --short 2>/dev/null | head -20")
+// gitStatusLines caps how many lines of `git status --short` the prompt
+// shows.
+const gitStatusLines = 20
+
+func getGitStatusSummary(ctx context.Context, dir string) string {
+	out, err := shell.HardenedGit(ctx, dir, "status", "--short")
 	if err != nil {
-		return "", nil
+		return ""
+	}
+	if lines := strings.SplitAfterN(out, "\n", gitStatusLines+1); len(lines) > gitStatusLines {
+		out = strings.Join(lines[:gitStatusLines], "")
 	}
 	out = strings.TrimSpace(out)
 	if out == "" {
-		return "Status: clean\n", nil
+		return "Status: clean\n"
 	}
-	return fmt.Sprintf("Status:\n%s\n", out), nil
+	return fmt.Sprintf("Status:\n%s\n", out)
 }
 
-func getGitRecentCommits(ctx context.Context, sh *shell.Shell) (string, error) {
-	out, _, err := sh.Exec(ctx, "git log --oneline -n 3 2>/dev/null")
+func getGitRecentCommits(ctx context.Context, dir string) string {
+	out, err := shell.HardenedGit(ctx, dir, "log", "--oneline", "-n", "3")
 	if err != nil || out == "" {
-		return "", nil
+		return ""
 	}
 	out = strings.TrimSpace(out)
-	return fmt.Sprintf("Recent commits:\n%s\n", out), nil
+	return fmt.Sprintf("Recent commits:\n%s\n", out)
 }
 
 func (p *Prompt) Name() string {

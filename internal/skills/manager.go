@@ -27,11 +27,15 @@ type Manager struct {
 	activeSkills []*Skill
 	states       []*SkillState
 
-	// resolvedPaths are the expanded SkillsPaths used during discovery.
-	// Stored so Catalog/ReadContent can label skills without
-	// re-resolving.
+	// resolvedPaths are the trusted physical skills roots used during
+	// discovery. Stored so Catalog/ReadContent can label skills and the
+	// view tool can read them without re-resolving.
 	resolvedPaths []string
 	workingDir    string
+
+	// tracker follows activeSkills so a skill toggled on mid-session can
+	// be marked as loaded.
+	tracker *Tracker
 
 	broker       *pubsub.Broker[Event]
 	globalMirror bool
@@ -50,9 +54,9 @@ func WithGlobalMirror() ManagerOption {
 	}
 }
 
-// WithResolvedPaths stores the expanded skills directory paths that
-// were used during discovery. Catalog and ReadContent use these for
-// source labelling.
+// WithResolvedPaths stores the physical skills roots that were used
+// during discovery. Catalog and ReadContent use these for source
+// labelling, and the view tool reads them without asking.
 func WithResolvedPaths(paths []string) ManagerOption {
 	return func(m *Manager) {
 		m.resolvedPaths = paths
@@ -86,24 +90,56 @@ func NewManager(allSkills, activeSkills []*Skill, states []*SkillState, opts ...
 	return m
 }
 
-// AllSkills returns the deduplicated list of all discovered skills.
+// AllSkills returns the deduplicated list of all discovered skills; a nil
+// manager has none.
 func (m *Manager) AllSkills() []*Skill {
+	if m == nil {
+		return nil
+	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return m.allSkills
 }
 
 // ActiveSkills returns the post-filter list of active skills (after
-// removing disabled entries).
+// removing disabled entries); a nil manager has none.
 func (m *Manager) ActiveSkills() []*Skill {
+	if m == nil {
+		return nil
+	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return m.activeSkills
 }
 
-// ResolvedPaths returns the expanded skills directory paths stored at
-// construction time.
+// NewTracker returns a tracker over the active skills that follows later
+// SetDisabled calls.
+func (m *Manager) NewTracker() *Tracker {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.tracker = NewTracker(m.activeSkills)
+	return m.tracker
+}
+
+// SetDisabled rebuilds the active skills from the discovered ones minus
+// the given effective disabled list, so a skill toggle takes effect
+// without rediscovery. A nil manager ignores it.
+func (m *Manager) SetDisabled(disabled []string) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.activeSkills = Filter(m.allSkills, disabled)
+	m.tracker.SetActive(m.activeSkills)
+}
+
+// ResolvedPaths returns the physical skills roots stored at construction
+// time; a nil manager has none.
 func (m *Manager) ResolvedPaths() []string {
+	if m == nil {
+		return nil
+	}
 	return m.resolvedPaths
 }
 
@@ -162,13 +198,24 @@ func (m *Manager) Shutdown() {
 	}
 }
 
+// NewManagerFromConfig trusts cfg's skills paths for projectDir (see
+// TrustedRoots), discovers skills in the trusted roots, and returns a
+// manager holding the results, the roots and cfg.WorkingDir.
+func NewManagerFromConfig(cfg DiscoveryConfig, projectDir string, opts ...ManagerOption) *Manager {
+	cfg.SkillsPaths = TrustedRoots(cfg.ResolvePaths(), projectDir)
+	allSkills, activeSkills, states := DiscoverFromConfig(cfg)
+	opts = append([]ManagerOption{WithResolvedPaths(cfg.SkillsPaths), WithWorkingDir(cfg.WorkingDir)}, opts...)
+	return NewManager(allSkills, activeSkills, states, opts...)
+}
+
 // DiscoverFromConfig walks the embedded builtin FS and every path in
 // cfg.Options.SkillsPaths (after home / env expansion), then dedups and
-// filters by cfg.Options.DisabledSkills. It returns the three slices the
-// rest of the system needs:
+// filters by the effective disabled list: the config's DisabledSkills
+// merged with the repository-scoped RepoDisabled/RepoEnabled overrides.
+// It returns the three slices the rest of the system needs:
 //
 //   - allSkills:    deduplicated, pre-filter (includes disabled).
-//   - activeSkills: post-filter (DisabledSkills removed).
+//   - activeSkills: post-filter (effectively disabled removed).
 //   - states:       per-file discovery outcome for diagnostics/UI.
 func DiscoverFromConfig(cfg DiscoveryConfig) (allSkills, activeSkills []*Skill, states []*SkillState) {
 	builtin, builtinStates := DiscoverBuiltinWithStates()
@@ -183,7 +230,7 @@ func DiscoverFromConfig(cfg DiscoveryConfig) (allSkills, activeSkills []*Skill, 
 	}
 
 	allSkills = Deduplicate(discovered)
-	activeSkills = Filter(allSkills, cfg.DisabledSkills)
+	activeSkills = Filter(allSkills, EffectiveDisabled(cfg.DisabledSkills, cfg.RepoDisabled, cfg.RepoEnabled))
 
 	allStates := append([]*SkillState(nil), builtinStates...)
 	allStates = append(allStates, userStates...)
@@ -200,7 +247,13 @@ func DiscoverFromConfig(cfg DiscoveryConfig) (allSkills, activeSkills []*Skill, 
 type DiscoveryConfig struct {
 	SkillsPaths    []string
 	DisabledSkills []string
-	WorkingDir     string
+	// RepoDisabled and RepoEnabled carry the repository-scoped skill
+	// toggle overrides. RepoDisabled skills hide even without a config
+	// entry; RepoEnabled restores a config-disabled skill unless the
+	// repository also disables it. Both may be nil.
+	RepoDisabled []string
+	RepoEnabled  []string
+	WorkingDir   string
 	// Resolver expands $VAR-style references in paths. May be nil.
 	Resolver func(string) (string, error)
 }

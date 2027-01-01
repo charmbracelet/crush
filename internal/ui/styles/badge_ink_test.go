@@ -35,6 +35,7 @@ func badgesOf(s Styles, o quickStyleOpts) []badge {
 		{"Status.InfoMessage", s.Status.InfoMessage, o.successMostSubtle, o.bgLessVisible},
 		{"Status.UpdateMessage", s.Status.UpdateMessage, o.successMostSubtle, o.bgLessVisible},
 		{"Status.WarnMessage", s.Status.WarnMessage, o.warningSubtle, o.bgMostVisible},
+		{"Status.ModeBadgeNormal", s.Status.ModeBadgeNormal, o.success, o.bgBase},
 		{"Status.ModeBadgeYolo", s.Status.ModeBadgeYolo, o.busy, o.bgBase},
 		{"Status.ModeBannerYolo", s.Status.ModeBannerYolo, o.yolo, o.bgBase},
 		{"Editor.PromptYoloIconFocused", s.Editor.PromptYoloIconFocused, o.busy, o.bgBase},

@@ -12,6 +12,7 @@ import (
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/styles"
 	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/charmbracelet/x/ansi"
 )
 
 const (
@@ -69,7 +70,8 @@ func NewThemeEditor(com *common.Common, themeName string) *ThemeEditor {
 	ed.keyMap.Save = key.NewBinding(key.WithKeys("enter", "ctrl+s"), key.WithHelp("enter", "save"))
 	ed.keyMap.Next = key.NewBinding(key.WithKeys("down", "ctrl+n", "tab"), key.WithHelp("↓", "next"))
 	ed.keyMap.Previous = key.NewBinding(key.WithKeys("up", "ctrl+p", "shift+tab"), key.WithHelp("↑", "previous"))
-	ed.keyMap.Close = CloseKey
+	// Esc reverts the palette edits, so it cancels rather than exits.
+	ed.keyMap.Close = cancelKey
 
 	ed.loadTheme()
 	ed.syncInput()
@@ -126,30 +128,32 @@ func (ed *ThemeEditor) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	width := max(0, min(themeEditorDialogMaxWidth, area.Dx()))
 	height := max(0, min(themeEditorDialogMaxHeight, area.Dy()))
 	innerWidth := width - t.Dialog.View.GetHorizontalFrameSize()
-	heightOffset := t.Dialog.Title.GetVerticalFrameSize() + titleContentHeight +
-		t.Dialog.HelpView.GetVerticalFrameSize() +
-		t.Dialog.View.GetVerticalFrameSize()
-	listHeight := max(1, height-heightOffset)
-	ed.keepSelectedVisible(listHeight)
-
-	listWidth := max(0, innerWidth-3) // Reserve space for scrollbar.
-	// Compute label prefix width: 22-char name + space + swatch + space
-	labelPrefix := fmt.Sprintf("%-22s %s ", "", styles.ColorSwatchIcon)
-	inputPrefixWidth := lipgloss.Width(labelPrefix)
-	inputWidth := listWidth - t.Dialog.NormalItem.GetPaddingLeft() - t.Dialog.NormalItem.GetPaddingRight() - inputPrefixWidth
-	ed.input.SetWidth(max(0, inputWidth))
-	ed.help.SetWidth(innerWidth)
-
 	rc := NewRenderContext(t, width)
 	rc.Title = fmt.Sprintf("Edit Theme: %s", ed.name)
 	rc.Gap = 1
-	listView := t.Dialog.List.MarginBottom(0).Height(listHeight).Render(ed.renderSlots(listWidth, listHeight))
-	scrollbar := common.Scrollbar(t, listHeight, len(ed.slots), listHeight, ed.scroll)
-	if scrollbar != "" {
-		listView = lipgloss.JoinHorizontal(lipgloss.Top, listView, scrollbar)
+	rc.Help = renderDialogHelp(t, &ed.help, ed, innerWidth)
+	listHeight := max(1, height-rc.ChromeHeight())
+	ed.keepSelectedVisible(listHeight)
+
+	// Reserve the scrollbar column only when the slots overflow, so the
+	// scrollbar sits against the border like in the other pickers.
+	scrollbarWidth := 0
+	if len(ed.slots) > listHeight {
+		scrollbarWidth = 1
 	}
+	listWidth := max(0, innerWidth-scrollbarWidth)
+	// Each slot is one line: the name column, the swatch and the value.
+	// On a narrow screen the name column shrinks so the value keeps
+	// some room.
+	textWidth := max(0, listWidth-t.Dialog.NormalItem.GetHorizontalFrameSize())
+	nameWidth := themeEditorNameWidth(textWidth)
+	inputPrefixWidth := lipgloss.Width(themeEditorLabel("", nameWidth, styles.ColorSwatchIcon))
+	inputWidth := textWidth - inputPrefixWidth - themeEditorCursorWidth
+	ed.input.SetWidth(max(1, inputWidth))
+
+	listView := t.Dialog.List.MarginBottom(0).Height(listHeight).Render(ed.renderSlots(listWidth, listHeight, nameWidth))
+	listView = joinScrollbar(t, listView, listHeight, len(ed.slots), listHeight, ed.scroll)
 	rc.AddPart(listView)
-	rc.Help = ed.help.View(ed)
 
 	view := rc.Render()
 
@@ -179,11 +183,43 @@ func (ed *ThemeEditor) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	}
 
 	DrawCenterCursor(scr, area, view, cur)
+	if cur != nil {
+		// A slot line is cut to the list width, so keep the cursor on
+		// screen even when the input has no room left.
+		cur.X = max(area.Min.X, min(cur.X, area.Max.X-1))
+	}
 	return cur
 }
 
+const (
+	// themeEditorNameMaxWidth is the widest the slot name column gets.
+	themeEditorNameMaxWidth = 22
+	// themeEditorValueMinWidth is the room the value keeps beside the
+	// name column before the column shrinks.
+	themeEditorValueMinWidth = 8
+	// themeEditorCursorWidth is the cell the input cursor takes past
+	// the end of its text.
+	themeEditorCursorWidth = 1
+)
+
+// themeEditorNameWidth is the slot name column's width for slot lines
+// textWidth cells wide.
+func themeEditorNameWidth(textWidth int) int {
+	prefix := lipgloss.Width(themeEditorLabel("", 0, styles.ColorSwatchIcon))
+	return max(1, min(themeEditorNameMaxWidth, textWidth-prefix-themeEditorValueMinWidth))
+}
+
+// themeEditorLabel is a slot line up to its value: the name padded or
+// cut to nameWidth, then the swatch.
+func themeEditorLabel(name string, nameWidth int, swatch string) string {
+	if ansi.StringWidth(name) > nameWidth {
+		name = ansi.Truncate(name, nameWidth, "…")
+	}
+	return name + strings.Repeat(" ", max(0, nameWidth-ansi.StringWidth(name))) + " " + swatch + " "
+}
+
 func (ed *ThemeEditor) ShortHelp() []key.Binding {
-	return []key.Binding{ed.keyMap.Previous, ed.keyMap.Next, ed.keyMap.Save, ed.keyMap.Close}
+	return dialogHelp(ed.keyMap.Save, ed.keyMap.Close, ed.keyMap.Previous, ed.keyMap.Next)
 }
 
 func (ed *ThemeEditor) FullHelp() [][]key.Binding {
@@ -277,7 +313,9 @@ func (ed *ThemeEditor) keepSelectedVisible(height int) {
 	ed.scroll = max(0, min(ed.scroll, len(ed.slots)-height))
 }
 
-func (ed *ThemeEditor) renderSlots(width, height int) string {
+func (ed *ThemeEditor) renderSlots(width, height, nameWidth int) string {
+	item := ed.com.Styles.Dialog.NormalItem
+	textWidth := max(0, width-item.GetHorizontalFrameSize())
 	end := min(len(ed.slots), ed.scroll+height)
 	lines := make([]string, 0, end-ed.scroll)
 	for i := ed.scroll; i < end; i++ {
@@ -297,17 +335,15 @@ func (ed *ThemeEditor) renderSlots(width, height int) string {
 			swatch = lipgloss.NewStyle().Foreground(lipgloss.Color(swatchColor)).Render(styles.ColorSwatchIcon)
 		}
 
-		var line string
+		label := themeEditorLabel(slot.name, nameWidth, swatch)
 		if selected {
 			// Render input inline at the value position.
-			label := fmt.Sprintf("%-22s %s ", slot.name, swatch)
-			line = ed.com.Styles.Dialog.NormalItem.Width(width).Render(label + ed.input.View())
+			label += ed.input.View()
 		} else {
-			value := slot.get(ed.palette)
-			label := fmt.Sprintf("%-22s %s %s", slot.name, swatch, value)
-			line = ed.com.Styles.Dialog.NormalItem.Width(width).Render(label)
+			label += slot.get(ed.palette)
 		}
-		lines = append(lines, line)
+		// Cut rather than wrap, so each slot stays one line.
+		lines = append(lines, item.Width(width).Render(ansi.Truncate(label, textWidth, "")))
 	}
 	return strings.Join(lines, "\n")
 }

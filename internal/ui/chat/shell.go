@@ -42,7 +42,31 @@ type ShellItem struct {
 	sty             *styles.Styles
 	pending         bool
 	anim            *anim.Anim
+
+	// pendingBody caches a pending item's render without the spinner
+	// line, so a spinner frame does not reprocess the whole output.
+	pendingBody    string
+	pendingBodyKey shellBodyKey
 }
+
+// shellBodyKey is everything a pending ShellItem's render depends on
+// besides the spinner.
+type shellBodyKey struct {
+	outputLen int
+	width     int
+	xOffset   int
+	focused   bool
+	expanded  bool
+}
+
+// clearCache drops the cached renders, the pending body included.
+func (s *ShellItem) clearCache() {
+	s.cachedMessageItem.clearCache()
+	s.pendingBody = ""
+}
+
+// ReleaseRender implements [list.RenderReleaser].
+func (s *ShellItem) ReleaseRender() { s.clearCache() }
 
 var (
 	_ Expandable         = (*ShellItem)(nil)
@@ -96,9 +120,14 @@ func NewPendingShellItem(sty *styles.Styles, command string) *ShellItem {
 
 // Complete transitions a pending ShellItem to a finished state with output.
 func (s *ShellItem) Complete(output string, exitCode int) {
-	s.replaceOutput(output)
+	// Over a server, a cancelled command comes back without its output. What
+	// it printed until then stays.
+	if output != "" {
+		s.replaceOutput(output)
+	}
 	s.exitCode = exitCode
 	s.pending = false
+	s.pendingBody = ""
 	s.Bump()
 }
 
@@ -108,6 +137,18 @@ func (s *ShellItem) AppendOutput(chunk string) {
 		return
 	}
 	s.output.WriteString(chunk)
+	s.Bump()
+}
+
+// SetOutput replaces the output of a pending ShellItem with what the command
+// printed so far.
+func (s *ShellItem) SetOutput(output string) {
+	if !s.pending {
+		return
+	}
+	s.replaceOutput(output)
+	// The cached body is keyed by the output's length, which can stay as is.
+	s.pendingBody = ""
 	s.Bump()
 }
 
@@ -130,7 +171,7 @@ func (s *ShellItem) restyleAnim() {
 	if s.anim == nil {
 		return
 	}
-	s.anim.SetColors(s.sty.WorkingLabelColor, s.sty.WorkingGradFromColor, s.sty.WorkingGradToColor, nil)
+	restyleWorkingAnim(s.anim, s.sty)
 }
 
 // Advance advances the spinner animation for pending shell items.
@@ -143,8 +184,8 @@ func (s *ShellItem) Advance() bool {
 }
 
 func (s *ShellItem) Render(width int) string {
-	innerWidth := max(0, width-MessageLeftPaddingTotal)
-	content := s.RawRender(innerWidth)
+	content := s.RawRender(width)
+	content = s.renderHighlighted(content, width, lipgloss.Height(content))
 
 	var prefix string
 	if s.focused {
@@ -152,18 +193,27 @@ func (s *ShellItem) Render(width int) string {
 	} else {
 		prefix = s.sty.Messages.ShellBarBlurred.Render()
 	}
-	lines := strings.Split(content, "\n")
-	for i, ln := range lines {
-		lines[i] = prefix + ln
-	}
-	out := strings.Join(lines, "\n")
-
-	return s.renderHighlighted(out, width, lipgloss.Height(out))
+	return prefixLines(content, prefix)
 }
 
 // HandleMouseClick implements MouseClickable so clicks select this item.
 func (s *ShellItem) HandleMouseClick(btn ansi.MouseButton, x, y int) bool {
-	return btn == ansi.MouseLeft
+	handled, _ := s.HandleMouseClickCmd(btn, x, y)
+	return handled
+}
+
+// HandleMouseClickCmd implements [list.MouseClickCommandable]. A plain
+// click on a hyperlink span in the shell output opens the URL in the
+// browser; other left clicks report handled with a nil command so the
+// item keeps its existing select-on-click behavior.
+func (s *ShellItem) HandleMouseClickCmd(btn ansi.MouseButton, x, y int) (bool, tea.Cmd) {
+	if btn != ansi.MouseLeft {
+		return false, nil
+	}
+	if url := spanAt(s.links.spans, y, x-MessageLeftPaddingTotal); url != "" {
+		return true, openURL(url)
+	}
+	return true, nil
 }
 
 // HandleKeyEvent implements KeyEventHandler for copy and horizontal scrolling.
@@ -200,7 +250,33 @@ func (s *ShellItem) ToggleExpanded() bool {
 }
 
 func (s *ShellItem) RawRender(width int) string {
+	out := s.renderShell(width)
+	// Index hyperlink spans after the horizontal-scroll cut so the click
+	// hit-test matches the visible text. Links cut mid-way by scrolling
+	// simply drop out of the index (the opening sequence is gone), which
+	// degrades to non-clickable rather than a corrupt hit-zone.
+	s.links.index(out)
+	return out
+}
+
+// renderShell assembles the shell item's rendered output. Kept separate
+// from RawRender so hyperlink indexing applies uniformly at every return
+// point.
+func (s *ShellItem) renderShell(width int) string {
 	cappedWidth := cappedMessageWidth(width)
+
+	// Output only grows while pending, or SetOutput drops the cached body, so
+	// its length identifies it.
+	bodyKey := shellBodyKey{
+		outputLen: s.output.Len(),
+		width:     cappedWidth,
+		xOffset:   s.xOffset,
+		focused:   s.focused,
+		expanded:  s.expandedContent,
+	}
+	if s.pending && s.pendingBody != "" && s.pendingBodyKey == bodyKey {
+		return s.pendingBody + "\n" + s.anim.Render()
+	}
 
 	cmd := strings.ReplaceAll(s.command, "\n", " ")
 	cmd = strings.ReplaceAll(cmd, "\t", "    ")
@@ -267,6 +343,7 @@ func (s *ShellItem) RawRender(width int) string {
 	raw = strings.ReplaceAll(raw, "\r\n", "\n")
 	raw = common.StripCursorControl(raw)
 	output := common.RemapANSI16(raw, s.sty.ANSI)
+	output = hyperlinkizeURLs(output)
 	lines := strings.Split(output, "\n")
 
 	// Compute max line width for scroll clamping.
@@ -315,6 +392,10 @@ func (s *ShellItem) RawRender(width int) string {
 
 	// While streaming, keep the spinner pinned below the latest output.
 	if s.pending {
+		// The render clamps xOffset, so key the body on the clamped
+		// value it was drawn with.
+		bodyKey.xOffset = s.xOffset
+		s.pendingBody, s.pendingBodyKey = result, bodyKey
 		result += "\n" + s.anim.Render()
 	}
 

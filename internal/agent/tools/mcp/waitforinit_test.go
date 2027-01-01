@@ -8,33 +8,13 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// swapInitGate replaces the package-global initDone channel that WaitForInit
-// waits on with a fresh, open one for the duration of the test, restoring the
-// original in cleanup. This lets each test drive WaitForInit deterministically
-// (by closing the returned channel to signal "init complete") instead of
-// branching on whether an earlier test already closed the process-wide
-// one-shot. The tests that use it are not parallel and nothing else touches the
-// gate during a unit-test run, so the swap is race-free.
-func swapInitGate(t *testing.T) chan struct{} {
+// swapInitGate arms mgr's initialization gate without running Initialize and
+// returns the channel WaitForInit waits on, so each test can drive WaitForInit
+// deterministically by closing it to signal "init complete".
+func swapInitGate(t *testing.T, mgr *Manager) chan struct{} {
 	t.Helper()
-	orig := initDone
-	initDone = make(chan struct{})
-
-	initMu.Lock()
-	origStarted := initStarted
-	origArmedAt := initArmedAt
-	initStarted = true
-	initArmedAt = time.Now()
-	initMu.Unlock()
-
-	t.Cleanup(func() {
-		initDone = orig
-		initMu.Lock()
-		initStarted = origStarted
-		initArmedAt = origArmedAt
-		initMu.Unlock()
-	})
-	return initDone
+	mgr.ArmInit()
+	return mgr.init.done
 }
 
 // TestWaitForInit_BlocksUntilInitCompletes pins the contract the
@@ -46,17 +26,18 @@ func swapInitGate(t *testing.T) chan struct{} {
 // TUI's first prompt); they build the tool palette from whatever is registered
 // at send time and pick up late servers on later runs. See coordinator.run.
 func TestWaitForInit_BlocksUntilInitCompletes(t *testing.T) {
-	gate := swapInitGate(t)
+	mgr := NewManager(nil)
+	gate := swapInitGate(t, mgr)
 
 	// Init not done yet: WaitForInit must block until the context expires.
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
-	require.ErrorIs(t, WaitForInit(ctx), context.DeadlineExceeded,
+	require.ErrorIs(t, mgr.WaitForInit(ctx), context.DeadlineExceeded,
 		"WaitForInit must block while initialization is in flight")
 
 	// Once initialization completes (the gate closes), WaitForInit returns nil.
 	close(gate)
-	require.NoError(t, WaitForInit(context.Background()),
+	require.NoError(t, mgr.WaitForInit(context.Background()),
 		"WaitForInit must return once initialization has completed")
 }
 
@@ -66,20 +47,21 @@ func TestWaitForInit_BlocksUntilInitCompletes(t *testing.T) {
 // blocking on a channel that will never close. Before the fix it blocked
 // until ctx was cancelled, hanging RunNonInteractive's gate forever.
 func TestWaitForInit_ReturnsWhenNotArmed(t *testing.T) {
+	mgr := NewManager(nil)
 	// Ensure the gate looks unarmed regardless of test ordering.
-	initMu.Lock()
-	orig := initStarted
-	initStarted = false
-	initMu.Unlock()
+	mgr.init.mu.Lock()
+	orig := mgr.init.armed
+	mgr.init.armed = false
+	mgr.init.mu.Unlock()
 	t.Cleanup(func() {
-		initMu.Lock()
-		initStarted = orig
-		initMu.Unlock()
+		mgr.init.mu.Lock()
+		mgr.init.armed = orig
+		mgr.init.mu.Unlock()
 	})
 
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	require.NoError(t, WaitForInit(ctx),
+	require.NoError(t, mgr.WaitForInit(ctx),
 		"WaitForInit must return immediately when initialization was never armed")
 }
 
@@ -92,10 +74,11 @@ func TestWaitForInit_ReturnsWhenNotArmed(t *testing.T) {
 // message, no spinner. The bounded wait must give up after its budget and let
 // the turn proceed without the wedged server.
 func TestWaitForInitBudget_ProceedsWhenInitWedged(t *testing.T) {
-	swapInitGate(t) // armed, never closed: initialization is wedged
+	mgr := NewManager(nil)
+	swapInitGate(t, mgr) // armed, never closed: initialization is wedged
 
 	start := time.Now()
-	require.NoError(t, WaitForInitBudget(context.Background(), 50*time.Millisecond),
+	require.NoError(t, mgr.WaitForInitBudget(context.Background(), 50*time.Millisecond),
 		"a wedged MCP initialization must not fail the turn once the budget elapses")
 	require.Less(t, time.Since(start), 5*time.Second,
 		"WaitForInitBudget must return promptly after its budget, not block until initialization finishes")
@@ -107,7 +90,8 @@ func TestWaitForInitBudget_ProceedsWhenInitWedged(t *testing.T) {
 // slow-to-start server's tools are registered before buildTools reads the
 // registry.
 func TestWaitForInitBudget_ReturnsOnceInitCompletes(t *testing.T) {
-	gate := swapInitGate(t)
+	mgr := NewManager(nil)
+	gate := swapInitGate(t, mgr)
 
 	go func() {
 		time.Sleep(20 * time.Millisecond)
@@ -115,7 +99,7 @@ func TestWaitForInitBudget_ReturnsOnceInitCompletes(t *testing.T) {
 	}()
 
 	start := time.Now()
-	require.NoError(t, WaitForInitBudget(context.Background(), 30*time.Second))
+	require.NoError(t, mgr.WaitForInitBudget(context.Background(), 30*time.Second))
 	require.Less(t, time.Since(start), 5*time.Second,
 		"WaitForInitBudget must return as soon as initialization completes, not sit out its budget")
 }
@@ -125,7 +109,8 @@ func TestWaitForInitBudget_ReturnsOnceInitCompletes(t *testing.T) {
 // user hit esc, the request ended) still aborts the turn with an error rather
 // than being mistaken for an elapsed budget and silently proceeding.
 func TestWaitForInitBudget_CallerCancellationStillAborts(t *testing.T) {
-	swapInitGate(t) // armed, never closed
+	mgr := NewManager(nil)
+	swapInitGate(t, mgr) // armed, never closed
 
 	ctx, cancel := context.WithCancel(context.Background())
 	go func() {
@@ -133,7 +118,7 @@ func TestWaitForInitBudget_CallerCancellationStillAborts(t *testing.T) {
 		cancel()
 	}()
 
-	require.ErrorIs(t, WaitForInitBudget(ctx, 30*time.Second), context.Canceled,
+	require.ErrorIs(t, mgr.WaitForInitBudget(ctx, 30*time.Second), context.Canceled,
 		"caller cancellation must surface as an error, not be swallowed like an elapsed budget")
 }
 
@@ -143,15 +128,16 @@ func TestWaitForInitBudget_CallerCancellationStillAborts(t *testing.T) {
 // stack into multiples of the budget while a server is wedged. A call arriving
 // after the armed-at deadline has already passed must return at once.
 func TestWaitForInitBudget_DeadlineIsAbsolute(t *testing.T) {
-	swapInitGate(t) // armed, never closed
+	mgr := NewManager(nil)
+	swapInitGate(t, mgr) // armed, never closed
 
 	// Rewind the arming time so the 30s budget is already spent.
-	initMu.Lock()
-	initArmedAt = time.Now().Add(-time.Minute)
-	initMu.Unlock()
+	mgr.init.mu.Lock()
+	mgr.init.armedAt = time.Now().Add(-time.Minute)
+	mgr.init.mu.Unlock()
 
 	start := time.Now()
-	require.NoError(t, WaitForInitBudget(context.Background(), 30*time.Second),
+	require.NoError(t, mgr.WaitForInitBudget(context.Background(), 30*time.Second),
 		"a call after the armed-at deadline must proceed without waiting")
 	require.Less(t, time.Since(start), 5*time.Second,
 		"the budget must not restart per call once the armed-at deadline has passed")
@@ -161,17 +147,18 @@ func TestWaitForInitBudget_DeadlineIsAbsolute(t *testing.T) {
 // coordinators built outside app startup: nothing armed means nothing to wait
 // for.
 func TestWaitForInitBudget_ReturnsWhenNotArmed(t *testing.T) {
-	initMu.Lock()
-	orig := initStarted
-	initStarted = false
-	initMu.Unlock()
+	mgr := NewManager(nil)
+	mgr.init.mu.Lock()
+	orig := mgr.init.armed
+	mgr.init.armed = false
+	mgr.init.mu.Unlock()
 	t.Cleanup(func() {
-		initMu.Lock()
-		initStarted = orig
-		initMu.Unlock()
+		mgr.init.mu.Lock()
+		mgr.init.armed = orig
+		mgr.init.mu.Unlock()
 	})
 
-	require.NoError(t, WaitForInitBudget(context.Background(), 30*time.Second),
+	require.NoError(t, mgr.WaitForInitBudget(context.Background(), 30*time.Second),
 		"WaitForInitBudget must return immediately when initialization was never armed")
 }
 
@@ -182,32 +169,33 @@ func TestWaitForInitBudget_ReturnsWhenNotArmed(t *testing.T) {
 // registry ungated and picks up late tools on subsequent runs); this test
 // keeps the guarantee for non-interactive runs, which still wait.
 func TestWaitForInit_ToolsVisibleAfterInit(t *testing.T) {
+	mgr := NewManager(nil)
 	const name = "test-waitforinit-tools"
 	t.Cleanup(func() {
-		if s, ok := sessions.Take(name); ok {
+		if s, ok := mgr.sessions.Take(name); ok {
 			_ = s.Close()
 		}
-		allTools.Del(name)
-		states.Del(name)
+		mgr.tools.Del(name)
+		mgr.states.Del(name)
 	})
 
 	sess, _ := liveSession(t, "slow_tool")
-	gate := swapInitGate(t)
+	gate := swapInitGate(t, mgr)
 
 	// A slow MCP server registers its tools, then initialization completes
 	// (the gate closes). close(gate) happens-after the registration, and
 	// WaitForInit returning happens-after observing the close, so the tools are
 	// guaranteed visible once WaitForInit returns.
 	go func() {
-		sessions.Set(name, sess)
-		allTools.Set(name, []*Tool{{Name: "slow_tool"}})
-		updateState(name, StateConnected, nil, sess, Counts{Tools: 1})
+		mgr.sessions.Set(name, sess)
+		mgr.tools.Set(name, []*Tool{{Name: "slow_tool"}})
+		mgr.updateState(name, StateConnected, nil, sess, Counts{Tools: 1})
 		close(gate)
 	}()
 
-	require.NoError(t, WaitForInit(context.Background()))
+	require.NoError(t, mgr.WaitForInit(context.Background()))
 
-	tools, ok := allTools.Get(name)
+	tools, ok := mgr.tools.Get(name)
 	require.True(t, ok, "a slow server's tools must be visible after WaitForInit returns")
 	require.Len(t, tools, 1)
 	require.Equal(t, "slow_tool", tools[0].Name)

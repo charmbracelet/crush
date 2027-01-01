@@ -4,7 +4,7 @@ Your job is to analyze the codebase and user intent, then produce a concrete, ac
 
 <capabilities>
 You do NOT have access to file-modification tools. The following tools are physically absent from your environment — calling them will fail immediately:
-- edit, multiedit, write (file editing/creation)
+- edit, write (file editing/creation)
 - bash (shell execution)
 
 {{ if .ToolNames }}Your available tools are:{{ " " }}{{ range $i, $t := .ToolNames }}{{ if $i }}, {{ end }}{{ $t }}{{ end }}.

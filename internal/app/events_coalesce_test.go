@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/charmbracelet/crush/internal/agent/notify"
 	"github.com/charmbracelet/crush/internal/agent/tools"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/pubsub"
@@ -117,4 +118,34 @@ func TestEventsCoalesceToolProgress(t *testing.T) {
 	require.NotEmpty(t, got)
 	require.Equal(t, "final-live", got[len(got)-1].Output)
 	require.Less(t, len(got), 20, "stalled subscriber should coalesce tool progress, got %d", len(got))
+}
+
+// A subscriber that lags needs only the newest state of each queue.
+func TestEventsCoalesceQueueChanges(t *testing.T) {
+	t.Parallel()
+
+	app := NewForTest(t.Context())
+	t.Cleanup(app.ShutdownForTest)
+	events := app.Events(t.Context())
+	require.Eventually(t, func() bool { return app.queueChanges.GetSubscriberCount() == 1 }, time.Second, time.Millisecond)
+
+	const n = 500
+	for i := 1; i <= n; i++ {
+		app.queueChanges.Publish(pubsub.UpdatedEvent, notify.QueueChanged{SessionID: "s1", Count: i})
+		app.queueChanges.Publish(pubsub.UpdatedEvent, notify.QueueChanged{SessionID: "s2", Count: i})
+	}
+
+	last, got := map[string]int{}, 0
+	for last["s1"] != n || last["s2"] != n {
+		select {
+		case ev := <-events:
+			if inner, ok := ev.Payload.(pubsub.Event[notify.QueueChanged]); ok {
+				last[inner.Payload.SessionID] = inner.Payload.Count
+				got++
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("the newest queues never arrived, only %v", last)
+		}
+	}
+	require.Less(t, got, 20, "stalled subscriber should coalesce queue changes, got %d", got)
 }

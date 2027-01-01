@@ -34,7 +34,7 @@ func TestBackend_CreateWorkspacePromptOverrides(t *testing.T) {
 
 	srvCfg, err := config.Init(t.Context(), wd, "", false)
 	require.NoError(t, err)
-	b := backend.New(t.Context(), srvCfg, nil)
+	b := backend.New(t.Context(), srvCfg, "", nil)
 
 	cid := uuid.New().String()
 	ws, created, err := b.CreateWorkspace(proto.Workspace{
@@ -60,7 +60,7 @@ func TestBackend_CreateWorkspacePromptMismatch(t *testing.T) {
 	wd := t.TempDir()
 	srvCfg, err := config.Init(t.Context(), wd, "", false)
 	require.NoError(t, err)
-	b := backend.New(t.Context(), srvCfg, nil)
+	b := backend.New(t.Context(), srvCfg, "", nil)
 
 	create := func(prompts config.PromptPaths) (*backend.Workspace, error) {
 		cid := uuid.New().String()
@@ -102,7 +102,7 @@ func TestBackend_CreateWorkspaceRejectsUnknownPrompt(t *testing.T) {
 	wd := t.TempDir()
 	srvCfg, err := config.Init(t.Context(), wd, "", false)
 	require.NoError(t, err)
-	b := backend.New(t.Context(), srvCfg, nil)
+	b := backend.New(t.Context(), srvCfg, "", nil)
 
 	_, _, err = b.CreateWorkspace(proto.Workspace{
 		ClientID: uuid.New().String(),

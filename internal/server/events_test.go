@@ -36,6 +36,7 @@ func TestMessageToProtoToolResult(t *testing.T) {
 				MIMEType:   "image/png",
 				Metadata:   `{"file_path":"/tmp/x","content":"hi"}`,
 				IsError:    false,
+				Outcome:    message.ToolResultOutcomeInterrupted,
 			},
 		},
 	}
@@ -51,6 +52,7 @@ func TestMessageToProtoToolResult(t *testing.T) {
 	require.Equal(t, "image/png", tr.MIMEType)
 	require.Equal(t, `{"file_path":"/tmp/x","content":"hi"}`, tr.Metadata)
 	require.False(t, tr.IsError)
+	require.Equal(t, "interrupted", tr.Outcome)
 }
 
 // TestMCPChannelEventToProto_RoundTrip verifies that a channel push survives
@@ -164,6 +166,30 @@ func TestReauthenticateEventIncludesProvider(t *testing.T) {
 	var event pubsub.Event[proto.AgentEvent]
 	require.NoError(t, json.Unmarshal(env.Payload, &event))
 	require.Equal(t, "example", event.Payload.ProviderID)
+}
+
+// TestRetryNoticeToProto verifies that a retry notice reaches clients as a
+// status, not as an error, which would end a `crush run`.
+func TestRetryNoticeToProto(t *testing.T) {
+	t.Parallel()
+
+	env := wrapEvent(pubsub.Event[notify.Notification]{
+		Type: pubsub.CreatedEvent,
+		Payload: notify.Notification{
+			SessionID: "S",
+			RunID:     "run-1",
+			Type:      notify.TypeRetrying,
+			Progress:  "Internal Server Error. Retrying in 10s.",
+		},
+	})
+	require.NotNil(t, env)
+	var event pubsub.Event[proto.AgentEvent]
+	require.NoError(t, json.Unmarshal(env.Payload, &event))
+	require.Equal(t, proto.AgentEventTypeRetrying, event.Payload.Type)
+	require.Equal(t, "S", event.Payload.SessionID)
+	require.Equal(t, "run-1", event.Payload.RunID)
+	require.Equal(t, "Internal Server Error. Retrying in 10s.", event.Payload.Progress)
+	require.NoError(t, event.Payload.Error)
 }
 
 // TestAgentErrorToProto_PreservesRunID verifies that an async agent
@@ -294,6 +320,26 @@ func TestHostThemeEvent_RoundTrip(t *testing.T) {
 		string(data))
 }
 
+func TestTerminalEvent_RoundTrip(t *testing.T) {
+	t.Parallel()
+
+	env := wrapEvent(pubsub.Event[proto.Terminal]{
+		Type: pubsub.UpdatedEvent,
+		Payload: proto.Terminal{
+			ID:             "003",
+			SessionID:      "chat",
+			Command:        "gh auth login",
+			UserControlled: true,
+		},
+	})
+	require.NotNil(t, env)
+	data, err := json.Marshal(env)
+	require.NoError(t, err)
+	require.JSONEq(t,
+		`{"type":"terminal","payload":{"type":"updated","payload":{"id":"003","session_id":"chat","tool_call_id":"","command":"gh auth login","working_dir":"","user_opened":false,"private":false,"user_controlled":true,"exited":false,"exit_code":0}}}`,
+		string(data))
+}
+
 // TestMCPStateChangedEventForwardsCounts verifies that the SSE envelope
 // carries prompt and resource counts, not only tool counts. The client TUI
 // renders all three, so dropping the other two made client/server mode
@@ -350,12 +396,14 @@ func TestMessageToProtoPrismModel(t *testing.T) {
 	t.Parallel()
 
 	src := message.Message{
-		ID:             "m1",
-		Role:           message.Assistant,
-		Model:          "prism-model",
-		Provider:       "hyper",
-		PrismModelID:   "prism-42",
-		PrismModelName: "GLM 5.3",
+		ID:                   "m1",
+		Role:                 message.Assistant,
+		Model:                "prism-model",
+		Provider:             "hyper",
+		PrismModelID:         "prism-42",
+		PrismModelName:       "GLM 5.3",
+		PrismModelEffortID:   "high",
+		PrismModelEffortName: "High",
 
 		PrismHypercreditSavings: ptrFloat(1.5),
 		PrismDollarSavings:      ptrFloat(0.002),
@@ -364,6 +412,8 @@ func TestMessageToProtoPrismModel(t *testing.T) {
 	got := messageToProto(src)
 	require.Equal(t, "prism-42", got.PrismModelID)
 	require.Equal(t, "GLM 5.3", got.PrismModelName)
+	require.Equal(t, "high", got.PrismModelEffortID)
+	require.Equal(t, "High", got.PrismModelEffortName)
 	require.NotNil(t, got.PrismHypercreditSavings)
 	require.Equal(t, 1.5, *got.PrismHypercreditSavings)
 	require.NotNil(t, got.PrismDollarSavings)
@@ -393,4 +443,18 @@ func TestToolProgressToProto_RoundTrip(t *testing.T) {
 	require.NoError(t, json.Unmarshal(env.Payload, &decoded))
 	require.Equal(t, pubsub.UpdatedEvent, decoded.Type)
 	require.Equal(t, proto.ToolProgress(src.Payload), decoded.Payload)
+}
+
+func TestQueueChangedToProto(t *testing.T) {
+	t.Parallel()
+
+	env := wrapEvent(pubsub.Event[notify.QueueChanged]{
+		Type:    pubsub.UpdatedEvent,
+		Payload: notify.QueueChanged{SessionID: "s1", Count: 2, Prompts: []string{"first"}},
+	})
+	require.NotNil(t, env)
+	require.Equal(t, pubsub.PayloadTypePromptQueueChanged, env.Type)
+	require.JSONEq(t,
+		`{"type":"updated","payload":{"session_id":"s1","count":2,"prompts":["first"]}}`,
+		string(env.Payload))
 }

@@ -11,7 +11,7 @@ during execution, giving deterministic control over tool behavior. They run
 subagent calls (task tool, agentic_fetch, etc.) are not intercepted, though
 the subagent tool call itself is.
 
-For the full reference, see `docs/hooks/README.md`. This skill covers what you
+For the full reference, see https://crush.charm.land/integrations/hooks/index. This skill covers what you
 need to author correct hooks.
 
 ## Supported Events
@@ -194,7 +194,7 @@ else
 fi
 ```
 
-Config: `{"matcher": "^(edit|write|multiedit)$", "command": "./hooks/go-context.sh"}`
+Config: `{"matcher": "^(edit|write)$", "command": "./hooks/go-context.sh"}`
 
 ### Rewrite tool input (shallow merge)
 

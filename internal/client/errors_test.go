@@ -1,11 +1,14 @@
 package client
 
 import (
+	"encoding/json"
 	"io"
 	"net/http"
 	"strings"
 	"testing"
 
+	"github.com/charmbracelet/crush/internal/client/clienttest"
+	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/stretchr/testify/require"
 )
 
@@ -88,5 +91,34 @@ func TestCheckStatus_TypesActionableStatuses(t *testing.T) {
 				require.Contains(t, err.Error(), tc.wantMsg)
 			}
 		})
+	}
+}
+
+// TestSettingUpASessionTellsAnOldServerFromAMissingSession checks a 404 from
+// a server without the route is told apart from one for the session, which an
+// editor would otherwise take as advice to restart the server.
+func TestSettingUpASessionTellsAnOldServerFromAMissingSession(t *testing.T) {
+	t.Parallel()
+
+	older := clienttest.NewServer(http.NotFoundHandler())
+	t.Cleanup(older.Close)
+	current := clienttest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusNotFound)
+		_ = json.NewEncoder(w).Encode(proto.Error{Message: "session not found"})
+	}))
+	t.Cleanup(current.Close)
+
+	for name, set := range map[string]func(*Client) error{
+		"mcp": func(c *Client) error { return c.SetSessionMCP(t.Context(), "ws1", "s1", nil) },
+		"context": func(c *Client) error {
+			return c.SetSessionContext(t.Context(), "ws1", "s1", proto.SessionContextRequest{})
+		},
+		"host": func(c *Client) error { return c.SetSessionHost(t.Context(), "ws1", "s1", nil) },
+	} {
+		require.ErrorIs(t, set(captureClient(t, older)), ErrUnsupported, name)
+		err := set(captureClient(t, current))
+		require.ErrorContains(t, err, "session not found", name)
+		require.NotErrorIs(t, err, ErrUnsupported, name)
 	}
 }

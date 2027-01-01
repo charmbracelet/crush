@@ -2,6 +2,8 @@ package proto
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 
 	"github.com/charmbracelet/crush/internal/permission"
 )
@@ -19,16 +21,20 @@ func PermissionModeToProto(mode permission.PermissionMode) WorkspacePermissionMo
 	}
 }
 
-// ProtoModeToPermission converts a proto WorkspacePermissionMode to an
-// internal permission.PermissionMode.
-func ProtoModeToPermission(mode WorkspacePermissionMode) permission.PermissionMode {
+// ErrInvalidPermissionMode is returned for a mode outside normal, yolo, and sysadmin.
+var ErrInvalidPermissionMode = errors.New("invalid permission mode")
+
+// ProtoModeToPermission converts a wire mode to the internal one, falling back to normal with an error for unknown values.
+func ProtoModeToPermission(mode WorkspacePermissionMode) (permission.PermissionMode, error) {
 	switch mode {
+	case WorkspacePermissionModeNormal:
+		return permission.PermissionModeNormal, nil
 	case WorkspacePermissionModeSysadmin:
-		return permission.PermissionModeSysadmin
+		return permission.PermissionModeSysadmin, nil
 	case WorkspacePermissionModeYolo:
-		return permission.PermissionModeYolo
+		return permission.PermissionModeYolo, nil
 	default:
-		return permission.PermissionModeNormal
+		return permission.PermissionModeNormal, fmt.Errorf("%w: %q", ErrInvalidPermissionMode, mode)
 	}
 }
 
@@ -77,7 +83,7 @@ func (p *PermissionRequest) UnmarshalJSON(data []byte) error {
 	}{
 		Alias: (*Alias)(p),
 	}
-	if err := json.Unmarshal(data, &aux); err != nil {
+	if err := json.Unmarshal(data, aux); err != nil {
 		return err
 	}
 
@@ -100,7 +106,7 @@ func (p *CreatePermissionRequest) UnmarshalJSON(data []byte) error {
 	}{
 		Alias: (*Alias)(p),
 	}
-	if err := json.Unmarshal(data, &aux); err != nil {
+	if err := json.Unmarshal(data, aux); err != nil {
 		return err
 	}
 
@@ -138,12 +144,6 @@ func unmarshalToolParams(toolName string, raw json.RawMessage) (any, error) {
 			return nil, err
 		}
 		return params, nil
-	case MultiEditToolName:
-		var params MultiEditPermissionsParams
-		if err := json.Unmarshal(raw, &params); err != nil {
-			return nil, err
-		}
-		return params, nil
 	case FetchToolName:
 		var params FetchPermissionsParams
 		if err := json.Unmarshal(raw, &params); err != nil {
@@ -164,6 +164,12 @@ func unmarshalToolParams(toolName string, raw json.RawMessage) (any, error) {
 		return params, nil
 	case LSToolName:
 		var params LSPermissionsParams
+		if err := json.Unmarshal(raw, &params); err != nil {
+			return nil, err
+		}
+		return params, nil
+	case TerminalToolName:
+		var params TerminalPermissionsParams
 		if err := json.Unmarshal(raw, &params); err != nil {
 			return nil, err
 		}

@@ -118,8 +118,9 @@ func remapSGR(params ansi.Params, palette [16]color.Color, buf *strings.Builder)
 //
 // Preserved: SGR (color/style) sequences, OSC hyperlinks, printable text.
 // Stripped: CSI cursor movement (A-H, f), erase (J, K), scroll (S, T),
-// save/restore cursor (s, u), DEC private modes (?h, ?l), and the ESC
-// save/restore cursor sequences (ESC 7, ESC 8). Bare carriage returns
+// save/restore cursor (s, u), DEC private modes (?h, ?l), the ESC
+// save/restore cursor sequences (ESC 7, ESC 8), and the DCS, APC, PM and SOS
+// strings that carry terminal graphics and other commands. Bare carriage returns
 // (\r) are also handled by simulating line-overwrite behavior: within
 // each line, text after the last \r wins, matching what a real terminal
 // would display.
@@ -173,8 +174,11 @@ func StripCursorControl(s string) string {
 			default:
 				buf.WriteString(seq)
 			}
-		} else {
+		} else if !isCommandString(seq) {
 			buf.WriteString(seq)
+		} else if line := strings.IndexByte(seq, '\n'); line >= 0 && !strings.HasSuffix(seq, "\x1b\\") && !strings.HasSuffix(seq, "\x9c") {
+			// One that never ends must not hide the lines after it.
+			n, newState = line, ansi.NormalState
 		}
 
 		s = s[n:]
@@ -190,6 +194,12 @@ func StripCursorControl(s string) string {
 	}
 
 	return result
+}
+
+// isCommandString reports whether seq is a control string that commands the
+// terminal rather than printing anything.
+func isCommandString(seq string) bool {
+	return ansi.HasDcsPrefix(seq) || ansi.HasApcPrefix(seq) || ansi.HasPmPrefix(seq) || ansi.HasSosPrefix(seq)
 }
 
 // simulateCarriageReturns processes bare \r characters within each line,

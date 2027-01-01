@@ -8,7 +8,7 @@ import (
 
 	"charm.land/glamour/v2/ansi"
 	"charm.land/tone"
-	"github.com/alecthomas/chroma/v2"
+	"github.com/alecthomas/chroma/v3"
 	"github.com/stretchr/testify/require"
 )
 

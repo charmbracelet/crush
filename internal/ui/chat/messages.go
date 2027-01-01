@@ -141,14 +141,22 @@ func (h *highlightableMessageItem) Highlight() (startLine int, startCol int, end
 }
 
 func defaultHighlighter(sty *styles.Styles, v *list.Versioned) *highlightableMessageItem {
+	// No highlight as SetHighlight stores it, so drawing an unselected
+	// item for the first time does not bump its version.
 	return &highlightableMessageItem{
 		version:   v,
 		startLine: -1,
-		startCol:  -1,
+		startCol:  0,
 		endLine:   -1,
 		endCol:    -1,
 		sty:       sty,
 	}
+}
+
+// prefixLines prepends prefix to every line of s, empty lines included. It
+// allocates once, where splitting, prefixing and joining allocates per line.
+func prefixLines(s, prefix string) string {
+	return prefix + strings.ReplaceAll(s, "\n", "\n"+prefix)
 }
 
 // cacheClearable is implemented by message items that cache rendered
@@ -214,6 +222,12 @@ type cachedMessageItem struct {
 	prefixedRendered string
 	prefixedWidth    int
 	prefixedKey      uint64
+
+	// links indexes the OSC 8 hyperlink spans in the last rendered output, so
+	// a plain click on a link can open it in the browser. Terminals defer
+	// link handling to the application while mouse reporting is active, so
+	// terminal-level modifier-click never fires while Crush holds the mouse.
+	links hyperlinkIndex
 }
 
 // getCachedRender returns the cached render if it exists for the given width.
@@ -256,7 +270,11 @@ func (c *cachedMessageItem) clearCache() {
 	c.prefixedRendered = ""
 	c.prefixedWidth = 0
 	c.prefixedKey = 0
+	c.links = hyperlinkIndex{}
 }
+
+// ReleaseRender implements [list.RenderReleaser].
+func (c *cachedMessageItem) ReleaseRender() { c.clearCache() }
 
 // focusableMessageItem is a base struct for message items that can be focused.
 type focusableMessageItem struct {
@@ -351,6 +369,9 @@ func (a *AssistantInfoItem) RawRender(width int) string {
 
 // Render implements MessageItem.
 func (a *AssistantInfoItem) Render(width int) string {
+	if width <= MessageLeftPaddingTotal {
+		return ""
+	}
 	// AssistantInfoItem uses a single, state-independent prefix; key 0
 	// is sufficient. The cache is invalidated whenever the underlying
 	// cachedMessageItem render is cleared.
@@ -358,11 +379,7 @@ func (a *AssistantInfoItem) Render(width int) string {
 		return cached
 	}
 	prefix := a.sty.Messages.SectionHeader.Render()
-	lines := strings.Split(a.RawRender(width), "\n")
-	for i, line := range lines {
-		lines[i] = prefix + line
-	}
-	out := strings.Join(lines, "\n")
+	out := prefixLines(a.RawRender(width), prefix)
 	a.setCachedPrefixedRender(out, width, 0)
 	return out
 }
@@ -388,7 +405,7 @@ func (a *AssistantInfoItem) modelDisplayName() string {
 
 func (a *AssistantInfoItem) renderContent(width int) string {
 	finishData := a.message.FinishPart()
-	if finishData == nil {
+	if finishData == nil || width <= 0 {
 		return ""
 	}
 	// The final turn of a prompt keeps the full footer (duration and
@@ -407,7 +424,13 @@ func (a *AssistantInfoItem) renderContent(width int) string {
 	// A Prism-routed turn shows the model that actually served the
 	// request, with the arrow and any savings suffix subdued.
 	if a.message.PrismModelName != "" {
-		routedModel := a.sty.Messages.AssistantInfoModel.Render(a.message.PrismModelName)
+		routedModelName := a.message.PrismModelName
+		// The reasoning effort arrives independently of the model name, so
+		// it only shows when the router reported it.
+		if a.message.PrismModelEffortName != "" {
+			routedModelName = fmt.Sprintf("%s (%s)", routedModelName, a.message.PrismModelEffortName)
+		}
+		routedModel := a.sty.Messages.AssistantInfoModel.Render(routedModelName)
 		arrow := a.sty.Messages.AssistantInfoProvider.Render("→")
 		modelFormatted = fmt.Sprintf("%s %s %s", modelFormatted, arrow, routedModel)
 	}
@@ -423,13 +446,20 @@ func (a *AssistantInfoItem) renderContent(width int) string {
 		providerName = providerConfig.Name
 	}
 	provider := a.sty.Messages.AssistantInfoProvider.Render(fmt.Sprintf("via %s", providerName))
-	duration := time.Unix(finishData.Time, 0).Sub(a.lastUserMessageTime)
-	infoMsg := a.sty.Messages.AssistantInfoDuration.Render(fmt.Sprintf("in %s", duration))
-	assistant := fmt.Sprintf("%s %s %s %s", icon, modelFormatted, provider, infoMsg)
+	assistant := fmt.Sprintf("%s %s %s", icon, modelFormatted, provider)
+	if finishData.Time > 0 {
+		completedAt := time.Unix(finishData.Time, 0)
+		if duration := completedAt.Sub(a.lastUserMessageTime); duration >= 0 {
+			assistant += " " + a.sty.Messages.AssistantInfoDuration.Render(fmt.Sprintf("in %s", duration))
+		}
+		if stamp := a.cfg.TimestampFormat().Format(completedAt, time.Now()); stamp != "" {
+			assistant += " " + a.sty.Messages.AssistantInfoDuration.Render("• "+stamp)
+		}
+	}
 	if savings != "" {
 		assistant = fmt.Sprintf("%s %s", assistant, savings)
 	}
-	return common.Section(a.sty, assistant, width)
+	return lipgloss.NewStyle().Width(width).Render(common.Section(a.sty, assistant, width))
 }
 
 // ChannelInfoID returns a stable ID for channel-info items.
@@ -438,65 +468,17 @@ func ChannelInfoID(messageID string) string {
 }
 
 // ChannelInfoItem renders sender/channel/timestamp metadata for a
-// channel-originated user message. It is emitted as a separate list item
-// below the message body, mirroring how AssistantInfoItem appears below
-// assistant messages.
+// channel-originated user message, as an item below its body.
 type ChannelInfoItem struct {
-	*list.Versioned
-	*cachedMessageItem
-
-	id      string
+	*infoLineItem
 	message *message.Message
-	sty     *styles.Styles
 }
 
 // NewChannelInfoItem creates a new ChannelInfoItem.
 func NewChannelInfoItem(sty *styles.Styles, msg *message.Message) MessageItem {
-	return &ChannelInfoItem{
-		Versioned:         list.NewVersioned(),
-		cachedMessageItem: &cachedMessageItem{},
-		id:                ChannelInfoID(msg.ID),
-		message:           msg,
-		sty:               sty,
-	}
-}
-
-// Finished implements list.Item. Channel metadata is immutable once
-// rendered, so the entry is always safe to freeze.
-func (c *ChannelInfoItem) Finished() bool {
-	return true
-}
-
-// ID implements MessageItem.
-func (c *ChannelInfoItem) ID() string {
-	return c.id
-}
-
-// RawRender implements MessageItem.
-func (c *ChannelInfoItem) RawRender(width int) string {
-	innerWidth := max(0, width-MessageLeftPaddingTotal)
-	content, _, ok := c.getCachedRender(innerWidth)
-	if !ok {
-		content = c.renderContent(innerWidth)
-		height := lipgloss.Height(content)
-		c.setCachedRender(content, innerWidth, height)
-	}
-	return content
-}
-
-// Render implements MessageItem.
-func (c *ChannelInfoItem) Render(width int) string {
-	if cached, ok := c.getCachedPrefixedRender(width, 0); ok {
-		return cached
-	}
-	prefix := c.sty.Messages.SectionHeader.Render()
-	lines := strings.Split(c.RawRender(width), "\n")
-	for i, line := range lines {
-		lines[i] = prefix + line
-	}
-	out := strings.Join(lines, "\n")
-	c.setCachedPrefixedRender(out, width, 0)
-	return out
+	c := &ChannelInfoItem{message: msg}
+	c.infoLineItem = newInfoLineItem(sty, ChannelInfoID(msg.ID), c.renderContent)
+	return c
 }
 
 func (c *ChannelInfoItem) renderContent(width int) string {
@@ -631,13 +613,20 @@ func ExtractMessageItems(sty *styles.Styles, msg *message.Message, toolResults m
 			case message.ShellCommand:
 				items = append(items, NewShellItem(sty, p.Command, p.Output, p.ExitCode))
 			case message.SubAgentReport:
-				items = append(items, NewSubAgentReportItem(sty, p.Label, p.Model, p.Output, p.Failed))
+				if p.IsJob() {
+					items = append(items, NewJobReportItem(sty, p))
+				} else {
+					items = append(items, NewSubAgentReportItem(sty, p))
+				}
 			}
 		}
 		if len(items) > 0 {
 			return items
 		}
 		items = []MessageItem{NewUserMessageItem(sty, msg, newAttachmentRenderer(sty))}
+		if recovery := msg.Recovery(); recovery != nil {
+			items = append(items, NewRecoveryItem(sty, msg.ID, *recovery))
+		}
 		// Skip the info line when there is no metadata to show (or the
 		// element is malformed), rather than adding a blank row.
 		if IsChannelMessage(msg) {
@@ -690,7 +679,7 @@ func ShouldRenderAssistantMessage(msg *message.Message) bool {
 	// A tool-only turn renders no assistant body, but an error, refusal,
 	// or truncation banner still has to appear, so those finishes force
 	// the message to render.
-	return !hasToolCalls || content != "" || thinking != "" || msg.IsThinking() || msg.IsErrorLike() || msg.IsTruncated() || isCancelled
+	return !hasToolCalls || content != "" || thinking != "" || msg.HasReasoningAwaitingAnswer() || msg.IsErrorLike() || msg.IsTruncated() || isCancelled
 }
 
 // BuildToolResultMap creates a map of tool call IDs to their results from a list of messages.

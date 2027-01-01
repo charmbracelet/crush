@@ -1,10 +1,12 @@
 package agent
 
 import (
+	"context"
 	"sync"
 	"testing"
 
 	"charm.land/fantasy"
+	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/session"
@@ -47,6 +49,13 @@ func killedTurn(t *testing.T, env fakeEnv, finished bool) (session.Session, mess
 	return sess, assistant
 }
 
+func TestTurnEndReason_Cancelled(t *testing.T) {
+	t.Parallel()
+	reason, outcome := turnEndReason(&message.Message{}, context.Canceled)
+	require.Equal(t, canceledToolCallResult, reason)
+	require.Equal(t, message.ToolResultOutcomeCancelled, outcome)
+}
+
 func TestRepairInterruptedToolCalls_WritesTheRepair(t *testing.T) {
 	env := testEnv(t)
 	ctx := t.Context()
@@ -70,6 +79,7 @@ func TestRepairInterruptedToolCalls_WritesTheRepair(t *testing.T) {
 	require.NotNil(t, result, "the orphaned call must be given a stored result")
 	require.True(t, result.IsError)
 	require.Equal(t, interruptedToolCallResult, result.Content)
+	require.Equal(t, message.ToolResultOutcomeInterrupted, result.Outcome)
 
 	reloaded, err := env.messages.Get(ctx, assistant.ID)
 	require.NoError(t, err)
@@ -347,7 +357,7 @@ func TestListSettledMessages_ReturnsWhatWasStored(t *testing.T) {
 }
 
 func settlingCoordinator(env fakeEnv) *coordinator {
-	main := NewSessionAgent(SessionAgentOptions{Models: noModels, Sessions: env.sessions, Messages: env.messages})
+	main := NewSessionAgent(SessionAgentOptions{MCP: mcp.NewManager(nil), Models: noModels, Sessions: env.sessions, Messages: env.messages})
 	return &coordinator{mainAgent: main, agents: map[string]SessionAgent{config.AgentCoder: main}, messages: env.messages}
 }
 
@@ -356,7 +366,7 @@ func settlingCoordinator(env fakeEnv) *coordinator {
 func TestListSettledMessages_SkipsBusySessions(t *testing.T) {
 	for name, markBusy := range map[string]func(t *testing.T, c *coordinator, sessionID string){
 		"main agent": func(_ *testing.T, c *coordinator, sessionID string) {
-			c.mainAgent.(*sessionAgent).activeRequests.Set(sessionID, &activeCancel{cancel: func() {}})
+			c.mainAgent.(*sessionAgent).activeRequests.Set(sessionID, &sessionLease{cancel: func() {}})
 		},
 		"subagent": func(t *testing.T, c *coordinator, sessionID string) {
 			t.Cleanup(c.trackSubSession(sessionID))
@@ -381,11 +391,11 @@ func TestListSettledMessages_SkipsBusySessions(t *testing.T) {
 // or a reader would settle its in-flight calls.
 func TestCoordinatorIsSessionBusy_SeesEveryMainAgent(t *testing.T) {
 	env := testEnv(t)
-	coder := NewSessionAgent(SessionAgentOptions{Models: noModels, Sessions: env.sessions, Messages: env.messages}).(*sessionAgent)
-	plan := NewSessionAgent(SessionAgentOptions{Models: noModels, Sessions: env.sessions, Messages: env.messages})
+	coder := NewSessionAgent(SessionAgentOptions{MCP: mcp.NewManager(nil), Models: noModels, Sessions: env.sessions, Messages: env.messages}).(*sessionAgent)
+	plan := NewSessionAgent(SessionAgentOptions{MCP: mcp.NewManager(nil), Models: noModels, Sessions: env.sessions, Messages: env.messages})
 	c := &coordinator{mainAgent: plan, agents: map[string]SessionAgent{"coder": coder, "plan": plan}}
 
-	coder.activeRequests.Set("sess", &activeCancel{cancel: func() {}})
+	coder.activeRequests.Set("sess", &sessionLease{cancel: func() {}})
 	require.True(t, c.IsSessionBusy("sess"))
 	require.False(t, c.IsSessionBusy("other"))
 }

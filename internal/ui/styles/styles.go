@@ -14,7 +14,7 @@ import (
 	"charm.land/bubbles/v2/textinput"
 	"charm.land/glamour/v2/ansi"
 	"charm.land/lipgloss/v2"
-	"github.com/alecthomas/chroma/v2"
+	"github.com/alecthomas/chroma/v3"
 	"github.com/charmbracelet/crush/internal/ui/diffview"
 	uv "github.com/charmbracelet/ultraviolet"
 )
@@ -34,7 +34,8 @@ const (
 	// CodespanPadding is the padding rendered around inline code spans in
 	// markdown. It displays identically to the blank padding it replaced,
 	// but selection copies recognize it and turn it back into the original
-	// backticks (see list.HighlightContent).
+	// backticks (see list.HighlightContent). It never reaches the terminal,
+	// which gets plain spaces instead (see common.BlankCodespanPadding).
 	//
 	// It is a no-break space tagged with the text-presentation variation
 	// selector (U+FE0E): the pair is a single one-cell grapheme that
@@ -260,9 +261,8 @@ type Styles struct {
 	// tool-call pending, CLI generating, startup).
 	WorkingGradFromColor color.Color
 	WorkingGradToColor   color.Color
-	WorkingLabelColor    color.Color // Label text color next to the indicator
+	WorkingLabelColor    color.Color // Label text color next to every working spinner
 	WorkingTimerColor    color.Color // Elapsed timer suffix color
-	ThinkingLabelColor   color.Color // Label text color for thinking/summarizing spinners
 	CanceledLabelColor   color.Color // Label text color for canceled prompts
 
 	// Section Title
@@ -301,6 +301,7 @@ type Styles struct {
 		Reasoning            lipgloss.Style // Reasoning effort text
 		TokenCount           lipgloss.Style // "(42K)" token count
 		TokenPercentage      lipgloss.Style // "42%" percent of context window
+		ContextFull          lipgloss.Style // "81% Full" once the window is nearly used up
 		EstimatedUsagePrefix lipgloss.Style // "~" prefix for estimated usage
 		Cost                 lipgloss.Style // "$0.42" cost readout
 		HypercreditIcon      lipgloss.Style // Hypercredit icon (◆)
@@ -370,6 +371,11 @@ type Styles struct {
 		// Plan section styles
 		PlanBox lipgloss.Style // Border+padding for the final plan message
 
+		// Compaction section styles
+		CompactionScissors lipgloss.Style // "-- >8 --" rule above a session checkpoint
+		CompactionHeader   lipgloss.Style // "Session Summary" label
+		CompactionNote     lipgloss.Style // What the checkpoint replaced and what stayed
+
 		// Thinking section styles
 		ThinkingBox            lipgloss.Style // Background for thinking content
 		ThinkingTruncationHint lipgloss.Style // "… (N lines hidden)" hint
@@ -387,6 +393,8 @@ type Styles struct {
 		ChannelInfoSender    lipgloss.Style // Sender name in channel metadata line
 		ChannelInfoProvider  lipgloss.Style // "via <channel>" text
 		ChannelInfoTimestamp lipgloss.Style // "at <timestamp>" text
+		RecoveryIcon         lipgloss.Style // Glyph of the line about interrupted work
+		RecoveryText         lipgloss.Style // "Resumed" and "Stopped"
 	}
 
 	// Tool - styles for tool call rendering
@@ -420,7 +428,7 @@ type Styles struct {
 		ContentLineNumber lipgloss.Style // Line numbers in code
 
 		// State message styles
-		StateWaiting   lipgloss.Style // "Waiting for tool response..."
+		StateWaiting   lipgloss.Style // "Requesting permission..."
 		StateCancelled lipgloss.Style // "Canceled."
 
 		// Error styles
@@ -447,6 +455,15 @@ type Styles struct {
 		JobPID         lipgloss.Style // PID text
 		JobDescription lipgloss.Style // Description text
 
+		// Terminal tool header styles. The action chip is colored by what
+		// the agent did to the session; keystrokes it sent get their own
+		// accent.
+		TerminalActionStart lipgloss.Style // Start (green)
+		TerminalActionWrite lipgloss.Style // Write (info blue)
+		TerminalActionRead  lipgloss.Style // Read (muted)
+		TerminalActionKill  lipgloss.Style // Kill (red)
+		TerminalKeys        lipgloss.Style // Keystrokes the agent sent
+
 		// Agent task styles
 		AgentTaskTag lipgloss.Style // Agent task tag (blue background, bold)
 		AgentPrompt  lipgloss.Style // Agent prompt text
@@ -463,8 +480,7 @@ type Styles struct {
 		TodoInProgressIcon lipgloss.Style // In-progress todo icon
 		TodoPendingIcon    lipgloss.Style // Pending todo icon
 		TodoStatusNote     lipgloss.Style // " · completed N" / " · starting task" trailing note
-		TodoItem           lipgloss.Style // Default body text for todo list items
-		TodoJustStarted    lipgloss.Style // Text of the just-started todo in tool-call bodies
+		TodoItem           lipgloss.Style // Todo text in tool-call bodies
 
 		// MCP tools
 		MCPName     lipgloss.Style // The mcp name
@@ -540,6 +556,9 @@ type Styles struct {
 		SSHMessage lipgloss.Style
 		// SSHKey styles the labeled account/key row shown under it.
 		SSHKey lipgloss.Style
+		// SSHKeyValue sets the value in that row (account, key path or
+		// host key fingerprint) apart from its label.
+		SSHKeyValue lipgloss.Style
 
 		List lipgloss.Style
 
@@ -585,6 +604,24 @@ type Styles struct {
 			Hint    lipgloss.Style // Style for quit hint
 			Warning lipgloss.Style // Style for the work-in-progress warning
 			Frame   lipgloss.Style // Outer rounded border framing the quit dialog
+		}
+
+		// ModeMenu styles the popover the mode badge opens.
+		ModeMenu struct {
+			Border     lipgloss.Style // Frame around the modes
+			Title      lipgloss.Style // "Mode" set into the top border
+			Name       lipgloss.Style // Mode name
+			Desc       lipgloss.Style // What the mode does
+			Key        lipgloss.Style // Number that picks the mode
+			DefaultTag lipgloss.Style // Note on the mode Crush starts in
+			Check      lipgloss.Style // Check mark after the name of the mode in use
+
+			// Accents tint the focus bar and the focused mode's name with
+			// the color of the mode's badge.
+			NormalAccent   color.Color
+			PlanAccent     color.Color
+			YoloAccent     color.Color
+			SysadminAccent color.Color
 		}
 
 		APIKey struct {
@@ -641,7 +678,9 @@ type Styles struct {
 	Status struct {
 		Help lipgloss.Style
 
-		// Mode badges shown before the help hints.
+		// Mode badges shown before the help hints. The normal badge only
+		// shows where the badge opens the mode menu.
+		ModeBadgeNormal   lipgloss.Style
 		ModeBadgePlan     lipgloss.Style
 		ModeBadgeYolo     lipgloss.Style
 		ModeBadgeSysadmin lipgloss.Style
@@ -653,6 +692,8 @@ type Styles struct {
 		ModeBannerYoloBadge     lipgloss.Style
 		ModeBannerSysadmin      lipgloss.Style
 		ModeBannerSysadminBadge lipgloss.Style
+		ModeBannerCode          lipgloss.Style
+		ModeBannerCodeBadge     lipgloss.Style
 
 		ErrorIndicator   lipgloss.Style
 		WarnIndicator    lipgloss.Style
@@ -681,19 +722,41 @@ type Styles struct {
 	Pills struct {
 		Base               lipgloss.Style // Base pill style with padding
 		Focused            lipgloss.Style // Pill with visible rounded border
+		Selected           lipgloss.Style // Pill whose list is open
 		QueueItemPrefix    lipgloss.Style // Prefix for queue list items
 		QueueItemText      lipgloss.Style // Queue list item body text
+		QueueAttachment    lipgloss.Style // Icon of what is attached to a queue item
 		QueueLabel         lipgloss.Style // "N Queued" label text
+		InterruptedIcon    lipgloss.Style // Icon of the interrupted work pill
+		ResumeIcon         lipgloss.Style // Interrupted item that will resume
+		StoppedIcon        lipgloss.Style // Interrupted item that stays stopped
 		QueueIconBase      lipgloss.Style // Base style for queue gradient triangles
 		QueueGradFromColor color.Color    // Start color for queue indicator gradient
 		QueueGradToColor   color.Color    // End color for queue indicator gradient
 		TodoLabel          lipgloss.Style // "To-Do" label
 		TodoProgress       lipgloss.Style // Todo ratio (e.g. "2/5")
 		TodoCurrentTask    lipgloss.Style // Current in-progress task name
+		TodoItem           lipgloss.Style // Todo text in the open list
 		TodoSpinner        lipgloss.Style // Todo spinner style
 		HelpKey            lipgloss.Style // Keystroke hint style
 		HelpText           lipgloss.Style // Help action text style
 		Area               lipgloss.Style // Pills area container
+	}
+
+	// Terminal styles for the embedded interactive terminal.
+	Terminal struct {
+		Border        lipgloss.Style // Frame around the embedded terminal.
+		BorderFocused lipgloss.Style // Frame while the terminal has the keyboard.
+		Header        lipgloss.Style // Header row: the command or program title.
+		Hint          lipgloss.Style // Subtle header text, such as the TUI label.
+		Owner         lipgloss.Style // Header chip naming who owns the session.
+		Running       lipgloss.Style // Header dot for a running session.
+		RunningLabel  lipgloss.Style // Header label beside the running dot.
+		Exited        lipgloss.Style // Header chip for an exited session.
+		TooSmall      lipgloss.Style // Message shown when the window is too small.
+		Fg            color.Color    // Default terminal foreground, matching body text.
+		Bg            color.Color    // Default terminal background.
+		Cursor        color.Color    // Terminal cursor color.
 	}
 }
 
@@ -748,13 +811,16 @@ func ChromaEntries(c *ansi.Chroma) chroma.StyleEntries {
 // passed to the attachments renderer as a unit so adding a style does not
 // mean touching every construction site.
 type AttachmentStyles struct {
-	Normal   lipgloss.Style
-	Image    lipgloss.Style
-	Text     lipgloss.Style
-	Skill    lipgloss.Style
-	Remove   lipgloss.Style
-	Deleting lipgloss.Style
-	More     lipgloss.Style // "N more…" hint for chips that didn't fit
+	Normal      lipgloss.Style
+	Focused     lipgloss.Style // Name of the chip under the pointer or selected with the keyboard.
+	Image       lipgloss.Style
+	Text        lipgloss.Style
+	Skill       lipgloss.Style
+	IconFocused lipgloss.Style // Colors of a highlighted chip's icon.
+	Remove      lipgloss.Style
+	RemoveHover lipgloss.Style // Remove button under the pointer.
+	Deleting    lipgloss.Style
+	More        lipgloss.Style // "N more…" hint for chips that didn't fit
 }
 
 // DialogHelpStyles returns the styles for dialog help.

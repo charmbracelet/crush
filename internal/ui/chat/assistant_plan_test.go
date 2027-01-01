@@ -94,7 +94,7 @@ func TestAssistantMessageItem_PlanCardDoesNotReWrapContent(t *testing.T) {
 	item := NewAssistantMessageItem(&sty, msg).(*AssistantMessageItem)
 
 	const width = 72
-	_, innerWidth := planBoxLayout(sty.Messages.PlanBox, cappedMessageWidth(width))
+	_, innerWidth := boxLayout(sty.Messages.PlanBox, cappedMessageWidth(width))
 
 	renderer := common.PlanMarkdownRenderer(&sty, innerWidth)
 	mu := common.LockMarkdownRenderer(renderer)
@@ -334,7 +334,7 @@ func TestAssistantMessageItem_PlanCardBordersAlign(t *testing.T) {
 					item.SetPlanAgent(true)
 					rendered := item.RawRender(width)
 					if name == "family_emoji" || name == "oversize_only" {
-						_, inner := planBoxLayout(sty.Messages.PlanBox, cappedMessageWidth(width))
+						_, inner := boxLayout(sty.Messages.PlanBox, cappedMessageWidth(width))
 						if inner >= 8 {
 							require.Contains(t, rendered, "👨‍👩‍👧‍👦")
 						} else {
@@ -450,5 +450,25 @@ func BenchmarkPlanCardStreaming(b *testing.B) {
 				_ = item.RawRender(120)
 			}
 		})
+	}
+}
+
+func TestAssistantMessageItem_PlanCardHasNoSavedFileFooter(t *testing.T) {
+	t.Parallel()
+	sty := styles.CharmtonePantera()
+	msg := &message.Message{
+		ID: "plan", Role: message.Assistant,
+		Parts: []message.ContentPart{
+			message.TextContent{Text: "<!-- CRUSH_PLAN_START -->\n\n# Plan\n\nDone\n\n<!-- CRUSH_PLAN_READY -->"},
+			message.Finish{Reason: message.FinishReasonEndTurn, Time: 1},
+		},
+	}
+	item := NewAssistantMessageItem(&sty, msg).(*AssistantMessageItem)
+	item.SetPlanAgent(true)
+	for _, width := range []int{24, 72, 140} {
+		rendered := item.RawRender(width)
+		require.Contains(t, ansi.Strip(rendered), "Done")
+		require.NotContains(t, rendered, "Saved to")
+		require.NotContains(t, rendered, "file://")
 	}
 }

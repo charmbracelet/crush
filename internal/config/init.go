@@ -32,6 +32,12 @@ func ProjectNeedsInitialization(store *ConfigStore) (bool, error) {
 		return false, fmt.Errorf("config not loaded")
 	}
 
+	// A clean start leaves the project's files alone, so it never offers
+	// to write context files into it.
+	if IsClean() {
+		return false, nil
+	}
+
 	cfg := store.Config()
 	flagFilePath := filepath.Join(cfg.Options.DataDirectory, InitFlagFilename)
 

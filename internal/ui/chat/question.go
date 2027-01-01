@@ -51,8 +51,8 @@ func (q *QuestionToolRenderContext) RenderTool(sty *styles.Styles, width int, op
 		return header
 	}
 
-	if earlyState, ok := toolEarlyStateContent(sty, opts, cappedWidth); ok {
-		return joinToolParts(header, earlyState)
+	if block, ok := toolStateBlock(sty, opts, cappedWidth, header); ok {
+		return block
 	}
 
 	if opts.HasEmptyResult() {
@@ -74,16 +74,9 @@ func questionSummary(params tools.QuestionParams) string {
 		return ""
 	}
 	if n == 1 {
-		text := params.Questions[0].Question
-		if len(text) > 60 {
-			text = text[:59] + "…"
-		}
-		return text
+		return ansi.Truncate(params.Questions[0].Question, 60, "…")
 	}
-	first := params.Questions[0].Question
-	if len(first) > 40 {
-		first = first[:39] + "…"
-	}
+	first := ansi.Truncate(params.Questions[0].Question, 40, "…")
 	return fmt.Sprintf("%s (+%d more)", first, n-1)
 }
 

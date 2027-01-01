@@ -138,12 +138,12 @@ func TestChannelReplyDelivered(t *testing.T) {
 		return set
 	}
 
-	require.True(t, channelReplyDelivered(reply, "signal", completed("mcp_signal_send_message_to_user")))
-	require.True(t, channelReplyDelivered(reply, "signal", completed("mcp_signal_send_message_to_group")))
-	require.True(t, channelReplyDelivered(reply, "signal", completed("mcp_signal_send")))
-	require.False(t, channelReplyDelivered(reply, "signal", completed("mcp_signal_mark_read", "bash")))
+	require.True(t, channelReplyDelivered(reply, "signal", completed("mcp__signal__send_message_to_user")))
+	require.True(t, channelReplyDelivered(reply, "signal", completed("mcp__signal__send_message_to_group")))
+	require.True(t, channelReplyDelivered(reply, "signal", completed("mcp__signal__send")))
+	require.False(t, channelReplyDelivered(reply, "signal", completed("mcp__signal__mark_read", "bash")))
 	// A same-named tool on a different server does not count as a reply.
-	require.False(t, channelReplyDelivered(reply, "signal", completed("mcp_other_send_message_to_user")))
+	require.False(t, channelReplyDelivered(reply, "signal", completed("mcp__other__send_message_to_user")))
 	require.False(t, channelReplyDelivered(reply, "signal", completed()))
 }
 
@@ -345,14 +345,14 @@ func TestDiscoverReplyFromTools_DeliveredCheck(t *testing.T) {
 	}
 
 	// The model called the discovered tool — counts as delivered.
-	require.True(t, autoReplyDelivered(reply, "signal", completed("mcp_signal_send_message_to_user")))
-	require.True(t, autoReplyDelivered(reply, "signal", completed("mcp_signal_send_message_to_group")))
+	require.True(t, autoReplyDelivered(reply, "signal", completed("mcp__signal__send_message_to_user")))
+	require.True(t, autoReplyDelivered(reply, "signal", completed("mcp__signal__send_message_to_group")))
 	// A different tool does not count.
-	require.False(t, autoReplyDelivered(reply, "signal", completed("mcp_signal_mark_read")))
+	require.False(t, autoReplyDelivered(reply, "signal", completed("mcp__signal__mark_read")))
 	// Empty set.
 	require.False(t, autoReplyDelivered(reply, "signal", completed()))
 	// Nil reply.
-	require.False(t, autoReplyDelivered(nil, "signal", completed("mcp_signal_send")))
+	require.False(t, autoReplyDelivered(nil, "signal", completed("mcp__signal__send")))
 }
 
 func TestDiscoverReplyFromTools_EdgeCases(t *testing.T) {
@@ -447,4 +447,37 @@ func TestChannelReplyText(t *testing.T) {
 	// A turn that ended on its own terms is passed through untouched.
 	complete := withFinish(message.FinishReasonEndTurn, "")
 	require.Equal(t, "Here is the answer, cut off mid-th", channelReplyText(complete))
+}
+
+func TestChannelReplyForEachEnding(t *testing.T) {
+	t.Parallel()
+	reply := func(text string, reason message.FinishReason) *message.Message {
+		return &message.Message{Parts: []message.ContentPart{message.TextContent{Text: text}, message.Finish{Reason: reason}}}
+	}
+	const sorry = "Something went wrong while handling your message. Please try again."
+	first := SessionAgentCall{Channel: "chat"}
+	later := first.followUp("go on", "The answer.")
+	failed := errors.New("overloaded")
+	for name, tt := range map[string]struct {
+		call SessionAgentCall
+		out  turnOutcome
+		want string
+	}{
+		"success":                         {first, turnOutcome{assistant: reply("Hi.", message.FinishReasonEndTurn)}, "Hi."},
+		"success after a follow-up":       {later, turnOutcome{assistant: reply("Done.", message.FinishReasonEndTurn)}, "The answer.\n\nDone."},
+		"only ticked off the list":        {later, turnOutcome{assistant: reply("", message.FinishReasonEndTurn)}, "The answer."},
+		"nothing at all":                  {first, turnOutcome{}, ""},
+		"failed before it began":          {first, turnOutcome{err: failed}, sorry},
+		"failed halfway":                  {first, turnOutcome{err: failed, assistant: reply("Hal", message.FinishReasonError)}, sorry},
+		"follow-up failed":                {later, turnOutcome{err: failed}, "The answer.\n\n" + sorry},
+		"canceled":                        {first, turnOutcome{err: context.Canceled, assistant: reply("Hal", message.FinishReasonCanceled)}, ""},
+		"follow-up canceled":              {later, turnOutcome{err: context.Canceled}, "The answer."},
+		"compacting failed after it":      {first, turnOutcome{err: failed, assistant: reply("Hi.", message.FinishReasonEndTurn)}, "Hi."},
+		"failure without a channel stays": {SessionAgentCall{}, turnOutcome{err: failed}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			require.Equal(t, tt.want, channelReply(tt.call, tt.out))
+		})
+	}
 }

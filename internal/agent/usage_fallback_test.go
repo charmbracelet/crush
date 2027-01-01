@@ -6,7 +6,6 @@ import (
 
 	"charm.land/catwalk/v3/pkg/catwalk"
 	"charm.land/fantasy"
-	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/session"
 	"github.com/stretchr/testify/require"
 )
@@ -203,13 +202,13 @@ func TestUpdateSessionUsageSkipsEstimatedCost(t *testing.T) {
 	t.Parallel()
 
 	agent := &sessionAgent{}
-	currentSession := &session.Session{ID: "session-id", Cost: 1.25}
+	currentSession := &session.Session{ID: "session-id"}
 	model := Model{CatwalkCfg: catwalk.Model{Pricing: catwalk.Pricing{Input: 10, Output: 20}}}
 	usage := fantasy.Usage{InputTokens: 1000, OutputTokens: 2000}
 
-	agent.updateSessionUsage(model, currentSession, usage, nil, true)
+	cost := agent.updateSessionUsage(model, currentSession, usage, nil, true)
 
-	require.Equal(t, 1.25, currentSession.Cost)
+	require.Zero(t, cost)
 	require.Equal(t, int64(1000), currentSession.PromptTokens)
 	require.Equal(t, int64(2000), currentSession.CompletionTokens)
 	require.True(t, currentSession.EstimatedUsage)
@@ -251,13 +250,12 @@ func TestUpdateSessionUsageKeepsCountersForZeroUsage(t *testing.T) {
 		ID:               "session-id",
 		PromptTokens:     123,
 		CompletionTokens: 456,
-		Cost:             1.25,
 	}
 	model := Model{CatwalkCfg: catwalk.Model{Pricing: catwalk.Pricing{Input: 10, Output: 20}}}
 
-	agent.updateSessionUsage(model, currentSession, fantasy.Usage{}, nil, false)
+	cost := agent.updateSessionUsage(model, currentSession, fantasy.Usage{}, nil, false)
 
-	require.Equal(t, 1.25, currentSession.Cost)
+	require.Zero(t, cost)
 	require.Equal(t, int64(123), currentSession.PromptTokens)
 	require.Equal(t, int64(456), currentSession.CompletionTokens)
 }
@@ -324,43 +322,27 @@ func TestUpdateSessionUsageKeepsCountersForEstimatedZeroUsage(t *testing.T) {
 		ID:               "session-id",
 		PromptTokens:     123,
 		CompletionTokens: 456,
-		Cost:             1.25,
 	}
 	model := Model{CatwalkCfg: catwalk.Model{Pricing: catwalk.Pricing{Input: 10, Output: 20}}}
 
-	agent.updateSessionUsage(model, currentSession, fantasy.Usage{}, nil, true)
+	cost := agent.updateSessionUsage(model, currentSession, fantasy.Usage{}, nil, true)
 
-	require.Equal(t, 1.25, currentSession.Cost)
+	require.Zero(t, cost)
 	require.Equal(t, int64(123), currentSession.PromptTokens)
 	require.Equal(t, int64(456), currentSession.CompletionTokens)
-}
-
-func TestSummaryCompletionTokens(t *testing.T) {
-	t.Parallel()
-
-	summaryMessage := message.Message{
-		Parts: []message.ContentPart{
-			message.TextContent{Text: "summary text"},
-			message.ReasoningContent{Thinking: "reasoning text"},
-		},
-	}
-
-	require.Equal(t, int64(42), summaryCompletionTokens(fantasy.Usage{OutputTokens: 42}, summaryMessage))
-	require.Equal(t, approxTokenCount("summary text")+approxTokenCount("reasoning text"), summaryCompletionTokens(fantasy.Usage{}, summaryMessage))
-	require.Zero(t, summaryCompletionTokens(fantasy.Usage{}, message.Message{}))
 }
 
 func TestUpdateSessionUsageAddsProviderCost(t *testing.T) {
 	t.Parallel()
 
 	agent := &sessionAgent{}
-	currentSession := &session.Session{ID: "session-id", Cost: 1.25}
+	currentSession := &session.Session{ID: "session-id"}
 	model := Model{CatwalkCfg: catwalk.Model{Pricing: catwalk.Pricing{Input: 10, Output: 20}}}
 	usage := fantasy.Usage{InputTokens: 1000, OutputTokens: 2000}
 
-	agent.updateSessionUsage(model, currentSession, usage, nil, false)
+	cost := agent.updateSessionUsage(model, currentSession, usage, nil, false)
 
-	require.Equal(t, 1.3, currentSession.Cost)
+	require.InDelta(t, 0.05, cost, 1e-9)
 	require.Equal(t, int64(1000), currentSession.PromptTokens)
 	require.Equal(t, int64(2000), currentSession.CompletionTokens)
 	require.False(t, currentSession.EstimatedUsage)

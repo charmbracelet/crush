@@ -9,6 +9,7 @@ import (
 	"github.com/charmbracelet/crush/internal/ui/anim"
 	"github.com/charmbracelet/crush/internal/ui/chat"
 	"github.com/charmbracelet/crush/internal/ui/common"
+	"github.com/charmbracelet/x/ansi"
 )
 
 // subAgentSpinnerFrames animates the running marker. The sidebar is rebuilt
@@ -16,12 +17,17 @@ import (
 // frame from the clock is enough to make it move without its own ticker.
 var subAgentSpinnerFrames = []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
 
-// subAgentSpinner returns the frame for the given moment. The glyph period
-// is a whole number of animation frames so every glyph holds equally long.
+// subAgentSpinner returns the frame for the given moment.
 func subAgentSpinner(now time.Time) string {
+	return subAgentSpinnerFrames[spinnerFrameIndex(now)]
+}
+
+// spinnerFrameIndex returns the index into subAgentSpinnerFrames for the
+// given moment. The glyph period is a whole number of animation frames so
+// every glyph holds equally long.
+func spinnerFrameIndex(now time.Time) int {
 	frameEvery := 2 * anim.FrameInterval()
-	i := (now.UnixNano() / int64(frameEvery)) % int64(len(subAgentSpinnerFrames))
-	return subAgentSpinnerFrames[i]
+	return int((now.UnixNano() / int64(frameEvery)) % int64(len(subAgentSpinnerFrames)))
 }
 
 // subAgentIdleRetention is how long a finished subagent stays in the
@@ -78,6 +84,8 @@ func (m *UI) subAgentRow(status chat.DispatchStatus, width int) string {
 	icon := t.Resource.WorkingIcon.Render(subAgentSpinner(now))
 	state := "starting"
 	switch {
+	case status.Interrupted:
+		icon, state = t.Resource.OfflineIcon.String(), "interrupted"
 	case !status.Running:
 		icon, state = t.Resource.OfflineIcon.String(), ""
 	case !status.Started.IsZero():
@@ -112,7 +120,7 @@ func (m *UI) subAgentsInfo(statuses []chat.DispatchStatus, width, maxItems int, 
 	}
 
 	t := m.com.Styles
-	title := t.Resource.Heading.Render("Subagents")
+	title := t.Resource.Heading.Render(ansi.Truncate("Subagents", width, "…"))
 	if isSection {
 		title = common.Section(t, title, width)
 	}
@@ -121,9 +129,50 @@ func (m *UI) subAgentsInfo(statuses []chat.DispatchStatus, width, maxItems int, 
 	for _, status := range statuses {
 		rows = append(rows, m.subAgentRow(status, width))
 	}
-	rows = truncateRows(rows, maxItems, t.Resource.AdditionalText)
+	rows = truncateRows(rows, maxItems, width, t.Resource.AdditionalText)
 
 	return lipgloss.NewStyle().Width(width).Render(fmt.Sprintf(
 		"%s\n\n%s", title, lipgloss.JoinVertical(lipgloss.Left, rows...),
 	))
+}
+
+// latestDispatch returns the item of the latest dispatch under label, or nil.
+// A refused one never started a subagent.
+func (m *UI) latestDispatch(label string) *chat.AgentToolMessageItem {
+	if label == "" {
+		return nil
+	}
+	for i := m.chat.Len() - 1; i >= 0; i-- {
+		item, ok := m.chat.MessageItemAt(i).(*chat.AgentToolMessageItem)
+		if !ok || item.DispatchLabel() != label {
+			continue
+		}
+		if _, started := item.DispatchStatus(); started {
+			return item
+		}
+	}
+	return nil
+}
+
+// markDispatchRunning shows a subagent as working again.
+func (m *UI) markDispatchRunning(label string) {
+	if item := m.latestDispatch(label); item != nil {
+		item.MarkDispatchRunning()
+	}
+	m.animClock.frozen = false
+}
+
+// markDispatchInterrupted shows a subagent as cut off.
+func (m *UI) markDispatchInterrupted(label string) {
+	if item := m.latestDispatch(label); item != nil {
+		item.MarkDispatchInterrupted(time.Now())
+	}
+}
+
+// markDispatchReported stops the spinner on the agent_dispatch item that
+// launched the subagent with this label, which reported at the given time.
+func (m *UI) markDispatchReported(label string, at time.Time) {
+	if item := m.latestDispatch(label); item != nil {
+		item.MarkDispatchReported(at)
+	}
 }

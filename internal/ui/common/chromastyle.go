@@ -4,8 +4,8 @@ import (
 	"image/color"
 	"sync"
 
-	"github.com/alecthomas/chroma/v2"
-	chromastyles "github.com/alecthomas/chroma/v2/styles"
+	"github.com/alecthomas/chroma/v3"
+	chromastyles "github.com/alecthomas/chroma/v3/styles"
 	"github.com/charmbracelet/crush/internal/ui/styles"
 )
 

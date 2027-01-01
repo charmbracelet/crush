@@ -3,8 +3,8 @@ package chat
 import (
 	"encoding/json"
 	"fmt"
-	"strings"
 
+	"github.com/charmbracelet/crush/internal/mcpname"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/ui/styles"
 )
@@ -26,23 +26,25 @@ func NewMCPToolMessageItem(
 	return newBaseToolMessageItem(sty, toolCall, result, &MCPToolRenderContext{}, canceled)
 }
 
+// mcpHeaderName names an MCP tool in a header, as in "Prickly → Find".
+func mcpHeaderName(sty *styles.Styles, parts mcpname.Parts) string {
+	return fmt.Sprintf("%s %s %s",
+		sty.Tool.MCPName.Render(humanizedToolName(parts.Server)),
+		sty.Tool.MCPArrow.String(),
+		sty.Tool.MCPToolName.Render(humanizedToolName(parts.Tool)))
+}
+
 // MCPToolRenderContext renders bash tool messages.
 type MCPToolRenderContext struct{}
 
 // RenderTool implements the [ToolRenderer] interface.
 func (b *MCPToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *ToolRenderOpts) string {
 	cappedWidth := cappedMessageWidth(width)
-	toolNameParts := strings.SplitN(opts.ToolCall.Name, "_", 3)
-	if len(toolNameParts) != 3 {
+	parts, ok := mcpname.Parse(opts.ToolCall.Name)
+	if !ok {
 		return toolErrorContent(sty, &message.ToolResult{Content: "Invalid tool name"}, cappedWidth)
 	}
-	mcpName := humanizedToolName(toolNameParts[1])
-	toolName := humanizedToolName(toolNameParts[2])
-
-	mcpName = sty.Tool.MCPName.Render(mcpName)
-	toolName = sty.Tool.MCPToolName.Render(toolName)
-
-	name := fmt.Sprintf("%s %s %s", mcpName, sty.Tool.MCPArrow.String(), toolName)
+	name := mcpHeaderName(sty, parts)
 
 	if opts.IsStreamingInput() {
 		return pendingTool(sty, name, opts.Anim, opts.Compact)
@@ -64,8 +66,8 @@ func (b *MCPToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *T
 		return header
 	}
 
-	if earlyState, ok := toolEarlyStateContent(sty, opts, cappedWidth); ok {
-		return joinToolParts(header, earlyState)
+	if block, ok := toolStateBlock(sty, opts, cappedWidth, header); ok {
+		return block
 	}
 
 	if !opts.HasResult() || opts.Result.Content == "" {

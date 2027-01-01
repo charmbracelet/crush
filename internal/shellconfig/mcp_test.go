@@ -6,6 +6,14 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestMCPToolTimeout(t *testing.T) {
+	t.Parallel()
+
+	result := loadScript(t, `mcp add slow --command npx --tool-timeout 0`)
+	slow := result["mcp"].(map[string]any)["slow"].(map[string]any)
+	require.EqualValues(t, 0, slow["tool_timeout"])
+}
+
 func TestMCPRemove(t *testing.T) {
 	t.Parallel()
 
@@ -61,7 +69,7 @@ func TestMCPChannelReplyRejectsNonObject(t *testing.T) {
 	t.Parallel()
 
 	path := t.TempDir() + "/crushrc"
-	_, err := LoadShellConfig(t.Context(), path, []byte(`mcp add signal --command uv --channel-reply '[]'`))
+	_, err := LoadShellConfig(t.Context(), path, []byte(`mcp add signal --command uv --channel-reply '[]'`), nil)
 	require.Error(t, err)
 }
 
@@ -69,7 +77,7 @@ func TestMCPUnknownSubcommand(t *testing.T) {
 	t.Parallel()
 
 	path := t.TempDir() + "/crushrc"
-	_, err := LoadShellConfig(t.Context(), path, []byte(`mcp github --command npx`))
+	_, err := LoadShellConfig(t.Context(), path, []byte(`mcp github --command npx`), nil)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "unknown subcommand")
 }

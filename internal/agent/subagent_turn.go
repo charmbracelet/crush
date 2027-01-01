@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"github.com/charmbracelet/crush/internal/agent/tools"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/discover"
+	"github.com/charmbracelet/crush/internal/session"
 )
 
 // subAgentParams holds the parameters for running a subagent.
@@ -129,8 +131,8 @@ func (c *coordinator) runSubAgentWithOutcome(ctx context.Context, params subAgen
 	if err != nil {
 		return subAgentRun{}, fmt.Errorf("create session: %w", err)
 	}
-	// Deferred so that a run that fails or is cancelled is billed too.
-	defer c.rollUpCost(ctx, session.ID)
+	// A run that fails or is cancelled has spent money too.
+	defer c.rollUpCost(context.WithoutCancel(ctx), session.ID)
 
 	// A subagent works on its parent's behalf, so it inherits the parent's
 	// automatic approval. crush run approves its own session that way, and
@@ -361,11 +363,11 @@ func withLastWords(reason string, step fantasy.StepResult) string {
 	return reason + "\n\nIts last output before stopping:\n\n" + text
 }
 
-// rollUpCost bills what the subagents around sessionID spent. That money is
-// gone even when ctx was cancelled, and what fails here is still owed at the
-// next call, so a failure is only logged.
+// rollUpCost bills what the subagents around sessionID spent. What fails here
+// is still owed at the next call, so a failure is only logged. A session that
+// was deleted while its subagent ran has nobody left to bill.
 func (c *coordinator) rollUpCost(ctx context.Context, sessionID string) {
-	if err := c.sessions.RollUpCost(context.WithoutCancel(ctx), sessionID); err != nil {
+	if err := c.sessions.RollUpCost(ctx, sessionID); err != nil && !errors.Is(err, session.ErrNotFound) {
 		slog.Warn("Failed to roll up subagent cost", "session_id", sessionID, "error", err)
 	}
 }

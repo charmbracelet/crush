@@ -72,14 +72,14 @@ type Querier interface {
 	ListSessionReadFiles(ctx context.Context, sessionID string) ([]ReadFile, error)
 	// Lists every session in the tree the given one belongs to, children ahead
 	// of their parents. Nothing is listed when the top session is gone.
-	ListSessionTreeCosts(ctx context.Context, id string) ([]ListSessionTreeCostsRow, error)
+	ListSessionTreeUnbilled(ctx context.Context, id string) ([]ListSessionTreeUnbilledRow, error)
 	ListSessions(ctx context.Context) ([]Session, error)
 	ListSkillsDisabled(ctx context.Context) ([]string, error)
 	ListSkillsEnabled(ctx context.Context) ([]string, error)
 	// Backs prompt history, which steps back one entry at a time. The unary +
 	// keeps SQLite on the session index; see GetLastAssistantMessageBySession.
 	ListUserMessagesBySession(ctx context.Context, sessionID string) ([]Message, error)
-	MarkSessionCostRolledUp(ctx context.Context, id string) error
+	MarkSessionBilled(ctx context.Context, id string) error
 	MaxLedgerSeq(ctx context.Context, sessionID string) (int64, error)
 	RecordFileRead(ctx context.Context, arg RecordFileReadParams) error
 	RenameSession(ctx context.Context, arg RenameSessionParams) (Session, error)

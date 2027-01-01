@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/charmbracelet/crush/internal/db"
+	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/stretchr/testify/require"
 )
 
@@ -43,6 +44,18 @@ func (r rollUpTree) spend(t *testing.T, id string, cost float64) {
 	t.Helper()
 	_, err := r.AddCost(t.Context(), id, cost)
 	require.NoError(t, err)
+}
+
+// window opens the database a second time, as another Crush window does.
+func (r rollUpTree) window(t *testing.T) *sql.DB {
+	t.Helper()
+	var path string
+	require.NoError(t, r.conn.QueryRowContext(t.Context(), `SELECT file FROM pragma_database_list WHERE name = 'main'`).Scan(&path))
+	conn, err := sql.Open("sqlite", "file:"+path+"?_txlock=immediate&_pragma=busy_timeout(30000)")
+	require.NoError(t, err)
+	conn.SetMaxOpenConns(1)
+	t.Cleanup(func() { _ = conn.Close() })
+	return conn
 }
 
 func (r rollUpTree) requireCost(t *testing.T, want float64, id string) {
@@ -100,8 +113,8 @@ func TestRollUpCostBillsNothingWhenItFails(t *testing.T) {
 	r := newRollUpTree(t)
 	child := r.child(t, "child", r.top, 1)
 	r.child(t, "search", child, 0.1)
-	_, err := r.conn.ExecContext(t.Context(), `CREATE TRIGGER broken BEFORE UPDATE OF rolled_up_cost ON sessions
-		WHEN new.id = 'child' BEGIN SELECT RAISE(ABORT, 'broken'); END`)
+	_, err := r.conn.ExecContext(t.Context(), `CREATE TRIGGER broken BEFORE UPDATE OF unbilled_cost ON sessions
+		WHEN new.id = 'child' AND new.unbilled_cost = 0 BEGIN SELECT RAISE(ABORT, 'broken'); END`)
 	require.NoError(t, err)
 	require.ErrorContains(t, r.RollUpCost(t.Context(), child), "broken")
 	r.requireCost(t, 1, child)
@@ -144,23 +157,111 @@ func TestRollUpCostOnlyTouchesSessionsItCharges(t *testing.T) {
 	require.EqualValues(t, 100, updatedAt(r.top), "nothing was owed, so the session is not recent")
 }
 
-// A Crush from before rolled_up_cost can run on a migrated database, in a
-// window left open during an upgrade. It bills the parent itself.
-func TestRollUpCostSkipsWhatAnOlderCrushBilled(t *testing.T) {
+// oldCrush does what a Crush from before unbilled_cost does on an upgraded
+// database, as in a window left open during the upgrade: its Save writes the
+// child's whole cost, and when the run ends it bills the parent itself.
+func (r rollUpTree) oldCrush(t *testing.T, child string, cost, bill float64) {
+	t.Helper()
+	_, err := r.conn.ExecContext(t.Context(), `UPDATE sessions SET cost = ? WHERE id = ?`, cost, child)
+	require.NoError(t, err)
+	_, err = r.conn.ExecContext(t.Context(), `UPDATE sessions SET cost = cost + ? WHERE id = ?`, bill, r.top)
+	require.NoError(t, err)
+}
+
+func TestRollUpCostLeavesToAnOlderCrushWhatItBills(t *testing.T) {
+	t.Parallel()
+	t.Run("it reopens a subagent of this version", func(t *testing.T) {
+		t.Parallel()
+		r := newRollUpTree(t)
+		child := r.child(t, "child", r.top, 1)
+		require.NoError(t, r.RollUpCost(t.Context(), child))
+		r.oldCrush(t, child, 1.5, 0.5)
+		require.NoError(t, r.RollUpCost(t.Context(), r.top))
+		r.requireCost(t, 1.5, r.top)
+
+		// What this version spends on it after that is billed as usual.
+		r.spend(t, child, 0.25)
+		require.NoError(t, r.RollUpCost(t.Context(), child))
+		r.requireCost(t, 1.75, r.top)
+	})
+	t.Run("its subagent still runs", func(t *testing.T) {
+		t.Parallel()
+		r := newRollUpTree(t)
+		_, err := r.conn.ExecContext(t.Context(), `INSERT INTO sessions
+			(id, parent_session_id, title, created_at, updated_at) VALUES ('old', ?, 'old', 100, 100)`, r.top)
+		require.NoError(t, err)
+		r.oldCrush(t, "old", 1, 0)
+		require.NoError(t, r.RollUpCost(t.Context(), r.top))
+		r.requireCost(t, 0, r.top)
+		r.oldCrush(t, "old", 2, 2)
+		require.NoError(t, r.RollUpCost(t.Context(), r.top))
+		r.requireCost(t, 2, r.top)
+	})
+}
+
+// A title is generated in the background and can land after its subagent was
+// billed.
+func TestRollUpCostBillsTitles(t *testing.T) {
 	t.Parallel()
 	r := newRollUpTree(t)
-	_, err := r.conn.ExecContext(t.Context(), `INSERT INTO sessions
-		(id, parent_session_id, title, cost, created_at, updated_at) VALUES ('old', ?, 'old', 1, 100, 100)`, r.top)
+	child := r.child(t, "child", r.top, 1)
+	require.NoError(t, r.RollUpCost(t.Context(), child))
+	require.NoError(t, r.UpdateTitleAndUsage(t.Context(), child, "title", 1, 1, 0.1))
+	_, err := r.Save(t.Context(), Session{ID: child}, 0.01)
 	require.NoError(t, err)
+	require.NoError(t, r.RollUpCost(t.Context(), child))
+	r.requireCost(t, 1.11, r.top)
+}
+
+func TestRollUpCostAnnouncesEachChargedParent(t *testing.T) {
+	t.Parallel()
+	r := newRollUpTree(t)
+	child := r.child(t, "child", r.top, 1)
+	r.child(t, "one", child, 0.1)
+	r.child(t, "two", child, 0.2)
+	events := r.Subscribe(t.Context())
+
+	require.NoError(t, r.RollUpCost(t.Context(), child))
+	require.NoError(t, r.RollUpCost(t.Context(), child))
+	// Events arrive in order, so this one shows that no more were sent.
+	_, err := r.Rename(t.Context(), r.top, "last")
+	require.NoError(t, err)
+
+	for _, want := range []struct {
+		id, title string
+		cost      float64
+	}{{child, "child", 1.3}, {r.top, "top", 1.3}, {r.top, "last", 1.3}} {
+		ev := <-events
+		require.Equal(t, pubsub.UpdatedEvent, ev.Type)
+		require.Equal(t, want.id, ev.Payload.ID)
+		require.Equal(t, want.title, ev.Payload.Title)
+		require.InDelta(t, want.cost, ev.Payload.Cost, 1e-9)
+	}
+}
+
+// Another window can hold the write lock for long. A prompt with nothing to
+// settle must not wait for it.
+func TestRollUpCostNeedsNoWriteLockWhenNothingIsOwed(t *testing.T) {
+	t.Parallel()
+	r := newRollUpTree(t)
 	r.spend(t, r.top, 1)
+	child := r.child(t, "child", r.top, 1)
+	require.NoError(t, r.RollUpCost(t.Context(), child))
+	_, err := r.conn.ExecContext(t.Context(), `PRAGMA busy_timeout = 0`)
+	require.NoError(t, err)
 
-	require.NoError(t, r.RollUpCost(t.Context(), r.top))
-	r.requireCost(t, 1, r.top)
+	tx, err := r.window(t).BeginTx(t.Context(), nil)
+	require.NoError(t, err)
+	defer tx.Rollback() //nolint:errcheck
+	require.NoError(t, r.RollUpCost(t.Context(), child))
 
-	// What this Crush spends on it after that is billed as usual.
-	r.spend(t, "old", 0.5)
-	require.NoError(t, r.RollUpCost(t.Context(), "old"))
-	r.requireCost(t, 1.5, r.top)
+	// With something owed it does need the lock.
+	require.NoError(t, tx.Rollback())
+	r.spend(t, child, 1)
+	tx, err = r.window(t).BeginTx(t.Context(), nil)
+	require.NoError(t, err)
+	defer tx.Rollback() //nolint:errcheck
+	require.Error(t, r.RollUpCost(t.Context(), child))
 }
 
 // A step reads its session, and a subagent is billed before the step saves.
@@ -193,12 +294,7 @@ func TestSaveKeepsACostRolledUpMeanwhile(t *testing.T) {
 func TestConcurrentRollUpsBillOnce(t *testing.T) {
 	t.Parallel()
 	r := newRollUpTree(t)
-	var path string
-	require.NoError(t, r.conn.QueryRowContext(t.Context(), `SELECT file FROM pragma_database_list WHERE name = 'main'`).Scan(&path))
-	other, err := sql.Open("sqlite", "file:"+path+"?_txlock=immediate&_pragma=busy_timeout(30000)")
-	require.NoError(t, err)
-	other.SetMaxOpenConns(1)
-	t.Cleanup(func() { _ = other.Close() })
+	other := r.window(t)
 	windows := []Service{r.Service, NewService(db.New(other), other)}
 
 	const agents, steps = 4, 5

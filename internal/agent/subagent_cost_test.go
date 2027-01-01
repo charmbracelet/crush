@@ -1,9 +1,11 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -13,6 +15,7 @@ import (
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/csync"
 	"github.com/charmbracelet/crush/internal/message"
+	"github.com/charmbracelet/crush/internal/session"
 	"github.com/stretchr/testify/require"
 )
 
@@ -119,6 +122,51 @@ func TestBlockingSubAgentIsBilledHoweverItEnds(t *testing.T) {
 			requireSessionCost(t, env, 0.05, parent.ID)
 		})
 	}
+}
+
+// cancellingSessions cancels the prompt when its roll-up starts.
+type cancellingSessions struct {
+	session.Service
+	cancel context.CancelFunc
+	err    error
+}
+
+func (s *cancellingSessions) RollUpCost(ctx context.Context, id string) error {
+	s.cancel()
+	s.err = ctx.Err()
+	return s.Service.RollUpCost(ctx, id)
+}
+
+// What a cancelled prompt does not settle, the next one can, so its roll-up
+// ends with it.
+func TestCancellingAPromptStopsItsRollUp(t *testing.T) {
+	c, env := newProviderCoordinator(t, "http://127.0.0.1:0")
+	parent, err := env.sessions.Create(t.Context(), "parent")
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	sessions := &cancellingSessions{Service: env.sessions, cancel: cancel}
+	c.sessions = sessions
+	_, err = c.Run(ctx, parent.ID, "go on")
+	require.Error(t, err)
+	require.ErrorIs(t, sessions.err, context.Canceled)
+}
+
+// Deleting a session while its subagent runs is not worth a warning.
+func TestRollUpOfADeletedSessionIsNotLogged(t *testing.T) {
+	env := testEnv(t)
+	c := &coordinator{sessions: env.sessions}
+	var logs bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	c.rollUpCost(t.Context(), "deleted")
+	require.NotContains(t, logs.String(), "Failed to roll up")
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+	c.rollUpCost(cancelled, "deleted")
+	require.Contains(t, logs.String(), "Failed to roll up")
 }
 
 // A reopened subagent does not go through runSubAgent.

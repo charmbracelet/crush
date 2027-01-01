@@ -7,7 +7,6 @@ INSERT INTO sessions (
     prompt_tokens,
     completion_tokens,
     cost,
-    rolled_up_cost,
     summary_message_id,
     updated_at,
     created_at
@@ -19,7 +18,6 @@ INSERT INTO sessions (
     ?,
     ?,
     ?,
-    0,
     null,
     strftime('%s', 'now'),
     strftime('%s', 'now')
@@ -50,15 +48,16 @@ ORDER BY updated_at DESC;
 -- cost is added to for the same reason: a subagent's may land meanwhile.
 UPDATE sessions
 SET
-    prompt_tokens = ?,
-    completion_tokens = ?,
-    summary_message_id = ?,
-    summary_cut_message_id = ?,
-    prev_summary_message_id = ?,
-    prev_summary_cut_message_id = ?,
-    cost = cost + ?,
-    todos = ?
-WHERE id = ?
+    prompt_tokens = sqlc.arg(prompt_tokens),
+    completion_tokens = sqlc.arg(completion_tokens),
+    summary_message_id = sqlc.arg(summary_message_id),
+    summary_cut_message_id = sqlc.arg(summary_cut_message_id),
+    prev_summary_message_id = sqlc.arg(prev_summary_message_id),
+    prev_summary_cut_message_id = sqlc.arg(prev_summary_cut_message_id),
+    cost = cost + sqlc.arg(added_cost),
+    unbilled_cost = unbilled_cost + sqlc.arg(added_cost),
+    todos = sqlc.arg(todos)
+WHERE id = sqlc.arg(id)
 RETURNING *;
 
 -- name: SetSessionChannel :one
@@ -70,12 +69,13 @@ RETURNING *;
 -- name: UpdateSessionTitleAndUsage :exec
 UPDATE sessions
 SET
-    title = ?,
-    prompt_tokens = prompt_tokens + ?,
-    completion_tokens = completion_tokens + ?,
-    cost = cost + ?,
+    title = sqlc.arg(title),
+    prompt_tokens = prompt_tokens + sqlc.arg(prompt_tokens),
+    completion_tokens = completion_tokens + sqlc.arg(completion_tokens),
+    cost = cost + sqlc.arg(cost),
+    unbilled_cost = unbilled_cost + sqlc.arg(cost),
     updated_at = strftime('%s', 'now')
-WHERE id = ?;
+WHERE id = sqlc.arg(id);
 
 
 -- name: SetSessionCheckpoint :one
@@ -100,16 +100,18 @@ RETURNING *;
 
 -- name: AddSessionCost :one
 UPDATE sessions
-SET cost = cost + ?
-WHERE id = ?
+SET
+    cost = cost + sqlc.arg(cost),
+    unbilled_cost = unbilled_cost + sqlc.arg(cost)
+WHERE id = sqlc.arg(id)
 RETURNING *;
 
--- name: MarkSessionCostRolledUp :exec
+-- name: MarkSessionBilled :exec
 UPDATE sessions
-SET rolled_up_cost = cost
+SET unbilled_cost = 0
 WHERE id = ?;
 
--- name: ListSessionTreeCosts :many
+-- name: ListSessionTreeUnbilled :many
 -- Lists every session in the tree the given one belongs to, children ahead
 -- of their parents. Nothing is listed when the top session is gone.
 WITH RECURSIVE ancestors(id, parent_id) AS (
@@ -130,7 +132,7 @@ tree(id, depth) AS (
     FROM sessions c
     INNER JOIN tree t ON c.parent_session_id = t.id
 )
-SELECT s.id, s.parent_session_id, s.cost, s.rolled_up_cost
+SELECT s.id, s.parent_session_id, s.unbilled_cost
 FROM tree t
 INNER JOIN sessions s ON s.id = t.id
 ORDER BY t.depth DESC;

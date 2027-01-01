@@ -168,8 +168,8 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	if q.listSessionReadFilesStmt, err = db.PrepareContext(ctx, listSessionReadFiles); err != nil {
 		return nil, fmt.Errorf("error preparing query ListSessionReadFiles: %w", err)
 	}
-	if q.listSessionTreeCostsStmt, err = db.PrepareContext(ctx, listSessionTreeCosts); err != nil {
-		return nil, fmt.Errorf("error preparing query ListSessionTreeCosts: %w", err)
+	if q.listSessionTreeUnbilledStmt, err = db.PrepareContext(ctx, listSessionTreeUnbilled); err != nil {
+		return nil, fmt.Errorf("error preparing query ListSessionTreeUnbilled: %w", err)
 	}
 	if q.listSessionsStmt, err = db.PrepareContext(ctx, listSessions); err != nil {
 		return nil, fmt.Errorf("error preparing query ListSessions: %w", err)
@@ -183,8 +183,8 @@ func Prepare(ctx context.Context, db DBTX) (*Queries, error) {
 	if q.listUserMessagesBySessionStmt, err = db.PrepareContext(ctx, listUserMessagesBySession); err != nil {
 		return nil, fmt.Errorf("error preparing query ListUserMessagesBySession: %w", err)
 	}
-	if q.markSessionCostRolledUpStmt, err = db.PrepareContext(ctx, markSessionCostRolledUp); err != nil {
-		return nil, fmt.Errorf("error preparing query MarkSessionCostRolledUp: %w", err)
+	if q.markSessionBilledStmt, err = db.PrepareContext(ctx, markSessionBilled); err != nil {
+		return nil, fmt.Errorf("error preparing query MarkSessionBilled: %w", err)
 	}
 	if q.maxLedgerSeqStmt, err = db.PrepareContext(ctx, maxLedgerSeq); err != nil {
 		return nil, fmt.Errorf("error preparing query MaxLedgerSeq: %w", err)
@@ -458,9 +458,9 @@ func (q *Queries) Close() error {
 			err = fmt.Errorf("error closing listSessionReadFilesStmt: %w", cerr)
 		}
 	}
-	if q.listSessionTreeCostsStmt != nil {
-		if cerr := q.listSessionTreeCostsStmt.Close(); cerr != nil {
-			err = fmt.Errorf("error closing listSessionTreeCostsStmt: %w", cerr)
+	if q.listSessionTreeUnbilledStmt != nil {
+		if cerr := q.listSessionTreeUnbilledStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing listSessionTreeUnbilledStmt: %w", cerr)
 		}
 	}
 	if q.listSessionsStmt != nil {
@@ -483,9 +483,9 @@ func (q *Queries) Close() error {
 			err = fmt.Errorf("error closing listUserMessagesBySessionStmt: %w", cerr)
 		}
 	}
-	if q.markSessionCostRolledUpStmt != nil {
-		if cerr := q.markSessionCostRolledUpStmt.Close(); cerr != nil {
-			err = fmt.Errorf("error closing markSessionCostRolledUpStmt: %w", cerr)
+	if q.markSessionBilledStmt != nil {
+		if cerr := q.markSessionBilledStmt.Close(); cerr != nil {
+			err = fmt.Errorf("error closing markSessionBilledStmt: %w", cerr)
 		}
 	}
 	if q.maxLedgerSeqStmt != nil {
@@ -620,12 +620,12 @@ type Queries struct {
 	listMessagesBySessionFromSummaryStmt *sql.Stmt
 	listNewFilesStmt                     *sql.Stmt
 	listSessionReadFilesStmt             *sql.Stmt
-	listSessionTreeCostsStmt             *sql.Stmt
+	listSessionTreeUnbilledStmt          *sql.Stmt
 	listSessionsStmt                     *sql.Stmt
 	listSkillsDisabledStmt               *sql.Stmt
 	listSkillsEnabledStmt                *sql.Stmt
 	listUserMessagesBySessionStmt        *sql.Stmt
-	markSessionCostRolledUpStmt          *sql.Stmt
+	markSessionBilledStmt                *sql.Stmt
 	maxLedgerSeqStmt                     *sql.Stmt
 	recordFileReadStmt                   *sql.Stmt
 	renameSessionStmt                    *sql.Stmt
@@ -689,12 +689,12 @@ func (q *Queries) WithTx(tx *sql.Tx) *Queries {
 		listMessagesBySessionFromSummaryStmt: q.listMessagesBySessionFromSummaryStmt,
 		listNewFilesStmt:                     q.listNewFilesStmt,
 		listSessionReadFilesStmt:             q.listSessionReadFilesStmt,
-		listSessionTreeCostsStmt:             q.listSessionTreeCostsStmt,
+		listSessionTreeUnbilledStmt:          q.listSessionTreeUnbilledStmt,
 		listSessionsStmt:                     q.listSessionsStmt,
 		listSkillsDisabledStmt:               q.listSkillsDisabledStmt,
 		listSkillsEnabledStmt:                q.listSkillsEnabledStmt,
 		listUserMessagesBySessionStmt:        q.listUserMessagesBySessionStmt,
-		markSessionCostRolledUpStmt:          q.markSessionCostRolledUpStmt,
+		markSessionBilledStmt:                q.markSessionBilledStmt,
 		maxLedgerSeqStmt:                     q.maxLedgerSeqStmt,
 		recordFileReadStmt:                   q.recordFileReadStmt,
 		renameSessionStmt:                    q.renameSessionStmt,

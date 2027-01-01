@@ -135,10 +135,10 @@ type Service interface {
 	SaveCheckpoint(ctx context.Context, session Session) (Session, error)
 	AddCost(ctx context.Context, id string, cost float64) (Session, error)
 	// RollUpCost charges every parent in the tree sessionID belongs to for
-	// what its subagents spent, up to the top session. Each child records how
-	// much its parent was charged, in the same transaction as the charge, so
-	// any call bills only what is still owed: runs may overlap or repeat it,
-	// and what a killed Crush left unbilled is picked up by the next one.
+	// what its subagents spent, up to the top session. Each session holds
+	// what it still owes its parent, and that is cleared in the same
+	// transaction as the charge. So runs may overlap or repeat this call, and
+	// what a killed Crush left unbilled is picked up by the next one.
 	RollUpCost(ctx context.Context, sessionID string) error
 	// SetTodos writes only the todos, so a cost added meanwhile survives.
 	SetTodos(ctx context.Context, id string, todos []Todo) (Session, error)
@@ -372,7 +372,7 @@ func (s *service) Save(ctx context.Context, session Session, addedCost float64) 
 		SummaryCutMessageID:     nullString(session.SummaryCutMessageID),
 		PrevSummaryMessageID:    nullString(session.PrevSummaryMessageID),
 		PrevSummaryCutMessageID: nullString(session.PrevSummaryCutMessageID),
-		Cost:                    addedCost,
+		AddedCost:               addedCost,
 		Todos:                   nullString(todosJSON),
 	})
 	if err != nil {
@@ -408,6 +408,21 @@ func (s *service) AddCost(ctx context.Context, id string, cost float64) (Session
 }
 
 func (s *service) RollUpCost(ctx context.Context, sessionID string) error {
+	// Most calls find nothing owed. Look before taking the write lock, which
+	// another process may hold for long, whatever ctx says.
+	tree, err := s.q.ListSessionTreeUnbilled(ctx, sessionID)
+	if err != nil {
+		return fmt.Errorf("listing unbilled costs: %w", err)
+	}
+	if len(tree) == 0 {
+		return ErrNotFound
+	}
+	if !slices.ContainsFunc(tree, func(row db.ListSessionTreeUnbilledRow) bool {
+		return row.ParentSessionID.Valid && row.UnbilledCost != 0
+	}) {
+		return nil
+	}
+
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("beginning transaction: %w", err)
@@ -415,38 +430,29 @@ func (s *service) RollUpCost(ctx context.Context, sessionID string) error {
 	defer tx.Rollback() //nolint:errcheck
 
 	qtx := s.q.WithTx(tx)
-	tree, err := qtx.ListSessionTreeCosts(ctx, sessionID)
-	if err != nil {
-		return fmt.Errorf("listing session costs: %w", err)
+	if tree, err = qtx.ListSessionTreeUnbilled(ctx, sessionID); err != nil {
+		return fmt.Errorf("listing unbilled costs: %w", err)
 	}
-	if len(tree) == 0 {
-		return ErrNotFound
-	}
-
 	// Children come first, so what they owe reaches the top in one pass.
-	owed := make(map[string]float64)
+	charges := make(map[string]float64)
 	var charged []db.Session
 	for _, row := range tree {
-		added := owed[row.ID]
-		if added > 0 {
-			parent, err := qtx.AddSessionCost(ctx, db.AddSessionCostParams{ID: row.ID, Cost: added})
+		charge := charges[row.ID]
+		if charge != 0 {
+			parent, err := qtx.AddSessionCost(ctx, db.AddSessionCostParams{ID: row.ID, Cost: charge})
 			if err != nil {
 				return fmt.Errorf("charging session: %w", err)
 			}
 			charged = append(charged, parent)
 		}
-		if !row.ParentSessionID.Valid {
+		// A charge is a cost like any other, so it is owed one level up.
+		owed := row.UnbilledCost + charge
+		if !row.ParentSessionID.Valid || owed == 0 {
 			continue
 		}
-		if row.RolledUpCost.Valid {
-			added += row.Cost - row.RolledUpCost.Float64
-		}
-		if added <= 0 && row.RolledUpCost.Valid {
-			continue
-		}
-		owed[row.ParentSessionID.String] += added
-		if err := qtx.MarkSessionCostRolledUp(ctx, row.ID); err != nil {
-			return fmt.Errorf("recording charge: %w", err)
+		charges[row.ParentSessionID.String] += owed
+		if err := qtx.MarkSessionBilled(ctx, row.ID); err != nil {
+			return fmt.Errorf("marking session billed: %w", err)
 		}
 	}
 	if err := tx.Commit(); err != nil {

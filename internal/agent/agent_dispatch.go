@@ -506,7 +506,7 @@ func (c *coordinator) runDispatched(ctx context.Context, entry *dispatchedAgent,
 		// A message can have started more during the wrap-up.
 		c.stopJobsOf(entry.SessionID)
 		untrack()
-		c.rollUpCost(ctx, entry.SessionID)
+		c.rollUpCost(context.WithoutCancel(ctx), entry.SessionID)
 		// Settle before reporting: the report starts a parent turn, and
 		// that turn may well send this subagent a follow-up, which needs
 		// it idle.

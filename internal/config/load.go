@@ -124,7 +124,7 @@ func migrateCatwalkV2(data []byte) ([]byte, bool) {
 		return data, false
 	}
 
-	out, err := json.MarshalIndent(root, "", "  ")
+	out, err := json.Marshal(root)
 	if err != nil {
 		return data, false
 	}
@@ -144,7 +144,7 @@ func migrateCatwalkV2File(path string, data []byte) []byte {
 	if info, err := os.Stat(path); err == nil {
 		perm = info.Mode().Perm()
 	}
-	if err := atomicWriteFile(path, migrated, perm); err != nil {
+	if err := writeConfigFile(path, migrated, perm); err != nil {
 		slog.Warn("Failed to write migrated config", "path", path, "error", err)
 	} else {
 		slog.Info("Migrated config file to the catwalk v3 model schema", "path", path)
@@ -1571,7 +1571,7 @@ func migrateDisableNotifications() {
 			if !gjson.Get(string(data), "options.notifications").Exists() {
 				updated, err := sjson.Set(string(data), "options.notifications", migratedValue)
 				if err == nil {
-					if err := atomicWriteFile(dataConfig, prettifyJson([]byte(updated)), 0o600); err != nil {
+					if err := writeConfigFile(dataConfig, []byte(updated), 0o600); err != nil {
 						slog.Warn("Failed to migrate to notifications field", "error", err)
 					} else {
 						slog.Info("Migrated notification settings to notifications field", "value", migratedValue)
@@ -1593,7 +1593,7 @@ func migrateDisableNotifications() {
 		if updated == string(data) {
 			continue
 		}
-		if err := atomicWriteFile(path, prettifyJson([]byte(updated)), 0o600); err != nil {
+		if err := writeConfigFile(path, []byte(updated), 0o600); err != nil {
 			slog.Warn("Failed to write migrated config", "path", path, "error", err)
 		}
 	}

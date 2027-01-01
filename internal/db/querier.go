@@ -70,16 +70,16 @@ type Querier interface {
 	ListMessagesBySessionFromSummary(ctx context.Context, arg ListMessagesBySessionFromSummaryParams) ([]Message, error)
 	ListNewFiles(ctx context.Context) ([]File, error)
 	ListSessionReadFiles(ctx context.Context, sessionID string) ([]ReadFile, error)
+	// Lists every session in the tree the given one belongs to, children ahead
+	// of their parents. Nothing is listed when the top session is gone.
+	ListSessionTreeCosts(ctx context.Context, id string) ([]ListSessionTreeCostsRow, error)
 	ListSessions(ctx context.Context) ([]Session, error)
 	ListSkillsDisabled(ctx context.Context) ([]string, error)
 	ListSkillsEnabled(ctx context.Context) ([]string, error)
 	// Backs prompt history, which steps back one entry at a time. The unary +
 	// keeps SQLite on the session index; see GetLastAssistantMessageBySession.
 	ListUserMessagesBySession(ctx context.Context, sessionID string) ([]Message, error)
-	// Records that everything the session has cost so far is billed to its
-	// parent. Together with the parent's AddSessionCost it moves the cost up
-	// exactly once; see session.RollUpCost.
-	MarkSessionCostRolledUp(ctx context.Context, id string) (Session, error)
+	MarkSessionCostRolledUp(ctx context.Context, id string) error
 	MaxLedgerSeq(ctx context.Context, sessionID string) (int64, error)
 	RecordFileRead(ctx context.Context, arg RecordFileReadParams) error
 	RenameSession(ctx context.Context, arg RenameSessionParams) (Session, error)
@@ -89,11 +89,10 @@ type Querier interface {
 	SetSessionCheckpoint(ctx context.Context, arg SetSessionCheckpointParams) (Session, error)
 	SetSessionTodos(ctx context.Context, arg SetSessionTodosParams) (Session, error)
 	UpdateMessage(ctx context.Context, arg UpdateMessageParams) error
-	// title, channel and rolled_up_cost are deliberately not written here:
-	// RenameSession, SetSessionChannel and MarkSessionCostRolledUp own them, so a
-	// load-modify-Save cycle with a stale session cannot clobber a rename, the
-	// channel the coordinator just set, or the record of what was already billed
-	// to the parent.
+	// title and channel are deliberately not written here: RenameSession and
+	// SetSessionChannel own them, so a load-modify-Save cycle with a stale
+	// session cannot clobber a rename or the channel the coordinator just set.
+	// cost is added to for the same reason: a subagent's may land meanwhile.
 	UpdateSession(ctx context.Context, arg UpdateSessionParams) (Session, error)
 	UpdateSessionTitleAndUsage(ctx context.Context, arg UpdateSessionTitleAndUsageParams) error
 }

@@ -55,6 +55,7 @@ INSERT INTO sessions (
     prompt_tokens,
     completion_tokens,
     cost,
+    rolled_up_cost,
     summary_message_id,
     updated_at,
     created_at
@@ -66,6 +67,7 @@ INSERT INTO sessions (
     ?,
     ?,
     ?,
+    0,
     null,
     strftime('%s', 'now'),
     strftime('%s', 'now')
@@ -224,6 +226,68 @@ func (q *Queries) ListDescendantSessionIDs(ctx context.Context, parentSessionID 
 	return items, nil
 }
 
+const listSessionTreeCosts = `-- name: ListSessionTreeCosts :many
+WITH RECURSIVE ancestors(id, parent_id) AS (
+    SELECT s.id, s.parent_session_id
+    FROM sessions s
+    WHERE s.id = ?
+    UNION
+    SELECT p.id, p.parent_session_id
+    FROM sessions p
+    INNER JOIN ancestors a ON p.id = a.parent_id
+),
+tree(id, depth) AS (
+    SELECT a.id, 0
+    FROM ancestors a
+    WHERE a.parent_id IS NULL
+    UNION
+    SELECT c.id, t.depth + 1
+    FROM sessions c
+    INNER JOIN tree t ON c.parent_session_id = t.id
+)
+SELECT s.id, s.parent_session_id, s.cost, s.rolled_up_cost
+FROM tree t
+INNER JOIN sessions s ON s.id = t.id
+ORDER BY t.depth DESC
+`
+
+type ListSessionTreeCostsRow struct {
+	ID              string          `json:"id"`
+	ParentSessionID sql.NullString  `json:"parent_session_id"`
+	Cost            float64         `json:"cost"`
+	RolledUpCost    sql.NullFloat64 `json:"rolled_up_cost"`
+}
+
+// Lists every session in the tree the given one belongs to, children ahead
+// of their parents. Nothing is listed when the top session is gone.
+func (q *Queries) ListSessionTreeCosts(ctx context.Context, id string) ([]ListSessionTreeCostsRow, error) {
+	rows, err := q.query(ctx, q.listSessionTreeCostsStmt, listSessionTreeCosts, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListSessionTreeCostsRow{}
+	for rows.Next() {
+		var i ListSessionTreeCostsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ParentSessionID,
+			&i.Cost,
+			&i.RolledUpCost,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listSessions = `-- name: ListSessions :many
 SELECT id, parent_session_id, title, message_count, prompt_tokens, completion_tokens, cost, updated_at, created_at, summary_message_id, todos, channel, summary_cut_message_id, prev_summary_message_id, prev_summary_cut_message_id, rolled_up_cost
 FROM sessions
@@ -271,38 +335,15 @@ func (q *Queries) ListSessions(ctx context.Context) ([]Session, error) {
 	return items, nil
 }
 
-const markSessionCostRolledUp = `-- name: MarkSessionCostRolledUp :one
+const markSessionCostRolledUp = `-- name: MarkSessionCostRolledUp :exec
 UPDATE sessions
 SET rolled_up_cost = cost
 WHERE id = ?
-RETURNING id, parent_session_id, title, message_count, prompt_tokens, completion_tokens, cost, updated_at, created_at, summary_message_id, todos, channel, summary_cut_message_id, prev_summary_message_id, prev_summary_cut_message_id, rolled_up_cost
 `
 
-// Records that everything the session has cost so far is billed to its
-// parent. Together with the parent's AddSessionCost it moves the cost up
-// exactly once; see session.RollUpCost.
-func (q *Queries) MarkSessionCostRolledUp(ctx context.Context, id string) (Session, error) {
-	row := q.queryRow(ctx, q.markSessionCostRolledUpStmt, markSessionCostRolledUp, id)
-	var i Session
-	err := row.Scan(
-		&i.ID,
-		&i.ParentSessionID,
-		&i.Title,
-		&i.MessageCount,
-		&i.PromptTokens,
-		&i.CompletionTokens,
-		&i.Cost,
-		&i.UpdatedAt,
-		&i.CreatedAt,
-		&i.SummaryMessageID,
-		&i.Todos,
-		&i.Channel,
-		&i.SummaryCutMessageID,
-		&i.PrevSummaryMessageID,
-		&i.PrevSummaryCutMessageID,
-		&i.RolledUpCost,
-	)
-	return i, err
+func (q *Queries) MarkSessionCostRolledUp(ctx context.Context, id string) error {
+	_, err := q.exec(ctx, q.markSessionCostRolledUpStmt, markSessionCostRolledUp, id)
+	return err
 }
 
 const renameSession = `-- name: RenameSession :one
@@ -480,7 +521,7 @@ SET
     summary_cut_message_id = ?,
     prev_summary_message_id = ?,
     prev_summary_cut_message_id = ?,
-    cost = ?,
+    cost = cost + ?,
     todos = ?
 WHERE id = ?
 RETURNING id, parent_session_id, title, message_count, prompt_tokens, completion_tokens, cost, updated_at, created_at, summary_message_id, todos, channel, summary_cut_message_id, prev_summary_message_id, prev_summary_cut_message_id, rolled_up_cost
@@ -498,11 +539,10 @@ type UpdateSessionParams struct {
 	ID                      string         `json:"id"`
 }
 
-// title, channel and rolled_up_cost are deliberately not written here:
-// RenameSession, SetSessionChannel and MarkSessionCostRolledUp own them, so a
-// load-modify-Save cycle with a stale session cannot clobber a rename, the
-// channel the coordinator just set, or the record of what was already billed
-// to the parent.
+// title and channel are deliberately not written here: RenameSession and
+// SetSessionChannel own them, so a load-modify-Save cycle with a stale
+// session cannot clobber a rename or the channel the coordinator just set.
+// cost is added to for the same reason: a subagent's may land meanwhile.
 func (q *Queries) UpdateSession(ctx context.Context, arg UpdateSessionParams) (Session, error) {
 	row := q.queryRow(ctx, q.updateSessionStmt, updateSession,
 		arg.PromptTokens,

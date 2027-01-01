@@ -49,7 +49,7 @@ func TestDeleteRemovesChildSessions(t *testing.T) {
 	}
 
 	child.EstimatedUsage = true
-	_, err = svc.Save(t.Context(), child)
+	_, err = svc.Save(t.Context(), child, 0)
 	require.NoError(t, err)
 
 	events := svc.Subscribe(t.Context())

@@ -117,9 +117,6 @@ type Session struct {
 	Channel                 string
 	CreatedAt               int64
 	UpdatedAt               int64
-	// RolledUpCost is the part of Cost already added to the parent session.
-	// Only RollUpCost writes it; Save leaves it alone.
-	RolledUpCost float64
 }
 
 type Service interface {
@@ -130,16 +127,19 @@ type Service interface {
 	Get(ctx context.Context, id string) (Session, error)
 	GetLast(ctx context.Context) (Session, error)
 	List(ctx context.Context) ([]Session, error)
-	Save(ctx context.Context, session Session) (Session, error)
+	// Save writes session and adds addedCost to the stored cost. It ignores
+	// session.Cost, so a cost recorded meanwhile survives.
+	Save(ctx context.Context, session Session, addedCost float64) (Session, error)
 	// SaveCheckpoint writes only session's checkpoint pointers and token
 	// counters, so a rename or cost recorded meanwhile survives.
 	SaveCheckpoint(ctx context.Context, session Session) (Session, error)
 	AddCost(ctx context.Context, id string, cost float64) (Session, error)
-	// RollUpCost adds what the child session has cost since it was last
-	// rolled up to the parent's cost, and records that it did so, in one
-	// transaction: a crash can neither bill the parent twice nor lose the
-	// charge. It returns the amount added, zero when nothing was owed.
-	RollUpCost(ctx context.Context, childID, parentID string) (float64, error)
+	// RollUpCost charges every parent in the tree sessionID belongs to for
+	// what its subagents spent, up to the top session. Each child records how
+	// much its parent was charged, in the same transaction as the charge, so
+	// any call bills only what is still owed: runs may overlap or repeat it,
+	// and what a killed Crush left unbilled is picked up by the next one.
+	RollUpCost(ctx context.Context, sessionID string) error
 	// SetTodos writes only the todos, so a cost added meanwhile survives.
 	SetTodos(ctx context.Context, id string, todos []Todo) (Session, error)
 	SetChannel(ctx context.Context, sessionID, channel string) (Session, error)
@@ -358,7 +358,7 @@ func (s *service) GetLast(ctx context.Context) (Session, error) {
 	return session, nil
 }
 
-func (s *service) Save(ctx context.Context, session Session) (Session, error) {
+func (s *service) Save(ctx context.Context, session Session, addedCost float64) (Session, error) {
 	todosJSON, err := marshalTodos(session.Todos)
 	if err != nil {
 		return Session{}, err
@@ -372,7 +372,7 @@ func (s *service) Save(ctx context.Context, session Session) (Session, error) {
 		SummaryCutMessageID:     nullString(session.SummaryCutMessageID),
 		PrevSummaryMessageID:    nullString(session.PrevSummaryMessageID),
 		PrevSummaryCutMessageID: nullString(session.PrevSummaryCutMessageID),
-		Cost:                    session.Cost,
+		Cost:                    addedCost,
 		Todos:                   nullString(todosJSON),
 	})
 	if err != nil {
@@ -407,40 +407,55 @@ func (s *service) AddCost(ctx context.Context, id string, cost float64) (Session
 	return s.publishUpdated(dbSession), nil
 }
 
-// RollUpCost implements [Service].
-func (s *service) RollUpCost(ctx context.Context, childID, parentID string) (float64, error) {
+func (s *service) RollUpCost(ctx context.Context, sessionID string) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return 0, fmt.Errorf("beginning transaction: %w", err)
+		return fmt.Errorf("beginning transaction: %w", err)
 	}
 	defer tx.Rollback() //nolint:errcheck
 
 	qtx := s.q.WithTx(tx)
-	child, err := qtx.GetSessionByID(ctx, childID)
+	tree, err := qtx.ListSessionTreeCosts(ctx, sessionID)
 	if err != nil {
-		return 0, notFound(err)
+		return fmt.Errorf("listing session costs: %w", err)
 	}
-	// Check the parent even when nothing is owed, so a missing one is
-	// reported rather than silently ignored.
-	if _, err := qtx.GetSessionByID(ctx, parentID); err != nil {
-		return 0, notFound(err)
+	if len(tree) == 0 {
+		return ErrNotFound
 	}
-	delta := child.Cost - child.RolledUpCost
-	if delta <= 0 {
-		return 0, nil
-	}
-	parent, err := qtx.AddSessionCost(ctx, db.AddSessionCostParams{ID: parentID, Cost: delta})
-	if err != nil {
-		return 0, notFound(err)
-	}
-	if _, err := qtx.MarkSessionCostRolledUp(ctx, childID); err != nil {
-		return 0, notFound(err)
+
+	// Children come first, so what they owe reaches the top in one pass.
+	owed := make(map[string]float64)
+	var charged []db.Session
+	for _, row := range tree {
+		added := owed[row.ID]
+		if added > 0 {
+			parent, err := qtx.AddSessionCost(ctx, db.AddSessionCostParams{ID: row.ID, Cost: added})
+			if err != nil {
+				return fmt.Errorf("charging session: %w", err)
+			}
+			charged = append(charged, parent)
+		}
+		if !row.ParentSessionID.Valid {
+			continue
+		}
+		if row.RolledUpCost.Valid {
+			added += row.Cost - row.RolledUpCost.Float64
+		}
+		if added <= 0 && row.RolledUpCost.Valid {
+			continue
+		}
+		owed[row.ParentSessionID.String] += added
+		if err := qtx.MarkSessionCostRolledUp(ctx, row.ID); err != nil {
+			return fmt.Errorf("recording charge: %w", err)
+		}
 	}
 	if err := tx.Commit(); err != nil {
-		return 0, fmt.Errorf("committing transaction: %w", err)
+		return fmt.Errorf("committing transaction: %w", err)
 	}
-	s.publishUpdated(parent)
-	return delta, nil
+	for _, parent := range charged {
+		s.publishUpdated(parent)
+	}
+	return nil
 }
 
 func (s *service) SetTodos(ctx context.Context, id string, todos []Todo) (Session, error) {
@@ -591,7 +606,6 @@ func (s *service) fromDBItem(item db.Session) Session {
 		PrevSummaryMessageID:    item.PrevSummaryMessageID.String,
 		PrevSummaryCutMessageID: item.PrevSummaryCutMessageID.String,
 		Cost:                    item.Cost,
-		RolledUpCost:            item.RolledUpCost,
 		Todos:                   todos,
 		Channel:                 item.Channel.String,
 		CreatedAt:               item.CreatedAt,

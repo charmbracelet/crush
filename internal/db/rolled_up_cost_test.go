@@ -9,43 +9,47 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// A database from before rolled_up_cost existed was billed under rules that
-// assumed a parent had been charged for everything its sub-agents cost, so
-// upgrading must treat every existing session as fully rolled up. Anything
-// else would bill the parent for old runs again on the next resume.
-func TestRolledUpCostBackfillTreatsExistingSessionsAsBilled(t *testing.T) {
+// The Crush that made the existing sessions billed their parents itself, so
+// upgrading, and doing so again after a downgrade, must leave nothing owed.
+func TestRolledUpCostMigrationOwesNothingForExistingSessions(t *testing.T) {
 	t.Parallel()
+	const before = 20261229000000
 
 	require.NoError(t, initGoose())
 	conn, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "crush.db"))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = conn.Close() })
 
-	require.NoError(t, goose.UpTo(conn, "migrations", 20261229000000))
-	for _, row := range []struct {
-		id   string
-		cost float64
-	}{{"child", 1.0}, {"free", 0}} {
-		_, err := conn.ExecContext(t.Context(),
-			`INSERT INTO sessions (id, title, cost, created_at, updated_at) VALUES (?, ?, ?, 100, 100)`,
-			row.id, row.id, row.cost)
-		require.NoError(t, err)
+	require.NoError(t, goose.UpTo(conn, "migrations", before))
+	_, err = conn.ExecContext(t.Context(), `INSERT INTO sessions
+		(id, parent_session_id, title, cost, created_at, updated_at) VALUES
+		('parent', NULL, 'parent', 3, 100, 100), ('child', 'parent', 'child', 1, 100, 100)`)
+	require.NoError(t, err)
+
+	requireUnchanged := func() {
+		t.Helper()
+		for id, cost := range map[string]float64{"parent": 3, "child": 1} {
+			var got float64
+			var updatedAt int64
+			require.NoError(t, conn.QueryRowContext(t.Context(),
+				`SELECT cost, updated_at FROM sessions WHERE id = ?`, id).Scan(&got, &updatedAt))
+			require.InDelta(t, cost, got, 0)
+			require.EqualValues(t, 100, updatedAt, "a migration must not make a session look recent")
+		}
 	}
+	for range 2 {
+		require.NoError(t, goose.Up(conn, "migrations"))
+		requireUnchanged()
+		q := New(conn)
+		child, err := q.GetSessionByID(t.Context(), "child")
+		require.NoError(t, err)
+		require.False(t, child.RolledUpCost.Valid, "what it cost was billed by the Crush that made it")
+		created, err := q.CreateSession(t.Context(), CreateSessionParams{ID: "new", Title: "new", Cost: 0.5})
+		require.NoError(t, err)
+		require.Equal(t, sql.NullFloat64{Valid: true}, created.RolledUpCost, "a new session has billed nothing yet")
+		require.NoError(t, q.DeleteSession(t.Context(), "new"))
 
-	require.NoError(t, goose.Up(conn, "migrations"))
-
-	q := New(conn)
-	child, err := q.GetSessionByID(t.Context(), "child")
-	require.NoError(t, err)
-	require.InDelta(t, 1.0, child.RolledUpCost, 1e-9, "an existing session is already billed")
-	require.EqualValues(t, 100, child.UpdatedAt, "the backfill must not make the session look recent")
-
-	free, err := q.GetSessionByID(t.Context(), "free")
-	require.NoError(t, err)
-	require.Zero(t, free.RolledUpCost)
-
-	// Sessions created after the upgrade start with nothing billed.
-	created, err := q.CreateSession(t.Context(), CreateSessionParams{ID: "new", Title: "new", Cost: 0.5})
-	require.NoError(t, err)
-	require.Zero(t, created.RolledUpCost)
+		require.NoError(t, goose.DownTo(conn, "migrations", before))
+		requireUnchanged()
+	}
 }

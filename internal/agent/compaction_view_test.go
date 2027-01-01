@@ -80,7 +80,7 @@ func TestGetSessionMessagesPutsCheckpointAheadOfTheRetainedTail(t *testing.T) {
 
 	sess.SummaryMessageID = checkpoint.ID
 	sess.SummaryCutMessageID = cut.ID
-	_, err = env.sessions.Save(ctx, sess)
+	_, err = env.sessions.Save(ctx, sess, 0)
 	require.NoError(t, err)
 
 	view, err := sa.getSessionMessages(ctx, sess)
@@ -107,7 +107,7 @@ func TestGetSessionMessagesWithoutACutKeepsLegacyBehavior(t *testing.T) {
 	later := seedTurns(t, env, sess.ID, 1)
 
 	sess.SummaryMessageID = checkpoint.ID
-	_, err = env.sessions.Save(ctx, sess)
+	_, err = env.sessions.Save(ctx, sess, 0)
 	require.NoError(t, err)
 
 	view, err := sa.getSessionMessages(ctx, sess)
@@ -130,7 +130,7 @@ func TestGetSessionMessagesDoesNotEraseHistoryOnADanglingBoundary(t *testing.T) 
 	// Showing only part of a session is worse than showing all of it.
 	sess.SummaryMessageID = checkpoint.ID
 	sess.SummaryCutMessageID = "gone"
-	_, err = env.sessions.Save(ctx, sess)
+	_, err = env.sessions.Save(ctx, sess, 0)
 	require.NoError(t, err)
 	require.NoError(t, env.messages.Delete(ctx, created[0].ID))
 

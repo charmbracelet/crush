@@ -1337,8 +1337,8 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCal
 			}
 			usage, estimated := fallbackStepUsage(stepMessages, stepResult)
 			pricingModel := a.modelForStepCost(largeModel, stepResult.ProviderMetadata)
-			a.updateSessionUsage(pricingModel, &updatedSession, usage, a.openrouterCost(stepResult.ProviderMetadata), estimated)
-			_, sessionErr := a.sessions.Save(ctx, updatedSession)
+			cost := a.updateSessionUsage(pricingModel, &updatedSession, usage, a.openrouterCost(stepResult.ProviderMetadata), estimated)
+			_, sessionErr := a.sessions.Save(ctx, updatedSession, cost)
 			if sessionErr != nil {
 				return sessionErr
 			}
@@ -2153,12 +2153,14 @@ func usageCost(pricing catwalk.Pricing, usage fantasy.Usage) float64 {
 		pricing.Output/1e6*float64(usage.OutputTokens)
 }
 
-func (a *sessionAgent) updateSessionUsage(model Model, session *session.Session, usage fantasy.Usage, overrideCost *float64, estimated bool) {
+// updateSessionUsage counts a step's tokens on session and returns what the
+// step cost, for the caller to add to what is stored.
+func (a *sessionAgent) updateSessionUsage(model Model, session *session.Session, usage fantasy.Usage, overrideCost *float64, estimated bool) float64 {
 	if !usageIsZero(usage) {
 		session.EstimatedUsage = estimated
 	}
-	session.Cost += a.billUsage(model, session.ID, usage, overrideCost, estimated)
 	updateSessionTokenCounters(session, usage)
+	return a.billUsage(model, session.ID, usage, overrideCost, estimated)
 }
 
 // billUsage reports a request's usage and returns what it costs the session.

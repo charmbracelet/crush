@@ -47,7 +47,7 @@ func (m *mockSessionService) List(ctx context.Context) ([]session.Session, error
 	return nil, nil
 }
 
-func (m *mockSessionService) Save(ctx context.Context, s session.Session) (session.Session, error) {
+func (m *mockSessionService) Save(ctx context.Context, s session.Session, _ float64) (session.Session, error) {
 	m.sessions[s.ID] = s
 	return s, nil
 }
@@ -60,8 +60,8 @@ func (m *mockSessionService) AddCost(context.Context, string, float64) (session.
 	return session.Session{}, nil
 }
 
-func (m *mockSessionService) RollUpCost(context.Context, string, string) (float64, error) {
-	return 0, nil
+func (m *mockSessionService) RollUpCost(context.Context, string) error {
+	return nil
 }
 
 func (m *mockSessionService) SetTodos(_ context.Context, id string, todos []session.Todo) (session.Session, error) {
@@ -132,7 +132,7 @@ func TestTodosToolReportsInvalidStatusAsToolError(t *testing.T) {
 	t.Parallel()
 
 	sessions := newMockSessionService()
-	_, err := sessions.Save(t.Context(), session.Session{ID: "test-session"})
+	_, err := sessions.Save(t.Context(), session.Session{ID: "test-session"}, 0)
 	require.NoError(t, err)
 
 	ctx := context.WithValue(t.Context(), SessionIDContextKey, "test-session")

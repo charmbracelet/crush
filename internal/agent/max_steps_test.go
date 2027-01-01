@@ -292,18 +292,14 @@ func TestRunSubAgent_WrapUpIsTrackedAndRolledUp(t *testing.T) {
 	)
 	agent := newMockAgent(providerID, 4096, func(ctx context.Context, call SessionAgentCall) (*fantasy.AgentResult, error) {
 		calls++
-		child, err := env.sessions.Get(ctx, call.SessionID)
-		require.NoError(t, err)
 		childID = call.SessionID
 		if calls == 1 {
-			child.Cost = 0.05
-			_, err = env.sessions.Save(ctx, child)
+			_, err := env.sessions.AddCost(ctx, call.SessionID, 0.05)
 			require.NoError(t, err)
 			return hitStepLimit(call, stepLimited), nil
 		}
 		busyDuringWrapUp = coord.subSessionBusy(call.SessionID)
-		child.Cost = 0.08
-		_, err = env.sessions.Save(ctx, child)
+		_, err := env.sessions.AddCost(ctx, call.SessionID, 0.03)
 		require.NoError(t, err)
 		return agentResultWithText("progress report"), nil
 	})

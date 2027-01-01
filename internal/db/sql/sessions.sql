@@ -7,6 +7,7 @@ INSERT INTO sessions (
     prompt_tokens,
     completion_tokens,
     cost,
+    rolled_up_cost,
     summary_message_id,
     updated_at,
     created_at
@@ -18,6 +19,7 @@ INSERT INTO sessions (
     ?,
     ?,
     ?,
+    0,
     null,
     strftime('%s', 'now'),
     strftime('%s', 'now')
@@ -42,11 +44,10 @@ WHERE parent_session_id is NULL
 ORDER BY updated_at DESC;
 
 -- name: UpdateSession :one
--- title, channel and rolled_up_cost are deliberately not written here:
--- RenameSession, SetSessionChannel and MarkSessionCostRolledUp own them, so a
--- load-modify-Save cycle with a stale session cannot clobber a rename, the
--- channel the coordinator just set, or the record of what was already billed
--- to the parent.
+-- title and channel are deliberately not written here: RenameSession and
+-- SetSessionChannel own them, so a load-modify-Save cycle with a stale
+-- session cannot clobber a rename or the channel the coordinator just set.
+-- cost is added to for the same reason: a subagent's may land meanwhile.
 UPDATE sessions
 SET
     prompt_tokens = ?,
@@ -55,7 +56,7 @@ SET
     summary_cut_message_id = ?,
     prev_summary_message_id = ?,
     prev_summary_cut_message_id = ?,
-    cost = ?,
+    cost = cost + ?,
     todos = ?
 WHERE id = ?
 RETURNING *;
@@ -103,14 +104,36 @@ SET cost = cost + ?
 WHERE id = ?
 RETURNING *;
 
--- name: MarkSessionCostRolledUp :one
--- Records that everything the session has cost so far is billed to its
--- parent. Together with the parent's AddSessionCost it moves the cost up
--- exactly once; see session.RollUpCost.
+-- name: MarkSessionCostRolledUp :exec
 UPDATE sessions
 SET rolled_up_cost = cost
-WHERE id = ?
-RETURNING *;
+WHERE id = ?;
+
+-- name: ListSessionTreeCosts :many
+-- Lists every session in the tree the given one belongs to, children ahead
+-- of their parents. Nothing is listed when the top session is gone.
+WITH RECURSIVE ancestors(id, parent_id) AS (
+    SELECT s.id, s.parent_session_id
+    FROM sessions s
+    WHERE s.id = ?
+    UNION
+    SELECT p.id, p.parent_session_id
+    FROM sessions p
+    INNER JOIN ancestors a ON p.id = a.parent_id
+),
+tree(id, depth) AS (
+    SELECT a.id, 0
+    FROM ancestors a
+    WHERE a.parent_id IS NULL
+    UNION
+    SELECT c.id, t.depth + 1
+    FROM sessions c
+    INNER JOIN tree t ON c.parent_session_id = t.id
+)
+SELECT s.id, s.parent_session_id, s.cost, s.rolled_up_cost
+FROM tree t
+INNER JOIN sessions s ON s.id = t.id
+ORDER BY t.depth DESC;
 
 -- name: RenameSession :one
 UPDATE sessions

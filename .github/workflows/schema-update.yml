@@ -23,7 +23,7 @@ jobs:
           go-version-file: go.mod
       - run: go run . schema > ./schema.json
       - run: go generate ./internal/agent/hyper/...
-      - uses: stefanzweifel/git-auto-commit-action@d0b01107b5db882071f96de5dd4b54961ea93f4c # v5
+      - uses: stefanzweifel/git-auto-commit-action@ba8f12b1ba51822476f48735ae8e6308bd9f8be6 # v5
         with:
           commit_message: "chore: auto-update files"
           branch: main

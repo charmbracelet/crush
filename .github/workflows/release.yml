@@ -46,7 +46,7 @@ jobs:
           key: goreleaser-${{ runner.os }}-go${{ steps.go.outputs.go-version }}-${{ github.sha }}
           restore-keys: goreleaser-${{ runner.os }}-go${{ steps.go.outputs.go-version }}-
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
-      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
         with:
           github_access_token: ${{ secrets.PERSONAL_ACCESS_TOKEN }}
       - run: nix profile install nixpkgs#nixfmt-rfc-style
@@ -68,7 +68,7 @@ jobs:
           echo "$NFPM_GPG_KEY" > ${{ runner.temp }}/gpg.key
         env:
           NFPM_GPG_KEY: ${{ secrets.NFPM_GPG_KEY }}
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           registry-url: "https://registry.npmjs.org"
@@ -124,7 +124,7 @@ jobs:
         with:
           name: npm-package
           path: npm-package
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           registry-url: "https://registry.npmjs.org"
@@ -163,7 +163,7 @@ jobs:
       - name: Sign release metadata
         id: sign
         continue-on-error: true
-        uses: jdx/packslip@9d5b1c469ba90d26b6dbd0a0162e84a95da524d5 # v1.11.5
+        uses: jdx/packslip@a7e9e3f5f813570fac1f36705974c97199b21c0e # v1.13.0
         with:
           artifacts: dist/crush_*.tar.gz dist/crush_*.zip
           bin: crush

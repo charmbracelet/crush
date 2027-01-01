@@ -6,8 +6,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
+	"github.com/charmbracelet/crush/internal/fsext"
 	"github.com/stretchr/testify/require"
 )
 
@@ -79,44 +81,84 @@ func TestGlobFilesCapsResultsOnLargeTree(t *testing.T) {
 
 // TestHelperProcessRgFiles is not a real test: it is the fake ripgrep
 // executed by runRipgrep tests, since the real rg is disabled while testing.
-// It prints a NUL-separated file list, as "rg --files -0" would.
+// It prints a NUL-separated file list, as "rg --files --null" would.
 func TestHelperProcessRgFiles(t *testing.T) {
-	if os.Getenv("CRUSH_TEST_RG_HELPER") != "1" {
+	files := os.Getenv("CRUSH_TEST_RG_FILES")
+	if files == "" {
 		return
 	}
-	fmt.Print("main.go\x00src/util.go\x00vendor/dep/dep.go\x00")
+	fmt.Print(strings.ReplaceAll(files, "\n", "\x00") + "\x00")
 	os.Exit(0)
 }
 
 // fakeRg returns a command that re-executes the test binary as the fake
-// ripgrep from TestHelperProcessRgFiles.
-func fakeRg() *exec.Cmd {
-	cmd := exec.Command(os.Args[0], "-test.run=TestHelperProcessRgFiles")
-	cmd.Env = append(os.Environ(), "CRUSH_TEST_RG_HELPER=1")
+// ripgrep from TestHelperProcessRgFiles, printing files.
+func fakeRg(t *testing.T, files ...string) *exec.Cmd {
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestHelperProcessRgFiles$")
+	cmd.Env = append(os.Environ(), "CRUSH_TEST_RG_FILES="+strings.Join(files, "\n"))
 	return cmd
 }
 
-// Ignored directory names such as "build" above the search root must not
-// hide results; ignored directories inside the root still must.
-func TestRunRipgrepUnderIgnoredDirNameAboveRoot(t *testing.T) {
+// Ignored directory names such as "build" must only hide results below the
+// walk root, with ripgrep and with the fallback alike.
+func TestGlobSkipsIgnoredDirsOnlyBelowWalkRoot(t *testing.T) {
 	t.Parallel()
 
 	root := filepath.Join(t.TempDir(), "build", "app")
-	got, err := runRipgrep(fakeRg(), root, 100)
-	require.NoError(t, err)
-	require.ElementsMatch(t, []string{
-		filepath.Join(root, "main.go"),
-		filepath.Join(root, "src", "util.go"),
-	}, got)
-}
+	for _, file := range []string{
+		"main.go",
+		"src/util.go",
+		"src/build/gen.go",
+		"vendor/dep/dep.go",
+		"vendor/dep/vendor/nested.go",
+	} {
+		full := filepath.Join(root, file)
+		require.NoError(t, os.MkdirAll(filepath.Dir(full), 0o755))
+		require.NoError(t, os.WriteFile(full, []byte("x"), 0o644))
+	}
 
-func TestHiddenCheckPath(t *testing.T) {
-	t.Parallel()
+	tests := []struct {
+		name    string
+		pattern string
+		rgFiles []string // What rg prints, relative to the walk root.
+		want    []string
+	}{
+		{
+			name:    "root under an ignored name",
+			pattern: "**/*.go",
+			rgFiles: []string{
+				"main.go",
+				"src/util.go",
+				"src/build/gen.go",
+				"vendor/dep/dep.go",
+				"vendor/dep/vendor/nested.go",
+			},
+			want: []string{"main.go", "src/util.go"},
+		},
+		{
+			name:    "pattern names an ignored directory",
+			pattern: "vendor/**/*.go",
+			rgFiles: []string{"dep/dep.go", "dep/vendor/nested.go"},
+			want:    []string{"vendor/dep/dep.go"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-	root := filepath.Join(string(filepath.Separator), "work", "build", "app")
-	require.Equal(t, filepath.Join("src", "util.go"), hiddenCheckPath(root, filepath.Join(root, "src", "util.go")))
-	// A relative root cannot be related to an absolute path, so the path
-	// is returned as is.
-	abs := filepath.Join(string(filepath.Separator), "work", "x.go")
-	require.Equal(t, abs, hiddenCheckPath("rel", abs))
+			var want []string
+			for _, file := range tt.want {
+				want = append(want, filepath.Join(root, file))
+			}
+			walkRoot, walkPattern := globWalkRoot(tt.pattern, root)
+
+			got, err := runRipgrep(fakeRg(t, tt.rgFiles...), walkRoot, 100)
+			require.NoError(t, err)
+			require.ElementsMatch(t, want, got, "ripgrep")
+
+			got, _, err = fsext.GlobGitignoreAwareCtx(t.Context(), walkPattern, walkRoot, 100)
+			require.NoError(t, err)
+			require.ElementsMatch(t, want, got, "fallback")
+		})
+	}
 }

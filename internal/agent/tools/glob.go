@@ -146,20 +146,6 @@ func globWalkRoot(pattern, searchPath string) (string, string) {
 	return filepath.Join(searchPath, prefix), rest
 }
 
-// hiddenCheckPath returns the path to hand to fsext.SkipHidden for absPath, a
-// match found below searchRoot. SkipHidden rejects any path with an ignored
-// directory name in it, so it must only see the part inside the search root:
-// a root that merely lives under a directory named "build" or "bin" must
-// still yield results. If absPath cannot be made relative to searchRoot, it
-// is returned unchanged.
-func hiddenCheckPath(searchRoot, absPath string) string {
-	rel, err := filepath.Rel(searchRoot, absPath)
-	if err != nil {
-		return absPath
-	}
-	return rel
-}
-
 func runRipgrep(cmd *exec.Cmd, searchRoot string, limit int) ([]string, error) {
 	// Stream ripgrep's stdout instead of buffering the whole file list.
 	// Over a huge root (e.g. $HOME) the full --files listing can be
@@ -190,9 +176,11 @@ func runRipgrep(cmd *exec.Cmd, searchRoot string, limit int) ([]string, error) {
 		if len(path) > 0 {
 			path = strings.TrimRight(path, "\x00")
 			if path != "" {
-				absPath := filepathext.SmartJoin(searchRoot, path)
-				if !fsext.SkipHidden(hiddenCheckPath(searchRoot, absPath)) {
-					matches = append(matches, absPath)
+				// Check the path below the root, as rg prints it: the root
+				// itself may sit in a directory named like "build". A
+				// ripgrep config can ask for slashes on Windows.
+				if !fsext.SkipHidden(filepath.FromSlash(path)) {
+					matches = append(matches, filepathext.SmartJoin(searchRoot, path))
 				}
 			}
 		}

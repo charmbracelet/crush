@@ -5,11 +5,15 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/charmbracelet/crush/internal/agent/agenttest"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/hooks"
+	"github.com/charmbracelet/crush/internal/lsp"
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/stretchr/testify/require"
 )
@@ -100,4 +104,37 @@ func TestPermissionHooksCancelledAndAutoApproved(t *testing.T) {
 	lines := waitForLines(t, read, 2)
 	require.Equal(t, "PermissionRequest edit", lines[0])
 	require.Equal(t, "PermissionResult edit cancelled", lines[1])
+}
+
+// A run still writing when Shutdown gives up on it gets its Interrupt before
+// SessionEnd, and no other when it unwinds after all.
+func TestShutdownInterruptsBusyRunBeforeSessionEnd(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		logPath := filepath.Join(t.TempDir(), "hooks.log")
+		runner := agenttest.LogHooks(t, logPath, hooks.EventTurnStart, hooks.EventInterrupt, hooks.EventTurnEnd, hooks.EventSessionEnd)
+		coord := agenttest.NewSlowUnwind(t, runner, time.Minute)
+		app := &App{
+			AgentCoordinator: coord,
+			hookRunner:       runner,
+			LSPManager:       lsp.NewManager(config.NewTestStore(&config.Config{})),
+		}
+		var run sync.WaitGroup
+		t.Cleanup(run.Wait)
+		run.Go(func() { _, _ = coord.RunAccepted(t.Context(), nil, coord.SessionID, "hi") })
+		synctest.Wait()
+
+		want := "TurnStart\nInterrupt\nSessionEnd\n"
+		start := time.Now()
+		app.Shutdown()
+		require.Less(t, time.Since(start), 10*time.Second, "Shutdown must not wait for the write")
+		log, err := os.ReadFile(logPath)
+		require.NoError(t, err)
+		require.Equal(t, want, string(log))
+
+		run.Wait()
+		log, err = os.ReadFile(logPath)
+		require.NoError(t, err)
+		require.Equal(t, want, string(log), "the returning run must not fire a second ending hook")
+	})
 }

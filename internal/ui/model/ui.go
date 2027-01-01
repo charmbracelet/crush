@@ -3877,10 +3877,10 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 		return tea.Batch(cmds...)
 	}
 
-	// Handle cancel key when agent is busy.
+	// Handle cancel key when the session on screen is working.
 	// While the chips have the keyboard, esc goes back to typing instead.
 	if key.Matches(msg, m.keyMap.Chat.Cancel) && (m.focus != uiFocusEditor || !m.attachments.Focused()) {
-		if m.hasSession() && m.isAgentBusy() {
+		if m.hasSession() && m.sessionWorking() {
 			if cmd := m.cancelAgent(); cmd != nil {
 				cmds = append(cmds, cmd)
 			}
@@ -4174,7 +4174,6 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 				if !m.hasSession() {
 					break
 				}
-				m.focus = uiFocusEditor
 				if cmd := m.leaveForNewSession(); cmd != nil {
 					cmds = append(cmds, cmd)
 				}
@@ -4673,8 +4672,8 @@ func (m *UI) ShortHelp() []key.Binding {
 	switch m.state {
 	case uiInitialize:
 	case uiChat:
-		// Show cancel binding if agent is busy.
-		if m.isAgentBusy() {
+		// Show cancel binding if esc would cancel.
+		if m.hasSession() && m.sessionWorking() {
 			cancelBinding := k.Chat.Cancel
 			if m.isCanceling {
 				cancelBinding.SetHelp("esc", "press again to cancel")
@@ -4804,8 +4803,8 @@ func (m *UI) FullHelp() [][]key.Binding {
 	switch m.state {
 	case uiInitialize:
 	case uiChat:
-		// Show cancel binding if agent is busy.
-		if m.isAgentBusy() {
+		// Show cancel binding if esc would cancel.
+		if m.hasSession() && m.sessionWorking() {
 			cancelBinding := k.Chat.Cancel
 			if m.isCanceling {
 				cancelBinding.SetHelp("esc", "press again to cancel")
@@ -7541,13 +7540,17 @@ func (m *UI) newSession() tea.Cmd {
 // leaveForNewSession is newSession for a user who asked for one. It tells
 // them where a session that is still working went.
 func (m *UI) leaveForNewSession() tea.Cmd {
-	left := m.currentSessionID()
-	working := m.turnInFlight(left) || m.bang.busyIn(left) || m.subAgentsRunning > 0
+	// The form would take the keys meant for the new session's prompt, and
+	// its run waits for the answer, so it cannot be dropped either.
+	if m.hasPendingQuestion() {
+		return util.ReportWarn("Answer or cancel the question before starting a new session")
+	}
+	working := m.sessionWorking() || m.subAgentsRunning > 0
 	cmd := m.newSession()
 	if cmd == nil || !working {
 		return cmd
 	}
-	return tea.Batch(cmd, util.ReportInfo("Previous session is still working in the background. Press ctrl+s to switch back."))
+	return tea.Batch(cmd, util.ReportInfo("Previous session is still running. ctrl+s to go back."))
 }
 
 // checkBangModeAfterPaste engages bang mode when pasted text starts with

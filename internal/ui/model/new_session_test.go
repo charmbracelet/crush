@@ -2,6 +2,7 @@ package model
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"testing/synctest"
 
@@ -11,6 +12,7 @@ import (
 	"github.com/charmbracelet/crush/internal/agent/notify"
 	"github.com/charmbracelet/crush/internal/history"
 	"github.com/charmbracelet/crush/internal/message"
+	"github.com/charmbracelet/crush/internal/question"
 	"github.com/charmbracelet/crush/internal/ui/dialog"
 	"github.com/charmbracelet/crush/internal/ui/util"
 )
@@ -90,11 +92,12 @@ func TestNewSessionWhileAgentBusy(t *testing.T) {
 						if info, ok := msg.(util.InfoMsg); ok {
 							require.Equal(t, util.InfoTypeInfo, info.Type)
 							notices = append(notices, info.Msg)
+							requireFitsStatus(t, m, info)
 						}
 					}
 					if running.onScreen {
 						require.Len(t, notices, 1)
-						require.Contains(t, notices[0], "still working")
+						require.Contains(t, notices[0], "still running")
 					} else {
 						require.Empty(t, notices)
 					}
@@ -196,21 +199,157 @@ func TestNewSessionDisarmsCancel(t *testing.T) {
 	require.False(t, m.isCanceling)
 }
 
-// With no session open there is nothing to cancel, so esc keeps its editor
-// meaning while another session runs.
+// With nothing to cancel on screen, esc keeps its editor meaning while
+// another session runs, and the help does not offer to cancel.
 func TestEscLeavesHistoryWhileAnotherSessionRuns(t *testing.T) {
 	pinTTLs(t)
 
-	m := newBusyUI(&countingWorkspace{ready: true, agentBusy: true})
-	warmCaches(m, true)
-	m.handleKeyPressMsg(ctrlN)
-	m.textarea.SetValue("draft")
-	m.promptHistory.messages = []promptHistoryEntry{{"old", "old prompt"}}
-	require.True(t, m.historyPrev())
-	require.Equal(t, "old prompt", m.textarea.Value())
+	for name, open := range map[string]func(*UI){
+		"no session":   func(m *UI) { m.handleKeyPressMsg(ctrlN) },
+		"idle session": func(m *UI) { m.probedSession = "s1" },
+		"idle session, shell command elsewhere": func(m *UI) {
+			m.addBangRun("make")
+			m.session.ID = "s2"
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := newBusyUI(&countingWorkspace{ready: true, agentBusy: true})
+			warmCaches(m, true)
+			open(m)
+			require.NotContains(t, helpDescs(m), "cancel")
+			m.textarea.SetValue("draft")
+			m.promptHistory.messages = []promptHistoryEntry{{"old", "old prompt"}}
+			require.True(t, m.historyPrev())
+			require.Equal(t, "old prompt", m.textarea.Value())
 
-	m.handleKeyPressMsg(tea.KeyPressMsg{Code: tea.KeyEscape})
-	require.Equal(t, "draft", m.textarea.Value())
+			m.handleKeyPressMsg(tea.KeyPressMsg{Code: tea.KeyEscape})
+			require.False(t, m.isCanceling)
+			require.Equal(t, "draft", m.textarea.Value())
+		})
+	}
+}
+
+// helpDescs lists what the short and the full help say the keys do.
+func helpDescs(m *UI) []string {
+	var descs []string
+	for _, b := range slices.Concat(append(m.FullHelp(), m.ShortHelp())...) {
+		descs = append(descs, b.Help().Desc)
+	}
+	return descs
+}
+
+// Esc cancels whatever the session on screen is doing.
+func TestEscCancelsTheSessionOnScreen(t *testing.T) {
+	pinTTLs(t)
+
+	for name, start := range map[string]func(*UI) context.Context{
+		"running turn": func(m *UI) context.Context {
+			m.probedSession, m.probedSessionBusy = "s1", true
+			return nil
+		},
+		"submitted prompt": func(m *UI) context.Context {
+			m.sendMessage("hello")
+			return nil
+		},
+		"shell command": func(m *UI) context.Context {
+			ctx, _ := m.addBangRun("make")
+			return ctx
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ws := &countingWorkspace{ready: true}
+			m := newBusyUI(ws)
+			warmCaches(m, false)
+			shell := start(m)
+			require.Contains(t, helpDescs(m), "cancel")
+
+			esc := tea.KeyPressMsg{Code: tea.KeyEscape}
+			m.handleKeyPressMsg(esc)
+			require.True(t, m.isCanceling)
+			runSequence(m, m.handleKeyPressMsg(esc))
+			require.Equal(t, 1, ws.cancelCalls)
+			if shell != nil {
+				require.ErrorIs(t, shell.Err(), context.Canceled)
+			}
+		})
+	}
+}
+
+// A shell command counts as work only in the session it runs in.
+func TestSessionWorkingIgnoresOtherSessionsCommands(t *testing.T) {
+	pinTTLs(t)
+
+	m := newBusyUI(&countingWorkspace{ready: true})
+	warmCaches(m, false)
+	m.addBangRun("make")
+	require.True(t, m.sessionWorking())
+	m.session.ID = "s2"
+	require.False(t, m.sessionWorking())
+}
+
+// paletteDialog is an actionDialog in place of the command palette.
+type paletteDialog struct{ actionDialog }
+
+func (*paletteDialog) ID() string { return dialog.CommandsID }
+
+// An open question stays with its session: left on screen it would take what
+// the user types for the new one as its answer, and its run waits for it.
+func TestNewSessionWaitsForAnOpenQuestion(t *testing.T) {
+	for _, entry := range []struct {
+		name  string
+		focus uiFocusState
+		ask   func(*UI) tea.Cmd
+		warns bool
+	}{
+		// The form has the keyboard here, and has no use for ctrl+n.
+		{"editor", uiFocusEditor, func(m *UI) tea.Cmd { return m.handleKeyPressMsg(ctrlN) }, false},
+		{"chat", uiFocusMain, func(m *UI) tea.Cmd { return m.handleKeyPressMsg(ctrlN) }, true},
+		{"command palette", uiFocusMain, func(m *UI) tea.Cmd {
+			m.dialog.OpenDialog(&paletteDialog{actionDialog{action: dialog.ActionNewSession{}}})
+			return m.handleDialogMsg(struct{}{})
+		}, true},
+	} {
+		t.Run(entry.name, func(t *testing.T) {
+			m, ws, _ := newQuestionUI(t, "")
+			ask := questionEvent("b1")
+			ask.Payload.Questions[0].Type = question.TypeYesNo
+			m.Update(ask)
+			if entry.focus == uiFocusMain {
+				m.handleKeyPressMsg(tea.KeyPressMsg{Code: tea.KeyTab})
+			}
+			require.Equal(t, entry.focus, m.focus)
+			form := m.activeInline
+
+			cmd := entry.ask(m)
+			if entry.focus == uiFocusMain {
+				// The start of a prompt, if this were a new session.
+				m.handleKeyPressMsg(tea.KeyPressMsg{Code: 'y', Text: "y"})
+			}
+			require.Empty(t, ws.answers)
+			require.Equal(t, "s1", m.currentSessionID())
+			require.Equal(t, uiChat, m.state)
+			require.Equal(t, entry.focus, m.focus)
+			require.Same(t, form, m.activeInline)
+			require.False(t, m.dialog.HasDialogs())
+
+			if !entry.warns {
+				return
+			}
+			msgs := runCmd(cmd)
+			require.Len(t, msgs, 1)
+			info := msgs[0].(util.InfoMsg)
+			require.Equal(t, util.InfoTypeWarn, info.Type)
+			requireFitsStatus(t, m, info)
+		})
+	}
+}
+
+// requireFitsStatus checks that info shows in full on 80 columns.
+func requireFitsStatus(t *testing.T, m *UI, info util.InfoMsg) {
+	t.Helper()
+	m.status.Show(info)
+	m.status.SetHideHelp(true)
+	require.Contains(t, drawStatusLines(t, m.status, 80, 1)[0], info.Msg)
 }
 
 // Cancelling one session leaves the shell commands of the others running.

@@ -231,6 +231,7 @@ func TestPromptHistoryIncludesPersistedUserMessage(t *testing.T) {
 	u := newBusyUI(ws.countingWorkspace)
 	u.com.Workspace = ws
 	warmCaches(u, true)
+	u.probedSession, u.probedSessionBusy = "s1", true
 	u.Update(u.loadPromptHistory()())
 
 	// Cancel before the message creation event reaches the UI.

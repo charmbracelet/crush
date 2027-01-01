@@ -111,7 +111,8 @@ func todoPill(todos []session.Todo, note, spinnerView string, expanded bool, t *
 // sessionWorking reports whether the session on screen runs a turn or a shell
 // command. [UI.isAgentBusy] also counts other sessions.
 func (m *UI) sessionWorking() bool {
-	return m.bang.busy() || m.turnInFlight(m.currentSessionID())
+	id := m.currentSessionID()
+	return m.bang.busyIn(id) || m.turnInFlight(id)
 }
 
 // todoSpinning reports whether the session works on a todo.

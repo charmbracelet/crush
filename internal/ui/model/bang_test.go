@@ -117,7 +117,7 @@ func TestCanceledBangCommandIsNotBusy(t *testing.T) {
 	m.agentBusyCache.set(false)
 	m.runShellCommand("sleep 60")
 	require.True(t, m.isAgentBusy())
-	m.bang.cancelAll()
+	m.bang.cancelIn("s1")
 	require.False(t, m.isAgentBusy())
 }
 
@@ -152,7 +152,7 @@ func TestBangCommandsFinishIndependently(t *testing.T) {
 	require.NoError(t, ctx.Err())
 	require.True(t, m.isAgentBusy())
 
-	m.bang.cancelAll()
+	m.bang.cancelIn("s1")
 	require.ErrorIs(t, ctx.Err(), context.Canceled)
 }
 

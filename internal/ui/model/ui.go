@@ -249,6 +249,7 @@ type (
 
 	// sessionFilesUpdatesMsg is sent when the files for this session have been updated
 	sessionFilesUpdatesMsg struct {
+		sessionID    string
 		sessionFiles []SessionFile
 	}
 
@@ -1311,6 +1312,9 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 	case sessionFilesUpdatesMsg:
+		if msg.sessionID != m.currentSessionID() {
+			break
+		}
 		cmds = append(cmds, m.startLSPs(newSessionFilePaths(m.sessionFiles, msg.sessionFiles)))
 		m.sessionFiles = msg.sessionFiles
 
@@ -2870,11 +2874,7 @@ func (m *UI) handleDialogAction(action dialog.Action) tea.Cmd {
 		}
 		m.dialog.CloseDialog(dialog.NotificationsID)
 	case dialog.ActionNewSession:
-		if m.isAgentBusy() {
-			cmds = append(cmds, util.ReportWarn("Agent is busy, please wait before starting a new session..."))
-			break
-		}
-		if cmd := m.newSession(); cmd != nil {
+		if cmd := m.leaveForNewSession(); cmd != nil {
 			cmds = append(cmds, cmd)
 		}
 		m.dialog.CloseDialog(dialog.CommandsID)
@@ -3877,10 +3877,10 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 		return tea.Batch(cmds...)
 	}
 
-	// Handle cancel key when agent is busy.
+	// Handle cancel key when the session on screen is working.
 	// While the chips have the keyboard, esc goes back to typing instead.
 	if key.Matches(msg, m.keyMap.Chat.Cancel) && (m.focus != uiFocusEditor || !m.attachments.Focused()) {
-		if m.isAgentBusy() {
+		if m.sessionWorking() {
 			if cmd := m.cancelAgent(); cmd != nil {
 				cmds = append(cmds, cmd)
 			}
@@ -4013,11 +4013,7 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 				if !m.hasSession() {
 					break
 				}
-				if m.isAgentBusy() {
-					cmds = append(cmds, util.ReportWarn("Agent is busy, please wait before starting a new session..."))
-					break
-				}
-				if cmd := m.newSession(); cmd != nil {
+				if cmd := m.leaveForNewSession(); cmd != nil {
 					cmds = append(cmds, cmd)
 				}
 			case key.Matches(msg, m.keyMap.Tab):
@@ -4178,12 +4174,7 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 				if !m.hasSession() {
 					break
 				}
-				if m.isAgentBusy() {
-					cmds = append(cmds, util.ReportWarn("Agent is busy, please wait before starting a new session..."))
-					break
-				}
-				m.focus = uiFocusEditor
-				if cmd := m.newSession(); cmd != nil {
+				if cmd := m.leaveForNewSession(); cmd != nil {
 					cmds = append(cmds, cmd)
 				}
 			case key.Matches(msg, m.keyMap.Chat.Expand):
@@ -4681,8 +4672,8 @@ func (m *UI) ShortHelp() []key.Binding {
 	switch m.state {
 	case uiInitialize:
 	case uiChat:
-		// Show cancel binding if agent is busy.
-		if m.isAgentBusy() {
+		// Show cancel binding if esc would cancel.
+		if m.sessionWorking() {
 			cancelBinding := k.Chat.Cancel
 			if m.isCanceling {
 				cancelBinding.SetHelp("esc", "press again to cancel")
@@ -4812,8 +4803,8 @@ func (m *UI) FullHelp() [][]key.Binding {
 	switch m.state {
 	case uiInitialize:
 	case uiChat:
-		// Show cancel binding if agent is busy.
-		if m.isAgentBusy() {
+		// Show cancel binding if esc would cancel.
+		if m.sessionWorking() {
 			cancelBinding := k.Chat.Cancel
 			if m.isCanceling {
 				cancelBinding.SetHelp("esc", "press again to cancel")
@@ -6209,10 +6200,12 @@ func (m *UI) sendMessageInternal(content string, hidden bool, attachments ...mes
 		}
 	}
 
-	ctx := context.Background()
+	// The user can leave the session while this runs, so it must not read
+	// m.session or the reads that go with it.
+	ctx, fileReads := context.Background(), m.sessionFileReads
 	cmds = append(cmds, func() tea.Msg {
-		for _, path := range m.sessionFileReads {
-			m.com.Workspace.FileTrackerRecordRead(ctx, m.session.ID, path)
+		for _, path := range fileReads {
+			m.com.Workspace.FileTrackerRecordRead(ctx, sessionID, path)
 			m.com.Workspace.LSPStart(ctx, path)
 		}
 		return nil
@@ -6349,7 +6342,7 @@ func (m *UI) cancelAgent() tea.Cmd {
 		m.isCanceling = false
 		m.previewCanceled = true
 
-		m.bang.cancelAll()
+		m.bang.cancelIn(m.session.ID)
 		// Drop the memoized busy state the cancel just changed; the pill
 		// re-renders now from last-known state and again when the
 		// off-thread refresh (and the agent's own events) land.
@@ -6649,10 +6642,12 @@ func (m *UI) openBatchFormDialog(batch question.Request) bool {
 		m.com.Workspace.QuestionCancel(batch.ID)
 	}
 	m.activeInline = form
-	m.textarea.Blur()
-	m.focus = uiFocusEditor
-	m.activeInline.SetFocused(true)
-	m.updateLayoutAndSize()
+	if batch.SessionID == m.currentSessionID() {
+		m.focusActiveInline(uiFocusEditor)
+	} else {
+		// Keys typed for the session on screen must not answer it.
+		m.focusActiveInline(uiFocusMain)
+	}
 	return true
 }
 
@@ -7383,6 +7378,11 @@ func (m *UI) handleAgentNotification(n notify.Notification) tea.Cmd {
 		// are not mistaken for a hang; a toast says so if it fails.
 		// The session update refreshes the context meter.
 		if m.session == nil || n.SessionID != m.session.ID {
+			// One that ends off screen must not look like it still runs
+			// once its session is opened again.
+			if n.Done && n.SessionID == m.summarizingNoteSession {
+				m.summarizingNote, m.summarizingNoteSession = "", ""
+			}
 			return nil
 		}
 		prevPillsHeight := m.pillsAreaHeight()
@@ -7491,6 +7491,17 @@ func (m *UI) newSession() tea.Cmd {
 		return nil
 	}
 
+	// Runs go on in the background and may use the shared language servers.
+	// The workspace knows of its own runs, but not of these.
+	ws := m.com.Workspace
+	working := m.bang.busy() || m.pending.submitting || m.subAgentsRunning > 0
+	stopLSPs := func() tea.Msg {
+		if !working && !ws.AgentIsBusy() {
+			ws.LSPStopAll(context.Background())
+		}
+		return nil
+	}
+
 	previewCmd := m.abandonPendingPreview()
 	// The terminal belongs to the session it was opened in: hide it while
 	// its process keeps running in the background.
@@ -7499,6 +7510,8 @@ func (m *UI) newSession() tea.Cmd {
 	m.turnOutcome = ""
 	// A load still in flight must not bring the session back.
 	m.abandonSessionLoad()
+	// Esc pressed once in the old session must not count in the next one.
+	m.isCanceling = false
 	m.session = nil
 	m.sidebarOffset = 0
 	m.sessionFiles = nil
@@ -7519,14 +7532,27 @@ func (m *UI) newSession() tea.Cmd {
 		previewCmd,
 		detachCmd,
 		planCmd,
-		func() tea.Msg {
-			m.com.Workspace.LSPStopAll(context.Background())
-			return nil
-		},
+		stopLSPs,
 		m.loadPromptHistory(),
 		m.reportCurrentSession(""),
 		m.scheduleMemRelease(),
 	)
+}
+
+// leaveForNewSession is newSession for a user who asked for one. It tells
+// them where a session that is still working went.
+func (m *UI) leaveForNewSession() tea.Cmd {
+	// The form would take the keys meant for the new session's prompt, and
+	// its run waits for the answer, so it cannot be dropped either.
+	if m.hasPendingQuestion() {
+		return util.ReportWarn("Answer or cancel the question before starting a new session")
+	}
+	working := m.sessionWorking() || m.subAgentsRunning > 0
+	cmd := m.newSession()
+	if cmd == nil || !working {
+		return cmd
+	}
+	return tea.Batch(cmd, util.ReportInfo("Previous session is still running. ctrl+s to go back."))
 }
 
 // checkBangModeAfterPaste engages bang mode when pasted text starts with

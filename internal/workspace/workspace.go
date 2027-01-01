@@ -242,6 +242,10 @@ type Workspace interface {
 	// given ID.
 	QuestionCancel(batchID string) bool
 
+	// PendingQuestions returns the IDs of the question batches that still
+	// wait for an answer, in any session.
+	PendingQuestions(ctx context.Context) ([]string, error)
+
 	// Pinentry
 	//
 	// PinentryRespond resolves the pending GPG credential prompt with

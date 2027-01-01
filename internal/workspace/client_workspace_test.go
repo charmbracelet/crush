@@ -37,6 +37,7 @@ import (
 	"github.com/charmbracelet/crush/internal/ui/util"
 	"github.com/charmbracelet/crush/internal/version"
 	"github.com/charmbracelet/x/powernap/pkg/lsp/protocol"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -2082,4 +2083,32 @@ func TestClientWorkspace_ResumesADroppedStream(t *testing.T) {
 	require.Equal(t, "e-7", <-resumes)
 	ws.Shutdown()
 	<-done
+}
+
+// TestClientWorkspace_PendingQuestions tells a server with no open question
+// from one that cannot say, whose questions must be kept.
+func TestClientWorkspace_PendingQuestions(t *testing.T) {
+	t.Parallel()
+
+	status := http.StatusOK
+	srv := clienttest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/v1/workspaces/ws-1/prompts/pending", r.URL.Path)
+		w.WriteHeader(status)
+		_ = json.NewEncoder(w).Encode(proto.PendingPrompts{Permissions: []string{"p"}, Questions: []string{"b1"}})
+	}))
+	defer srv.Close()
+	u, err := url.Parse(srv.URL)
+	require.NoError(t, err)
+	c, err := client.NewClient(t.TempDir(), "tcp", u.Host)
+	require.NoError(t, err)
+	ws := NewClientWorkspace(c, proto.Workspace{ID: "ws-1"})
+	t.Cleanup(ws.Shutdown)
+
+	ids, err := ws.PendingQuestions(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, []string{"b1"}, ids)
+
+	status = http.StatusNotFound
+	_, err = ws.PendingQuestions(t.Context())
+	require.Error(t, err)
 }

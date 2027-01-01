@@ -3,6 +3,7 @@ package dialog
 import (
 	"context"
 	"image"
+	"slices"
 	"strings"
 	"time"
 
@@ -42,6 +43,7 @@ type Session struct {
 	list     *list.FilterableList
 	input    textinput.Model
 	sessions []session.Session
+	needsYou []string // IDs of the sessions that wait for the user
 	loading  bool
 
 	sessionsMode        sessionsMode
@@ -128,11 +130,12 @@ func NewSessionsLoading(com *common.Common) *Session {
 }
 
 // Load shows sessions, with the cursor on the selected one, and keeps any
-// filter typed while they loaded.
-func (s *Session) Load(sessions []session.Session, selectedSessionID string) {
+// filter typed while they loaded. It marks the sessions in needsYou.
+func (s *Session) Load(sessions []session.Session, selectedSessionID string, needsYou ...string) {
 	s.loading = false
 	s.sessions = sessions
-	s.list.SetItems(sessionItems(s.com.Styles, s.sessionsMode, sessions...)...)
+	s.needsYou = needsYou
+	s.setItems(s.sessionsMode)
 	// Draw scrolls the selected session into view from the top.
 	s.list.ScrollToTop()
 	s.scrolledToSelection = false
@@ -151,6 +154,16 @@ func (s *Session) Load(sessions []session.Session, selectedSessionID string) {
 	s.list.SetSelected(selected)
 }
 
+// setItems lists the sessions as they look in mode.
+func (s *Session) setItems(mode sessionsMode) {
+	items := sessionItems(s.com.Styles, mode, s.sessions...)
+	for _, item := range items {
+		item := item.(*SessionItem)
+		item.needsYou = slices.Contains(s.needsYou, item.Session.ID)
+	}
+	s.list.SetItems(items...)
+}
+
 // ID implements Dialog.
 func (s *Session) ID() string {
 	return SessionsID
@@ -165,22 +178,22 @@ func (s *Session) HandleMsg(msg tea.Msg) Action {
 			switch {
 			case key.Matches(msg, s.keyMap.ConfirmDelete):
 				action := s.confirmDeleteSession()
-				s.list.SetItems(sessionItems(s.com.Styles, sessionsModeNormal, s.sessions...)...)
+				s.setItems(sessionsModeNormal)
 				s.list.ScrollToSelected()
 				return action
 			case key.Matches(msg, s.keyMap.CancelDelete):
 				s.sessionsMode = sessionsModeNormal
-				s.list.SetItems(sessionItems(s.com.Styles, sessionsModeNormal, s.sessions...)...)
+				s.setItems(sessionsModeNormal)
 			}
 		case sessionsModeUpdating:
 			switch {
 			case key.Matches(msg, s.keyMap.ConfirmRename):
 				action := s.confirmRenameSession()
-				s.list.SetItems(sessionItems(s.com.Styles, sessionsModeNormal, s.sessions...)...)
+				s.setItems(sessionsModeNormal)
 				return action
 			case key.Matches(msg, s.keyMap.CancelRename):
 				s.sessionsMode = sessionsModeNormal
-				s.list.SetItems(sessionItems(s.com.Styles, sessionsModeNormal, s.sessions...)...)
+				s.setItems(sessionsModeNormal)
 			default:
 				item := s.list.SelectedItem()
 				if item == nil {
@@ -200,7 +213,7 @@ func (s *Session) HandleMsg(msg tea.Msg) Action {
 					break
 				}
 				s.sessionsMode = sessionsModeUpdating
-				s.list.SetItems(sessionItems(s.com.Styles, sessionsModeUpdating, s.sessions...)...)
+				s.setItems(sessionsModeUpdating)
 			case key.Matches(msg, s.keyMap.Delete):
 				if s.selectedSessionItem() == nil {
 					break
@@ -209,7 +222,7 @@ func (s *Session) HandleMsg(msg tea.Msg) Action {
 					return ActionCmd{util.ReportWarn("Agent is busy, please wait...")}
 				}
 				s.sessionsMode = sessionsModeDeleting
-				s.list.SetItems(sessionItems(s.com.Styles, sessionsModeDeleting, s.sessions...)...)
+				s.setItems(sessionsModeDeleting)
 			case key.Matches(msg, s.keyMap.Previous):
 				s.list.Focus()
 				if s.list.IsSelectedFirst() {

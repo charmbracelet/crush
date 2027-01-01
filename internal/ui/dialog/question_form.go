@@ -5,6 +5,7 @@ import (
 	"image"
 	"slices"
 	"strings"
+	"time"
 
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
@@ -46,6 +47,7 @@ type questionResponder interface {
 type QuestionForm struct {
 	Styles       *styles.Styles
 	BatchID      string
+	SessionID    string              // the session that asks
 	questions    []questionResponder // includes ConfirmComponent as last item for batches
 	labels       []string            // includes "Confirm" for batches
 	requestIDs   []string
@@ -67,6 +69,10 @@ type QuestionForm struct {
 
 	// Hover position for highlighting interactive elements.
 	hoverX, hoverY int
+
+	// grace is only started for a form that comes back with its session.
+	grace inputGrace
+	now   func() time.Time
 
 	// OnAnswer is called when the form is submitted. The UI sets
 	// this to wire up workspace submission.
@@ -141,6 +147,8 @@ func NewQuestionForm(sty *styles.Styles, batch question.Request) *QuestionForm {
 	f := &QuestionForm{
 		Styles:       sty,
 		BatchID:      batch.ID,
+		SessionID:    batch.SessionID,
+		now:          time.Now,
 		questions:    comps,
 		labels:       allLabels,
 		requestIDs:   ids,
@@ -225,9 +233,24 @@ func (f *QuestionForm) firstUnanswered() int {
 	return -1
 }
 
+// StartGrace absorbs the next keys for a moment, for a form that appears
+// while the user may be typing something else.
+func (f *QuestionForm) StartGrace() {
+	f.grace.start(f.now())
+}
+
+// SetClock replaces the clock the input grace period reads, so tests can
+// move past the grace period without sleeping through it.
+func (f *QuestionForm) SetClock(now func() time.Time) {
+	f.now = now
+}
+
 // HandleKey routes keys to the active tab. Returns true when the
 // entire batch is submitted.
 func (f *QuestionForm) HandleKey(msg tea.KeyPressMsg) (bool, tea.Cmd) {
+	if f.grace.absorb(f.now()) {
+		return false, nil
+	}
 	// Tab navigation works on all tabs including confirm, but is
 	// suspended while a text input is being edited so its
 	// characters reach the input.

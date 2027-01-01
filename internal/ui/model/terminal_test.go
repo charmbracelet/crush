@@ -450,6 +450,8 @@ func newTerminalUIOfKind(t *testing.T, agentDriven bool, chatSessionID string) (
 	t.Helper()
 
 	u, _ := newTerminalTestUI(t)
+	u.header = newHeader(u.com)
+	u.session = &session.Session{ID: chatSessionID}
 	session := newAgentSession(t, "sh -c 'printf attached; sleep 30'")
 	// The session watcher the attach returns is not run: it blocks until the
 	// child draws or exits, and on a slow Windows runner that can be the end
@@ -910,7 +912,9 @@ func TestHandoverReachesHiddenTerminal(t *testing.T) {
 
 	session.HandToUser()
 	_, cmd := u.Update(pubsubEventTerminalRequest(terminal.Request{SessionID: "sess-A", Session: session}))
-	_ = runCmdSync(cmd)
+	told := notices(cmd)
+	require.Len(t, told, 1)
+	require.Contains(t, told[0].Msg, "ctrl+s", "the user learns how to get there")
 	require.Nil(t, u.activeTerminal, "a hidden terminal stays hidden")
 	require.False(t, u.detachedTerminal.agentDriven)
 
@@ -1013,6 +1017,8 @@ func newEchoTerminalUI(t *testing.T) (*UI, *shell.InteractiveSession) {
 
 	const command = `sh -c 'printf "\033[?1003h\033[?1006hready"; cat'`
 	u, _ := newTerminalTestUI(t)
+	u.header = newHeader(u.com)
+	u.session = &session.Session{ID: "sess-A"}
 	session := newAgentSession(t, command)
 	_, _ = u.Update(pubsubEventTerminalRequest(terminal.Request{
 		ID: "req-echo", SessionID: "sess-A", Command: command, Session: session,

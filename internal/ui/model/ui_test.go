@@ -1704,7 +1704,7 @@ func TestChoosingTheOpenSessionAfterAFailedSwitchRestoresIt(t *testing.T) {
 	require.Equal(t, 1, nestedToolCount(t, m), "choosing the open session again shows its nested tools")
 }
 
-func TestChoosingTheOpenSessionAfterAFailedSwitchBringsBackItsTerminal(t *testing.T) {
+func TestAFailedSwitchBringsBackTheTerminal(t *testing.T) {
 	needsPOSIXShell(t)
 
 	u, term := newAttachedTerminalUI(t)
@@ -1716,12 +1716,14 @@ func TestChoosingTheOpenSessionAfterAFailedSwitchBringsBackItsTerminal(t *testin
 
 	// Update's commands are not run because the panel watcher would block.
 	deliverSessionLoad(u, runCmdSync(chooseSession(u, "sess-A")))
-	deliverSessionLoad(u, runCmdSync(chooseSession(u, "sess-B")))
-	require.Equal(t, "sess-A", u.currentSessionID())
+	failed := runCmdSync(chooseSession(u, "sess-B"))
 	require.Nil(t, u.activeTerminal, "the switch hides the panel")
+	deliverSessionLoad(u, failed)
+	require.Equal(t, "sess-A", u.currentSessionID())
+	require.NotNil(t, u.activeTerminal, "the failure brings it back")
 
 	deliverSessionLoad(u, runCmdSync(chooseSession(u, "sess-A")))
-	require.NotNil(t, u.activeTerminal, "choosing the open session again brings its panel back")
+	require.NotNil(t, u.activeTerminal, "choosing the open session again keeps it")
 	require.Same(t, term, u.activeTerminal.session)
 }
 

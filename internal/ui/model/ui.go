@@ -443,6 +443,8 @@ type UI struct {
 
 	// Active inline editor replaces the textarea when non-nil.
 	activeInline dialog.InlineEditor
+	// keyGuard keeps stray keys from answering a prompt.
+	keyGuard keyGuard
 	// inlineCursor stores the cursor from the last inline editor
 	// Draw call, used by the cursor positioning logic below.
 	inlineCursor *tea.Cursor
@@ -1088,8 +1090,8 @@ func (m *UI) loadMCPrompts() tea.Msg {
 	return mcpPromptsLoadedMsg{Prompts: prompts}
 }
 
-// Update handles updates to the UI model.
-func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+// update handles updates to the UI model.
+func (m *UI) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	var cmds []tea.Cmd
 	m.beginFrameUpdate()
 	// Update terminal capabilities
@@ -3701,7 +3703,8 @@ func (m *UI) openAuthenticationDialog(provider catwalk.Provider, model config.Se
 		return nil
 	}
 
-	m.dialog.OpenDialogWithGrace(dlg)
+	m.keyGuard.forced = true // A second enter would open a browser.
+	m.dialog.OpenDialog(dlg)
 	return cmd
 }
 
@@ -3742,11 +3745,15 @@ func (m *UI) openAuthenticationDialogWithMethod(provider catwalk.Provider, model
 		return nil
 	}
 
-	m.dialog.OpenDialogWithGrace(dlg)
+	m.keyGuard.forced = true // A second enter would open a browser.
+	m.dialog.OpenDialog(dlg)
 	return cmd
 }
 
 func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
+	if m.absorbKey(msg) {
+		return nil
+	}
 	var cmds []tea.Cmd
 
 	handleGlobalKeys := func(msg tea.KeyPressMsg) bool {
@@ -6614,7 +6621,7 @@ func (m *UI) openPermissionsDialog(perm permission.PermissionRequest) tea.Cmd {
 	}
 
 	permDialog := dialog.NewPermissions(m.com, perm, opts...)
-	m.dialog.OpenDialogWithGrace(permDialog)
+	m.dialog.OpenDialog(permDialog)
 	return nil
 }
 
@@ -6897,6 +6904,7 @@ func (m *UI) attachTerminalPanel(session *shell.InteractiveSession, command stri
 	// single-session rule would have refused this attach otherwise.
 	m.detachedTerminal = nil
 
+	m.keyGuard.forced = true // What is typed twice would reach the command.
 	m.activeTerminal = &activeTerminalSession{
 		session:       session,
 		agentDriven:   agentDriven,
@@ -7459,7 +7467,7 @@ func (m *UI) handleAWSSSOAuth(command, url string) tea.Cmd {
 	if url != "" {
 		dlg.SetURL(url)
 	}
-	m.dialog.OpenDialogWithGrace(dlg)
+	m.dialog.OpenDialog(dlg)
 	return cmd
 }
 

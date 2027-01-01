@@ -2,7 +2,6 @@ package dialog
 
 import (
 	"slices"
-	"time"
 
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
@@ -94,34 +93,9 @@ type HoverDialog interface {
 	HandlesHover() bool
 }
 
-// Grace period constants for dialogs that open asynchronously and may
-// receive in-flight keystrokes from a previously focused component.
-const (
-	// graceQuietPeriod is how long input must be quiet before the dialog
-	// arms. Each absorbed keystroke resets this timer.
-	graceQuietPeriod = 425 * time.Millisecond
-	// graceMaxDelay is the absolute ceiling: the dialog always arms after
-	// this duration regardless of input activity. Prevents auto-repeat
-	// from keeping the dialog disarmed indefinitely.
-	graceMaxDelay = 1500 * time.Millisecond
-)
-
 // Overlay manages multiple dialogs as an overlay.
 type Overlay struct {
 	dialogs []Dialog
-
-	// grace guards the front dialog when it opened via OpenDialogWithGrace.
-	grace inputGrace
-
-	// Track recently closed dialog IDs so that reopening the same
-	// dialog type can skip the grace period. This prevents rapid
-	// successive dialogs (e.g. multiple permission prompts) from
-	// each eating a keystroke.
-	lastClosedID string
-	lastClosedAt time.Time
-
-	// now is the clock the grace period reads; nil means time.Now.
-	now func() time.Time
 }
 
 // NewOverlay creates a new [Overlay] instance.
@@ -131,18 +105,9 @@ func NewOverlay(dialogs ...Dialog) *Overlay {
 	}
 }
 
-// SetClock replaces the clock the input grace period reads, so tests can
-// move past the grace period without sleeping through it.
-func (d *Overlay) SetClock(now func() time.Time) {
-	d.now = now
-}
-
-// clock returns the current time on the overlay's clock.
-func (d *Overlay) clock() time.Time {
-	if d.now != nil {
-		return d.now()
-	}
-	return time.Now()
+// Dialogs returns the open dialogs, the front one last.
+func (d *Overlay) Dialogs() []Dialog {
+	return d.dialogs
 }
 
 // HasDialogs checks if there are any active dialogs.
@@ -174,29 +139,6 @@ func (d *Overlay) ContainsDialog(dialogID string) bool {
 // OpenDialog opens a new dialog to the stack.
 func (d *Overlay) OpenDialog(dialog Dialog) {
 	d.dialogs = append(d.dialogs, dialog)
-	d.grace.stop()
-}
-
-// OpenDialogWithGrace opens a dialog with an input grace period. All
-// keystrokes are absorbed until either the input has been quiet for
-// graceQuietPeriod or graceMaxDelay has elapsed since opening, whichever
-// comes first. Use this for dialogs that open asynchronously (e.g.
-// permission prompts) where in-flight keystrokes from a previously
-// focused component could act on the dialog before the user sees it.
-//
-// If the same dialog ID was just closed (within reopenGraceWindow),
-// the grace period is skipped — the user is already focused on this
-// dialog type and rapid successive prompts should not eat keystrokes.
-func (d *Overlay) OpenDialogWithGrace(dialog Dialog) {
-	now := d.clock()
-	d.dialogs = append(d.dialogs, dialog)
-
-	// Skip grace when reopening the same dialog type immediately.
-	if dialog.ID() == d.lastClosedID && now.Sub(d.lastClosedAt) < reopenGraceWindow {
-		d.grace.stop()
-		return
-	}
-	d.grace.start(now)
 }
 
 // CloseDialog closes the dialog with the specified ID from the stack.
@@ -217,22 +159,10 @@ func (d *Overlay) CloseFrontDialog() {
 	d.removeDialog(len(d.dialogs) - 1)
 }
 
-// reopenGraceWindow is how long after closing a dialog we consider
-// a reopen of the same dialog ID to be "immediate" and skip grace.
-const reopenGraceWindow = 500 * time.Millisecond
-
 func (d *Overlay) removeDialog(idx int) {
-	if idx == len(d.dialogs)-1 {
-		d.lastClosedID = d.dialogs[idx].ID()
-		d.lastClosedAt = d.clock()
-	}
 	// slices.Delete zeroes the vacated slot, so the closed dialog is not
 	// kept reachable through the backing array.
 	d.dialogs = slices.Delete(d.dialogs, idx, idx+1)
-	// Clear grace state when the front dialog changes.
-	if idx == len(d.dialogs) {
-		d.grace.stop()
-	}
 }
 
 // Dialog returns the dialog with the specified ID, or nil if not found.
@@ -268,11 +198,6 @@ func (d *Overlay) BringToFront(dialogID string) {
 // Update handles dialog updates.
 func (d *Overlay) Update(msg tea.Msg) tea.Msg {
 	if len(d.dialogs) == 0 {
-		return nil
-	}
-
-	// Absorb keystrokes during the grace period for async dialogs.
-	if _, ok := msg.(tea.KeyPressMsg); ok && d.grace.absorb(d.clock()) {
 		return nil
 	}
 

@@ -51,20 +51,7 @@ func newSizedTerminalPanelForTest(t *testing.T, command string, cols, rows int, 
 
 	s := styles.CharmtonePantera()
 	dialog := NewTerminalPanel(&common.Common{Styles: &s}, session, opts)
-	// Past the input grace period, so tests can type right away.
-	dialog.SetClock(func() time.Time { return time.Now().Add(time.Hour) })
 	return dialog, session
-}
-
-func TestTerminalPanelAbsorbsKeysWhileOpening(t *testing.T) {
-	t.Parallel()
-
-	dialog, _ := newTerminalPanelForTest(t, "sleep 5")
-	dialog.SetClock(time.Now)
-
-	require.Nil(t, dialog.HandleMsg(tea.KeyPressMsg{Code: 'x'}), "a key typed as it opens is absorbed")
-	dialog.SetClock(func() time.Time { return time.Now().Add(graceMaxDelay) })
-	require.IsType(t, ActionTerminalInput{}, dialog.HandleMsg(tea.KeyPressMsg{Code: 'x'}))
 }
 
 func TestTerminalPanelSession(t *testing.T) {

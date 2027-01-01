@@ -3,6 +3,7 @@ package model
 import (
 	"strconv"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/crush/internal/pubsub"
@@ -48,6 +49,12 @@ func newQuestionUI(t *testing.T, piped string) (*UI, *questionWorkspace, *record
 	u := newProgramStatusUI(t)
 	ws := &questionWorkspace{countingWorkspace: u.com.Workspace.(*countingWorkspace)}
 	u.com.Workspace = ws
+	// Every look at the clock is past the guard of a form that just opened.
+	now := time.Now()
+	u.keyGuard.now = func() time.Time {
+		now = now.Add(time.Hour)
+		return now
+	}
 	notifier := &recordingNotifier{}
 	u.notifyBackend = notifier
 	u.caps.ReportFocusEvents = true

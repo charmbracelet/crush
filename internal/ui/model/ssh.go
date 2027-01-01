@@ -53,7 +53,7 @@ func (m *UI) openSSHDialog(req sshaskpass.PromptRequest) bool {
 	}
 	// Close any existing SSH dialog first to prevent stacking.
 	m.dialog.CloseDialog(dialog.SSHID)
-	m.dialog.OpenDialogWithGrace(dialog.NewSSH(m.com, req))
+	m.dialog.OpenDialog(dialog.NewSSH(m.com, req))
 	return true
 }
 

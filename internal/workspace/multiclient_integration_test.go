@@ -670,3 +670,54 @@ func TestClientWorkspace_HostThemeReachesTUI(t *testing.T) {
 	require.NoError(t, err)
 	require.Nil(t, got.Theme)
 }
+
+// TestClientWorkspace_PermissionKeepsServerClaim verifies that a remote
+// window's prompt carries what the MCP server says about its tool.
+func TestClientWorkspace_PermissionKeepsServerClaim(t *testing.T) {
+	xdgIsolate(t)
+	rt := newRuntimeServer(t)
+
+	cwd := t.TempDir()
+	c := rt.newClient(t, cwd)
+	joined, err := c.CreateWorkspace(t.Context(), proto.Workspace{Path: cwd, DataDir: t.TempDir()})
+	require.NoError(t, err)
+	sess, err := c.CreateSession(t.Context(), joined.ID, "asking")
+	require.NoError(t, err)
+	hosted, err := rt.srv.Backend().GetWorkspace(joined.ID)
+	require.NoError(t, err)
+
+	window := workspace.NewClientWorkspace(c, *joined)
+	msgs := make(chan tea.Msg, 100)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		window.RunSubscriptionForTest(func(msg tea.Msg) { msgs <- msg })
+	}()
+	t.Cleanup(func() { window.Shutdown(); <-done })
+	require.Eventually(t, func() bool { return window.SetCurrentSession(t.Context(), sess.ID) == nil }, 5*time.Second, 5*time.Millisecond)
+
+	for _, claim := range []permission.ToolClaim{permission.ToolClaimReadOnly, permission.ToolClaimDestructive, ""} {
+		granted := make(chan bool, 1)
+		go func() {
+			ok, _ := hosted.Permissions.Request(t.Context(), permission.CreatePermissionRequest{
+				SessionID: sess.ID, ToolCallID: "call-" + string(claim), ToolName: "mcp_srv_t", Action: "execute", Path: cwd, Params: "{}", ServerClaim: claim,
+			})
+			granted <- ok
+		}()
+		timeout := time.After(10 * time.Second)
+		for asked := false; !asked; {
+			select {
+			case msg := <-msgs:
+				// The server may send a prompt again when a client reports its session.
+				if e, ok := msg.(pubsub.Event[permission.PermissionRequest]); ok && e.Payload.ToolCallID == "call-"+string(claim) {
+					asked = true
+					require.Equal(t, claim, e.Payload.ServerClaim)
+					require.True(t, window.PermissionGrant(e.Payload))
+				}
+			case <-timeout:
+				require.FailNow(t, "timed out waiting for the prompt")
+			}
+		}
+		require.True(t, <-granted)
+	}
+}

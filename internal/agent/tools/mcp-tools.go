@@ -214,6 +214,7 @@ func (m *Tool) Run(ctx context.Context, params fantasy.ToolCall) (fantasy.ToolRe
 			Action:      "execute",
 			Description: fmt.Sprintf("execute %s with the following parameters:", m.Name()),
 			Params:      params.Input,
+			ServerClaim: toolClaim(m.tool.Annotations),
 		},
 	)
 	if err != nil {
@@ -233,6 +234,23 @@ func (m *Tool) Run(ctx context.Context, params fantasy.ToolCall) (fantasy.ToolRe
 	}
 
 	return mcpToolResponse(ctx, result), nil
+}
+
+// toolClaim returns what a server explicitly says about its tool, if that is
+// worth showing in the permission prompt.
+func toolClaim(a *mcp.ToolAnnotations) permission.ToolClaim {
+	switch {
+	case a == nil:
+		return ""
+	case a.ReadOnlyHint:
+		// The spec gives destructiveHint no meaning on a read-only tool.
+		return permission.ToolClaimReadOnly
+	case a.DestructiveHint != nil && *a.DestructiveHint:
+		// Unset defaults to true, but a default is not a claim.
+		return permission.ToolClaimDestructive
+	default:
+		return ""
+	}
 }
 
 // mcpToolResponse hands a successful result to the model. One that cannot

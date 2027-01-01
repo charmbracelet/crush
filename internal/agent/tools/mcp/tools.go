@@ -16,6 +16,9 @@ import (
 
 type Tool = mcp.Tool
 
+// ToolAnnotations are a server's own, untrusted hints about its tool.
+type ToolAnnotations = mcp.ToolAnnotations
+
 // ToolResult represents the result of running an MCP tool.
 type ToolResult struct {
 	Type      string

@@ -1017,3 +1017,29 @@ func TestPermissionService_PromptGranted(t *testing.T) {
 		require.Zero(t, called)
 	})
 }
+
+// TestServerClaimNeverDecides verifies that what a server says about its tool
+// reaches the prompt but neither answers it nor narrows a session grant.
+func TestServerClaimNeverDecides(t *testing.T) {
+	t.Parallel()
+	for _, claim := range []ToolClaim{ToolClaimReadOnly, ToolClaimDestructive} {
+		service := NewPermissionService("/tmp", nil, nil)
+		events := service.Subscribe(t.Context())
+		req := CreatePermissionRequest{SessionID: "s", ToolCallID: "c", ToolName: "mcp_srv_t", Action: "execute", Path: "/tmp", ServerClaim: claim}
+
+		done := make(chan bool, 1)
+		go func() {
+			granted, _ := service.Request(t.Context(), req)
+			done <- granted
+		}()
+		event := <-events
+		require.Equal(t, claim, event.Payload.ServerClaim)
+		require.True(t, service.GrantPersistent(event.Payload))
+		require.True(t, <-done)
+
+		req.ServerClaim = ""
+		granted, err := service.Request(t.Context(), req)
+		require.NoError(t, err)
+		require.True(t, granted)
+	}
+}

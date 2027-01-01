@@ -16,7 +16,7 @@ import (
 )
 
 type DiagnosticsParams struct {
-	FilePath string `json:"file_path,omitempty" description:"The path to the file to get diagnostics for (leave empty for project diagnostics)"`
+	FilePath string `json:"file_path,omitempty" description:"Omit for the whole project"`
 }
 
 const DiagnosticsToolName = "lsp_diagnostics"
@@ -42,9 +42,9 @@ func NewDiagnosticsTool(lspManager *lsp.Manager) fantasy.AgentTool {
 const lspDiagnosticsTimeout = 5 * time.Second
 
 // notifyLSPs notifies LSP servers that a file has changed and waits for
-// the diagnostics they publish for it. Use this after edit/multiedit
-// operations. It returns a note to add to the tool output when a server
-// has not published the file's diagnostics by the timeout.
+// the diagnostics they publish for it. Use this after edit operations. It
+// returns a note to add to the tool output when a server has not published
+// the file's diagnostics by the timeout.
 // When filepath is empty, refreshes all open files across all LSP clients
 // and sends a workspace-level change notification for full re-analysis.
 func notifyLSPs(

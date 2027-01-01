@@ -1,20 +1,27 @@
 package server
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
-	"strings"
 	"sync"
 	"time"
 
+	"github.com/charmbracelet/crush/internal/agent"
 	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/backend"
 	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/message"
+	mcpoauth "github.com/charmbracelet/crush/internal/oauth/mcp"
 	"github.com/charmbracelet/crush/internal/proto"
+	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/charmbracelet/crush/internal/session"
+	"github.com/charmbracelet/crush/internal/shell"
+	"github.com/charmbracelet/crush/internal/skills"
 	"github.com/google/uuid"
 )
 
@@ -67,6 +74,16 @@ func (c *controllerV1) handlePostControl(w http.ResponseWriter, r *http.Request)
 // handleGetWorkspaces lists all workspaces.
 func (c *controllerV1) handleGetWorkspaces(w http.ResponseWriter, _ *http.Request) {
 	jsonEncode(w, c.backend.ListWorkspaces())
+}
+
+// handleGetProjects lists the projects Crush was used in.
+func (c *controllerV1) handleGetProjects(w http.ResponseWriter, r *http.Request) {
+	projects, err := c.backend.ListProjects()
+	if err != nil {
+		c.handleError(w, r, err)
+		return
+	}
+	jsonEncode(w, projects)
 }
 
 // handleGetWorkspace returns a single workspace by ID.
@@ -197,7 +214,25 @@ func (c *controllerV1) handleGetWorkspaceProviders(w http.ResponseWriter, r *htt
 	jsonEncode(w, providers)
 }
 
+// lastEventIDQuery is the query parameter that resumes an event stream,
+// for clients that cannot set the Last-Event-ID header.
+const lastEventIDQuery = "last_event_id"
+
 // handleGetWorkspaceEvents streams workspace events as Server-Sent Events.
+//
+// Every workspace event, client session changes included, carries an SSE
+// id ("<epoch>-<seq>", see [backend.SequencedEvent]). A client that
+// reconnects with the last id it saw, in the Last-Event-ID header or the
+// last_event_id query parameter, first gets the events it missed, then
+// live ones. When they cannot be replayed it gets a resync event instead,
+// and re-reads its state.
+//
+// The stream is written in this order: resync (if any), replayed events,
+// the host theme and client session snapshots, the prompts that wait for an
+// answer, then live events. The snapshots are current state rather than
+// workspace events, so they carry no id and do not move the client's resume
+// point; they follow the replay so an older replayed theme or session cannot
+// override the current one.
 func (c *controllerV1) handleGetWorkspaceEvents(w http.ResponseWriter, r *http.Request) {
 	flusher := http.NewResponseController(w)
 	id := r.PathValue("id")
@@ -205,17 +240,16 @@ func (c *controllerV1) handleGetWorkspaceEvents(w http.ResponseWriter, r *http.R
 	if !ok {
 		return
 	}
-	// Subscribe to the event broker BEFORE attaching the client.
+	lastEventID := r.Header.Get("Last-Event-ID")
+	if lastEventID == "" {
+		lastEventID = r.URL.Query().Get(lastEventIDQuery)
+	}
+	// Subscribe to the workspace events BEFORE attaching the client.
 	// AttachClient bumps the stream count that observers use to
 	// detect a live subscriber; subscribing first guarantees that
 	// once a client appears attached, any published event is
 	// delivered rather than dropped on a not-yet-registered stream.
-	events, overflow, err := c.backend.SubscribeEventsWithOverflow(r.Context(), id)
-	if err != nil {
-		c.handleError(w, r, err)
-		return
-	}
-	sessions, err := c.backend.SubscribeClientSessions(r.Context(), id)
+	stream, err := c.backend.SubscribeEventStream(r.Context(), id, lastEventID)
 	if err != nil {
 		c.handleError(w, r, err)
 		return
@@ -225,10 +259,24 @@ func (c *controllerV1) handleGetWorkspaceEvents(w http.ResponseWriter, r *http.R
 		return
 	}
 	defer c.backend.DetachClient(id, clientID)
+	// A client that says which session it views is scoped to it before it is
+	// sent anything, so it never gets the prompts of other sessions.
+	if r.URL.Query().Has("session_id") {
+		if err := c.backend.SetCurrentSessionOnAttach(id, clientID, r.URL.Query().Get("session_id")); err != nil {
+			c.handleError(w, r, err)
+			return
+		}
+	}
 	// Only a TUI can open the agent's terminals, and it says so here.
 	if r.URL.Query().Get("terminal_host") == "1" {
 		c.backend.AttachTerminalHost(id, clientID)
 		defer c.backend.DetachTerminalHost(id, clientID)
+	}
+	// A client that shows terminals but cannot run them asks the server
+	// to run them.
+	if r.URL.Query().Get("terminal_view") == "1" {
+		c.backend.AttachTerminalViewer(id, clientID)
+		defer c.backend.DetachTerminalViewer(id, clientID)
 	}
 
 	w.Header().Set("Content-Type", "text/event-stream")
@@ -245,15 +293,35 @@ func (c *controllerV1) handleGetWorkspaceEvents(w http.ResponseWriter, r *http.R
 	// fail a write that is blocked on a client that stopped reading.
 	// Otherwise the loop below never gets to see the overflow, and the
 	// subscription stays attached for as long as the client is stalled.
-	stopUnblock := unblockWritesOnOverflow(flusher, overflow)
+	stopUnblock := unblockWritesOnOverflow(flusher, stream.Overflow)
 	defer stopUnblock()
 	writeFailed := func(err error) {
 		select {
-		case <-overflow:
+		case <-stream.Overflow:
 			slog.Warn("Closing event stream of a client that fell behind",
 				"workspace", id, "client_id", clientID)
 		default:
 			c.server.logDebug(r, "Stopping event stream", "error", err)
+		}
+	}
+
+	if stream.Resync != "" {
+		c.server.logDebug(r, "Event stream cannot resume; sending resync",
+			"last_event_id", lastEventID, "reason", stream.Resync)
+		if err := c.writeResync(w, r, flusher, stream.Resync, stream.ResyncID); err != nil {
+			writeFailed(err)
+			return
+		}
+	}
+	// lastSeq guards the replay/live boundary. The backend already
+	// guarantees live events follow the replay, so this only drops what
+	// would be a duplicate if that ever changed.
+	var lastSeq uint64
+	for _, ev := range stream.Replay {
+		lastSeq = ev.Seq
+		if err := c.writeSequenced(w, r, flusher, id, clientID, ev); err != nil {
+			writeFailed(err)
+			return
 		}
 	}
 
@@ -265,46 +333,46 @@ func (c *controllerV1) handleGetWorkspaceEvents(w http.ResponseWriter, r *http.R
 		writeFailed(err)
 		return
 	}
-	if err := c.replayCredentialPrompts(w, r, flusher, id); err != nil {
+	if err := c.replayPendingPrompts(w, r, flusher, id, clientID); err != nil {
 		writeFailed(err)
 		return
 	}
 
+	heartbeat := time.NewTicker(eventsHeartbeat)
+	defer heartbeat.Stop()
 	for {
 		select {
-		case <-r.Context().Done():
-			c.server.logDebug(r, "Stopping event stream")
-			return
-		case <-overflow:
-			// The client stopped keeping up (a suspended or wedged
-			// terminal) and events were dropped for it, possibly a
-			// permission request or a run's completion. End the stream
-			// rather than leave a silent gap. A client with a reconnect
-			// loop (the TUI) re-reports its session, which re-delivers
-			// pending permission and question prompts, and reloads what
-			// it shows. Nothing re-delivers a dropped RunComplete:
-			// `crush run` has no reconnect loop and treats the closed
-			// stream as a failed run.
-			slog.Warn("Closing event stream of a client that fell behind",
-				"workspace", id, "client_id", clientID)
-			return
-		case ev, ok := <-events:
-			if !ok {
-				return
-			}
-			if !c.deliverToClient(r.Context(), id, clientID, ev.Payload) {
-				continue
-			}
-			if err := c.writeEvent(w, r, flusher, ev.Payload); err != nil {
+		case <-heartbeat.C:
+			if err := writeHeartbeat(w, flusher); err != nil {
 				writeFailed(err)
 				return
 			}
-		case sev, ok := <-sessions:
+		case <-r.Context().Done():
+			c.server.logDebug(r, "Stopping event stream")
+			return
+		case <-stream.Overflow:
+			// The client stopped keeping up (a suspended or wedged
+			// terminal) and its queue filled, so events were dropped
+			// for it, possibly a permission request or a run's
+			// completion. End the stream rather than leave a silent
+			// gap. A client that resumes from its last event id gets
+			// what it missed replayed, or a resync. A client with a
+			// reconnect loop (the TUI) re-reports its session, which
+			// re-delivers pending permission and question prompts, and
+			// reloads what it shows. `crush run` has no reconnect loop
+			// and treats the closed stream as a failed run.
+			slog.Warn("Closing event stream of a client that fell behind",
+				"workspace", id, "client_id", clientID)
+			return
+		case ev, ok := <-stream.Events:
 			if !ok {
-				sessions = nil
+				return
+			}
+			if ev.Seq <= lastSeq {
 				continue
 			}
-			if err := c.writeEvent(w, r, flusher, sev); err != nil {
+			lastSeq = ev.Seq
+			if err := c.writeSequenced(w, r, flusher, id, clientID, ev); err != nil {
 				writeFailed(err)
 				return
 			}
@@ -337,21 +405,102 @@ func unblockWritesOnOverflow(flusher *http.ResponseController, overflow <-chan s
 	}
 }
 
-// writeEvent wraps a workspace event in its SSE envelope and writes it to
-// the stream. Events with no wire form are skipped. It returns an error
-// when the stream can no longer be written to, in which case the caller
-// ends the stream.
+// encodeEvent is the backend's [backend.EventEncoder] for client event
+// streams: the SSE data payload of an event, encoded once when the event
+// is sequenced, and the session it is scoped to.
+func encodeEvent(ev any) (backend.EncodedEvent, bool) {
+	wrapped := wrapEvent(ev)
+	if wrapped == nil {
+		return backend.EncodedEvent{}, false
+	}
+	data, err := json.Marshal(wrapped)
+	if err != nil {
+		slog.Error("Failed to marshal event", "error", err)
+		return backend.EncodedEvent{}, false
+	}
+	sessionID, _ := sessionScopedEventID(ev)
+	clientID, _ := eventClientID(ev)
+	return backend.EncodedEvent{Data: data, SessionID: sessionID, ClientID: clientID, CallID: eventCallID(ev)}, true
+}
+
+// writeSequenced writes a sequenced event, with its id, if it is for this
+// client. A filtered event is skipped entirely, so the client's resume
+// point stays on the last event it got, which is equivalent: resuming
+// replays only the events after it, and filters the skipped one again.
+// It returns an error when the stream can no longer be written to, in
+// which case the caller ends the stream.
+func (c *controllerV1) writeSequenced(w http.ResponseWriter, r *http.Request, flusher *http.ResponseController, workspaceID, clientID string, ev backend.SequencedEvent) error {
+	if ev.ClientID != "" && ev.ClientID != clientID {
+		return nil
+	}
+	// A call given up on while the client was away must not run late.
+	if ev.CallID != "" && !c.backend.ClientCallPending(workspaceID, ev.CallID) {
+		return nil
+	}
+	if !c.deliverScoped(r.Context(), workspaceID, clientID, ev.SessionID) {
+		return nil
+	}
+	return writeSSE(w, flusher, ev.ID, ev.Data)
+}
+
+// writeEvent wraps an event in its SSE envelope and writes it to the
+// stream without an id. Events with no wire form are skipped. It returns
+// an error when the stream can no longer be written to, in which case the
+// caller ends the stream.
 func (c *controllerV1) writeEvent(w http.ResponseWriter, r *http.Request, flusher *http.ResponseController, ev any) error {
 	wrapped := wrapEvent(ev)
 	if wrapped == nil {
 		return nil
 	}
+	return c.writeEnvelope(w, r, flusher, "", wrapped)
+}
+
+// writeResync writes a resync event, sent with the id of the latest
+// workspace event so a client that reconnects before any live event
+// arrives resumes from there rather than resyncing again.
+func (c *controllerV1) writeResync(w http.ResponseWriter, r *http.Request, flusher *http.ResponseController, reason proto.ResyncReason, eventID string) error {
+	wrapped := envelope(pubsub.PayloadTypeResync, proto.Resync{Reason: reason, LastEventID: eventID})
+	if wrapped == nil {
+		return nil
+	}
+	return c.writeEnvelope(w, r, flusher, eventID, wrapped)
+}
+
+func (c *controllerV1) writeEnvelope(w http.ResponseWriter, r *http.Request, flusher *http.ResponseController, eventID string, wrapped *pubsub.Payload) error {
 	data, err := json.Marshal(wrapped)
 	if err != nil {
 		c.server.logError(r, "Failed to marshal event", "error", err)
 		return nil
 	}
+	return writeSSE(w, flusher, eventID, data)
+}
+
+// writeSSE writes one SSE event, with an id line unless eventID is empty.
+func writeSSE(w http.ResponseWriter, flusher *http.ResponseController, eventID string, data []byte) error {
+	if eventID != "" {
+		if _, err := fmt.Fprintf(w, "id: %s\n", eventID); err != nil {
+			return err
+		}
+	}
 	if _, err := fmt.Fprintf(w, "data: %s\n\n", data); err != nil {
+		return err
+	}
+	if err := flusher.Flush(); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		return err
+	}
+	return nil
+}
+
+// eventsHeartbeat is how often an event stream sends a comment line. Clients
+// take a few missed beats for a dead connection, so it stays well under a
+// minute, and under the idle timeouts of common proxies.
+const eventsHeartbeat = 15 * time.Second
+
+// writeHeartbeat writes an SSE comment, which clients ignore. It keeps a
+// quiet stream from looking like a dead connection to the client and to any
+// proxy between them.
+func writeHeartbeat(w http.ResponseWriter, flusher *http.ResponseController) error {
+	if _, err := io.WriteString(w, ": ping\n\n"); err != nil {
 		return err
 	}
 	if err := flusher.Flush(); err != nil && !errors.Is(err, http.ErrNotSupported) {
@@ -371,11 +520,10 @@ func (c *controllerV1) handleGetWorkspaceLSPs(w http.ResponseWriter, r *http.Req
 	result := make(map[string]proto.LSPClientInfo, len(states))
 	for k, v := range states {
 		result[k] = proto.LSPClientInfo{
-			Name:            v.Name,
-			State:           v.State,
-			Error:           v.Error,
-			DiagnosticCount: v.DiagnosticCount,
-			ConnectedAt:     v.ConnectedAt,
+			Name:        v.Name,
+			State:       v.State,
+			Error:       v.Error,
+			ConnectedAt: v.ConnectedAt,
 		}
 	}
 	jsonEncode(w, result)
@@ -455,6 +603,10 @@ func (c *controllerV1) handleGetWorkspaceSession(w http.ResponseWriter, r *http.
 	id := r.PathValue("id")
 	sid := r.PathValue("sid")
 	sess, err := c.backend.GetSession(r.Context(), id, sid)
+	if errors.Is(err, sql.ErrNoRows) {
+		jsonError(w, http.StatusNotFound, "session not found")
+		return
+	}
 	if err != nil {
 		c.handleError(w, r, err)
 		return
@@ -503,8 +655,8 @@ func (c *controllerV1) handlePutWorkspaceSession(w http.ResponseWriter, r *http.
 	if !ok {
 		return
 	}
-	if strings.TrimSpace(req.Title) == "" {
-		jsonError(w, http.StatusBadRequest, "title is required")
+	if err := session.ValidateTitle(req.Title); err != nil {
+		jsonError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 
@@ -666,7 +818,13 @@ func (c *controllerV1) handlePostWorkspaceAgentInit(w http.ResponseWriter, r *ht
 		return
 	}
 
-	if err := c.backend.InitAgent(r.Context(), id, req.Interactive); err != nil {
+	var err error
+	if !req.Interactive && req.AskQuestions {
+		err = c.backend.InitAskingAgent(r.Context(), id)
+	} else {
+		err = c.backend.InitAgent(r.Context(), id, req.Interactive)
+	}
+	if err != nil {
 		c.handleError(w, r, err)
 		return
 	}
@@ -717,6 +875,23 @@ func (c *controllerV1) handlePostWorkspaceSessionModel(w http.ResponseWriter, r 
 	w.WriteHeader(http.StatusOK)
 }
 
+// handlePostWorkspaceSessionSmallModel pins a session's small model.
+func (c *controllerV1) handlePostWorkspaceSessionSmallModel(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	sessionID := r.PathValue("sid")
+
+	req, ok := decodeJSON[proto.AgentSetSessionModelRequest](c, w, r)
+	if !ok {
+		return
+	}
+
+	if err := c.backend.SetSessionSmallModel(r.Context(), id, sessionID, req.Model); err != nil {
+		c.handleError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+}
+
 // handleGetWorkspaceAgentSession returns a specific agent session.
 func (c *controllerV1) handleGetWorkspaceAgentSession(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
@@ -733,7 +908,13 @@ func (c *controllerV1) handleGetWorkspaceAgentSession(w http.ResponseWriter, r *
 func (c *controllerV1) handlePostWorkspaceAgentSessionCancel(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	sid := r.PathValue("sid")
-	if err := c.backend.CancelSession(id, sid); err != nil {
+	var err error
+	if clientID := r.URL.Query().Get("client_id"); clientID != "" {
+		err = c.backend.CancelClientRuns(id, sid, clientID)
+	} else {
+		err = c.backend.CancelSession(id, sid)
+	}
+	if err != nil {
 		c.handleError(w, r, err)
 		return
 	}
@@ -763,6 +944,17 @@ func (c *controllerV1) handleGetWorkspaceAgentSessionRunningJobs(w http.Response
 	jsonEncode(w, running)
 }
 
+// handleGetWorkspaceAgentSessionInterrupted returns the work that was cut off
+// when Crush last closed.
+func (c *controllerV1) handleGetWorkspaceAgentSessionInterrupted(w http.ResponseWriter, r *http.Request) {
+	work, err := c.backend.Interrupted(r.Context(), r.PathValue("id"), r.PathValue("sid"))
+	if err != nil {
+		c.handleError(w, r, err)
+		return
+	}
+	jsonEncode(w, work)
+}
+
 // handlePostWorkspaceAgentSessionPromptClear clears the prompt queue for a session.
 func (c *controllerV1) handlePostWorkspaceAgentSessionPromptClear(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
@@ -784,7 +976,7 @@ func (c *controllerV1) handlePostWorkspaceAgentSessionNote(w http.ResponseWriter
 		jsonError(w, http.StatusBadRequest, "text is required")
 		return
 	}
-	if err := c.backend.AddNote(r.PathValue("id"), r.PathValue("sid"), note.Text); err != nil {
+	if err := c.backend.AddNote(r.Context(), r.PathValue("id"), r.PathValue("sid"), note.Text); err != nil {
 		c.handleError(w, r, err)
 		return
 	}
@@ -879,7 +1071,7 @@ func (c *controllerV1) handlePostWorkspaceAgentSessionShell(w http.ResponseWrite
 	jsonEncode(w, resp)
 }
 
-// handleGetWorkspaceAgentSessionPromptList returns the list of queued prompts.
+// handleGetWorkspaceAgentSessionPromptList returns the queued prompts as text.
 func (c *controllerV1) handleGetWorkspaceAgentSessionPromptList(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	sid := r.PathValue("sid")
@@ -887,6 +1079,24 @@ func (c *controllerV1) handleGetWorkspaceAgentSessionPromptList(w http.ResponseW
 	if err != nil {
 		c.handleError(w, r, err)
 		return
+	}
+	labels := make([]string, len(prompts))
+	for i, prompt := range prompts {
+		labels[i] = prompt.Label()
+	}
+	jsonEncode(w, labels)
+}
+
+// handleGetWorkspaceAgentSessionPromptDetails returns the queued prompts along
+// with what is attached to them.
+func (c *controllerV1) handleGetWorkspaceAgentSessionPromptDetails(w http.ResponseWriter, r *http.Request) {
+	prompts, err := c.backend.QueuedPromptsList(r.PathValue("id"), r.PathValue("sid"))
+	if err != nil {
+		c.handleError(w, r, err)
+		return
+	}
+	if prompts == nil {
+		prompts = []message.QueuedPrompt{}
 	}
 	jsonEncode(w, prompts)
 }
@@ -1004,11 +1214,36 @@ func (c *controllerV1) handleError(w http.ResponseWriter, r *http.Request, err e
 	switch {
 	case errors.Is(err, backend.ErrWorkspaceNotFound):
 		status = http.StatusNotFound
-	case errors.Is(err, backend.ErrLSPClientNotFound), errors.Is(err, session.ErrNotFound):
+	case errors.Is(err, backend.ErrLSPClientNotFound), errors.Is(err, session.ErrNotFound),
+		errors.Is(err, backend.ErrTerminalNotFound):
 		status = http.StatusNotFound
-	case errors.Is(err, mcp.ErrClientNotFound):
+	case errors.Is(err, backend.ErrAgentHoldsKeyboard),
+		errors.Is(err, shell.ErrInteractiveActive),
+		errors.Is(err, shell.ErrInteractiveClosed):
+		status = http.StatusConflict
+	case errors.Is(err, backend.ErrInvalidTerminal):
+		status = http.StatusBadRequest
+	case errors.Is(err, mcp.ErrClientNotFound), errors.Is(err, agent.ErrSessionBusy):
+		status = http.StatusConflict
+	case errors.Is(err, mcpoauth.ErrNotWaiting):
+		status = http.StatusConflict
+	case errors.Is(err, mcpoauth.ErrOtherRedirect):
+		status = http.StatusBadRequest
+	case errors.Is(err, agent.ErrPreviewCanceled), errors.Is(err, agent.ErrPreviewDropped):
 		status = http.StatusConflict
 	case errors.Is(err, backend.ErrAgentNotInitialized):
+		status = http.StatusBadRequest
+	case errors.Is(err, agent.ErrEmptyPrompt),
+		errors.Is(err, agent.ErrSessionMissing),
+		errors.Is(err, agent.ErrMainAgentNotFound),
+		errors.Is(err, skills.ErrSkillNotFound),
+		errors.Is(err, backend.ErrInvalidModel),
+		errors.Is(err, config.ErrNoLogin):
+		status = http.StatusBadRequest
+	case errors.Is(err, agent.ErrNoCompaction), errors.Is(err, agent.ErrNothingToCompact):
+		// 400, not 409: undoing answers 409 while the session is busy, and
+		// clients turn that into "wait and try again", which never helps a
+		// session with nothing to undo or to compact.
 		status = http.StatusBadRequest
 	case errors.Is(err, backend.ErrAgentBusy):
 		// Switching the main agent mid-run could strand the run's
@@ -1024,6 +1259,8 @@ func (c *controllerV1) handleError(w http.ResponseWriter, r *http.Request, err e
 	case errors.Is(err, backend.ErrUnknownCommand):
 		status = http.StatusBadRequest
 	case errors.Is(err, backend.ErrInvalidClientID):
+		status = http.StatusBadRequest
+	case errors.Is(err, backend.ErrInvalidSessionContext):
 		status = http.StatusBadRequest
 	case errors.Is(err, backend.ErrInvalidTheme):
 		// The message names every offending color (or the unknown base

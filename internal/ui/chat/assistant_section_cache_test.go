@@ -462,3 +462,74 @@ func TestAssistantSectionCache_ThinkingBoxHeightSurvivesCacheHit(t *testing.T) {
 		"thinkingBoxHeight must be preserved across thinking section cache hits "+
 			"so HandleMouseClick keeps targeting the right rows")
 }
+
+// TestAssistantRender_FinishedKeepsOneRenderedCopy checks that a finished
+// message retains only its prefixed render, not the unprefixed content
+// section as well, and that a focus flip swaps the prefix on that render
+// without re-rendering the markdown while staying byte-identical to a
+// fresh render.
+func TestAssistantRender_FinishedKeepsOneRenderedCopy(t *testing.T) {
+	t.Parallel()
+	sty := styles.CharmtonePantera()
+	const width = 83
+	msg := func() *message.Message {
+		return &message.Message{
+			ID: "one", Role: message.Assistant,
+			Parts: []message.ContentPart{
+				message.TextContent{Text: "## Title\n\nSome **bold** text.\n\n```go\nfunc f() {}\n```\n\n- a\n- b"},
+				message.Finish{Reason: message.FinishReasonEndTurn, Time: testFinishTime},
+			},
+		}
+	}
+	fresh := func(focused bool) string {
+		f := NewAssistantMessageItem(&sty, msg()).(*AssistantMessageItem)
+		f.SetFocused(focused)
+		return f.Render(width)
+	}
+
+	a := NewAssistantMessageItem(&sty, msg()).(*AssistantMessageItem)
+	blurred := a.Render(width)
+	require.Contains(t, blurred, "Title")
+	require.Empty(t, a.contentSec.out, "content section must not be retained beside the prefixed render")
+	require.Empty(t, a.links.source, "link index must not retain the unprefixed render")
+
+	a.SetFocused(true)
+	focused := a.Render(width)
+	require.NotEqual(t, blurred, focused)
+	require.Equal(t, fresh(true), focused)
+	require.Empty(t, a.contentSec.out, "a focus flip must not re-render the content")
+
+	a.SetFocused(false)
+	require.Equal(t, blurred, a.Render(width))
+	require.Equal(t, fresh(false), blurred)
+	require.Empty(t, a.contentSec.out)
+}
+
+// TestAssistantRender_ReleasesContentAfterHighlight checks that a highlight,
+// which renders around the prefix cache and so refills the content section,
+// does not leave that second copy behind once the highlight ends.
+func TestAssistantRender_ReleasesContentAfterHighlight(t *testing.T) {
+	t.Parallel()
+	sty := styles.CharmtonePantera()
+	const width = 83
+	a := NewAssistantMessageItem(&sty, &message.Message{
+		ID: "one", Role: message.Assistant,
+		Parts: []message.ContentPart{
+			message.TextContent{Text: "Some **bold** text\n\nand a second paragraph."},
+			message.Finish{Reason: message.FinishReasonEndTurn, Time: testFinishTime},
+		},
+	}).(*AssistantMessageItem)
+
+	plain := a.Render(width)
+	require.Empty(t, a.contentSec.out)
+
+	a.SetHighlight(0, 0, 0, 10)
+	highlighted := a.Render(width)
+	require.NotEqual(t, plain, highlighted)
+	require.NotEmpty(t, a.contentSec.out, "a highlight renders the content section")
+
+	a.SetHighlight(-1, -1, -1, -1)
+	require.Equal(t, plain, a.Render(width))
+	require.Empty(t, a.contentSec.out, "the content section must be released once the highlight ends")
+	require.Empty(t, a.links.source, "the link index must be released once the highlight ends")
+}

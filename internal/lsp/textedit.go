@@ -2,8 +2,9 @@ package lsp
 
 import (
 	"bytes"
+	"cmp"
 	"fmt"
-	"sort"
+	"slices"
 	"strings"
 
 	powernap "github.com/charmbracelet/x/powernap/pkg/lsp"
@@ -12,19 +13,11 @@ import (
 
 // editContent returns content with edits applied; it does not touch the filesystem.
 func editContent(content []byte, edits []protocol.TextEdit, encoding powernap.OffsetEncoding) ([]byte, error) {
-	// Detect line ending style
-	var lineEnding string
-	if bytes.Contains(content, []byte("\r\n")) {
-		lineEnding = "\r\n"
-	} else {
-		lineEnding = "\n"
-	}
-
-	// Track if file ends with a newline
-	endsWithNewline := len(content) > 0 && bytes.HasSuffix(content, []byte(lineEnding))
-
-	// Split into lines without the endings
-	lines := strings.Split(string(content), lineEnding)
+	// Lines keep their own "\r", so a file mixing line endings is counted the
+	// way the server counts it and keeps the endings it had.
+	lines := strings.Split(string(content), "\n")
+	crlf := bytes.Contains(content, []byte("\r\n"))
+	endsWithNewline := bytes.HasSuffix(content, []byte("\n"))
 
 	// Check for overlapping edits
 	for i, edit1 := range edits {
@@ -35,18 +28,22 @@ func editContent(content []byte, edits []protocol.TextEdit, encoding powernap.Of
 		}
 	}
 
-	// Sort edits in reverse order
-	sortedEdits := make([]protocol.TextEdit, len(edits))
-	copy(sortedEdits, edits)
-	sort.Slice(sortedEdits, func(i, j int) bool {
-		if sortedEdits[i].Range.Start.Line != sortedEdits[j].Range.Start.Line {
-			return sortedEdits[i].Range.Start.Line > sortedEdits[j].Range.Start.Line
-		}
-		return sortedEdits[i].Range.Start.Character > sortedEdits[j].Range.Start.Character
+	// Apply from the end, so earlier positions stay valid. Of the edits at one
+	// position the last goes first, which leaves their texts in order.
+	sortedEdits := slices.Clone(edits)
+	slices.Reverse(sortedEdits)
+	slices.SortStableFunc(sortedEdits, func(a, b protocol.TextEdit) int {
+		return cmp.Or(
+			cmp.Compare(b.Range.Start.Line, a.Range.Start.Line),
+			cmp.Compare(b.Range.Start.Character, a.Range.Start.Character),
+		)
 	})
 
-	// Apply each edit
 	for _, edit := range sortedEdits {
+		edit.NewText = strings.ReplaceAll(edit.NewText, "\r\n", "\n")
+		if line := int(edit.Range.Start.Line); line+1 < len(lines) && strings.HasSuffix(lines[line], "\r") || line+1 >= len(lines) && crlf {
+			edit.NewText = strings.ReplaceAll(edit.NewText, "\n", "\r\n")
+		}
 		newLines, err := applyTextEdit(lines, edit, encoding)
 		if err != nil {
 			return nil, fmt.Errorf("failed to apply edit: %w", err)
@@ -54,21 +51,14 @@ func editContent(content []byte, edits []protocol.TextEdit, encoding powernap.Of
 		lines = newLines
 	}
 
-	// Join lines with proper line endings
-	var newContent strings.Builder
-	for i, line := range lines {
-		if i > 0 {
-			newContent.WriteString(lineEnding)
+	newContent := strings.Join(lines, "\n")
+	if endsWithNewline && !strings.HasSuffix(newContent, "\n") {
+		if crlf {
+			newContent = strings.TrimSuffix(newContent, "\r") + "\r"
 		}
-		newContent.WriteString(line)
+		newContent += "\n"
 	}
-
-	// Only add a newline if the original file had one and we haven't already added it
-	if endsWithNewline && !strings.HasSuffix(newContent.String(), lineEnding) {
-		newContent.WriteString(lineEnding)
-	}
-
-	return []byte(newContent.String()), nil
+	return []byte(newContent), nil
 }
 
 func applyTextEdit(lines []string, edit protocol.TextEdit, encoding powernap.OffsetEncoding) ([]string, error) {
@@ -79,7 +69,8 @@ func applyTextEdit(lines []string, edit protocol.TextEdit, encoding powernap.Off
 	if startLine < 0 || startLine >= len(lines) {
 		return nil, fmt.Errorf("invalid start line: %d", startLine)
 	}
-	if endLine < 0 || endLine >= len(lines) {
+	pastEnd := endLine < 0 || endLine >= len(lines)
+	if pastEnd {
 		endLine = len(lines) - 1
 	}
 
@@ -111,38 +102,19 @@ func applyTextEdit(lines []string, edit protocol.TextEdit, encoding powernap.Off
 
 	// Get the prefix of the start line
 	startLineContent := lines[startLine]
-	if startChar < 0 || startChar > len(startLineContent) {
-		startChar = len(startLineContent)
+	if end := len(strings.TrimSuffix(startLineContent, "\r")); startChar < 0 || startChar > end {
+		startChar = end
 	}
 	prefix := startLineContent[:startChar]
 
 	// Get the suffix of the end line
 	endLineContent := lines[endLine]
-	if endChar < 0 || endChar > len(endLineContent) {
-		endChar = len(endLineContent)
+	if end := len(strings.TrimSuffix(endLineContent, "\r")); pastEnd || endChar < 0 || endChar > end {
+		endChar = end
 	}
 	suffix := endLineContent[endChar:]
 
-	// Handle the edit
-	if edit.NewText == "" {
-		if prefix+suffix != "" {
-			result = append(result, prefix+suffix)
-		}
-	} else {
-		// Split new text into lines, being careful not to add extra newlines
-		// newLines := strings.Split(strings.TrimRight(edit.NewText, "\n"), "\n")
-		newLines := strings.Split(edit.NewText, "\n")
-
-		if len(newLines) == 1 {
-			// Single line change
-			result = append(result, prefix+newLines[0]+suffix)
-		} else {
-			// Multi-line change
-			result = append(result, prefix+newLines[0])
-			result = append(result, newLines[1:len(newLines)-1]...)
-			result = append(result, newLines[len(newLines)-1]+suffix)
-		}
-	}
+	result = append(result, strings.Split(prefix+edit.NewText+suffix, "\n")...)
 
 	// Add remaining lines
 	if endLine+1 < len(lines) {

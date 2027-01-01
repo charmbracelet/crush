@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"net/http"
 	"net/url"
 	"slices"
@@ -103,10 +104,10 @@ type ProviderConfig struct {
 	BaseURL string `json:"base_url,omitempty" jsonschema:"description=Base URL for the provider's API,format=uri,example=https://api.openai.com/v1"`
 	// The provider type, e.g. "openai", "anthropic", etc. if empty it defaults to openai.
 	Type catwalk.Type `json:"type,omitempty" jsonschema:"description=Provider type that determines the API format,default=openai"`
-	// The provider's API key.
+	// The provider's API key, as written in the config. It may be a template
+	// such as $OPENAI_API_KEY or $(get-token), so resolve it before use and
+	// never store the result here: it would be expanded a second time.
 	APIKey string `json:"api_key,omitempty" jsonschema:"description=API key for authentication with the provider,example=$OPENAI_API_KEY"`
-	// The original API key template before resolution (for re-resolution on auth errors).
-	APIKeyTemplate string `json:"-"`
 	// OAuthToken for providers that use OAuth2 authentication.
 	OAuthToken *oauth.Token `json:"oauth,omitempty" jsonschema:"description=OAuth2 token for authentication with the provider"`
 	// Auth describes an OAuth flow for a provider that Crush does not
@@ -254,7 +255,8 @@ type MCPConfig struct {
 	Disabled      bool              `json:"disabled,omitempty" jsonschema:"description=Whether this MCP server is disabled,default=false"`
 	DisabledTools []string          `json:"disabled_tools,omitempty" jsonschema:"description=List of tools from this MCP server to disable,example=get-library-doc"`
 	EnabledTools  []string          `json:"enabled_tools,omitempty" jsonschema:"description=Allow list of tools from this MCP server,example=get-library-doc"`
-	Timeout       int               `json:"timeout,omitempty" jsonschema:"description=Timeout in seconds for MCP server connections,default=10,example=30,example=60,example=120"`
+	Timeout       int               `json:"timeout,omitempty" jsonschema:"description=Timeout in seconds for an MCP server to connect\\, and to list its tools\\, prompts and resources,default=10,example=30,example=60,example=120"`
+	ToolTimeout   *int              `json:"tool_timeout,omitempty" jsonschema:"description=Timeout in seconds for one tool call\\, resource read or prompt. 0 or less disables it.,default=600,example=60,example=1800,example=0"`
 
 	// Sessionless marks a server that does not maintain an MCP session (it
 	// never issues a Mcp-Session-Id). When true, Crush omits the
@@ -352,12 +354,6 @@ type MCPChannelReplyRoute struct {
 	TargetMeta string `json:"target_meta,omitempty" jsonschema:"description=Channel meta attribute carrying the reply target; defaults to sender (user route) or group (group route)"`
 }
 
-// isOrphanedToken reports whether this entry is a leftover OAuth token
-// with no real server config.
-func (m MCPConfig) isOrphanedToken() bool {
-	return m.Type == "" && m.Command == "" && m.URL == "" && m.OAuthToken != nil
-}
-
 // redacted returns a copy of m with its secrets replaced.
 func (m MCPConfig) redacted() MCPConfig {
 	m.Env = redactMap(m.Env)
@@ -409,7 +405,7 @@ type CompactionOptions struct {
 type TUIOptions struct {
 	CompactMode bool            `json:"compact_mode,omitempty" jsonschema:"description=Enable compact mode for the TUI interface,default=false"`
 	DiffMode    string          `json:"diff_mode,omitempty" jsonschema:"description=Diff mode for the TUI interface,enum=unified,enum=split"`
-	ActiveTheme string          `json:"active_theme,omitempty" jsonschema:"description=Name of the currently active theme,default=charmtone-panther,example=charmtone-panther,example=gruvbox-dark,example=rose-pine,example=keanu,example=kitt"`
+	ActiveTheme string          `json:"active_theme,omitempty" jsonschema:"description=Name of the currently active theme,default=charmtone-panther,example=charmtone-panther,example=gruvbox-dark,example=rose-pine,example=keanu,example=kitt,example=cyberpunk"`
 	Completions Completions     `json:"completions,omitzero" jsonschema:"description=Completions UI options"`
 	Transparent *bool           `json:"transparent,omitempty" jsonschema:"description=Enable transparent background for the TUI interface,default=false"`
 	Scrollbar   string          `json:"scrollbar,omitempty" jsonschema:"description=Chat scrollbar visibility,enum=default,enum=always,enum=never,default=default"`
@@ -585,6 +581,7 @@ type Options struct {
 	// verbatim. After defaulting the stored value is always absolute.
 	DataDirectory             string       `json:"data_directory,omitempty" jsonschema:"description=Directory for storing application data. Relative paths are resolved against the working directory; absolute paths are used as-is.,default=.crush,example=.crush"`
 	DisabledTools             []string     `json:"disabled_tools,omitempty" jsonschema:"description=List of built-in tools to disable and hide from the agent,example=bash,example=sourcegraph"`
+	EnabledTools              []string     `json:"enabled_tools,omitempty" jsonschema:"description=Opt-in built-in tools to give the agent. Only the LSP refactoring and lookup tools are opt-in.,example=lsp_rename,example=lsp_replace_symbol"`
 	DisableProviderAutoUpdate bool         `json:"disable_provider_auto_update,omitempty" jsonschema:"description=Disable providers auto-update,default=false"`
 	DisableSubagents          bool         `json:"disable_subagents,omitempty" jsonschema:"description=Prevent agents from starting subagents. Removes the agent\\, agent_dispatch\\, agent_send\\, agent_status\\, agent_stop\\, and agentic_fetch tools,default=false"`
 	DisableDefaultProviders   bool         `json:"disable_default_providers,omitempty" jsonschema:"description=Ignore all default/embedded providers. When enabled\\, providers must be fully specified in the config file with base_url\\, models\\, and api_key - no merging with defaults occurs,default=false"`
@@ -598,6 +595,7 @@ type Options struct {
 	DisabledSkills            []string     `json:"disabled_skills,omitempty" jsonschema:"description=List of skill names to disable and hide from the agent,example=crush-config"`
 	RequestTimeout            *int         `json:"request_timeout,omitempty" jsonschema:"description=Timeout in seconds for each LLM API request. Streaming responses are aborted only after this much inactivity between tokens\\, so slow but active streams are never killed; the wait for the first token gets at least five minutes for prompt prefill. 0 disables it\\, negative values are invalid.,default=60,example=120,example=300,example=0"`
 	MaxBackgroundJobs         *int         `json:"max_background_jobs,omitempty" jsonschema:"description=How many background shell jobs may run at once in each session. Jobs that have finished never count against it. Across all sessions at most 500 run at once\\, or this many if it is higher. 0 or negative restores the default.,default=50,example=10,example=200"`
+	MaxSubagentSteps          *int         `json:"max_subagent_steps,omitempty" jsonschema:"description=Maximum number of model steps a subagent may take in one turn before it must stop and report. 0 or negative restores the default.,default=350,example=100,example=300"`
 	// PinentryIntegrated renders GPG passphrase/PIN prompts as a native
 	// Crush dialog (loopback pinentry) instead of handing the terminal
 	// over to an external pinentry program. No GPG or git configuration
@@ -608,8 +606,9 @@ type Options struct {
 	Experimental         *ExperimentalOptions `json:"experimental,omitempty" jsonschema:"description=Experimental features. They are unfinished and may change or be removed in any release."`
 	Coreutils            CoreutilsMode        `json:"coreutils,omitempty" jsonschema:"description=How core utilities run in Crush shells.,enum=turtle,enum=system,enum=auto,enum=off,default=turtle"`
 	CacheWarming         bool                 `json:"cache_warming,omitempty" jsonschema:"description=Keep the provider prompt cache warm while a tool runs for a long time by sending small background requests,default=false"`
-	CacheWarmingInterval *int                 `json:"cache_warming_interval,omitempty" jsonschema:"description=Seconds a tool must run before each cache warming request. Keep it below the provider's cache lifetime.,default=240,example=240,example=3000"`
+	CacheWarmingInterval *int                 `json:"cache_warming_interval,omitempty" jsonschema:"description=Seconds since the last request before the cache is warmed while a tool runs. Keep it below the provider's cache lifetime. Claude models use 240 when it is 300 or more.,default=240,example=240,example=3000"`
 	SavePlans            *bool                `json:"save_plans,omitempty" jsonschema:"description=Save each finished plan from the plan agent as a Markdown file in .crush/plans,default=true"`
+	CompactPrompt        *bool                `json:"compact_prompt,omitempty" jsonschema:"description=Use the compact coder system prompt\\, which keeps the core rules and drops the extended guidance to save context on every request. Models with a context window of 64K tokens or less also go without a few optional tools. Set to false for the full prompt.,default=true"`
 	DefaultMode          DefaultMode          `json:"default_mode,omitempty" jsonschema:"description=Mode Crush starts in. yolo and sysadmin skip permission prompts (sysadmin also allows dangerous commands)\\, plan starts the planning agent. The -y and -yy flags\\, --sysadmin\\, and --normal take precedence over yolo and sysadmin. crush run ignores this setting.,enum=normal,enum=yolo,enum=sysadmin,enum=plan,default=normal"`
 }
 
@@ -689,12 +688,28 @@ type ExperimentalOptions struct {
 // in each session when the user has not set max_background_jobs.
 const DefaultMaxBackgroundJobs = 50
 
+// DefaultMaxSubagentSteps is how many model steps a subagent may take in one
+// turn when the user has not set max_subagent_steps. Over 90 days of local
+// subagent sessions, about 5% passed 100 steps, 1.6% passed 150, and under 1%
+// passed 200, so 350 leaves ample headroom for long tasks while still
+// stopping a runaway subagent.
+const DefaultMaxSubagentSteps = 350
+
 // GetMaxBackgroundJobs returns the running-job ceiling, always positive.
 func (o *Options) GetMaxBackgroundJobs() int {
 	if o == nil || o.MaxBackgroundJobs == nil || *o.MaxBackgroundJobs <= 0 {
 		return DefaultMaxBackgroundJobs
 	}
 	return *o.MaxBackgroundJobs
+}
+
+// GetMaxSubagentSteps returns the per-turn step ceiling for a subagent,
+// always positive.
+func (o *Options) GetMaxSubagentSteps() int {
+	if o == nil || o.MaxSubagentSteps == nil || *o.MaxSubagentSteps <= 0 {
+		return DefaultMaxSubagentSteps
+	}
+	return *o.MaxSubagentSteps
 }
 
 // GetAutoSummarizeThreshold returns the configured auto-summarize
@@ -712,6 +727,18 @@ type PromptPaths map[string]string
 // PromptNames are the built-in prompts that options.prompts can replace. The
 // agent package owns the templates themselves and asserts it covers this list.
 var PromptNames = []string{"coder", "task", "plan", "summary", "title", "initialize"}
+
+// DefaultMCPToolTimeout is long because tools can be slow on purpose.
+const DefaultMCPToolTimeout = 10 * time.Minute
+
+// GetToolTimeout returns how long one request may take, or zero for no limit.
+func (m MCPConfig) GetToolTimeout() time.Duration {
+	if m.ToolTimeout == nil {
+		return DefaultMCPToolTimeout
+	}
+	const most = int64(math.MaxInt64 / time.Second)
+	return time.Duration(min(max(int64(*m.ToolTimeout), 0), most)) * time.Second
+}
 
 // DefaultRequestTimeout bounds each LLM API request when the user has not
 // configured a timeout. Slow or unreachable providers fail after it instead
@@ -751,6 +778,13 @@ func (o *Options) GetSavePlans() bool {
 	return o == nil || o.SavePlans == nil || *o.SavePlans
 }
 
+// UseCompactPrompt reports whether the coder prompt is the compact one: the
+// core rules without the extended guidance. It is the default; setting
+// compact_prompt to false restores the full prompt.
+func (o *Options) UseCompactPrompt() bool {
+	return o == nil || o.CompactPrompt == nil || *o.CompactPrompt
+}
+
 // GetPinentryCacheTimeout returns how long an entered GPG passphrase may
 // stay in Crush's memory, or 0 when caching is disabled.
 func (o *Options) GetPinentryCacheTimeout() time.Duration {
@@ -767,8 +801,8 @@ func (o *Options) GetPinentryCacheTimeout() time.Duration {
 // cache lifetime.
 const DefaultCacheWarmingInterval = 4 * time.Minute
 
-// GetCacheWarmingInterval returns how long a tool runs before each cache
-// warming request, or zero when cache warming is off.
+// GetCacheWarmingInterval returns how long after the last request the cache is
+// warmed while a tool runs, or zero when cache warming is off.
 func (o *Options) GetCacheWarmingInterval() time.Duration {
 	if o == nil || !o.CacheWarming {
 		return 0
@@ -1457,14 +1491,10 @@ func allToolNames() []string {
 		"agent_stop",
 		"bash",
 		"crush_info",
-		"crush_logs",
 		"job_output",
 		"job_kill",
-		"job_list",
 		"terminal",
-		"download",
 		"edit",
-		"multiedit",
 		"lsp_diagnostics",
 		"lsp_references",
 		"lsp_restart",
@@ -1488,6 +1518,22 @@ func allToolNames() []string {
 	}
 }
 
+// optInToolNames are built-in tools left out unless enabled_tools names
+// them. Real sessions call them rarely and they fail often, so most agents
+// would pay for their descriptions on every request without using them.
+var optInToolNames = []string{
+	"lsp_call_hierarchy",
+	"lsp_definition",
+	"lsp_references",
+	"lsp_rename",
+	"lsp_replace_symbol",
+	"lsp_restart",
+	"lsp_symbols",
+}
+
+// OptInToolNames returns the built-in tools enabled_tools can turn on.
+func OptInToolNames() []string { return slices.Clone(optInToolNames) }
+
 // subagentToolNames are the tools that start or manage subagents.
 var subagentToolNames = []string{"agent", "agent_dispatch", "agent_send", "agent_status", "agent_stop", "agentic_fetch"}
 
@@ -1506,9 +1552,8 @@ func resolveReadOnlyTools(tools []string) []string {
 }
 
 func resolvePlanTools(tools []string) []string {
-	// The read-only LSP lookups mirror the task agent's tool set: planning
-	// needs symbol navigation just as much as research does. Both
-	// delegation styles are listed; the coordinator keeps whichever one
+	// The read-only LSP lookups apply only when enabled_tools turns them on.
+	// Both delegation styles are listed; the coordinator keeps whichever one
 	// suits the run mode.
 	planTools := []string{
 		"agent",
@@ -1549,10 +1594,11 @@ func filterSlice(data []string, mask []string, include bool) []string {
 }
 
 func (c *Config) SetupAgents() {
-	disabled := c.Options.DisabledTools
+	disabled := slices.Clone(c.Options.DisabledTools)
 	if c.Options.DisableSubagents {
-		disabled = append(slices.Clone(disabled), subagentToolNames...)
+		disabled = append(disabled, subagentToolNames...)
 	}
+	disabled = append(disabled, filterSlice(optInToolNames, c.Options.EnabledTools, false)...)
 	// Custom tools join the coder's list only: the task and plan agents
 	// filter to fixed read-only sets, so they never see them.
 	allowedTools := resolveAllowedTools(append(allToolNames(), c.enabledCustomToolNames()...), disabled)

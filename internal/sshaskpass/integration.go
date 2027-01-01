@@ -1,6 +1,7 @@
 package sshaskpass
 
 import (
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,6 +18,10 @@ type IntegrationConfig struct {
 	// SocketPath is the CRUSH_SSH_SOCK socket path that the wrapper
 	// subprocess connects to.
 	SocketPath string
+
+	// files makes both again when they are gone. Nil when a test brings its
+	// own paths.
+	files *tempdir.Dir
 }
 
 var (
@@ -53,6 +58,9 @@ func IntegrationEnabled() bool {
 // changing any user or ssh configuration files. Empty when integration
 // is disabled or the askpass wrapper is unavailable.
 //
+// The wrapper and its socket are made again first if something has cleaned
+// the temp folder.
+//
 // SSH_ASKPASS_REQUIRE=force makes OpenSSH (>= 8.4) consult askpass even
 // when DISPLAY is unset or a tty is present, which is exactly the
 // headless environment Crush shells run in.
@@ -62,6 +70,10 @@ func AskpassEnv() []string {
 	if integrationCfg == nil || integrationCfg.AskpassPath == "" {
 		return nil
 	}
+	if err := integrationCfg.files.Restore(); err != nil {
+		slog.Warn("Integrated ssh prompts unavailable", "error", err)
+		return nil
+	}
 	return []string{
 		"SSH_ASKPASS=" + integrationCfg.AskpassPath,
 		"SSH_ASKPASS_REQUIRE=force",
@@ -69,26 +81,18 @@ func AskpassEnv() []string {
 	}
 }
 
-// WriteAskpassWrapper creates a POSIX sh wrapper that invokes the Crush
-// binary's hidden __ssh-askpass subcommand and returns its path.
+// WriteAskpassWrapper creates a POSIX sh wrapper in dir that invokes the
+// Crush binary's hidden __ssh-askpass subcommand and returns its path.
 // OpenSSH execs SSH_ASKPASS directly as a single program path (commands
 // are never parsed from the value), so a file that carries the
 // subcommand is required.
-//
-// Returns ("", nil, nil) on platforms without a POSIX sh (Windows),
-// where the integration is disabled entirely.
-func WriteAskpassWrapper(executable string) (string, func(), error) {
-	dir, remove, err := tempdir.Make("crush-sshaskpass-")
-	if err != nil {
-		return "", nil, err
-	}
+func WriteAskpassWrapper(dir, executable string) (string, error) {
 	path := filepath.Join(dir, "ssh-askpass")
 	script := "#!/bin/sh\nexec " + shellQuote(executable) + " __ssh-askpass \"$@\"\n"
 	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
-		remove()
-		return "", nil, err
+		return "", err
 	}
-	return path, remove, nil
+	return path, nil
 }
 
 // shellQuote single-quotes s for POSIX sh, escaping embedded quotes.

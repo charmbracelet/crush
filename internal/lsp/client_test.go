@@ -222,9 +222,9 @@ func TestHandleDiagnosticsTracksTotals(t *testing.T) {
 	t.Parallel()
 
 	c := newTestClient()
-	var totals []int
-	c.SetDiagnosticsCallback(func(_ string, count int) {
-		totals = append(totals, count)
+	var notifications int
+	c.SetDiagnosticsCallback(func(_ string) {
+		notifications++
 	})
 
 	publish := func(uri string, severities ...protocol.DiagnosticSeverity) {
@@ -261,7 +261,12 @@ func TestHandleDiagnosticsTracksTotals(t *testing.T) {
 	require.Equal(t, DiagnosticCounts{}, c.GetDiagnosticCounts())
 	require.Zero(t, c.diagnostics.Len())
 
-	require.Equal(t, []int{2, 3, 1, 2, 2, 0}, totals)
+	require.Equal(t, 6, notifications)
+
+	// A diagnostic published without a severity counts as an error, so it
+	// shows up in the per-severity counts the sidebar renders.
+	publish("file:///c.go", 0)
+	require.Equal(t, DiagnosticCounts{Error: 1}, c.GetDiagnosticCounts())
 }
 
 // The client has no server, so opening anything but an open or unhandled

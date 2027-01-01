@@ -290,7 +290,7 @@ func (c *CustomTool) Run(ctx context.Context, params fantasy.ToolCall) (fantasy.
 		return fantasy.NewTextErrorResponse(msg), nil
 	}
 	if out == "" {
-		out = "(no output)"
+		out = EmptyResultText
 	}
 	return fantasy.NewTextResponse(out), nil
 }

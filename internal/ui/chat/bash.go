@@ -105,10 +105,7 @@ func (b *BashToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *
 		return header
 	}
 
-	output := meta.Output
-	if output == "" && opts.Result.Content != tools.BashNoOutput {
-		output = opts.Result.Content
-	}
+	output := tools.BashDisplayOutput(opts.Result.Content, meta)
 	if output == "" {
 		return header
 	}
@@ -479,8 +476,12 @@ func jobHeader(sty *styles.Styles, opts *ToolRenderOpts, action, shellID, descri
 	return prefix + " " + sty.Tool.JobDescription.Render(truncatedDesc) + took
 }
 
-// joinToolParts joins header and body with a blank line separator.
+// joinToolParts joins header and body with a blank line separator, or returns
+// just the header when there is no body.
 func joinToolParts(header, body string) string {
+	if body == "" {
+		return header
+	}
 	return strings.Join([]string{header, "", body}, "\n")
 }
 

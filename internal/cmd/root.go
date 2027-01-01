@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -39,6 +40,7 @@ import (
 	"github.com/charmbracelet/crush/internal/server"
 	"github.com/charmbracelet/crush/internal/session"
 	"github.com/charmbracelet/crush/internal/skills"
+	"github.com/charmbracelet/crush/internal/stringext"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/exitbanner"
 	ui "github.com/charmbracelet/crush/internal/ui/model"
@@ -93,6 +95,7 @@ func init() {
 
 	rootCmd.AddCommand(
 		runCmd,
+		acpCmd,
 		dirsCmd,
 		projectsCmd,
 		updateProvidersCmd,
@@ -110,6 +113,11 @@ var rootCmd = &cobra.Command{
 	Short: "A terminal-first AI assistant for software development",
 	Long:  "A glamorous, terminal-first AI assistant for software development and adjacent tasks",
 	PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
+		// The root command without a terminal only prints a hint and exits.
+		// cmd.Root() stands in for rootCmd, which can't refer to itself.
+		if cmd == serverCmd || cmd == cmd.Root() && hasTerminal(term.IsTerminal, os.Stdin.Fd(), os.Stdout.Fd()) {
+			setSoftMemoryLimit(os.Getenv, debug.SetMemoryLimit, trackMemoryLimit)
+		}
 		if clean, _ := cmd.Flags().GetBool("clean"); clean {
 			if err := startClean(); err != nil {
 				return err
@@ -337,7 +345,7 @@ func Execute() {
 		fang.WithVersion(version.Version),
 		fang.WithErrorHandler(func(w io.Writer, styles fang.Styles, err error) {
 			if ctx.Err() == nil {
-				fang.DefaultErrorHandler(w, styles, err)
+				fang.DefaultErrorHandler(w, styles, stringext.PrintableError(err))
 			}
 		}),
 	)
@@ -670,13 +678,13 @@ func connectToServer(cmd *cobra.Command) (*client.Client, *proto.Workspace, func
 		return nil, nil, nil, err
 	}
 
-	c, err := client.NewClient(cwd, hostURL.Scheme, hostURL.Host)
+	c, err := newClient(cwd, hostURL)
 	if err != nil {
 		return nil, nil, nil, err
 	}
 
 	if server.IsTCP(hostURL) {
-		fmt.Fprintf(os.Stderr, "Warning: the server at %s cannot be verified over TCP, and it will be sent your environment.\n", hostURL.Host)
+		fmt.Fprintf(os.Stderr, "Warning: the server at %s cannot be verified over TCP, and it will be sent your environment.\n", stringext.Printable(hostURL.Host))
 	}
 
 	// When the command line names no mode it is left unset, so the server
@@ -719,6 +727,19 @@ func connectToServer(cmd *cobra.Command) (*client.Client, *proto.Workspace, func
 	return c, ws, cleanup, nil
 }
 
+// newClient returns a client for the server at hostURL. Over TCP it sends the
+// token in the environment, if there is one.
+func newClient(path string, hostURL *url.URL) (*client.Client, error) {
+	c, err := client.NewClient(path, hostURL.Scheme, hostURL.Host)
+	if err != nil {
+		return nil, err
+	}
+	if server.IsTCP(hostURL) {
+		c.SetToken(strings.TrimSpace(os.Getenv(config.ServerTokenEnv)))
+	}
+	return c, nil
+}
+
 // goodbyeTimeout bounds the goodbye a command sends the server on exit. The
 // client sets no request timeout of its own, and by then the root signal
 // handler swallows Ctrl+C, so a server that accepts the request and never
@@ -749,7 +770,7 @@ func warnPermissionMode(w io.Writer, requested, actual proto.WorkspacePermission
 		actual = cmp.Or(requested, proto.WorkspacePermissionModeNormal)
 	}
 	if requested != "" && actual != requested {
-		fmt.Fprintf(w, "Warning: this project is already open on the server in %s mode, and it stays in that mode.\n", actual)
+		fmt.Fprintf(w, "Warning: this project is already open on the server in %s mode, and it stays in that mode.\n", stringext.Printable(string(actual)))
 	}
 	if actual == proto.WorkspacePermissionModeSysadmin {
 		fmt.Fprintln(w, sysadminModeWarning)

@@ -106,10 +106,10 @@ func TestCredentialPromptsStayInTheirWorkspace(t *testing.T) {
 	_, leaked := nextSSHPrompt(eventsB, 200*time.Millisecond)
 	require.False(t, leaked, "workspace B got workspace A's prompt")
 
-	pendingB, err := b.PendingCredentialPrompts(wsB.ID)
+	pendingB, err := b.PendingPromptEvents(wsB.ID)
 	require.NoError(t, err)
 	require.Empty(t, pendingB)
-	pendingA, err := b.PendingCredentialPrompts(wsA.ID)
+	pendingA, err := b.PendingPromptEvents(wsA.ID)
 	require.NoError(t, err)
 	require.Len(t, pendingA, 1, "a reconnecting client of A is shown the prompt")
 

@@ -4,13 +4,21 @@ import (
 	"fmt"
 	"image/color"
 	"io"
+	"iter"
 	"strings"
 	"sync"
+	"time"
 
 	"charm.land/lipgloss/v2"
-	"github.com/alecthomas/chroma/v2"
-	"github.com/alecthomas/chroma/v2/lexers"
+	"github.com/alecthomas/chroma/v3"
+	"github.com/alecthomas/chroma/v3/lexers"
 )
+
+// Highlighting runs while the UI draws, and code that is still streaming in can
+// have patterns that never finish. Chroma waits two seconds for each by default.
+func init() {
+	chroma.MatchTimeout = 250 * time.Millisecond
+}
 
 // lexers.Match glob-matches the filename against every registered lexer's
 // patterns, which is surprisingly expensive (hundreds of filepath.Match
@@ -47,8 +55,8 @@ func MatchLexer(fileName string) chroma.Lexer {
 // Formatter is func that returns a custom formatter for Chroma that uses
 // Lip Gloss for foreground styling, while keeping a forced background color.
 func Formatter(bgColor color.Color, processValue func(string) string) chroma.Formatter {
-	return chroma.FormatterFunc(func(w io.Writer, style *chroma.Style, it chroma.Iterator) error {
-		for token := it(); token != chroma.EOF; token = it() {
+	return chroma.FormatterFunc(func(w io.Writer, style *chroma.Style, it iter.Seq[chroma.Token]) error {
+		for token := range it {
 			value := token.Value
 			if processValue != nil {
 				value = processValue(value)

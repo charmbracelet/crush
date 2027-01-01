@@ -39,7 +39,7 @@ func newImageViewItem(t *testing.T, show bool) ToolMessageItem {
 	return item
 }
 
-func TestToolImageWaitsForDecode(t *testing.T) {
+func TestToolImageKeepsRoomWithoutPixels(t *testing.T) {
 	t.Parallel()
 
 	decoded := newImageViewItem(t, true).Render(120)
@@ -49,14 +49,63 @@ func TestToolImageWaitsForDecode(t *testing.T) {
 	cmd := shower.DecodeImage()
 	require.NotNil(t, cmd)
 
-	// Rendering before the picture arrives leaves no room for it.
-	require.Less(t, strings.Count(item.Render(120), "\n"), strings.Count(decoded, "\n"))
+	// The room comes from the header, so the chat does not jump when the
+	// picture arrives.
+	require.Equal(t, decoded, item.Render(120))
 	require.Empty(t, shower.Images(120))
 
 	msg := cmd().(ImageDecodedMsg)
 	shower.SetImage(msg.Data, msg.Img)
 	require.Equal(t, decoded, item.Render(120))
 	require.Len(t, shower.Images(120), 1)
+
+	// Letting go of the pixels keeps the room, and they can come back.
+	shower.ReleaseImage()
+	require.True(t, shower.HasImage())
+	require.Equal(t, decoded, item.Render(120))
+	require.Empty(t, shower.Images(120))
+	again := shower.DecodeImage()
+	require.NotNil(t, again)
+
+	// A picture that arrives after its release is not kept.
+	shower.ReleaseImage()
+	msg = again().(ImageDecodedMsg)
+	shower.SetImage(msg.Data, msg.Img)
+	require.Empty(t, shower.Images(120))
+}
+
+func TestToolImageUnreadable(t *testing.T) {
+	t.Parallel()
+
+	hidden := newImageViewItem(t, false).Render(120)
+	var buf bytes.Buffer
+	require.NoError(t, png.Encode(&buf, image.NewNRGBA(image.Rect(0, 0, 200, 200))))
+	for name, tc := range map[string]struct {
+		data     []byte
+		hasImage bool
+	}{
+		"not a picture": {[]byte("nope"), false},
+		"only a header": {buf.Bytes()[:40], true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			item := newImageViewItem(t, false)
+			item.SetResult(&message.ToolResult{
+				ToolCallID: "c1", Data: base64.StdEncoding.EncodeToString(tc.data), MIMEType: "image/png",
+			})
+			shower := item.(ImageShower)
+			shower.SetShowImages(true)
+			require.Equal(t, tc.hasImage, shower.HasImage())
+			if cmd := shower.DecodeImage(); cmd != nil {
+				msg := cmd().(ImageDecodedMsg)
+				require.Nil(t, msg.Img)
+				shower.SetImage(msg.Data, msg.Img)
+			}
+			require.False(t, shower.HasImage())
+			require.Nil(t, shower.DecodeImage(), "a broken picture is tried once")
+			require.Equal(t, strings.Count(hidden, "\n"), strings.Count(item.Render(120), "\n"))
+		})
+	}
 }
 
 func TestToolImageShown(t *testing.T) {

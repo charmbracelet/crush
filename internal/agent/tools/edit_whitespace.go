@@ -102,13 +102,10 @@ func joinNormalized(lines []string) string {
 	return strings.Join(norm, "\n")
 }
 
-// adaptIndentation rewrites newStr's leading whitespace to match the file's
-// indentation style (fileUnit, detected from the whole file). It converts
-// newStr's indentation from the style the caller wrote it in to the file's
-// style, applying a depth offset so newStr lands at the same nesting level as
-// the actual matched text from the file. The offset is applied even when both
-// styles agree, because oldStr's nesting level may still differ from the
-// matched text's.
+// adaptIndentation moves newStr from where the caller thought oldStr was to
+// where the file has it, in the file's indentation (fileUnit). Each line keeps
+// its nesting relative to oldStr's first line, so a wrong base or another
+// style in oldStr does not flatten what newStr nests.
 func adaptIndentation(actualStr, oldStr, newStr, fileUnit string) string {
 	if fileUnit == "" {
 		return newStr
@@ -118,98 +115,174 @@ func adaptIndentation(actualStr, oldStr, newStr, fileUnit string) string {
 	oldLines := strings.Split(oldStr, "\n")
 	newLines := strings.Split(newStr, "\n")
 
-	// The unit the caller indented with. oldStr is the best signal, but it may
-	// have no indentation at all, in which case newStr's own indentation (and
-	// finally the file's) is the next best guess.
-	sourceUnit := detectIndentUnit(oldLines)
-	if sourceUnit == "" {
-		sourceUnit = detectIndentUnit(newLines)
-	}
-	if sourceUnit == "" {
-		sourceUnit = fileUnit
-	}
-
-	// Compute the base indent depth of the actual match and the old string
-	// (from their first non-empty lines). The difference is applied as an
-	// offset so that newStr lands at the correct nesting level.
-	baseDepth := firstIndentDepth(actualLines, fileUnit)
-	oldBaseDepth := firstIndentDepth(oldLines, sourceUnit)
-	depthOffset := baseDepth - oldBaseDepth
-	if sourceUnit == fileUnit && depthOffset == 0 {
+	// The caller indented oldStr just as the file does, so newStr is right.
+	// Text without indentation says nothing about the caller's style.
+	if detectIndentUnit(oldLines) != "" && sameIndentation(actualLines, oldLines) {
 		return newStr
 	}
 
-	result := make([]string, len(newLines))
+	// Indentation that oldStr uses is known from the lines it matched. The
+	// first use wins.
+	known := make(map[string]string)
+	for i, line := range slices.Backward(oldLines) {
+		if indent := leadingWS(line); indent != line {
+			known[indent] = leadingWS(actualLines[i])
+		}
+	}
+
+	from, to := firstIndent(oldLines), firstIndent(actualLines)
+	step := indentStep(from, slices.Concat(oldLines, newLines))
+	if losesLevels(known, step) {
+		clear(known)
+	}
+	// Measure from the level of the first line, not from its alignment.
+	align := strings.Repeat(" ", indentWidth(from, step)%step)
+	if strings.HasSuffix(from, align) && strings.HasSuffix(to, align) {
+		from, to = strings.TrimSuffix(from, align), strings.TrimSuffix(to, align)
+	}
 	for i, line := range newLines {
-		trimmed := strings.TrimLeft(line, " \t")
-		if trimmed == "" {
-			result[i] = line
+		indent := leadingWS(line)
+		if indent == line {
 			continue
 		}
-		leading := line[:len(line)-len(trimmed)]
-		depth := max(measureDepth(leading, sourceUnit)+depthOffset, 0)
-		result[i] = strings.Repeat(fileUnit, depth) + trimmed
+		if matched, ok := known[indent]; ok {
+			newLines[i] = matched + line[len(indent):]
+			continue
+		}
+		offset := indentWidth(indent, step) - indentWidth(from, step)
+		depth, align := offset/step, offset%step
+		if step == tabOnlyStep {
+			depth = strings.Count(indent, "\t") - strings.Count(from, "\t")
+			align = max(strings.Count(indent, " ")-strings.Count(from, " "), 0)
+		} else if align < 0 {
+			depth, align = depth-1, align+step
+		}
+		base := to
+		for ; depth < 0 && base != ""; depth++ {
+			base = base[:max(len(base)-len(fileUnit), 0)]
+		}
+		newLines[i] = base + strings.Repeat(fileUnit, max(depth, 0)) + strings.Repeat(" ", align) + line[len(indent):]
 	}
-	return strings.Join(result, "\n")
+	return strings.Join(newLines, "\n")
 }
 
-// firstIndentDepth returns the indent depth of the first non-empty line.
-func firstIndentDepth(lines []string, unit string) int {
-	for _, l := range lines {
-		trimmed := strings.TrimLeft(l, " \t")
-		if trimmed == "" {
+// losesLevels reports whether oldStr nests lines that the file has level, by
+// the indentation known maps to the file's. Its levels are then no guide to
+// what newStr nests. A first line without indentation is often just cut off,
+// so it does not count.
+func losesLevels(known map[string]string, step int) bool {
+	for outer, outerInFile := range known {
+		for inner, innerInFile := range known {
+			if outer != "" && indentWidth(inner, step)-indentWidth(outer, step) >= step &&
+				len(outerInFile) >= len(innerInFile) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// tabOnlyStep is the step for lines that indent with tabs alone. It is wider
+// than any alignment, so spaces after the tabs never add up to a level.
+const tabOnlyStep = 1 << 10
+
+// indentStep returns how many columns one level takes in lines, which the
+// caller wrote around a first line indented by from. Most indents, and most
+// distances from that first line, are a multiple of it. Not all are, as some
+// lines are aligned to others.
+func indentStep(from string, lines []string) int {
+	counts := make(map[int]int)
+	var widths []int
+	add := func(columns int) {
+		// A single column is an alignment, as in a block comment.
+		if columns = max(columns, -columns); columns > 1 {
+			if counts[columns] == 0 {
+				widths = append(widths, columns)
+			}
+			counts[columns]++
+		}
+	}
+	base := 0
+	if !strings.Contains(from, "\t") {
+		base = len(from)
+	}
+	for _, line := range lines {
+		if indent := leadingWS(line); indent != line && !strings.Contains(indent, "\t") {
+			add(len(indent))
+			add(len(indent) - base)
+		}
+	}
+
+	step, most := tabOnlyStep, 0
+	// On a tie, the usual widths win over what is likely an alignment.
+	for _, width := range slices.Concat([]int{4, 2, 8}, widths) {
+		if counts[width] == 0 {
 			continue
 		}
-		leading := l[:len(l)-len(trimmed)]
-		return measureDepth(leading, unit)
+		multiples := 0
+		for columns, count := range counts {
+			if columns%width == 0 {
+				multiples += count
+			}
+		}
+		if multiples > most {
+			step, most = width, multiples
+		}
 	}
-	return 0
+	return step
+}
+
+// indentWidth returns the columns indent takes, with a tab as one step.
+func indentWidth(indent string, step int) int {
+	tabs := strings.Count(indent, "\t")
+	return tabs*step + len(indent) - tabs
+}
+
+// leadingWS returns the spaces and tabs line starts with.
+func leadingWS(line string) string {
+	return line[:len(line)-len(strings.TrimLeft(line, " \t"))]
+}
+
+// firstIndent returns the indentation of the first line that is not blank.
+func firstIndent(lines []string) string {
+	for _, line := range lines {
+		if indent := leadingWS(line); indent != line {
+			return indent
+		}
+	}
+	return ""
+}
+
+// sameIndentation reports whether the lines of a and b that are not blank
+// start with the same whitespace.
+func sameIndentation(a, b []string) bool {
+	return slices.EqualFunc(a, b, func(x, y string) bool {
+		return leadingWS(x) == leadingWS(y) || strings.TrimSpace(x) == "" && strings.TrimSpace(y) == ""
+	})
 }
 
 // detectIndentUnit returns the indentation unit used by the given lines:
 // "\t" for tab-indented files, or a string of N spaces for space-indented
 // files. Returns "" if indentation cannot be determined.
 func detectIndentUnit(lines []string) string {
-	minSpaces := 0
-	hasTabs := false
+	unit := 0
 	for _, line := range lines {
-		trimmed := strings.TrimLeft(line, " \t")
-		if trimmed == "" {
+		indent := leadingWS(line)
+		if indent == "" || indent == line {
 			continue
 		}
-		leading := line[:len(line)-len(trimmed)]
-		if leading == "" {
+		if strings.Contains(indent, "\t") {
+			return "\t"
+		}
+		// The " * text" of a block comment is aligned, not indented.
+		if line[1] == '*' {
 			continue
 		}
-		if strings.Contains(leading, "\t") {
-			hasTabs = true
-			break
-		}
-		n := len(leading)
-		if n > 0 && (minSpaces == 0 || n < minSpaces) {
-			minSpaces = n
+		if unit == 0 || len(indent) < unit {
+			unit = len(indent)
 		}
 	}
-	if hasTabs {
-		return "\t"
-	}
-	if minSpaces > 0 {
-		return strings.Repeat(" ", minSpaces)
-	}
-	return ""
-}
-
-// measureDepth returns how many indent units deep the leading whitespace
-// represents.
-func measureDepth(leading, unit string) int {
-	if unit == "" {
-		return 0
-	}
-	if unit == "\t" {
-		return strings.Count(leading, "\t")
-	}
-	spaces := strings.Count(leading, " ")
-	return spaces / len(unit)
+	return strings.Repeat(" ", unit)
 }
 
 // diagnoseMismatch produces a diagnostic hint when old_string is not found

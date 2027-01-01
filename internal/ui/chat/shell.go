@@ -38,8 +38,7 @@ type ShellItem struct {
 	exitCode        int
 	expandedContent bool
 	xOffset         int
-	maxLineWidth    int            // computed during render, used to clamp xOffset
-	links           hyperlinkIndex // OSC 8 spans in the last render, for click-to-open
+	maxLineWidth    int // computed during render, used to clamp xOffset
 	sty             *styles.Styles
 	pending         bool
 	anim            *anim.Anim
@@ -65,6 +64,9 @@ func (s *ShellItem) clearCache() {
 	s.cachedMessageItem.clearCache()
 	s.pendingBody = ""
 }
+
+// ReleaseRender implements [list.RenderReleaser].
+func (s *ShellItem) ReleaseRender() { s.clearCache() }
 
 var (
 	_ Expandable         = (*ShellItem)(nil)
@@ -118,7 +120,11 @@ func NewPendingShellItem(sty *styles.Styles, command string) *ShellItem {
 
 // Complete transitions a pending ShellItem to a finished state with output.
 func (s *ShellItem) Complete(output string, exitCode int) {
-	s.replaceOutput(output)
+	// Over a server, a cancelled command comes back without its output. What
+	// it printed until then stays.
+	if output != "" {
+		s.replaceOutput(output)
+	}
 	s.exitCode = exitCode
 	s.pending = false
 	s.pendingBody = ""
@@ -131,6 +137,18 @@ func (s *ShellItem) AppendOutput(chunk string) {
 		return
 	}
 	s.output.WriteString(chunk)
+	s.Bump()
+}
+
+// SetOutput replaces the output of a pending ShellItem with what the command
+// printed so far.
+func (s *ShellItem) SetOutput(output string) {
+	if !s.pending {
+		return
+	}
+	s.replaceOutput(output)
+	// The cached body is keyed by the output's length, which can stay as is.
+	s.pendingBody = ""
 	s.Bump()
 }
 
@@ -166,8 +184,8 @@ func (s *ShellItem) Advance() bool {
 }
 
 func (s *ShellItem) Render(width int) string {
-	innerWidth := max(0, width-MessageLeftPaddingTotal)
-	content := s.RawRender(innerWidth)
+	content := s.RawRender(width)
+	content = s.renderHighlighted(content, width, lipgloss.Height(content))
 
 	var prefix string
 	if s.focused {
@@ -175,9 +193,7 @@ func (s *ShellItem) Render(width int) string {
 	} else {
 		prefix = s.sty.Messages.ShellBarBlurred.Render()
 	}
-	out := prefixLines(content, prefix)
-
-	return s.renderHighlighted(out, width, lipgloss.Height(out))
+	return prefixLines(content, prefix)
 }
 
 // HandleMouseClick implements MouseClickable so clicks select this item.
@@ -249,7 +265,8 @@ func (s *ShellItem) RawRender(width int) string {
 func (s *ShellItem) renderShell(width int) string {
 	cappedWidth := cappedMessageWidth(width)
 
-	// Output only grows while pending, so its length identifies it.
+	// Output only grows while pending, or SetOutput drops the cached body, so
+	// its length identifies it.
 	bodyKey := shellBodyKey{
 		outputLen: s.output.Len(),
 		width:     cappedWidth,

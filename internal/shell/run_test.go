@@ -362,3 +362,75 @@ func TestRun_DiscardsNilWriters(t *testing.T) {
 		t.Fatalf("Run returned error: %v", err)
 	}
 }
+
+func TestRun_PipelineExecHandlerPanicRecovered(t *testing.T) {
+	t.Parallel()
+
+	panickingBlock := func(args []string) bool {
+		if len(args) > 0 && args[0] == "boom" {
+			panic("kaboom in pipeline")
+		}
+		return false
+	}
+
+	tests := []struct {
+		name    string
+		command string
+		wantErr bool
+	}{
+		{name: "pipeline left", command: "boom | cat", wantErr: true},
+		{name: "pipeline right", command: "echo hi | boom", wantErr: true},
+		{name: "fatal aborts fallback", command: "boom || true", wantErr: true},
+		{name: "background wait pid", command: "boom & wait $!", wantErr: true},
+		{name: "background wait all", command: "boom & wait", wantErr: false},
+		{name: "simple command", command: "boom", wantErr: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			err := Run(t.Context(), RunOptions{
+				Command:    tc.command,
+				Cwd:        t.TempDir(),
+				BlockFuncs: []BlockFunc{panickingBlock},
+			})
+			if !tc.wantErr {
+				if err != nil {
+					t.Fatalf("expected nil error for %q, got %v", tc.command, err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("expected error for %q, got nil", tc.command)
+			}
+			if !strings.Contains(err.Error(), "command execution panic: kaboom in pipeline") {
+				t.Fatalf("err = %q, want panic error", err.Error())
+			}
+		})
+	}
+}
+
+func TestShell_PipelineExecHandlerPanicRecovered(t *testing.T) {
+	t.Parallel()
+
+	sh := NewShell(&Options{
+		WorkingDir: t.TempDir(),
+		BlockFuncs: []BlockFunc{func(args []string) bool {
+			if len(args) > 0 && args[0] == "boom" {
+				panic("kaboom in shell pipeline")
+			}
+			return false
+		}},
+	})
+
+	_, _, err := sh.Exec(t.Context(), "boom | cat")
+	if err == nil {
+		t.Fatal("expected error from panicking pipeline stage, got nil")
+	}
+	if !strings.Contains(err.Error(), "command execution panic: kaboom in shell pipeline") {
+		t.Fatalf("err = %q, want panic error", err.Error())
+	}
+	if got := Describe(err); !strings.Contains(got, "command execution panic: kaboom in shell pipeline") {
+		t.Fatalf("Describe(err) = %q, want panic message preserved", got)
+	}
+}

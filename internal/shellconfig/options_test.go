@@ -88,6 +88,21 @@ option context-path CRUSH.md`
 	require.Equal(t, "CRUSH.md", paths[1])
 }
 
+// TestOption_EnableTool verifies that enable-tool appends to enabled_tools.
+func TestOption_EnableTool(t *testing.T) {
+	t.Parallel()
+
+	script := `option enable-tool lsp_rename
+option enable-tool lsp_symbols`
+	jsonBytes, err := LoadShellConfig(t.Context(), filepath.Join(t.TempDir(), "crushrc"), []byte(script), nil)
+	require.NoError(t, err)
+
+	var result map[string]any
+	require.NoError(t, json.Unmarshal(jsonBytes, &result))
+	tools := result["options"].(map[string]any)["enabled_tools"].([]any)
+	require.Equal(t, []any{"lsp_rename", "lsp_symbols"}, tools)
+}
+
 func TestOption_Reset(t *testing.T) {
 	t.Parallel()
 
@@ -392,6 +407,23 @@ func TestOption_MaxBackgroundJobs(t *testing.T) {
 	require.Equal(t, float64(200), opts["max_background_jobs"])
 }
 
+func TestOption_MaxSubagentSteps(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	script := `option max-subagent-steps 300`
+	path := filepath.Join(dir, "crushrc")
+
+	jsonBytes, err := LoadShellConfig(t.Context(), path, []byte(script), nil)
+	require.NoError(t, err)
+
+	var result map[string]any
+	require.NoError(t, json.Unmarshal(jsonBytes, &result))
+
+	opts := result["options"].(map[string]any)
+	require.Equal(t, float64(300), opts["max_subagent_steps"])
+}
+
 func TestOption_RequestTimeoutInvalid(t *testing.T) {
 	t.Parallel()
 
@@ -401,7 +433,7 @@ func TestOption_RequestTimeoutInvalid(t *testing.T) {
 
 	_, err := LoadShellConfig(t.Context(), path, []byte(script), nil)
 	require.Error(t, err)
-	require.Contains(t, err.Error(), "expects a number of seconds")
+	require.Contains(t, err.Error(), "expects a number")
 }
 
 func TestOption_Prompt(t *testing.T) {

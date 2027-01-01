@@ -16,7 +16,7 @@ import (
 
 type DefinitionParams struct {
 	Symbol string `json:"symbol" description:"The symbol name to find the definition of"`
-	Path   string `json:"path,omitempty" description:"The directory to search in. Defaults to the current working directory."`
+	Path   string `json:"path,omitempty" description:"Defaults to the project directory"`
 }
 
 const DefinitionToolName = "lsp_definition"

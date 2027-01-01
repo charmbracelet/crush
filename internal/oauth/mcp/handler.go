@@ -1,12 +1,9 @@
 package mcpoauth
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -47,6 +44,12 @@ func IsInteractive(ctx context.Context) bool {
 	return v
 }
 
+// WithoutInteractive returns a context that withholds the browser flow from a
+// request that gives up before anyone could sign in, like a ping.
+func WithoutInteractive(ctx context.Context) context.Context {
+	return context.WithValue(ctx, interactiveKey{}, false)
+}
+
 // callbackPath is the path the authorization server redirects back to. It
 // is part of the registered redirect URI, so it must not change without
 // re-registering clients.
@@ -58,6 +61,14 @@ var callbackPorts = []int{
 	40704, 40705, 40706, 40707, 40708,
 	40709, 40710, 40711, 40712, 40713,
 }
+
+var (
+	// ErrNotWaiting reports that no authorization waits for its redirect.
+	ErrNotWaiting = errors.New("no sign-in waits for this address")
+	// ErrOtherRedirect reports an address that is not the redirect of the
+	// authorization that waits.
+	ErrOtherRedirect = errors.New("this address does not belong to the sign-in in progress")
+)
 
 // Handler implements auth.OAuthHandler for MCP HTTP servers. It wraps
 // the go-sdk AuthorizationCodeHandler and persists the token (plus the
@@ -96,7 +107,13 @@ type Handler struct {
 	// the flow is driven remotely, e.g. by a connected client that opens
 	// the browser on its own machine.
 	suppressBrowser bool
+	// onSignIn is called when the user is sent to sign in, and what it
+	// returns once they are done.
+	onSignIn func() (done func())
 }
+
+// signInTimeout is how long the user has to sign in in the browser.
+const signInTimeout = 5 * time.Minute
 
 var _ auth.OAuthHandler = (*Handler)(nil)
 
@@ -104,8 +121,9 @@ var _ auth.OAuthHandler = (*Handler)(nil)
 type TokenStore interface {
 	// Save records a newly obtained or refreshed token.
 	Save(*oauth.Token)
-	// Remove forgets the saved token once the server rejects it for good.
-	Remove(reason error)
+	// Remove forgets a token the server rejected for good. If another process
+	// has already saved a different one, it is kept and returned.
+	Remove(rejected *oauth.Token, reason error) *oauth.Token
 }
 
 // NewHandler creates a new OAuth handler for an MCP server. savedToken,
@@ -193,17 +211,17 @@ func NewHandler(
 		// without advertising it in their metadata. Accept a matching
 		// unadvertised iss instead of failing the flow.
 		AcceptUnadvertisedIss: true,
-		// Use a metadata-fixing HTTP client so trailing-slash issuers in
-		// OAuth metadata responses don't trip the SDK's strict RFC 8414
-		// validation. Also rewrite internal-cluster redirects back to the
-		// external hostname so the flow works outside the cluster.
-		// Based on Bruno Krugel's fix from PR #3396.
+		// Rewrite internal-cluster metadata redirects back to the external
+		// hostname so the flow works outside the cluster.
+		// Based on Bruno Krugel's fix from PR #3415.
 		Client: newOAuthMetadataClient(http.DefaultTransport, serverURL),
 		DynamicClientRegistrationConfig: &auth.DynamicClientRegistrationConfig{
 			Metadata: &oauthex.ClientRegistrationMetadata{
 				ClientName:   "Crush",
 				RedirectURIs: []string{redirectURL},
 				GrantTypes:   []string{"authorization_code", "refresh_token"},
+				// Optional, but some servers (e.g. Neon) refuse to register without it.
+				ResponseTypes: []string{"code"},
 			},
 		},
 	}
@@ -238,7 +256,7 @@ func NewHandler(
 		restored := &oauth2.Token{
 			AccessToken:  savedToken.AccessToken,
 			RefreshToken: savedToken.RefreshToken,
-			Expiry:       time.Unix(savedToken.ExpiresAt, 0),
+			Expiry:       savedExpiry(savedToken),
 		}
 		oc := &oauth2.Config{
 			ClientID:     savedToken.Client.ClientID,
@@ -249,7 +267,8 @@ func NewHandler(
 				AuthStyle: oauth2.AuthStyle(savedToken.Client.AuthStyle),
 			},
 		}
-		base := oc.TokenSource(context.Background(), restored)
+		refreshCtx := context.WithValue(context.Background(), oauth2.HTTPClient, cfg.Client)
+		base := oc.TokenSource(refreshCtx, restored)
 		cfg.InitialTokenSource = newSavingTokenSource(base, oc, restored, h.persist, h.invalidate)
 		h.cachedToken = restored
 	}
@@ -278,11 +297,48 @@ func hasRefreshableToken(t *oauth.Token) bool {
 	return t != nil && t.AccessToken != "" && t.Client != nil && t.Client.TokenURL != ""
 }
 
+// savedExpiry returns when a saved token expires, or the zero time if never.
+func savedExpiry(t *oauth.Token) time.Time {
+	// With a refresh token, unknown expiry reads as expired so a start renews it.
+	if t.ExpiresAt == 0 && t.RefreshToken == "" {
+		return time.Time{}
+	}
+	return time.Unix(t.ExpiresAt, 0)
+}
+
 // AuthURL returns the last authorization URL opened in the browser.
 func (h *Handler) AuthURL() string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.authURL
+}
+
+// Redirected ends the authorization in progress with the address its browser
+// was sent to. A browser on another machine cannot reach the callback
+// listener, since localhost is its own machine there, so the client has to
+// pass the address on.
+func (h *Handler) Redirected(address string) error {
+	flight := h.receiver.current()
+	if flight == nil {
+		return ErrNotWaiting
+	}
+	redirect, err := url.Parse(address)
+	if err != nil {
+		return ErrOtherRedirect
+	}
+	asked, err := url.Parse(h.AuthURL())
+	if err != nil {
+		return ErrOtherRedirect
+	}
+	// The SDK ends the authorization over a wrong state. An address of an
+	// earlier attempt, or half of one, must not do that.
+	query := redirect.Query()
+	state := query.Get("state")
+	if state == "" || state != asked.Query().Get("state") || !query.Has("code") && !query.Has("error") {
+		return ErrOtherRedirect
+	}
+	flight.redirected(query)
+	return nil
 }
 
 // SetBrowserSuppress controls whether the browser is opened automatically
@@ -300,6 +356,14 @@ func (h *Handler) SetBrowserSuppress(suppress bool) func() {
 		h.suppressBrowser = prev
 		h.mu.Unlock()
 	}
+}
+
+// OnSignIn has fn called whenever the user is sent to sign in, and the func it
+// returns once they are done, so a connection deadline can wait for them.
+func (h *Handler) OnSignIn(fn func() (done func())) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.onSignIn = fn
 }
 
 // Token returns the current OAuth token, or nil if not yet authorized.
@@ -323,7 +387,7 @@ func (h *Handler) Authorize(ctx context.Context, req *http.Request, resp *http.R
 	// Never open a browser for a background connection (e.g. startup). The
 	// caller surfaces a needs-auth state and the user triggers the
 	// interactive flow via a handler created with interactive=true.
-	if !h.interactive {
+	if !h.MaySignIn(ctx) {
 		return ErrInteractiveAuthRequired
 	}
 	if err := h.inner.Authorize(ctx, req, resp); err != nil {
@@ -353,6 +417,24 @@ func (h *Handler) Authorize(ctx context.Context, req *http.Request, resp *http.R
 	return nil
 }
 
+// MaySignIn reports whether a request may send the user to sign in. A nil
+// Handler never does.
+func (h *Handler) MaySignIn(ctx context.Context) bool {
+	return h != nil && h.interactive && h.someoneAnswers(ctx)
+}
+
+// someoneAnswers reports whether the user would see the browser flow of a
+// request. The session goes on after the sign-in they started, and by then a
+// remote client no longer waits for a URL to open.
+func (h *Handler) someoneAnswers(ctx context.Context) bool {
+	if v, ok := ctx.Value(interactiveKey{}).(bool); ok {
+		return v
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return !h.suppressBrowser
+}
+
 // persist records the latest token in memory and hands a serialisable
 // copy (including the client registration and endpoints from cfg) to the
 // store.
@@ -364,11 +446,12 @@ func (h *Handler) persist(cfg *oauth2.Config, tok *oauth2.Token) {
 	out := &oauth.Token{
 		AccessToken:  tok.AccessToken,
 		RefreshToken: tok.RefreshToken,
+		NoExpiry:     tok.Expiry.IsZero(),
 	}
-	if !tok.Expiry.IsZero() {
-		out.ExpiresIn = int(time.Until(tok.Expiry).Seconds())
+	if !out.NoExpiry {
+		out.ExpiresAt = tok.Expiry.Unix()
+		out.SetExpiresIn()
 	}
-	out.SetExpiresAt()
 	if cfg != nil {
 		out.Client = &oauth.OAuthClient{
 			ClientID:     cfg.ClientID,
@@ -382,11 +465,11 @@ func (h *Handler) persist(cfg *oauth2.Config, tok *oauth2.Token) {
 }
 
 // invalidate drops the rejected token from memory and from the store.
-func (h *Handler) invalidate(reason error) {
+func (h *Handler) invalidate(rejected *oauth2.Token, reason error) {
 	h.mu.Lock()
 	h.cachedToken = nil
 	h.mu.Unlock()
-	h.store.Remove(reason)
+	h.store.Remove(&oauth.Token{AccessToken: rejected.AccessToken, RefreshToken: rejected.RefreshToken}, reason)
 }
 
 // Close shuts down the callback server.
@@ -421,6 +504,8 @@ type callbackReceiver struct {
 	// single flight rather than each opening their own browser tab and
 	// racing for one redirect.
 	flight *authFlight
+	// failed is why the last flight failed, if it did.
+	failed error
 	// server and port describe the live listener. They are set only while
 	// an authorization is in flight and cleared the moment it settles.
 	server *http.Server
@@ -451,6 +536,21 @@ func (f *authFlight) settle(result *auth.AuthorizationResult, err error) {
 	})
 }
 
+// redirected settles the flight with what the authorization server put in
+// the query of the redirect.
+func (f *authFlight) redirected(query url.Values) {
+	if code := query.Get("error"); code != "" {
+		f.settle(nil, fmt.Errorf("OAuth error: %s: %s", code, query.Get("error_description")))
+		return
+	}
+	f.settle(&auth.AuthorizationResult{
+		Code:  query.Get("code"),
+		State: query.Get("state"),
+		// Required by servers that implement RFC 9207.
+		Iss: query.Get("iss"),
+	}, nil)
+}
+
 // begin returns the flight to wait on and whether the caller created it.
 // The creator is responsible for opening the browser and, once the attempt
 // is over, for clearing it so a later authorization can start fresh. The
@@ -476,6 +576,7 @@ func (r *callbackReceiver) begin() (*authFlight, bool, error) {
 func (r *callbackReceiver) end(flight *authFlight) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.failed = flight.err
 	if r.flight == flight {
 		r.flight = nil
 	}
@@ -585,20 +686,20 @@ func (r *callbackReceiver) handleCallback(w http.ResponseWriter, req *http.Reque
 	// revisited after the flow finished. The page above already described
 	// the outcome accurately, so do not disturb any later authorization.
 	if flight := r.current(); flight != nil {
-		if result.Failed() {
-			flight.settle(nil, fmt.Errorf("OAuth error: %s: %s", result.ErrorCode, result.ErrorDescription))
-		} else {
-			flight.settle(&auth.AuthorizationResult{
-				Code:  query.Get("code"),
-				State: query.Get("state"),
-				// Required by servers that implement RFC 9207.
-				Iss: query.Get("iss"),
-			}, nil)
-		}
+		flight.redirected(query)
 	}
 }
 
 func (r *callbackReceiver) fetchAuthorizationCode(ctx context.Context, args *auth.AuthorizationArgs) (*auth.AuthorizationResult, error) {
+	// When a sign-in fails, the SDK connects another way, which needs one as
+	// well. The user who declined or left the first is not asked again.
+	r.mu.Lock()
+	failed := r.failed
+	r.mu.Unlock()
+	if failed != nil && IsInteractive(ctx) {
+		return nil, failed
+	}
+
 	flight, owned, err := r.begin()
 	if err != nil {
 		return nil, err
@@ -611,17 +712,21 @@ func (r *callbackReceiver) fetchAuthorizationCode(ctx context.Context, args *aut
 	}
 	defer r.end(flight)
 
-	// Some authorization servers reject the "resource" query parameter in
-	// the authorization URL (RFC 8707) but accept it during token exchange.
-	// Strip it from the browser URL to avoid server_error responses.
-	authURL := stripResourceParam(args.URL)
+	authURL := args.URL
 	slog.Info("Opening browser for MCP OAuth authorization")
 
 	r.handler.mu.Lock()
 	r.handler.authURL = authURL
 	open := r.handler.openURL
 	suppress := r.handler.suppressBrowser
+	onSignIn := r.handler.onSignIn
 	r.handler.mu.Unlock()
+
+	ctx, cancel := context.WithTimeout(ctx, signInTimeout)
+	defer cancel()
+	if onSignIn != nil {
+		defer onSignIn()()
+	}
 
 	if suppress {
 		slog.Info("Browser suppressed; remote client must open the authorization URL", "url", authURL)
@@ -683,74 +788,19 @@ func (r *callbackReceiver) close() {
 	}
 }
 
-// metadataFixupRoundTripper normalizes trailing-slash issuers in OAuth
-// metadata responses. Some servers return an issuer with a trailing slash
-// that doesn't match the URL the metadata was fetched from, causing the
-// SDK's strict RFC 8414 validation to reject it. Based on Bruno Krugel's
-// fix from PR #3396.
-type metadataFixupRoundTripper struct {
-	base http.RoundTripper
-}
-
-func newMetadataFixupRoundTripper(base http.RoundTripper) *metadataFixupRoundTripper {
-	return &metadataFixupRoundTripper{base: base}
-}
-
-func (rt *metadataFixupRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
-	resp, err := rt.base.RoundTrip(req)
-	if err != nil {
-		return nil, err
-	}
-	if !isMetadataEndpoint(req.URL.Path) || resp.StatusCode != http.StatusOK || resp.Body == nil {
-		return resp, nil
-	}
-
-	body, err := io.ReadAll(resp.Body)
-	resp.Body.Close()
-	if err != nil {
-		return nil, fmt.Errorf("read metadata response: %w", err)
-	}
-
-	var raw map[string]any
-	if json.Unmarshal(body, &raw) != nil {
-		resp.Body = io.NopCloser(bytes.NewReader(body))
-		return resp, nil
-	}
-
-	issuer, ok := raw["issuer"].(string)
-	if !ok || !strings.HasSuffix(issuer, "/") {
-		resp.Body = io.NopCloser(bytes.NewReader(body))
-		return resp, nil
-	}
-
-	raw["issuer"] = strings.TrimSuffix(issuer, "/")
-	fixed, err := json.Marshal(raw)
-	if err != nil {
-		resp.Body = io.NopCloser(bytes.NewReader(body))
-		return resp, nil
-	}
-
-	slog.Debug("Normalized OAuth metadata issuer trailing slash", "url", req.URL.String())
-	resp.Body = io.NopCloser(bytes.NewReader(fixed))
-	resp.ContentLength = int64(len(fixed))
-	resp.Header.Set("Content-Length", fmt.Sprintf("%d", len(fixed)))
-	return resp, nil
-}
+// oauthRequestTimeout bounds each OAuth request. The browser wait happens
+// between requests, so it is not covered.
+const oauthRequestTimeout = 30 * time.Second
 
 // newOAuthMetadataClient creates an HTTP client for the OAuth flow that
-// smooths over two nonstandard behaviors seen behind corporate proxies:
-//
-//  1. Trailing-slash issuers in metadata responses, normalized by
-//     metadataFixupRoundTripper so they pass the SDK's strict RFC 8414
-//     validation.
-//  2. Metadata discovery requests that get 3xx-redirected to an
-//     unreachable internal host (e.g. a cluster address behind a proxy).
-//     Well-known discovery is never supposed to hop hosts via redirects
-//     (the authorization server location comes from the metadata body,
-//     not a Location header), so for metadata endpoints we rewrite the
-//     redirect back to the original MCP host. Token, registration, and
-//     authorize requests are left untouched, so a separately hosted
-//     identity provider keeps working.
+// smooths over a nonstandard behavior seen behind corporate proxies:
+// metadata discovery requests that get 3xx-redirected to an unreachable
+// internal host (e.g. a cluster address behind a proxy). Well-known
+// discovery is never supposed to hop hosts via redirects (the authorization
+// server location comes from the metadata body, not a Location header), so
+// for metadata endpoints we rewrite the redirect back to the original MCP
+// host. Token, registration, and authorize requests are left untouched, so a
+// separately hosted identity provider keeps working.
 func newOAuthMetadataClient(base http.RoundTripper, serverURL string) *http.Client {
 	var originalHost, originalScheme string
 	if u, err := url.Parse(serverURL); err == nil {
@@ -758,7 +808,8 @@ func newOAuthMetadataClient(base http.RoundTripper, serverURL string) *http.Clie
 		originalScheme = u.Scheme
 	}
 	return &http.Client{
-		Transport: newMetadataFixupRoundTripper(base),
+		Timeout:   oauthRequestTimeout,
+		Transport: base,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			// Supplying CheckRedirect replaces net/http's default, so
 			// re-enforce its 10-redirect cap here.
@@ -780,22 +831,4 @@ func newOAuthMetadataClient(base http.RoundTripper, serverURL string) *http.Clie
 func isMetadataEndpoint(path string) bool {
 	return strings.Contains(path, "/.well-known/oauth-authorization-server") ||
 		strings.Contains(path, "/.well-known/oauth-protected-resource")
-}
-
-// stripResourceParam removes the "resource" query parameter from an
-// authorization URL. Some authorization servers reject it in the
-// authorize request but accept it during token exchange. Based on Bruno
-// Krugel's fix from PR #3396.
-func stripResourceParam(rawURL string) string {
-	u, err := url.Parse(rawURL)
-	if err != nil {
-		return rawURL
-	}
-	q := u.Query()
-	if q.Has("resource") {
-		q.Del("resource")
-		u.RawQuery = q.Encode()
-		slog.Debug("Stripped resource parameter from authorization URL")
-	}
-	return u.String()
 }

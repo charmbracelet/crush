@@ -24,7 +24,6 @@ import (
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/dialog"
 	"github.com/charmbracelet/crush/internal/ui/util"
-	"github.com/charmbracelet/crush/internal/workspace"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/require"
@@ -37,14 +36,12 @@ func pubsubEventTerminalRequest(req terminal.Request) pubsub.Event[terminal.Requ
 }
 
 // runCmdSync executes a tea.Cmd (or batch) and collects the messages it
-// produces, recursively unwrapping nested batches. Ancillary refresh
-// commands that need more of the workspace than this minimal mock provides
-// are skipped.
+// produces, recursively unwrapping nested batches.
 func runCmdSync(cmd tea.Cmd) []tea.Msg {
 	if cmd == nil {
 		return nil
 	}
-	msg := safeRunCmd(cmd)
+	msg := cmd()
 	if batch, ok := msg.(tea.BatchMsg); ok {
 		var msgs []tea.Msg
 		for _, sub := range batch {
@@ -61,23 +58,18 @@ func runCmdSync(cmd tea.Cmd) []tea.Msg {
 	return []tea.Msg{msg}
 }
 
-func safeRunCmd(cmd tea.Cmd) (msg tea.Msg) {
-	defer func() {
-		if r := recover(); r != nil {
-			msg = nil
-		}
-	}()
-	return cmd()
-}
-
 // terminalTestWorkspace provides the few workspace methods the terminal
 // flow touches.
 type terminalTestWorkspace struct {
-	workspace.Workspace
+	idleWorkspace
 
 	persisted  *shellCommandRecord
 	published  []pubsub.Event[message.Message]
 	workingDir string
+}
+
+func (w *terminalTestWorkspace) AgentInterrupted(context.Context, string) ([]message.InterruptedWork, error) {
+	return nil, nil
 }
 
 type shellCommandRecord struct {
@@ -199,7 +191,6 @@ func TestTerminalRequestAttachesPanelAndClosesOnExit(t *testing.T) {
 	// The panel opens around the session that came with the request.
 	require.NotNil(t, cmd)
 	require.NotNil(t, u.activeTerminal)
-	require.True(t, u.activeTerminal.agentStarted)
 
 	// Drive the watcher until the session exits.
 	watchCmd := u.watchTerminalSession(session)
@@ -245,7 +236,6 @@ func TestUserInteractiveShellPersistsOnExit(t *testing.T) {
 	_, cmd := u.Update(terminalSessionMsg{Session: session, UserCommand: "printf 'user-shell\\n'"})
 	_ = runCmdSync(cmd)
 	require.NotNil(t, u.activeTerminal)
-	require.False(t, u.activeTerminal.agentStarted)
 
 	// The process exits; the panel resolves and the result is persisted
 	// like a bang-mode command.
@@ -492,7 +482,6 @@ func TestAgentDrivenTerminalIsReadOnly(t *testing.T) {
 
 	// Attaching leaves the current focus alone: the panel is a view.
 	require.Equal(t, uiFocusEditor, u.focus)
-	require.True(t, u.activeTerminal.agentStarted)
 
 	// The session keeps its ghost fullscreen size, which is what the agent
 	// reads, while the docked panel shows only a slice of it.
@@ -891,7 +880,8 @@ func TestAgentTakesTheUsersTerminal(t *testing.T) {
 	}))
 	_ = runCmdSync(cmd)
 	require.True(t, u.activeTerminal.agentDriven)
-	require.True(t, u.activeTerminal.agentStarted, "the agent reads it now; nothing is persisted on exit")
+	_, persisted := session.PersistAs()
+	require.False(t, persisted, "the agent reads it now; nothing is persisted on exit")
 	require.Equal(t, uiFocusEditor, u.focus)
 	requireLiveSession(t, session)
 	_, ok = u.frontTerminal().HandKey()

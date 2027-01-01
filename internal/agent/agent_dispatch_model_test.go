@@ -66,6 +66,7 @@ func newOverrideTestCoordinator(t *testing.T) (*coordinator, fakeEnv) {
 		filetracker: *env.filetracker,
 		dispatched:  csync.NewMap[string, *dispatchedAgent](),
 	}
+	stopBackgroundOnCleanup(t, c)
 	require.NoError(t, c.rebuildModels(context.Background()))
 	return c, env
 }
@@ -613,8 +614,7 @@ func TestDispatchModelCatalog(t *testing.T) {
 	cfg := c.cfg.Config()
 
 	catalog := dispatchModelCatalog(cfg)
-	require.Equal(t, "\n\nModels available to `model`, by `provider`:\n"+
-		"\n- `mock`: mock-model, mock-reasoner [low|high], mock-thinker [on|off]"+
+	require.Equal(t, "- `mock`: mock-model, mock-reasoner [low|high], mock-thinker [on|off]"+
 		"\n- `other`: other-model", catalog)
 
 	_, _, refusal := c.resolveModelOverride(AgentDispatchParams{Model: "gone-model", Provider: "mock"}, Model{})
@@ -856,4 +856,30 @@ func TestPlanModeSubagentsCannotRunCommands(t *testing.T) {
 	require.NotContains(t, subagentTools(t, rebuilt.runner()), tools.BashToolName)
 	rebuilt.stop("test done")
 	require.True(t, rebuilt.awaitSettled(10*time.Second))
+}
+
+// TestDispatchDescriptionLeavesModelsToCrushInfo verifies the per-provider
+// model list, which grows with every configured provider, is no longer paid
+// on every request: agent_dispatch points to crush_info instead.
+func TestDispatchDescriptionLeavesModelsToCrushInfo(t *testing.T) {
+	t.Parallel()
+	c, _ := newOverrideTestCoordinator(t)
+	require.NotEmpty(t, dispatchModelCatalog(c.cfg.Config()))
+	tool, err := c.agentDispatchTool(t.Context(), "coder")
+	require.NoError(t, err)
+	desc := tool.Info().Description
+	require.NotContains(t, desc, "Models available to")
+	require.NotContains(t, desc, "mock-reasoner")
+	require.Contains(t, desc, "crush_info")
+}
+
+// TestDispatchDescriptionListsModelsWithoutCrushInfo verifies the model list
+// comes back inline when crush_info, which normally serves it, is disabled.
+func TestDispatchDescriptionListsModelsWithoutCrushInfo(t *testing.T) {
+	t.Parallel()
+	c, _ := newOverrideTestCoordinator(t)
+	c.cfg.Config().Options.DisabledTools = []string{"crush_info"}
+	desc := c.agentDispatchDescription()
+	require.NotContains(t, desc, "crush_info")
+	require.Contains(t, desc, "mock-reasoner")
 }

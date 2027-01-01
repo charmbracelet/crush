@@ -67,6 +67,11 @@ func (c *ttlCache) invalidate() {
 	c.at = time.Time{}
 }
 
+// invalidated reports whether the value is known to be out of date.
+func (c *ttlCache) invalidated() bool {
+	return c.at.IsZero()
+}
+
 // modeTTLCache memoizes one permission-mode workspace probe result.
 type modeTTLCache struct {
 	val permission.PermissionMode
@@ -125,8 +130,12 @@ type promptQueueMsg struct {
 	// busyStateMsg.gen it guards against a stale in-flight result
 	// overwriting newer optimistic or invalidated queue state.
 	gen     uint64
-	prompts []string
+	prompts []message.QueuedPrompt
 }
+
+// queueClearedMsg reports that the agent dropped its queued prompts, so a
+// queue read before then is out of date.
+type queueClearedMsg struct{}
 
 // agentRunSubmittedMsg reports whether AgentRun accepted a prompt. A
 // rejected prompt gets no RunComplete, so err must end its turn.
@@ -251,7 +260,6 @@ func (m *UI) applyBusyState(msg busyStateMsg) []tea.Cmd {
 		}
 		return nil
 	}
-	prevBusy := m.isAgentBusy()
 	prevMode := m.permModeCached()
 	m.agentBusyCache.set(msg.agentBusy)
 	m.permModeCache.set(msg.permMode)
@@ -280,12 +288,6 @@ func (m *UI) applyBusyState(msg busyStateMsg) []tea.Cmd {
 		// reload gate stands, keeping ghost spinners still.
 		m.animClock.frozen = false
 	}
-	if m.hasSession() && hasInProgressTodo(m.session.Todos) && busy && !m.todoIsSpinning {
-		m.todoIsSpinning = true
-	}
-	if m.todoIsSpinning && !busy {
-		m.todoIsSpinning = false
-	}
 	m.probedSession = msg.forSession
 	m.probedSessionBusy = msg.sessionBusy
 	m.backgroundJobs = msg.backgroundJobs
@@ -294,11 +296,9 @@ func (m *UI) applyBusyState(msg busyStateMsg) []tea.Cmd {
 		m.adoptRunningTurn(msg.forSession)
 	case m.pending.adopted && m.pending.sessionID == msg.forSession:
 		// No RunComplete reached this client for a turn it only adopted.
-		m.endPendingTurn(msg.forSession)
+		cmds = append(cmds, m.endPendingTurn(msg.forSession))
 	}
-	if prevBusy != busy {
-		m.renderPills()
-	}
+	m.renderPills()
 	return cmds
 }
 
@@ -353,13 +353,16 @@ func (m *UI) applyPromptQueue(msg promptQueueMsg) []tea.Cmd {
 	m.promptQueueCheckedAt = time.Now()
 	prevItems := m.promptQueue.Items()
 	m.promptQueue.SetFetched(msg.prompts)
-	itemsChanged := !slices.Equal(prevItems, m.promptQueue.Items())
+	itemsChanged := !slices.EqualFunc(prevItems, m.promptQueue.Items(), message.QueuedPrompt.Equal)
 	countChanged := len(prevItems) != m.promptQueue.Shown()
 	// A report waits in the queue until the model reads it, but its
 	// subagent is already done.
 	for _, prompt := range msg.prompts {
-		if report, ok := message.ParseSubAgentReportPrompt(prompt); ok && !report.IsJob() {
-			m.markDispatchReported(report.Label)
+		if slices.ContainsFunc(prevItems, prompt.Equal) {
+			continue
+		}
+		if report, ok := message.ParseSubAgentReportPrompt(prompt.Text); ok && !report.IsJob() {
+			m.markDispatchReported(report.Label, time.Now())
 		}
 	}
 	if countChanged {
@@ -407,11 +410,4 @@ func (m *UI) staleWorkspaceRefreshCmds() []tea.Cmd {
 // otherwise.
 func (m *UI) permModeCached() permission.PermissionMode {
 	return m.permModeCache.val
-}
-
-// yoloActive reports whether the memoized permission mode skips permission
-// prompts. Sysadmin skips them too, differing from yolo only in dropping the
-// exec-time block list, which the input-mode cycle has no stake in.
-func (m *UI) yoloActive() bool {
-	return m.permModeCached() != permission.PermissionModeNormal
 }

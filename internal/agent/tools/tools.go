@@ -5,9 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"html/template"
 	"os/exec"
 	"testing"
+	"text/template"
 
 	"charm.land/fantasy"
 	"github.com/charmbracelet/crush/internal/config"
@@ -37,6 +37,9 @@ const (
 	// RunModelContextKey is the key for the current call's model selection.
 	RunModelContextKey runModelKey = "run_model"
 )
+
+// EmptyResultText is what the model reads when a tool had nothing to say.
+const EmptyResultText = "(no output)"
 
 // getContextValue is a generic helper that retrieves a typed value from context.
 // If the value is not found or has the wrong type, it returns the default value.

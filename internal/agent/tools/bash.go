@@ -6,12 +6,13 @@ import (
 	"context"
 	_ "embed"
 	"fmt"
-	"html/template"
+	"io"
 	"log/slog"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
+	"text/template"
 	"time"
 	"unicode/utf8"
 
@@ -27,19 +28,17 @@ import (
 )
 
 type BashParams struct {
-	Description         string `json:"description" description:"A brief description of what the command does, try to keep it under 30 characters or so"`
-	Command             string `json:"command" description:"The command to execute"`
-	WorkingDir          string `json:"working_dir,omitempty" description:"The working directory to execute the command in (defaults to current directory)"`
-	RunInBackground     bool   `json:"run_in_background,omitempty" description:"Set to true (boolean) to run this command in the background. Use job_output to read the output later."`
-	AutoBackgroundAfter int    `json:"auto_background_after,omitempty" description:"Seconds to wait before automatically moving the command to a background job (default: 60)"`
+	Description     string `json:"description" description:"What it does, under ~30 characters"`
+	Command         string `json:"command"`
+	WorkingDir      string `json:"working_dir,omitempty" description:"Defaults to the project directory"`
+	RunInBackground bool   `json:"run_in_background,omitempty" description:"Start it as a background job"`
 }
 
 type BashPermissionsParams struct {
-	Description         string `json:"description"`
-	Command             string `json:"command"`
-	WorkingDir          string `json:"working_dir"`
-	RunInBackground     bool   `json:"run_in_background"`
-	AutoBackgroundAfter int    `json:"auto_background_after"`
+	Description     string `json:"description"`
+	Command         string `json:"command"`
+	WorkingDir      string `json:"working_dir"`
+	RunInBackground bool   `json:"run_in_background"`
 	// SessionProgram is set when "allow for session" would approve every
 	// later call of this program rather than only this exact command, so
 	// the prompt can say so.
@@ -49,19 +48,22 @@ type BashPermissionsParams struct {
 type BashResponseMetadata struct {
 	StartTime        int64  `json:"start_time"`
 	EndTime          int64  `json:"end_time"`
-	Output           string `json:"output"`
 	Description      string `json:"description"`
 	WorkingDirectory string `json:"working_directory"`
 	Background       bool   `json:"background,omitempty"`
 	ShellID          string `json:"shell_id,omitempty"`
+	// Instance is the running Crush a background job belongs to.
+	Instance string `json:"instance,omitempty"`
+	// Output is set only in sessions saved before the output was kept
+	// once, in the result content; use BashDisplayOutput to read it.
+	Output string `json:"output,omitempty"`
 }
 
 const (
 	BashToolName = "bash"
 
-	DefaultAutoBackgroundAfter = 60 // Commands taking longer automatically become background jobs
-	MaxOutputLength            = 30000
-	BashNoOutput               = "no output"
+	MaxOutputLength = 30000
+	BashNoOutput    = "no output"
 
 	// backgroundFastFailWait is how long a background command is watched
 	// for an early exit before it is reported as a running job.
@@ -84,7 +86,9 @@ type bashDescriptionData struct {
 	RgAvailable     bool
 	GhAvailable     bool
 	JobReports      bool
+	BackgroundAfter int // seconds
 	Coreutils       bool
+	Terminal        bool
 }
 
 // defaultBlockedCommands is the built-in dangerous-command list. It is a
@@ -216,7 +220,7 @@ func resolveBlockedCommands(perms *config.Permissions) []string {
 	return deduped
 }
 
-func bashDescription(attribution *config.Attribution, modelID string, blocked []string, jobReports bool, coreutils shell.CoreutilsMode) string {
+func bashDescription(attribution *config.Attribution, modelID string, blocked []string, jobs BackgroundJobs, coreutils shell.CoreutilsMode, terminal bool) string {
 	var out bytes.Buffer
 	if err := bashDescriptionTpl.Execute(&out, bashDescriptionData{
 		BannedCommands:  strings.Join(blocked, ", "),
@@ -225,8 +229,10 @@ func bashDescription(attribution *config.Attribution, modelID string, blocked []
 		ModelID:         modelID,
 		RgAvailable:     getRg() != "",
 		GhAvailable:     ghAvailable,
-		JobReports:      jobReports,
+		JobReports:      jobs.Reports(),
+		BackgroundAfter: int(jobs.backgroundAfter().Seconds()),
 		Coreutils:       coreutils != shell.CoreutilsOff,
+		Terminal:        terminal,
 	}); err != nil {
 		// this should never happen.
 		panic("failed to execute bash description template: " + err.Error())
@@ -274,13 +280,15 @@ func blockFuncs(blocked []string) []shell.BlockFunc {
 // NewBashTool returns the bash tool. Every shell it starts is tagged with
 // the scope jobs gives it, so the job tools can find it and the owner can
 // stop it with [shell.BackgroundShellManager.KillOwned]. env returns the
-// environment commands start with.
-func NewBashTool(permissions permission.Service, workingDir, spillDir string, attribution *config.Attribution, modelID string, maxBackgroundJobs int, coreutils shell.CoreutilsMode, perms *config.Permissions, jobs BackgroundJobs, progress pubsub.Publisher[ToolProgress], env func() []string) fantasy.AgentTool {
+// environment commands start with, and hostEnv what the config adds to the
+// environment of commands an editor runs. terminal says whether the agent also
+// has the terminal tool, which bash then sends interactive commands to.
+func NewBashTool(permissions permission.Service, workingDir, spillDir string, attribution *config.Attribution, modelID string, maxBackgroundJobs int, coreutils shell.CoreutilsMode, perms *config.Permissions, jobs BackgroundJobs, progress pubsub.Publisher[ToolProgress], env, hostEnv func() []string, terminal bool) fantasy.AgentTool {
 	blocked := resolveBlockedCommands(perms)
 	userSafe := userSafeCommands(perms)
 	return fantasy.NewAgentTool(
 		BashToolName,
-		string(bashDescription(attribution, modelID, blocked, jobs.Reports(), coreutils)),
+		string(bashDescription(attribution, modelID, blocked, jobs, coreutils, terminal)),
 		func(ctx context.Context, params BashParams, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
 			if params.Command == "" {
 				return fantasy.NewTextErrorResponse("missing command"), nil
@@ -309,11 +317,10 @@ func NewBashTool(permissions permission.Service, workingDir, spillDir string, at
 				// command when a program-wide grant would be too broad.
 				grantKey := bashGrantKey(params.Command, check.Matched)
 				permParams := BashPermissionsParams{
-					Description:         params.Description,
-					Command:             params.Command,
-					WorkingDir:          params.WorkingDir,
-					RunInBackground:     params.RunInBackground,
-					AutoBackgroundAfter: params.AutoBackgroundAfter,
+					Description:     params.Description,
+					Command:         params.Command,
+					WorkingDir:      params.WorkingDir,
+					RunInBackground: params.RunInBackground,
 				}
 				description := fmt.Sprintf("Execute command: %s", params.Command)
 				if grantKey != params.Command {
@@ -331,6 +338,7 @@ func NewBashTool(permissions permission.Service, workingDir, spillDir string, at
 						Description: description,
 						Params:      permParams,
 						Danger:      cmp.Or(check.Reason, gitReason),
+						Blocked:     check.Matched,
 						GrantKey:    grantKey,
 					},
 				)
@@ -340,15 +348,26 @@ func NewBashTool(permissions permission.Service, workingDir, spillDir string, at
 				if !p {
 					return NewPermissionDeniedResponse(), nil
 				}
+				// It may have changed while the call waited.
+				mode = permissions.PermissionMode()
 			}
 
-			// A match reaching here was approved at a prompt. Waive exactly
-			// what the prompt showed and keep the block list for
+			// A match reaching here was approved at a prompt, or sysadmin mode
+			// allows it. Waive exactly what was checked and keep the block list for
 			// everything else, so approving one command cannot carry
 			// another on the line past it.
 			var blocksToUse []shell.BlockFunc
 			if mode != permission.PermissionModeSysadmin {
 				blocksToUse = shell.Approve(blockFuncs(blocked), check)
+			}
+			// An editor runs the command in a terminal of its own, where the
+			// user watches it, when its shell enforces nothing Crush would:
+			// the user is asked, or blocks nothing, and the command runs
+			// exactly what the check saw.
+			host := hostFor(ctx, HostRun)
+			sure := mode == permission.PermissionModeSysadmin || mode == permission.PermissionModeNormal && shell.IsStatic(params.Command)
+			if !sure {
+				host = nil
 			}
 			scope, err := jobs.Scope(ctx)
 			if err != nil {
@@ -363,6 +382,16 @@ func NewBashTool(permissions permission.Service, workingDir, spillDir string, at
 				// Nobody approved this command, so git runs hardened.
 				HardenGit: auto,
 			}
+			if host != nil {
+				shellOpts.Run = hostJob(host, CommandRequest{
+					SessionID:   sessionID,
+					ToolCallID:  call.ID,
+					Command:     params.Command,
+					WorkingDir:  execWorkingDir,
+					Env:         shell.CommandEnv(ctx, hostEnv(), auto),
+					OutputLimit: hostOutputLimit,
+				})
+			}
 			return executeBashCommand(ctx, params, shellOpts, spillDir, maxBackgroundJobs, jobs, scope, reporter)
 		},
 	)
@@ -372,7 +401,7 @@ func NewBashTool(permissions permission.Service, workingDir, spillDir string, at
 // read-only, the block list doesn't name it, and any git it runs sees only
 // inert repository config. gitReason says why git config stopped it.
 func autoApproved(ctx context.Context, command, dir string, check shell.CommandCheck, userSafe []safeCommand) (ok bool, gitReason string) {
-	programs, safe := safeCommandsIn(command, userSafe)
+	programs, safe := safeCommandsIn(command, dir, userSafe)
 	if !safe || check.Matched {
 		return false, ""
 	}
@@ -420,7 +449,7 @@ func executeBashCommand(ctx context.Context, params BashParams, shellOpts *shell
 		if err != nil {
 			return fantasy.NewTextErrorResponse("Failed to start background shell: " + err.Error()), nil
 		}
-		bgShell.MarkBackground()
+		bgShell.MarkBackground(GetSessionFromContext(ctx))
 
 		// Wait a short time to detect fast failures (blocked commands,
 		// syntax errors, etc.), returning early when the command finishes
@@ -444,20 +473,15 @@ func executeBashCommand(ctx context.Context, params BashParams, shellOpts *shell
 			metadata := BashResponseMetadata{
 				StartTime:        startTime.UnixMilli(),
 				EndTime:          time.Now().UnixMilli(),
-				Output:           stdout,
 				Description:      params.Description,
 				Background:       params.RunInBackground,
 				WorkingDirectory: bgShell.WorkingDir,
 			}
-			if stdout == "" {
-				return fantasy.WithResponseMetadata(fantasy.NewTextResponse(BashNoOutput), metadata), nil
-			}
-			stdout += fmt.Sprintf("\n\n<cwd>%s</cwd>", normalizeWorkingDir(bgShell.WorkingDir))
-			return fantasy.WithResponseMetadata(fantasy.NewTextResponse(stdout), metadata), nil
+			return fantasy.WithResponseMetadata(fantasy.NewTextResponse(bashOutput(stdout, bgShell.WorkingDir)), metadata), nil
 		}
 
 		// Still running after fast-failure check - return as background job
-		jobs.watch(scope, bgShell)
+		jobs.watch(bgShell)
 		metadata := BashResponseMetadata{
 			StartTime:        startTime.UnixMilli(),
 			EndTime:          time.Now().UnixMilli(),
@@ -465,6 +489,7 @@ func executeBashCommand(ctx context.Context, params BashParams, shellOpts *shell
 			WorkingDirectory: bgShell.WorkingDir,
 			Background:       true,
 			ShellID:          bgShell.ID,
+			Instance:         jobs.instance,
 		}
 		response := fmt.Sprintf("Background shell started with ID: %s\n\n%s", bgShell.ID, jobs.nextSteps())
 		return fantasy.WithResponseMetadata(fantasy.NewTextResponse(response), metadata), nil
@@ -481,9 +506,7 @@ func executeBashCommand(ctx context.Context, params BashParams, shellOpts *shell
 	}
 
 	// Wait for either completion, auto-background threshold, or context cancellation
-	autoBackgroundAfter := cmp.Or(params.AutoBackgroundAfter, DefaultAutoBackgroundAfter)
-	autoBackgroundThreshold := time.Duration(autoBackgroundAfter) * time.Second
-	timer := time.NewTimer(autoBackgroundThreshold)
+	timer := time.NewTimer(jobs.backgroundAfter())
 	defer timer.Stop()
 	progressTicker := time.NewTicker(progressPollInterval)
 	defer progressTicker.Stop()
@@ -517,21 +540,16 @@ wait:
 		metadata := BashResponseMetadata{
 			StartTime:        startTime.UnixMilli(),
 			EndTime:          time.Now().UnixMilli(),
-			Output:           stdout,
 			Description:      params.Description,
 			Background:       params.RunInBackground,
 			WorkingDirectory: bgShell.WorkingDir,
 		}
-		if stdout == "" {
-			return fantasy.WithResponseMetadata(fantasy.NewTextResponse(BashNoOutput), metadata), nil
-		}
-		stdout += fmt.Sprintf("\n\n<cwd>%s</cwd>", normalizeWorkingDir(bgShell.WorkingDir))
-		return fantasy.WithResponseMetadata(fantasy.NewTextResponse(stdout), metadata), nil
+		return fantasy.WithResponseMetadata(fantasy.NewTextResponse(bashOutput(stdout, bgShell.WorkingDir)), metadata), nil
 	}
 
 	// Still running - keep as background job
-	bgShell.MarkBackground()
-	jobs.watch(scope, bgShell)
+	bgShell.MarkBackground(GetSessionFromContext(ctx))
+	jobs.watch(bgShell)
 	metadata := BashResponseMetadata{
 		StartTime:        startTime.UnixMilli(),
 		EndTime:          time.Now().UnixMilli(),
@@ -539,10 +557,33 @@ wait:
 		WorkingDirectory: bgShell.WorkingDir,
 		Background:       true,
 		ShellID:          bgShell.ID,
+		Instance:         jobs.instance,
 	}
 	response := fmt.Sprintf("Command is taking longer than expected and has been moved to background.\n\nBackground shell ID: %s\n\n%s", bgShell.ID, jobs.nextSteps())
 	return fantasy.WithResponseMetadata(fantasy.NewTextResponse(response), metadata), nil
 }
+
+// hostJob runs a command in the editor's terminal, where the user
+// watches it, passing its output on as it comes.
+func hostJob(host Host, req CommandRequest) func(ctx context.Context, stdout, stderr io.Writer) error {
+	return func(ctx context.Context, stdout, _ io.Writer) error {
+		req.Output = stdout
+		res, err := host.RunCommand(ctx, req)
+		switch {
+		case err != nil:
+			return fmt.Errorf("failed to run the command in the editor's terminal: %w", err)
+		case res.Signal != "":
+			return fmt.Errorf("killed by signal %s", res.Signal)
+		case res.ExitCode != nil:
+			return shell.ExitStatus(*res.ExitCode)
+		}
+		return nil
+	}
+}
+
+// hostOutputLimit is the most output, in bytes, an editor's terminal keeps
+// of a command, as Crush keeps for its own.
+const hostOutputLimit = 4 * MaxOutputLength
 
 // formatOutput joins stdout, stderr, and how the command ended.
 func formatOutput(ctx context.Context, stdout, stderr string, execErr error, spillDir string) string {
@@ -617,6 +658,33 @@ func TruncateOutput(ctx context.Context, content, spillDir string) string {
 
 func truncateOutput(ctx context.Context, content, spillDir string) string {
 	return TruncateOutput(ctx, content, spillDir)
+}
+
+// bashOutput is the result content for a finished command's output, which
+// BashDisplayOutput reads back.
+func bashOutput(output, workingDir string) string {
+	if output == "" {
+		return BashNoOutput
+	}
+	return output + fmt.Sprintf("\n\n<cwd>%s</cwd>", normalizeWorkingDir(workingDir))
+}
+
+// BashDisplayOutput returns the command output a bash result shows the
+// user. Older sessions kept a copy in the metadata; newer ones keep it only
+// in the content bashOutput writes, behind any redaction note and ahead of
+// whatever hooks appended after it.
+func BashDisplayOutput(content string, meta BashResponseMetadata) string {
+	if meta.Output != "" {
+		return meta.Output
+	}
+	if content == BashNoOutput {
+		return ""
+	}
+	content = redact.StripNote(content)
+	if i := strings.LastIndex(content, "\n\n<cwd>"); i >= 0 && strings.Contains(content[i:], "</cwd>") {
+		return content[:i]
+	}
+	return content
 }
 
 func normalizeWorkingDir(path string) string {

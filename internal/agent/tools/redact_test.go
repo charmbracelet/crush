@@ -32,8 +32,8 @@ func fileToolCases(t *testing.T, original string, input func(name, path, seen st
 		EditToolName: func(dir string) fantasy.AgentTool {
 			return NewEditTool(nil, &testutil.MockPermissionService{}, &mockHistoryService{}, mockFileTrackerService{}, dir)
 		},
-		MultiEditToolName: func(dir string) fantasy.AgentTool {
-			return NewMultiEditTool(nil, &testutil.MockPermissionService{}, &mockHistoryService{}, mockFileTrackerService{}, dir)
+		editBatchCase: func(dir string) fantasy.AgentTool {
+			return NewEditTool(nil, &testutil.MockPermissionService{}, &mockHistoryService{}, mockFileTrackerService{}, dir)
 		},
 	}
 	for name, tool := range tools {
@@ -46,7 +46,7 @@ func fileToolCases(t *testing.T, original string, input func(name, path, seen st
 			data, err := json.Marshal(input(name, path, redact.Hide(t.Context(), original)))
 			require.NoError(t, err)
 			ctx := context.WithValue(t.Context(), SessionIDContextKey, "session")
-			resp, err := tool(dir).Run(ctx, fantasy.ToolCall{ID: "call", Name: name, Input: string(data)})
+			resp, err := tool(dir).Run(ctx, fantasy.ToolCall{ID: "call", Name: tool(dir).Info().Name, Input: string(data)})
 			require.NoError(t, err)
 			got, err := os.ReadFile(path)
 			require.NoError(t, err)
@@ -54,6 +54,9 @@ func fileToolCases(t *testing.T, original string, input func(name, path, seen st
 		})
 	}
 }
+
+// editBatchCase names the edit tool called with an edits array.
+const editBatchCase = "edit batch"
 
 // editOf returns the input for name that replaces old with new in path,
 // whose whole content after the edit is all.
@@ -64,7 +67,7 @@ func editOf(name, path, old, new, all string) any {
 	case EditToolName:
 		return EditParams{FilePath: path, OldString: old, NewString: new}
 	default:
-		return MultiEditParams{FilePath: path, Edits: []MultiEditOperation{{OldString: old, NewString: new}}}
+		return EditParams{FilePath: path, Edits: []MultiEditOperation{{OldString: old, NewString: new}}}
 	}
 }
 
@@ -125,7 +128,7 @@ func TestViewNeverSplitsASecretInALongLine(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "min.js")
 	require.NoError(t, os.WriteFile(path, []byte(strings.Repeat("x", MaxLineLength-10)+`"`+token+`"`+"\n"), 0o600))
 
-	got, _, err := readTextFile(t.Context(), path, 0, 10, MaxViewSize)
+	got, _, err := readTextFile(t.Context(), path, path, 0, 10, MaxViewSize)
 	require.NoError(t, err)
 	require.NotContains(t, got, token[:8])
 }
@@ -158,7 +161,7 @@ func TestFileToolsRefuseToExposeASecret(t *testing.T) {
 	})
 }
 
-func TestMultiEditFailureKeepsPlaceholders(t *testing.T) {
+func TestEditBatchFailureKeepsPlaceholders(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
@@ -167,11 +170,15 @@ func TestMultiEditFailureKeepsPlaceholders(t *testing.T) {
 	require.NoError(t, os.WriteFile(path, []byte(original), 0o600))
 	line := strings.SplitN(redact.Hide(t.Context(), original), "\n", 2)[0]
 
-	data, err := json.Marshal(MultiEditParams{FilePath: path, Edits: []MultiEditOperation{{OldString: line + " missing", NewString: "x"}}})
+	// Two edits, so the failure is reported with its metadata.
+	data, err := json.Marshal(EditParams{FilePath: path, Edits: []MultiEditOperation{
+		{OldString: line + " missing", NewString: "x"},
+		{OldString: "LEVEL=debug", NewString: "LEVEL=info"},
+	}})
 	require.NoError(t, err)
 	ctx := context.WithValue(t.Context(), SessionIDContextKey, "session")
-	tool := NewMultiEditTool(nil, &testutil.MockPermissionService{}, &mockHistoryService{}, mockFileTrackerService{}, dir)
-	resp, err := tool.Run(ctx, fantasy.ToolCall{ID: "call", Name: MultiEditToolName, Input: string(data)})
+	tool := NewEditTool(nil, &testutil.MockPermissionService{}, &mockHistoryService{}, mockFileTrackerService{}, dir)
+	resp, err := tool.Run(ctx, fantasy.ToolCall{ID: "call", Name: EditToolName, Input: string(data)})
 	require.NoError(t, err)
 	require.True(t, resp.IsError)
 	require.NotContains(t, resp.Metadata, "hunter2hunter2")

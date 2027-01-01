@@ -1,7 +1,7 @@
 ---
 title: Server Configuration
 summary: Configure addresses, flags, inherited environment, cache files, and server security.
-description: Choose Unix sockets, named pipes, or loopback TCP; understand server environment capture, first-client flags, timeouts, logs, locks, and the risks of unauthenticated remote access.
+description: Choose Unix sockets, named pipes, or loopback TCP; understand server environment capture, first-client flags, timeouts, logs, locks, and optional tokens for TCP.
 tags: The server's environment, Addresses, Options, Files, Security
 ---
 
@@ -35,7 +35,7 @@ server's.
 | ---------- | ----------------------------- | --------------------------------------------- |
 | `unix://`  | `unix:///tmp/crush.sock`      | The default on macOS and Linux                |
 | `npipe://` | `npipe:////./pipe/crush.sock` | The default on Windows                        |
-| `tcp://`   | `tcp://127.0.0.1:8080`        | No authentication; read [Security](#security) |
+| `tcp://`   | `tcp://127.0.0.1:8080`        | Open unless you set a [token](#tokens)        |
 | `http://`  | `http://127.0.0.1:8080`       | Same as `tcp://`                              |
 
 Clients only start servers on their own for Unix sockets and named pipes. With
@@ -122,7 +122,9 @@ last column says what they do on `crush server`.
 | `--yolo`, `-y`, `--sysadmin` | The workspace's permission mode: `-y` for yolo, `-yy` or `--sysadmin` for sysadmin. Only the first window counts. | Not used. |
 
 `crush server` also takes `--allow-remote`, which lets it listen on a TCP
-address that isn't loopback. Read [Security](#security) first.
+address that isn't loopback. Read [Security](#security) first. With `--dial`,
+it connects out to a bridge instead of listening. See
+[Dialing out to a bridge](/server/operations#dialing-out-to-a-bridge).
 
 "Only the first window counts" means that when a project is already open, the
 workspace keeps the settings it was opened with. See
@@ -136,6 +138,8 @@ workspace keeps the settings it was opened with. See
 | `CRUSH_SERVER_READY_TIMEOUT` | `2m`, or `10s`   | client  | How long a client waits for a server: `2m` for one it just started, `10s` for one already running. Takes a duration like `30s` or `2m`. |
 | `CRUSH_SERVER_IDLE_TIMEOUT`  | `60`             | server  | Seconds the server stays up after its last workspace closes. `0` means exit right away.    |
 | `CRUSH_SERVER_DETACH_GRACE`  | `10`             | server  | Seconds the server waits for a client that dropped off to come back. `0` means don't wait. |
+| `CRUSH_SERVER_AUTH_TOKEN`    | not set          | both    | Makes a TCP server require this token, and clients send it. See [Tokens](#tokens).         |
+| `CRUSH_SERVER_DIAL_TOKEN`    | not set          | server  | The token `crush server --dial` sends to the bridge. Required with `--dial`.               |
 | `CRUSH_DATA_DIR`             | `.crush`         | server  | Where project data goes when the client doesn't pass `--data-dir`.                         |
 | `CRUSH_SKIP_DATADIR_LOCK`    | off              | server  | Turns off the project lock file. Only for filesystems that don't support file locks.       |
 | `CRUSH_CACHE_DIR`            | `~/.cache/crush` | both    | Where the server folders go. See [Files](#files).                                          |
@@ -180,9 +184,8 @@ opening the same project. Crush in local mode doesn't use this lock.
 
 ## Security
 
-The server has no authentication. Anyone who can connect can do anything you
-can do in Crush: read your config, talk to the agent, and run commands on your
-machine as you.
+Anyone the server lets in can do anything you can do in Crush: read your config,
+talk to the agent, and run commands on your machine as you.
 
 With a Unix socket, only you can connect. On Linux, macOS and FreeBSD the server
 checks which user is on the other end of each connection and drops it unless
@@ -194,11 +197,58 @@ machine (in the same network namespace) can reach it, and the user check is what
 keeps them out. On other systems `@name` is just a file name in the current
 directory.
 
-TCP has no such protection. Any process that can reach the port can connect,
-including other people's processes on the same machine. `crush server` refuses
-a TCP address that isn't loopback, like `0.0.0.0`, `:8080`, or a LAN address,
-unless you pass `--allow-remote`. Even on `127.0.0.1`, don't use TCP on shared
-machines.
+TCP has no such protection. Unless you set a token, any process that can reach
+the port can connect, including other people's processes on the same machine.
+
+### Tokens
+
+A token is a password for a TCP server. It's optional: there is none until you
+set `CRUSH_SERVER_AUTH_TOKEN`. Once you do, the server turns away every client
+that doesn't send the same token.
+
+Make a token once:
+
+```bash
+openssl rand -hex 32
+```
+
+Then set it wherever you run the server or a client:
+
+```bash
+export CRUSH_SERVER_AUTH_TOKEN=<your token>
+
+# In one terminal
+crush server --host tcp://127.0.0.1:8080
+
+# In another
+crush --host tcp://127.0.0.1:8080
+```
+
+A token has to be at least 16 characters. The server won't start with a shorter
+or empty one, so a mistake in a script can't leave it open. To change the token,
+restart the server with a new one.
+
+Set the variable in your shell, not in your Crush config. Clients don't look for
+it there, and the config's variables reach every command the agent runs. If a
+TCP server finds the token only in the config, it won't start.
+
+Even with a token, the health check and the API reference (`/v1/docs/`) are open
+to everyone. Unix sockets and named pipes don't use tokens.
+
+### Other machines
+
+Nothing sent over TCP is encrypted, not even the token, so anyone who can watch
+the network can read it. The safest way to reach a server on another
+machine is to leave it on `127.0.0.1` and use an SSH tunnel:
+
+```bash
+ssh -L 8080:127.0.0.1:8080 devbox
+crush --host tcp://127.0.0.1:8080
+```
+
+`crush server` refuses a TCP address that isn't loopback, like `0.0.0.0`,
+`:8080`, or a LAN address, unless you pass `--allow-remote`. Only do that with
+a token, and on a network you trust, such as a VPN.
 
 A client can't tell whether a TCP server is really yours, and opening a project
 sends the server your environment, including any API keys you exported. Clients

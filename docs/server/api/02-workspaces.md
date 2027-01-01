@@ -15,10 +15,13 @@ curl --unix-socket "$sock" http://crush/v1/workspaces \
 ```
 
 `path` and `client_id` are required, and `path` must be an existing directory
-on the server's machine, or the request fails with a `400`. The response is the workspace. Here's one
-without its `config` and `skills` fields, which are long. API keys, tokens,
-headers, and environment values in `config` read `[redacted]`, so they never
-leave the server:
+on the server's machine, or the request fails with a `400`. To let the user pick
+a project, list the ones Crush was used in with
+[`GET /v1/projects`](/server/api/endpoints#workspaces).
+
+The response is the workspace. Here's one without its `config` and `skills`
+fields, which are long. API keys, tokens, headers, and environment values in
+`config` read `[redacted]`, so they never leave the server:
 
 ```json
 {
@@ -42,7 +45,7 @@ up the new workspace:
 | `permission_mode` | `normal` asks before anything risky. `yolo` never asks, but blocks dangerous commands. `sysadmin` never asks and blocks nothing. Anything else returns `400`. |
 | `data_dir`        | Where the project's data goes. Defaults to the `data-directory` config option, or `.crush` in the project.                                                    |
 | `debug`           | Turns on the workspace's `debug` option.                                                                                                                      |
-| `env`             | A list of `KEY=value` strings for commands run through the `shell` endpoint. The project's `env` config block overrides them.                                 |
+| `env`             | A list of `KEY=value` strings for the `shell` endpoint and the terminals the user opens. The project's `env` config block overrides them.                     |
 | `version`         | Your Crush version. The server logs a warning if it doesn't match its own.                                                                                    |
 | `channels`        | MCP servers to use as channels. If the directory is already open, this must match its list, or the request fails with a `500`.                                |
 
@@ -62,13 +65,15 @@ Besides carrying events, the stream tells the server you're still around:
 - As long as your stream is open, the workspace stays open.
 - If your stream drops, you have 10 seconds to reconnect before the server stops
   counting you. `CRUSH_SERVER_DETACH_GRACE` changes this (see
-  [Options](/server/configuration#options)).
+  [Options](/server/configuration#options)). Reconnect with the last event ID
+  you got to pick up the events you missed (see
+  [Resuming a stream](/server/api/events#resuming-a-stream)).
 - Once nobody is left, the workspace closes, and that cancels whatever the agent
   is doing in it.
 
-If a call returns `404` for your workspace, it's gone. Maybe the server
-restarted. Send the same `POST /v1/workspaces` again and switch to the ID you
-get back. That's what the Crush TUI does.
+If a call returns `404` with the message `workspace not found`, your workspace
+is gone. Maybe the server restarted. Send the same `POST /v1/workspaces` again
+and switch to the ID you get back. That's what the Crush TUI does.
 
 ### Leaving
 

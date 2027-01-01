@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/charmbracelet/crush/internal/fsext"
+	"github.com/charmbracelet/crush/internal/stringext"
 )
 
 // ErrNoManifest means a directory is not a managed install, which is the
@@ -87,9 +88,9 @@ func (m Manifest) Save(dir string) error {
 // ShortSHA is a commit in the form a person recognizes in a log.
 func ShortSHA(sha string) string {
 	if len(sha) <= 8 {
-		return sha
+		return stringext.Printable(sha)
 	}
-	return sha[:8]
+	return stringext.Printable(sha[:8])
 }
 
 // FileNames lists the recorded plugin paths in name order.

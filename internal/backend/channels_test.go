@@ -158,13 +158,15 @@ func (c *recordingCoordinator) RunAccepted(ctx context.Context, _ *agent.Accepte
 	return nil, nil
 }
 
-func (c *recordingCoordinator) BeginAccepted(string) *agent.AcceptedRun         { return nil }
+func (c *recordingCoordinator) BeginAccepted(string) *agent.AcceptedRun { return nil }
+func (c *recordingCoordinator) CancelClient(string, string)             {}
+
 func (c *recordingCoordinator) Cancel(string)                                   {}
 func (c *recordingCoordinator) CancelAll()                                      {}
 func (c *recordingCoordinator) IsBusy() bool                                    { return false }
 func (c *recordingCoordinator) IsSessionBusy(string) bool                       { return false }
 func (c *recordingCoordinator) QueuedPrompts(string) int                        { return 0 }
-func (c *recordingCoordinator) QueuedPromptsList(string) []string               { return nil }
+func (c *recordingCoordinator) QueuedPromptsList(string) []message.QueuedPrompt { return nil }
 func (c *recordingCoordinator) ClearQueue(string)                               {}
 func (c *recordingCoordinator) AddNote(string, string)                          {}
 func (c *recordingCoordinator) Summarize(context.Context, string, string) error { return nil }
@@ -176,6 +178,10 @@ func (c *recordingCoordinator) SessionModel(context.Context, string) (agent.Mode
 }
 
 func (c *recordingCoordinator) SetSessionModel(context.Context, string, config.SelectedModel) error {
+	return nil
+}
+
+func (c *recordingCoordinator) SetSessionSmallModel(context.Context, string, config.SelectedModel) error {
 	return nil
 }
 func (c *recordingCoordinator) UpdateModels(context.Context) error            { return nil }
@@ -315,6 +321,10 @@ func TestInjectChannelMessage_PrefersViewedSession(t *testing.T) {
 	ws.runWG.Wait()
 }
 
+func (*recordingCoordinator) SetInteractive() {}
+
 func (*recordingCoordinator) ListSettledMessages(context.Context, string) ([]message.Message, error) {
 	return nil, nil
 }
+
+func (*recordingCoordinator) StopSession(context.Context, string) error { return nil }

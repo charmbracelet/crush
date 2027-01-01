@@ -6,7 +6,9 @@ import (
 	"testing"
 
 	"github.com/charmbracelet/crush/internal/agent"
+	"github.com/charmbracelet/crush/internal/agent/tools"
 	"github.com/charmbracelet/crush/internal/message"
+	"github.com/charmbracelet/crush/internal/ui/list"
 	"github.com/charmbracelet/crush/internal/ui/styles"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/require"
@@ -144,31 +146,118 @@ func TestDispatchAdoptsTheNameItWasGiven(t *testing.T) {
 	require.Contains(t, renderPlain(t, dispatch)[0], "Create Subagent → Xóchitl audit")
 }
 
-// A busy subagent's item shows only its latest tool calls until expanded,
-// so it stays readable and cheap to redraw however much the subagent does.
+// A busy subagent's item holds and shows only its latest tool calls until
+// expanded, so it stays small however much the subagent does.
 func TestDispatchCollapsesOlderToolCalls(t *testing.T) {
 	t.Parallel()
 	sty := styles.CharmtonePantera()
+	call := func(i int, done bool) ToolMessageItem {
+		id := fmt.Sprintf("n%02d", i)
+		var result *message.ToolResult
+		if done {
+			result = &message.ToolResult{ToolCallID: id, Content: "output", Metadata: "{}"}
+		}
+		item := NewToolMessageItem(&sty, "m", message.ToolCall{
+			ID: id, Name: "view", Input: fmt.Sprintf(`{"file_path":"/tmp/f%02d.go"}`, i), Finished: true,
+		}, result, false, "/tmp")
+		item.(Compactable).SetCompact(true)
+		return item
+	}
 	item := NewToolMessageItem(&sty, "m", message.ToolCall{
 		ID: "c", Name: agent.AgentDispatchToolName, Input: `{"prompt":"look","label":"r"}`, Finished: true,
 	}, &message.ToolResult{ToolCallID: "c", Metadata: `{"label":"betty-r"}`}, false, "/tmp").(*AgentToolMessageItem)
-	for i := range collapsedNestedTools + 5 {
-		id := fmt.Sprintf("n%02d", i)
-		item.AddNestedTool(NewToolMessageItem(&sty, "m", message.ToolCall{
-			ID: id, Name: "view", Input: fmt.Sprintf(`{"file_path":"/tmp/f%02d.go"}`, i), Finished: true,
-		}, &message.ToolResult{ToolCallID: id}, false, "/tmp"))
+	const total = collapsedNestedTools + 5
+	for i := range total {
+		item.AddNestedTool(call(i, i != 2))
 	}
+	render := func() string { return strings.Join(renderPlain(t, item), "\n") }
 
-	out := strings.Join(renderPlain(t, item), "\n")
-	require.Contains(t, out, "… 5 earlier tool calls")
+	out := render()
+	require.Contains(t, out, "── + 5 earlier tool calls")
 	require.NotContains(t, out, "f04.go")
 	require.Contains(t, out, "f05.go")
-	require.Contains(t, out, fmt.Sprintf("f%02d.go", collapsedNestedTools+4))
+	require.Contains(t, out, fmt.Sprintf("f%02d.go", total-1))
+	require.Len(t, item.NestedTools(), collapsedNestedTools+1, "a call that still runs is held")
+	require.True(t, item.DroppedNestedTool("m", "n04"))
+	require.False(t, item.DroppedNestedTool("m", "n02"))
+	require.False(t, item.MissingNestedTools())
 
+	// Expanded, it lacks the others, and says how many are missing
+	// until they are there.
 	item.ToggleExpanded()
-	out = strings.Join(renderPlain(t, item), "\n")
+	require.True(t, item.MissingNestedTools())
+	require.Contains(t, render(), "+ 4 earlier tool calls")
+
+	// A call made since the stored ones were read is kept, and a held call
+	// wins over its stored version.
+	item.AddNestedTool(call(total, false))
+	live := item.NestedTools()[0]
+	var stored []ToolMessageItem
+	for i := range total {
+		stored = append(stored, call(i, i != 2))
+	}
+	item.RestoreNestedTools(stored)
+	var ids []string
+	for _, tool := range item.NestedTools() {
+		ids = append(ids, tool.ID())
+	}
+	require.Len(t, ids, total+1)
+	require.False(t, item.MissingNestedTools())
+	require.IsIncreasing(t, ids)
+	require.Same(t, live, item.NestedTools()[2])
+	out = render()
 	require.NotContains(t, out, "earlier tool calls")
 	require.Contains(t, out, "f00.go")
+
+	// Collapsing lets go again, and a late restore does not bring them back.
+	item.ToggleExpanded()
+	require.Len(t, item.NestedTools(), collapsedNestedTools+1)
+	item.RestoreNestedTools(stored)
+	require.Len(t, item.NestedTools(), collapsedNestedTools+1)
+}
+
+// Nested calls show as a header alone, so they hold no output, and dropping
+// it must not change what any tool draws.
+func TestCompactToolsDrawTheSameWithoutOutput(t *testing.T) {
+	t.Parallel()
+	sty := styles.CharmtonePantera()
+	inputs := map[string]string{
+		tools.BashToolName:      `{"command":"ls","description":"List"}`,
+		tools.JobOutputToolName: `{"shell_id":"001"}`,
+		tools.JobKillToolName:   `{"shell_id":"001"}`,
+		tools.TerminalToolName:  `{"action":"read","session_id":"1"}`,
+		tools.TodosToolName:     `{"todos":[{"content":"a","status":"pending"}]}`,
+		tools.ViewToolName:      `{"file_path":"/tmp/a.go"}`,
+		tools.WriteToolName:     `{"file_path":"/tmp/a.go","content":"x"}`,
+		tools.EditToolName:      `{"file_path":"/tmp/a.go","old_string":"a","new_string":"b"}`,
+		tools.GrepToolName:      `{"pattern":"x"}`,
+		tools.GlobToolName:      `{"pattern":"*.go"}`,
+		tools.LSToolName:        `{"path":"/tmp"}`,
+		tools.FetchToolName:     `{"url":"https://example.com"}`,
+		tools.WebFetchToolName:  `{"url":"https://example.com"}`,
+		tools.WebSearchToolName: `{"query":"x"}`,
+		tools.QuestionToolName:  `{"questions":[]}`,
+		agent.AgentToolName:     `{"prompt":"look"}`,
+		agent.AgentSendToolName: `{"label":"r","message":"hi"}`,
+		"mcp_server_tool":       `{"a":1}`,
+		"some_custom_tool":      `{"a":1}`,
+	}
+	for name, input := range inputs {
+		for _, isError := range []bool{false, true} {
+			for _, metadata := range []string{"", `{"background":true,"shell_id":"001","description":"d","label":"r"}`} {
+				call := message.ToolCall{ID: "c", Name: name, Input: input, Finished: true}
+				full := &message.ToolResult{ToolCallID: "c", Name: name, Content: "some\noutput", Metadata: metadata, IsError: isError}
+				bare := &message.ToolResult{ToolCallID: "c", Name: name, Metadata: metadata, IsError: isError}
+				item := NewToolMessageItem(&sty, "m", call, full, false, "/tmp")
+				opts := &ToolRenderOpts{ToolCall: call, Compact: true, Status: baseOf(t, item).computeStatus()}
+				r := baseOf(t, item).toolRenderer
+				opts.Result = full
+				want := r.RenderTool(&sty, 100, opts)
+				opts.Result = bare
+				require.Equal(t, want, r.RenderTool(&sty, 100, opts), "%s error=%t metadata=%s", name, isError, metadata)
+			}
+		}
+	}
 }
 
 // A report's render is cached, but a focus flip still changes the gutter
@@ -213,8 +302,102 @@ func TestJobReportRendersPlainOutput(t *testing.T) {
 	require.Contains(t, lines[0], "Job Report")
 	require.Contains(t, lines[0], "build-it now", "the label is not split into a subagent name")
 	require.Contains(t, strings.Join(lines, "\n"), "# not a heading")
-
-	title := ansi.Strip(ReportTitle(&sty, report))
-	require.Contains(t, title, "Job Report")
-	require.Contains(t, title, "build-it now")
 }
+
+// base gives tests the item every tool item embeds.
+func (t *baseToolMessageItem) base() *baseToolMessageItem { return t }
+
+func baseOf(t *testing.T, item ToolMessageItem) *baseToolMessageItem {
+	t.Helper()
+	embeds, ok := item.(interface{ base() *baseToolMessageItem })
+	require.True(t, ok, "%T embeds no base item", item)
+	return embeds.base()
+}
+
+// A turn that was canceled while a dispatch it started kept running: the
+// call is canceled, has a good result, and its subagent still works.
+func TestCanceledDispatchThatStillRunsRenders(t *testing.T) {
+	t.Parallel()
+	sty := styles.CharmtonePantera()
+	for _, name := range []string{agent.AgentDispatchToolName, agent.AgentToolName, tools.AgenticFetchToolName} {
+		for _, finished := range []bool{true, false} {
+			for _, canceled := range []bool{true, false} {
+				for _, result := range []*message.ToolResult{nil, {ToolCallID: "c", Metadata: `{"label":"betty-r"}`}, {ToolCallID: "c", IsError: true}} {
+					item := NewToolMessageItem(&sty, "m", message.ToolCall{
+						ID: "c", Name: name, Input: `{"prompt":"look","label":"r"}`, Finished: finished,
+					}, result, canceled, "/tmp")
+					require.NotPanics(t, func() { item.Render(100) }, "%s finished=%t canceled=%t result=%v", name, finished, canceled, result)
+				}
+			}
+		}
+	}
+}
+
+// Compact calls must really let go of their output, however it arrives.
+func TestCompactToolsHoldNoOutput(t *testing.T) {
+	t.Parallel()
+	sty := styles.CharmtonePantera()
+	result := func() *message.ToolResult {
+		return &message.ToolResult{ToolCallID: "c", Content: "output", Data: "ZGF0YQ==", Metadata: "{}"}
+	}
+	first := result()
+	item := NewToolMessageItem(&sty, "m", message.ToolCall{ID: "c", Name: "view", Input: `{}`, Finished: true}, first, false, "/tmp")
+	requireNoOutput := func() {
+		t.Helper()
+		got := baseOf(t, item).result
+		require.Empty(t, got.Content)
+		require.Empty(t, got.Data)
+		require.Equal(t, "{}", got.Metadata)
+	}
+	item.(Compactable).SetCompact(true)
+	requireNoOutput()
+	require.Equal(t, "output", first.Content, "the caller's result is left alone")
+	item.SetResult(result())
+	requireNoOutput()
+
+	msgs := []message.Message{{Role: message.Tool, Parts: []message.ContentPart{*result(), message.TextContent{Text: "text"}}}}
+	CompactTranscript(msgs)
+	require.Equal(t, []message.ContentPart{message.ToolResult{ToolCallID: "c", Metadata: "{}"}}, msgs[0].Parts)
+}
+
+// Some providers number their calls afresh in every message.
+func TestRepeatedNestedCallIDs(t *testing.T) {
+	t.Parallel()
+	sty := styles.CharmtonePantera()
+	item := NewToolMessageItem(&sty, "m", message.ToolCall{ID: "c", Name: agent.AgentToolName, Input: `{"prompt":"look"}`, Finished: true}, nil, false, "/tmp").(*AgentToolMessageItem)
+	for i := range 30 {
+		id := fmt.Sprintf("call_%d", i%2)
+		item.AddNestedTool(NewToolMessageItem(&sty, fmt.Sprintf("n%d", i/2),
+			message.ToolCall{ID: id, Name: "view", Input: `{"file_path":"/tmp/a.go"}`, Finished: true}, &message.ToolResult{ToolCallID: id}, false, "/tmp"))
+	}
+	require.Contains(t, strings.Join(renderPlain(t, item), "\n"), "+ 20 earlier tool calls")
+	require.True(t, item.DroppedNestedTool("n0", "call_0"))
+	require.False(t, item.DroppedNestedTool("n14", "call_0"))
+}
+
+// Every kind of item lets go of all it rendered.
+func TestReleaseRenderHoldsNothing(t *testing.T) {
+	t.Parallel()
+	sty := styles.CharmtonePantera()
+	long := strings.Repeat("see https://example.com and more\n", 200)
+	answer := &message.Message{ID: "a", Role: message.Assistant}
+	answer.AppendContent(long)
+	answer.AddFinishAt(message.FinishReasonEndTurn, "", "", 1)
+	user := &message.Message{ID: "u", Role: message.User, Parts: []message.ContentPart{message.TextContent{Text: long}}}
+	for name, item := range map[string]MessageItem{
+		"assistant": NewAssistantMessageItem(&sty, answer),
+		"user":      NewUserMessageItem(&sty, user, newAttachmentRenderer(&sty)),
+		"shell":     NewShellItem(&sty, "ls", long, 0),
+		"tool":      NewToolMessageItem(&sty, "m", message.ToolCall{ID: "c", Name: "bash", Input: `{"command":"ls"}`, Finished: true}, &message.ToolResult{ToolCallID: "c", Content: long}, false, "/tmp"),
+		"report":    NewSubAgentReportItem(&sty, message.SubAgentReport{Label: "r", Output: long}),
+	} {
+		want := item.Render(100)
+		cache := item.(interface{ cache() *cachedMessageItem }).cache()
+		item.(list.RenderReleaser).ReleaseRender()
+		require.Equal(t, cachedMessageItem{}, *cache, name)
+		require.Equal(t, want, item.Render(100), name)
+	}
+}
+
+// cache gives tests what an item cached.
+func (c *cachedMessageItem) cache() *cachedMessageItem { return c }

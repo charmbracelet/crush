@@ -40,9 +40,10 @@ func TestRunSubAgentMaybeBackground_Headless(t *testing.T) {
 		return agentResultWithText("blocking answer"), nil
 	})
 
-	resp, err := coord.runSubAgentMaybeBackground(t.Context(), AgentToolName, accessRead, subAgentParams{
+	resp, err := coord.runSubAgentMaybeBackground(t.Context(), AgentToolName, subAgentParams{
 		Agent:          agent,
 		SessionID:      parent.ID,
+		Access:         accessRead,
 		AgentMessageID: "msg-1",
 		ToolCallID:     "call-1",
 		Prompt:         "do something",
@@ -70,9 +71,10 @@ func TestRunSubAgentMaybeBackground_Foreground(t *testing.T) {
 		return agentResultWithText("fast answer"), nil
 	})
 
-	resp, err := coord.runSubAgentMaybeBackground(t.Context(), AgentToolName, accessRead, subAgentParams{
+	resp, err := coord.runSubAgentMaybeBackground(t.Context(), AgentToolName, subAgentParams{
 		Agent:          agent,
 		SessionID:      parent.ID,
+		Access:         accessRead,
 		AgentMessageID: "msg-1",
 		ToolCallID:     "call-1",
 		Prompt:         "do something",
@@ -105,9 +107,10 @@ func TestRunSubAgentMaybeBackground_Background(t *testing.T) {
 		return nil, ctx.Err()
 	})
 
-	resp, err := coord.runSubAgentMaybeBackground(t.Context(), AgentToolName, accessRead, subAgentParams{
+	resp, err := coord.runSubAgentMaybeBackground(t.Context(), AgentToolName, subAgentParams{
 		Agent:          agent,
 		SessionID:      parent.ID,
+		Access:         accessRead,
 		AgentMessageID: "msg-1",
 		ToolCallID:     "toolcall999999",
 		Prompt:         "long task",
@@ -145,6 +148,87 @@ func TestRunSubAgentMaybeBackground_Background(t *testing.T) {
 		}
 		return false
 	}, 2*time.Second, 10*time.Millisecond, "a stopped background subagent must report back")
+}
+
+// A foreground blocking call that stops at its step limit keeps its session
+// reachable: the result carries the label and the registry entry stays.
+func TestRunSubAgentMaybeBackground_StepLimitKeepsHandle(t *testing.T) {
+	const providerID = "test-provider"
+	env := testEnv(t)
+	coord := newTestCoordinator(t, env, providerID, config.ProviderConfig{ID: providerID})
+	coord.interactive = true
+	coord.dispatched = csync.NewMap[string, *dispatchedAgent]()
+	coord.backgroundAfter = 5 * time.Second
+
+	parent, err := env.sessions.Create(t.Context(), "Parent")
+	require.NoError(t, err)
+
+	stepLimited := stepLimitedResult()
+	calls := 0
+	agent := newMockAgent(providerID, 4096, func(_ context.Context, call SessionAgentCall) (*fantasy.AgentResult, error) {
+		calls++
+		if calls == 1 {
+			return hitStepLimit(call, stepLimited), nil
+		}
+		return agentResultWithText("progress report"), nil
+	})
+
+	resp, err := coord.runSubAgentMaybeBackground(t.Context(), AgentToolName, subAgentParams{
+		Agent:          agent,
+		SessionID:      parent.ID,
+		Access:         accessRead,
+		AgentMessageID: "msg-1",
+		ToolCallID:     "call-1",
+		Prompt:         "long task",
+		SessionTitle:   "Test",
+	})
+	require.NoError(t, err)
+	require.True(t, resp.IsError)
+	require.Contains(t, resp.Content, "progress report")
+
+	var meta AgentBackgroundMetadata
+	require.NoError(t, json.Unmarshal([]byte(resp.Metadata), &meta))
+	require.NotEmpty(t, meta.Label)
+	require.Equal(t, accessRead, meta.Access)
+	require.Equal(t, "long task", meta.Task)
+
+	entry, ok := coord.dispatched.Get(dispatchKey(parent.ID, meta.Label))
+	require.True(t, ok, "a step-limited foreground subagent must stay reachable")
+	require.False(t, entry.running())
+}
+
+// A blocking call that stopped at its step limit keeps its label in the
+// transcript, so agent_send can rebuild it after a restart.
+func TestDispatchHistoryContinuationMetadata(t *testing.T) {
+	t.Parallel()
+
+	meta, err := json.Marshal(AgentBackgroundMetadata{
+		Label:    "agent-abc123",
+		Access:   accessRead,
+		Task:     "read the thing",
+		ReadOnly: true,
+	})
+	require.NoError(t, err)
+
+	msgs := []message.Message{
+		{ID: "m1", Role: message.Assistant, Parts: []message.ContentPart{
+			message.ToolCall{ID: "c1", Name: AgentToolName, Input: `{"prompt":"read the thing"}`, Finished: true},
+		}},
+		{ID: "t1", Role: message.Tool, Parts: []message.ContentPart{
+			message.ToolResult{ToolCallID: "c1", Name: AgentToolName, Content: "stopped early", Metadata: string(meta)},
+		}},
+	}
+	records := dispatchHistory(msgs)
+	rec := records.byLabel["agent-abc123"]
+	require.NotNil(t, rec)
+	assert.Equal(t, AgentToolName, rec.Tool)
+	assert.Equal(t, "m1", rec.MessageID)
+	assert.Equal(t, "c1", rec.CallID)
+	assert.Equal(t, accessRead, rec.Access)
+	assert.Equal(t, "read the thing", rec.Task)
+	assert.True(t, rec.ReadOnly)
+	assert.False(t, rec.Open, "the result came back inline, so nothing is waiting on a report")
+	assert.True(t, rec.StoppedEarly, "an inline continuation is an early stop, reported as failed")
 }
 
 // dispatchHistory promotes a backgrounded blocking call to a first-class
@@ -223,9 +307,10 @@ func TestRunSubAgentMaybeBackground_ParentCancelStopsSubAgent(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	errc := make(chan error, 1)
 	go func() {
-		_, err := coord.runSubAgentMaybeBackground(ctx, AgentToolName, accessRead, subAgentParams{
+		_, err := coord.runSubAgentMaybeBackground(ctx, AgentToolName, subAgentParams{
 			Agent:          agent,
 			SessionID:      parent.ID,
+			Access:         accessRead,
 			AgentMessageID: "msg-1",
 			ToolCallID:     "call-1",
 			Prompt:         "long task",

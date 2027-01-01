@@ -13,6 +13,11 @@ func ProviderPath(providerID, field string) string {
 	return providersPathPrefix + gjson.Escape(providerID) + "." + field
 }
 
+// MCPPath returns the config path of an MCP server field, escaping the name so any name addresses exactly its own entry.
+func MCPPath(name, field string) string {
+	return "mcp." + gjson.Escape(name) + "." + field
+}
+
 // ParseProviderPath splits a providers.<id>.<field> path into its unescaped provider ID and field; ok is false if the ID is empty or has an unescaped wildcard or modifier.
 func ParseProviderPath(key string) (providerID, field string, ok bool) {
 	rest, found := strings.CutPrefix(key, providersPathPrefix)

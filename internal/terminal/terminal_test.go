@@ -143,6 +143,49 @@ func TestExecForwardsToRoutedClient(t *testing.T) {
 	require.Equal(t, []string{"", "client-a"}, preferred, "later calls prefer the client that served the session")
 }
 
+func TestExecRunsHereWhenRouted(t *testing.T) {
+	t.Parallel()
+
+	svc := NewService()
+	var preferred []string
+	svc.SetRouter(func(_, pref string) (string, error) {
+		preferred = append(preferred, pref)
+		return Here, nil
+	})
+	calls := svc.SubscribeCalls(t.Context())
+
+	for range 2 {
+		_, remote, err := svc.Exec(t.Context(), Call{SessionID: "chat", Op: "read"})
+		require.NoError(t, err)
+		require.False(t, remote, "a call routed here runs in this process")
+	}
+	require.Equal(t, []string{"", Here}, preferred, "the session stays with the process that runs its terminals")
+	select {
+	case call := <-calls:
+		t.Fatalf("a call run here was forwarded: %+v", call)
+	default:
+	}
+}
+
+func TestKillShownEndsOnlyShownSessions(t *testing.T) {
+	t.Parallel()
+
+	svc := NewService()
+	svc.SetAvailable(true)
+	shown := testRequest(t)
+	other := testSession(t)
+	_, err := svc.Show(t.Context(), shown)
+	require.NoError(t, err)
+
+	svc.KillShown()
+	select {
+	case <-shown.Session.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("the shown session was not killed")
+	}
+	require.False(t, other.Exited(), "a session another app opened keeps running")
+}
+
 func TestExecUnavailableWithoutClient(t *testing.T) {
 	t.Parallel()
 

@@ -4,8 +4,8 @@ import (
 	"context"
 	_ "embed"
 	"fmt"
-	"html/template"
 	"strings"
+	"text/template"
 	"time"
 
 	"charm.land/fantasy"
@@ -28,11 +28,12 @@ var jobOutputDescriptionTmpl string
 var jobOutputDescriptionTpl = template.Must(template.New("jobOutputDescription").Parse(jobOutputDescriptionTmpl))
 
 type JobOutputParams struct {
-	ShellID string `json:"shell_id" description:"The ID of the background shell to retrieve output from"`
-	Wait    bool   `json:"wait" description:"If true, block until the background shell completes, for at most 2 minutes, before returning output"`
+	ShellID string `json:"shell_id,omitempty" description:"The background shell to read; omit to list this session's jobs and their IDs"`
+	Wait    bool   `json:"wait,omitempty" description:"Block until it finishes, at most 2 minutes"`
 }
 
 type JobOutputResponseMetadata struct {
+	Instance         string `json:"instance,omitempty"`
 	ShellID          string `json:"shell_id"`
 	Command          string `json:"command"`
 	Description      string `json:"description"`
@@ -52,7 +53,7 @@ func newJobOutputTool(spillDir string, jobs BackgroundJobs, progress pubsub.Publ
 		jobOutputToolDescription(jobs.Reports()),
 		func(ctx context.Context, params JobOutputParams, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
 			if params.ShellID == "" {
-				return fantasy.NewTextErrorResponse("missing shell_id"), nil
+				return listJobs(ctx, jobs)
 			}
 
 			bgManager := shell.GetBackgroundShellManager()
@@ -85,6 +86,7 @@ func newJobOutputTool(spillDir string, jobs BackgroundJobs, progress pubsub.Publ
 			}
 
 			metadata := JobOutputResponseMetadata{
+				Instance:         jobs.instance,
 				ShellID:          params.ShellID,
 				Command:          bgShell.Command,
 				Description:      bgShell.Description,

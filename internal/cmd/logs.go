@@ -15,6 +15,7 @@ import (
 	"github.com/charmbracelet/colorprofile"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/server"
+	"github.com/charmbracelet/crush/internal/stringext"
 	"github.com/charmbracelet/x/term"
 	"github.com/nxadm/tail"
 	"github.com/spf13/cobra"
@@ -100,7 +101,7 @@ func followLogs(ctx context.Context, logsFiles []string, tailLines int) error {
 	}
 
 	if len(lines) == tailLines {
-		fmt.Fprintf(os.Stderr, "\nShowing last %d lines. Full logs available at: %s\n", tailLines, strings.Join(logsFiles, ", "))
+		fmt.Fprintf(os.Stderr, "\nShowing last %d lines. Full logs available at: %s\n", tailLines, stringext.Printable(strings.Join(logsFiles, ", ")))
 		fmt.Fprintf(os.Stderr, "Following new log entries...\n\n")
 	}
 
@@ -151,7 +152,7 @@ func showLogs(logsFiles []string, tailLines int) error {
 	}
 
 	if len(lines) == tailLines {
-		fmt.Fprintf(os.Stderr, "\nShowing last %d lines. Full logs available at: %s\n", tailLines, strings.Join(logsFiles, ", "))
+		fmt.Fprintf(os.Stderr, "\nShowing last %d lines. Full logs available at: %s\n", tailLines, stringext.Printable(strings.Join(logsFiles, ", ")))
 	}
 
 	return nil
@@ -217,6 +218,9 @@ func printLogLine(lineText string) {
 		return
 	}
 	msg := data["msg"]
+	if msg != nil {
+		msg = stringext.Printable(fmt.Sprint(msg))
+	}
 	level := data["level"]
 	var otherData []any
 	var keys []string
@@ -233,16 +237,20 @@ func printLogLine(lineText string) {
 			if !ok {
 				continue
 			}
-			sourceFile := fmt.Sprintf("%s:%d", source["file"], int(source["line"].(float64)))
+			sourceFile := fmt.Sprint(source["file"])
+			if line, ok := source["line"].(float64); ok {
+				sourceFile = fmt.Sprintf("%s:%d", sourceFile, int(line))
+			}
 			otherData = append(otherData, "source", sourceFile)
 
 		default:
-			otherData = append(otherData, k, data[k])
+			otherData = append(otherData, stringext.Printable(k), data[k])
 		}
 	}
 	log.SetTimeFunction(func(_ time.Time) time.Time {
 		// parse the timestamp from the log line if available
-		t, err := time.Parse(time.RFC3339, data["time"].(string))
+		logged, _ := data["time"].(string)
+		t, err := time.Parse(time.RFC3339, logged)
 		if err != nil {
 			return time.Now() // fallback to current time if parsing fails
 		}

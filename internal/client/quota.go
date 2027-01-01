@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"strings"
 
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/usage"
@@ -25,7 +24,7 @@ func (c *Client) ProviderUsage(ctx context.Context, id, providerID string) ([]us
 		return nil, fmt.Errorf("failed to get provider usage: %w", err)
 	}
 	defer rsp.Body.Close()
-	if err := checkQuotaStatus(rsp); err != nil {
+	if err := checkRouteStatus(rsp); err != nil {
 		return nil, fmt.Errorf("failed to get provider usage: %w", err)
 	}
 	var result proto.ProviderUsageResponse
@@ -42,7 +41,7 @@ func (c *Client) HyperCredits(ctx context.Context, id string) (credits *int, ok 
 		return nil, false, fmt.Errorf("failed to get hyper credits: %w", err)
 	}
 	defer rsp.Body.Close()
-	if err := checkQuotaStatus(rsp); err != nil {
+	if err := checkRouteStatus(rsp); err != nil {
 		return nil, false, fmt.Errorf("failed to get hyper credits: %w", err)
 	}
 	var result proto.HyperCreditsResponse
@@ -50,13 +49,4 @@ func (c *Client) HyperCredits(ctx context.Context, id string) (credits *int, ok 
 		return nil, false, fmt.Errorf("failed to decode hyper credits: %w", err)
 	}
 	return result.Credits, result.Available, nil
-}
-
-// checkQuotaStatus is checkStatus, except a 404 from the router rather than a handler, which answers in JSON, means the server predates the route.
-func checkQuotaStatus(rsp *http.Response) error {
-	err := checkStatus(rsp)
-	if rsp.StatusCode == http.StatusNotFound && !strings.HasPrefix(rsp.Header.Get("Content-Type"), "application/json") {
-		return fmt.Errorf("%w: %w", ErrUnsupported, err)
-	}
-	return err
 }

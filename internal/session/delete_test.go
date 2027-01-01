@@ -49,7 +49,7 @@ func TestDeleteRemovesChildSessions(t *testing.T) {
 	}
 
 	child.EstimatedUsage = true
-	_, err = svc.Save(t.Context(), child)
+	_, err = svc.Save(t.Context(), child, 0)
 	require.NoError(t, err)
 
 	events := svc.Subscribe(t.Context())
@@ -102,7 +102,9 @@ func TestDeleteShrinksDatabase(t *testing.T) {
 func TestDeleteCoalescesReclaims(t *testing.T) {
 	t.Parallel()
 	dataDir, svc, q := newReclaimTestService(t)
-	svc.reclaimInterval = 2 * time.Second
+	// Long enough that the second delete always finds the first reclaim
+	// within the interval, however slowly the file system deletes.
+	svc.reclaimInterval = time.Hour
 
 	first := fillSession(t, svc, q, "first")
 	second := fillSession(t, svc, q, "second")
@@ -112,6 +114,10 @@ func TestDeleteCoalescesReclaims(t *testing.T) {
 	require.NoError(t, svc.Delete(t.Context(), second))
 	require.Greater(t, dbSize(t, dataDir), int64(1<<20), "a delete right after another must leave reclaiming to later")
 
+	svc.reclaimMu.Lock()
+	require.NotNil(t, svc.reclaimTimer, "the second delete must leave a reclaim pending")
+	svc.reclaimTimer.Reset(0)
+	svc.reclaimMu.Unlock()
 	require.Eventually(t, func() bool {
 		return dbSize(t, dataDir) < 1<<20
 	}, 10*time.Second, 10*time.Millisecond, "the deletes in between must be reclaimed in the end")

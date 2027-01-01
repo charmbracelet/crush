@@ -167,7 +167,7 @@ Add a reminder to the model whenever it writes a Go file:
 
 ```bash title="crushrc"
 hook add PreToolUse \
-  --matcher '^(edit|write|multiedit)$' \
+  --matcher '^(edit|write)$' \
   --command "./hooks/go-context.sh"
 ```
 
@@ -176,7 +176,7 @@ hook add PreToolUse \
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "^(edit|write|multiedit)$",
+        "matcher": "^(edit|write)$",
         "command": "./hooks/go-context.sh"
       }
     ]

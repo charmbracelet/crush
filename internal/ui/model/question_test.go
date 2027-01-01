@@ -107,6 +107,25 @@ func TestQuestionRequestPiped(t *testing.T) {
 	require.Empty(t, notifier.sent)
 }
 
+func TestQuestionResolvedDismissesOnlyItsForm(t *testing.T) {
+	u, _, _ := newQuestionUI(t, "")
+	resolved := func(id string) pubsub.Event[question.Notification] {
+		return pubsub.Event[question.Notification]{
+			Type:    pubsub.CreatedEvent,
+			Payload: question.Notification{BatchID: id, SessionID: "s1"},
+		}
+	}
+
+	_, _ = u.Update(questionEvent("b1"))
+	// Another batch resolving, as when a run in another session is
+	// cancelled, must not take the form away from this one.
+	_, _ = u.Update(resolved("b2"))
+	require.IsType(t, &dialog.QuestionForm{}, u.activeInline)
+
+	_, _ = u.Update(resolved("b1"))
+	require.Nil(t, u.activeInline)
+}
+
 func TestQuestionReplayKeepsForm(t *testing.T) {
 	u, ws, notifier := newQuestionUI(t, "")
 

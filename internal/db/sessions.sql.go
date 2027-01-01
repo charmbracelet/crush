@@ -10,6 +10,44 @@ import (
 	"database/sql"
 )
 
+const addSessionCost = `-- name: AddSessionCost :one
+UPDATE sessions
+SET
+    cost = cost + ?1,
+    unbilled_cost = unbilled_cost + ?1
+WHERE id = ?2
+RETURNING id, parent_session_id, title, message_count, prompt_tokens, completion_tokens, cost, updated_at, created_at, summary_message_id, todos, channel, summary_cut_message_id, prev_summary_message_id, prev_summary_cut_message_id, unbilled_cost
+`
+
+type AddSessionCostParams struct {
+	Cost float64 `json:"cost"`
+	ID   string  `json:"id"`
+}
+
+func (q *Queries) AddSessionCost(ctx context.Context, arg AddSessionCostParams) (Session, error) {
+	row := q.queryRow(ctx, q.addSessionCostStmt, addSessionCost, arg.Cost, arg.ID)
+	var i Session
+	err := row.Scan(
+		&i.ID,
+		&i.ParentSessionID,
+		&i.Title,
+		&i.MessageCount,
+		&i.PromptTokens,
+		&i.CompletionTokens,
+		&i.Cost,
+		&i.UpdatedAt,
+		&i.CreatedAt,
+		&i.SummaryMessageID,
+		&i.Todos,
+		&i.Channel,
+		&i.SummaryCutMessageID,
+		&i.PrevSummaryMessageID,
+		&i.PrevSummaryCutMessageID,
+		&i.UnbilledCost,
+	)
+	return i, err
+}
+
 const createSession = `-- name: CreateSession :one
 INSERT INTO sessions (
     id,
@@ -33,7 +71,7 @@ INSERT INTO sessions (
     null,
     strftime('%s', 'now'),
     strftime('%s', 'now')
-) RETURNING id, parent_session_id, title, message_count, prompt_tokens, completion_tokens, cost, updated_at, created_at, summary_message_id, todos, channel, summary_cut_message_id, prev_summary_message_id, prev_summary_cut_message_id
+) RETURNING id, parent_session_id, title, message_count, prompt_tokens, completion_tokens, cost, updated_at, created_at, summary_message_id, todos, channel, summary_cut_message_id, prev_summary_message_id, prev_summary_cut_message_id, unbilled_cost
 `
 
 type CreateSessionParams struct {
@@ -73,6 +111,7 @@ func (q *Queries) CreateSession(ctx context.Context, arg CreateSessionParams) (S
 		&i.SummaryCutMessageID,
 		&i.PrevSummaryMessageID,
 		&i.PrevSummaryCutMessageID,
+		&i.UnbilledCost,
 	)
 	return i, err
 }
@@ -88,8 +127,9 @@ func (q *Queries) DeleteSession(ctx context.Context, id string) error {
 }
 
 const getLastSession = `-- name: GetLastSession :one
-SELECT id, parent_session_id, title, message_count, prompt_tokens, completion_tokens, cost, updated_at, created_at, summary_message_id, todos, channel, summary_cut_message_id, prev_summary_message_id, prev_summary_cut_message_id
+SELECT id, parent_session_id, title, message_count, prompt_tokens, completion_tokens, cost, updated_at, created_at, summary_message_id, todos, channel, summary_cut_message_id, prev_summary_message_id, prev_summary_cut_message_id, unbilled_cost
 FROM sessions
+WHERE parent_session_id IS NULL
 ORDER BY updated_at DESC
 LIMIT 1
 `
@@ -113,12 +153,13 @@ func (q *Queries) GetLastSession(ctx context.Context) (Session, error) {
 		&i.SummaryCutMessageID,
 		&i.PrevSummaryMessageID,
 		&i.PrevSummaryCutMessageID,
+		&i.UnbilledCost,
 	)
 	return i, err
 }
 
 const getSessionByID = `-- name: GetSessionByID :one
-SELECT id, parent_session_id, title, message_count, prompt_tokens, completion_tokens, cost, updated_at, created_at, summary_message_id, todos, channel, summary_cut_message_id, prev_summary_message_id, prev_summary_cut_message_id
+SELECT id, parent_session_id, title, message_count, prompt_tokens, completion_tokens, cost, updated_at, created_at, summary_message_id, todos, channel, summary_cut_message_id, prev_summary_message_id, prev_summary_cut_message_id, unbilled_cost
 FROM sessions
 WHERE id = ? LIMIT 1
 `
@@ -142,6 +183,7 @@ func (q *Queries) GetSessionByID(ctx context.Context, id string) (Session, error
 		&i.SummaryCutMessageID,
 		&i.PrevSummaryMessageID,
 		&i.PrevSummaryCutMessageID,
+		&i.UnbilledCost,
 	)
 	return i, err
 }
@@ -184,8 +226,64 @@ func (q *Queries) ListDescendantSessionIDs(ctx context.Context, parentSessionID 
 	return items, nil
 }
 
+const listSessionTreeUnbilled = `-- name: ListSessionTreeUnbilled :many
+WITH RECURSIVE ancestors(id, parent_id) AS (
+    SELECT s.id, s.parent_session_id
+    FROM sessions s
+    WHERE s.id = ?
+    UNION
+    SELECT p.id, p.parent_session_id
+    FROM sessions p
+    INNER JOIN ancestors a ON p.id = a.parent_id
+),
+tree(id, depth) AS (
+    SELECT a.id, 0
+    FROM ancestors a
+    WHERE a.parent_id IS NULL
+    UNION
+    SELECT c.id, t.depth + 1
+    FROM sessions c
+    INNER JOIN tree t ON c.parent_session_id = t.id
+)
+SELECT s.id, s.parent_session_id, s.unbilled_cost
+FROM tree t
+INNER JOIN sessions s ON s.id = t.id
+ORDER BY t.depth DESC
+`
+
+type ListSessionTreeUnbilledRow struct {
+	ID              string         `json:"id"`
+	ParentSessionID sql.NullString `json:"parent_session_id"`
+	UnbilledCost    float64        `json:"unbilled_cost"`
+}
+
+// Lists every session in the tree the given one belongs to, children ahead
+// of their parents. Nothing is listed when the top session is gone.
+func (q *Queries) ListSessionTreeUnbilled(ctx context.Context, id string) ([]ListSessionTreeUnbilledRow, error) {
+	rows, err := q.query(ctx, q.listSessionTreeUnbilledStmt, listSessionTreeUnbilled, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListSessionTreeUnbilledRow{}
+	for rows.Next() {
+		var i ListSessionTreeUnbilledRow
+		if err := rows.Scan(&i.ID, &i.ParentSessionID, &i.UnbilledCost); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listSessions = `-- name: ListSessions :many
-SELECT id, parent_session_id, title, message_count, prompt_tokens, completion_tokens, cost, updated_at, created_at, summary_message_id, todos, channel, summary_cut_message_id, prev_summary_message_id, prev_summary_cut_message_id
+SELECT id, parent_session_id, title, message_count, prompt_tokens, completion_tokens, cost, updated_at, created_at, summary_message_id, todos, channel, summary_cut_message_id, prev_summary_message_id, prev_summary_cut_message_id, unbilled_cost
 FROM sessions
 WHERE parent_session_id is NULL
 ORDER BY updated_at DESC
@@ -216,6 +314,7 @@ func (q *Queries) ListSessions(ctx context.Context) ([]Session, error) {
 			&i.SummaryCutMessageID,
 			&i.PrevSummaryMessageID,
 			&i.PrevSummaryCutMessageID,
+			&i.UnbilledCost,
 		); err != nil {
 			return nil, err
 		}
@@ -230,12 +329,23 @@ func (q *Queries) ListSessions(ctx context.Context) ([]Session, error) {
 	return items, nil
 }
 
+const markSessionBilled = `-- name: MarkSessionBilled :exec
+UPDATE sessions
+SET unbilled_cost = 0
+WHERE id = ?
+`
+
+func (q *Queries) MarkSessionBilled(ctx context.Context, id string) error {
+	_, err := q.exec(ctx, q.markSessionBilledStmt, markSessionBilled, id)
+	return err
+}
+
 const renameSession = `-- name: RenameSession :one
 UPDATE sessions
 SET
     title = ?
 WHERE id = ?
-RETURNING id, parent_session_id, title, message_count, prompt_tokens, completion_tokens, cost, updated_at, created_at, summary_message_id, todos, channel, summary_cut_message_id, prev_summary_message_id, prev_summary_cut_message_id
+RETURNING id, parent_session_id, title, message_count, prompt_tokens, completion_tokens, cost, updated_at, created_at, summary_message_id, todos, channel, summary_cut_message_id, prev_summary_message_id, prev_summary_cut_message_id, unbilled_cost
 `
 
 type RenameSessionParams struct {
@@ -262,6 +372,7 @@ func (q *Queries) RenameSession(ctx context.Context, arg RenameSessionParams) (S
 		&i.SummaryCutMessageID,
 		&i.PrevSummaryMessageID,
 		&i.PrevSummaryCutMessageID,
+		&i.UnbilledCost,
 	)
 	return i, err
 }
@@ -270,7 +381,7 @@ const setSessionChannel = `-- name: SetSessionChannel :one
 UPDATE sessions
 SET channel = ?
 WHERE id = ?
-RETURNING id, parent_session_id, title, message_count, prompt_tokens, completion_tokens, cost, updated_at, created_at, summary_message_id, todos, channel, summary_cut_message_id, prev_summary_message_id, prev_summary_cut_message_id
+RETURNING id, parent_session_id, title, message_count, prompt_tokens, completion_tokens, cost, updated_at, created_at, summary_message_id, todos, channel, summary_cut_message_id, prev_summary_message_id, prev_summary_cut_message_id, unbilled_cost
 `
 
 type SetSessionChannelParams struct {
@@ -297,6 +408,100 @@ func (q *Queries) SetSessionChannel(ctx context.Context, arg SetSessionChannelPa
 		&i.SummaryCutMessageID,
 		&i.PrevSummaryMessageID,
 		&i.PrevSummaryCutMessageID,
+		&i.UnbilledCost,
+	)
+	return i, err
+}
+
+const setSessionCheckpoint = `-- name: SetSessionCheckpoint :one
+UPDATE sessions
+SET
+    summary_message_id = ?,
+    summary_cut_message_id = ?,
+    prev_summary_message_id = ?,
+    prev_summary_cut_message_id = ?,
+    prompt_tokens = ?,
+    completion_tokens = ?
+WHERE id = ?
+RETURNING id, parent_session_id, title, message_count, prompt_tokens, completion_tokens, cost, updated_at, created_at, summary_message_id, todos, channel, summary_cut_message_id, prev_summary_message_id, prev_summary_cut_message_id, unbilled_cost
+`
+
+type SetSessionCheckpointParams struct {
+	SummaryMessageID        sql.NullString `json:"summary_message_id"`
+	SummaryCutMessageID     sql.NullString `json:"summary_cut_message_id"`
+	PrevSummaryMessageID    sql.NullString `json:"prev_summary_message_id"`
+	PrevSummaryCutMessageID sql.NullString `json:"prev_summary_cut_message_id"`
+	PromptTokens            int64          `json:"prompt_tokens"`
+	CompletionTokens        int64          `json:"completion_tokens"`
+	ID                      string         `json:"id"`
+}
+
+// Writes only what compaction owns, so a rename or a cost added while the
+// checkpoint was being written survives.
+func (q *Queries) SetSessionCheckpoint(ctx context.Context, arg SetSessionCheckpointParams) (Session, error) {
+	row := q.queryRow(ctx, q.setSessionCheckpointStmt, setSessionCheckpoint,
+		arg.SummaryMessageID,
+		arg.SummaryCutMessageID,
+		arg.PrevSummaryMessageID,
+		arg.PrevSummaryCutMessageID,
+		arg.PromptTokens,
+		arg.CompletionTokens,
+		arg.ID,
+	)
+	var i Session
+	err := row.Scan(
+		&i.ID,
+		&i.ParentSessionID,
+		&i.Title,
+		&i.MessageCount,
+		&i.PromptTokens,
+		&i.CompletionTokens,
+		&i.Cost,
+		&i.UpdatedAt,
+		&i.CreatedAt,
+		&i.SummaryMessageID,
+		&i.Todos,
+		&i.Channel,
+		&i.SummaryCutMessageID,
+		&i.PrevSummaryMessageID,
+		&i.PrevSummaryCutMessageID,
+		&i.UnbilledCost,
+	)
+	return i, err
+}
+
+const setSessionTodos = `-- name: SetSessionTodos :one
+UPDATE sessions
+SET todos = ?
+WHERE id = ?
+RETURNING id, parent_session_id, title, message_count, prompt_tokens, completion_tokens, cost, updated_at, created_at, summary_message_id, todos, channel, summary_cut_message_id, prev_summary_message_id, prev_summary_cut_message_id, unbilled_cost
+`
+
+type SetSessionTodosParams struct {
+	Todos sql.NullString `json:"todos"`
+	ID    string         `json:"id"`
+}
+
+func (q *Queries) SetSessionTodos(ctx context.Context, arg SetSessionTodosParams) (Session, error) {
+	row := q.queryRow(ctx, q.setSessionTodosStmt, setSessionTodos, arg.Todos, arg.ID)
+	var i Session
+	err := row.Scan(
+		&i.ID,
+		&i.ParentSessionID,
+		&i.Title,
+		&i.MessageCount,
+		&i.PromptTokens,
+		&i.CompletionTokens,
+		&i.Cost,
+		&i.UpdatedAt,
+		&i.CreatedAt,
+		&i.SummaryMessageID,
+		&i.Todos,
+		&i.Channel,
+		&i.SummaryCutMessageID,
+		&i.PrevSummaryMessageID,
+		&i.PrevSummaryCutMessageID,
+		&i.UnbilledCost,
 	)
 	return i, err
 }
@@ -304,45 +509,44 @@ func (q *Queries) SetSessionChannel(ctx context.Context, arg SetSessionChannelPa
 const updateSession = `-- name: UpdateSession :one
 UPDATE sessions
 SET
-    title = ?,
-    prompt_tokens = ?,
-    completion_tokens = ?,
-    summary_message_id = ?,
-    summary_cut_message_id = ?,
-    prev_summary_message_id = ?,
-    prev_summary_cut_message_id = ?,
-    cost = ?,
-    todos = ?
-WHERE id = ?
-RETURNING id, parent_session_id, title, message_count, prompt_tokens, completion_tokens, cost, updated_at, created_at, summary_message_id, todos, channel, summary_cut_message_id, prev_summary_message_id, prev_summary_cut_message_id
+    prompt_tokens = ?1,
+    completion_tokens = ?2,
+    summary_message_id = ?3,
+    summary_cut_message_id = ?4,
+    prev_summary_message_id = ?5,
+    prev_summary_cut_message_id = ?6,
+    cost = cost + ?7,
+    unbilled_cost = unbilled_cost + ?7,
+    todos = ?8
+WHERE id = ?9
+RETURNING id, parent_session_id, title, message_count, prompt_tokens, completion_tokens, cost, updated_at, created_at, summary_message_id, todos, channel, summary_cut_message_id, prev_summary_message_id, prev_summary_cut_message_id, unbilled_cost
 `
 
 type UpdateSessionParams struct {
-	Title                   string         `json:"title"`
 	PromptTokens            int64          `json:"prompt_tokens"`
 	CompletionTokens        int64          `json:"completion_tokens"`
 	SummaryMessageID        sql.NullString `json:"summary_message_id"`
 	SummaryCutMessageID     sql.NullString `json:"summary_cut_message_id"`
 	PrevSummaryMessageID    sql.NullString `json:"prev_summary_message_id"`
 	PrevSummaryCutMessageID sql.NullString `json:"prev_summary_cut_message_id"`
-	Cost                    float64        `json:"cost"`
+	AddedCost               float64        `json:"added_cost"`
 	Todos                   sql.NullString `json:"todos"`
 	ID                      string         `json:"id"`
 }
 
-// channel is deliberately not written here: SetSessionChannel owns the
-// binding, so a load-modify-Save cycle with a stale session cannot
-// clobber the channel the coordinator just set.
+// title and channel are deliberately not written here: RenameSession and
+// SetSessionChannel own them, so a load-modify-Save cycle with a stale
+// session cannot clobber a rename or the channel the coordinator just set.
+// cost is added to for the same reason: a subagent's may land meanwhile.
 func (q *Queries) UpdateSession(ctx context.Context, arg UpdateSessionParams) (Session, error) {
 	row := q.queryRow(ctx, q.updateSessionStmt, updateSession,
-		arg.Title,
 		arg.PromptTokens,
 		arg.CompletionTokens,
 		arg.SummaryMessageID,
 		arg.SummaryCutMessageID,
 		arg.PrevSummaryMessageID,
 		arg.PrevSummaryCutMessageID,
-		arg.Cost,
+		arg.AddedCost,
 		arg.Todos,
 		arg.ID,
 	)
@@ -363,6 +567,7 @@ func (q *Queries) UpdateSession(ctx context.Context, arg UpdateSessionParams) (S
 		&i.SummaryCutMessageID,
 		&i.PrevSummaryMessageID,
 		&i.PrevSummaryCutMessageID,
+		&i.UnbilledCost,
 	)
 	return i, err
 }
@@ -370,12 +575,13 @@ func (q *Queries) UpdateSession(ctx context.Context, arg UpdateSessionParams) (S
 const updateSessionTitleAndUsage = `-- name: UpdateSessionTitleAndUsage :exec
 UPDATE sessions
 SET
-    title = ?,
-    prompt_tokens = prompt_tokens + ?,
-    completion_tokens = completion_tokens + ?,
-    cost = cost + ?,
+    title = ?1,
+    prompt_tokens = prompt_tokens + ?2,
+    completion_tokens = completion_tokens + ?3,
+    cost = cost + ?4,
+    unbilled_cost = unbilled_cost + ?4,
     updated_at = strftime('%s', 'now')
-WHERE id = ?
+WHERE id = ?5
 `
 
 type UpdateSessionTitleAndUsageParams struct {

@@ -327,7 +327,7 @@ func TestShouldInterceptAndWrapperEnv(t *testing.T) {
 	require.False(t, ShouldIntercept([]string{"gpg", "--passphrase-fd", "0", "-s"}))
 	require.False(t, ShouldIntercept([]string{"gpg", "--pinentry-mode", "loopback", "-s"}))
 
-	env := GitWrapperEnv()
+	env := GitWrapperEnv(nil)
 	require.Contains(t, env, "GIT_CONFIG_COUNT=1")
 	require.Contains(t, env, "GIT_CONFIG_KEY_0=gpg.program")
 	require.Contains(t, env, "GIT_CONFIG_VALUE_0=/tmp/x/gpg-wrapper")
@@ -335,20 +335,18 @@ func TestShouldInterceptAndWrapperEnv(t *testing.T) {
 
 	DisableIntegration()
 	require.False(t, IntegrationEnabled())
-	require.Nil(t, GitWrapperEnv())
+	require.Nil(t, GitWrapperEnv(nil))
 }
 
 func TestWriteGPGWrapper(t *testing.T) {
-	path, cleanup, err := WriteGPGWrapper("/path/to/crush app")
+	path, err := WriteGPGWrapper(t.TempDir(), "/path/to/crush app")
 	require.NoError(t, err)
 
 	// Windows has no POSIX sh, so no wrapper is written there.
 	if runtime.GOOS == "windows" {
 		require.Empty(t, path)
-		require.Nil(t, cleanup)
 		return
 	}
-	defer cleanup()
 
 	data, err := os.ReadFile(path)
 	require.NoError(t, err)

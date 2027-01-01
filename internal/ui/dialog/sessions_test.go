@@ -1,16 +1,21 @@
 package dialog
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/crush/internal/session"
+	"github.com/charmbracelet/crush/internal/workspace"
 	"github.com/stretchr/testify/require"
 )
 
-var ctrlR = tea.KeyPressMsg{Code: 'r', Mod: tea.ModCtrl}
+var (
+	ctrlR = tea.KeyPressMsg{Code: 'r', Mod: tea.ModCtrl}
+	ctrlX = tea.KeyPressMsg{Code: 'x', Mod: tea.ModCtrl}
+)
 
 // TestSessionItemCachesRender verifies a session row keeps its rendered
 // line so repeated renders at the same width are reused.
@@ -28,14 +33,14 @@ func TestSessionItemCachesRender(t *testing.T) {
 }
 
 // TestSessionItemRefreshesRelativeTime verifies the cached row follows its
-// "ago" text: a session list left open must not freeze at "now".
+// "ago" text: a session list left open must not freeze at the first one.
 func TestSessionItemRefreshesRelativeTime(t *testing.T) {
 	t.Parallel()
 	com := newPickerTestCommon()
-	item := &SessionItem{pickerRow: newPickerRow(), Session: session.Session{ID: "a", Title: "alpha", UpdatedAt: time.Now().Unix()}, t: com.Styles}
-	require.Contains(t, item.Render(60), "now")
+	item := &SessionItem{pickerRow: newPickerRow(), Session: session.Session{ID: "a", Title: "alpha", UpdatedAt: time.Now().Add(-90 * time.Minute).Unix()}, t: com.Styles}
+	require.Contains(t, item.Render(60), "1 hour ago")
 
-	// The same session, a few minutes later.
+	// The same session, used again since.
 	item.UpdatedAt = time.Now().Add(-3 * time.Minute).Unix()
 	require.Contains(t, item.Render(60), "3 minutes ago")
 }
@@ -57,7 +62,7 @@ func TestSessionsHelpKeepsEsc(t *testing.T) {
 
 // TestRenameIgnoredWithoutSelection verifies ctrl+r does nothing when the
 // filter matches nothing, instead of entering rename mode and making the
-// dialog vanish.
+// dialog vanish. The sessions dialog ignores ctrl+x too.
 func TestRenameIgnoredWithoutSelection(t *testing.T) {
 	t.Parallel()
 
@@ -68,6 +73,8 @@ func TestRenameIgnoredWithoutSelection(t *testing.T) {
 			d.HandleMsg(keyMsg(r))
 		}
 		d.HandleMsg(ctrlR)
+		require.Equal(t, sessionsModeNormal, d.sessionsMode)
+		d.HandleMsg(ctrlX)
 		require.Equal(t, sessionsModeNormal, d.sessionsMode)
 		drawFits(t, d, 100, 30)
 	})
@@ -82,4 +89,37 @@ func TestRenameIgnoredWithoutSelection(t *testing.T) {
 		require.Equal(t, themesModeNormal, d.mode)
 		drawFits(t, d, 100, 30)
 	})
+}
+
+// busyWorkspace reports one session busy and records deletions.
+type busyWorkspace struct {
+	workspace.Workspace
+	busy    string
+	deleted []string
+}
+
+func (w *busyWorkspace) AgentIsReady() bool { return true }
+
+func (w *busyWorkspace) AgentIsSessionBusy(id string) bool { return id == w.busy }
+
+func (w *busyWorkspace) DeleteSession(_ context.Context, id string) error {
+	w.deleted = append(w.deleted, id)
+	return nil
+}
+
+// TestSessionsDeleteWhileLoadingSparesBusySession verifies ctrl+x is ignored
+// while loading, so a later y can't delete the busy session Load selects.
+func TestSessionsDeleteWhileLoadingSparesBusySession(t *testing.T) {
+	t.Parallel()
+
+	ws := &busyWorkspace{busy: "s01"}
+	com := newPickerTestCommon()
+	com.Workspace = ws
+	d := NewSessionsLoading(com)
+	d.HandleMsg(ctrlX)
+	d.Load(testSessions(3), "s01")
+	if action, ok := d.HandleMsg(keyMsg('y')).(ActionCmd); ok && action.Cmd != nil {
+		action.Cmd()
+	}
+	require.Empty(t, ws.deleted)
 }

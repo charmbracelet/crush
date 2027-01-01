@@ -32,19 +32,16 @@ func TestHandleClientUpdateIsIdempotent(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, StateStarting, info.State)
 
-	m.updateDiagnostics(name, 5)
-
-	// Repeated calls for an unchanged client keep the diagnostic count.
+	// Repeated calls for an unchanged client keep the recorded state.
 	m.handleClientUpdate(name, client)
 	info, _ = m.State(name)
-	require.Equal(t, 5, info.DiagnosticCount)
+	require.Equal(t, StateStarting, info.State)
 
-	// A state change is recorded, still keeping the count.
+	// A state change is recorded.
 	client.SetServerState(StateReady)
 	m.handleClientUpdate(name, client)
 	info, _ = m.State(name)
 	require.Equal(t, StateReady, info.State)
-	require.Equal(t, 5, info.DiagnosticCount)
 	connectedAt := info.ConnectedAt
 	require.False(t, connectedAt.IsZero())
 
@@ -53,13 +50,11 @@ func TestHandleClientUpdateIsIdempotent(t *testing.T) {
 	info, _ = m.State(name)
 	require.Equal(t, connectedAt, info.ConnectedAt)
 
-	// Stopping the client, as StopAll and KillAll do, drops the count.
-	m.updateDiagnostics(name, 5)
+	// Stopping the client, as StopAll and KillAll do, records the stop.
 	client.SetServerState(StateStopped)
 	m.handleClientUpdate(name, client)
 	info, _ = m.State(name)
 	require.Equal(t, StateStopped, info.State)
-	require.Zero(t, info.DiagnosticCount)
 
 	// A new client starts from scratch.
 	replacement := &Client{}
@@ -67,7 +62,6 @@ func TestHandleClientUpdateIsIdempotent(t *testing.T) {
 	m.handleClientUpdate(name, replacement)
 	info, _ = m.State(name)
 	require.Same(t, replacement, info.Client)
-	require.Zero(t, info.DiagnosticCount)
 }
 
 // TestLSPStatesArePerManager guards against LSP state being process-global:

@@ -11,6 +11,12 @@ import (
 	"github.com/charmbracelet/crush/internal/env"
 )
 
+// ServerTokenEnv names the environment variable that sets the token a TCP
+// server requires and its clients send. Authentication is off unless it is
+// set. It only counts in the environment Crush starts with: env blocks reach
+// every command run for a workspace, so they never carry it.
+const ServerTokenEnv = "CRUSH_SERVER_AUTH_TOKEN"
+
 // overlayEnv is the process environment as Crush started with it, with a
 // config's resolved env block laid over it; it never writes to the process.
 type overlayEnv struct {
@@ -75,6 +81,9 @@ func (c *Config) resolveEnv(workingDir string) map[string]string {
 	vars := make(map[string]string, len(c.Env))
 	resolver := NewShellVariableResolver(overlayEnv{vars: vars}, WithWorkingDir(workingDir))
 	for _, k := range slices.Sorted(maps.Keys(c.Env)) {
+		if strings.EqualFold(k, ServerTokenEnv) {
+			continue
+		}
 		resolved, err := resolver.ResolveValue(c.Env[k])
 		if err != nil {
 			slog.Warn("Skipping env var due to resolution failure.", "key", k, "value", c.Env[k], "error", err)

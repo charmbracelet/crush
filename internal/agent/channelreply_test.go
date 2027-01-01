@@ -448,3 +448,36 @@ func TestChannelReplyText(t *testing.T) {
 	complete := withFinish(message.FinishReasonEndTurn, "")
 	require.Equal(t, "Here is the answer, cut off mid-th", channelReplyText(complete))
 }
+
+func TestChannelReplyForEachEnding(t *testing.T) {
+	t.Parallel()
+	reply := func(text string, reason message.FinishReason) *message.Message {
+		return &message.Message{Parts: []message.ContentPart{message.TextContent{Text: text}, message.Finish{Reason: reason}}}
+	}
+	const sorry = "Something went wrong while handling your message. Please try again."
+	first := SessionAgentCall{Channel: "chat"}
+	later := first.followUp("go on", "The answer.")
+	failed := errors.New("overloaded")
+	for name, tt := range map[string]struct {
+		call SessionAgentCall
+		out  turnOutcome
+		want string
+	}{
+		"success":                         {first, turnOutcome{assistant: reply("Hi.", message.FinishReasonEndTurn)}, "Hi."},
+		"success after a follow-up":       {later, turnOutcome{assistant: reply("Done.", message.FinishReasonEndTurn)}, "The answer.\n\nDone."},
+		"only ticked off the list":        {later, turnOutcome{assistant: reply("", message.FinishReasonEndTurn)}, "The answer."},
+		"nothing at all":                  {first, turnOutcome{}, ""},
+		"failed before it began":          {first, turnOutcome{err: failed}, sorry},
+		"failed halfway":                  {first, turnOutcome{err: failed, assistant: reply("Hal", message.FinishReasonError)}, sorry},
+		"follow-up failed":                {later, turnOutcome{err: failed}, "The answer.\n\n" + sorry},
+		"canceled":                        {first, turnOutcome{err: context.Canceled, assistant: reply("Hal", message.FinishReasonCanceled)}, ""},
+		"follow-up canceled":              {later, turnOutcome{err: context.Canceled}, "The answer."},
+		"compacting failed after it":      {first, turnOutcome{err: failed, assistant: reply("Hi.", message.FinishReasonEndTurn)}, "Hi."},
+		"failure without a channel stays": {SessionAgentCall{}, turnOutcome{err: failed}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			require.Equal(t, tt.want, channelReply(tt.call, tt.out))
+		})
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"unsafe"
 
 	"github.com/stretchr/testify/require"
 )
@@ -1129,4 +1130,60 @@ func TestList_AnchorBelow_OnlyGapVisibleHoldsPosition(t *testing.T) {
 	top.n = 14
 	top.Bump()
 	require.Equal(t, "a6\na7\na8\na9\na10", l.Render())
+}
+
+// TestList_Render_ReusesUnchangedFrame asserts that a Render whose window
+// is unchanged returns the last frame without joining it again, and that
+// every change to what is visible produces a fresh, correct frame.
+func TestList_Render_ReusesUnchangedFrame(t *testing.T) {
+	t.Parallel()
+
+	a := newTrackedItem("a", "alpha\nalpha 2\nalpha 3")
+	b := newTrackedItem("b", "bravo\nbravo 2")
+	c := newTrackedItem("c", "charlie\ncharlie 2\ncharlie 3")
+	l := NewList(a, b, c)
+	l.SetGap(1)
+	l.SetSize(40, 5)
+
+	first := l.Render()
+	again := l.Render()
+	require.Equal(t, first, again)
+	require.Same(t, unsafe.StringData(first), unsafe.StringData(again),
+		"an unchanged window must not be joined again")
+
+	// fresh renders the current state with the memo dropped.
+	fresh := func() string {
+		l.frame.lines = nil
+		return l.Render()
+	}
+	steps := map[string]func(){
+		"scroll":     func() { l.ScrollBy(2) },
+		"scroll top": func() { l.ScrollToTop() },
+		"item edit": func() {
+			a.body = "alpha edited\nalpha 2\nalpha 3"
+			a.Bump()
+		},
+		"width":   func() { l.SetSize(30, 5) },
+		"height":  func() { l.SetSize(30, 7) },
+		"reverse": func() { l.SetReverse(true) },
+		"append": func() {
+			l.SetReverse(false)
+			l.AppendItems(newTrackedItem("d", "delta"))
+			l.ScrollToBottom()
+		},
+		"remove": func() { l.RemoveItem(l.Len() - 1) },
+		"set items": func() {
+			l.SetItems(newTrackedItem("e", "echo"), b)
+		},
+	}
+	for _, name := range []string{
+		"scroll", "scroll top", "item edit", "width", "height", "reverse",
+		"append", "remove", "set items",
+	} {
+		before := l.Render()
+		steps[name]()
+		got := l.Render()
+		require.NotEqual(t, before, got, name)
+		require.Equal(t, fresh(), got, name)
+	}
 }

@@ -26,6 +26,14 @@ func NewMCPToolMessageItem(
 	return newBaseToolMessageItem(sty, toolCall, result, &MCPToolRenderContext{}, canceled)
 }
 
+// mcpHeaderName names an MCP tool in a header, as in "Prickly → Find".
+func mcpHeaderName(sty *styles.Styles, parts mcpname.Parts) string {
+	return fmt.Sprintf("%s %s %s",
+		sty.Tool.MCPName.Render(humanizedToolName(parts.Server)),
+		sty.Tool.MCPArrow.String(),
+		sty.Tool.MCPToolName.Render(humanizedToolName(parts.Tool)))
+}
+
 // MCPToolRenderContext renders bash tool messages.
 type MCPToolRenderContext struct{}
 
@@ -36,13 +44,7 @@ func (b *MCPToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *T
 	if !ok {
 		return toolErrorContent(sty, &message.ToolResult{Content: "Invalid tool name"}, cappedWidth)
 	}
-	mcpName := humanizedToolName(parts.Server)
-	toolName := humanizedToolName(parts.Tool)
-
-	mcpName = sty.Tool.MCPName.Render(mcpName)
-	toolName = sty.Tool.MCPToolName.Render(toolName)
-
-	name := fmt.Sprintf("%s %s %s", mcpName, sty.Tool.MCPArrow.String(), toolName)
+	name := mcpHeaderName(sty, parts)
 
 	if opts.IsStreamingInput() {
 		return pendingTool(sty, name, opts.Anim, opts.Compact)

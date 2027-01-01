@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/charmbracelet/crush/internal/agent/tools"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/ui/styles"
 	"github.com/charmbracelet/x/ansi"
@@ -161,5 +162,34 @@ func TestToolErrorWrapsPathsAtSlashes(t *testing.T) {
 			require.LessOrEqualf(t, ansi.StringWidth(ln), width, "width %d: line too wide: %q", width, ln)
 			require.Equalf(t, strings.Repeat(" ", textCol), ln[:textCol], "width %d: continuation not hung: %q", width, ln)
 		}
+	}
+}
+
+// TestRenderedToolNameListsJobsForJobOutputWithoutID verifies that a
+// job_output call with no shell_id is drawn as the job listing it returns.
+func TestRenderedToolNameListsJobsForJobOutputWithoutID(t *testing.T) {
+	t.Parallel()
+	require.Equal(t, tools.JobListToolName, renderedToolName(message.ToolCall{Name: tools.JobOutputToolName, Input: `{}`}))
+	require.Equal(t, tools.JobOutputToolName, renderedToolName(message.ToolCall{Name: tools.JobOutputToolName, Input: `{"shell_id":"001"}`}))
+	require.Equal(t, tools.JobListToolName, renderedToolName(message.ToolCall{Name: tools.JobListToolName, Input: `{}`}), "old transcripts still render")
+	require.Equal(t, tools.DownloadToolName, renderedToolName(message.ToolCall{Name: tools.FetchToolName, Input: `{"url":"https://x","file_path":"a.txt"}`}))
+	require.Equal(t, tools.FetchToolName, renderedToolName(message.ToolCall{Name: tools.FetchToolName, Input: `{"url":"https://x"}`}))
+}
+
+// Terminal graphics, clipboard and other commands in tool output must not
+// reach the terminal, whichever way the output is rendered.
+func TestToolOutputDropsTerminalCommands(t *testing.T) {
+	t.Parallel()
+
+	sty := styles.CharmtonePantera()
+	const content = "one\x1b_Ga=T,f=100;PAYLOAD\x1b\\ \x1bPqPAYLOAD\x1b\\two\n\x1bXPAYLOAD\x1b\\three\x1b^PAYLOAD\x1b\\ four"
+	for name, out := range map[string]string{
+		"plain":      toolOutputPlainContent(&sty, content, 80, true),
+		"code":       toolOutputCodeContent(&sty, "x.go", content, 0, 80, true),
+		"plain code": toolOutputCodeContent(&sty, "x.txt", content, 0, 80, true),
+	} {
+		require.NotContains(t, out, "PAYLOAD", name)
+		require.Contains(t, ansi.Strip(out), "one two", name)
+		require.Contains(t, ansi.Strip(out), "three four", name)
 	}
 }

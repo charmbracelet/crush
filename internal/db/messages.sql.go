@@ -96,11 +96,13 @@ func (q *Queries) DeleteSessionMessages(ctx context.Context, sessionID string) e
 const getLastAssistantMessageBySession = `-- name: GetLastAssistantMessageBySession :one
 SELECT id, session_id, role, parts, model, created_at, updated_at, finished_at, provider, is_summary_message, prism_model_id, prism_model_name, prism_hypercredit_savings, prism_dollar_savings, model_name, prism_model_effort_id, prism_model_effort_name
 FROM messages
-WHERE session_id = ? AND role = 'assistant' AND is_summary_message = 0
+WHERE session_id = ? AND +role = 'assistant' AND is_summary_message = 0
 ORDER BY created_at DESC
 LIMIT 1
 `
 
+// The unary + keeps SQLite off idx_messages_role_created_at, which would
+// walk every assistant message in the database to find this session's.
 func (q *Queries) GetLastAssistantMessageBySession(ctx context.Context, sessionID string) (Message, error) {
 	row := q.queryRow(ctx, q.getLastAssistantMessageBySessionStmt, getLastAssistantMessageBySession, sessionID)
 	var i Message
@@ -162,11 +164,19 @@ SELECT m.id, m.session_id, m.role, m.parts, m.model, m.created_at, m.updated_at,
 FROM messages m
 JOIN sessions s ON s.id = m.session_id
 WHERE m.role = 'user' AND s.parent_session_id IS NULL
+  AND EXISTS (
+    SELECT 1 FROM json_each(CASE WHEN json_valid(m.parts) THEN m.parts ELSE '[]' END)
+    WHERE json_extract(value, '$.type') = 'shell_command'
+       OR (json_extract(value, '$.type') = 'text'
+           AND json_extract(value, '$.data.text') <> ''
+           AND json_extract(value, '$.data.text') NOT LIKE '<channel%'
+           AND NOT COALESCE(json_extract(value, '$.data.hidden'), 0))
+  )
 ORDER BY m.created_at DESC
 LIMIT 200
 `
 
-// Backs prompt history when no session is open. Needs
+// ListUserMessagesBySession for when no session is open. Needs
 // idx_messages_role_created_at to seek rather than scan the table.
 // Child sessions are excluded: a subagent's task prompt is a user
 // message too, but the user never typed it, so it has no place in the
@@ -320,12 +330,23 @@ func (q *Queries) ListMessagesBySessionFromSummary(ctx context.Context, arg List
 const listUserMessagesBySession = `-- name: ListUserMessagesBySession :many
 SELECT id, session_id, role, parts, model, created_at, updated_at, finished_at, provider, is_summary_message, prism_model_id, prism_model_name, prism_hypercredit_savings, prism_dollar_savings, model_name, prism_model_effort_id, prism_model_effort_name
 FROM messages
-WHERE session_id = ? AND role = 'user'
+WHERE session_id = ? AND +role = 'user'
+  AND EXISTS (
+    SELECT 1 FROM json_each(CASE WHEN json_valid(parts) THEN parts ELSE '[]' END)
+    WHERE json_extract(value, '$.type') = 'shell_command'
+       OR (json_extract(value, '$.type') = 'text'
+           AND json_extract(value, '$.data.text') <> ''
+           AND json_extract(value, '$.data.text') NOT LIKE '<channel%'
+           AND NOT COALESCE(json_extract(value, '$.data.hidden'), 0))
+  )
 ORDER BY created_at DESC
 LIMIT 200
 `
 
-// Backs prompt history, which steps back one entry at a time.
+// Backs prompt history, which steps back one entry at a time, so it skips
+// what the user did not type: reports, channel messages and hidden
+// continuations. The unary + keeps SQLite on the session index; see
+// GetLastAssistantMessageBySession.
 func (q *Queries) ListUserMessagesBySession(ctx context.Context, sessionID string) ([]Message, error) {
 	rows, err := q.query(ctx, q.listUserMessagesBySessionStmt, listUserMessagesBySession, sessionID)
 	if err != nil {

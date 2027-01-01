@@ -78,7 +78,7 @@ func TestReadTextFileBoundaryCases(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			gotContent, gotHasMore, err := readTextFile(t.Context(), filePath, tt.offset, tt.limit, 0)
+			gotContent, gotHasMore, err := readTextFile(t.Context(), filePath, filePath, tt.offset, tt.limit, 0)
 			require.NoError(t, err)
 			require.Equal(t, tt.wantContent, gotContent)
 			require.Equal(t, tt.wantHasMore, gotHasMore)
@@ -95,7 +95,7 @@ func TestReadTextFileTruncatesLongLines(t *testing.T) {
 	longLine := strings.Repeat("a", MaxLineLength+10)
 	require.NoError(t, os.WriteFile(filePath, []byte(longLine), 0o644))
 
-	content, hasMore, err := readTextFile(t.Context(), filePath, 0, 1, 0)
+	content, hasMore, err := readTextFile(t.Context(), filePath, filePath, 0, 1, 0)
 	require.NoError(t, err)
 	require.False(t, hasMore)
 	require.Equal(t, strings.Repeat("a", MaxLineLength)+"...", content)
@@ -110,7 +110,7 @@ func TestReadTextFileLineExceeding1MB(t *testing.T) {
 	hugeLine := strings.Repeat("A", 2*1024*1024) // 2MB — exceeds bufio.Scanner max
 	require.NoError(t, os.WriteFile(filePath, []byte(hugeLine), 0o644))
 
-	content, hasMore, err := readTextFile(t.Context(), filePath, 0, 1, 0)
+	content, hasMore, err := readTextFile(t.Context(), filePath, filePath, 0, 1, 0)
 	require.NoError(t, err)
 	require.False(t, hasMore)
 	require.Equal(t, strings.Repeat("A", MaxLineLength)+"...", content)
@@ -138,7 +138,10 @@ func TestViewToolAllowsSmallSectionsOfLargeFiles(t *testing.T) {
 
 	var meta ViewResponseMetadata
 	require.NoError(t, json.Unmarshal([]byte(resp.Metadata), &meta))
-	require.Equal(t, "target line", meta.Content)
+	require.NotContains(t, resp.Metadata, `"content"`, "the file text is kept once, in the content")
+	content, ok := ViewFileContent(resp.Content, meta)
+	require.True(t, ok)
+	require.Equal(t, "target line", content)
 }
 
 func TestViewToolBlocksOversizedReturnedSections(t *testing.T) {
@@ -264,12 +267,12 @@ func TestReadTextFileEnforcesMaxContentSize(t *testing.T) {
 	}
 	require.NoError(t, os.WriteFile(filePath, []byte(strings.Join(lines, "\n")), 0o644))
 
-	content, hasMore, err := readTextFile(t.Context(), filePath, 0, len(lines), MaxLineLength)
+	content, hasMore, err := readTextFile(t.Context(), filePath, filePath, 0, len(lines), MaxLineLength)
 	require.ErrorAs(t, err, &contentTooLargeError{})
 	require.Empty(t, content)
 	require.False(t, hasMore)
 
-	content, hasMore, err = readTextFile(t.Context(), filePath, 2, 1, MaxLineLength)
+	content, hasMore, err = readTextFile(t.Context(), filePath, filePath, 2, 1, MaxLineLength)
 	require.NoError(t, err)
 	require.Equal(t, "target line", content)
 	require.False(t, hasMore)
@@ -282,7 +285,7 @@ func TestReadTextFileAllowsExactMaxContentSize(t *testing.T) {
 	filePath := filepath.Join(workingDir, "exact-size.txt")
 	require.NoError(t, os.WriteFile(filePath, []byte("abcd\nefgh"), 0o644))
 
-	content, hasMore, err := readTextFile(t.Context(), filePath, 0, 2, len("abcd\nefgh"))
+	content, hasMore, err := readTextFile(t.Context(), filePath, filePath, 0, 2, len("abcd\nefgh"))
 	require.NoError(t, err)
 	require.Equal(t, "abcd\nefgh", content)
 	require.False(t, hasMore)
@@ -348,7 +351,7 @@ func (m mockFileTracker) ListReadFiles(ctx context.Context, sessionID string) ([
 
 func newViewToolForTest(workingDir string) fantasy.AgentTool {
 	permissions := &testutil.MockPermissionService{Broker: pubsub.NewBroker[permission.PermissionRequest]()}
-	return NewViewTool(nil, permissions, mockFileTracker{}, nil, workingDir)
+	return NewViewTool(nil, permissions, mockFileTracker{}, nil, workingDir, 0)
 }
 
 func runViewTool(t *testing.T, tool fantasy.AgentTool, ctx context.Context, params ViewParams) fantasy.ToolResponse {
@@ -421,38 +424,6 @@ func TestReadBuiltinFile(t *testing.T) {
 	})
 }
 
-func TestSniffImageMimeType(t *testing.T) {
-	t.Parallel()
-
-	jpegMagic := []byte{0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 'J', 'F', 'I', 'F'}
-	pngMagic := []byte{0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a}
-	gifMagic := []byte("GIF89a")
-	// Minimal RIFF/WEBP header.
-	webpMagic := append([]byte("RIFF\x00\x00\x00\x00WEBPVP8 "), make([]byte, 16)...)
-	random := []byte("not an image at all, just text")
-
-	cases := []struct {
-		name     string
-		data     []byte
-		fallback string
-		want     string
-	}{
-		{"jpeg bytes in .png file uses sniffed", jpegMagic, "image/png", "image/jpeg"},
-		{"png bytes in .jpg file uses sniffed", pngMagic, "image/jpeg", "image/png"},
-		{"gif bytes uses sniffed", gifMagic, "image/png", "image/gif"},
-		{"webp bytes uses sniffed", webpMagic, "image/png", "image/webp"},
-		{"matching extension and content keeps sniffed", pngMagic, "image/png", "image/png"},
-		{"unsniffable content falls back", random, "image/png", "image/png"},
-		{"empty content falls back", nil, "image/jpeg", "image/jpeg"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			require.Equal(t, tc.want, sniffImageMimeType(tc.data, tc.fallback))
-		})
-	}
-}
-
 func TestReadTextFileHidesSecretWindowHidesWithLineWhole(t *testing.T) {
 	t.Parallel()
 	password := strings.Repeat("Ab1(cD2)eF", 7000)
@@ -460,7 +431,7 @@ func TestReadTextFileHidesSecretWindowHidesWithLineWhole(t *testing.T) {
 		`"api_key":"` + strings.Repeat("Zq8wXk2p", 8300) + `"`
 	path := filepath.Join(t.TempDir(), "line")
 	require.NoError(t, os.WriteFile(path, []byte(line+"\n"), 0o600))
-	got, _, err := readTextFile(t.Context(), path, 0, 1, 0)
+	got, _, err := readTextFile(t.Context(), path, path, 0, 1, 0)
 	require.NoError(t, err)
 	require.NotContains(t, got, password[:10])
 	if !raceEnabled {
@@ -576,7 +547,36 @@ func TestReadTextFileMarksCutLineWhoseHeadJustFits(t *testing.T) {
 	require.True(t, strings.HasSuffix(got, "..."))
 	path := filepath.Join(t.TempDir(), "line")
 	require.NoError(t, os.WriteFile(path, []byte(s), 0o600))
-	got, _, err := readTextFile(t.Context(), path, 0, 1, 0)
+	got, _, err := readTextFile(t.Context(), path, path, 0, 1, 0)
 	require.NoError(t, err)
 	require.Equal(t, viewed(redact.Window(t.Context(), s, MaxLineLength)), got)
+}
+
+// TestViewReadsAndDescribesItsLimit verifies the tool reads the limit it was
+// built with and states that number once, in its description only.
+func TestViewReadsAndDescribesItsLimit(t *testing.T) {
+	t.Parallel()
+
+	workingDir := t.TempDir()
+	filePath := filepath.Join(workingDir, "long.txt")
+	var b strings.Builder
+	for i := range 300 {
+		fmt.Fprintf(&b, "line %d\n", i+1)
+	}
+	require.NoError(t, os.WriteFile(filePath, []byte(b.String()), 0o644))
+
+	permissions := &testutil.MockPermissionService{Broker: pubsub.NewBroker[permission.PermissionRequest]()}
+	tool := NewViewTool(nil, permissions, mockFileTracker{}, nil, workingDir, 100)
+	info := tool.Info()
+	require.Contains(t, info.Description, "default 100,")
+	schema, err := json.Marshal(info.Parameters)
+	require.NoError(t, err)
+	require.NotContains(t, string(schema), "Default", "the schema must not state its own default")
+
+	ctx := context.WithValue(context.Background(), SessionIDContextKey, "test-session")
+	resp := runViewTool(t, tool, ctx, ViewParams{FilePath: filePath})
+	require.Contains(t, resp.Content, "   100|line 100")
+	require.NotContains(t, resp.Content, "   101|")
+
+	require.Contains(t, newViewToolForTest(workingDir).Info().Description, fmt.Sprintf("default %d,", DefaultReadLimit))
 }

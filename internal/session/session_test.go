@@ -26,7 +26,7 @@ func TestEstimatedUsageStateSurvivesFetchModifySave(t *testing.T) {
 	created.CompletionTokens = 50
 	created.EstimatedUsage = true
 
-	saved, err := sessions.Save(t.Context(), created)
+	saved, err := sessions.Save(t.Context(), created, 0)
 	require.NoError(t, err)
 	require.True(t, saved.EstimatedUsage)
 
@@ -40,7 +40,7 @@ func TestEstimatedUsageStateSurvivesFetchModifySave(t *testing.T) {
 		ActiveForm: "Checking estimate state",
 	}}
 
-	updated, err := sessions.Save(t.Context(), fetched)
+	updated, err := sessions.Save(t.Context(), fetched, 0)
 	require.NoError(t, err)
 	require.True(t, updated.EstimatedUsage)
 
@@ -88,8 +88,7 @@ func TestRenameOnlyChangesTitle(t *testing.T) {
 	created, err := sessions.Create(t.Context(), "old")
 	require.NoError(t, err)
 	created.PromptTokens = 42
-	created.Cost = 1.5
-	_, err = sessions.Save(t.Context(), created)
+	_, err = sessions.Save(t.Context(), created, 1.5)
 	require.NoError(t, err)
 
 	renamed, err := sessions.Rename(t.Context(), created.ID, "new")
@@ -99,8 +98,29 @@ func TestRenameOnlyChangesTitle(t *testing.T) {
 	require.InDelta(t, 1.5, renamed.Cost, 0)
 }
 
-// TestMissingSessionIsNotFound verifies that Get and Rename report a missing
-// session as ErrNotFound while still matching sql.ErrNoRows.
+func TestRenameRejectsBlankTitles(t *testing.T) {
+	t.Parallel()
+	dataDir := t.TempDir()
+	t.Cleanup(func() { require.NoError(t, db.Release(dataDir)) })
+
+	conn, err := db.Connect(t.Context(), dataDir)
+	require.NoError(t, err)
+	sessions := NewService(db.New(conn), conn)
+
+	created, err := sessions.Create(t.Context(), "old")
+	require.NoError(t, err)
+	for _, title := range []string{"", " \t\n"} {
+		_, err := sessions.Rename(t.Context(), created.ID, title)
+		require.ErrorIs(t, err, ErrEmptyTitle, "title %q", title)
+	}
+
+	fetched, err := sessions.Get(t.Context(), created.ID)
+	require.NoError(t, err)
+	require.Equal(t, "old", fetched.Title)
+}
+
+// TestMissingSessionIsNotFound verifies that Get, Rename and Delete report a
+// missing session as ErrNotFound while still matching sql.ErrNoRows.
 func TestMissingSessionIsNotFound(t *testing.T) {
 	t.Parallel()
 	dataDir := t.TempDir()
@@ -115,6 +135,10 @@ func TestMissingSessionIsNotFound(t *testing.T) {
 	require.ErrorIs(t, err, sql.ErrNoRows)
 
 	_, err = sessions.Rename(t.Context(), "missing", "title")
+	require.ErrorIs(t, err, ErrNotFound)
+	require.ErrorIs(t, err, sql.ErrNoRows)
+
+	err = sessions.Delete(t.Context(), "missing")
 	require.ErrorIs(t, err, ErrNotFound)
 	require.ErrorIs(t, err, sql.ErrNoRows)
 }
@@ -178,12 +202,12 @@ func TestEstimatedUsageStateCanBeClearedByExplicitSave(t *testing.T) {
 	created.CompletionTokens = 50
 	created.EstimatedUsage = true
 
-	saved, err := sessions.Save(t.Context(), created)
+	saved, err := sessions.Save(t.Context(), created, 0)
 	require.NoError(t, err)
 	require.True(t, saved.EstimatedUsage)
 
 	saved.EstimatedUsage = false
-	updated, err := sessions.Save(t.Context(), saved)
+	updated, err := sessions.Save(t.Context(), saved, 0)
 	require.NoError(t, err)
 	require.False(t, updated.EstimatedUsage)
 
@@ -236,7 +260,7 @@ func TestSkillDisabledRoundTrip(t *testing.T) {
 	require.Empty(t, enabled)
 }
 
-func TestSaveDoesNotClobberChannelBinding(t *testing.T) {
+func TestSaveDoesNotClobberTitleOrChannel(t *testing.T) {
 	t.Parallel()
 	dataDir := t.TempDir()
 	t.Cleanup(func() {
@@ -254,16 +278,36 @@ func TestSaveDoesNotClobberChannelBinding(t *testing.T) {
 	require.NoError(t, err)
 	_, err = sessions.SetChannel(t.Context(), created.ID, "signal")
 	require.NoError(t, err)
-
-	// A fetch-modify-Save cycle whose snapshot predates the binding
-	// must not clear it: UpdateSession no longer writes the channel,
-	// SetSessionChannel owns it.
-	created.Title = "renamed"
-	saved, err := sessions.Save(t.Context(), created)
+	_, err = sessions.Rename(t.Context(), created.ID, "renamed")
 	require.NoError(t, err)
+
+	// A fetch-modify-Save cycle whose snapshot predates the rename and the
+	// binding must not undo them: UpdateSession writes neither.
+	// RenameSession and SetSessionChannel own them.
+	saved, err := sessions.Save(t.Context(), created, 1)
+	require.NoError(t, err)
+	require.InDelta(t, 1, saved.Cost, 0)
 	require.Equal(t, "renamed", saved.Title)
 
 	fetched, err := sessions.Get(t.Context(), created.ID)
 	require.NoError(t, err)
+	require.Equal(t, "renamed", fetched.Title)
 	require.Equal(t, "signal", fetched.Channel)
+}
+
+func TestSetTodosKeepsACostAddedMeanwhile(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	conn, err := db.Connect(t.Context(), dir)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Release(dir)) })
+	sessions := NewService(db.New(conn), conn)
+	sess, err := sessions.Create(t.Context(), "s")
+	require.NoError(t, err)
+	_, err = sessions.AddCost(t.Context(), sess.ID, 1.5)
+	require.NoError(t, err)
+	got, err := sessions.SetTodos(t.Context(), sess.ID, []Todo{{Content: "a", Status: TodoStatusPending}})
+	require.NoError(t, err)
+	require.InDelta(t, 1.5, got.Cost, 0.001)
+	require.Len(t, got.Todos, 1)
 }

@@ -1,6 +1,7 @@
 package chat
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/charmbracelet/crush/internal/mcpname"
@@ -55,4 +56,26 @@ func TestDockerMCPToolRendersBothSpellings(t *testing.T) {
 	// for the Docker server.
 	require.False(t, IsDockerMCPTool(mcpname.Tool("docker.", "mcp-add")))
 	require.False(t, IsDockerMCPTool("bash"))
+}
+
+// A call canceled before its input was written has only a name to show.
+func TestMCPToolWithoutInputKeepsItsName(t *testing.T) {
+	t.Parallel()
+
+	sty := styles.CharmtonePantera()
+	result := &message.ToolResult{ToolCallID: "c1", IsError: true, Outcome: message.ToolResultOutcomeCancelled}
+	for name, want := range map[string]string{
+		"mcp__prickly__tabs_context": "Prickly " + styles.ArrowRightIcon + " Tabs Context",
+		"mcp_github_get_me":          "Github " + styles.ArrowRightIcon + " Get me",
+		"some_tool":                  "Some tool",
+	} {
+		for _, compact := range []bool{false, true} {
+			item := NewToolMessageItem(&sty, "m1", message.ToolCall{ID: "c1", Name: name, Finished: true}, result, false, t.TempDir())
+			item.(Compactable).SetCompact(compact)
+			out := stripStyle(item.Render(120))
+			require.Contains(t, strings.ToLower(out), strings.ToLower(want))
+			require.NotContains(t, out, "Mcp")
+		}
+		require.Equal(t, strings.ToLower(want), strings.ToLower(prettifyToolName(name)))
+	}
 }

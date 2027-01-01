@@ -14,6 +14,7 @@ import (
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/home"
 	"github.com/charmbracelet/crush/internal/plugins"
+	"github.com/charmbracelet/crush/internal/stringext"
 	"github.com/charmbracelet/x/exp/charmtone"
 	"github.com/charmbracelet/x/term"
 	"github.com/spf13/cobra"
@@ -165,7 +166,7 @@ func runPluginInstall(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	out := cmd.OutOrStdout()
+	out := stringext.PrintableStyledWriter(cmd.OutOrStdout())
 	switch {
 	case res.UpToDate:
 		fmt.Fprintf(out, "%s is already up to date at %s\n", src, plugins.ShortSHA(res.Manifest.Commit))
@@ -176,7 +177,7 @@ func runPluginInstall(cmd *cobra.Command, args []string) error {
 	}
 	if !res.UpToDate {
 		printFileChanges(out, res)
-		fmt.Fprintf(out, "Where:  %s\n", dimStyle().Render(home.Short(res.Dir)))
+		fmt.Fprintf(out, "Where:  %s\n", dimStyle().Render(stringext.Printable(home.Short(res.Dir))))
 		printTrustNote(out, []string{res.Manifest.CommitURL})
 	}
 	return nil
@@ -215,12 +216,12 @@ func runPluginUpdate(cmd *cobra.Command, args []string) error {
 	}
 
 	gh := newGitHubClient()
-	out := cmd.OutOrStdout()
+	out := stringext.PrintableStyledWriter(cmd.OutOrStdout())
 	reviewed := make([]string, 0, len(targets))
 	for _, target := range targets {
 		if target.Err != nil {
 			failures = append(failures, target.Err)
-			fmt.Fprintf(out, "%s: %v\n", dimStyle().Render(home.Short(target.Dir)), target.Err)
+			fmt.Fprintf(out, "%s: %v\n", dimStyle().Render(stringext.Printable(home.Short(target.Dir))), stringext.PrintableError(target.Err))
 			continue
 		}
 		src, _, err := plugins.ParseSource(target.Manifest.Source)
@@ -237,7 +238,7 @@ func runPluginUpdate(cmd *cobra.Command, args []string) error {
 		})
 		if err != nil {
 			failures = append(failures, err)
-			fmt.Fprintf(out, "%s (%s): %v\n", src, target.Scope, err)
+			fmt.Fprintf(out, "%s (%s): %v\n", src, target.Scope, stringext.PrintableError(err))
 			continue
 		}
 		if res.UpToDate {
@@ -284,7 +285,7 @@ func runPluginList(cmd *cobra.Command, args []string) error {
 		return enc.Encode(rows)
 	}
 
-	out := cmd.OutOrStdout()
+	out := stringext.PrintableStyledWriter(cmd.OutOrStdout())
 	if len(installs) == 0 {
 		fmt.Fprintln(out, "No plugin repositories are installed.")
 		fmt.Fprintln(out, "Try: crush plugin install <author>/<repo>")
@@ -312,7 +313,7 @@ func runPluginList(cmd *cobra.Command, args []string) error {
 			// A damaged record names no source or commit, so the directory is
 			// the only thing a person can act on.
 			row.cells = [6]string{filepath.Base(install.Dir), "", "", "", string(install.Scope), "unreadable"}
-			unreadable = append(unreadable, fmt.Sprintf("%s: %v", home.Short(install.Dir), install.Err))
+			unreadable = append(unreadable, fmt.Sprintf("%s: %v", stringext.Printable(home.Short(install.Dir)), stringext.PrintableError(install.Err)))
 		case install.Modified:
 			drifted++
 			row.cells[5] = fmt.Sprintf("%d (modified)", len(install.Manifest.Files))
@@ -349,14 +350,14 @@ func runPluginUninstall(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	out := cmd.OutOrStdout()
+	out := stringext.PrintableStyledWriter(cmd.OutOrStdout())
 	for _, target := range targets {
 		m, err := plugins.Remove(target.Root, src)
 		if err != nil {
 			return err
 		}
 		fmt.Fprintf(out, "Removed %s (%s) at %s from %s\n",
-			src, target.Scope, plugins.ShortSHA(m.Commit), home.Short(target.Root))
+			src, target.Scope, plugins.ShortSHA(m.Commit), stringext.Printable(home.Short(target.Root)))
 	}
 	return nil
 }
@@ -371,7 +372,7 @@ func runPluginTrust(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	out := cmd.OutOrStdout()
+	out := stringext.PrintableStyledWriter(cmd.OutOrStdout())
 	reviewed := make([]string, 0, len(targets))
 	for _, target := range targets {
 		m, diff, err := plugins.Trust(target.Root, src)
@@ -379,9 +380,9 @@ func runPluginTrust(cmd *cobra.Command, args []string) error {
 			return err
 		}
 		fmt.Fprintf(out, "Trusted %s (%s) as it stands: %d %s at %s\n",
-			src, target.Scope, len(m.Files), plural("file", len(m.Files)), home.Short(target.Dir))
+			src, target.Scope, len(m.Files), plural("file", len(m.Files)), stringext.Printable(home.Short(target.Dir)))
 		for _, name := range diff.Names() {
-			fmt.Fprintf(out, "  %s\n", name)
+			fmt.Fprintf(out, "  %s\n", stringext.Printable(name))
 		}
 		reviewed = append(reviewed, m.CommitURL)
 	}
@@ -438,13 +439,13 @@ func pluginTargets(cmd *cobra.Command, src plugins.Source) ([]plugins.Installed,
 // a reader scans: what is new, what changed, what is gone.
 func printFileChanges(out io.Writer, res plugins.Result) {
 	for _, name := range res.Added {
-		fmt.Fprintf(out, "  + %s\n", name)
+		fmt.Fprintf(out, "  + %s\n", stringext.Printable(name))
 	}
 	for _, name := range res.Changed {
-		fmt.Fprintf(out, "  * %s\n", name)
+		fmt.Fprintf(out, "  * %s\n", stringext.Printable(name))
 	}
 	for _, name := range res.Removed {
-		fmt.Fprintf(out, "  - %s\n", name)
+		fmt.Fprintf(out, "  - %s\n", stringext.Printable(name))
 	}
 }
 
@@ -457,7 +458,7 @@ func printTrustNote(out io.Writer, commits []string) {
 		if url == "" {
 			continue
 		}
-		fmt.Fprintf(out, "  %s\n", commitStyle().Render(url))
+		fmt.Fprintf(out, "  %s\n", commitStyle().Render(stringext.Printable(url)))
 	}
 }
 
@@ -530,6 +531,11 @@ type pluginRow struct {
 // printPluginTable writes the list with the columns padded to their widest
 // entry. Without styled, for a pipe or a non-terminal, every cell is plain.
 func printPluginTable(out io.Writer, rows []pluginRow, styled bool) {
+	for r := range rows {
+		for i, cell := range rows[r].cells {
+			rows[r].cells[i] = stringext.Printable(cell)
+		}
+	}
 	widths := make([]int, len(pluginColumns))
 	for i, header := range pluginColumns {
 		widths[i] = lipgloss.Width(header)

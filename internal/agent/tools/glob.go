@@ -7,12 +7,12 @@ import (
 	"context"
 	_ "embed"
 	"fmt"
-	"html/template"
 	"log/slog"
 	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
+	"text/template"
 
 	"charm.land/fantasy"
 	"github.com/charmbracelet/crush/internal/config"
@@ -42,8 +42,8 @@ func globDescription() string {
 }
 
 type GlobParams struct {
-	Pattern string `json:"pattern" description:"The glob pattern to match files against"`
-	Path    string `json:"path,omitempty" description:"The directory to search in. Defaults to the current working directory."`
+	Pattern string `json:"pattern"`
+	Path    string `json:"path,omitempty" description:"Defaults to the project directory"`
 }
 
 type GlobResponseMetadata struct {
@@ -176,9 +176,11 @@ func runRipgrep(cmd *exec.Cmd, searchRoot string, limit int) ([]string, error) {
 		if len(path) > 0 {
 			path = strings.TrimRight(path, "\x00")
 			if path != "" {
-				absPath := filepathext.SmartJoin(searchRoot, path)
-				if !fsext.SkipHidden(absPath) {
-					matches = append(matches, absPath)
+				// Check the path below the root, as rg prints it: the root
+				// itself may sit in a directory named like "build". A
+				// ripgrep config can ask for slashes on Windows.
+				if !fsext.SkipHidden(filepath.FromSlash(path)) {
+					matches = append(matches, filepathext.SmartJoin(searchRoot, path))
 				}
 			}
 		}

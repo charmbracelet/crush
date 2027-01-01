@@ -1471,10 +1471,14 @@ func TestCommandsInTheClientsTerminal(t *testing.T) {
 		})
 		h := connect(t, cwd, mode)
 		h.init(acp.ClientCapabilities{Terminal: true})
+		// A command that ends before its call is announced shows no terminal.
+		hold := make(chan struct{})
+		h.client.holdTerminal = hold
 		id := h.newSession().SessionId
-		stop, err := h.prompt(id, acp.TextBlock("Run it"))
-		require.NoError(t, err)
-		require.Equal(t, acp.StopReasonEndTurn, stop)
+		done := promptAsync(h, id, "Run it")
+		eventually(t, func() bool { return len(toolCalls(h.client.updates(id), acp.ToolKindExecute)) == 1 }, "the call was not announced")
+		close(hold)
+		requireStop(t, done, acp.StopReasonEndTurn)
 		return h, p, id
 	}
 

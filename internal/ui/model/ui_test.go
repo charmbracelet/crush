@@ -371,7 +371,7 @@ func newTestUIWithConfig(t *testing.T, cfg *config.Config) *UI {
 
 // testWorkspace is a minimal [workspace.Workspace] stub for unit tests.
 type testWorkspace struct {
-	workspace.Workspace
+	idleWorkspace
 	cfg               *config.Config
 	setMainCalledWith string
 	setMainErr        error

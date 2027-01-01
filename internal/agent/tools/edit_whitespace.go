@@ -1,7 +1,6 @@
 package tools
 
 import (
-	"cmp"
 	"fmt"
 	"slices"
 	"strings"
@@ -122,11 +121,24 @@ func adaptIndentation(actualStr, oldStr, newStr, fileUnit string) string {
 		return newStr
 	}
 
+	// Indentation that oldStr uses is known from the lines it matched. The
+	// first use wins.
+	known := make(map[string]string)
+	for i, line := range slices.Backward(oldLines) {
+		if indent := leadingWS(line); indent != line && i < len(actualLines) {
+			known[indent] = leadingWS(actualLines[i])
+		}
+	}
+
 	from, to := firstIndent(oldLines), firstIndent(actualLines)
 	step := indentStep(from, slices.Concat(oldLines, newLines))
 	for i, line := range newLines {
 		indent := leadingWS(line)
 		if indent == line {
+			continue
+		}
+		if matched, ok := known[indent]; ok {
+			newLines[i] = matched + line[len(indent):]
 			continue
 		}
 		offset := indentWidth(indent, step) - indentWidth(from, step)
@@ -148,39 +160,42 @@ func adaptIndentation(actualStr, oldStr, newStr, fileUnit string) string {
 const tabOnlyStep = 1 << 10
 
 // indentStep returns how many columns one level takes in lines, which the
-// caller wrote around a first line indented by from. It is the distance from
-// that line that most other distances are a multiple of, as some lines are
-// aligned to others rather than indented.
+// caller wrote around a first line indented by from. Most indents, and most
+// distances from that first line, are a multiple of it. Not all are, as some
+// lines are aligned to others.
 func indentStep(from string, lines []string) int {
-	var distances []int
+	counts := make(map[int]int)
+	var widths []int
 	add := func(columns int) {
 		// A single column is an alignment, as in a block comment.
 		if columns = max(columns, -columns); columns > 1 {
-			distances = append(distances, columns)
+			if counts[columns] == 0 {
+				widths = append(widths, columns)
+			}
+			counts[columns]++
 		}
 	}
 	base := 0
 	if !strings.Contains(from, "\t") {
 		base = len(from)
-		add(base)
 	}
 	for _, line := range lines {
-		indent := leadingWS(line)
-		if indent != line && !strings.Contains(indent, "\t") {
+		if indent := leadingWS(line); indent != line && !strings.Contains(indent, "\t") {
+			add(len(indent))
 			add(len(indent) - base)
 		}
 	}
 
 	step, most := tabOnlyStep, 0
 	// On a tie, the usual widths win over what is likely an alignment.
-	for _, width := range slices.Concat([]int{4, 2, 8}, distances) {
-		if !slices.Contains(distances, width) {
+	for _, width := range slices.Concat([]int{4, 2, 8}, widths) {
+		if counts[width] == 0 {
 			continue
 		}
 		multiples := 0
-		for _, distance := range distances {
-			if distance%width == 0 {
-				multiples++
+		for columns, count := range counts {
+			if columns%width == 0 {
+				multiples += count
 			}
 		}
 		if multiples > most {
@@ -194,12 +209,6 @@ func indentStep(from string, lines []string) int {
 func indentWidth(indent string, step int) int {
 	tabs := strings.Count(indent, "\t")
 	return tabs*step + len(indent) - tabs
-}
-
-// continuesComment reports whether line looks like the " * text" of a block
-// comment, which is aligned to the line that opens it.
-func continuesComment(line string) bool {
-	return strings.HasPrefix(strings.TrimLeft(line, " \t"), "*")
 }
 
 // leadingWS returns the spaces and tabs line starts with.
@@ -229,7 +238,7 @@ func sameIndentation(a, b []string) bool {
 // "\t" for tab-indented files, or a string of N spaces for space-indented
 // files. Returns "" if indentation cannot be determined.
 func detectIndentUnit(lines []string) string {
-	unit, aligned := 0, 0
+	unit := 0
 	for _, line := range lines {
 		indent := leadingWS(line)
 		if indent == "" || indent == line {
@@ -238,15 +247,15 @@ func detectIndentUnit(lines []string) string {
 		if strings.Contains(indent, "\t") {
 			return "\t"
 		}
-		smallest := &unit
-		if continuesComment(line) {
-			smallest = &aligned
+		// The " * text" of a block comment is aligned, not indented.
+		if len(indent) == 1 && line[1] == '*' {
+			continue
 		}
-		if *smallest == 0 || len(indent) < *smallest {
-			*smallest = len(indent)
+		if unit == 0 || len(indent) < unit {
+			unit = len(indent)
 		}
 	}
-	return strings.Repeat(" ", cmp.Or(unit, aligned))
+	return strings.Repeat(" ", unit)
 }
 
 // diagnoseMismatch produces a diagnostic hint when old_string is not found

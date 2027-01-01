@@ -203,7 +203,7 @@ func TestForbiddenSummaryExpiresKey(t *testing.T) {
 
 	err = r.sub.Summarize(t.Context(), sess.ID, r.coord.mainModels().Large, "", nil, nil)
 	require.True(t, isForbidden(err), err)
-	require.True(t, r.coord.resolvedKeyFor("mock").stale)
+	require.True(t, r.coord.resolvedKeyFor("mock").stale.Load())
 }
 
 // Titles do not go through a turn, so a small model on another provider has
@@ -221,8 +221,8 @@ func TestRefusedTitleExpiresOtherProvidersKey(t *testing.T) {
 			require.NoError(t, err)
 
 			r.sub.GenerateTitle(t.Context(), sess.ID, "hello")
-			require.True(t, r.coord.resolvedKeyFor("other").stale)
-			require.False(t, r.coord.resolvedKeyFor("mock").stale)
+			require.True(t, r.coord.resolvedKeyFor("other").stale.Load())
+			require.False(t, r.coord.resolvedKeyFor("mock").stale.Load())
 		})
 	}
 }
@@ -244,6 +244,54 @@ func TestExpiredKeyFallsBackToLastGoodKey(t *testing.T) {
 		require.Equal(t, "first", c.resolveAPIKey(liveProvider(t, c, "mock")))
 		require.Equal(t, 1, commandRuns(t, c)-before)
 	}
+}
+
+// A refused turn must not wait for a key command that another session's build
+// is running, which holds the key's lock.
+func TestExpiringAKeyDoesNotWaitForItsCommand(t *testing.T) {
+	t.Parallel()
+	c := newKeyCommandCoordinator(t, keyCommand)
+	model := c.mainModels().Large
+	key := c.resolvedKeyFor("mock")
+	key.mu.Lock()
+	expired := make(chan struct{})
+	go func() {
+		defer close(expired)
+		model.expireKey()
+	}()
+	select {
+	case <-expired:
+	case <-time.After(10 * time.Second):
+		t.Error("expireKey waited for the key's lock")
+	}
+	key.mu.Unlock()
+	<-expired
+}
+
+// A refresh already deals with an earlier refusal.
+func TestRefreshedKeyIsNotResolvedAgain(t *testing.T) {
+	t.Parallel()
+	c := newKeyCommandCoordinator(t, keyCommand)
+	model := c.mainModels().Large
+	before := commandRuns(t, c)
+	model.expireKey()
+	require.NoError(t, c.refreshAPIKey("mock"))
+	require.Equal(t, "first", c.resolveAPIKey(liveProvider(t, c, "mock")))
+	require.Equal(t, 1, commandRuns(t, c)-before)
+}
+
+// A catalog's "$VAR" key is unset for anyone who signs in instead, so that
+// must not warn on every build.
+func TestUnsetKeyVariableIsNoWarning(t *testing.T) {
+	c := newKeyCommandCoordinator(t, "$CRUSH_TEST_UNSET_KEY")
+	var logs bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	require.Empty(t, c.resolveAPIKey(liveProvider(t, c, "mock")))
+	require.Contains(t, logs.String(), "Failed to resolve API key")
+	require.NotContains(t, logs.String(), "level=WARN")
 }
 
 // A command that succeeds without printing anything has given no key, so

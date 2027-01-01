@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"charm.land/catwalk/v3/pkg/catwalk"
 	"charm.land/fantasy"
@@ -98,7 +99,9 @@ type resolvedKey struct {
 	resolver config.VariableResolver
 	template string
 	value    string
-	stale    bool // The provider refused the value, so resolve it again.
+	// stale is set when the provider refused the value, to resolve it again.
+	// It needs no lock, which a slow key command can hold for minutes.
+	stale atomic.Bool
 }
 
 func (c *coordinator) resolvedKeyFor(providerID string) *resolvedKey {
@@ -127,14 +130,18 @@ func (c *coordinator) resolveAPIKey(providerCfg config.ProviderConfig) string {
 	// Read before resolving: a reload meanwhile leaves the key stale.
 	resolver := c.cfg.Resolver()
 	current := key.resolver == resolver && key.template == providerCfg.APIKey
-	if current && !key.stale {
+	// Cleared even if resolving fails, so each refusal costs one attempt.
+	if stale := key.stale.Swap(false); current && !stale {
 		return key.value
 	}
-	// Cleared even if this fails, so each refusal costs one attempt.
-	key.stale = false
 	value, err := c.resolveTemplate(providerCfg.APIKey)
 	if err != nil {
-		slog.Warn("Failed to resolve API key",
+		level := slog.LevelWarn
+		if !current && errors.Is(err, errEmptyAPIKey) {
+			// Nothing was lost: the provider may have a login or need no key.
+			level = slog.LevelDebug
+		}
+		slog.Log(context.Background(), level, "Failed to resolve API key",
 			"provider", providerCfg.ID, "reason", keyFailure(err), "keeping_last_key", current)
 		if current {
 			return key.value
@@ -163,7 +170,8 @@ func (c *coordinator) refreshAPIKey(providerID string) error {
 	}
 	key := c.resolvedKeyFor(providerID)
 	key.mu.Lock()
-	key.resolver, key.template, key.value, key.stale = resolver, providerCfg.APIKey, value, false
+	key.resolver, key.template, key.value = resolver, providerCfg.APIKey, value
+	key.stale.Store(false)
 	key.mu.Unlock()
 	c.modelsGen.Add(1)
 	return nil
@@ -180,10 +188,7 @@ func (m Model) expireKey() {
 	if !ok || !strings.Contains(providerCfg.APIKey, "$") {
 		return
 	}
-	key := c.resolvedKeyFor(providerCfg.ID)
-	key.mu.Lock()
-	key.stale = true
-	key.mu.Unlock()
+	c.resolvedKeyFor(providerCfg.ID).stale.Store(true)
 	c.modelsGen.Add(1)
 }
 

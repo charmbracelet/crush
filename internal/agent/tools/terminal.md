@@ -18,7 +18,7 @@ Each write and paste asks the user for permission, since a shell runs whatever y
 <input>
 - Use named keys, not raw escape sequences; they are encoded for the mode the program enabled. Examples: "enter", "up", "pagedown", "shift+tab", "ctrl+c", "f5", "alt+enter".
 - Use paste for multi-line text so it is inserted, not run line by line.
-- Mouse coordinates are 1-based and match the cursor position read reports. Programs without mouse tracking ignore mouse events.
+- Mouse coordinates are 1-based and match the cursor position read reports. Programs without mouse tracking ignore mouse events, but full-screen ones get the wheel as arrow keys.
 - Each write returns the redrawn screen. Drive TUIs in small steps and follow the key hints on screen.
 - To wait for a prompt, read with wait_for instead of polling or guessing settle_ms.
 </input>

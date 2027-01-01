@@ -8,7 +8,9 @@ import (
 	"testing"
 	"time"
 
-	"charm.land/fantasy"
+	"charm.land/fantasy/v2"
+	fantasyagent "charm.land/fantasy/v2/agent"
+	"charm.land/fantasy/v2/fantasytest"
 	"github.com/charmbracelet/crush/internal/agent/notify"
 	"github.com/charmbracelet/crush/internal/agent/tools"
 	"github.com/charmbracelet/crush/internal/message"
@@ -21,7 +23,7 @@ import (
 // the todos tool with it, "noop" calls the noop tool, anything else is a
 // final reply.
 type todoScriptModel struct {
-	finishStreamModel
+	*fantasytest.Fake
 	mu      sync.Mutex
 	steps   []string
 	prompts []string
@@ -29,16 +31,22 @@ type todoScriptModel struct {
 	fullAt int
 }
 
-func (m *todoScriptModel) Stream(ctx context.Context, call fantasy.Call) (fantasy.StreamResponse, error) {
-	if len(call.Tools) == 0 {
-		return (&finishStreamModel{text: "title"}).Stream(ctx, call)
+func newTodoScriptModel(steps ...string) *todoScriptModel {
+	m := &todoScriptModel{steps: steps}
+	m.Fake = &fantasytest.Fake{Reply: m.reply}
+	return m
+}
+
+func (m *todoScriptModel) reply(_ context.Context, _ int, req *fantasy.Request) fantasytest.Turn {
+	if len(req.Tools) == 0 {
+		return textTurn("title")
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	n := len(m.prompts)
-	m.prompts = append(m.prompts, fmt.Sprintf("%+v", call.Prompt[len(call.Prompt)-1]))
+	m.prompts = append(m.prompts, req.Messages[len(req.Messages)-1].Text())
 	if n >= len(m.steps) {
-		return nil, fmt.Errorf("the script has no step %d", n)
+		return fantasytest.Turn{Err: &fantasy.Error{Kind: fantasy.ErrInvalidRequest, Message: fmt.Sprintf("the script has no step %d", n)}}
 	}
 	step := m.steps[n]
 	name, input := "noop", fmt.Sprintf(`{"n":%d}`, n)
@@ -46,29 +54,29 @@ func (m *todoScriptModel) Stream(ctx context.Context, call fantasy.Call) (fantas
 	case strings.HasPrefix(step, "{"):
 		name, input = tools.TodosToolName, step
 	case step != "noop":
-		return (&finishStreamModel{text: step}).Stream(ctx, call)
+		return textTurn(step)
 	}
-	var usage fantasy.Usage
+	turn := toolCallTurn(name, input)
 	if m.fullAt > 0 && n == m.fullAt {
-		usage.InputTokens = 190_000
+		turn.Usage.InputTokens = 190_000
 	}
-	id := fmt.Sprintf("call-%d", n)
-	return func(yield func(fantasy.StreamPart) bool) {
-		_ = yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeToolInputStart, ID: id, ToolCallName: name}) &&
-			yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeToolInputEnd, ID: id}) &&
-			yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeToolCall, ID: id, ToolCallName: name, ToolCallInput: input}) &&
-			yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeFinish, FinishReason: fantasy.FinishReasonToolCalls, Usage: usage})
-	}, nil
+	return turn
+}
+
+// noopParams takes the step number, which keeps the script's calls distinct
+// for loop detection.
+type noopParams struct {
+	N int `json:"n"`
 }
 
 func todoAgent(t *testing.T, steps ...string) (*sessionAgent, *todoScriptModel, fakeEnv, session.Session) {
 	t.Helper()
 	env := testEnv(t)
-	noop := fantasy.NewAgentTool("noop", "Do nothing.", func(context.Context, struct{}, fantasy.ToolCall) (fantasy.ToolResponse, error) {
-		return fantasy.NewTextResponse("ok"), nil
+	noop := newParallelTool("noop", "Do nothing.", func(context.Context, noopParams, fantasy.ToolCall) (fantasyagent.Result, error) {
+		return fantasyagent.Text("ok"), nil
 	})
-	model := &todoScriptModel{steps: steps}
-	agent := testSessionAgent(env, model, &finishStreamModel{text: "title"}, "system", tools.NewTodosTool(env.sessions), noop).(*sessionAgent)
+	model := newTodoScriptModel(steps...)
+	agent := testSessionAgent(env, model, textModel("title"), "system", tools.NewTodosTool(env.sessions), noop).(*sessionAgent)
 	sess, err := env.sessions.Create(t.Context(), "session")
 	require.NoError(t, err)
 	return agent, model, env, sess
@@ -261,14 +269,14 @@ func TestAnswerDuringTheTurnUnblocks(t *testing.T) {
 	t.Parallel()
 	agent, model, env, sess := todoAgent(t, twoTodos, `{"blocked":"the API key"}`, "noop", "Thanks.", `{"done":[1,2]}`)
 	queued := false
-	noop := fantasy.NewAgentTool("noop", "Do nothing.", func(context.Context, struct{}, fantasy.ToolCall) (fantasy.ToolResponse, error) {
+	noop := newParallelTool("noop", "Do nothing.", func(context.Context, noopParams, fantasy.ToolCall) (fantasyagent.Result, error) {
 		if !queued {
 			queued = true
 			agent.enqueueCall(SessionAgentCall{SessionID: sess.ID, Prompt: "it is hunter2"})
 		}
-		return fantasy.NewTextResponse("ok"), nil
+		return fantasyagent.Text("ok"), nil
 	})
-	agent.SetTools([]fantasy.AgentTool{tools.NewTodosTool(env.sessions), noop})
+	agent.SetTools([]fantasyagent.Tool{tools.NewTodosTool(env.sessions), noop})
 	_, err := agent.Run(t.Context(), SessionAgentCall{SessionID: sess.ID, Prompt: "do both"})
 	require.NoError(t, err)
 	require.Len(t, model.prompts, 5, "an answered list is followed up again")
@@ -277,11 +285,11 @@ func TestAnswerDuringTheTurnUnblocks(t *testing.T) {
 func TestPromptJoiningAReportTurnIsFollowedUp(t *testing.T) {
 	t.Parallel()
 	agent, model, env, sess := todoAgent(t, "noop", twoTodos, "Stopping.", `{"done":[1,2]}`)
-	noop := fantasy.NewAgentTool("noop", "Do nothing.", func(context.Context, struct{}, fantasy.ToolCall) (fantasy.ToolResponse, error) {
+	noop := newParallelTool("noop", "Do nothing.", func(context.Context, noopParams, fantasy.ToolCall) (fantasyagent.Result, error) {
 		agent.enqueueCall(SessionAgentCall{SessionID: sess.ID, Prompt: "do both"})
-		return fantasy.NewTextResponse("ok"), nil
+		return fantasyagent.Text("ok"), nil
 	})
-	agent.SetTools([]fantasy.AgentTool{tools.NewTodosTool(env.sessions), noop})
+	agent.SetTools([]fantasyagent.Tool{tools.NewTodosTool(env.sessions), noop})
 	report := message.SubAgentReport{Label: "a", Output: "done"}
 	_, err := agent.Run(t.Context(), SessionAgentCall{SessionID: sess.ID, Prompt: report.PromptText(), Report: &report})
 	require.NoError(t, err)
@@ -452,11 +460,11 @@ func TestCancelClientStopsFollowUpsAReportStarted(t *testing.T) {
 	_, err := agent.Run(t.Context(), SessionAgentCall{SessionID: sess.ID, ClientID: "c", Prompt: "do both"})
 	require.NoError(t, err)
 	agent.backgroundWork = nil
-	noop := fantasy.NewAgentTool("noop", "Do nothing.", func(context.Context, struct{}, fantasy.ToolCall) (fantasy.ToolResponse, error) {
+	noop := newParallelTool("noop", "Do nothing.", func(context.Context, noopParams, fantasy.ToolCall) (fantasyagent.Result, error) {
 		agent.CancelClient(sess.ID, "c")
-		return fantasy.NewTextResponse("ok"), nil
+		return fantasyagent.Text("ok"), nil
 	})
-	agent.SetTools([]fantasy.AgentTool{tools.NewTodosTool(env.sessions), noop})
+	agent.SetTools([]fantasyagent.Tool{tools.NewTodosTool(env.sessions), noop})
 	report := message.SubAgentReport{Label: "a", Output: "done"}
 	_, err = agent.Run(t.Context(), SessionAgentCall{SessionID: sess.ID, Prompt: report.PromptText(), Report: &report})
 	require.NoError(t, err)

@@ -2,13 +2,11 @@ package tools
 
 import (
 	"context"
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
-	"charm.land/fantasy"
 	"github.com/charmbracelet/crush/internal/permission/testutil"
 	"github.com/stretchr/testify/require"
 )
@@ -33,15 +31,7 @@ func TestWriteToolWritesEmptyNewFile(t *testing.T) {
 
 	tool := NewWriteTool(nil, &testutil.MockPermissionService{}, &mockHistoryService{}, mockFileTrackerService{}, workingDir)
 
-	input, err := json.Marshal(WriteParams{FilePath: "empty.txt", Content: ""})
-	require.NoError(t, err)
-
-	resp, err := tool.Run(ctx, fantasy.ToolCall{
-		ID:    "test-call",
-		Name:  WriteToolName,
-		Input: string(input),
-	})
-	require.NoError(t, err)
+	resp := asTestResponse(tool.Run(ctx, newToolCall("test-call", WriteToolName, WriteParams{FilePath: "empty.txt", Content: ""})))
 	require.False(t, resp.IsError)
 
 	b, err := os.ReadFile(filepath.Join(workingDir, "empty.txt"))

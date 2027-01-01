@@ -2,6 +2,7 @@ package backend
 
 import (
 	"context"
+	"encoding/json/jsontext"
 	"image/color"
 	"runtime"
 	"strconv"
@@ -9,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"charm.land/fantasy"
+	"charm.land/fantasy/v2"
 	"github.com/charmbracelet/crush/internal/agent/tools"
 	"github.com/charmbracelet/crush/internal/app"
 	"github.com/charmbracelet/crush/internal/message"
@@ -388,9 +389,18 @@ func TestUsersTerminalAndTheAgent(t *testing.T) {
 	ask := func(chat, input string) string {
 		t.Helper()
 		ctx := context.WithValue(t.Context(), tools.SessionIDContextKey, chat)
-		resp, err := tool.Run(ctx, fantasy.ToolCall{ID: "call", Name: tools.TerminalToolName, Input: input})
-		require.NoError(t, err)
-		return resp.Content
+		resp, err := tool.Run(ctx, fantasy.ToolCall{ID: "call", Name: tools.TerminalToolName, Input: jsontext.Value(input)})
+		// A refusal is an error result, whose text is what the model reads.
+		if len(resp.Parts) == 0 {
+			require.NoError(t, err)
+		}
+		var text strings.Builder
+		for _, part := range resp.Parts {
+			if part.Kind == fantasy.PartText {
+				text.WriteString(part.Text)
+			}
+		}
+		return text.String()
 	}
 
 	events := ws.terminalBroker().Subscribe(t.Context())

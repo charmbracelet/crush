@@ -10,7 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"charm.land/fantasy"
+	"charm.land/fantasy/v2"
+	fantasyagent "charm.land/fantasy/v2/agent"
 	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/session"
@@ -28,7 +29,7 @@ type jobFixture struct {
 	model *todoScriptModel
 	entry *dispatchedAgent
 	job   *shell.BackgroundShell
-	done  chan fantasy.ToolResponse
+	done  chan string
 	// again runs on each "noop" call after the first.
 	again func()
 }
@@ -50,51 +51,51 @@ func startJobFixture(t *testing.T, command string, setup func(*jobFixture), step
 	child, err := env.sessions.CreateTaskSession(t.Context(), "child-"+parent.ID, parent.ID, "child")
 	require.NoError(t, err)
 
-	f := &jobFixture{c: c, env: env, model: &todoScriptModel{steps: steps}, done: make(chan fantasy.ToolResponse, 1)}
+	f := &jobFixture{c: c, env: env, model: newTodoScriptModel(steps...), done: make(chan string, 1)}
 	setup(f)
-	noop := fantasy.NewAgentTool("noop", "Start the job.", func(ctx context.Context, _ struct{}, _ fantasy.ToolCall) (fantasy.ToolResponse, error) {
+	noop := newParallelTool("noop", "Start the job.", func(ctx context.Context, _ noopParams, _ fantasy.ToolCall) (fantasyagent.Result, error) {
 		if f.job != nil {
 			if f.again != nil {
 				f.again()
 			}
-			return fantasy.NewTextResponse("ok"), nil
+			return fantasyagent.Text("ok"), nil
 		}
 		jobs := shell.GetBackgroundShellManager()
 		job, err := jobs.Start(context.WithoutCancel(ctx), shell.JobScope{Owner: c, Session: parent.ID}, &shell.Options{WorkingDir: env.workingDir}, command, "", 5)
 		if err != nil {
-			return fantasy.ToolResponse{}, err
+			return fantasyagent.Result{}, err
 		}
 		job.MarkBackground(child.ID)
 		job.ReportWhenDone(func() { c.reportJob(child.ID, job) })
 		f.job = job
-		return fantasy.NewTextResponse("started"), nil
+		return fantasyagent.Text("started"), nil
 	})
 	large := c.mainModels().Large
 	model := Model{Model: f.model, CatwalkCfg: large.CatwalkCfg, ModelCfg: large.ModelCfg}
 	model.CatwalkCfg.ContextWindow = 200_000
 	agent := NewSessionAgent(SessionAgentOptions{
 		MCP: mcp.NewManager(nil), Cfg: c.cfg, Models: fixedModels(model, model),
-		Sessions: env.sessions, Messages: env.messages, IsSubAgent: true, Tools: []fantasy.AgentTool{noop},
+		Sessions: env.sessions, Messages: env.messages, IsSubAgent: true, Tools: []fantasyagent.Tool{noop},
 	})
 	f.entry = newDispatchedAgent("betty-job", accessRead, child.ID, parent.ID, agent)
 	c.dispatched.Set(dispatchKey(parent.ID, "betty-job"), f.entry)
 	ctx, gen, ok := f.entry.claim()
 	require.True(t, ok)
 	f.entry.runInline(gen)
-	c.runDispatched(ctx, f.entry, gen, func(ctx context.Context) (fantasy.ToolResponse, error) {
+	c.runDispatched(ctx, f.entry, gen, func(ctx context.Context) (fantasyagent.Result, error) {
 		call, err := c.subAgentCall(agent, child.ID, "do it")
 		if err != nil {
-			return fantasy.ToolResponse{}, err
+			return fantasyagent.Result{}, err
 		}
 		turn, err := c.runSubAgentToEnd(ctx, agent, call)
 		if err != nil {
-			resp := fantasy.NewTextErrorResponse(withEarlierAnswer(err.Error(), turn))
-			f.done <- resp
-			return resp, nil
+			text := withEarlierAnswer(err.Error(), turn)
+			f.done <- text
+			return textErrorResult(text)
 		}
-		resp, _ := c.subAgentTurnResponse(ctx, agent, child.ID, "betty-job", true, turn)
-		f.done <- resp
-		return resp, nil
+		resp, _, err := c.subAgentTurnResponse(ctx, agent, child.ID, "betty-job", true, turn)
+		f.done <- resultText(resp)
+		return resp, err
 	})
 	return f
 }
@@ -102,9 +103,9 @@ func startJobFixture(t *testing.T, command string, setup func(*jobFixture), step
 func (f *jobFixture) answer(t *testing.T) string {
 	t.Helper()
 	select {
-	case resp := <-f.done:
+	case answer := <-f.done:
 		require.True(t, f.entry.awaitSettled(10*time.Second))
-		return resp.Content
+		return answer
 	case <-time.After(30 * time.Second):
 		require.FailNow(t, "the subagent never finished")
 		return ""
@@ -273,9 +274,8 @@ func TestLaterFailureKeepsTheAnswer(t *testing.T) {
 }
 
 func keeperTurn(text string) turnOutcome {
-	content := fantasy.ResponseContent{fantasy.TextContent{Text: text}}
-	step := fantasy.StepResult{Response: fantasy.Response{Content: content, FinishReason: fantasy.FinishReasonStop}}
-	return turnOutcome{result: &fantasy.AgentResult{Steps: []fantasy.StepResult{step}, Response: step.Response}}
+	step := StepResult{Response: fantasy.Response{Message: fantasy.Assistant(text), Finish: fantasy.FinishStop}}
+	return turnOutcome{result: &RunResult{Steps: []StepResult{step}, Response: step.Response}}
 }
 
 func TestKeeperTellsAnswersFromReplies(t *testing.T) {
@@ -319,7 +319,9 @@ func TestWrapUpKeepsItsReport(t *testing.T) {
 	r.turnEnded(SessionAgentCall{}, keeperTurn("The report."))
 	r.turnEnded(SessionAgentCall{}, keeperTurn("Also did that."))
 	require.Len(t, r.turns, 2)
-	require.Equal(t, "The report.", subAgentResponse(r.turns[0]).Content)
+	resp, err := subAgentResponse(r.turns[0])
+	require.NoError(t, err)
+	require.Equal(t, "The report.", resultText(resp))
 }
 
 // What a subagent's own search finds goes to that subagent, not to the main

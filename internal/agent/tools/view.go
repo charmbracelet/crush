@@ -22,7 +22,8 @@ import (
 	"text/template"
 	"unicode/utf8"
 
-	"charm.land/fantasy"
+	"charm.land/fantasy/v2"
+	fantasyagent "charm.land/fantasy/v2/agent"
 	"github.com/charmbracelet/crush/internal/filepathext"
 	"github.com/charmbracelet/crush/internal/filetracker"
 	"github.com/charmbracelet/crush/internal/fsext"
@@ -112,15 +113,15 @@ func NewViewTool(
 	workingDir string,
 	readLimit int,
 	skillsRoots ...string,
-) fantasy.AgentTool {
+) fantasyagent.Tool {
 	root := fsext.NewRoot(workingDir)
 	readLimit = cmp.Or(readLimit, DefaultReadLimit)
-	return fantasy.NewAgentTool(
+	return NewTool(
 		ViewToolName,
 		viewDescription(readLimit),
-		func(ctx context.Context, params ViewParams, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
+		func(ctx context.Context, params ViewParams, call fantasy.ToolCall) (fantasyagent.Result, error) {
 			if params.FilePath == "" {
-				return fantasy.NewTextErrorResponse("file_path is required"), nil
+				return ErrorResult("file_path is required")
 			}
 
 			// Handle builtin skill files (crush: prefix).
@@ -134,7 +135,7 @@ func NewViewTool(
 
 			sessionID := GetSessionFromContext(ctx)
 			if sessionID == "" {
-				return fantasy.ToolResponse{}, fmt.Errorf("session ID is required for accessing files outside working directory")
+				return fantasyagent.Result{}, fmt.Errorf("session ID is required for accessing files outside working directory")
 			}
 
 			// Skill files are read without asking; anything else outside the working directory asks.
@@ -158,10 +159,10 @@ func NewViewTool(
 					},
 				})
 				if err != nil {
-					return fantasy.ToolResponse{}, err
+					return fantasyagent.Result{}, err
 				}
 				if !granted {
-					return NewPermissionDeniedResponse(), nil
+					return NewPermissionDeniedResponse()
 				}
 			}
 
@@ -187,19 +188,19 @@ func NewViewTool(
 						}
 
 						if len(suggestions) > 0 {
-							return fantasy.NewTextErrorResponse(fmt.Sprintf("File not found: %s\n\nDid you mean one of these?\n%s",
-								filePath, strings.Join(suggestions, "\n"))), nil
+							return ErrorResult(fmt.Sprintf("File not found: %s\n\nDid you mean one of these?\n%s",
+								filePath, strings.Join(suggestions, "\n")))
 						}
 					}
 
-					return fantasy.NewTextErrorResponse(fmt.Sprintf("File not found: %s", filePath)), nil
+					return ErrorResult(fmt.Sprintf("File not found: %s", filePath))
 				}
-				return fantasy.NewTextErrorResponse(fmt.Sprintf("Failed to access file: %s", err)), nil
+				return ErrorResult(fmt.Sprintf("Failed to access file: %s", err))
 			}
 
 			// Check if it's a directory
 			if fileInfo.IsDir() {
-				return fantasy.NewTextErrorResponse(fmt.Sprintf("Path is a directory, not a file: %s", filePath)), nil
+				return ErrorResult(fmt.Sprintf("Path is a directory, not a file: %s", filePath))
 			}
 
 			// Set default limit if not provided (no limit for SKILL.md files)
@@ -214,16 +215,16 @@ func NewViewTool(
 			isSupportedImage, mimeType := getImageMimeType(filePath)
 			if isSupportedImage {
 				if fileInfo.Size() > MaxViewSize {
-					return fantasy.NewTextErrorResponse(fmt.Sprintf("Image file is too large (%d bytes). Maximum size is %d bytes",
-						fileInfo.Size(), MaxViewSize)), nil
+					return ErrorResult(fmt.Sprintf("Image file is too large (%d bytes). Maximum size is %d bytes",
+						fileInfo.Size(), MaxViewSize))
 				}
 				if !GetSupportsImagesFromContext(ctx) {
-					return UnsupportedMediaResponse(GetModelNameFromContext(ctx)), nil
+					return UnsupportedMediaResponse(GetModelNameFromContext(ctx))
 				}
 
 				imageData, readErr := os.ReadFile(realPath)
 				if readErr != nil {
-					return fantasy.NewTextErrorResponse(fmt.Sprintf("Failed to read image file: %s", readErr)), nil
+					return ErrorResult(fmt.Sprintf("Failed to read image file: %s", readErr))
 				}
 
 				// Some tools save files with a mismatched extension
@@ -238,19 +239,19 @@ func NewViewTool(
 				// the provider on every later request, so refuse it here.
 				cfg, _, cfgErr := image.DecodeConfig(bytes.NewReader(imageData))
 				if cfgErr != nil {
-					return fantasy.NewTextErrorResponse(fmt.Sprintf("Image file is corrupt or not a valid image: %s", cfgErr)), nil
+					return ErrorResult(fmt.Sprintf("Image file is corrupt or not a valid image: %s", cfgErr))
 				}
 				// A tiny file can claim huge dimensions, so check them
 				// before a full decode allocates the pixel buffer.
 				if cfg.Width <= 0 || cfg.Height <= 0 || int64(cfg.Width)*int64(cfg.Height) > maxImagePixels {
-					return fantasy.NewTextErrorResponse(fmt.Sprintf("Image dimensions %dx%d are invalid or too large. Maximum is %d pixels",
-						cfg.Width, cfg.Height, maxImagePixels)), nil
+					return ErrorResult(fmt.Sprintf("Image dimensions %dx%d are invalid or too large. Maximum is %d pixels",
+						cfg.Width, cfg.Height, maxImagePixels))
 				}
 				if _, _, decodeErr := image.Decode(bytes.NewReader(imageData)); decodeErr != nil {
-					return fantasy.NewTextErrorResponse(fmt.Sprintf("Image file is corrupt or not a valid image: %s", decodeErr)), nil
+					return ErrorResult(fmt.Sprintf("Image file is corrupt or not a valid image: %s", decodeErr))
 				}
 
-				return fantasy.NewImageResponse(imageData, mimeType), nil
+				return MediaResult(mimeType, imageData), nil
 			}
 
 			// Read the file content
@@ -262,13 +263,13 @@ func NewViewTool(
 			if err != nil {
 				var tooLarge contentTooLargeError
 				if errors.As(err, &tooLarge) {
-					return fantasy.NewTextErrorResponse(fmt.Sprintf("Content section is too large (%d bytes). Maximum size is %d bytes",
-						tooLarge.Size, tooLarge.Max)), nil
+					return ErrorResult(fmt.Sprintf("Content section is too large (%d bytes). Maximum size is %d bytes",
+						tooLarge.Size, tooLarge.Max))
 				}
-				return fantasy.NewTextErrorResponse(fmt.Sprintf("Failed to read file: %s", err)), nil
+				return ErrorResult(fmt.Sprintf("Failed to read file: %s", err))
 			}
 			if !utf8.ValidString(content) {
-				return fantasy.NewTextErrorResponse("File content is not valid UTF-8"), nil
+				return ErrorResult("File content is not valid UTF-8")
 			}
 
 			// Nothing changed, so open the file for later calls without waiting.
@@ -287,8 +288,8 @@ func NewViewTool(
 				}
 			}
 
-			return fantasy.WithResponseMetadata(
-				fantasy.NewTextResponse(output),
+			return WithMetadata(
+				TextResult(output),
 				meta,
 			), nil
 		},
@@ -520,18 +521,18 @@ func isInSkillsPath(filePath string, skillsRoots []string) bool {
 }
 
 // readBuiltinFile reads a file from the embedded builtin skills filesystem.
-func readBuiltinFile(params ViewParams, skillTracker *skills.Tracker) (fantasy.ToolResponse, error) {
+func readBuiltinFile(params ViewParams, skillTracker *skills.Tracker) (fantasyagent.Result, error) {
 	embeddedPath := "builtin/" + strings.TrimPrefix(params.FilePath, skills.BuiltinPrefix)
 	builtinFS := skills.BuiltinFS()
 
 	data, err := fs.ReadFile(builtinFS, embeddedPath)
 	if err != nil {
-		return fantasy.NewTextErrorResponse(fmt.Sprintf("Builtin file not found: %s", params.FilePath)), nil
+		return ErrorResult(fmt.Sprintf("Builtin file not found: %s", params.FilePath))
 	}
 
 	content := string(data)
 	if !utf8.ValidString(content) {
-		return fantasy.NewTextErrorResponse("File content is not valid UTF-8"), nil
+		return ErrorResult("File content is not valid UTF-8")
 	}
 
 	limit := params.Limit
@@ -558,8 +559,8 @@ func readBuiltinFile(params ViewParams, skillTracker *skills.Tracker) (fantasy.T
 		skillTracker.MarkLoaded(skill.Name)
 	}
 
-	return fantasy.WithResponseMetadata(
-		fantasy.NewTextResponse(output),
+	return WithMetadata(
+		TextResult(output),
 		meta,
 	), nil
 }

@@ -11,7 +11,8 @@ import (
 	"strings"
 	"time"
 
-	"charm.land/fantasy"
+	"charm.land/fantasy/v2"
+	fantasyagent "charm.land/fantasy/v2/agent"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/csync"
 	"github.com/charmbracelet/crush/internal/permission"
@@ -116,13 +117,13 @@ const terminalUnavailableMessage = "the terminal tool is unavailable in this env
 // NewTerminalTool returns the terminal tool. env returns the environment
 // programs start with when they run in this process, as for the bash tool; a
 // client a call is forwarded to uses its own.
-func NewTerminalTool(permissions permission.Service, terminals terminal.Service, workingDir, spillDir string, perms *config.Permissions, env func() []string) fantasy.AgentTool {
+func NewTerminalTool(permissions permission.Service, terminals terminal.Service, workingDir, spillDir string, perms *config.Permissions, env func() []string) fantasyagent.Tool {
 	blocked := resolveBlockedCommands(perms)
 	navApproved := csync.NewMap[string, struct{}]()
-	return fantasy.NewAgentTool(
+	return NewTool(
 		TerminalToolName,
 		terminalDescription,
-		func(ctx context.Context, params TerminalParams, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
+		func(ctx context.Context, params TerminalParams, call fantasy.ToolCall) (fantasyagent.Result, error) {
 			tool := terminalTool{
 				permissions: permissions,
 				terminals:   terminals,
@@ -145,13 +146,13 @@ func NewTerminalTool(permissions permission.Service, terminals terminal.Service,
 			case terminalActionTake:
 				return tool.take(ctx, params)
 			default:
-				return fantasy.NewTextErrorResponse(fmt.Sprintf(
+				return ErrorResult(fmt.Sprintf(
 					"unknown action %q; expected one of: %s",
 					params.Action, strings.Join([]string{
 						terminalActionStart, terminalActionRead, terminalActionWrite, terminalActionPaste,
 						terminalActionKill, terminalActionHandover, terminalActionTake,
 					}, ", "),
-				)), nil
+				))
 			}
 		},
 	)
@@ -184,26 +185,26 @@ func (t terminalTool) blockFuncs(blocked []string) []shell.BlockFunc {
 
 // start checks and approves a command, then spawns it in the embedded
 // terminal.
-func (t terminalTool) start(ctx context.Context, params TerminalParams, blocked []string) (fantasy.ToolResponse, error) {
+func (t terminalTool) start(ctx context.Context, params TerminalParams, blocked []string) (fantasyagent.Result, error) {
 	if params.Command == "" {
-		return fantasy.NewTextErrorResponse("missing command"), nil
+		return ErrorResult("missing command")
 	}
 
 	// The interactive session spawns a real shell, so the deny-list that
 	// normally runs inside the interpreter never sees this command; check
 	// it here instead.
 	if err := shell.CheckBlocked(params.Command, t.blockFuncs(blocked)); err != nil {
-		return fantasy.NewTextErrorResponse(fmt.Sprintf(
+		return ErrorResult(fmt.Sprintf(
 			"%v. This command is blocked for safety; run a non-interactive alternative instead",
 			err,
-		)), nil
+		))
 	}
 
 	execWorkingDir := cmp.Or(params.WorkingDir, t.workingDir)
 
 	sessionID := GetSessionFromContext(ctx)
 	if sessionID == "" {
-		return fantasy.ToolResponse{}, fmt.Errorf("session ID is required for starting a terminal session")
+		return fantasyagent.Result{}, fmt.Errorf("session ID is required for starting a terminal session")
 	}
 
 	p, err := t.permissions.Request(
@@ -227,10 +228,10 @@ func (t terminalTool) start(ctx context.Context, params TerminalParams, blocked 
 		},
 	)
 	if err != nil {
-		return fantasy.ToolResponse{}, err
+		return fantasyagent.Result{}, err
 	}
 	if !p {
-		return NewPermissionDeniedResponse(), nil
+		return NewPermissionDeniedResponse()
 	}
 
 	info, err := t.run(ctx, terminalActionStart, params)
@@ -240,15 +241,15 @@ func (t terminalTool) start(ctx context.Context, params TerminalParams, blocked 
 // input asks the user before the agent types or pastes into a running
 // session: whatever runs there (a shell, a REPL) executes the input with
 // no further checks.
-func (t terminalTool) input(ctx context.Context, params TerminalParams, blocked []string) (fantasy.ToolResponse, error) {
+func (t terminalTool) input(ctx context.Context, params TerminalParams, blocked []string) (fantasyagent.Result, error) {
 	// A shell running in the session executes typed lines with no
 	// deny-list of its own, so check them here, before any prompt: yolo
 	// mode would approve them without asking.
 	if err := checkTypedLines(params.Text, t.blockFuncs(blocked)); err != nil {
-		return fantasy.NewTextErrorResponse(fmt.Sprintf(
+		return ErrorResult(fmt.Sprintf(
 			"%v. This command is blocked for safety; nothing was sent",
 			err,
-		)), nil
+		))
 	}
 
 	info, err := t.run(ctx, terminalOpInspect, params)
@@ -257,7 +258,7 @@ func (t terminalTool) input(ctx context.Context, params TerminalParams, blocked 
 	}
 	var session TerminalResponseMetadata
 	if err := json.Unmarshal([]byte(info.Metadata), &session); err != nil {
-		return fantasy.ToolResponse{}, fmt.Errorf("could not decode terminal session: %w", err)
+		return fantasyagent.Result{}, fmt.Errorf("could not decode terminal session: %w", err)
 	}
 
 	verb, done := "Type into", "sent"
@@ -265,19 +266,19 @@ func (t terminalTool) input(ctx context.Context, params TerminalParams, blocked 
 		verb, done = "Paste into", "pasted"
 	}
 	if session.Exited {
-		return fantasy.NewTextErrorResponse(fmt.Sprintf(
+		return ErrorResult(fmt.Sprintf(
 			"session %s has already exited; nothing was %s", session.SessionID, done,
-		)), nil
+		))
 	}
 
 	input := params.Text
 	if params.Action == terminalActionPaste {
 		if params.Text == "" {
-			return fantasy.NewTextErrorResponse("nothing to paste: provide text"), nil
+			return ErrorResult("nothing to paste: provide text")
 		}
 	} else {
 		if params.Text == "" && len(params.Keys) == 0 && params.Mouse == nil {
-			return fantasy.NewTextErrorResponse("nothing to send: provide text, keys, or mouse"), nil
+			return ErrorResult("nothing to send: provide text, keys, or mouse")
 		}
 		if len(params.Keys) > 0 {
 			input += fmt.Sprintf(" [keys: %s]", strings.Join(params.Keys, ", "))
@@ -318,10 +319,10 @@ func (t terminalTool) input(ctx context.Context, params TerminalParams, blocked 
 		GrantKey: verb + "\x00" + session.Command + "\x00" + input,
 	})
 	if err != nil {
-		return fantasy.ToolResponse{}, err
+		return fantasyagent.Result{}, err
 	}
 	if !granted {
-		return NewPermissionDeniedResponse(), nil
+		return NewPermissionDeniedResponse()
 	}
 	if navigating {
 		t.navApproved.Set(navKey, struct{}{})
@@ -376,22 +377,22 @@ func checkTypedLines(text string, funcs []shell.BlockFunc) error {
 // take asks for the keyboard of a terminal the user holds: one they opened
 // themselves, or one the agent handed them. Moving control to the agent is
 // the user's call, so it goes through a permission prompt.
-func (t terminalTool) take(ctx context.Context, params TerminalParams) (fantasy.ToolResponse, error) {
+func (t terminalTool) take(ctx context.Context, params TerminalParams) (fantasyagent.Result, error) {
 	info, err := t.run(ctx, terminalOpInspect, params)
 	if err != nil || info.IsError {
 		return t.response(ctx, info, err)
 	}
 	var session TerminalResponseMetadata
 	if err := json.Unmarshal([]byte(info.Metadata), &session); err != nil {
-		return fantasy.ToolResponse{}, fmt.Errorf("could not decode terminal session: %w", err)
+		return fantasyagent.Result{}, fmt.Errorf("could not decode terminal session: %w", err)
 	}
 	if session.Exited {
-		return fantasy.NewTextErrorResponse(fmt.Sprintf(
+		return ErrorResult(fmt.Sprintf(
 			"session %s has already exited; there is nothing to take", session.SessionID,
-		)), nil
+		))
 	}
 	if !session.UserControlled {
-		return fantasy.NewTextResponse(fmt.Sprintf(
+		return TextResult(fmt.Sprintf(
 			"You already hold the keyboard of terminal session %s.", session.SessionID,
 		)), nil
 	}
@@ -410,10 +411,10 @@ func (t terminalTool) take(ctx context.Context, params TerminalParams) (fantasy.
 		},
 	})
 	if err != nil {
-		return fantasy.ToolResponse{}, err
+		return fantasyagent.Result{}, err
 	}
 	if !granted {
-		return NewPermissionDeniedResponse(), nil
+		return NewPermissionDeniedResponse()
 	}
 
 	params.SessionID = session.SessionID
@@ -535,15 +536,15 @@ func waitForText(ctx context.Context, session *shell.InteractiveSession, text st
 // response turns a terminal result into the tool's response. Oversized
 // output spills here, on the agent's machine, where the agent can read
 // the spilled file back.
-func (t terminalTool) response(ctx context.Context, result terminal.Result, err error) (fantasy.ToolResponse, error) {
+func (t terminalTool) response(ctx context.Context, result terminal.Result, err error) (fantasyagent.Result, error) {
 	if err != nil {
-		return fantasy.ToolResponse{}, err
+		return fantasyagent.Result{}, err
 	}
 	if result.IsError {
-		return fantasy.NewTextErrorResponse(result.Content), nil
+		return ErrorResult(result.Content)
 	}
-	resp := fantasy.NewTextResponse(TruncateOutput(ctx, result.Content, t.spillDir))
-	resp.Metadata = result.Metadata
+	resp := TextResult(TruncateOutput(ctx, result.Content, t.spillDir))
+	resp.Meta = result.Metadata
 	return resp, nil
 }
 

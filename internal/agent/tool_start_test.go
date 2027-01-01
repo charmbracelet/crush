@@ -5,7 +5,9 @@ import (
 	"testing"
 	"time"
 
-	"charm.land/fantasy"
+	"charm.land/fantasy/v2"
+	fantasyagent "charm.land/fantasy/v2/agent"
+	"charm.land/fantasy/v2/fantasytest"
 	"github.com/charmbracelet/crush/internal/agent/tools"
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/stretchr/testify/require"
@@ -15,16 +17,16 @@ func TestReportToolStartsBeforeRun(t *testing.T) {
 	t.Parallel()
 
 	var events []string
-	inner := fantasy.NewAgentTool("probe", "probe", func(context.Context, struct{}, fantasy.ToolCall) (fantasy.ToolResponse, error) {
+	inner := newParallelTool("probe", "probe", func(context.Context, struct{}, fantasy.ToolCall) (fantasyagent.Result, error) {
 		events = append(events, "run")
-		return fantasy.NewTextResponse("ok"), nil
+		return fantasyagent.Text("ok"), nil
 	})
-	wrapped, _ := reportToolStarts([]fantasy.AgentTool{inner}, func(id string) {
+	wrapped, _ := reportToolStarts([]fantasyagent.Tool{inner}, func(id string) {
 		events = append(events, "start "+id)
 	})
 
-	require.Equal(t, "probe", wrapped[0].Info().Name)
-	_, err := wrapped[0].Run(t.Context(), fantasy.ToolCall{ID: "c1", Name: "probe", Input: "{}"})
+	require.Equal(t, "probe", wrapped[0].Name)
+	_, err := wrapped[0].Run(t.Context(), fantasy.ToolCall{ID: "c1", Name: "probe", Input: []byte("{}")})
 	require.NoError(t, err)
 	require.Equal(t, []string{"start c1", "run"}, events)
 }
@@ -33,7 +35,7 @@ func TestReportToolStartsAgainWhenAPromptIsGranted(t *testing.T) {
 	t.Parallel()
 
 	var starts int
-	inner := fantasy.NewAgentTool("probe", "probe", func(ctx context.Context, _ struct{}, _ fantasy.ToolCall) (fantasy.ToolResponse, error) {
+	inner := newParallelTool("probe", "probe", func(ctx context.Context, _ struct{}, _ fantasy.ToolCall) (fantasyagent.Result, error) {
 		require.Equal(t, 1, starts, "stamped once when the call is run")
 		svc := permission.NewPermissionService("/tmp", nil, nil)
 		events := svc.Subscribe(ctx)
@@ -43,11 +45,11 @@ func TestReportToolStartsAgainWhenAPromptIsGranted(t *testing.T) {
 		})
 		require.NoError(t, err)
 		require.True(t, ok)
-		return fantasy.NewTextResponse("ok"), nil
+		return fantasyagent.Text("ok"), nil
 	})
-	wrapped, _ := reportToolStarts([]fantasy.AgentTool{inner}, func(string) { starts++ })
+	wrapped, _ := reportToolStarts([]fantasyagent.Tool{inner}, func(string) { starts++ })
 
-	_, err := wrapped[0].Run(t.Context(), fantasy.ToolCall{ID: "c1", Name: "probe", Input: "{}"})
+	_, err := wrapped[0].Run(t.Context(), fantasy.ToolCall{ID: "c1", Name: "probe", Input: []byte("{}")})
 	require.NoError(t, err)
 	require.Equal(t, 2, starts, "and again once the permission wait is over")
 }
@@ -57,27 +59,41 @@ func TestReportToolStartsAgainWhenAPromptIsGranted(t *testing.T) {
 func TestSubagentCallsStartWithBash(t *testing.T) {
 	t.Parallel()
 	sent := make(chan string, 2)
-	send := fantasy.NewParallelAgentTool(AgentSendToolName, "send", func(_ context.Context, _ struct{}, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
+	send := newParallelTool(AgentSendToolName, "send", func(_ context.Context, _ struct{}, call fantasy.ToolCall) (fantasyagent.Result, error) {
 		sent <- call.ID
-		return fantasy.NewTextResponse("sent " + call.ID), nil
+		return fantasyagent.Text("sent " + call.ID), nil
 	})
-	bash := fantasy.NewAgentTool(tools.BashToolName, "bash", func(context.Context, struct{}, fantasy.ToolCall) (fantasy.ToolResponse, error) {
+	bash := tools.NewTool(tools.BashToolName, "bash", func(context.Context, struct{}, fantasy.ToolCall) (fantasyagent.Result, error) {
 		select {
 		case id := <-sent:
-			return fantasy.NewTextResponse("saw " + id), nil
+			return fantasyagent.Text("saw " + id), nil
 		case <-time.After(5 * time.Second):
-			return fantasy.NewTextResponse("nothing was sent"), nil
+			return fantasyagent.Text("nothing was sent"), nil
 		}
 	})
-	wrapped, early := reportToolStarts([]fantasy.AgentTool{send, bash}, func(string) {})
-	early.add(fantasy.ToolCallContent{ToolCallID: "b", ToolName: tools.BashToolName, Input: "{}"})
-	early.add(fantasy.ToolCallContent{ToolCallID: "s", ToolName: AgentSendToolName, Input: "{}"})
+	wrapped, early := reportToolStarts([]fantasyagent.Tool{send, bash}, func(string) {})
+	calls := []fantasy.ToolCall{
+		{ID: "b", Name: tools.BashToolName, Input: []byte("{}")},
+		{ID: "s", Name: AgentSendToolName, Input: []byte("{}")},
+	}
+	for _, call := range calls {
+		early.add(call)
+	}
 
-	resp, err := wrapped[1].Run(t.Context(), fantasy.ToolCall{ID: "b", Name: tools.BashToolName, Input: "{}"})
-	require.NoError(t, err)
-	require.Equal(t, "saw s", resp.Content)
-	resp, err = wrapped[0].Run(t.Context(), fantasy.ToolCall{ID: "s", Name: AgentSendToolName, Input: "{}"})
-	require.NoError(t, err)
-	require.Equal(t, "sent s", resp.Content)
+	// The agent loop puts the call being run in the context, so a call started
+	// early from bash has to see its own rather than bash's.
+	var results []string
+	state := &fantasyagent.State{Messages: []fantasy.Message{fantasy.User("go")}}
+	model := &fantasytest.Fake{Turns: []fantasytest.Turn{
+		{Parts: []fantasy.Part{fantasy.ToolCallPart(calls[0]), fantasy.ToolCallPart(calls[1])}},
+		textTurn("done"),
+	}}
+	for ev, err := range (&fantasyagent.Agent{Model: model, Tools: wrapped}).Run(t.Context(), state) {
+		require.NoError(t, err)
+		if done, ok := ev.(fantasyagent.ToolDone); ok {
+			results = append(results, done.Result.Parts[0].Text)
+		}
+	}
+	require.ElementsMatch(t, []string{"saw s", "sent s"}, results)
 	require.Empty(t, sent, "it runs once")
 }

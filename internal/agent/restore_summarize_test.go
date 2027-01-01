@@ -5,7 +5,6 @@ import (
 	"strings"
 	"testing"
 
-	"charm.land/fantasy"
 	"github.com/charmbracelet/crush/internal/compaction"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/stretchr/testify/require"
@@ -25,7 +24,7 @@ func TestRestoreSummarizeBringsBackTheReplacedRegion(t *testing.T) {
 	require.NoError(t, err)
 	seedSizedTurns(t, env, sess.ID, 8, 5_000)
 
-	require.NoError(t, sa.Summarize(ctx, sess.ID, sa.Model(), "", fantasy.ProviderOptions{}, nil))
+	require.NoError(t, sa.Summarize(ctx, sess.ID, sa.Model(), "", ProviderOptions{}, nil))
 	compacted, err := env.sessions.Get(ctx, sess.ID)
 	require.NoError(t, err)
 	require.NotEmpty(t, compacted.SummaryMessageID)
@@ -84,7 +83,7 @@ func TestRestoreSummarizeRestoresPreviousCheckpoint(t *testing.T) {
 	require.NoError(t, err)
 	seedSizedTurns(t, env, sess.ID, 8, 5_000)
 
-	require.NoError(t, sa.Summarize(ctx, sess.ID, sa.Model(), "", fantasy.ProviderOptions{}, nil))
+	require.NoError(t, sa.Summarize(ctx, sess.ID, sa.Model(), "", ProviderOptions{}, nil))
 	first, err := env.sessions.Get(ctx, sess.ID)
 	require.NoError(t, err)
 	require.NotEmpty(t, first.SummaryMessageID)
@@ -96,7 +95,7 @@ func TestRestoreSummarizeRestoresPreviousCheckpoint(t *testing.T) {
 	require.NoError(t, err)
 	seedSizedTurns(t, env, sess.ID, 6, 5_000)
 	model.text = "checkpoint two"
-	require.NoError(t, sa.Summarize(ctx, sess.ID, sa.Model(), "", fantasy.ProviderOptions{}, nil))
+	require.NoError(t, sa.Summarize(ctx, sess.ID, sa.Model(), "", ProviderOptions{}, nil))
 	second, err := env.sessions.Get(ctx, sess.ID)
 	require.NoError(t, err)
 	require.NotEqual(t, first.SummaryMessageID, second.SummaryMessageID)
@@ -164,7 +163,7 @@ func TestRestoreSummarizeRevertsMemoryDecay(t *testing.T) {
 	require.NoError(t, err)
 	beforeKept := before.Render(0).Kept
 
-	require.NoError(t, sa.Summarize(ctx, sess.ID, sa.Model(), "", fantasy.ProviderOptions{}, nil))
+	require.NoError(t, sa.Summarize(ctx, sess.ID, sa.Model(), "", ProviderOptions{}, nil))
 	afterCompact, err := env.ledger.Ledger(ctx, sess.ID)
 	require.NoError(t, err)
 	require.Less(t, afterCompact.Render(0).Kept, beforeKept, "compaction should decay overflow entries")

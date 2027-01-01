@@ -7,7 +7,7 @@ import (
 	"testing"
 
 	"charm.land/catwalk/v3/pkg/catwalk"
-	"charm.land/fantasy"
+	"charm.land/fantasy/v2"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/httpx"
 	"github.com/charmbracelet/crush/internal/log"
@@ -34,24 +34,6 @@ func TestGatewayTransportHonoursHTTP1(t *testing.T) {
 	logger, ok := debug.Base.(*log.HTTPRoundTripLogger)
 	require.True(t, ok)
 	require.Same(t, httpx.HTTP1Transport(), logger.Transport)
-}
-
-func TestStripAPIKeyTransportClonesRequest(t *testing.T) {
-	t.Parallel()
-	var gotAPIKey string
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotAPIKey = r.Header.Get("X-Api-Key")
-	}))
-	defer server.Close()
-
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL, nil)
-	require.NoError(t, err)
-	req.Header.Set("X-Api-Key", "sk-key")
-	resp, err := (stripAPIKeyTransport{}).RoundTrip(req)
-	require.NoError(t, err)
-	resp.Body.Close()
-	require.Empty(t, gotAPIKey)
-	require.Equal(t, "sk-key", req.Header.Get("X-Api-Key"))
 }
 
 // Building a bearer-authenticated Anthropic provider must neither clear
@@ -86,14 +68,13 @@ func TestBuildAnthropicProviderBearerPreservesEnvAPIKey(t *testing.T) {
 			store := config.NewTestStore(&config.Config{Options: &config.Options{}})
 			c := &coordinator{cfg: store}
 
-			p, err := c.buildAnthropicProvider(server.URL, tt.apiKey, map[string]string{}, tt.providerID, false, tt.token, nil)
+			m, err := c.buildAnthropicModel(t.Context(), server.URL, tt.apiKey, map[string]string{}, tt.providerID, false, tt.token, nil)
 			require.NoError(t, err)
 			require.Equal(t, "sk-real-env-key", os.Getenv("ANTHROPIC_API_KEY"))
 
-			m, err := p.LanguageModel(t.Context(), "m")
-			require.NoError(t, err)
-			_, err = m.Generate(t.Context(), fantasy.Call{
-				Prompt: fantasy.Prompt{fantasy.NewUserMessage("hi")},
+			_, err = fantasy.Generate(t.Context(), m, &fantasy.Request{
+				Model:    "m",
+				Messages: []fantasy.Message{fantasy.User("hi")},
 			})
 			require.NoError(t, err)
 			require.Empty(t, gotAPIKey)

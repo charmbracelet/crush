@@ -8,7 +8,8 @@ import (
 	"text/template"
 	"time"
 
-	"charm.land/fantasy"
+	"charm.land/fantasy/v2"
+	fantasyagent "charm.land/fantasy/v2/agent"
 )
 
 //go:embed web_search.md.tpl
@@ -20,17 +21,17 @@ var webSearchDescriptionTpl = template.Must(
 )
 
 // NewWebSearchTool creates a web search tool for subagents (no permissions needed).
-func NewWebSearchTool(client *http.Client) fantasy.AgentTool {
+func NewWebSearchTool(client *http.Client) fantasyagent.Tool {
 	if client == nil {
 		client = DefaultHTTPClient(30 * time.Second)
 	}
 
-	return fantasy.NewParallelAgentTool(
+	return NewParallelTool(
 		WebSearchToolName,
 		renderToolDescription(webSearchDescriptionTpl),
-		func(ctx context.Context, params WebSearchParams, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
+		func(ctx context.Context, params WebSearchParams, call fantasy.ToolCall) (fantasyagent.Result, error) {
 			if params.Query == "" {
-				return fantasy.NewTextErrorResponse("query is required"), nil
+				return ErrorResult("query is required")
 			}
 
 			maxResults := params.MaxResults
@@ -45,10 +46,10 @@ func NewWebSearchTool(client *http.Client) fantasy.AgentTool {
 			results, err := searchDuckDuckGo(ctx, client, params.Query, maxResults)
 			slog.Debug("Web search completed", "query", params.Query, "results", len(results), "err", err)
 			if err != nil {
-				return fantasy.NewTextErrorResponse("Failed to search: " + err.Error()), nil
+				return ErrorResult("Failed to search: " + err.Error())
 			}
 
-			return fantasy.NewTextResponse(formatSearchResults(results)), nil
+			return TextResult(formatSearchResults(results)), nil
 		},
 	)
 }

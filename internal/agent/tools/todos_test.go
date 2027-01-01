@@ -3,9 +3,10 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"testing"
 
-	"charm.land/fantasy"
+	"charm.land/fantasy/v2"
 	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/charmbracelet/crush/internal/session"
 	"github.com/stretchr/testify/require"
@@ -139,21 +140,19 @@ func TestTodosToolReportsInvalidStatusAsToolError(t *testing.T) {
 	}})
 	require.NoError(t, err)
 
-	resp, err := tool.Run(ctx, fantasy.ToolCall{
+	resp := asTestResponse(tool.Run(ctx, fantasy.ToolCall{
 		ID:    "todos-call",
 		Name:  TodosToolName,
-		Input: string(input),
-	})
-	require.NoError(t, err)
+		Input: jsontext.Value(input),
+	}))
 	require.True(t, resp.IsError)
 	require.Contains(t, resp.Content, `Invalid status "in-progress"`)
 }
 
-func runTodos(t *testing.T, sessions *mockSessionService, input string) (fantasy.ToolResponse, []session.Todo) {
+func runTodos(t *testing.T, sessions *mockSessionService, input string) (testResponse, []session.Todo) {
 	t.Helper()
 	ctx := context.WithValue(t.Context(), SessionIDContextKey, "s")
-	resp, err := NewTodosTool(sessions).Run(ctx, fantasy.ToolCall{ID: "c", Name: TodosToolName, Input: input})
-	require.NoError(t, err)
+	resp := asTestResponse(NewTodosTool(sessions).Run(ctx, newToolCall("c", TodosToolName, input)))
 	return resp, sessions.sessions["s"].Todos
 }
 
@@ -194,11 +193,20 @@ func TestTodosToolUpdatesByNumber(t *testing.T) {
 
 func TestTodosToolLenientInput(t *testing.T) {
 	t.Parallel()
-	require.Empty(t, NewTodosTool(newMockSessionService()).Info().Required)
+	_, required := toolSchemaParams(t, NewTodosTool(newMockSessionService()))
+	require.Empty(t, required)
 	for _, input := range []string{`{"done":2}`, `{"done":"2"}`, `{"done":[2]}`} {
 		var params TodosParams
 		require.NoError(t, json.Unmarshal([]byte(input), &params), input)
 		require.Equal(t, TodoNumbers{2}, params.Done, input)
+
+		// The tool checks a call against its schema before decoding it.
+		sessions := newMockSessionService()
+		sessions.sessions["s"] = session.Session{ID: "s"}
+		runTodos(t, sessions, `{"todos":[{"content":"a"},{"content":"b"}]}`)
+		resp, todos := runTodos(t, sessions, input)
+		require.False(t, resp.IsError, resp.Content)
+		require.Equal(t, session.TodoStatusCompleted, todos[1].Status, input)
 	}
 }
 

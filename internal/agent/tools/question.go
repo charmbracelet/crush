@@ -4,11 +4,14 @@ import (
 	"context"
 	_ "embed"
 	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"strings"
 
-	"charm.land/fantasy"
+	"charm.land/fantasy/v2"
+	fantasyagent "charm.land/fantasy/v2/agent"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/question"
 )
@@ -25,36 +28,6 @@ type QuestionParams struct {
 	ConfirmDescription string         `json:"confirm_description,omitempty" description:"Confirmation tab summary, for batches"`
 }
 
-// UnmarshalJSON handles models that double-serialize the questions field as a
-// JSON string instead of a native array.
-func (p *QuestionParams) UnmarshalJSON(data []byte) error {
-	type Alias QuestionParams
-	aux := &struct {
-		Questions json.RawMessage `json:"questions"`
-		*Alias
-	}{
-		Alias: (*Alias)(p),
-	}
-	if err := json.Unmarshal(data, aux); err != nil {
-		return err
-	}
-	if len(aux.Questions) == 0 {
-		return nil
-	}
-	// Try array first.
-	if err := json.Unmarshal(aux.Questions, &p.Questions); err != nil {
-		// Fall back to string-encoded JSON array.
-		var s string
-		if err2 := json.Unmarshal(aux.Questions, &s); err2 != nil {
-			return err
-		}
-		if err2 := json.Unmarshal([]byte(strings.TrimSpace(s)), &p.Questions); err2 != nil {
-			return fmt.Errorf("questions must be an array: %w", err2)
-		}
-	}
-	return nil
-}
-
 // QuestionItem is a single question from the tool input.
 type QuestionItem struct {
 	Label       string           `json:"label,omitempty" description:"Tab header, 3 words max"`
@@ -62,31 +35,6 @@ type QuestionItem struct {
 	Question    string           `json:"question" description:"One-line question"`
 	Description string           `json:"description,omitempty" description:"Optional markdown context shown below the question"`
 	Choices     []QuestionChoice `json:"choices,omitempty" description:"2 to 5 choices, for choice types"`
-	Options     []QuestionChoice `json:"-"` // alias for Choices, accepted but not advertised
-}
-
-// UnmarshalJSON accepts "options" as an alias for "choices", which some
-// models send, without listing it in the schema.
-func (q *QuestionItem) UnmarshalJSON(b []byte) error {
-	type plain QuestionItem
-	var aux struct {
-		plain
-		Options []QuestionChoice `json:"options"`
-	}
-	if err := json.Unmarshal(b, &aux); err != nil {
-		return err
-	}
-	*q = QuestionItem(aux.plain)
-	q.Options = aux.Options
-	return nil
-}
-
-// GetChoices returns choices, preferring the Choices field over Options.
-func (q QuestionItem) GetChoices() []QuestionChoice {
-	if len(q.Choices) > 0 {
-		return q.Choices
-	}
-	return q.Options
 }
 
 // QuestionChoice represents a selectable option.
@@ -103,19 +51,82 @@ type QuestionResponseMetadata struct {
 	Answers   []question.Answer   `json:"answers"`
 }
 
+// questionCancelledError is the error behind a cancelled question. It
+// matches ErrHalt so the agent loop ends the turn instead of retrying.
+type questionCancelledError struct{}
+
+func (questionCancelledError) Error() string { return "User cancelled this question" }
+
+func (questionCancelledError) Is(target error) bool { return target == fantasyagent.ErrHalt }
+
+// NormalizeQuestionInput rewrites the shapes some models send into the one
+// the question tool's schema describes: "questions" double-serialized as a
+// JSON string becomes an array, and a question's "options" becomes its
+// "choices". Other input is returned unchanged.
+func NormalizeQuestionInput(input jsontext.Value) jsontext.Value {
+	return editObject(input, func(params map[string]jsontext.Value) bool {
+		questions, changed := params["questions"], false
+
+		var encoded string
+		if questions.Kind() == '"' && jsonv2.Unmarshal(questions, &encoded) == nil {
+			decoded := jsontext.Value(strings.TrimSpace(encoded))
+			if decoded.Kind() != '[' || !decoded.IsValid() {
+				return false
+			}
+			questions, changed = decoded, true
+		}
+
+		var items []jsontext.Value
+		if jsonv2.Unmarshal(questions, &items) != nil {
+			return false
+		}
+		for i, item := range items {
+			items[i] = editObject(item, func(q map[string]jsontext.Value) bool {
+				options, ok := q["options"]
+				if !ok {
+					return false
+				}
+				var choices []jsontext.Value
+				if options.Kind() != 'n' && (jsonv2.Unmarshal(q["choices"], &choices) != nil || len(choices) == 0) {
+					q["choices"] = options
+				}
+				delete(q, "options")
+				changed = true
+				return true
+			})
+		}
+		if !changed {
+			return false
+		}
+		out, err := jsonv2.Marshal(items)
+		if err != nil {
+			return false
+		}
+		params["questions"] = out
+		return true
+	})
+}
+
+func normalizeQuestionCall(next fantasyagent.RunFunc) fantasyagent.RunFunc {
+	return func(ctx context.Context, call fantasy.ToolCall) (fantasyagent.Result, error) {
+		call.Input = NormalizeQuestionInput(call.Input)
+		return next(ctx, call)
+	}
+}
+
 // NewQuestionTool creates a new question tool.
-func NewQuestionTool(svc question.Service) fantasy.AgentTool {
-	return fantasy.NewAgentTool(
+func NewQuestionTool(svc question.Service) fantasyagent.Tool {
+	return NewTool(
 		QuestionToolName,
 		questionDescription,
-		func(ctx context.Context, params QuestionParams, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
+		func(ctx context.Context, params QuestionParams, call fantasy.ToolCall) (fantasyagent.Result, error) {
 			sessionID := GetSessionFromContext(ctx)
 
 			if len(params.Questions) == 0 {
-				return fantasy.NewTextErrorResponse("at least one question is required"), nil
+				return ErrorResult("at least one question is required")
 			}
 			if len(params.Questions) > question.MaxQuestions {
-				return fantasy.NewTextErrorResponse(fmt.Sprintf("exceeds maximum of %d questions per batch (got %d). Split into multiple batches and tell the user there will be follow-up questions", question.MaxQuestions, len(params.Questions))), nil
+				return ErrorResult(fmt.Sprintf("exceeds maximum of %d questions per batch (got %d). Split into multiple batches and tell the user there will be follow-up questions", question.MaxQuestions, len(params.Questions)))
 			}
 
 			questions := make([]question.Question, len(params.Questions))
@@ -125,7 +136,7 @@ func NewQuestionTool(svc question.Service) fantasy.AgentTool {
 					Label:       item.Label,
 					Text:        item.Question,
 					Description: item.Description,
-					Choices:     convertChoices(item.GetChoices()),
+					Choices:     convertChoices(item.Choices),
 				}
 			}
 
@@ -141,16 +152,15 @@ func NewQuestionTool(svc question.Service) fantasy.AgentTool {
 			if err != nil {
 				// The turn ending while the question is open cancels it too.
 				if errors.Is(err, question.ErrCancelled) || errors.Is(err, context.Canceled) {
-					resp := fantasy.NewTextErrorResponse("User cancelled this question")
-					resp.StopTurn = true
-					return withToolOutcome(resp, message.ToolResultOutcomeCancelled), nil
+					cancelled := questionCancelledError{}
+					return withToolOutcome(TextResult(cancelled.Error()), message.ToolResultOutcomeCancelled), cancelled
 				}
-				return fantasy.NewTextErrorResponse(err.Error()), nil
+				return ErrorResult(err.Error())
 			}
 
 			return formatAnswers(answers, questions)
 		},
-	)
+	).With(normalizeQuestionCall)
 }
 
 func convertChoices(in []QuestionChoice) []question.Choice {
@@ -162,7 +172,7 @@ func convertChoices(in []QuestionChoice) []question.Choice {
 }
 
 // formatAnswers converts answers into a tool response string for the LLM.
-func formatAnswers(answers []question.Answer, questions []question.Question) (fantasy.ToolResponse, error) {
+func formatAnswers(answers []question.Answer, questions []question.Question) (fantasyagent.Result, error) {
 	var b strings.Builder
 	for i, answer := range answers {
 		if i > 0 {
@@ -172,14 +182,14 @@ func formatAnswers(answers []question.Answer, questions []question.Question) (fa
 			fmt.Fprintf(&b, "Q%d: %s\n", i+1, questions[i].Text)
 		}
 		formatted, _ := formatAnswer(&answer, question.Type(""))
-		b.WriteString(formatted.Content)
+		b.WriteString(ResultText(formatted))
 	}
 	meta := QuestionResponseMetadata{Questions: questions, Answers: answers}
-	return fantasy.WithResponseMetadata(fantasy.NewTextResponse(b.String()), meta), nil
+	return WithMetadata(TextResult(b.String()), meta), nil
 }
 
 // formatAnswer formats a single answer for the LLM.
-func formatAnswer(answer *question.Answer, _ question.Type) (fantasy.ToolResponse, error) {
+func formatAnswer(answer *question.Answer, _ question.Type) (fantasyagent.Result, error) {
 	var b strings.Builder
 
 	switch {
@@ -216,5 +226,5 @@ func formatAnswer(answer *question.Answer, _ question.Type) (fantasy.ToolRespons
 		}
 	}
 
-	return fantasy.NewTextResponse(b.String()), nil
+	return TextResult(b.String()), nil
 }

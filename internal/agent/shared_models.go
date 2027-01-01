@@ -9,7 +9,7 @@ import (
 	"sync"
 
 	"charm.land/catwalk/v3/pkg/catwalk"
-	"charm.land/fantasy"
+	"charm.land/fantasy/v2"
 	"github.com/charmbracelet/crush/internal/config"
 )
 
@@ -87,7 +87,7 @@ func (b *sharedBuild) refresh() (Model, error) {
 
 // latest returns the newest build of the model a turn started with, so a
 // retry gets a refreshed credential but never a different model.
-func (m Model) latest() fantasy.LanguageModel {
+func (m Model) latest() fantasy.Model {
 	if m.build == nil {
 		return m.Model
 	}

@@ -7,7 +7,8 @@ import (
 	"strings"
 	"sync/atomic"
 
-	"charm.land/fantasy"
+	"charm.land/fantasy/v2"
+	fantasyagent "charm.land/fantasy/v2/agent"
 
 	"github.com/charmbracelet/crush/internal/agent/tools"
 	"github.com/charmbracelet/crush/internal/config"
@@ -69,7 +70,7 @@ func (c *coordinator) subAgentCall(agent SessionAgent, sessionID, prompt string)
 	}
 
 	opts := getProviderOptions(model, providerCfg)
-	injectOpenrouterSessionID(opts, sessionID)
+	injectOpenrouterSessionID(&opts, providerCfg, sessionID)
 
 	return SessionAgentCall{
 		SessionID:        sessionID,
@@ -91,7 +92,7 @@ func (c *coordinator) subAgentCall(agent SessionAgent, sessionID, prompt string)
 // subAgentTurn is a finished subagent turn and whether it ended on its step
 // budget, which the run reports rather than leaving it to be inferred.
 type subAgentTurn struct {
-	result      *fantasy.AgentResult
+	result      *RunResult
 	stepLimited bool
 	// earlier is the last full answer, when this turn failed to give one.
 	earlier string
@@ -109,20 +110,21 @@ func (c *coordinator) runSubAgentTurn(ctx context.Context, agent SessionAgent, c
 // subAgentRun is one subagent turn's response and whether the parent can
 // continue it by label.
 type subAgentRun struct {
-	resp        fantasy.ToolResponse
+	resp        fantasyagent.Result
 	continuable bool
 }
 
 // runSubAgent runs a subagent and handles session management and cost accumulation.
 // It creates a sub-session, runs the agent with the given prompt, and propagates
 // the cost to the parent session.
-func (c *coordinator) runSubAgent(ctx context.Context, params subAgentParams) (fantasy.ToolResponse, error) {
+func (c *coordinator) runSubAgent(ctx context.Context, params subAgentParams) (fantasyagent.Result, error) {
 	run, err := c.runSubAgentWithOutcome(ctx, params)
 	return run.resp, err
 }
 
 // runSubAgentWithOutcome is runSubAgent with the continuation handle exposed
 // to the caller, so a blocking call knows whether to keep its registry entry.
+// As for any tool, a returned error marks the result as failed.
 func (c *coordinator) runSubAgentWithOutcome(ctx context.Context, params subAgentParams) (subAgentRun, error) {
 	if params.Cleanup != nil {
 		defer params.Cleanup()
@@ -151,13 +153,14 @@ func (c *coordinator) runSubAgentWithOutcome(ctx context.Context, params subAgen
 
 	turn, err := c.runSubAgentToEnd(ctx, params.Agent, call)
 	if err != nil {
-		return subAgentRun{resp: fantasy.NewTextErrorResponse(withEarlierAnswer(fmt.Sprintf("Failed to generate response: %s", err), turn))}, nil
+		resp, respErr := textErrorResult(withEarlierAnswer(fmt.Sprintf("Failed to generate response: %s", err), turn))
+		return subAgentRun{resp: resp}, respErr
 	}
 
 	resumable := params.Tool != tools.AgenticFetchToolName
-	resp, continuable := c.subAgentTurnResponse(ctx, params.Agent, session.ID, params.Label, resumable, turn)
+	resp, continuable, respErr := c.subAgentTurnResponse(ctx, params.Agent, session.ID, params.Label, resumable, turn)
 	if continuable {
-		resp = fantasy.WithResponseMetadata(resp, AgentBackgroundMetadata{
+		resp = withResponseMetadata(resp, AgentBackgroundMetadata{
 			Label:    params.Label,
 			Access:   params.Access,
 			Task:     truncateForStatus(params.Prompt, 1500),
@@ -178,7 +181,7 @@ func (c *coordinator) runSubAgentWithOutcome(ctx context.Context, params subAgen
 		}
 	}
 
-	return subAgentRun{resp: resp, continuable: continuable}, nil
+	return subAgentRun{resp: resp, continuable: continuable}, respErr
 }
 
 // subAgentWrapUpPrompt asks a subagent cut off by its step limit for a progress report.
@@ -212,22 +215,20 @@ const (
 // classifySubAgentStop returns the last step of a turn and how it ended. A
 // tool-call finish without a halt is the loop detector, the step budget the
 // run reported, or some other cut-short end such as blocked compaction.
-func classifySubAgentStop(turn subAgentTurn) (fantasy.StepResult, subAgentStop) {
+func classifySubAgentStop(turn subAgentTurn) (StepResult, subAgentStop) {
 	result := turn.result
 	if result == nil || len(result.Steps) == 0 {
-		return fantasy.StepResult{}, subAgentStopReport
+		return StepResult{}, subAgentStopReport
 	}
 	last := result.Steps[len(result.Steps)-1]
-	switch last.FinishReason {
-	case fantasy.FinishReasonContentFilter:
+	switch last.Response.Finish {
+	case fantasy.FinishContentFilter:
 		return last, subAgentStopRefused
-	case fantasy.FinishReasonLength:
+	case fantasy.FinishLength:
 		return last, subAgentStopTruncated
-	case fantasy.FinishReasonToolCalls:
-		for _, tr := range last.Content.ToolResults() {
-			if tr.StopTurn {
-				return last, subAgentStopHalted
-			}
+	case fantasy.FinishToolCalls:
+		if last.Halt {
+			return last, subAgentStopHalted
 		}
 		if hasRepeatedToolCalls(result.Steps, loopDetectionWindowSize, loopDetectionMaxRepeats) {
 			return last, subAgentStopLoop
@@ -244,10 +245,18 @@ func classifySubAgentStop(turn subAgentTurn) (fantasy.StepResult, subAgentStop) 
 // and reports whether the subagent can be continued by label. A step-limited
 // turn gets a wrap-up step so the model reads its last tool results and reports
 // progress; a loop or cut-short turn gets the same continuation handle.
-func (c *coordinator) subAgentTurnResponse(ctx context.Context, agent SessionAgent, sessionID, label string, resumable bool, turn subAgentTurn) (fantasy.ToolResponse, bool) {
-	resp, continuable := c.subAgentStopResponse(ctx, agent, sessionID, label, resumable, turn)
-	resp.Content = withEarlierAnswer(resp.Content, turn)
-	return resp, continuable
+func (c *coordinator) subAgentTurnResponse(ctx context.Context, agent SessionAgent, sessionID, label string, resumable bool, turn subAgentTurn) (fantasyagent.Result, bool, error) {
+	resp, continuable, err := c.subAgentStopResponse(ctx, agent, sessionID, label, resumable, turn)
+	if turn.earlier == "" {
+		return resp, continuable, err
+	}
+	text := withEarlierAnswer(resultText(resp), turn)
+	if err != nil {
+		// The error's text is what the model reads, so it carries the answer too.
+		resp, err = textErrorResult(text)
+		return resp, continuable, err
+	}
+	return textResult(text), continuable, nil
 }
 
 // withEarlierAnswer adds the answer given before turn failed or stopped early.
@@ -258,7 +267,7 @@ func withEarlierAnswer(text string, turn subAgentTurn) string {
 	return text + "\n\nIts last full answer, from before that:\n\n" + turn.earlier
 }
 
-func (c *coordinator) subAgentStopResponse(ctx context.Context, agent SessionAgent, sessionID, label string, resumable bool, turn subAgentTurn) (fantasy.ToolResponse, bool) {
+func (c *coordinator) subAgentStopResponse(ctx context.Context, agent SessionAgent, sessionID, label string, resumable bool, turn subAgentTurn) (fantasyagent.Result, bool, error) {
 	last, stop := classifySubAgentStop(turn)
 	continuable := label != "" && resumable
 	switch stop {
@@ -272,33 +281,36 @@ func (c *coordinator) subAgentStopResponse(ctx context.Context, agent SessionAge
 		if report := c.subAgentWrapUpReport(ctx, agent, sessionID, last); report != "" {
 			msg += "\n\nIts report before stopping:\n\n" + report
 		}
-		return fantasy.NewTextErrorResponse(msg), continuable
+		resp, err := textErrorResult(msg)
+		return resp, continuable, err
 	case subAgentStopLoop, subAgentStopCutShort:
 		if !continuable {
 			label = ""
 		}
-		return fantasy.NewTextErrorResponse(withLastWords(subAgentStoppedMessage(stop, label), last)), continuable
+		resp, err := textErrorResult(withLastWords(subAgentStoppedMessage(stop, label), last))
+		return resp, continuable, err
 	default:
-		return subAgentResponse(turn), false
+		resp, err := subAgentResponse(turn)
+		return resp, false, err
 	}
 }
 
 // subAgentWrapUpReport asks a step-limited subagent for a progress report,
 // falling back to the text of its last step when the wrap-up cannot run.
-func (c *coordinator) subAgentWrapUpReport(ctx context.Context, agent SessionAgent, sessionID string, last fantasy.StepResult) string {
+func (c *coordinator) subAgentWrapUpReport(ctx context.Context, agent SessionAgent, sessionID string, last StepResult) string {
 	var parts []string
 	for _, wrapped := range c.wrapUpSubAgent(ctx, agent, sessionID) {
-		if resp := subAgentResponse(wrapped); !resp.IsError {
-			parts = append(parts, strings.TrimSpace(resp.Content))
+		if resp, err := subAgentResponse(wrapped); err == nil {
+			parts = append(parts, strings.TrimSpace(resultText(resp)))
 			continue
 		}
 		wlast, _ := classifySubAgentStop(wrapped)
-		if text := strings.TrimSpace(wlast.Content.Text()); text != "" {
+		if text := strings.TrimSpace(wlast.Response.Message.Text()); text != "" {
 			parts = append(parts, text)
 		}
 	}
 	if len(parts) == 0 {
-		return strings.TrimSpace(last.Content.Text())
+		return strings.TrimSpace(last.Response.Message.Text())
 	}
 	return strings.Join(parts, "\n\n")
 }
@@ -342,34 +354,38 @@ func subAgentStoppedMessage(stop subAgentStop, label string) string {
 }
 
 // subAgentResponse turns a finished subagent run into the parent's tool
-// result. The run's last step decides: fantasy falls back to an earlier
-// step's text when the last one has none, which after a cut-short step is
-// narration, not a report.
-func subAgentResponse(turn subAgentTurn) fantasy.ToolResponse {
+// result. The run's last step decides how it ended: an earlier step's text
+// stands in for a blank last one only after a normal stop, since after a
+// cut-short step it is narration, not a report.
+func subAgentResponse(turn subAgentTurn) (fantasyagent.Result, error) {
 	last, stop := classifySubAgentStop(turn)
 	switch stop {
 	case subAgentStopRefused:
-		return fantasy.NewTextErrorResponse(withLastWords(subAgentRefused, last))
+		return textErrorResult(withLastWords(subAgentRefused, last))
 	case subAgentStopTruncated:
-		return fantasy.NewTextErrorResponse(withLastWords(subAgentTruncated, last))
+		return textErrorResult(withLastWords(subAgentTruncated, last))
 	case subAgentStopHalted:
-		return fantasy.NewTextErrorResponse(withLastWords(subAgentHalted, last))
+		return textErrorResult(withLastWords(subAgentHalted, last))
 	case subAgentStopLoop, subAgentStopCutShort:
-		return fantasy.NewTextErrorResponse(withLastWords(subAgentStoppedMessage(stop, ""), last))
+		return textErrorResult(withLastWords(subAgentStoppedMessage(stop, ""), last))
 	case subAgentStopStepLimit:
-		return fantasy.NewTextErrorResponse(withLastWords(subAgentStepLimit, last))
+		return textErrorResult(withLastWords(subAgentStepLimit, last))
 	}
-	if turn.result != nil {
-		if output := turn.result.Response.Content.Text(); output != "" {
-			return fantasy.NewTextResponse(output)
-		}
+	output := last.Response.Message.Text()
+	if strings.TrimSpace(output) == "" && turn.result != nil {
+		// The model reported before its last tool calls and then had nothing
+		// to add; the run's response is the last step that said something.
+		output = strings.TrimSpace(turn.result.Response.Message.Text())
 	}
-	return fantasy.NewTextErrorResponse(subAgentNoOutput)
+	if output != "" {
+		return textResult(output), nil
+	}
+	return textErrorResult(subAgentNoOutput)
 }
 
 // withLastWords appends whatever text the cut-short step did produce.
-func withLastWords(reason string, step fantasy.StepResult) string {
-	text := strings.TrimSpace(step.Content.Text())
+func withLastWords(reason string, step StepResult) string {
+	text := strings.TrimSpace(step.Response.Message.Text())
 	if text == "" {
 		return reason
 	}

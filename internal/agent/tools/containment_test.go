@@ -2,7 +2,6 @@ package tools
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -11,7 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"charm.land/fantasy"
+	"charm.land/fantasy/v2"
+	fantasyagent "charm.land/fantasy/v2/agent"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/fsext"
 	"github.com/charmbracelet/crush/internal/permission"
@@ -33,14 +33,10 @@ func containmentDirs(t *testing.T) (string, string) {
 	return workingDir, outside
 }
 
-func runToolForTest(t *testing.T, tool fantasy.AgentTool, name string, params any) fantasy.ToolResponse {
+func runToolForTest(t *testing.T, tool fantasyagent.Tool, name string, params any) testResponse {
 	t.Helper()
-	input, err := json.Marshal(params)
-	require.NoError(t, err)
 	ctx := context.WithValue(t.Context(), SessionIDContextKey, "session")
-	resp, err := tool.Run(ctx, fantasy.ToolCall{ID: "call", Name: name, Input: string(input)})
-	require.NoError(t, err)
-	return resp
+	return asTestResponse(tool.Run(ctx, newToolCall("call", name, params)))
 }
 
 func TestViewSymlinkOutsideWorkingDirAsksPermission(t *testing.T) {
@@ -59,7 +55,7 @@ func TestViewSymlinkOutsideWorkingDirAsksPermission(t *testing.T) {
 		tool := NewViewTool(nil, perms, mockFileTracker{}, nil, workingDir, 0)
 
 		resp := runToolForTest(t, tool, ViewToolName, ViewParams{FilePath: filePath, Offset: 2, Limit: 3})
-		require.Equal(t, NewPermissionDeniedResponse(), resp, filePath)
+		require.Equal(t, asTestResponse(NewPermissionDeniedResponse()), resp, filePath)
 		require.NotContains(t, resp.Content, "SECRET")
 
 		reqs := perms.Requests()
@@ -243,7 +239,7 @@ func TestDownloadThroughSymlinkOutsideWorkingDir(t *testing.T) {
 			tool := NewFetchTool(perms, workingDir, server.Client())
 			params := FetchParams{URL: server.URL, FilePath: "innocent.txt", Timeout: 5}
 			resp := runToolForTest(t, tool, FetchToolName, params)
-			require.Equal(t, NewPermissionDeniedResponse(), resp)
+			require.Equal(t, asTestResponse(NewPermissionDeniedResponse()), resp)
 
 			reqs := perms.Requests()
 			require.Len(t, reqs, 1)
@@ -306,24 +302,22 @@ func TestDownloadInsideWorkingDirKeysOnFile(t *testing.T) {
 // runWithPrompt runs tool against the real permission service and reports
 // whether it prompted. A prompt is answered with a session grant when
 // grant is set, and denied otherwise.
-func runWithPrompt(t *testing.T, svc permission.Service, tool fantasy.AgentTool, name string, params any, grant bool) (bool, fantasy.ToolResponse) {
+func runWithPrompt(t *testing.T, svc permission.Service, tool fantasyagent.Tool, name string, params any, grant bool) (bool, testResponse) {
 	t.Helper()
-	input, err := json.Marshal(params)
-	require.NoError(t, err)
 
 	subCtx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	events := svc.Subscribe(subCtx)
 
 	type result struct {
-		resp fantasy.ToolResponse
-		err  error
+		res fantasyagent.Result
+		err error
 	}
 	done := make(chan result, 1)
 	go func() {
 		ctx := context.WithValue(t.Context(), SessionIDContextKey, "session")
-		resp, err := tool.Run(ctx, fantasy.ToolCall{ID: "call", Name: name, Input: string(input)})
-		done <- result{resp, err}
+		res, err := tool.Run(ctx, newToolCall("call", name, params))
+		done <- result{res, err}
 	}()
 
 	prompted := false
@@ -341,8 +335,7 @@ func runWithPrompt(t *testing.T, svc permission.Service, tool fantasy.AgentTool,
 	case <-time.After(5 * time.Second):
 		t.Fatal("tool neither prompted nor finished")
 	}
-	require.NoError(t, r.err)
-	return prompted, r.resp
+	return prompted, asTestResponse(r.res, r.err)
 }
 
 // sessionGrantDirs lays out three targets in one directory outside the
@@ -658,9 +651,9 @@ func TestEditAndMultiEditCreateThroughDanglingSymlinkOutsideWorkingDir(t *testin
 		root:        fsext.NewRoot(workingDir),
 	}
 	_, err := createFile(edit, link, []MultiEditOperation{{NewString: "PWNED"}}, fantasy.ToolCall{ID: "call"})
-	require.NoError(t, err)
+	require.Error(t, err)
 	_, err = createFile(edit, link, []MultiEditOperation{{NewString: "PWNED"}, {OldString: "PWNED", NewString: "OWNED"}}, fantasy.ToolCall{ID: "call"})
-	require.NoError(t, err)
+	require.Error(t, err)
 
 	reqs := perms.Requests()
 	require.Len(t, reqs, 2)

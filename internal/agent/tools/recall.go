@@ -6,7 +6,8 @@ import (
 	"fmt"
 	"strings"
 
-	"charm.land/fantasy"
+	"charm.land/fantasy/v2"
+	fantasyagent "charm.land/fantasy/v2/agent"
 	"github.com/charmbracelet/crush/internal/compaction"
 	"github.com/charmbracelet/crush/internal/ledger"
 	"github.com/charmbracelet/crush/internal/message"
@@ -27,16 +28,16 @@ type RecallParams struct {
 // NewRecallTool reads recorded session memory and the messages behind it. It is
 // only registered when a session actually records memory, so a session without
 // it never pays for the description in its prompt.
-func NewRecallTool(memory ledger.Service, messages message.Service) fantasy.AgentTool {
-	return fantasy.NewAgentTool(
+func NewRecallTool(memory ledger.Service, messages message.Service) fantasyagent.Tool {
+	return NewTool(
 		RecallToolName,
 		recallDescription,
-		func(ctx context.Context, params RecallParams, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
+		func(ctx context.Context, params RecallParams, call fantasy.ToolCall) (fantasyagent.Result, error) {
 			sessionID := GetSessionFromContext(ctx)
 			if sessionID == "" {
-				return fantasy.NewTextErrorResponse("no session in context"), nil
+				return ErrorResult("no session in context")
 			}
-			return fantasy.NewTextResponse(recallMemory(ctx, memory, messages, sessionID, params.ID)), nil
+			return TextResult(recallMemory(ctx, memory, messages, sessionID, params.ID)), nil
 		},
 	)
 }

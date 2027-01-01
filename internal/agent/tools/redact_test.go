@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -10,7 +11,8 @@ import (
 	"strings"
 	"testing"
 
-	"charm.land/fantasy"
+	"charm.land/fantasy/v2"
+	fantasyagent "charm.land/fantasy/v2/agent"
 	"github.com/charmbracelet/crush/internal/permission/testutil"
 	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/charmbracelet/crush/internal/redact"
@@ -23,16 +25,16 @@ var envWithSecret = "GITHUB_TOKEN=ghp_" + strings.Repeat("a1B2", 9) + "\nLEVEL=d
 // fileToolCases runs write, edit, and multiedit against a .env holding
 // original. Each gets the text the model saw with secrets hidden and turns
 // it into its own input.
-func fileToolCases(t *testing.T, original string, input func(name, path, seen string) any, check func(t *testing.T, resp fantasy.ToolResponse, before, after string)) {
+func fileToolCases(t *testing.T, original string, input func(name, path, seen string) any, check func(t *testing.T, resp testResponse, before, after string)) {
 	t.Helper()
-	tools := map[string]func(dir string) fantasy.AgentTool{
-		WriteToolName: func(dir string) fantasy.AgentTool {
+	tools := map[string]func(dir string) fantasyagent.Tool{
+		WriteToolName: func(dir string) fantasyagent.Tool {
 			return NewWriteTool(nil, &testutil.MockPermissionService{}, &mockHistoryService{}, mockFileTrackerService{}, dir)
 		},
-		EditToolName: func(dir string) fantasy.AgentTool {
+		EditToolName: func(dir string) fantasyagent.Tool {
 			return NewEditTool(nil, &testutil.MockPermissionService{}, &mockHistoryService{}, mockFileTrackerService{}, dir)
 		},
-		editBatchCase: func(dir string) fantasy.AgentTool {
+		editBatchCase: func(dir string) fantasyagent.Tool {
 			return NewEditTool(nil, &testutil.MockPermissionService{}, &mockHistoryService{}, mockFileTrackerService{}, dir)
 		},
 	}
@@ -46,8 +48,8 @@ func fileToolCases(t *testing.T, original string, input func(name, path, seen st
 			data, err := json.Marshal(input(name, path, redact.Hide(t.Context(), original)))
 			require.NoError(t, err)
 			ctx := context.WithValue(t.Context(), SessionIDContextKey, "session")
-			resp, err := tool(dir).Run(ctx, fantasy.ToolCall{ID: "call", Name: tool(dir).Info().Name, Input: string(data)})
-			require.NoError(t, err)
+			tl := tool(dir)
+			resp := asTestResponse(tl.Run(ctx, fantasy.ToolCall{ID: "call", Name: tl.Name, Input: jsontext.Value(data)}))
 			got, err := os.ReadFile(path)
 			require.NoError(t, err)
 			check(t, resp, original, string(got))
@@ -78,7 +80,7 @@ func TestFileToolsEditAroundHiddenSecrets(t *testing.T) {
 	fileToolCases(t, envWithSecret, func(name, path, seen string) any {
 		line := strings.SplitN(seen, "\n", 2)[0]
 		return editOf(name, path, line, "export "+line, "export "+seen)
-	}, func(t *testing.T, resp fantasy.ToolResponse, before, after string) {
+	}, func(t *testing.T, resp testResponse, before, after string) {
 		require.False(t, resp.IsError, resp.Content)
 		require.Equal(t, "export "+before, after)
 	})
@@ -92,7 +94,7 @@ func TestFileToolsRefuseForeignPlaceholders(t *testing.T) {
 	foreign := redact.Hide(t.Context(), "ghs_"+strings.Repeat("Q7z9", 9))
 	fileToolCases(t, envWithSecret, func(name, path, seen string) any {
 		return editOf(name, path, "LEVEL=debug", "LEVEL="+foreign, strings.Replace(seen, "LEVEL=debug", "LEVEL="+foreign, 1))
-	}, func(t *testing.T, resp fantasy.ToolResponse, before, after string) {
+	}, func(t *testing.T, resp testResponse, before, after string) {
 		require.True(t, resp.IsError)
 		require.Equal(t, redact.ErrUnknownPlaceholder.Error(), resp.Content)
 		require.Equal(t, before, after)
@@ -154,7 +156,7 @@ func TestFileToolsRefuseToExposeASecret(t *testing.T) {
 	// Renaming the key would leave its value where it is no longer hidden.
 	fileToolCases(t, "DB_PASSWORD=hunter2hunter2\nLEVEL=debug\n", func(name, path, seen string) any {
 		return editOf(name, path, "DB_PASSWORD=", "DB_PW=", strings.Replace(seen, "DB_PASSWORD=", "DB_PW=", 1))
-	}, func(t *testing.T, resp fantasy.ToolResponse, before, after string) {
+	}, func(t *testing.T, resp testResponse, before, after string) {
 		require.True(t, resp.IsError, resp.Content)
 		require.Equal(t, redact.ErrExposed.Error(), resp.Content)
 		require.Equal(t, before, after)
@@ -178,8 +180,7 @@ func TestEditBatchFailureKeepsPlaceholders(t *testing.T) {
 	require.NoError(t, err)
 	ctx := context.WithValue(t.Context(), SessionIDContextKey, "session")
 	tool := NewEditTool(nil, &testutil.MockPermissionService{}, &mockHistoryService{}, mockFileTrackerService{}, dir)
-	resp, err := tool.Run(ctx, fantasy.ToolCall{ID: "call", Name: EditToolName, Input: string(data)})
-	require.NoError(t, err)
+	resp := asTestResponse(tool.Run(ctx, fantasy.ToolCall{ID: "call", Name: EditToolName, Input: jsontext.Value(data)}))
 	require.True(t, resp.IsError)
 	require.NotContains(t, resp.Metadata, "hunter2hunter2")
 	require.Contains(t, resp.Metadata, "[REDACTED:secret#")
@@ -207,8 +208,7 @@ func TestCutsNeverLeavePartOfASecret(t *testing.T) {
 			_, _ = w.Write([]byte(body))
 		}))
 		defer server.Close()
-		resp, err := runFetchTool(t, server.Client(), server.URL)
-		require.NoError(t, err)
+		resp := runFetchTool(t, server.Client(), server.URL)
 		require.NotContains(t, resp.Content, "ghp_")
 		require.Contains(t, resp.Content, "[Content truncated")
 		require.LessOrEqual(t, len(resp.Content), MaxFetchSize+64)
@@ -227,7 +227,6 @@ func TestFetchShortTextFromALargePageIsNotTruncated(t *testing.T) {
 		_, _ = w.Write([]byte(page))
 	}))
 	defer server.Close()
-	resp, err := runFetchTool(t, server.Client(), server.URL)
-	require.NoError(t, err)
+	resp := runFetchTool(t, server.Client(), server.URL)
 	require.NotContains(t, resp.Content, "[Content truncated")
 }

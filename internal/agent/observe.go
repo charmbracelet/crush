@@ -9,7 +9,8 @@ import (
 	"sync"
 	"time"
 
-	"charm.land/fantasy"
+	"charm.land/fantasy/v2"
+	"charm.land/fantasy/v2/api/chatcompletions"
 	"github.com/charmbracelet/crush/internal/agent/notify"
 	"github.com/charmbracelet/crush/internal/compaction"
 	"github.com/charmbracelet/crush/internal/log"
@@ -253,28 +254,29 @@ func (a *sessionAgent) askObserver(ctx context.Context, sessionID, transcript st
 		return "", fmt.Errorf("no small model configured")
 	}
 
-	agent := fantasy.NewAgent(
-		model.Model,
-		fantasy.WithSystemPrompt(observeSystemPrompt+"\n /no_think"),
-		fantasy.WithMaxOutputTokens(2048),
-		fantasy.WithUserAgent(userAgent),
-	)
-
-	resp, err := agent.Stream(ctx, fantasy.AgentStreamCall{
-		Prompt:  transcript,
-		Headers: sessionHeaders(sessionID, model.SessionAffinityHeader),
-		PrepareStep: func(callCtx context.Context, opts fantasy.PrepareStepFunctionOptions) (_ context.Context, prepared fantasy.PrepareStepResult, err error) {
-			prepared.Messages = opts.Messages
-			return callCtx, prepared, nil
-		},
-	})
+	req := &fantasy.Request{
+		Model:     model.modelID(),
+		MaxTokens: 2048,
+		Header:    headerMap(sessionHeaders(sessionID, model.SessionAffinityHeader)),
+	}
+	// The output cap field OpenAI reasoning models need is all the observer
+	// takes from the provider options: a thinking budget could exceed
+	// MaxTokens.
+	for _, opt := range a.titleProviderOptions(model).Options {
+		if chat, ok := opt.(*chatcompletions.Options); ok && chat.MaxCompletionTokens {
+			req.SetOption(&chatcompletions.Options{MaxCompletionTokens: true})
+		}
+	}
+	setSystem(req, "", observeSystemPrompt+"\n /no_think")
+	req.Messages = []fantasy.Message{fantasy.User(transcript)}
+	resp, err := generateWithRetry(ctx, model, req)
 	if err != nil {
 		return "", fmt.Errorf("observe: %w", err)
 	}
-	if resp.Response.FinishReason == fantasy.FinishReasonLength {
+	if resp.Finish == fantasy.FinishLength {
 		return "", fmt.Errorf("observe: model hit its output limit")
 	}
-	return resp.Response.Content.Text(), nil
+	return resp.Message.Text(), nil
 }
 
 // observation is one entry as the model is asked to write it.

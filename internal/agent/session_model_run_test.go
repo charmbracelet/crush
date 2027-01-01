@@ -55,8 +55,8 @@ func TestPinnedRunUsesSessionModelInTools(t *testing.T) {
 
 	bash := bashToolOf(t, coord.mainAgent)
 	require.NotNil(t, bash)
-	require.Contains(t, bash.Info().Description, "Assisted-by: Crush:other-model")
-	require.NotContains(t, bash.Info().Description, "Assisted-by: Crush:mock-reasoner")
+	require.Contains(t, bash.Description, "Assisted-by: Crush:other-model")
+	require.NotContains(t, bash.Description, "Assisted-by: Crush:mock-reasoner")
 
 	msgs, err := env.messages.List(t.Context(), sess.ID)
 	require.NoError(t, err)

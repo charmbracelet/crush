@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -10,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"charm.land/fantasy"
+	"charm.land/fantasy/v2"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/csync"
 	"github.com/charmbracelet/crush/internal/diff"
@@ -50,7 +51,7 @@ func fakeLSPManagerFor(t *testing.T, root string, cfg config.LSPConfig) *lsp.Man
 }
 
 // runRename runs lsp_rename on Foo in root against the fake server, which returns edit.
-func runRename(t *testing.T, root string, edit protocol.WorkspaceEdit, perms permission.Service, sessionID string) (fantasy.ToolResponse, error) {
+func runRename(t *testing.T, root string, edit protocol.WorkspaceEdit, perms permission.Service, sessionID string) testResponse {
 	t.Helper()
 	require.NoError(t, os.WriteFile(filepath.Join(root, "main.fake"), []byte("Foo\n"), 0o644))
 	data, err := json.Marshal(edit)
@@ -61,7 +62,7 @@ func runRename(t *testing.T, root string, edit protocol.WorkspaceEdit, perms per
 	input, err := json.Marshal(RenameParams{Symbol: "Foo", NewName: "Bar"})
 	require.NoError(t, err)
 	ctx := context.WithValue(t.Context(), SessionIDContextKey, sessionID)
-	return tool.Run(ctx, fantasy.ToolCall{ID: "call", Name: RenameToolName, Input: string(input)})
+	return asTestResponse(tool.Run(ctx, fantasy.ToolCall{ID: "call", Name: RenameToolName, Input: jsontext.Value(input)}))
 }
 
 func TestRenameRefusesEditsOutsideRoot(t *testing.T) {
@@ -74,10 +75,9 @@ func TestRenameRefusesEditsOutsideRoot(t *testing.T) {
 	require.NoError(t, os.WriteFile(victim, []byte("victim\n"), 0o644))
 
 	perms := testutil.NewRecordingPermissionService(true)
-	resp, err := runRename(t, root, protocol.WorkspaceEdit{Changes: map[protocol.DocumentURI][]protocol.TextEdit{
+	resp := runRename(t, root, protocol.WorkspaceEdit{Changes: map[protocol.DocumentURI][]protocol.TextEdit{
 		protocol.URIFromPath(victim): {{NewText: "pwned\n"}},
 	}}, perms, "session")
-	require.NoError(t, err)
 	require.True(t, resp.IsError)
 	require.Contains(t, resp.Content, "outside the working directory")
 	require.Empty(t, perms.Requests(), "outside edits are refused without prompting")
@@ -97,10 +97,9 @@ func TestRenameAsksWithAffectedFiles(t *testing.T) {
 	physical := filepath.Join(physicalRoot, "main.fake")
 	perms := testutil.NewRecordingPermissionService(true)
 	// The server reports the physical path, as /private/var on macOS.
-	resp, err := runRename(t, root, protocol.WorkspaceEdit{Changes: map[protocol.DocumentURI][]protocol.TextEdit{
+	resp := runRename(t, root, protocol.WorkspaceEdit{Changes: map[protocol.DocumentURI][]protocol.TextEdit{
 		protocol.URIFromPath(physical): {{Range: protocol.Range{End: protocol.Position{Character: 3}}, NewText: "Bar"}},
 	}}, perms, "session")
-	require.NoError(t, err)
 	require.False(t, resp.IsError, resp.Content)
 
 	reqs := perms.Requests()
@@ -153,8 +152,7 @@ func TestRenameEditsFilesInSeveralFolders(t *testing.T) {
 	input, err := json.Marshal(RenameParams{Symbol: "Foo", NewName: "Bar"})
 	require.NoError(t, err)
 	ctx := context.WithValue(t.Context(), SessionIDContextKey, "session")
-	resp, err := tool.Run(ctx, fantasy.ToolCall{ID: "call", Name: RenameToolName, Input: string(input)})
-	require.NoError(t, err)
+	resp := asTestResponse(tool.Run(ctx, fantasy.ToolCall{ID: "call", Name: RenameToolName, Input: jsontext.Value(input)}))
 	require.False(t, resp.IsError, resp.Content)
 
 	reqs := perms.Requests()
@@ -177,7 +175,7 @@ func TestRenameRequiresSession(t *testing.T) {
 	tool := NewRenameTool(nil, testutil.NewRecordingPermissionService(true), nil, nil, t.TempDir())
 	input, err := json.Marshal(RenameParams{Symbol: "Foo", NewName: "Bar"})
 	require.NoError(t, err)
-	_, err = tool.Run(t.Context(), fantasy.ToolCall{ID: "call", Name: RenameToolName, Input: string(input)})
+	_, err = tool.Run(t.Context(), fantasy.ToolCall{ID: "call", Name: RenameToolName, Input: jsontext.Value(input)})
 	require.ErrorContains(t, err, "session ID is required")
 }
 
@@ -198,15 +196,13 @@ func TestLSPSymbolSearchStaysInsideRoot(t *testing.T) {
 
 // runReplaceSymbol performs action on Foo in filePath, with Bar as the
 // replacement, through the fake server.
-func runReplaceSymbol(t *testing.T, root, filePath, action string, perms permission.Service) fantasy.ToolResponse {
+func runReplaceSymbol(t *testing.T, root, filePath, action string, perms permission.Service) testResponse {
 	t.Helper()
 	tool := NewReplaceSymbolTool(fakeLSPManager(t, root), perms, nil, nil, root)
 	input, err := json.Marshal(ReplaceSymbolParams{Symbol: "Foo", FilePath: filePath, Replacement: "Bar", Action: action})
 	require.NoError(t, err)
 	ctx := context.WithValue(t.Context(), SessionIDContextKey, "session")
-	resp, err := tool.Run(ctx, fantasy.ToolCall{ID: "call", Name: ReplaceSymbolToolName, Input: string(input)})
-	require.NoError(t, err)
-	return resp
+	return asTestResponse(tool.Run(ctx, fantasy.ToolCall{ID: "call", Name: ReplaceSymbolToolName, Input: jsontext.Value(input)}))
 }
 
 func TestReplaceSymbolRefusesWritesThroughSymlinks(t *testing.T) {
@@ -320,8 +316,7 @@ func TestReplaceSymbolSessionGrantCoversOnlyTheFileFolder(t *testing.T) {
 		t.Helper()
 		input, err := json.Marshal(ReplaceSymbolParams{Symbol: "Foo", FilePath: name, Replacement: "Bar", Action: "replace"})
 		require.NoError(t, err)
-		resp, err := tool.Run(ctx, fantasy.ToolCall{ID: name, Name: ReplaceSymbolToolName, Input: string(input)})
-		require.NoError(t, err)
+		resp := asTestResponse(tool.Run(ctx, fantasy.ToolCall{ID: name, Name: ReplaceSymbolToolName, Input: jsontext.Value(input)}))
 		require.False(t, resp.IsError, resp.Content)
 	}
 
@@ -400,10 +395,9 @@ func TestRenameRefusesFileChangedWhilePrompting(t *testing.T) {
 		RecordingPermissionService: testutil.NewRecordingPermissionService(true),
 		change:                     func() { rewriteKeepingModTime(t, path, changed) },
 	}
-	resp, err := runRename(t, root, protocol.WorkspaceEdit{Changes: map[protocol.DocumentURI][]protocol.TextEdit{
+	resp := runRename(t, root, protocol.WorkspaceEdit{Changes: map[protocol.DocumentURI][]protocol.TextEdit{
 		protocol.URIFromPath(path): {{Range: protocol.Range{End: protocol.Position{Character: 3}}, NewText: "Bar"}},
 	}}, perms, "session")
-	require.NoError(t, err)
 	require.True(t, resp.IsError, resp.Content)
 	require.Contains(t, resp.Content, "no longer matches what was approved")
 	require.Contains(t, resp.Content, "Nothing was written")
@@ -442,8 +436,7 @@ func TestRenameRefusesOrderedEditWhenALaterFileChanged(t *testing.T) {
 	input, err := json.Marshal(RenameParams{Symbol: "Foo", NewName: "Bar"})
 	require.NoError(t, err)
 	ctx := context.WithValue(t.Context(), SessionIDContextKey, "session")
-	resp, err := tool.Run(ctx, fantasy.ToolCall{ID: "call", Name: RenameToolName, Input: string(input)})
-	require.NoError(t, err)
+	resp := asTestResponse(tool.Run(ctx, fantasy.ToolCall{ID: "call", Name: RenameToolName, Input: jsontext.Value(input)}))
 	require.True(t, resp.IsError, resp.Content)
 	require.Contains(t, resp.Content, "no longer matches what was approved")
 	require.Contains(t, resp.Content, "Nothing was written")

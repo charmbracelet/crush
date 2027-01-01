@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"charm.land/fantasy"
+	"charm.land/fantasy/v2"
 	"github.com/charmbracelet/crush/internal/agent/tools"
 	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/config"
@@ -442,11 +442,8 @@ func TestFinishedSubAgentReopenedElsewhereIsLeftAlone(t *testing.T) {
 	c.dispatched.Set(dispatchKey(parent, "cut-off"), newDispatchedAgent("cut-off", accessRead, env.sessions.CreateAgentToolSessionID(msgs[0].ID, "c1"), parent, nil))
 	require.Equal(t, SubagentRunning, c.summarizeDispatch(parent, record, subAgentProgress{}).State)
 	ctx := context.WithValue(t.Context(), tools.SessionIDContextKey, parent)
-	resp, err := c.agentSendTool(config.AgentCoder).Run(ctx, fantasy.ToolCall{ID: "s1", Name: AgentSendToolName, Input: `{"label":"cut-off","message":"hi"}`})
-	require.NoError(t, err)
-	require.True(t, resp.IsError)
-	require.Contains(t, resp.Content, "another Crush window")
-	resp, err = c.agentStopTool().Run(ctx, fantasy.ToolCall{ID: "s2", Name: AgentStopToolName, Input: `{"label":"cut-off"}`})
-	require.NoError(t, err)
-	require.Contains(t, resp.Content, "another Crush window")
+	_, err = c.agentSendTool(config.AgentCoder).Run(ctx, fantasy.ToolCall{ID: "s1", Name: AgentSendToolName, Input: []byte(`{"label":"cut-off","message":"hi"}`)})
+	require.ErrorContains(t, err, "another Crush window")
+	_, err = c.agentStopTool().Run(ctx, fantasy.ToolCall{ID: "s2", Name: AgentStopToolName, Input: []byte(`{"label":"cut-off"}`)})
+	require.ErrorContains(t, err, "another Crush window")
 }

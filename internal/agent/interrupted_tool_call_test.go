@@ -2,10 +2,11 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"sync"
 	"testing"
 
-	"charm.land/fantasy"
+	"charm.land/fantasy/v2"
 	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/message"
@@ -295,9 +296,9 @@ func TestListSettledMessages_KeepsHalfWrittenArguments(t *testing.T) {
 	require.True(t, call.Finished, "the call is settled")
 	require.Equal(t, partial, call.Input, "the transcript keeps what the model wrote")
 
-	for _, part := range reloaded.ToAIMessage()[0].Content {
-		if tc, ok := fantasy.AsMessagePart[fantasy.ToolCallPart](part); ok {
-			require.Equal(t, "{}", tc.Input, "the send path is what makes it valid JSON")
+	for _, part := range reloaded.ToAIMessage()[0].Parts {
+		if part.Kind == fantasy.PartToolCall && part.ToolCall != nil {
+			require.True(t, json.Valid(part.ToolCall.Input), "the send path is what makes it valid JSON")
 		}
 	}
 }

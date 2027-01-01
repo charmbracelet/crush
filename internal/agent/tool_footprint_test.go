@@ -31,11 +31,11 @@ func TestToolFootprint(t *testing.T) {
 	var sizes []size
 	total := 0
 	for _, tl := range built {
-		info := tl.Info()
-		schema, err := json.Marshal(map[string]any{"type": "object", "properties": info.Parameters, "required": info.Required})
+		spec := tl.Spec()
+		schema, err := json.Marshal(spec.Schema)
 		require.NoError(t, err)
-		sizes = append(sizes, size{info.Name, len(info.Description), len(schema)})
-		total += len(info.Description) + len(schema)
+		sizes = append(sizes, size{spec.Name, len(spec.Description), len(schema)})
+		total += len(spec.Description) + len(schema)
 	}
 	sort.Slice(sizes, func(i, j int) bool { return sizes[i].desc+sizes[i].schema > sizes[j].desc+sizes[j].schema })
 	for _, s := range sizes {

@@ -133,7 +133,7 @@ func replyText(out turnOutcome) string {
 	if out.result == nil {
 		return ""
 	}
-	return strings.TrimSpace(out.result.Response.Content.Text())
+	return strings.TrimSpace(out.result.Response.Message.Text())
 }
 
 // runSubAgentToEnd runs a subagent until it has its answer, and stops the jobs

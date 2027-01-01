@@ -11,7 +11,7 @@ import (
 	"unicode/utf8"
 
 	"charm.land/catwalk/v3/pkg/catwalk"
-	"charm.land/fantasy"
+	"charm.land/fantasy/v2"
 	"charm.land/lipgloss/v2"
 	"charm.land/tone"
 	"github.com/charmbracelet/crush/internal/message"
@@ -74,8 +74,8 @@ func turnFailure(err error, m Model, canceled bool) (message.FinishReason, strin
 		return message.FinishReasonContentFilter, "", ""
 	}
 
-	attempts := failedAttempts(err)
-	title, detail := failureText(lastAttempt(err), m)
+	attempts, last := retryAttempt(err)
+	title, detail := failureText(last, m)
 
 	if attempts > 1 {
 		detail = fmt.Sprintf("Failed after %d attempts. %s", attempts, detail)
@@ -83,17 +83,18 @@ func turnFailure(err error, m Model, canceled bool) (message.FinishReason, strin
 	return message.FinishReasonError, title, detail
 }
 
-// lastAttempt unwraps a retry to the attempt that failed last, so "retry
-// error:" does not repeat the attempt count.
-func lastAttempt(err error) error {
-	var retryErr *fantasy.RetryError
-	if !errors.As(err, &retryErr) {
-		return err
+// retryAttempt unwraps a retry to the attempt that failed last, so the
+// attempt-count prefix does not repeat in the detail, and reports how many
+// attempts were made; fantasy never wraps a single attempt.
+func retryAttempt(err error) (int, error) {
+	retryErr, ok := errors.AsType[*fantasy.RetryError](err)
+	if !ok {
+		return 0, err
 	}
-	if last := retryErr.Unwrap(); last != nil {
-		return last
+	if retryErr.Err != nil {
+		return retryErr.Attempts, retryErr.Err
 	}
-	return err
+	return retryErr.Attempts, err
 }
 
 // failureText describes a failed turn, preferring the account the reader can
@@ -104,26 +105,54 @@ func failureText(err error, m Model) (title, detail string) {
 		return "Request timed out", timedOut.userMessage()
 	}
 
-	if providerErr, ok := errors.AsType[*fantasy.ProviderError](err); ok {
+	if providerErr, ok := errors.AsType[*fantasy.Error](err); ok {
 		// An OAuth token the provider stopped honouring; retrying cannot fix it.
-		if m.OAuth && providerErr.StatusCode == http.StatusUnauthorized {
+		if m.OAuth && providerErr.Status == http.StatusUnauthorized {
 			return reauthFinish(m)
 		}
 		if m.ModelCfg.Provider == string(catwalk.InferenceProviderCopilot) &&
 			providerErr.Message == "The requested model is not supported." {
 			return copilotNotEnabledFinish(m)
 		}
-		return failureTitle(providerErr.Title), providerErrorDetail(providerErr)
+		return failureTitle(errorTitle(providerErr)), providerErrorDetail(providerErr)
 	}
 
-	if fantasyErr, ok := errors.AsType[*fantasy.Error](err); ok {
-		return failureTitle(fantasyErr.Title), fantasyErr.Message
-	}
-	if fantasy.IsTransportError(err) {
-		wrapped := fantasy.NewTransportError(err)
-		return failureTitle(wrapped.Title), wrapped.Message
-	}
 	return defaultFailureTitle, err.Error()
+}
+
+// errorTitle names what a provider error describes, from its HTTP status or
+// error kind.
+func errorTitle(err *fantasy.Error) string {
+	// A 2xx status is not a failure title: mid-stream errors are reported
+	// with the status of the HTTP response they arrived on.
+	if err.Status >= http.StatusBadRequest {
+		if t := http.StatusText(err.Status); t != "" {
+			return strings.ToLower(t)
+		}
+	}
+	switch err.Kind {
+	case fantasy.ErrAuth:
+		return "authentication error"
+	case fantasy.ErrRateLimit:
+		return "rate limit exceeded"
+	case fantasy.ErrQuota:
+		return "quota exceeded"
+	case fantasy.ErrOverloaded:
+		return "provider overloaded"
+	case fantasy.ErrTransient:
+		return "stream transport error"
+	case fantasy.ErrContextOverflow:
+		return "context too large"
+	case fantasy.ErrInvalidRequest:
+		return "invalid request"
+	case fantasy.ErrNotFound:
+		return "not found"
+	case fantasy.ErrContentFilter:
+		return "content filter"
+	case fantasy.ErrReasoningRejected:
+		return "reasoning rejected"
+	}
+	return ""
 }
 
 // reauthFinish tells the reader which provider to sign in to again, which the
@@ -162,24 +191,46 @@ func copilotNotEnabledFinish(m Model) (title, detail string) {
 
 // providerErrorDetail cuts a provider error down to its readable sentence
 // plus the request ID. A message that does not parse is kept whole.
-func providerErrorDetail(providerErr *fantasy.ProviderError) string {
-	summary := providerErr.Message
+func providerErrorDetail(providerErr *fantasy.Error) string {
+	if providerErr.Message == "" && len(providerErr.Body) == 0 {
+		return ""
+	}
+	summary := cmp.Or(providerErr.Message, providerErr.Error())
 	requestID := cmp.Or(
-		providerErr.ResponseHeaders["request-id"],
-		providerErr.ResponseHeaders["x-request-id"],
+		providerErr.RequestID,
+		headerValue(providerErr.Header, "request-id"),
+		headerValue(providerErr.Header, "x-request-id"),
 	)
 	// Anthropic's SDK puts the request line first and the sentence last.
-	if body, ok := parseProviderErrorBody(summary); ok {
+	body, ok := parseProviderErrorBody(summary)
+	if ok {
 		summary = body.summary()
-		requestID = cmp.Or(requestID, body.RequestID)
-	} else if body, ok := parseProviderErrorBody(string(providerErr.ResponseBody)); ok {
+	} else {
 		// A mid-stream failure has no headers; its payload names the request.
-		requestID = cmp.Or(requestID, body.RequestID)
+		body, _ = parseProviderErrorBody(string(providerErr.Body))
 	}
+	requestID = cmp.Or(requestID, body.RequestID)
 	if requestID == "" || strings.Contains(summary, requestID) {
 		return summary
 	}
 	return sentence(summary) + " Request " + requestID + "."
+}
+
+// headerValue returns the last value of a header, case-insensitively.
+func headerValue(h http.Header, name string) string {
+	if h == nil {
+		return ""
+	}
+	if v := h.Get(name); v != "" {
+		return v
+	}
+	// Headers built by hand may hold a non-canonical key.
+	for k, vs := range h {
+		if strings.EqualFold(k, name) && len(vs) > 0 {
+			return vs[len(vs)-1]
+		}
+	}
+	return ""
 }
 
 // providerErrorBody is the {"error": {...}} envelope Anthropic, OpenAI and
@@ -209,16 +260,6 @@ func parseProviderErrorBody(text string) (providerErrorBody, bool) {
 		return body, false
 	}
 	return body, body.Error.Message != "" || body.Error.Type != ""
-}
-
-// failedAttempts counts the attempts behind err, or zero if it was not
-// retried; fantasy never wraps a single attempt.
-func failedAttempts(err error) int {
-	var retryErr *fantasy.RetryError
-	if !errors.As(err, &retryErr) {
-		return 0
-	}
-	return len(retryErr.Errors)
 }
 
 // sentence capitalizes text and ends it with punctuation.

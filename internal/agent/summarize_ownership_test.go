@@ -2,25 +2,19 @@ package agent
 
 import (
 	"context"
+	"iter"
 	"testing"
 
 	"charm.land/catwalk/v3/pkg/catwalk"
-	"charm.land/fantasy"
+	"charm.land/fantasy/v2"
 	"github.com/stretchr/testify/require"
 )
 
 // pricedSummary is a checkpoint that costs a dollar.
-func pricedSummary(context.Context) (fantasy.StreamResponse, error) {
-	return func(yield func(fantasy.StreamPart) bool) {
-		_ = yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeTextStart, ID: "1"}) &&
-			yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeTextDelta, ID: "1", Delta: "checkpoint"}) &&
-			yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeTextEnd, ID: "1"}) &&
-			yield(fantasy.StreamPart{
-				Type:         fantasy.StreamPartTypeFinish,
-				FinishReason: fantasy.FinishReasonStop,
-				Usage:        fantasy.Usage{InputTokens: 1_000_000},
-			})
-	}, nil
+func pricedSummary(ctx context.Context) iter.Seq2[fantasy.Event, error] {
+	turn := textTurn("checkpoint")
+	turn.Usage = fantasy.Usage{InputTokens: 1_000_000}
+	return turn.Seq(ctx, "", "", 0)
 }
 
 func pricedModel(sa *sessionAgent) Model {
@@ -34,19 +28,19 @@ func TestSummarizeKeepsConcurrentSessionChanges(t *testing.T) {
 	model := &scriptedModel{}
 	sa, env, sid, _ := newLeaseTestAgent(t, model)
 	seedSizedTurns(t, env, sid, 6, 5_000)
-	model.summary = func(ctx context.Context) (fantasy.StreamResponse, error) {
+	model.summary = func(ctx context.Context) iter.Seq2[fantasy.Event, error] {
 		sess, err := env.sessions.Rename(ctx, sid, "renamed")
 		if err != nil {
-			return nil, err
+			return errStream(err)
 		}
 		sess.Cost += 5 // A subagent's cost, rolled up while the checkpoint is written.
 		if _, err := env.sessions.Save(ctx, sess); err != nil {
-			return nil, err
+			return errStream(err)
 		}
 		return pricedSummary(ctx)
 	}
 
-	require.NoError(t, sa.Summarize(t.Context(), sid, pricedModel(sa), "", nil, nil))
+	require.NoError(t, sa.Summarize(t.Context(), sid, pricedModel(sa), "", ProviderOptions{}, nil))
 	sess, err := env.sessions.Get(t.Context(), sid)
 	require.NoError(t, err)
 	require.NotEmpty(t, sess.SummaryMessageID)
@@ -65,13 +59,13 @@ func TestSummarizePreviewIsBilledOnce(t *testing.T) {
 		require.InDelta(t, want, sess.Cost, 1e-9)
 	}
 
-	preview, err := sa.SummarizePreview(t.Context(), sid, pricedModel(sa), "", nil, nil)
+	preview, err := sa.SummarizePreview(t.Context(), sid, pricedModel(sa), "", ProviderOptions{}, nil)
 	require.NoError(t, err)
 	requireCost(1)
 	require.NoError(t, sa.DiscardSummarize(t.Context(), sid, preview.CheckpointID))
 	requireCost(1)
 
-	preview, err = sa.SummarizePreview(t.Context(), sid, pricedModel(sa), "", nil, nil)
+	preview, err = sa.SummarizePreview(t.Context(), sid, pricedModel(sa), "", ProviderOptions{}, nil)
 	require.NoError(t, err)
 	require.NoError(t, sa.ConfirmSummarize(t.Context(), sid, preview))
 	requireCost(2)
@@ -84,7 +78,7 @@ func TestCheckpointOfAnotherSessionIsRefused(t *testing.T) {
 	other, err := env.sessions.Create(t.Context(), "other")
 	require.NoError(t, err)
 
-	preview, err := sa.SummarizePreview(t.Context(), owner, sa.Model(), "", nil, nil)
+	preview, err := sa.SummarizePreview(t.Context(), owner, sa.Model(), "", ProviderOptions{}, nil)
 	require.NoError(t, err)
 	require.ErrorContains(t, sa.ConfirmSummarize(t.Context(), other.ID, preview), "does not belong")
 	require.ErrorContains(t, sa.DiscardSummarize(t.Context(), other.ID, preview.CheckpointID), "does not belong")
@@ -100,12 +94,14 @@ func TestPreviewDroppedByQueuedPromptIsAnError(t *testing.T) {
 	model := &scriptedModel{}
 	sa, env, sid, _ := newLeaseTestAgent(t, model)
 	seedSizedTurns(t, env, sid, 6, 5_000)
-	model.summary = func(ctx context.Context) (fantasy.StreamResponse, error) {
-		_, err := sa.Run(ctx, SessionAgentCall{SessionID: sid, Prompt: "meanwhile"})
-		return nil, err
+	model.summary = func(ctx context.Context) iter.Seq2[fantasy.Event, error] {
+		if _, err := sa.Run(ctx, SessionAgentCall{SessionID: sid, Prompt: "meanwhile"}); err != nil {
+			return errStream(err)
+		}
+		return nil
 	}
 
-	_, err := sa.SummarizePreview(t.Context(), sid, sa.Model(), "", nil, nil)
+	_, err := sa.SummarizePreview(t.Context(), sid, sa.Model(), "", ProviderOptions{}, nil)
 	require.ErrorContains(t, err, "queued prompt ran")
 	require.Zero(t, sa.QueuedPrompts(sid))
 }

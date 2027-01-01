@@ -8,7 +8,8 @@ import (
 	"slices"
 	"strings"
 
-	"charm.land/fantasy"
+	"charm.land/fantasy/v2"
+	fantasyagent "charm.land/fantasy/v2/agent"
 	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/lsp"
@@ -39,11 +40,11 @@ type CrushInfoSources struct {
 	ModelCatalog func() string
 }
 
-func NewCrushInfoTool(cfg *config.ConfigStore, src CrushInfoSources) fantasy.AgentTool {
-	return fantasy.NewAgentTool(
+func NewCrushInfoTool(cfg *config.ConfigStore, src CrushInfoSources) fantasyagent.Tool {
+	return NewTool(
 		CrushInfoToolName,
 		crushInfoDescription,
-		func(ctx context.Context, params CrushInfoParams, _ fantasy.ToolCall) (fantasy.ToolResponse, error) {
+		func(ctx context.Context, params CrushInfoParams, _ fantasy.ToolCall) (fantasyagent.Result, error) {
 			var mcpStates map[string]mcp.ClientInfo
 			if src.MCP != nil {
 				mcpStates = src.MCP.GetStates()
@@ -59,7 +60,7 @@ func NewCrushInfoTool(cfg *config.ConfigStore, src CrushInfoSources) fantasy.Age
 			if params.Logs > 0 {
 				info += "\n[logs]\n" + runCrushLogs(src.LogFile, params.Logs)
 			}
-			return fantasy.NewTextResponse(info), nil
+			return TextResult(info), nil
 		},
 	)
 }

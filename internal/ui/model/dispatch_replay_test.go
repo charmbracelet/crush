@@ -155,7 +155,7 @@ func TestReopenedSessionListsOnlyRecentSubAgents(t *testing.T) {
 
 	// Its report was still on the way when the session was reopened.
 	queued := message.SubAgentReport{Label: "cut-off", Output: "ok"}
-	m.applyPromptQueue(promptQueueMsg{forSession: "s1", gen: m.promptQueueGen, prompts: []message.QueuedPrompt{{Text: queued.PromptText()}}})
+	m.applyPromptQueue(promptQueueMsg{forSession: "s1", gen: m.promptQueueGen, prompts: queuedTexts(queued.PromptText())})
 	require.Contains(t, labels(), "cut-off")
 	require.NotContains(t, labels(), "old")
 }

@@ -6,7 +6,8 @@ import (
 	"fmt"
 	"strings"
 
-	"charm.land/fantasy"
+	"charm.land/fantasy/v2"
+	fantasyagent "charm.land/fantasy/v2/agent"
 	"github.com/charmbracelet/crush/internal/lsp"
 	"github.com/charmbracelet/x/powernap/pkg/lsp/protocol"
 )
@@ -20,30 +21,30 @@ const SymbolsToolName = "lsp_symbols"
 //go:embed lsp_symbols.md
 var symbolsDescription string
 
-func NewSymbolsTool(lspManager *lsp.Manager) fantasy.AgentTool {
-	return fantasy.NewAgentTool(
+func NewSymbolsTool(lspManager *lsp.Manager) fantasyagent.Tool {
+	return NewTool(
 		SymbolsToolName,
 		symbolsDescription,
-		func(ctx context.Context, params SymbolsParams, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
+		func(ctx context.Context, params SymbolsParams, call fantasy.ToolCall) (fantasyagent.Result, error) {
 			if params.FilePath == "" {
-				return fantasy.NewTextErrorResponse("file_path is required"), nil
+				return ErrorResult("file_path is required")
 			}
 			lspManager.Start(ctx, params.FilePath)
 
 			client := findLSPClient(lspManager, params.FilePath)
 			if client == nil {
-				return fantasy.NewTextErrorResponse(fmt.Sprintf("no LSP client handles file: %s", params.FilePath)), nil
+				return ErrorResult(fmt.Sprintf("no LSP client handles file: %s", params.FilePath))
 			}
 
 			symbols, err := client.DocumentSymbols(ctx, params.FilePath)
 			if err != nil {
-				return fantasy.NewTextErrorResponse(fmt.Sprintf("failed to get document symbols: %s", err)), nil
+				return ErrorResult(fmt.Sprintf("failed to get document symbols: %s", err))
 			}
 			if len(symbols) == 0 {
-				return fantasy.NewTextResponse(fmt.Sprintf("No symbols found in %s", params.FilePath)), nil
+				return TextResult(fmt.Sprintf("No symbols found in %s", params.FilePath)), nil
 			}
 
-			return fantasy.NewTextResponse(formatSymbols(symbols, 0)), nil
+			return TextResult(formatSymbols(symbols, 0)), nil
 		},
 	)
 }

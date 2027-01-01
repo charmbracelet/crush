@@ -10,7 +10,8 @@ import (
 	"sync"
 	"time"
 
-	"charm.land/fantasy"
+	"charm.land/fantasy/v2"
+	fantasyagent "charm.land/fantasy/v2/agent"
 	"github.com/charmbracelet/crush/internal/lsp"
 	"github.com/charmbracelet/x/powernap/pkg/lsp/protocol"
 )
@@ -24,16 +25,16 @@ const DiagnosticsToolName = "lsp_diagnostics"
 //go:embed diagnostics.md
 var diagnosticsDescription string
 
-func NewDiagnosticsTool(lspManager *lsp.Manager) fantasy.AgentTool {
-	return fantasy.NewAgentTool(
+func NewDiagnosticsTool(lspManager *lsp.Manager) fantasyagent.Tool {
+	return NewTool(
 		DiagnosticsToolName,
 		diagnosticsDescription,
-		func(ctx context.Context, params DiagnosticsParams, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
+		func(ctx context.Context, params DiagnosticsParams, call fantasy.ToolCall) (fantasyagent.Result, error) {
 			// Unlike after an edit, the note does not send the model back
 			// here: checking again would only wait out the same server.
 			pending := pendingNote(syncLSPs(ctx, lspManager, params.FilePath), "")
 			output := getDiagnostics(params.FilePath, lspManager) + pending
-			return fantasy.NewTextResponse(output), nil
+			return TextResult(output), nil
 		},
 	)
 }

@@ -3,11 +3,12 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"os"
 	"path/filepath"
 	"testing"
 
-	"charm.land/fantasy"
+	"charm.land/fantasy/v2"
 	"github.com/charmbracelet/crush/internal/fsext"
 	"github.com/stretchr/testify/require"
 )
@@ -21,17 +22,17 @@ func TestDeniedCreateLeavesNoDirectories(t *testing.T) {
 			input, err := json.Marshal(WriteParams{FilePath: filePath, Content: "hello"})
 			require.NoError(t, err)
 			ctx := context.WithValue(t.Context(), SessionIDContextKey, "session")
-			_, err = tool.Run(ctx, fantasy.ToolCall{ID: "call", Name: WriteToolName, Input: string(input)})
-			require.NoError(t, err)
+			_, err = tool.Run(ctx, fantasy.ToolCall{ID: "call", Name: WriteToolName, Input: jsontext.Value(input)})
+			require.Error(t, err)
 		},
 		"edit": func(t *testing.T, workingDir, filePath string) {
 			_, err := createFile(deniedEditContext(t, workingDir), filePath, []MultiEditOperation{{NewString: "hello"}}, fantasy.ToolCall{ID: "call"})
-			require.NoError(t, err)
+			require.Error(t, err)
 		},
 		"edit batch": func(t *testing.T, workingDir, filePath string) {
 			edits := []MultiEditOperation{{NewString: "hello"}, {OldString: "hello", NewString: "hi"}}
 			_, err := createFile(deniedEditContext(t, workingDir), filePath, edits, fantasy.ToolCall{ID: "call"})
-			require.NoError(t, err)
+			require.Error(t, err)
 		},
 	}
 

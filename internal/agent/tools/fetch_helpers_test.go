@@ -4,11 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
-	"charm.land/fantasy"
+	"charm.land/fantasy/v2"
 	"github.com/stretchr/testify/require"
 )
 
@@ -70,12 +71,11 @@ func TestWebFetchPreservesJSONNumbers(t *testing.T) {
 	tool := NewWebFetchTool(t.TempDir(), server.Client(), nil)
 	input, err := json.Marshal(WebFetchParams{URL: server.URL})
 	require.NoError(t, err)
-	response, err := tool.Run(context.Background(), fantasy.ToolCall{
+	response := asTestResponse(tool.Run(context.Background(), fantasy.ToolCall{
 		ID:    "web-fetch-numbers",
 		Name:  WebFetchToolName,
-		Input: string(input),
-	})
-	require.NoError(t, err)
+		Input: jsontext.Value(input),
+	}))
 	require.False(t, response.IsError)
 	require.Contains(t, response.Content, `"id": 9007199254740993`)
 	require.Contains(t, response.Content, `"value": 0.1234567890123456789`)

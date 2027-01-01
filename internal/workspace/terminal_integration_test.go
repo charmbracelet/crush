@@ -2,6 +2,7 @@ package workspace_test
 
 import (
 	"context"
+	"encoding/json/jsontext"
 	"io"
 	"runtime"
 	"strings"
@@ -9,7 +10,8 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
-	"charm.land/fantasy"
+	"charm.land/fantasy/v2"
+	fantasyagent "charm.land/fantasy/v2/agent"
 	"github.com/charmbracelet/crush/internal/agent/tools"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/proto"
@@ -86,24 +88,35 @@ func TestClientWorkspace_RunsAgentTerminals(t *testing.T) {
 	require.NoError(t, err)
 	server.Permissions.AutoApproveSession(sess.ID)
 	tool := tools.NewTerminalTool(server.Permissions, server.Terminal, cwd, t.TempDir(), nil, nil)
-	run := func(input string) fantasy.ToolResponse {
-		t.Helper()
-		done := make(chan fantasy.ToolResponse, 1)
-		go func() {
-			resp, err := tool.Run(context.WithValue(ctx, tools.SessionIDContextKey, sess.ID),
-				fantasy.ToolCall{ID: "tool-call", Name: tools.TerminalToolName, Input: input})
-			if err != nil {
-				resp = fantasy.NewTextErrorResponse(err.Error())
+	resultText := func(res fantasyagent.Result) string {
+		var b strings.Builder
+		for _, part := range res.Parts {
+			if part.Kind == fantasy.PartText {
+				b.WriteString(part.Text)
 			}
-			done <- resp
+		}
+		return b.String()
+	}
+	run := func(input string) string {
+		t.Helper()
+		type outcome struct {
+			res fantasyagent.Result
+			err error
+		}
+		done := make(chan outcome, 1)
+		go func() {
+			res, err := tool.Run(context.WithValue(ctx, tools.SessionIDContextKey, sess.ID),
+				fantasy.ToolCall{ID: "tool-call", Name: tools.TerminalToolName, Input: jsontext.Value(input)})
+			done <- outcome{res: res, err: err}
 		}()
 		select {
-		case resp := <-done:
-			require.False(t, resp.IsError, resp.Content)
-			return resp
+		case out := <-done:
+			text := resultText(out.res)
+			require.NoError(t, out.err, text)
+			return text
 		case <-time.After(10 * time.Second):
 			t.Fatalf("the terminal call hung: %s", input)
-			return fantasy.ToolResponse{}
+			return ""
 		}
 	}
 
@@ -123,7 +136,7 @@ func TestClientWorkspace_RunsAgentTerminals(t *testing.T) {
 	}
 
 	require.Eventually(t, func() bool {
-		return strings.Contains(run(`{"action":"read"}`).Content, "remote-hello")
+		return strings.Contains(run(`{"action":"read"}`), "remote-hello")
 	}, 5*time.Second, 100*time.Millisecond)
 	run(`{"action":"kill"}`)
 

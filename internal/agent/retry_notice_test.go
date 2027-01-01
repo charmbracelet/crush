@@ -1,12 +1,11 @@
 package agent
 
 import (
-	"context"
 	"net/http"
 	"testing"
 	"time"
 
-	"charm.land/fantasy"
+	"charm.land/fantasy/v2"
 	"github.com/charmbracelet/crush/internal/agent/notify"
 	"github.com/stretchr/testify/require"
 )
@@ -16,20 +15,13 @@ import (
 func TestRun_AnnouncesRetries(t *testing.T) {
 	t.Parallel()
 	env := testEnv(t)
-	model := &overflowModel{
-		finishStreamModel: finishStreamModel{text: "done"},
-		limit:             1,
-		err: &fantasy.ProviderError{
-			Title:           "internal server error",
-			StatusCode:      http.StatusInternalServerError,
-			ResponseHeaders: map[string]string{"retry-after-ms": "1"},
-		},
-	}
-	probe := fantasy.NewAgentTool("probe", "Return a test result.", func(context.Context, struct{}, fantasy.ToolCall) (fantasy.ToolResponse, error) {
-		return fantasy.NewTextResponse("ok"), nil
-	})
+	model := newOverflowModel(&fantasy.Error{
+		Kind:       fantasy.ErrTransient,
+		Status:     http.StatusInternalServerError,
+		RetryAfter: time.Millisecond,
+	}, 1)
 	notifier := &recordNotifier{}
-	sa := testSessionAgentWithNotifier(env, model, fastModel{}, "system", notifier, probe)
+	sa := testSessionAgentWithNotifier(env, model, fastModel{}, "system", notifier, probeTool())
 	sess, err := env.sessions.Create(t.Context(), "session")
 	require.NoError(t, err)
 

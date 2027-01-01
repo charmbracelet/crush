@@ -15,7 +15,8 @@ import (
 	"time"
 	"unicode"
 
-	"charm.land/fantasy"
+	"charm.land/fantasy/v2"
+	fantasyagent "charm.land/fantasy/v2/agent"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/shell"
@@ -33,15 +34,15 @@ var runCustomShell = shell.Run
 
 // GetCustomTools returns an agent tool for every enabled custom tool in
 // config, sorted by name.
-func GetCustomTools(permissions permission.Service, cfg *config.ConfigStore, wd, spillDir string) []fantasy.AgentTool {
+func GetCustomTools(permissions permission.Service, cfg *config.ConfigStore, wd, spillDir string) []fantasyagent.Tool {
 	declared := cfg.Config().CustomTools
-	var result []fantasy.AgentTool
+	var result []fantasyagent.Tool
 	for _, name := range slices.Sorted(maps.Keys(declared)) {
 		t := declared[name]
 		if t.Disabled {
 			continue
 		}
-		result = append(result, NewCustomTool(name, t, permissions, wd, spillDir, cfg.Env))
+		result = append(result, NewCustomTool(name, t, permissions, wd, spillDir, cfg.Env).Tool())
 	}
 	return result
 }
@@ -49,31 +50,44 @@ func GetCustomTools(permissions permission.Service, cfg *config.ConfigStore, wd,
 // NewCustomTool returns the agent tool for one custom tool declaration;
 // environ returns the environment its command starts from.
 func NewCustomTool(name string, cfg config.CustomToolConfig, permissions permission.Service, wd, spillDir string, environ func() []string) *CustomTool {
-	return &CustomTool{name: name, cfg: cfg, permissions: permissions, workingDir: wd, spillDir: spillDir, environ: environ}
+	c := &CustomTool{
+		name:        name,
+		cfg:         cfg,
+		permissions: permissions,
+		workingDir:  wd,
+		spillDir:    spillDir,
+		environ:     environ,
+	}
+	parameters, required, description := c.build()
+	c.parameters = parameters
+	c.tool = fantasyagent.Tool{
+		Name:        name,
+		Description: description,
+		Schema:      objectSchema(parameters, required),
+		Run:         c.Run,
+	}
+	return c
 }
 
 // CustomTool is an agent tool implemented by a shell command, usually
 // declared by a plugin with `tool add`.
 type CustomTool struct {
-	name            string
-	cfg             config.CustomToolConfig
-	permissions     permission.Service
-	workingDir      string
-	spillDir        string
-	providerOptions fantasy.ProviderOptions
-	environ         func() []string
+	name        string
+	cfg         config.CustomToolConfig
+	permissions permission.Service
+	workingDir  string
+	spillDir    string
+	environ     func() []string
+	parameters  map[string]any
+	tool        fantasyagent.Tool
 }
 
-func (c *CustomTool) SetProviderOptions(opts fantasy.ProviderOptions) {
-	c.providerOptions = opts
-}
+// Tool returns the v2 agent tool for this custom tool.
+func (c *CustomTool) Tool() fantasyagent.Tool { return c.tool }
 
-func (c *CustomTool) ProviderOptions() fantasy.ProviderOptions {
-	return c.providerOptions
-}
-
-func (c *CustomTool) Info() fantasy.ToolInfo {
-	parameters := map[string]any{}
+// build returns the declared parameters, required names and description.
+func (c *CustomTool) build() (parameters map[string]any, required []string, description string) {
+	parameters = map[string]any{}
 	if props, ok := c.cfg.Schema["properties"].(map[string]any); ok {
 		parameters = maps.Clone(props)
 	}
@@ -82,11 +96,11 @@ func (c *CustomTool) Info() fantasy.ToolInfo {
 	}
 	// Merged configs may each append the same name; JSON Schema forbids
 	// repeats.
-	required := slices.Compact(slices.Sorted(slices.Values(c.cfg.Required)))
+	required = slices.Compact(slices.Sorted(slices.Values(c.cfg.Required)))
 	if required == nil {
 		required = []string{}
 	}
-	description := c.cfg.Description
+	description = c.cfg.Description
 
 	if len(c.cfg.Actions) > 0 {
 		names := slices.Sorted(maps.Keys(c.cfg.Actions))
@@ -125,12 +139,7 @@ func (c *CustomTool) Info() fantasy.ToolInfo {
 		description += list.String()
 	}
 
-	return fantasy.ToolInfo{
-		Name:        c.name,
-		Description: description,
-		Parameters:  parameters,
-		Required:    required,
-	}
+	return parameters, required, description
 }
 
 // actionArgs lists an action's parameters for the tool description, marking
@@ -201,38 +210,39 @@ func prelude(params map[string]any, input map[string]any) string {
 
 var shellIdentifier = regexp.MustCompile(`^[a-z_][a-z0-9_]*$`)
 
-func (c *CustomTool) Run(ctx context.Context, params fantasy.ToolCall) (fantasy.ToolResponse, error) {
+func (c *CustomTool) Run(ctx context.Context, call fantasy.ToolCall) (fantasyagent.Result, error) {
 	sessionID := GetSessionFromContext(ctx)
 	if sessionID == "" {
-		return fantasy.ToolResponse{}, fmt.Errorf("session ID is required for running a custom tool")
+		return fantasyagent.Result{}, fmt.Errorf("session ID is required for running a custom tool")
 	}
 
+	inputJSON := string(call.Input)
 	input := map[string]any{}
-	if strings.TrimSpace(params.Input) != "" {
-		if err := json.Unmarshal([]byte(params.Input), &input); err != nil {
-			return fantasy.NewTextErrorResponse(fmt.Sprintf("%s: input must be a JSON object: %s", c.name, err)), nil
+	if strings.TrimSpace(inputJSON) != "" {
+		if err := json.Unmarshal([]byte(inputJSON), &input); err != nil {
+			return ErrorResult(fmt.Sprintf("%s: input must be a JSON object: %s", c.name, err))
 		}
 	}
 	command, action, skip, problem := c.resolve(input)
 	if problem != "" {
-		return fantasy.NewTextErrorResponse(fmt.Sprintf("%s: %s", c.name, problem)), nil
+		return ErrorResult(fmt.Sprintf("%s: %s", c.name, problem))
 	}
 
 	if !skip {
 		ok, err := c.permissions.Request(ctx, permission.CreatePermissionRequest{
 			SessionID:   sessionID,
-			ToolCallID:  params.ID,
+			ToolCallID:  call.ID,
 			Path:        c.workingDir,
 			ToolName:    c.name,
 			Action:      action,
-			Description: printable(c.permissionSummary(action, params.Input)),
+			Description: printable(c.permissionSummary(action, inputJSON)),
 			Params:      printable(c.permissionDetails(action, input, command)),
 		})
 		if err != nil {
-			return fantasy.ToolResponse{}, err
+			return fantasyagent.Result{}, err
 		}
 		if !ok {
-			return NewPermissionDeniedResponse(), nil
+			return NewPermissionDeniedResponse()
 		}
 	}
 
@@ -242,8 +252,8 @@ func (c *CustomTool) Run(ctx context.Context, params fantasy.ToolCall) (fantasy.
 
 	stdout, stderr := shell.NewCappedBuffer(), shell.NewCappedBuffer()
 	run := runCustomShell
-	script := prelude(c.Info().Parameters, input) + command
-	env := c.env(sessionID, params.Input)
+	script := prelude(c.parameters, input) + command
+	env := c.env(sessionID, inputJSON)
 	if len(c.cfg.Actions) > 0 {
 		env = append(env, "CRUSH_TOOL_ACTION="+action)
 	}
@@ -253,7 +263,7 @@ func (c *CustomTool) Run(ctx context.Context, params fantasy.ToolCall) (fantasy.
 			Command: script,
 			Cwd:     c.workingDir,
 			Env:     env,
-			Stdin:   strings.NewReader(params.Input),
+			Stdin:   strings.NewReader(inputJSON),
 			Stdout:  stdout,
 			Stderr:  stderr,
 		})
@@ -269,12 +279,12 @@ func (c *CustomTool) Run(ctx context.Context, params fantasy.ToolCall) (fantasy.
 		case err = <-done:
 		case <-time.After(customToolAbandonGrace):
 			slog.Warn("Custom tool did not yield after cancel; abandoning goroutine", "tool", c.name)
-			return c.interrupted(ctx, timeout), nil
+			return c.interrupted(ctx, timeout)
 		}
 	}
 
 	if shell.IsInterrupt(err) || (err != nil && runCtx.Err() != nil) {
-		return c.interrupted(ctx, timeout), nil
+		return c.interrupted(ctx, timeout)
 	}
 
 	out := TruncateOutput(ctx, strings.TrimRight(stdout.String(), "\n"), c.spillDir)
@@ -287,19 +297,19 @@ func (c *CustomTool) Run(ctx context.Context, params fantasy.ToolCall) (fantasy.
 		if out != "" {
 			msg += "\n\nstdout:\n" + out
 		}
-		return fantasy.NewTextErrorResponse(msg), nil
+		return ErrorResult(msg)
 	}
 	if out == "" {
 		out = "(no output)"
 	}
-	return fantasy.NewTextResponse(out), nil
+	return TextResult(out), nil
 }
 
-func (c *CustomTool) interrupted(ctx context.Context, timeout time.Duration) fantasy.ToolResponse {
+func (c *CustomTool) interrupted(ctx context.Context, timeout time.Duration) (fantasyagent.Result, error) {
 	if ctx.Err() != nil {
-		return fantasy.NewTextErrorResponse(fmt.Sprintf("%s was cancelled", c.name))
+		return ErrorResult(fmt.Sprintf("%s was cancelled", c.name))
 	}
-	return fantasy.NewTextErrorResponse(fmt.Sprintf("%s timed out after %s", c.name, timeout))
+	return ErrorResult(fmt.Sprintf("%s timed out after %s", c.name, timeout))
 }
 
 // env is the command's environment: the workspace's, the declared extras,
@@ -347,7 +357,7 @@ func CustomToolDisplay(cfg config.CustomToolConfig, name, inputJSON string) (tit
 	// Every declared parameter is present, so a template can test any of
 	// them without tripping over a missing key.
 	data := map[string]string{}
-	for p := range NewCustomTool(name, cfg, nil, "", "", os.Environ).Info().Parameters {
+	for p := range NewCustomTool(name, cfg, nil, "", "", os.Environ).parameters {
 		data[p] = ""
 	}
 	for k, v := range input {

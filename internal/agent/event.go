@@ -3,7 +3,7 @@ package agent
 import (
 	"time"
 
-	"charm.land/fantasy"
+	"charm.land/fantasy/v2"
 	"github.com/charmbracelet/crush/internal/event"
 )
 
@@ -27,11 +27,11 @@ func (a *sessionAgent) eventTokensUsed(sessionID string, model Model, usage fant
 	event.TokensUsed(
 		append(
 			a.eventCommon(sessionID, model),
-			"input tokens", usage.InputTokens,
+			"input tokens", usage.FreshInputTokens(),
 			"output tokens", usage.OutputTokens,
 			"cache read tokens", usage.CacheReadTokens,
-			"cache creation tokens", usage.CacheCreationTokens,
-			"total tokens", usage.InputTokens+usage.OutputTokens+usage.CacheReadTokens+usage.CacheCreationTokens,
+			"cache creation tokens", usage.CacheWriteTokens,
+			"total tokens", usage.InputTokens+usage.OutputTokens,
 			"cost", cost,
 		)...,
 	)

@@ -24,7 +24,6 @@ import (
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/dialog"
 	"github.com/charmbracelet/crush/internal/ui/util"
-	"github.com/charmbracelet/crush/internal/workspace"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/require"
@@ -37,14 +36,12 @@ func pubsubEventTerminalRequest(req terminal.Request) pubsub.Event[terminal.Requ
 }
 
 // runCmdSync executes a tea.Cmd (or batch) and collects the messages it
-// produces, recursively unwrapping nested batches. Ancillary refresh
-// commands that need more of the workspace than this minimal mock provides
-// are skipped.
+// produces, recursively unwrapping nested batches.
 func runCmdSync(cmd tea.Cmd) []tea.Msg {
 	if cmd == nil {
 		return nil
 	}
-	msg := safeRunCmd(cmd)
+	msg := cmd()
 	if batch, ok := msg.(tea.BatchMsg); ok {
 		var msgs []tea.Msg
 		for _, sub := range batch {
@@ -61,19 +58,10 @@ func runCmdSync(cmd tea.Cmd) []tea.Msg {
 	return []tea.Msg{msg}
 }
 
-func safeRunCmd(cmd tea.Cmd) (msg tea.Msg) {
-	defer func() {
-		if r := recover(); r != nil {
-			msg = nil
-		}
-	}()
-	return cmd()
-}
-
 // terminalTestWorkspace provides the few workspace methods the terminal
 // flow touches.
 type terminalTestWorkspace struct {
-	workspace.Workspace
+	idleWorkspace
 
 	persisted  *shellCommandRecord
 	published  []pubsub.Event[message.Message]

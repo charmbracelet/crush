@@ -14,7 +14,7 @@ import (
 func TestPickerShortTerminalShowsOneRow(t *testing.T) {
 	t.Parallel()
 
-	c, err := NewCommands(newPickerTestCommon(), "", false, false, false, false, nil, nil)
+	c, err := NewCommands(newPickerTestCommon(), "", false, false, false, nil, nil)
 	require.NoError(t, err)
 	lines := drawFits(t, c, 60, 8)
 	text := strings.Join(lines, "\n")

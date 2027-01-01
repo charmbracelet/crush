@@ -134,7 +134,7 @@ func ExpandValueInDir(ctx context.Context, value, dir string, env []string) (str
 			if rerr != nil {
 				return rerr
 			}
-			if rerr := runner.Run(ctx, &syntax.File{Stmts: cs.Stmts}); rerr != nil {
+			if _, rerr := runStoppingJobs(ctx, runner, &syntax.File{Stmts: cs.Stmts}); rerr != nil {
 				return wrapCmdSubstErr(rerr, stderrBuf.Bytes())
 			}
 			return nil

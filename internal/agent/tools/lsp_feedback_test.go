@@ -228,10 +228,10 @@ func TestEditReportsGoplsCallerError(t *testing.T) {
 	require.Contains(t, out, "not enough arguments in call to A")
 }
 
-// A server that has published other files but never publishes this one
-// costs each edit a second, not the whole timeout, and the edit is not
-// reported pending.
-func TestEditOfFileServerNeverPublishesIsPrompt(t *testing.T) {
+// A server that has published other files but never publishes this one is
+// not waited on for the whole timeout, so the edit is not reported pending.
+// The lsp package tests how long the wait is, on a fake clock.
+func TestEditOfFileServerNeverPublishesIsNotPending(t *testing.T) {
 	t.Parallel()
 
 	root := t.TempDir()
@@ -248,16 +248,14 @@ func TestEditOfFileServerNeverPublishesIsPrompt(t *testing.T) {
 	}, 5*time.Second, 10*time.Millisecond)
 
 	for _, edit := range [][2]string{{"a", "b"}, {"b", "c"}} {
-		start := time.Now()
 		out := runEdit(t, mgr, root, path, edit[0], edit[1])
-		require.Less(t, time.Since(start), lspDiagnosticsTimeout)
 		require.NotContains(t, out, "<diagnostics_pending>")
 	}
 }
 
 // A server that can be asked for diagnostics may never publish any, so an
 // edit does not wait the whole timeout on it.
-func TestEditWithPullServerIsPrompt(t *testing.T) {
+func TestEditWithPullServerIsNotPending(t *testing.T) {
 	t.Parallel()
 
 	root := t.TempDir()
@@ -267,9 +265,7 @@ func TestEditWithPullServerIsPrompt(t *testing.T) {
 	cfg.Env[lsptest.PullEnv] = "1"
 	mgr := fakeLSPManagerFor(t, root, cfg)
 
-	start := time.Now()
 	out := runEdit(t, mgr, root, path, "ok", "ko")
-	require.Less(t, time.Since(start), lspDiagnosticsTimeout)
 	require.NotContains(t, out, "<diagnostics_pending>")
 }
 

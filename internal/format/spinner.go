@@ -8,6 +8,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/crush/internal/stringext"
 	"github.com/charmbracelet/crush/internal/ui/anim"
 	"github.com/charmbracelet/crush/internal/ui/styles"
 	"github.com/charmbracelet/x/ansi"
@@ -69,7 +70,7 @@ func (s *Spinner) Start() {
 		// ensures line is cleared
 		fmt.Fprint(os.Stderr, ansi.EraseEntireLine)
 		if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, tea.ErrInterrupted) {
-			fmt.Fprintf(os.Stderr, "Error running spinner: %v\n", err)
+			fmt.Fprintf(os.Stderr, "Error running spinner: %v\n", stringext.PrintableError(err))
 		}
 	}()
 }

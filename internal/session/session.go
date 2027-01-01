@@ -44,6 +44,43 @@ type Todo struct {
 	Content    string     `json:"content"`
 	Status     TodoStatus `json:"status"`
 	ActiveForm string     `json:"active_form"`
+	// Blocked is what the agent needs from the user before it can go on.
+	Blocked string `json:"blocked,omitempty"`
+}
+
+// BlockedReason returns what the agent needs from the user, or "" when it
+// is not blocked.
+func BlockedReason(todos []Todo) string {
+	for _, todo := range todos {
+		if todo.Status != TodoStatusCompleted && todo.Blocked != "" {
+			return todo.Blocked
+		}
+	}
+	return ""
+}
+
+// Unblock returns todos with nothing waiting on the user.
+func Unblock(todos []Todo) []Todo {
+	todos = slices.Clone(todos)
+	for i := range todos {
+		todos[i].Blocked = ""
+	}
+	return todos
+}
+
+// CurrentTodo returns the index of the item being worked on: the one in
+// progress, else the first open one, else -1.
+func CurrentTodo(todos []Todo) int {
+	open := -1
+	for i, todo := range todos {
+		switch {
+		case todo.Status == TodoStatusInProgress:
+			return i
+		case todo.Status != TodoStatusCompleted && open < 0:
+			open = i
+		}
+	}
+	return open
 }
 
 // HasIncompleteTodos returns true if there are any non-completed todos.
@@ -95,6 +132,8 @@ type Service interface {
 	// counters, so a rename or cost recorded meanwhile survives.
 	SaveCheckpoint(ctx context.Context, session Session) (Session, error)
 	AddCost(ctx context.Context, id string, cost float64) (Session, error)
+	// SetTodos writes only the todos, so a cost added meanwhile survives.
+	SetTodos(ctx context.Context, id string, todos []Todo) (Session, error)
 	SetChannel(ctx context.Context, sessionID, channel string) (Session, error)
 	UpdateTitleAndUsage(ctx context.Context, sessionID, title string, promptTokens, completionTokens int64, cost float64) error
 	Rename(ctx context.Context, id string, title string) (Session, error)
@@ -354,6 +393,18 @@ func (s *service) SaveCheckpoint(ctx context.Context, session Session) (Session,
 
 func (s *service) AddCost(ctx context.Context, id string, cost float64) (Session, error) {
 	dbSession, err := s.q.AddSessionCost(ctx, db.AddSessionCostParams{ID: id, Cost: cost})
+	if err != nil {
+		return Session{}, notFound(err)
+	}
+	return s.publishUpdated(dbSession), nil
+}
+
+func (s *service) SetTodos(ctx context.Context, id string, todos []Todo) (Session, error) {
+	todosJSON, err := marshalTodos(todos)
+	if err != nil {
+		return Session{}, err
+	}
+	dbSession, err := s.q.SetSessionTodos(ctx, db.SetSessionTodosParams{ID: id, Todos: nullString(todosJSON)})
 	if err != nil {
 		return Session{}, notFound(err)
 	}

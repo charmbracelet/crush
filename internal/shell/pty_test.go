@@ -470,3 +470,67 @@ func TestInteractiveSessionPersistAs(t *testing.T) {
 		})
 	}
 }
+
+// TestInteractiveSessionCompactsScrollback checks that a finished session
+// gives up its older scrollback cells and still reads the same.
+func TestInteractiveSessionCompactsScrollback(t *testing.T) {
+	t.Parallel()
+
+	needsPOSIXShell(t)
+
+	// Every tenth line ends in colored blanks, which the text leaves out.
+	session := newTestSession(t, `i=1; while [ $i -le 1000 ]; do
+		if [ $((i%10)) -eq 0 ]; then printf 'line %d\033[41m    \033[m\n' $i; else echo "line $i"; fi; i=$((i+1)); done`)
+	waitForExit(t, session)
+
+	var want []string
+	for i := range 1000 {
+		want = append(want, fmt.Sprintf("line %d", i+1))
+	}
+	require.Equal(t, strings.Join(want, "\n"), session.CaptureText())
+	require.Equal(t, finishedScrollback, session.emu.ScrollbackLen(), "older cells are let go")
+	require.True(t, strings.HasPrefix(session.ScrollbackText(), "line 1\nline 2\n"))
+}
+
+// TestInteractiveSessionResizesAfterExit checks that a finished terminal
+// still brings scrolled-off lines back when it grows, and loses none when it
+// changes size.
+func TestInteractiveSessionResizesAfterExit(t *testing.T) {
+	t.Parallel()
+
+	needsPOSIXShell(t)
+
+	session := newTestSession(t, "i=1; while [ $i -le 1000 ]; do echo \"line $i\"; i=$((i+1)); done")
+	waitForExit(t, session)
+	want := session.CaptureText()
+	require.Equal(t, 1000, strings.Count(want, "\n")+1)
+
+	for _, rows := range []int{60, finishedScrollback, 10, 24} {
+		session.Resize(80, rows)
+		require.Equal(t, want, session.CaptureText(), "%d rows", rows)
+		screen := strings.Split(session.ScreenText(), "\n")
+		require.GreaterOrEqual(t, len(screen), rows-1, "%d rows", rows)
+		require.Equal(t, "line 1000", screen[len(screen)-1])
+	}
+}
+
+// TestInteractiveSessionIgnoresLateOutput checks that a process left behind
+// cannot change a finished session.
+func TestInteractiveSessionIgnoresLateOutput(t *testing.T) {
+	t.Parallel()
+
+	needsPOSIXShell(t)
+
+	session := newTestSession(t, "echo done; (trap '' HUP; while :; do echo late || exit; sleep 0.05; done) &")
+	waitForExit(t, session)
+	want := session.CaptureText()
+	require.Contains(t, want, "done")
+	select {
+	case <-session.readDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the reader outlived the session")
+	}
+	// Output that was read just before the session ended.
+	require.False(t, session.mirror([]byte("late\r\n")))
+	require.Equal(t, want, session.CaptureText())
+}

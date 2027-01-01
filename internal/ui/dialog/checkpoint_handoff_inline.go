@@ -358,7 +358,7 @@ func (c *CheckpointHandoffInline) drawEditor(scr uv.Screen, area uv.Rectangle) *
 	prefixWidth := lipgloss.Width(promptPrefix)
 	c.SetWidth(area.Dx())
 	editorCursor := c.editor.Cursor()
-	editorView := c.editor.View()
+	editorView := common.TextareaView(c.editor)
 
 	var cursor *tea.Cursor
 	for row, line := range strings.Split(editorView, "\n") {

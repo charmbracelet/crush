@@ -455,6 +455,11 @@ func TestEventSequencer_ResumeBoundaryRace(t *testing.T) {
 	t.Parallel()
 	s, broker := newTestSequencer(t)
 	const total = 3000
+	// Keep every event, so that a position doesn't expire when a goroutine
+	// is held up before it subscribes.
+	s.mu.Lock()
+	s.ring = newEventRing(total, eventRingMaxBytes)
+	s.mu.Unlock()
 	broker.Publish(pubsub.UpdatedEvent, 0)
 	waitSeq(t, s, 1)
 

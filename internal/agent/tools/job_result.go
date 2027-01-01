@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"cmp"
 	"context"
 	"strings"
 
@@ -50,9 +51,11 @@ func ReadJobResult(ctx context.Context, job *shell.BackgroundShell, spillDir str
 // JobLabel names a job by its description, or else its command, on one
 // short line.
 func JobLabel(job *shell.BackgroundShell) string {
-	label := job.Description
-	if label == "" {
-		label = job.Command
-	}
+	return JobName(job.Description, job.Command)
+}
+
+// JobName is [JobLabel] for a job known only by what started it.
+func JobName(description, command string) string {
+	label := cmp.Or(description, command)
 	return ansi.Truncate(strings.Join(strings.Fields(label), " "), jobLabelWidth, "…")
 }

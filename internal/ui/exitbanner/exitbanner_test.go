@@ -125,6 +125,17 @@ func TestRenderFlattensNewlinesInTitles(t *testing.T) {
 	require.Contains(t, got, "first second")
 }
 
+func TestRenderKeepsTerminalCommandsOutOfTitles(t *testing.T) {
+	t.Parallel()
+
+	sess := testSession()
+	sess.Title = "first\x1b]52;c;Zm9v\x07second"
+
+	got := Render(&testStyles, config.ExitBannerCompact, sess, 100)
+	require.NotContains(t, got, "\x1b]52")
+	require.Contains(t, got, "first]52;c;Zm9vsecond")
+}
+
 func TestRenderFitsTheGivenWidth(t *testing.T) {
 	t.Parallel()
 

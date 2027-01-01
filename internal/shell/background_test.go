@@ -510,7 +510,7 @@ func TestBackgroundShellManager_Scoped(t *testing.T) {
 	foreground, err := manager.Start(t.Context(), mine, &Options{WorkingDir: t.TempDir(), Coreutils: CoreutilsTurtle}, "sleep 10", "", testMaxJobs)
 	require.NoError(t, err)
 	for _, job := range []*BackgroundShell{running, finished, other} {
-		job.MarkBackground()
+		job.MarkBackground("")
 	}
 
 	_, ok := manager.Lookup(mine, other.ID)
@@ -581,7 +581,7 @@ func TestBackgroundShellManager_KillTracksUntilExit(t *testing.T) {
 	requireStubbornProcesses(t)
 	job, err := manager.Start(t.Context(), scope, &Options{WorkingDir: t.TempDir(), Coreutils: CoreutilsTurtle}, stubbornCommand, "", testMaxJobs)
 	require.NoError(t, err)
-	job.MarkBackground()
+	job.MarkBackground("")
 	time.Sleep(200 * time.Millisecond)
 
 	gaveUp, cancel := context.WithCancel(t.Context())
@@ -659,7 +659,7 @@ func TestBackgroundShellManager_TotalCap(t *testing.T) {
 	requireStubbornProcesses(t)
 	stubborn, err := manager.Start(t.Context(), b, &Options{WorkingDir: t.TempDir(), Coreutils: CoreutilsTurtle}, stubbornCommand, "", 2)
 	require.NoError(t, err)
-	stubborn.MarkBackground()
+	stubborn.MarkBackground("")
 	time.Sleep(200 * time.Millisecond)
 
 	_, err = manager.Start(t.Context(), b, &Options{WorkingDir: t.TempDir(), Coreutils: CoreutilsTurtle}, "sleep 10", "", 2)

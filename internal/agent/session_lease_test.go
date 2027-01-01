@@ -360,7 +360,7 @@ func TestNextCall_DeadContext(t *testing.T) {
 
 	require.Nil(t, sa.nextCall(ctx, lease))
 	require.False(t, sa.HasActiveTurn(sid))
-	require.Equal(t, []string{"typed"}, sa.QueuedPromptsList(sid))
+	require.Equal(t, queuedTexts("typed"), sa.QueuedPromptsList(sid))
 	requireSingleCancelledRunComplete(t, completes, sid, "waited-on")
 }
 

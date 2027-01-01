@@ -30,6 +30,7 @@ type fakeBridge struct {
 	data     chan dataSocket
 	auth     chan string
 	dials    atomic.Int32
+	pings    atomic.Int32
 }
 
 type dataSocket struct {
@@ -49,7 +50,12 @@ func newFakeBridge(t *testing.T) *fakeBridge {
 	mux.HandleFunc("/tunnel/team/key/control", func(w http.ResponseWriter, r *http.Request) {
 		b.dials.Add(1)
 		b.auth <- r.Header.Get("Authorization")
-		c, err := websocket.Accept(w, r, nil)
+		c, err := websocket.Accept(w, r, &websocket.AcceptOptions{
+			OnPingReceived: func(context.Context, []byte) bool {
+				b.pings.Add(1)
+				return true
+			},
+		})
 		if err != nil {
 			return
 		}
@@ -584,12 +590,15 @@ func TestDial_KeepsBridgeThatAnswersPings(t *testing.T) {
 	t.Parallel()
 	b := newFakeBridge(t)
 	cfg := fastDial
-	cfg.pingEvery = 200 * time.Millisecond
+	// Ping often, but give each pong far longer than a busy machine needs.
+	cfg.pingEvery = 10 * time.Millisecond
+	cfg.pongTimeout = time.Minute
 	startDialServerWith(t, b, cfg, nil)
 
 	c := connectBridge(t, b)
 	c.CloseRead(t.Context())
-	time.Sleep(5 * cfg.pingEvery)
+	// Each ping is only sent once the one before it was answered.
+	require.Eventually(t, func() bool { return b.pings.Load() >= 5 }, 30*time.Second, 5*time.Millisecond)
 	require.Equal(t, int32(1), b.dials.Load(), "crush redialed a live bridge")
 	defer openData(t, b, c, 1).Close()
 }

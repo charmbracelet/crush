@@ -101,9 +101,11 @@ type dialConfig struct {
 	// socket's reader, or one websocket write may take, before the relay
 	// is aborted.
 	relayStall time.Duration
-	// pingEvery is how often the control socket is pinged, and how long
-	// the bridge has to answer before the socket counts as dead.
+	// pingEvery is how often the control socket is pinged.
 	pingEvery time.Duration
+	// pongTimeout is how long the bridge has to answer a ping before the
+	// socket counts as dead. It defaults to pingEvery.
+	pongTimeout time.Duration
 	// closeTimeout bounds a websocket close handshake.
 	closeTimeout time.Duration
 	// sleep waits d, returning false if ctx ends first. Tests replace it.
@@ -122,6 +124,7 @@ func (c dialConfig) withDefaults() dialConfig {
 	def(&c.upgradeTimeout, 15*time.Second)
 	def(&c.relayStall, 30*time.Second)
 	def(&c.pingEvery, 20*time.Second)
+	def(&c.pongTimeout, c.pingEvery)
 	def(&c.closeTimeout, 5*time.Second)
 	if c.relayBuffer <= 0 {
 		c.relayBuffer = 1 << 20
@@ -521,7 +524,7 @@ func (l *dialListener) control() (outcome controlOutcome, upFor time.Duration) {
 // do not notice.
 func (l *dialListener) pingControl(ctx context.Context, c *websocket.Conn, raw net.Conn) {
 	for sleepCtx(ctx, l.cfg.pingEvery) {
-		pongCtx, cancel := context.WithTimeout(ctx, l.cfg.pingEvery)
+		pongCtx, cancel := context.WithTimeout(ctx, l.cfg.pongTimeout)
 		err := c.Ping(pongCtx)
 		cancel()
 		if err != nil {

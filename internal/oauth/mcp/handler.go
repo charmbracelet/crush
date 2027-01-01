@@ -1,12 +1,9 @@
 package mcpoauth
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -214,17 +211,17 @@ func NewHandler(
 		// without advertising it in their metadata. Accept a matching
 		// unadvertised iss instead of failing the flow.
 		AcceptUnadvertisedIss: true,
-		// Use a metadata-fixing HTTP client so trailing-slash issuers in
-		// OAuth metadata responses don't trip the SDK's strict RFC 8414
-		// validation. Also rewrite internal-cluster redirects back to the
-		// external hostname so the flow works outside the cluster.
-		// Based on Bruno Krugel's fix from PR #3396.
+		// Rewrite internal-cluster metadata redirects back to the external
+		// hostname so the flow works outside the cluster.
+		// Based on Bruno Krugel's fix from PR #3415.
 		Client: newOAuthMetadataClient(http.DefaultTransport, serverURL),
 		DynamicClientRegistrationConfig: &auth.DynamicClientRegistrationConfig{
 			Metadata: &oauthex.ClientRegistrationMetadata{
 				ClientName:   "Crush",
 				RedirectURIs: []string{redirectURL},
 				GrantTypes:   []string{"authorization_code", "refresh_token"},
+				// Optional, but some servers (e.g. Neon) refuse to register without it.
+				ResponseTypes: []string{"code"},
 			},
 		},
 	}
@@ -390,7 +387,7 @@ func (h *Handler) Authorize(ctx context.Context, req *http.Request, resp *http.R
 	// Never open a browser for a background connection (e.g. startup). The
 	// caller surfaces a needs-auth state and the user triggers the
 	// interactive flow via a handler created with interactive=true.
-	if !h.interactive || !h.someoneAnswers(ctx) {
+	if !h.MaySignIn(ctx) {
 		return ErrInteractiveAuthRequired
 	}
 	if err := h.inner.Authorize(ctx, req, resp); err != nil {
@@ -418,6 +415,12 @@ func (h *Handler) Authorize(ctx context.Context, req *http.Request, resp *http.R
 	}
 	slog.Info("MCP OAuth token captured")
 	return nil
+}
+
+// MaySignIn reports whether a request may send the user to sign in. A nil
+// Handler never does.
+func (h *Handler) MaySignIn(ctx context.Context) bool {
+	return h != nil && h.interactive && h.someoneAnswers(ctx)
 }
 
 // someoneAnswers reports whether the user would see the browser flow of a
@@ -709,10 +712,7 @@ func (r *callbackReceiver) fetchAuthorizationCode(ctx context.Context, args *aut
 	}
 	defer r.end(flight)
 
-	// Some authorization servers reject the "resource" query parameter in
-	// the authorization URL (RFC 8707) but accept it during token exchange.
-	// Strip it from the browser URL to avoid server_error responses.
-	authURL := stripResourceParam(args.URL)
+	authURL := args.URL
 	slog.Info("Opening browser for MCP OAuth authorization")
 
 	r.handler.mu.Lock()
@@ -788,78 +788,19 @@ func (r *callbackReceiver) close() {
 	}
 }
 
-// metadataFixupRoundTripper normalizes trailing-slash issuers in OAuth
-// metadata responses. Some servers return an issuer with a trailing slash
-// that doesn't match the URL the metadata was fetched from, causing the
-// SDK's strict RFC 8414 validation to reject it. Based on Bruno Krugel's
-// fix from PR #3396.
-type metadataFixupRoundTripper struct {
-	base http.RoundTripper
-}
-
-func newMetadataFixupRoundTripper(base http.RoundTripper) *metadataFixupRoundTripper {
-	return &metadataFixupRoundTripper{base: base}
-}
-
-func (rt *metadataFixupRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
-	resp, err := rt.base.RoundTrip(req)
-	if err != nil {
-		return nil, err
-	}
-	if !isMetadataEndpoint(req.URL.Path) || resp.StatusCode != http.StatusOK || resp.Body == nil {
-		return resp, nil
-	}
-
-	body, err := io.ReadAll(resp.Body)
-	resp.Body.Close()
-	if err != nil {
-		return nil, fmt.Errorf("read metadata response: %w", err)
-	}
-
-	var raw map[string]any
-	if json.Unmarshal(body, &raw) != nil {
-		resp.Body = io.NopCloser(bytes.NewReader(body))
-		return resp, nil
-	}
-
-	issuer, ok := raw["issuer"].(string)
-	if !ok || !strings.HasSuffix(issuer, "/") {
-		resp.Body = io.NopCloser(bytes.NewReader(body))
-		return resp, nil
-	}
-
-	raw["issuer"] = strings.TrimSuffix(issuer, "/")
-	fixed, err := json.Marshal(raw)
-	if err != nil {
-		resp.Body = io.NopCloser(bytes.NewReader(body))
-		return resp, nil
-	}
-
-	slog.Debug("Normalized OAuth metadata issuer trailing slash", "url", req.URL.String())
-	resp.Body = io.NopCloser(bytes.NewReader(fixed))
-	resp.ContentLength = int64(len(fixed))
-	resp.Header.Set("Content-Length", fmt.Sprintf("%d", len(fixed)))
-	return resp, nil
-}
-
 // oauthRequestTimeout bounds each OAuth request. The browser wait happens
 // between requests, so it is not covered.
 const oauthRequestTimeout = 30 * time.Second
 
 // newOAuthMetadataClient creates an HTTP client for the OAuth flow that
-// smooths over two nonstandard behaviors seen behind corporate proxies:
-//
-//  1. Trailing-slash issuers in metadata responses, normalized by
-//     metadataFixupRoundTripper so they pass the SDK's strict RFC 8414
-//     validation.
-//  2. Metadata discovery requests that get 3xx-redirected to an
-//     unreachable internal host (e.g. a cluster address behind a proxy).
-//     Well-known discovery is never supposed to hop hosts via redirects
-//     (the authorization server location comes from the metadata body,
-//     not a Location header), so for metadata endpoints we rewrite the
-//     redirect back to the original MCP host. Token, registration, and
-//     authorize requests are left untouched, so a separately hosted
-//     identity provider keeps working.
+// smooths over a nonstandard behavior seen behind corporate proxies:
+// metadata discovery requests that get 3xx-redirected to an unreachable
+// internal host (e.g. a cluster address behind a proxy). Well-known
+// discovery is never supposed to hop hosts via redirects (the authorization
+// server location comes from the metadata body, not a Location header), so
+// for metadata endpoints we rewrite the redirect back to the original MCP
+// host. Token, registration, and authorize requests are left untouched, so a
+// separately hosted identity provider keeps working.
 func newOAuthMetadataClient(base http.RoundTripper, serverURL string) *http.Client {
 	var originalHost, originalScheme string
 	if u, err := url.Parse(serverURL); err == nil {
@@ -868,7 +809,7 @@ func newOAuthMetadataClient(base http.RoundTripper, serverURL string) *http.Clie
 	}
 	return &http.Client{
 		Timeout:   oauthRequestTimeout,
-		Transport: newMetadataFixupRoundTripper(base),
+		Transport: base,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			// Supplying CheckRedirect replaces net/http's default, so
 			// re-enforce its 10-redirect cap here.
@@ -890,22 +831,4 @@ func newOAuthMetadataClient(base http.RoundTripper, serverURL string) *http.Clie
 func isMetadataEndpoint(path string) bool {
 	return strings.Contains(path, "/.well-known/oauth-authorization-server") ||
 		strings.Contains(path, "/.well-known/oauth-protected-resource")
-}
-
-// stripResourceParam removes the "resource" query parameter from an
-// authorization URL. Some authorization servers reject it in the
-// authorize request but accept it during token exchange. Based on Bruno
-// Krugel's fix from PR #3396.
-func stripResourceParam(rawURL string) string {
-	u, err := url.Parse(rawURL)
-	if err != nil {
-		return rawURL
-	}
-	q := u.Query()
-	if q.Has("resource") {
-		q.Del("resource")
-		u.RawQuery = q.Encode()
-		slog.Debug("Stripped resource parameter from authorization URL")
-	}
-	return u.String()
 }

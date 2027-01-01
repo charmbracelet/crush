@@ -27,6 +27,7 @@ var (
 	ErrNothingToCompact = errors.New("this session has nothing to compact yet")
 	ErrPreviewCanceled  = errors.New("the preview was canceled")
 	ErrPreviewDropped   = errors.New("the preview was dropped because a queued prompt ran")
+	ErrSummaryFailed    = errors.New("summarizing failed, keeping the original conversation")
 )
 
 // TurnError is the error [SessionAgent.Run] returns when a turn failed. That

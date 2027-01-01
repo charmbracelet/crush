@@ -7,8 +7,8 @@ import (
 	"strings"
 
 	"charm.land/lipgloss/v2"
-	"github.com/alecthomas/chroma/v2"
-	"github.com/alecthomas/chroma/v2/lexers"
+	"github.com/alecthomas/chroma/v3"
+	"github.com/alecthomas/chroma/v3/lexers"
 	"github.com/aymanbagabas/go-udiff"
 	"github.com/charmbracelet/crush/internal/ansiext"
 	"github.com/charmbracelet/crush/internal/diff"
@@ -788,25 +788,32 @@ func (dv *DiffView) hightlightCode(source string, bgColor color.Color) string {
 		return cached
 	}
 
-	l := dv.getChromaLexer()
-	f := dv.getChromaFormatter(bgColor)
-
-	it, err := l.Tokenise(nil, source)
+	result, err := dv.formatCode(source, bgColor)
 	if err != nil {
-		return source
+		// Control characters have to stay visible without colors too, as this
+		// can be a change that the user is asked to allow.
+		result = processChromaValue(source)
 	}
 
-	var b strings.Builder
-	if err := f.Format(&b, dv.chromaStyle, it); err != nil {
-		return source
-	}
-
-	result := b.String()
-
-	// Cache the result for future use
+	// Cache the result for future use. A failure is cached as well, as it can
+	// take a while.
 	dv.syntaxCache[cacheKey] = result
 
 	return result
+}
+
+// formatCode returns source with syntax highlighting.
+func (dv *DiffView) formatCode(source string, bgColor color.Color) (string, error) {
+	it, err := dv.getChromaLexer().Tokenise(source)
+	if err != nil {
+		return "", err
+	}
+
+	var b strings.Builder
+	if err := dv.getChromaFormatter(bgColor).Format(&b, dv.chromaStyle, it); err != nil {
+		return "", err
+	}
+	return b.String(), nil
 }
 
 // createSyntaxCacheKey creates a cache key from source content and background color.

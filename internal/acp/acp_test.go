@@ -21,16 +21,19 @@ import (
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/goleak"
 
 	crushagent "github.com/charmbracelet/crush/internal/agent"
 	"github.com/charmbracelet/crush/internal/agent/tools"
 	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/db"
 	"github.com/charmbracelet/crush/internal/mcpname"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/proto"
 	sess "github.com/charmbracelet/crush/internal/session"
+	"github.com/charmbracelet/crush/internal/shell"
 )
 
 func TestPromptEndTurn(t *testing.T) {
@@ -477,9 +480,9 @@ func TestLoadSessionReplaysHistory(t *testing.T) {
 	file := filepath.Join(cwd, "notes.txt")
 	writeFile(t, file, "hello world\n")
 	todos := tools.TodosParams{Todos: []tools.TodoItem{
-		{Content: "Fix the greeting", Status: "completed", ActiveForm: "Fixing the greeting"},
-		{Content: "Tell the user", Status: "in_progress", ActiveForm: "Telling the user"},
-	}}
+		{Content: "Fix the greeting", Status: "completed"},
+		{Content: "Tell the user", Status: "in_progress"},
+	}, Blocked: "a reply"}
 	script(t, cwd, func(r request) reply {
 		switch len(r.steps()) {
 		case 0:
@@ -502,6 +505,20 @@ func TestLoadSessionReplaysHistory(t *testing.T) {
 	require.Equal(t, acp.StopReasonEndTurn, stop)
 	require.True(t, has(first.client.updates(id), "plan"), "the plan was not sent as it changed")
 	first.close()
+
+	// What Crush wrote itself is not replayed, nor are its attachments.
+	dataDir := filepath.Join(cwd, ".crush")
+	conn, err := db.Connect(t.Context(), dataDir)
+	require.NoError(t, err)
+	_, err = message.NewService(db.New(conn)).Create(t.Context(), string(id), message.CreateMessageParams{
+		Role: message.User,
+		Parts: []message.ContentPart{
+			message.TextContent{Text: "Go on.", Hidden: true},
+			message.BinaryContent{Path: "a.png", MIMEType: "image/png", Data: []byte("png")},
+		},
+	})
+	require.NoError(t, err)
+	require.NoError(t, db.Release(dataDir))
 
 	second := connect(t, cwd, "")
 	second.init(acp.ClientCapabilities{})
@@ -1179,7 +1196,36 @@ func TestRecoverTo(t *testing.T) {
 	require.ErrorContains(t, err, "boom")
 }
 
+// heldJobArg makes the test binary act as a job, see [runHeldJob].
+const heldJobArg = "held-job"
+
+// runHeldJob prints started, then finished once a release file is in its directory.
+func runHeldJob() int {
+	fmt.Println("started")
+	for range 1200 {
+		if _, err := os.Stat("release"); err == nil {
+			fmt.Println("finished")
+			return 0
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	return 1
+}
+
+// heldJobCommand runs the test binary by name, so no shell has to quote its path.
+func heldJobCommand() string {
+	return filepath.Base(os.Args[0]) + " " + heldJobArg
+}
+
 func TestMain(m *testing.M) {
+	if len(os.Args) == 2 && os.Args[1] == heldJobArg {
+		os.Exit(runHeldJob())
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		panic(err)
+	}
+	_ = os.Setenv("PATH", filepath.Dir(exe)+string(os.PathListSeparator)+os.Getenv("PATH"))
 	// Keep the tests off the network: the provider list is never fetched.
 	_ = os.Setenv("CRUSH_DISABLE_PROVIDER_AUTO_UPDATE", "1")
 	// Keep them off the user's own config too, which signing out writes.
@@ -1667,10 +1713,7 @@ func TestBackgroundJobInTheClientsTerminal(t *testing.T) {
 func backgroundJob(t *testing.T, connect func(cwd string) *harness) {
 	t.Helper()
 	cwd := t.TempDir()
-	command := "echo started; sleep 3; echo finished"
-	if runtime.GOOS == "windows" {
-		command = "echo started & ping -n 4 127.0.0.1 > nul & echo finished"
-	}
+	command := heldJobCommand()
 	var job string
 	p := script(t, cwd, func(r request) reply {
 		switch len(r.steps()) {
@@ -1680,8 +1723,17 @@ func backgroundJob(t *testing.T, connect func(cwd string) *harness) {
 			m := regexp.MustCompile(`ID: (\w+)`).FindStringSubmatch(string(r.Messages[len(r.Messages)-1].Content))
 			require.NotNil(t, m, "no job was started")
 			job = m[1]
+			assert.Eventually(t, func() bool {
+				bg, ok := shell.GetBackgroundShellManager().Get(job)
+				if !ok {
+					return false
+				}
+				out, _, _, _ := bg.GetOutput()
+				return strings.Contains(out, "started")
+			}, 30*time.Second, 10*time.Millisecond, "the job's output never came")
 			return use(tools.JobOutputToolName, map[string]any{"shell_id": job, "wait": false})
 		case 2:
+			assert.NoError(t, os.WriteFile(filepath.Join(cwd, "release"), nil, 0o644))
 			return use(tools.JobOutputToolName, map[string]any{"shell_id": job, "wait": true})
 		}
 		return say("Done")

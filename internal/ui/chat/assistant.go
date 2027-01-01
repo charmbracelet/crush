@@ -196,16 +196,10 @@ type AssistantMessageItem struct {
 
 	message           *message.Message
 	sty               *styles.Styles
-	anim              *anim.Anim
+	anim              *anim.Anim // Nil until spinner makes it.
+	timer             func() string
 	thinkingViewMode  thinkingViewMode
 	thinkingBoxHeight int // Tracks the rendered thinking box height for click detection.
-
-	// links indexes the OSC 8 hyperlink spans in the last rendered
-	// content, so a plain click on a link can open it in the browser.
-	// Terminals defer link handling to the application while mouse
-	// reporting is active, so terminal-level modifier-click never fires
-	// while Crush holds the mouse.
-	links hyperlinkIndex
 
 	// planAgent marks this item as plan-agent output. While the plan
 	// streams (the message is not finished) and the plan-start marker
@@ -284,13 +278,32 @@ func NewAssistantMessageItem(sty *styles.Styles, message *message.Message) Messa
 	}
 
 	// A summary streams outside a turn, so it times itself from creation.
-	timer := a.turnTimer.text
+	a.timer = a.turnTimer.text
 	if message.IsSummaryMessage {
 		startedAt := time.Now()
-		timer = func() string { return common.FormatDuration(common.ElapsedSince(startedAt, time.Now())) }
+		a.timer = func() string { return common.FormatDuration(common.ElapsedSince(startedAt, time.Now())) }
 	}
-	a.anim = newTurnAnim(sty, a.ID(), timer)
+	if !message.IsFinished() {
+		a.spinner()
+	}
 	return a
+}
+
+// spinner returns the message's animation, made on first use, as a finished
+// message never shows one.
+func (a *AssistantMessageItem) spinner() *anim.Anim {
+	if a.anim == nil {
+		a.anim = newTurnAnim(a.sty, a.ID(), a.timer)
+	}
+	return a.anim
+}
+
+// ReleaseRender implements [list.RenderReleaser]. A message that streams
+// keeps its caches, which spare it a full render on every update.
+func (a *AssistantMessageItem) ReleaseRender() {
+	if a.message.IsFinished() {
+		a.clearCache()
+	}
 }
 
 // Spinning implements [Animatable].
@@ -310,11 +323,15 @@ func (a *AssistantMessageItem) SetTurnTimer(sessionID string) {
 }
 
 // restyleAnim implements [animRestyler].
-func (a *AssistantMessageItem) restyleAnim() { restyleWorkingAnim(a.anim, a.sty) }
+func (a *AssistantMessageItem) restyleAnim() {
+	if a.anim != nil {
+		restyleWorkingAnim(a.anim, a.sty)
+	}
+}
 
 // Advance implements [Animatable].
 func (a *AssistantMessageItem) Advance() bool {
-	if !a.isSpinning() || !a.anim.Advance() {
+	if !a.isSpinning() || !a.spinner().Advance() {
 		return false
 	}
 	// Bump the F6 list-cache version so the next draw re-renders
@@ -502,7 +519,7 @@ func (a *AssistantMessageItem) renderMessageContent(width int) (string, int) {
 				break
 			}
 			banner = a.sty.Messages.AssistantCanceled.Render("Canceled")
-		case a.message.IsErrorLike(), a.message.IsTruncated():
+		case a.message.IsErrorLike(), a.message.IsTruncated() && !a.message.IsSummaryMessage:
 			// ERROR, REFUSED and TRUNCATED all render through the same
 			// banner section: a tag, a one-line title, and the details
 			// the finish part carries (or the TUI's defaults).
@@ -1063,6 +1080,9 @@ func (a *AssistantMessageItem) compactionNote(text string, streaming bool, width
 	// "Replaced 0 earlier messages" is a false statement about the session
 	// where saying nothing is merely quiet.
 	var lines []string
+	if a.message.IsTruncated() {
+		lines = append(lines, "Cut off at the length limit")
+	}
 	if info.ReplacedMessages > 0 {
 		lines = append(lines, fmt.Sprintf(
 			"Replaced %d earlier messages \u2022 ~%s tokens",
@@ -1125,10 +1145,11 @@ func (a *AssistantMessageItem) renderSpinning() string {
 	case a.message.IsStreamingReasoning():
 		label = "Thinking"
 	}
-	if a.anim.Label() != label {
-		a.anim.SetLabel(label)
+	spinner := a.spinner()
+	if spinner.Label() != label {
+		spinner.SetLabel(label)
 	}
-	return a.anim.Render()
+	return spinner.Render()
 }
 
 // renderError renders an error, provider-refusal, or truncation banner.

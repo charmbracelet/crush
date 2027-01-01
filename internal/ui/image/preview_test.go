@@ -2,8 +2,12 @@ package image
 
 import (
 	"bytes"
+	"encoding/binary"
 	"image"
+	"image/color"
+	"image/gif"
 	"image/png"
+	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
@@ -82,4 +86,71 @@ func TestPreviewSizeUsesTerminalCellSize(t *testing.T) {
 	cols, rows := PreviewSize(img, 100, 20)
 	require.Equal(t, 20, cols)
 	require.Equal(t, 20, rows)
+}
+
+func TestPreviewBoundsMatchPreview(t *testing.T) {
+	t.Parallel()
+
+	for _, size := range []image.Point{{200, 200}, {1024, 10}, {3000, 1000}, {1170, 2532}, {5000, 1}} {
+		var buf bytes.Buffer
+		require.NoError(t, png.Encode(&buf, image.NewGray(image.Rectangle{Max: size})))
+		want := Preview(buf.Bytes()).Bounds().Size()
+		got := PreviewBounds(bytes.NewReader(buf.Bytes())).Size()
+		require.Equal(t, want, got, "size of %v", size)
+	}
+	require.True(t, PreviewBounds(strings.NewReader("nope")).Empty())
+}
+
+func TestPreviewShowsPartialGIFFrameOnItsCanvas(t *testing.T) {
+	t.Parallel()
+
+	pal := color.Palette{color.Transparent, color.White}
+	for _, side := range []int{400, 4000} {
+		frame := image.NewPaletted(image.Rect(side/2, side/2, side, side), pal)
+		for i := range frame.Pix {
+			frame.Pix[i] = 1
+		}
+		var buf bytes.Buffer
+		require.NoError(t, gif.EncodeAll(&buf, &gif.GIF{
+			Image: []*image.Paletted{frame}, Delay: []int{0},
+			Config: image.Config{ColorModel: pal, Width: side, Height: side},
+		}))
+		img := Preview(buf.Bytes())
+		size := img.Bounds().Size()
+		require.Equal(t, size, PreviewBounds(bytes.NewReader(buf.Bytes())).Size())
+		require.Equal(t, min(side, maxPreviewSide), size.X)
+		_, _, _, corner := img.At(size.X/4, size.Y/4).RGBA()
+		require.Zero(t, corner, "the part the frame leaves out is clear")
+		r, _, _, alpha := img.At(size.X*3/4, size.Y*3/4).RGBA()
+		require.Equal(t, [2]uint32{0xffff, 0xffff}, [2]uint32{r, alpha})
+	}
+}
+
+func TestPreviewOddGIFCanvases(t *testing.T) {
+	t.Parallel()
+
+	encode := func(frame image.Rectangle, w, h int) []byte {
+		pal := color.Palette{color.White, color.Black}
+		var buf bytes.Buffer
+		require.NoError(t, gif.EncodeAll(&buf, &gif.GIF{
+			Image: []*image.Paletted{image.NewPaletted(frame, pal)}, Delay: []int{0},
+			Config: image.Config{ColorModel: pal, Width: 9, Height: 9},
+		}))
+		// The canvas size follows the six byte signature.
+		data := buf.Bytes()
+		binary.LittleEndian.PutUint16(data[6:], uint16(w))
+		binary.LittleEndian.PutUint16(data[8:], uint16(h))
+		return data
+	}
+	for _, size := range []image.Point{{0, 0}, {0, 5}, {5, 0}} {
+		data := encode(image.Rectangle{}, size.X, size.Y)
+		require.Nil(t, Preview(data), "canvas of %v", size)
+		require.True(t, PreviewBounds(bytes.NewReader(data)).Empty())
+	}
+
+	// A frame too small to see at preview size still shows.
+	img := Preview(encode(image.Rect(0, 0, 1, 1), 65535, 65535))
+	require.Equal(t, maxPreviewSide, img.Bounds().Dx())
+	_, _, _, alpha := img.At(0, 0).RGBA()
+	require.NotZero(t, alpha)
 }

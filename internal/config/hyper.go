@@ -12,6 +12,12 @@ import (
 	"github.com/charmbracelet/crush/internal/agent/hyper"
 )
 
+// hyperHTTPClient has its own transport for the same reason as [testConnectionClient].
+var hyperHTTPClient = &http.Client{
+	Timeout:   30 * time.Second,
+	Transport: http.DefaultTransport.(*http.Transport).Clone(),
+}
+
 type realHyperClient struct {
 	baseURL      string
 	resolveKey   func(context.Context) string
@@ -41,7 +47,7 @@ func (r realHyperClient) doGet(ctx context.Context, etag string) (catwalk.Provid
 	if apiKey := r.resolveKey(ctx); apiKey != "" {
 		req.Header.Set("Authorization", "Bearer "+apiKey)
 	}
-	return getWithETag[catwalk.Provider](&http.Client{Timeout: 30 * time.Second}, req, etag)
+	return getWithETag[catwalk.Provider](hyperHTTPClient, req, etag)
 }
 
 func embeddedHyper() catwalk.Provider { return hyper.Embedded() }

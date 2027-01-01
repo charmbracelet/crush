@@ -95,6 +95,11 @@ type SessionAgentCall struct {
 	// the transcript only when delivered, so it lands where the model
 	// reads it. Prompt is still what the model reads for it.
 	Report *message.SubAgentReport
+	// storePrompt wraps storing the prompt to settle interrupted work with it.
+	// It is nil for calls the user did not send.
+	storePrompt func(ctx context.Context, store func(*message.Recovery) error) error
+	// recovery is stored with the prompt.
+	recovery *message.Recovery
 	// Model is the large model the options below were built for. Run pins
 	// an unset one to the current model on entry.
 	Model            Model
@@ -149,6 +154,10 @@ type SessionAgentCall struct {
 	// stepLimit, when non-nil, is set once the turn has used its MaxSteps
 	// budget. It is a pointer so it survives continuations of the call.
 	stepLimit *atomic.Bool
+	// keeper, when non-nil, decides when the run started by this call is over.
+	keeper runKeeper
+	// handedOver, when non-nil, is called once the call is queued or running.
+	handedOver func()
 	// continuation is set when Crush queued this call again on its own.
 	continuation continuation
 }
@@ -194,7 +203,7 @@ type SessionAgent interface {
 	HasPendingWork(sessionID string) bool
 	IsBusy() bool
 	QueuedPrompts(sessionID string) int
-	QueuedPromptsList(sessionID string) []string
+	QueuedPromptsList(sessionID string) []message.QueuedPrompt
 	ClearQueue(sessionID string)
 	AddNote(sessionID, text string)
 	Summarize(context.Context, string, Model, string, fantasy.ProviderOptions, func(context.Context, *fantasy.ProviderError) error) error
@@ -263,6 +272,9 @@ type sessionAgent struct {
 	observeMemory bool
 
 	messageQueue *messageQueue
+	// todoRequests tracks how the todos move while a request is worked on.
+	todoRequests   *todoRequests
+	backgroundWork func(ctx context.Context, sessionID string) backgroundWork
 	// activeRequests holds the lease of every session being worked on.
 	activeRequests *csync.Map[string, *sessionLease]
 	// pendingPreviews tracks staged, unaccepted checkpoint message IDs by
@@ -359,6 +371,8 @@ type SessionAgentOptions struct {
 	Hooks *hooks.Runner
 	// ShellEnv overrides the environment of every command the agent's tools run.
 	ShellEnv []string
+	// BackgroundWork reports running work that will wake the session.
+	BackgroundWork func(ctx context.Context, sessionID string) backgroundWork
 	// titles is shared by a coordinator's agents so one drain covers all.
 	titles *titleTracker
 }
@@ -367,6 +381,8 @@ func NewSessionAgent(
 	opts SessionAgentOptions,
 ) SessionAgent {
 	return &sessionAgent{
+		todoRequests:           newTodoRequests(),
+		backgroundWork:         opts.BackgroundWork,
 		models:                 opts.Models,
 		sessionModels:          opts.SessionModels,
 		systemPrompt:           csync.NewValue(opts.SystemPrompt),
@@ -679,12 +695,17 @@ func (a *sessionAgent) settleDroppedCalls(drops []SessionAgentCall) {
 				slog.Error("Failed to record a dropped report", "session_id", d.SessionID, "error", err)
 			}
 		}
+		if len(d.continuation.replies) > 0 {
+			// Callers hold the dispatch mutex, and a channel can be slow.
+			go a.replyOnChannel(context.WithoutCancel(ctx), d, turnOutcome{err: context.Canceled})
+		}
 		if d.RunID == "" && d.OnComplete == nil {
 			continue
 		}
 		a.publishRunComplete(ctx, d, notify.RunComplete{
 			SessionID: d.SessionID,
 			RunID:     d.RunID,
+			Text:      d.fullReply(""),
 			Cancelled: true,
 		})
 	}
@@ -908,6 +929,11 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCal
 	// currentAssistant is the message of the step in progress; PrepareStep
 	// replaces it for each step.
 	var currentAssistant *message.Message
+	// warmer keeps that step's cached prompt alive, or is nil.
+	var warmer *cacheWarmer
+	// A warm may outlive its tool, but its cost must land with the turn.
+	var warms sync.WaitGroup
+	defer warms.Wait()
 	// Debounced updates must land before the turn is announced as over.
 	defer func() {
 		flushCtx, cancel := finalWrites(ctx)
@@ -958,6 +984,8 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCal
 		return turnOutcome{err: fmt.Errorf("failed to get session: %w", err)}
 	}
 
+	todos := a.beginTodoTurn(genCtx, call)
+
 	msgs, err := a.getSessionMessages(ctx, currentSession)
 	if err != nil {
 		return turnOutcome{err: fmt.Errorf("failed to get session messages: %w", err)}
@@ -975,7 +1003,19 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCal
 	// Add the user message to the session. The context sent ahead of the
 	// prompt is stored with it so later requests replay the same text.
 	modelContext := hostContextPrompt(call.HostContext) + notesPrompt(a.takeNotes(call.SessionID))
-	_, err = a.createUserMessage(ctx, call, modelContext)
+	store := func(recovery *message.Recovery) error {
+		if recovery != nil {
+			call.recovery = recovery
+			modelContext += recovery.PromptText()
+		}
+		_, err := a.createUserMessage(ctx, call, modelContext)
+		return err
+	}
+	if call.storePrompt != nil {
+		err = call.storePrompt(ctx, store)
+	} else {
+		err = store(nil)
+	}
 	if err != nil {
 		return turnOutcome{err: err}
 	}
@@ -991,13 +1031,13 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCal
 			"session_id", call.SessionID, "tokens", pruned)
 	}
 	history, files := a.preparePrompt(view, largeModel.CatwalkCfg.Capabilities.Vision, largeModel.CatwalkCfg.Capabilities.Audio, call.Attachments...)
-	history = append(a.todoReminder(currentSession.Todos), history...)
 
 	startTime := time.Now()
 	a.eventPromptSent(call.SessionID, call.Model)
 	a.fireTurnHook(genCtx, call, hooks.Event{Name: hooks.EventTurnStart})
 
 	var stepMessages []fantasy.Message
+	var early *earlyCalls
 	var foldedPromptInsertions []foldedPromptInsertion
 	var shouldSummarize bool
 	// stepsSeen counts this stream's completed steps against MaxSteps.
@@ -1054,7 +1094,7 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCal
 			// Use latest tools (updated by SetTools when MCP tools
 			// change), filtered for the session's channel and minus MCP
 			// servers disabled for this repository.
-			prepared.Tools = reportToolStarts(a.filterDisabledMCPTools(
+			prepared.Tools, early = reportToolStarts(a.filterDisabledMCPTools(
 				callContext,
 				withoutMCPServers(filterToolsForChannel(a.tools.Copy(), call.Channel, a.mcp.GetStates()), foreignMCP),
 			), startToolCall)
@@ -1078,12 +1118,22 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCal
 			a.settleDroppedCalls(canceled)
 			var foldedMessages []fantasy.Message
 			for _, queued := range fold {
+				todos.join(callContext, queued)
 				queued, note := midTurnCall(queued)
 				userMessage, createErr := a.createUserMessage(callContext, queued, note)
 				if createErr != nil {
 					return callContext, prepared, createErr
 				}
 				foldedMessages = append(foldedMessages, userMessage.ToAIMessage()...)
+			}
+			if note := todos.staleNote(callContext, toolNames(prepared.Tools)); note != "" {
+				noteMessage, createErr := a.createUserMessage(callContext, SessionAgentCall{
+					SessionID: call.SessionID, Prompt: note, HiddenUserMessage: true,
+				}, "")
+				if createErr != nil {
+					return callContext, prepared, createErr
+				}
+				foldedMessages = append(foldedMessages, noteMessage.ToAIMessage()...)
 			}
 
 			if len(foldedMessages) > 0 {
@@ -1121,10 +1171,14 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCal
 			if promptPrefix != "" {
 				prepared.Messages = append([]fantasy.Message{fantasy.NewSystemMessage(promptPrefix)}, prepared.Messages...)
 			}
-			prepared.Tools = wrapToolsWithCacheWarmer(
-				prepared.Tools,
-				newCacheWarmer(largeModel, prepared.Messages, prepared.Tools, call.ProviderOptions, sessionHeaders(call.SessionID, largeModel.SessionAffinityHeader), cacheWarmEvery),
-			)
+			warmer = newCacheWarmer(largeModel, prepared.Messages, prepared.Tools, call.ProviderOptions, sessionHeaders(call.SessionID, largeModel.SessionAffinityHeader), cacheWarmEvery)
+			warmer.report(&warms, func(resp *fantasy.Response) {
+				// The lock keeps a step being saved from undoing the cost.
+				sessionLock.Lock()
+				defer sessionLock.Unlock()
+				a.addWarmCost(ctx, largeModel, call.SessionID, resp)
+			})
+			prepared.Tools = wrapToolsWithCacheWarmer(prepared.Tools, warmer)
 
 			sessionLock.Lock()
 			stepMessages = cloneFantasyMessages(prepared.Messages)
@@ -1200,6 +1254,8 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCal
 			slog.Info("ModelProvider called",
 				"provider", largeModel.ModelCfg.Provider,
 				"model", largeModel.ModelCfg.Model)
+			// Called for each attempt, right before it is sent.
+			warmer.requestStarted()
 			return largeModel.latest()
 		},
 		OnToolCall: func(tc fantasy.ToolCallContent) error {
@@ -1215,6 +1271,7 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCal
 				Finished:         true,
 			}
 			currentAssistant.AddToolCall(toolCall)
+			early.add(tc)
 			// Use parent ctx instead of genCtx to ensure the update succeeds
 			// even if the request is canceled mid-stream
 			return a.messages.Update(ctx, *currentAssistant)
@@ -1232,6 +1289,7 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCal
 			if !toolResult.IsError && toolResult.Name != "" {
 				completedToolCalls.Set(toolResult.Name, struct{}{})
 			}
+			todos.toolDone(toolResult)
 			toolResult.FinishedAtMs = time.Now().UnixMilli()
 			// Use parent ctx instead of genCtx to ensure the message is created
 			// even if the request is canceled mid-stream
@@ -1263,6 +1321,9 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCal
 						break
 					}
 				}
+			}
+			if todos.finishStep(ctx, stepResult) {
+				finishReason = message.FinishReasonEndTurn
 			}
 			currentAssistant.AddFinish(finishReason, finishMessage, finishDetails)
 			setPrismModel(currentAssistant, extractPrismModel(stepResult.ProviderMetadata))
@@ -1311,6 +1372,7 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCal
 				shouldSummarize = true
 				return true
 			},
+			func([]fantasy.StepResult) bool { return todos.tickedOff },
 			func(steps []fantasy.StepResult) bool {
 				return hasRepeatedToolCalls(steps, loopDetectionWindowSize, loopDetectionMaxRepeats)
 			},
@@ -1342,6 +1404,7 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCal
 	}
 
 	call.continuation.stepsTaken += stepsSeen
+	call.continuation.joined = call.continuation.joined || todos.joined
 	// next is this call queued again, when Crush has to go on by itself.
 	var next *SessionAgentCall
 
@@ -1352,6 +1415,8 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCal
 	// A turn that already used its step budget ends here instead of
 	// compacting into a continuation that would exceed it.
 	outOfSteps := call.MaxSteps > 0 && call.continuation.stepsTaken >= call.MaxSteps
+	compactionBlocked := false
+	midTask := currentAssistant != nil && len(currentAssistant.ToolCalls()) > 0 && !todos.tickedOff
 	if overflowed {
 		slog.Warn("Provider rejected the request as too large, compacting",
 			"session_id", call.SessionID, "error", err)
@@ -1362,7 +1427,7 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCal
 		case errors.Is(compactErr, context.Canceled):
 			// A turn that has its reply only had the compaction left to do,
 			// so canceling that leaves the reply as it is.
-			if overflowed || len(currentAssistant.ToolCalls()) > 0 {
+			if overflowed || midTask {
 				err = compactErr
 			}
 		case overflowed && compactErr != nil:
@@ -1375,43 +1440,42 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCal
 		case errors.Is(compactErr, ErrCompactionBlocked):
 			// Uncompacted, the next step would only hit the limit
 			// again, so the turn ends here.
+			compactionBlocked = true
 			slog.Info("PreCompact hook blocked compaction", "session_id", call.SessionID)
 		case compactErr != nil:
-			return turnOutcome{err: compactErr, assistant: currentAssistant}
-		case len(currentAssistant.ToolCalls()) > 0:
+			return turnOutcome{err: compactErr, assistant: currentAssistant, completedTools: completedToolCalls.Copy(), stepsTaken: call.continuation.stepsTaken, joined: call.continuation.joined}
+		case midTask:
 			next = new(call.resumeAfterCompaction(compactedOnFirstStep))
 		}
 	}
-	if err == nil && next == nil && !call.continuation.nudged && currentAssistant != nil &&
-		len(currentAssistant.ToolCalls()) == 0 && textToolCall(currentAssistant.Content().Text, toolNames(agentTools)) {
-		slog.Info("Reply was a tool call written as text; asking the model to make the call", "session_id", call.SessionID)
-		next = new(call.nudge())
+	if err == nil && next == nil && currentAssistant != nil {
+		next = a.continueTurn(genCtx, call, todos, currentAssistant, toolNames(agentTools), outOfSteps || compactionBlocked)
 	}
 	if err == nil && next != nil {
+		next.continuation.completedTools = call.deliveredTools(completedToolCalls.Copy())
 		err = a.enqueue(genCtx, *next)
+		// The turn has its answer, so a cancel only takes back the follow-up.
+		if next.continuation.kind == continuationFollowUp && errors.Is(err, context.Canceled) {
+			next, err = nil, nil
+		}
 	}
 
 	if err != nil {
-		err = a.failTurn(ctx, call, currentAssistant, err, completedToolCalls.Copy())
-		return turnOutcome{err: err, assistant: currentAssistant}
+		err = a.failTurn(ctx, call, currentAssistant, err)
+		return turnOutcome{err: err, assistant: currentAssistant, completedTools: completedToolCalls.Copy(), stepsTaken: call.continuation.stepsTaken, joined: call.continuation.joined}
 	}
 
-	// A continued turn replies and fires TurnEnd when it actually finishes.
-	if currentAssistant != nil && next == nil {
-		if call.stepLimit != nil && outOfSteps {
-			call.stepLimit.Store(true)
-		}
-		// Reply on the channel while the session is still busy, so a push
-		// queued behind this turn cannot overtake it. The text carries a
-		// closing note when the response stopped short, because a channel
-		// recipient never sees the TUI banner.
-		a.sendChannelReply(ctx, call, channelReplyText(currentAssistant), completedToolCalls.Copy())
+	if currentAssistant != nil && next == nil && call.stepLimit != nil && outOfSteps {
+		call.stepLimit.Store(true)
 	}
 	return turnOutcome{
-		result:       result,
-		assistant:    currentAssistant,
-		sessionTitle: currentSession.Title,
-		continued:    next != nil,
+		result:         result,
+		assistant:      currentAssistant,
+		sessionTitle:   currentSession.Title,
+		completedTools: completedToolCalls.Copy(),
+		stepsTaken:     call.continuation.stepsTaken,
+		joined:         call.continuation.joined,
+		continued:      next != nil,
 	}
 }
 
@@ -1497,7 +1561,7 @@ func (a *sessionAgent) createUserMessage(ctx context.Context, call SessionAgentC
 			Parts: []message.ContentPart{*call.Report},
 		})
 	}
-	parts := []message.ContentPart{message.TextContent{Text: call.modelPrompt(), Hidden: call.HiddenUserMessage, Context: modelContext}}
+	parts := []message.ContentPart{message.TextContent{Text: call.modelPrompt(), Hidden: call.HiddenUserMessage, Context: modelContext, Recovery: call.recovery}}
 	var attachmentParts []message.ContentPart
 	for _, attachment := range call.Attachments {
 		attachmentParts = append(attachmentParts, message.BinaryContent{Path: attachment.FilePath, MIMEType: attachment.MimeType, Data: attachment.Content})
@@ -1511,23 +1575,6 @@ func (a *sessionAgent) createUserMessage(ctx context.Context, call SessionAgentC
 		return message.Message{}, fmt.Errorf("failed to create user message: %w", err)
 	}
 	return msg, nil
-}
-
-// todoReminder returns the system reminder that nudges the main agent
-// toward the todos tool. It is nil once the session has todos, since the
-// reminder would then be false, and for sub-agents, which have no list.
-func (a *sessionAgent) todoReminder(todos []session.Todo) []fantasy.Message {
-	if a.isSubAgent || len(todos) > 0 {
-		return nil
-	}
-	return []fantasy.Message{fantasy.NewUserMessage(
-		fmt.Sprintf(
-			"<system_reminder>%s</system_reminder>",
-			`This is a reminder that your todo list is currently empty. DO NOT mention this to the user explicitly because they are already aware.
-If you are working on tasks that would benefit from a todo list please use the "todos" tool to create one.
-If not, please feel free to ignore. Again do not mention this message to the user.`,
-		),
-	)}
 }
 
 // mcpInstructions renders the per-server MCP instructions block appended to
@@ -2132,6 +2179,16 @@ func (a *sessionAgent) billUsage(model Model, sessionID string, usage fantasy.Us
 	return cost
 }
 
+// addWarmCost adds what a cache warm cost to the session. It leaves the token
+// counts alone, as they size the conversation.
+func (a *sessionAgent) addWarmCost(ctx context.Context, model Model, sessionID string, resp *fantasy.Response) {
+	pricing := a.modelForStepCost(model, resp.ProviderMetadata)
+	cost := a.billUsage(pricing, sessionID, resp.Usage, a.openrouterCost(resp.ProviderMetadata), false)
+	if _, err := a.sessions.AddCost(context.WithoutCancel(ctx), sessionID, cost); err != nil {
+		slog.Error("Failed to record the cost of warming the cache", "session_id", sessionID, "cost", cost, "error", err)
+	}
+}
+
 // contextTokens returns the size of the prompt the provider processed for
 // a step. Providers with prompt caching (Anthropic, Bedrock, Vercel) report
 // the prompt as three disjoint buckets: tokens served from cache, tokens
@@ -2171,6 +2228,7 @@ func (a *sessionAgent) Cancel(sessionID string) {
 		slog.Debug("Request cancellation initiated", "session_id", sessionID)
 		ac.cancel()
 	}
+	a.todoRequests.drop(sessionID)
 
 	// Record a pending cancel only when a dispatched-but-not-yet-active
 	// run exists. This catches runs still in the goroutine scheduler or
@@ -2300,7 +2358,7 @@ func (a *sessionAgent) QueuedPrompts(sessionID string) int {
 // QueuedPromptsList returns the queued prompts a user sees. Hidden
 // continuations are left out, as they are in the transcript, though
 // QueuedPrompts still counts them.
-func (a *sessionAgent) QueuedPromptsList(sessionID string) []string {
+func (a *sessionAgent) QueuedPromptsList(sessionID string) []message.QueuedPrompt {
 	return a.messageQueue.Prompts(sessionID)
 }
 

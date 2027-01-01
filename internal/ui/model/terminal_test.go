@@ -80,6 +80,10 @@ type terminalTestWorkspace struct {
 	workingDir string
 }
 
+func (w *terminalTestWorkspace) AgentInterrupted(context.Context, string) ([]message.InterruptedWork, error) {
+	return nil, nil
+}
+
 type shellCommandRecord struct {
 	command  string
 	output   string

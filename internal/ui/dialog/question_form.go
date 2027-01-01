@@ -70,7 +70,6 @@ type QuestionForm struct {
 	// Hover position for highlighting interactive elements.
 	hoverX, hoverY int
 
-	// grace is only started for a form that comes back with its session.
 	grace inputGrace
 	now   func() time.Time
 
@@ -233,8 +232,8 @@ func (f *QuestionForm) firstUnanswered() int {
 	return -1
 }
 
-// StartGrace absorbs the next keys for a moment, for a form that appears
-// while the user may be typing something else.
+// StartGrace absorbs keys, clicks and pastes for a moment, for a form that
+// appears while the user may be typing something else.
 func (f *QuestionForm) StartGrace() {
 	f.grace.start(f.now())
 }
@@ -881,7 +880,7 @@ func (f *QuestionForm) SetHover(x, y int) {
 // HandlePaste implements PasteableEditor. Forwards paste events
 // to the active question component if it supports pasting.
 func (f *QuestionForm) HandlePaste(msg tea.PasteMsg) tea.Cmd {
-	if f.isConfirmTab() {
+	if f.grace.absorb(f.now()) || f.isConfirmTab() {
 		return nil
 	}
 	if f.activeIdx < f.numQuestions {
@@ -896,6 +895,9 @@ func (f *QuestionForm) HandlePaste(msg tea.PasteMsg) tea.Cmd {
 // the click landed on a tab and switches to it, or delegates to
 // the active component for content-area clicks.
 func (f *QuestionForm) HandleMouseClick(x, y int) (bool, bool) {
+	if f.grace.absorb(f.now()) {
+		return false, true
+	}
 	// Check tabs first.
 	if f.showTabs && f.compositor != nil {
 		hit := f.compositor.Hit(x, y)

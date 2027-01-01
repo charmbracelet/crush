@@ -131,7 +131,7 @@ func NewSessionsLoading(com *common.Common) *Session {
 
 // Load shows sessions, with the cursor on the selected one, and keeps any
 // filter typed while they loaded. It marks the sessions in needsYou.
-func (s *Session) Load(sessions []session.Session, selectedSessionID string, needsYou ...string) {
+func (s *Session) Load(sessions []session.Session, selectedSessionID string, needsYou []string) {
 	s.loading = false
 	s.sessions = sessions
 	s.needsYou = needsYou

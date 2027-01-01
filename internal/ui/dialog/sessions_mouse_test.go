@@ -33,7 +33,7 @@ func newSessionMouseDialog(t *testing.T, sessions []session.Session, selectedSes
 		Workspace: &sessionMouseWorkspace{sessions: sessions},
 		Styles:    &sty,
 	})
-	dialog.Load(sessions, selectedSessionID)
+	dialog.Load(sessions, selectedSessionID, nil)
 	return dialog
 }
 

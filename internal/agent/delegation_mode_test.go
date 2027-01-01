@@ -21,6 +21,7 @@ func TestEffectiveToolNamesByRunMode(t *testing.T) {
 			AgentDispatchToolName,
 			AgentSendToolName,
 			"question",
+			"terminal",
 			"view",
 		},
 	}
@@ -35,7 +36,7 @@ func TestEffectiveToolNamesByRunMode(t *testing.T) {
 		{
 			name:        "interactive delegates detached",
 			interactive: true,
-			want:        []string{AgentDispatchToolName, AgentSendToolName, "question", "view"},
+			want:        []string{AgentDispatchToolName, AgentSendToolName, "question", "terminal", "view"},
 		},
 		{
 			name:        "headless delegates blocking",
@@ -54,6 +55,8 @@ func TestEffectiveToolNamesByRunMode(t *testing.T) {
 			want:         []string{"view"},
 		},
 		{
+			// The UI holds a question or terminal under the session that
+			// asks, and a subagent's session cannot be opened.
 			name:        "subagents neither fan out nor ask",
 			interactive: true,
 			isSubAgent:  true,

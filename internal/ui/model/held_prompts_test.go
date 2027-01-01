@@ -1,19 +1,27 @@
 package model
 
 import (
+	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/stretchr/testify/require"
 
 	"github.com/charmbracelet/crush/internal/agent/notify"
+	"github.com/charmbracelet/crush/internal/compaction"
 	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/charmbracelet/crush/internal/question"
 	"github.com/charmbracelet/crush/internal/session"
 	"github.com/charmbracelet/crush/internal/terminal"
+	"github.com/charmbracelet/crush/internal/ui/attachments"
+	"github.com/charmbracelet/crush/internal/ui/completions"
 	"github.com/charmbracelet/crush/internal/ui/dialog"
+	"github.com/charmbracelet/crush/internal/ui/styles"
 	"github.com/charmbracelet/crush/internal/ui/util"
 	"github.com/charmbracelet/crush/internal/workspace"
 )
@@ -57,9 +65,21 @@ func landSession(m *UI, id string) tea.Cmd {
 	return cmd
 }
 
+// inFormGrace stops the clock of the form on screen within its input grace.
+func inFormGrace(m *UI) {
+	m.questionShown().SetClock(func() time.Time { return time.Unix(0, 0) })
+}
+
 // endFormGrace moves the clock of the form on screen past its input grace.
 func endFormGrace(m *UI) {
 	m.questionShown().SetClock(func() time.Time { return time.Now().Add(time.Hour) })
+}
+
+// holds reports whether a question of the session with the given ID is held.
+func holds(m *UI, sessionID string) bool {
+	return slices.ContainsFunc(m.heldQuestions, func(form *dialog.QuestionForm) bool {
+		return form.SessionID == sessionID
+	})
 }
 
 func typeKeys(m *UI, text string) {
@@ -111,6 +131,7 @@ func TestQuestionOffScreenIsHeld(t *testing.T) {
 			require.Equal(t, "b1", m.questionShown().BatchID)
 			require.Equal(t, uiFocusEditor, m.focus)
 			require.Empty(t, m.heldQuestions)
+			inFormGrace(m)
 			typeKeys(m, "y")
 			require.Empty(t, ws.answers, "a key typed as the form appears is no answer")
 			endFormGrace(m)
@@ -131,7 +152,9 @@ func TestParkedQuestionKeepsItsAnswer(t *testing.T) {
 			m, ws, _ := newQuestionUI(t, "")
 			m.textarea.SetValue("draft")
 			m.Update(questionEvent("b1"))
+			endFormGrace(m)
 			typeKeys(m, "half")
+			m.questionShown().SetClock(time.Now)
 
 			leave(m)
 			require.Nil(t, m.activeInline)
@@ -221,10 +244,10 @@ func TestHeldQuestionGoesWithItsRun(t *testing.T) {
 			m, _, _ := newQuestionUI(t, "")
 			m.Update(yesNoEvent("b1", "s1"))
 			openSession(m, "s2")
-			require.Contains(t, m.heldQuestions, "s1")
+			require.True(t, holds(m, "s1"))
 
 			m.Update(tc.msg)
-			require.Equal(t, tc.held, m.heldQuestions["s1"] != nil)
+			require.Equal(t, tc.held, holds(m, "s1"))
 			openSession(m, "s1")
 			require.Equal(t, tc.held, m.questionShown() != nil)
 		})
@@ -283,9 +306,8 @@ func TestHeldQuestionsAreCheckedWithTheWorkspace(t *testing.T) {
 				for _, msg := range checked {
 					m.Update(msg)
 				}
-				_, held := m.heldQuestions["s1"]
-				require.Equal(t, answer.kept, held || m.questionShown() != nil)
-				require.Contains(t, m.heldQuestions, "s3")
+				require.Equal(t, answer.kept, holds(m, "s1") || m.questionShown() != nil)
+				require.True(t, holds(m, "s3"))
 			})
 		}
 	}
@@ -293,6 +315,8 @@ func TestHeldQuestionsAreCheckedWithTheWorkspace(t *testing.T) {
 
 // A terminal the user should act in waits for its session like a question.
 func TestTerminalOffScreenIsHeld(t *testing.T) {
+	needsPOSIXShell(t)
+
 	for name, agentDriven := range map[string]bool{"user": false, "agent": true} {
 		t.Run(name, func(t *testing.T) {
 			u, _ := newTerminalTestUI(t)
@@ -302,6 +326,10 @@ func TestTerminalOffScreenIsHeld(t *testing.T) {
 			u.textarea.SetValue("dra")
 
 			term := newAgentSession(t, "sh -c 'sleep 30'")
+			term.HandToAgent("sess-A")
+			if !agentDriven {
+				term.HandToUser()
+			}
 			_, cmd := u.Update(pubsubEventTerminalRequest(terminal.Request{
 				SessionID: "sess-A", Command: "sh -c 'sleep 30'", AgentDriven: agentDriven, Session: term,
 			}))
@@ -343,4 +371,220 @@ func TestSessionsDialogMarksWaitingSessions(t *testing.T) {
 	screen := drawDialogs(m)
 	require.Regexp(t, `Asking\s+needs you`, screen)
 	require.NotRegexp(t, `Open\s+needs you`, screen)
+}
+
+// However a question comes on screen, what the user was typing is no answer.
+func TestQuestionOnScreenStartsWithGrace(t *testing.T) {
+	m, ws, _ := newQuestionUI(t, "")
+	m.textarea.Focus()
+	typeKeys(m, "wh")
+	m.Update(yesNoEvent("b1", "s1"))
+	inFormGrace(m)
+	typeKeys(m, "y")
+	require.Empty(t, ws.answers)
+	endFormGrace(m)
+	typeKeys(m, "y")
+	require.Len(t, ws.answers, 1)
+	require.Equal(t, "wh", m.textarea.Value())
+}
+
+// No form is lost when another takes its place. Each comes back once the one
+// before it is done.
+func TestQuestionsOfOneSessionQueue(t *testing.T) {
+	shown := func(m *UI) string {
+		if form := m.questionShown(); form != nil {
+			return form.BatchID
+		}
+		return ""
+	}
+	answer := func(m *UI) {
+		endFormGrace(m)
+		typeKeys(m, "y")
+	}
+
+	t.Run("newer batch on screen", func(t *testing.T) {
+		m, ws, _ := newQuestionUI(t, "")
+		m.Update(yesNoEvent("b1", "s1"))
+		m.Update(yesNoEvent("b2", "s1"))
+		require.Equal(t, "b2", shown(m))
+		m.Update(yesNoEvent("b1", "s1"))
+		require.Len(t, m.heldQuestions, 1, "the same batch again is no news")
+		answer(m)
+		require.Equal(t, "b1", shown(m))
+		answer(m)
+		require.Empty(t, shown(m))
+		require.Len(t, ws.answers, 2)
+	})
+
+	t.Run("newer batch during a reload", func(t *testing.T) {
+		m, _, _ := newQuestionUI(t, "")
+		m.loadSession("s1")
+		m.Update(yesNoEvent("b1", "s1"))
+		m.Update(yesNoEvent("b2", "s1"))
+		landSession(m, "s1")
+		require.Equal(t, "b2", shown(m))
+		m.Update(resolvedEvent("b2", "s1"))
+		require.Equal(t, "b1", shown(m))
+	})
+
+	t.Run("two batches off screen", func(t *testing.T) {
+		m, _, _ := newQuestionUI(t, "")
+		openSession(m, "s2")
+		m.Update(yesNoEvent("b1", "s1"))
+		m.Update(yesNoEvent("b2", "s1"))
+		openSession(m, "s1")
+		require.Equal(t, "b1", shown(m))
+		answer(m)
+		require.Equal(t, "b2", shown(m))
+	})
+
+	t.Run("no session named", func(t *testing.T) {
+		m, _, _ := newQuestionUI(t, "")
+		openSession(m, "s2")
+		m.Update(yesNoEvent("b1", "s1"))
+		m.Update(yesNoEvent("b0", ""))
+		openSession(m, "s1")
+		require.Equal(t, "b0", shown(m))
+		answer(m)
+		require.Equal(t, "b1", shown(m))
+	})
+
+	t.Run("plan handoff", func(t *testing.T) {
+		m, _, _ := newQuestionUI(t, "")
+		m.Update(yesNoEvent("b1", "s1"))
+		m.openPlanHandoff()
+		require.Empty(t, shown(m))
+		m.closeInline()
+		require.Equal(t, "b1", shown(m))
+	})
+
+	t.Run("checkpoint handoff", func(t *testing.T) {
+		m, _, _ := newQuestionUI(t, "")
+		m.Update(yesNoEvent("b1", "s1"))
+		m.pendingPreview = &compaction.Preview{}
+		m.openCheckpointHandoff()
+		require.Empty(t, shown(m))
+		m.closeInline()
+		require.Equal(t, "b1", shown(m))
+	})
+}
+
+// reportingWorkspace records the sessions reported as the one in view.
+type reportingWorkspace struct {
+	*questionWorkspace
+	reported []string
+}
+
+func (w *reportingWorkspace) SetCurrentSession(_ context.Context, id string) error {
+	w.reported = append(w.reported, id)
+	return nil
+}
+
+// A load tells the server which session is in view. When it fails the server
+// has to hear of the old one again, or it withholds that one's questions.
+func TestFailedLoadReportsTheSessionOnScreen(t *testing.T) {
+	m, qws, _ := newQuestionUI(t, "")
+	ws := &reportingWorkspace{questionWorkspace: qws}
+	m.com.Workspace = ws
+	m.Update(yesNoEvent("b1", "s1"))
+	m.loadSession("s2")
+
+	_, cmd := m.Update(sessionLoadFailedMsg{seq: m.sessionLoad.seq, err: errors.New("gone")})
+	msgs := runCmdSync(cmd)
+	require.Equal(t, []string{"s1"}, ws.reported)
+	require.Contains(t, msgs, pendingQuestionsMsg{asked: []string{"b1"}}, "it may have been resolved meanwhile")
+}
+
+// A terminal the user asked for opens in the chat they asked in.
+func TestUserTerminalStaysWithItsChat(t *testing.T) {
+	needsPOSIXShell(t)
+
+	u, _ := newTerminalTestUI(t)
+	u.header = newHeader(u.com)
+	u.session = &session.Session{ID: "sess-A"}
+	start := u.openInteractiveShell("sleep 30", false)
+	_, _ = u.Update(loadSessionMsg{session: &session.Session{ID: "sess-B"}})
+	started := start().(terminalSessionMsg)
+	t.Cleanup(func() { stopInteractiveSession(started.Session) })
+
+	_, cmd := u.Update(started)
+	require.Empty(t, notices(cmd))
+	require.Nil(t, u.activeTerminal)
+	require.Equal(t, uiFocusEditor, u.focus)
+	require.Empty(t, u.sessionsNeedingYou(), "nothing waits for the user's own terminal")
+
+	_, _ = u.Update(loadSessionMsg{session: &session.Session{ID: "sess-A"}})
+	require.NotNil(t, u.activeTerminal)
+	require.Same(t, started.Session, u.activeTerminal.session)
+}
+
+// continueWorkspace has one session to continue.
+type continueWorkspace struct{ *questionWorkspace }
+
+func (continueWorkspace) ListSessions(context.Context) ([]session.Session, error) {
+	return []session.Session{{ID: "s2"}}, nil
+}
+
+// Nothing says another session needs the user while that one is opening.
+func TestNoNoticeOnTheWayToTheSession(t *testing.T) {
+	t.Run("question while continuing", func(t *testing.T) {
+		m, ws, _ := newQuestionUI(t, "")
+		m.com.Workspace = continueWorkspace{ws}
+		m.session, m.state, m.continueLastSession = nil, uiLanding, true
+		m.Update(m.loadInitialSession()())
+		require.Equal(t, "s2", m.sessionLoad.target)
+		_, cmd := m.Update(yesNoEvent("b2", "s2"))
+		require.Empty(t, notices(cmd))
+		landSession(m, "s2")
+		require.Equal(t, "b2", m.questionShown().BatchID)
+	})
+
+	t.Run("superseded continue", func(t *testing.T) {
+		m, ws, _ := newQuestionUI(t, "")
+		m.com.Workspace = continueWorkspace{ws}
+		m.session, m.state, m.continueLastSession = nil, uiLanding, true
+		found := m.loadInitialSession()()
+		m.loadSession("s3")
+		m.Update(found)
+		require.Equal(t, "s3", m.sessionLoad.target, "the user chose another since")
+	})
+
+	t.Run("terminal", func(t *testing.T) {
+		needsPOSIXShell(t)
+		u, _ := newTerminalTestUI(t)
+		u.session = &session.Session{ID: "sess-B"}
+		term := newAgentSession(t, "sleep 30")
+		u.loadSession("sess-A")
+		for range 2 { // Opened, then handed over.
+			_, cmd := u.Update(pubsubEventTerminalRequest(terminal.Request{SessionID: "sess-A", Session: term}))
+			require.Empty(t, notices(cmd))
+			require.Nil(t, u.activeTerminal)
+		}
+	})
+}
+
+// A theme change reaches the forms that are not on screen.
+func TestHeldQuestionsAreRestyled(t *testing.T) {
+	m, _, _ := newQuestionUI(t, "")
+	m.header = newHeader(m.com)
+	sty := m.com.Styles.Completions
+	m.completions = completions.New(sty.Normal, sty.Focused, sty.Match)
+	m.attachments = attachments.New(attachments.NewRenderer(m.com.Styles.Attachments), attachments.Keymap{})
+	m.Update(questionEvent("b1"))
+	form := m.questionShown()
+	m.parkQuestion()
+	draw := func() string {
+		scr := uv.NewScreenBuffer(60, 12)
+		form.Draw(scr, scr.Bounds())
+		return scr.Render()
+	}
+	m.applyTheme(styles.CharmtonePantera())
+	before := draw()
+	require.Equal(t, before, draw())
+
+	theme := styles.CharmtonePantera()
+	theme.Editor.Textarea.Focused.Placeholder = theme.Editor.Textarea.Focused.Placeholder.Foreground(lipgloss.Color("#123456"))
+	theme.Editor.Textarea.Blurred.Placeholder = theme.Editor.Textarea.Blurred.Placeholder.Foreground(lipgloss.Color("#123456"))
+	m.applyTheme(theme)
+	require.NotEqual(t, before, draw())
 }

@@ -33,6 +33,12 @@ type sessionLoadFailedMsg struct {
 	err error
 }
 
+// lastSessionMsg names the session to continue, found for the load seq.
+type lastSessionMsg struct {
+	seq       uint64
+	sessionID string
+}
+
 // loadSessionMsg is a message indicating that a session and its files have
 // been loaded.
 type loadSessionMsg struct {

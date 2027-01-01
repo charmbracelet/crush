@@ -2,13 +2,12 @@ package model
 
 import (
 	"context"
-	"maps"
 	"slices"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/crush/internal/question"
-	"github.com/charmbracelet/crush/internal/terminal"
+	"github.com/charmbracelet/crush/internal/shell"
 	"github.com/charmbracelet/crush/internal/ui/dialog"
 	"github.com/charmbracelet/crush/internal/ui/notification"
 	"github.com/charmbracelet/crush/internal/ui/util"
@@ -24,21 +23,39 @@ type pendingQuestionsMsg struct {
 	asked, pending []string
 }
 
-// onScreen reports whether what a run in sessionID asks of the user belongs
-// on screen now. It does not while the user is on the way to another
-// session, whose prompt they may be typing already.
-func (m *UI) onScreen(sessionID string) bool {
-	if sessionID == "" {
-		return true
-	}
+// views reports whether the user is in the session with the given ID, or on
+// the landing screen for "". They are not while on the way to another one,
+// whose prompt they may be typing already.
+func (m *UI) views(sessionID string) bool {
 	target := m.sessionLoad.target
 	return sessionID == m.currentSessionID() && (target == "" || target == sessionID)
 }
 
+// onScreen reports whether what a run in sessionID asks of the user belongs
+// on screen now. A request that names no session belongs anywhere.
+func (m *UI) onScreen(sessionID string) bool {
+	return sessionID == "" || m.views(sessionID)
+}
+
+// tellNeedsYou says that a session off screen waits for the user, unless
+// they are on the way there already.
+func (m *UI) tellNeedsYou(sessionID, notice string) tea.Cmd {
+	if sessionID != "" && sessionID == m.sessionLoad.target {
+		return nil
+	}
+	return util.ReportInfo(notice)
+}
+
 // sessionsNeedingYou returns the sessions off screen that wait for the user.
 func (m *UI) sessionsNeedingYou() []string {
-	ids := slices.Collect(maps.Keys(m.heldQuestions))
-	if t := m.detachedTerminal; t != nil && !t.agentDriven && !t.session.Exited() {
+	var ids []string
+	for _, form := range m.heldQuestions {
+		if !m.onScreen(form.SessionID) {
+			ids = append(ids, form.SessionID)
+		}
+	}
+	// Nothing waits for a terminal without an owner: the user opened it.
+	if t := m.detachedTerminal; t != nil && !t.agentDriven && t.session.Owner() != "" && !t.session.Exited() {
 		ids = append(ids, t.chatSessionID)
 	}
 	return ids
@@ -46,24 +63,20 @@ func (m *UI) sessionsNeedingYou() []string {
 
 // holdTerminal keeps a terminal that opened for a session that is not on
 // screen, as if the user had left that session with it open.
-func (m *UI) holdTerminal(req terminal.Request) tea.Cmd {
+func (m *UI) holdTerminal(session *shell.InteractiveSession, command string, agentDriven bool, chatSessionID string) {
 	m.detachedTerminal = &activeTerminalSession{
-		session:       req.Session,
-		agentDriven:   req.AgentDriven,
-		userCommand:   req.Command,
-		chatSessionID: req.SessionID,
+		session:       session,
+		agentDriven:   agentDriven,
+		userCommand:   command,
+		chatSessionID: chatSessionID,
 	}
-	if req.AgentDriven {
-		return nil
-	}
-	return m.tellTerminalNeedsYou("The agent opened a terminal for you to act in")
 }
 
-// tellTerminalNeedsYou says that a hidden terminal waits for the user. The
+// tellTerminalNeedsYou says that the hidden terminal waits for the user. The
 // desktop notification has room for the note on what for.
 func (m *UI) tellTerminalNeedsYou(note string) tea.Cmd {
 	return tea.Batch(
-		util.ReportInfo("Another session needs you in a terminal. ctrl+s to open it."),
+		m.tellNeedsYou(m.detachedTerminal.chatSessionID, "Another session needs you in a terminal. ctrl+s to open it."),
 		m.sendNotification(notification.Notification{
 			Title:   "Interactive terminal",
 			Message: note,
@@ -77,13 +90,24 @@ func (m *UI) questionShown() *dialog.QuestionForm {
 	return form
 }
 
-// holdQuestion keeps form until its session is on screen. The run that asked
-// waits for the answer and does not ask again, so the form must not be lost.
-func (m *UI) holdQuestion(form *dialog.QuestionForm) {
-	if m.heldQuestions == nil {
-		m.heldQuestions = make(map[string]*dialog.QuestionForm)
+// showQuestion puts form on screen. A form it takes the place of is held:
+// its run waits for the answer and does not ask again.
+func (m *UI) showQuestion(form *dialog.QuestionForm) {
+	m.holdShownQuestion()
+	// The user may be typing something else as the form appears.
+	form.StartGrace()
+	m.activeInline = form
+	m.focusActiveInline(uiFocusEditor)
+}
+
+// holdShownQuestion moves the form on screen, if any, to the front of the
+// held ones, so the user comes back to the one they left.
+func (m *UI) holdShownQuestion() {
+	if form := m.questionShown(); form != nil {
+		form.SetFocused(false)
+		m.heldQuestions = slices.Insert(m.heldQuestions, 0, form)
+		m.activeInline = nil
 	}
-	m.heldQuestions[form.SessionID] = form
 }
 
 // parkQuestion takes the open question off the screen as its session leaves
@@ -93,9 +117,7 @@ func (m *UI) parkQuestion() tea.Cmd {
 	if form == nil || form.SessionID == "" {
 		return nil
 	}
-	form.SetFocused(false)
-	m.holdQuestion(form)
-	m.activeInline = nil
+	m.holdShownQuestion()
 	var cmd tea.Cmd
 	if m.focus == uiFocusEditor {
 		cmd = m.textarea.Focus()
@@ -104,29 +126,44 @@ func (m *UI) parkQuestion() tea.Cmd {
 	return cmd
 }
 
+// showHeldQuestion shows the next question held for the session on screen,
+// unless one is shown already.
+func (m *UI) showHeldQuestion() {
+	if m.questionShown() != nil {
+		return
+	}
+	i := slices.IndexFunc(m.heldQuestions, func(form *dialog.QuestionForm) bool {
+		return m.onScreen(form.SessionID)
+	})
+	if i < 0 {
+		return
+	}
+	form := m.heldQuestions[i]
+	m.heldQuestions = slices.Delete(m.heldQuestions, i, i+1)
+	m.showQuestion(form)
+}
+
 // showHeldPrompts brings back what was held for the session now on screen.
 func (m *UI) showHeldPrompts() tea.Cmd {
-	id := m.currentSessionID()
-	cmd := m.restoreDetachedTerminal(id)
-	if form, ok := m.heldQuestions[id]; ok {
-		delete(m.heldQuestions, id)
-		// The user may be typing a prompt by the time the session is up.
-		form.StartGrace()
-		m.activeInline = form
-		m.focusActiveInline(uiFocusEditor)
-	}
+	cmd := m.restoreDetachedTerminal(m.currentSessionID())
+	m.showHeldQuestion()
 	return cmd
+}
+
+// closeInline takes a finished inline editor off the screen and shows the
+// next question that waits there, if any.
+func (m *UI) closeInline() {
+	m.activeInline = nil
+	m.textarea.Focus()
+	m.updateLayoutAndSize()
+	m.showHeldQuestion()
 }
 
 // dropQuestions removes the questions gone accepts, on screen or held.
 func (m *UI) dropQuestions(gone func(*dialog.QuestionForm) bool) {
-	maps.DeleteFunc(m.heldQuestions, func(_ string, form *dialog.QuestionForm) bool {
-		return gone(form)
-	})
+	m.heldQuestions = slices.DeleteFunc(m.heldQuestions, gone)
 	if form := m.questionShown(); form != nil && gone(form) {
-		m.activeInline = nil
-		m.textarea.Focus()
-		m.updateLayoutAndSize()
+		m.closeInline()
 	}
 }
 

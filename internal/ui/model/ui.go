@@ -163,6 +163,8 @@ type (
 	terminalSessionMsg struct {
 		Session     *shell.InteractiveSession
 		UserCommand string
+		// ChatSessionID is the chat it was asked for in, "" for none yet.
+		ChatSessionID string
 	}
 
 	// terminalSpawnErrorMsg reports a failure to start an interactive
@@ -443,9 +445,9 @@ type UI struct {
 
 	// Active inline editor replaces the textarea when non-nil.
 	activeInline dialog.InlineEditor
-	// heldQuestions holds, by session, the question forms of sessions that
-	// are not on screen. Their runs wait for an answer.
-	heldQuestions map[string]*dialog.QuestionForm
+	// heldQuestions are the question forms that are not on screen, in the
+	// order they will be shown. Their runs wait for an answer.
+	heldQuestions []*dialog.QuestionForm
 	// inlineCursor stores the cursor from the last inline editor
 	// Draw call, used by the cursor positioning logic below.
 	inlineCursor *tea.Cursor
@@ -921,7 +923,7 @@ func (m *UI) loadInitialSession() tea.Cmd {
 			if err != nil || len(sessions) == 0 {
 				return nil
 			}
-			return m.sessionLoadCmd(ctx, seq, sessions[0].ID)()
+			return lastSessionMsg{seq: seq, sessionID: sessions[0].ID}
 		}
 	default:
 		return nil
@@ -1181,7 +1183,9 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case pubsub.Event[notify.RunComplete]:
 		cmds = append(cmds, m.endPendingTurn(msg.Payload.SessionID))
-		if _, ok := m.heldQuestions[msg.Payload.SessionID]; ok {
+		if slices.ContainsFunc(m.heldQuestions, func(form *dialog.QuestionForm) bool {
+			return form.SessionID == msg.Payload.SessionID
+		}) {
 			cmds = append(cmds, m.checkQuestions())
 		}
 		if cmd := m.handlePlanHandoff(msg.Payload); cmd != nil {
@@ -1230,14 +1234,25 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case interruptedMsg:
 		m.applyInterrupted(msg)
+	case lastSessionMsg:
+		if msg.seq == m.sessionLoad.seq {
+			cmds = append(cmds, m.loadSession(msg.sessionID))
+		}
 	case sessionLoadFailedMsg:
 		if msg.seq != m.sessionLoad.seq {
 			// A newer load (or leaving the session) superseded this one.
 			break
 		}
 		m.finishSessionLoad()
-		// The session the user meant to leave is still on screen.
-		cmds = append(cmds, m.showHeldPrompts(), util.ReportError(msg.err))
+		// The session the user meant to leave is still on screen. The load
+		// told the server otherwise, which would withhold its prompts.
+		cmds = append(
+			cmds,
+			m.showHeldPrompts(),
+			m.reportCurrentSession(m.currentSessionID()),
+			m.checkQuestions(),
+			util.ReportError(msg.err),
+		)
 	case loadSessionMsg:
 		if msg.seq != m.sessionLoad.seq {
 			// A newer load (or leaving the session) superseded this one;
@@ -1398,7 +1413,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			cmds = append(cmds, util.ReportError(msg.err))
 			break
 		}
-		msg.picker.Load(msg.sessions, m.currentSessionID(), m.sessionsNeedingYou()...)
+		msg.picker.Load(msg.sessions, m.currentSessionID(), m.sessionsNeedingYou())
 	case pubsub.Event[session.Session]:
 		if msg.Type == pubsub.DeletedEvent {
 			if m.session != nil && m.session.ID == msg.Payload.ID {
@@ -1406,7 +1421,9 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					cmds = append(cmds, cmd)
 				}
 			}
-			delete(m.heldQuestions, msg.Payload.ID)
+			m.dropQuestions(func(form *dialog.QuestionForm) bool {
+				return form.SessionID == msg.Payload.ID
+			})
 			break
 		}
 		if m.session != nil && msg.Payload.ID == m.session.ID {
@@ -1545,10 +1562,8 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if m.onScreen(msg.Payload.SessionID) {
 			m.chat.ScrollToBottom()
-		} else if msg.Payload.SessionID != m.sessionLoad.target {
-			// A server re-sends the question of a session being opened
-			// before that is up; the user is on the way there.
-			cmds = append(cmds, util.ReportInfo("Another session has a question for you. ctrl+s to open it."))
+		} else {
+			cmds = append(cmds, m.tellNeedsYou(msg.Payload.SessionID, "Another session has a question for you. ctrl+s to open it."))
 		}
 		if cmd := m.sendNotification(notification.Notification{
 			Title:   "Crush is waiting...",
@@ -1572,7 +1587,10 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			break
 		}
 		if !m.onScreen(msg.Payload.SessionID) {
-			cmds = append(cmds, m.holdTerminal(msg.Payload))
+			m.holdTerminal(msg.Payload.Session, msg.Payload.Command, msg.Payload.AgentDriven, msg.Payload.SessionID)
+			if !msg.Payload.AgentDriven {
+				cmds = append(cmds, m.tellTerminalNeedsYou("The agent opened a terminal for you to act in"))
+			}
 			break
 		}
 		if m.activeTerminal != nil {
@@ -1596,11 +1614,12 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.activeTerminal != nil {
 			break
 		}
-		chatSessionID := ""
-		if m.session != nil {
-			chatSessionID = m.session.ID
+		if !m.views(msg.ChatSessionID) {
+			// The user left the chat they asked for it in.
+			m.holdTerminal(msg.Session, msg.UserCommand, false, msg.ChatSessionID)
+			break
 		}
-		cmds = append(cmds, m.attachTerminalPanel(msg.Session, msg.UserCommand, false, chatSessionID))
+		cmds = append(cmds, m.attachTerminalPanel(msg.Session, msg.UserCommand, false, msg.ChatSessionID))
 	case terminalSpawnErrorMsg:
 		err := fmt.Errorf("interactive terminal: %w", msg.Err)
 		if errors.Is(msg.Err, shell.ErrInteractiveActive) {
@@ -1710,9 +1729,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					}
 					if done {
 						prev := m.activeInline
-						m.activeInline = nil
-						m.textarea.Focus()
-						m.updateLayoutAndSize()
+						m.closeInline()
 						if cod, ok := prev.(dialog.CmdOnDone); ok {
 							if c := cod.PendingCmd(); c != nil {
 								cmds = append(cmds, c)
@@ -3887,9 +3904,7 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 	if m.activeInline != nil && m.focus == uiFocusEditor {
 		if done, cmd := m.activeInline.HandleKey(msg); done {
 			prev := m.activeInline
-			m.activeInline = nil
-			m.textarea.Focus()
-			m.updateLayoutAndSize()
+			m.closeInline()
 			if cmd != nil {
 				cmds = append(cmds, cmd)
 			} else if cod, ok := prev.(dialog.CmdOnDone); ok {
@@ -6202,8 +6217,7 @@ func (m *UI) sendMessageInternal(content string, hidden bool, attachments ...mes
 	m.setPlanReadyPending("")
 	m.pendingPreview = nil
 	if _, ok := m.activeInline.(*dialog.CheckpointHandoffInline); ok {
-		m.activeInline = nil
-		m.textarea.Focus()
+		m.closeInline()
 	}
 	m.turnOutcome = ""
 
@@ -6658,10 +6672,8 @@ func (m *UI) openPermissionsDialog(perm permission.PermissionRequest) tea.Cmd {
 // server re-sends a pending batch whenever a client reports its session, and
 // the form that has it stays, with the answers typed so far.
 func (m *UI) openBatchFormDialog(batch question.Request) bool {
-	if form := m.questionShown(); form != nil && form.BatchID == batch.ID {
-		return false
-	}
-	if form, ok := m.heldQuestions[batch.SessionID]; ok && form.BatchID == batch.ID {
+	known := func(form *dialog.QuestionForm) bool { return form.BatchID == batch.ID }
+	if form := m.questionShown(); form != nil && known(form) || slices.ContainsFunc(m.heldQuestions, known) {
 		return false
 	}
 
@@ -6672,12 +6684,11 @@ func (m *UI) openBatchFormDialog(batch question.Request) bool {
 	form.OnCancel = func() {
 		m.com.Workspace.QuestionCancel(batch.ID)
 	}
-	if !m.onScreen(batch.SessionID) {
-		m.holdQuestion(form)
-		return true
+	if m.onScreen(batch.SessionID) {
+		m.showQuestion(form)
+	} else {
+		m.heldQuestions = append(m.heldQuestions, form)
 	}
-	m.activeInline = form
-	m.focusActiveInline(uiFocusEditor)
 	return true
 }
 
@@ -6691,6 +6702,7 @@ func (m *UI) openInteractiveShell(command string, private bool) tea.Cmd {
 
 	workingDir := m.com.Workspace.WorkingDir()
 	cols, rows := m.terminalPanelSize()
+	chatSessionID := m.currentSessionID()
 	return func() tea.Msg {
 		session, err := shell.NewInteractiveSession(shell.InteractiveSessionOptions{
 			Command:    command,
@@ -6711,7 +6723,7 @@ func (m *UI) openInteractiveShell(command string, private bool) tea.Cmd {
 			return terminalSpawnErrorMsg{Err: err}
 		}
 
-		return terminalSessionMsg{Session: session, UserCommand: command}
+		return terminalSessionMsg{Session: session, UserCommand: command, ChatSessionID: chatSessionID}
 	}
 }
 
@@ -7350,6 +7362,7 @@ func (m *UI) openPlanHandoff() {
 	inline.OnRequestChanges = func(feedback string) tea.Cmd {
 		return m.sendMessage(feedback)
 	}
+	m.holdShownQuestion()
 	m.activeInline = inline
 	m.textarea.Blur()
 	m.focus = uiFocusEditor

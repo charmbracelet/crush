@@ -145,6 +145,7 @@ func TestQuestionReplayKeepsForm(t *testing.T) {
 
 	_, _ = u.Update(questionEvent("b1"))
 	form := u.activeInline
+	endFormGrace(u)
 	_, _ = u.Update(tea.KeyPressMsg{Code: 'x', Text: "x"})
 	u.chat.ScrollToTop()
 

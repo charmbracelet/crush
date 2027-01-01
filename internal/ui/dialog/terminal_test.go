@@ -56,15 +56,25 @@ func newSizedTerminalPanelForTest(t *testing.T, command string, cols, rows int, 
 	return dialog, session
 }
 
-func TestTerminalPanelAbsorbsKeysWhileOpening(t *testing.T) {
+func TestTerminalPanelAbsorbsInputWhileOpening(t *testing.T) {
 	t.Parallel()
 
 	dialog, _ := newTerminalPanelForTest(t, "sleep 5")
-	dialog.SetClock(time.Now)
-
-	require.Nil(t, dialog.HandleMsg(tea.KeyPressMsg{Code: 'x'}), "a key typed as it opens is absorbed")
-	dialog.SetClock(func() time.Time { return time.Now().Add(graceMaxDelay) })
-	require.IsType(t, ActionTerminalInput{}, dialog.HandleMsg(tea.KeyPressMsg{Code: 'x'}))
+	// The panel maps pointer events through the content area it last drew.
+	dialog.Draw(uv.NewScreenBuffer(60, 20), image.Rect(0, 0, 60, 20))
+	for name, msg := range map[string]tea.Msg{
+		"key":     tea.KeyPressMsg{Code: 'x'},
+		"paste":   tea.PasteMsg{Content: "rm x\n"},
+		"click":   tea.MouseClickMsg{X: 5, Y: 5, Button: tea.MouseLeft},
+		"release": tea.MouseReleaseMsg{X: 5, Y: 5, Button: tea.MouseLeft},
+	} {
+		now := time.Unix(1000, 0)
+		dialog.SetClock(func() time.Time { return now })
+		dialog.grace.start(now)
+		require.Nil(t, dialog.HandleMsg(msg), "a %s as it opens is absorbed", name)
+		now = now.Add(graceMaxDelay)
+		require.IsType(t, ActionTerminalInput{}, dialog.HandleMsg(msg), name)
+	}
 }
 
 func TestTerminalPanelSession(t *testing.T) {

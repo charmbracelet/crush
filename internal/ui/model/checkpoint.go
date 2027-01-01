@@ -80,6 +80,7 @@ func (m *UI) openCheckpointHandoff() {
 	inline.OnKeep = func() tea.Cmd { return m.acceptCheckpoint(preview) }
 	inline.OnDiscard = func() tea.Cmd { return m.discardCheckpoint(preview.CheckpointID) }
 	inline.OnRedo = func(comments string) tea.Cmd { return m.redoCheckpoint(preview.CheckpointID, comments) }
+	m.holdShownQuestion()
 	m.activeInline = inline
 	m.textarea.Blur()
 	m.focus = uiFocusEditor

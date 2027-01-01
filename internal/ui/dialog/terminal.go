@@ -164,11 +164,14 @@ func (t *TerminalPanel) SetAgentDriven(agentDriven bool) {
 
 // HandleMsg turns input and session events into terminal actions.
 func (t *TerminalPanel) HandleMsg(msg tea.Msg) Action {
-	switch msg := msg.(type) {
-	case tea.KeyPressMsg:
+	switch msg.(type) {
+	case tea.KeyPressMsg, tea.PasteMsg, tea.MouseClickMsg, tea.MouseReleaseMsg:
 		if t.grace.absorb(t.now()) {
 			return nil
 		}
+	}
+	switch msg := msg.(type) {
+	case tea.KeyPressMsg:
 		if key.Matches(msg, t.closeKey) {
 			t.terminated = true
 			return ActionTerminalKill{}

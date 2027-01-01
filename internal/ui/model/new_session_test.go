@@ -320,7 +320,7 @@ func TestNewSessionParksAnOpenQuestion(t *testing.T) {
 			require.Equal(t, uiLanding, m.state)
 			require.Equal(t, uiFocusEditor, m.focus)
 			require.Nil(t, m.activeInline)
-			require.Same(t, form, m.heldQuestions["s1"])
+			require.Equal(t, []*dialog.QuestionForm{form}, m.heldQuestions)
 
 			// The start of a prompt for the new session.
 			m.handleKeyPressMsg(tea.KeyPressMsg{Code: 'y', Text: "y"})

@@ -22,7 +22,7 @@ func TestConfirmSummaryWraps(t *testing.T) {
 		{QuestionID: "q1", FillInText: "PostgreSQL with pgvector and nightly backups to s3"},
 		{QuestionID: "q2", FillInText: "Yes"},
 	}
-	c := NewConfirmComponent(&s, "", "", []string{"Database", "Deploy"},
+	c := NewConfirmComponent(&s, lookOf(question.Request{}), "", "", []string{"Database", "Deploy"},
 		[]question.Question{{ID: "q1"}, {ID: "q2"}}, answers)
 	h := c.Height(40)
 	scr := uv.NewScreenBuffer(40, h)
@@ -45,7 +45,7 @@ func TestConfirmScrollHintOnlyWhenScrollable(t *testing.T) {
 	t.Parallel()
 	s := styles.CharmtonePantera()
 	answers := []*question.Answer{{QuestionID: "q1", FillInText: "a"}, {QuestionID: "q2", FillInText: "b"}}
-	c := NewConfirmComponent(&s, "", "", []string{"One", "Two"},
+	c := NewConfirmComponent(&s, lookOf(question.Request{}), "", "", []string{"One", "Two"},
 		[]question.Question{{ID: "q1"}, {ID: "q2"}}, answers)
 	hasScroll := func() bool {
 		for _, b := range c.ShortHelp() {
@@ -68,7 +68,7 @@ func TestConfirmShortHeightPinsButtons(t *testing.T) {
 	t.Parallel()
 	s := styles.CharmtonePantera()
 	answers := []*question.Answer{{QuestionID: "q1", FillInText: "a"}, nil, nil}
-	c := NewConfirmComponent(&s, "", "", []string{"One", "Two", "Three"},
+	c := NewConfirmComponent(&s, lookOf(question.Request{}), "", "", []string{"One", "Two", "Three"},
 		[]question.Question{{ID: "q1"}, {ID: "q2"}, {ID: "q3"}}, answers)
 	for h := 3; h < c.Height(60); h++ {
 		scr := uv.NewScreenBuffer(60, h)
@@ -94,7 +94,7 @@ func TestConfirmShortHeightShowsAnswersFirst(t *testing.T) {
 	s := styles.CharmtonePantera()
 	yes := true
 	answers := []*question.Answer{{QuestionID: "q1", FillInText: "Postgres"}, {QuestionID: "q2", Yes: &yes}, nil}
-	c := NewConfirmComponent(&s, "", "Double-check the answers below before the agent continues with the migration.",
+	c := NewConfirmComponent(&s, lookOf(question.Request{}), "", "Double-check the answers below before the agent continues with the migration.",
 		[]string{"Database", "Backups", "Notes"}, []question.Question{{ID: "q1"}, {ID: "q2"}, {ID: "q3"}}, answers)
 
 	// Title, three bullets, warning and buttons.
@@ -115,7 +115,7 @@ func TestConfirmShortHeightShowsAnswersFirst(t *testing.T) {
 	require.Contains(t, scr.String(), "Double-check", "description not reachable by scrolling:\n%s", scr.String())
 
 	// With room for everything it renders exactly as before: no scroll.
-	c = NewConfirmComponent(&s, "", "Short description.", []string{"Database"}, []question.Question{{ID: "q1"}}, answers[:1])
+	c = NewConfirmComponent(&s, lookOf(question.Request{}), "", "Short description.", []string{"Database"}, []question.Question{{ID: "q1"}}, answers[:1])
 	full := c.Height(80)
 	scr = uv.NewScreenBuffer(80, full)
 	c.Draw(scr, image.Rect(0, 0, 80, full))

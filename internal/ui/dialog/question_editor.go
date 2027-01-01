@@ -48,6 +48,7 @@ func questionTextareaStyles(sty *styles.Styles) textarea.Styles {
 // logic.
 type questionEditor struct {
 	Styles *styles.Styles
+	look   questionLook
 
 	fillIn        textarea.Model
 	noteEditor    textarea.Model
@@ -61,9 +62,10 @@ type questionEditor struct {
 
 // newQuestionEditor creates a questionEditor with configured
 // fill-in and note textareas.
-func newQuestionEditor(sty *styles.Styles) questionEditor {
-	return questionEditor{
+func newQuestionEditor(sty *styles.Styles, look questionLook) questionEditor {
+	e := questionEditor{
 		Styles:     sty,
+		look:       look,
 		fillIn:     newQuestionTextarea(sty, "Something else?", 500),
 		noteEditor: newQuestionTextarea(sty, "Add a note...", 300),
 		notes:      make(map[string]string),
@@ -71,6 +73,8 @@ func newQuestionEditor(sty *styles.Styles) questionEditor {
 		navUp:      key.NewBinding(key.WithKeys("up"), key.WithHelp("↑", "up")),
 		navDown:    key.NewBinding(key.WithKeys("down"), key.WithHelp("↓", "down")),
 	}
+	e.keyNote.SetEnabled(look.custom)
+	return e
 }
 
 // openNote opens the note editor for the given key, pre-populating

@@ -2,7 +2,7 @@
 title: MCPs
 summary: Connect local and remote tools to Crush over stdio, HTTP, and SSE.
 description: Configure MCP transport, headers, tool filters, OAuth and pre-registered clients, dynamic registration, sessionless servers, and experimental channels for real-time events.
-tags: MCPs, stdio, http, sse, OAuth, Sessionless servers
+tags: MCPs, stdio, http, sse, OAuth, Sessionless servers, Elicitation
 ---
 
 Crush also supports Model Context Protocol (MCP) servers through three transport
@@ -139,6 +139,37 @@ For other sessionless servers, mark them explicitly with
 `false` to force the default behavior for an auto-detected URL. The
 tradeoff is that a sessionless server won't push live
 tool/prompt/resource list-changed notifications.
+
+#### Questions from servers
+
+A server can ask you for input while it works on a tool call or resource read
+(MCP calls this elicitation). Crush shows its form where the agent's own
+questions appear, headed by the name of the server. Lines that start with `>`
+and titles in quotes are the server's words, not Crush's. If several questions
+are waiting, they're shown one after the other, those of the session you're in
+first. One from another session has that session's name above it.
+
+If you skip a field that has a default, the default is sent. The last tab shows
+everything that will be sent.
+
+Press `esc` to dismiss the form, or `ctrl+x` to decline it. Either way the agent
+carries on with whatever the server answers. Don't enter passwords or API keys:
+servers aren't allowed to ask for them this way.
+
+The time you take doesn't count against `--tool-timeout`. Crush cancels a
+question right away if:
+
+- nobody can answer it, as in `crush run`. Servers that can be told so aren't
+  offered the feature.
+- it can't tell which session the question is for, which can happen when an older
+  server works for several at once.
+- the server asks while it prepares an MCP prompt you picked.
+
+It also cancels a question once no client is connected anymore. Switching to
+another session keeps it waiting.
+
+Crush supports forms only. Servers that need to send you to a web page (URL mode)
+are told that it isn't available.
 
 #### Channels (experimental)
 

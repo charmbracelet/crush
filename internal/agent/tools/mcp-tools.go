@@ -224,7 +224,7 @@ func (m *Tool) Run(ctx context.Context, params fantasy.ToolCall) (fantasy.ToolRe
 		return NewPermissionDeniedResponse(), nil
 	}
 
-	result, err := m.mgr.RunTool(ctx, m.mcpName, m.tool.Name, params.Input)
+	result, err := m.mgr.RunTool(mcp.WithCaller(ctx, sessionID, params.ID), m.mcpName, m.tool.Name, params.Input)
 	if err != nil {
 		return fantasy.NewTextErrorResponse(err.Error()), nil
 	}

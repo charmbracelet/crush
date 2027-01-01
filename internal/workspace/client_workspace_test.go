@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -960,6 +961,8 @@ func (s *recoveryServer) handler(t *testing.T) http.Handler {
 			require.NoError(t, json.NewEncoder(w).Encode(proto.Workspace{
 				ID: s.liveID, Path: "/tmp/recover", Config: s.config,
 			}))
+		case strings.HasSuffix(r.URL.Path, "/prompts/pending"):
+			require.NoError(t, json.NewEncoder(w).Encode(proto.PendingPrompts{Questions: []string{"still-open"}}))
 		case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/v1/clients/"):
 			s.retired = append(s.retired, strings.TrimPrefix(r.URL.Path, "/v1/clients/"))
 			s.liveID = ""
@@ -1135,6 +1138,10 @@ func TestClientWorkspace_RecoversFromWorkspaceGone(t *testing.T) {
 		return degraded && recovered
 	}, 3*time.Second, 5*time.Millisecond,
 		"the UI must be told to resync after the workspace was re-created")
+	rec.mu.Lock()
+	i := slices.IndexFunc(rec.events, func(ev ConnectionEvent) bool { return ev.State == ConnectionRecovered })
+	require.Equal(t, []string{"still-open"}, rec.events[i].Questions)
+	rec.mu.Unlock()
 
 	ws.Shutdown()
 	select {

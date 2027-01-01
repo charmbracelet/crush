@@ -3,9 +3,10 @@
 // the permission service pattern: publish a request over pubsub,
 // block on a channel, and resolve when the UI sends back answers.
 //
-// A session asks one question at a time (the tool blocks until
-// answered), but several sessions can ask at once, so answers and
-// cancellations name the batch they resolve by its request ID.
+// A session asks one question at a time: Ask waits for its turn, since MCP
+// servers can ask while another question is open. Several sessions can ask
+// at once, so answers and cancellations name the batch they resolve by its
+// request ID.
 package question
 
 import (
@@ -45,6 +46,12 @@ type Question struct {
 	Text        string   `json:"question"`
 	Description string   `json:"description,omitempty"`
 	Choices     []Choice `json:"choices,omitempty"`
+	// Selected are the IDs of the choices to start with.
+	Selected []string `json:"selected,omitempty"`
+	// Optional lets the user leave the question unanswered.
+	Optional bool `json:"optional,omitempty"`
+	// Default shows what a free-text question left empty is answered with.
+	Default string `json:"default,omitempty"`
 }
 
 // QuestionNoteKey is the Answer.Notes key for a note on the question
@@ -73,7 +80,15 @@ type Request struct {
 	Questions          []Question `json:"questions"`
 	ConfirmTitle       string     `json:"confirm_title,omitempty"`
 	ConfirmDescription string     `json:"confirm_description,omitempty"`
+	// MCPServer names the server that asks, if it is not the agent. Its
+	// descriptions are plain text, only the given choices are allowed, and
+	// the user can decline, which is an answer without any answers. The limits
+	// on the agent's questions do not apply.
+	MCPServer string `json:"mcp_server,omitempty"`
 }
+
+// Asker is how the questions' text names the MCP server that asks.
+func (r Request) Asker() string { return fmt.Sprintf("MCP server %q", r.MCPServer) }
 
 // Validate checks that a Request can be shown. Ask normalizes a request
 // first, filling in what is merely missing or loose.
@@ -81,35 +96,37 @@ func (r Request) Validate() error {
 	if len(r.Questions) == 0 {
 		return fmt.Errorf("at least one question is required")
 	}
-	if len(r.Questions) > MaxQuestions {
+	limited := r.MCPServer == ""
+	if limited && len(r.Questions) > MaxQuestions {
 		return fmt.Errorf("questions exceed maximum of %d (got %d)", MaxQuestions, len(r.Questions))
 	}
 	for i, q := range r.Questions {
-		if err := q.Validate(); err != nil {
+		if err := q.validate(limited); err != nil {
 			return fmt.Errorf("question %d: %w", i+1, err)
 		}
 	}
 	return nil
 }
 
-// Validate checks that a Question has valid fields. Error messages
-// are written for LLM consumption: specific and actionable.
-func (q Question) Validate() error {
+// validate checks that a Question has valid fields and, if limited, is no
+// longer than a model may make it. Error messages are written for LLM
+// consumption: specific and actionable.
+func (q Question) validate(limited bool) error {
 	label := q.identifier()
 	if q.Text == "" {
 		return fmt.Errorf("%s: question text is required", label)
 	}
-	if len(q.Text) > MaxQuestionLength {
+	if limited && len(q.Text) > MaxQuestionLength {
 		return fmt.Errorf("%s: text exceeds %d characters (got %d)", label, MaxQuestionLength, len(q.Text))
 	}
 	switch q.Type {
 	case TypeYesNo, TypeFreeText:
 		// No choices needed.
 	case TypeSingleChoice, TypeMultiChoice:
-		if len(q.Choices) < 2 {
+		if len(q.Choices) < 2 && (limited || len(q.Choices) == 0) {
 			return fmt.Errorf("%s: %s needs 2 to 5 choices in a \"choices\" array, each with a \"label\" (got %d). Send the choices, or use free_text for an open question", label, q.Type, len(q.Choices))
 		}
-		if len(q.Choices) > MaxChoices {
+		if limited && len(q.Choices) > MaxChoices {
 			return fmt.Errorf("%s: choices exceed maximum of %d (got %d)", label, MaxChoices, len(q.Choices))
 		}
 		seen := make(map[string]bool, len(q.Choices))
@@ -124,7 +141,7 @@ func (q Question) Validate() error {
 			if c.Label == "" {
 				return fmt.Errorf("%s: choice %d (%s) must have a \"label\" field", label, i+1, c.ID)
 			}
-			if len(c.Label) > MaxChoiceLabelLength {
+			if limited && len(c.Label) > MaxChoiceLabelLength {
 				return fmt.Errorf("%s: choice %d label exceeds %d characters (got %d)", label, i+1, MaxChoiceLabelLength, len(c.Label))
 			}
 		}
@@ -200,6 +217,7 @@ type questionService struct {
 	notificationBroker *pubsub.Broker[Notification]
 	mu                 sync.Mutex
 	pending            map[string]*pendingBatch
+	turns              map[string]chan struct{} // by session, full while it asks
 }
 
 // pendingBatch is a request awaiting an answer, with the channels its
@@ -216,6 +234,7 @@ func NewService() *questionService {
 		broker:             pubsub.NewBroker[Request](),
 		notificationBroker: pubsub.NewBroker[Notification](),
 		pending:            make(map[string]*pendingBatch),
+		turns:              make(map[string]chan struct{}),
 	}
 }
 
@@ -235,6 +254,16 @@ func (s *questionService) Ask(ctx context.Context, req Request) ([]Answer, error
 	req.normalize()
 	if err := req.Validate(); err != nil {
 		return nil, err
+	}
+
+	if req.SessionID != "" {
+		turn := s.turn(req.SessionID)
+		select {
+		case turn <- struct{}{}:
+			defer func() { <-turn }()
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 	}
 
 	p := &pendingBatch{
@@ -279,6 +308,19 @@ func (s *questionService) Ask(ctx context.Context, req Request) ([]Answer, error
 	case answers := <-p.answers:
 		return answers, nil
 	}
+}
+
+// turn returns the channel a session's questions take turns with, since not
+// every client can show two forms of one session.
+func (s *questionService) turn(sessionID string) chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	turn, ok := s.turns[sessionID]
+	if !ok {
+		turn = make(chan struct{}, 1)
+		s.turns[sessionID] = turn
+	}
+	return turn
 }
 
 // take removes the pending batch with the given ID and returns it.

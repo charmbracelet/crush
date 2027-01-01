@@ -36,9 +36,9 @@ type YesNo struct {
 }
 
 // NewYesNo creates a new inline yes/no question component.
-func NewYesNo(sty *styles.Styles, req question.Question) *YesNo {
+func NewYesNo(sty *styles.Styles, look questionLook, req question.Question) *YesNo {
 	return &YesNo{
-		questionEditor: newQuestionEditor(sty),
+		questionEditor: newQuestionEditor(sty, look),
 		Request:        req,
 		selectedNo:     true, // Default to "No" for safety.
 		keyLeftRight:   key.NewBinding(key.WithKeys("left", "right", "h", "l"), key.WithHelp("←/→", "switch")),
@@ -119,10 +119,10 @@ func (d *YesNo) Height(width int) int {
 	if w <= 0 {
 		w = choiceListMaxWidth
 	}
-	h := lipgloss.Height(questionHeader(d.Styles, d.focused, d.Request.Text, w)) // question
-	h++                                                                          // blank
+	h := lipgloss.Height(d.look.header(d.Styles, d.focused, d.Request.Text, w)) // question
+	h++                                                                         // blank
 	if d.Request.Description != "" {
-		h += lipgloss.Height(questionDescription(d.Styles, d.Request.Description, w))
+		h += lipgloss.Height(d.look.description(d.Styles, d.Request.Description, w))
 		h++ // blank
 	}
 	h++ // buttons
@@ -198,10 +198,10 @@ func (d *YesNo) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		return nil
 	}
 
-	header := strings.Split(questionHeader(d.Styles, d.focused, d.Request.Text, area.Dx()), "\n")
+	header := strings.Split(d.look.header(d.Styles, d.focused, d.Request.Text, area.Dx()), "\n")
 	var desc []string
 	if d.Request.Description != "" {
-		desc = strings.Split(questionDescription(d.Styles, d.Request.Description, area.Dx()), "\n")
+		desc = strings.Split(d.look.description(d.Styles, d.Request.Description, area.Dx()), "\n")
 	}
 	note, noteCur := d.standaloneNoteLines(area.Dx(), question.QuestionNoteKey)
 	fit := fitYesNo(area.Dy(), len(header), len(desc), len(note))

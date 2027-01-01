@@ -160,13 +160,16 @@ with you. Resume as you would after any other drop.
 
 ### Prompts and sessions
 
-Permission requests and questions, and the events that say how they ended, only
-go to clients looking at the session that raised them. Prompts from a subagent
-count as coming from the session that started the subagent. Password and
-passphrase prompts are different: they go to every client of the workspace
-whose command raised them, whatever session it's looking at, and never to
-clients of another workspace. The server checks answers against the workspace
-too, so answering or cancelling another workspace's prompt returns
+Permission requests and questions, and the events that say how a permission
+request ended, only go to clients looking at the session that raised them. A
+`question_batch_notification` goes to every client of the workspace, in case one
+left the session with the questions still open. It may also arrive before a
+repeated request for the same batch, so ignore requests for a batch that's over.
+Prompts from a subagent count as coming from the session that started the
+subagent. Password and passphrase prompts are different: they go to every client
+of the workspace whose command raised them, whatever session it's looking at,
+and never to clients of another workspace. The server checks answers against the
+workspace too, so answering or cancelling another workspace's prompt returns
 `{"resolved": false}` and does nothing. A prompt that's still waiting is sent
 again to each client of its workspace that connects, so a TUI that reconnects
 shows it again.

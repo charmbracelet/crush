@@ -161,3 +161,39 @@ func TestAsk_ConcurrentBatchesAreRoutedByID(t *testing.T) {
 	require.True(t, svc.Answer("B", []Answer{{QuestionID: svc.Pending()[0].Questions[0].ID}}))
 	require.NoError(t, <-errB)
 }
+
+func TestSessionAsksOneQuestionAtATime(t *testing.T) {
+	t.Parallel()
+	svc := NewService()
+	for range 2 {
+		go func() { _, _ = svc.Ask(t.Context(), freeTextRequest("s")) }()
+	}
+	require.Eventually(t, func() bool { return len(svc.Pending()) == 1 }, 2*time.Second, time.Millisecond)
+	time.Sleep(20 * time.Millisecond)
+	first := svc.Pending()
+	require.Len(t, first, 1)
+	require.True(t, svc.Cancel(first[0].ID))
+	require.Eventually(t, func() bool {
+		p := svc.Pending()
+		return len(p) == 1 && p[0].ID != first[0].ID
+	}, 2*time.Second, time.Millisecond)
+}
+
+// A request published again could overtake the news that it was resolved,
+// which travels separately, and leave clients with a form nobody waits for.
+func TestResolvingPublishesNoRequests(t *testing.T) {
+	t.Parallel()
+	svc := NewService()
+	asked := svc.Subscribe(t.Context())
+	var ids []string
+	for _, session := range []string{"a", "b"} {
+		go func() { _, _ = svc.Ask(t.Context(), freeTextRequest(session)) }()
+		ids = append(ids, (<-asked).Payload.ID)
+	}
+	require.True(t, svc.Cancel(ids[1]))
+	select {
+	case ev := <-asked:
+		require.Failf(t, "a request was published again", "%+v", ev.Payload)
+	case <-time.After(50 * time.Millisecond):
+	}
+}

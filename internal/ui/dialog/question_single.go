@@ -24,9 +24,9 @@ type SingleChoice struct {
 }
 
 // NewSingleChoice creates a new inline single-choice component.
-func NewSingleChoice(sty *styles.Styles, req question.Question) *SingleChoice {
+func NewSingleChoice(sty *styles.Styles, look questionLook, req question.Question) *SingleChoice {
 	return &SingleChoice{
-		choiceList: newChoiceList(sty, req),
+		choiceList: newChoiceList(sty, look, req),
 		keyEnter:   key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "select")),
 	}
 }

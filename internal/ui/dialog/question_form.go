@@ -1,15 +1,18 @@
 package dialog
 
 import (
+	"cmp"
 	"fmt"
 	"image"
 	"slices"
 	"strings"
+	"unicode"
 
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/crush/internal/question"
+	"github.com/charmbracelet/crush/internal/stringext"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/styles"
 	uv "github.com/charmbracelet/ultraviolet"
@@ -46,10 +49,13 @@ type questionResponder interface {
 type QuestionForm struct {
 	Styles       *styles.Styles
 	BatchID      string
+	SessionID    string // the chat that asks, for a subagent the one that started it
+	SessionTitle string
+	Elsewhere    bool                // whether another chat is on screen, so this one is named
 	questions    []questionResponder // includes ConfirmComponent as last item for batches
 	labels       []string            // includes "Confirm" for batches
 	requestIDs   []string
-	answers      []*question.Answer // nil until answered; only covers real questions
+	answers      []*question.Answer // nil until answered or preselected; only covers real questions
 	activeIdx    int
 	focused      bool
 	hasConfirm   bool              // whether a confirm tab exists
@@ -60,6 +66,7 @@ type QuestionForm struct {
 	keyPrevTab key.Binding
 	keyNextTab key.Binding
 	keyClose   key.Binding
+	keyDecline key.Binding
 
 	// Compositor for tab hit detection. Built during Draw() from
 	// tab layers positioned at their screen coordinates.
@@ -91,16 +98,21 @@ func NewQuestionForm(sty *styles.Styles, batch question.Request) *QuestionForm {
 	// in full rather than by its shortened tab label.
 	summaryLabels := make([]string, len(batch.Questions))
 	ids := make([]string, len(batch.Questions))
+	answers := make([]*question.Answer, len(batch.Questions))
+	look := lookOf(batch)
 	for i, req := range batch.Questions {
 		switch req.Type {
 		case question.TypeYesNo:
-			comps[i] = NewYesNo(sty, req)
+			comps[i] = NewYesNo(sty, look, req)
 		case question.TypeSingleChoice:
-			comps[i] = NewSingleChoice(sty, req)
+			comps[i] = NewSingleChoice(sty, look, req)
 		case question.TypeMultiChoice:
-			comps[i] = NewMultiChoice(sty, req)
+			comps[i] = NewMultiChoice(sty, look, req)
 		case question.TypeFreeText:
-			comps[i] = NewFreeText(sty, req)
+			comps[i] = NewFreeText(sty, look, req)
+		}
+		if len(req.Selected) > 0 {
+			answers[i] = new(comps[i].Response()) // It counts even if its tab is skipped.
 		}
 		if req.Label != "" {
 			labels[i] = req.Label
@@ -115,7 +127,6 @@ func NewQuestionForm(sty *styles.Styles, batch question.Request) *QuestionForm {
 	numQuestions := len(comps)
 	// Confirm tab only for multi-question batches.
 	hasConfirm := numQuestions > 1
-	answers := make([]*question.Answer, numQuestions)
 
 	var confirmComp *ConfirmComponent
 	allLabels := labels
@@ -126,6 +137,7 @@ func NewQuestionForm(sty *styles.Styles, batch question.Request) *QuestionForm {
 		}
 		confirmComp = NewConfirmComponent(
 			sty,
+			look,
 			confirmTitle,
 			batch.ConfirmDescription,
 			summaryLabels,
@@ -141,6 +153,7 @@ func NewQuestionForm(sty *styles.Styles, batch question.Request) *QuestionForm {
 	f := &QuestionForm{
 		Styles:       sty,
 		BatchID:      batch.ID,
+		SessionID:    batch.SessionID,
 		questions:    comps,
 		labels:       allLabels,
 		requestIDs:   ids,
@@ -157,8 +170,10 @@ func NewQuestionForm(sty *styles.Styles, batch question.Request) *QuestionForm {
 			key.WithKeys("]", "ctrl+right"),
 			key.WithHelp("]", "next tab"),
 		),
-		keyClose: CloseKey,
+		keyClose:   CloseKey,
+		keyDecline: key.NewBinding(key.WithKeys("ctrl+x"), key.WithHelp("ctrl+x", "decline")),
 	}
+	f.keyDecline.SetEnabled(look.decline)
 
 	// Wire confirm callbacks.
 	if confirmComp != nil {
@@ -228,6 +243,13 @@ func (f *QuestionForm) firstUnanswered() int {
 // HandleKey routes keys to the active tab. Returns true when the
 // entire batch is submitted.
 func (f *QuestionForm) HandleKey(msg tea.KeyPressMsg) (bool, tea.Cmd) {
+	if key.Matches(msg, f.keyDecline) {
+		if f.OnAnswer != nil {
+			f.OnAnswer(nil)
+		}
+		return true, nil
+	}
+
 	// Tab navigation works on all tabs including confirm, but is
 	// suspended while a text input is being edited so its
 	// characters reach the input.
@@ -360,7 +382,7 @@ func (f *QuestionForm) cancel() {
 // ShortHelp returns key bindings for the status bar.
 func (f *QuestionForm) ShortHelp() []key.Binding {
 	if f.isConfirmTab() {
-		return f.confirmComp.ShortHelp()
+		return append(f.confirmComp.ShortHelp(), f.keyDecline)
 	}
 	var bindings []key.Binding
 	// Tab navigation is unbound while editing a text input, so
@@ -376,6 +398,9 @@ func (f *QuestionForm) ShortHelp() []key.Binding {
 	if !slices.ContainsFunc(bindings, func(b key.Binding) bool { return b.Help().Key == cancelKey.Help().Key }) {
 		bindings = append(bindings, cancelKey)
 	}
+	if f.keyDecline.Enabled() {
+		bindings = append(bindings, f.keyDecline)
+	}
 	return bindings
 }
 
@@ -383,8 +408,11 @@ func (f *QuestionForm) ShortHelp() []key.Binding {
 // switching tabs doesn't cause layout jumps.
 func (f *QuestionForm) Height(width int) int {
 	h := 0
+	if f.Elsewhere {
+		h++
+	}
 	if f.showTabs {
-		h = 4 // bordered tab row (top + label + bottom) + blank line
+		h += 4 // bordered tab row (top + label + bottom) + blank line
 	}
 	maxQ := 0
 	for _, q := range f.questions {
@@ -419,6 +447,9 @@ func (f *QuestionForm) CollapsedHelp() string { return "answer questions" }
 // batches it shows the active question text and answered count;
 // for single questions it shows just the question text.
 func (f *QuestionForm) DrawCollapsed(scr uv.Screen, area uv.Rectangle) {
+	if f.Elsewhere {
+		area.Min.X += f.drawSession(scr, area, area.Dx()/2) + 1
+	}
 	icon := f.Styles.Editor.PromptQuestionIconBlurred.Render()
 	iconWidth := lipgloss.Width(icon)
 	textStyle := f.Styles.Messages.AssistantInfoModel
@@ -487,6 +518,11 @@ func (f *QuestionForm) getQuestionText(idx int) string {
 // showTabs is false (single question), renders content directly
 // without tab chrome.
 func (f *QuestionForm) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
+	top := area.Min.Y
+	if f.Elsewhere {
+		f.drawSession(scr, area, area.Dx())
+		area.Min.Y++
+	}
 	contentY := area.Min.Y
 
 	chrome := f.tabChrome(area.Dy())
@@ -752,8 +788,22 @@ func (f *QuestionForm) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	if cur.X < 0 || cur.X >= contentArea.Dx() || cur.Y < 0 || cur.Y >= contentArea.Dy() {
 		return nil
 	}
-	cur.Y += contentY - area.Min.Y
+	cur.Y += contentY - top
 	return cur
+}
+
+// drawSession names the session that asks and returns how wide that is.
+func (f *QuestionForm) drawSession(scr uv.Screen, area uv.Rectangle, width int) int {
+	title := strings.Map(func(r rune) rune {
+		if unicode.Is(unicode.Bidi_Control, r) {
+			return -1 // It would reorder the label.
+		}
+		return r
+	}, stringext.Printable(ansi.Strip(f.SessionTitle)))
+	title = strings.Join(strings.Fields(title), " ")
+	text := ansi.Truncate("From another session: "+cmp.Or(title, f.SessionID), width, "…")
+	drawStyledText(scr, image.Rect(area.Min.X, area.Min.Y, area.Max.X, area.Min.Y+1), f.Styles.Editor.QuestionBody.Render(text))
+	return ansi.StringWidth(text)
 }
 
 // tabChromeKind is how much tab bar a form draws above its content.

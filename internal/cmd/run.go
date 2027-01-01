@@ -429,7 +429,7 @@ func runNonInteractive(
 // in this run's session. The workspace's agent is shared with interactive
 // clients, so it can offer this run the question tool too, but nobody is
 // here to answer: a pending question would stall the run forever.
-// Cancelling it ends the agent's turn.
+// Cancelling it ends the agent's turn, unless an MCP server asked.
 func cancelOwnQuestion(ctx context.Context, c *client.Client, wsID, sessionID string, ev any) {
 	q, ok := ev.(pubsub.Event[proto.QuestionRequest])
 	if !ok || q.Payload.SessionID != sessionID {

@@ -22,6 +22,7 @@ import (
 type ConfirmComponent struct {
 	Styles           *styles.Styles
 	Title            string
+	look             questionLook
 	Description      string
 	QuestionLabels   []string
 	QuestionRequests []question.Question
@@ -54,12 +55,13 @@ type ConfirmComponent struct {
 }
 
 // NewConfirmComponent creates a new confirmation component.
-func NewConfirmComponent(sty *styles.Styles, title, description string, labels []string, requests []question.Question, answers []*question.Answer) *ConfirmComponent {
+func NewConfirmComponent(sty *styles.Styles, look questionLook, title, description string, labels []string, requests []question.Question, answers []*question.Answer) *ConfirmComponent {
 	if title == "" || title == "Confirm" {
 		title = "Ready to go?"
 	}
 	return &ConfirmComponent{
 		Styles:           sty,
+		look:             look,
 		Title:            title,
 		Description:      description,
 		QuestionLabels:   labels,
@@ -141,7 +143,10 @@ func (c *ConfirmComponent) ShortHelp() []key.Binding {
 // unansweredCount returns how many questions have no meaningful answer.
 func (c *ConfirmComponent) unansweredCount() int {
 	n := 0
-	for _, ans := range c.Answers {
+	for i, ans := range c.Answers {
+		if c.QuestionRequests[i].Optional {
+			continue
+		}
 		if ans == nil || (len(ans.SelectedIDs) == 0 && ans.FillInText == "" && ans.Yes == nil) {
 			n++
 		}
@@ -158,10 +163,10 @@ func (c *ConfirmComponent) Height(width int) int {
 	if w <= 0 {
 		w = choiceListMaxWidth
 	}
-	h := lipgloss.Height(questionHeader(c.Styles, c.focused, c.Title, w)) // title
-	h++                                                                   // blank
+	h := lipgloss.Height(c.look.header(c.Styles, c.focused, c.Title, w)) // title
+	h++                                                                  // blank
 	if c.Description != "" {
-		h += lipgloss.Height(questionDescription(c.Styles, c.Description, w))
+		h += lipgloss.Height(c.look.description(c.Styles, c.Description, w))
 		h++ // blank
 	}
 	h += len(c.summaryLines(w)) // wrapped answer bullets
@@ -228,7 +233,7 @@ func (c *ConfirmComponent) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	}
 	overflow := c.Height(area.Dx()) > viewport
 
-	title := strings.Split(questionHeader(c.Styles, c.focused, c.Title, area.Dx()), "\n")
+	title := strings.Split(c.look.header(c.Styles, c.focused, c.Title, area.Dx()), "\n")
 
 	// Description and answer summary bullets. Measure overflow at
 	// full width first, matching Height(), then rewrap narrower for
@@ -239,7 +244,7 @@ func (c *ConfirmComponent) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	}
 	var region []string
 	if c.Description != "" {
-		region = append(region, strings.Split(questionDescription(c.Styles, c.Description, regionWidth), "\n")...)
+		region = append(region, strings.Split(c.look.description(c.Styles, c.Description, regionWidth), "\n")...)
 		region = append(region, "") // blank
 	}
 	bulletsTop := len(region)
@@ -378,10 +383,10 @@ func (c *ConfirmComponent) summaryLines(width int) []string {
 // answerSummary returns a human-readable summary of an answer.
 // Choice IDs are resolved to display labels when possible.
 func (c *ConfirmComponent) answerSummary(idx int) string {
-	if idx >= len(c.Answers) || c.Answers[idx] == nil {
-		return "(not answered)"
+	var resp question.Answer
+	if idx < len(c.Answers) && c.Answers[idx] != nil {
+		resp = *c.Answers[idx]
 	}
-	resp := c.Answers[idx]
 	var parts []string
 	if len(resp.SelectedIDs) > 0 {
 		labels := make([]string, 0, len(resp.SelectedIDs))
@@ -401,6 +406,9 @@ func (c *ConfirmComponent) answerSummary(idx int) string {
 			return "Yes"
 		}
 		return "No"
+	}
+	if idx < len(c.QuestionRequests) && c.QuestionRequests[idx].Default != "" {
+		return c.QuestionRequests[idx].Default + " (default)"
 	}
 	return "(not answered)"
 }

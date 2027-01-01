@@ -25,7 +25,7 @@ func newTestSingleChoice(t *testing.T) *SingleChoice {
 			{ID: "c", Label: "Gamma"},
 		},
 	}
-	return NewSingleChoice(&s, req)
+	return NewSingleChoice(&s, lookOf(question.Request{}), req)
 }
 
 func newTestMultiChoice(t *testing.T) *MultiChoice {
@@ -41,7 +41,7 @@ func newTestMultiChoice(t *testing.T) *MultiChoice {
 			{ID: "c", Label: "Gamma"},
 		},
 	}
-	return NewMultiChoice(&s, req)
+	return NewMultiChoice(&s, lookOf(question.Request{}), req)
 }
 
 // TestMoveDownFromHoverIsSymmetric verifies that the first arrow
@@ -315,8 +315,8 @@ func TestChoiceHeightCountsWrappedLabels(t *testing.T) {
 	multi := req
 	multi.Type = question.TypeMultiChoice
 	for name, d := range map[string]questionResponder{
-		"single": NewSingleChoice(&s, single),
-		"multi":  NewMultiChoice(&s, multi),
+		"single": NewSingleChoice(&s, lookOf(question.Request{}), single),
+		"multi":  NewMultiChoice(&s, lookOf(question.Request{}), multi),
 	} {
 		d.SetFocused(true)
 		h := d.Height(40)
@@ -335,7 +335,7 @@ func TestChoiceHeightCountsWrappedLabels(t *testing.T) {
 func TestChoiceListPinsQuestionWhileScrolling(t *testing.T) {
 	t.Parallel()
 	s := styles.CharmtonePantera()
-	d := NewSingleChoice(&s, question.Question{
+	d := NewSingleChoice(&s, lookOf(question.Request{}), question.Question{
 		ID: "q1", Type: question.TypeSingleChoice,
 		Text:        "Which database should we migrate the analytics store to?",
 		Description: "This affects the nightly jobs and dashboards.",

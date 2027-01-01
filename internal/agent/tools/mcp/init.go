@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/csync"
 	mcpoauth "github.com/charmbracelet/crush/internal/oauth/mcp"
 	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/charmbracelet/crush/internal/version"
@@ -654,7 +655,7 @@ func (mgr *Manager) createSession(ctx context.Context, name string, m config.MCP
 	defer stop()
 	cancelTimer := time.AfterFunc(timeout, cancel)
 
-	transport, oauthHandler, err := createTransport(mcpCtx, mgr.cfg, name, m, resolver)
+	transport, oauthHandler, err := mgr.newTransport(mcpCtx, mgr.cfg, name, m, resolver)
 	if err != nil {
 		slog.Error("Error creating MCP client", "error", err, "name", name)
 		cancel()
@@ -705,6 +706,10 @@ func (mgr *Manager) createSession(ctx context.Context, name string, m config.MCP
 			slog.Log(ctx, level, "MCP log", "name", name, "logger", req.Params.Logger, "data", req.Params.Data)
 		},
 	}
+	calls := csync.NewMap[*call, struct{}]()
+	if mgr.prompter != nil {
+		opts.ElicitationHandler = mgr.elicit(name, calls)
+	}
 	if !m.IsSessionless(resolver) {
 		opts.ToolListChangedHandler = func(context.Context, *mcp.ToolListChangedRequest) {
 			mgr.broker.Publish(pubsub.UpdatedEvent, Event{
@@ -734,7 +739,8 @@ func (mgr *Manager) createSession(ctx context.Context, name string, m config.MCP
 		opts,
 	)
 
-	client.AddSendingMiddleware(limitRequests(name, m, oauthHandler), mgr.retryStaleLists(name))
+	client.AddReceivingMiddleware(dropNullDefaults)
+	client.AddSendingMiddleware(mgr.trackCalls(calls), limitRequests(name, m, oauthHandler), mgr.retryStaleLists(name))
 
 	session, err := client.Connect(mcpCtx, transport, nil)
 	if err != nil {

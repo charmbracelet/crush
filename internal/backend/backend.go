@@ -664,6 +664,7 @@ func (b *Backend) CreateWorkspace(args proto.Workspace) (*Workspace, proto.Works
 	}
 	scopePermissionPrompts(ws)
 	scopeCredentialPrompts(ws)
+	appWorkspace.LetMCPServersAsk(ws.canAnswerIn, ws.hasClient)
 	// Route channel pushes before starting MCP so an early push is not dropped.
 	b.startChannelRouter(ws)
 	appWorkspace.StartMCP(b.ctx)

@@ -125,13 +125,21 @@ func adaptIndentation(actualStr, oldStr, newStr, fileUnit string) string {
 	// first use wins.
 	known := make(map[string]string)
 	for i, line := range slices.Backward(oldLines) {
-		if indent := leadingWS(line); indent != line && i < len(actualLines) {
+		if indent := leadingWS(line); indent != line {
 			known[indent] = leadingWS(actualLines[i])
 		}
 	}
 
 	from, to := firstIndent(oldLines), firstIndent(actualLines)
 	step := indentStep(from, slices.Concat(oldLines, newLines))
+	if losesLevels(known, step) {
+		clear(known)
+	}
+	// Measure from the level of the first line, not from its alignment.
+	align := strings.Repeat(" ", indentWidth(from, step)%step)
+	if strings.HasSuffix(from, align) && strings.HasSuffix(to, align) {
+		from, to = strings.TrimSuffix(from, align), strings.TrimSuffix(to, align)
+	}
 	for i, line := range newLines {
 		indent := leadingWS(line)
 		if indent == line {
@@ -143,7 +151,10 @@ func adaptIndentation(actualStr, oldStr, newStr, fileUnit string) string {
 		}
 		offset := indentWidth(indent, step) - indentWidth(from, step)
 		depth, align := offset/step, offset%step
-		if align < 0 {
+		if step == tabOnlyStep {
+			depth = strings.Count(indent, "\t") - strings.Count(from, "\t")
+			align = max(strings.Count(indent, " ")-strings.Count(from, " "), 0)
+		} else if align < 0 {
 			depth, align = depth-1, align+step
 		}
 		base := to
@@ -153,6 +164,22 @@ func adaptIndentation(actualStr, oldStr, newStr, fileUnit string) string {
 		newLines[i] = base + strings.Repeat(fileUnit, max(depth, 0)) + strings.Repeat(" ", align) + line[len(indent):]
 	}
 	return strings.Join(newLines, "\n")
+}
+
+// losesLevels reports whether oldStr nests lines that the file has level, by
+// the indentation known maps to the file's. Its levels are then no guide to
+// what newStr nests. A first line without indentation is often just cut off,
+// so it does not count.
+func losesLevels(known map[string]string, step int) bool {
+	for outer, outerInFile := range known {
+		for inner, innerInFile := range known {
+			if outer != "" && indentWidth(inner, step)-indentWidth(outer, step) >= step &&
+				len(outerInFile) >= len(innerInFile) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // tabOnlyStep is the step for lines that indent with tabs alone. It is wider

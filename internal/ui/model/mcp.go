@@ -117,7 +117,8 @@ func (m *UI) applyMCPStates(msg mcpStateChangedMsg) []tea.Cmd {
 		if info.State != mcp.StateNeedsAuth {
 			continue
 		}
-		if prev, ok := m.mcpStates[name]; !ok || prev.State != mcp.StateNeedsAuth {
+		// It may have connected and asked again between two fetches.
+		if prev, ok := m.mcpStates[name]; !ok || prev.State != mcp.StateNeedsAuth || !prev.ConnectedAt.Equal(info.ConnectedAt) {
 			newlyNeedsAuth = true
 			break
 		}

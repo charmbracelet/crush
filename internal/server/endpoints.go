@@ -1068,6 +1068,16 @@ func (c *controllerV1) endpoints() []apigen.Endpoint {
 			Fails(400, 404, 409, 500).
 			Handle(c.handlePostWorkspaceMCPAuth),
 
+		apigen.Post("/v1/workspaces/{id}/mcp/decline-auth").
+			Summary("Decline an MCP login").
+			Description("Tells the server that the user will not sign in to a named MCP "+
+				"server. Tool calls that wait for the login then fail.").
+			Tags("mcp").
+			PathParam("id", "Workspace ID").
+			Accepts(proto.MCPNameRequest{}).
+			Fails(400, 404, 500).
+			Handle(c.handlePostWorkspaceMCPDeclineAuth),
+
 		apigen.Post("/v1/workspaces/{id}/mcp/finish-auth").
 			Summary("Finish an MCP login from another machine").
 			Description("An MCP server's OAuth login ends by sending the browser to a "+

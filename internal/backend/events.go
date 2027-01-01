@@ -109,11 +109,14 @@ func (ws *Workspace) credentialPrompts() (*sshaskpass.Prompts, *pinentry.Prompts
 	return ws.SSHPrompts, ws.PinentryPrompts
 }
 
-// scopeCredentialPrompts makes the workspace's credential prompts fail fast unless a TUI is attached.
+// scopeCredentialPrompts makes the workspace's credential and MCP sign-in prompts fail fast unless a TUI is attached.
 func scopeCredentialPrompts(ws *Workspace) {
 	ssh, gpg := ws.credentialPrompts()
 	ssh.SetCanAnswer(ws.hasPromptClient)
 	gpg.SetCanAnswer(ws.hasPromptClient)
+	if ws.App != nil && ws.MCPManager != nil {
+		ws.MCPManager.SetCanSignIn(ws.hasPromptClient)
+	}
 }
 
 // PendingPromptEvents returns the workspace's prompts that wait for an answer as events, for a newly attached client.
@@ -366,6 +369,17 @@ func (b *Backend) MCPAuthenticate(ctx context.Context, workspaceID, name string)
 	}
 	defer cancel()
 	return finish(ctx)
+}
+
+// MCPDeclineAuth tells a workspace's MCP server that the user will not sign
+// in, so calls stop waiting for it.
+func (b *Backend) MCPDeclineAuth(workspaceID, name string) error {
+	ws, err := b.GetWorkspace(workspaceID)
+	if err != nil {
+		return err
+	}
+	ws.MCPManager.DeclineAuth(name)
+	return nil
 }
 
 // MCPFinishAuth ends the OAuth flow that MCPAuthenticate runs for a named

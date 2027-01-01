@@ -504,6 +504,22 @@ func (c *Client) MCPAuthenticate(ctx context.Context, id, name string) error {
 	return nil
 }
 
+// MCPDeclineAuth tells the server that the user will not sign in to a named
+// MCP server.
+func (c *Client) MCPDeclineAuth(ctx context.Context, id, name string) error {
+	rsp, err := c.post(ctx, fmt.Sprintf("/workspaces/%s/mcp/decline-auth", id), nil,
+		jsonBody(proto.MCPNameRequest{Name: name}),
+		http.Header{"Content-Type": []string{"application/json"}})
+	if err != nil {
+		return fmt.Errorf("failed to decline MCP login: %w", err)
+	}
+	defer rsp.Body.Close()
+	if err := checkStatus(rsp); err != nil {
+		return fmt.Errorf("failed to decline MCP login: %w", err)
+	}
+	return nil
+}
+
 // MCPRefreshPrompts refreshes prompts for a named MCP client.
 func (c *Client) MCPRefreshPrompts(ctx context.Context, id, name string) error {
 	rsp, err := c.post(ctx, fmt.Sprintf("/workspaces/%s/mcp/refresh-prompts", id), nil,

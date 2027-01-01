@@ -494,6 +494,8 @@ type funcStore func(*oauth.Token)
 
 func (f funcStore) Save(tok *oauth.Token) { f(tok) }
 
+func (f funcStore) SaveRefreshed(_, tok *oauth.Token) { f(tok) }
+
 func (funcStore) Remove(*oauth.Token, error) *oauth.Token { return nil }
 
 // recordingStore remembers which token was removed and why.
@@ -504,12 +506,14 @@ type recordingStore struct {
 
 func (*recordingStore) Save(*oauth.Token) {}
 
+func (*recordingStore) SaveRefreshed(_, _ *oauth.Token) {}
+
 func (s *recordingStore) Remove(rejected *oauth.Token, reason error) *oauth.Token {
 	s.rejected, s.removed = rejected, reason
 	return nil
 }
 
-func noSave(*oauth2.Config, *oauth2.Token) {}
+func noSave(_ *oauth2.Config, _, _ *oauth2.Token) {}
 
 func noInvalidate(*oauth2.Token, error) {}
 
@@ -518,7 +522,7 @@ func TestSavingTokenSource_FiresOnChangeOnly(t *testing.T) {
 
 	tok := &oauth2.Token{AccessToken: "same"}
 	var calls int
-	save := func(*oauth2.Config, *oauth2.Token) { calls++ }
+	save := func(_ *oauth2.Config, _, _ *oauth2.Token) { calls++ }
 
 	ts := newSavingTokenSource(staticSource{tok}, nil, tok, save, noInvalidate)
 	_, err := ts.Token()

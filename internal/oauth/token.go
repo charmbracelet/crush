@@ -80,6 +80,8 @@ type Token struct {
 	ExpiresAt int64        `json:"expires_at"`
 	NoExpiry  bool         `json:"no_expiry,omitempty"`
 	Client    *OAuthClient `json:"client,omitempty"`
+	// Scopes are the ones the token was granted, as far as is known.
+	Scopes []string `json:"scopes,omitempty"`
 }
 
 // SetExpiresAt calculates and sets the ExpiresAt field based on the

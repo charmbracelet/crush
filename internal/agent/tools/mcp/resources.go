@@ -32,20 +32,17 @@ func (mgr *Manager) ListResources(ctx context.Context, name string) ([]*Resource
 	}
 
 	resourceCount := mgr.updateResources(name, resources)
-	prev, _ := mgr.states.Get(name)
-	prev.Counts.Resources = resourceCount
-	mgr.updateState(name, StateConnected, nil, session, prev.Counts)
+	mgr.updateCount(name, session, func(c *Counts) *int { return &c.Resources }, resourceCount)
 	return resources, nil
 }
 
 // ReadResource reads the contents of a resource from an MCP server.
 func (mgr *Manager) ReadResource(ctx context.Context, name, uri string) ([]*ResourceContents, error) {
-	session, err := mgr.getOrRenewClient(ctx, name)
-	if err != nil {
-		return nil, err
-	}
-	result, err := session.ReadResource(ctx, &mcp.ReadResourceParams{URI: uri})
-	if err != nil {
+	var result *mcp.ReadResourceResult
+	if err := mgr.call(ctx, name, uri, func(c *ClientSession) (err error) {
+		result, err = c.ReadResource(ctx, &mcp.ReadResourceParams{URI: uri})
+		return err
+	}); err != nil {
 		return nil, err
 	}
 	return result.Contents, nil

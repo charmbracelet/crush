@@ -17,6 +17,13 @@ import (
 // open a local browser; the caller surfaces the authorization URL itself.
 type suppressBrowserKey struct{}
 
+var (
+	// ErrAuthInProgress reports that the user is already signing in to a server.
+	ErrAuthInProgress = errors.New("an authentication in progress")
+	// errNothingToSignIn reports that a sign-in was over before it started.
+	errNothingToSignIn = errors.New("is connected and no longer asks the user to sign in")
+)
+
 // AuthenticateMCP initiates the OAuth flow for an MCP server that is in
 // StateNeedsAuth. It creates the OAuth handler (which starts a local
 // callback server), connects to the server (which triggers the browser
@@ -31,15 +38,38 @@ func (mgr *Manager) AuthenticateMCP(ctx context.Context, name string) error {
 		return fmt.Errorf("mcp '%s' does not use OAuth authentication", name)
 	}
 
-	mgr.updateState(name, StateStarting, nil, nil, Counts{}, withPending(m), withChannelOptIn(mgr.channelOptIn(name, m)))
-
 	// This is the user-initiated flow, so permit the interactive browser
 	// authorization the handler otherwise withholds during startup.
-	ctx = mcpoauth.WithInteractive(ctx)
+	return mgr.signIn(mcpoauth.WithInteractive(ctx), name, m)
+}
 
-	// The OAuth handler persists the token automatically as it is
-	// exchanged, so a successful connection has already saved it.
-	_, err := mgr.connectAndRegister(ctx, name, m, mgr.currentGen(name))
+// signIn sends the user to sign in to a server and connects to it. The OAuth
+// handler saves the token as soon as it has one.
+func (mgr *Manager) signIn(ctx context.Context, name string, m config.MCPConfig) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	mgr.commitMu.Lock()
+	gen, pending := mgr.gens[name], mgr.signIns[name]
+	if pending != nil {
+		if pending.cancel != nil {
+			mgr.commitMu.Unlock()
+			return fmt.Errorf("mcp '%s' already has %w", name, ErrAuthInProgress)
+		}
+		pending.cancel = cancel
+		refused := pending.refused
+		mgr.commitMu.Unlock()
+		return mgr.stepUp(ctx, name, m, gen, pending, refused)
+	}
+	if _, connected := mgr.sessions.Get(name); connected {
+		mgr.commitMu.Unlock()
+		return fmt.Errorf("mcp '%s' %w", name, errNothingToSignIn)
+	}
+	mgr.setState(name, StateStarting, nil, nil, Counts{}, withPending(m), withChannelOptIn(mgr.channelOptIn(name, m)))
+	mgr.commitMu.Unlock()
+	_, err := mgr.connectAndRegister(ctx, name, m, gen)
+	if err != nil {
+		mgr.connectFailed(name, m, gen, err, false)
+	}
 	return err
 }
 
@@ -47,6 +77,10 @@ func (mgr *Manager) AuthenticateMCP(ctx context.Context, name string) error {
 type PendingAuthServer struct {
 	Name string
 	URL  string
+	// Scopes are what a server the user is signed in to wants on top, and
+	// Callers the tools, prompts and resources that need them.
+	Scopes  []string
+	Callers []string
 }
 
 // MCPAuthURL returns the current OAuth authorization URL for the named
@@ -78,7 +112,9 @@ func (mgr *Manager) PendingAuthMCPs() []PendingAuthServer {
 			if m, ok := mgr.cfg.Config().MCP[name]; ok {
 				url = m.URL
 			}
-			pending = append(pending, PendingAuthServer{Name: name, URL: url})
+			server := PendingAuthServer{Name: name, URL: url}
+			mgr.explainSignIn(&server)
+			pending = append(pending, server)
 		}
 	}
 	slices.SortFunc(pending, func(a, b PendingAuthServer) int {
@@ -107,7 +143,7 @@ func (mgr *Manager) BeginAuth(name string) (finish func(ctx context.Context) err
 
 	lock := mgr.suppressMus.Get(name)
 	if !lock.TryLock() {
-		return nil, nil, fmt.Errorf("mcp '%s' already has an authentication in progress", name)
+		return nil, nil, fmt.Errorf("mcp '%s' already has %w", name, ErrAuthInProgress)
 	}
 
 	flowCtx, flowCancel := context.WithCancel(context.Background())
@@ -120,7 +156,7 @@ func (mgr *Manager) BeginAuth(name string) (finish func(ctx context.Context) err
 
 		done := make(chan error, 1)
 		go func() {
-			done <- mgr.runAuthFlow(flowCtx, name, m)
+			done <- mgr.signIn(flowCtx, name, m)
 		}()
 
 		select {
@@ -133,14 +169,6 @@ func (mgr *Manager) BeginAuth(name string) (finish func(ctx context.Context) err
 		}
 	}
 	return finish, flowCancel, nil
-}
-
-// runAuthFlow executes the OAuth connect for BeginAuth with browser
-// suppression enabled on the freshly created handler.
-func (mgr *Manager) runAuthFlow(ctx context.Context, name string, m config.MCPConfig) error {
-	mgr.updateState(name, StateStarting, nil, nil, Counts{}, withPending(m), withChannelOptIn(mgr.channelOptIn(name, m)))
-	_, err := mgr.connectAndRegister(ctx, name, m, mgr.currentGen(name))
-	return err
 }
 
 // hasUsableToken returns true if the saved OAuth token has an access
@@ -186,6 +214,10 @@ func (mgr *Manager) openSession(ctx context.Context, name string, m config.MCPCo
 		session, err = mgr.newSession(ctx, name, m, mgr.cfg.Resolver(), mgr.channelOptIn(name, m))
 		if err == nil || !m.OAuth || m.OAuthToken == nil || !isOAuthInitErr(err) {
 			return session, err
+		}
+		// The login is fine, only not for everything.
+		if refused := (*mcpoauth.InsufficientScopeError)(nil); errors.As(err, &refused) {
+			return nil, err
 		}
 		// The attempt may have refreshed the token before it was refused.
 		rejected := m.OAuthToken

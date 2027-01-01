@@ -271,4 +271,9 @@ func TestMCPNeedsAuthDialogOpensOnTransitionOnly(t *testing.T) {
 		"ctx": {Name: "ctx", State: mcp.StateNeedsAuth},
 	}})
 	require.Equal(t, 1, ws.mcpPendingCalls, "unchanged needs-auth states must not re-prompt")
+
+	m.applyMCPStates(mcpStateChangedMsg{states: map[string]mcp.ClientInfo{
+		"ctx": {Name: "ctx", State: mcp.StateNeedsAuth, ConnectedAt: time.Now()},
+	}})
+	require.Equal(t, 2, ws.mcpPendingCalls, "a server that connected in between asks anew")
 }

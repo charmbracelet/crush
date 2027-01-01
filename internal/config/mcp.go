@@ -39,6 +39,31 @@ func (s *ConfigStore) SetMCPServerDisabledConfig(scope Scope, name string, disab
 	})
 }
 
+// SaveRefreshedMCPToken saves a token that was refreshed from old, unless
+// another login was saved since.
+func (s *ConfigStore) SaveRefreshedMCPToken(name string, old, refreshed *oauth.Token) error {
+	key := MCPPath(name, "oauth_token")
+	err := s.atomicWrite(ScopeGlobal, func(data []byte) ([]byte, error) {
+		if field := gjson.GetBytes(data, key); field.Exists() {
+			var saved *oauth.Token
+			if err := json.Unmarshal([]byte(field.Raw), &saved); err != nil {
+				return nil, fmt.Errorf("read saved token of mcp %q: %w", name, err)
+			}
+			if !sameCredential(saved, old) {
+				return data, nil
+			}
+		}
+		return sjson.SetBytes(data, key, refreshed)
+	})
+	if err != nil {
+		return err
+	}
+	if err := s.autoReload(context.Background()); err != nil {
+		slog.Warn("Config file updated but failed to reload in-memory state", "error", err)
+	}
+	return nil
+}
+
 // RemoveRejectedMCPToken deletes a server's saved OAuth token if it is still
 // rejected. A different token was saved by another process, so it is kept and
 // returned.

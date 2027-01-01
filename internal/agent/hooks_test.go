@@ -344,6 +344,39 @@ func TestTurnHooks_TurnEndOutlivesTheRunContext(t *testing.T) {
 	}
 }
 
+// The session is idle while TurnEnd runs, so the user can switch agents. The
+// hook of the one they left must not hold up quitting.
+func TestTurnHooks_CancelAllReachesTheAgentSwitchedFrom(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		env := testEnv(t)
+		left := testSessionAgent(env, &finishStreamModel{text: "done"}, fastModel{}, "system").(*sessionAgent)
+		dir := t.TempDir()
+		left.hooks = hooks.NewRunner(hooks.Static(map[string][]config.HookConfig{
+			hooks.EventTurnEnd: sessionLogHook(dir, "sleep 20; "),
+		}), dir, dir)
+		c := &coordinator{
+			mainAgent: testSessionAgent(env, fastModel{}, fastModel{}, "system"),
+			agents:    map[string]SessionAgent{config.AgentCoder: left},
+		}
+		c.agents[config.AgentPlan] = c.mainAgent
+		c.dispatched = csync.NewMap[string, *dispatchedAgent]()
+		sess, err := env.sessions.Create(t.Context(), "session")
+		require.NoError(t, err)
+
+		var run sync.WaitGroup
+		t.Cleanup(run.Wait)
+		run.Go(func() { _, _ = left.Run(t.Context(), SessionAgentCall{SessionID: sess.ID, Prompt: "hi"}) })
+		synctest.Wait()
+		require.False(t, left.IsBusy())
+
+		start := time.Now()
+		c.CancelAll()
+		run.Wait()
+		require.InDelta(t, interruptTimeout, time.Since(start), float64(10*time.Millisecond))
+	})
+}
+
 func TestTurnHooks_PanicLeavesNothingToInterrupt(t *testing.T) {
 	t.Parallel()
 	sa, _, sid, _ := newLeaseTestAgent(t, &scriptedModel{

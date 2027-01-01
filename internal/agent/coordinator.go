@@ -1996,7 +1996,16 @@ func (c *coordinator) StopSession(ctx context.Context, sessionID string) error {
 // shutdown path, so the subagents stop without reporting and the user's next
 // prompt can resume them.
 func (c *coordinator) CancelAll() {
-	c.currentAgent().CancelAll()
+	current := c.currentAgent()
+	var wg sync.WaitGroup
+	wg.Go(current.CancelAll)
+	for _, agent := range c.agents {
+		if agent != current {
+			// The user may have switched while its last TurnEnd hook runs.
+			wg.Go(agent.CancelAll)
+		}
+	}
+	wg.Wait()
 	c.stopAllDispatched(stopForShutdown, 5*time.Second)
 	c.stopBackgroundRefreshes(backgroundRefreshShutdownWait)
 }

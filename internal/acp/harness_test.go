@@ -569,6 +569,13 @@ func newCrushServer(t *testing.T) *crushServer {
 		(*s.handler.Load()).ServeHTTP(w, r)
 	}))
 	t.Cleanup(s.hs.Close)
+	// A client only waits so long for its workspace to close, and Windows
+	// can't remove the test's directory while the database is open.
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		defer cancel()
+		require.NoError(t, s.b.ShutdownWorkspaces(ctx))
+	})
 	u, err := url.Parse(s.hs.URL)
 	require.NoError(t, err)
 	s.host = u.Host

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -29,6 +30,8 @@ type scopedServer struct {
 	URL string
 	// failing is the MCP method that the server answers with an error.
 	failing atomic.Value
+	// guarded is the MCP method that needs the write scope.
+	guarded atomic.Value
 	// refusing is an MCP method and the challenge that the server refuses it with.
 	refusing atomic.Pointer[[2]string]
 	// advertised are the scopes that the server says it has.
@@ -41,6 +44,12 @@ type scopedServer struct {
 func newScopedServer(t *testing.T, anonymous bool) *scopedServer {
 	t.Helper()
 	server := mcp.NewServer(&mcp.Implementation{Name: "scoped"}, nil)
+	server.AddPrompt(&mcp.Prompt{Name: "prompt"}, func(context.Context, *mcp.GetPromptRequest) (*mcp.GetPromptResult, error) {
+		return &mcp.GetPromptResult{}, nil
+	})
+	server.AddResource(&mcp.Resource{Name: "resource", URI: "test://resource"}, func(context.Context, *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
+		return &mcp.ReadResourceResult{}, nil
+	})
 	tools := []string{"read", "write"}
 	for _, name := range tools {
 		server.AddTool(&mcp.Tool{Name: name, InputSchema: json.RawMessage(`{"type":"object"}`)}, func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -99,8 +108,10 @@ func newScopedServer(t *testing.T, anonymous bool) *scopedServer {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
+		guarded, _ := scoped.guarded.Load().(string)
 		for _, name := range tools {
-			if bytes.Contains(body, []byte(`"name":"`+name+`"`)) && !slices.Contains(strings.Split(login, "+"), name) {
+			needed := bytes.Contains(body, []byte(`"name":"`+name+`"`)) || name == "write" && guarded != "" && bytes.Contains(body, []byte(`"method":"`+guarded+`"`))
+			if needed && !slices.Contains(strings.Split(login, "+"), name) {
 				w.Header().Set("WWW-Authenticate", fmt.Sprintf(`Bearer error="insufficient_scope", scope=%q`, name))
 				w.WriteHeader(http.StatusForbidden)
 				return
@@ -121,10 +132,15 @@ func startScoped(t *testing.T, server *scopedServer) (*Manager, *config.ConfigSt
 	t.Setenv("HOME", root)
 	t.Setenv("CRUSH_GLOBAL_CONFIG", filepath.Join(root, "config"))
 	t.Setenv("CRUSH_GLOBAL_DATA", filepath.Join(root, "data"))
-	saved := fmt.Sprintf(`{"mcp":{"srv":{"type":"http","url":%q,"oauth":true,"oauth_token":{
+	// Its own port: every Crush on the machine shares the ones it picks from.
+	free, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "localhost:0")
+	require.NoError(t, err)
+	port := free.Addr().(*net.TCPAddr).Port
+	require.NoError(t, free.Close())
+	saved := fmt.Sprintf(`{"mcp":{"srv":{"type":"http","url":%q,"oauth":true,"oauth_callback_port":%d,"oauth_token":{
 		"access_token":"read","refresh_token":"r","expires_at":%d,"scopes":["read"],
 		"client":{"client_id":"crush","issuer":%q,"auth_url":%q,"token_url":%q}}}}}`,
-		base+"/mcp", time.Now().Add(time.Hour).Unix(), base, base+"/authorize", base+"/token")
+		base+"/mcp", port, time.Now().Add(time.Hour).Unix(), base, base+"/authorize", base+"/token")
 	require.NoError(t, os.MkdirAll(filepath.Dir(config.GlobalConfigData()), 0o755))
 	require.NoError(t, os.WriteFile(config.GlobalConfigData(), []byte(saved), 0o600))
 	store, err := config.Load(t.Context(), t.TempDir(), "", false)
@@ -147,7 +163,17 @@ func signInAs(t *testing.T, mgr *Manager, answer func(scope string) url.Values) 
 	go func() { done <- finish(t.Context()) }()
 
 	var link string
-	require.Eventually(t, func() bool { link = mgr.MCPAuthURL("srv"); return link != "" }, 5*time.Second, 5*time.Millisecond)
+	var ended error
+	require.Eventually(t, func() bool {
+		select {
+		case ended = <-done:
+			return true
+		default:
+			link = mgr.MCPAuthURL("srv")
+			return link != ""
+		}
+	}, 5*time.Second, 5*time.Millisecond)
+	require.NotEmpty(t, link, "the sign-in ended before it had a link: %v", ended)
 	u, err := url.Parse(link)
 	require.NoError(t, err)
 	asked = u.Query().Get("scope")
@@ -612,4 +638,191 @@ func TestSignInOutlivesItsCalls(t *testing.T) {
 	mgr.SetCanSignIn(func() bool { return false })
 	_, err = mgr.RunTool(t.Context(), "srv", "write", "{}")
 	require.NoError(t, err, "the user has to sign in again")
+}
+
+// requireAsksFor checks that the user is asked for the write scope, for the
+// server itself rather than one of its tools.
+func requireAsksFor(t *testing.T, mgr *Manager) {
+	t.Helper()
+	requireState(t, mgr, StateNeedsAuth)
+	pending := mgr.PendingAuthMCPs()
+	require.Len(t, pending, 1)
+	require.Equal(t, []string{"write"}, pending[0].Scopes)
+	require.Empty(t, pending[0].Callers)
+}
+
+func TestStepUpToConnect(t *testing.T) {
+	for _, method := range []string{"initialize", "tools/list", "prompts/list"} {
+		t.Run(method, func(t *testing.T) {
+			server := newScopedServer(t, false)
+			server.guarded.Store(method)
+			mgr, store := startScoped(t, server)
+			requireAsksFor(t, mgr)
+
+			states, asking := mgr.running()
+			require.Empty(t, reconcile(store.Config().MCP, states, asking), "saving a setting does not end the sign-in")
+
+			events := mgr.broker.Subscribe(t.Context())
+			_, err := signInAs(t, mgr, func(string) url.Values { return url.Values{"code": {"bad"}} })
+			require.Error(t, err)
+			requireAsksFor(t, mgr)
+			require.Never(t, func() bool {
+				select {
+				case e := <-events:
+					return e.Payload.Type == EventStateChanged
+				default:
+					return false
+				}
+			}, 200*time.Millisecond, 5*time.Millisecond, "a user who declined is not asked again")
+			require.Equal(t, "read", store.Config().MCP["srv"].OAuthToken.AccessToken, "the login it has stays")
+
+			asked, err := signInAs(t, mgr, grantAsked)
+			require.NoError(t, err)
+			require.ElementsMatch(t, []string{"read", "write"}, strings.Fields(asked))
+			requireState(t, mgr, StateConnected)
+			require.Empty(t, mgr.PendingAuthMCPs())
+			_, err = mgr.RunTool(t.Context(), "srv", "write", "{}")
+			require.NoError(t, err)
+		})
+	}
+}
+
+// The server works without its resources, so they are no reason to ask.
+func TestConnectsWithoutScopeForResources(t *testing.T) {
+	server := newScopedServer(t, false)
+	server.guarded.Store("resources/list")
+	mgr, _ := startScoped(t, server)
+	requireState(t, mgr, StateConnected)
+	require.Error(t, mgr.RefreshResources(t.Context(), "srv"))
+	requireState(t, mgr, StateConnected)
+}
+
+func TestStepUpToRefresh(t *testing.T) {
+	for method, refresh := range map[string]func(*Manager) error{
+		"tools/list":   func(mgr *Manager) error { return mgr.RefreshTools(t.Context(), "srv") },
+		"prompts/list": func(mgr *Manager) error { return mgr.RefreshPrompts(t.Context(), "srv") },
+	} {
+		t.Run(method, func(t *testing.T) {
+			server := newScopedServer(t, false)
+			mgr, _ := startScoped(t, server)
+			server.guarded.Store(method)
+			require.Error(t, refresh(mgr))
+			requireAsksFor(t, mgr)
+			_, err := mgr.RunTool(t.Context(), "srv", "read", "{}")
+			require.NoError(t, err, "the session goes on")
+
+			mgr.DeclineAuth("srv")
+			requireState(t, mgr, StateConnected)
+			require.Error(t, refresh(mgr))
+			requireState(t, mgr, StateConnected)
+
+			// A call still asks, and the new login lists again.
+			_, err = mgr.RunTool(t.Context(), "srv", "write", "{}")
+			require.Error(t, err)
+			_, err = signInAs(t, mgr, grantAsked)
+			require.NoError(t, err)
+			require.NoError(t, refresh(mgr))
+		})
+	}
+}
+
+// A call that stops does not take the prompt that listing raised with it.
+func TestStoppedCallKeepsThePromptToList(t *testing.T) {
+	server := newScopedServer(t, false)
+	mgr, _ := startScoped(t, server)
+	server.guarded.Store("tools/list")
+	require.Error(t, mgr.RefreshTools(t.Context(), "srv"))
+	requireAsksFor(t, mgr)
+
+	mgr.SetCanSignIn(func() bool { return true })
+	ctx, stop := context.WithCancel(t.Context())
+	done := goCall(t, ctx, mgr, "write")
+	stop()
+	require.ErrorIs(t, requireEnds(t, done), context.Canceled)
+	requireAsksFor(t, mgr)
+	_, err := signInAs(t, mgr, grantAsked)
+	require.NoError(t, err)
+	require.NoError(t, mgr.RefreshTools(t.Context(), "srv"))
+}
+
+// Declining is too late once the user signed in.
+func TestDecliningWhileItConnects(t *testing.T) {
+	server := newScopedServer(t, false)
+	server.guarded.Store("initialize")
+	mgr, _ := startScoped(t, server)
+	connect := mgr.newSession
+	mgr.newSession = func(ctx context.Context, name string, m config.MCPConfig, resolver config.VariableResolver, channelOptIn bool) (*ClientSession, error) {
+		mgr.DeclineAuth(name)
+		return connect(ctx, name, m, resolver, channelOptIn)
+	}
+	_, err := signInAs(t, mgr, grantAsked)
+	require.NoError(t, err)
+	requireState(t, mgr, StateConnected)
+}
+
+// A client may start the sign-in the moment it hears that a server needs it.
+func TestSignInMayStartAtOnce(t *testing.T) {
+	mgr, _ := startScoped(t, newScopedServer(t, false))
+	m := config.MCPConfig{Type: config.MCPHttp, URL: "https://example.com", OAuth: true}
+	for range 2000 {
+		mgr.broker.Subscribe(t.Context()) // Telling them all takes a moment.
+	}
+	for range 20 {
+		mgr.states.Del("new")
+		handler := &mcpoauth.Handler{}
+		started := make(chan struct{})
+		go func() {
+			defer close(started)
+			for {
+				if info, _ := mgr.states.Get("new"); info.State == StateNeedsAuth {
+					mgr.authURLs.Set("new", handler)
+					return
+				}
+			}
+		}()
+		require.NoError(t, mgr.initClient(t.Context(), "new", m, mgr.currentGen("new")))
+		<-started
+		current, _ := mgr.authURLs.Take("new")
+		require.Same(t, handler, current)
+	}
+}
+
+// A refused renewal asks for more access, and saving a
+// setting does not end that sign-in.
+func TestStepUpToRenew(t *testing.T) {
+	for _, method := range []string{"initialize", "tools/list"} {
+		t.Run(method, func(t *testing.T) {
+			server := newScopedServer(t, false)
+			mgr, _ := startScoped(t, server)
+			session, _ := mgr.sessions.Get("srv")
+			server.guarded.Store(method)
+			require.NoError(t, session.Close())
+			_, err := mgr.RunTool(t.Context(), "srv", "read", "{}")
+			require.Error(t, err)
+			requireAsksFor(t, mgr)
+
+			flow := startSignIn(t, mgr)
+			mgr.reconcileOnce(t.Context())
+			require.NotEmpty(t, mgr.MCPAuthURL("srv"), "saving a setting ended the sign-in")
+			mgr.DeclineAuth("srv")
+			require.Error(t, requireEnds(t, flow))
+			requireAsksFor(t, mgr)
+
+			_, err = signInAs(t, mgr, grantAsked)
+			require.NoError(t, err)
+			requireState(t, mgr, StateConnected)
+		})
+	}
+}
+
+// A server that never connected asks for what the new login lacks as well.
+func TestStepUpToConnectRefusedAgain(t *testing.T) {
+	server := newScopedServer(t, false)
+	server.guarded.Store("initialize")
+	mgr, _ := startScoped(t, server)
+	server.refusing.Store(&[2]string{"tools/list", `Bearer error="insufficient_scope", scope="list"`})
+	_, err := signInAs(t, mgr, grantAsked)
+	require.ErrorContains(t, err, "grant: list")
+	requireState(t, mgr, StateNeedsAuth)
+	require.ElementsMatch(t, []string{"write", "list"}, mgr.PendingAuthMCPs()[0].Scopes)
 }

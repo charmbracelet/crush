@@ -257,6 +257,9 @@ func (mgr *Manager) refreshOnce(ctx context.Context, name, kind string, count fu
 		// server that is only busy, and keep the next call from asking the
 		// user to sign in again.
 		current, _ := mgr.sessions.Get(name)
+		if refused := (*mcpoauth.InsufficientScopeError)(nil); errors.As(err, &refused) && kind != "resources" {
+			mgr.askToList(name, session, refused)
+		}
 		if current == session && !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled) && !isOAuthInitErr(err) && !mcpoauth.IsRefusal(err) {
 			mgr.updateState(name, StateError, err, session, Counts{})
 		}

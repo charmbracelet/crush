@@ -1,15 +1,10 @@
 package mcp
 
 import (
-	"bytes"
-	"cmp"
 	"context"
 	"errors"
-	"fmt"
 	"iter"
 	"log/slog"
-	"strings"
-	"unicode/utf8"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -56,45 +51,10 @@ func (mgr *Manager) ReadResource(ctx context.Context, name, uri string) ([]*Reso
 	return result.Contents, nil
 }
 
-// ResourceText joins the contents of a resource read into the text placed in
-// the conversation. Binary blobs are replaced by a short placeholder, and the
-// joined text is bounded like tool output, with oversized text spilled into
-// spillDir.
-func ResourceText(contents []*ResourceContents, spillDir string) string {
-	var textParts []string
-	for _, content := range contents {
-		if content == nil {
-			continue
-		}
-		if content.Text != "" {
-			textParts = append(textParts, content.Text)
-			continue
-		}
-		if len(content.Blob) > 0 {
-			textParts = append(textParts, blobText(content))
-			continue
-		}
-		slog.Debug("MCP resource content missing text/blob", "uri", content.URI)
-	}
-	return capResult(strings.Join(textParts, "\n"), spillDir)
-}
-
-// blobText returns a blob's bytes as text when they are text, and a short
-// placeholder otherwise, so binary data never reaches the conversation.
-func blobText(content *ResourceContents) string {
-	if utf8.Valid(content.Blob) && !bytes.Contains(content.Blob, []byte{0}) {
-		return string(content.Blob)
-	}
-	return fmt.Sprintf(
-		"[binary resource %s, %s, %d bytes omitted]",
-		content.URI, cmp.Or(content.MIMEType, "unknown type"), len(content.Blob),
-	)
-}
-
 // RefreshResources gets the updated list of resources from the MCP and updates the
 // Manager's registry.
 func (mgr *Manager) RefreshResources(ctx context.Context, name string) error {
-	return mgr.refresh(name, "resources", func(c *Counts) *int { return &c.Resources }, func(session *ClientSession) (int, error) {
+	return mgr.refresh(ctx, name, "resources", func(c *Counts) *int { return &c.Resources }, func(ctx context.Context, session *ClientSession) (int, error) {
 		resources, err := getResources(ctx, session)
 		if err != nil {
 			return 0, err
@@ -107,7 +67,13 @@ func getResources(ctx context.Context, c *ClientSession) ([]*Resource, error) {
 	if c.InitializeResult().Capabilities.Resources == nil {
 		return nil, nil
 	}
-	result, err := c.ListResources(ctx, &mcp.ListResourcesParams{})
+	resources, err := listAll(func(cursor string) ([]*Resource, string, error) {
+		result, err := c.ListResources(ctx, &mcp.ListResourcesParams{Cursor: cursor})
+		if err != nil {
+			return nil, "", err
+		}
+		return result.Resources, result.NextCursor, nil
+	}, func(r *Resource) string { return r.URI })
 	if err != nil {
 		// Handle "Method not found" errors from MCP servers that don't support resources/list.
 		if isMethodNotFoundError(err) {
@@ -116,7 +82,7 @@ func getResources(ctx context.Context, c *ClientSession) ([]*Resource, error) {
 		}
 		return nil, err
 	}
-	return result.Resources, nil
+	return resources, nil
 }
 
 // isMethodNotFoundError checks if the error is a JSON-RPC "Method not found" error.

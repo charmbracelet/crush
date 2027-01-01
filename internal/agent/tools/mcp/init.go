@@ -16,7 +16,6 @@ import (
 	mcpoauth "github.com/charmbracelet/crush/internal/oauth/mcp"
 	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/charmbracelet/crush/internal/version"
-	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -174,8 +173,14 @@ func (mgr *Manager) Initialize(ctx context.Context, forceStart, localDisabled []
 	start := time.Now()
 
 	var wg sync.WaitGroup
+	servers := mgr.cfg.Config().MCP
+	// Read after the config, so that every session server in it is known.
+	sessionServers := mgr.cfg.Overrides().SessionMCP
 	// Initialize states for all configured MCPs
-	for name, m := range mgr.cfg.Config().MCP {
+	for name, m := range servers {
+		if _, ok := sessionServers[name]; ok {
+			continue // Whoever adds one starts it.
+		}
 		if slices.Contains(localDisabled, name) {
 			mgr.updateState(name, StateDisabled, nil, nil, Counts{})
 			slog.Debug("Skipping MCP disabled for this repository", "name", name)
@@ -242,9 +247,6 @@ func (mgr *Manager) initClient(ctx context.Context, name string, m config.MCPCon
 	// silent refresh. Only defer to the UI if no token is available at
 	// all or the token is structurally invalid (empty access token).
 	if m.OAuth && m.Type == config.MCPHttp && !hasUsableToken(m.OAuthToken) {
-		if m.OAuthToken != nil {
-			clearOAuthToken(mgr.cfg, name)
-		}
 		mgr.updateState(name, StateNeedsAuth, nil, nil, Counts{}, withChannelOptIn(mgr.channelOptIn(name, m)))
 		mgr.clearMCPData(name)
 		slog.Info("MCP server requires OAuth authentication", "name", name)
@@ -256,13 +258,9 @@ func (mgr *Manager) initClient(ctx context.Context, name string, m config.MCPCon
 	if err != nil {
 		// If an OAuth MCP fails because the saved token is no longer
 		// valid (e.g. refresh token expired or revoked) or no token
-		// could be obtained, clear the stale token and prompt the user
-		// to re-authenticate instead of leaving the server stuck in
-		// StateError.
+		// could be obtained, prompt the user to re-authenticate instead
+		// of leaving the server stuck in StateError.
 		if m.OAuth && m.Type == config.MCPHttp && isOAuthInitErr(err) {
-			if m.OAuthToken != nil {
-				clearOAuthToken(mgr.cfg, name)
-			}
 			mgr.updateState(name, StateNeedsAuth, nil, nil, Counts{})
 			slog.Info("MCP OAuth token is no longer valid, re-authentication required", "name", name, "error", err)
 			return nil
@@ -272,13 +270,20 @@ func (mgr *Manager) initClient(ctx context.Context, name string, m config.MCPCon
 	return nil
 }
 
-// connectAndRegister creates a session, lists its tools and prompts, and
-// commits them with StateConnected unless name was torn down since gen.
+// connectAndRegister creates a session, lists its tools, prompts and
+// resources, and commits them with StateConnected unless name was torn down
+// since gen.
 func (mgr *Manager) connectAndRegister(ctx context.Context, name string, m config.MCPConfig, gen uint64) (*ClientSession, error) {
-	session, err := mgr.newSession(ctx, name, m, mgr.cfg.Resolver(), mgr.channelOptIn(name, m))
+	session, err := mgr.openSession(ctx, name, m)
 	if err != nil {
 		return nil, err
 	}
+	return mgr.register(ctx, name, m, gen, session)
+}
+
+// register lists what session offers and commits it with StateConnected. It
+// closes session if that fails or name was torn down since gen.
+func (mgr *Manager) register(ctx context.Context, name string, m config.MCPConfig, gen uint64, session *ClientSession) (*ClientSession, error) {
 	// Bail early if a teardown already superseded this attempt, so its
 	// errors below cannot clobber the newer attempt's state.
 	if mgr.currentGen(name) != gen {
@@ -302,8 +307,19 @@ func (mgr *Manager) connectAndRegister(ctx context.Context, name string, m confi
 		return nil, err
 	}
 
+	// Tools and prompts work without the resources, so a server that can't
+	// list them, or never answers, connects all the same.
+	resources, err := getResources(ctx, session)
+	if err != nil {
+		slog.Warn("Failed to list MCP resources", "name", name, "error", err)
+	}
+
 	if !mgr.commit(name, gen, session, func() {
-		counts := Counts{Tools: mgr.updateTools(name, tools), Prompts: mgr.updatePrompts(name, prompts)}
+		counts := Counts{
+			Tools:     mgr.updateTools(name, tools),
+			Prompts:   mgr.updatePrompts(name, prompts),
+			Resources: mgr.updateResources(name, resources),
+		}
 		mgr.updateState(name, StateConnected, nil, session, counts, withConfig(m))
 	}) {
 		slog.Debug("Discarding stale MCP session", "name", name)
@@ -392,9 +408,11 @@ func (mgr *Manager) getOrRenewClient(ctx context.Context, name string) (*ClientS
 	timeout := mcpTimeout(m)
 
 	// Fast path: reuse a healthy session without taking the renewal lock.
-	if sess, ok := mgr.sessions.Get(name); ok {
-		if err := pingSession(ctx, sess, timeout); err == nil {
-			return sess, nil
+	pinged, _ := mgr.sessions.Get(name)
+	var pingErr error
+	if pinged != nil {
+		if pingErr = pingSession(ctx, pinged, timeout); pingErr == nil {
+			return pinged, nil
 		}
 	}
 
@@ -403,9 +421,11 @@ func (mgr *Manager) getOrRenewClient(ctx context.Context, name string) (*ClientS
 	// session the other just registered, or overwrite and leak a live
 	// replacement. Under this lock only the first arrival rebuilds; later
 	// arrivals re-check and reuse the healthy result.
-	mu := mgr.renewMus.Get(name)
-	mu.Lock()
-	defer mu.Unlock()
+	renewed, err := mgr.lockRenewal(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	defer renewed()
 
 	// Under the lock the map is stable: any in-flight renewal has finished and
 	// either re-registered its session or failed and left none. A renewal
@@ -415,14 +435,19 @@ func (mgr *Manager) getOrRenewClient(ctx context.Context, name string) (*ClientS
 	// server unavailable.
 	sess, ok := mgr.sessions.Get(name)
 	if !ok {
-		return nil, fmt.Errorf("mcp '%s' not available", name)
+		return nil, fmt.Errorf("%w: %s", ErrClientNotFound, name)
 	}
 
 	// A concurrent goroutine may have already renewed the session while we
 	// waited for the lock. Reuse it if it is now healthy.
-	pingErr := pingSession(ctx, sess, timeout)
-	if pingErr == nil {
-		return sess, nil
+	if sess != pinged {
+		if pingErr = pingSession(ctx, sess, timeout); pingErr == nil {
+			return sess, nil
+		}
+	}
+	// A cancelled caller says nothing about the server's health.
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 
 	state, _ := mgr.states.Get(name)
@@ -434,72 +459,40 @@ func (mgr *Manager) getOrRenewClient(ctx context.Context, name string) (*ClientS
 	// Capture the generation so a reconcile teardown that lands mid-renewal
 	// invalidates this rebuild instead of letting it clobber the newer one.
 	gen := mgr.currentGen(name)
-	newSess, err := mgr.newSession(ctx, name, m, mgr.cfg.Resolver(), mgr.channelOptIn(name, m))
+	newSess, err := mgr.openSession(ctx, name, m)
 	if err != nil {
 		mgr.clearMCPData(name)
-		// If an OAuth MCP fails to reconnect because the token is no
-		// longer valid, clear the stale token and prompt the user to
+		// If an OAuth MCP fails to reconnect, prompt the user to
 		// re-authenticate instead of leaving it in an error state.
 		if m.OAuth && m.Type == config.MCPHttp {
-			if m.OAuthToken != nil && isOAuthInitErr(err) {
-				clearOAuthToken(mgr.cfg, name)
-			}
 			mgr.updateState(name, StateNeedsAuth, nil, nil, Counts{})
 			slog.Info("MCP OAuth session expired, re-authentication required", "name", name, "error", err)
 		}
 		return nil, err
 	}
 
-	// Bail early if a reconcile teardown superseded this rebuild, so its
-	// errors below cannot clobber the newer attempt's state.
-	if mgr.currentGen(name) != gen {
-		closeSession(name, newSess)
-		return nil, context.Canceled
-	}
-
-	// StateError cleared this server's registries; re-list everything on the
-	// fresh session so the agent's tool list and counts match reality.
-	tools, err := getTools(ctx, newSess)
-	if err != nil {
-		mgr.updateState(name, StateError, err, nil, Counts{})
-		closeSession(name, newSess)
-		return nil, err
-	}
-	prompts, err := getPrompts(ctx, newSess)
-	if err != nil {
-		mgr.updateState(name, StateError, err, nil, Counts{})
-		closeSession(name, newSess)
-		return nil, err
-	}
-	resources, err := getResources(ctx, newSess)
-	if err != nil {
-		mgr.updateState(name, StateError, err, nil, Counts{})
-		closeSession(name, newSess)
-		return nil, err
-	}
-
-	if !mgr.commit(name, gen, newSess, func() {
-		counts := Counts{
-			Tools:     mgr.updateTools(name, tools),
-			Prompts:   mgr.updatePrompts(name, prompts),
-			Resources: mgr.updateResources(name, resources),
-		}
-		mgr.updateState(name, StateConnected, nil, newSess, counts, withConfig(m))
-	}) {
-		closeSession(name, newSess)
-		return nil, context.Canceled
-	}
-	return newSess, nil
+	return mgr.register(ctx, name, m, gen, newSess)
 }
 
-// pingSession pings a session with the server's configured timeout.
+// maxPingTimeout leaves a caller that gives up after 30 seconds, as prompts
+// and channel replies do, time to rebuild a session that hangs.
+const maxPingTimeout = 10 * time.Second
+
+// pingSession checks that a session's server answers within its configured
+// timeout.
 func pingSession(ctx context.Context, s *ClientSession, timeout time.Duration) error {
-	pingCtx, cancel := context.WithTimeout(ctx, timeout)
+	// Nobody signs in that fast. Rebuilding the session asks them to.
+	ctx, cancel := context.WithTimeout(mcpoauth.WithoutInteractive(ctx), min(timeout, maxPingTimeout))
 	defer cancel()
-	err := s.Ping(pingCtx, nil)
-	// MethodNotFound means the server answered; it just doesn't implement ping.
-	var wireErr *jsonrpc.Error
-	if errors.As(err, &wireErr) && wireErr.Code == jsonrpc.CodeMethodNotFound {
+	var err error
+	if s.InitializeResult().ProtocolVersion >= "2026-07-28" {
+		// MCP has no ping since this version, and the SDK refuses to send one.
+		_, err = s.Discover(ctx, nil)
+	} else {
+		err = s.Ping(ctx, nil)
+	}
+	// The server answered; it just doesn't implement the method.
+	if isMethodNotFoundError(err) {
 		return nil
 	}
 	return err
@@ -650,6 +643,11 @@ func (mgr *Manager) createSession(ctx context.Context, name string, m config.MCP
 	// surfaces MCPAuthURL(name) to the user on their own machine.
 	if oauthHandler != nil {
 		mgr.authURLs.Set(name, oauthHandler)
+		// The timeout is for the server, not for the user signing in.
+		oauthHandler.OnSignIn(func() func() {
+			cancelTimer.Stop()
+			return func() { cancelTimer.Reset(timeout) }
+		})
 		if suppress, _ := ctx.Value(suppressBrowserKey{}).(bool); suppress {
 			oauthHandler.SetBrowserSuppress(true)
 		}
@@ -663,6 +661,9 @@ func (mgr *Manager) createSession(ctx context.Context, name string, m config.MCP
 	// otherwise it is closed (buffer discarded). This prevents early
 	// notifications from being lost.
 	channelGate := newChannelGate(mgr.broker)
+	if stdio, ok := transport.(*mcp.CommandTransport); ok {
+		transport = stdioTransport{stdio}
+	}
 	transport = &channelTransport{inner: transport, name: name, gate: channelGate}
 
 	// When the server is marked Sessionless, the tools/prompts/resources
@@ -706,6 +707,8 @@ func (mgr *Manager) createSession(ctx context.Context, name string, m config.MCP
 		},
 		opts,
 	)
+
+	client.AddSendingMiddleware(limitRequests(name, m, oauthHandler), mgr.retryStaleLists(name))
 
 	session, err := client.Connect(mcpCtx, transport, nil)
 	if err != nil {

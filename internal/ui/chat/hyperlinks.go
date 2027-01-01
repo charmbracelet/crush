@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/util"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/pkg/browser"
@@ -121,7 +122,9 @@ func parseHyperlinkSpans(s string) []hyperlinkSpan {
 				// output that skips the reset between adjacent links).
 				closeSegment()
 				active = true
-				activeURL = url
+				// Clone the URL: a substring would keep the whole
+				// rendered string it was parsed from alive.
+				activeURL = strings.Clone(url)
 				segStart = col
 			}
 		}
@@ -211,53 +214,16 @@ func hyperlinkizeLine(s string) string {
 	var buf strings.Builder
 	buf.Grow(len(s) + 64)
 	i := 0
-	for i < len(s) {
-		idx := urlSchemeAt(s, i)
-		if idx < 0 {
+	for {
+		start, end, target, ok := common.NextURL(s, i)
+		if !ok {
 			buf.WriteString(s[i:])
-			break
+			return buf.String()
 		}
-		buf.WriteString(s[i:idx])
-		end := urlEnd(s, idx)
-		url := strings.TrimRight(s[idx:end], ".,;:)]}\"'")
-		buf.WriteString(ansi.SetHyperlink(url, ""))
-		buf.WriteString(s[idx:end])
+		buf.WriteString(s[i:start])
+		buf.WriteString(ansi.SetHyperlink(target, ""))
+		buf.WriteString(s[start:end])
 		buf.WriteString(ansi.ResetHyperlink())
 		i = end
 	}
-	return buf.String()
-}
-
-// urlSchemeAt returns the index of the first "http://" or "https://"
-// occurrence in s at or after offset from, or -1.
-func urlSchemeAt(s string, from int) int {
-	http := strings.Index(s[from:], "http://")
-	https := strings.Index(s[from:], "https://")
-	switch {
-	case http < 0:
-		if https < 0 {
-			return -1
-		}
-		return from + https
-	case https < 0:
-		return from + http
-	default:
-		return from + min(http, https)
-	}
-}
-
-// urlEnd returns the offset just past the URL beginning at start (which
-// points at a scheme). The URL runs until whitespace or a quote/bracket
-// that cannot be part of an address in prose.
-func urlEnd(s string, start int) int {
-	i := start
-	for i < len(s) {
-		c := s[i]
-		if c == ' ' || c == '\t' || c == '\n' || c == '\r' ||
-			c == '"' || c == '<' || c == '>' || c == 0x1b {
-			break
-		}
-		i++
-	}
-	return i
 }

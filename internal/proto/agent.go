@@ -12,6 +12,7 @@ const (
 	AgentEventTypeError     AgentEventType = "error"
 	AgentEventTypeResponse  AgentEventType = "response"
 	AgentEventTypeSummarize AgentEventType = "summarize"
+	AgentEventTypeRetrying  AgentEventType = "retrying"
 )
 
 // MarshalText implements the [encoding.TextMarshaler] interface.

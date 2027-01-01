@@ -59,11 +59,13 @@ func TestListSessionMessages_ReadsThroughAgent(t *testing.T) {
 	t.Parallel()
 	b, _ := newTestBackend(t)
 	coord := &settlingCoordinator{msgs: []message.Message{{ID: "settled"}}}
-	ws, _, _ := insertMessageWorkspace(t, b, coord)
-
-	msgs, err := b.ListSessionMessages(t.Context(), ws.ID, "sess")
+	ws, sessions, _ := insertMessageWorkspace(t, b, coord)
+	sess, err := sessions.Create(t.Context(), "session")
 	require.NoError(t, err)
-	require.Equal(t, []string{"sess"}, coord.read)
+
+	msgs, err := b.ListSessionMessages(t.Context(), ws.ID, sess.ID)
+	require.NoError(t, err)
+	require.Equal(t, []string{sess.ID}, coord.read)
 	require.Equal(t, coord.msgs, msgs)
 }
 

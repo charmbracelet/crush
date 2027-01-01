@@ -59,8 +59,7 @@ type Commands struct {
 
 	sessionID  string
 	hasSession bool
-	hasTodos   bool
-	hasQueue   bool
+	hasLists   bool // anything ctrl+t opens
 	// transparent is whether the background color is off on screen,
 	// which a host theme can make differ from the config.
 	transparent bool
@@ -91,14 +90,13 @@ var _ Dialog = (*Commands)(nil)
 
 // NewCommands creates a new commands dialog. transparent is whether the
 // background color is currently off on screen.
-func NewCommands(com *common.Common, sessionID string, hasSession, hasTodos, hasQueue, transparent bool, customCommands []commands.CustomCommand, mcpPrompts []commands.MCPPrompt) (*Commands, error) {
+func NewCommands(com *common.Common, sessionID string, hasSession, hasLists, transparent bool, customCommands []commands.CustomCommand, mcpPrompts []commands.MCPPrompt) (*Commands, error) {
 	c := &Commands{
 		com:            com,
 		selected:       SystemCommands,
 		sessionID:      sessionID,
 		hasSession:     hasSession,
-		hasTodos:       hasTodos,
-		hasQueue:       hasQueue,
+		hasLists:       hasLists,
 		transparent:    transparent,
 		customCommands: customCommands,
 		mcpPrompts:     mcpPrompts,
@@ -580,17 +578,8 @@ func (c *Commands) defaultCommands() []*CommandItem {
 		}))
 	}
 
-	if c.hasTodos || c.hasQueue {
-		var label string
-		switch {
-		case c.hasTodos && c.hasQueue:
-			label = "Toggle To-Dos/Queue"
-		case c.hasQueue:
-			label = "Toggle Queue"
-		default:
-			label = "Toggle To-Dos"
-		}
-		commands = append(commands, NewCommandItem(c.com.Styles, "toggle_pills", label, "ctrl+t", ActionTogglePills{}))
+	if c.hasLists {
+		commands = append(commands, NewCommandItem(c.com.Styles, "toggle_pills", "Toggle Tasks", "ctrl+t", ActionTogglePills{}))
 	}
 
 	commands = append(commands, NewCommandItem(c.com.Styles, "terminals", "Terminals", "", ActionOpenDialog{DialogID: TerminalsID}))

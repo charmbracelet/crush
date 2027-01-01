@@ -1,10 +1,13 @@
 package agent
 
 import (
+	"context"
 	"errors"
 	"strings"
 
 	"charm.land/fantasy"
+
+	"github.com/charmbracelet/crush/internal/message"
 )
 
 // isContextOverflow reports a provider rejection because the request exceeds
@@ -18,4 +21,14 @@ func isContextOverflow(err error) bool {
 	}
 	return providerErr.IsContextTooLarge() ||
 		strings.Contains(strings.ToLower(providerErr.Message), "context window exceeds")
+}
+
+// finishOverflowed ends the message of a step the provider rejected as too
+// large, once the session is compacted and about to be retried.
+func (a *sessionAgent) finishOverflowed(ctx context.Context, assistant *message.Message) error {
+	assistant.FinishThinking()
+	assistant.AddFinish(message.FinishReasonEndTurn, "Context too large", "Compacted the session and retrying.")
+	writeCtx, cancel := finalWrites(ctx)
+	defer cancel()
+	return a.messages.Update(writeCtx, *assistant)
 }

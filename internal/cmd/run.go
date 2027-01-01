@@ -16,10 +16,11 @@ import (
 	"github.com/charmbracelet/crush/internal/event"
 	"github.com/charmbracelet/crush/internal/format"
 	"github.com/charmbracelet/crush/internal/herdr"
+	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/charmbracelet/crush/internal/session"
-	"github.com/charmbracelet/crush/internal/ui/anim"
+	"github.com/charmbracelet/crush/internal/stringext"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/workspace"
 	"github.com/charmbracelet/x/ansi"
@@ -120,7 +121,7 @@ crush run --continue "Follow up on your last response"
 			defer cleanup()
 
 			if warn := workspace.ServerVersionWarning(ws.Version, ws.ProtocolVersion); warn != "" {
-				fmt.Fprintf(os.Stderr, "warn: %s\n", warn)
+				fmt.Fprintf(os.Stderr, "warn: %s\n", stringext.Printable(warn))
 			}
 
 			event.AppInitialized()
@@ -148,7 +149,7 @@ crush run --continue "Follow up on your last response"
 			}
 
 			if verbose {
-				slog.SetDefault(slog.New(log.New(os.Stderr)))
+				slog.SetDefault(slog.New(verboseLogger(os.Stderr)))
 			}
 
 			return runNonInteractive(ctx, c, ws, prompt, largeModel, smallModel, reasoningEffort, quiet || verbose, sessionID, useLast)
@@ -167,7 +168,7 @@ crush run --continue "Follow up on your last response"
 		}
 
 		if verbose {
-			slog.SetDefault(slog.New(log.New(os.Stderr)))
+			slog.SetDefault(slog.New(verboseLogger(os.Stderr)))
 		}
 
 		appWs := ws.(*workspace.AppWorkspace)
@@ -233,8 +234,10 @@ func runNonInteractive(
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
+	var largeOverride, smallOverride *config.SelectedModel
 	if largeModel != "" || smallModel != "" {
-		if err := overrideModels(ctx, c, ws, largeModel, smallModel); err != nil {
+		var err error
+		if largeOverride, smallOverride, err = overrideModels(ctx, c, ws, largeModel, smallModel); err != nil {
 			return fmt.Errorf("failed to override models: %w", err)
 		}
 	}
@@ -250,14 +253,7 @@ func runNonInteractive(
 
 	if !hideSpinner && stderrTTY {
 		t := common.ThemeStylesFromConfig(ws.Config)
-
-		spinner = format.NewSpinner(ctx, cancel, anim.Settings{
-			Size:        10,
-			Label:       "Generating",
-			GradColorA:  t.WorkingGradFromColor,
-			GradColorB:  t.WorkingGradToColor,
-			CycleColors: true,
-		})
+		spinner = format.NewSpinner(ctx, cancel, &t)
 		spinner.Start()
 	}
 
@@ -293,9 +289,17 @@ func runNonInteractive(
 
 	// An explicit --model outranks the model a continued session last
 	// replied with.
-	if largeModel != "" {
-		if err := pinSessionToDefault(ctx, c, ws.ID, sess.ID); err != nil {
-			return err
+	if largeOverride != nil {
+		if err := c.SetSessionModel(ctx, ws.ID, sess.ID, *largeOverride); err != nil {
+			return fmt.Errorf("failed to set session model: %w", err)
+		}
+	}
+	if smallOverride != nil {
+		err := c.SetSessionSmallModel(ctx, ws.ID, sess.ID, *smallOverride)
+		// A server that predates the endpoint keeps the default. That only
+		// matters to someone who asked for a small model by name.
+		if err != nil && (smallModel != "" || !errors.Is(err, client.ErrNotFound)) {
+			return fmt.Errorf("failed to set small model: %w", err)
 		}
 	}
 	if reasoningEffort != "" {
@@ -317,14 +321,14 @@ func runNonInteractive(
 			"session_id", sess.ID, "error", err)
 	}
 
-	events, err := c.SubscribeEvents(ctx, ws.ID)
+	events, err := c.SubscribeEvents(ctx, ws.ID, client.ViewingSession(sess.ID))
 	if err != nil {
 		return fmt.Errorf("failed to subscribe to events: %w", err)
 	}
 
 	// Report the session as viewed, so the server does not cancel this
 	// run when another client viewing it leaves. It needs the event
-	// stream above to be attached.
+	// stream above to be attached. Older servers only read it from here.
 	if err := c.SetCurrentSession(ctx, ws.ID, sess.ID); err != nil {
 		slog.Warn("Failed to report current session", "session_id", sess.ID, "error", err)
 	}
@@ -350,14 +354,14 @@ func runNonInteractive(
 	// loop would exit on whichever RunComplete arrived first for
 	// the same session and drop the queued prompt's output.
 	runID := uuid.New().String()
-	if err := c.SendMessage(ctx, ws.ID, sess.ID, runID, prompt); err != nil {
+	if err := c.SendMessage(message.WithHeadless(ctx), ws.ID, sess.ID, runID, prompt); err != nil {
 		return fmt.Errorf("failed to send message: %w", err)
 	}
 
 	stream := &runStream{
 		sessionID: sess.ID,
 		runID:     runID,
-		out:       os.Stdout,
+		out:       stringext.PrintableWriter(os.Stdout),
 		seen:      make(map[string]string),
 	}
 
@@ -516,19 +520,19 @@ func (s *runStream) handle(ev any, stopSpinner func()) (done bool, err error) {
 			return false, nil
 		}
 		stop()
-		if e.Payload.Error != "" && !e.Payload.Cancelled {
-			return true, fmt.Errorf("agent run failed: %s", e.Payload.Error)
-		}
-		s.cancelled = e.Payload.Cancelled
 		// Reconcile stdout against the authoritative final
 		// assistant text carried in the event. The pubsub fan-in
 		// does not serialize publishes across upstream brokers, so
 		// the final message event may not have reached this loop
 		// yet; the embedded Text field is the backstop that
 		// guarantees the full final text always appears on stdout.
-		if e.Payload.MessageID != "" {
+		if e.Payload.Text != "" {
 			s.write(e.Payload.MessageID, e.Payload.Text)
 		}
+		if e.Payload.Error != "" && !e.Payload.Cancelled {
+			return true, fmt.Errorf("agent run failed: %s", e.Payload.Error)
+		}
+		s.cancelled = e.Payload.Cancelled
 		return true, nil
 
 	case pubsub.Event[proto.AgentEvent]:
@@ -622,78 +626,48 @@ func waitForAgent(ctx context.Context, c *client.Client, wsID string) error {
 	}
 }
 
-// overrideModels resolves model strings and updates the workspace
-// configuration via the server.
+// overrideModels resolves model strings for the caller to pin on its own
+// session, since the workspace's defaults are shared with other clients and
+// saved to the project's config. A large model given alone brings its
+// provider's small one, so the prompt does not go to the default provider.
 func overrideModels(
 	ctx context.Context,
 	c *client.Client,
 	ws *proto.Workspace,
 	largeModel, smallModel string,
-) error {
+) (large, small *config.SelectedModel, err error) {
 	cfg, err := c.GetConfig(ctx, ws.ID)
 	if err != nil {
-		return fmt.Errorf("failed to get config: %w", err)
+		return nil, nil, fmt.Errorf("failed to get config: %w", err)
 	}
 
-	providers := cfg.Providers.Copy()
-
-	largeMatches, smallMatches := findModelMatches(providers, largeModel, smallModel)
-
-	var largeProviderID string
+	largeMatches, smallMatches := findModelMatches(cfg.Providers.Copy(), largeModel, smallModel)
 
 	if largeModel != "" {
 		found, err := validateModelMatches(largeMatches, largeModel, "large")
 		if err != nil {
-			return err
+			return nil, nil, err
 		}
-		largeProviderID = found.provider
 		slog.Info("Overriding large model", "provider", found.provider, "model", found.modelID)
-		if err := c.UpdatePreferredModel(ctx, ws.ID, config.ScopeWorkspace, config.SelectedModelTypeLarge, config.SelectedModel{
-			Provider: found.provider,
-			Model:    found.modelID,
-		}); err != nil {
-			return fmt.Errorf("failed to set large model: %w", err)
-		}
+		large = &config.SelectedModel{Provider: found.provider, Model: found.modelID}
 	}
 
-	switch {
-	case smallModel != "":
+	if smallModel != "" {
 		found, err := validateModelMatches(smallMatches, smallModel, "small")
 		if err != nil {
-			return err
+			return nil, nil, err
 		}
 		slog.Info("Overriding small model", "provider", found.provider, "model", found.modelID)
-		if err := c.UpdatePreferredModel(ctx, ws.ID, config.ScopeWorkspace, config.SelectedModelTypeSmall, config.SelectedModel{
-			Provider: found.provider,
-			Model:    found.modelID,
-		}); err != nil {
-			return fmt.Errorf("failed to set small model: %w", err)
-		}
-
-	case largeModel != "":
-		sm, err := c.GetDefaultSmallModel(ctx, ws.ID, largeProviderID)
-		if err != nil {
-			slog.Warn("Failed to get default small model", "error", err)
-		} else if sm != nil {
-			if err := c.UpdatePreferredModel(ctx, ws.ID, config.ScopeWorkspace, config.SelectedModelTypeSmall, *sm); err != nil {
-				return fmt.Errorf("failed to set small model: %w", err)
-			}
-		}
+		return large, &config.SelectedModel{Provider: found.provider, Model: found.modelID}, nil
 	}
-
-	return c.UpdateAgent(ctx, ws.ID)
-}
-
-// pinSessionToDefault pins a session to the server's default large model.
-func pinSessionToDefault(ctx context.Context, c *client.Client, wsID, sessionID string) error {
-	cfg, err := c.GetConfig(ctx, wsID)
+	small, err = c.GetDefaultSmallModel(ctx, ws.ID, large.Provider)
 	if err != nil {
-		return fmt.Errorf("failed to get config: %w", err)
+		return nil, nil, fmt.Errorf("failed to get the small model: %w", err)
 	}
-	if err := c.SetSessionModel(ctx, wsID, sessionID, cfg.Models[config.SelectedModelTypeLarge]); err != nil {
-		return fmt.Errorf("failed to set session model: %w", err)
+	if small.Provider != large.Provider {
+		small = large // The provider has no small model of its own.
 	}
-	return nil
+	return large, small, nil
 }
 
 // overrideReasoningEffort validates the requested reasoning effort against
@@ -854,4 +828,13 @@ func resolveSessionByID(ctx context.Context, c *client.Client, wsID, id string) 
 	default:
 		return nil, fmt.Errorf("session ID %q is ambiguous (%d matches)", id, len(matches))
 	}
+}
+
+// verboseLogger returns a logger to w that keeps terminal commands out of it.
+// Messages and keys are logged as they are, and can come from a model or a
+// tool.
+func verboseLogger(w io.Writer) *log.Logger {
+	logger := log.New(w) // It detects the colors that w supports.
+	logger.SetOutput(stringext.PrintableStyledWriter(w))
+	return logger
 }

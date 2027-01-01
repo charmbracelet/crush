@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/charmbracelet/crush/internal/credprompt"
 )
@@ -65,12 +66,18 @@ type RunOptions struct {
 // scope names.
 type Prompter func(ctx context.Context, scope string, req PromptRequest) (string, error)
 
+// Noticer shows a PromptRequest that needs no answer to the clients of the app
+// that scope names, until ctx ends.
+type Noticer func(ctx context.Context, scope string, req PromptRequest)
+
 // Runner drives GPG invocations through loopback pinentry. A nil
 // Prompter means credentials cannot be collected in-process, in which
 // case GPG runs as invoked and the agent's own pinentry asks.
 type Runner struct {
 	// Prompter collects a credential; may be nil.
 	Prompter Prompter
+	// Notice shows that a security key waits to be touched; may be nil.
+	Notice Noticer
 	// GPGPath is the resolved gpg binary; overrides PATH lookup when set.
 	GPGPath string
 
@@ -258,7 +265,28 @@ func (r *Runner) exec(ctx context.Context, bin string, opts RunOptions, aio *att
 	}
 
 	args = append(args, opts.Args[1:]...)
+	defer r.awaitTouch(ctx, opts, st)()
 	return aio.run(ctx, bin, args, opts, st, files)
+}
+
+// awaitTouch shows that a security key waits to be touched when gpg still runs
+// after defaultTouchGrace, until done is called. It guesses, as [Service] does:
+// gpg does not say so, but with its credential at hand it rarely waits for
+// anything else.
+func (r *Runner) awaitTouch(ctx context.Context, opts RunOptions, st *status) (done func()) {
+	if r.Notice == nil {
+		return func() {}
+	}
+	ctx, cancel := context.WithTimeout(ctx, defaultTouchMax)
+	timer := time.AfterFunc(defaultTouchGrace, func() {
+		req := credentialRequest(st, 1, nil, opts.Args)
+		req.Kind, req.Prompt = KindTouch, promptMessage(KindTouch)
+		r.Notice(ctx, envValue(opts.Env, credprompt.ScopeEnv), req)
+	})
+	return func() {
+		timer.Stop()
+		cancel()
+	}
 }
 
 // hasStatusFD reports whether a gpg argv already routes status lines

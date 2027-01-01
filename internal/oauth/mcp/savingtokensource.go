@@ -15,20 +15,20 @@ type savingTokenSource struct {
 	src        oauth2.TokenSource
 	config     *oauth2.Config
 	save       func(*oauth2.Config, *oauth2.Token)
-	invalidate func(error)
+	invalidate func(*oauth2.Token, error)
 
 	mu          sync.Mutex
-	accessToken string
+	last        *oauth2.Token
 	invalidated sync.Once
 }
 
-func newSavingTokenSource(src oauth2.TokenSource, config *oauth2.Config, initial *oauth2.Token, save func(*oauth2.Config, *oauth2.Token), invalidate func(error)) *savingTokenSource {
+func newSavingTokenSource(src oauth2.TokenSource, config *oauth2.Config, initial *oauth2.Token, save func(*oauth2.Config, *oauth2.Token), invalidate func(*oauth2.Token, error)) *savingTokenSource {
 	return &savingTokenSource{
-		src:         src,
-		config:      config,
-		save:        save,
-		invalidate:  invalidate,
-		accessToken: initial.AccessToken,
+		src:        src,
+		config:     config,
+		save:       save,
+		invalidate: invalidate,
+		last:       initial,
 	}
 }
 
@@ -37,13 +37,16 @@ func (s *savingTokenSource) Token() (*oauth2.Token, error) {
 	if err != nil {
 		slog.Debug("Token refresh failed", "error", err)
 		if grantRejected(err) {
-			s.invalidated.Do(func() { s.invalidate(err) })
+			s.mu.Lock()
+			rejected := s.last
+			s.mu.Unlock()
+			s.invalidated.Do(func() { s.invalidate(rejected, err) })
 		}
 		return nil, err
 	}
 	s.mu.Lock()
-	changed := s.accessToken != tok.AccessToken
-	s.accessToken = tok.AccessToken
+	changed := s.last.AccessToken != tok.AccessToken
+	s.last = tok
 	s.mu.Unlock()
 	if changed {
 		s.save(s.config, tok)

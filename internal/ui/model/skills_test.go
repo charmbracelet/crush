@@ -1,15 +1,18 @@
 package model
 
 import (
+	"context"
 	"fmt"
 	"testing"
 
 	"github.com/charmbracelet/crush/internal/pubsub"
 
+	"github.com/charmbracelet/crush/internal/commands"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/skills"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	uistyles "github.com/charmbracelet/crush/internal/ui/styles"
+	"github.com/charmbracelet/crush/internal/workspace"
 	"github.com/stretchr/testify/require"
 )
 
@@ -158,4 +161,28 @@ func TestSkillStatusItemsFollowsInputs(t *testing.T) {
 	ui.Update(agentModelChangedMsg{})
 	_, ok = find("fresh-skill")
 	require.False(t, ok, "rebuilding the agent rebuilds the list")
+}
+
+// commandsWorkspace lists one custom command and one skill.
+type commandsWorkspace struct{ workspace.Workspace }
+
+func (commandsWorkspace) ListCustomCommands(context.Context) ([]commands.CustomCommand, error) {
+	return []commands.CustomCommand{{ID: "project:fix"}}, nil
+}
+
+func (commandsWorkspace) ListSkills(context.Context) ([]skills.CatalogEntry, error) {
+	return []skills.CatalogEntry{{Name: "review", Label: "user:review", UserInvocable: true}}, nil
+}
+
+// TestLoadCustomCommandsAsksTheWorkspace checks the commands on offer come
+// from the workspace, whose machine may not be this one.
+func TestLoadCustomCommandsAsksTheWorkspace(t *testing.T) {
+	t.Parallel()
+
+	u := &UI{com: &common.Common{Workspace: commandsWorkspace{}}}
+	msg, ok := u.loadCustomCommands()().(userCommandsLoadedMsg)
+	require.True(t, ok)
+	require.Len(t, msg.Commands, 2)
+	require.Equal(t, "project:fix", msg.Commands[0].ID)
+	require.Equal(t, "user:review", msg.Commands[1].ID)
 }

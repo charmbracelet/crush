@@ -113,3 +113,98 @@ func TestTitle_StartDuringDrainDoesNotPanic(t *testing.T) {
 	// Every title has ended, so a fresh drain returns at once.
 	require.True(t, sa.titles.wait(0))
 }
+
+// TestTitle_FirstPromptNamesOnlyUnnamedSessions guards a session that was
+// named before its first prompt, as an API client or a rename does.
+func TestTitle_FirstPromptNamesOnlyUnnamedSessions(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct{ title, want string }{
+		{"Fix the flaky test", "Fix the flaky test"},
+		{"", "Gated Title"},
+		{"New Session", "Gated Title"},
+		{"non-interactive", "Gated Title"},
+		{DefaultSessionName, "Gated Title"},
+	} {
+		t.Run(tt.title, func(t *testing.T) {
+			t.Parallel()
+			sa, env, _, release := newGatedTitleAgent(t)
+			release()
+
+			sess, err := env.sessions.Create(t.Context(), tt.title)
+			require.NoError(t, err)
+			_, err = sa.Run(t.Context(), SessionAgentCall{SessionID: sess.ID, Prompt: "hello there"})
+			require.NoError(t, err)
+			require.True(t, sa.titles.wait(5*time.Second))
+
+			got, err := env.sessions.Get(t.Context(), sess.ID)
+			require.NoError(t, err)
+			require.Equal(t, tt.want, got.Title)
+		})
+	}
+}
+
+// TestTitle_RenameWhileGeneratingWins renames a session while its title is
+// being written, which then finishes or is stopped by a shutdown.
+func TestTitle_RenameWhileGeneratingWins(t *testing.T) {
+	t.Parallel()
+	for name, end := range map[string]func(sa *sessionAgent, release func()){
+		"finished": func(_ *sessionAgent, release func()) { release() },
+		"stopped":  func(sa *sessionAgent, _ func()) { sa.CancelAll() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			sa, env, small, release := newGatedTitleAgent(t)
+
+			sess, err := env.sessions.Create(t.Context(), "New Session")
+			require.NoError(t, err)
+			go sa.GenerateTitle(t.Context(), sess.ID, "hello there")
+			waitClosed(t, small.entered, "title stream")
+			_, err = env.sessions.Rename(t.Context(), sess.ID, "Mine")
+			require.NoError(t, err)
+			end(sa, release)
+			require.True(t, sa.titles.wait(5*time.Second))
+
+			got, err := env.sessions.Get(t.Context(), sess.ID)
+			require.NoError(t, err)
+			require.Equal(t, "Mine", got.Title)
+		})
+	}
+}
+
+// TestTitle_FirstPromptReplacesAShellTitle guards that a title made from the
+// ! command that started a session still gives way to the first prompt's,
+// which says what the session is about, but not once the user renamed it.
+func TestTitle_FirstPromptReplacesAShellTitle(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct{ rename, want string }{
+		{"", "Fix Login"},
+		{"Mine", "Mine"},
+	} {
+		t.Run(tt.want, func(t *testing.T) {
+			t.Parallel()
+			sa, env, small, release := newGatedTitleAgent(t)
+			release()
+
+			sess, err := env.sessions.Create(t.Context(), "New Session")
+			require.NoError(t, err)
+			small.text = "List Files"
+			sa.GenerateTitle(t.Context(), sess.ID, "$ ls")
+			got, err := env.sessions.Get(t.Context(), sess.ID)
+			require.NoError(t, err)
+			require.Equal(t, "List Files", got.Title)
+
+			if tt.rename != "" {
+				_, err = env.sessions.Rename(t.Context(), sess.ID, tt.rename)
+				require.NoError(t, err)
+			}
+			small.text = "Fix Login"
+			_, err = sa.Run(t.Context(), SessionAgentCall{SessionID: sess.ID, Prompt: "fix the login page"})
+			require.NoError(t, err)
+			require.True(t, sa.titles.wait(5*time.Second))
+
+			got, err = env.sessions.Get(t.Context(), sess.ID)
+			require.NoError(t, err)
+			require.Equal(t, tt.want, got.Title)
+		})
+	}
+}

@@ -34,8 +34,12 @@ func lockFile(ctx context.Context, f *os.File) (func(), error) {
 	}
 }
 
-func tryLockFile(f *os.File) (func(), error) {
-	if err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+func tryLockFile(f *os.File, shared bool) (func(), error) {
+	how := unix.LOCK_EX
+	if shared {
+		how = unix.LOCK_SH
+	}
+	if err := unix.Flock(int(f.Fd()), how|unix.LOCK_NB); err != nil {
 		if errors.Is(err, unix.EWOULDBLOCK) {
 			return nil, ErrContended
 		}

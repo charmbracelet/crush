@@ -45,6 +45,8 @@ type BackgroundShell struct {
 	Shell       *Shell
 	WorkingDir  string
 	StartedAt   time.Time
+	// startedIn is set by MarkBackground.
+	startedIn   string
 	seq         uint64 // start order; StartedAt can tie on a coarse clock
 	scope       JobScope
 	ctx         context.Context
@@ -150,7 +152,12 @@ func (m *BackgroundShellManager) Start(ctx context.Context, scope JobScope, opts
 			}
 		}()
 
-		err := shell.ExecStream(shellCtx, command, bgShell.stdout, bgShell.stderr)
+		var err error
+		if opts != nil && opts.Run != nil {
+			err = opts.Run(shellCtx, bgShell.stdout, bgShell.stderr)
+		} else {
+			err = shell.ExecStream(shellCtx, command, bgShell.stdout, bgShell.stderr)
+		}
 
 		bgShell.exitErr = err
 		bgShell.completedAt.Store(time.Now().UnixNano())
@@ -422,11 +429,37 @@ func (bs *BackgroundShell) GetOutputTail(maxBytes int) (stdout, stderr string) {
 	return bs.stdout.Tail(maxBytes), bs.stderr.Tail(maxBytes)
 }
 
-// MarkBackground records that the shell now runs in the background, so it
-// shows up in [BackgroundShellManager.Jobs] and
+// KillStartedIn terminates the background jobs still running that session
+// started, and waits for them to exit or for ctx to be done. Each stays tracked
+// until it exits.
+func (m *BackgroundShellManager) KillStartedIn(ctx context.Context, session string) {
+	m.mu.Lock()
+	shells := map[string]*BackgroundShell{}
+	for id, shell := range m.shells {
+		if shell.StartedIn() == session && !shell.IsDone() {
+			shells[id] = shell
+		}
+	}
+	m.mu.Unlock()
+
+	killShells(ctx, shells)
+}
+
+// MarkBackground records that the shell now runs in the background for the
+// session that started it, so it shows up in [BackgroundShellManager.Jobs] and
 // [BackgroundShellManager.Running].
-func (bs *BackgroundShell) MarkBackground() {
+func (bs *BackgroundShell) MarkBackground(startedIn string) {
+	bs.startedIn = startedIn
 	bs.background.Store(true)
+}
+
+// StartedIn returns the session that started the background job, which may be
+// a subagent of the one in its scope, or "".
+func (bs *BackgroundShell) StartedIn() string {
+	if !bs.background.Load() {
+		return ""
+	}
+	return bs.startedIn
 }
 
 // listed reports whether the shell is a background job of scope that has
@@ -464,13 +497,9 @@ func (bs *BackgroundShell) Wait() {
 	<-bs.done
 }
 
-// ReportWhenDone arranges for report to run once, on its own goroutine,
-// after the shell exits. It does not run if the shell was killed, or if a
-// reader holding [BackgroundShell.Read] saw the shell finish, since the
-// caller already knows the result either way. Two narrow races can still
-// show the caller the result twice, both harmless: a reader that starts
-// just after the report fires, and a kill that lands just after the shell
-// exited on its own.
+// ReportWhenDone calls report once after the shell exits, unless it was
+// killed or its result was read. report runs under reportMu, so it must not
+// block or call back into the shell.
 func (bs *BackgroundShell) ReportWhenDone(report func()) {
 	bs.reportMu.Lock()
 	bs.report = report
@@ -508,8 +537,15 @@ func (bs *BackgroundShell) maybeReport() {
 	if bs.report == nil || bs.killed.Load() || bs.readers > 0 || bs.claimed {
 		return
 	}
+	bs.report()
 	bs.claimed = true
-	go bs.report()
+}
+
+// WillReport reports whether the shell reports by itself once it exits.
+func (bs *BackgroundShell) WillReport() bool {
+	bs.reportMu.Lock()
+	defer bs.reportMu.Unlock()
+	return bs.report != nil && !bs.killed.Load() && !bs.claimed
 }
 
 func (bs *BackgroundShell) WaitContext(ctx context.Context) bool {

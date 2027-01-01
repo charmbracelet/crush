@@ -223,7 +223,7 @@ func TestReadTextFileMatchesBefore(t *testing.T) {
 		for _, ctx := range []context.Context{t.Context(), redact.WithEnabled(t.Context(), false)} {
 			for _, w := range ws {
 				want, wantMore, wantErr := readTextFileBefore(ctx, path, w.offset, w.limit, w.max)
-				got, gotMore, gotErr := readTextFile(ctx, path, w.offset, w.limit, w.max)
+				got, gotMore, gotErr := readTextFile(ctx, path, path, w.offset, w.limit, w.max)
 				require.Equal(t, wantErr, gotErr, "%s %+v", name, w)
 				require.Equal(t, wantMore, gotMore, "%s %+v", name, w)
 				require.Equal(t, want, got, "%s %+v", name, w)
@@ -257,7 +257,7 @@ func BenchmarkReadTextFile(b *testing.B) {
 		b.Run(c.name, func(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
-				if _, _, err := readTextFile(b.Context(), c.path, c.offset, c.limit, 0); err != nil {
+				if _, _, err := readTextFile(b.Context(), c.path, c.path, c.offset, c.limit, 0); err != nil {
 					b.Fatal(err)
 				}
 			}
@@ -307,7 +307,7 @@ func requireViewsLineAsBefore(t *testing.T, line string) {
 	require.NoError(t, os.WriteFile(path, []byte(line+"\nnext\n"), 0o600))
 	want, _, err := readTextFileBefore(t.Context(), path, 0, 2, 0)
 	require.NoError(t, err)
-	got, _, err := readTextFile(t.Context(), path, 0, 2, 0)
+	got, _, err := readTextFile(t.Context(), path, path, 0, 2, 0)
 	require.NoError(t, err)
 	require.Equal(t, want, got)
 }

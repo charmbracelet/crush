@@ -3,6 +3,7 @@
 package cmd
 
 import (
+	"log/slog"
 	"net"
 	"net/url"
 	"os"
@@ -13,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/charmbracelet/crush/internal/home"
+	crushlog "github.com/charmbracelet/crush/internal/log"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/require"
 )
@@ -24,8 +27,14 @@ import (
 // live; only the version check times out.
 func TestEnsureServer_WedgedServer(t *testing.T) {
 	// Not parallel: it swaps package vars and sets env vars.
+	testWedgedServer(t)
+}
+
+func testWedgedServer(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("CRUSH_CACHE_DIR", filepath.Join(dir, "cache"))
+	// ensureServer logs into dir; move it out so later logging cannot recreate dir.
+	t.Cleanup(func() { _ = crushlog.SetFile(filepath.Join(home.Dir(), "crush.log")) })
 
 	origTimeout := versionCheckTimeout
 	versionCheckTimeout = 100 * time.Millisecond
@@ -55,4 +64,15 @@ func TestEnsureServer_WedgedServer(t *testing.T) {
 	}
 	_, statErr := os.Stat(sock)
 	require.NoError(t, statErr, "the live server's socket must not be removed")
+}
+
+// Short names: the socket path inside the temp dir has a length limit.
+func TestWedgedNoTempDir(t *testing.T) {
+	var dir string
+	t.Run("w", func(t *testing.T) {
+		dir = filepath.Dir(t.TempDir())
+		testWedgedServer(t)
+	})
+	slog.Info("Logged after the wedged server test")
+	require.NoDirExists(t, dir)
 }

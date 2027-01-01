@@ -366,7 +366,7 @@ func settlingCoordinator(env fakeEnv) *coordinator {
 func TestListSettledMessages_SkipsBusySessions(t *testing.T) {
 	for name, markBusy := range map[string]func(t *testing.T, c *coordinator, sessionID string){
 		"main agent": func(_ *testing.T, c *coordinator, sessionID string) {
-			c.mainAgent.(*sessionAgent).activeRequests.Set(sessionID, &activeCancel{cancel: func() {}})
+			c.mainAgent.(*sessionAgent).activeRequests.Set(sessionID, &sessionLease{cancel: func() {}})
 		},
 		"subagent": func(t *testing.T, c *coordinator, sessionID string) {
 			t.Cleanup(c.trackSubSession(sessionID))
@@ -395,7 +395,7 @@ func TestCoordinatorIsSessionBusy_SeesEveryMainAgent(t *testing.T) {
 	plan := NewSessionAgent(SessionAgentOptions{MCP: mcp.NewManager(nil), Models: noModels, Sessions: env.sessions, Messages: env.messages})
 	c := &coordinator{mainAgent: plan, agents: map[string]SessionAgent{"coder": coder, "plan": plan}}
 
-	coder.activeRequests.Set("sess", &activeCancel{cancel: func() {}})
+	coder.activeRequests.Set("sess", &sessionLease{cancel: func() {}})
 	require.True(t, c.IsSessionBusy("sess"))
 	require.False(t, c.IsSessionBusy("other"))
 }

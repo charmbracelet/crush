@@ -4,9 +4,7 @@ import (
 	"context"
 	_ "embed"
 	"fmt"
-	"log/slog"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -26,8 +24,8 @@ import (
 var writeDescription string
 
 type WriteParams struct {
-	FilePath string `json:"file_path" description:"The path to the file to write"`
-	Content  string `json:"content" description:"The content to write to the file"`
+	FilePath string `json:"file_path"`
+	Content  string `json:"content"`
 }
 
 type WritePermissionsParams struct {
@@ -83,12 +81,14 @@ func NewWriteTool(
 				return fantasy.NewTextErrorResponse(fmt.Sprintf("Failed to check file: %s", err)), nil
 			}
 
+			target := newWriteTarget(ctx, root, filePath)
 			oldContent := ""
 			if fileInfo != nil && !fileInfo.IsDir() {
-				oldBytes, readErr := os.ReadFile(filePath)
-				if readErr == nil {
-					oldContent = string(oldBytes)
+				oldBytes, readErr := readFile(ctx, filePath)
+				if readErr != nil {
+					return fantasy.NewTextErrorResponse(fmt.Sprintf("Failed to read file: %s", readErr)), nil
 				}
+				oldContent = string(oldBytes)
 			}
 			if err := restoreSecrets(ctx, oldContent, &params.Content); err != nil {
 				return fantasy.NewTextErrorResponse(err.Error()), nil
@@ -106,18 +106,18 @@ func NewWriteTool(
 				strings.TrimPrefix(filePath, workingDir),
 			)
 
-			shown, scope, _ := root.Scope(filePath)
 			p, err := permissions.Request(
 				ctx,
 				permission.CreatePermissionRequest{
 					SessionID:   sessionID,
-					Path:        scope,
+					Path:        target.grantPath,
+					GrantKey:    target.grantKey,
 					ToolCallID:  call.ID,
 					ToolName:    WriteToolName,
 					Action:      "write",
-					Description: fmt.Sprintf("Create file %s", shown),
+					Description: fmt.Sprintf("Create file %s", target.shown),
 					Params: WritePermissionsParams{
-						FilePath:   shown,
+						FilePath:   target.shown,
 						OldContent: oldContent,
 						NewContent: params.Content,
 					},
@@ -134,38 +134,16 @@ func NewWriteTool(
 				}), nil
 			}
 
-			if err = writeFileWithParents(filePath, []byte(params.Content)); err != nil {
+			edit := editContext{ctx: ctx, files: files, filetracker: filetracker}
+			if err := commitFileChange(edit, sessionID, target, oldContent, params.Content); err != nil {
 				return fantasy.NewTextErrorResponse(fmt.Sprintf("Failed to write file: %s", err)), nil
 			}
 
-			// Check if file exists in history
-			file, err := files.GetByPathAndSession(ctx, filePath, sessionID)
-			if err != nil {
-				_, err = files.Create(ctx, sessionID, filePath, oldContent)
-				if err != nil {
-					slog.Error("Error creating file history", "error", err)
-				}
-			}
-			if file.Content != oldContent {
-				// User manually changed the content; store an intermediate version
-				_, err = files.CreateVersion(ctx, sessionID, filePath, oldContent)
-				if err != nil {
-					slog.Error("Error creating file history version", "error", err)
-				}
-			}
-			// Store the new version
-			_, err = files.CreateVersion(ctx, sessionID, filePath, params.Content)
-			if err != nil {
-				slog.Error("Error creating file history version", "error", err)
-			}
-
-			filetracker.RecordRead(ctx, sessionID, filePath)
-
-			notifyLSPs(ctx, lspManager, params.FilePath)
+			pending := notifyLSPs(ctx, lspManager, params.FilePath)
 
 			result := fmt.Sprintf("File successfully written: %s", filePath)
 			result = fmt.Sprintf("<result>\n%s\n</result>", result)
-			result += getDiagnostics(filePath, lspManager)
+			result += getDiagnostics(filePath, lspManager) + pending
 			return fantasy.WithResponseMetadata(
 				fantasy.NewTextResponse(result),
 				WriteResponseMetadata{
@@ -176,25 +154,4 @@ func NewWriteTool(
 			), nil
 		},
 	)
-}
-
-// ensureParentDir creates the parent directories of path. Call it only
-// after the user has granted permission to write path.
-func ensureParentDir(path string) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return fmt.Errorf("failed to create parent directories: %w", err)
-	}
-	return nil
-}
-
-// writeFileWithParents writes data to path, creating any missing parent
-// directories. Call it only after write permission has been granted.
-func writeFileWithParents(path string, data []byte) error {
-	if err := ensureParentDir(path); err != nil {
-		return err
-	}
-	if err := os.WriteFile(path, data, 0o644); err != nil {
-		return fmt.Errorf("failed to write file: %w", err)
-	}
-	return nil
 }

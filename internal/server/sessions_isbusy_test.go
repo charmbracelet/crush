@@ -42,6 +42,8 @@ func (s *stubCoordinator) BeginAccepted(sessionID string) *agent.AcceptedRun {
 	return nil
 }
 
+func (s *stubCoordinator) CancelClient(string, string) {}
+
 func (s *stubCoordinator) Cancel(string) {}
 
 func (s *stubCoordinator) CancelAll() {}
@@ -51,10 +53,10 @@ func (s *stubCoordinator) IsBusy() bool { return false }
 func (s *stubCoordinator) IsSessionBusy(id string) bool {
 	return s.busy[id]
 }
-func (s *stubCoordinator) QueuedPrompts(string) int          { return 0 }
-func (s *stubCoordinator) QueuedPromptsList(string) []string { return nil }
-func (s *stubCoordinator) ClearQueue(string)                 {}
-func (s *stubCoordinator) AddNote(string, string)            {}
+func (s *stubCoordinator) QueuedPrompts(string) int                        { return 0 }
+func (s *stubCoordinator) QueuedPromptsList(string) []message.QueuedPrompt { return nil }
+func (s *stubCoordinator) ClearQueue(string)                               {}
+func (s *stubCoordinator) AddNote(string, string)                          {}
 func (s *stubCoordinator) SummarizePreview(context.Context, string, string) (compaction.Preview, error) {
 	return compaction.Preview{}, nil
 }
@@ -73,6 +75,10 @@ func (s *stubCoordinator) SessionModel(context.Context, string) (agent.Model, er
 }
 
 func (s *stubCoordinator) SetSessionModel(context.Context, string, config.SelectedModel) error {
+	return nil
+}
+
+func (s *stubCoordinator) SetSessionSmallModel(context.Context, string, config.SelectedModel) error {
 	return nil
 }
 func (s *stubCoordinator) UpdateModels(context.Context) error            { return nil }
@@ -361,6 +367,10 @@ func TestSessionGetIncludesAttachedClients(t *testing.T) {
 	require.Equal(t, 1, got.AttachedClients)
 }
 
+func (*stubCoordinator) SetInteractive() {}
+
 func (*stubCoordinator) ListSettledMessages(context.Context, string) ([]message.Message, error) {
 	return nil, nil
 }
+
+func (*stubCoordinator) StopSession(context.Context, string) error { return nil }

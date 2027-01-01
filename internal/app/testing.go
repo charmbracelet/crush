@@ -43,6 +43,7 @@ func NewForTest(ctx context.Context) *App {
 		agentNotifications: pubsub.NewBroker[notify.Notification](),
 		runCompletions:     pubsub.NewBroker[notify.RunComplete](),
 		toolProgress:       pubsub.NewCoalescingBroker(toolProgressCoalesceKey),
+		queueChanges:       pubsub.NewCoalescingBroker(queueCoalesceKey),
 		MCPManager:         mcp.NewManager(nil),
 	}
 
@@ -76,6 +77,8 @@ func NewForTest(ctx context.Context) *App {
 		app.runCompletions.Subscribe)
 	app.subscribe(eventsCtx, "tool-progress",
 		app.toolProgress.Subscribe)
+	app.subscribe(eventsCtx, "prompt-queues",
+		app.queueChanges.Subscribe)
 	app.cleanupFuncs = append(app.cleanupFuncs, func(context.Context) error {
 		cancel()
 		app.serviceEventsWG.Wait()

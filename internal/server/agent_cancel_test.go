@@ -75,6 +75,8 @@ func (s *runCoordinator) BeginAccepted(sessionID string) *agent.AcceptedRun {
 	return nil
 }
 
+func (s *runCoordinator) CancelClient(string, string) {}
+
 func (s *runCoordinator) Cancel(string) {}
 
 func (s *runCoordinator) CancelAll() {}
@@ -84,10 +86,10 @@ func (s *runCoordinator) IsBusy() bool { return s.busy }
 func (s *runCoordinator) IsSessionBusy(string) bool {
 	return false
 }
-func (s *runCoordinator) QueuedPrompts(string) int          { return 0 }
-func (s *runCoordinator) QueuedPromptsList(string) []string { return nil }
-func (s *runCoordinator) ClearQueue(string)                 {}
-func (s *runCoordinator) AddNote(string, string)            {}
+func (s *runCoordinator) QueuedPrompts(string) int                        { return 0 }
+func (s *runCoordinator) QueuedPromptsList(string) []message.QueuedPrompt { return nil }
+func (s *runCoordinator) ClearQueue(string)                               {}
+func (s *runCoordinator) AddNote(string, string)                          {}
 func (s *runCoordinator) SummarizePreview(context.Context, string, string) (compaction.Preview, error) {
 	return compaction.Preview{}, nil
 }
@@ -106,6 +108,10 @@ func (s *runCoordinator) SessionModel(context.Context, string) (agent.Model, err
 }
 
 func (s *runCoordinator) SetSessionModel(context.Context, string, config.SelectedModel) error {
+	return nil
+}
+
+func (s *runCoordinator) SetSessionSmallModel(context.Context, string, config.SelectedModel) error {
 	return nil
 }
 func (s *runCoordinator) UpdateModels(context.Context) error            { return nil }
@@ -266,6 +272,10 @@ func TestPostAgent_DetachesRequestContext(t *testing.T) {
 	}, 2*time.Second, 10*time.Millisecond)
 }
 
+func (*runCoordinator) SetInteractive() {}
+
 func (*runCoordinator) ListSettledMessages(context.Context, string) ([]message.Message, error) {
 	return nil, nil
 }
+
+func (*runCoordinator) StopSession(context.Context, string) error { return nil }

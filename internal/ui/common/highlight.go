@@ -4,16 +4,16 @@ import (
 	"bytes"
 	"image/color"
 
-	"github.com/alecthomas/chroma/v2"
-	"github.com/alecthomas/chroma/v2/formatters"
-	"github.com/alecthomas/chroma/v2/lexers"
+	"github.com/alecthomas/chroma/v3"
+	"github.com/alecthomas/chroma/v3/formatters"
+	"github.com/alecthomas/chroma/v3/lexers"
 	"github.com/charmbracelet/crush/internal/ui/styles"
 	"github.com/charmbracelet/crush/internal/ui/xchroma"
 )
 
 // SyntaxHighlight applies syntax highlighting to the given source code based
 // on the file name and background color. It returns the highlighted code as a
-// string.
+// string, or the source as it is along with the error if that fails.
 func SyntaxHighlight(st *styles.Styles, source, fileName string, bg color.Color) (string, error) {
 	// Determine the language lexer to use. The filename match is memoized
 	// (and already coalesced) since it is expensive and stable per name.
@@ -53,12 +53,15 @@ func syntaxHighlight(st *styles.Styles, source string, l chroma.Lexer, bg color.
 	s := ChromaStyle(st, bg)
 
 	// Tokenize and format
-	it, err := l.Tokenise(nil, source)
+	it, err := l.Tokenise(source)
 	if err != nil {
-		return "", err
+		return source, err
 	}
 
 	var buf bytes.Buffer
-	err = f.Format(&buf, s, it)
-	return buf.String(), err
+	if err := f.Format(&buf, s, it); err != nil {
+		// The lexer can give up partway, and the rest would be missing.
+		return source, err
+	}
+	return buf.String(), nil
 }

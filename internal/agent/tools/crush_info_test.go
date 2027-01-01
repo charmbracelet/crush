@@ -687,3 +687,29 @@ func TestCrushInfo_Hooks_NoHooks(t *testing.T) {
 	output := buildCrushInfo(t.Context(), cfg, nil, nil, nil, nil, nil)
 	require.NotContains(t, output, "[hooks]")
 }
+
+// TestCrushInfoReturnsLogsOnRequest verifies crush_info appends recent log
+// entries only when asked, now that it replaces the crush_logs tool.
+func TestCrushInfoReturnsLogsOnRequest(t *testing.T) {
+	t.Parallel()
+	logFile := createTestLogFile(t, []map[string]any{
+		makeLogEntry("ERROR", "Provider request failed", "agent.go", 7, nil),
+	})
+	cfg := config.NewTestStore(&config.Config{Providers: csync.NewMap[string, config.ProviderConfig]()})
+	tool := NewCrushInfoTool(cfg, CrushInfoSources{LogFile: logFile, ModelCatalog: func() string { return "- `hyper`: glm-5.3" }})
+
+	resp := runToolForTest(t, tool, CrushInfoToolName, CrushInfoParams{})
+	require.NotContains(t, resp.Content, "[logs]")
+	require.NotContains(t, resp.Content, "[available models]")
+
+	resp = runToolForTest(t, tool, CrushInfoToolName, CrushInfoParams{Models: true})
+	require.Contains(t, resp.Content, "[available models]\n- `hyper`: glm-5.3")
+
+	noSubagents := NewCrushInfoTool(cfg, CrushInfoSources{})
+	resp = runToolForTest(t, noSubagents, CrushInfoToolName, CrushInfoParams{Models: true})
+	require.Contains(t, resp.Content, "subagents are not available")
+
+	resp = runToolForTest(t, tool, CrushInfoToolName, CrushInfoParams{Logs: 5})
+	require.Contains(t, resp.Content, "[logs]")
+	require.Contains(t, resp.Content, "Provider request failed")
+}

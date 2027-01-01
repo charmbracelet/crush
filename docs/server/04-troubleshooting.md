@@ -16,6 +16,12 @@ You can also get this when a server is already running but stops answering. In
 that case, `stderr.log` may be from an older start. Stop the server and try
 again.
 
+**"missing or wrong token"**
+
+The server was started with a [token](/server/configuration#tokens). Set
+`CRUSH_SERVER_AUTH_TOKEN` to the same value in the terminal you run the client
+from.
+
 **"data directory already in use by another crush process"**
 
 Another server already has this project open. The message usually says "this

@@ -1,10 +1,13 @@
 package tools
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -85,7 +88,9 @@ func TestGrepWithIgnoreFiles(t *testing.T) {
 
 	// Test both implementations
 	for name, fn := range map[string]func(pattern, path, include string) ([]grepMatch, error){
-		"regex": searchFilesWithRegex,
+		"regex": func(pattern, path, include string) ([]grepMatch, error) {
+			return searchFilesWithRegex(t.Context(), pattern, path, include)
+		},
 		"rg": func(pattern, path, include string) ([]grepMatch, error) {
 			matches, _, err := searchWithRipgrepBinary(t.Context(), testRgPath(), pattern, path, include, 100)
 			return matches, err
@@ -146,7 +151,9 @@ func TestSearchImplementations(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(tempDir, ".crushignore"), []byte("file5.txt\n"), 0o644))
 
 	for name, fn := range map[string]func(pattern, path, include string) ([]grepMatch, error){
-		"regex": searchFilesWithRegex,
+		"regex": func(pattern, path, include string) ([]grepMatch, error) {
+			return searchFilesWithRegex(t.Context(), pattern, path, include)
+		},
 		"rg": func(pattern, path, include string) ([]grepMatch, error) {
 			matches, _, err := searchWithRipgrepBinary(t.Context(), testRgPath(), pattern, path, include, 100)
 			return matches, err
@@ -399,7 +406,9 @@ func TestMultipleMatchesPerFile(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(tempDir, "file.txt"), []byte(content), 0o644))
 
 	for name, fn := range map[string]func(pattern, path, include string) ([]grepMatch, error){
-		"regex": searchFilesWithRegex,
+		"regex": func(pattern, path, include string) ([]grepMatch, error) {
+			return searchFilesWithRegex(t.Context(), pattern, path, include)
+		},
 		"rg": func(pattern, path, include string) ([]grepMatch, error) {
 			matches, _, err := searchWithRipgrepBinary(t.Context(), testRgPath(), pattern, path, include, 100)
 			return matches, err
@@ -432,7 +441,9 @@ func TestColumnMatch(t *testing.T) {
 
 	// Test both implementations
 	for name, fn := range map[string]func(pattern, path, include string) ([]grepMatch, error){
-		"regex": searchFilesWithRegex,
+		"regex": func(pattern, path, include string) ([]grepMatch, error) {
+			return searchFilesWithRegex(t.Context(), pattern, path, include)
+		},
 		"rg": func(pattern, path, include string) ([]grepMatch, error) {
 			matches, _, err := searchWithRipgrepBinary(t.Context(), testRgPath(), pattern, path, include, 100)
 			return matches, err
@@ -455,4 +466,32 @@ func TestColumnMatch(t *testing.T) {
 			require.Equal(t, "testdata/grep.txt", filepath.ToSlash(filepath.Clean(match.path)))
 		})
 	}
+}
+
+func TestRipgrepKeepsMatchesBesideUnreadableFile(t *testing.T) {
+	t.Parallel()
+	if getRg() == "" || runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs ripgrep and a file the test cannot read")
+	}
+
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "a.txt"), []byte("needle\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "b.txt"), []byte("needle\n"), 0o000))
+	matches, _, err := searchWithRipgrep(t.Context(), "needle", dir, "", 100)
+	require.NoError(t, err)
+	require.Len(t, matches, 1)
+}
+
+func TestSearchFilesStopsWhenCancelled(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "f.txt"), []byte("needle\n"), 0o644))
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	_, _, err := searchFiles(ctx, time.Second, "needle", dir, "", 100)
+	require.ErrorIs(t, err, context.Canceled)
+	_, err = searchFilesWithRegex(ctx, "needle", dir, "")
+	require.ErrorIs(t, err, context.Canceled)
 }

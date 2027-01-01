@@ -12,7 +12,6 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
-	"github.com/charmbracelet/crush/internal/fsext"
 	"github.com/charmbracelet/crush/internal/ui/list"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/charmbracelet/x/exp/ordered"
@@ -148,16 +147,16 @@ func (c *Completions) KeyMap() KeyMap {
 	return c.keyMap
 }
 
-// Open opens the completions with file items from the filesystem and the MCP
+// Open opens the completions with the files projectFiles lists and the MCP
 // resources mcpResources lists. Files that hostFiles names, the host
-// application's open files, are listed first. Both are called off the UI
+// application's open files, are listed first. All three are called off the UI
 // goroutine.
-func (c *Completions) Open(depth, limit int, hostFiles func() []string, mcpResources func() map[string][]*mcp.Resource) tea.Cmd {
+func (c *Completions) Open(projectFiles, hostFiles func() []string, mcpResources func() map[string][]*mcp.Resource) tea.Cmd {
 	return func() tea.Msg {
 		var msg CompletionItemsLoadedMsg
 		var wg sync.WaitGroup
 		wg.Go(func() {
-			msg.Files = loadFiles(depth, limit, hostFiles())
+			msg.Files = loadFiles(projectFiles(), hostFiles())
 		})
 		wg.Go(func() {
 			msg.Resources = loadMCPResources(mcpResources())
@@ -243,33 +242,58 @@ func (c *Completions) applyNamePriorityFilter(query string) {
 	// Match against every item once and set the list items once, with the
 	// final order. The list's own filter is bypassed: the popup renders the
 	// list directly, so nothing re-filters it.
-	matches := fuzzy.FindFrom(query, list.FilterableItemsSource(c.allItems))
-
-	// Rank each match once up front rather than inside the comparator.
-	type rankedItem struct {
-		item list.FilterableItem
-		tier int
-	}
-	queryLower := strings.ToLower(strings.TrimSpace(query))
-	ranked := make([]rankedItem, len(matches))
+	matches := rank(query, list.FilterableItemsSource(c.allItems))
+	filtered := make([]list.FilterableItem, len(matches))
 	for i, match := range matches {
 		item := c.allItems[match.Index]
 		if ms, ok := item.(list.MatchSettable); ok {
 			ms.SetMatch(match)
 		}
-		ranked[i] = rankedItem{item: item, tier: namePriorityTier(item.Filter(), queryLower)}
-	}
-	// Stable, so fuzzy score order is kept within a tier.
-	slices.SortStableFunc(ranked, func(a, b rankedItem) int {
-		return a.tier - b.tier
-	})
-
-	filtered := make([]list.FilterableItem, len(ranked))
-	for i, r := range ranked {
-		filtered[i] = r.item
+		filtered[i] = item
 	}
 	c.filtered = filtered
 	c.list.SetItems(c.filtered...)
+}
+
+// Match returns the paths that match query, in the order the popup lists
+// them. As there, the slash that marks a folder is not matched.
+func Match(query string, paths []string) []string {
+	matches := rank(query, pathSource(paths))
+	matched := make([]string, len(matches))
+	for i, match := range matches {
+		matched[i] = paths[match.Index]
+	}
+	return matched
+}
+
+// pathSource implements [fuzzy.Source] for paths.
+type pathSource []string
+
+func (p pathSource) String(i int) string { return strings.TrimSuffix(p[i], "/") }
+func (p pathSource) Len() int            { return len(p) }
+
+// rank returns the matches of query in items, best first.
+func rank(query string, items fuzzy.Source) []fuzzy.Match {
+	matches := fuzzy.FindFrom(query, items)
+
+	// Rank each match once up front rather than inside the comparator.
+	type rankedMatch struct {
+		match fuzzy.Match
+		tier  int
+	}
+	queryLower := strings.ToLower(strings.TrimSpace(query))
+	ranked := make([]rankedMatch, len(matches))
+	for i, match := range matches {
+		ranked[i] = rankedMatch{match: match, tier: namePriorityTier(match.Str, queryLower)}
+	}
+	// Stable, so fuzzy score order is kept within a tier.
+	slices.SortStableFunc(ranked, func(a, b rankedMatch) int {
+		return a.tier - b.tier
+	})
+	for i, r := range ranked {
+		matches[i] = r.match
+	}
+	return matches
 }
 
 func namePriorityTier(path, queryLower string) int {
@@ -443,13 +467,11 @@ func (c *Completions) Render() string {
 	return c.list.List.Render()
 }
 
-// loadFiles lists the files under the working directory, with the open ones
-// that are listed first, in the order given.
-func loadFiles(depth, limit int, open []string) []FileCompletionValue {
-	files, _, _ := fsext.ListDirectory(".", nil, depth, limit)
-	slices.Sort(files)
+// loadFiles returns the items for files, with the open ones that are listed
+// first, in the order given.
+func loadFiles(files, open []string) []FileCompletionValue {
 	for i, file := range files {
-		files[i] = filepath.ToSlash(filepath.Clean(file))
+		files[i] = strings.TrimSuffix(file, "/")
 	}
 	listed := make(map[string]bool, len(files))
 	for _, file := range files {

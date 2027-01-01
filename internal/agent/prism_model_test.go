@@ -310,7 +310,7 @@ func TestGenerateTitleUsesPrismRoutedModelCost(t *testing.T) {
 	model := &fakePrismLanguageModel{metadata: fantasy.ProviderMetadata{openai.Name: metadata}}
 	env := testEnv(t)
 	agent := newPrismCostTestAgent(env, model)
-	sess, err := env.sessions.Create(t.Context(), "test")
+	sess, err := env.sessions.Create(t.Context(), "New Session")
 	require.NoError(t, err)
 
 	agent.GenerateTitle(t.Context(), sess.ID, "hello")

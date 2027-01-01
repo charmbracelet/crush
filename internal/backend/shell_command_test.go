@@ -13,6 +13,7 @@ import (
 	"github.com/charmbracelet/crush/internal/db"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/proto"
+	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/charmbracelet/crush/internal/session"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
@@ -35,11 +36,11 @@ func insertShellWorkspace(t *testing.T, b *Backend, coord agent.Coordinator) *Wo
 		clients:      make(map[string]*clientState),
 		shutdownFn:   func() {},
 	}
-	ws.App = &app.App{
-		Sessions:         session.NewService(q, conn),
-		Messages:         message.NewService(q),
-		AgentCoordinator: coord,
-	}
+	ws.App = app.NewForTest(t.Context())
+	t.Cleanup(ws.ShutdownForTest)
+	ws.Sessions = session.NewService(q, conn)
+	ws.Messages = message.NewService(q)
+	ws.AgentCoordinator = coord
 	ws.ctx, ws.cancel = context.WithCancel(b.ctx)
 	InsertWorkspaceForTest(b, ws)
 	return ws
@@ -79,6 +80,111 @@ func TestRunShellCommand_UsesClientEnv(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.Equal(t, "client\n", resp.Output)
+}
+
+// The viewers of a session see what a '!' command prints while it runs. That
+// changes nothing about its result, also when it is cancelled.
+func TestRunShellCommand_SendsItsOutputAsItRuns(t *testing.T) {
+	t.Parallel()
+
+	for name, tt := range map[string]struct {
+		cancel bool
+		output string
+	}{
+		"finished":  {output: "one\nthree\n\ntwo\n"},
+		"cancelled": {cancel: true, output: "one\n\ntwo\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			b, _ := newTestBackend(t)
+			ws := insertShellWorkspace(t, b, nil)
+			sess, err := ws.Sessions.Create(t.Context(), "New Session")
+			require.NoError(t, err)
+			events, err := b.SubscribeEvents(t.Context(), ws.ID)
+			require.NoError(t, err)
+
+			release := filepath.Join(t.TempDir(), "release")
+			command := "echo one; echo two >&2; until [ -e " + shellQuote(release) + " ]; do sleep 0.05; done; echo three"
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			done := make(chan proto.ShellCommandResponse, 1)
+			go func() {
+				resp, err := b.RunShellCommand(ctx, ws.ID, proto.ShellCommandRequest{SessionID: sess.ID, RunID: "run", Command: command})
+				if err != nil {
+					resp.Output = "error: " + err.Error()
+				}
+				done <- resp
+			}()
+
+			// It waits for the release, so this can only come while it runs.
+			want := proto.ShellProgress{SessionID: sess.ID, RunID: "run", Command: command, Output: "one\ntwo"}
+			timeout := time.After(10 * time.Second)
+			for got := (proto.ShellProgress{}); got != want; {
+				select {
+				case ev := <-events:
+					if progress, ok := ev.Payload.(pubsub.Event[proto.ShellProgress]); ok {
+						got = progress.Payload
+					}
+				case <-timeout:
+					t.Fatalf("the output never came while the command ran; last: %+v", got)
+				}
+			}
+
+			if tt.cancel {
+				cancel()
+			} else {
+				require.NoError(t, os.WriteFile(release, nil, 0o600))
+			}
+			var resp proto.ShellCommandResponse
+			select {
+			case resp = <-done:
+			case <-time.After(10 * time.Second):
+				t.Fatal("the command never returned")
+			}
+			require.Equal(t, tt.output, resp.Output)
+			require.Equal(t, tt.cancel, resp.ExitCode != 0)
+
+			stored, err := ws.Messages.List(t.Context(), sess.ID)
+			require.NoError(t, err)
+			require.Len(t, stored, 1)
+			require.Equal(t, []message.ShellCommand{{Command: command, Output: tt.output, ExitCode: resp.ExitCode}}, stored[0].ShellCommands())
+		})
+	}
+}
+
+// What a '!' command prints goes to every client that views the session, so a
+// secret in it is hidden from them, as in the stored message.
+func TestRunShellCommand_HidesSecretsAsItRuns(t *testing.T) {
+	t.Parallel()
+
+	b, _ := newTestBackend(t)
+	ws := insertShellWorkspace(t, b, nil)
+	sess, err := ws.Sessions.Create(t.Context(), "New Session")
+	require.NoError(t, err)
+	events, err := b.SubscribeEvents(t.Context(), ws.ID)
+	require.NoError(t, err)
+
+	secret := "ghp_" + strings.Repeat("a1B2", 9)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = b.RunShellCommand(ctx, ws.ID, proto.ShellCommandRequest{SessionID: sess.ID, Command: "echo token " + secret + "; sleep 30"})
+	}()
+	defer func() { cancel(); <-done }()
+	for timeout := time.After(10 * time.Second); ; {
+		select {
+		case ev := <-events:
+			if progress, ok := ev.Payload.(pubsub.Event[proto.ShellProgress]); ok {
+				require.Contains(t, progress.Payload.Output, "token ")
+				require.NotContains(t, progress.Payload.Command+progress.Payload.Output, secret)
+				return
+			}
+		case <-timeout:
+			t.Fatal("the output never came while the command ran")
+		}
+	}
 }
 
 // titleCoordinator reports the titles it is asked to generate on titles,

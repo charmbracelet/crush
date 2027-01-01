@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/charmbracelet/crush/internal/tempdir"
 	"github.com/google/uuid"
 )
 
@@ -78,65 +79,52 @@ func StartIntegration(ctx context.Context, executable string) (cleanup func(), e
 }
 
 func startIntegration(ctx context.Context, executable string) (cleanup func(), err error) {
-	wrapperPath := ""
-	var wrapperCleanup func()
-	if runtime.GOOS != "windows" {
-		wrapperPath, wrapperCleanup, err = WriteAskpassWrapper(executable)
+	var wrapperPath, socketPath string
+	files, err := tempdir.Keep("crush-sshaskpass-", func(dir string) (stop func(), err error) {
+		if runtime.GOOS != "windows" {
+			wrapperPath, err = WriteAskpassWrapper(dir, executable)
+			if err != nil {
+				return nil, err
+			}
+		}
+
+		// Owner-only permissions keep the credential socket unreadable to
+		// other local users.
+		socketPath = filepath.Join(dir, "ssh.sock")
+		var lc net.ListenConfig
+		ln, err := lc.Listen(ctx, "unix", socketPath)
 		if err != nil {
 			return nil, err
 		}
-	}
+		if err := os.Chmod(socketPath, 0o600); err != nil {
+			_ = ln.Close()
+			return nil, err
+		}
 
-	dir, err := os.MkdirTemp("", "crush-sshaskpass-sock-*")
+		serveDone := make(chan struct{})
+		go func() {
+			defer close(serveDone)
+			serveConnections(ctx, ln)
+		}()
+		return func() {
+			_ = ln.Close()
+			<-serveDone
+		}, nil
+	})
 	if err != nil {
-		if wrapperCleanup != nil {
-			wrapperCleanup()
-		}
-		return nil, err
-	}
-	socketPath := filepath.Join(dir, "ssh.sock")
-
-	// Owner-only permissions keep the credential socket unreadable to
-	// other local users.
-	var lc net.ListenConfig
-	ln, err := lc.Listen(ctx, "unix", socketPath)
-	if err != nil {
-		_ = os.RemoveAll(dir)
-		if wrapperCleanup != nil {
-			wrapperCleanup()
-		}
-		return nil, err
-	}
-	if err := os.Chmod(socketPath, 0o600); err != nil {
-		_ = ln.Close()
-		_ = os.RemoveAll(dir)
-		if wrapperCleanup != nil {
-			wrapperCleanup()
-		}
 		return nil, err
 	}
 
 	ConfigureIntegration(IntegrationConfig{
 		AskpassPath: wrapperPath,
 		SocketPath:  socketPath,
+		files:       files,
 	})
 
-	serveDone := make(chan struct{})
-	go func() {
-		defer close(serveDone)
-		serveConnections(ctx, ln)
-	}()
-
-	cleanup = func() {
-		_ = ln.Close()
-		<-serveDone
-		_ = os.RemoveAll(dir)
-		if wrapperCleanup != nil {
-			wrapperCleanup()
-		}
+	return func() {
+		files.Remove()
 		DisableIntegration()
-	}
-	return cleanup, nil
+	}, nil
 }
 
 // serveConnections accepts and handles wrapper connections until the

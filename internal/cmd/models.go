@@ -9,6 +9,7 @@ import (
 
 	"charm.land/lipgloss/v2/tree"
 	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/stringext"
 	"github.com/mattn/go-isatty"
 	"github.com/spf13/cobra"
 )
@@ -139,13 +140,13 @@ crush models gpt5`,
 		t := tree.New()
 		for _, providerID := range providerIDs {
 			entry := entries[providerID]
-			label := providerID
+			label := stringext.Printable(providerID)
 			if !entry.configured {
 				label += " (not configured)"
 			}
 			providerNode := tree.Root(label)
 			for _, modelID := range entry.models {
-				providerNode.Child(modelID)
+				providerNode.Child(stringext.Printable(modelID))
 			}
 			t.Child(providerNode)
 		}

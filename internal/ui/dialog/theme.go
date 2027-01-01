@@ -12,7 +12,6 @@ import (
 	"github.com/charmbracelet/crush/internal/ui/list"
 	"github.com/charmbracelet/crush/internal/ui/styles"
 	uv "github.com/charmbracelet/ultraviolet"
-	"github.com/charmbracelet/x/ansi"
 )
 
 const (
@@ -290,7 +289,7 @@ func (th *Theme) HandleMsg(msg tea.Msg) Action {
 					return nil
 				}
 				if themeItem, ok := item.(*ThemeItem); ok {
-					return themeItem.HandleInput(msg)
+					return ActionCmd{themeItem.HandleInput(msg)}
 				}
 			}
 		default:
@@ -746,8 +745,8 @@ func (r *ThemeItem) Render(width int) string {
 			const cursorPadding = 1
 			inputWidth := max(0, width-s.ItemFocused.GetHorizontalFrameSize()-cursorPadding)
 			r.renameInput.SetWidth(inputWidth)
-			r.renameInput.Placeholder = ansi.Truncate(r.label, width, "…")
-			return s.ItemFocused.Render(r.renameInput.View())
+			r.renameInput.Placeholder = r.label
+			return s.ItemFocused.Render(common.TextInputView(r.renameInput))
 		}
 	}
 

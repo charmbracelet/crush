@@ -7,8 +7,10 @@ import (
 	"log/slog"
 	"maps"
 	"os"
+	"runtime/debug"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/charmbracelet/crush/internal/credprompt"
 	"github.com/charmbracelet/crush/internal/env"
@@ -54,6 +56,9 @@ type RunOptions struct {
 	// TermWidth is the terminal width in columns for PTY execution.
 	// Zero uses a default of 200.
 	TermWidth int
+	// Live, if set, gets a copy of what [RunAndCapture] captures: both
+	// outputs, in the order they are written.
+	Live io.Writer
 	// Exports, if set, is called after a successful run for each variable
 	// the command exported or changed while exported.
 	Exports func(name, value string)
@@ -72,7 +77,7 @@ type RunOptions struct {
 func Run(ctx context.Context, opts RunOptions) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			err = fmt.Errorf("command execution panic: %v", r)
+			err = panicError("", r)
 		}
 	}()
 
@@ -109,7 +114,8 @@ func Run(ctx context.Context, opts RunOptions) (err error) {
 	}
 
 	if opts.Exports == nil {
-		return runner.Run(ctx, line)
+		_, err := runStoppingJobs(ctx, runner, line)
+		return err
 	}
 
 	// Reset seeds interpreter defaults (IFS, OPTIND, ...) so they land in
@@ -118,11 +124,49 @@ func Run(ctx context.Context, opts RunOptions) (err error) {
 	before := maps.Collect(runner.Env.Each)
 	maps.Copy(before, runner.Vars)
 
-	if err := runner.Run(ctx, line); err != nil {
+	if _, err := runStoppingJobs(ctx, runner, line); err != nil {
 		return err
 	}
 	reportExports(before, runner.Vars, opts.Exports)
 	return nil
+}
+
+// jobsStopTimeout bounds how long a command waits for its & jobs to stop:
+// an external job gets SIGINT, SIGKILL after defaultKillTimeout, then the
+// exec handler's WaitDelay to release its pipes, plus a margin.
+var jobsStopTimeout = defaultKillTimeout + waitDelay(defaultKillTimeout) + time.Second
+
+// jobsGrace is how long & jobs get to finish by themselves once their command
+// returned, so one that was just killed or is about done is not reported.
+const jobsGrace = 100 * time.Millisecond
+
+// runStoppingJobs runs node, then stops the & jobs it started, which the
+// interpreter otherwise leaves running on goroutines nobody can kill. It
+// reports whether any were still running.
+func runStoppingJobs(ctx context.Context, runner *interp.Runner, node syntax.Node) (stopped bool, err error) {
+	ctx, stop := context.WithCancel(ctx)
+	defer stop() // Run may panic.
+	err = runner.Run(ctx, node)
+
+	done := make(chan struct{})
+	go func() {
+		runner.WaitBackground()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return false, err
+	case <-ctx.Done():
+	case <-time.After(jobsGrace):
+		stopped = true
+	}
+	stop()
+	select {
+	case <-done:
+	case <-time.After(jobsStopTimeout):
+		slog.Warn("Backgrounded jobs did not stop after their command returned", "timeout", jobsStopTimeout)
+	}
+	return stopped, err
 }
 
 // reportExports calls report for each exported string variable in after
@@ -181,6 +225,10 @@ func RunAndCapture(ctx context.Context, opts RunOptions) (CaptureResult, error) 
 	stdout, stderr := newCappedBuffer(maxKeptOutput), newCappedBuffer(maxKeptOutput)
 	opts.Stdout = stdout
 	opts.Stderr = stderr
+	if opts.Live != nil {
+		opts.Stdout = io.MultiWriter(stdout, opts.Live)
+		opts.Stderr = io.MultiWriter(stderr, opts.Live)
+	}
 
 	runErr := Run(ctx, opts)
 
@@ -235,13 +283,7 @@ func RunAndCapturePTY(ctx context.Context, opts RunOptions) (CaptureResult, erro
 // opts.Env are used as given, under the overrides ctx carries (see
 // [WithEnv]); opts.Logger is ignored.
 func newRunner(ctx context.Context, opts *Options, stdin io.Reader, stdout, stderr io.Writer) (*interp.Runner, error) {
-	environ := withNonInteractiveEnv(opts.Env)
-	if extra, _ := ctx.Value(envKey{}).([]string); len(extra) > 0 {
-		environ = env.Merge(environ, env.Parse(extra))
-	}
-	if opts.HardenGit {
-		environ = withGitHardening(environ)
-	}
+	environ := forcedEnv(ctx, opts.Env, opts.HardenGit)
 	return interp.New(
 		interp.StdIO(stdin, stdout, stderr),
 		interp.Interactive(false),
@@ -249,6 +291,26 @@ func newRunner(ctx context.Context, opts *Options, stdin io.Reader, stdout, stde
 		interp.Dir(opts.WorkingDir),
 		execHandlerOption(opts.BlockFuncs, opts.Coreutils),
 	)
+}
+
+// forcedEnv returns base under the variables Crush forces on every command,
+// the overrides ctx carries and, with hardenGit, the git config overrides.
+func forcedEnv(ctx context.Context, base []string, hardenGit bool) []string {
+	environ := withNonInteractiveEnv(base)
+	if extra, _ := ctx.Value(envKey{}).([]string); len(extra) > 0 {
+		environ = env.Merge(environ, env.Parse(extra))
+	}
+	if hardenGit {
+		environ = withGitHardening(environ)
+	}
+	return environ
+}
+
+// CommandEnv returns the environment a command run outside Crush's shell,
+// as in an editor's terminal, needs on top of the one it starts with to run
+// as it would in Crush: vars, under what Crush sets for its own commands.
+func CommandEnv(ctx context.Context, vars []string, hardenGit bool) []string {
+	return forcedEnv(ctx, append(slices.Clone(vars), CrushEnvMarkers()...), hardenGit)
 }
 
 // execHandlerOption returns an interp.RunnerOption that installs the
@@ -269,7 +331,35 @@ func execHandlerOption(blockFuncs []BlockFunc, coreutils CoreutilsMode) interp.R
 	}
 	// ExecHandlers always appends DefaultExecHandler which lacks process
 	// group isolation, so we use the deprecated ExecHandler instead.
-	return interp.ExecHandler(handler)
+	return interp.ExecHandler(recoverExecPanic(handler))
+}
+
+// recoverExecPanic turns a panic on the goroutine invoking the exec-handler
+// chain into a plain error (which mvdan treats as fatal) so panics inside
+// mvdan worker goroutines (pipelines, `&`, process substitutions) abort the
+// shell or subshell instead of crashing.
+func recoverExecPanic(next interp.ExecHandlerFunc) interp.ExecHandlerFunc {
+	return func(ctx context.Context, args []string) (err error) {
+		defer func() {
+			if r := recover(); r != nil {
+				var cmd string
+				if len(args) > 0 {
+					cmd = args[0]
+				}
+				err = panicError(cmd, r)
+			}
+		}()
+		return next(ctx, args)
+	}
+}
+
+func panicError(cmd string, r any) error {
+	attrs := []any{"panic", r, "stack", string(debug.Stack())}
+	if cmd != "" {
+		attrs = append(attrs, "cmd", cmd)
+	}
+	slog.Error("Shell command panic", attrs...)
+	return fmt.Errorf("command execution panic: %v", r)
 }
 
 // nonInteractiveEnvVars are forced on every shell execution to prevent
@@ -295,7 +385,7 @@ var nonInteractiveEnvVars = []string{
 // a new allocation safe to use concurrently with the input.
 func withNonInteractiveEnv(base []string) []string {
 	overrides := append(slices.Clone(nonInteractiveEnvVars), credprompt.ScopeEnv+"=")
-	overrides = append(overrides, pinentry.GitWrapperEnv()...)
+	overrides = append(overrides, pinentry.GitWrapperEnv(base)...)
 	overrides = append(overrides, sshaskpass.AskpassEnv()...)
 	return env.Merge(base, env.Parse(overrides))
 }

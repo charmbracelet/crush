@@ -359,7 +359,7 @@ func TestEarlyCancelRetiresPendingSpinner(t *testing.T) {
 
 	m.sendMessage("hello")
 	m.cancelAgent()
-	m.cancelAgent()
+	runSequence(m, m.cancelAgent())
 	require.Equal(t, 1, ws.cancelCalls, "the second escape cancels")
 
 	runComplete(m, "s1", true)

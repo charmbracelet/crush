@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"slices"
 	"strings"
 
@@ -60,6 +59,16 @@ func (mgr *Manager) MCPAuthURL(name string) string {
 	return h.AuthURL()
 }
 
+// FinishAuth ends the sign-in in progress for the named MCP with the address
+// its browser was sent to, for a browser that runs on another machine.
+func (mgr *Manager) FinishAuth(name, address string) error {
+	h, ok := mgr.authURLs.Get(name)
+	if !ok || h == nil {
+		return mcpoauth.ErrNotWaiting
+	}
+	return h.Redirected(address)
+}
+
 // PendingAuthMCPs returns MCP servers in StateNeedsAuth with their URLs.
 func (mgr *Manager) PendingAuthMCPs() []PendingAuthServer {
 	var pending []PendingAuthServer
@@ -90,7 +99,7 @@ func (mgr *Manager) PendingAuthMCPs() []PendingAuthServer {
 func (mgr *Manager) BeginAuth(name string) (finish func(ctx context.Context) error, cancel context.CancelFunc, err error) {
 	m, exists := mgr.cfg.Config().MCP[name]
 	if !exists {
-		return nil, nil, fmt.Errorf("mcp '%s' not found in configuration", name)
+		return nil, nil, fmt.Errorf("%w: %s", ErrClientNotFound, name)
 	}
 	if !m.OAuth || m.Type != config.MCPHttp {
 		return nil, nil, fmt.Errorf("mcp '%s' does not use OAuth authentication", name)
@@ -148,6 +157,7 @@ func hasUsableToken(tok *oauth.Token) bool {
 //   - unauthorized_client: servers (e.g. Atlassian) that report a dead
 //     refresh token this way instead of invalid_grant
 //   - "no token available": the handler had no cached token to use
+//   - "refresh token is not set": the token expired and cannot be renewed
 //   - interactive authorization was required but withheld during startup
 func isOAuthInitErr(err error) bool {
 	if errors.Is(err, mcpoauth.ErrInteractiveAuthRequired) {
@@ -163,15 +173,31 @@ func isOAuthInitErr(err error) bool {
 	return strings.Contains(msg, "invalid_grant") ||
 		strings.Contains(msg, "invalid_client") ||
 		strings.Contains(msg, "unauthorized_client") ||
-		strings.Contains(msg, "no token available")
+		strings.Contains(msg, "no token available") ||
+		strings.Contains(msg, "token expired and refresh token is not set")
 }
 
-// clearOAuthToken removes the persisted OAuth token for a named MCP
-// server from the global config so subsequent startups don't retry
-// with a known-bad refresh token.
-func clearOAuthToken(cfg *config.ConfigStore, name string) {
-	key := fmt.Sprintf("mcp.%s.oauth_token", name)
-	if err := cfg.RemoveConfigField(config.ScopeGlobal, key); err != nil {
-		slog.Warn("Failed to clear stale MCP OAuth token", "name", name, "error", err)
+// openSession connects to an MCP server. If the server rejects the saved OAuth
+// token, it is removed, and one another process saved since is tried once.
+func (mgr *Manager) openSession(ctx context.Context, name string, m config.MCPConfig) (*ClientSession, error) {
+	var err error
+	for range 2 {
+		var session *ClientSession
+		session, err = mgr.newSession(ctx, name, m, mgr.cfg.Resolver(), mgr.channelOptIn(name, m))
+		if err == nil || !m.OAuth || m.OAuthToken == nil || !isOAuthInitErr(err) {
+			return session, err
+		}
+		// The attempt may have refreshed the token before it was refused.
+		rejected := m.OAuthToken
+		if h, ok := mgr.authURLs.Get(name); ok {
+			if tok := h.Token(); tok != nil {
+				rejected = &oauth.Token{AccessToken: tok.AccessToken, RefreshToken: tok.RefreshToken}
+			}
+		}
+		m.OAuthToken = configTokenStore{mgr.cfg, name}.Remove(rejected, err)
+		if !hasUsableToken(m.OAuthToken) {
+			break
+		}
 	}
+	return nil, err
 }

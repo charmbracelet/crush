@@ -90,6 +90,10 @@ type Options struct {
 	// switches off hooks, which approved commands such as `git commit`
 	// should keep.
 	HardenGit bool
+	// Run, when set, runs a background shell's command in place of the
+	// shell, as one run somewhere else does, writing its output as it
+	// comes.
+	Run func(ctx context.Context, stdout, stderr io.Writer) error
 }
 
 // NewShell creates a new shell instance with the given options
@@ -605,6 +609,9 @@ func (s *Shell) updateShellFromRunner(runner *interp.Runner) {
 	}
 }
 
+// JobsStoppedNote ends the stderr of a command whose & jobs had to be stopped.
+const JobsStoppedNote = "Stopped `&` jobs that were still running when the command returned. `wait` for them, or run a long-lived command as a background job of its own."
+
 // execCommon is the shared implementation for executing commands
 func (s *Shell) execCommon(ctx context.Context, command string, stdout, stderr io.Writer) (err error) {
 	// Let the pinentry watcher poll at full rate for the lifetime of the
@@ -614,7 +621,7 @@ func (s *Shell) execCommon(ctx context.Context, command string, stdout, stderr i
 	var runner *interp.Runner
 	defer func() {
 		if r := recover(); r != nil {
-			err = fmt.Errorf("command execution panic: %v", r)
+			err = panicError("", r)
 		}
 		if runner != nil {
 			s.updateShellFromRunner(runner)
@@ -632,7 +639,10 @@ func (s *Shell) execCommon(ctx context.Context, command string, stdout, stderr i
 		return fmt.Errorf("could not run command: %w", err)
 	}
 
-	err = runner.Run(ctx, line)
+	stopped, err := runStoppingJobs(ctx, runner, line)
+	if stopped {
+		fmt.Fprintln(stderr, JobsStoppedNote)
+	}
 	return err
 }
 
@@ -652,6 +662,15 @@ func (s *Shell) execStream(ctx context.Context, command string, stdout, stderr i
 func IsInterrupt(err error) bool {
 	return errors.Is(err, context.Canceled) ||
 		errors.Is(err, context.DeadlineExceeded)
+}
+
+// ExitStatus is the error of a command that exited with code, or nil for a
+// code of 0, as [ExitCode] reads it.
+func ExitStatus(code int) error {
+	if code == 0 {
+		return nil
+	}
+	return interp.ExitStatus(uint8(code))
 }
 
 // ExitCode extracts the exit code from an error
@@ -735,4 +754,33 @@ func ContainsCommandChaining(command string) bool {
 		return !chained
 	})
 	return chained
+}
+
+// IsStatic reports whether command is the same before and after the shell
+// expands it: it substitutes no variables, commands, processes or
+// arithmetic, and runs nothing that evaluates text as commands. What
+// [CheckCommand] finds in a static command is then all it runs, so a
+// shell that enforces no block list of its own may run it.
+func IsStatic(command string) bool {
+	file, err := syntax.NewParser().Parse(strings.NewReader(command), "")
+	if err != nil {
+		return false
+	}
+	static := true
+	syntax.Walk(file, func(node syntax.Node) bool {
+		switch n := node.(type) {
+		case *syntax.ParamExp, *syntax.CmdSubst, *syntax.ProcSubst, *syntax.ArithmExp, *syntax.ArithmCmd,
+			*syntax.ExtGlob, *syntax.FuncDecl, *syntax.CoprocClause:
+			static = false
+		case *syntax.CallExpr:
+			if len(n.Args) > 0 {
+				switch n.Args[0].Lit() {
+				case "eval", "source", ".", "exec", "command", "builtin", "alias":
+					static = false
+				}
+			}
+		}
+		return static
+	})
+	return static
 }

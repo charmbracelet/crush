@@ -242,6 +242,16 @@ func (c *controllerV1) handlePostWorkspaceSkillRead(w http.ResponseWriter, r *ht
 	jsonEncode(w, proto.ReadSkillResponse{Content: content, Result: result})
 }
 
+// handleGetWorkspaceCommands returns the custom commands of a workspace.
+func (c *controllerV1) handleGetWorkspaceCommands(w http.ResponseWriter, r *http.Request) {
+	commands, err := c.backend.ListCustomCommands(r.PathValue("id"))
+	if err != nil {
+		c.handleError(w, r, err)
+		return
+	}
+	jsonEncode(w, commands)
+}
+
 // handlePostWorkspaceMCPEnableDocker enables the Docker MCP server.
 func (c *controllerV1) handlePostWorkspaceMCPEnableDocker(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
@@ -428,14 +438,70 @@ func (c *controllerV1) handlePostWorkspaceMCPReadResource(w http.ResponseWriter,
 	jsonEncode(w, contents)
 }
 
+// handleGetWorkspaceMCPResources returns the resources of a workspace's MCP servers.
+func (c *controllerV1) handleGetWorkspaceMCPResources(w http.ResponseWriter, r *http.Request) {
+	resources, err := c.backend.ListMCPResources(r.PathValue("id"), r.URL.Query().Get("session_id"))
+	if err != nil {
+		c.handleError(w, r, err)
+		return
+	}
+	jsonEncode(w, resources)
+}
+
 // handleGetWorkspaceMCPPrompts returns the available MCP prompts for a workspace.
 func (c *controllerV1) handleGetWorkspaceMCPPrompts(w http.ResponseWriter, r *http.Request) {
-	prompts, err := c.backend.ListMCPPrompts(r.PathValue("id"))
+	id := r.PathValue("id")
+	var prompts []proto.MCPPrompt
+	var err error
+	if sid := r.URL.Query().Get("session_id"); sid != "" {
+		prompts, err = c.backend.ListSessionMCPPrompts(id, sid)
+	} else {
+		prompts, err = c.backend.ListMCPPrompts(id)
+	}
 	if err != nil {
 		c.handleError(w, r, err)
 		return
 	}
 	jsonEncode(w, prompts)
+}
+
+// handlePutWorkspaceSessionContext sets what a client set for one session.
+func (c *controllerV1) handlePutWorkspaceSessionContext(w http.ResponseWriter, r *http.Request) {
+	req, ok := decodeJSON[proto.SessionContextRequest](c, w, r)
+	if !ok {
+		return
+	}
+	sc := config.SessionContext{
+		Roots:               req.Roots,
+		SystemPrompt:        req.SystemPrompt,
+		ReplaceSystemPrompt: req.ReplaceSystemPrompt,
+	}
+	if !sc.Empty() && !c.ownSession(w, r) {
+		return
+	}
+	err := c.backend.SetSessionContext(r.PathValue("id"), r.PathValue("sid"), sc)
+	if err != nil {
+		c.handleError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+}
+
+// handlePutWorkspaceSessionMCP sets the MCP servers a client added for one
+// session.
+func (c *controllerV1) handlePutWorkspaceSessionMCP(w http.ResponseWriter, r *http.Request) {
+	req, ok := decodeJSON[proto.SessionMCPRequest](c, w, r)
+	if !ok {
+		return
+	}
+	if len(req.Servers) > 0 && !c.ownSession(w, r) {
+		return
+	}
+	if err := c.backend.SetSessionMCP(r.PathValue("id"), r.PathValue("sid"), req.Servers); err != nil {
+		c.handleError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
 }
 
 // handlePostWorkspaceMCPGetPrompt retrieves a prompt from an MCP server.
@@ -538,6 +604,23 @@ func (c *controllerV1) handlePostWorkspaceMCPAuth(w http.ResponseWriter, r *http
 	// in-progress authorization URL to report; the client polls
 	// /mcp/auth-url for that while the flow runs.
 	jsonEncode(w, proto.MCPAuthResponse{})
+}
+
+// handlePostWorkspaceMCPFinishAuth ends the OAuth flow of a named MCP server
+// with the address the user's browser was sent to.
+func (c *controllerV1) handlePostWorkspaceMCPFinishAuth(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+
+	req, ok := decodeJSON[proto.MCPFinishAuthRequest](c, w, r)
+	if !ok {
+		return
+	}
+
+	if err := c.backend.MCPFinishAuth(id, req.Name, req.URL); err != nil {
+		c.handleError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
 }
 
 // handlePostWorkspaceMCPRefreshPrompts refreshes prompts for a named MCP server.
@@ -669,6 +752,107 @@ func (c *controllerV1) handlePostWorkspaceSetSkillConfigDisabled(w http.Response
 	}
 	if err := c.backend.SetSkillConfigDisabled(r.Context(), id, req.Name, req.Disabled); err != nil {
 		c.handleError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+}
+
+// sessionExists reports whether the workspace has the session the request
+// names, and answers an error if not. Only setting something up asks this:
+// what was set up must be undone even for a session deleted since.
+func (c *controllerV1) sessionExists(w http.ResponseWriter, r *http.Request) bool {
+	if _, err := c.backend.GetSession(r.Context(), r.PathValue("id"), r.PathValue("sid")); err != nil {
+		c.handleError(w, r, err)
+		return false
+	}
+	return true
+}
+
+// ownSession records the client named by client_id as the one that set up
+// the session, which must exist, so what it set up goes with it. It reports
+// false once it answered an error.
+func (c *controllerV1) ownSession(w http.ResponseWriter, r *http.Request) bool {
+	if !c.sessionExists(w, r) {
+		return false
+	}
+	clientID := r.URL.Query().Get("client_id")
+	if clientID == "" {
+		return true
+	}
+	if err := c.backend.OwnSession(r.PathValue("id"), r.PathValue("sid"), clientID); err != nil {
+		c.handleError(w, r, err)
+		return false
+	}
+	return true
+}
+
+// handlePutWorkspaceSessionHost makes a client the host of a session's
+// tools, or stops it being one.
+func (c *controllerV1) handlePutWorkspaceSessionHost(w http.ResponseWriter, r *http.Request) {
+	req, ok := decodeJSON[proto.SessionHostRequest](c, w, r)
+	if !ok {
+		return
+	}
+	if len(req.Ops) > 0 && !c.sessionExists(w, r) {
+		return
+	}
+	if err := c.backend.SetSessionHost(r.PathValue("id"), r.PathValue("sid"), req.ClientID, req.Ops); err != nil {
+		c.handleError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+}
+
+// handlePostWorkspaceHostCall answers a host call.
+func (c *controllerV1) handlePostWorkspaceHostCall(w http.ResponseWriter, r *http.Request) {
+	clientID, ok := c.requireClientID(w, r)
+	if !ok {
+		return
+	}
+	res, ok := decodeJSON[proto.HostResult](c, w, r)
+	if !ok {
+		return
+	}
+	resolved, err := c.backend.RespondHost(r.PathValue("id"), r.PathValue("cid"), clientID, res)
+	if err != nil {
+		c.handleError(w, r, err)
+		return
+	}
+	if !resolved {
+		jsonError(w, http.StatusNotFound, "no such host call waits on this client")
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+}
+
+// handleGetWorkspacePendingPrompts names the prompts still waiting.
+func (c *controllerV1) handleGetWorkspacePendingPrompts(w http.ResponseWriter, r *http.Request) {
+	pending, err := c.backend.PendingPrompts(r.PathValue("id"))
+	if err != nil {
+		c.handleError(w, r, err)
+		return
+	}
+	jsonEncode(w, pending)
+}
+
+// handlePostWorkspaceHostOutput passes on output of a host call that
+// streams it.
+func (c *controllerV1) handlePostWorkspaceHostOutput(w http.ResponseWriter, r *http.Request) {
+	clientID, ok := c.requireClientID(w, r)
+	if !ok {
+		return
+	}
+	res, ok := decodeJSON[proto.HostResult](c, w, r)
+	if !ok {
+		return
+	}
+	passed, err := c.backend.HostOutput(r.PathValue("id"), r.PathValue("cid"), clientID, res.Content)
+	if err != nil {
+		c.handleError(w, r, err)
+		return
+	}
+	if !passed {
+		jsonError(w, http.StatusNotFound, "no such host call streams to this client")
 		return
 	}
 	w.WriteHeader(http.StatusOK)

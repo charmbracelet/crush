@@ -185,6 +185,11 @@ type (
 	ActionKillTerminal struct {
 		Session *shell.InteractiveSession
 	}
+	// ActionSelectChatLog switches the chat pane to the chosen log; an
+	// empty SessionID selects the main chat.
+	ActionSelectChatLog struct {
+		SessionID string
+	}
 	// ActionRunCustomCommand is a message to run a custom command.
 	ActionRunCustomCommand struct {
 		Content   string

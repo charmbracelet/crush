@@ -89,6 +89,7 @@ type KeyMap struct {
 	Models     key.Binding
 	Suspend    key.Binding
 	Sessions   key.Binding
+	ChatLogs   key.Binding
 	Tab        key.Binding
 	ToggleYolo key.Binding
 	ShiftTab   key.Binding
@@ -120,6 +121,10 @@ func DefaultKeyMap() KeyMap {
 		Sessions: key.NewBinding(
 			key.WithKeys("ctrl+s"),
 			key.WithHelp("ctrl+s", "sessions"),
+		),
+		ChatLogs: key.NewBinding(
+			key.WithKeys("alt+l"),
+			key.WithHelp("alt+l", "chat logs"),
 		),
 		Tab: key.NewBinding(
 			key.WithKeys("tab"),

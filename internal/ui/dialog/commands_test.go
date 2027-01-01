@@ -55,3 +55,22 @@ func TestCommandsHelpHidesTabWithoutLists(t *testing.T) {
 	help := c.ShortHelp()
 	require.Equal(t, "tab", help[len(help)-1].Help().Key)
 }
+
+func TestCommandsShowsChatLogSwitcher(t *testing.T) {
+	t.Parallel()
+	c, err := NewCommands(newPickerTestCommon(), "s1", true, false, false, nil, nil)
+	require.NoError(t, err)
+	c.SetHasChatLog(true)
+
+	var found bool
+	for _, item := range c.list.FilteredItems() {
+		ci, ok := item.(*CommandItem)
+		if !ok || ci.id != "switch_chat_log" {
+			continue
+		}
+		found = true
+		require.Equal(t, "Switch Chat Log", ci.title)
+		require.Equal(t, ActionOpenDialog{ChatLogsID}, ci.Action())
+	}
+	require.True(t, found)
+}

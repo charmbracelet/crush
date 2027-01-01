@@ -145,7 +145,7 @@ func (m *UI) updateSidebarScrollState() {
 
 	contentWidth := max(width-2, 1)
 
-	title := t.Sidebar.SessionTitle.Width(contentWidth).MaxHeight(2).Render(m.session.Title)
+	title := t.Sidebar.SessionTitle.Width(contentWidth).MaxHeight(2).Render(m.chatLogTitle())
 	cwd := common.PrettyPathWithBranch(t, m.com.Workspace.WorkingDir(), m.gitBranchLabel(), contentWidth)
 	sidebarLogo := m.sidebarLogo
 	if height < logoHeightBreakpoint {

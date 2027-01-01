@@ -56,7 +56,7 @@ func (m *mockSessionService) List(context.Context) ([]session.Session, error) {
 	return m.sessions, nil
 }
 
-func (m *mockSessionService) Save(_ context.Context, s session.Session) (session.Session, error) {
+func (m *mockSessionService) Save(_ context.Context, s session.Session, _ float64) (session.Session, error) {
 	return s, nil
 }
 
@@ -66,6 +66,10 @@ func (m *mockSessionService) SaveCheckpoint(_ context.Context, s session.Session
 
 func (m *mockSessionService) AddCost(context.Context, string, float64) (session.Session, error) {
 	return session.Session{}, nil
+}
+
+func (m *mockSessionService) RollUpCost(context.Context, string) error {
+	return nil
 }
 
 func (m *mockSessionService) SetTodos(context.Context, string, []session.Todo) (session.Session, error) {

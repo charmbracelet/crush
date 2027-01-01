@@ -127,11 +127,19 @@ type Service interface {
 	Get(ctx context.Context, id string) (Session, error)
 	GetLast(ctx context.Context) (Session, error)
 	List(ctx context.Context) ([]Session, error)
-	Save(ctx context.Context, session Session) (Session, error)
+	// Save writes session and adds addedCost to the stored cost. It ignores
+	// session.Cost, so a cost recorded meanwhile survives.
+	Save(ctx context.Context, session Session, addedCost float64) (Session, error)
 	// SaveCheckpoint writes only session's checkpoint pointers and token
 	// counters, so a rename or cost recorded meanwhile survives.
 	SaveCheckpoint(ctx context.Context, session Session) (Session, error)
 	AddCost(ctx context.Context, id string, cost float64) (Session, error)
+	// RollUpCost charges every parent in the tree sessionID belongs to for
+	// what its subagents spent, up to the top session. Each session holds
+	// what it still owes its parent, and that is cleared in the same
+	// transaction as the charge. So runs may overlap or repeat this call, and
+	// what a killed Crush left unbilled is picked up by the next one.
+	RollUpCost(ctx context.Context, sessionID string) error
 	// SetTodos writes only the todos, so a cost added meanwhile survives.
 	SetTodos(ctx context.Context, id string, todos []Todo) (Session, error)
 	SetChannel(ctx context.Context, sessionID, channel string) (Session, error)
@@ -350,7 +358,7 @@ func (s *service) GetLast(ctx context.Context) (Session, error) {
 	return session, nil
 }
 
-func (s *service) Save(ctx context.Context, session Session) (Session, error) {
+func (s *service) Save(ctx context.Context, session Session, addedCost float64) (Session, error) {
 	todosJSON, err := marshalTodos(session.Todos)
 	if err != nil {
 		return Session{}, err
@@ -364,7 +372,7 @@ func (s *service) Save(ctx context.Context, session Session) (Session, error) {
 		SummaryCutMessageID:     nullString(session.SummaryCutMessageID),
 		PrevSummaryMessageID:    nullString(session.PrevSummaryMessageID),
 		PrevSummaryCutMessageID: nullString(session.PrevSummaryCutMessageID),
-		Cost:                    session.Cost,
+		AddedCost:               addedCost,
 		Todos:                   nullString(todosJSON),
 	})
 	if err != nil {
@@ -397,6 +405,63 @@ func (s *service) AddCost(ctx context.Context, id string, cost float64) (Session
 		return Session{}, notFound(err)
 	}
 	return s.publishUpdated(dbSession), nil
+}
+
+func (s *service) RollUpCost(ctx context.Context, sessionID string) error {
+	// Most calls find nothing owed. Look before taking the write lock, which
+	// another process may hold for long, whatever ctx says.
+	tree, err := s.q.ListSessionTreeUnbilled(ctx, sessionID)
+	if err != nil {
+		return fmt.Errorf("listing unbilled costs: %w", err)
+	}
+	if len(tree) == 0 {
+		return ErrNotFound
+	}
+	if !slices.ContainsFunc(tree, func(row db.ListSessionTreeUnbilledRow) bool {
+		return row.ParentSessionID.Valid && row.UnbilledCost != 0
+	}) {
+		return nil
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("beginning transaction: %w", err)
+	}
+	defer tx.Rollback() //nolint:errcheck
+
+	qtx := s.q.WithTx(tx)
+	if tree, err = qtx.ListSessionTreeUnbilled(ctx, sessionID); err != nil {
+		return fmt.Errorf("listing unbilled costs: %w", err)
+	}
+	// Children come first, so what they owe reaches the top in one pass.
+	charges := make(map[string]float64)
+	var charged []db.Session
+	for _, row := range tree {
+		charge := charges[row.ID]
+		if charge != 0 {
+			parent, err := qtx.AddSessionCost(ctx, db.AddSessionCostParams{ID: row.ID, Cost: charge})
+			if err != nil {
+				return fmt.Errorf("charging session: %w", err)
+			}
+			charged = append(charged, parent)
+		}
+		// A charge is a cost like any other, so it is owed one level up.
+		owed := row.UnbilledCost + charge
+		if !row.ParentSessionID.Valid || owed == 0 {
+			continue
+		}
+		charges[row.ParentSessionID.String] += owed
+		if err := qtx.MarkSessionBilled(ctx, row.ID); err != nil {
+			return fmt.Errorf("marking session billed: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("committing transaction: %w", err)
+	}
+	for _, parent := range charged {
+		s.publishUpdated(parent)
+	}
+	return nil
 }
 
 func (s *service) SetTodos(ctx context.Context, id string, todos []Todo) (Session, error) {

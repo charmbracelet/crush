@@ -26,7 +26,7 @@ func TestEstimatedUsageStateSurvivesFetchModifySave(t *testing.T) {
 	created.CompletionTokens = 50
 	created.EstimatedUsage = true
 
-	saved, err := sessions.Save(t.Context(), created)
+	saved, err := sessions.Save(t.Context(), created, 0)
 	require.NoError(t, err)
 	require.True(t, saved.EstimatedUsage)
 
@@ -40,7 +40,7 @@ func TestEstimatedUsageStateSurvivesFetchModifySave(t *testing.T) {
 		ActiveForm: "Checking estimate state",
 	}}
 
-	updated, err := sessions.Save(t.Context(), fetched)
+	updated, err := sessions.Save(t.Context(), fetched, 0)
 	require.NoError(t, err)
 	require.True(t, updated.EstimatedUsage)
 
@@ -88,8 +88,7 @@ func TestRenameOnlyChangesTitle(t *testing.T) {
 	created, err := sessions.Create(t.Context(), "old")
 	require.NoError(t, err)
 	created.PromptTokens = 42
-	created.Cost = 1.5
-	_, err = sessions.Save(t.Context(), created)
+	_, err = sessions.Save(t.Context(), created, 1.5)
 	require.NoError(t, err)
 
 	renamed, err := sessions.Rename(t.Context(), created.ID, "new")
@@ -203,12 +202,12 @@ func TestEstimatedUsageStateCanBeClearedByExplicitSave(t *testing.T) {
 	created.CompletionTokens = 50
 	created.EstimatedUsage = true
 
-	saved, err := sessions.Save(t.Context(), created)
+	saved, err := sessions.Save(t.Context(), created, 0)
 	require.NoError(t, err)
 	require.True(t, saved.EstimatedUsage)
 
 	saved.EstimatedUsage = false
-	updated, err := sessions.Save(t.Context(), saved)
+	updated, err := sessions.Save(t.Context(), saved, 0)
 	require.NoError(t, err)
 	require.False(t, updated.EstimatedUsage)
 
@@ -285,8 +284,7 @@ func TestSaveDoesNotClobberTitleOrChannel(t *testing.T) {
 	// A fetch-modify-Save cycle whose snapshot predates the rename and the
 	// binding must not undo them: UpdateSession writes neither.
 	// RenameSession and SetSessionChannel own them.
-	created.Cost = 1
-	saved, err := sessions.Save(t.Context(), created)
+	saved, err := sessions.Save(t.Context(), created, 1)
 	require.NoError(t, err)
 	require.InDelta(t, 1, saved.Cost, 0)
 	require.Equal(t, "renamed", saved.Title)

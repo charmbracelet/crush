@@ -615,6 +615,9 @@ func (c *coordinator) run(ctx context.Context, accept *AcceptedRun, report *repo
 	runID := RunIDFromContext(ctx)
 	channel := ChannelFromContext(ctx)
 	c.syncSessionChannel(ctx, sessionID, channel)
+	// Bill what a killed Crush left behind. This is not part of recovery, as
+	// that skips headless prompts and subagents with no dispatch on record.
+	c.rollUpCost(ctx, sessionID)
 	run := func() (*fantasy.AgentResult, error) {
 		call := SessionAgentCall{
 			SessionID:         sessionID,

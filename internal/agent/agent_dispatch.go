@@ -6,12 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"math"
 	"slices"
 	"sort"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"charm.land/fantasy"
@@ -182,11 +180,6 @@ type dispatchedAgent struct {
 	// instead of a report.
 	inline  bool
 	outcome runOutcome
-
-	// rolledUpCost is the child session's cumulative cost already added to
-	// the parent. Each run rolls up only what it spent since, since the
-	// child's own total is cumulative across every turn.
-	rolledUpCost atomic.Uint64
 }
 
 // runOutcome is what one run of a subagent returned.
@@ -476,7 +469,6 @@ func (c *coordinator) agentDispatchTool(ctx context.Context, parentAgentID strin
 					ToolCallID:     toolCallID,
 					Prompt:         params.Prompt,
 					SessionTitle:   "Subagent: " + label,
-					SkipCostRollup: true,
 					Label:          label,
 					Access:         access,
 					ReadOnly:       readOnly,
@@ -514,7 +506,7 @@ func (c *coordinator) runDispatched(ctx context.Context, entry *dispatchedAgent,
 		// A message can have started more during the wrap-up.
 		c.stopJobsOf(entry.SessionID)
 		untrack()
-		c.rollUpDispatchCost(context.Background(), entry)
+		c.rollUpCost(context.WithoutCancel(ctx), entry.SessionID)
 		// Settle before reporting: the report starts a parent turn, and
 		// that turn may well send this subagent a follow-up, which needs
 		// it idle.
@@ -608,25 +600,6 @@ func (c *coordinator) reopen(entry *dispatchedAgent, prompt string, agent Sessio
 		return resp, nil
 	})
 	return true
-}
-
-// rollUpDispatchCost adds what a subagent spent since the last roll-up to
-// its parent session.
-func (c *coordinator) rollUpDispatchCost(ctx context.Context, entry *dispatchedAgent) {
-	child, err := c.sessions.Get(ctx, entry.SessionID)
-	if err != nil {
-		return
-	}
-	previous := math.Float64frombits(entry.rolledUpCost.Load())
-	delta := child.Cost - previous
-	if delta <= 0 {
-		return
-	}
-	if _, err := c.sessions.AddCost(ctx, entry.ParentSessionID, delta); err != nil {
-		slog.Warn("Failed to roll up subagent cost", "label", entry.Label, "error", err)
-		return
-	}
-	entry.rolledUpCost.Store(math.Float64bits(child.Cost))
 }
 
 // reportDispatchResult delivers a finished subagent's output to the parent:
@@ -1034,8 +1007,7 @@ func (c *coordinator) rebuildDispatch(ctx context.Context, parentSessionID strin
 	}
 
 	sessionID := c.sessions.CreateAgentToolSessionID(record.MessageID, record.CallID)
-	child, err := c.sessions.Get(ctx, sessionID)
-	if err != nil {
+	if _, err := c.sessions.Get(ctx, sessionID); err != nil {
 		// The dispatch was recorded but its session is gone, so there is
 		// no history to reopen into.
 		return nil, err
@@ -1043,10 +1015,6 @@ func (c *coordinator) rebuildDispatch(ctx context.Context, parentSessionID strin
 
 	entry := newDispatchedAgent(label, record.Access, sessionID, parentSessionID, agent)
 	entry.readOnly = record.ReadOnly
-	// Seed the roll-up with what the child has already cost. The parent was
-	// billed for all of it during the original run, so starting from zero
-	// would bill the whole total a second time.
-	entry.rolledUpCost.Store(math.Float64bits(child.Cost))
 	return entry, nil
 }
 

@@ -35,12 +35,11 @@ func TestSummarizeKeepsConcurrentSessionChanges(t *testing.T) {
 	sa, env, sid, _ := newLeaseTestAgent(t, model)
 	seedSizedTurns(t, env, sid, 6, 5_000)
 	model.summary = func(ctx context.Context) (fantasy.StreamResponse, error) {
-		sess, err := env.sessions.Rename(ctx, sid, "renamed")
-		if err != nil {
+		if _, err := env.sessions.Rename(ctx, sid, "renamed"); err != nil {
 			return nil, err
 		}
-		sess.Cost += 5 // A subagent's cost, rolled up while the checkpoint is written.
-		if _, err := env.sessions.Save(ctx, sess); err != nil {
+		// A subagent's cost, rolled up while the checkpoint is written.
+		if _, err := env.sessions.AddCost(ctx, sid, 5); err != nil {
 			return nil, err
 		}
 		return pricedSummary(ctx)

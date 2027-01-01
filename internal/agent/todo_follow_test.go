@@ -125,7 +125,7 @@ func TestFollowUpIgnoresAListTheRequestDidNotTouch(t *testing.T) {
 	t.Parallel()
 	agent, model, env, sess := todoAgent(t, "noop", "Here is your answer.")
 	sess.Todos = []session.Todo{{Content: "old work", Status: session.TodoStatusInProgress}}
-	_, err := env.sessions.Save(t.Context(), sess)
+	_, err := env.sessions.Save(t.Context(), sess, 0)
 	require.NoError(t, err)
 	_, err = agent.Run(t.Context(), SessionAgentCall{SessionID: sess.ID, Prompt: "unrelated question"})
 	require.NoError(t, err)

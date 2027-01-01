@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"github.com/charmbracelet/crush/internal/agent/tools"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/discover"
+	"github.com/charmbracelet/crush/internal/session"
 )
 
 // subAgentParams holds the parameters for running a subagent.
@@ -22,10 +24,6 @@ type subAgentParams struct {
 	ToolCallID     string
 	Prompt         string
 	SessionTitle   string
-	// SkipCostRollup leaves billing the parent to the caller. Detached
-	// subagents roll their cost up themselves after every run, including
-	// runs that fail or are stopped part-way.
-	SkipCostRollup bool
 	// Label is the name the parent can reach this subagent by when one was
 	// assigned (a detached dispatch or an interactive blocking call).
 	Label string
@@ -133,6 +131,8 @@ func (c *coordinator) runSubAgentWithOutcome(ctx context.Context, params subAgen
 	if err != nil {
 		return subAgentRun{}, fmt.Errorf("create session: %w", err)
 	}
+	// A run that fails or is cancelled has spent money too.
+	defer c.rollUpCost(context.WithoutCancel(ctx), session.ID)
 
 	// A subagent works on its parent's behalf, so it inherits the parent's
 	// automatic approval. crush run approves its own session that way, and
@@ -163,19 +163,6 @@ func (c *coordinator) runSubAgentWithOutcome(ctx context.Context, params subAgen
 			Task:     truncateForStatus(params.Prompt, 1500),
 			ReadOnly: params.ReadOnly,
 		})
-	}
-
-	// Roll up cost after any wrap-up, so the parent's total covers the whole
-	// turn. A failure here must not discard output already produced.
-	if !params.SkipCostRollup {
-		if err := c.updateParentSessionCost(ctx, session.ID, params.SessionID); err != nil {
-			slog.Warn(
-				"Failed to update parent session cost",
-				"child_session", session.ID,
-				"parent_session", params.SessionID,
-				"error", err,
-			)
-		}
 	}
 
 	return subAgentRun{resp: resp, continuable: continuable}, nil
@@ -376,15 +363,11 @@ func withLastWords(reason string, step fantasy.StepResult) string {
 	return reason + "\n\nIts last output before stopping:\n\n" + text
 }
 
-// updateParentSessionCost accumulates the cost from a child session to its parent session.
-func (c *coordinator) updateParentSessionCost(ctx context.Context, childSessionID, parentSessionID string) error {
-	childSession, err := c.sessions.Get(ctx, childSessionID)
-	if err != nil {
-		return fmt.Errorf("get child session: %w", err)
+// rollUpCost bills what the subagents around sessionID spent. What fails here
+// is still owed at the next call, so a failure is only logged. A session that
+// was deleted while its subagent ran has nobody left to bill.
+func (c *coordinator) rollUpCost(ctx context.Context, sessionID string) {
+	if err := c.sessions.RollUpCost(ctx, sessionID); err != nil && !errors.Is(err, session.ErrNotFound) {
+		slog.Warn("Failed to roll up subagent cost", "session_id", sessionID, "error", err)
 	}
-
-	if _, err := c.sessions.AddCost(ctx, parentSessionID, childSession.Cost); err != nil {
-		return fmt.Errorf("add cost to parent session: %w", err)
-	}
-	return nil
 }

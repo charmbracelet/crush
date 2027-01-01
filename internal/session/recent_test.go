@@ -37,7 +37,7 @@ func TestRecentSession(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, recent.ID, last.ID, "renaming must not make a session the most recent")
 
-	_, err = sessions.Save(t.Context(), old)
+	_, err = sessions.Save(t.Context(), old, 0)
 	require.NoError(t, err)
 	last, err = sessions.GetLast(t.Context())
 	require.NoError(t, err)

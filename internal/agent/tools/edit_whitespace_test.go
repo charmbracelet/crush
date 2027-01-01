@@ -625,6 +625,13 @@ func TestNormalizedReplaceKeepsNestedIndentation(t *testing.T) {
 			"if c:\n\ta()\n\tb()\n\td()\nx = (e,\n\t f)\nif a:\n\ty()\n",
 		},
 		{
+			"old has a line one column off",
+			"def f():\n    a()\n    b()\n",
+			"  a()\n   b()",
+			"  a()\n   b()\n  if x:\n    c()",
+			"def f():\n    a()\n    b()\n    if x:\n        c()\n",
+		},
+		{
 			"alignment after tabs",
 			"void f() {\n  a(1,  2);\n}\n", "\ta(1, 2);", "\ta(1,\n\t  2);\n\t\tb();", "void f() {\n  a(1,\n    2);\n    b();\n}\n",
 		},

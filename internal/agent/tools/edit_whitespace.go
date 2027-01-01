@@ -275,7 +275,7 @@ func detectIndentUnit(lines []string) string {
 			return "\t"
 		}
 		// The " * text" of a block comment is aligned, not indented.
-		if len(indent) == 1 && line[1] == '*' {
+		if line[1] == '*' {
 			continue
 		}
 		if unit == 0 || len(indent) < unit {

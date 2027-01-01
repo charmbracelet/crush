@@ -331,6 +331,10 @@ func Load(ctx context.Context, workingDir, dataDir string, debug bool) (*ConfigS
 		assignIfNil(&cfg.Options.TUI.Transparent, true)
 	}
 
+	// Fetching the Hyper catalog below resolves its API key.
+	envVars, resolver, providerEnv, providerResolver := cfg.resolveEnvironment(workingDir)
+	store.envVars, store.resolver = envVars, resolver
+
 	// Only an empty list is fatal: stale providers beat none.
 	gens := currentProviderGens()
 	initSyncers(cfg)
@@ -347,8 +351,6 @@ func Load(ctx context.Context, workingDir, dataDir string, debug bool) (*ConfigS
 	}
 	store.knownProviders, store.providerGens = providers, gens
 
-	envVars, resolver, providerEnv, providerResolver := cfg.resolveEnvironment(workingDir)
-	store.envVars, store.resolver = envVars, resolver
 	store.configuredFromFile = configuredFromFiles(cfg)
 
 	// Hold writeMu during initial load to prevent configureProviders

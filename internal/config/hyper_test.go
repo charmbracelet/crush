@@ -15,6 +15,7 @@ import (
 	"charm.land/catwalk/v3/pkg/catwalk"
 	hyperp "github.com/charmbracelet/crush/internal/agent/hyper"
 	"github.com/charmbracelet/crush/internal/csync"
+	"github.com/charmbracelet/crush/internal/env"
 	"github.com/charmbracelet/crush/internal/oauth"
 	"github.com/stretchr/testify/require"
 )
@@ -222,6 +223,7 @@ func TestFreshOAuthTokenRenewsExpiredLogin(t *testing.T) {
 	})
 	store := &ConfigStore{
 		config:         &Config{Providers: providers},
+		resolver:       NewShellVariableResolver(env.NewFromMap(nil)),
 		globalDataPath: filepath.Join(t.TempDir(), "crush.json"),
 		exchangeToken: func(context.Context, string, string) (*oauth.Token, error) {
 			return &oauth.Token{AccessToken: "fresh-at", RefreshToken: "rt2", ExpiresAt: time.Now().Add(time.Hour).Unix()}, nil
@@ -229,7 +231,7 @@ func TestFreshOAuthTokenRenewsExpiredLogin(t *testing.T) {
 	}
 
 	require.Equal(t, "fresh-at", store.freshOAuthToken(t.Context(), ScopeGlobal, "hyper").AccessToken)
-	require.Equal(t, "fresh-at", ResolveHyperAPIKey(store.Config()), "the catalog fetch presents the renewed key")
+	require.Equal(t, "fresh-at", store.hyperClient().resolveKey(t.Context()), "the catalog fetch presents the renewed key")
 }
 
 func TestRealHyperClient_RetryOn401(t *testing.T) {
@@ -394,5 +396,44 @@ func TestLoad_RefreshesHyperLoginDuringColdCatalogFetch(t *testing.T) {
 		require.Equal(t, "bell", got.store.Config().Options.Notifications, "writes reload again once loaded")
 	case <-time.After(20 * time.Second):
 		t.Fatal("Load deadlocked refreshing the Hyper token")
+	}
+}
+
+// A templated Hyper key is resolved for the catalog fetch, which on a cold
+// start happens before the providers are configured.
+func TestLoad_ResolvesHyperKeyForCatalogFetch(t *testing.T) {
+	// Not parallel: swaps package-level provider state and the environment.
+	workDir, dataDir := isolateLoadEnv(t)
+	isolateHyperCredentials(t)
+	resetProviderState()
+	t.Cleanup(resetProviderState)
+
+	auth := make(chan string, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/provider/v3" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		select {
+		case auth <- r.Header.Get("Authorization"):
+		default:
+		}
+		_ = json.NewEncoder(w).Encode(catwalk.Provider{ID: "hyper", Name: "Hyper", Models: []catwalk.Model{{ID: "m"}}})
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("CATWALK_URL", srv.URL)
+	originalBaseURL := hyperp.BaseURL
+	hyperp.BaseURL = func() string { return srv.URL }
+	t.Cleanup(func() { hyperp.BaseURL = originalBaseURL })
+
+	require.NoError(t, os.WriteFile(filepath.Join(workDir, "crush.json"),
+		[]byte(`{"env": {"PART": "made"}, "providers": {"hyper": {"api_key": "$(echo $PART-key)"}}}`), 0o644))
+	_, err := Load(t.Context(), workDir, dataDir, false)
+	require.NoError(t, err)
+	select {
+	case got := <-auth:
+		require.Equal(t, "Bearer made-key", got)
+	default:
+		t.Fatal("the catalog was not fetched")
 	}
 }

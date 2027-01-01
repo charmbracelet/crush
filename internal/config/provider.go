@@ -68,9 +68,9 @@ func UpdateProviders(pathOrURL string) error {
 	return nil
 }
 
-// ResolveHyperAPIKey returns the Hyper API key from the environment or
-// the raw config value. The env var takes precedence.
-func ResolveHyperAPIKey(cfg *Config) string {
+// ResolveHyperAPIKey returns the Hyper API key from the environment, or else
+// the configured provider's key as resolved by resolve.
+func ResolveHyperAPIKey(cfg *Config, resolve func(ProviderConfig) string) string {
 	if key := os.Getenv("HYPER_API_KEY"); key != "" {
 		return key
 	}
@@ -81,7 +81,7 @@ func ResolveHyperAPIKey(cfg *Config) string {
 	if !ok {
 		return ""
 	}
-	return pc.APIKey
+	return resolve(pc)
 }
 
 // UpdateHyper updates the Hyper provider information from a specified URL.
@@ -98,7 +98,7 @@ func UpdateHyper(pathOrURL string) error {
 	case strings.HasPrefix(pathOrURL, "http://") || strings.HasPrefix(pathOrURL, "https://"):
 		client := realHyperClient{
 			baseURL:    pathOrURL,
-			resolveKey: func(context.Context) string { return ResolveHyperAPIKey(nil) },
+			resolveKey: func(context.Context) string { return ResolveHyperAPIKey(nil, nil) },
 		}
 		var err error
 		if _, data, err = client.Get(context.Background(), ""); err != nil {
@@ -137,7 +137,7 @@ func Providers(cfg *Config) ([]catwalk.Provider, error) {
 }
 
 // initSyncers configures the catalog syncers once per process. Hyper starts
-// on cfg's key; Load swaps in its store's live credential.
+// on the environment's key; Load swaps in its store's live credential.
 func initSyncers(cfg *Config) {
 	providerOnce.Do(func() {
 		if cfg.Options.DisableDefaultProviders {
@@ -147,7 +147,7 @@ func initSyncers(cfg *Config) {
 		catwalkSyncer.Init(newCatwalkClient(catwalkURL()).GetProviders, cachePathFor("providers"), autoupdate)
 		hyperSyncer.Init(realHyperClient{
 			baseURL:    hyper.BaseURL(),
-			resolveKey: func(context.Context) string { return ResolveHyperAPIKey(cfg) },
+			resolveKey: func(context.Context) string { return ResolveHyperAPIKey(nil, nil) },
 		}.Get, cachePathFor("hyper"), autoupdate)
 	})
 }

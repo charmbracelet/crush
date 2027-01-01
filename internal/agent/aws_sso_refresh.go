@@ -100,6 +100,11 @@ func (c *coordinator) loginAWS(providerCfg config.ProviderConfig) error {
 		slog.Error("AWS SSO refresh command failed", "provider", providerCfg.ID, "error", runErr)
 		return runErr
 	}
+	// A key command may depend on the login, so run it again. A failure is
+	// logged and leaves the key as it was.
+	if strings.Contains(providerCfg.APIKey, "$") {
+		_ = c.refreshAPIKey(providerCfg.ID)
+	}
 	if err := c.rebuildModels(runCtx); err != nil {
 		slog.Error("Failed to update models after AWS SSO refresh", "provider", providerCfg.ID, "error", err)
 		return err

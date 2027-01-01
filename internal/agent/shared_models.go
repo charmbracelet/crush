@@ -12,6 +12,8 @@ import (
 	"charm.land/catwalk/v3/pkg/catwalk"
 	"charm.land/fantasy"
 	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/shell"
+	"mvdan.cc/sh/v3/interp"
 )
 
 // ModelSet is the large and small model an agent sends requests through.
@@ -86,14 +88,15 @@ func (b *sharedBuild) refresh() (Model, error) {
 	return b.model, nil
 }
 
-// resolvedKey is a provider's API key as last resolved. Clients built under
-// the same config and generation share it, so a key command that is slow or
-// prompts runs once for all of them.
+// resolvedKey is a provider's API key as last resolved, shared by every build
+// so that a key command that is slow or prompts runs only when it has to. The
+// template and the resolver, which a config reload replaces, decide the value
+// until the provider refuses it.
 type resolvedKey struct {
-	mu              sync.Mutex
-	template, value string
-	cfg             *config.Config
-	gen             uint64
+	mu       sync.Mutex
+	resolver config.VariableResolver
+	template string
+	value    string
 }
 
 func (c *coordinator) resolvedKeyFor(providerID string) *resolvedKey {
@@ -101,47 +104,66 @@ func (c *coordinator) resolvedKeyFor(providerID string) *resolvedKey {
 	return key.(*resolvedKey)
 }
 
-// resolveAPIKey resolves a provider's API key for building a client.
-func (c *coordinator) resolveAPIKey(providerCfg config.ProviderConfig) (string, error) {
+// resolveAPIKey returns a provider's API key, or "" when it cannot be
+// resolved, since a local provider may not need one.
+func (c *coordinator) resolveAPIKey(providerCfg config.ProviderConfig) string {
 	key := c.resolvedKeyFor(providerCfg.ID)
 	key.mu.Lock()
 	defer key.mu.Unlock()
-	// Read before resolving: a change meanwhile leaves the key stale.
-	cfg, gen := c.cfg.Config(), c.modelsGen.Load()
-	if key.cfg == cfg && key.gen == gen && key.template == providerCfg.APIKey {
-		return key.value, nil
+	// Read before resolving: a reload meanwhile leaves the key stale.
+	resolver := c.cfg.Resolver()
+	if key.resolver == resolver && key.template == providerCfg.APIKey {
+		return key.value
 	}
 	value, err := c.cfg.Resolve(providerCfg.APIKey)
 	if err != nil {
-		return "", err
+		slog.Warn("Failed to resolve API key, continuing without one",
+			"provider", providerCfg.ID, "reason", keyFailure(err))
+		return ""
 	}
-	key.template, key.value, key.cfg, key.gen = providerCfg.APIKey, value, cfg, gen
-	return value, nil
+	key.resolver, key.template, key.value = resolver, providerCfg.APIKey, value
+	return value
 }
 
 // refreshAPIKey resolves a provider's API key again after a 401 and makes
 // every build rebuild with the result on its next use. It reads the live
 // config, as the key may have changed since the turn began. When resolving
-// fails, the existing builds stay.
+// fails, the key and the builds stay as they are.
 func (c *coordinator) refreshAPIKey(providerID string) error {
-	cfg := c.cfg.Config()
-	providerCfg, ok := cfg.Providers.Get(providerID)
+	providerCfg, ok := c.cfg.Config().Providers.Get(providerID)
 	if !ok {
 		return fmt.Errorf("%s %w", providerID, errModelProviderNotConfigured)
 	}
+	resolver := c.cfg.Resolver()
 	value, err := c.cfg.Resolve(providerCfg.APIKey)
 	if err != nil {
-		// The outer error quotes the configured value, which is the secret
-		// itself when a literal key merely contains a "$".
 		slog.Error("Failed to re-resolve API key after 401 error",
-			"provider", providerID, "error", cmp.Or(errors.Unwrap(err), err))
+			"provider", providerID, "reason", keyFailure(err))
 		return err
 	}
 	key := c.resolvedKeyFor(providerID)
 	key.mu.Lock()
-	defer key.mu.Unlock()
-	key.template, key.value, key.cfg, key.gen = providerCfg.APIKey, value, cfg, c.modelsGen.Add(1)
+	key.resolver, key.template, key.value = resolver, providerCfg.APIKey, value
+	key.mu.Unlock()
+	c.modelsGen.Add(1)
 	return nil
+}
+
+// keyFailure describes why an API key did not resolve, for the log. A literal
+// key that happens to contain a "$" fails too, and most errors then quote
+// part of it, so only a command that ran gets to explain itself.
+func keyFailure(err error) string {
+	status, exited := errors.AsType[interp.ExitStatus](err)
+	switch {
+	case shell.IsInterrupt(err):
+		return "the command timed out"
+	case !exited:
+		return "the value could not be expanded"
+	case status == 126 || status == 127:
+		return "a command could not be found or run"
+	}
+	// The outer error quotes the whole value.
+	return cmp.Or(errors.Unwrap(err), err).Error()
 }
 
 // latest returns the newest build of the model a turn started with, so a

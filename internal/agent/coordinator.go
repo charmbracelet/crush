@@ -220,6 +220,8 @@ type coordinator struct {
 
 	// awsRefresh shares one AWS SSO login among requests that need it.
 	awsRefresh singleflight.Group
+	// keyRefresh does the same for API keys resolved again after a 401.
+	keyRefresh singleflight.Group
 	// modelsGen counts rebuilds; shared builds refresh when it moves.
 	modelsGen atomic.Uint64
 	// builds shares provider clients across every agent and session.
@@ -1531,11 +1533,11 @@ func (c *coordinator) buildModelFromSelection(ctx context.Context, modelCfg conf
 	}, nil
 }
 
-// hyperAPIKey resolves the Hyper API key from the live config, so an
+// hyperAPIKey returns the Hyper API key from the live config, so an
 // OAuth token refreshed after the models were built is picked up by the
-// next credits fetch.
+// next credits fetch. It shares the key the models were built with.
 func (c *coordinator) hyperAPIKey() string {
-	return config.ResolveHyperAPIKey(c.cfg.Config())
+	return config.ResolveHyperAPIKey(c.cfg.Config(), c.resolveAPIKey)
 }
 
 // newHTTPClient avoids the SDK clients' fixed header timeout: Crush owns request timeouts.
@@ -1857,7 +1859,7 @@ func (c *coordinator) buildProvider(providerCfg config.ProviderConfig, model con
 		}
 	}
 
-	apiKey, _ := c.resolveAPIKey(providerCfg)
+	apiKey := c.resolveAPIKey(providerCfg)
 	baseURL, _ := c.cfg.Resolve(providerCfg.BaseURL)
 
 	switch providerCfg.ID {
@@ -2346,7 +2348,15 @@ func (c *coordinator) retryAfterUnauthorized(ctx context.Context, providerCfg co
 		return c.refreshAWSCredentials(ctx, providerCfg)
 	case strings.Contains(providerCfg.APIKey, "$"):
 		slog.Debug("Received 401. Refreshing API Key template and retrying", "provider", providerCfg.ID)
-		return c.refreshAPIKey(providerCfg.ID)
+		done := c.keyRefresh.DoChan(providerCfg.ID, func() (any, error) {
+			return nil, c.refreshAPIKey(providerCfg.ID)
+		})
+		select {
+		case res := <-done:
+			return res.Err
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	default:
 		return nil
 	}

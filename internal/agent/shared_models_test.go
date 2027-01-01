@@ -2,6 +2,7 @@ package agent
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"log/slog"
@@ -10,14 +11,18 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
+	"github.com/charmbracelet/crush/internal/agent/notify"
 	"github.com/charmbracelet/crush/internal/agent/prompt"
 	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/csync"
+	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -70,25 +75,197 @@ func TestRenewedCredentialKeepsProviderChangedMidTurn(t *testing.T) {
 	require.Equal(t, "Renamed", pc.Name)
 }
 
-// A key that cannot be resolved leaves the builds alone. It may be a literal
-// key that only looks like a template, so it must not reach the log.
-func TestFailedKeyRefreshKeepsBuildsAndHidesKey(t *testing.T) {
-	c, _ := newOverrideTestCoordinator(t)
-	before := c.mainModels().Large
-	pc, ok := c.cfg.Config().Providers.Get("mock")
-	require.True(t, ok)
-	pc.APIKey = "literal-key${"
-	c.cfg.Config().Providers.Set("mock", pc)
+// keyCommand is an api_key that prints the file key and counts its runs. It
+// runs in the working directory.
+const keyCommand = "$(echo run >> runs; cat key)"
 
+// newKeyCommandCoordinator gives the mock provider, whose large and small
+// models have a build each, an api_key from the config file. The key file
+// holds "first". Nothing is built with that key yet.
+func newKeyCommandCoordinator(t *testing.T, apiKey string) *coordinator {
+	t.Helper()
+	c, env := newOverrideTestCoordinator(t)
+	writeWorkingFile(t, c, "key", "first")
+	cfg := strings.Replace(overrideTestConfig, `"test-key"`, strconv.Quote(apiKey), 1)
+	require.NoError(t, os.WriteFile(filepath.Join(env.workingDir, "crush.json"), []byte(cfg), 0o644))
+	require.NoError(t, c.cfg.ReloadFromDisk(t.Context()))
+	_ = os.Remove(filepath.Join(env.workingDir, "runs"))
+	return c
+}
+
+func writeWorkingFile(t *testing.T, c *coordinator, name, content string) {
+	t.Helper()
+	require.NoError(t, os.WriteFile(filepath.Join(c.cfg.WorkingDir(), name), []byte(content), 0o600))
+}
+
+func commandRuns(t *testing.T, c *coordinator) int {
+	t.Helper()
+	runs, err := os.ReadFile(filepath.Join(c.cfg.WorkingDir(), "runs"))
+	if !os.IsNotExist(err) {
+		require.NoError(t, err)
+	}
+	return strings.Count(string(runs), "run")
+}
+
+func liveProvider(t *testing.T, c *coordinator, id string) config.ProviderConfig {
+	t.Helper()
+	pc, ok := c.cfg.Config().Providers.Get(id)
+	require.True(t, ok)
+	return pc
+}
+
+// Every build of a provider shares one run of its key command, which runs
+// again only when the template or the resolver changes.
+func TestBuildsShareOneResolvedKey(t *testing.T) {
+	t.Parallel()
+	c := newKeyCommandCoordinator(t, keyCommand)
+
+	models := c.mainModels()
+	require.NotEqual(t, buildID(models.Large.Model), buildID(models.Small.Model))
+	require.Equal(t, 1, commandRuns(t, c), "two builds, one run")
+
+	// Neither another provider's refusal nor an unrelated config change
+	// concerns this key.
+	require.NoError(t, c.refreshAPIKey("other"))
+	c.cfg.OverridePreferredModel(config.SelectedModelTypeSmall, config.SelectedModel{Provider: "mock", Model: "mock-thinker"})
+	rebuilt := c.mainModels()
+	require.NotEqual(t, buildID(models.Large.Model), buildID(rebuilt.Large.Model))
+	require.Equal(t, 1, commandRuns(t, c))
+
+	require.NoError(t, c.cfg.ReloadFromDisk(t.Context()))
+	before := commandRuns(t, c) // Loading runs the command too.
+	c.mainModels()
+	require.Equal(t, 1, commandRuns(t, c)-before, "a reload resolves again")
+
+	pc := liveProvider(t, c, "mock")
+	pc.APIKey = "entered"
+	require.Equal(t, "entered", c.resolveAPIKey(pc))
+}
+
+// A key command that starts failing must not take the working key away from
+// a later build, and one that never worked must not stop a local provider.
+func TestFailingKeyCommandKeepsLastGoodKey(t *testing.T) {
+	t.Parallel()
+	c := newKeyCommandCoordinator(t, keyCommand)
+	before := c.mainModels().Large
+
+	require.NoError(t, os.Remove(filepath.Join(c.cfg.WorkingDir(), "key")))
+	require.Error(t, c.refreshAPIKey("mock"))
+	require.Equal(t, buildID(before.Model), buildID(before.latest()), "a failed refresh rebuilds nothing")
+	require.NoError(t, c.rebuildModels(t.Context()))
+	require.Equal(t, "first", c.resolveAPIKey(liveProvider(t, c, "mock")))
+
+	local := newKeyCommandCoordinator(t, "$(exit 3)")
+	require.NoError(t, local.rebuildModels(t.Context()))
+	require.Empty(t, local.resolveAPIKey(liveProvider(t, local, "mock")))
+}
+
+// Requests refused together share one run of the key command, a cancelled
+// one stops waiting for it, and a key entered meanwhile wins over its result.
+func TestKeyRefreshSharesOneRunAndHonorsCancel(t *testing.T) {
+	t.Parallel()
+	c := newKeyCommandCoordinator(t, "unused")
+	pc := liveProvider(t, c, "mock")
+	// The run blocks until the test creates the release file.
+	pc.APIKey = "$(echo run >> runs; until [ -f release ]; do sleep 0.05; done; cat key)"
+	c.cfg.Config().Providers.Set("mock", pc)
+	t.Cleanup(func() { _ = os.WriteFile(filepath.Join(c.cfg.WorkingDir(), "release"), nil, 0o600) })
+
+	const callers = 5
+	joined := make(chan struct{}, callers)
+	canceledCtx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	canceled, others := make(chan error, 1), make(chan error, callers-1)
+	refuse := func(ctx context.Context, result chan<- error) {
+		result <- c.retryAfterUnauthorized(&joinedCtx{Context: ctx, joined: joined}, pc, nil)
+	}
+	go refuse(canceledCtx, canceled)
+	for range callers - 1 {
+		go refuse(t.Context(), others)
+	}
+	for range callers {
+		receive(t, joined, "callers to join the refresh")
+	}
+	// The run has read the old key once its command has started.
+	require.Eventually(t, func() bool { return commandRuns(t, c) > 0 }, 30*time.Second, 5*time.Millisecond)
+
+	cancel()
+	require.ErrorIs(t, receive(t, canceled, "the cancelled caller"), context.Canceled)
+	require.Empty(t, others, "the others still wait for the command")
+
+	entered := pc
+	entered.APIKey = "entered"
+	c.cfg.Config().Providers.Set("mock", entered)
+	writeWorkingFile(t, c, "release", "")
+	for range callers - 1 {
+		require.NoError(t, receive(t, others, "the shared refresh"))
+	}
+	require.Equal(t, 1, commandRuns(t, c))
+	require.Equal(t, "entered", c.resolveAPIKey(liveProvider(t, c, "mock")))
+}
+
+// Credits fetches send the resolved Hyper key the models use, without
+// running the key command each time. HYPER_API_KEY still comes first.
+func TestHyperCreditsUseTheSharedKey(t *testing.T) {
+	t.Setenv("HYPER_API_KEY", "")
+	c := newKeyCommandCoordinator(t, "unused")
+	c.cfg.Config().Providers.Set("hyper", config.ProviderConfig{ID: "hyper", APIKey: keyCommand})
+
+	require.Equal(t, "first", c.hyperAPIKey())
+	require.Equal(t, "first", c.hyperAPIKey())
+	require.Equal(t, 1, commandRuns(t, c))
+
+	writeWorkingFile(t, c, "key", "second")
+	require.NoError(t, c.refreshAPIKey("hyper"))
+	require.Equal(t, "second", c.hyperAPIKey())
+
+	t.Setenv("HYPER_API_KEY", "from-env")
+	require.Equal(t, "from-env", c.hyperAPIKey())
+}
+
+// A key command may need the AWS login, so it runs again after one.
+func TestAWSLoginResolvesKeyAgain(t *testing.T) {
+	t.Parallel()
+	c := newKeyCommandCoordinator(t, keyCommand)
+	broker := pubsub.NewBroker[notify.Notification]()
+	t.Cleanup(broker.Shutdown)
+	c.notify = broker
+	pc := liveProvider(t, c, "mock")
+	require.Equal(t, "first", c.resolveAPIKey(pc))
+
+	pc.AWSAuthRefresh = "echo second > key"
+	require.NoError(t, c.loginAWS(pc))
+	require.Equal(t, "second", c.resolveAPIKey(pc))
+}
+
+// A literal key that only looks like a template fails to resolve. No part of
+// it may reach the log, while a command that fails still says why.
+func TestKeyFailureHidesLiteralKeys(t *testing.T) {
+	c, _ := newOverrideTestCoordinator(t)
 	var logs bytes.Buffer
 	prev := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
 	t.Cleanup(func() { slog.SetDefault(prev) })
 
-	require.Error(t, c.refreshAPIKey("mock"))
-	require.Contains(t, logs.String(), "Failed to re-resolve API key")
-	require.NotContains(t, logs.String(), "literal-key")
-	require.Equal(t, buildID(before.Model), buildID(before.latest()))
+	for _, tc := range []struct{ name, key, want string }{
+		{"unclosed", "LEAKA${LEAKB", "could not be expanded"},
+		{"unset", "LEAKA${LEAKB:?LEAKC}", "could not be expanded"},
+		{"no such command", "LEAKA$(LEAKB)", "could not be found or run"},
+		{"no such path", "LEAKA$(/LEAKB)", "API key"},
+		{"command", "$(echo login expired >&2; exit 3)", "exit status 3: login expired"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logs.Reset()
+			pc := liveProvider(t, c, "mock")
+			pc.APIKey = tc.key
+			c.cfg.Config().Providers.Set("mock", pc)
+
+			require.Error(t, c.refreshAPIKey("mock"))
+			require.Empty(t, c.resolveAPIKey(pc))
+			require.Equal(t, 2, strings.Count(logs.String(), tc.want), logs.String())
+			require.NotContains(t, logs.String(), "LEAK")
+		})
+	}
 }
 
 // keyRenewalTest runs a subagent on a custom provider whose api_key is a

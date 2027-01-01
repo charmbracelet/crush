@@ -336,8 +336,14 @@ func configuredFromFiles(c *Config) bool {
 // hyperClient fetches the Hyper catalog with the store's live credential.
 func (s *ConfigStore) hyperClient() realHyperClient {
 	return realHyperClient{
-		baseURL:    hyperp.BaseURL(),
-		resolveKey: func(context.Context) string { return ResolveHyperAPIKey(s.Config()) },
+		baseURL: hyperp.BaseURL(),
+		resolveKey: func(context.Context) string {
+			return ResolveHyperAPIKey(s.Config(), func(pc ProviderConfig) string {
+				// The catalog is public, so go on without a key that fails.
+				key, _ := s.Resolve(pc.APIKey)
+				return key
+			})
+		},
 		refreshToken: func(ctx context.Context) error {
 			return s.RefreshOAuthToken(ctx, ScopeGlobal, hyperp.Name)
 		},

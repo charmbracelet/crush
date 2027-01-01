@@ -225,6 +225,8 @@ type coordinator struct {
 	// builds shares provider clients across every agent and session.
 	buildsMu sync.Mutex
 	builds   map[buildKey]*sharedBuild
+	// apiKeys holds a *resolvedKey for each provider ID.
+	apiKeys sync.Map
 
 	// sessionModels is the selection each session is pinned to.
 	sessionModelsMu sync.Mutex
@@ -1855,7 +1857,7 @@ func (c *coordinator) buildProvider(providerCfg config.ProviderConfig, model con
 		}
 	}
 
-	apiKey, _ := c.cfg.Resolve(providerCfg.APIKey)
+	apiKey, _ := c.resolveAPIKey(providerCfg)
 	baseURL, _ := c.cfg.Resolve(providerCfg.BaseURL)
 
 	switch providerCfg.ID {
@@ -2342,9 +2344,9 @@ func (c *coordinator) retryAfterUnauthorized(ctx context.Context, providerCfg co
 		return nil
 	case providerCfg.AWSAuthRefresh != "":
 		return c.refreshAWSCredentials(ctx, providerCfg)
-	case strings.Contains(providerCfg.APIKeyTemplate, "$"):
+	case strings.Contains(providerCfg.APIKey, "$"):
 		slog.Debug("Received 401. Refreshing API Key template and retrying", "provider", providerCfg.ID)
-		return c.refreshApiKeyTemplate(ctx, providerCfg)
+		return c.refreshAPIKey(providerCfg.ID)
 	default:
 		return nil
 	}
@@ -2398,7 +2400,7 @@ func isUnauthorized(err error) bool {
 // nil if no refresh mechanism is configured for the provider.
 func (c *coordinator) makeAuthRefreshCallback(providerCfg config.ProviderConfig) func(context.Context, *fantasy.ProviderError) error {
 	if providerCfg.OAuthToken == nil &&
-		!strings.Contains(providerCfg.APIKeyTemplate, "$") &&
+		!strings.Contains(providerCfg.APIKey, "$") &&
 		providerCfg.AWSAuthRefresh == "" {
 		return nil
 	}
@@ -2431,18 +2433,6 @@ func (c *coordinator) refreshRejectedOAuth2Token(ctx context.Context, providerCf
 		slog.Error("Failed to refresh OAuth token after 401 error", "provider", providerCfg.ID, "error", err)
 		return err
 	}
-	return c.rebuildModels(ctx)
-}
-
-func (c *coordinator) refreshApiKeyTemplate(ctx context.Context, providerCfg config.ProviderConfig) error {
-	newAPIKey, err := c.cfg.Resolve(providerCfg.APIKeyTemplate)
-	if err != nil {
-		slog.Error("Failed to re-resolve API key after 401 error", "provider", providerCfg.ID, "error", err)
-		return err
-	}
-
-	providerCfg.APIKey = newAPIKey
-	c.cfg.Config().Providers.Set(providerCfg.ID, providerCfg)
 	return c.rebuildModels(ctx)
 }
 

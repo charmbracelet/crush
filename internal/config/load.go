@@ -489,7 +489,6 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 		prepared.Name = p.Name
 		prepared.BaseURL = p.APIEndpoint
 		prepared.APIKey = p.APIKey
-		prepared.APIKeyTemplate = p.APIKey // Store original template for re-resolution
 		prepared.Type = p.Type
 		prepared.Models = p.Models
 		prepared.ExtraHeaders = headers
@@ -561,7 +560,6 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 		case catwalk.InferenceProvider("hyper"):
 			if apiKey := env.Get("HYPER_API_KEY"); apiKey != "" {
 				prepared.APIKey = apiKey
-				prepared.APIKeyTemplate = apiKey
 			} else {
 				v, err := resolver.ResolveValue(p.APIKey)
 				if v == "" || err != nil {
@@ -689,7 +687,6 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 		if (apiKey == "" || err != nil) && !providerConfig.UsesOAuth() {
 			slog.Warn("Provider is missing API key, this might be OK for local providers", "provider", id)
 		}
-		providerConfig.APIKeyTemplate = providerConfig.APIKey
 		baseURL, err := resolver.ResolveValue(providerConfig.BaseURL)
 		if baseURL == "" || err != nil {
 			slog.Warn("Skipping custom provider due to missing API endpoint", "provider", id, "error", err)

@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -83,6 +84,64 @@ func (b *sharedBuild) refresh() (Model, error) {
 	model.build = b
 	b.model, b.cfg, b.gen = model, cfg, gen
 	return b.model, nil
+}
+
+// resolvedKey is a provider's API key as last resolved. Clients built under
+// the same config and generation share it, so a key command that is slow or
+// prompts runs once for all of them.
+type resolvedKey struct {
+	mu              sync.Mutex
+	template, value string
+	cfg             *config.Config
+	gen             uint64
+}
+
+func (c *coordinator) resolvedKeyFor(providerID string) *resolvedKey {
+	key, _ := c.apiKeys.LoadOrStore(providerID, new(resolvedKey))
+	return key.(*resolvedKey)
+}
+
+// resolveAPIKey resolves a provider's API key for building a client.
+func (c *coordinator) resolveAPIKey(providerCfg config.ProviderConfig) (string, error) {
+	key := c.resolvedKeyFor(providerCfg.ID)
+	key.mu.Lock()
+	defer key.mu.Unlock()
+	// Read before resolving: a change meanwhile leaves the key stale.
+	cfg, gen := c.cfg.Config(), c.modelsGen.Load()
+	if key.cfg == cfg && key.gen == gen && key.template == providerCfg.APIKey {
+		return key.value, nil
+	}
+	value, err := c.cfg.Resolve(providerCfg.APIKey)
+	if err != nil {
+		return "", err
+	}
+	key.template, key.value, key.cfg, key.gen = providerCfg.APIKey, value, cfg, gen
+	return value, nil
+}
+
+// refreshAPIKey resolves a provider's API key again after a 401 and makes
+// every build rebuild with the result on its next use. It reads the live
+// config, as the key may have changed since the turn began. When resolving
+// fails, the existing builds stay.
+func (c *coordinator) refreshAPIKey(providerID string) error {
+	cfg := c.cfg.Config()
+	providerCfg, ok := cfg.Providers.Get(providerID)
+	if !ok {
+		return fmt.Errorf("%s %w", providerID, errModelProviderNotConfigured)
+	}
+	value, err := c.cfg.Resolve(providerCfg.APIKey)
+	if err != nil {
+		// The outer error quotes the configured value, which is the secret
+		// itself when a literal key merely contains a "$".
+		slog.Error("Failed to re-resolve API key after 401 error",
+			"provider", providerID, "error", cmp.Or(errors.Unwrap(err), err))
+		return err
+	}
+	key := c.resolvedKeyFor(providerID)
+	key.mu.Lock()
+	defer key.mu.Unlock()
+	key.template, key.value, key.cfg, key.gen = providerCfg.APIKey, value, cfg, c.modelsGen.Add(1)
+	return nil
 }
 
 // latest returns the newest build of the model a turn started with, so a

@@ -677,9 +677,11 @@ type UI struct {
 
 	// Prompt history for up/down navigation through previous messages.
 	promptHistory struct {
-		messages []string
-		index    int
-		draft    string
+		messages   []promptHistoryEntry
+		index      int
+		draft      string
+		recalled   string // Text as displayed after the editor normalizes it.
+		generation uint64
 	}
 }
 
@@ -1380,9 +1382,26 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 	case promptHistoryLoadedMsg:
+		if msg.generation != m.promptHistory.generation || msg.sessionID != m.currentSessionID() {
+			break
+		}
+		// A paste or an external edit can change the draft without a key press.
+		// Only keep navigating if the recalled text is still in the editor.
+		i := m.promptHistory.index
+		if i >= 0 && i < len(m.promptHistory.messages) && m.draftText() == m.promptHistory.recalled {
+			selected := m.promptHistory.messages[i]
+			index := slices.IndexFunc(msg.messages, func(entry promptHistoryEntry) bool {
+				return entry.messageID == selected.messageID && entry.shellIndex == selected.shellIndex
+			})
+			if index < 0 {
+				cmds = append(cmds, m.handleHistoryEscape(nil))
+			} else {
+				m.promptHistory.index = index
+			}
+		} else {
+			m.historyReset()
+		}
 		m.promptHistory.messages = msg.messages
-		m.promptHistory.index = -1
-		m.promptHistory.draft = ""
 
 	case closeDialogMsg:
 		m.dialog.CloseFrontDialog()
@@ -1440,6 +1459,9 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		switch msg.Type {
 		case pubsub.CreatedEvent:
 			cmds = append(cmds, m.appendSessionMessage(msg.Payload))
+			if msg.Payload.Role == message.User {
+				cmds = append(cmds, m.loadPromptHistory())
+			}
 			// A new message is a run boundary — a user prompt starting
 			// a turn or the agent replying/dequeueing. Drop the
 			// memoized busy state and re-fetch it and the queue
@@ -4016,7 +4038,7 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 				m.randomizePlaceholders()
 				m.historyReset()
 
-				return tea.Batch(m.sendMessage(value, attachments...), m.loadPromptHistory())
+				return m.sendMessage(value, attachments...)
 			case key.Matches(msg, m.keyMap.Chat.NewSession):
 				if !m.hasSession() {
 					break

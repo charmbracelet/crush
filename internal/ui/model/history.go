@@ -10,39 +10,51 @@ import (
 	"github.com/charmbracelet/crush/internal/message"
 )
 
+type promptHistoryEntry struct {
+	messageID  string
+	shellIndex int // -1 for text prompts.
+	text       string
+}
+
 // promptHistoryLoadedMsg is sent when prompt history is loaded.
 type promptHistoryLoadedMsg struct {
-	messages []string
+	messages   []promptHistoryEntry
+	sessionID  string
+	generation uint64
 }
 
 // loadPromptHistory loads user messages for history navigation. Both queries
 // stop at the 200 most recent entries; recall only steps back one at a time.
 func (m *UI) loadPromptHistory() tea.Cmd {
+	m.promptHistory.generation++
+	generation := m.promptHistory.generation
+	sessionID := m.currentSessionID()
+	ws := m.com.Workspace
 	return func() tea.Msg {
 		ctx := context.Background()
 		var messages []message.Message
 		var err error
 
-		if m.session != nil {
-			messages, err = m.com.Workspace.ListUserMessages(ctx, m.session.ID)
+		if sessionID != "" {
+			messages, err = ws.ListUserMessages(ctx, sessionID)
 		} else {
-			messages, err = m.com.Workspace.ListAllUserMessages(ctx)
+			messages, err = ws.ListAllUserMessages(ctx)
 		}
 		if err != nil {
 			slog.Error("Failed to load prompt history", "error", err)
-			return promptHistoryLoadedMsg{messages: nil}
+			return promptHistoryLoadedMsg{sessionID: sessionID, generation: generation}
 		}
 
-		texts := make([]string, 0, len(messages))
+		entries := make([]promptHistoryEntry, 0, len(messages))
 		for _, msg := range messages {
-			if text := msg.Content().Text; text != "" {
-				texts = append(texts, text)
+			if content := msg.Content(); content.Text != "" && !content.Hidden {
+				entries = append(entries, promptHistoryEntry{messageID: msg.ID, shellIndex: -1, text: content.Text})
 			}
-			for _, sc := range msg.ShellCommands() {
-				texts = append(texts, bangText("!", sc.Command))
+			for i, sc := range msg.ShellCommands() {
+				entries = append(entries, promptHistoryEntry{messageID: msg.ID, shellIndex: i, text: bangText("!", sc.Command)})
 			}
 		}
-		return promptHistoryLoadedMsg{messages: texts}
+		return promptHistoryLoadedMsg{messages: entries, sessionID: sessionID, generation: generation}
 	}
 }
 
@@ -174,9 +186,10 @@ func (m *UI) historyPrev() bool {
 	}
 	m.promptHistory.index = nextIndex
 	m.textarea.Reset()
-	m.textarea.InsertString(m.promptHistory.messages[nextIndex])
+	m.textarea.InsertString(m.promptHistory.messages[nextIndex].text)
 	m.textarea.MoveToBegin()
 	m.syncBangModeFromTextarea()
+	m.promptHistory.recalled = m.draftText()
 	return true
 }
 
@@ -196,8 +209,9 @@ func (m *UI) historyNext() bool {
 	}
 	m.promptHistory.index = nextIndex
 	m.textarea.Reset()
-	m.textarea.InsertString(m.promptHistory.messages[nextIndex])
+	m.textarea.InsertString(m.promptHistory.messages[nextIndex].text)
 	m.syncBangModeFromTextarea()
+	m.promptHistory.recalled = m.draftText()
 	return true
 }
 
@@ -206,6 +220,7 @@ func (m *UI) historyNext() bool {
 func (m *UI) historyReset() {
 	m.promptHistory.index = -1
 	m.promptHistory.draft = ""
+	m.promptHistory.recalled = ""
 }
 
 // isAtEditorStart returns true if we are at the 0 line and 0 col in the textarea.

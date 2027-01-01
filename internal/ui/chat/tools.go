@@ -180,7 +180,8 @@ type baseToolMessageItem struct {
 	// only and is cleared once the result arrives.
 	liveOutput string
 
-	sty             *styles.Styles
+	sty *styles.Styles
+	// anim is nil until [baseToolMessageItem.spinner] makes it.
 	anim            *anim.Anim
 	expandedContent bool
 	// workingDir is the session's working directory, used to display
@@ -201,10 +202,6 @@ type baseToolMessageItem struct {
 	// showImages makes the item show the picture of an image result.
 	showImages bool
 	image      toolImage
-	// links indexes the OSC 8 hyperlink spans in the last rendered
-	// output so a plain click on a URL opens it in the browser (see
-	// parseHyperlinkSpans for why the app must handle this itself).
-	links hyperlinkIndex
 }
 
 // LiveOutputItem is implemented by tool items that can show output while
@@ -257,9 +254,22 @@ func newBaseToolMessageItem(
 		status:                   status,
 		hasCappedWidth:           hasCappedWidth,
 	}
-	t.anim = newTurnAnim(sty, toolCall.ID, t.turnTimer.text)
 
 	return t
+}
+
+// spinner returns the call's animation, made on first use: it takes more
+// memory than the rest of a finished call, which never shows one.
+func (t *baseToolMessageItem) spinner() *anim.Anim {
+	if t.anim == nil {
+		t.anim = newTurnAnim(t.sty, t.toolCall.ID, t.turnTimer.text)
+	}
+	return t.anim
+}
+
+// takeSpinnerDrawn reports whether the spinner was drawn since the last call.
+func (t *baseToolMessageItem) takeSpinnerDrawn() bool {
+	return t.anim != nil && t.anim.TakeDrawn()
 }
 
 // CarriesTurnTimer reports whether the call's spinner is showing, which for
@@ -382,8 +392,27 @@ func (t *baseToolMessageItem) SetCompact(compact bool) {
 		return
 	}
 	t.isCompact = compact
+	t.dropCompactOutput()
 	t.clearCache()
 	t.Bump()
+}
+
+// dropCompactOutput lets go of the output of a compact call, which shows as
+// its header alone. Subagents run thousands of calls in a long session.
+func (t *baseToolMessageItem) dropCompactOutput() {
+	if t.isCompact && t.result != nil {
+		result := *t.result
+		result.Content, result.Data = "", ""
+		t.result = &result
+	}
+}
+
+// ReleaseRender implements [list.RenderReleaser].
+func (t *baseToolMessageItem) ReleaseRender() {
+	if t.isSpinning() {
+		return // Rendered again on every frame.
+	}
+	t.clearCache()
 }
 
 // ID returns the unique identifier for this tool message item.
@@ -398,7 +427,9 @@ func (t *baseToolMessageItem) Spinning() bool {
 
 // restyleAnim implements [animRestyler].
 func (t *baseToolMessageItem) restyleAnim() {
-	restyleWorkingAnim(t.anim, t.sty)
+	if t.anim != nil {
+		restyleWorkingAnim(t.anim, t.sty)
+	}
 }
 
 // Advance implements [Animatable].
@@ -414,7 +445,7 @@ func (t *baseToolMessageItem) restyleAnim() {
 // out of date. The anim still advances, so it keeps its phase for when
 // it is drawn again.
 func (t *baseToolMessageItem) Advance() bool {
-	if !t.isSpinning() || !t.anim.Advance() {
+	if !t.isSpinning() || !t.spinner().Advance() {
 		return false
 	}
 	if !t.renderStale() {
@@ -448,17 +479,14 @@ func (t *baseToolMessageItem) RawRender(width int) string {
 		// Take the timer before rendering, so a second that ticks over
 		// mid-render makes the next frame render again.
 		timer := t.timerKey()
-		t.anim.TakeDrawn()
+		t.takeSpinnerDrawn()
 		content = t.appendImageRows(t.renderTool(toolItemWidth), toolItemWidth)
 		t.rendered = true
-		t.animDrawn = t.anim.TakeDrawn()
+		t.animDrawn = t.takeSpinnerDrawn()
 		t.renderedTimer = timer
 
-		// Prepend hook indicator if hooks ran for this tool call.
 		if t.result != nil {
-			if hookLine := toolOutputHookIndicator(t.sty, t.result.Metadata, toolItemWidth); hookLine != "" {
-				content = hookLine + "\n\n" + content
-			}
+			content = withHookLines(t.sty, content, t.result.Metadata, toolItemWidth, t.isCompact)
 		}
 
 		height = lipgloss.Height(content)
@@ -489,10 +517,14 @@ func (t *baseToolMessageItem) renderTool(width int) string {
 		}
 		return joinToolParts(header, toolErrorContent(t.sty, t.result, width))
 	}
+	var spinner *anim.Anim
+	if t.isSpinning() || !t.toolCall.Finished {
+		spinner = t.spinner()
+	}
 	return t.toolRenderer.RenderTool(t.sty, width, &ToolRenderOpts{
 		ToolCall:        t.toolCall,
 		Result:          t.result,
-		Anim:            t.anim,
+		Anim:            spinner,
 		ExpandedContent: t.expandedContent,
 		Compact:         t.isCompact,
 		IsSpinning:      t.isSpinning(),
@@ -586,6 +618,7 @@ const toolTimerThreshold = 2 * time.Second
 // SetResult sets the tool result associated with this message item.
 func (t *baseToolMessageItem) SetResult(res *message.ToolResult) {
 	t.result = res
+	t.dropCompactOutput()
 	if res != nil {
 		t.liveOutput = ""
 	}
@@ -876,7 +909,7 @@ func toolErrorText(result *message.ToolResult) string {
 
 // toolErrorContent formats an error message with an ERROR or WARN tag.
 func toolErrorContent(sty *styles.Styles, result *message.ToolResult, width int) string {
-	if result == nil {
+	if result == nil || blockedByHook(result.Metadata) {
 		return ""
 	}
 	errContent := strings.ReplaceAll(toolErrorText(result), "\n", " ")
@@ -896,7 +929,7 @@ func toolErrorContent(sty *styles.Styles, result *message.ToolResult, width int)
 // expanded the whole message wraps with a hanging indent under the tag;
 // collapsed it keeps to one line and says how much it hid.
 func toolErrorBlock(sty *styles.Styles, result *message.ToolResult, width int, expanded bool) string {
-	if result == nil {
+	if result == nil || blockedByHook(result.Metadata) {
 		return ""
 	}
 	tag, msgStyle := sty.Tool.ErrorTag.Render("ERROR"), sty.Tool.ErrorMessage
@@ -1194,35 +1227,82 @@ func toolOutputSkillContent(sty *styles.Styles, name, description string) string
 	))
 }
 
-// toolOutputHookIndicator renders hook indicator lines from tool metadata.
-// Returns empty string if no hook metadata is present. Hook names are
-// sanitized (newlines replaced with ¶) and truncated to fit the available
-// horizontal space.
-func toolOutputHookIndicator(sty *styles.Styles, metadata string, width int) string {
-	if metadata == "" {
-		return ""
+// withHookLines adds the hooks that ran for a tool call to its content. A
+// compact call is one line in a list, so it leads, and only hooks that changed
+// or blocked something follow it.
+func withHookLines(sty *styles.Styles, content, metadata string, width int, compact bool) string {
+	ran := toolHooks(metadata)
+	if !compact {
+		width = cappedMessageWidth(width)
+		if lines := renderHookLines(sty, ran, width); lines != "" {
+			return wrapHookLines(lines, width) + "\n\n" + content
+		}
+		return content
 	}
+	ran = slices.DeleteFunc(ran, func(hi hooks.HookInfo) bool {
+		return hi.Decision != hooks.DecisionDeny.String() && !hi.Halt && !hi.InputRewrite && !hi.OutputRewrite
+	})
+	const indent = 2 // Under the tool's name, past its icon.
+	if lines := renderHookLines(sty, ran, width-indent); lines != "" {
+		return content + "\n" + indentLines(wrapHookLines(lines, width-indent), indent)
+	}
+	return content
+}
+
+// wrapHookLines wraps lines that do not fit, indenting what continues.
+func wrapHookLines(lines string, width int) string {
+	const indent = 2
+	out := strings.Split(lines, "\n")
+	for i, line := range out {
+		if lipgloss.Width(line) > width {
+			wrapped := lipgloss.Wrap(line, max(1, width-indent), "/")
+			out[i] = strings.ReplaceAll(wrapped, "\n", "\n"+strings.Repeat(" ", indent))
+		}
+	}
+	return strings.Join(out, "\n")
+}
+
+// blockedByHook reports whether a hook stopped the call before it ran. Its
+// error then only repeats what the hook's line says.
+func blockedByHook(metadata string) bool {
+	return slices.ContainsFunc(toolHooks(metadata), func(hi hooks.HookInfo) bool {
+		return hi.Event == hooks.EventPreToolUse && (hi.Halt || hi.Decision == hooks.DecisionDeny.String())
+	})
+}
+
+// toolHooks reads the hooks that ran for a tool call from its metadata.
+func toolHooks(metadata string) []hooks.HookInfo {
 	var meta struct {
-		Hook *hooks.HookMetadata `json:"hook"`
+		Hook hooks.HookMetadata `json:"hook"`
 	}
-	if err := json.Unmarshal([]byte(metadata), &meta); err != nil || meta.Hook == nil {
-		return ""
+	if metadata == "" || json.Unmarshal([]byte(metadata), &meta) != nil {
+		return nil
 	}
-	h := meta.Hook
-	if len(h.Hooks) == 0 {
+	return meta.Hook.Hooks
+}
+
+// renderHookLines renders one line for each hook. Names are sanitized
+// (newlines replaced with ¶) and truncated to fit the available horizontal
+// space.
+func renderHookLines(sty *styles.Styles, ran []hooks.HookInfo, width int) string {
+	if len(ran) == 0 {
 		return ""
 	}
 
 	// Sanitize names (replace newlines with ¶) and compute max widths
 	// for the name, matcher, and detail columns so they align. The name
-	// column is capped at maxHookNameWidth characters.
-	const maxHookNameWidth = 30
-	sanitizedNames := make([]string, len(h.Hooks))
-	details := make([]string, len(h.Hooks))
+	// column is capped at maxHookNameWidth characters, and a long reason only
+	// takes minHookDetailWidth from it.
+	const (
+		maxHookNameWidth   = 30
+		minHookDetailWidth = 20
+	)
+	sanitizedNames := make([]string, len(ran))
+	details := make([]string, len(ran))
 	maxNameWidth := 0
 	maxMatcherWidth := 0
 	maxDetailWidth := 0
-	for i, hi := range h.Hooks {
+	for i, hi := range ran {
 		sanitizedNames[i] = strings.ReplaceAll(hi.Name, "\n", "¶")
 		w := lipgloss.Width(sty.Tool.HookName.Render(sanitizedNames[i]))
 		if w > maxNameWidth {
@@ -1235,9 +1315,7 @@ func toolOutputHookIndicator(sty *styles.Styles, metadata string, width int) str
 			}
 		}
 		details[i] = hookDetail(sty, hi)
-		if dw := lipgloss.Width(details[i]); dw > maxDetailWidth {
-			maxDetailWidth = dw
-		}
+		maxDetailWidth = max(maxDetailWidth, min(lipgloss.Width(details[i]), minHookDetailWidth))
 	}
 
 	if maxNameWidth > maxHookNameWidth {
@@ -1260,7 +1338,7 @@ func toolOutputHookIndicator(sty *styles.Styles, metadata string, width int) str
 	}
 
 	var lines []string
-	for i, hi := range h.Hooks {
+	for i, hi := range ran {
 		name := truncateHookName(sanitizedNames[i], maxNameWidth)
 		lines = append(lines, renderHookLine(sty, hi, name, details[i], maxNameWidth, maxMatcherWidth))
 	}
@@ -1316,7 +1394,7 @@ func renderHookLine(sty *styles.Styles, hi hooks.HookInfo, rawName, detail strin
 
 	labelStyle := sty.Tool.HookLabel
 	arrowStyle := sty.Tool.HookArrow
-	if hi.Decision == "deny" {
+	if hi.Decision == hooks.DecisionDeny.String() || hi.Halt {
 		labelStyle = sty.Tool.HookDeniedLabel
 		arrowStyle = sty.Tool.HookDeniedLabel
 	}
@@ -1334,30 +1412,25 @@ func renderHookLine(sty *styles.Styles, hi hooks.HookInfo, rawName, detail strin
 
 // hookDetail returns the styled detail text for a single hook result.
 func hookDetail(sty *styles.Styles, hi hooks.HookInfo) string {
-	const (
-		okMessage      = "OK"
-		denialMessage  = "Denied"
-		rewroteMessage = "Rewrote Output"
-	)
-	switch hi.Decision {
-	case "deny":
-		if hi.Reason != "" {
-			return sty.Tool.HookDenied.Render(denialMessage) + " " + sty.Tool.HookDeniedReason.Render(hi.Reason)
-		}
-		return sty.Tool.HookDenied.Render(denialMessage)
-	case "allow":
-		result := sty.Tool.HookOK.Render(okMessage)
-		if hi.InputRewrite || hi.OutputRewrite {
-			result += " " + sty.Tool.HookRewrote.Render(rewroteMessage)
-		}
-		return result
-	default:
-		result := sty.Tool.HookOK.Render(okMessage)
-		if hi.InputRewrite || hi.OutputRewrite {
-			result += " " + sty.Tool.HookRewrote.Render(rewroteMessage)
-		}
-		return result
+	stopped := ""
+	switch {
+	case hi.Decision == hooks.DecisionDeny.String():
+		stopped = "Denied"
+	case hi.Halt:
+		stopped = "Halted"
 	}
+	if stopped != "" {
+		detail := sty.Tool.HookDenied.Render(stopped)
+		if hi.Reason != "" {
+			detail += " " + sty.Tool.HookDeniedReason.Render(strings.Join(strings.Fields(hi.Reason), " "))
+		}
+		return detail
+	}
+	detail := sty.Tool.HookOK.Render("OK")
+	if hi.InputRewrite || hi.OutputRewrite {
+		detail += " " + sty.Tool.HookRewrote.Render("Rewrote Output")
+	}
+	return detail
 }
 
 // getDigits returns the number of digits in a number.

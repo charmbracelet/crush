@@ -354,12 +354,6 @@ type MCPChannelReplyRoute struct {
 	TargetMeta string `json:"target_meta,omitempty" jsonschema:"description=Channel meta attribute carrying the reply target; defaults to sender (user route) or group (group route)"`
 }
 
-// isOrphanedToken reports whether this entry is a leftover OAuth token
-// with no real server config.
-func (m MCPConfig) isOrphanedToken() bool {
-	return m.Type == "" && m.Command == "" && m.URL == "" && m.OAuthToken != nil
-}
-
 // redacted returns a copy of m with its secrets replaced.
 func (m MCPConfig) redacted() MCPConfig {
 	m.Env = redactMap(m.Env)

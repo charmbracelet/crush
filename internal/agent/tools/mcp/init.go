@@ -16,7 +16,6 @@ import (
 	mcpoauth "github.com/charmbracelet/crush/internal/oauth/mcp"
 	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/charmbracelet/crush/internal/version"
-	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -174,8 +173,14 @@ func (mgr *Manager) Initialize(ctx context.Context, forceStart, localDisabled []
 	start := time.Now()
 
 	var wg sync.WaitGroup
+	servers := mgr.cfg.Config().MCP
+	// Read after the config, so that every session server in it is known.
+	sessionServers := mgr.cfg.Overrides().SessionMCP
 	// Initialize states for all configured MCPs
-	for name, m := range mgr.cfg.Config().MCP {
+	for name, m := range servers {
+		if _, ok := sessionServers[name]; ok {
+			continue // Whoever adds one starts it.
+		}
 		if slices.Contains(localDisabled, name) {
 			mgr.updateState(name, StateDisabled, nil, nil, Counts{})
 			slog.Debug("Skipping MCP disabled for this repository", "name", name)
@@ -473,25 +478,21 @@ func (mgr *Manager) getOrRenewClient(ctx context.Context, name string) (*ClientS
 // and channel replies do, time to rebuild a session that hangs.
 const maxPingTimeout = 10 * time.Second
 
-// pingSession pings a session with the server's configured timeout.
+// pingSession checks that a session's server answers within its configured
+// timeout.
 func pingSession(ctx context.Context, s *ClientSession, timeout time.Duration) error {
-	pingCtx, cancel := context.WithTimeout(ctx, min(timeout, maxPingTimeout))
-	defer cancel()
-	var params *mcp.PingParams
-	if version := s.InitializeResult().ProtocolVersion; version >= "2026-07-28" {
-		// MCP has no ping since this version. Its servers answer with
-		// MethodNotFound, but only to a request that has the metadata every
-		// request must carry now.
-		params = &mcp.PingParams{Meta: mcp.Meta{
-			mcp.MetaKeyProtocolVersion:    version,
-			mcp.MetaKeyClientCapabilities: map[string]any{},
-		}}
-	}
 	// Nobody signs in that fast. Rebuilding the session asks them to.
-	err := s.Ping(mcpoauth.WithoutInteractive(pingCtx), params)
-	// MethodNotFound means the server answered; it just doesn't implement ping.
-	var wireErr *jsonrpc.Error
-	if errors.As(err, &wireErr) && wireErr.Code == jsonrpc.CodeMethodNotFound {
+	ctx, cancel := context.WithTimeout(mcpoauth.WithoutInteractive(ctx), min(timeout, maxPingTimeout))
+	defer cancel()
+	var err error
+	if s.InitializeResult().ProtocolVersion >= "2026-07-28" {
+		// MCP has no ping since this version, and the SDK refuses to send one.
+		_, err = s.Discover(ctx, nil)
+	} else {
+		err = s.Ping(ctx, nil)
+	}
+	// The server answered; it just doesn't implement the method.
+	if isMethodNotFoundError(err) {
 		return nil
 	}
 	return err

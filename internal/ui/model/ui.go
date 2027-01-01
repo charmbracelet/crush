@@ -1309,6 +1309,9 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case memReleaseMsg:
 		cmds = append(cmds, m.releaseMemory(msg))
 
+	case nestedToolsMsg:
+		m.restoreNestedTools(msg)
+
 	case nestedTranscriptsMsg:
 		if cmd := m.applyNestedTranscripts(msg); cmd != nil {
 			cmds = append(cmds, cmd)
@@ -2168,7 +2171,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	}
 	// Last, as anything above may have changed what is in view.
-	if cmd := m.chat.syncImages(); cmd != nil {
+	if cmd := m.chat.syncViewport(); cmd != nil {
 		cmds = append(cmds, cmd)
 	}
 	if cmd := m.endFrameUpdate(); cmd != nil {
@@ -2375,11 +2378,12 @@ func (m *UI) handleConnectionEvent(msg workspace.ConnectionEvent) []tea.Cmd {
 // loadNestedToolCalls recursively attaches nested tool calls to
 // agent/agentic_fetch tools, building them from the nested transcripts the
 // session load read off the event loop (see loadNestedTranscripts). A tool
-// with no transcript keeps the nested tools it has.
+// with no transcript keeps the nested tools it has. attach gives each of items
+// its nested tools.
 //
 // A dispatch nested inside another agent is never the latest dispatch of
 // the session, so like replayDispatchReports it is settled here.
-func (m *UI) loadNestedToolCalls(items []chat.MessageItem, transcripts map[string][]message.Message) {
+func (m *UI) loadNestedToolCalls(items []chat.MessageItem, transcripts map[string][]message.Message, attach func(chat.NestedToolContainer, []chat.ToolMessageItem)) {
 	for _, item := range items {
 		nestedContainer, ok := item.(chat.NestedToolContainer)
 		if !ok {
@@ -2397,6 +2401,7 @@ func (m *UI) loadNestedToolCalls(items []chat.MessageItem, transcripts map[strin
 		agentSessionID := m.com.Workspace.CreateAgentToolSessionID(messageID, tc.ID)
 
 		nestedMsgs := transcripts[agentSessionID]
+		delete(transcripts, agentSessionID) // Each is attached once.
 		if len(nestedMsgs) == 0 {
 			continue
 		}
@@ -2431,10 +2436,9 @@ func (m *UI) loadNestedToolCalls(items []chat.MessageItem, transcripts map[strin
 		for i, nt := range nestedTools {
 			nestedMessageItems[i] = nt
 		}
-		m.loadNestedToolCalls(nestedMessageItems, transcripts)
+		m.loadNestedToolCalls(nestedMessageItems, transcripts, chat.NestedToolContainer.SetNestedTools)
 
-		// Set nested tools on the parent.
-		nestedContainer.SetNestedTools(nestedTools)
+		attach(nestedContainer, nestedTools)
 	}
 }
 
@@ -2724,13 +2728,14 @@ func (m *UI) handleChildSessionMessage(event pubsub.Event[message.Message]) tea.
 	for _, tc := range event.Payload.ToolCalls() {
 		found := false
 		for _, existingTool := range nestedTools {
-			if existingTool.ToolCall().ID == tc.ID {
+			// Some providers repeat call IDs in later messages.
+			if existingTool.ToolCall().ID == tc.ID && existingTool.MessageID() == event.Payload.ID {
 				existingTool.SetToolCall(tc)
 				found = true
 				break
 			}
 		}
-		if !found {
+		if !found && !agentItem.DroppedNestedTool(event.Payload.ID, tc.ID) {
 			// Create a new nested tool item.
 			nestedItem := chat.NewToolMessageItem(m.com.Styles, event.Payload.ID, tc, nil, false, m.com.Workspace.WorkingDir())
 			if simplifiable, ok := nestedItem.(chat.Compactable); ok {
@@ -2742,7 +2747,8 @@ func (m *UI) handleChildSessionMessage(event pubsub.Event[message.Message]) tea.
 
 	// Update nested tool results.
 	for _, tr := range event.Payload.ToolResults() {
-		for _, nestedTool := range nestedTools {
+		// A result does not name its call's message: it is for the latest.
+		for _, nestedTool := range slices.Backward(nestedTools) {
 			if nestedTool.ToolCall().ID == tr.ToolCallID {
 				nestedTool.SetResult(&tr)
 				break
@@ -4192,7 +4198,9 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 					cmds = append(cmds, cmd)
 				}
 			case key.Matches(msg, m.keyMap.Chat.Expand):
-				m.chat.ToggleExpandedSelectedItem()
+				if cmd := m.chat.ToggleExpandedSelectedItem(); cmd != nil {
+					cmds = append(cmds, cmd)
+				}
 			case key.Matches(msg, m.keyMap.Chat.Up):
 				m.markScrollOnly()
 				m.chat.ScrollBy(-1)

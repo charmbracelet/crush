@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -40,6 +41,11 @@ type fakeASOpts struct {
 	// in the authorization response, and the SDK rejects the authorization
 	// if no issuer comes back.
 	issSupported bool
+	// issuerSuffix is appended to the metadata issuer, for servers that
+	// publish it with a trailing slash.
+	issuerSuffix string
+	// noResourceMetadata leaves out the protected resource metadata.
+	noResourceMetadata bool
 }
 
 // newFakeAS starts an httptest server speaking enough of the OAuth
@@ -61,6 +67,10 @@ func newFakeAS(t *testing.T, opts fakeASOpts) (base, mcpURL string) {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/.well-known/oauth-protected-resource/mcp", func(w http.ResponseWriter, r *http.Request) {
+		if opts.noResourceMetadata {
+			http.NotFound(w, r)
+			return
+		}
 		writeJSON(w, map[string]any{
 			"resource":              baseURL + "/mcp",
 			"authorization_servers": []string{baseURL},
@@ -68,7 +78,7 @@ func newFakeAS(t *testing.T, opts fakeASOpts) (base, mcpURL string) {
 	})
 	mux.HandleFunc("/.well-known/oauth-authorization-server", func(w http.ResponseWriter, r *http.Request) {
 		meta := map[string]any{
-			"issuer":                           baseURL,
+			"issuer":                           baseURL + opts.issuerSuffix,
 			"authorization_endpoint":           baseURL + "/authorize",
 			"token_endpoint":                   baseURL + "/token",
 			"registration_endpoint":            baseURL + "/register",
@@ -83,6 +93,13 @@ func newFakeAS(t *testing.T, opts fakeASOpts) (base, mcpURL string) {
 	mux.HandleFunc("/register", func(w http.ResponseWriter, r *http.Request) {
 		if opts.failRegister {
 			http.Error(w, "registration not supported", http.StatusInternalServerError)
+			return
+		}
+		var client struct {
+			ResponseTypes []string `json:"response_types"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&client); err != nil || !slices.Equal(client.ResponseTypes, []string{"code"}) {
+			http.Error(w, "response_types is required", http.StatusBadRequest)
 			return
 		}
 		writeJSON(w, map[string]any{
@@ -993,6 +1010,49 @@ func TestHandler_RejectsWrongIssuer(t *testing.T) {
 	require.ErrorContains(t, authorizeWith401(t, h, base, mcpURL), "issuer")
 }
 
+// TestHandler_TrailingSlashIssuer covers servers whose issuer ends in "/".
+// RFC 9207 compares the redirect's iss with the metadata issuer as a plain
+// string, so the metadata issuer has to reach the SDK unmodified.
+func TestHandler_TrailingSlashIssuer(t *testing.T) {
+	tests := []struct {
+		name         string
+		issuerSuffix string
+		issSuffix    string
+		issSupported bool
+		wantErr      string
+	}{
+		{name: "advertised iss", issuerSuffix: "/", issSuffix: "/", issSupported: true},
+		{name: "unadvertised iss", issuerSuffix: "/", issSuffix: "/"},
+		{name: "iss adds a slash", issSuffix: "/", issSupported: true, wantErr: "does not match expected issuer"},
+		{name: "iss drops the slash", issuerSuffix: "/", issSupported: true, wantErr: "does not match expected issuer"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			base, mcpURL := newFakeAS(t, fakeASOpts{
+				clientID:     "c",
+				accessToken:  "a",
+				issSupported: tt.issSupported,
+				issuerSuffix: tt.issuerSuffix,
+			})
+			h, err := NewHandler("test", mcpURL, nil, nil, funcStore(func(*oauth.Token) {}), true, 0)
+			require.NoError(t, err)
+			t.Cleanup(h.Close)
+
+			h.openURL = browserRedirectIss("code123", base+tt.issSuffix)
+
+			err = authorizeWith401(t, h, base, mcpURL)
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+				require.Nil(t, h.Token())
+				return
+			}
+			require.NoError(t, err)
+			require.NotNil(t, h.Token())
+			require.Equal(t, "a", h.Token().AccessToken)
+		})
+	}
+}
+
 // newFakeMCP starts a server that refuses requests until a bearer token is
 // present, pointing at the given authorization server. It returns the MCP
 // endpoint URL.
@@ -1084,4 +1144,28 @@ func TestConnect_DeclinedLoginIsNotRepeated(t *testing.T) {
 	}, nil)
 	require.ErrorContains(t, err, "access_denied")
 	require.Equal(t, int64(1), opens.Load())
+}
+
+// The token exchange names the resource, and servers refuse it if the
+// authorization request did not.
+func TestHandler_AuthorizationNamesTheResource(t *testing.T) {
+	for name, noMetadata := range map[string]bool{"advertised": false, "not advertised": true} {
+		t.Run(name, func(t *testing.T) {
+			base, mcpURL := newFakeAS(t, fakeASOpts{clientID: "c", accessToken: "a", noResourceMetadata: noMetadata})
+			h, err := NewHandler("test", mcpURL, nil, nil, funcStore(func(*oauth.Token) {}), true, 0)
+			require.NoError(t, err)
+			t.Cleanup(h.Close)
+
+			var opened string
+			h.openURL = func(u string) error {
+				opened = u
+				return browserRedirect("code123")(u)
+			}
+			require.NoError(t, authorizeWith401(t, h, base, mcpURL))
+
+			u, err := url.Parse(opened)
+			require.NoError(t, err)
+			require.Equal(t, mcpURL, u.Query().Get("resource"))
+		})
+	}
 }

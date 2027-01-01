@@ -609,6 +609,9 @@ func (s *Shell) updateShellFromRunner(runner *interp.Runner) {
 	}
 }
 
+// JobsStoppedNote ends the stderr of a command whose & jobs had to be stopped.
+const JobsStoppedNote = "Stopped `&` jobs that were still running when the command returned. `wait` for them, or run a long-lived command as a background job of its own."
+
 // execCommon is the shared implementation for executing commands
 func (s *Shell) execCommon(ctx context.Context, command string, stdout, stderr io.Writer) (err error) {
 	// Let the pinentry watcher poll at full rate for the lifetime of the
@@ -636,7 +639,10 @@ func (s *Shell) execCommon(ctx context.Context, command string, stdout, stderr i
 		return fmt.Errorf("could not run command: %w", err)
 	}
 
-	err = runner.Run(ctx, line)
+	stopped, err := runStoppingJobs(ctx, runner, line)
+	if stopped {
+		fmt.Fprintln(stderr, JobsStoppedNote)
+	}
 	return err
 }
 

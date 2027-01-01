@@ -7,6 +7,7 @@ import (
 	"github.com/charmbracelet/crush/internal/agent/tools"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/message"
+	"github.com/charmbracelet/crush/internal/stringext"
 	"github.com/charmbracelet/crush/internal/ui/styles"
 )
 
@@ -50,7 +51,7 @@ func customToolHeader(call message.ToolCall) (title, summary string, ok bool) {
 // RenderTool implements the [ToolRenderer] interface.
 func (g *GenericToolRenderContext) RenderTool(sty *styles.Styles, width int, opts *ToolRenderOpts) string {
 	cappedWidth := cappedMessageWidth(width)
-	name := humanizedToolName(opts.ToolCall.Name)
+	name := stringext.PrettyName(opts.ToolCall.Name)
 	title, summary, custom := customToolHeader(opts.ToolCall)
 	if custom && title != "" {
 		name = title

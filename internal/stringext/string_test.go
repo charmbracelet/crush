@@ -69,3 +69,15 @@ func TestIsValidBase64(t *testing.T) {
 		})
 	}
 }
+
+func TestPrettyName(t *testing.T) {
+	t.Parallel()
+	for in, want := range map[string]string{
+		"mcp_github_get":  "Mcp Github Get",
+		"web-fetch":       "Web Fetch",
+		"job_output-tool": "Job Output Tool",
+		"API_KEY":         "Api Key",
+	} {
+		require.Equal(t, want, PrettyName(in))
+	}
+}

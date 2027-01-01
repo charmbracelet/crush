@@ -2228,7 +2228,7 @@ func prettifyToolName(name string) string {
 		return "Write"
 	}
 	if parts, ok := mcpname.Parse(name); ok {
-		return humanizedToolName(parts.Server) + " " + styles.ArrowRightIcon + " " + humanizedToolName(parts.Tool)
+		return stringext.PrettyName(parts.Server) + " " + styles.ArrowRightIcon + " " + stringext.PrettyName(parts.Tool)
 	}
-	return humanizedToolName(name)
+	return stringext.PrettyName(name)
 }

@@ -12,6 +12,11 @@ func Capitalize(text string) string {
 	return cases.Title(language.English, cases.Compact).String(text)
 }
 
+// PrettyName converts snake_case or kebab-case to Title Case.
+func PrettyName(name string) string {
+	return Capitalize(strings.NewReplacer("_", " ", "-", " ").Replace(name))
+}
+
 // NormalizeSpace normalizes whitespace in the given content string.
 // It replaces Windows-style line endings with Unix-style line endings,
 // converts tabs to four spaces, and trims leading and trailing newlines.

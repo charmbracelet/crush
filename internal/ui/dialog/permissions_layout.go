@@ -272,17 +272,10 @@ func (p *Permissions) renderToolName(width int) string {
 	toolName := p.permission.ToolName
 
 	if parts, ok := mcpname.Parse(toolName); ok {
-		toolName = fmt.Sprintf("%s %s %s", prettyName(parts.Server), styles.ArrowRightIcon, prettyName(parts.Tool))
+		toolName = fmt.Sprintf("%s %s %s", stringext.PrettyName(parts.Server), styles.ArrowRightIcon, stringext.PrettyName(parts.Tool))
 	}
 
 	return p.renderKeyValue("Tool", toolName, width)
-}
-
-// prettyName converts snake_case or kebab-case to Title Case.
-func prettyName(name string) string {
-	name = strings.ReplaceAll(name, "_", " ")
-	name = strings.ReplaceAll(name, "-", " ")
-	return stringext.Capitalize(name)
 }
 
 // renderButtonGroup renders the permission buttons joined by spacing,

@@ -52,8 +52,8 @@ func TestSessionMessagesUseSessionIndex(t *testing.T) {
 				role = "assistant"
 			}
 			_, err := tx.ExecContext(t.Context(),
-				`INSERT INTO messages (id, session_id, role, model, created_at, updated_at)
-				 VALUES (?, ?, ?, 'm', ?, ?)`,
+				`INSERT INTO messages (id, session_id, role, parts, model, created_at, updated_at)
+				 VALUES (?, ?, ?, '[{"type":"text","data":{"text":"hi"}}]', 'm', ?, ?)`,
 				fmt.Sprintf("%s-%d", id, m), id, role, s*100+m, s*100+m)
 			require.NoError(t, err)
 		}
@@ -82,6 +82,35 @@ func TestSessionMessagesUseSessionIndex(t *testing.T) {
 	require.Len(t, history, 50)
 	require.Equal(t, "s3-98", history[0].ID)
 	require.Equal(t, "s3-0", history[49].ID)
+}
+
+// TestUserMessagesSkipDamagedRows checks that one message that is not JSON
+// does not take the whole prompt history with it.
+func TestUserMessagesSkipDamagedRows(t *testing.T) {
+	t.Parallel()
+
+	conn, err := Connect(t.Context(), t.TempDir())
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+	_, err = conn.ExecContext(t.Context(), `INSERT INTO sessions (id, title, created_at, updated_at) VALUES ('s', 's', 0, 0)`)
+	require.NoError(t, err)
+	for id, parts := range map[string]string{
+		"good": `[{"type":"text","data":{"text":"hi"}}]`, "cut": `[{"type":"text","da`, "empty": "", "null": "null",
+	} {
+		_, err = conn.ExecContext(t.Context(),
+			`INSERT INTO messages (id, session_id, role, parts, created_at, updated_at) VALUES (?, 's', 'user', ?, 0, 0)`, id, parts)
+		require.NoError(t, err)
+	}
+
+	q := New(conn)
+	session, err := q.ListUserMessagesBySession(t.Context(), "s")
+	require.NoError(t, err)
+	all, err := q.ListAllUserMessages(t.Context())
+	require.NoError(t, err)
+	for _, got := range [][]Message{session, all} {
+		require.Len(t, got, 1)
+		require.Equal(t, "good", got[0].ID)
+	}
 }
 
 func queryPlan(t *testing.T, conn *sql.DB, query string, args ...any) string {

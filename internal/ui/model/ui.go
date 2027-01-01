@@ -675,12 +675,7 @@ type UI struct {
 	// nerdFonts reports whether the terminal renders Nerd Font glyphs.
 	nerdFonts bool
 
-	// Prompt history for up/down navigation through previous messages.
-	promptHistory struct {
-		messages []string
-		index    int
-		draft    string
-	}
+	promptHistory promptHistory
 }
 
 // New creates a new instance of the [UI] model.
@@ -1301,8 +1296,6 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if hasInProgressTodo(m.session.Todos) {
 			m.updateLayoutAndSize()
 		}
-		// Reload prompt history for the new session.
-		m.historyReset()
 		cmds = append(cmds, m.loadPromptHistory())
 		m.updateLayoutAndSize()
 
@@ -1380,9 +1373,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 	case promptHistoryLoadedMsg:
-		m.promptHistory.messages = msg.messages
-		m.promptHistory.index = -1
-		m.promptHistory.draft = ""
+		m.applyPromptHistory(msg)
 
 	case closeDialogMsg:
 		m.dialog.CloseFrontDialog()
@@ -1440,6 +1431,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		switch msg.Type {
 		case pubsub.CreatedEvent:
 			cmds = append(cmds, m.appendSessionMessage(msg.Payload))
+			cmds = append(cmds, m.recordPrompt(msg.Payload))
 			// A new message is a run boundary — a user prompt starting
 			// a turn or the agent replying/dequeueing. Drop the
 			// memoized busy state and re-fetch it and the queue
@@ -4016,7 +4008,7 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 				m.randomizePlaceholders()
 				m.historyReset()
 
-				return tea.Batch(m.sendMessage(value, attachments...), m.loadPromptHistory())
+				return m.sendMessage(value, attachments...)
 			case key.Matches(msg, m.keyMap.Chat.NewSession):
 				if !m.hasSession() {
 					break
@@ -4159,9 +4151,6 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 				} else if m.bangMode && newVal != "" {
 					m.bangWasEmpty = false
 				}
-
-				// Any text modification becomes the current draft.
-				m.updateHistoryDraft(curValue)
 
 				// After updating textarea, check if we need to filter completions.
 				// Skip filtering on the initial @ keystroke since items are loading async.

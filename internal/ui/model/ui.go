@@ -675,14 +675,7 @@ type UI struct {
 	// nerdFonts reports whether the terminal renders Nerd Font glyphs.
 	nerdFonts bool
 
-	// Prompt history for up/down navigation through previous messages.
-	promptHistory struct {
-		messages   []promptHistoryEntry
-		index      int
-		draft      string
-		recalled   string // Text as displayed after the editor normalizes it.
-		generation uint64
-	}
+	promptHistory promptHistory
 }
 
 // New creates a new instance of the [UI] model.
@@ -1303,8 +1296,6 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if hasInProgressTodo(m.session.Todos) {
 			m.updateLayoutAndSize()
 		}
-		// Reload prompt history for the new session.
-		m.historyReset()
 		cmds = append(cmds, m.loadPromptHistory())
 		m.updateLayoutAndSize()
 
@@ -1382,26 +1373,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 	case promptHistoryLoadedMsg:
-		if msg.generation != m.promptHistory.generation || msg.sessionID != m.currentSessionID() {
-			break
-		}
-		// A paste or an external edit can change the draft without a key press.
-		// Only keep navigating if the recalled text is still in the editor.
-		i := m.promptHistory.index
-		if i >= 0 && i < len(m.promptHistory.messages) && m.draftText() == m.promptHistory.recalled {
-			selected := m.promptHistory.messages[i]
-			index := slices.IndexFunc(msg.messages, func(entry promptHistoryEntry) bool {
-				return entry.messageID == selected.messageID && entry.shellIndex == selected.shellIndex
-			})
-			if index < 0 {
-				cmds = append(cmds, m.handleHistoryEscape(nil))
-			} else {
-				m.promptHistory.index = index
-			}
-		} else {
-			m.historyReset()
-		}
-		m.promptHistory.messages = msg.messages
+		m.applyPromptHistory(msg)
 
 	case closeDialogMsg:
 		m.dialog.CloseFrontDialog()
@@ -1459,9 +1431,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		switch msg.Type {
 		case pubsub.CreatedEvent:
 			cmds = append(cmds, m.appendSessionMessage(msg.Payload))
-			if msg.Payload.Role == message.User {
-				cmds = append(cmds, m.loadPromptHistory())
-			}
+			cmds = append(cmds, m.recordPrompt(msg.Payload))
 			// A new message is a run boundary — a user prompt starting
 			// a turn or the agent replying/dequeueing. Drop the
 			// memoized busy state and re-fetch it and the queue
@@ -4181,9 +4151,6 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 				} else if m.bangMode && newVal != "" {
 					m.bangWasEmpty = false
 				}
-
-				// Any text modification becomes the current draft.
-				m.updateHistoryDraft(curValue)
 
 				// After updating textarea, check if we need to filter completions.
 				// Skip filtering on the initial @ keystroke since items are loading async.

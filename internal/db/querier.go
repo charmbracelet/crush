@@ -49,7 +49,7 @@ type Querier interface {
 	InsertMCPEnabledServer(ctx context.Context, name string) error
 	InsertSkillsDisabled(ctx context.Context, name string) error
 	InsertSkillsEnabled(ctx context.Context, name string) error
-	// Backs prompt history when no session is open. Needs
+	// ListUserMessagesBySession for when no session is open. Needs
 	// idx_messages_role_created_at to seek rather than scan the table.
 	// Child sessions are excluded: a subagent's task prompt is a user
 	// message too, but the user never typed it, so it has no place in the
@@ -73,8 +73,10 @@ type Querier interface {
 	ListSessions(ctx context.Context) ([]Session, error)
 	ListSkillsDisabled(ctx context.Context) ([]string, error)
 	ListSkillsEnabled(ctx context.Context) ([]string, error)
-	// Backs prompt history, which steps back one entry at a time. The unary +
-	// keeps SQLite on the session index; see GetLastAssistantMessageBySession.
+	// Backs prompt history, which steps back one entry at a time, so it skips
+	// what the user did not type: reports, channel messages and hidden
+	// continuations. The unary + keeps SQLite on the session index; see
+	// GetLastAssistantMessageBySession.
 	ListUserMessagesBySession(ctx context.Context, sessionID string) ([]Message, error)
 	MaxLedgerSeq(ctx context.Context, sessionID string) (int64, error)
 	RecordFileRead(ctx context.Context, arg RecordFileReadParams) error

@@ -2,15 +2,18 @@ package model
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/charmbracelet/crush/internal/session"
+	"github.com/charmbracelet/crush/internal/ui/completions"
 	"github.com/charmbracelet/crush/internal/ui/dialog"
 	"github.com/charmbracelet/crush/internal/workspace"
 	"github.com/stretchr/testify/require"
@@ -34,7 +37,6 @@ func TestHistoryBangCommandStripsPrefixWhileAlreadyInBangMode(t *testing.T) {
 	u := newTestUI()
 	u.com.Workspace = historyWorkspace{}
 	u.promptHistory.messages = []promptHistoryEntry{{text: "!echo one"}, {text: "!echo two"}}
-	u.promptHistory.index = -1
 
 	require.True(t, u.historyPrev())
 	require.True(t, u.bangMode)
@@ -133,7 +135,6 @@ func TestBangDraftSurvivesRoundTrips(t *testing.T) {
 				u.com.Workspace = historyWorkspace{}
 				u.dialog = dialog.NewOverlay()
 				u.promptHistory.messages = []promptHistoryEntry{{text: "!!!other"}}
-				u.promptHistory.index = -1
 				u.textarea.SetValue(draft)
 				u.syncBangModeFromTextarea()
 				bang, interactive, private := u.bangMode, u.interactiveBang, u.privateBang
@@ -183,8 +184,8 @@ func TestPromptHistoryKeepsNegation(t *testing.T) {
 	loaded, ok := u.loadPromptHistory()().(promptHistoryLoadedMsg)
 	require.True(t, ok)
 	require.Equal(t, []promptHistoryEntry{
-		{shellIndex: 0, text: "! ! grep x f"},
-		{shellIndex: 1, text: "!ls"},
+		{text: "! ! grep x f"},
+		{text: "!ls"},
 	}, loaded.messages)
 }
 
@@ -207,12 +208,20 @@ var shellHistory = []message.Message{{Parts: []message.ContentPart{
 type promptHistoryWorkspace struct {
 	*countingWorkspace
 	messages          []message.Message
+	err               error
 	requestedSessions []string
+}
+
+func userPrompt(id, text string) message.Message {
+	return message.Message{
+		ID: id, SessionID: "s1", Role: message.User,
+		Parts: []message.ContentPart{message.TextContent{Text: text}},
+	}
 }
 
 func (w *promptHistoryWorkspace) ListUserMessages(_ context.Context, sessionID string) ([]message.Message, error) {
 	w.requestedSessions = append(w.requestedSessions, sessionID)
-	return w.messages, nil
+	return w.messages, w.err
 }
 
 func TestPromptHistoryIncludesPersistedUserMessage(t *testing.T) {
@@ -277,25 +286,33 @@ func TestPromptHistoryKeepsNewestSnapshot(t *testing.T) {
 func TestPromptHistoryLoadStaysWithOriginalSession(t *testing.T) {
 	t.Parallel()
 
-	ws := &promptHistoryWorkspace{countingWorkspace: &countingWorkspace{ready: true}}
+	ws := &promptHistoryWorkspace{
+		countingWorkspace: &countingWorkspace{ready: true},
+		messages:          []message.Message{userPrompt("one", "first session's prompt")},
+	}
 	u := newBusyUI(ws.countingWorkspace)
 	u.com.Workspace = ws
 	warmCaches(u, false)
-	u.historyReset()
-	cmd := u.loadPromptHistory()
-	u.session = &session.Session{ID: "s2"}
-	u.promptHistory.messages = []promptHistoryEntry{{text: "another session's prompt"}}
-	u.Update(cmd())
+	stale := u.loadPromptHistory()()
+	u.Update(stale)
 
-	require.Equal(t, []string{"s1"}, ws.requestedSessions)
+	// The old session's prompts are gone before the new ones are here.
+	u.session = &session.Session{ID: "s2"}
+	load := u.loadPromptHistory()
+	require.False(t, u.historyPrev())
+
+	ws.messages = []message.Message{userPrompt("two", "second session's prompt")}
+	u.Update(load())
+	u.Update(stale)
+	require.Equal(t, []string{"s1", "s2"}, ws.requestedSessions)
 	require.True(t, u.historyPrev())
-	require.Equal(t, "another session's prompt", u.textarea.Value())
+	require.Equal(t, "second session's prompt", u.textarea.Value())
 }
 
 func TestPromptHistoryRefreshPreservesDraft(t *testing.T) {
 	t.Parallel()
 
-	for _, change := range []string{"unchanged", "prepended", "removed"} {
+	for _, change := range []string{"unchanged", "prepended"} {
 		t.Run(change, func(t *testing.T) {
 			t.Parallel()
 
@@ -317,10 +334,7 @@ func TestPromptHistoryRefreshPreservesDraft(t *testing.T) {
 
 			if change != "unchanged" {
 				prompt.Parts = []message.ContentPart{message.TextContent{Text: "new prompt"}}
-				ws.messages = []message.Message{prompt}
-				if change == "prepended" {
-					ws.messages = append(ws.messages, old)
-				}
+				ws.messages = []message.Message{prompt, old}
 			}
 			_, cmd := u.Update(pubsub.Event[message.Message]{Type: pubsub.CreatedEvent, Payload: prompt})
 			for _, msg := range runCmd(cmd) {
@@ -329,13 +343,11 @@ func TestPromptHistoryRefreshPreservesDraft(t *testing.T) {
 				}
 			}
 
-			if change != "removed" {
-				require.Equal(t, "old prompt", u.textarea.Value())
+			require.Equal(t, "old prompt", u.textarea.Value())
+			require.True(t, u.historyNext())
+			if change == "prepended" {
+				require.Equal(t, "new prompt", u.textarea.Value())
 				require.True(t, u.historyNext())
-				if change == "prepended" {
-					require.Equal(t, "new prompt", u.textarea.Value())
-					require.True(t, u.historyNext())
-				}
 			}
 			require.Equal(t, "unsent draft", u.textarea.Value())
 		})
@@ -370,55 +382,175 @@ func TestPromptHistoryIgnoresHiddenContinuation(t *testing.T) {
 	require.Equal(t, "old prompt", u.textarea.Value())
 }
 
+// A session loaded again, as after a reconnect, keeps the recalled prompt and
+// the draft behind it, even if the prompt itself is gone.
 func TestPromptHistoryRefreshKeepsUneditedSelection(t *testing.T) {
 	t.Parallel()
-	u := newBusyUI(&countingWorkspace{ready: true})
-	warmCaches(u, false)
-	history := promptHistoryLoadedMsg{
-		sessionID: "s1",
-		messages:  []promptHistoryEntry{{messageID: "old", text: "first\r\nsecond"}},
+
+	for _, removed := range []bool{false, true} {
+		ws := &promptHistoryWorkspace{
+			countingWorkspace: &countingWorkspace{ready: true},
+			messages:          []message.Message{userPrompt("old", "first\r\nsecond")},
+		}
+		u := newBusyUI(ws.countingWorkspace)
+		u.com.Workspace = ws
+		warmCaches(u, false)
+		u.Update(u.loadPromptHistory()())
+		u.textarea.SetValue("unsent draft")
+		require.True(t, u.historyPrev())
+		recalled := u.textarea.Value()
+
+		old := ws.messages[0]
+		ws.messages = []message.Message{userPrompt("new", "new prompt")}
+		if !removed {
+			ws.messages = append(ws.messages, old)
+		}
+		_, cmd := u.Update(loadSessionMsg{session: &session.Session{ID: "s1"}})
+		loads := 0
+		for _, msg := range runCmd(cmd) {
+			if _, ok := msg.(promptHistoryLoadedMsg); ok {
+				loads++
+				u.Update(msg)
+			}
+		}
+		require.Equal(t, 1, loads)
+		require.Equal(t, recalled, u.textarea.Value())
+		require.True(t, u.historyNext())
+		if !removed {
+			require.Equal(t, "new prompt", u.textarea.Value())
+			require.True(t, u.historyNext())
+		}
+		require.Equal(t, "unsent draft", u.textarea.Value())
 	}
-	u.Update(history)
-	u.textarea.SetValue("unsent draft")
-	require.True(t, u.historyPrev())
-	u.Update(history)
-	require.True(t, u.historyNext())
-	require.Equal(t, "unsent draft", u.textarea.Value())
 }
 
-func TestPromptHistoryRefreshKeepsEdits(t *testing.T) {
+// However a recalled prompt is edited, it becomes the draft.
+func TestPromptHistoryKeepsEdits(t *testing.T) {
 	t.Parallel()
 
 	for name, edit := range map[string]tea.Msg{
 		"editor": openEditorMsg{Text: "!!!ls -a"},
 		"paste":  tea.PasteMsg{Content: " -a"},
 	} {
-		for _, change := range []string{"retained", "removed"} {
-			t.Run(name+" "+change, func(t *testing.T) {
-				t.Parallel()
-				u := newBusyUI(&countingWorkspace{ready: true})
-				warmCaches(u, false)
-				u.textarea.Focus()
-				history := promptHistoryLoadedMsg{
-					sessionID: "s1",
-					messages:  []promptHistoryEntry{{messageID: "old", text: "!!!ls"}},
-				}
-				u.Update(history)
-				u.textarea.SetValue("unsent draft")
-				require.True(t, u.historyPrev())
-				u.textarea.MoveToEnd()
-				u.Update(edit)
-				require.Equal(t, "!!!ls -a", u.draftText())
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-				if change == "removed" {
-					history.messages = nil
-				}
-				u.Update(history)
-				require.False(t, u.historyNext())
-				require.Equal(t, "!!!ls -a", u.draftText())
-			})
-		}
+			u := newBusyUI(&countingWorkspace{ready: true})
+			warmCaches(u, false)
+			u.textarea.Focus()
+			u.promptHistory.messages = []promptHistoryEntry{{"old", "!!!ls"}}
+			u.textarea.SetValue("unsent draft")
+			require.True(t, u.historyPrev())
+			u.textarea.MoveToEnd()
+			u.Update(edit)
+			require.Equal(t, "!!!ls -a", u.draftText())
+
+			require.False(t, u.historyNext())
+			require.Equal(t, "!!!ls -a", u.draftText())
+		})
 	}
+}
+
+func TestPromptHistoryKeepsNewline(t *testing.T) {
+	t.Parallel()
+
+	u := newBusyUI(&countingWorkspace{ready: true})
+	warmCaches(u, false)
+	u.completions = completions.New(lipgloss.NewStyle(), lipgloss.NewStyle(), lipgloss.NewStyle())
+	u.textarea.Focus()
+	u.promptHistory.messages = []promptHistoryEntry{{"old", "old prompt"}}
+	u.textarea.SetValue("unsent draft")
+	require.True(t, u.historyPrev())
+	u.textarea.MoveToEnd()
+	u.handleKeyPressMsg(tea.KeyPressMsg{Code: 'j', Mod: tea.ModCtrl})
+	require.Equal(t, "old prompt\n", u.textarea.Value())
+	require.False(t, u.historyNext())
+	u.handleHistoryEscape(nil)
+	require.Equal(t, "old prompt\n", u.textarea.Value())
+}
+
+// Closing the external editor without a change goes on browsing.
+func TestPromptHistoryUneditedInEditor(t *testing.T) {
+	t.Parallel()
+
+	u := newBusyUI(&countingWorkspace{ready: true})
+	warmCaches(u, false)
+	u.promptHistory.messages = []promptHistoryEntry{{"old", "!ls"}}
+	u.textarea.SetValue("unsent draft")
+	require.True(t, u.historyPrev())
+	u.Update(openEditorMsg{Text: "!ls"})
+	require.True(t, u.historyNext())
+	require.Equal(t, "unsent draft", u.draftText())
+}
+
+// The landing screen recalls prompts of every session, from the first load on.
+func TestPromptHistoryOnLandingScreen(t *testing.T) {
+	t.Parallel()
+
+	u := newTestUI()
+	u.com.Workspace = shellHistoryWorkspace{}
+	u.Update(u.loadPromptHistory()())
+	require.True(t, u.historyPrev())
+	require.Equal(t, "! ! grep x f", u.draftText())
+	require.True(t, u.historyPrev())
+	require.Equal(t, "!ls", u.draftText())
+	require.False(t, u.historyPrev())
+}
+
+// A load that fails leaves the prompts and the text in the editor alone.
+func TestPromptHistoryFailedLoadChangesNothing(t *testing.T) {
+	t.Parallel()
+
+	ws := &promptHistoryWorkspace{
+		countingWorkspace: &countingWorkspace{ready: true},
+		messages:          []message.Message{userPrompt("old", "old prompt")},
+	}
+	u := newBusyUI(ws.countingWorkspace)
+	u.com.Workspace = ws
+	warmCaches(u, false)
+	u.Update(u.loadPromptHistory()())
+	u.textarea.SetValue("unsent draft")
+	require.True(t, u.historyPrev())
+
+	ws.messages, ws.err = nil, errors.New("database is locked")
+	u.Update(u.loadPromptHistory()())
+	require.Equal(t, "old prompt", u.textarea.Value())
+	require.True(t, u.historyNext())
+	require.Equal(t, "unsent draft", u.textarea.Value())
+	require.True(t, u.historyPrev())
+
+	// The next prompt loads what is missing.
+	ws.messages, ws.err = []message.Message{userPrompt("new", "new prompt"), userPrompt("old", "old prompt")}, nil
+	load := u.recordPrompt(ws.messages[0])
+	require.NotNil(t, load)
+	u.Update(load())
+	require.Len(t, u.promptHistory.messages, 2)
+	require.Nil(t, u.recordPrompt(ws.messages[0]))
+}
+
+// Messages sent in a loaded session are recorded without reading it again,
+// and only if the user typed them.
+func TestPromptHistoryRecordsWithoutLoading(t *testing.T) {
+	t.Parallel()
+
+	ws := &promptHistoryWorkspace{countingWorkspace: &countingWorkspace{ready: true}}
+	u := newBusyUI(ws.countingWorkspace)
+	u.com.Workspace = ws
+	warmCaches(u, false)
+	u.Update(u.loadPromptHistory()())
+
+	prompt := userPrompt("prompt", "my prompt")
+	shell := message.Message{ID: "shell", Role: message.User, Parts: []message.ContentPart{message.ShellCommand{Command: "ls"}}}
+	report := message.Message{ID: "report", Role: message.User, Parts: []message.ContentPart{message.SubAgentReport{Label: "job", Output: "done"}}}
+	hidden := message.Message{ID: "hidden", Role: message.User, Parts: []message.ContentPart{message.TextContent{Text: "Go on.", Hidden: true}}}
+	channel := userPrompt("channel", `<channel source="signal">hi</channel>`)
+	reply := message.Message{ID: "reply", Role: message.Assistant, Parts: []message.ContentPart{message.TextContent{Text: "Sure."}}}
+	// An event can arrive twice, as after a reconnect.
+	for _, msg := range []message.Message{prompt, report, hidden, channel, reply, shell, prompt} {
+		require.Nil(t, u.recordPrompt(msg))
+	}
+	require.Equal(t, []promptHistoryEntry{{"shell", "!ls"}, {"prompt", "my prompt"}}, u.promptHistory.messages)
+	require.Len(t, ws.requestedSessions, 1)
 }
 
 func TestPromptHistoryRefreshKeepsDuplicateSelection(t *testing.T) {

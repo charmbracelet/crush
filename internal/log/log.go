@@ -80,7 +80,7 @@ func RecoverPanic(name string, cleanup func()) {
 			fmt.Fprintf(file, "Time: %s\n\n", time.Now().Format(time.RFC3339))
 			fmt.Fprintf(file, "Stack Trace:\n%s\n", debug.Stack())
 		} else {
-			slog.Error("Failed to write panic log", "name", name, "panic", r, "error", err)
+			slog.Error("Failed to write panic log", "name", name, "panic", r, "error", err, "stack", string(debug.Stack()))
 		}
 
 		// Execute cleanup function if provided, whether or not the panic

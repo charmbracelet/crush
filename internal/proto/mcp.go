@@ -143,6 +143,9 @@ type MCPClientInfo struct {
 	PromptCount   int       `json:"prompt_count,omitempty"`
 	ResourceCount int       `json:"resource_count,omitempty"`
 	ConnectedAt   time.Time `json:"connected_at"`
+	// SignInID is the request for more scopes that is pending, if any (see
+	// [MCPPendingAuthServer]).
+	SignInID string `json:"sign_in_id,omitempty"`
 	// Channel reports whether this server is an active channel.
 	Channel bool `json:"channel,omitempty"`
 	// ChannelOptIn reports whether the server is opted in as a channel,

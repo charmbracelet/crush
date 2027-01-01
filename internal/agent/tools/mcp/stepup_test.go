@@ -321,7 +321,7 @@ func requireEnds(t *testing.T, done <-chan error) error {
 
 func TestCallWaitsForSignIn(t *testing.T) {
 	mgr, _ := startScoped(t, newScopedServer(t, false))
-	mgr.SetCanSignIn(func() bool { return true })
+	mgr.SetCanSignIn(func(context.Context) (string, bool) { return "", true })
 	first, second := goCall(t, t.Context(), mgr, "write"), goCall(t, t.Context(), mgr, "write")
 
 	_, err := signInAs(t, mgr, grantAsked)
@@ -336,7 +336,7 @@ func TestCallEndsWithoutSignIn(t *testing.T) {
 		end  func(*testing.T, *Manager, context.CancelFunc)
 		want string
 	}{
-		"the user closes the prompt": {func(_ *testing.T, mgr *Manager, _ context.CancelFunc) { mgr.DeclineAuth("srv") }, "declined"},
+		"the user closes the prompt": {func(_ *testing.T, mgr *Manager, _ context.CancelFunc) { mgr.DeclineAuth("srv", "") }, "declined"},
 		"the user stops the call":    {func(_ *testing.T, _ *Manager, stop context.CancelFunc) { stop() }, "context canceled"},
 		"the server is turned off": {func(t *testing.T, mgr *Manager, _ context.CancelFunc) {
 			require.NoError(t, mgr.DisableSingle("srv"))
@@ -348,7 +348,7 @@ func TestCallEndsWithoutSignIn(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			mgr, _ := startScoped(t, newScopedServer(t, false))
-			mgr.SetCanSignIn(func() bool { return true })
+			mgr.SetCanSignIn(func(context.Context) (string, bool) { return "", true })
 			ctx, stop := context.WithCancel(t.Context())
 			defer stop()
 			done := goCall(t, ctx, mgr, "write")
@@ -361,11 +361,11 @@ func TestCallEndsWithoutSignIn(t *testing.T) {
 // A refresh must not take the prompt away that a call waits for.
 func TestRefreshKeepsThePrompt(t *testing.T) {
 	mgr, _ := startScoped(t, newScopedServer(t, false))
-	mgr.SetCanSignIn(func() bool { return true })
+	mgr.SetCanSignIn(func(context.Context) (string, bool) { return "", true })
 	done := goCall(t, t.Context(), mgr, "write")
 	require.NoError(t, mgr.RefreshTools(t.Context(), "srv"))
 	require.Len(t, mgr.PendingAuthMCPs(), 1)
-	mgr.DeclineAuth("srv")
+	mgr.DeclineAuth("srv", "")
 	require.ErrorIs(t, requireEnds(t, done), errSignInDeclined)
 }
 
@@ -374,22 +374,22 @@ func TestRefreshKeepsThePrompt(t *testing.T) {
 func TestAskForScopesIgnoresAnOldSession(t *testing.T) {
 	mgr, _ := startScoped(t, newScopedServer(t, false))
 	refused := &mcpoauth.InsufficientScopeError{Scopes: []string{"write"}}
-	pending, err := mgr.askForScopes("srv", "write", nil, &ClientSession{}, refused)
+	pending, err := mgr.askForScopes("srv", &ClientSession{}, &ask{refused: refused})
 	require.NoError(t, err)
 	require.Nil(t, pending)
 	requireState(t, mgr, StateConnected)
 
 	old, _ := mgr.sessions.Get("srv")
 	require.NoError(t, mgr.DisableSingle("srv"))
-	_, err = mgr.askForScopes("srv", "write", nil, old, refused)
+	_, err = mgr.askForScopes("srv", old, &ask{refused: refused})
 	require.ErrorIs(t, err, ErrClientNotFound)
 }
 
 func TestDeclinedSignInKeepsTheServer(t *testing.T) {
 	mgr, _ := startScoped(t, newScopedServer(t, false))
-	mgr.SetCanSignIn(func() bool { return true })
+	mgr.SetCanSignIn(func(context.Context) (string, bool) { return "", true })
 	done := goCall(t, t.Context(), mgr, "write")
-	mgr.DeclineAuth("srv")
+	mgr.DeclineAuth("srv", "")
 	require.ErrorIs(t, requireEnds(t, done), errSignInDeclined)
 	requireState(t, mgr, StateConnected)
 	_, err := mgr.RunTool(t.Context(), "srv", "read", "{}")
@@ -400,7 +400,7 @@ func TestDeclinedSignInKeepsTheServer(t *testing.T) {
 // that wait for one.
 func TestReconcileSparesAServerThatAsks(t *testing.T) {
 	mgr, store := startScoped(t, newScopedServer(t, false))
-	mgr.SetCanSignIn(func() bool { return true })
+	mgr.SetCanSignIn(func(context.Context) (string, bool) { return "", true })
 	done := goCall(t, t.Context(), mgr, "write")
 	mgr.reconcileOnce(t.Context())
 	require.Len(t, mgr.PendingAuthMCPs(), 1)
@@ -429,7 +429,7 @@ func TestStepUpKeepsTheSessionIfConnectingFails(t *testing.T) {
 func TestCallEndsWhenItsSessionFails(t *testing.T) {
 	server := newScopedServer(t, false)
 	mgr, _ := startScoped(t, server)
-	mgr.SetCanSignIn(func() bool { return true })
+	mgr.SetCanSignIn(func(context.Context) (string, bool) { return "", true })
 	done := goCall(t, t.Context(), mgr, "write")
 	server.failing.Store("tools/list")
 	require.Error(t, mgr.RefreshTools(t.Context(), "srv"))
@@ -458,7 +458,7 @@ func TestAskingWhileTheSessionFails(t *testing.T) {
 	mgr.updateState("srv", StateError, errors.New("gone"), session, Counts{}, func(*ClientInfo) {
 		go func() {
 			defer close(asked)
-			pending, _ = mgr.askForScopes("srv", "write", nil, session, &mcpoauth.InsufficientScopeError{Scopes: []string{"write"}})
+			pending, _ = mgr.askForScopes("srv", session, &ask{refused: &mcpoauth.InsufficientScopeError{Scopes: []string{"write"}}})
 		}()
 		select {
 		case <-asked:
@@ -493,7 +493,7 @@ func TestSigningInToAConnectedServerSparesIt(t *testing.T) {
 func TestStartingAServerThatAsks(t *testing.T) {
 	server := newScopedServer(t, false)
 	mgr, _ := startScoped(t, server)
-	mgr.SetCanSignIn(func() bool { return true })
+	mgr.SetCanSignIn(func(context.Context) (string, bool) { return "", true })
 	done := goCall(t, t.Context(), mgr, "write")
 	server.failing.Store("tools/list")
 	require.Error(t, mgr.InitializeSingle(t.Context(), "srv"))
@@ -564,16 +564,16 @@ func startSignIn(t *testing.T, mgr *Manager) <-chan error {
 
 func TestEndingASignInStopsItsFlow(t *testing.T) {
 	for name, end := range map[string]func(*Manager, context.CancelFunc){
-		"declined":             func(mgr *Manager, _ context.CancelFunc) { mgr.DeclineAuth("srv") },
+		"declined":             func(mgr *Manager, _ context.CancelFunc) { mgr.DeclineAuth("srv", "") },
 		"the last call leaves": func(_ *Manager, stop context.CancelFunc) { stop() },
 		"the last client leaves": func(mgr *Manager, _ context.CancelFunc) {
-			mgr.SetCanSignIn(func() bool { return false })
+			mgr.SetCanSignIn(func(context.Context) (string, bool) { return "", false })
 			mgr.RecheckSignIns()
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			mgr, _ := startScoped(t, newScopedServer(t, false))
-			mgr.SetCanSignIn(func() bool { return true })
+			mgr.SetCanSignIn(func(context.Context) (string, bool) { return "", true })
 			ctx, stop := context.WithCancel(t.Context())
 			defer stop()
 			done := goCall(t, ctx, mgr, "write")
@@ -589,7 +589,7 @@ func TestEndingASignInStopsItsFlow(t *testing.T) {
 
 func TestSignInStaysForTheOtherCalls(t *testing.T) {
 	mgr, _ := startScoped(t, newScopedServer(t, false))
-	mgr.SetCanSignIn(func() bool { return true })
+	mgr.SetCanSignIn(func(context.Context) (string, bool) { return "", true })
 	ctx, stop := context.WithCancel(t.Context())
 	first, second := goCall(t, ctx, mgr, "write"), goCall(t, t.Context(), mgr, "write")
 	stop()
@@ -603,7 +603,7 @@ func TestSignInStaysForTheOtherCalls(t *testing.T) {
 // A call does not give up on a user who is just signing in.
 func TestCallOutwaitsARunningSignIn(t *testing.T) {
 	mgr, _ := startScoped(t, newScopedServer(t, false))
-	mgr.SetCanSignIn(func() bool { return true })
+	mgr.SetCanSignIn(func(context.Context) (string, bool) { return "", true })
 	mgr.signInWait = 300 * time.Millisecond
 	done := goCall(t, t.Context(), mgr, "write")
 	flow := startSignIn(t, mgr)
@@ -612,7 +612,7 @@ func TestCallOutwaitsARunningSignIn(t *testing.T) {
 		t.Fatalf("the call gave up: %v", err)
 	case <-time.After(600 * time.Millisecond):
 	}
-	mgr.DeclineAuth("srv")
+	mgr.DeclineAuth("srv", "")
 	require.ErrorIs(t, requireEnds(t, done), errSignInDeclined)
 	require.ErrorIs(t, requireEnds(t, flow), errSignInDeclined)
 }
@@ -620,7 +620,7 @@ func TestCallOutwaitsARunningSignIn(t *testing.T) {
 // A new login is used even if the last call leaves while it connects.
 func TestSignInOutlivesItsCalls(t *testing.T) {
 	mgr, _ := startScoped(t, newScopedServer(t, false))
-	mgr.SetCanSignIn(func() bool { return true })
+	mgr.SetCanSignIn(func(context.Context) (string, bool) { return "", true })
 	ctx, stop := context.WithCancel(t.Context())
 	defer stop()
 	call, connect := goCall(t, ctx, mgr, "write"), mgr.newSession
@@ -635,7 +635,7 @@ func TestSignInOutlivesItsCalls(t *testing.T) {
 	require.ErrorIs(t, requireEnds(t, left), context.Canceled)
 	requireState(t, mgr, StateConnected)
 
-	mgr.SetCanSignIn(func() bool { return false })
+	mgr.SetCanSignIn(func(context.Context) (string, bool) { return "", false })
 	_, err = mgr.RunTool(t.Context(), "srv", "write", "{}")
 	require.NoError(t, err, "the user has to sign in again")
 }
@@ -711,7 +711,7 @@ func TestStepUpToRefresh(t *testing.T) {
 			_, err := mgr.RunTool(t.Context(), "srv", "read", "{}")
 			require.NoError(t, err, "the session goes on")
 
-			mgr.DeclineAuth("srv")
+			mgr.DeclineAuth("srv", "")
 			requireState(t, mgr, StateConnected)
 			require.Error(t, refresh(mgr))
 			requireState(t, mgr, StateConnected)
@@ -734,7 +734,7 @@ func TestStoppedCallKeepsThePromptToList(t *testing.T) {
 	require.Error(t, mgr.RefreshTools(t.Context(), "srv"))
 	requireAsksFor(t, mgr)
 
-	mgr.SetCanSignIn(func() bool { return true })
+	mgr.SetCanSignIn(func(context.Context) (string, bool) { return "", true })
 	ctx, stop := context.WithCancel(t.Context())
 	done := goCall(t, ctx, mgr, "write")
 	stop()
@@ -745,6 +745,51 @@ func TestStoppedCallKeepsThePromptToList(t *testing.T) {
 	require.NoError(t, mgr.RefreshTools(t.Context(), "srv"))
 }
 
+// A call that stops takes what it needed along: the user is only asked for what
+// listing needs.
+func TestStoppedCallTakesItsScopes(t *testing.T) {
+	server := newScopedServer(t, false)
+	mgr, _ := startScoped(t, server)
+	server.refusing.Store(&[2]string{"tools/list", `Bearer error="insufficient_scope", scope="list"`})
+	require.Error(t, mgr.RefreshTools(t.Context(), "srv"))
+
+	mgr.SetCanSignIn(func(context.Context) (string, bool) { return "", true })
+	ctx, stop := context.WithCancel(t.Context())
+	done := goCall(t, ctx, mgr, "write")
+	require.Equal(t, []string{"write"}, mgr.PendingAuthMCPs()[0].Callers)
+	stop()
+	require.ErrorIs(t, requireEnds(t, done), context.Canceled)
+	server.refusing.Store(nil)
+
+	pending := mgr.PendingAuthMCPs()
+	require.Len(t, pending, 1)
+	require.Equal(t, []string{"list"}, pending[0].Scopes)
+	require.Empty(t, pending[0].Callers)
+	asked, err := signInAs(t, mgr, grantAsked)
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{"read", "list"}, strings.Fields(asked))
+}
+
+// A released request goes on under a new ID, which tells clients to ask again.
+func TestReleasedSignInGetsANewID(t *testing.T) {
+	mgr, _ := startScoped(t, newScopedServer(t, false))
+	mgr.SetCanSignIn(func(context.Context) (string, bool) { return "", true })
+	done := goCall(t, t.Context(), mgr, "write")
+	before, _ := mgr.GetState("srv")
+	require.NotEmpty(t, before.SignInID)
+	flow := startSignIn(t, mgr)
+	mgr.ReleaseAuth("srv", before.SignInID)
+	require.Error(t, requireEnds(t, flow))
+	after, _ := mgr.GetState("srv")
+	require.Equal(t, StateNeedsAuth, after.State)
+	require.NotEmpty(t, after.SignInID)
+	require.NotEqual(t, before.SignInID, after.SignInID)
+	require.Equal(t, after.SignInID, mgr.PendingAuthMCPs()[0].ID)
+	_, err := signInAs(t, mgr, grantAsked)
+	require.NoError(t, err)
+	require.NoError(t, requireEnds(t, done))
+}
+
 // Declining is too late once the user signed in.
 func TestDecliningWhileItConnects(t *testing.T) {
 	server := newScopedServer(t, false)
@@ -752,7 +797,7 @@ func TestDecliningWhileItConnects(t *testing.T) {
 	mgr, _ := startScoped(t, server)
 	connect := mgr.newSession
 	mgr.newSession = func(ctx context.Context, name string, m config.MCPConfig, resolver config.VariableResolver, channelOptIn bool) (*ClientSession, error) {
-		mgr.DeclineAuth(name)
+		mgr.DeclineAuth(name, "")
 		return connect(ctx, name, m, resolver, channelOptIn)
 	}
 	_, err := signInAs(t, mgr, grantAsked)
@@ -804,7 +849,7 @@ func TestStepUpToRenew(t *testing.T) {
 			flow := startSignIn(t, mgr)
 			mgr.reconcileOnce(t.Context())
 			require.NotEmpty(t, mgr.MCPAuthURL("srv"), "saving a setting ended the sign-in")
-			mgr.DeclineAuth("srv")
+			mgr.DeclineAuth("srv", "")
 			require.Error(t, requireEnds(t, flow))
 			requireAsksFor(t, mgr)
 
@@ -825,4 +870,19 @@ func TestStepUpToConnectRefusedAgain(t *testing.T) {
 	require.ErrorContains(t, err, "grant: list")
 	requireState(t, mgr, StateNeedsAuth)
 	require.ElementsMatch(t, []string{"write", "list"}, mgr.PendingAuthMCPs()[0].Scopes)
+}
+
+func TestDecliningSparesALaterRequest(t *testing.T) {
+	mgr, _ := startScoped(t, newScopedServer(t, false))
+	mgr.SetCanSignIn(func(ctx context.Context) (string, bool) { return "thread", true })
+	first := goCall(t, t.Context(), mgr, "write")
+	asked := mgr.PendingAuthMCPs()[0]
+	require.Equal(t, []string{"thread"}, asked.Sessions)
+	mgr.DeclineAuth("srv", asked.ID)
+	require.ErrorIs(t, requireEnds(t, first), errSignInDeclined)
+	second := goCall(t, t.Context(), mgr, "write")
+	mgr.DeclineAuth("srv", asked.ID)
+	requireState(t, mgr, StateNeedsAuth)
+	mgr.DeclineAuth("srv", mgr.PendingAuthMCPs()[0].ID)
+	require.ErrorIs(t, requireEnds(t, second), errSignInDeclined)
 }

@@ -8,6 +8,7 @@ import (
 	"slices"
 
 	"github.com/charmbracelet/crush/internal/agent/tools"
+	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/backend"
 	"github.com/charmbracelet/crush/internal/commands"
 	"github.com/charmbracelet/crush/internal/config"
@@ -92,11 +93,13 @@ type project interface {
 	// HostOutput passes on the output of a command Crush asked to stream.
 	HostOutput(ctx context.Context, callID, chunk string) error
 	MCPPrompts(ctx context.Context, sessionID string) ([]proto.MCPPrompt, error)
-	// MCPPendingAuth names the MCP servers waiting for the user to sign
-	// in, MCPAuthenticate signs in to one without opening a browser, and
-	// MCPAuthURL is the link of a sign-in under way.
-	MCPPendingAuth(ctx context.Context) ([]string, error)
+	// MCPPendingAuth lists the MCP servers waiting for the user to sign
+	// in, MCPAuthenticate signs in to one without opening a browser,
+	// MCPDeclineAuth ends the calls waiting for that, and MCPAuthURL is the
+	// link of a sign-in under way.
+	MCPPendingAuth(ctx context.Context) ([]mcp.PendingAuthServer, error)
 	MCPAuthenticate(ctx context.Context, name string) error
+	MCPDeclineAuth(ctx context.Context, req proto.MCPDeclineAuthRequest) error
 	MCPAuthURL(ctx context.Context, name string) string
 	MCPPrompt(ctx context.Context, clientID, promptID string, args map[string]string) (string, error)
 	Skills(ctx context.Context) ([]skills.CatalogEntry, error)
@@ -276,6 +279,7 @@ func (p *localProject) SetSessionContext(_ context.Context, sessionID string, sc
 func (p *localProject) SetSessionHost(_ context.Context, sessionID string, h *host) error {
 	if h == nil {
 		tools.SetHost(sessionID, nil)
+		p.ws.MCPManager.RecheckSignIns()
 		return nil
 	}
 	tools.SetHost(sessionID, h)
@@ -288,13 +292,12 @@ func (p *localProject) AnswerHost(context.Context, string, proto.HostResult) err
 
 func (p *localProject) HostOutput(context.Context, string, string) error { return nil }
 
-func (p *localProject) MCPPendingAuth(context.Context) ([]string, error) {
-	pending, err := p.b.MCPPendingAuth(p.ws.ID)
-	names := make([]string, 0, len(pending))
-	for _, s := range pending {
-		names = append(names, s.Name)
-	}
-	return names, err
+func (p *localProject) MCPPendingAuth(context.Context) ([]mcp.PendingAuthServer, error) {
+	return p.b.MCPPendingAuth(p.ws.ID)
+}
+
+func (p *localProject) MCPDeclineAuth(_ context.Context, req proto.MCPDeclineAuthRequest) error {
+	return p.b.MCPDeclineAuth(p.ws.ID, req)
 }
 
 func (p *localProject) MCPAuthenticate(ctx context.Context, name string) error {

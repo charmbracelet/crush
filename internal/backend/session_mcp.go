@@ -203,5 +203,6 @@ func (ws *Workspace) releaseSessions(clientID string, sessions []string) {
 		if _, ok := tools.HostOf(sid).(*hostProxy); ok {
 			tools.SetHost(sid, nil)
 		}
+		ws.recheckSignIns()
 	}
 }

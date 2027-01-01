@@ -9,6 +9,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/crush/internal/agent/tools"
 	"github.com/charmbracelet/crush/internal/app"
 	"github.com/charmbracelet/crush/internal/credprompt"
 	"github.com/charmbracelet/crush/internal/pinentry"
@@ -158,6 +159,18 @@ func TestCredentialPromptsNeedAttachedTUI(t *testing.T) {
 	// A client that cannot show the prompts, such as `crush run`.
 	require.NoError(t, b.AttachClient(ws.ID, uuid.New().String()))
 	noPrompter()
+
+	// An editor that signs in to MCP servers is only asked for that.
+	const thread = "sign-in-only-thread"
+	editor := uuid.New().String()
+	require.NoError(t, b.AttachClient(ws.ID, editor))
+	require.NoError(t, b.SetSessionHost(ws.ID, thread, editor, []string{string(tools.HostSignIn)}))
+	t.Cleanup(func() { tools.SetHost(thread, nil) })
+	noPrompter()
+	_, asks := ws.signInSession(context.WithValue(ctx, tools.SessionIDContextKey, thread))
+	require.True(t, asks)
+	_, asks = ws.signInSession(context.WithValue(ctx, tools.SessionIDContextKey, "another-thread"))
+	require.False(t, asks)
 
 	// A TUI can.
 	attachTUI(t, b, ws)

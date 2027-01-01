@@ -35,6 +35,10 @@ var (
 	// what is safe to do with an older server rather than treating the
 	// failure as transient.
 	ErrUnsupported = errors.New("unsupported by the running server")
+
+	// ErrAuthInProgress reports that the user is already signing in to the
+	// MCP server. Servers that predate it report an ordinary failure.
+	ErrAuthInProgress = errors.New("sign-in already in progress")
 )
 
 // checkStatus returns nil when rsp's status code is one of ok

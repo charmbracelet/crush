@@ -2830,7 +2830,7 @@ func (m *UI) handleDialogAction(action dialog.Action) tea.Cmd {
 			cmds = append(cmds, m.textarea.Focus())
 		}
 	case dialog.ActionMCPAuthDeclined:
-		cmds = append(cmds, m.declineMCPAuth(msg.Names))
+		cmds = append(cmds, m.declineMCPAuth(msg.Servers))
 		if msg.Close {
 			cmds = append(cmds, m.handleDialogAction(dialog.ActionClose{}))
 		}

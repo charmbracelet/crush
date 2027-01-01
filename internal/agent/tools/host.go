@@ -29,6 +29,9 @@ const (
 	HostRead  HostOp = "read"
 	HostWrite HostOp = "write"
 	HostRun   HostOp = "run"
+	// HostSignIn is asked of no method: the host sends the user to sign in
+	// to MCP servers, so calls may wait for that.
+	HostSignIn HostOp = "sign_in"
 )
 
 // CommandRequest asks a [Host] to run a command in one of its terminals.

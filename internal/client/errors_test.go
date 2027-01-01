@@ -2,6 +2,7 @@ package client
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -120,5 +121,23 @@ func TestSettingUpASessionTellsAnOldServerFromAMissingSession(t *testing.T) {
 		err := set(captureClient(t, current))
 		require.ErrorContains(t, err, "session not found", name)
 		require.NotErrorIs(t, err, ErrUnsupported, name)
+	}
+}
+
+// Only a server that names the error has the client try again.
+func TestAuthInProgress(t *testing.T) {
+	t.Parallel()
+	for body, typed := range map[string]bool{
+		`{"message":"already signing in","code":"auth_in_progress"}`: true,
+		`{"message":"already has an authentication in progress"}`:    false,
+	} {
+		srv := clienttest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusConflict)
+			_, _ = w.Write([]byte(body))
+		}))
+		t.Cleanup(srv.Close)
+		err := captureClient(t, srv).MCPAuthenticate(t.Context(), "ws", "srv")
+		require.Error(t, err)
+		require.Equal(t, typed, errors.Is(err, ErrAuthInProgress))
 	}
 }

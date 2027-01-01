@@ -206,14 +206,15 @@ func TestMCPAuthReportsDeclinedServers(t *testing.T) {
 
 	esc, skip := tea.KeyPressMsg{Code: tea.KeyEscape}, tea.KeyPressMsg{Code: 's', Text: "s"}
 	m := newTestMCPAuth("linear", "notion")
-	require.Equal(t, ActionMCPAuthDeclined{Names: []string{"linear"}}, m.HandleMsg(skip))
-	require.Equal(t, ActionMCPAuthDeclined{Names: []string{"notion"}, Close: true}, m.HandleMsg(skip))
+	linear, notion := m.pending[0], m.pending[1]
+	require.Equal(t, ActionMCPAuthDeclined{Servers: []mcptools.PendingAuthServer{linear}}, m.HandleMsg(skip))
+	require.Equal(t, ActionMCPAuthDeclined{Servers: []mcptools.PendingAuthServer{notion}, Close: true}, m.HandleMsg(skip))
 
-	require.Equal(t, ActionMCPAuthDeclined{Names: []string{"linear", "notion"}, Close: true}, newTestMCPAuth("linear", "notion").HandleMsg(esc))
+	require.Equal(t, ActionMCPAuthDeclined{Servers: []mcptools.PendingAuthServer{linear, notion}, Close: true}, newTestMCPAuth("linear", "notion").HandleMsg(esc))
 
 	m = newTestMCPAuth("linear", "notion")
 	m.state = MCPAuthStateAuthenticating
-	require.Equal(t, ActionMCPAuthDeclined{Names: []string{"notion"}, Close: true}, m.HandleMsg(esc))
+	require.Equal(t, ActionMCPAuthDeclined{Servers: []mcptools.PendingAuthServer{notion}, Close: true}, m.HandleMsg(esc))
 }
 
 func TestMCPAuthAddQueuesOnce(t *testing.T) {

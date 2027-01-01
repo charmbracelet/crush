@@ -117,6 +117,9 @@ func unknownSession(id acp.SessionId) error {
 // client knows of a session it loads, but not yet of a new one.
 func (a *agent) open(w *workspace, cs sess.Session, known bool) *session {
 	mode := proto.PermissionModeToProto(w.p.PermissionMode())
+	w.mu.Lock()
+	clear(w.declined) // Who opens a session may be asked again.
+	w.mu.Unlock()
 	a.mu.Lock()
 	s := a.sessions[cs.ID]
 	if s == nil {
@@ -165,6 +168,7 @@ func (a *agent) forget(s *session) {
 		delete(a.sessions, s.id)
 	}
 	a.mu.Unlock()
+	s.w.recheckSignIns()
 	a.startMCP(s, nil)
 	if err := a.setContext(a.ctx, s, config.SessionContext{}); err != nil {
 		slog.Warn("Failed to clear the context of a session", "session", s.id, "error", err)

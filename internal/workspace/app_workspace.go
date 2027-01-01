@@ -12,6 +12,7 @@ import (
 	"charm.land/catwalk/v3/pkg/catwalk"
 	"github.com/charmbracelet/crush/internal/agent"
 	"github.com/charmbracelet/crush/internal/agent/hyper"
+	"github.com/charmbracelet/crush/internal/agent/tools"
 	mcptools "github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/app"
 	"github.com/charmbracelet/crush/internal/commands"
@@ -717,8 +718,8 @@ func (w *AppWorkspace) MCPAuthenticate(ctx context.Context, name string) error {
 	return w.app.MCPManager.AuthenticateMCP(ctx, name)
 }
 
-func (w *AppWorkspace) MCPDeclineAuth(_ context.Context, name string) error {
-	w.app.MCPManager.DeclineAuth(name)
+func (w *AppWorkspace) MCPDeclineAuth(_ context.Context, name, id string) error {
+	w.app.MCPManager.DeclineAuth(name, id)
 	return nil
 }
 
@@ -733,7 +734,7 @@ func (w *AppWorkspace) MCPAuthURL(name string) string {
 // -- Lifecycle --
 
 func (w *AppWorkspace) Subscribe(program *tea.Program) {
-	w.app.MCPManager.SetCanSignIn(func() bool { return true })
+	w.app.MCPManager.SetCanSignIn(func(ctx context.Context) (string, bool) { return tools.GetSessionFromContext(ctx), true })
 	w.app.Subscribe(program)
 }
 

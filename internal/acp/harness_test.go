@@ -285,6 +285,9 @@ type client struct {
 	// answer answers a question; nil cancels it.
 	answer func(context.Context, acp.CreateElicitationRequest) acp.CreateElicitationResponse
 
+	// failElicitation, when set, is the answer to every elicitation.
+	failElicitation error
+
 	// completed are the elicitations the agent said were done.
 	completed []acp.ElicitationId
 
@@ -325,8 +328,11 @@ func (c *client) RequestPermission(ctx context.Context, p acp.RequestPermissionR
 func (c *client) CreateElicitation(ctx context.Context, p acp.CreateElicitationRequest) (acp.CreateElicitationResponse, error) {
 	c.mu.Lock()
 	c.questions = append(c.questions, p)
-	answer := c.answer
+	answer, fail := c.answer, c.failElicitation
 	c.mu.Unlock()
+	if fail != nil {
+		return acp.CreateElicitationResponse{}, fail
+	}
 	if answer == nil {
 		return acp.CreateElicitationResponse{Cancel: &acp.CreateElicitationCancel{}}, nil
 	}
@@ -748,12 +754,20 @@ func mcpServersAt(url string) []string {
 	return names
 }
 
+// issueTools are tools of the servers of [oauthMCP], and the scope each needs.
+var issueTools = map[string]string{"create_issue": "issues:write", "close_issue": "issues:close"}
+
+// connectScope is the scope that listing tools needs, by the base URL of a
+// server of [oauthMCP]. Without an entry it needs none.
+var connectScope sync.Map
+
 // oauthMCP serves mcpProbe's server behind OAuth, with an authorization
-// server that hands a token to whoever follows its sign-in link. It
-// returns the URL of the MCP server.
+// server that hands a token to whoever follows its sign-in link, with the
+// scopes the link asked for (see [followSignIn]). It returns the URL of the MCP
+// server.
 func oauthMCP(t *testing.T) string {
 	t.Helper()
-	probe := mcpProbe(t)
+	probe := mcpProbeWith(t, nil, issueTools)
 	target, err := url.Parse(probe.URL)
 	require.NoError(t, err)
 	proxy := httputil.NewSingleHostReverseProxy(target)
@@ -764,10 +778,25 @@ func oauthMCP(t *testing.T) string {
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/mcp", func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer signed-in" {
+		login := r.Header.Get("Authorization")
+		if !strings.HasPrefix(login, "Bearer signed-in") {
 			w.Header().Set("WWW-Authenticate", `Bearer resource_metadata="`+base+`/.well-known/oauth-protected-resource/mcp"`)
 			http.Error(w, "sign in first", http.StatusUnauthorized)
 			return
+		}
+		body, _ := io.ReadAll(r.Body)
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		if guard, _ := connectScope.Load(base); guard != nil && bytes.Contains(body, []byte(`"method":"tools/list"`)) && !slices.Contains(strings.Split(login, "+"), guard.(string)) {
+			w.Header().Set("WWW-Authenticate", fmt.Sprintf(`Bearer error="insufficient_scope", scope=%q`, guard))
+			http.Error(w, "sign in for more", http.StatusForbidden)
+			return
+		}
+		for tool, scope := range issueTools {
+			if bytes.Contains(body, []byte(`"name":"`+tool+`"`)) && !slices.Contains(strings.Split(login, "+"), scope) {
+				w.Header().Set("WWW-Authenticate", fmt.Sprintf(`Bearer error="insufficient_scope", scope=%q`, scope))
+				http.Error(w, "sign in for more", http.StatusForbidden)
+				return
+			}
 		}
 		r.URL.Path = "/"
 		proxy.ServeHTTP(w, r)
@@ -787,8 +816,8 @@ func oauthMCP(t *testing.T) string {
 	mux.HandleFunc("/register", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, map[string]any{"client_id": "crush", "token_endpoint_auth_method": "none"})
 	})
-	mux.HandleFunc("/token", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, map[string]any{"access_token": "signed-in", "token_type": "Bearer", "expires_in": 3600})
+	mux.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, map[string]any{"access_token": "signed-in" + strings.TrimPrefix(r.FormValue("code"), "a-code"), "token_type": "Bearer", "expires_in": 3600})
 	})
 	srv := httptest.NewServer(mux)
 	t.Cleanup(func() {
@@ -808,7 +837,7 @@ func followSignIn(t *testing.T, link string) {
 	back, err := url.Parse(u.Query().Get("redirect_uri"))
 	require.NoError(t, err)
 	q := back.Query()
-	q.Set("code", "a-code")
+	q.Set("code", strings.Join(append([]string{"a-code"}, strings.Fields(u.Query().Get("scope"))...), "+"))
 	q.Set("state", u.Query().Get("state"))
 	back.RawQuery = q.Encode()
 	go func() {
@@ -845,17 +874,22 @@ func addMCP(t *testing.T, cwd, name string, m map[string]any) {
 // mcpProbe serves an MCP server over HTTP whose only tool is echo.
 func mcpProbe(t *testing.T) *httptest.Server {
 	t.Helper()
-	return mcpProbeWith(t, nil)
+	return mcpProbeWith(t, nil, nil)
 }
 
-// mcpProbeWith is [mcpProbe] with hints on its tool.
-func mcpProbeWith(t *testing.T, hints *mcp.ToolAnnotations) *httptest.Server {
+// mcpProbeWith is [mcpProbe] with hints on its tool, and extra ones by name.
+func mcpProbeWith(t *testing.T, hints *mcp.ToolAnnotations, extra map[string]string) *httptest.Server {
 	t.Helper()
 	srv := httptest.NewServer(mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server {
 		s := mcp.NewServer(&mcp.Implementation{Name: "probe"}, nil)
 		mcp.AddTool(s, &mcp.Tool{Name: "echo", Description: "Echo", Annotations: hints}, func(context.Context, *mcp.CallToolRequest, struct{}) (*mcp.CallToolResult, any, error) {
 			return &mcp.CallToolResult{}, nil, nil
 		})
+		for tool := range extra {
+			mcp.AddTool(s, &mcp.Tool{Name: tool}, func(context.Context, *mcp.CallToolRequest, struct{}) (*mcp.CallToolResult, any, error) {
+				return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "did " + tool}}}, nil, nil
+			})
+		}
 		return s
 	}, nil))
 	t.Cleanup(func() {

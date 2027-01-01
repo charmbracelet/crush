@@ -77,7 +77,7 @@ server just goes without the usage meter and Hyper balance.
 | `GET`    | `{id}/sessions/{sid}/history`           | Versions of the files the agent changed.                   |
 | `GET`    | `{id}/sessions/{sid}/filetracker/files` | Files the agent has read.                                  |
 | `PUT`    | `{id}/sessions/{sid}/context`           | Extra folders the session reads, and its system prompt.    |
-| `PUT`    | `{id}/sessions/{sid}/host`              | Makes a client read, write and run for the session.        |
+| `PUT`    | `{id}/sessions/{sid}/host`              | Has a client read, write, run and sign in for the session. |
 | `POST`   | `{id}/host-calls/{cid}`                 | Answers what the session asked its host client to do.      |
 | `POST`   | `{id}/host-calls/{cid}/output`          | Passes on the output of a command as it runs.              |
 | `POST`   | `{id}/filetracker/read`                 | Records that a file was read.                              |

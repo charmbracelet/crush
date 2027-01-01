@@ -56,7 +56,7 @@ func (mgr *Manager) signIn(ctx context.Context, name string, m config.MCPConfig)
 			return fmt.Errorf("mcp '%s' already has %w", name, ErrAuthInProgress)
 		}
 		pending.cancel = cancel
-		refused := pending.refused
+		refused := pending.refused()
 		mgr.commitMu.Unlock()
 		return mgr.stepUp(ctx, name, m, gen, pending, refused)
 	}
@@ -75,12 +75,16 @@ func (mgr *Manager) signIn(ctx context.Context, name string, m config.MCPConfig)
 
 // PendingAuthServer describes an MCP server awaiting OAuth.
 type PendingAuthServer struct {
+	// ID tells one request for more scopes from the next, "" for a first login.
+	ID   string
 	Name string
 	URL  string
 	// Scopes are what a server the user is signed in to wants on top, and
 	// Callers the tools, prompts and resources that need them.
 	Scopes  []string
 	Callers []string
+	// Sessions are those whose calls wait for it, the latest first.
+	Sessions []string
 }
 
 // MCPAuthURL returns the current OAuth authorization URL for the named

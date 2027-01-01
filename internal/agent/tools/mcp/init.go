@@ -137,6 +137,8 @@ type ClientInfo struct {
 	Client      *ClientSession
 	Counts      Counts
 	ConnectedAt time.Time
+	// SignInID is the request for more scopes that is pending, if any.
+	SignInID string
 
 	// Config is the configuration the server last successfully connected
 	// with. Reconcile compares it against the live config to decide whether
@@ -291,7 +293,7 @@ func (mgr *Manager) connectFailed(name string, m config.MCPConfig, gen uint64, e
 		// and clearing would end that.
 		dead = mgr.drop(name, err)
 		if refused := (*mcpoauth.InsufficientScopeError)(nil); errors.As(err, &refused) {
-			mgr.signIns[name] = &pendingSignIn{config: m, refused: refused, done: make(chan struct{})}
+			mgr.signIns[name] = newPendingSignIn(nil, m, &ask{refused: refused})
 		}
 		mgr.setState(name, StateNeedsAuth, nil, nil, Counts{}, optIn)
 	} else {
@@ -601,6 +603,10 @@ func (mgr *Manager) setState(name string, state State, err error, client *Client
 	info.Error = err
 	info.Client = client
 	info.Counts = counts
+	info.SignInID = ""
+	if pending := mgr.signIns[name]; pending != nil {
+		info.SignInID = pending.id
+	}
 	info.Channel = client != nil && client.channel
 	if client != nil {
 		info.ChannelCapable = client.channelCapable

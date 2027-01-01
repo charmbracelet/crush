@@ -206,6 +206,8 @@ type Backend struct {
 //     it runs a TUI able to open the agent's interactive terminals. Only
 //     those clients are routed terminal calls: an API client that merely
 //     follows a session, such as an editor plugin, would never answer one.
+//   - tui marks a client that had such a stream. It stays set while the client
+//     may come back, so a dropped stream does not end its MCP sign-in.
 //   - viewStreams counts the live streams whose client shows terminals but
 //     cannot run them, such as a phone. The server then runs the agent's
 //     terminals itself, and such a client is never routed a call.
@@ -216,6 +218,7 @@ type Backend struct {
 type clientState struct {
 	streams          int
 	terminalStreams  int
+	tui              bool
 	viewStreams      int
 	holdTimer        *time.Timer
 	currentSessionID string
@@ -939,6 +942,7 @@ func (b *Backend) registerClient(ws *Workspace, clientID string) {
 		}
 		old.holdTimer.Stop()
 		ws.clients[clientID] = b.newHeldClient(ws, clientID, old.currentSessionID, old.sessionReported, b.createGrace)
+		ws.clients[clientID].tui = old.tui
 		return
 	}
 	ws.clients[clientID] = b.newHeldClient(ws, clientID, "", false, b.createGrace)
@@ -1132,6 +1136,9 @@ func forgetClient(ws *Workspace, clientID string, cs *clientState) {
 	// left without undoing it, as a client that crashed does.
 	if sessions := ws.disown(clientID); len(sessions) > 0 {
 		go ws.releaseSessions(clientID, sessions)
+	}
+	if cs.tui {
+		go ws.recheckSignIns() // It takes clientsMu.
 	}
 }
 

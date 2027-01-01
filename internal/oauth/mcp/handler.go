@@ -10,11 +10,9 @@ import (
 	"net/url"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/charmbracelet/crush/internal/oauth"
-	"github.com/charmbracelet/crush/internal/oauth/callback"
 	"github.com/modelcontextprotocol/go-sdk/auth"
 	"github.com/modelcontextprotocol/go-sdk/oauthex"
 	"github.com/pkg/browser"
@@ -83,6 +81,13 @@ var (
 type Handler struct {
 	inner    auth.OAuthHandler
 	receiver *callbackReceiver
+	// boundTo is the only issuer that may see the preregistered client, once
+	// it is known.
+	boundTo string
+	// redeeming is held by the sign-in that trades its code for a token, and
+	// redeemingWith is its issuer, since the SDK does not say whose token it is.
+	redeeming     chan struct{}
+	redeemingWith string
 
 	// openURL opens the authorization URL in the user's browser. It is
 	// a field so tests can simulate a headless environment or drive the
@@ -188,6 +193,7 @@ func NewHandler(
 	redirectURL := fmt.Sprintf("http://localhost:%d%s", port, callbackPath)
 
 	h := &Handler{
+		redeeming:   make(chan struct{}, 1),
 		receiver:    receiver,
 		serverURL:   serverURL,
 		openURL:     browser.OpenURL,
@@ -199,6 +205,8 @@ func NewHandler(
 	}
 	receiver.handler = h
 
+	hasClient := preregistered != nil && preregistered.ClientID != ""
+
 	// newTokenSource is the SDK hook invoked once after a successful code
 	// exchange. The token it hands us is brand new, so persist it right
 	// away, then wrap the source so later refreshes persist on change. The
@@ -206,17 +214,20 @@ func NewHandler(
 	// discovered endpoints, which we persist alongside the token so a
 	// later start can refresh without rediscovery.
 	newTokenSource := func(ctx context.Context, cfg *oauth2.Config, tok *oauth2.Token) (oauth2.TokenSource, error) {
+		issuer := h.redeemingWith
 		h.mu.Lock()
 		h.scopes = cfg.Scopes
+		if hasClient {
+			h.boundTo = issuer
+		}
 		h.mu.Unlock()
-		h.store.Save(h.record(cfg, tok))
-		base := cfg.TokenSource(ctx, tok)
-		return newSavingTokenSource(base, cfg, tok, h.persistRefreshed, h.invalidate), nil
+		h.store.Save(h.record(cfg, tok, issuer))
+		return h.savingSource(ctx, cfg, tok, issuer), nil
 	}
 
 	cfg := &auth.AuthorizationCodeHandlerConfig{
 		RedirectURL:              redirectURL,
-		AuthorizationCodeFetcher: receiver.fetchAuthorizationCode,
+		AuthorizationCodeFetcher: h.fetchAuthorizationCode,
 		RequestRefreshToken:      true,
 		// The SDK only remembers what it was granted since the last start.
 		ScopeFilter: func(asked []string) []string {
@@ -244,24 +255,18 @@ func NewHandler(
 		},
 	}
 
-	// Restore a saved client registration as a pre-registered client so
-	// Use a pre-registered client so the SDK skips dynamic registration.
-	// An explicitly configured client (for servers that don't support DCR,
-	// like GitHub or Slack) takes precedence over one captured from a
-	// previous registration.
-	client := preregistered
-	if client == nil || client.ClientID == "" {
-		if savedToken != nil && savedToken.Client != nil {
-			client = savedToken.Client
+	cfg.Client.Transport = authServerRecorder{cfg.Client.Transport}
+
+	// An explicitly configured client is for servers without dynamic client
+	// registration, like GitHub or Slack.
+	if hasClient {
+		if savedToken != nil && savedToken.Client != nil && savedToken.Client.ClientID == preregistered.ClientID {
+			h.boundTo = savedToken.Client.Issuer
 		}
-	}
-	if client != nil && client.ClientID != "" {
-		cfg.PreregisteredClient = &oauthex.ClientCredentials{
-			ClientID: client.ClientID,
-		}
-		if client.ClientSecret != "" {
+		cfg.PreregisteredClient = &oauthex.ClientCredentials{ClientID: preregistered.ClientID, Issuer: h.boundTo}
+		if preregistered.ClientSecret != "" {
 			cfg.PreregisteredClient.ClientSecretAuth = &oauthex.ClientSecretAuth{
-				ClientSecret: client.ClientSecret,
+				ClientSecret: preregistered.ClientSecret,
 			}
 		}
 	}
@@ -286,8 +291,7 @@ func NewHandler(
 			},
 		}
 		refreshCtx := context.WithValue(context.Background(), oauth2.HTTPClient, cfg.Client)
-		base := oc.TokenSource(refreshCtx, restored)
-		cfg.InitialTokenSource = newSavingTokenSource(base, oc, restored, h.persistRefreshed, h.invalidate)
+		cfg.InitialTokenSource = h.savingSource(refreshCtx, oc, restored, savedToken.Client.Issuer)
 		h.cachedToken = restored
 	}
 
@@ -344,18 +348,12 @@ func (h *Handler) Redirected(address string) error {
 	if err != nil {
 		return ErrOtherRedirect
 	}
-	asked, err := url.Parse(h.AuthURL())
-	if err != nil {
-		return ErrOtherRedirect
-	}
-	// The SDK ends the authorization over a wrong state. An address of an
-	// earlier attempt, or half of one, must not do that.
 	query := redirect.Query()
-	state := query.Get("state")
-	if state == "" || state != asked.Query().Get("state") || !query.Has("code") && !query.Has("error") {
-		return ErrOtherRedirect
+	err = flight.check(query)
+	if errors.Is(err, ErrOtherRedirect) {
+		return err
 	}
-	flight.redirected(query)
+	flight.redirected(query, err)
 	return nil
 }
 
@@ -413,7 +411,17 @@ func (h *Handler) Authorize(ctx context.Context, req *http.Request, resp *http.R
 	if !h.MaySignIn(ctx) {
 		return ErrInteractiveAuthRequired
 	}
-	if err := h.inner.Authorize(ctx, req, resp); err != nil {
+	current := &attempt{}
+	defer func() {
+		if current.redeeming {
+			<-h.redeeming
+		}
+	}()
+	if err := h.inner.Authorize(context.WithValue(ctx, attemptKey{}, current), req, resp); err != nil {
+		// The SDK may notice first, but does not tell what to do about it.
+		if moved := h.checkPreregisteredClient(current.server); moved != nil && current.server.Issuer != "" {
+			return moved
+		}
 		// The SDK reports this when the server supports none of the
 		// registration methods offered and no client was pre-registered.
 		// Point the user at the config field that fixes it.
@@ -422,7 +430,7 @@ func (h *Handler) Authorize(ctx context.Context, req *http.Request, resp *http.R
 		}
 		return err
 	}
-	ts, err := h.inner.TokenSource(ctx)
+	ts, err := h.TokenSource(ctx)
 	if err != nil {
 		return err
 	}
@@ -459,8 +467,8 @@ func (h *Handler) someoneAnswers(ctx context.Context) bool {
 }
 
 // record keeps the latest token in memory and returns a serialisable copy,
-// including the client registration and endpoints from cfg.
-func (h *Handler) record(cfg *oauth2.Config, tok *oauth2.Token) *oauth.Token {
+// including the client registration from cfg and who issued it.
+func (h *Handler) record(cfg *oauth2.Config, tok *oauth2.Token, issuer string) *oauth.Token {
 	h.mu.Lock()
 	h.cachedToken = tok
 	// A server only has to name the scopes if they changed.
@@ -484,6 +492,7 @@ func (h *Handler) record(cfg *oauth2.Config, tok *oauth2.Token) *oauth.Token {
 		out.Client = &oauth.OAuthClient{
 			ClientID:     cfg.ClientID,
 			ClientSecret: cfg.ClientSecret,
+			Issuer:       issuer,
 			AuthURL:      cfg.Endpoint.AuthURL,
 			TokenURL:     cfg.Endpoint.TokenURL,
 			AuthStyle:    int(cfg.Endpoint.AuthStyle),
@@ -495,9 +504,12 @@ func (h *Handler) record(cfg *oauth2.Config, tok *oauth2.Token) *oauth.Token {
 	return out
 }
 
-// persistRefreshed saves a token that was refreshed from old.
-func (h *Handler) persistRefreshed(cfg *oauth2.Config, old, tok *oauth2.Token) {
-	h.store.SaveRefreshed(&oauth.Token{AccessToken: old.AccessToken, RefreshToken: old.RefreshToken}, h.record(cfg, tok))
+// savingSource refreshes tok and saves every token that replaces it.
+func (h *Handler) savingSource(ctx context.Context, cfg *oauth2.Config, tok *oauth2.Token, issuer string) oauth2.TokenSource {
+	save := func(cfg *oauth2.Config, old, tok *oauth2.Token) {
+		h.store.SaveRefreshed(&oauth.Token{AccessToken: old.AccessToken, RefreshToken: old.RefreshToken}, h.record(cfg, tok, issuer))
+	}
+	return newSavingTokenSource(cfg.TokenSource(ctx, tok), cfg, tok, save, h.invalidate)
 }
 
 // invalidate drops the rejected token from memory and from the store.
@@ -513,323 +525,6 @@ func (h *Handler) Close() {
 	h.receiver.close()
 }
 
-// callbackReceiver owns the localhost listener that the authorization
-// server redirects back to, and hands each authorization result to the
-// flow waiting for it.
-//
-// The listener is bound lazily, on the first authorization attempt, and
-// released as soon as that attempt settles. A handler that holds a valid
-// token never binds at all, so any number of Crush processes may coexist;
-// the callback port is occupied only for the few seconds an actual login
-// is in flight.
-type callbackReceiver struct {
-	handler *Handler
-	// serverName labels the callback page so the user can see which MCP
-	// server they just authorized.
-	serverName string
-
-	// fixedPort, when > 0, is the OAuthCallbackPort config: the single
-	// port the registered redirect URI points at. When 0, a port is
-	// chosen from callbackPorts at bind time.
-	fixedPort int
-
-	mu sync.Mutex
-	// flight is the authorization currently awaiting a redirect, if any.
-	// Connecting to a server can issue several requests at once, so more
-	// than one of them can meet a 401 and ask to authorize. They share a
-	// single flight rather than each opening their own browser tab and
-	// racing for one redirect.
-	flight *authFlight
-	// failed is why the last flight failed, if it did.
-	failed error
-	// server and port describe the live listener. They are set only while
-	// an authorization is in flight and cleared the moment it settles.
-	server *http.Server
-	port   int
-	closed bool
-}
-
-// authFlight is one authorization attempt: a browser tab was opened and a
-// redirect is expected. It settles exactly once, whichever arrives first —
-// a result, an error, or the receiver shutting down.
-type authFlight struct {
-	done   chan struct{}
-	once   sync.Once
-	result *auth.AuthorizationResult
-	err    error
-
-	// joined counts callers waiting on this flight instead of opening a tab.
-	joined atomic.Int32
-}
-
-// settle records the outcome of the flight and wakes everyone waiting on
-// it. Only the first call has any effect, so a duplicate redirect (a
-// reloaded tab, say) cannot overwrite a result already in use.
-func (f *authFlight) settle(result *auth.AuthorizationResult, err error) {
-	f.once.Do(func() {
-		f.result, f.err = result, err
-		close(f.done)
-	})
-}
-
-// redirected settles the flight with what the authorization server put in
-// the query of the redirect.
-func (f *authFlight) redirected(query url.Values) {
-	if code := query.Get("error"); code != "" {
-		f.settle(nil, fmt.Errorf("OAuth error: %s: %s", code, query.Get("error_description")))
-		return
-	}
-	f.settle(&auth.AuthorizationResult{
-		Code:  query.Get("code"),
-		State: query.Get("state"),
-		// Required by servers that implement RFC 9207.
-		Iss: query.Get("iss"),
-	}, nil)
-}
-
-// begin returns the flight to wait on and whether the caller created it.
-// The creator is responsible for opening the browser and, once the attempt
-// is over, for clearing it so a later authorization can start fresh. The
-// first (creating) caller also binds the callback listener; joiners wait
-// on the flight that is already serving.
-func (r *callbackReceiver) begin() (*authFlight, bool, error) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.flight != nil {
-		r.flight.joined.Add(1)
-		return r.flight, false, nil
-	}
-	if err := r.bindLocked(); err != nil {
-		return nil, false, err
-	}
-	r.flight = &authFlight{done: make(chan struct{})}
-	return r.flight, true, nil
-}
-
-// end retires the flight if it is still the current one, so the next
-// authorization opens a fresh browser tab instead of waiting on a redirect
-// that will never come.
-func (r *callbackReceiver) end(flight *authFlight) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.failed = flight.err
-	if r.flight == flight {
-		r.flight = nil
-	}
-}
-
-// current returns the in-progress flight, or nil when no authorization is
-// waiting on a redirect.
-func (r *callbackReceiver) current() *authFlight {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.flight
-}
-
-// bind starts the listener if one is not already running. The port was
-// resolved and pinned at construction, so this always targets the port the
-// redirect URI points at; if it is busy the error surfaces loudly rather
-// than silently binding a port nobody will redirect to.
-func (r *callbackReceiver) bind() error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.bindLocked()
-}
-
-// bindLocked is bind with r.mu already held. The listener starts accepting
-// before this returns, so a browser opened immediately after cannot beat
-// the server to the port.
-func (r *callbackReceiver) bindLocked() error {
-	if r.closed {
-		return errors.New("OAuth callback listener closed")
-	}
-	if r.server != nil {
-		return nil
-	}
-	mux := http.NewServeMux()
-	mux.HandleFunc("/", r.handleCallback)
-	server := &http.Server{Handler: mux}
-
-	lc := &net.ListenConfig{}
-	listener, err := lc.Listen(context.Background(), "tcp", fmt.Sprintf("localhost:%d", r.fixedPort))
-	if err != nil {
-		return fmt.Errorf("failed to bind OAuth callback port %d: %w", r.fixedPort, err)
-	}
-	r.port = r.fixedPort
-	go r.serve(server, listener)
-	r.server = server
-	return nil
-}
-
-// serve runs the HTTP server until the listener is closed. An unexpected
-// Serve error settles the in-flight flight so a waiting flow fails
-// promptly instead of hanging until its context expires.
-func (r *callbackReceiver) serve(server *http.Server, listener net.Listener) {
-	if err := server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		if flight := r.current(); flight != nil {
-			flight.settle(nil, err)
-		}
-	}
-}
-
-// release shuts the listener down and clears it, so the callback port is
-// free for the next authorization (or another process). It is the mirror
-// of bind and is called once an authorization settles and on close.
-//
-// The callback page is rendered before the flight settles, so the response
-// is already on its way out by the time release runs. Shutdown (not Close)
-// lets any in-flight write finish draining before the socket closes.
-func (r *callbackReceiver) release() {
-	r.mu.Lock()
-	server := r.server
-	r.server = nil
-	r.mu.Unlock()
-	if server != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		_ = server.Shutdown(ctx)
-	}
-}
-
-// handleCallback receives the authorization redirect, hands the result to
-// the waiting flow, and renders the page the user sees.
-//
-// Only the redirect path is treated as a callback. Browsers request extras
-// such as /favicon.ico against the same origin, and letting one of those
-// settle the flight would abort authorization with an empty code.
-func (r *callbackReceiver) handleCallback(w http.ResponseWriter, req *http.Request) {
-	if req.URL.Path != callbackPath {
-		http.NotFound(w, req)
-		return
-	}
-
-	query := req.URL.Query()
-	result := callback.Result{
-		Subject:          r.serverName,
-		ErrorCode:        query.Get("error"),
-		ErrorDescription: query.Get("error_description"),
-	}
-
-	// Render the page BEFORE settling the flight. settle unblocks await,
-	// which releases the listener; settling first would close the connection
-	// out from under this write and show the user a browser error instead
-	// of the success page. Writing first keeps the response on the wire.
-	if err := callback.Serve(w, result); err != nil {
-		slog.Warn("Failed to render OAuth callback page", "error", err)
-	}
-
-	// A redirect with no flight waiting means the tab was reloaded or
-	// revisited after the flow finished. The page above already described
-	// the outcome accurately, so do not disturb any later authorization.
-	if flight := r.current(); flight != nil {
-		flight.redirected(query)
-	}
-}
-
-func (r *callbackReceiver) fetchAuthorizationCode(ctx context.Context, args *auth.AuthorizationArgs) (*auth.AuthorizationResult, error) {
-	// When a sign-in fails, the SDK connects another way, which needs one as
-	// well. The user who declined or left the first is not asked again.
-	r.mu.Lock()
-	failed := r.failed
-	r.mu.Unlock()
-	if failed != nil && IsInteractive(ctx) {
-		return nil, failed
-	}
-
-	flight, owned, err := r.begin()
-	if err != nil {
-		return nil, err
-	}
-	if !owned {
-		// Another request already opened the browser for this server. Wait
-		// for that redirect instead of opening a second tab.
-		slog.Debug("Joining in-progress MCP OAuth authorization", "name", r.serverName, "waiting", flight.joined.Load())
-		return r.await(ctx, flight, false)
-	}
-	defer r.end(flight)
-
-	authURL := args.URL
-	slog.Info("Opening browser for MCP OAuth authorization")
-
-	r.handler.mu.Lock()
-	r.handler.authURL = authURL
-	open := r.handler.openURL
-	suppress := r.handler.suppressBrowser
-	onSignIn := r.handler.onSignIn
-	r.handler.mu.Unlock()
-	defer func() {
-		// The link is of no use once the sign-in is over.
-		r.handler.mu.Lock()
-		r.handler.authURL = ""
-		r.handler.mu.Unlock()
-	}()
-
-	ctx, cancel := context.WithTimeout(ctx, signInTimeout)
-	defer cancel()
-	if onSignIn != nil {
-		defer onSignIn()()
-	}
-
-	if suppress {
-		slog.Info("Browser suppressed; remote client must open the authorization URL", "url", authURL)
-	} else if err := open(authURL); err != nil {
-		// If the browser can't be opened (headless, remote SSH), keep
-		// the callback listener running and tell the user to open the
-		// URL manually.
-		slog.Warn("Failed to open browser automatically", "error", err)
-		slog.Info("Please open the following URL in your browser to authorize", "url", authURL)
-	}
-
-	return r.await(ctx, flight, true)
-}
-
-// await blocks until the flight settles or ctx is cancelled. The owner
-// releases the callback listener once the flow is done, so the port is
-// free again as soon as the authorization completes (or is abandoned).
-func (r *callbackReceiver) await(ctx context.Context, flight *authFlight, owned bool) (*auth.AuthorizationResult, error) {
-	select {
-	case <-flight.done:
-		if owned {
-			r.release()
-		}
-		if flight.err != nil {
-			slog.Error("MCP OAuth authorization failed", "error", flight.err)
-			return nil, flight.err
-		}
-		slog.Info("MCP OAuth authorization completed")
-		return flight.result, nil
-	case <-ctx.Done():
-		slog.Warn("MCP OAuth authorization cancelled")
-		if owned {
-			// Abandoning the tab we opened; make sure nobody keeps
-			// waiting on a redirect that is no longer coming.
-			flight.settle(nil, ctx.Err())
-			r.release()
-		}
-		return nil, ctx.Err()
-	}
-}
-
-// close shuts the receiver down permanently and fails any authorization
-// still waiting on a redirect, so a pending flow ends promptly instead of
-// hanging until its context expires. After close, bind refuses to start a
-// new listener.
-func (r *callbackReceiver) close() {
-	r.mu.Lock()
-	r.closed = true
-	server, flight := r.server, r.flight
-	r.server = nil
-	r.flight = nil
-	r.mu.Unlock()
-
-	if server != nil {
-		_ = server.Close()
-	}
-	if flight != nil {
-		flight.settle(nil, errors.New("OAuth callback listener closed"))
-	}
-}
-
 // oauthRequestTimeout bounds each OAuth request. The browser wait happens
 // between requests, so it is not covered.
 const oauthRequestTimeout = 30 * time.Second
@@ -841,8 +536,8 @@ const oauthRequestTimeout = 30 * time.Second
 // discovery is never supposed to hop hosts via redirects (the authorization
 // server location comes from the metadata body, not a Location header), so
 // for metadata endpoints we rewrite the redirect back to the original MCP
-// host. Token, registration, and authorize requests are left untouched, so a
-// separately hosted identity provider keeps working.
+// host. Token and registration requests carry credentials, so their redirects
+// must keep the origin and the method.
 func newOAuthMetadataClient(base http.RoundTripper, serverURL string) *http.Client {
 	var originalHost, originalScheme string
 	if u, err := url.Parse(serverURL); err == nil {
@@ -857,6 +552,13 @@ func newOAuthMetadataClient(base http.RoundTripper, serverURL string) *http.Clie
 			// re-enforce its 10-redirect cap here.
 			if len(via) >= 10 {
 				return fmt.Errorf("stopped after 10 redirects")
+			}
+			// Only metadata is fetched with GET.
+			if first, last := via[0], via[len(via)-1]; first.Method != http.MethodGet {
+				if req.Method != first.Method || req.URL.Scheme != last.URL.Scheme || req.URL.Host != last.URL.Host {
+					return fmt.Errorf("refused the redirect of an OAuth request to %s://%s", req.URL.Scheme, req.URL.Host)
+				}
+				return nil
 			}
 			if originalHost != "" && isMetadataEndpoint(req.URL.Path) && req.URL.Host != originalHost {
 				slog.Debug("Rewriting OAuth metadata redirect back to original host",

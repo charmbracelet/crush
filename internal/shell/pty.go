@@ -485,6 +485,9 @@ func NewInteractiveSession(opts InteractiveSessionOptions) (*InteractiveSession,
 	})
 	registerOscHandlers(session)
 	refuseImages(emulator)
+	// In a full-screen program that does not ask for the mouse, like less, the
+	// wheel presses the arrow keys, as in most terminals.
+	_, _ = emulator.WriteString("\x1b[?1007h")
 
 	shellPath, args := interactiveShellCommand(opts.Command)
 	// The child runs for as long as the session does: the context exists so
@@ -836,8 +839,8 @@ func (s *InteractiveSession) SendKey(key uv.KeyPressEvent) error {
 }
 
 // SendMouse sends a mouse event to the child, encoded for the mouse modes
-// the child enabled. Programs that never asked for mouse tracking receive
-// nothing, just like a real terminal.
+// the child enabled. Without mouse tracking only the wheel does anything: it
+// presses the arrow keys in a full-screen program.
 func (s *InteractiveSession) SendMouse(event uv.MouseEvent) error {
 	return s.enqueue(func() {
 		s.emu.SendMouse(event)

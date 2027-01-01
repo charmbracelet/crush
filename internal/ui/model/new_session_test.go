@@ -205,7 +205,7 @@ func TestEscLeavesHistoryWhileAnotherSessionRuns(t *testing.T) {
 	warmCaches(m, true)
 	m.handleKeyPressMsg(ctrlN)
 	m.textarea.SetValue("draft")
-	m.promptHistory.messages = []string{"old prompt"}
+	m.promptHistory.messages = []promptHistoryEntry{{"old", "old prompt"}}
 	require.True(t, m.historyPrev())
 	require.Equal(t, "old prompt", m.textarea.Value())
 

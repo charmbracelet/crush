@@ -151,6 +151,8 @@ func TestQuestionFormAbsorbsPointerAndPasteWhileAppearing(t *testing.T) {
 	require.False(t, done)
 	require.True(t, handled)
 	require.Empty(t, *answers)
+	_, handled = f.HandleMouseClick(area.Min.X, area.Min.Y-1)
+	require.False(t, handled, "a click outside the form goes where it was meant")
 	f.SetClock(func() time.Time { return now.Add(graceMaxDelay) })
 	done, _ = clickQuestionText(t, f, area, "Yes")
 	require.True(t, done)

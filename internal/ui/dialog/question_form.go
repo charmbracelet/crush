@@ -72,6 +72,7 @@ type QuestionForm struct {
 
 	grace inputGrace
 	now   func() time.Time
+	area  uv.Rectangle // where the form was last drawn
 
 	// OnAnswer is called when the form is submitted. The UI sets
 	// this to wire up workspace submission.
@@ -441,6 +442,7 @@ func (f *QuestionForm) CollapsedHelp() string { return "answer questions" }
 // batches it shows the active question text and answered count;
 // for single questions it shows just the question text.
 func (f *QuestionForm) DrawCollapsed(scr uv.Screen, area uv.Rectangle) {
+	f.area = area
 	icon := f.Styles.Editor.PromptQuestionIconBlurred.Render()
 	iconWidth := lipgloss.Width(icon)
 	textStyle := f.Styles.Messages.AssistantInfoModel
@@ -509,6 +511,7 @@ func (f *QuestionForm) getQuestionText(idx int) string {
 // showTabs is false (single question), renders content directly
 // without tab chrome.
 func (f *QuestionForm) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
+	f.area = area
 	contentY := area.Min.Y
 
 	chrome := f.tabChrome(area.Dy())
@@ -896,7 +899,8 @@ func (f *QuestionForm) HandlePaste(msg tea.PasteMsg) tea.Cmd {
 // the active component for content-area clicks.
 func (f *QuestionForm) HandleMouseClick(x, y int) (bool, bool) {
 	if f.grace.absorb(f.now()) {
-		return false, true
+		// A click elsewhere, such as on the chat, is not the form's.
+		return false, image.Pt(x, y).In(f.area)
 	}
 	// Check tabs first.
 	if f.showTabs && f.compositor != nil {

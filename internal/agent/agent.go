@@ -1956,6 +1956,11 @@ func (a *sessionAgent) generateTitle(ctx context.Context, sessionID string, user
 		}
 		if err != nil {
 			slog.Error("Error generating title with "+attempt.name+" model; trying next", "err", err)
+			// Titles do not refresh a refused key. The turn sees to its own
+			// provider's, which leaves a small model on another one.
+			if attempt.model.ModelCfg.Provider != largeModel.ModelCfg.Provider && (isUnauthorized(err) || isForbidden(err)) {
+				attempt.model.expireKey()
+			}
 		} else {
 			slog.Error("Title generation hit token limit with " + attempt.name + " model; trying next")
 		}

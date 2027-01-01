@@ -176,10 +176,19 @@ func TestReopenedSubAgentIsBilledForEachRun(t *testing.T) {
 	msgs, err := env.messages.List(t.Context(), parent)
 	require.NoError(t, err)
 	child := env.sessions.CreateAgentToolSessionID(msgs[0].ID, "c1")
-	runner := spendingAgent(env, "", 0.05, func() (*fantasy.AgentResult, error) { return agentResultWithText("ok"), nil })
+	var entry *dispatchedAgent
+	runs := 0
+	runner := spendingAgent(env, "", 0.05, func() (*fantasy.AgentResult, error) {
+		if runs++; runs == 2 {
+			// Stopped after it spent.
+			entry.cancel()
+			return nil, context.Canceled
+		}
+		return agentResultWithText("ok"), nil
+	})
 	runner.model = c.mainModels().Large
 	c.mainAgent = newMockAgent("", 4096, nil)
-	entry := newDispatchedAgent("cut-off", accessRead, child, parent, runner)
+	entry = newDispatchedAgent("cut-off", accessRead, child, parent, runner)
 	for i := range 2 {
 		require.True(t, c.reopen(entry, "more", nil))
 		require.True(t, entry.awaitSettled(10*time.Second))

@@ -79,10 +79,11 @@ func TestFillEmptyToolResultsDoesNotMutateSharedParts(t *testing.T) {
 	require.Equal(t, toolMessage(fantasy.ToolResultOutputContentText{}), shared)
 }
 
-// A tool that returns nothing must not put a blank result in any request:
-// not in the turn that called it, not in a later turn that replays it from
-// the database, and not when the session is compacted.
-func TestE2E_EmptyToolResultNeverReachesModel(t *testing.T) {
+// A tool result the model cannot take, blank or an image for a text-only
+// model, must be replaced in every request: in the turn that called the tool,
+// in a later turn that replays it from the database, and when the session is
+// compacted.
+func TestE2E_UnsendableToolResultNeverReachesModel(t *testing.T) {
 	t.Parallel()
 
 	for name, tc := range map[string]struct {
@@ -97,12 +98,16 @@ func TestE2E_EmptyToolResultNeverReachesModel(t *testing.T) {
 			fantasy.NewTextErrorResponse(""),
 			fantasy.ToolResultOutputContentError{Error: errors.New(tools.EmptyResultText)},
 		},
+		"image": {
+			fantasy.NewImageResponse([]byte("png"), "image/png"),
+			fantasy.ToolResultOutputContentText{Text: "[Image/media content not supported by this model]"},
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			env := testEnv(t)
 			model := &replayProbeModel{}
-			echo := fantasy.NewAgentTool("echo", "Return nothing.",
+			echo := fantasy.NewAgentTool("echo", "Return the response.",
 				func(context.Context, struct{}, fantasy.ToolCall) (fantasy.ToolResponse, error) {
 					return tc.response, nil
 				})

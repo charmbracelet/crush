@@ -46,8 +46,7 @@ func (s *stubCoordinator) CancelClient(string, string) {}
 
 func (s *stubCoordinator) Cancel(string) {}
 
-func (s *stubCoordinator) CancelAll()         {}
-func (s *stubCoordinator) InterruptBusyRuns() {}
+func (s *stubCoordinator) CancelAll() {}
 
 func (s *stubCoordinator) IsBusy() bool { return false }
 

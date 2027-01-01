@@ -79,8 +79,7 @@ func (s *runCoordinator) CancelClient(string, string) {}
 
 func (s *runCoordinator) Cancel(string) {}
 
-func (s *runCoordinator) CancelAll()         {}
-func (s *runCoordinator) InterruptBusyRuns() {}
+func (s *runCoordinator) CancelAll() {}
 
 func (s *runCoordinator) IsBusy() bool { return s.busy }
 

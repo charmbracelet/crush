@@ -199,10 +199,6 @@ type SessionAgent interface {
 	Cancel(sessionID string)
 	CancelClient(sessionID, clientID string)
 	CancelAll()
-	// InterruptBusyRuns fires Interrupt for every top-level turn still
-	// waiting for its ending hook. Shutdown calls it after CancelAll gave
-	// up waiting so Interrupt precedes SessionEnd.
-	InterruptBusyRuns()
 	HasActiveTurn(sessionID string) bool
 	HasPendingWork(sessionID string) bool
 	IsBusy() bool
@@ -281,9 +277,8 @@ type sessionAgent struct {
 	backgroundWork func(ctx context.Context, sessionID string) backgroundWork
 	// activeRequests holds the lease of every session being worked on.
 	activeRequests *csync.Map[string, *sessionLease]
-	// turnHooks tracks top-level turns that fired TurnStart and have not
-	// yet fired their ending hook, so Shutdown can interrupt runs that
-	// CancelAll could not finish waiting for.
+	// turnHooks holds, per session, the turn that has yet to fire its ending
+	// hook, so CancelAll can fire Interrupt for a run it gives up on.
 	turnHooks *csync.Map[string, *turnHook]
 	// pendingPreviews tracks staged, unaccepted checkpoint message IDs by
 	// session so they can be removed if the user keeps chatting or quits.
@@ -1044,7 +1039,7 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCal
 	startTime := time.Now()
 	a.eventPromptSent(call.SessionID, call.Model)
 	turn := a.startTurnHook(genCtx, call)
-	defer a.discardTurnHook(turn)
+	defer a.claimTurnHook(turn) // Not every way out fires an ending hook.
 
 	var stepMessages []fantasy.Message
 	var early *earlyCalls
@@ -1479,10 +1474,9 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCal
 		call.stepLimit.Store(true)
 	}
 
-	// Claim the turn's ending hook before runTurns releases the session
-	// lease, so shutdown cannot take a finishing turn for an interrupted
-	// one. A compaction continuation leaves its ending hook to the queued
-	// run.
+	// Claim the ending hook while the session is still busy, so CancelAll
+	// cannot take a finished turn for an interrupted one. A continued turn
+	// leaves its ending to the turn that finishes it.
 	turnEnded := next == nil && a.claimTurnHook(turn)
 	return turnOutcome{
 		result:         result,
@@ -2304,14 +2298,11 @@ func (a *sessionAgent) takeNotes(sessionID string) []string {
 	return notes
 }
 
-// cancelAllWait bounds how long CancelAll waits for runs and in-flight
-// title generation to finish. A var so tests can shorten the wait.
-var cancelAllWait = 5 * time.Second
-
-// CancelAll cancels every run and waits, up to cancelAllWait in total,
-// for the runs and any in-flight title generation to finish writing.
+// CancelAll cancels every run and waits, up to 5s in total, for the runs
+// and any in-flight title generation to finish writing. It is the shutdown
+// path, so a run that takes longer has its Interrupt hook fired here.
 func (a *sessionAgent) CancelAll() {
-	deadline := time.Now().Add(cancelAllWait)
+	deadline := time.Now().Add(5 * time.Second)
 	if a.IsBusy() {
 		// Cancelled runs unwind in milliseconds; poll finely so quit is quick.
 		// Cancel each time, as a report that arrives meanwhile starts a turn.
@@ -2324,6 +2315,7 @@ func (a *sessionAgent) CancelAll() {
 			}
 			if time.Now().After(deadline) {
 				slog.Warn("Gave up waiting for agent runs to cancel; their final state may not be recorded")
+				a.interruptBusyRuns()
 				break
 			}
 			time.Sleep(10 * time.Millisecond)
@@ -2340,11 +2332,6 @@ func (a *sessionAgent) CancelAll() {
 			a.discardPendingPreview(cleanupCtx, sessionID)
 		}
 	}
-}
-
-// InterruptBusyRuns implements SessionAgent.
-func (a *sessionAgent) InterruptBusyRuns() {
-	a.interruptBusyRuns()
 }
 
 // IsBusy reports whether any session has an active or accepted run.

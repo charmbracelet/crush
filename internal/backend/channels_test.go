@@ -163,7 +163,6 @@ func (c *recordingCoordinator) CancelClient(string, string)             {}
 
 func (c *recordingCoordinator) Cancel(string)                                   {}
 func (c *recordingCoordinator) CancelAll()                                      {}
-func (c *recordingCoordinator) InterruptBusyRuns()                              {}
 func (c *recordingCoordinator) IsBusy() bool                                    { return false }
 func (c *recordingCoordinator) IsSessionBusy(string) bool                       { return false }
 func (c *recordingCoordinator) QueuedPrompts(string) int                        { return 0 }

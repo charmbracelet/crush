@@ -178,6 +178,12 @@ running turn has been cancelled (so you will see `Interrupt` first). It has a
 two second budget shared by every `SessionEnd` hook, so keep it to enqueueing
 or notifying; do the heavy work elsewhere.
 
+**Interrupt** normally fires once the cancelled turn is saved. When Crush exits
+and a turn has not wound down within five seconds, `Interrupt` fires without
+waiting for it, so the turn's final state may not be saved yet. On that path it
+has a two second budget shared by every `Interrupt` hook, whatever `timeout`
+they set.
+
 ### What each control field does
 
 - **`decision: "allow"`** — pre-approves the tool call, skips the permission

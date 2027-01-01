@@ -36,7 +36,6 @@ func (c *initFakeCoordinator) CancelClient(string, string)             {}
 
 func (c *initFakeCoordinator) Cancel(string)                                   {}
 func (c *initFakeCoordinator) CancelAll()                                      { c.cancelCalls++ }
-func (c *initFakeCoordinator) InterruptBusyRuns()                              {}
 func (c *initFakeCoordinator) IsSessionBusy(string) bool                       { return false }
 func (c *initFakeCoordinator) IsBusy() bool                                    { return false }
 func (c *initFakeCoordinator) QueuedPrompts(string) int                        { return 0 }

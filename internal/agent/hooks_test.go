@@ -8,10 +8,12 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"charm.land/fantasy"
 	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/csync"
 	"github.com/charmbracelet/crush/internal/hooks"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/stretchr/testify/require"
@@ -113,103 +115,233 @@ func TestTurnHooks_CancelFiresInterruptOnly(t *testing.T) {
 	require.Equal(t, []string{"TurnStart", "Interrupt"}, read())
 }
 
-// blockingMessages holds the first assistant Update until gate is closed,
-// simulating a turn's final database write blocked on a locked store.
-type blockingMessages struct {
+// untilCanceledModel streams nothing until its turn is canceled.
+type untilCanceledModel struct{ finishStreamModel }
+
+func (*untilCanceledModel) Stream(ctx context.Context, _ fantasy.Call) (fantasy.StreamResponse, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+// slowMessages takes a while to write how a turn ended, whatever the context
+// says, like a database that another process has locked.
+type slowMessages struct {
 	message.Service
-	entered chan struct{}
-	gate    chan struct{}
-	once    sync.Once
+	update, flush time.Duration
 }
 
-func (b *blockingMessages) Update(ctx context.Context, msg message.Message) error {
-	if msg.Role == message.Assistant {
-		b.once.Do(func() { close(b.entered) })
-		select {
-		case <-b.gate:
-		case <-ctx.Done():
-			return ctx.Err()
-		}
+func (s *slowMessages) Update(ctx context.Context, msg message.Message) error {
+	if msg.FinishReason() != "" {
+		time.Sleep(s.update)
 	}
-	return b.Service.Update(ctx, msg)
+	return s.Service.Update(context.WithoutCancel(ctx), msg)
 }
 
-func TestTurnHooks_ShutdownFiresInterruptForBusyRunOnce(t *testing.T) {
-	originalWait := cancelAllWait
-	cancelAllWait = 100 * time.Millisecond
-	t.Cleanup(func() { cancelAllWait = originalWait })
+func (s *slowMessages) FlushAll(ctx context.Context) error {
+	time.Sleep(s.flush)
+	return s.Service.FlushAll(ctx)
+}
 
-	env := testEnv(t)
-	model := &errorStreamModel{err: context.Canceled}
-	blocked := &blockingMessages{
-		Service: env.messages,
-		entered: make(chan struct{}),
-		gate:    make(chan struct{}),
+// sessionLogHook returns a hook that runs script, then logs the event to its
+// session's own file in dir, as hooks of several sessions run at once.
+func sessionLogHook(dir, script string) []config.HookConfig {
+	return []config.HookConfig{{Command: script + `jq -r .hook_event_name >> "` + filepath.ToSlash(dir) + `/$CRUSH_SESSION_ID.log"`}}
+}
+
+// sessionLog returns the events [sessionLogHook] logged for a session, in
+// order and separated by spaces.
+func sessionLog(dir, sessionID string) string {
+	data, _ := os.ReadFile(filepath.Join(dir, sessionID+".log"))
+	return strings.Join(strings.Fields(string(data)), " ")
+}
+
+func TestTurnHooks_CancelAllGivesUp(t *testing.T) {
+	t.Parallel()
+	// CancelAll polls every 10ms and gives up on the first poll past 5s.
+	const givesUp = 5010 * time.Millisecond
+	for name, tc := range map[string]struct {
+		model          fantasy.LanguageModel
+		messages       slowMessages
+		sessions       int
+		nonInteractive bool
+		// interrupt is what the Interrupt hook runs before it logs.
+		interrupt string
+		// want is what the ending hooks log for each session.
+		want string
+		// takes is how long CancelAll takes.
+		takes time.Duration
+	}{
+		"blocked final write": {
+			model: &untilCanceledModel{}, messages: slowMessages{update: 20 * time.Second}, sessions: 1,
+			want: "Interrupt", takes: givesUp,
+		},
+		"several sessions at once": {
+			model: &untilCanceledModel{}, messages: slowMessages{update: 20 * time.Second}, sessions: 3,
+			interrupt: "sleep 1.5; ",
+			want:      "Interrupt", takes: givesUp + 1500*time.Millisecond,
+		},
+		"hanging hooks": {
+			model: &untilCanceledModel{}, messages: slowMessages{update: 20 * time.Second}, sessions: 3,
+			interrupt: "sleep 20; ",
+			takes:     givesUp + interruptTimeout,
+		},
+		"run unwinds meanwhile": {
+			model: &untilCanceledModel{}, messages: slowMessages{update: givesUp}, sessions: 8,
+			want: "Interrupt", takes: givesUp,
+		},
+		"run ends normally afterwards": {
+			model: &finishStreamModel{text: "done"}, messages: slowMessages{update: 20 * time.Second}, sessions: 1,
+			want: "Interrupt", takes: givesUp,
+		},
+		"finished turn still flushing": {
+			model: &finishStreamModel{}, messages: slowMessages{flush: 20 * time.Second}, sessions: 1,
+			want: "TurnEnd", takes: givesUp,
+		},
+		"subagent": {
+			model: &untilCanceledModel{}, messages: slowMessages{update: 20 * time.Second}, sessions: 1,
+			nonInteractive: true,
+			takes:          givesUp,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				env := testEnv(t)
+				tc.messages.Service = env.messages
+				env.messages = &tc.messages
+				sa := testSessionAgent(env, tc.model, fastModel{}, "system").(*sessionAgent)
+				c := &coordinator{mainAgent: sa, dispatched: csync.NewMap[string, *dispatchedAgent]()}
+				dir := t.TempDir()
+				sa.hooks = hooks.NewRunner(hooks.Static(map[string][]config.HookConfig{
+					hooks.EventInterrupt:   sessionLogHook(dir, tc.interrupt),
+					hooks.EventTurnEnd:     sessionLogHook(dir, ""),
+					hooks.EventStopFailure: sessionLogHook(dir, ""),
+				}), dir, dir)
+
+				var ids []string
+				var runs sync.WaitGroup
+				t.Cleanup(runs.Wait)
+				for range tc.sessions {
+					sess, err := env.sessions.Create(t.Context(), "session")
+					require.NoError(t, err)
+					ids = append(ids, sess.ID)
+					runs.Go(func() {
+						_, _ = sa.Run(context.Background(), SessionAgentCall{SessionID: sess.ID, Prompt: "hi", NonInteractive: tc.nonInteractive})
+					})
+				}
+				synctest.Wait()
+
+				start := time.Now()
+				c.CancelAll()
+				require.Equal(t, tc.takes, time.Since(start))
+				synctest.Wait()             // A run that unwound meanwhile may still log its own.
+				if tc.messages.flush == 0 { // Otherwise TurnEnd is still to come.
+					for _, id := range ids {
+						require.Equal(t, tc.want, sessionLog(dir, id), "logged by the time CancelAll returns")
+					}
+				}
+
+				runs.Wait()
+				c.CancelAll()
+				for _, id := range ids {
+					require.Equal(t, tc.want, sessionLog(dir, id), "the run and a second CancelAll add nothing")
+				}
+			})
+		})
 	}
-	var releaseOnce sync.Once
-	release := func() { releaseOnce.Do(func() { close(blocked.gate) }) }
-	t.Cleanup(release)
-	env.messages = blocked
-	sa := testSessionAgent(env, model, fastModel{}, "system").(*sessionAgent)
-	read := recordingHooks(t, sa, turnEvents...)
-
-	sess, err := env.sessions.Create(t.Context(), "session")
-	require.NoError(t, err)
-
-	runDone := make(chan error, 1)
-	go func() {
-		_, err := sa.Run(t.Context(), SessionAgentCall{SessionID: sess.ID, Prompt: "hi"})
-		runDone <- err
-	}()
-	waitClosed(t, blocked.entered, "the turn's final write")
-
-	// CancelAll gives up while the write is still blocked, the window in
-	// which Interrupt used to be skipped.
-	sa.CancelAll()
-	sa.InterruptBusyRuns()
-
-	require.Equal(t, []string{"TurnStart", "Interrupt"}, read())
-
-	release()
-	require.ErrorIs(t, <-runDone, context.Canceled)
-	require.Equal(t, []string{"TurnStart", "Interrupt"}, read(),
-		"Run must skip its own ending hook once shutdown claimed it")
-
-	sa.InterruptBusyRuns()
-	require.Equal(t, []string{"TurnStart", "Interrupt"}, read(),
-		"a second shutdown pass must not fire Interrupt again")
-	require.False(t, sa.IsBusy())
 }
 
-func TestTurnHooks_ShutdownAfterFinishedRunFiresNothing(t *testing.T) {
+// A subagent that does not stop either must not hold up the Interrupt.
+func TestTurnHooks_InterruptBeforeSubAgentsStop(t *testing.T) {
 	t.Parallel()
-	sa, env := newStreamTestAgent(t)
-	read := recordingHooks(t, sa, turnEvents...)
+	synctest.Test(t, func(t *testing.T) {
+		env := testEnv(t)
+		env.messages = &slowMessages{Service: env.messages, update: 20 * time.Second}
+		sa := testSessionAgent(env, &untilCanceledModel{}, fastModel{}, "system").(*sessionAgent)
+		c := &coordinator{mainAgent: sa, dispatched: csync.NewMap[string, *dispatchedAgent]()}
+		dir := t.TempDir()
+		sa.hooks = hooks.NewRunner(hooks.Static(map[string][]config.HookConfig{
+			hooks.EventInterrupt: sessionLogHook(dir, ""),
+		}), dir, dir)
+		sess, err := env.sessions.Create(t.Context(), "session")
+		require.NoError(t, err)
+		stuck := newDispatchedAgent("a", accessRead, "child", sess.ID, nil)
+		_, _, ok := stuck.claim()
+		require.True(t, ok)
+		c.dispatched.Set(dispatchKey(sess.ID, "a"), stuck)
 
-	sess, err := env.sessions.Create(t.Context(), "session")
-	require.NoError(t, err)
-	_, err = sa.Run(t.Context(), SessionAgentCall{SessionID: sess.ID, Prompt: "hi"})
-	require.NoError(t, err)
-
-	sa.InterruptBusyRuns()
-	require.Equal(t, []string{"TurnStart", "TurnEnd done"}, read())
+		var work sync.WaitGroup
+		work.Go(func() {
+			_, _ = sa.Run(context.Background(), SessionAgentCall{SessionID: sess.ID, Prompt: "hi"})
+		})
+		synctest.Wait()
+		start := time.Now()
+		var canceled time.Duration
+		work.Go(func() {
+			c.CancelAll()
+			canceled = time.Since(start)
+		})
+		time.Sleep(6 * time.Second)
+		require.Equal(t, "Interrupt", sessionLog(dir, sess.ID))
+		work.Wait()
+		require.Greater(t, canceled, 10*time.Second, "CancelAll was still waiting for the subagent")
+	})
 }
 
-func TestTurnHooks_ShutdownDoesNotDuplicateInterrupt(t *testing.T) {
+// A turn that ends without an ending hook must not get an Interrupt when
+// CancelAll later gives up on another session.
+func TestTurnHooks_FailedCompactionIsNotInterruptedLater(t *testing.T) {
 	t.Parallel()
-	env := testEnv(t)
-	model := &errorStreamModel{err: context.Canceled}
-	sa := testSessionAgent(env, model, fastModel{}, "system").(*sessionAgent)
+	failed := errors.New("no summary")
+	sa, _, sid, _ := newLeaseTestAgent(t, &scriptedModel{
+		turn:    fullWindowToolCall,
+		summary: func(context.Context) (fantasy.StreamResponse, error) { return nil, failed },
+	})
 	read := recordingHooks(t, sa, turnEvents...)
+	_, err := sa.Run(t.Context(), SessionAgentCall{SessionID: sid, Prompt: "go"})
+	require.ErrorIs(t, err, failed)
+	sa.interruptBusyRuns()
+	require.Equal(t, []string{"TurnStart"}, read())
+}
 
-	sess, err := env.sessions.Create(t.Context(), "session")
-	require.NoError(t, err)
-	_, err = sa.Run(t.Context(), SessionAgentCall{SessionID: sess.ID, Prompt: "hi"})
-	require.ErrorIs(t, err, context.Canceled)
-	require.Equal(t, []string{"TurnStart", "Interrupt"}, read())
+// A turn that starts just as CancelAll gives up is still in its TurnStart
+// hook, which nothing cancels anymore.
+func TestTurnHooks_InterruptFollowsTurnStart(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		turnStart string
+		takes     time.Duration
+		want      string
+	}{
+		"waits for it":     {"sleep 1; ", time.Second, "TurnStart Interrupt"},
+		"but not for long": {"sleep 20; ", interruptTimeout, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				dir := t.TempDir()
+				sa := &sessionAgent{
+					turnHooks: csync.NewMap[string, *turnHook](),
+					hooks: hooks.NewRunner(hooks.Static(map[string][]config.HookConfig{
+						hooks.EventTurnStart: sessionLogHook(dir, tc.turnStart),
+						hooks.EventInterrupt: sessionLogHook(dir, ""),
+					}), dir, dir),
+				}
+				var turn *turnHook
+				var starting sync.WaitGroup
+				starting.Go(func() { turn = sa.startTurnHook(context.Background(), SessionAgentCall{SessionID: "s"}) })
+				synctest.Wait()
 
-	sa.InterruptBusyRuns()
-	require.Equal(t, []string{"TurnStart", "Interrupt"}, read())
+				start := time.Now()
+				sa.interruptBusyRuns()
+				require.Equal(t, tc.takes, time.Since(start))
+				require.Equal(t, tc.want, sessionLog(dir, "s"))
+
+				starting.Wait()
+				require.Equal(t, tc.want == "", sa.claimTurnHook(turn), "a hook that did not fire is left to the turn")
+			})
+		})
+	}
 }
 
 func TestCompactHooks_PreCompactBlocks(t *testing.T) {

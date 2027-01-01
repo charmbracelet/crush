@@ -125,7 +125,6 @@ func (m *mockSessionAgent) Cancel(sessionID string) {
 	m.cancelled = append(m.cancelled, sessionID)
 }
 func (m *mockSessionAgent) CancelAll()                          {}
-func (m *mockSessionAgent) InterruptBusyRuns()                  {}
 func (m *mockSessionAgent) HasActiveTurn(sessionID string) bool { return false }
 
 func (m *mockSessionAgent) HasPendingWork(sessionID string) bool { return false }

@@ -3,8 +3,8 @@ package agent
 import (
 	"context"
 	"errors"
-	"log/slog"
 	"sync"
+	"time"
 
 	"github.com/charmbracelet/crush/internal/hooks"
 )
@@ -19,27 +19,17 @@ const (
 	compactTriggerManual = "manual"
 )
 
-// turnHook tracks one top-level turn that fired TurnStart and has not
-// yet fired its ending hook. Shutdown can claim it to fire Interrupt
-// when the run is still busy after CancelAll gives up, and Run then
-// skips its own ending hook for that turn.
+// interruptTimeout bounds the Interrupt hooks of every run CancelAll gives
+// up on, so a slow script cannot hold the process open on exit.
+const interruptTimeout = 2 * time.Second
+
+// turnHook is a turn's ending hook, which fires once: from the turn itself,
+// or from CancelAll when it gives up on the run. Removing it from turnHooks
+// claims it.
 type turnHook struct {
 	call SessionAgentCall
-
-	mu    sync.Mutex
-	ended bool
-}
-
-// claim marks the turn's ending hook as spoken for and reports whether
-// the caller won the claim.
-func (t *turnHook) claim() bool {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if t.ended {
-		return false
-	}
-	t.ended = true
-	return true
+	// started is closed once the TurnStart hooks are done.
+	started chan struct{}
 }
 
 // fireTurnHook runs one hook for a top-level turn. Subagent turns (the
@@ -54,63 +44,45 @@ func (a *sessionAgent) fireTurnHook(ctx context.Context, call SessionAgentCall, 
 	a.hooks.Run(ctx, ev)
 }
 
-// startTurnHook fires TurnStart for a top-level turn and registers it so
-// Shutdown can interrupt the run if it outlives CancelAll.
+// startTurnHook fires TurnStart and tracks the turn until its ending hook is
+// claimed.
 func (a *sessionAgent) startTurnHook(ctx context.Context, call SessionAgentCall) *turnHook {
-	if call.NonInteractive {
-		return nil
-	}
-	t := &turnHook{call: call}
-	// Hold the lock across TurnStart so a concurrent shutdown interrupt
-	// waits for it and cannot fire before TurnStart.
-	t.mu.Lock()
+	t := &turnHook{call: call, started: make(chan struct{})}
+	defer close(t.started)
 	a.turnHooks.Set(call.SessionID, t)
-	func() {
-		defer t.mu.Unlock()
-		a.fireTurnHook(ctx, call, hooks.Event{Name: hooks.EventTurnStart})
-	}()
+	a.fireTurnHook(ctx, call, hooks.Event{Name: hooks.EventTurnStart})
 	return t
 }
 
-// endTurnHook fires a turn's ending hook unless Shutdown already claimed
-// it, and stops tracking the turn.
+// endTurnHook fires a turn's ending hook unless it is already claimed.
 func (a *sessionAgent) endTurnHook(ctx context.Context, t *turnHook, ev hooks.Event) {
-	if !a.claimTurnHook(t) {
-		return
+	if a.claimTurnHook(t) {
+		a.fireTurnHook(ctx, t.call, ev)
 	}
-	a.fireTurnHook(ctx, t.call, ev)
 }
 
-// claimTurnHook marks the turn's ending hook as claimed and stops
-// tracking it. It reports whether the caller won the claim.
+// claimTurnHook reports whether a turn's ending hook is the caller's to fire.
 func (a *sessionAgent) claimTurnHook(t *turnHook) bool {
-	if t == nil || !t.claim() {
-		return false
-	}
-	a.turnHooks.CompareAndDelete(t.call.SessionID, t)
-	return true
+	return a.turnHooks.CompareAndDelete(t.call.SessionID, t)
 }
 
-// discardTurnHook stops tracking a turn that returned without firing an
-// ending hook of its own. It yields to Shutdown if Shutdown claimed the
-// turn first.
-func (a *sessionAgent) discardTurnHook(t *turnHook) {
-	a.claimTurnHook(t)
-}
-
-// interruptBusyRuns fires Interrupt for every top-level turn that has
-// started and not yet fired an ending hook. Shutdown calls it after
-// CancelAll gives up waiting so Interrupt still precedes SessionEnd even
-// when a run is stuck on a final write.
+// interruptBusyRuns fires Interrupt for every turn still waiting for its
+// ending hook. The runs share one deadline, so none adds to the wait.
 func (a *sessionAgent) interruptBusyRuns() {
+	ctx, cancel := context.WithTimeout(context.Background(), interruptTimeout)
+	defer cancel()
+	var wg sync.WaitGroup
 	for t := range a.turnHooks.Seq() {
-		if !a.claimTurnHook(t) {
-			continue
-		}
-		slog.Warn("Firing Interrupt hook on shutdown for agent run still busy",
-			"session_id", t.call.SessionID)
-		a.fireTurnHook(context.Background(), t.call, hooks.Event{Name: hooks.EventInterrupt})
+		wg.Go(func() {
+			// Interrupt never precedes the turn's TurnStart.
+			select {
+			case <-t.started:
+				a.endTurnHook(ctx, t, hooks.Event{Name: hooks.EventInterrupt})
+			case <-ctx.Done():
+			}
+		})
 	}
+	wg.Wait()
 }
 
 // turnEndEvent names how a turn ended so exactly one hook fires for it:

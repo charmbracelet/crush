@@ -95,6 +95,13 @@ type HeightStable interface {
 	HeightStable() bool
 }
 
+// RenderReleaser is implemented by items that cache what they render.
+type RenderReleaser interface {
+	// ReleaseRender drops the cached renders of an item that is out of view.
+	// The next render must come out the same.
+	ReleaseRender()
+}
+
 // ImageItem is implemented by items that show pictures.
 type ImageItem interface {
 	// Images returns the item's pictures as last rendered at the given

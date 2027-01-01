@@ -82,13 +82,12 @@ func TailBudget(contextWindow, configured int64) int64 {
 }
 
 const (
-	// MinCheckpointTokens is the smallest output budget ever handed to a
-	// checkpoint request. Below this the summary is not worth its latency, so
-	// the request is sent anyway and the caller warns.
+	// MinCheckpointTokens is the smallest max_tokens a checkpoint request
+	// sends. Below this the summary is not worth its latency, so the request is
+	// sent anyway and the caller warns.
 	MinCheckpointTokens = 1_024
-	// MaxCheckpointTokens is the largest output budget a checkpoint request
-	// asks for. A checkpoint that needs more than this is transcribing the
-	// session rather than distilling it.
+	// MaxCheckpointTokens is the most text a checkpoint is asked for. One that
+	// needs more is transcribing the session rather than distilling it.
 	MaxCheckpointTokens = 8_192
 )
 
@@ -133,8 +132,9 @@ func UsableWindow(contextWindow, overhead int64) int64 {
 	return max(contextWindow-overhead, contextWindow/2)
 }
 
-// CheckpointOutputBudget returns the max_tokens a summarization request should
-// ask for, and whether the window could not even afford the floor.
+// CheckpointOutputBudget returns the max_tokens to request for a checkpoint,
+// how much of it to ask for as text, and whether the window could not even
+// afford the floor.
 //
 // Left unset, the provider applies its own default, and a model whose default
 // is generous can push prompt plus completion past the context window. A
@@ -142,21 +142,26 @@ func UsableWindow(contextWindow, overhead int64) int64 {
 // long, which is exactly the failure compaction exists to prevent. The
 // reserve for future turns is deliberately not subtracted here: this request
 // only has to fit itself.
-func CheckpointOutputBudget(contextWindow, promptTokens, modelDefaultMaxTokens int64) (int64, bool) {
-	budget := int64(MaxCheckpointTokens)
-	if modelDefaultMaxTokens > 0 && modelDefaultMaxTokens < budget {
-		budget = modelDefaultMaxTokens
+//
+// Providers count thinking against max_tokens, so a model that may think gets
+// half of it for that.
+func CheckpointOutputBudget(contextWindow, promptTokens, modelMaxTokens int64, mayThink bool) (request, text int64, tight bool) {
+	request = 2 * MaxCheckpointTokens
+	if modelMaxTokens > 0 {
+		request = min(request, modelMaxTokens)
 	}
-
-	tight := false
 	if contextWindow > 0 {
-		if room := contextWindow - promptTokens; room < budget {
-			budget = room
-		}
-		tight = budget < MinCheckpointTokens
+		room := contextWindow - promptTokens
+		// The prompt is an estimate, and dense text runs a third over it. Only
+		// room left after that goes to asking for more than the text needs.
+		request = min(request, max(min(room, MaxCheckpointTokens), room-promptTokens/3))
+		tight = request < MinCheckpointTokens
 	}
-
-	return max(budget, MinCheckpointTokens), tight
+	request = max(request, MinCheckpointTokens)
+	if mayThink {
+		return request, request / 2, tight
+	}
+	return request, min(request, MaxCheckpointTokens), tight
 }
 
 // RegionWindowRatio is the share of a context window the text being summarized

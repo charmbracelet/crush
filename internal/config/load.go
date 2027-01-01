@@ -144,7 +144,7 @@ func migrateCatwalkV2File(path string, data []byte) []byte {
 	if info, err := os.Stat(path); err == nil {
 		perm = info.Mode().Perm()
 	}
-	if err := atomicWriteFile(path, migrated, perm); err != nil {
+	if err := writeConfigFile(path, migrated, perm); err != nil {
 		slog.Warn("Failed to write migrated config", "path", path, "error", err)
 	} else {
 		slog.Info("Migrated config file to the catwalk v3 model schema", "path", path)
@@ -288,6 +288,8 @@ func Load(ctx context.Context, workingDir, dataDir string, debug bool) (*ConfigS
 			store.loadedPaths = append(store.loadedPaths, store.workspacePath)
 		}
 	}
+
+	cfg.pruneLeftoverMCPs()
 
 	// Validate hooks after all config merging is complete so workspace
 	// hooks also get their matcher regexes compiled.
@@ -937,13 +939,6 @@ func (c *Config) setDefaults(workingDir, dataDir string) {
 	if c.MCP == nil {
 		c.MCP = make(map[string]MCPConfig)
 	}
-	// Drop orphaned OAuth token entries left behind when a user removes
-	// an MCP from crush.json. See MCPConfig.isOrphanedToken.
-	for name, m := range c.MCP {
-		if m.isOrphanedToken() {
-			delete(c.MCP, name)
-		}
-	}
 	if c.LSP == nil {
 		c.LSP = make(map[string]LSPConfig)
 	}
@@ -1574,7 +1569,7 @@ func migrateDisableNotifications() {
 			if !gjson.Get(string(data), "options.notifications").Exists() {
 				updated, err := sjson.Set(string(data), "options.notifications", migratedValue)
 				if err == nil {
-					if err := atomicWriteFile(dataConfig, []byte(updated), 0o600); err != nil {
+					if err := writeConfigFile(dataConfig, []byte(updated), 0o600); err != nil {
 						slog.Warn("Failed to migrate to notifications field", "error", err)
 					} else {
 						slog.Info("Migrated notification settings to notifications field", "value", migratedValue)
@@ -1596,7 +1591,7 @@ func migrateDisableNotifications() {
 		if updated == string(data) {
 			continue
 		}
-		if err := atomicWriteFile(path, []byte(updated), 0o600); err != nil {
+		if err := writeConfigFile(path, []byte(updated), 0o600); err != nil {
 			slog.Warn("Failed to write migrated config", "path", path, "error", err)
 		}
 	}

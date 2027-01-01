@@ -232,29 +232,31 @@ func TestWrapTimedOutBreaksCycle(t *testing.T) {
 func TestRequestGuardModel_StreamReportsTimeout(t *testing.T) {
 	t.Parallel()
 
-	inner := &fakeLanguageModel{}
-	// A provider stream that fails with the context error once the deadline
-	// fires, mirroring how SDKs surface mid-stream aborts.
-	inner.stream = func(yield func(fantasy.StreamPart) bool) {
-		<-inner.streamCtx.Done()
-		yield(fantasy.StreamPart{Error: inner.streamCtx.Err()})
-	}
-	m := newTestRequestGuardModel(inner, 10*time.Millisecond)
-	stream, err := m.Stream(t.Context(), fantasy.Call{})
-	require.NoError(t, err)
-
-	var got error
-	for part := range stream {
-		if part.Error != nil {
-			got = part.Error
+	synctest.Test(t, func(t *testing.T) {
+		inner := &fakeLanguageModel{}
+		// A provider stream that fails with the context error once the deadline
+		// fires, mirroring how SDKs surface mid-stream aborts.
+		inner.stream = func(yield func(fantasy.StreamPart) bool) {
+			<-inner.streamCtx.Done()
+			yield(fantasy.StreamPart{Error: inner.streamCtx.Err()})
 		}
-	}
+		m := newTestRequestGuardModel(inner, 10*time.Millisecond)
+		stream, err := m.Stream(t.Context(), fantasy.Call{})
+		require.NoError(t, err)
 
-	var timeoutErr *requestTimeoutError
-	require.ErrorAs(t, got, &timeoutErr)
-	require.Equal(t, timeoutFirstPart, timeoutErr.kind, "nothing arrived, so this is a no-data timeout")
-	require.NotErrorIs(t, got, context.DeadlineExceeded)
-	require.NotErrorIs(t, got, context.Canceled)
+		var got error
+		for part := range stream {
+			if part.Error != nil {
+				got = part.Error
+			}
+		}
+
+		var timeoutErr *requestTimeoutError
+		require.ErrorAs(t, got, &timeoutErr)
+		require.Equal(t, timeoutFirstPart, timeoutErr.kind, "nothing arrived, so this is a no-data timeout")
+		require.NotErrorIs(t, got, context.DeadlineExceeded)
+		require.NotErrorIs(t, got, context.Canceled)
+	})
 }
 
 func TestRequestGuardModel_ParentCancelPassesThrough(t *testing.T) {

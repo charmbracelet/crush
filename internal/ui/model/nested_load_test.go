@@ -317,3 +317,176 @@ func TestNestedTranscriptsOfASupersededLoadAreDropped(t *testing.T) {
 	require.True(t, ok)
 	require.Empty(t, agentItem.NestedTools())
 }
+
+// TestExpandingAnAgentLoadsItsEarlierCalls drives the whole way through
+// Update: a collapsed agent holds its latest calls, and reads the others once
+// it is expanded.
+func TestExpandingAnAgentLoadsItsEarlierCalls(t *testing.T) {
+	t.Parallel()
+
+	const total = 40
+	var calls []message.ToolCall
+	results := message.Message{ID: "r1", Role: message.Tool}
+	for i := range total {
+		id := fmt.Sprintf("v%02d", i)
+		calls = append(calls, toolCall(id, tools.ViewToolName, fmt.Sprintf(`{"file_path":"f%02d.go"}`, i)))
+		results.Parts = append(results.Parts, message.ToolResult{ToolCallID: id, Content: "output"})
+	}
+	stored := func() []message.Message {
+		return []message.Message{assistantWithCalls("n1", calls...), results.Clone()}
+	}
+	top := []message.Message{assistantWithCalls("m1", toolCall("a1", agent.AgentToolName, `{"prompt":"look"}`))}
+	ws := &nestedWorkspace{
+		testWorkspace: testWorkspace{cfg: &config.Config{Options: &config.Options{}}},
+		transcripts:   map[string][]message.Message{"m1$$a1": stored()},
+	}
+	u := newTestUI()
+	u.com.Workspace = ws
+	u.session = &session.Session{ID: "s1"}
+	u.updateLayoutAndSize()
+	_, seq := u.beginSessionLoad()
+	_, _ = u.Update(loadSessionMsg{seq: seq, session: u.session, messages: top})
+	_, _ = u.Update(u.loadNestedTranscriptsCmd(top)())
+
+	item := u.chat.MessageItem("a1").(*chat.AgentToolMessageItem)
+	require.Len(t, item.NestedTools(), 10)
+	require.True(t, item.DroppedNestedTool("n1", "v00"))
+
+	// A late event for a call that was let go does not add it again.
+	_, _ = u.Update(childEvent(pubsub.UpdatedEvent, "m1$$a1", assistantWithCalls("n1", calls...)))
+	require.Len(t, item.NestedTools(), 10)
+
+	expand := func() (loads int) {
+		for _, msg := range runCmdSync(u.chat.toggleExpanded(item)) {
+			if msg, ok := msg.(nestedToolsMsg); ok {
+				loads++
+				_, _ = u.Update(msg)
+			}
+		}
+		return loads
+	}
+	ws.transcripts["m1$$a1"] = stored() // Compacting changed the first copy.
+	require.Equal(t, 1, expand())
+	require.Len(t, item.NestedTools(), total)
+	require.Equal(t, "v00", item.NestedTools()[0].ID())
+	require.NotNil(t, u.chat.MessageItem("v00"), "restored calls can be found by ID")
+
+	require.Zero(t, expand(), "collapsing reads nothing")
+	require.Len(t, item.NestedTools(), 10)
+
+	// A failed read leaves the latest calls, and expanding again retries.
+	ws.failing = map[string]bool{"m1$$a1": true}
+	require.Equal(t, 1, expand())
+	require.Len(t, item.NestedTools(), 10)
+	expand()
+	ws.failing = nil
+	ws.transcripts["m1$$a1"] = stored()
+	require.Equal(t, 1, expand())
+	require.Len(t, item.NestedTools(), total)
+}
+
+// TestRestoredCallsKeepTheScrollPosition expands an agent that is partly
+// scrolled off, whose calls arrive after the expansion itself.
+func TestRestoredCallsKeepTheScrollPosition(t *testing.T) {
+	t.Parallel()
+
+	var calls []message.ToolCall
+	for i := range 60 {
+		calls = append(calls, toolCall(fmt.Sprintf("v%02d", i), tools.ViewToolName, `{"file_path":"a.go"}`))
+	}
+	results := message.Message{ID: "r1", Role: message.Tool}
+	for _, call := range calls {
+		results.Parts = append(results.Parts, message.ToolResult{ToolCallID: call.ID})
+	}
+	stored := func() []message.Message {
+		return []message.Message{assistantWithCalls("n1", calls...), results.Clone()}
+	}
+	ws := &nestedWorkspace{
+		testWorkspace: testWorkspace{cfg: &config.Config{Options: &config.Options{}}},
+		transcripts:   map[string][]message.Message{"m1$$a1": stored()},
+	}
+	top := []message.Message{
+		assistantWithCalls("m1", toolCall("a1", agent.AgentToolName, `{"prompt":"look"}`)),
+	}
+	for i := range 40 {
+		top = append(top, assistantWithCalls(fmt.Sprintf("m%d", i+2), toolCall(fmt.Sprintf("b%d", i), tools.BashToolName, `{"command":"ls"}`)))
+	}
+	u := newTestUI()
+	u.com.Workspace = ws
+	u.session = &session.Session{ID: "s1"}
+	u.updateLayoutAndSize()
+	_, seq := u.beginSessionLoad()
+	_, _ = u.Update(loadSessionMsg{seq: seq, session: u.session, messages: top})
+	_, _ = u.Update(u.loadNestedTranscriptsCmd(top)())
+
+	u.chat.follow = false
+	u.chat.list.ScrollToTop()
+	u.chat.list.ScrollBy(3)
+	require.Equal(t, 3, u.chat.Offset())
+	cmd := u.chat.toggleExpanded(u.chat.MessageItem("a1").(chat.Expandable))
+	ws.transcripts["m1$$a1"] = stored()
+	_, _ = u.Update(nil)
+	idx, line := u.chat.ScrollPosition()
+	require.Equal(t, [2]int{0, 3}, [2]int{idx, line})
+	for _, msg := range runCmdSync(cmd) {
+		if _, ok := msg.(nestedToolsMsg); ok {
+			_, _ = u.Update(msg)
+		}
+	}
+	require.Len(t, u.chat.MessageItem("a1").(chat.NestedToolContainer).NestedTools(), 60)
+	u.chat.list.Render()
+	idx, line = u.chat.ScrollPosition()
+	require.Equal(t, [2]int{0, 3}, [2]int{idx, line})
+}
+
+// TestLoadedTranscriptsHoldNoOutput checks the read itself, as what it returns
+// for hundreds of agents is held at once.
+func TestLoadedTranscriptsHoldNoOutput(t *testing.T) {
+	t.Parallel()
+
+	ws := &nestedWorkspace{
+		testWorkspace: testWorkspace{cfg: &config.Config{Options: &config.Options{}}},
+		transcripts: map[string][]message.Message{"m1$$a1": {
+			assistantWithCalls("n1", toolCall("v1", tools.ViewToolName, `{}`)),
+			{ID: "r1", Role: message.Tool, Parts: []message.ContentPart{message.ToolResult{ToolCallID: "v1", Content: "output"}}},
+		}},
+	}
+	u := newTestUI()
+	u.com.Workspace = ws
+	got := loadNestedTranscripts(t.Context(), ws, []message.Message{assistantWithCalls("m1", toolCall("a1", agent.AgentToolName, `{}`))})
+	require.Equal(t, message.ToolResult{ToolCallID: "v1"}, got["m1$$a1"][1].ToolResults()[0])
+}
+
+// TestNestedEventsWithRepeatedCallIDs streams calls that all have the same ID,
+// as some providers number them afresh in every message.
+func TestNestedEventsWithRepeatedCallIDs(t *testing.T) {
+	t.Parallel()
+
+	u := newTestUI()
+	u.com.Workspace = &nestedWorkspace{testWorkspace: testWorkspace{cfg: &config.Config{Options: &config.Options{}}}}
+	u.session = &session.Session{ID: "s1"}
+	u.chat.SetMessages(chat.NewToolMessageItem(u.com.Styles, "m1", toolCall("a1", agent.AgentToolName, `{"prompt":"look"}`), nil, false, ""))
+	item := u.chat.MessageItem("a1").(*chat.AgentToolMessageItem)
+
+	call := func(i int) message.Message {
+		return assistantWithCalls(fmt.Sprintf("n%02d", i), toolCall("call_0", tools.ViewToolName, fmt.Sprintf(`{"file_path":"f%02d.go"}`, i)))
+	}
+	for i := range 15 {
+		_, _ = u.Update(childEvent(pubsub.CreatedEvent, "m1$$a1", call(i)))
+		held := item.NestedTools()
+		require.True(t, held[len(held)-1].(chat.Animatable).Spinning())
+		_, _ = u.Update(childEvent(pubsub.CreatedEvent, "m1$$a1", message.Message{
+			ID: fmt.Sprintf("r%02d", i), Role: message.Tool, Parts: []message.ContentPart{message.ToolResult{ToolCallID: "call_0"}},
+		}))
+		require.False(t, held[len(held)-1].(chat.Animatable).Spinning(), "the result is for the latest call")
+	}
+	// A late update of a call that was let go changes none of those held.
+	_, _ = u.Update(childEvent(pubsub.UpdatedEvent, "m1$$a1", call(0)))
+
+	held := item.NestedTools()
+	require.Len(t, held, 10)
+	for i, tool := range held {
+		require.Equal(t, fmt.Sprintf("n%02d", i+5), tool.MessageID())
+		require.Contains(t, tool.ToolCall().Input, fmt.Sprintf("f%02d.go", i+5))
+	}
+}

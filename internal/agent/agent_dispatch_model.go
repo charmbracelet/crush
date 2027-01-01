@@ -223,7 +223,7 @@ func (c *coordinator) sendOnNewModel(ctx context.Context, entry *dispatchedAgent
 	if !c.reopen(entry, params.Message, agent) {
 		return fantasy.NewTextErrorResponse(running)
 	}
-	meta := AgentSendResponseMetadata{Label: entry.Label, Reopened: true, RunModel: modelDisplayName(agent.Model())}
+	meta := AgentSendResponseMetadata{Label: entry.Label, Reopened: true, Instance: c.instance, RunModel: modelDisplayName(agent.Model())}
 	meta.Model, meta.Provider, meta.Reasoning = overrideRecord(override, sel)
 	return fantasy.WithResponseMetadata(fantasy.NewTextResponse(fmt.Sprintf(
 		"Moved %q to %s and delivered the message. It will answer in a new report.",

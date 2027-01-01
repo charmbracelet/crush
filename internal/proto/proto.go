@@ -239,9 +239,11 @@ func (a AgentInfo) IsZero() bool {
 // set server-side, in the backend's channel injection path, and
 // travels with the run internally rather than on the request.
 type AgentMessage struct {
-	HiddenUserMessage bool   `json:"hidden_user_message,omitempty"`
-	SessionID         string `json:"session_id"`
-	RunID             string `json:"run_id,omitempty"`
+	HiddenUserMessage bool `json:"hidden_user_message,omitempty"`
+	// Headless prompts leave interrupted work for a person to pick up.
+	Headless  bool   `json:"headless,omitempty"`
+	SessionID string `json:"session_id"`
+	RunID     string `json:"run_id,omitempty"`
 	// ClientID names the client that sent the prompt, so what it started
 	// can be told from other clients' work in the session.
 	ClientID    string       `json:"client_id,omitempty"`

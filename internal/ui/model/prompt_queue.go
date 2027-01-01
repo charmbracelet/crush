@@ -1,13 +1,17 @@
 package model
 
-import "slices"
+import (
+	"slices"
+
+	"github.com/charmbracelet/crush/internal/message"
+)
 
 // promptQueue is what the queue pill shows: the last fetched server queue
 // plus prompts submitted behind a busy turn that no fetch has reported yet.
 // Equal-text prompts match one to one, so a pending prompt that repeats one
 // already queued may briefly under-count until the next fetch.
 type promptQueue struct {
-	fetched []string
+	fetched []message.QueuedPrompt
 	pending []pendingPrompt
 	nextID  uint64
 }
@@ -15,12 +19,12 @@ type promptQueue struct {
 // pendingPrompt is a submitted prompt the server queue may not hold yet.
 type pendingPrompt struct {
 	id      uint64
-	prompt  string
+	prompt  message.QueuedPrompt
 	settled bool
 }
 
 // Items returns the fetched queue followed by the unreported pending prompts.
-func (q *promptQueue) Items() []string {
+func (q *promptQueue) Items() []message.QueuedPrompt {
 	if len(q.pending) == 0 {
 		return q.fetched
 	}
@@ -44,15 +48,15 @@ func (q *promptQueue) ServerQueued() bool {
 
 // SetFetched stores a fetched queue. Settled pending prompts are dropped,
 // as is any pending prompt the fetch reports, since the server now owns it.
-func (q *promptQueue) SetFetched(fetched []string) {
+func (q *promptQueue) SetFetched(fetched []message.QueuedPrompt) {
 	q.fetched = fetched
 	unmatched := make(map[string]int, len(fetched))
 	for _, prompt := range fetched {
-		unmatched[prompt]++
+		unmatched[prompt.Label()]++
 	}
 	q.pending = slices.DeleteFunc(q.pending, func(entry pendingPrompt) bool {
-		if unmatched[entry.prompt] > 0 {
-			unmatched[entry.prompt]--
+		if unmatched[entry.prompt.Label()] > 0 {
+			unmatched[entry.prompt.Label()]--
 			return true
 		}
 		return entry.settled
@@ -66,7 +70,7 @@ func (q *promptQueue) ClearServer() {
 }
 
 // Add records a prompt being submitted behind a busy turn and returns its id.
-func (q *promptQueue) Add(prompt string) uint64 {
+func (q *promptQueue) Add(prompt message.QueuedPrompt) uint64 {
 	q.nextID++
 	q.pending = append(q.pending, pendingPrompt{id: q.nextID, prompt: prompt})
 	return q.nextID

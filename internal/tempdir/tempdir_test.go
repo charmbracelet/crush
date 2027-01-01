@@ -118,14 +118,14 @@ func TestSweepLeavesOthersAlone(t *testing.T) {
 	file := filepath.Join(tmp, "crush-x-file")
 	require.NoError(t, os.WriteFile(file, nil, 0o600))
 
-	sweep("crush-x-", time.Now())
+	sweep("crush-x-")
 	require.DirExists(t, legacy)
 	require.DirExists(t, young)
 	require.DirExists(t, other)
 	require.FileExists(t, file)
 
 	age(t, young)
-	sweep("crush-x-", time.Now())
+	sweep("crush-x-")
 	require.NoDirExists(t, young, "an old unlocked directory is a leftover")
 }
 
@@ -184,7 +184,7 @@ func TestRestoreMakesMissingFilesAgain(t *testing.T) {
 
 		// Another Crush that starts now takes it for what it is: in use.
 		age(t, d.path)
-		sweep("crush-x-", time.Now())
+		sweep("crush-x-")
 		require.FileExists(t, note)
 	}
 

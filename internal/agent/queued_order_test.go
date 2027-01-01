@@ -71,7 +71,7 @@ func TestRunAccepted_QueuesInAcceptOrder(t *testing.T) {
 		200*time.Millisecond, 5*time.Millisecond, "the second prompt overtook the first")
 	close(held.release)
 	wg.Wait()
-	require.Equal(t, []string{"first", "second"}, sa.QueuedPromptsList(sessionID))
+	require.Equal(t, queuedTexts("first", "second"), sa.QueuedPromptsList(sessionID))
 }
 
 // TestAwaitTurn_StopsWithItsContext guards that a prompt waiting for the one
@@ -112,7 +112,7 @@ func TestRun_PromptsSentAsATurnEnds(t *testing.T) {
 			send(t, sa, sessionID, "three")
 		}, []string{"one", "three"}},
 		{"cleared prompt does not run", func(t *testing.T, sa *sessionAgent, sessionID string) {
-			require.Equal(t, []string{"two"}, sa.QueuedPromptsList(sessionID))
+			require.Equal(t, queuedTexts("two"), sa.QueuedPromptsList(sessionID))
 			sa.ClearQueue(sessionID)
 		}, []string{"one"}},
 	} {
@@ -202,7 +202,7 @@ func TestRun_EndingTurnLeavesTheNextTurnsQueue(t *testing.T) {
 
 	_, err = sa.Run(t.Context(), call("one"))
 	require.NoError(t, err)
-	require.Equal(t, []string{"three", "four"}, sa.QueuedPromptsList(sessionID))
+	require.Equal(t, queuedTexts("three", "four"), sa.QueuedPromptsList(sessionID))
 
 	close(next.gate)
 	require.NoError(t, <-nextDone)

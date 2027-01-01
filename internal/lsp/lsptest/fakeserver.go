@@ -35,11 +35,10 @@ const (
 	// BrokenMessage is the diagnostic published for a document holding
 	// [Broken].
 	BrokenMessage = "undefined: BROKEN"
-	// Slow is text that makes the server wait [SlowDelay] before
-	// publishing a document holding it, as one still loading the workspace
-	// does.
+	// Slow is text that makes the server publish a document holding it only
+	// once it has loaded, [SlowDelay] after the first such document.
 	Slow = "SLOW"
-	// SlowDelay is how long the server sits on a [Slow] document.
+	// SlowDelay is how long the server loads once it has a [Slow] document.
 	SlowDelay = 2 * time.Second
 	// Stuck is text that makes the server never publish diagnostics for a
 	// document holding it.
@@ -94,16 +93,14 @@ func (stdio) Close() error                { return nil }
 
 func serve() {
 	ctx := context.Background()
-	// Slow publications go out in order, each SlowDelay after its request.
-	type delayed struct {
-		at      time.Time
-		publish func()
-	}
-	slow := make(chan delayed, 64)
+	// Slow publications go out in order, once the server has loaded.
+	slow := make(chan func(), 64)
 	go func() {
-		for d := range slow {
-			time.Sleep(time.Until(d.at))
-			d.publish()
+		publish := <-slow
+		time.Sleep(SlowDelay)
+		publish()
+		for publish := range slow {
+			publish()
 		}
 	}()
 	stream := jsonrpc2.NewBufferedStream(stdio{}, jsonrpc2.VSCodeObjectCodec{})
@@ -178,7 +175,7 @@ func serve() {
 				switch {
 				case strings.Contains(text, Stuck):
 				case strings.Contains(text, Slow):
-					slow <- delayed{time.Now().Add(SlowDelay), publish}
+					slow <- publish
 				default:
 					publish()
 				}
@@ -203,7 +200,7 @@ func serve() {
 					select {}
 				case strings.Contains(params.TextDocument.Text, Stuck):
 				case strings.Contains(params.TextDocument.Text, Slow):
-					slow <- delayed{time.Now().Add(SlowDelay), func() { publish(cmp.Or(os.Getenv(DiagnosticEnv), "fake")) }}
+					slow <- func() { publish(cmp.Or(os.Getenv(DiagnosticEnv), "fake")) }
 				default:
 					publish(cmp.Or(os.Getenv(DiagnosticEnv), "fake"))
 				}

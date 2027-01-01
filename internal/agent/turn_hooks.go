@@ -5,7 +5,6 @@ import (
 	"errors"
 
 	"github.com/charmbracelet/crush/internal/hooks"
-	"github.com/charmbracelet/crush/internal/message"
 )
 
 // ErrCompactionBlocked is returned by Summarize when a PreCompact hook
@@ -33,16 +32,12 @@ func (a *sessionAgent) fireTurnHook(ctx context.Context, call SessionAgentCall, 
 // turnEndEvent names how a turn ended so exactly one hook fires for it:
 // Interrupt when the user cancelled, StopFailure when the provider
 // failed, and TurnEnd otherwise.
-func turnEndEvent(err error, assistant *message.Message) hooks.Event {
+func turnEndEvent(err error, reply string) hooks.Event {
 	switch {
 	case errors.Is(err, context.Canceled):
 		return hooks.Event{Name: hooks.EventInterrupt}
 	case err != nil:
 		return hooks.Event{Name: hooks.EventStopFailure, Error: err.Error()}
 	}
-	ev := hooks.Event{Name: hooks.EventTurnEnd}
-	if assistant != nil {
-		ev.LastAssistantMessage = new(assistant.Content().String())
-	}
-	return ev
+	return hooks.Event{Name: hooks.EventTurnEnd, LastAssistantMessage: &reply}
 }

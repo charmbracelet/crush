@@ -5,6 +5,7 @@ import (
 	"maps"
 	"os"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -194,4 +195,31 @@ func TestNilManagerReportsNoServers(t *testing.T) {
 	info, ok := mgr.GetState("linear")
 	require.False(t, ok)
 	require.Equal(t, ClientInfo{}, info)
+}
+
+// A session can add a server while Crush starts. Starting it again would
+// replace the connection the session already uses.
+func TestInitializeLeavesSessionServersAlone(t *testing.T) {
+	t.Parallel()
+	cfg := config.NewTestStore(&config.Config{Options: &config.Options{}, MCP: config.MCPs{"configured": {Type: config.MCPStdio}}})
+	require.True(t, cfg.AddSessionMCP("added", "session", config.MCPConfig{Type: config.MCPStdio}))
+	mgr := NewManager(cfg)
+	t.Cleanup(func() { _ = mgr.Close(context.Background()) })
+	var mu sync.Mutex
+	starts := map[string]int{}
+	mgr.newSession = func(_ context.Context, name string, _ config.MCPConfig, _ config.VariableResolver, _ bool) (*ClientSession, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		starts[name]++
+		sess, _ := liveSession(t, "a_tool")
+		return sess, nil
+	}
+
+	require.NoError(t, mgr.InitializeSingle(t.Context(), "added"))
+	added, _ := mgr.sessions.Get("added")
+	mgr.Initialize(t.Context(), nil, nil)
+
+	require.Equal(t, map[string]int{"configured": 1, "added": 1}, starts)
+	after, _ := mgr.sessions.Get("added")
+	require.Same(t, added, after)
 }

@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -106,8 +107,7 @@ func TestSummarizeKeepsRecentTurnsVerbatim(t *testing.T) {
 	require.Positive(t, updated.PromptTokens, "a compacted session does not start from an empty context")
 
 	require.Len(t, model.calls, 1)
-	require.Equal(t, int64(compaction.MaxCheckpointTokens), model.maxOutput[0],
-		"the checkpoint request must not inherit an unbounded provider default")
+	require.Equal(t, int64(10_000), model.maxOutput[0], "the request keeps to the model's own limit")
 	require.NotContains(t, model.calls[0], "turn 7", "the retained tail must not be re-sent to be summarized")
 	require.Contains(t, model.calls[0], "turn 0", "the replaced region is what the checkpoint is built from")
 	require.NotContains(t, model.calls[0], "todo list is currently empty",
@@ -407,5 +407,124 @@ func TestSummarizeDropsSignedThinking(t *testing.T) {
 func TestCheckpointLengthNoteFollowsTheBudget(t *testing.T) {
 	t.Parallel()
 	require.Contains(t, checkpointLengthNote(compaction.MaxCheckpointTokens), "at most 1638 words")
-	require.Contains(t, checkpointLengthNote(compaction.MinCheckpointTokens), "at most 204 words")
+	require.Contains(t, checkpointLengthNote(compaction.MinCheckpointTokens/2), "at most 102 words")
+}
+
+// thinksFirst spends thinking tokens before its answer, and is cut off at
+// max_tokens like a provider would.
+type thinksFirst struct {
+	finishStreamModel
+	thinking, answer int64
+}
+
+func (m *thinksFirst) Stream(_ context.Context, call fantasy.Call) (fantasy.StreamResponse, error) {
+	room := max(0, *call.MaxOutputTokens-m.thinking)
+	reason := fantasy.FinishReasonStop
+	if room < m.answer {
+		reason = fantasy.FinishReasonLength
+	}
+	return func(yield func(fantasy.StreamPart) bool) {
+		_ = yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeTextStart, ID: "t"}) &&
+			yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeTextDelta, ID: "t", Delta: strings.Repeat("word", int(min(room, m.answer)))}) &&
+			yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeTextEnd, ID: "t"}) &&
+			yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeFinish, FinishReason: reason})
+	}, nil
+}
+
+// Thinking counts against max_tokens, and must not leave the summary cut off.
+func TestSummarizeLeavesRoomForThinking(t *testing.T) {
+	t.Parallel()
+	env := testEnv(t)
+	model := &thinksFirst{thinking: 8_000, answer: 4_000}
+	sa := testSessionAgent(env, model, nil, "test prompt").(*sessionAgent)
+	sess, err := env.sessions.Create(t.Context(), "test")
+	require.NoError(t, err)
+	seedSizedTurns(t, env, sess.ID, 8, 5_000)
+	large := sa.Model()
+	large.CatwalkCfg.DefaultMaxTokens = 0 // Local servers often report none.
+
+	require.NoError(t, sa.Summarize(t.Context(), sess.ID, large, "", fantasy.ProviderOptions{}, nil))
+	updated, err := env.sessions.Get(t.Context(), sess.ID)
+	require.NoError(t, err)
+	summary, err := env.messages.Get(t.Context(), updated.SummaryMessageID)
+	require.NoError(t, err)
+	require.Equal(t, message.FinishReasonEndTurn, summary.FinishReason())
+}
+
+func TestSummarizeOutputLimits(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		configured, byDefault int64
+		thinking              catwalk.Thinking
+		request               int64
+		words                 string
+	}{
+		"half for thinking":          {byDefault: 6_000, request: 6_000, words: "at most 600 words"},
+		"cannot think":               {byDefault: 6_000, thinking: catwalk.ThinkingNever, request: 6_000, words: "at most 1200 words"},
+		"a higher configured limit":  {configured: 12_000, byDefault: 4_000, request: 12_000, words: "at most 1200 words"},
+		"a low limit is for replies": {configured: 2_000, byDefault: 64_000, request: 16_384, words: "at most 1638 words"},
+		"only a configured limit":    {configured: 6_000, request: 6_000, words: "at most 600 words"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			env := testEnv(t)
+			model := &recordingModel{text: "the checkpoint"}
+			sa := testSessionAgent(env, model, nil, "test prompt").(*sessionAgent)
+			sess, err := env.sessions.Create(t.Context(), "test")
+			require.NoError(t, err)
+			seedSizedTurns(t, env, sess.ID, 8, 5_000)
+			large := sa.Model()
+			large.ModelCfg.MaxTokens, large.CatwalkCfg.DefaultMaxTokens = tc.configured, tc.byDefault
+			large.CatwalkCfg.Reasoning.Thinking = tc.thinking
+
+			require.NoError(t, sa.Summarize(t.Context(), sess.ID, large, "", fantasy.ProviderOptions{}, nil))
+			require.Equal(t, tc.request, model.maxOutput[0])
+			require.Contains(t, model.calls[0], tc.words)
+		})
+	}
+}
+
+// strictWindow rejects a request that does not fit its window, counting
+// denser text than Crush estimates.
+type strictWindow struct {
+	recordingModel
+	window        int64
+	charsPerToken float64
+}
+
+func (m *strictWindow) Stream(ctx context.Context, call fantasy.Call) (fantasy.StreamResponse, error) {
+	var chars int
+	for _, msg := range call.Prompt {
+		for _, part := range msg.Content {
+			if text, ok := part.(fantasy.TextPart); ok {
+				chars += len(text.Text)
+			}
+		}
+	}
+	if total := int64(float64(chars)/m.charsPerToken) + *call.MaxOutputTokens; total > m.window {
+		return nil, &fantasy.ProviderError{StatusCode: http.StatusBadRequest, Message: fmt.Sprintf("%d tokens do not fit", total)}
+	}
+	return m.recordingModel.Stream(ctx, call)
+}
+
+func TestSummarizeFitsSmallWindows(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		window        int64
+		charsPerToken float64
+	}{{32_000, 4}, {32_000, 3.5}, {40_960, 3.5}, {40_960, 3.3}, {65_536, 3.3}, {65_536, 3}, {128_000, 3}} {
+		t.Run(fmt.Sprintf("%d at %.1f", tc.window, tc.charsPerToken), func(t *testing.T) {
+			t.Parallel()
+			env := testEnv(t)
+			model := &strictWindow{recordingModel: recordingModel{text: "the checkpoint"}, window: tc.window, charsPerToken: tc.charsPerToken}
+			sa := testSessionAgent(env, model, nil, "test prompt").(*sessionAgent)
+			sess, err := env.sessions.Create(t.Context(), "test")
+			require.NoError(t, err)
+			// About as full as when compaction starts on its own.
+			seedSizedTurns(t, env, sess.ID, 16, int(float64(tc.window)*0.78/32))
+			large := sa.Model()
+			large.CatwalkCfg.ContextWindow, large.CatwalkCfg.DefaultMaxTokens = tc.window, 0
+			require.NoError(t, sa.Summarize(t.Context(), sess.ID, large, "", fantasy.ProviderOptions{}, nil))
+		})
+	}
 }

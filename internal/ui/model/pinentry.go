@@ -2,6 +2,8 @@ package model
 
 import (
 	"log/slog"
+	"sync"
+	"sync/atomic"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/crush/internal/pinentry"
@@ -26,19 +28,14 @@ func (m *UI) handlePinentryEvent(ev pinentry.Event) tea.Cmd {
 
 	if ev.Active != m.pinentryActive {
 		m.pinentryActive = ev.Active
-		m.pinentryCtrlL = ev.CtrlLRedraw
+		cmds = append(cmds, m.handOverTerminal(ev))
 		if ev.Active {
-			if cmd := m.releaseTerminalForPinentry(); cmd != nil {
-				cmds = append(cmds, cmd)
-			}
 			if cmd := m.sendNotification(notification.Notification{
 				Title:   "Crush is waiting...",
 				Message: "GPG is asking for your passphrase (pinentry)",
 			}); cmd != nil {
 				cmds = append(cmds, cmd)
 			}
-		} else if cmd := m.restoreTerminalForPinentry(); cmd != nil {
-			cmds = append(cmds, cmd)
 		}
 	}
 
@@ -57,42 +54,54 @@ func (m *UI) handlePinentryEvent(ev pinentry.Event) tea.Cmd {
 	return tea.Batch(cmds...)
 }
 
-// releaseTerminalForPinentry releases the terminal so a pinentry dialog
-// spawned by gpg-agent can draw on it and read input directly.
-func (m *UI) releaseTerminalForPinentry() tea.Cmd {
-	program := m.program
-	if program == nil {
-		return nil
+// terminalHandover lends the terminal to a pinentry dialog. Bubble Tea runs
+// each command in its own goroutine, so a release and a restore can run in
+// either order; each one therefore moves to the latest wanted state.
+type terminalHandover struct {
+	want atomic.Pointer[pinentry.Event]
+
+	mu       sync.Mutex
+	released bool
+}
+
+// settle releases or restores the terminal if the latest event asks for it.
+func (h *terminalHandover) settle(release func(ctrlL bool), restore func()) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	ev := h.want.Load()
+	if ev.Active == h.released {
+		return
 	}
-	ctrlL := m.pinentryCtrlL
-	return func() tea.Msg {
-		// Bubble Tea runs each command in its own goroutine; serialize the
-		// release/restore pair so a restore can never overtake a release.
-		m.pinentryTermMu.Lock()
-		defer m.pinentryTermMu.Unlock()
-		if err := program.ReleaseTerminal(); err != nil {
-			slog.Error("Failed to release terminal for pinentry", "error", err)
-			return nil
-		}
-		pinentry.BeginHandover(ctrlL)
-		return nil
+	h.released = ev.Active
+	if ev.Active {
+		release(ev.CtrlLRedraw)
+	} else {
+		restore()
 	}
 }
 
-// restoreTerminalForPinentry reinitializes the renderer and input reader
-// after a pinentry dialog closed, redrawing the Crush UI.
-func (m *UI) restoreTerminalForPinentry() tea.Cmd {
+// handOverTerminal releases the terminal while a pinentry dialog spawned by
+// gpg-agent draws on it and reads input directly, and takes it back, which
+// redraws the UI, once the dialog closed.
+func (m *UI) handOverTerminal(ev pinentry.Event) tea.Cmd {
 	program := m.program
 	if program == nil {
 		return nil
 	}
+	m.pinentryHandover.want.Store(&ev)
 	return func() tea.Msg {
-		m.pinentryTermMu.Lock()
-		defer m.pinentryTermMu.Unlock()
-		pinentry.EndHandover()
-		if err := program.RestoreTerminal(); err != nil {
-			slog.Error("Failed to restore terminal after pinentry", "error", err)
-		}
+		m.pinentryHandover.settle(func(ctrlL bool) {
+			if err := program.ReleaseTerminal(); err != nil {
+				slog.Error("Failed to release terminal for pinentry", "error", err)
+				return
+			}
+			pinentry.BeginHandover(ctrlL)
+		}, func() {
+			pinentry.EndHandover()
+			if err := program.RestoreTerminal(); err != nil {
+				slog.Error("Failed to restore terminal after pinentry", "error", err)
+			}
+		})
 		return nil
 	}
 }

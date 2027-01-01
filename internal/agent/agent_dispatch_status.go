@@ -53,8 +53,16 @@ type dispatchRecord struct {
 	// EndedAt is the last sign of the run, in Unix seconds: its report, or
 	// its start when it never reported.
 	EndedAt int64
-	prev    *dispatchRecord
+	// Instance is the Crush that ran the latest dispatch or follow-up.
+	Instance string
+	// Interrupted means Crush closed first and nothing resumed it.
+	Interrupted bool
+	prev        *dispatchRecord
 }
+
+// rebuildable reports whether the subagent can go on after a restart. A
+// search cannot, as its fetch subagent is gone.
+func (r *dispatchRecord) rebuildable() bool { return r.Tool != tools.AgenticFetchToolName }
 
 // dispatchRecords indexes a transcript's dispatches by label, keeping the
 // order labels were first dispatched in.
@@ -157,6 +165,7 @@ func dispatchHistory(msgs []message.Message) dispatchRecords {
 					record.Provider = meta.Provider
 					record.Reasoning = meta.Reasoning
 					record.ReadOnly = meta.ReadOnly
+					record.Instance = meta.Instance
 				}
 				if name := strings.TrimSpace(meta.Label); name != "" && name != record.Label {
 					records.unlink(record)
@@ -168,7 +177,9 @@ func dispatchHistory(msgs []message.Message) dispatchRecords {
 					continue
 				}
 				if record, ok := records.byLabel[meta.Label]; ok {
-					record.Open, record.EndedAt = true, msg.CreatedAt
+					record.Open, record.Interrupted = true, false
+					record.EndedAt = msg.CreatedAt
+					record.Instance = meta.Instance
 					if meta.Model != "" || meta.Reasoning != "" {
 						record.Model, record.Provider, record.Reasoning = meta.Model, meta.Provider, meta.Reasoning
 					}
@@ -196,6 +207,7 @@ func dispatchHistory(msgs []message.Message) dispatchRecords {
 					CallID:       result.ToolCallID,
 					Tool:         result.Name,
 					ReadOnly:     meta.ReadOnly,
+					Instance:     meta.Instance,
 					Open:         meta.Backgrounded,
 					StoppedEarly: !meta.Backgrounded,
 					EndedAt:      msg.CreatedAt,
@@ -206,46 +218,21 @@ func dispatchHistory(msgs []message.Message) dispatchRecords {
 		}
 		for _, report := range msg.DispatchReports() {
 			if record, ok := records.byLabel[report.Label]; ok {
-				record.Open, record.EndedAt = false, msg.CreatedAt
+				record.Open, record.Interrupted = false, false
+				record.EndedAt = msg.CreatedAt
 				record.LastReport = &report
+			}
+		}
+		if recovery := msg.Recovery(); recovery != nil {
+			for _, item := range recovery.Items {
+				if record, ok := records.byLabel[item.Label]; ok && !item.IsJob() {
+					record.Open, record.Interrupted = item.Resumable, !item.Resumable
+					record.Instance = recovery.Instance
+				}
 			}
 		}
 	}
 	return records
-}
-
-// reconcileDispatches tells a parent session about subagents that were cut
-// off when Crush last exited. The transcript shows them dispatched and never
-// reporting, and nothing in this process is running them, so without this the
-// parent would wait forever on a report that is never coming.
-//
-// It runs once per session per process, only while the session is idle, so
-// the report lands between turns rather than in the middle of one.
-func (c *coordinator) reconcileDispatches(ctx context.Context, agent SessionAgent, sessionID string) {
-	if _, done := c.reconciled.Load(sessionID); done || agent.HasActiveTurn(sessionID) {
-		return
-	}
-	msgs, err := c.messages.List(ctx, sessionID)
-	if err != nil {
-		return
-	}
-	c.reconciled.Store(sessionID, struct{}{})
-
-	records := dispatchHistory(msgs)
-	for _, label := range records.order {
-		record, ok := records.byLabel[label]
-		if !ok || !record.Open {
-			continue
-		}
-		if _, live := c.dispatched.Get(dispatchKey(sessionID, label)); live {
-			continue
-		}
-		c.recordReport(sessionID, message.SubAgentReport{
-			Label:  label,
-			Output: "Interrupted: Crush exited while this subagent was running. Its session is kept; agent_send resumes it with its work in context.",
-			Failed: true,
-		})
-	}
 }
 
 // agentStatusTool lets the main agent see what its subagents are doing.
@@ -357,9 +344,18 @@ func (c *coordinator) summarizeDispatch(parentSessionID string, record *dispatch
 	}
 	childID := c.sessions.CreateAgentToolSessionID(record.MessageID, record.CallID)
 	entry, ok := c.dispatched.Get(dispatchKey(parentSessionID, record.Label))
+	if (!ok || !entry.running()) && c.runsElsewhere(record) {
+		sum.State, sum.Detail = SubagentRunning, "in another Crush window"
+		return sum
+	}
 	if !ok || entry.SessionID != childID {
 		if record.Open {
 			sum.State, sum.Detail = SubagentInterrupted, "Crush exited"
+		} else if record.Interrupted {
+			sum.State, sum.Detail = SubagentInterrupted, "Crush exited; agent_send resumes it"
+			if !record.rebuildable() {
+				sum.Detail = "Crush exited; a search cannot be resumed"
+			}
 		}
 		return sum
 	}
@@ -369,6 +365,8 @@ func (c *coordinator) summarizeDispatch(parentSessionID string, record *dispatch
 	case snap.State == dispatchRunning:
 		if snap.StopReason != "" {
 			sum.State = SubagentStopping
+		} else if len(c.backgroundWork(context.Background(), entry.SessionID).jobs) > 0 {
+			sum.Detail = "has a background job running"
 		}
 		sum.Timing = "for " + formatElapsed(time.Since(snap.Started))
 	case !snap.Ended.IsZero():
@@ -516,6 +514,8 @@ type DispatchState struct {
 	Open bool
 	// EndedAt is when it reported or, if it never did, was started.
 	EndedAt time.Time
+	// Interrupted means Crush closed first and nothing resumed it.
+	Interrupted bool
 }
 
 // DispatchStates returns the state of each subagent run in a parent
@@ -531,8 +531,9 @@ func DispatchStates(msgs []*message.Message) map[DispatchRun]DispatchState {
 	states := make(map[DispatchRun]DispatchState, len(records.runs))
 	for _, record := range records.runs {
 		states[DispatchRun{record.MessageID, record.CallID}] = DispatchState{
-			Open:    record.Open && records.byLabel[record.Label] == record,
-			EndedAt: time.Unix(record.EndedAt, 0),
+			Open:        record.Open && records.byLabel[record.Label] == record,
+			EndedAt:     time.Unix(record.EndedAt, 0),
+			Interrupted: record.Interrupted,
 		}
 	}
 	return states

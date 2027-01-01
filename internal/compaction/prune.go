@@ -205,7 +205,7 @@ func turnBoundary(msgs []message.Message, protectTurns int) int {
 	}
 	var seen int
 	for i := len(msgs) - 1; i >= 0; i-- {
-		if msgs[i].Role != message.User {
+		if msgs[i].Role != message.User || msgs[i].Content().Hidden {
 			continue
 		}
 		seen++

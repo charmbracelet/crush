@@ -52,7 +52,8 @@ func promptGranted(ctx context.Context) {
 	}
 }
 
-// PermissionMode represents the current permission mode.
+// PermissionMode represents the current permission mode. Modes are ordered
+// from strictest to most permissive.
 type PermissionMode int
 
 const (

@@ -32,6 +32,8 @@ func (a *sessionAgent) CancelClient(sessionID, clientID string) {
 	if l, ok := a.activeRequests.Get(sessionID); ok && l.clientID == clientID {
 		l.cancel()
 	}
+	// A report may be running its request on, in a turn of nobody's.
+	a.todoRequests.dropFor(sessionID, clientID)
 
 	// As Cancel does, cover the prompts accepted but not running yet.
 	a.acceptedMu.Lock()

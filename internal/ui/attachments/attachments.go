@@ -362,12 +362,15 @@ func (r *Renderer) HitTest(x int) (int, bool) {
 	return -1, false
 }
 
-func (r *Renderer) icon(a message.Attachment) lipgloss.Style {
+func (r *Renderer) icon(a message.Attachment) lipgloss.Style { return Icon(r.styles, a) }
+
+// Icon returns the icon half of an attachment's chip.
+func Icon(s styles.AttachmentStyles, a message.Attachment) lipgloss.Style {
 	if a.IsImage() {
-		return r.styles.Image
+		return s.Image
 	}
 	if a.IsMarkdown() {
-		return r.styles.Skill
+		return s.Skill
 	}
-	return r.styles.Text
+	return s.Text
 }

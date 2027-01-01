@@ -46,6 +46,8 @@ type List struct {
 	// cache is the F6 list-level render memo, keyed by item pointer and
 	// valid while the item's width and version match.
 	cache map[Item]*listCacheEntry
+	// rendered are the items whose entries hold lines.
+	rendered map[Item]struct{}
 
 	// dragItems are the items inside an active selection drag, whose
 	// entries are dropped when the drag begins and again when it ends.
@@ -71,6 +73,7 @@ func NewList(items ...Item) *List {
 	l.items = items
 	l.selectedIdx = -1
 	l.cache = make(map[Item]*listCacheEntry)
+	l.rendered = make(map[Item]struct{})
 	l.dragItems = make(map[Item]struct{})
 	return l
 }
@@ -373,6 +376,7 @@ func (l *List) render(idx int, item Item) *listCacheEntry {
 	// The version is read after Render so a bump Render itself causes is
 	// not mistaken for a later mutation.
 	*entry = listCacheEntry{width: l.width, version: rawItem.Version(), height: len(lines), lines: lines}
+	l.rendered[rawItem] = struct{}{}
 	return entry
 }
 
@@ -383,10 +387,16 @@ func (l *List) rowsBelowVisible(firstHeight int) bool {
 		firstHeight-l.offsetLine+max(l.gap, 0) < l.height
 }
 
+// forget drops what is cached for item.
+func (l *List) forget(item Item) {
+	delete(l.cache, item)
+	delete(l.rendered, item)
+}
+
 // invalidateAll drops every cache entry. Called on width changes.
 func (l *List) invalidateAll() {
 	for k := range l.cache {
-		delete(l.cache, k)
+		l.forget(k)
 	}
 	l.totalHeightValid = false
 }
@@ -394,7 +404,7 @@ func (l *List) invalidateAll() {
 // Invalidate drops the cache entry for the given item, forcing a re-render
 // on next use. No-op if the item is not in the cache.
 func (l *List) Invalidate(item Item) {
-	delete(l.cache, item)
+	l.forget(item)
 }
 
 // Restyle runs restyle on every item for a change that affects colours but
@@ -426,7 +436,7 @@ func (l *List) retainCacheFor(items []Item) {
 	}
 	for k := range l.cache {
 		if _, ok := keep[k]; !ok {
-			delete(l.cache, k)
+			l.forget(k)
 		}
 	}
 }
@@ -446,7 +456,7 @@ func (l *List) BeginSelectionDrag(startIdx, endIdx int) {
 	endIdx = min(endIdx, len(l.items)-1)
 	for _, it := range l.items[startIdx : endIdx+1] {
 		l.dragItems[it] = struct{}{}
-		delete(l.cache, it)
+		l.forget(it)
 	}
 }
 
@@ -455,7 +465,7 @@ func (l *List) BeginSelectionDrag(startIdx, endIdx int) {
 func (l *List) EndSelectionDrag() {
 	for it := range l.dragItems {
 		delete(l.dragItems, it)
-		delete(l.cache, it)
+		l.forget(it)
 	}
 }
 
@@ -578,6 +588,41 @@ func (l *List) NearbyItemIndices(margin int) (startIdx, endIdx int) {
 		return idx
 	}
 	return reach(startIdx, -1, margin-l.offsetLine), reach(endIdx, 1, margin+below)
+}
+
+// ReleaseFar drops the renders of all items but those from startIdx to endIdx.
+// Their heights stay, and they render again once drawn.
+func (l *List) ReleaseFar(startIdx, endIdx int) {
+	if len(l.rendered) <= endIdx-startIdx+1 {
+		return
+	}
+	near := make(map[Item]struct{}, endIdx-startIdx+1)
+	for idx := startIdx; idx <= endIdx && idx < len(l.items); idx++ {
+		near[l.items[idx]] = struct{}{}
+	}
+	for item := range l.rendered {
+		if _, ok := near[item]; ok {
+			continue
+		}
+		delete(l.rendered, item)
+		if entry := l.cache[item]; entry != nil {
+			entry.lines, entry.stale = nil, true
+		}
+		if r, ok := item.(RenderReleaser); ok {
+			r.ReleaseRender()
+		}
+	}
+}
+
+// ReleaseUndrawn drops the caches of an item that was rendered for something
+// other than drawing it, such as copying its text.
+func (l *List) ReleaseUndrawn(item Item) {
+	if _, drawn := l.rendered[item]; drawn {
+		return
+	}
+	if r, ok := item.(RenderReleaser); ok {
+		r.ReleaseRender()
+	}
 }
 
 // Settle renders the visible items and moves a scroll offset that ends up
@@ -762,7 +807,7 @@ func (l *List) RemoveItem(idx int) {
 
 	// Drop the cache entry for the removed item; entries for stable
 	// items stay valid because they are keyed by pointer, not index.
-	delete(l.cache, removed)
+	l.forget(removed)
 	delete(l.dragItems, removed)
 
 	// Adjust selection if needed

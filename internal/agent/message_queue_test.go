@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/charmbracelet/crush/internal/agent/notify"
+	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/stretchr/testify/require"
 )
@@ -22,7 +23,7 @@ func TestQueueChangesAreReported(t *testing.T) {
 	sa.messageQueue = newMessageQueue(broker)
 	requireReport := func(count int, prompts ...string) {
 		t.Helper()
-		require.ElementsMatch(t, prompts, sa.QueuedPromptsList("s"))
+		require.ElementsMatch(t, queuedTexts(prompts...), sa.QueuedPromptsList("s"))
 		select {
 		case ev := <-changes:
 			require.Equal(t, notify.QueueChanged{
@@ -51,4 +52,22 @@ func TestQueueChangesAreReported(t *testing.T) {
 	broker.Shutdown()
 	ev, open := <-changes
 	require.False(t, open, "reported without a change: %+v", ev.Payload)
+}
+
+func TestQueuedAttachmentsAreListed(t *testing.T) {
+	t.Parallel()
+	sa, _ := newCancelTestAgent(t)
+	sa.enqueueCall(SessionAgentCall{SessionID: "s", Attachments: []message.Attachment{{FileName: "skill", MimeType: "text/markdown", Content: []byte("x")}}})
+	prompts := sa.QueuedPromptsList("s")
+	require.Equal(t, []message.QueuedPrompt{{Attachments: []message.QueuedAttachment{{Name: "skill", MimeType: "text/markdown"}}}}, prompts)
+	require.Equal(t, "skill", prompts[0].Label())
+}
+
+// queuedTexts returns prompts with nothing attached.
+func queuedTexts(texts ...string) []message.QueuedPrompt {
+	prompts := make([]message.QueuedPrompt, len(texts))
+	for i, text := range texts {
+		prompts[i].Text = text
+	}
+	return prompts
 }

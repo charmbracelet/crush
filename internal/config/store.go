@@ -672,7 +672,7 @@ func (s *ConfigStore) writeConfigFields(scope Scope, kv map[string]any, remove .
 			var sErr error
 			// sjson takes a name that is a number for a place in a list, but
 			// not where an object is already.
-			if section, _, ok := strings.Cut(key, "."); ok && !gjson.Get(v, section).IsObject() {
+			if section, _, ok := strings.Cut(key, "."); ok && gjson.Get(v, section).Type == gjson.Null {
 				if v, sErr = sjson.SetRaw(v, section, "{}"); sErr != nil {
 					return nil, fmt.Errorf("failed to set config field %s: %w", section, sErr)
 				}

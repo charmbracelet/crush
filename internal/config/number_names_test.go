@@ -53,3 +53,20 @@ func TestCleanKeepsLoginOfNumberProvider(t *testing.T) {
 	require.NoError(t, err)
 	require.JSONEq(t, logins, string(copied))
 }
+
+// TestSetFieldKeepsMisplacedList checks that a section that holds a list by
+// mistake is reported, not replaced.
+func TestSetFieldKeepsMisplacedList(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "crush.json")
+	const content = `{"mcp":[{"command":"keep-me"}]}`
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+	store := NewTestStore(&Config{})
+	store.globalDataPath = path
+
+	require.Error(t, store.SetConfigField(ScopeGlobal, "mcp.github.disabled", true))
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, content, string(data))
+}

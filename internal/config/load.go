@@ -331,6 +331,10 @@ func Load(ctx context.Context, workingDir, dataDir string, debug bool) (*ConfigS
 		assignIfNil(&cfg.Options.TUI.Transparent, true)
 	}
 
+	// Fetching the Hyper catalog below may resolve a $VAR in its API key.
+	envVars, resolver, providerEnv, providerResolver := cfg.resolveEnvironment(workingDir)
+	store.envVars, store.resolver = envVars, resolver
+
 	// Only an empty list is fatal: stale providers beat none.
 	gens := currentProviderGens()
 	initSyncers(cfg)
@@ -347,8 +351,6 @@ func Load(ctx context.Context, workingDir, dataDir string, debug bool) (*ConfigS
 	}
 	store.knownProviders, store.providerGens = providers, gens
 
-	envVars, resolver, providerEnv, providerResolver := cfg.resolveEnvironment(workingDir)
-	store.envVars, store.resolver = envVars, resolver
 	store.configuredFromFile = configuredFromFiles(cfg)
 
 	// Hold writeMu during initial load to prevent configureProviders
@@ -489,7 +491,6 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 		prepared.Name = p.Name
 		prepared.BaseURL = p.APIEndpoint
 		prepared.APIKey = p.APIKey
-		prepared.APIKeyTemplate = p.APIKey // Store original template for re-resolution
 		prepared.Type = p.Type
 		prepared.Models = p.Models
 		prepared.ExtraHeaders = headers
@@ -561,7 +562,6 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 		case catwalk.InferenceProvider("hyper"):
 			if apiKey := env.Get("HYPER_API_KEY"); apiKey != "" {
 				prepared.APIKey = apiKey
-				prepared.APIKeyTemplate = apiKey
 			} else {
 				v, err := resolver.ResolveValue(p.APIKey)
 				if v == "" || err != nil {

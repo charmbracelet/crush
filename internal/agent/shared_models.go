@@ -1,16 +1,21 @@
 package agent
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
+	"sync/atomic"
 
 	"charm.land/catwalk/v3/pkg/catwalk"
 	"charm.land/fantasy"
 	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/shell"
+	"mvdan.cc/sh/v3/interp"
 )
 
 // ModelSet is the large and small model an agent sends requests through.
@@ -83,6 +88,127 @@ func (b *sharedBuild) refresh() (Model, error) {
 	model.build = b
 	b.model, b.cfg, b.gen = model, cfg, gen
 	return b.model, nil
+}
+
+// resolvedKey is a provider's API key as last resolved, shared by every build
+// so that a key command that is slow or prompts runs only when it has to. The
+// template and the resolver, which a config reload replaces, decide the value
+// until the provider refuses it.
+type resolvedKey struct {
+	mu       sync.Mutex
+	resolver config.VariableResolver
+	template string
+	value    string
+	// stale is set when the provider refused the value, to resolve it again.
+	// It needs no lock, which a slow key command can hold for minutes.
+	stale atomic.Bool
+}
+
+func (c *coordinator) resolvedKeyFor(providerID string) *resolvedKey {
+	key, _ := c.apiKeys.LoadOrStore(providerID, new(resolvedKey))
+	return key.(*resolvedKey)
+}
+
+// errEmptyAPIKey reports a template that resolved to nothing, such as a
+// command that failed quietly. That is never a key worth keeping.
+var errEmptyAPIKey = errors.New("the value is empty")
+
+func (c *coordinator) resolveTemplate(template string) (string, error) {
+	value, err := c.cfg.Resolve(template)
+	if err == nil && value == "" && template != "" {
+		err = errEmptyAPIKey
+	}
+	return value, err
+}
+
+// resolveAPIKey returns a provider's API key. One that cannot be resolved
+// leaves the last good key, or "", since a local provider may not need one.
+func (c *coordinator) resolveAPIKey(providerCfg config.ProviderConfig) string {
+	key := c.resolvedKeyFor(providerCfg.ID)
+	key.mu.Lock()
+	defer key.mu.Unlock()
+	// Read before resolving: a reload meanwhile leaves the key stale.
+	resolver := c.cfg.Resolver()
+	current := key.resolver == resolver && key.template == providerCfg.APIKey
+	// Cleared even if resolving fails, so each refusal costs one attempt.
+	if stale := key.stale.Swap(false); current && !stale {
+		return key.value
+	}
+	value, err := c.resolveTemplate(providerCfg.APIKey)
+	if err != nil {
+		level := slog.LevelWarn
+		if !current && errors.Is(err, errEmptyAPIKey) {
+			// Nothing was lost: the provider may have a login or need no key.
+			level = slog.LevelDebug
+		}
+		slog.Log(context.Background(), level, "Failed to resolve API key",
+			"provider", providerCfg.ID, "reason", keyFailure(err), "keeping_last_key", current)
+		if current {
+			return key.value
+		}
+		return ""
+	}
+	key.resolver, key.template, key.value = resolver, providerCfg.APIKey, value
+	return value
+}
+
+// refreshAPIKey resolves a provider's API key again after a 401 and makes
+// every build rebuild with the result on its next use. It reads the live
+// config, as the key may have changed since the turn began. When resolving
+// fails, the key and the builds stay as they are.
+func (c *coordinator) refreshAPIKey(providerID string) error {
+	providerCfg, ok := c.cfg.Config().Providers.Get(providerID)
+	if !ok {
+		return fmt.Errorf("%s %w", providerID, errModelProviderNotConfigured)
+	}
+	resolver := c.cfg.Resolver()
+	value, err := c.resolveTemplate(providerCfg.APIKey)
+	if err != nil {
+		slog.Error("Failed to re-resolve API key after 401 error",
+			"provider", providerID, "reason", keyFailure(err))
+		return err
+	}
+	key := c.resolvedKeyFor(providerID)
+	key.mu.Lock()
+	key.resolver, key.template, key.value = resolver, providerCfg.APIKey, value
+	key.stale.Store(false)
+	key.mu.Unlock()
+	c.modelsGen.Add(1)
+	return nil
+}
+
+// expireKey has the next build resolve the model's API key again, for a
+// refusal that no refresh and retry has dealt with.
+func (m Model) expireKey() {
+	if m.build == nil {
+		return
+	}
+	c := m.build.c
+	providerCfg, ok := c.cfg.Config().Providers.Get(m.ModelCfg.Provider)
+	if !ok || !strings.Contains(providerCfg.APIKey, "$") {
+		return
+	}
+	c.resolvedKeyFor(providerCfg.ID).stale.Store(true)
+	c.modelsGen.Add(1)
+}
+
+// keyFailure describes why an API key did not resolve, for the log. A literal
+// key that happens to contain a "$" fails too, and most errors then quote
+// part of it, so only a command that ran gets to explain itself.
+func keyFailure(err error) string {
+	status, exited := errors.AsType[interp.ExitStatus](err)
+	switch {
+	case errors.Is(err, errEmptyAPIKey):
+		return err.Error()
+	case shell.IsInterrupt(err):
+		return "the command timed out"
+	case !exited:
+		return "the value could not be expanded"
+	case status == 126 || status == 127:
+		return "a command could not be found or run"
+	}
+	// The outer error quotes the whole value.
+	return cmp.Or(errors.Unwrap(err), err).Error()
 }
 
 // latest returns the newest build of the model a turn started with, so a

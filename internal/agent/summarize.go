@@ -199,6 +199,9 @@ func (a *sessionAgent) runSummarize(ctx context.Context, largeModel Model, sessi
 	defer func() {
 		writeCtx, cancel := finalWrites(ctx)
 		defer cancel()
+		if isForbidden(retErr) {
+			largeModel.expireKey()
+		}
 		if errors.Is(retErr, context.Canceled) {
 			outcome = "Compaction canceled"
 			a.deleteCheckpoint(writeCtx, sessionID, summaryMessage.ID)

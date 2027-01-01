@@ -11,6 +11,7 @@ import (
 	"github.com/charmbracelet/crush/internal/hooks"
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/session"
+	"github.com/charmbracelet/crush/internal/shell"
 )
 
 // sessionEndTimeout bounds the SessionEnd hooks so a slow script cannot
@@ -30,12 +31,21 @@ func (app *App) CreateSession(ctx context.Context, title string) (session.Sessio
 
 // DeleteSession deletes a session after stopping whatever the agent is doing
 // in it, which would otherwise carry on for a session that is gone. If that
-// does not stop before ctx ends, the session is left in place.
+// does not stop before ctx ends, the session is left in place. The terminals
+// a server hosts for the session and its subagents end too.
 func (app *App) DeleteSession(ctx context.Context, sessionID string) error {
 	if coord := app.Agent(); coord != nil {
 		if err := coord.StopSession(ctx, sessionID); err != nil {
 			return fmt.Errorf("failed to stop the session's run: %w", err)
 		}
+	}
+	// A TUI lists its terminals, so the user can end them there. A server's
+	// would run on unseen and keep other sessions from opening one.
+	if !app.hostsTUI.Load() {
+		shell.GetInteractiveSessionManager().KillOwned(func(owner string) bool {
+			root, _ := app.SessionRoots.Resolve(ctx, app.Sessions, owner)
+			return owner == sessionID || root == sessionID
+		})
 	}
 	return app.Sessions.Delete(ctx, sessionID)
 }

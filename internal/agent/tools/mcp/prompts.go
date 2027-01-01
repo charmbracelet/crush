@@ -40,7 +40,7 @@ func (mgr *Manager) GetPromptMessages(ctx context.Context, clientName, promptNam
 // RefreshPrompts gets the updated list of prompts from the MCP and updates the
 // Manager's registry.
 func (mgr *Manager) RefreshPrompts(ctx context.Context, name string) error {
-	return mgr.refresh(name, "prompts", func(c *Counts) *int { return &c.Prompts }, func(session *ClientSession) (int, error) {
+	return mgr.refresh(ctx, name, "prompts", func(c *Counts) *int { return &c.Prompts }, func(ctx context.Context, session *ClientSession) (int, error) {
 		prompts, err := getPrompts(ctx, session)
 		if err != nil {
 			return 0, err
@@ -53,11 +53,13 @@ func getPrompts(ctx context.Context, c *ClientSession) ([]*Prompt, error) {
 	if c.InitializeResult().Capabilities.Prompts == nil {
 		return nil, nil
 	}
-	result, err := c.ListPrompts(ctx, &mcp.ListPromptsParams{})
-	if err != nil {
-		return nil, err
-	}
-	return result.Prompts, nil
+	return listAll(func(cursor string) ([]*Prompt, string, error) {
+		result, err := c.ListPrompts(ctx, &mcp.ListPromptsParams{Cursor: cursor})
+		if err != nil {
+			return nil, "", err
+		}
+		return result.Prompts, result.NextCursor, nil
+	}, func(p *Prompt) string { return p.Name })
 }
 
 // updatePrompts records a server's prompts and returns how many there are.

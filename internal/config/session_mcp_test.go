@@ -36,8 +36,7 @@ func TestSessionMCPLivesInMemoryOnly(t *testing.T) {
 	require.Equal(t, server, store.Config().MCP["editor"])
 	require.Contains(t, store.Config().MCP, "docker")
 
-	// A write that rewrites the whole MCP map leaves the session's server
-	// out of the file.
+	// A write to the MCP config leaves the session's server out of the file.
 	require.NoError(t, store.DisableDockerMCP())
 	data, err := os.ReadFile(configPath)
 	require.NoError(t, err)

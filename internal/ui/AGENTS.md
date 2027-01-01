@@ -184,7 +184,9 @@ box width — border and padding live *inside* it.
   - keybind hints → `renderDialogHelp(t, &m.help, m, innerWidth)` (sizes,
     pads, truncates — never `helpStyle.Render(m.help.View(m))` raw);
   - text inputs → `sizeDialogInput(t, &input, innerWidth)` (accounts
-    for the `"> "` prompt, re-scrolls, returns the text width);
+    for the `"> "` prompt, re-scrolls), then `common.TextInputView` or
+    `common.TextareaView`, never raw `.View()`: they ellipsize a placeholder
+    that does not fit;
   - titles → `common.DialogTitle` (truncates instead of wrapping);
   - list + scrollbar → `joinScrollbar`;
   - hiding a crowded info column → `applyInfoColumnVisibility`.

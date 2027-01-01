@@ -3,47 +3,124 @@ package model
 import (
 	"context"
 	"log/slog"
+	"slices"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/charmbracelet/crush/internal/message"
+	"github.com/charmbracelet/crush/internal/ui/chat"
 )
+
+// promptHistoryEntry is one prompt or "!" command the user can recall.
+type promptHistoryEntry struct {
+	messageID string
+	text      string
+}
+
+// promptHistory is the state of up/down navigation through previous prompts.
+type promptHistory struct {
+	// messages holds the prompts of sessionID, or of every session if it is
+	// empty, newest first.
+	messages  []promptHistoryEntry
+	sessionID string
+	// back is how many prompts back the recalled one is, or zero.
+	back int
+	// draft is the text to return to, and recalled the one that replaced it.
+	draft, recalled string
+	// loads counts the loads started, so that only the last one counts.
+	loads   int
+	loading bool
+}
 
 // promptHistoryLoadedMsg is sent when prompt history is loaded.
 type promptHistoryLoadedMsg struct {
-	messages []string
+	messages []promptHistoryEntry
+	load     int
+	err      error
 }
 
-// loadPromptHistory loads user messages for history navigation. Both queries
-// stop at the 200 most recent entries; recall only steps back one at a time.
+// promptEntries returns what the user typed in msg.
+func promptEntries(msg message.Message) []promptHistoryEntry {
+	var entries []promptHistoryEntry
+	if content := msg.Content(); content.Text != "" && !content.Hidden && !chat.IsChannelMessage(&msg) {
+		entries = append(entries, promptHistoryEntry{msg.ID, content.Text})
+	}
+	for _, sc := range msg.ShellCommands() {
+		entries = append(entries, promptHistoryEntry{msg.ID, bangText("!", sc.Command)})
+	}
+	return entries
+}
+
+// loadPromptHistory loads the prompts of the session on screen, or of every
+// session without one. [UI.recordPrompt] adds the ones sent after that.
 func (m *UI) loadPromptHistory() tea.Cmd {
+	h := &m.promptHistory
+	sessionID := m.currentSessionID()
+	if h.sessionID != sessionID {
+		h.sessionID, h.messages, h.back = sessionID, nil, 0
+	}
+	h.loads++
+	h.loading = true
+	load, ws := h.loads, m.com.Workspace
 	return func() tea.Msg {
 		ctx := context.Background()
 		var messages []message.Message
 		var err error
-
-		if m.session != nil {
-			messages, err = m.com.Workspace.ListUserMessages(ctx, m.session.ID)
+		if sessionID != "" {
+			messages, err = ws.ListUserMessages(ctx, sessionID)
 		} else {
-			messages, err = m.com.Workspace.ListAllUserMessages(ctx)
+			messages, err = ws.ListAllUserMessages(ctx)
 		}
-		if err != nil {
-			slog.Error("Failed to load prompt history", "error", err)
-			return promptHistoryLoadedMsg{messages: nil}
-		}
-
-		texts := make([]string, 0, len(messages))
+		var entries []promptHistoryEntry
 		for _, msg := range messages {
-			if text := msg.Content().Text; text != "" {
-				texts = append(texts, text)
-			}
-			for _, sc := range msg.ShellCommands() {
-				texts = append(texts, "!"+sc.Command)
-			}
+			entries = append(entries, promptEntries(msg)...)
 		}
-		return promptHistoryLoadedMsg{messages: texts}
+		return promptHistoryLoadedMsg{messages: entries, load: load, err: err}
 	}
+}
+
+// applyPromptHistory takes in the last load. One that failed changes nothing,
+// and the next prompt tries again.
+func (m *UI) applyPromptHistory(msg promptHistoryLoadedMsg) {
+	h := &m.promptHistory
+	if msg.load != h.loads {
+		return
+	}
+	if msg.err != nil {
+		slog.Error("Failed to load prompt history", "error", msg.err)
+		return
+	}
+	h.loading = false
+	if h.back > 0 {
+		if i := slices.Index(msg.messages, h.messages[h.back-1]); i >= 0 {
+			h.back = i + 1
+		} else {
+			h.back = min(h.back, len(msg.messages))
+		}
+	}
+	h.messages = msg.messages
+}
+
+// recordPrompt adds a message just stored in the session on screen.
+func (m *UI) recordPrompt(msg message.Message) tea.Cmd {
+	h := &m.promptHistory
+	entries := promptEntries(msg)
+	if msg.Role != message.User || len(entries) == 0 {
+		return nil
+	}
+	if h.loading {
+		// The load may have read the database before msg was stored.
+		return m.loadPromptHistory()
+	}
+	if slices.ContainsFunc(h.messages, func(e promptHistoryEntry) bool { return e.messageID == msg.ID }) {
+		return nil
+	}
+	h.messages = append(entries, h.messages...)
+	if h.back > 0 {
+		h.back += len(entries)
+	}
+	return nil
 }
 
 // handleHistoryUp handles up arrow for history navigation.
@@ -94,8 +171,8 @@ func (m *UI) handleHistoryDown(msg tea.Msg) tea.Cmd {
 func (m *UI) handleHistoryEscape(msg tea.Msg) tea.Cmd {
 	prevHeight := m.textarea.Height()
 	// Return to current draft when browsing history.
-	if m.promptHistory.index >= 0 {
-		m.promptHistory.index = -1
+	if m.browsingHistory() {
+		m.promptHistory.back = 0
 		m.textarea.Reset()
 		m.textarea.InsertString(m.promptHistory.draft)
 		m.syncBangModeFromTextarea()
@@ -106,37 +183,57 @@ func (m *UI) handleHistoryEscape(msg tea.Msg) tea.Cmd {
 	return m.updateTextarea(msg)
 }
 
-// updateHistoryDraft updates history state when text is modified.
-func (m *UI) updateHistoryDraft(oldValue string) {
-	if m.textarea.Value() != oldValue {
-		m.promptHistory.draft = m.textarea.Value()
-		m.promptHistory.index = -1
+// browsingHistory reports whether the editor shows a recalled prompt. Once
+// edited, it is a draft of its own.
+func (m *UI) browsingHistory() bool {
+	h := &m.promptHistory
+	if h.back > 0 && m.draftText() != h.recalled {
+		h.back = 0
 	}
+	return h.back > 0
 }
 
-// syncBangModeFromTextarea engages or disengages bang mode based on
-// whether the current textarea value starts with "!". The "!" prefix
-// is stripped when entering bang mode and re-added when leaving it so
-// the visible text always reflects the correct state. A second "!"
-// while already in bang mode engages the interactive terminal ("!!"),
-// and a third makes it private ("!!!").
+// draftText is the composer text with the "!" prefix bang mode strips from
+// it, for syncBangModeFromTextarea to parse again.
+func (m *UI) draftText() string {
+	prefix := ""
+	switch {
+	case m.bangMode && m.privateBang:
+		prefix = "!!!"
+	case m.bangMode && m.interactiveBang:
+		prefix = "!!"
+	case m.bangMode:
+		prefix = "!"
+	}
+	return bangText(prefix, m.textarea.Value())
+}
+
+// bangText puts a bang mode prefix before command. A space keeps a command
+// that itself starts with "!", as a shell negation does, out of the prefix.
+func bangText(prefix, command string) string {
+	if prefix != "" && strings.HasPrefix(command, "!") {
+		return prefix + " " + command
+	}
+	return prefix + command
+}
+
+// syncBangModeFromTextarea sets bang mode from a draft that replaced the
+// whole composer text, whatever mode the old one was in, and strips the
+// prefix: "!" runs a command, "!!" runs it in the interactive terminal and
+// "!!!" makes that terminal private.
 func (m *UI) syncBangModeFromTextarea() {
 	val := m.textarea.Value()
-	hasBang := strings.HasPrefix(val, "!")
-	if hasBang {
-		if m.bangMode {
-			m.privateBang = m.interactiveBang
-			m.interactiveBang = true
-		}
-		m.bangMode = true
-		m.bangWasEmpty = false
-		m.textarea.SetValue(strings.TrimPrefix(val, "!"))
+	bangs := 0
+	for bangs < 3 && strings.HasPrefix(val[bangs:], "!") {
+		bangs++
+	}
+	m.bangMode = bangs >= 1
+	m.interactiveBang = bangs >= 2
+	m.privateBang = bangs == 3
+	m.bangWasEmpty = m.bangMode && len(val) == bangs
+	if m.bangMode {
+		m.textarea.SetValue(val[bangs:])
 		m.textarea.MoveToBegin()
-	} else if m.bangMode {
-		m.bangMode = false
-		m.interactiveBang = false
-		m.privateBang = false
-		m.bangWasEmpty = false
 	}
 	m.setEditorPrompt(m.permModeCached())
 }
@@ -144,49 +241,45 @@ func (m *UI) syncBangModeFromTextarea() {
 // historyPrev changes the text area content to the previous message in the history
 // it returns false if it could not find the previous message.
 func (m *UI) historyPrev() bool {
-	if len(m.promptHistory.messages) == 0 {
+	h := &m.promptHistory
+	browsing := m.browsingHistory()
+	if h.back >= len(h.messages) {
 		return false
 	}
-	if m.promptHistory.index == -1 {
-		m.promptHistory.draft = m.textarea.Value()
+	if !browsing {
+		h.draft = m.draftText()
 	}
-	nextIndex := m.promptHistory.index + 1
-	if nextIndex >= len(m.promptHistory.messages) {
-		return false
-	}
-	m.promptHistory.index = nextIndex
+	h.back++
 	m.textarea.Reset()
-	m.textarea.InsertString(m.promptHistory.messages[nextIndex])
+	m.textarea.InsertString(h.messages[h.back-1].text)
 	m.textarea.MoveToBegin()
 	m.syncBangModeFromTextarea()
+	h.recalled = m.draftText()
 	return true
 }
 
 // historyNext changes the text area content to the next message in the history
 // it returns false if it could not find the next message.
 func (m *UI) historyNext() bool {
-	if m.promptHistory.index < 0 {
+	h := &m.promptHistory
+	if !m.browsingHistory() {
 		return false
 	}
-	nextIndex := m.promptHistory.index - 1
-	if nextIndex < 0 {
-		m.promptHistory.index = -1
-		m.textarea.Reset()
-		m.textarea.InsertString(m.promptHistory.draft)
-		m.syncBangModeFromTextarea()
-		return true
+	h.back--
+	text := h.draft
+	if h.back > 0 {
+		text = h.messages[h.back-1].text
 	}
-	m.promptHistory.index = nextIndex
 	m.textarea.Reset()
-	m.textarea.InsertString(m.promptHistory.messages[nextIndex])
+	m.textarea.InsertString(text)
 	m.syncBangModeFromTextarea()
+	h.recalled = m.draftText()
 	return true
 }
 
-// historyReset resets the history, but does not clear the message
-// it just sets the current draft to empty and the position in the history.
+// historyReset goes back to an empty draft, keeping the prompts.
 func (m *UI) historyReset() {
-	m.promptHistory.index = -1
+	m.promptHistory.back = 0
 	m.promptHistory.draft = ""
 }
 

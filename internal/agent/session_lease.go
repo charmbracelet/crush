@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync/atomic"
 	"time"
 
 	"charm.land/fantasy"
@@ -64,6 +65,9 @@ func (a *sessionAgent) admit(ctx context.Context, call SessionAgentCall) (*sessi
 		lease = a.lease(ctx, call.SessionID, call.ClientID)
 	}
 	call.Accepted.Close()
+	if call.handedOver != nil {
+		call.handedOver()
+	}
 	mu.Unlock()
 
 	if canceled {
@@ -92,21 +96,47 @@ func (a *sessionAgent) whileIdle(ctx context.Context, sessionID string, work fun
 	defer a.release(lease)
 
 	err := work(lease.ctx)
+	// The prompts queued meanwhile are not the caller's, so they run even
+	// when it hangs up.
+	ctx = context.WithoutCancel(ctx)
 	_, queuedErr := a.runTurns(ctx, lease, a.nextCall(ctx, lease))
 	return cmp.Or(err, queuedErr)
 }
 
 // runTurns runs call and then every call queued behind it. It returns the
-// last turn's result and the first turn's error, so a failure is reported to
-// the caller even when a queued turn succeeds after it.
+// last turn's result and the first error, as a [*TurnError], so a failure is
+// reported to the caller even when a queued turn succeeds after it.
 func (a *sessionAgent) runTurns(ctx context.Context, lease *sessionLease, call *SessionAgentCall) (result *fantasy.AgentResult, err error) {
+	var keeper runKeeper
+	var stepLimit *atomic.Bool
+	if call != nil {
+		keeper, stepLimit = call.keeper, call.stepLimit
+	}
+	steps := 0
 	for call != nil {
+		if keeper != nil {
+			// The step limit covers the whole run.
+			call.continuation.stepsTaken, call.stepLimit = steps, stepLimit
+		}
 		out := a.runTurn(ctx, lease.ctx, *call)
+		steps = max(steps, out.stepsTaken)
+		// Sent while the session is busy, so a push queued behind this turn
+		// cannot overtake it.
+		if !out.continued {
+			a.replyOnChannel(ctx, *call, out)
+		}
+		if keeper != nil && !out.continued {
+			keeper.turnEnded(*call, out)
+			a.keepOpen(lease.ctx, keeper, *call)
+		}
 		a.releaseIfDone(lease)
 		a.announceTurn(ctx, *call, out)
 		next := a.nextCall(ctx, lease)
 		a.completeTurn(ctx, *call, out, next != nil)
-		result, err = out.result, cmp.Or(err, out.err)
+		result = out.result
+		if err == nil && out.err != nil {
+			err = &TurnError{RunID: call.RunID, Err: out.err}
+		}
 		call = next
 	}
 	return result, err
@@ -181,6 +211,12 @@ type turnOutcome struct {
 	// assistant is the turn's last assistant message, nil if it wrote none.
 	assistant    *message.Message
 	sessionTitle string
+	// completedTools are the tools that succeeded in this turn.
+	completedTools map[string]struct{}
+	// stepsTaken counts the steps of the call, earlier continuations included.
+	stepsTaken int
+	// joined is set when a prompt or report was added to the call.
+	joined bool
 	// continued is set when the call was queued again to go on, which leaves
 	// its ending to the turn that finishes it.
 	continued bool
@@ -192,9 +228,9 @@ func (a *sessionAgent) announceTurn(ctx context.Context, call SessionAgentCall, 
 		return
 	}
 	if out.assistant != nil && !out.continued {
-		a.fireTurnHook(ctx, call, turnEndEvent(nil, out.assistant))
+		a.fireTurnHook(ctx, call, turnEndEvent(nil, call.fullReply(out.assistant.Content().String())))
 	}
-	if !call.NonInteractive && a.notify != nil {
+	if !out.continued && !call.NonInteractive && a.notify != nil {
 		a.notify.Publish(pubsub.CreatedEvent, notify.Notification{
 			SessionID:    call.SessionID,
 			SessionTitle: out.sessionTitle,
@@ -217,16 +253,28 @@ func (a *sessionAgent) completeTurn(ctx context.Context, call SessionAgentCall, 
 		complete.MessageID = out.assistant.ID
 		complete.Text = out.assistant.Content().String()
 	}
+	// A waiter on a RunID gets no other text than this.
+	if call.RunID != "" {
+		complete.Text = call.fullReply(complete.Text)
+	}
 	if out.err != nil {
 		complete.Error = out.err.Error()
 		complete.Cancelled = errors.Is(out.err, context.Canceled)
 	}
 	a.publishRunComplete(ctx, call, complete)
+	if out.err != nil && !complete.Cancelled && call.RunID != "" && a.notify != nil {
+		a.notify.Publish(pubsub.CreatedEvent, notify.Notification{
+			SessionID: call.SessionID,
+			RunID:     call.RunID,
+			Type:      notify.TypeAgentError,
+			Message:   complete.Error,
+		})
+	}
 }
 
 // failTurn records how a failed or canceled turn ended and returns the error
 // to report for it.
-func (a *sessionAgent) failTurn(ctx context.Context, call SessionAgentCall, assistant *message.Message, err error, completedTools map[string]struct{}) error {
+func (a *sessionAgent) failTurn(ctx context.Context, call SessionAgentCall, assistant *message.Message, err error) error {
 	canceled := errors.Is(err, context.Canceled)
 	slog.Info("Agent stream returned error",
 		"error", err.Error(),
@@ -235,7 +283,7 @@ func (a *sessionAgent) failTurn(ctx context.Context, call SessionAgentCall, assi
 		"is_cancel", canceled)
 	// Fire once the turn's final state is written, and outlive the canceled
 	// run context.
-	defer a.fireTurnHook(context.WithoutCancel(ctx), call, turnEndEvent(err, assistant))
+	defer a.fireTurnHook(context.WithoutCancel(ctx), call, turnEndEvent(err, ""))
 	if assistant == nil {
 		// Canceled before the first step created an assistant message, so
 		// leave a record of the cancellation.
@@ -250,13 +298,6 @@ func (a *sessionAgent) failTurn(ctx context.Context, call SessionAgentCall, assi
 	defer cancel()
 	if updateErr := a.messages.Update(writeCtx, *assistant); updateErr != nil {
 		return updateErr
-	}
-	// A channel-originated turn has no caller watching the error, so tell
-	// the channel side instead of leaving the sender hanging.
-	if channelErrorReplyWanted(call.Channel, err) {
-		a.sendChannelReply(ctx, call,
-			"Something went wrong while handling your message. Please try again.",
-			completedTools)
 	}
 	return err
 }

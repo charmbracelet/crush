@@ -83,15 +83,14 @@ func TestBashTool_DefaultAutoBackgroundThreshold(t *testing.T) {
 	require.Equal(t, "done\n", BashDisplayOutput(resp.Content, meta))
 }
 
-func TestBashTool_CustomAutoBackgroundThreshold(t *testing.T) {
+func TestBashTool_MovesToTheBackground(t *testing.T) {
 	workingDir := t.TempDir()
-	tool := newBashToolForTest(workingDir)
+	tool := NewBashTool(&mockBashPermissionService{Broker: pubsub.NewBroker[permission.PermissionRequest]()}, workingDir, workingDir, &config.Attribution{TrailerStyle: config.TrailerStyleNone}, "test-model", config.DefaultMaxBackgroundJobs, shell.CoreutilsTurtle, nil, BackgroundJobs{after: time.Second}, nil, os.Environ, nil, false)
 	ctx := context.WithValue(context.Background(), SessionIDContextKey, "test-session")
 
 	resp := runBashTool(t, tool, ctx, BashParams{
-		Description:         "custom threshold",
-		Command:             "sleep 1.5 && echo done",
-		AutoBackgroundAfter: 1,
+		Description: "slow",
+		Command:     "sleep 1.5 && echo done",
 	})
 
 	require.False(t, resp.IsError)
@@ -655,6 +654,55 @@ func TestBashTool_YoloModeBlocksDangerousCommandsInShellScripts(t *testing.T) {
 	}
 }
 
+// A call that waited for its turn runs by the mode that let it through.
+func TestBashTool_QueuedCommandFollowsTheMode(t *testing.T) {
+	tool, perms, ctx, workingDir := newModeBashTool(t, permission.PermissionModeNormal)
+	require.NoError(t, os.WriteFile(filepath.Join(workingDir, "curl"), []byte("#!/bin/sh\necho ran\n"), 0o755))
+	prompts := perms.Subscribe(t.Context())
+	go func() {
+		_, _ = perms.Request(t.Context(), permission.CreatePermissionRequest{SessionID: "other", ToolCallID: "open"})
+	}()
+	open := (<-prompts).Payload
+
+	done := make(chan fantasy.ToolResponse, 1)
+	go func() {
+		done <- runBashTool(t, tool, ctx, BashParams{Description: "blocked at run time", Command: "X=./curl; $X"})
+	}()
+	time.Sleep(200 * time.Millisecond) // Let it wait in line.
+	perms.SetPermissionMode(permission.PermissionModeSysadmin)
+	perms.Deny(open)
+
+	resp := <-done
+	require.False(t, resp.IsError, resp.Content)
+	require.Contains(t, resp.Content, "ran")
+}
+
+func TestBashTool_QueuedDangerousCommandStillAsksInYoloMode(t *testing.T) {
+	tool, perms, ctx, _ := newModeBashTool(t, permission.PermissionModeNormal)
+	prompts := perms.Subscribe(t.Context())
+	go func() {
+		_, _ = perms.Request(t.Context(), permission.CreatePermissionRequest{SessionID: "other", ToolCallID: "open"})
+	}()
+	open := (<-prompts).Payload
+
+	done := make(chan fantasy.ToolResponse, 1)
+	go func() {
+		done <- runBashTool(t, tool, ctx, BashParams{Description: "dangerous", Command: "ifconfig --help"})
+	}()
+	time.Sleep(200 * time.Millisecond) // Let it wait in line.
+	perms.SetPermissionMode(permission.PermissionModeYolo)
+	perms.Deny(open)
+
+	select {
+	case prompt := <-prompts:
+		require.Equal(t, "ifconfig", prompt.Payload.Danger)
+		perms.Deny(prompt.Payload)
+	case resp := <-done:
+		require.Fail(t, "it ran without a prompt", resp.Content)
+	}
+	<-done
+}
+
 func TestBashTool_YoloModeRunsOrdinaryCommands(t *testing.T) {
 	tool, _, ctx, workingDir := newModeBashTool(t, permission.PermissionModeYolo)
 
@@ -1037,7 +1085,7 @@ func TestBashDescriptionCoreutils(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			description := bashDescription(&config.Attribution{}, "m", nil, false, tt.coreutils, false)
+			description := bashDescription(&config.Attribution{}, "m", nil, BackgroundJobs{}, tt.coreutils, false)
 			if tt.contains {
 				require.Contains(t, description, line)
 			} else {
@@ -1052,8 +1100,8 @@ func TestBashDescriptionCoreutils(t *testing.T) {
 func TestBashDescriptionTerminalLine(t *testing.T) {
 	t.Parallel()
 	attr := &config.Attribution{}
-	require.Contains(t, bashDescription(attr, "m", nil, false, shell.CoreutilsTurtle, true), "belong in the terminal tool")
-	without := bashDescription(attr, "m", nil, false, shell.CoreutilsTurtle, false)
+	require.Contains(t, bashDescription(attr, "m", nil, BackgroundJobs{}, shell.CoreutilsTurtle, true), "belong in the terminal tool")
+	without := bashDescription(attr, "m", nil, BackgroundJobs{}, shell.CoreutilsTurtle, false)
 	require.NotContains(t, without, "terminal tool")
 	require.Contains(t, without, "ask the user to run them")
 }

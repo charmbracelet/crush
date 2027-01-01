@@ -170,7 +170,10 @@ type Workspace interface {
 	// Agent
 	AgentRun(ctx context.Context, sessionID, prompt string, attachments ...message.Attachment) error
 	AgentRunChannel(ctx context.Context, channel, sessionID, prompt string, attachments ...message.Attachment) error
-	AgentRunShellCommand(ctx context.Context, sessionID, command string, termWidth int, onProgress func(string), isFirstMessage bool) (proto.ShellCommandResponse, error)
+	// AgentRunShellCommand runs a '!' command in the session. While it runs,
+	// onProgress, unless nil, gets what it prints: each part as it comes, or,
+	// with replace set, all of it so far or the end of that.
+	AgentRunShellCommand(ctx context.Context, sessionID, command string, termWidth int, onProgress func(output string, replace bool), isFirstMessage bool) (proto.ShellCommandResponse, error)
 	AgentCancel(sessionID string)
 	AgentIsBusy() bool
 	AgentIsSessionBusy(sessionID string) bool
@@ -184,10 +187,12 @@ type Workspace interface {
 	// both cases into "agent offline".
 	AgentReadyErr() error
 	AgentQueuedPrompts(sessionID string) int
-	AgentQueuedPromptsList(sessionID string) []string
+	AgentQueuedPromptsList(sessionID string) []message.QueuedPrompt
 	// AgentRunningBackgroundJobs reports how many background shells the
 	// agent has running for the session's tree.
 	AgentRunningBackgroundJobs(sessionID string) int
+	// AgentInterrupted lists cut-off work waiting for the next prompt.
+	AgentInterrupted(ctx context.Context, sessionID string) ([]message.InterruptedWork, error)
 	AgentClearQueue(sessionID string)
 	AgentSetMain(agentID string) error
 	AgentSummarize(ctx context.Context, sessionID, instructions string) error

@@ -130,7 +130,7 @@ func (w *AppWorkspace) AgentRunChannel(ctx context.Context, channel, sessionID, 
 	return err
 }
 
-func (w *AppWorkspace) AgentRunShellCommand(ctx context.Context, sessionID, command string, termWidth int, onProgress func(string), isFirstMessage bool) (proto.ShellCommandResponse, error) {
+func (w *AppWorkspace) AgentRunShellCommand(ctx context.Context, sessionID, command string, termWidth int, onProgress func(output string, replace bool), isFirstMessage bool) (proto.ShellCommandResponse, error) {
 	var persist shell.PersistFunc
 	if sessionID != "" {
 		persist = func(cmd, output string, exitCode int) error {
@@ -153,7 +153,7 @@ func (w *AppWorkspace) AgentRunShellCommand(ctx context.Context, sessionID, comm
 	var err error
 
 	if onProgress != nil {
-		result, err = shell.RunAndCaptureStream(ctx, opts, onProgress)
+		result, err = shell.RunAndCaptureStream(ctx, opts, func(chunk string) { onProgress(chunk, false) })
 	} else {
 		result, err = shell.RunAndPersist(ctx, opts, persist)
 	}
@@ -231,11 +231,15 @@ func (w *AppWorkspace) AgentQueuedPrompts(sessionID string) int {
 	return w.app.Agent().QueuedPrompts(sessionID)
 }
 
+func (w *AppWorkspace) AgentInterrupted(ctx context.Context, sessionID string) ([]message.InterruptedWork, error) {
+	return w.app.Interrupted(ctx, sessionID)
+}
+
 func (w *AppWorkspace) AgentRunningBackgroundJobs(sessionID string) int {
 	return w.app.RunningBackgroundJobs(context.Background(), sessionID)
 }
 
-func (w *AppWorkspace) AgentQueuedPromptsList(sessionID string) []string {
+func (w *AppWorkspace) AgentQueuedPromptsList(sessionID string) []message.QueuedPrompt {
 	if w.app.Agent() == nil {
 		return nil
 	}

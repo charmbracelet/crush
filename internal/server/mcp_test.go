@@ -37,6 +37,7 @@ func TestMCPEndpoints_UnknownWorkspace(t *testing.T) {
 		{http.MethodGet, "mcp/states", "", c.handleGetWorkspaceMCPStates},
 		{http.MethodGet, "mcp/resources", "", c.handleGetWorkspaceMCPResources},
 		{http.MethodGet, "mcp/auth-url?name=srv", "", c.handleGetWorkspaceMCPAuthURL},
+		{http.MethodPost, "mcp/finish-auth", `{"name":"srv"}`, c.handlePostWorkspaceMCPFinishAuth},
 		{http.MethodPost, "mcp/refresh-prompts", `{"name":"srv"}`, c.handlePostWorkspaceMCPRefreshPrompts},
 		{http.MethodPost, "mcp/refresh-resources", `{"name":"srv"}`, c.handlePostWorkspaceMCPRefreshResources},
 		{http.MethodPost, "mcp/refresh-tools", `{"name":"srv"}`, c.handlePostWorkspaceMCPRefreshTools},

@@ -33,6 +33,7 @@ type JobOutputParams struct {
 }
 
 type JobOutputResponseMetadata struct {
+	Instance         string `json:"instance,omitempty"`
 	ShellID          string `json:"shell_id"`
 	Command          string `json:"command"`
 	Description      string `json:"description"`
@@ -85,6 +86,7 @@ func newJobOutputTool(spillDir string, jobs BackgroundJobs, progress pubsub.Publ
 			}
 
 			metadata := JobOutputResponseMetadata{
+				Instance:         jobs.instance,
 				ShellID:          params.ShellID,
 				Command:          bgShell.Command,
 				Description:      bgShell.Description,

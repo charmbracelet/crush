@@ -402,7 +402,8 @@ var _ chat.MessageItem = testMessageItem{}
 // chat shows (focus, selection, width, theme, spinner) yields a new frame
 // that matches a chat freshly built in the same state.
 func TestChatDraw_RedrawsOnEveryInput(t *testing.T) {
-	t.Parallel()
+	// Not parallel: the Markdown renderers are shared, and a test that
+	// switches its theme replaces them.
 
 	const w, h = 60, 14
 	ui := newHostThemeTestUI(t, nil)

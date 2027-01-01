@@ -21,6 +21,7 @@ import (
 	"github.com/charmbracelet/crush/internal/oauth/grok"
 	"github.com/charmbracelet/crush/internal/oauth/hyper"
 	"github.com/charmbracelet/crush/internal/oauth/openai"
+	"github.com/charmbracelet/crush/internal/stringext"
 )
 
 // Platforms accepted by Run.
@@ -148,9 +149,9 @@ func runCLI(ctx context.Context, startMessage string, newFlow func() flow) (*oau
 	}
 
 	if userCode != "" {
-		fmt.Printf("Your code: %s\n", userCode)
+		fmt.Printf("Your code: %s\n", stringext.Printable(userCode))
 	}
-	fmt.Printf("Open this URL and enter the code: %s\n", url)
+	fmt.Printf("Open this URL and enter the code: %s\n", stringext.Printable(url))
 
 	openBrowser(url)
 
@@ -169,7 +170,7 @@ func runCLI(ctx context.Context, startMessage string, newFlow func() flow) (*oau
 // manually.
 func openBrowser(rawURL string) {
 	if err := browser.OpenURL(rawURL); err != nil {
-		fmt.Printf("Please open this URL to authenticate:\n  %s\n", rawURL)
+		fmt.Printf("Please open this URL to authenticate:\n  %s\n", stringext.Printable(rawURL))
 	}
 }
 

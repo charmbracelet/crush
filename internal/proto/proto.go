@@ -57,6 +57,13 @@ type Workspace struct {
 	Skills []SkillState `json:"skills,omitempty"`
 }
 
+// Project is a folder Crush was used in on the server's machine.
+type Project struct {
+	Path         string    `json:"path"`
+	DataDir      string    `json:"data_dir"`
+	LastAccessed time.Time `json:"last_accessed"`
+}
+
 // MaxListedFiles is the most paths a request for the project's files gets,
 // whatever limit it sets.
 const MaxListedFiles = 10_000
@@ -232,9 +239,11 @@ func (a AgentInfo) IsZero() bool {
 // set server-side, in the backend's channel injection path, and
 // travels with the run internally rather than on the request.
 type AgentMessage struct {
-	HiddenUserMessage bool   `json:"hidden_user_message,omitempty"`
-	SessionID         string `json:"session_id"`
-	RunID             string `json:"run_id,omitempty"`
+	HiddenUserMessage bool `json:"hidden_user_message,omitempty"`
+	// Headless prompts leave interrupted work for a person to pick up.
+	Headless  bool   `json:"headless,omitempty"`
+	SessionID string `json:"session_id"`
+	RunID     string `json:"run_id,omitempty"`
 	// ClientID names the client that sent the prompt, so what it started
 	// can be told from other clients' work in the session.
 	ClientID    string       `json:"client_id,omitempty"`
@@ -252,6 +261,9 @@ type SessionNote struct {
 // ShellCommandRequest represents a request to run a shell command directly.
 type ShellCommandRequest struct {
 	SessionID string `json:"session_id"`
+	// RunID is echoed on the run's [ShellProgress] events, so the client
+	// that asked for it can tell them apart.
+	RunID     string `json:"run_id,omitempty"`
 	Command   string `json:"command"`
 	TermWidth int    `json:"term_width,omitempty"`
 	// IsFirstMessage marks the command that started the session, so the
@@ -387,7 +399,9 @@ type PinentryKey struct {
 }
 
 // PinentryPromptRequest is the SSE wire format for an integrated
-// pinentry credential prompt (a GPG passphrase or security key PIN).
+// pinentry credential prompt (a GPG passphrase or security key PIN), or, of
+// kind "touch", for a security key that waits to be touched. That one takes no
+// answer: a PinentryNotification says when it is over.
 // The resolved secret is never carried on this type.
 type PinentryPromptRequest struct {
 	ID         string      `json:"id"`
@@ -530,6 +544,18 @@ type ToolProgress struct {
 	ToolCallID string `json:"tool_call_id"`
 	ShellID    string `json:"shell_id,omitempty"`
 	Output     string `json:"output"`
+}
+
+// ShellProgress is the SSE payload published while a shell command a user ran
+// in a session is running and prints something. Output is the end of what it
+// printed so far, not only what is new. The message with the command's result
+// replaces it. As there, secrets are hidden.
+type ShellProgress struct {
+	SessionID string `json:"session_id"`
+	// RunID echoes [ShellCommandRequest.RunID].
+	RunID   string `json:"run_id,omitempty"`
+	Command string `json:"command"`
+	Output  string `json:"output"`
 }
 
 // PromptQueue is the SSE payload published whenever the prompts waiting for

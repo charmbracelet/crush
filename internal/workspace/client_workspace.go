@@ -41,6 +41,7 @@ import (
 	"github.com/charmbracelet/crush/internal/ui/util"
 	"github.com/charmbracelet/crush/internal/usage"
 	"github.com/charmbracelet/crush/internal/version"
+	"github.com/google/uuid"
 	"github.com/pkg/browser"
 )
 
@@ -95,6 +96,9 @@ type ClientWorkspace struct {
 	// minted.
 	subStarted atomic.Bool
 	subDone    chan struct{}
+	// attached is closed once the first subscription has gone through, or
+	// the workspace is shut down.
+	attached chan struct{}
 
 	// herdrClient reports agent state to herdr when running inside
 	// a herdr-managed pane. Nil when not in a herdr environment.
@@ -116,6 +120,11 @@ type ClientWorkspace struct {
 	// server's.
 	terminals     terminal.Service
 	terminalCalls *csync.Map[string, context.CancelFunc]
+
+	// shellRuns gets the output of the '!' commands this client is running,
+	// by run ID, from the event stream. shellRunsMu is held during the call.
+	shellRunsMu sync.Mutex
+	shellRuns   map[string]func(output string, replace bool)
 }
 
 // ClientWorkspaceOption configures a ClientWorkspace at construction time.
@@ -180,9 +189,11 @@ func NewClientWorkspace(c *client.Client, ws proto.Workspace, opts ...ClientWork
 		subCtx:        subCtx,
 		subCancel:     subCancel,
 		subDone:       make(chan struct{}),
+		attached:      make(chan struct{}),
 		herdrClient:   herdr.Init(),
 		terminals:     terminal.NewService(),
 		terminalCalls: csync.NewMap[string, context.CancelFunc](),
+		shellRuns:     make(map[string]func(string, bool)),
 	}
 	for _, opt := range opts {
 		opt(w)
@@ -251,6 +262,17 @@ func (w *ClientWorkspace) ID() string {
 // it does not offer to host the agent's interactive terminals.
 func (w *ClientWorkspace) Watch(send func(tea.Msg)) {
 	w.runSubscription(send)
+}
+
+// AwaitWatch waits until a started [ClientWorkspace.Watch] gets the events
+// published from now on, however many tries that takes.
+func (w *ClientWorkspace) AwaitWatch(ctx context.Context) error {
+	select {
+	case <-w.attached:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // -- Sessions --
@@ -425,8 +447,34 @@ func (w *ClientWorkspace) AgentRunChannel(ctx context.Context, channel, sessionI
 	return errors.New("channel-originated runs are injected server-side in client/server mode")
 }
 
-func (w *ClientWorkspace) AgentRunShellCommand(ctx context.Context, sessionID, command string, termWidth int, _ func(string), isFirstMessage bool) (proto.ShellCommandResponse, error) {
-	return w.client.RunShellCommand(ctx, w.workspaceID(), sessionID, command, termWidth, isFirstMessage)
+func (w *ClientWorkspace) AgentRunShellCommand(ctx context.Context, sessionID, command string, termWidth int, onProgress func(output string, replace bool), isFirstMessage bool) (proto.ShellCommandResponse, error) {
+	var runID string
+	if onProgress != nil {
+		runID = uuid.NewString()
+		w.watchShellRun(runID, onProgress)
+		defer w.watchShellRun(runID, nil)
+	}
+	return w.client.RunShellCommand(ctx, w.workspaceID(), sessionID, runID, command, termWidth, isFirstMessage)
+}
+
+// watchShellRun has onProgress called with the output of the '!' command that
+// runID names. A nil one ends that: once it is set, no call is made any more.
+func (w *ClientWorkspace) watchShellRun(runID string, onProgress func(output string, replace bool)) {
+	w.shellRunsMu.Lock()
+	defer w.shellRunsMu.Unlock()
+	if onProgress == nil {
+		delete(w.shellRuns, runID)
+		return
+	}
+	w.shellRuns[runID] = onProgress
+}
+
+func (w *ClientWorkspace) handleShellProgress(p proto.ShellProgress) {
+	w.shellRunsMu.Lock()
+	defer w.shellRunsMu.Unlock()
+	if onProgress := w.shellRuns[p.RunID]; onProgress != nil {
+		onProgress(p.Output, true)
+	}
 }
 
 func (w *ClientWorkspace) AgentCancel(sessionID string) {
@@ -522,7 +570,11 @@ func (w *ClientWorkspace) AgentRunningBackgroundJobs(sessionID string) int {
 	return count
 }
 
-func (w *ClientWorkspace) AgentQueuedPromptsList(sessionID string) []string {
+func (w *ClientWorkspace) AgentInterrupted(ctx context.Context, sessionID string) ([]message.InterruptedWork, error) {
+	return w.client.GetAgentSessionInterrupted(ctx, w.workspaceID(), sessionID)
+}
+
+func (w *ClientWorkspace) AgentQueuedPromptsList(sessionID string) []message.QueuedPrompt {
 	prompts, err := w.client.GetAgentSessionQueuedPromptsList(context.Background(), w.workspaceID(), sessionID)
 	if err != nil {
 		return nil
@@ -833,7 +885,7 @@ func (w *ClientWorkspace) handleTerminalCall(call proto.TerminalCall) {
 		defer cancel()
 		defer w.terminalCalls.Del(call.ID)
 
-		result, err := tools.ExecTerminal(ctx, w.terminals, w.WorkingDir(), terminal.Call{
+		result, err := tools.ExecTerminal(ctx, w.terminals, w.WorkingDir(), nil, terminal.Call{
 			ID:         call.ID,
 			ClientID:   call.ClientID,
 			SessionID:  call.SessionID,
@@ -1453,6 +1505,8 @@ var recoveryCreateTimeout = 30 * time.Second
 func (w *ClientWorkspace) runSubscription(send func(tea.Msg)) {
 	w.subStarted.Store(true)
 	defer close(w.subDone)
+	attach := sync.OnceFunc(func() { close(w.attached) })
+	defer attach()
 
 	backoff := sseReconnectInitialBackoff
 	degraded := false
@@ -1525,6 +1579,7 @@ func (w *ClientWorkspace) runSubscription(send func(tea.Msg)) {
 			continue
 		}
 
+		attach()
 		if !w.everySession {
 			w.reportCurrentSession()
 		}
@@ -1745,6 +1800,10 @@ func (w *ClientWorkspace) handleEvent(ev any, send func(tea.Msg)) {
 	}
 	if call, ok := ev.(pubsub.Event[proto.TerminalCall]); ok {
 		w.handleTerminalCall(call.Payload)
+		return
+	}
+	if progress, ok := ev.(pubsub.Event[proto.ShellProgress]); ok {
+		w.handleShellProgress(progress.Payload)
 		return
 	}
 	translated := w.translateEvent(ev)
@@ -2038,6 +2097,10 @@ func (w *ClientWorkspace) translateEvent(ev any) tea.Msg {
 	case pubsub.Event[proto.PromptQueue]:
 		// The TUI fetches the queue itself, as it does without a server.
 		return nil
+	case pubsub.Event[proto.Terminal]:
+		// The server runs terminals for clients that cannot; the TUI shows
+		// the ones it runs itself.
+		return nil
 	default:
 		slog.Warn("Unknown event type in translateEvent", "type", fmt.Sprintf("%T", ev))
 		return nil
@@ -2096,6 +2159,7 @@ func protoToTodos(todos []proto.Todo) []session.Todo {
 			Content:    t.Content,
 			Status:     session.TodoStatus(t.Status),
 			ActiveForm: t.ActiveForm,
+			Blocked:    t.Blocked,
 		}
 	}
 	return out
@@ -2135,7 +2199,7 @@ func protoToMessage(m proto.Message) message.Message {
 	for _, p := range m.Parts {
 		switch v := p.(type) {
 		case proto.TextContent:
-			msg.Parts = append(msg.Parts, message.TextContent{Text: v.Text, Hidden: v.Hidden})
+			msg.Parts = append(msg.Parts, message.TextContent{Text: v.Text, Hidden: v.Hidden, Recovery: v.Recovery})
 		case proto.ReasoningContent:
 			msg.Parts = append(msg.Parts, message.ReasoningContent{
 				Thinking:   v.Thinking,

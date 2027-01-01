@@ -320,6 +320,26 @@ func TestHostThemeEvent_RoundTrip(t *testing.T) {
 		string(data))
 }
 
+func TestTerminalEvent_RoundTrip(t *testing.T) {
+	t.Parallel()
+
+	env := wrapEvent(pubsub.Event[proto.Terminal]{
+		Type: pubsub.UpdatedEvent,
+		Payload: proto.Terminal{
+			ID:             "003",
+			SessionID:      "chat",
+			Command:        "gh auth login",
+			UserControlled: true,
+		},
+	})
+	require.NotNil(t, env)
+	data, err := json.Marshal(env)
+	require.NoError(t, err)
+	require.JSONEq(t,
+		`{"type":"terminal","payload":{"type":"updated","payload":{"id":"003","session_id":"chat","tool_call_id":"","command":"gh auth login","working_dir":"","user_opened":false,"private":false,"user_controlled":true,"exited":false,"exit_code":0}}}`,
+		string(data))
+}
+
 // TestMCPStateChangedEventForwardsCounts verifies that the SSE envelope
 // carries prompt and resource counts, not only tool counts. The client TUI
 // renders all three, so dropping the other two made client/server mode

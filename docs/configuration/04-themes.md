@@ -64,4 +64,5 @@ And you can create a new theme directly from the **Themes** dialog too!
 | Rosé Pine Moon    | `rose-pine-moon`              |
 | Rosé Pine Dawn    | `rose-pine-dawn`              |
 | KITT              | `kitt`                        |
+| Cyberpunk         | `cyberpunk`                   |
 

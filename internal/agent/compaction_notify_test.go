@@ -81,8 +81,7 @@ func TestSummarizeAnnouncesStartAndOutcome(t *testing.T) {
 	require.True(t, last.Done)
 	require.Equal(t, sess.ID, last.SessionID)
 	require.Equal(t, "compact me", last.SessionTitle)
-	require.Contains(t, last.Progress, "Compacted ")
-	require.Contains(t, last.Progress, " verbatim")
+	require.Empty(t, last.Progress, "the summary itself shows that it worked")
 }
 
 func TestSummarizeAnnouncesFailure(t *testing.T) {

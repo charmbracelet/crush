@@ -35,6 +35,7 @@ func TestSessionScopedEventID(t *testing.T) {
 		{"question notification", pubsub.Event[question.Notification]{Payload: question.Notification{SessionID: "s4"}}, "s4"},
 		{"tool progress", pubsub.Event[tools.ToolProgress]{Payload: tools.ToolProgress{SessionID: "s5", ToolCallID: "c1"}}, "s5"},
 		{"prompt queue", pubsub.Event[notify.QueueChanged]{Payload: notify.QueueChanged{SessionID: "s6"}}, "s6"},
+		{"shell progress", pubsub.Event[proto.ShellProgress]{Payload: proto.ShellProgress{SessionID: "s7"}}, "s7"},
 	}
 	for _, tc := range scoped {
 		t.Run(tc.name, func(t *testing.T) {

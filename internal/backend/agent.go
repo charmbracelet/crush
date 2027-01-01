@@ -7,6 +7,7 @@ import (
 
 	"github.com/charmbracelet/crush/internal/agent"
 	"github.com/charmbracelet/crush/internal/agent/notify"
+	"github.com/charmbracelet/crush/internal/agent/tools"
 	mcptools "github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/compaction"
 	"github.com/charmbracelet/crush/internal/config"
@@ -121,6 +122,9 @@ func (b *Backend) runAgent(ws *Workspace, coord agent.Coordinator, msg proto.Age
 	if msg.HiddenUserMessage {
 		ctx = message.WithHiddenUserMessage(ctx)
 	}
+	if msg.Headless {
+		ctx = message.WithHeadless(ctx)
+	}
 	if msg.RunID != "" {
 		ctx = agent.WithRunID(ctx, msg.RunID)
 	}
@@ -137,9 +141,18 @@ func (b *Backend) runAgent(ws *Workspace, coord agent.Coordinator, msg proto.Age
 		return
 	}
 
+	// The turn that failed may be one queued behind msg's. The agent reports
+	// those with a RunID itself, as soon as they fail.
+	runID := msg.RunID
+	if turn, ok := errors.AsType[*agent.TurnError](err); ok {
+		if turn.RunID != "" {
+			return
+		}
+		runID = ""
+	}
 	ws.AgentNotifications().Publish(pubsub.CreatedEvent, notify.Notification{
 		SessionID: msg.SessionID,
-		RunID:     msg.RunID,
+		RunID:     runID,
 		Type:      notify.TypeAgentError,
 		Message:   err.Error(),
 	})
@@ -459,6 +472,19 @@ func (b *Backend) RunningBackgroundJobs(ctx context.Context, workspaceID, sessio
 	return ws.RunningBackgroundJobs(ctx, sessionID), nil
 }
 
+// Interrupted lists the work in a session that was cut off when Crush last
+// closed.
+func (b *Backend) Interrupted(ctx context.Context, workspaceID, sessionID string) ([]message.InterruptedWork, error) {
+	ws, err := b.GetWorkspace(workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	if ws.App == nil {
+		return nil, nil
+	}
+	return ws.Interrupted(ctx, sessionID)
+}
+
 // ClearQueue clears the prompt queue for the session.
 func (b *Backend) ClearQueue(workspaceID, sessionID string) error {
 	ws, err := b.GetWorkspace(workspaceID)
@@ -490,9 +516,8 @@ func (b *Backend) AddNote(ctx context.Context, workspaceID, sessionID, text stri
 	return nil
 }
 
-// QueuedPromptsList returns the list of queued prompt strings for a
-// session.
-func (b *Backend) QueuedPromptsList(workspaceID, sessionID string) ([]string, error) {
+// QueuedPromptsList returns the queued prompts of a session.
+func (b *Backend) QueuedPromptsList(workspaceID, sessionID string) ([]message.QueuedPrompt, error) {
 	ws, err := b.GetWorkspace(workspaceID)
 	if err != nil {
 		return nil, err
@@ -514,6 +539,28 @@ func (b *Backend) GetDefaultSmallModel(workspaceID, providerID string) (config.S
 	}
 
 	return ws.GetDefaultSmallModel(providerID), nil
+}
+
+// publishShellProgress sends the viewers of a shell command's session what it
+// has printed so far, read from output. Nothing more is sent once end returns.
+func (w *Workspace) publishShellProgress(ctx context.Context, req proto.ShellCommandRequest, output *shell.CappedBuffer) (end func()) {
+	if req.SessionID == "" {
+		return func() {}
+	}
+	progress := proto.ShellProgress{SessionID: req.SessionID, RunID: req.RunID, Command: redact.Hide(ctx, req.Command)}
+	ctx, cancel := context.WithCancel(ctx)
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		tools.WatchOutput(ctx, output, func(tail string) {
+			progress.Output = tail
+			w.SendEvent(pubsub.Event[proto.ShellProgress]{Type: pubsub.UpdatedEvent, Payload: progress})
+		})
+	}()
+	return func() {
+		cancel()
+		<-ended
+	}
 }
 
 // RunShellCommand runs a shell command in the workspace directory and
@@ -546,9 +593,15 @@ func (b *Backend) RunShellCommand(ctx context.Context, workspaceID string, req p
 		ctx = redact.WithEnabled(ctx, opts.SecretsRedacted())
 	}
 
+	live := shell.NewCappedBuffer()
+	endProgress := ws.publishShellProgress(ctx, req, live)
+	defer endProgress()
+
 	// Checked once the command has exited, so one that finished before teardown began keeps its result.
 	var cutShort bool
 	persist := func(cmd, output string, exitCode int) error {
+		// No progress may follow the message that replaces it.
+		endProgress()
 		cutShort = ctx.Err() != nil && ws.ctx.Err() != nil
 		// Record the output even of a cancelled command; the database stays open until this returns.
 		return shell.PersistOutput(context.WithoutCancel(ctx), ws.Messages, req.SessionID, cmd, output, exitCode, dataDir)
@@ -565,6 +618,7 @@ func (b *Backend) RunShellCommand(ctx context.Context, workspaceID string, req p
 		Env:       ws.Cfg.EnvOn(append(os.Environ(), ws.Env...)),
 		TermWidth: req.TermWidth,
 		Coreutils: wsCoreutils(ws),
+		Live:      live,
 	}, persist)
 	if err != nil {
 		return proto.ShellCommandResponse{}, err

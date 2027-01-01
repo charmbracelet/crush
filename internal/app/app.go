@@ -38,6 +38,7 @@ import (
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/pinentry"
+	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/charmbracelet/crush/internal/question"
 	"github.com/charmbracelet/crush/internal/session"
@@ -85,6 +86,9 @@ type App struct {
 
 	AgentCoordinator agent.Coordinator
 
+	// instance is set with the first coordinator.
+	instance agent.Instance
+
 	LSPManager *lsp.Manager
 
 	// MCPManager owns this app's MCP clients. Each app has its own, so a
@@ -99,6 +103,9 @@ type App struct {
 	eventsCtx       context.Context
 	events          *pubsub.Broker[tea.Msg]
 	tuiWG           *sync.WaitGroup
+	// hostsTUI is set once a TUI in this process subscribes; its terminals
+	// are then all this process's.
+	hostsTUI atomic.Bool
 
 	// global context and cleanup functions
 	globalCtx          context.Context
@@ -767,8 +774,8 @@ func channelRoutable(cfg *config.ConfigStore, name string) bool {
 	return declared && mcp.ChannelOptIn(m, cfg.Overrides().EnabledChannels, name)
 }
 
-// eventCoalesceKey keeps at most one pending message, tool-progress, or
-// prompt queue update per item for each slow app.events subscriber.
+// eventCoalesceKey keeps at most one pending message, tool or shell progress,
+// or prompt queue update per item for each slow app.events subscriber.
 func eventCoalesceKey(ev pubsub.Event[tea.Msg]) string {
 	switch e := ev.Payload.(type) {
 	case pubsub.Event[message.Message]:
@@ -779,6 +786,9 @@ func eventCoalesceKey(ev pubsub.Event[tea.Msg]) string {
 		if k := toolProgressCoalesceKey(e); k != "" {
 			return "tool-progress:" + k
 		}
+	case pubsub.Event[proto.ShellProgress]:
+		p := e.Payload
+		return "shell-progress:" + p.SessionID + "\x00" + p.RunID + "\x00" + p.Command
 	case pubsub.Event[notify.QueueChanged]:
 		if k := queueCoalesceKey(e); k != "" {
 			return "prompt-queue:" + k
@@ -905,6 +915,9 @@ func (app *App) initCoderAgentWith(ctx context.Context, interactive, askQuestion
 	if coderAgentCfg.ID == "" {
 		return fmt.Errorf("coder agent configuration is missing")
 	}
+	if app.instance.Release == nil {
+		app.instance = agent.NewInstance(app.config.Config().Options.DataDirectory)
+	}
 	coord, err := agent.NewCoordinator(ctx, agent.CoordinatorOptions{
 		Config:       app.config,
 		Sessions:     app.Sessions,
@@ -925,6 +938,7 @@ func (app *App) initCoderAgentWith(ctx context.Context, interactive, askQuestion
 		Interactive:  interactive,
 		AskQuestions: askQuestions,
 		ShellOwner:   app,
+		Instance:     app.instance.ID,
 		Ledger:       app.Ledger,
 		SessionRoots: app.SessionRoots,
 		ShellEnv:     app.shellEnv,
@@ -968,6 +982,18 @@ func (app *App) RunningBackgroundJobs(ctx context.Context, sessionID string) int
 	return shell.GetBackgroundShellManager().Running(shell.JobScope{Owner: app, Session: root})
 }
 
+// Interrupted lists cut-off work. It works before there is a coordinator.
+func (app *App) Interrupted(ctx context.Context, sessionID string) ([]message.InterruptedWork, error) {
+	msgs, err := app.Messages.List(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	coord := app.Agent()
+	return agent.Interrupted(msgs, app.config.Config().Options.DataDirectory, func(messageID, callID string) bool {
+		return coord != nil && coord.IsSessionBusy(app.Sessions.CreateAgentToolSessionID(messageID, callID))
+	}), nil
+}
+
 // Subscribe sends events to the TUI as tea.Msgs.
 func (app *App) Subscribe(program *tea.Program) {
 	defer log.RecoverPanic("app.Subscribe", func() {
@@ -987,6 +1013,7 @@ func (app *App) Subscribe(program *tea.Program) {
 
 	// An interactive UI is attached: interactive terminal sessions can now
 	// be driven by a person instead of failing fast.
+	app.hostsTUI.Store(true)
 	if app.Terminal != nil {
 		app.Terminal.SetAvailable(true)
 	}
@@ -1054,9 +1081,15 @@ func (app *App) Shutdown() {
 		shell.GetBackgroundShellManager().KillOwned(shutdownCtx, app)
 	})
 
-	// Kill all interactive terminal sessions.
+	// Kill the interactive terminal sessions. A TUI in this process owns
+	// every one of them; a server hosts one app per workspace, so other
+	// workspaces' terminals must keep running.
 	wg.Go(func() {
-		shell.GetInteractiveSessionManager().KillAll()
+		if app.hostsTUI.Load() {
+			shell.GetInteractiveSessionManager().KillAll()
+		} else if app.Terminal != nil {
+			app.Terminal.KillShown()
+		}
 	})
 
 	// Close herdr client to stop its background writer.
@@ -1078,6 +1111,10 @@ func (app *App) Shutdown() {
 		}
 	}
 	wg.Wait()
+	// Last, as it tells other instances that nothing here runs anymore.
+	if app.instance.Release != nil {
+		app.instance.Release()
+	}
 }
 
 // checkForUpdates checks for available updates.

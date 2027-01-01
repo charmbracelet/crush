@@ -2,6 +2,7 @@ package mcpoauth
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -39,6 +41,11 @@ type fakeASOpts struct {
 	// in the authorization response, and the SDK rejects the authorization
 	// if no issuer comes back.
 	issSupported bool
+	// issuerSuffix is appended to the metadata issuer, for servers that
+	// publish it with a trailing slash.
+	issuerSuffix string
+	// noResourceMetadata leaves out the protected resource metadata.
+	noResourceMetadata bool
 }
 
 // newFakeAS starts an httptest server speaking enough of the OAuth
@@ -60,6 +67,10 @@ func newFakeAS(t *testing.T, opts fakeASOpts) (base, mcpURL string) {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/.well-known/oauth-protected-resource/mcp", func(w http.ResponseWriter, r *http.Request) {
+		if opts.noResourceMetadata {
+			http.NotFound(w, r)
+			return
+		}
 		writeJSON(w, map[string]any{
 			"resource":              baseURL + "/mcp",
 			"authorization_servers": []string{baseURL},
@@ -67,7 +78,7 @@ func newFakeAS(t *testing.T, opts fakeASOpts) (base, mcpURL string) {
 	})
 	mux.HandleFunc("/.well-known/oauth-authorization-server", func(w http.ResponseWriter, r *http.Request) {
 		meta := map[string]any{
-			"issuer":                           baseURL,
+			"issuer":                           baseURL + opts.issuerSuffix,
 			"authorization_endpoint":           baseURL + "/authorize",
 			"token_endpoint":                   baseURL + "/token",
 			"registration_endpoint":            baseURL + "/register",
@@ -82,6 +93,13 @@ func newFakeAS(t *testing.T, opts fakeASOpts) (base, mcpURL string) {
 	mux.HandleFunc("/register", func(w http.ResponseWriter, r *http.Request) {
 		if opts.failRegister {
 			http.Error(w, "registration not supported", http.StatusInternalServerError)
+			return
+		}
+		var client struct {
+			ResponseTypes []string `json:"response_types"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&client); err != nil || !slices.Equal(client.ResponseTypes, []string{"code"}) {
+			http.Error(w, "response_types is required", http.StatusBadRequest)
 			return
 		}
 		writeJSON(w, map[string]any{
@@ -157,7 +175,14 @@ func browserRedirectIss(code, iss string) func(string) error {
 // so callers don't need to worry about bodyclose.
 func authorizeWith401(t *testing.T, h *Handler, base, mcpURL string) error {
 	t.Helper()
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, mcpURL, nil)
+	return authorizeRequest(WithInteractive(t.Context()), t, h, base, mcpURL)
+}
+
+// authorizeRequest is authorizeWith401 for a request that is not part of a
+// sign-in the user started.
+func authorizeRequest(ctx context.Context, t *testing.T, h *Handler, base, mcpURL string) error {
+	t.Helper()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, mcpURL, nil)
 	require.NoError(t, err)
 	resp := &http.Response{
 		StatusCode: http.StatusUnauthorized,
@@ -169,7 +194,7 @@ func authorizeWith401(t *testing.T, h *Handler, base, mcpURL string) error {
 		Body: io.NopCloser(bytes.NewReader(nil)),
 	}
 	defer resp.Body.Close()
-	return h.Authorize(t.Context(), req, resp)
+	return h.Authorize(ctx, req, resp)
 }
 
 // TestHandler_FreshAuthorize drives the whole authorization-code flow and
@@ -577,6 +602,24 @@ func TestSavingTokenSource_InvalidatesOnce(t *testing.T) {
 	require.Equal(t, 1, calls)
 }
 
+// browserDeclines simulates the user denying consent: the authorization
+// server redirects back with an error.
+func browserDeclines(rawAuthURL string) error {
+	u, _ := url.Parse(rawAuthURL)
+	cb, _ := url.Parse(u.Query().Get("redirect_uri"))
+	q := cb.Query()
+	q.Set("error", "access_denied")
+	q.Set("error_description", "user said no")
+	cb.RawQuery = q.Encode()
+	go func() {
+		resp, gerr := http.Get(cb.String()) //nolint:noctx
+		if gerr == nil {
+			resp.Body.Close()
+		}
+	}()
+	return nil
+}
+
 // TestHandler_AuthorizeError proves an OAuth error in the callback surfaces
 // as an authorization failure rather than a captured token.
 func TestHandler_AuthorizeError(t *testing.T) {
@@ -585,22 +628,7 @@ func TestHandler_AuthorizeError(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(h.Close)
 
-	// Simulate the user denying consent: redirect back with an error.
-	h.openURL = func(rawAuthURL string) error {
-		u, _ := url.Parse(rawAuthURL)
-		cb, _ := url.Parse(u.Query().Get("redirect_uri"))
-		q := cb.Query()
-		q.Set("error", "access_denied")
-		q.Set("error_description", "user said no")
-		cb.RawQuery = q.Encode()
-		go func() {
-			resp, gerr := http.Get(cb.String()) //nolint:noctx
-			if gerr == nil {
-				resp.Body.Close()
-			}
-		}()
-		return nil
-	}
+	h.openURL = browserDeclines
 
 	authErr := authorizeWith401(t, h, base, mcpURL)
 	require.Error(t, authErr)
@@ -622,6 +650,32 @@ func TestHandler_BackgroundAuthorizeRefused(t *testing.T) {
 
 	err = authorizeWith401(t, h, base, mcpURL)
 	require.ErrorIs(t, err, ErrInteractiveAuthRequired)
+}
+
+// TestHandler_NobodyToAsk covers a session the user signed in to. Its later
+// requests must fail at once where nobody would answer a new sign-in.
+func TestHandler_NobodyToAsk(t *testing.T) {
+	for name, tt := range map[string]struct {
+		remote bool
+		ctx    context.Context
+	}{
+		"ping":                        {false, WithoutInteractive(t.Context())},
+		"after a remote client is in": {true, t.Context()},
+	} {
+		t.Run(name, func(t *testing.T) {
+			base, mcpURL := newFakeAS(t, fakeASOpts{clientID: "c", accessToken: "a"})
+			h, err := NewHandler("test", mcpURL, nil, nil, funcStore(func(*oauth.Token) {}), true, 0)
+			require.NoError(t, err)
+			t.Cleanup(h.Close)
+			h.openURL = browserDeclines
+			h.SetBrowserSuppress(tt.remote)
+
+			ctx, cancel := context.WithTimeout(tt.ctx, 5*time.Second)
+			defer cancel()
+			require.ErrorIs(t, authorizeRequest(ctx, t, h, base, mcpURL), ErrInteractiveAuthRequired)
+			require.Empty(t, h.AuthURL())
+		})
+	}
 }
 
 // TestHandler_BrowserSuppressed proves SetBrowserSuppress prevents the
@@ -684,6 +738,41 @@ func TestHandler_BrowserSuppressed(t *testing.T) {
 	suppressed := h.suppressBrowser
 	h.mu.Unlock()
 	require.False(t, suppressed)
+}
+
+// TestHandler_RedirectedElsewhere ends a flow with the address that a browser
+// on another machine was sent to, where nobody answers on localhost. Only the
+// address of the flow that waits does it.
+func TestHandler_RedirectedElsewhere(t *testing.T) {
+	base, mcpURL := newFakeAS(t, fakeASOpts{clientID: "c", accessToken: "from-afar"})
+	h, err := NewHandler("test", mcpURL, nil, nil, funcStore(func(*oauth.Token) {}), true, 0)
+	require.NoError(t, err)
+	t.Cleanup(h.Close)
+	h.SetBrowserSuppress(true)
+
+	require.ErrorIs(t, h.Redirected("http://localhost:1/callback?code=c&state=s"), ErrNotWaiting)
+
+	done := make(chan error, 1)
+	go func() {
+		done <- authorizeWith401(t, h, base, mcpURL)
+	}()
+	require.Eventually(t, func() bool { return h.AuthURL() != "" },
+		2*time.Second, 10*time.Millisecond, "auth URL should be recorded")
+	asked, err := url.Parse(h.AuthURL())
+	require.NoError(t, err)
+	callback, state := asked.Query().Get("redirect_uri"), asked.Query().Get("state")
+
+	for _, address := range []string{
+		"", "nonsense", "http://[", h.AuthURL(),
+		callback + "?code=c", callback + "?code=c&state=older", callback + "?state=" + state,
+	} {
+		require.ErrorIs(t, h.Redirected(address), ErrOtherRedirect, address)
+	}
+
+	require.NoError(t, h.Redirected(callback+"?code=c&state="+state))
+	require.NoError(t, <-done)
+	require.Equal(t, "from-afar", h.Token().AccessToken)
+	require.ErrorIs(t, h.Redirected(callback+"?code=c&state="+state), ErrNotWaiting)
 }
 
 // TestCallbackReceiver_IgnoresNonCallbackPaths is a regression test for a
@@ -921,6 +1010,49 @@ func TestHandler_RejectsWrongIssuer(t *testing.T) {
 	require.ErrorContains(t, authorizeWith401(t, h, base, mcpURL), "issuer")
 }
 
+// TestHandler_TrailingSlashIssuer covers servers whose issuer ends in "/".
+// RFC 9207 compares the redirect's iss with the metadata issuer as a plain
+// string, so the metadata issuer has to reach the SDK unmodified.
+func TestHandler_TrailingSlashIssuer(t *testing.T) {
+	tests := []struct {
+		name         string
+		issuerSuffix string
+		issSuffix    string
+		issSupported bool
+		wantErr      string
+	}{
+		{name: "advertised iss", issuerSuffix: "/", issSuffix: "/", issSupported: true},
+		{name: "unadvertised iss", issuerSuffix: "/", issSuffix: "/"},
+		{name: "iss adds a slash", issSuffix: "/", issSupported: true, wantErr: "does not match expected issuer"},
+		{name: "iss drops the slash", issuerSuffix: "/", issSupported: true, wantErr: "does not match expected issuer"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			base, mcpURL := newFakeAS(t, fakeASOpts{
+				clientID:     "c",
+				accessToken:  "a",
+				issSupported: tt.issSupported,
+				issuerSuffix: tt.issuerSuffix,
+			})
+			h, err := NewHandler("test", mcpURL, nil, nil, funcStore(func(*oauth.Token) {}), true, 0)
+			require.NoError(t, err)
+			t.Cleanup(h.Close)
+
+			h.openURL = browserRedirectIss("code123", base+tt.issSuffix)
+
+			err = authorizeWith401(t, h, base, mcpURL)
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+				require.Nil(t, h.Token())
+				return
+			}
+			require.NoError(t, err)
+			require.NotNil(t, h.Token())
+			require.Equal(t, "a", h.Token().AccessToken)
+		})
+	}
+}
+
 // newFakeMCP starts a server that refuses requests until a bearer token is
 // present, pointing at the given authorization server. It returns the MCP
 // endpoint URL.
@@ -987,4 +1119,53 @@ func TestConnect_OneLoginOpensOneTab(t *testing.T) {
 
 	require.Equal(t, int64(1), opens.Load(), "one login must open exactly one browser tab")
 	require.NotNil(t, h.Token(), "the login must yield a usable token")
+}
+
+// TestConnect_DeclinedLoginIsNotRepeated guards that a user who declines a
+// login is not asked again. The SDK connects another way when one fails, and
+// needs a login for that as well.
+func TestConnect_DeclinedLoginIsNotRepeated(t *testing.T) {
+	authServer, _ := newFakeAS(t, fakeASOpts{clientID: "c"})
+	endpoint := newFakeMCP(t, authServer)
+	h, err := NewHandler("test", endpoint, nil, nil, funcStore(func(*oauth.Token) {}), true, 0)
+	require.NoError(t, err)
+	t.Cleanup(h.Close)
+
+	var opens atomic.Int64
+	h.openURL = func(u string) error {
+		opens.Add(1)
+		return browserDeclines(u)
+	}
+
+	client := mcp.NewClient(&mcp.Implementation{Name: "crush", Version: "test"}, nil)
+	_, err = client.Connect(WithInteractive(t.Context()), &mcp.StreamableClientTransport{
+		Endpoint:     endpoint,
+		OAuthHandler: h,
+	}, nil)
+	require.ErrorContains(t, err, "access_denied")
+	require.Equal(t, int64(1), opens.Load())
+}
+
+// The token exchange names the resource, and servers refuse it if the
+// authorization request did not.
+func TestHandler_AuthorizationNamesTheResource(t *testing.T) {
+	for name, noMetadata := range map[string]bool{"advertised": false, "not advertised": true} {
+		t.Run(name, func(t *testing.T) {
+			base, mcpURL := newFakeAS(t, fakeASOpts{clientID: "c", accessToken: "a", noResourceMetadata: noMetadata})
+			h, err := NewHandler("test", mcpURL, nil, nil, funcStore(func(*oauth.Token) {}), true, 0)
+			require.NoError(t, err)
+			t.Cleanup(h.Close)
+
+			var opened string
+			h.openURL = func(u string) error {
+				opened = u
+				return browserRedirect("code123")(u)
+			}
+			require.NoError(t, authorizeWith401(t, h, base, mcpURL))
+
+			u, err := url.Parse(opened)
+			require.NoError(t, err)
+			require.Equal(t, mcpURL, u.Query().Get("resource"))
+		})
+	}
 }

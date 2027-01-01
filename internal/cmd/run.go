@@ -16,6 +16,7 @@ import (
 	"github.com/charmbracelet/crush/internal/event"
 	"github.com/charmbracelet/crush/internal/format"
 	"github.com/charmbracelet/crush/internal/herdr"
+	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/proto"
 	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/charmbracelet/crush/internal/session"
@@ -120,7 +121,7 @@ crush run --continue "Follow up on your last response"
 			defer cleanup()
 
 			if warn := workspace.ServerVersionWarning(ws.Version, ws.ProtocolVersion); warn != "" {
-				fmt.Fprintf(os.Stderr, "warn: %s\n", warn)
+				fmt.Fprintf(os.Stderr, "warn: %s\n", stringext.Printable(warn))
 			}
 
 			event.AppInitialized()
@@ -148,7 +149,7 @@ crush run --continue "Follow up on your last response"
 			}
 
 			if verbose {
-				slog.SetDefault(slog.New(log.New(os.Stderr)))
+				slog.SetDefault(slog.New(verboseLogger(os.Stderr)))
 			}
 
 			return runNonInteractive(ctx, c, ws, prompt, largeModel, smallModel, reasoningEffort, quiet || verbose, sessionID, useLast)
@@ -167,7 +168,7 @@ crush run --continue "Follow up on your last response"
 		}
 
 		if verbose {
-			slog.SetDefault(slog.New(log.New(os.Stderr)))
+			slog.SetDefault(slog.New(verboseLogger(os.Stderr)))
 		}
 
 		appWs := ws.(*workspace.AppWorkspace)
@@ -353,7 +354,7 @@ func runNonInteractive(
 	// loop would exit on whichever RunComplete arrived first for
 	// the same session and drop the queued prompt's output.
 	runID := uuid.New().String()
-	if err := c.SendMessage(ctx, ws.ID, sess.ID, runID, prompt); err != nil {
+	if err := c.SendMessage(message.WithHeadless(ctx), ws.ID, sess.ID, runID, prompt); err != nil {
 		return fmt.Errorf("failed to send message: %w", err)
 	}
 
@@ -519,19 +520,19 @@ func (s *runStream) handle(ev any, stopSpinner func()) (done bool, err error) {
 			return false, nil
 		}
 		stop()
-		if e.Payload.Error != "" && !e.Payload.Cancelled {
-			return true, fmt.Errorf("agent run failed: %s", e.Payload.Error)
-		}
-		s.cancelled = e.Payload.Cancelled
 		// Reconcile stdout against the authoritative final
 		// assistant text carried in the event. The pubsub fan-in
 		// does not serialize publishes across upstream brokers, so
 		// the final message event may not have reached this loop
 		// yet; the embedded Text field is the backstop that
 		// guarantees the full final text always appears on stdout.
-		if e.Payload.MessageID != "" {
+		if e.Payload.Text != "" {
 			s.write(e.Payload.MessageID, e.Payload.Text)
 		}
+		if e.Payload.Error != "" && !e.Payload.Cancelled {
+			return true, fmt.Errorf("agent run failed: %s", e.Payload.Error)
+		}
+		s.cancelled = e.Payload.Cancelled
 		return true, nil
 
 	case pubsub.Event[proto.AgentEvent]:
@@ -827,4 +828,13 @@ func resolveSessionByID(ctx context.Context, c *client.Client, wsID, id string) 
 	default:
 		return nil, fmt.Errorf("session ID %q is ambiguous (%d matches)", id, len(matches))
 	}
+}
+
+// verboseLogger returns a logger to w that keeps terminal commands out of it.
+// Messages and keys are logged as they are, and can come from a model or a
+// tool.
+func verboseLogger(w io.Writer) *log.Logger {
+	logger := log.New(w) // It detects the colors that w supports.
+	logger.SetOutput(stringext.PrintableStyledWriter(w))
+	return logger
 }

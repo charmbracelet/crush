@@ -393,7 +393,11 @@ func (s *session) recordLocked(m message.Message) {
 }
 
 func (s *session) userMessageLocked(m message.Message) {
-	if t := m.Content(); t.Text != "" && !t.Hidden {
+	t := m.Content()
+	if t.Hidden {
+		return
+	}
+	if t.Text != "" {
 		s.sendLocked(acp.UpdateUserMessageText(t.Text))
 	}
 	for _, b := range m.BinaryContent() {

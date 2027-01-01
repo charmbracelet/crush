@@ -26,7 +26,7 @@ var (
 // locked until remove runs or the process exits. It first removes the
 // directories under prefix whose owner has exited without cleaning up.
 func Make(prefix string) (dir string, remove func(), err error) {
-	sweep(prefix, time.Now())
+	sweep(prefix)
 
 	dir, err = os.MkdirTemp("", prefix+"*")
 	if err != nil {
@@ -171,7 +171,7 @@ const minAge = time.Minute
 
 // sweep removes prefix's directories whose lock no process holds. Ones
 // without a lock file were not made by Make and are left alone.
-func sweep(prefix string, now time.Time) {
+func sweep(prefix string) {
 	tmp := os.TempDir()
 	entries, err := os.ReadDir(tmp)
 	if err != nil {
@@ -182,17 +182,9 @@ func sweep(prefix string, now time.Time) {
 			continue
 		}
 		dir := filepath.Join(tmp, e.Name())
-		lockPath := filepath.Join(dir, lockName)
-		info, err := os.Stat(lockPath)
-		if err != nil || now.Sub(info.ModTime()) < minAge {
+		if !lock.Abandoned(filepath.Join(dir, lockName), minAge) {
 			continue
 		}
-		release, err := lock.TryFile(lockPath)
-		if err != nil {
-			continue
-		}
-		// Release first: Windows cannot delete a file that is still open.
-		release()
 		_ = os.RemoveAll(dir)
 	}
 }

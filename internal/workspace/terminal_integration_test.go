@@ -85,7 +85,7 @@ func TestClientWorkspace_RunsAgentTerminals(t *testing.T) {
 	server, err := rt.srv.Backend().GetWorkspace(wsProto.ID)
 	require.NoError(t, err)
 	server.Permissions.AutoApproveSession(sess.ID)
-	tool := tools.NewTerminalTool(server.Permissions, server.Terminal, cwd, t.TempDir(), nil)
+	tool := tools.NewTerminalTool(server.Permissions, server.Terminal, cwd, t.TempDir(), nil, nil)
 	run := func(input string) fantasy.ToolResponse {
 		t.Helper()
 		done := make(chan fantasy.ToolResponse, 1)

@@ -554,6 +554,64 @@ func TestClientWorkspace_NewWindowGetsOnlyItsSessionsPrompts(t *testing.T) {
 	}
 }
 
+// TestClientWorkspace_ShellOutputComesAsItRuns runs a '!' command through the
+// real server: the window that runs it is told what it prints before it is
+// done, and so is every client that views the session.
+func TestClientWorkspace_ShellOutputComesAsItRuns(t *testing.T) {
+	xdgIsolate(t)
+	rt := newRuntimeServer(t)
+
+	cwd := t.TempDir()
+	c := rt.newClient(t, cwd)
+	joined, err := c.CreateWorkspace(t.Context(), proto.Workspace{Path: cwd, DataDir: t.TempDir()})
+	require.NoError(t, err)
+	sess, err := c.CreateSession(t.Context(), joined.ID, "shell")
+	require.NoError(t, err)
+	viewer := rt.newClient(t, cwd)
+	_, err = viewer.CreateWorkspace(t.Context(), proto.Workspace{Path: cwd, DataDir: joined.DataDir})
+	require.NoError(t, err)
+	events, err := viewer.SubscribeEvents(t.Context(), joined.ID, client.ViewingSession(sess.ID))
+	require.NoError(t, err)
+
+	window := workspace.NewClientWorkspace(c, *joined)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		window.Watch(func(tea.Msg) {})
+	}()
+	t.Cleanup(func() { window.Shutdown(); <-done })
+	require.Eventually(t, func() bool { return window.SetCurrentSession(t.Context(), sess.ID) == nil }, 5*time.Second, 5*time.Millisecond)
+
+	// The command ends only once its first output was seen here.
+	seen := filepath.Join(cwd, "seen")
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	resp, err := window.AgentRunShellCommand(ctx, sess.ID, "echo one; until [ -e seen ]; do sleep 0.05; done; echo two", 80, func(output string, replace bool) {
+		if output == "one" && replace {
+			_ = os.WriteFile(seen, nil, 0o600)
+		}
+	}, false)
+	require.NoError(t, err)
+	require.Equal(t, "one\ntwo\n", resp.Output)
+
+	// Its message comes after what it replaces.
+	progress := false
+	for {
+		select {
+		case ev := <-events:
+			switch ev.(type) {
+			case pubsub.Event[proto.ShellProgress]:
+				progress = true
+			case pubsub.Event[proto.Message]:
+				require.True(t, progress, "the viewer saw nothing before the result")
+				return
+			}
+		case <-time.After(10 * time.Second):
+			require.FailNow(t, "the viewer never got the result")
+		}
+	}
+}
+
 // TestClientWorkspace_HostThemeReachesTUI drives a host theme through the
 // real server: a TUI that attaches after the host set its theme receives it
 // as a HostThemeEvent at once (the attach replay), and a clear arrives as a

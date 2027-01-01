@@ -58,3 +58,15 @@ func TestStatusFitsNarrowWidth(t *testing.T) {
 		})
 	}
 }
+
+func TestContextUsageSaysWhenNearlyFull(t *testing.T) {
+	t.Parallel()
+
+	sty := styles.CharmtonePantera()
+	usage := func(tokens int64) string { return formatTokensAndCost(&sty, tokens, 1_000_000, 2.97, false) }
+
+	require.Equal(t, "81% Full (816.9K) $2.97", ansi.Strip(usage(816_900)))
+	require.Contains(t, usage(816_900), sty.ModelInfo.ContextFull.Render("81% Full"))
+	require.NotContains(t, ansi.Strip(usage(800_000)), "Full")
+	require.Equal(t, "0%", ansi.Strip(ContextUsage(&sty, sty.Header.Percentage, 10, 0, false)), "the window is unknown")
+}

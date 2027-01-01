@@ -4,12 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 
 	"charm.land/fantasy"
 	"charm.land/fantasy/providers/anthropic"
 	"charm.land/fantasy/schema"
+
+	"github.com/charmbracelet/crush/internal/compaction"
+	"github.com/charmbracelet/crush/internal/config"
 )
 
 const (
@@ -17,54 +21,51 @@ const (
 	// accepts; the OpenAI Responses API rejects anything below 16.
 	cacheWarmMaxOutputTokens = int64(16)
 
-	// cacheWarmMaxPerRun caps how many warm requests a single tool run may
-	// send, so a hung tool cannot keep paying for warms indefinitely.
-	cacheWarmMaxPerRun = 3
+	// cacheWarmMaxPerStep keeps a hung tool from paying for warms forever.
+	cacheWarmMaxPerStep = 3
 
-	// cacheWarmThinkingBreakEven is the minimum ratio of estimated cached
-	// prefix tokens to warm-call max_tokens before a manual-thinking warm is
-	// worth sending. A warm costs up to T output tokens (~5x input price)
-	// plus a 0.1x cache read; letting the cache lapse costs a 1.25x rewrite
-	// of the P-token prefix, i.e. ~1.15P extra. Break-even is roughly
-	// P > 5T/1.05, rounded up to 5x.
+	// cacheWarmGrace is how long a tool runs before it may send a warm. The
+	// request after a quick one refreshes the cache by itself.
+	cacheWarmGrace = 5 * time.Second
+
+	// cacheWarmThinkingBreakEven is how many times its max_tokens T the
+	// prefix P must be for a manual-thinking warm to pay off: it costs up to
+	// 5T plus a 0.1P read, against a 1.25P rewrite.
 	cacheWarmThinkingBreakEven = 5
 
-	// cacheWarmCharsPerToken is the heuristic used to estimate prefix size
-	// from the serialized prompt. We don't have a pre-request token count
-	// for the step being warmed, so a chars/4 estimate over the exact
-	// messages and tools being sent is used instead.
-	cacheWarmCharsPerToken = 4
+	// Providers keep an unused prefix for one of these.
+	shortCacheLifetime = 5 * time.Minute
+	longCacheLifetime  = time.Hour
 )
 
+// cacheWarmer keeps one step's cached prompt alive while its tools run. They
+// share one clock, which starts with the model request.
 type cacheWarmer struct {
-	model           fantasy.LanguageModel
-	messages        []fantasy.Message
-	tools           []fantasy.Tool
-	providerOptions fantasy.ProviderOptions
-	userAgent       string
-	headers         map[string]string
-	maxOutputTokens int64
-	warmEvery       time.Duration
-	maxPerRun       int
+	model   Model
+	request fantasy.Call
+	every   time.Duration
+	// lifetime is how long the provider keeps an unused cache.
+	lifetime time.Duration
+
+	// running holds until no warm is in flight, and paid takes each reply.
+	running *sync.WaitGroup
+	paid    func(*fantasy.Response)
 
 	mu       sync.Mutex
-	lastWarm time.Time
+	lastUsed time.Time
+	left     int
 }
 
-// newCacheWarmer returns nil when warmEvery is zero, which means cache
-// warming is off.
-func newCacheWarmer(model Model, messages []fantasy.Message, tools []fantasy.AgentTool, providerOptions fantasy.ProviderOptions, headers map[string]string, warmEvery time.Duration) *cacheWarmer {
-	if warmEvery <= 0 || len(messages) == 0 {
+// newCacheWarmer returns nil when every is zero, which means cache warming is
+// off, or when a warm would cost more than it saves.
+func newCacheWarmer(model Model, messages []fantasy.Message, tools []fantasy.AgentTool, providerOptions fantasy.ProviderOptions, headers map[string]string, every time.Duration) *cacheWarmer {
+	if every <= 0 || len(messages) == 0 {
 		return nil
 	}
 	warmTools := cacheWarmTools(tools)
 
-	// The thinking config is part of the cached prefix, so the warm call
-	// must send the exact same provider options as the real request. In
-	// manual thinking mode max_tokens must exceed budget_tokens, so the warm
-	// call may produce up to budget+1 output tokens; only warm when the
-	// prefix is large enough for that to pay off. Adaptive/effort-only
-	// setups have no budget rule and keep the minimal warm.
+	// Manual thinking needs max_tokens above its budget, and the budget is
+	// part of the cached prefix, so it cannot be lowered for the warm.
 	maxOutputTokens := cacheWarmMaxOutputTokens
 	if budget := thinkingBudget(providerOptions); budget > 0 {
 		maxOutputTokens = budget + 1
@@ -72,30 +73,63 @@ func newCacheWarmer(model Model, messages []fantasy.Message, tools []fantasy.Age
 			return nil
 		}
 	}
+	every, lifetime := cacheTimes(model, every)
 	return &cacheWarmer{
-		model:           model.Model,
-		messages:        cloneFantasyMessages(messages),
-		tools:           warmTools,
-		providerOptions: providerOptions,
-		userAgent:       userAgent,
-		headers:         headers,
-		maxOutputTokens: maxOutputTokens,
-		warmEvery:       warmEvery,
-		maxPerRun:       cacheWarmMaxPerRun,
+		model: model,
+		// The prefix must match the real request byte for byte. Temperature
+		// is left out, as Anthropic rejects one alongside thinking.
+		request: fantasy.Call{
+			Prompt:          cloneFantasyMessages(messages),
+			Tools:           warmTools,
+			MaxOutputTokens: &maxOutputTokens,
+			UserAgent:       userAgent,
+			Headers:         headers,
+			ProviderOptions: providerOptions,
+		},
+		every:    every,
+		lifetime: lifetime,
+		running:  &sync.WaitGroup{},
+		paid:     func(*fantasy.Response) {},
+		left:     cacheWarmMaxPerStep,
 	}
 }
 
-// estimatePromptTokens approximates the cached prefix size of a request
-// using a chars/4 heuristic over the serialized messages and tools.
+// cacheTimes returns when to warm model's cache and how long it lasts. Crush
+// marks Claude's cache itself and never asks for the hour-long one, so there
+// a longer interval cannot work. Elsewhere the interval tells which it is.
+func cacheTimes(model Model, every time.Duration) (warmEvery, lifetime time.Duration) {
+	switch {
+	case every < shortCacheLifetime:
+		return every, shortCacheLifetime
+	case servesClaude(model):
+		return config.DefaultCacheWarmingInterval, shortCacheLifetime
+	default:
+		return every, max(longCacheLifetime, every+time.Minute)
+	}
+}
+
+// servesClaude goes by the model's ID, as gateways serve Claude too.
+func servesClaude(model Model) bool {
+	return strings.Contains(strings.ToLower(model.ModelCfg.Model), "claude")
+}
+
+// report has paid called with the reply to each warm, all of them before
+// running is done.
+func (w *cacheWarmer) report(running *sync.WaitGroup, paid func(*fantasy.Response)) {
+	if w != nil {
+		w.running, w.paid = running, paid
+	}
+}
+
+// estimatePromptTokens approximates the cached prefix size of a request.
 func estimatePromptTokens(messages []fantasy.Message, tools []fantasy.Tool) int64 {
-	var chars int
-	if data, err := json.Marshal(messages); err == nil {
-		chars += len(data)
+	var chars int64
+	for _, part := range []any{messages, tools} {
+		if data, err := json.Marshal(part); err == nil {
+			chars += int64(len(data))
+		}
 	}
-	if data, err := json.Marshal(tools); err == nil {
-		chars += len(data)
-	}
-	return int64(chars / cacheWarmCharsPerToken)
+	return compaction.TokensForChars(chars)
 }
 
 // thinkingBudget returns the Anthropic manual extended-thinking budget set
@@ -136,15 +170,12 @@ func cacheWarmTools(tools []fantasy.AgentTool) []fantasy.Tool {
 }
 
 func wrapToolsWithCacheWarmer(tools []fantasy.AgentTool, warmer *cacheWarmer) []fantasy.AgentTool {
-	if warmer == nil || len(tools) == 0 {
+	if warmer == nil {
 		return tools
 	}
 	wrapped := make([]fantasy.AgentTool, len(tools))
 	for i, tool := range tools {
-		wrapped[i] = &cacheWarmingTool{
-			AgentTool: tool,
-			warmer:    warmer,
-		}
+		wrapped[i] = &cacheWarmingTool{AgentTool: tool, warmer: warmer}
 	}
 	return wrapped
 }
@@ -155,64 +186,71 @@ type cacheWarmingTool struct {
 }
 
 func (t *cacheWarmingTool) Run(ctx context.Context, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
-	stop := t.warmer.start(ctx)
-	defer stop()
+	done := make(chan struct{})
+	defer close(done)
+	t.warmer.running.Go(func() { t.warmer.keepWarm(ctx, done) })
 	return t.AgentTool.Run(ctx, call)
 }
 
-func (w *cacheWarmer) start(ctx context.Context) func() {
-	ctx, cancel := context.WithCancel(ctx)
-	go func() {
-		timer := time.NewTimer(w.warmEvery)
-		defer timer.Stop()
-		for warms := 0; w.maxPerRun <= 0 || warms < w.maxPerRun; {
-			select {
-			case <-ctx.Done():
-				return
-			case <-timer.C:
-				if w.warm(ctx) {
-					warms++
-				}
-				timer.Reset(w.warmEvery)
-			}
-		}
-	}()
-	return cancel
-}
-
-// warm sends one warm request and reports whether it was sent. The
-// prompt is sent unchanged (no trailing "Reply OK." turn) so the cached
-// prefix and its breakpoints stay byte-identical to the real request.
-func (w *cacheWarmer) warm(ctx context.Context) bool {
-	if !w.reserveWarm(time.Now()) {
-		return false
+// requestStarted restarts the clock: the provider counts the cache's lifetime
+// from the start of a request, not from the end of its reply.
+func (w *cacheWarmer) requestStarted() {
+	if w == nil {
+		return
 	}
-	maxOutputTokens := w.maxOutputTokens
-	if maxOutputTokens <= 0 {
-		maxOutputTokens = cacheWarmMaxOutputTokens
-	}
-	// Temperature is intentionally omitted: a fixed value is rejected by
-	// Bedrock/Anthropic when thinking or adaptive reasoning is enabled.
-	_, err := w.model.Generate(ctx, fantasy.Call{
-		Prompt:          append(fantasy.Prompt{}, w.messages...),
-		Tools:           w.tools,
-		MaxOutputTokens: &maxOutputTokens,
-		UserAgent:       w.userAgent,
-		Headers:         w.headers,
-		ProviderOptions: w.providerOptions,
-	})
-	if err != nil {
-		slog.Debug("Failed to warm provider cache", "error", err)
-	}
-	return true
-}
-
-func (w *cacheWarmer) reserveWarm(now time.Time) bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if !w.lastWarm.IsZero() && now.Sub(w.lastWarm) < w.warmEvery {
-		return false
-	}
-	w.lastWarm = now
-	return true
+	w.lastUsed = wallClock()
 }
+
+// keepWarm warms the cache whenever it is due, until done closes. A warm
+// already sent is left to finish, as other tools may count on it.
+func (w *cacheWarmer) keepWarm(ctx context.Context, done <-chan struct{}) {
+	for wait, ok := cacheWarmGrace, true; ok; wait, ok = w.claim(wallClock()) {
+		if wait == 0 {
+			w.warm(ctx)
+			continue
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-done:
+			return
+		case <-time.After(wait):
+		}
+	}
+}
+
+// claim returns how long until a warm is due, or zero when the caller must
+// send it now. It returns false once warming can no longer help: a cache that
+// has lapsed is written again by the next turn either way.
+func (w *cacheWarmer) claim(now time.Time) (wait time.Duration, ok bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	idle := now.Sub(w.lastUsed)
+	if w.left <= 0 || idle >= w.lifetime {
+		return 0, false
+	}
+	if idle < w.every {
+		return w.every - idle, true
+	}
+	w.lastUsed = now
+	w.left--
+	return 0, true
+}
+
+func (w *cacheWarmer) warm(ctx context.Context) {
+	resp, err := w.model.latest().Generate(ctx, w.request)
+	if err != nil {
+		slog.Debug("Failed to warm provider cache", "error", err)
+		// The cache may lapse before the next one is due.
+		w.mu.Lock()
+		w.left = 0
+		w.mu.Unlock()
+		return
+	}
+	w.paid(resp)
+}
+
+// wallClock drops the monotonic reading, which stops while the machine sleeps.
+func wallClock() time.Time { return time.Now().Round(0) }

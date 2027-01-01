@@ -263,6 +263,25 @@ func channelReplyText(m *message.Message) string {
 	return strings.TrimSpace(m.Content().String()) + "\n\n(" + note + ")"
 }
 
+// replyOnChannel answers the channel a call came from once its last turn has
+// ended, also when that failed: the sender sees nothing else.
+func (a *sessionAgent) replyOnChannel(ctx context.Context, call SessionAgentCall, out turnOutcome) {
+	a.sendChannelReply(ctx, call, channelReply(call, out), call.deliveredTools(out.completedTools))
+}
+
+// channelReply is what the sender gets for a call that ended with out, or "".
+func channelReply(call SessionAgentCall, out turnOutcome) string {
+	var last string
+	switch {
+	// The answer can be finished when only compacting after it failed.
+	case out.assistant != nil && (out.err == nil || out.assistant.FinishReason() == message.FinishReasonEndTurn):
+		last = channelReplyText(out.assistant)
+	case out.err != nil && channelErrorReplyWanted(call.Channel, out.err):
+		last = "Something went wrong while handling your message. Please try again."
+	}
+	return call.fullReply(last)
+}
+
 // sendChannelReply routes the final assistant text of a channel-originated
 // turn back through the channel's configured reply tool. It is a no-op for
 // local turns, channels without a channel_reply config, empty responses,

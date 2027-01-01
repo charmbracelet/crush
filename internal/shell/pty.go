@@ -816,8 +816,8 @@ func (s *InteractiveSession) SendKey(key uv.KeyPressEvent) error {
 }
 
 // SendMouse sends a mouse event to the child, encoded for the mouse modes
-// the child enabled. Programs that never asked for mouse tracking receive
-// nothing, just like a real terminal.
+// the child enabled. Without mouse tracking only the wheel does anything: it
+// presses the arrow keys in a full-screen program.
 func (s *InteractiveSession) SendMouse(event uv.MouseEvent) error {
 	return s.enqueue(func() {
 		s.emu.SendMouse(event)

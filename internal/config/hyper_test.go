@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -399,41 +401,57 @@ func TestLoad_RefreshesHyperLoginDuringColdCatalogFetch(t *testing.T) {
 	}
 }
 
-// A templated Hyper key is resolved for the catalog fetch, which on a cold
-// start happens before the providers are configured.
-func TestLoad_ResolvesHyperKeyForCatalogFetch(t *testing.T) {
-	// Not parallel: swaps package-level provider state and the environment.
-	workDir, dataDir := isolateLoadEnv(t)
-	isolateHyperCredentials(t)
-	resetProviderState()
-	t.Cleanup(resetProviderState)
+// A cold start fetches the Hyper catalog with the configured key, except one
+// made by a command: startup must not wait for it, or run it a second time.
+func TestLoad_HyperKeyForCatalogFetch(t *testing.T) {
+	for _, tc := range []struct{ name, key, want string }{
+		{"plain", "plain-key", "Bearer plain-key"},
+		{"variable", "$PART-key", "Bearer made-key"},
+		{"command", "$(echo run >> runs; echo made-key)", ""},
+		{"backquotes", "`echo run >> runs; echo made-key`", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Not parallel: swaps package-level state and the environment.
+			workDir, dataDir := isolateLoadEnv(t)
+			isolateHyperCredentials(t)
+			resetProviderState()
+			t.Cleanup(resetProviderState)
 
-	auth := make(chan string, 1)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/v1/provider/v3" {
-			w.WriteHeader(http.StatusNotFound)
-			return
-		}
-		select {
-		case auth <- r.Header.Get("Authorization"):
-		default:
-		}
-		_ = json.NewEncoder(w).Encode(catwalk.Provider{ID: "hyper", Name: "Hyper", Models: []catwalk.Model{{ID: "m"}}})
-	}))
-	t.Cleanup(srv.Close)
-	t.Setenv("CATWALK_URL", srv.URL)
-	originalBaseURL := hyperp.BaseURL
-	hyperp.BaseURL = func() string { return srv.URL }
-	t.Cleanup(func() { hyperp.BaseURL = originalBaseURL })
+			auth := make(chan string, 1)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/api/v1/provider/v3" {
+					w.WriteHeader(http.StatusNotFound)
+					return
+				}
+				select {
+				case auth <- r.Header.Get("Authorization"):
+				default:
+				}
+				_ = json.NewEncoder(w).Encode(catwalk.Provider{ID: "hyper", Name: "Hyper", Models: []catwalk.Model{{ID: "m"}}})
+			}))
+			t.Cleanup(srv.Close)
+			t.Setenv("CATWALK_URL", srv.URL)
+			originalBaseURL := hyperp.BaseURL
+			hyperp.BaseURL = func() string { return srv.URL }
+			t.Cleanup(func() { hyperp.BaseURL = originalBaseURL })
 
-	require.NoError(t, os.WriteFile(filepath.Join(workDir, "crush.json"),
-		[]byte(`{"env": {"PART": "made"}, "providers": {"hyper": {"api_key": "$(echo $PART-key)"}}}`), 0o644))
-	_, err := Load(t.Context(), workDir, dataDir, false)
-	require.NoError(t, err)
-	select {
-	case got := <-auth:
-		require.Equal(t, "Bearer made-key", got)
-	default:
-		t.Fatal("the catalog was not fetched")
+			require.NoError(t, os.WriteFile(filepath.Join(workDir, "crush.json"),
+				fmt.Appendf(nil, `{"env": {"PART": "made"}, "providers": {"hyper": {"api_key": %q}}}`, tc.key), 0o644))
+			store, err := Load(t.Context(), workDir, dataDir, false)
+			require.NoError(t, err)
+			_, ok := store.Config().Providers.Get("hyper")
+			require.True(t, ok)
+			select {
+			case got := <-auth:
+				require.Equal(t, tc.want, got)
+			default:
+				t.Fatal("the catalog was not fetched")
+			}
+			if tc.want == "" {
+				runs, err := os.ReadFile(filepath.Join(workDir, "runs"))
+				require.NoError(t, err)
+				require.Equal(t, 1, strings.Count(string(runs), "run"))
+			}
+		})
 	}
 }

@@ -331,7 +331,7 @@ func Load(ctx context.Context, workingDir, dataDir string, debug bool) (*ConfigS
 		assignIfNil(&cfg.Options.TUI.Transparent, true)
 	}
 
-	// Fetching the Hyper catalog below resolves its API key.
+	// Fetching the Hyper catalog below may resolve a $VAR in its API key.
 	envVars, resolver, providerEnv, providerResolver := cfg.resolveEnvironment(workingDir)
 	store.envVars, store.resolver = envVars, resolver
 

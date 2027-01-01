@@ -339,7 +339,11 @@ func (s *ConfigStore) hyperClient() realHyperClient {
 		baseURL: hyperp.BaseURL(),
 		resolveKey: func(context.Context) string {
 			return ResolveHyperAPIKey(s.Config(), func(pc ProviderConfig) string {
-				// The catalog is public, so go on without a key that fails.
+				// The catalog is public and startup waits for it, so it is
+				// not worth running a key command that is slow or prompts.
+				if strings.Contains(pc.APIKey, "$(") || strings.Contains(pc.APIKey, "`") {
+					return ""
+				}
 				key, _ := s.Resolve(pc.APIKey)
 				return key
 			})

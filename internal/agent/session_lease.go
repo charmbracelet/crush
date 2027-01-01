@@ -276,6 +276,9 @@ func (a *sessionAgent) completeTurn(ctx context.Context, call SessionAgentCall, 
 // to report for it.
 func (a *sessionAgent) failTurn(ctx context.Context, call SessionAgentCall, assistant *message.Message, err error) error {
 	canceled := errors.Is(err, context.Canceled)
+	if isForbidden(err) {
+		call.Model.expireKey()
+	}
 	slog.Info("Agent stream returned error",
 		"error", err.Error(),
 		"error_type", fmt.Sprintf("%T", err),

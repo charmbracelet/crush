@@ -2405,6 +2405,14 @@ func isUnauthorized(err error) bool {
 	return errors.As(err, &providerErr) && providerErr.StatusCode == http.StatusUnauthorized
 }
 
+// isForbidden reports whether err is an HTTP 403 from a provider. Some answer
+// an expired key that way, others a model the key has no access to, so it
+// does not call for a retry.
+func isForbidden(err error) bool {
+	var providerErr *fantasy.ProviderError
+	return errors.As(err, &providerErr) && providerErr.StatusCode == http.StatusForbidden
+}
+
 // makeAuthRefreshCallback returns an OnAuthRefresh callback for fantasy that
 // delegates to the coordinator's existing credential refresh logic. Returns
 // nil if no refresh mechanism is configured for the provider.

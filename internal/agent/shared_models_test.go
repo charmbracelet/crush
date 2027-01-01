@@ -17,11 +17,13 @@ import (
 	"testing"
 	"time"
 
+	"charm.land/fantasy"
 	"github.com/charmbracelet/crush/internal/agent/notify"
 	"github.com/charmbracelet/crush/internal/agent/prompt"
 	"github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/csync"
+	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/pubsub"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -42,7 +44,7 @@ func TestSubAgentRetriesWithRenewedCredential(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var runsBefore int
-			r := newKeyRenewalTest(t, tc.renewed, func(r *keyRenewalTest) {
+			r := newKeyRenewalTest(t, http.StatusUnauthorized, tc.renewed, func(r *keyRenewalTest) {
 				assert.NoError(t, os.WriteFile(r.keyFile, []byte(tc.renewed), 0o600))
 				runsBefore = r.keyRuns(t)
 			})
@@ -60,7 +62,7 @@ func TestSubAgentRetriesWithRenewedCredential(t *testing.T) {
 // The turn's refresh callback holds the provider as it was when the turn
 // began. A provider edited since must keep the edit and supply the new key.
 func TestRenewedCredentialKeepsProviderChangedMidTurn(t *testing.T) {
-	r := newKeyRenewalTest(t, "entered", func(r *keyRenewalTest) {
+	r := newKeyRenewalTest(t, http.StatusUnauthorized, "entered", func(r *keyRenewalTest) {
 		providers := r.coord.cfg.Config().Providers
 		pc, _ := providers.Get("mock")
 		pc.APIKey, pc.Name = "entered", "Renamed"
@@ -160,6 +162,104 @@ func TestFailingKeyCommandKeepsLastGoodKey(t *testing.T) {
 	require.Empty(t, local.resolveAPIKey(liveProvider(t, local, "mock")))
 }
 
+// Some providers answer an expired key with 403. The turn fails, and the next
+// one resolves the key again and works.
+func TestForbiddenKeyIsResolvedForTheNextTurn(t *testing.T) {
+	var runsBefore int
+	r := newKeyRenewalTest(t, http.StatusForbidden, "second", func(r *keyRenewalTest) {
+		assert.NoError(t, os.WriteFile(r.keyFile, []byte("second"), 0o600))
+		runsBefore = r.keyRuns(t)
+	})
+
+	require.True(t, r.turn(t).IsError)
+	r.run(t)
+	require.Equal(t, []string{"Bearer first", "Bearer second"}, r.requests())
+	require.Equal(t, 1, r.keyRuns(t)-runsBefore)
+}
+
+// A 403 may also mean the key has no access to the model. Resolving again
+// does not help then, so each failed turn costs one run and no retry.
+func TestRepeatedForbiddenRunsTheKeyCommandOncePerTurn(t *testing.T) {
+	r := newKeyRenewalTest(t, http.StatusForbidden, "never", func(*keyRenewalTest) {})
+	before := r.keyRuns(t)
+	for turn := 1; turn <= 3; turn++ {
+		require.True(t, r.turn(t).IsError)
+		require.Len(t, r.requests(), turn, "a 403 is not retried")
+		r.coord.mainModels()
+		r.coord.mainModels()
+		require.Equal(t, turn, r.keyRuns(t)-before)
+	}
+}
+
+// Compacting fails outside a turn, and needs a fresh key afterwards as well.
+func TestForbiddenSummaryExpiresKey(t *testing.T) {
+	r := newKeyRenewalTest(t, http.StatusForbidden, "never", func(*keyRenewalTest) {})
+	sess, err := r.env.sessions.Create(t.Context(), "session")
+	require.NoError(t, err)
+	_, err = r.env.messages.Create(t.Context(), sess.ID, message.CreateMessageParams{
+		Role: message.User, Parts: []message.ContentPart{message.TextContent{Text: "hello"}},
+	})
+	require.NoError(t, err)
+
+	err = r.sub.Summarize(t.Context(), sess.ID, r.coord.mainModels().Large, "", nil, nil)
+	require.True(t, isForbidden(err), err)
+	require.True(t, r.coord.resolvedKeyFor("mock").stale)
+}
+
+// Titles do not go through a turn, so a small model on another provider has
+// its refused key resolved again too. The turn's own provider is left to it.
+func TestRefusedTitleExpiresOtherProvidersKey(t *testing.T) {
+	for _, status := range []int{http.StatusUnauthorized, http.StatusForbidden} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			r := newKeyRenewalTest(t, status, "never", func(*keyRenewalTest) {})
+			cfg := r.coord.cfg.Config()
+			other := liveProvider(t, r.coord, "mock")
+			other.ID = "other"
+			cfg.Providers.Set("other", other)
+			cfg.Models[config.SelectedModelTypeSmall] = config.SelectedModel{Provider: "other", Model: "mock-model"}
+			sess, err := r.env.sessions.Create(t.Context(), "Untitled")
+			require.NoError(t, err)
+
+			r.sub.GenerateTitle(t.Context(), sess.ID, "hello")
+			require.True(t, r.coord.resolvedKeyFor("other").stale)
+			require.False(t, r.coord.resolvedKeyFor("mock").stale)
+		})
+	}
+}
+
+// A refused key stays as the fallback when resolving it again gives nothing
+// better, and the command is not run again until the next refusal.
+func TestExpiredKeyFallsBackToLastGoodKey(t *testing.T) {
+	t.Parallel()
+	c := newKeyCommandCoordinator(t, keyCommand)
+	model := c.mainModels().Large
+	for _, breakKey := range []func(){
+		func() { writeWorkingFile(t, c, "key", "") },
+		func() { require.NoError(t, os.Remove(filepath.Join(c.cfg.WorkingDir(), "key"))) },
+	} {
+		breakKey()
+		before := commandRuns(t, c)
+		model.expireKey()
+		require.Equal(t, "first", c.resolveAPIKey(liveProvider(t, c, "mock")))
+		require.Equal(t, "first", c.resolveAPIKey(liveProvider(t, c, "mock")))
+		require.Equal(t, 1, commandRuns(t, c)-before)
+	}
+}
+
+// A command that succeeds without printing anything has given no key, so
+// the next build asks it again.
+func TestEmptyKeyIsNotCached(t *testing.T) {
+	t.Parallel()
+	c := newKeyCommandCoordinator(t, keyCommand)
+	writeWorkingFile(t, c, "key", "")
+	pc := liveProvider(t, c, "mock")
+	require.Empty(t, c.resolveAPIKey(pc))
+	require.ErrorIs(t, c.refreshAPIKey("mock"), errEmptyAPIKey)
+
+	writeWorkingFile(t, c, "key", "late")
+	require.Equal(t, "late", c.resolveAPIKey(pc))
+}
+
 // Requests refused together share one run of the key command, a cancelled
 // one stops waiting for it, and a key entered meanwhile wins over its result.
 func TestKeyRefreshSharesOneRunAndHonorsCancel(t *testing.T) {
@@ -252,6 +352,7 @@ func TestKeyFailureHidesLiteralKeys(t *testing.T) {
 		{"unset", "LEAKA${LEAKB:?LEAKC}", "could not be expanded"},
 		{"no such command", "LEAKA$(LEAKB)", "could not be found or run"},
 		{"no such path", "LEAKA$(/LEAKB)", "API key"},
+		{"failing command in a key", "LEAKA$(exit 3)", "exit status 3"},
 		{"command", "$(echo login expired >&2; exit 3)", "exit status 3: login expired"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -277,14 +378,16 @@ type keyRenewalTest struct {
 	template          string
 	keyFile, runsFile string
 
-	mu   sync.Mutex
-	seen []string
+	mu    sync.Mutex
+	seen  []string
+	turns int
 }
 
-// newKeyRenewalTest accepts only the key want. onRefused runs once, before
+// newKeyRenewalTest accepts only the key want and answers any other with
+// status. onRefused runs once, before
 // the first refusal is sent, on the server's goroutine, so it must not use
 // require.
-func newKeyRenewalTest(t *testing.T, want string, onRefused func(*keyRenewalTest)) *keyRenewalTest {
+func newKeyRenewalTest(t *testing.T, status int, want string, onRefused func(*keyRenewalTest)) *keyRenewalTest {
 	t.Helper()
 	const chunk = `{"id":"c","object":"chat.completion.chunk","created":0,"model":"mock-model","choices":[{"index":0,"delta":%s,"finish_reason":%s}]}`
 
@@ -308,7 +411,7 @@ func newKeyRenewalTest(t *testing.T, want string, onRefused func(*keyRenewalTest
 		if auth != "Bearer "+want {
 			refused.Do(func() { onRefused(r) })
 			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusUnauthorized)
+			w.WriteHeader(status)
 			_, _ = w.Write([]byte(`{"error":{"message":"token revoked","type":"authentication_error"}}`))
 			return
 		}
@@ -354,19 +457,27 @@ func newKeyRenewalTest(t *testing.T, want string, onRefused func(*keyRenewalTest
 // run sends the subagent a prompt and requires it to answer.
 func (r *keyRenewalTest) run(t *testing.T) {
 	t.Helper()
+	resp := r.turn(t)
+	require.False(t, resp.IsError, resp.Content)
+	require.Equal(t, "done", strings.TrimSpace(resp.Content))
+}
+
+// turn sends the subagent a prompt in a session of its own.
+func (r *keyRenewalTest) turn(t *testing.T) fantasy.ToolResponse {
+	t.Helper()
+	r.turns++
 	parent, err := r.env.sessions.Create(t.Context(), "parent")
 	require.NoError(t, err)
 	resp, err := r.coord.runSubAgent(t.Context(), subAgentParams{
 		Agent:          r.sub,
 		SessionID:      parent.ID,
 		AgentMessageID: "message",
-		ToolCallID:     "call",
+		ToolCallID:     fmt.Sprintf("call-%d", r.turns),
 		Prompt:         "go",
 		SessionTitle:   "sub",
 	})
 	require.NoError(t, err)
-	require.False(t, resp.IsError, resp.Content)
-	require.Equal(t, "done", strings.TrimSpace(resp.Content))
+	return resp
 }
 
 // requests returns the Authorization header of each subagent request.

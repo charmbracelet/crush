@@ -220,11 +220,15 @@ type coordinator struct {
 
 	// awsRefresh shares one AWS SSO login among requests that need it.
 	awsRefresh singleflight.Group
+	// keyRefresh does the same for API keys resolved again after a 401.
+	keyRefresh singleflight.Group
 	// modelsGen counts rebuilds; shared builds refresh when it moves.
 	modelsGen atomic.Uint64
 	// builds shares provider clients across every agent and session.
 	buildsMu sync.Mutex
 	builds   map[buildKey]*sharedBuild
+	// apiKeys holds a *resolvedKey for each provider ID.
+	apiKeys sync.Map
 
 	// sessionModels is the selection each session is pinned to.
 	sessionModelsMu sync.Mutex
@@ -1532,11 +1536,11 @@ func (c *coordinator) buildModelFromSelection(ctx context.Context, modelCfg conf
 	}, nil
 }
 
-// hyperAPIKey resolves the Hyper API key from the live config, so an
+// hyperAPIKey returns the Hyper API key from the live config, so an
 // OAuth token refreshed after the models were built is picked up by the
-// next credits fetch.
+// next credits fetch. It shares the key the models were built with.
 func (c *coordinator) hyperAPIKey() string {
-	return config.ResolveHyperAPIKey(c.cfg.Config())
+	return config.ResolveHyperAPIKey(c.cfg.Config(), c.resolveAPIKey)
 }
 
 // newHTTPClient avoids the SDK clients' fixed header timeout: Crush owns request timeouts.
@@ -1858,7 +1862,7 @@ func (c *coordinator) buildProvider(providerCfg config.ProviderConfig, model con
 		}
 	}
 
-	apiKey, _ := c.cfg.Resolve(providerCfg.APIKey)
+	apiKey := c.resolveAPIKey(providerCfg)
 	baseURL, _ := c.cfg.Resolve(providerCfg.BaseURL)
 
 	switch providerCfg.ID {
@@ -2354,9 +2358,17 @@ func (c *coordinator) retryAfterUnauthorized(ctx context.Context, providerCfg co
 		return nil
 	case providerCfg.AWSAuthRefresh != "":
 		return c.refreshAWSCredentials(ctx, providerCfg)
-	case strings.Contains(providerCfg.APIKeyTemplate, "$"):
+	case strings.Contains(providerCfg.APIKey, "$"):
 		slog.Debug("Received 401. Refreshing API Key template and retrying", "provider", providerCfg.ID)
-		return c.refreshApiKeyTemplate(ctx, providerCfg)
+		done := c.keyRefresh.DoChan(providerCfg.ID, func() (any, error) {
+			return nil, c.refreshAPIKey(providerCfg.ID)
+		})
+		select {
+		case res := <-done:
+			return res.Err
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	default:
 		return nil
 	}
@@ -2405,12 +2417,20 @@ func isUnauthorized(err error) bool {
 	return errors.As(err, &providerErr) && providerErr.StatusCode == http.StatusUnauthorized
 }
 
+// isForbidden reports whether err is an HTTP 403 from a provider. Some answer
+// an expired key that way, others a model the key has no access to, so it
+// does not call for a retry.
+func isForbidden(err error) bool {
+	var providerErr *fantasy.ProviderError
+	return errors.As(err, &providerErr) && providerErr.StatusCode == http.StatusForbidden
+}
+
 // makeAuthRefreshCallback returns an OnAuthRefresh callback for fantasy that
 // delegates to the coordinator's existing credential refresh logic. Returns
 // nil if no refresh mechanism is configured for the provider.
 func (c *coordinator) makeAuthRefreshCallback(providerCfg config.ProviderConfig) func(context.Context, *fantasy.ProviderError) error {
 	if providerCfg.OAuthToken == nil &&
-		!strings.Contains(providerCfg.APIKeyTemplate, "$") &&
+		!strings.Contains(providerCfg.APIKey, "$") &&
 		providerCfg.AWSAuthRefresh == "" {
 		return nil
 	}
@@ -2443,18 +2463,6 @@ func (c *coordinator) refreshRejectedOAuth2Token(ctx context.Context, providerCf
 		slog.Error("Failed to refresh OAuth token after 401 error", "provider", providerCfg.ID, "error", err)
 		return err
 	}
-	return c.rebuildModels(ctx)
-}
-
-func (c *coordinator) refreshApiKeyTemplate(ctx context.Context, providerCfg config.ProviderConfig) error {
-	newAPIKey, err := c.cfg.Resolve(providerCfg.APIKeyTemplate)
-	if err != nil {
-		slog.Error("Failed to re-resolve API key after 401 error", "provider", providerCfg.ID, "error", err)
-		return err
-	}
-
-	providerCfg.APIKey = newAPIKey
-	c.cfg.Config().Providers.Set(providerCfg.ID, providerCfg)
 	return c.rebuildModels(ctx)
 }
 

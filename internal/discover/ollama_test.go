@@ -7,7 +7,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"charm.land/catwalk/pkg/catwalk"
+	"charm.land/catwalk/v3/pkg/catwalk"
 	"github.com/stretchr/testify/require"
 )
 
@@ -17,6 +17,10 @@ func TestOllamaEnricher(t *testing.T) {
 	t.Run("populates context window from /api/show", func(t *testing.T) {
 		t.Parallel()
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api/ps" {
+				json.NewEncoder(w).Encode(ollamaPsResponse{})
+				return
+			}
 			require.Equal(t, "/api/show", r.URL.Path)
 			require.Equal(t, http.MethodPost, r.Method)
 
@@ -107,6 +111,83 @@ func TestOllamaEnricher(t *testing.T) {
 	})
 }
 
+func TestOllamaEnricherKeepsToolCapableModels(t *testing.T) {
+	t.Parallel()
+	srv := newOllamaCapabilitiesServer(t, map[string]string{
+		"tooled:latest": `{"model_info":{"llama.context_length":32768},"capabilities":["completion","tools"]}`,
+	})
+	models, err := (&ollamaEnricher{}).EnrichModels(t.Context(),
+		Config{ID: "test-ollama", BaseURL: srv.URL + "/v1"}, &mockResolver{},
+		[]catwalk.Model{{ID: "tooled:latest"}})
+	require.NoError(t, err)
+	require.Len(t, models, 1)
+	require.Equal(t, "tooled:latest", models[0].ID)
+	require.Equal(t, int64(32768), models[0].ContextWindow)
+}
+
+func TestOllamaEnricherDoesNotRejectUnknownCapabilities(t *testing.T) {
+	t.Parallel()
+	srv := newOllamaCapabilitiesServer(t, map[string]string{
+		"legacy:latest": `{"model_info":{"llama.context_length":8192}}`,
+		"empty:latest":  `{"capabilities":[]}`,
+	})
+	models, err := (&ollamaEnricher{}).EnrichModels(t.Context(),
+		Config{ID: "test-ollama", BaseURL: srv.URL + "/v1"}, &mockResolver{},
+		[]catwalk.Model{{ID: "legacy:latest"}, {ID: "empty:latest"}})
+	require.NoError(t, err)
+	require.Len(t, models, 2)
+	require.Equal(t, "legacy:latest", models[0].ID)
+	require.Equal(t, int64(8192), models[0].ContextWindow)
+	require.Equal(t, "empty:latest", models[1].ID)
+}
+
+func TestOllamaEnricherFiltersModelsWithoutTools(t *testing.T) {
+	t.Parallel()
+	// Literal responses ensure this test also exercises JSON field decoding.
+	srv := newOllamaCapabilitiesServer(t, map[string]string{
+		"plain:latest":   `{"model_info":{"llama.context_length":32768},"capabilities":["completion"]}`,
+		"tooled:latest":  `{"model_info":{"llama.context_length":32768},"capabilities":["completion","tools"]}`,
+		"no-info:latest": `{"capabilities":["completion"]}`,
+		"legacy:latest":  `{}`,
+	})
+	models, err := (&ollamaEnricher{}).EnrichModels(t.Context(),
+		Config{ID: "test-ollama", BaseURL: srv.URL + "/v1"}, &mockResolver{},
+		[]catwalk.Model{
+			{ID: "configured:latest", ContextWindow: 4096},
+			{ID: "plain:latest"},
+			{ID: "tooled:latest"},
+			{ID: "no-info:latest"},
+			{ID: "legacy:latest"},
+		})
+	require.NoError(t, err)
+	require.Len(t, models, 3)
+	require.Equal(t, "configured:latest", models[0].ID)
+	require.Equal(t, int64(4096), models[0].ContextWindow)
+	require.Equal(t, "tooled:latest", models[1].ID)
+	require.Equal(t, int64(32768), models[1].ContextWindow)
+	require.Equal(t, "legacy:latest", models[2].ID)
+}
+
+func newOllamaCapabilitiesServer(t *testing.T, responses map[string]string) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req map[string]string
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		response, ok := responses[req["model"]]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(response))
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
 func TestExtractContextLength(t *testing.T) {
 	t.Parallel()
 
@@ -128,4 +209,43 @@ func TestExtractContextLength(t *testing.T) {
 			require.Equal(t, tt.expected, extractContextLength(tt.info))
 		})
 	}
+}
+
+// TestOllamaEnricherContextWindow checks how each source of a window combines.
+func TestOllamaEnricherContextWindow(t *testing.T) {
+	t.Parallel()
+	shows := map[string]ollamaShowResponse{
+		"loaded":   {},
+		"big-load": {ServingContextLength: 8192},
+		"fixed":    {ServingContextLength: 8192},
+		"too-big":  {ServingContextLength: 65536},
+		"cloud":    {ServingContextLength: 4096, RemoteHost: "https://ollama.com"},
+		"unloaded": {},
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/api/ps" {
+			json.NewEncoder(w).Encode(ollamaPsResponse{Models: []ollamaRunningModel{
+				{Model: "loaded:latest", ContextLength: 4096},
+				{Model: "big-load", ContextLength: 16384},
+			}})
+			return
+		}
+		var req map[string]string
+		json.NewDecoder(r.Body).Decode(&req)
+		resp := shows[req["model"]]
+		resp.ModelInfo = map[string]any{"qwen2.context_length": float64(32768)}
+		json.NewEncoder(w).Encode(resp)
+	}))
+	defer srv.Close()
+
+	models := []catwalk.Model{{ID: "loaded"}, {ID: "big-load"}, {ID: "fixed"}, {ID: "too-big"}, {ID: "cloud"}, {ID: "unloaded"}}
+	got, err := (&ollamaEnricher{}).EnrichModels(t.Context(), Config{BaseURL: srv.URL + "/v1"}, &mockResolver{}, models)
+	require.NoError(t, err)
+	require.Equal(t, int64(4096), got[0].ContextWindow, "a smaller running window lowers the trained maximum")
+	require.Equal(t, int64(8192), got[1].ContextWindow, "a larger running window never raises it")
+	require.Equal(t, int64(8192), got[2].ContextWindow, "a fixed serving window beats the trained maximum")
+	require.Equal(t, int64(32768), got[3].ContextWindow, "a serving window is capped by the trained maximum")
+	require.Equal(t, int64(32768), got[4].ContextWindow, "a cloud model's serving window is ignored")
+	require.Equal(t, int64(32768), got[5].ContextWindow, "with nothing else, the trained maximum")
 }

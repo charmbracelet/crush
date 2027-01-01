@@ -1,0 +1,249 @@
+package model
+
+import (
+	"context"
+	"testing"
+	"testing/synctest"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/stretchr/testify/require"
+
+	"github.com/charmbracelet/crush/internal/agent/notify"
+	"github.com/charmbracelet/crush/internal/history"
+	"github.com/charmbracelet/crush/internal/message"
+	"github.com/charmbracelet/crush/internal/ui/dialog"
+	"github.com/charmbracelet/crush/internal/ui/util"
+)
+
+var ctrlN = tea.KeyPressMsg{Code: 'n', Mod: tea.ModCtrl}
+
+// leaveWorkspace records which session the commands of a UI ask about.
+type leaveWorkspace struct {
+	countingWorkspace
+	reads       map[string][]string
+	prompted    []string
+	historyOf   []string
+	filesListed []string
+}
+
+func (w *leaveWorkspace) FileTrackerRecordRead(_ context.Context, sessionID, path string) {
+	if w.reads == nil {
+		w.reads = make(map[string][]string)
+	}
+	w.reads[sessionID] = append(w.reads[sessionID], path)
+}
+
+func (w *leaveWorkspace) AgentRun(_ context.Context, sessionID, _ string, _ ...message.Attachment) error {
+	w.prompted = append(w.prompted, sessionID)
+	return nil
+}
+
+func (w *leaveWorkspace) ListUserMessages(_ context.Context, sessionID string) ([]message.Message, error) {
+	w.historyOf = append(w.historyOf, sessionID)
+	return nil, nil
+}
+
+func (w *leaveWorkspace) ListSessionHistory(_ context.Context, sessionID string) ([]history.File, error) {
+	w.filesListed = append(w.filesListed, sessionID)
+	return []history.File{{SessionID: sessionID, Path: "a.go"}}, nil
+}
+
+// A new session starts from every entry point, whichever session is running.
+// The run goes on, with its queue and the language servers it may use, and
+// the user is told when it is the session they just left.
+func TestNewSessionWhileAgentBusy(t *testing.T) {
+	pinTTLs(t)
+
+	for _, entry := range []struct {
+		name string
+		ask  func(*UI) tea.Cmd
+	}{
+		{"editor", func(m *UI) tea.Cmd { return m.handleKeyPressMsg(ctrlN) }},
+		{"chat", func(m *UI) tea.Cmd {
+			m.focus = uiFocusMain
+			return m.handleKeyPressMsg(ctrlN)
+		}},
+		{"command palette", func(m *UI) tea.Cmd {
+			m.dialog.OpenDialog(&actionDialog{action: dialog.ActionNewSession{}})
+			return m.handleDialogMsg(struct{}{})
+		}},
+	} {
+		for _, running := range []struct {
+			name     string
+			onScreen bool
+		}{{"this session", true}, {"another session", false}} {
+			t.Run(entry.name+"/"+running.name, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					ws := &countingWorkspace{ready: true, agentBusy: true, queued: []string{"next"}}
+					m := newBusyUI(ws)
+					warmCaches(m, true)
+					m.probedSession, m.probedSessionBusy = "s1", running.onScreen
+
+					cmd := entry.ask(m)
+					require.Zero(t, ws.syncProbes())
+					require.Nil(t, m.session)
+					require.Equal(t, uiLanding, m.state)
+					require.Equal(t, uiFocusEditor, m.focus)
+
+					var notices []string
+					for _, msg := range runCmd(cmd) {
+						if info, ok := msg.(util.InfoMsg); ok {
+							require.Equal(t, util.InfoTypeInfo, info.Type)
+							notices = append(notices, info.Msg)
+						}
+					}
+					if running.onScreen {
+						require.Len(t, notices, 1)
+						require.Contains(t, notices[0], "still working")
+					} else {
+						require.Empty(t, notices)
+					}
+					require.Zero(t, ws.lspStopAllCalls)
+					require.Zero(t, ws.cancelCalls)
+					require.Zero(t, ws.clearQueueCalls)
+				})
+			})
+		}
+	}
+}
+
+// The workspace reports neither shell commands nor subagents as busy, nor a
+// prompt it has yet to accept, but all of them can use the language servers.
+func TestNewSessionKeepsLSPsForUnreportedWork(t *testing.T) {
+	pinTTLs(t)
+
+	for name, start := range map[string]func(*UI){
+		"shell command":    func(m *UI) { m.addBangRun("make") },
+		"submitted prompt": func(m *UI) { m.sendMessage("hello") },
+		"subagent":         func(m *UI) { m.subAgentsRunning = 1 },
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ws := &countingWorkspace{ready: true}
+				m := newBusyUI(ws)
+				warmCaches(m, false)
+				start(m)
+
+				var told bool
+				for _, msg := range runCmd(m.handleKeyPressMsg(ctrlN)) {
+					_, ok := msg.(util.InfoMsg)
+					told = told || ok
+				}
+				require.Zero(t, ws.lspStopAllCalls)
+				require.True(t, told)
+			})
+		})
+	}
+}
+
+// Commands already on their way when the user leaves a session still act on
+// that session, and do not read the one that took its place.
+func TestLeavingASessionKeepsItsCommands(t *testing.T) {
+	pinTTLs(t)
+
+	newUI := func() (*UI, *leaveWorkspace) {
+		ws := &leaveWorkspace{countingWorkspace: countingWorkspace{ready: true}}
+		m := newBusyUI(ws)
+		warmCaches(m, false)
+		return m, ws
+	}
+
+	t.Run("prompt", func(t *testing.T) {
+		m, ws := newUI()
+		m.sessionFileReads = []string{"a.go", "b.go"}
+		cmd := m.sendMessage("hello")
+		m.handleKeyPressMsg(ctrlN)
+		require.Nil(t, m.session)
+
+		runCmd(cmd)
+		require.Equal(t, map[string][]string{"s1": {"a.go", "b.go"}}, ws.reads)
+		require.Equal(t, []string{"s1"}, ws.prompted)
+	})
+
+	t.Run("prompt history", func(t *testing.T) {
+		m, ws := newUI()
+		cmd := m.loadPromptHistory()
+		m.handleKeyPressMsg(ctrlN)
+
+		runCmd(cmd)
+		require.Equal(t, []string{"s1"}, ws.historyOf)
+	})
+
+	t.Run("modified files", func(t *testing.T) {
+		m, ws := newUI()
+		cmd := m.handleFileEvent(history.File{SessionID: "s1"})
+		m.handleKeyPressMsg(ctrlN)
+
+		msgs := runCmd(cmd)
+		require.Equal(t, []string{"s1"}, ws.filesListed)
+		require.Len(t, msgs, 1)
+		m.Update(msgs[0])
+		require.Empty(t, m.sessionFiles, "the new session modified nothing")
+	})
+}
+
+// Esc pressed once to cancel the old session does not carry over, so one
+// press in the next session cannot cancel it.
+func TestNewSessionDisarmsCancel(t *testing.T) {
+	pinTTLs(t)
+
+	m := newBusyUI(&countingWorkspace{ready: true, agentBusy: true})
+	warmCaches(m, true)
+	m.cancelAgent()
+	require.True(t, m.isCanceling)
+
+	m.handleKeyPressMsg(ctrlN)
+	require.False(t, m.isCanceling)
+}
+
+// With no session open there is nothing to cancel, so esc keeps its editor
+// meaning while another session runs.
+func TestEscLeavesHistoryWhileAnotherSessionRuns(t *testing.T) {
+	pinTTLs(t)
+
+	m := newBusyUI(&countingWorkspace{ready: true, agentBusy: true})
+	warmCaches(m, true)
+	m.handleKeyPressMsg(ctrlN)
+	m.textarea.SetValue("draft")
+	m.promptHistory.messages = []string{"old prompt"}
+	require.True(t, m.historyPrev())
+	require.Equal(t, "old prompt", m.textarea.Value())
+
+	m.handleKeyPressMsg(tea.KeyPressMsg{Code: tea.KeyEscape})
+	require.Equal(t, "draft", m.textarea.Value())
+}
+
+// Cancelling one session leaves the shell commands of the others running.
+func TestCancelSparesOtherSessionsCommands(t *testing.T) {
+	pinTTLs(t)
+
+	m := newBusyUI(&countingWorkspace{ready: true})
+	warmCaches(m, false)
+	other, _ := m.addBangRun("make")
+	m.session.ID = "s2"
+	own, _ := m.addBangRun("ls")
+
+	m.cancelAgent()
+	m.cancelAgent()
+	require.ErrorIs(t, own.Err(), context.Canceled)
+	require.NoError(t, other.Err())
+}
+
+// A compaction that ends after its session left the screen is over when the
+// session is opened again.
+func TestCompactionEndingOffScreen(t *testing.T) {
+	pinTTLs(t)
+
+	m := newBusyUI(&countingWorkspace{ready: true, agentBusy: true})
+	warmCaches(m, true)
+	session := m.session
+	note := notify.Notification{Type: notify.TypeSummarizing, SessionID: "s1", Progress: "Compacting"}
+	m.handleAgentNotification(note)
+	require.True(t, m.compactionVisible())
+
+	m.handleKeyPressMsg(ctrlN)
+	note.Done = true
+	m.handleAgentNotification(note)
+	m.session = session
+	require.False(t, m.compactionVisible())
+}

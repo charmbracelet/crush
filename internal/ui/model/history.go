@@ -15,15 +15,18 @@ type promptHistoryLoadedMsg struct {
 	messages []string
 }
 
-// loadPromptHistory loads user messages for history navigation.
+// loadPromptHistory loads user messages for history navigation. Both queries
+// stop at the 200 most recent entries; recall only steps back one at a time.
 func (m *UI) loadPromptHistory() tea.Cmd {
+	// The user can leave the session while the command runs.
+	sessionID := m.currentSessionID()
 	return func() tea.Msg {
 		ctx := context.Background()
 		var messages []message.Message
 		var err error
 
-		if m.session != nil {
-			messages, err = m.com.Workspace.ListUserMessages(ctx, m.session.ID)
+		if sessionID != "" {
+			messages, err = m.com.Workspace.ListUserMessages(ctx, sessionID)
 		} else {
 			messages, err = m.com.Workspace.ListAllUserMessages(ctx)
 		}
@@ -38,7 +41,7 @@ func (m *UI) loadPromptHistory() tea.Cmd {
 				texts = append(texts, text)
 			}
 			for _, sc := range msg.ShellCommands() {
-				texts = append(texts, "!"+sc.Command)
+				texts = append(texts, bangText("!", sc.Command))
 			}
 		}
 		return promptHistoryLoadedMsg{messages: texts}
@@ -108,30 +111,54 @@ func (m *UI) handleHistoryEscape(msg tea.Msg) tea.Cmd {
 // updateHistoryDraft updates history state when text is modified.
 func (m *UI) updateHistoryDraft(oldValue string) {
 	if m.textarea.Value() != oldValue {
-		m.promptHistory.draft = m.textarea.Value()
+		m.promptHistory.draft = m.draftText()
 		m.promptHistory.index = -1
 	}
 }
 
-// syncBangModeFromTextarea engages or disengages bang mode based on
-// whether the current textarea value starts with "!". The "!" prefix
-// is stripped when entering bang mode and re-added when leaving it so
-// the visible text always reflects the correct state.
+// draftText is the composer text with the "!" prefix bang mode strips from
+// it, for syncBangModeFromTextarea to parse again.
+func (m *UI) draftText() string {
+	prefix := ""
+	switch {
+	case m.bangMode && m.privateBang:
+		prefix = "!!!"
+	case m.bangMode && m.interactiveBang:
+		prefix = "!!"
+	case m.bangMode:
+		prefix = "!"
+	}
+	return bangText(prefix, m.textarea.Value())
+}
+
+// bangText puts a bang mode prefix before command. A space keeps a command
+// that itself starts with "!", as a shell negation does, out of the prefix.
+func bangText(prefix, command string) string {
+	if prefix != "" && strings.HasPrefix(command, "!") {
+		return prefix + " " + command
+	}
+	return prefix + command
+}
+
+// syncBangModeFromTextarea sets bang mode from a draft that replaced the
+// whole composer text, whatever mode the old one was in, and strips the
+// prefix: "!" runs a command, "!!" runs it in the interactive terminal and
+// "!!!" makes that terminal private.
 func (m *UI) syncBangModeFromTextarea() {
 	val := m.textarea.Value()
-	hasBang := strings.HasPrefix(val, "!")
-	if hasBang {
-		if !m.bangMode {
-			m.bangMode = true
-			m.bangWasEmpty = false
-		}
-		m.textarea.SetValue(strings.TrimPrefix(val, "!"))
-		m.textarea.MoveToBegin()
-	} else if m.bangMode {
-		m.bangMode = false
-		m.bangWasEmpty = false
+	bangs := 0
+	for bangs < 3 && strings.HasPrefix(val[bangs:], "!") {
+		bangs++
 	}
-	m.setEditorPrompt(m.yoloModeCached())
+	m.bangMode = bangs >= 1
+	m.interactiveBang = bangs >= 2
+	m.privateBang = bangs == 3
+	m.bangWasEmpty = m.bangMode && len(val) == bangs
+	if m.bangMode {
+		m.textarea.SetValue(val[bangs:])
+		m.textarea.MoveToBegin()
+	}
+	m.setEditorPrompt(m.permModeCached())
 }
 
 // historyPrev changes the text area content to the previous message in the history
@@ -141,7 +168,7 @@ func (m *UI) historyPrev() bool {
 		return false
 	}
 	if m.promptHistory.index == -1 {
-		m.promptHistory.draft = m.textarea.Value()
+		m.promptHistory.draft = m.draftText()
 	}
 	nextIndex := m.promptHistory.index + 1
 	if nextIndex >= len(m.promptHistory.messages) {

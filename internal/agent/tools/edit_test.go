@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"charm.land/fantasy"
+	"github.com/charmbracelet/crush/internal/fsext"
 	"github.com/stretchr/testify/require"
 )
 
@@ -43,9 +44,10 @@ func TestReplaceContentPreservesCRLFAndMetadata(t *testing.T) {
 		files:       &mockHistoryService{},
 		filetracker: tracker,
 		workingDir:  dir,
+		root:        fsext.NewRoot(dir),
 	}
 
-	resp, err := replaceContent(edit, filePath, "beta", "BETA", false, fantasy.ToolCall{ID: "call"})
+	resp, err := editFile(edit, filePath, []MultiEditOperation{{OldString: "beta", NewString: "BETA"}}, fantasy.ToolCall{ID: "call"})
 	require.NoError(t, err)
 	require.False(t, resp.IsError)
 	require.Equal(t, "Content replaced in file: "+filePath, resp.Content)
@@ -57,8 +59,9 @@ func TestReplaceContentPreservesCRLFAndMetadata(t *testing.T) {
 
 	var meta EditResponseMetadata
 	require.NoError(t, json.Unmarshal([]byte(resp.Metadata), &meta))
-	require.Equal(t, "alpha\nbeta\n", meta.OldContent)
-	require.Equal(t, "alpha\r\nBETA\r\n", meta.NewContent)
+	require.Equal(t, "--- a/test.txt\n+++ b/test.txt\n@@ -1,2 +1,2 @@\n alpha\n-beta\n+BETA\n", meta.Diff, "metadata is LF normalized on both sides so diffs of it stay minimal")
+	require.Equal(t, 1, meta.Additions)
+	require.Equal(t, 1, meta.Removals)
 }
 
 func TestDeleteContentRejectsMultipleMatchesWithoutReplaceAll(t *testing.T) {
@@ -74,9 +77,10 @@ func TestDeleteContentRejectsMultipleMatchesWithoutReplaceAll(t *testing.T) {
 		files:       &mockHistoryService{},
 		filetracker: &mockEditFileTracker{lastRead: time.Now().Add(time.Second)},
 		workingDir:  dir,
+		root:        fsext.NewRoot(dir),
 	}
 
-	resp, err := deleteContent(edit, filePath, "alpha\n", false, fantasy.ToolCall{ID: "call"})
+	resp, err := editFile(edit, filePath, []MultiEditOperation{{OldString: "alpha\n"}}, fantasy.ToolCall{ID: "call"})
 	require.NoError(t, err)
 	require.True(t, resp.IsError)
 	require.Contains(t, resp.Content, "old_string appears multiple times")

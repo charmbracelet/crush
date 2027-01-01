@@ -2,7 +2,41 @@ package proto
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
+
+	"github.com/charmbracelet/crush/internal/permission"
 )
+
+// PermissionModeToProto converts an internal permission.PermissionMode to the
+// proto wire representation.
+func PermissionModeToProto(mode permission.PermissionMode) WorkspacePermissionMode {
+	switch mode {
+	case permission.PermissionModeSysadmin:
+		return WorkspacePermissionModeSysadmin
+	case permission.PermissionModeYolo:
+		return WorkspacePermissionModeYolo
+	default:
+		return WorkspacePermissionModeNormal
+	}
+}
+
+// ErrInvalidPermissionMode is returned for a mode outside normal, yolo, and sysadmin.
+var ErrInvalidPermissionMode = errors.New("invalid permission mode")
+
+// ProtoModeToPermission converts a wire mode to the internal one, falling back to normal with an error for unknown values.
+func ProtoModeToPermission(mode WorkspacePermissionMode) (permission.PermissionMode, error) {
+	switch mode {
+	case WorkspacePermissionModeNormal:
+		return permission.PermissionModeNormal, nil
+	case WorkspacePermissionModeSysadmin:
+		return permission.PermissionModeSysadmin, nil
+	case WorkspacePermissionModeYolo:
+		return permission.PermissionModeYolo, nil
+	default:
+		return permission.PermissionModeNormal, fmt.Errorf("%w: %q", ErrInvalidPermissionMode, mode)
+	}
+}
 
 // CreatePermissionRequest represents a request to create a permission.
 type CreatePermissionRequest struct {
@@ -13,13 +47,16 @@ type CreatePermissionRequest struct {
 	Action      string `json:"action"`
 	Params      any    `json:"params"`
 	Path        string `json:"path"`
+	Danger      string `json:"danger,omitempty"`
 }
 
 // PermissionNotification represents a notification about a permission change.
 type PermissionNotification struct {
+	SessionID  string `json:"session_id"`
 	ToolCallID string `json:"tool_call_id"`
 	Granted    bool   `json:"granted"`
 	Denied     bool   `json:"denied"`
+	Cancelled  bool   `json:"cancelled"`
 }
 
 // PermissionRequest represents a pending permission request.
@@ -32,6 +69,7 @@ type PermissionRequest struct {
 	Action      string `json:"action"`
 	Params      any    `json:"params"`
 	Path        string `json:"path"`
+	Danger      string `json:"danger,omitempty"`
 }
 
 // UnmarshalJSON implements the json.Unmarshaler interface. This is needed
@@ -45,7 +83,7 @@ func (p *PermissionRequest) UnmarshalJSON(data []byte) error {
 	}{
 		Alias: (*Alias)(p),
 	}
-	if err := json.Unmarshal(data, &aux); err != nil {
+	if err := json.Unmarshal(data, aux); err != nil {
 		return err
 	}
 
@@ -68,7 +106,7 @@ func (p *CreatePermissionRequest) UnmarshalJSON(data []byte) error {
 	}{
 		Alias: (*Alias)(p),
 	}
-	if err := json.Unmarshal(data, &aux); err != nil {
+	if err := json.Unmarshal(data, aux); err != nil {
 		return err
 	}
 
@@ -106,12 +144,6 @@ func unmarshalToolParams(toolName string, raw json.RawMessage) (any, error) {
 			return nil, err
 		}
 		return params, nil
-	case MultiEditToolName:
-		var params MultiEditPermissionsParams
-		if err := json.Unmarshal(raw, &params); err != nil {
-			return nil, err
-		}
-		return params, nil
 	case FetchToolName:
 		var params FetchPermissionsParams
 		if err := json.Unmarshal(raw, &params); err != nil {
@@ -136,11 +168,26 @@ func unmarshalToolParams(toolName string, raw json.RawMessage) (any, error) {
 			return nil, err
 		}
 		return params, nil
-	default:
-		// For unknown tools, keep the raw JSON as-is.
-		var generic map[string]any
-		if err := json.Unmarshal(raw, &generic); err != nil {
+	case TerminalToolName:
+		var params TerminalPermissionsParams
+		if err := json.Unmarshal(raw, &params); err != nil {
 			return nil, err
+		}
+		return params, nil
+	case ReplaceSymbolToolName:
+		var params ReplaceSymbolPermissionsParams
+		if err := json.Unmarshal(raw, &params); err != nil {
+			return nil, err
+		}
+		return params, nil
+	default:
+		// For unknown tools, keep the params as the generic JSON value
+		// they hold. That is not always an object: MCP tools send their
+		// raw JSON input as a string. Never fail the whole request over
+		// params we have no type for; fall back to the raw JSON text.
+		var generic any
+		if err := json.Unmarshal(raw, &generic); err != nil {
+			return string(raw), nil
 		}
 		return generic, nil
 	}

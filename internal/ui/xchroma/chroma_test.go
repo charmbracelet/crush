@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/alecthomas/chroma/v2"
-	"github.com/alecthomas/chroma/v2/styles"
+	"github.com/alecthomas/chroma/v3"
+	"github.com/alecthomas/chroma/v3/styles"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/require"
 )
@@ -29,7 +29,7 @@ func TestFormatterPreservesIndentationAfterComments(t *testing.T) {
 
 			lexer := chroma.Coalesce(MatchLexer("file." + name))
 			require.NotNil(t, lexer)
-			it, err := lexer.Tokenise(nil, src)
+			it, err := lexer.Tokenise(src)
 			require.NoError(t, err)
 
 			var buf bytes.Buffer

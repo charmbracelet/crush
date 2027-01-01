@@ -5,16 +5,14 @@ import (
 	"context"
 	_ "embed"
 	"fmt"
-	"html/template"
 	"io"
 	"net/http"
-	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"charm.land/fantasy"
 	"github.com/charmbracelet/crush/internal/filepathext"
+	"github.com/charmbracelet/crush/internal/fsext"
 	"github.com/charmbracelet/crush/internal/permission"
 )
 
@@ -30,137 +28,115 @@ type DownloadPermissionsParams struct {
 	Timeout  int    `json:"timeout,omitempty"`
 }
 
+// DownloadToolName names the retired download tool, whose job fetch's
+// file_path now does. Its permission prompts and old transcripts keep the
+// name, so grants made for it still apply.
 const DownloadToolName = "download"
 
-//go:embed download.md.tpl
-var downloadDescriptionTmpl []byte
+// maxDownloadTimeout caps a save's timeout in seconds.
+const maxDownloadTimeout = 600
 
-var downloadDescriptionTpl = template.Must(
-	template.New("downloadDescription").
-		Parse(string(downloadDescriptionTmpl)),
-)
-
-type downloadDescriptionData struct {
-	MaxDownloadTimeout int
-}
-
-func downloadDescription() string {
-	return renderTemplate(downloadDescriptionTpl, downloadDescriptionData{
-		MaxDownloadTimeout: 600,
-	})
-}
-
-func NewDownloadTool(permissions permission.Service, workingDir string, client *http.Client) fantasy.AgentTool {
-	if client == nil {
-		transport := http.DefaultTransport.(*http.Transport).Clone()
-		transport.MaxIdleConns = 100
-		transport.MaxIdleConnsPerHost = 10
-		transport.IdleConnTimeout = 90 * time.Second
-
-		client = &http.Client{
-			Timeout:   5 * time.Minute, // Default 5 minute timeout for downloads
-			Transport: transport,
-		}
+// saveURL streams url into filePath after asking permission to write it.
+func saveURL(ctx context.Context, callID string, client *http.Client, permissions permission.Service, root fsext.Root, workingDir, url, filePath string, timeout int) (fantasy.ToolResponse, error) {
+	filePath = filepathext.SmartJoin(workingDir, filePath)
+	// Symlinks are resolved, so a link inside the working directory
+	// that points outside is shown, keyed and written as its target.
+	realPath, shown := resolveTarget(root, filePath)
+	relPath := shown
+	if shown == filePath {
+		rel, _ := filepath.Rel(workingDir, filePath)
+		relPath = cmp.Or(rel, filePath)
 	}
-	return fantasy.NewParallelAgentTool(
-		DownloadToolName,
-		downloadDescription(),
-		func(ctx context.Context, params DownloadParams, call fantasy.ToolCall) (fantasy.ToolResponse, error) {
-			if params.URL == "" {
-				return fantasy.NewTextErrorResponse("URL parameter is required"), nil
-			}
+	relPath = filepath.ToSlash(relPath)
 
-			if params.FilePath == "" {
-				return fantasy.NewTextErrorResponse("file_path parameter is required"), nil
-			}
+	sessionID := GetSessionFromContext(ctx)
+	if sessionID == "" {
+		return fantasy.ToolResponse{}, fmt.Errorf("session ID is required for downloading files")
+	}
 
-			if !strings.HasPrefix(params.URL, "http://") && !strings.HasPrefix(params.URL, "https://") {
-				return fantasy.NewTextErrorResponse("URL must start with http:// or https://"), nil
-			}
-
-			filePath := filepathext.SmartJoin(workingDir, params.FilePath)
-			relPath, _ := filepath.Rel(workingDir, filePath)
-			relPath = filepath.ToSlash(cmp.Or(relPath, filePath))
-
-			sessionID := GetSessionFromContext(ctx)
-			if sessionID == "" {
-				return fantasy.ToolResponse{}, fmt.Errorf("session ID is required for downloading files")
-			}
-
-			p, err := permissions.Request(
-				ctx,
-				permission.CreatePermissionRequest{
-					SessionID:   sessionID,
-					Path:        filePath,
-					ToolName:    DownloadToolName,
-					Action:      "download",
-					Description: fmt.Sprintf("Download file from URL: %s to %s", params.URL, filePath),
-					Params:      DownloadPermissionsParams(params),
-				},
-			)
-			if err != nil {
-				return fantasy.ToolResponse{}, err
-			}
-			if !p {
-				return NewPermissionDeniedResponse(), nil
-			}
-
-			// Handle timeout with context
-			requestCtx := ctx
-			if params.Timeout > 0 {
-				maxTimeout := 600 // 10 minutes
-				if params.Timeout > maxTimeout {
-					params.Timeout = maxTimeout
-				}
-				var cancel context.CancelFunc
-				requestCtx, cancel = context.WithTimeout(ctx, time.Duration(params.Timeout)*time.Second)
-				defer cancel()
-			}
-
-			req, err := http.NewRequestWithContext(requestCtx, "GET", params.URL, nil)
-			if err != nil {
-				return fantasy.ToolResponse{}, fmt.Errorf("failed to create request: %w", err)
-			}
-
-			req.Header.Set("User-Agent", "crush/1.0")
-
-			resp, err := client.Do(req)
-			if err != nil {
-				return fantasy.ToolResponse{}, fmt.Errorf("failed to download from URL: %w", err)
-			}
-			defer resp.Body.Close()
-
-			if resp.StatusCode != http.StatusOK {
-				return fantasy.NewTextErrorResponse(fmt.Sprintf("Request failed with status code: %d", resp.StatusCode)), nil
-			}
-
-			// Create parent directories if they don't exist
-			if err := os.MkdirAll(filepath.Dir(filePath), 0o755); err != nil {
-				return fantasy.ToolResponse{}, fmt.Errorf("failed to create parent directories: %w", err)
-			}
-
-			// Create the output file
-			outFile, err := os.Create(filePath)
-			if err != nil {
-				return fantasy.ToolResponse{}, fmt.Errorf("failed to create output file: %w", err)
-			}
-			defer outFile.Close()
-
-			// Copy data without an explicit size limit.
-			// The overall download is still constrained by the HTTP client's timeout
-			// and any upstream server limits.
-			bytesWritten, err := io.Copy(outFile, resp.Body)
-			if err != nil {
-				return fantasy.ToolResponse{}, fmt.Errorf("failed to write file: %w", err)
-			}
-
-			contentType := resp.Header.Get("Content-Type")
-			responseMsg := fmt.Sprintf("Successfully downloaded %d bytes to %s", bytesWritten, relPath)
-			if contentType != "" {
-				responseMsg += fmt.Sprintf(" (Content-Type: %s)", contentType)
-			}
-
-			return fantasy.NewTextResponse(responseMsg), nil
+	p, err := permissions.Request(
+		ctx,
+		permission.CreatePermissionRequest{
+			SessionID: sessionID,
+			// The service turns an existing file's Path into its
+			// directory, which would change the key once the first
+			// download creates the file. Key on the directory, which
+			// is stable, and narrow the grant to the file itself.
+			Path:        filepath.Dir(realPath),
+			GrantKey:    realPath,
+			ToolCallID:  callID,
+			ToolName:    DownloadToolName,
+			Action:      "download",
+			Description: fmt.Sprintf("Download file from URL: %s to %s", url, shown),
+			Params: DownloadPermissionsParams{
+				URL:      url,
+				FilePath: shown,
+				Timeout:  timeout,
+			},
 		},
 	)
+	if err != nil {
+		return fantasy.ToolResponse{}, err
+	}
+	if !p {
+		return NewPermissionDeniedResponse(), nil
+	}
+
+	// Handle timeout with context
+	requestCtx := ctx
+	if timeout > 0 {
+		maxTimeout := 600 // 10 minutes
+		if timeout > maxTimeout {
+			timeout = maxTimeout
+		}
+		var cancel context.CancelFunc
+		requestCtx, cancel = context.WithTimeout(ctx, time.Duration(timeout)*time.Second)
+		defer cancel()
+	}
+
+	req, err := http.NewRequestWithContext(requestCtx, "GET", url, nil)
+	if err != nil {
+		return fantasy.NewTextErrorResponse("Failed to create request: " + err.Error()), nil
+	}
+
+	req.Header.Set("User-Agent", "crush/1.0")
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return fantasy.NewTextErrorResponse("Failed to download from URL: " + err.Error()), nil
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return fantasy.NewTextErrorResponse(fmt.Sprintf(
+			"Request failed with status code: %d %s",
+			resp.StatusCode,
+			http.StatusText(resp.StatusCode),
+		)), nil
+	}
+
+	// Write to the path that was resolved and approved, refusing any
+	// symlink that appeared along it since, such as one swapped in
+	// while the request was in flight.
+	outFile, err := fsext.CreateNoFollow(realPath, 0o666)
+	if err != nil {
+		return fantasy.NewTextErrorResponse("Failed to create output file: " + err.Error()), nil
+	}
+	defer outFile.Close()
+
+	// Copy data without an explicit size limit.
+	// The overall download is still constrained by the HTTP client's timeout
+	// and any upstream server limits.
+	bytesWritten, err := io.Copy(outFile, resp.Body)
+	if err != nil {
+		return fantasy.NewTextErrorResponse("Failed to write file: " + err.Error()), nil
+	}
+
+	contentType := resp.Header.Get("Content-Type")
+	responseMsg := fmt.Sprintf("Successfully downloaded %d bytes to %s", bytesWritten, relPath)
+	if contentType != "" {
+		responseMsg += fmt.Sprintf(" (Content-Type: %s)", contentType)
+	}
+
+	return fantasy.NewTextResponse(responseMsg), nil
 }

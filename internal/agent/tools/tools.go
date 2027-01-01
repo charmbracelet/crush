@@ -3,11 +3,15 @@ package tools
 import (
 	"bytes"
 	"context"
-	"html/template"
+	"encoding/json"
+	"fmt"
 	"os/exec"
 	"testing"
+	"text/template"
 
 	"charm.land/fantasy"
+	"github.com/charmbracelet/crush/internal/config"
+	"github.com/charmbracelet/crush/internal/message"
 )
 
 type (
@@ -15,6 +19,8 @@ type (
 	messageIDContextKey string
 	supportsImagesKey   string
 	modelNameKey        string
+	channelContextKey   string
+	runModelKey         string
 )
 
 const (
@@ -26,6 +32,10 @@ const (
 	SupportsImagesContextKey supportsImagesKey = "supports_images"
 	// ModelNameContextKey is the key for the model name in the context.
 	ModelNameContextKey modelNameKey = "model_name"
+	// ChannelContextKey is the key for the channel that originated the turn.
+	ChannelContextKey channelContextKey = "channel"
+	// RunModelContextKey is the key for the current call's model selection.
+	RunModelContextKey runModelKey = "run_model"
 )
 
 // getContextValue is a generic helper that retrieves a typed value from context.
@@ -46,6 +56,11 @@ func GetSessionFromContext(ctx context.Context) string {
 	return getContextValue(ctx, SessionIDContextKey, "")
 }
 
+// GetChannelFromContext retrieves the channel that originated the current turn.
+func GetChannelFromContext(ctx context.Context) string {
+	return getContextValue(ctx, ChannelContextKey, "")
+}
+
 // GetMessageFromContext retrieves the message ID from the context.
 func GetMessageFromContext(ctx context.Context) string {
 	return getContextValue(ctx, MessageIDContextKey, "")
@@ -61,11 +76,39 @@ func GetModelNameFromContext(ctx context.Context) string {
 	return getContextValue(ctx, ModelNameContextKey, "")
 }
 
+// GetRunModelFromContext retrieves the current call's model selection,
+// zero when the call set none.
+func GetRunModelFromContext(ctx context.Context) config.SelectedModel {
+	return getContextValue(ctx, RunModelContextKey, config.SelectedModel{})
+}
+
+// UnsupportedMediaResponse tells the model it cannot receive a tool's media.
+func UnsupportedMediaResponse(modelName string) fantasy.ToolResponse {
+	return fantasy.NewTextErrorResponse(fmt.Sprintf("This model (%s) does not support image data.", modelName))
+}
+
 // NewPermissionDeniedResponse returns a tool response indicating the user
 // denied permission, with StopTurn set so the agent loop does not retry.
-func NewPermissionDeniedResponse() fantasy.ToolResponse {
+func NewPermissionDeniedResponse(metadata ...any) fantasy.ToolResponse {
 	resp := fantasy.NewTextErrorResponse("User denied permission")
 	resp.StopTurn = true
+	if len(metadata) > 0 {
+		resp = fantasy.WithResponseMetadata(resp, metadata[0])
+	}
+	return withToolOutcome(resp, message.ToolResultOutcomeDenied)
+}
+
+// withToolOutcome records presentation semantics alongside ordinary tool
+// metadata without overwriting fields the tool already set.
+func withToolOutcome(resp fantasy.ToolResponse, outcome message.ToolResultOutcome) fantasy.ToolResponse {
+	fields := map[string]json.RawMessage{}
+	if resp.Metadata != "" {
+		_ = json.Unmarshal([]byte(resp.Metadata), &fields)
+	}
+	encodedOutcome, _ := json.Marshal(outcome)
+	fields["outcome"] = encodedOutcome
+	encoded, _ := json.Marshal(fields)
+	resp.Metadata = string(encoded)
 	return resp
 }
 

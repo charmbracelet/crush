@@ -5,7 +5,6 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
-	"sync"
 
 	"github.com/charmbracelet/crush/internal/config"
 )
@@ -82,63 +81,26 @@ func reconcile(current config.MCPs, running map[string]ClientInfo) map[string]re
 	return actions
 }
 
-// reinitMu guards reinitRunning and reinitDirty.
-var (
-	reinitMu      sync.Mutex
-	reinitRunning bool
-	reinitDirty   bool
-)
-
-// Reinitialize reconciles running MCP servers against the current config.
-// Servers added since the last call are started, servers removed are torn
-// down, and servers whose config changed are restarted. Unchanged servers
-// keep their existing sessions.
-//
-// MCP state is process-global, so reconciliation is single-flighted: at
-// most one runs at a time. A config write that arrives mid-run just sets a
-// dirty flag and returns; the running reconciliation loops once more to
-// pick up the newer state. This coalesces a burst of rapid writes into at
-// most two reconciles instead of queueing a redundant no-op pass per write,
-// while still guaranteeing the final state reflects the latest config.
-func Reinitialize(ctx context.Context, cfg *config.ConfigStore) {
-	reinitMu.Lock()
-	if reinitRunning {
-		reinitDirty = true
-		reinitMu.Unlock()
-		return
-	}
-	reinitRunning = true
-	reinitMu.Unlock()
-
-	for {
-		reconcileOnce(ctx, cfg)
-
-		reinitMu.Lock()
-		if !reinitDirty {
-			reinitRunning = false
-			reinitMu.Unlock()
-			return
-		}
-		reinitDirty = false
-		reinitMu.Unlock()
-	}
+// Reinitialize reconciles running servers against the current config, coalescing concurrent calls.
+func (mgr *Manager) Reinitialize(ctx context.Context) {
+	mgr.reinit.Run(func() { mgr.reconcileOnce(ctx) })
 }
 
 // reconcileOnce applies one reconciliation pass against the current config.
-func reconcileOnce(ctx context.Context, cfg *config.ConfigStore) {
-	current := cfg.Config().MCP
-	actions := reconcile(current, states.Copy())
+func (mgr *Manager) reconcileOnce(ctx context.Context) {
+	current := mgr.cfg.Config().MCP
+	actions := reconcile(current, mgr.states.Copy())
 	for name, action := range actions {
 		switch action {
 		case reinitRemove:
 			slog.Info("Removing MCP server no longer in config", "name", name)
-			removeServer(name)
+			mgr.removeServer(name)
 		case reinitDisable:
 			slog.Info("Disabling MCP server", "name", name)
-			DisableSingle(cfg, name)
+			mgr.DisableSingle(name)
 		case reinitStart:
 			m := current[name]
-			if _, exists := states.Get(name); exists {
+			if _, exists := mgr.states.Get(name); exists {
 				slog.Info("Re-initializing MCP server after config change", "name", name)
 			} else {
 				slog.Info("Initializing new MCP server after config change", "name", name)
@@ -147,9 +109,9 @@ func reconcileOnce(ctx context.Context, cfg *config.ConfigStore) {
 			// attempt for this server. The StateStarting transition records
 			// m as PendingConfig so a subsequent reconcile can tell whether
 			// the attempt now in flight matches the latest config.
-			teardown(name)
-			updateState(name, StateStarting, nil, nil, Counts{}, withPending(m))
-			goInitClient(ctx, cfg, name, m, nil)
+			mgr.teardown(name)
+			mgr.updateState(name, StateStarting, nil, nil, Counts{}, withPending(m), withChannelOptIn(mgr.channelOptIn(name, m)))
+			mgr.goInitClient(ctx, name, m, nil)
 		}
 	}
 }
@@ -157,10 +119,9 @@ func reconcileOnce(ctx context.Context, cfg *config.ConfigStore) {
 // removeServer fully tears down an MCP server and deletes its state
 // entry. Unlike DisableSingle (which keeps the entry as StateDisabled),
 // this is for servers that no longer exist in config at all.
-func removeServer(name string) {
-	teardown(name)
-	states.Del(name)
-	gens.Del(name)
+func (mgr *Manager) removeServer(name string) {
+	mgr.teardown(name)
+	mgr.states.Del(name)
 }
 
 // mcpConfigEqual reports whether two MCPConfig values are equal, ignoring
@@ -179,12 +140,14 @@ func mcpConfigEqual(a, b config.MCPConfig) bool {
 		slices.Equal(a.DisabledTools, b.DisabledTools) &&
 		slices.Equal(a.EnabledTools, b.EnabledTools) &&
 		a.Timeout == b.Timeout &&
+		a.GetToolTimeout() == b.GetToolTimeout() &&
 		boolPtrEqual(a.Sessionless, b.Sessionless) &&
 		maps.Equal(a.Headers, b.Headers) &&
 		a.OAuth == b.OAuth &&
 		a.OAuthClientID == b.OAuthClientID &&
 		a.OAuthClientSecret == b.OAuthClientSecret &&
-		a.OAuthCallbackPort == b.OAuthCallbackPort
+		a.OAuthCallbackPort == b.OAuthCallbackPort &&
+		a.ChannelEnabled == b.ChannelEnabled
 }
 
 // boolPtrEqual compares two *bool by value, treating two nils as equal.

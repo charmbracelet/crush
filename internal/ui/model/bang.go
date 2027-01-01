@@ -38,18 +38,27 @@ type bangRunner struct {
 	unstored []*bangRun
 }
 
-// cancelAll stops every running command. Each stays running until its
-// result arrives.
-func (b *bangRunner) cancelAll() {
+// cancelIn stops every command running in sessionID. Each stays running
+// until its result arrives.
+func (b *bangRunner) cancelIn(sessionID string) {
 	for _, run := range b.running {
-		run.cancel()
-		run.canceled = true
+		if run.sessionID == sessionID {
+			run.cancel()
+			run.canceled = true
+		}
 	}
 }
 
 // busy reports whether a command the user has not stopped is running.
 func (b *bangRunner) busy() bool {
 	return slices.ContainsFunc(b.running, func(run *bangRun) bool { return !run.canceled })
+}
+
+// busyIn is busy for the commands of one session.
+func (b *bangRunner) busyIn(sessionID string) bool {
+	return slices.ContainsFunc(b.running, func(run *bangRun) bool {
+		return !run.canceled && run.sessionID == sessionID
+	})
 }
 
 // shellResultMsg ends run, whether it finished, failed or was cancelled.

@@ -51,6 +51,7 @@ type countingWorkspace struct {
 	permSetCalls    int
 	clearQueueCalls int
 	cancelCalls     int
+	lspStopAllCalls int
 	modelCalls      int
 	lspStateCalls   int
 	lspDiagCalls    int
@@ -155,9 +156,19 @@ func (w *countingWorkspace) ListUserMessages(context.Context, string) ([]message
 	return nil, nil
 }
 
+func (w *countingWorkspace) ListAllUserMessages(context.Context) ([]message.Message, error) {
+	return nil, nil
+}
+
 func (w *countingWorkspace) WorkingDir() string { return "" }
 
 func (w *countingWorkspace) LSPStart(context.Context, string) {}
+
+func (w *countingWorkspace) LSPStopAll(context.Context) { w.lspStopAllCalls++ }
+
+func (w *countingWorkspace) SetCurrentSession(context.Context, string) error {
+	return nil
+}
 
 func (w *countingWorkspace) Config() *config.Config { return nil }
 
@@ -175,6 +186,7 @@ func (w *countingWorkspace) resetCounters() {
 	w.readyCalls, w.agentBusyCalls = 0, 0
 	w.queuedCalls, w.queueListCalls, w.permCalls = 0, 0, 0
 	w.permSetCalls, w.clearQueueCalls, w.cancelCalls = 0, 0, 0
+	w.lspStopAllCalls = 0
 	w.modelCalls, w.lspStateCalls, w.lspDiagCalls = 0, 0, 0
 	w.mcpStateCalls, w.mcpPendingCalls = 0, 0
 }
@@ -995,6 +1007,23 @@ func TestRemoteYoloToggleUpdatesEditorPrompt(t *testing.T) {
 	require.Equal(t, permission.PermissionModeNormal, m.permModeCached())
 	require.Equal(t, normalPrompt, ansi.Strip(m.textarea.View()),
 		"toggling yolo off must restore the normal editor prompt")
+}
+
+// TestNewSessionWhenIdleStopsLSPs pins the idle half of the same behavior:
+// with no run active, starting a new session still tears down the shared LSP
+// servers.
+func TestNewSessionWhenIdleStopsLSPs(t *testing.T) {
+	pinTTLs(t)
+
+	ws := &countingWorkspace{ready: true, agentBusy: false}
+	m := newBusyUI(ws)
+	warmCaches(m, false)
+
+	_, cmd := m.Update(tea.KeyPressMsg{Code: 'n', Mod: tea.ModCtrl})
+	require.Nil(t, m.session, "ctrl+n must start a new session")
+
+	runCmds(m, cmd)
+	require.Equal(t, 1, ws.lspStopAllCalls, "an idle new session must stop the shared LSP servers")
 }
 
 func (w *countingWorkspace) CreateAgentToolSessionID(messageID, toolCallID string) string {

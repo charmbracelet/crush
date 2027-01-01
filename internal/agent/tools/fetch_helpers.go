@@ -56,13 +56,15 @@ func FetchURLAndConvert(ctx context.Context, client *http.Client, url string) (s
 		return "", fmt.Errorf("request failed with status code: %d", resp.StatusCode)
 	}
 
-	maxSize := int64(5 * 1024 * 1024) // 5MB
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxSize))
+	maxSize := 5 * 1024 * 1024 // 5MB
+	// Read a few bytes past the limit so the cut can back up to a character
+	// boundary instead of leaving half a character that fails validation.
+	body, err := io.ReadAll(io.LimitReader(resp.Body, int64(maxSize+utf8.UTFMax)))
 	if err != nil {
 		return "", fmt.Errorf("failed to read response body: %w", err)
 	}
 
-	content := string(body)
+	content := TruncateUTF8(string(body), maxSize)
 
 	if !utf8.ValidString(content) {
 		return "", errors.New("response content is not valid UTF-8")

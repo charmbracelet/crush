@@ -264,7 +264,7 @@ func (p pillPanel) render(t *styles.Styles, width int) string {
 	}
 	lines, shown := strings.Split(list, "\n"), p.rows-1
 	start := min(p.done, p.total-shown)
-	more := t.Pills.HelpText.Render(fmt.Sprintf("… %d more", p.total-shown))
+	more := t.Pills.HelpText.Render(fmt.Sprintf("+ %d more", p.total-shown))
 	return strings.Join(append(slices.Clone(lines[start:start+shown]), ansi.Truncate(more, width, "…")), "\n")
 }
 

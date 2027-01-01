@@ -71,7 +71,8 @@ func CopyLogins(ctx context.Context, from, to string) error {
 		}
 	}
 
-	out := "{}"
+	// Without the object, sjson makes a list for an ID that is a number.
+	out := `{"providers":{}}`
 	for id, def := range pluginProviders(ctx, fromPlugins) {
 		if out, err = sjson.SetRaw(out, "providers."+gjson.Escape(id), def); err != nil {
 			return err
@@ -96,7 +97,7 @@ func CopyLogins(ctx context.Context, from, to string) error {
 	if err := os.MkdirAll(filepath.Dir(to), 0o700); err != nil {
 		return err
 	}
-	return atomicWriteFile(to, []byte(out), 0o600)
+	return writeConfigFile(to, []byte(out), 0o600)
 }
 
 // cleanLoginsPath is the real global data file a --clean start copied its
@@ -132,7 +133,7 @@ func saveLoginBack(path, providerID string, fields map[string]any) error {
 			return err
 		}
 	}
-	return atomicWriteFile(path, []byte(v), 0o600)
+	return writeConfigFile(path, []byte(v), 0o600)
 }
 
 // pluginProviders runs the global plugins and returns the definitions they

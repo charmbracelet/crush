@@ -151,3 +151,53 @@ func TestList_SettleMatchesRender(t *testing.T) {
 	drawnIdx, drawnLine := l.ScrollPosition()
 	require.Equal(t, [2]int{idx, line}, [2]int{drawnIdx, drawnLine})
 }
+
+// releasingItem counts how often it lets go of its render.
+type releasingItem struct {
+	*pictureItem
+	released int
+}
+
+func (r *releasingItem) ReleaseRender() { r.released++ }
+
+func TestList_ReleaseFar(t *testing.T) {
+	t.Parallel()
+
+	items := make([]Item, 30)
+	for i := range items {
+		items[i] = &releasingItem{pictureItem: &pictureItem{Versioned: NewVersioned(), height: 3 + i%4, rows: 1}}
+	}
+	l := NewList(items...)
+	l.SetSize(20, 10)
+	l.Prewarm(0, func() bool { return false })
+	total := l.TotalHeight()
+	l.ScrollToIndex(12)
+	want := l.Render()
+
+	l.ReleaseFar(10, 16)
+	require.Len(t, l.rendered, 7)
+	for i, item := range items {
+		inside := i >= 10 && i <= 16
+		require.Equal(t, inside, l.cache[item].lines != nil, "item %d", i)
+		require.Equal(t, inside, item.(*releasingItem).released == 0, "item %d", i)
+	}
+	require.Equal(t, total, l.TotalHeight(), "heights stay")
+	require.Len(t, l.rendered, 7, "knowing the height renders nothing")
+	require.Equal(t, want, l.Render())
+
+	// Released items draw again as before.
+	l.ScrollToIndex(20)
+	require.NotEmpty(t, l.Render())
+	require.NotNil(t, l.cache[items[20]].lines)
+
+	removed := items[20] // The list shifts the slice it was given.
+	l.RemoveItem(20)
+	require.False(t, holds(l, removed), "a removed item is not held")
+}
+
+// holds reports whether l still refers to item in what it caches.
+func holds(l *List, item Item) bool {
+	_, cached := l.cache[item]
+	_, rendered := l.rendered[item]
+	return cached || rendered
+}

@@ -23,18 +23,19 @@ func (m *Chat) applyShowImages(msg chat.MessageItem) {
 	}
 }
 
-// syncImages decodes the pictures within a screen of the viewport and drops
-// those further away, so a chat holds a few decoded pictures however many it
-// has. The viewport is settled first, as the draw that follows cannot start
-// decoding what it scrolls into view.
-func (m *Chat) syncImages() tea.Cmd {
-	if !m.showImages {
-		return nil
-	}
+// syncViewport keeps renders and decoded pictures within a screen of the
+// viewport and drops those further away, so a chat holds a few of each
+// however long it is. The viewport is settled first, as the draw that follows
+// cannot start decoding what it scrolls into view.
+func (m *Chat) syncViewport() tea.Cmd {
 	m.settle()
 	var cmds []tea.Cmd
 	near := make(map[chat.ImageShower]struct{})
 	start, end := m.list.NearbyItemIndices(m.list.Height())
+	m.list.ReleaseFar(start, end)
+	if !m.showImages {
+		return nil
+	}
 	for i := start; i <= end; i++ {
 		item, ok := m.list.ItemAt(i).(chat.ImageShower)
 		if !ok || !item.HasImage() {

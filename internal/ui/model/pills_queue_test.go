@@ -92,7 +92,7 @@ func TestOpenListsLeaveRoomForTheChat(t *testing.T) {
 	require.Greater(t, u.layout.main.Dy(), 10)
 	require.Contains(t, view, "task 8.", "finished items are hidden first")
 	require.NotContains(t, view, "task 0.")
-	require.Contains(t, view, "more")
+	require.Regexp(t, `\+ \d+ more`, view)
 }
 
 func TestNarrowPillsAreNotCut(t *testing.T) {

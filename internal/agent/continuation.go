@@ -116,18 +116,17 @@ func (c SessionAgentCall) nudge() SessionAgentCall {
 	return next
 }
 
-// followUp returns a hidden call that continues open todos.
+// followUp returns a call that continues open todos.
 func (c SessionAgentCall) followUp(prompt, reply string) SessionAgentCall {
 	next := c.continueAs(continuationFollowUp)
 	next.continuation.followUp = prompt
 	next.continuation.overflowRetried = false
 	next.continuation.replies = append(slices.Clone(c.continuation.replies), reply)
 	next.Attachments = nil
-	next.HiddenUserMessage = true
 	return next
 }
 
-// ask returns a hidden call that asks the agent about its work.
+// ask returns a call that asks the agent about its work.
 func (c SessionAgentCall) ask(question string) SessionAgentCall {
 	next := c.followUp(question, "")
 	next.continuation.question = true
@@ -162,8 +161,8 @@ func (c SessionAgentCall) contextTooSmall(firstStep bool) bool {
 		c.continuation.firstStepCompactions >= maxFirstStepCompactions
 }
 
-// modelPrompt is the prompt text the model and the transcript see. Prompt
-// stays the user's request through every continuation.
+// modelPrompt is the prompt text the model sees. Prompt stays the user's
+// request through every continuation.
 func (c SessionAgentCall) modelPrompt() string {
 	switch c.continuation.kind {
 	case continuationNudged:
@@ -184,8 +183,9 @@ func (c SessionAgentCall) modelPrompt() string {
 }
 
 // continueAs returns the call queued again as kind: a new message, not the
-// reply the original caller waits on.
+// reply the original caller waits on. Crush wrote it, so it is hidden.
 func (c SessionAgentCall) continueAs(kind continuationKind) SessionAgentCall {
+	c.HiddenUserMessage = true
 	c.continuation.kind = kind
 	c.continuation.fromReport = c.continuation.fromReport || c.Report != nil
 	c.Report = nil

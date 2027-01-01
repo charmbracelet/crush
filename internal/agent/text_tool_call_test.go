@@ -92,6 +92,7 @@ func TestNudgeKeepsTheRequest(t *testing.T) {
 	nudged := call.nudge()
 	require.Equal(t, textToolCallNudge, nudged.modelPrompt())
 	require.Empty(t, nudged.Attachments)
+	require.True(t, nudged.HiddenUserMessage)
 
 	resumed := nudged.resumeAfterCompaction(false)
 	require.Contains(t, resumed.modelPrompt(), "Read x.py.")

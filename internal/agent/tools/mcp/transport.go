@@ -117,7 +117,7 @@ func createTransport(ctx context.Context, cfg *config.ConfigStore, name string, 
 		}
 
 		if m.OAuth {
-			oauthHandler, err := newOAuthHandler(ctx, cfg, name, url, m, resolver)
+			oauthHandler, err := newOAuthHandler(ctx, cfg, name, url, m, resolver, false)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -161,7 +161,7 @@ func createTransport(ctx context.Context, cfg *config.ConfigStore, name string, 
 		// injects bearer tokens and handles 401-triggered authorization.
 		// Based on Bruno Krugel's oauthRoundTripper from PR #3396.
 		if m.OAuth {
-			oauthHandler, err = newOAuthHandler(ctx, cfg, name, url, m, resolver)
+			oauthHandler, err = newOAuthHandler(ctx, cfg, name, url, m, resolver, false)
 			if err != nil {
 				return nil, nil, err
 			}

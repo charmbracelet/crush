@@ -39,19 +39,31 @@ func (s *ConfigStore) SetMCPServerDisabledConfig(scope Scope, name string, disab
 	})
 }
 
+// savedMCPToken returns the token in a config file, or nil if there is none.
+// Only the client may be left of a login that was rejected.
+func savedMCPToken(data []byte, name string) (*oauth.Token, error) {
+	field := gjson.GetBytes(data, MCPPath(name, "oauth_token"))
+	if !field.Exists() {
+		return nil, nil
+	}
+	var saved *oauth.Token
+	if err := json.Unmarshal([]byte(field.Raw), &saved); err != nil {
+		return nil, fmt.Errorf("read saved token of mcp %q: %w", name, err)
+	}
+	if saved == nil || saved.AccessToken == "" {
+		return nil, nil
+	}
+	return saved, nil
+}
+
 // SaveRefreshedMCPToken saves a token that was refreshed from old, unless
 // another login was saved since.
 func (s *ConfigStore) SaveRefreshedMCPToken(name string, old, refreshed *oauth.Token) error {
 	key := MCPPath(name, "oauth_token")
 	err := s.atomicWrite(ScopeGlobal, func(data []byte) ([]byte, error) {
-		if field := gjson.GetBytes(data, key); field.Exists() {
-			var saved *oauth.Token
-			if err := json.Unmarshal([]byte(field.Raw), &saved); err != nil {
-				return nil, fmt.Errorf("read saved token of mcp %q: %w", name, err)
-			}
-			if !sameCredential(saved, old) {
-				return data, nil
-			}
+		saved, err := savedMCPToken(data, name)
+		if err != nil || saved != nil && !sameCredential(saved, old) {
+			return data, err
 		}
 		return sjson.SetBytes(data, key, refreshed)
 	})
@@ -70,19 +82,19 @@ func (s *ConfigStore) SaveRefreshedMCPToken(name string, old, refreshed *oauth.T
 func (s *ConfigStore) RemoveRejectedMCPToken(name string, rejected *oauth.Token) (*oauth.Token, error) {
 	key := MCPPath(name, "oauth_token")
 	var saved *oauth.Token
-	err := s.atomicWrite(ScopeGlobal, func(data []byte) ([]byte, error) {
-		field := gjson.GetBytes(data, key)
-		if !field.Exists() {
-			return data, nil
+	err := s.atomicWrite(ScopeGlobal, func(data []byte) (_ []byte, err error) {
+		saved, err = savedMCPToken(data, name)
+		if err != nil || saved == nil || !sameCredential(saved, rejected) {
+			return data, err
 		}
-		if err := json.Unmarshal([]byte(field.Raw), &saved); err != nil {
-			return nil, fmt.Errorf("read saved token of mcp %q: %w", name, err)
-		}
-		if !sameCredential(saved, rejected) {
-			return data, nil
-		}
+		client := saved.Client
 		saved = nil
-		return sjson.DeleteBytes(data, key)
+		data, err = sjson.DeleteBytes(data, key)
+		if err != nil || client == nil || client.Issuer == "" || s.Config().MCP[name].OAuthClientID == "" {
+			return data, err
+		}
+		// The next sign-in must not take a configured client elsewhere.
+		return sjson.SetBytes(data, key+".client", oauth.OAuthClient{ClientID: client.ClientID, Issuer: client.Issuer})
 	})
 	if err != nil {
 		return nil, err

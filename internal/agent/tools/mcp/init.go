@@ -692,6 +692,8 @@ func (mgr *Manager) createSession(ctx context.Context, name string, m config.MCP
 	// The SDK tolerates that rejection, so the flag only skips the doomed
 	// listen request.
 	opts := &mcp.ClientOptions{
+		// The SDK announces roots by default, but Crush has none to list.
+		Capabilities: &mcp.ClientCapabilities{},
 		LoggingMessageHandler: func(ctx context.Context, req *mcp.LoggingMessageRequest) {
 			level := parseLevel(string(req.Params.Level))
 			slog.Log(ctx, level, "MCP log", "name", name, "logger", req.Params.Logger, "data", req.Params.Data)

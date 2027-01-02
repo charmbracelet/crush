@@ -873,6 +873,9 @@
         },
         "auth_style": {
           "type": "integer"
+        },
+        "issuer": {
+          "type": "string"
         }
       },
       "additionalProperties": false,

@@ -37,6 +37,9 @@ type OAuthClient struct {
 	AuthURL      string `json:"auth_url,omitempty"`
 	TokenURL     string `json:"token_url,omitempty"`
 	AuthStyle    int    `json:"auth_style,omitempty"`
+	// Issuer is the authorization server the client is registered with, the
+	// only one that may see it. Logins saved by older versions lack it.
+	Issuer string `json:"issuer,omitempty"`
 }
 
 // RedactedValue replaces a secret in a copy served to clients; it is non-empty so "is it set" checks still hold.

@@ -12,11 +12,16 @@ import (
 )
 
 // newOAuthHandler builds the OAuth handler shared by the HTTP and SSE
-// transports. The Manager registers it once the transport exists.
-func newOAuthHandler(ctx context.Context, cfg *config.ConfigStore, name, url string, m config.MCPConfig, resolver config.VariableResolver) (*mcpoauth.Handler, error) {
+// transports. The Manager registers it once the transport exists. To ask for
+// more scopes, it uses the client of the login that lacks them: not every
+// server that has one hands out another.
+func newOAuthHandler(ctx context.Context, cfg *config.ConfigStore, name, url string, m config.MCPConfig, resolver config.VariableResolver, moreScopes bool) (*mcpoauth.Handler, error) {
 	preregistered, err := preregisteredClient(m, resolver)
 	if err != nil {
 		return nil, err
+	}
+	if login := m.OAuthToken; moreScopes && preregistered == nil && hasUsableToken(login) && login.Client != nil && login.Client.Issuer != "" {
+		preregistered = login.Client
 	}
 	// Trim the trailing slash for PRM discovery compatibility.
 	h, err := mcpoauth.NewHandler(name, strings.TrimSuffix(url, "/"), m.OAuthToken, preregistered, configTokenStore{cfg, name}, mcpoauth.IsInteractive(ctx), m.OAuthCallbackPort)

@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 
@@ -568,11 +569,13 @@ func (c *controllerV1) handleGetWorkspaceSessions(w http.ResponseWriter, r *http
 		return
 	}
 	ws, _ := c.backend.GetWorkspace(id)
+	needUser := sessionsNeedingUser(r.Context(), ws)
 	result := make([]proto.Session, len(sessions))
 	for i, s := range sessions {
 		result[i] = sessionToProto(s)
 		result[i].IsBusy = isSessionBusy(ws, s.ID)
 		result[i].AttachedClients = attachedClients(ws, s.ID)
+		result[i].NeedsUser = slices.Contains(needUser, s.ID)
 	}
 	jsonEncode(w, result)
 }
@@ -615,6 +618,7 @@ func (c *controllerV1) handleGetWorkspaceSession(w http.ResponseWriter, r *http.
 	out := sessionToProto(sess)
 	out.IsBusy = isSessionBusy(ws, sess.ID)
 	out.AttachedClients = attachedClients(ws, sess.ID)
+	out.NeedsUser = slices.Contains(sessionsNeedingUser(r.Context(), ws), sess.ID)
 	jsonEncode(w, out)
 }
 
@@ -669,6 +673,7 @@ func (c *controllerV1) handlePutWorkspaceSession(w http.ResponseWriter, r *http.
 	out := sessionToProto(saved)
 	out.IsBusy = isSessionBusy(ws, saved.ID)
 	out.AttachedClients = attachedClients(ws, saved.ID)
+	out.NeedsUser = slices.Contains(sessionsNeedingUser(r.Context(), ws), saved.ID)
 	jsonEncode(w, out)
 }
 

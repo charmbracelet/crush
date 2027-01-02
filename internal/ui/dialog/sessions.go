@@ -9,12 +9,14 @@ import (
 
 	"charm.land/bubbles/v2/help"
 	"charm.land/bubbles/v2/key"
+	"charm.land/bubbles/v2/spinner"
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/crush/internal/session"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/list"
+	"github.com/charmbracelet/crush/internal/ui/styles"
 	"github.com/charmbracelet/crush/internal/ui/util"
 	uv "github.com/charmbracelet/ultraviolet"
 )
@@ -36,6 +38,14 @@ const (
 	sessionsModeUpdating
 )
 
+// SessionMarks says what sessions are doing, by ID. A session in several gets
+// the first that applies.
+type SessionMarks struct {
+	NeedsYou []string // waits for the user
+	Running  []string
+	Finished []string // ended its run since the user last saw it
+}
+
 // Session is a session selector dialog.
 type Session struct {
 	com      *common.Common
@@ -43,8 +53,11 @@ type Session struct {
 	list     *list.FilterableList
 	input    textinput.Model
 	sessions []session.Session
-	needsYou []string // IDs of the sessions that wait for the user
-	loading  bool
+	marks    SessionMarks
+	spinner  spinner.Model
+	// ticked is set once the spinner has moved since the last SetMarks.
+	ticked  bool
+	loading bool
 
 	sessionsMode        sessionsMode
 	bodyArea            image.Rectangle
@@ -90,6 +103,8 @@ func NewSessionsLoading(com *common.Common) *Session {
 	s.input.SetStyles(com.Styles.TextInput)
 	s.input.Focus()
 
+	s.spinner = spinner.New(spinner.WithSpinner(spinner.MiniDot))
+
 	s.keyMap.Select = key.NewBinding(
 		key.WithKeys("enter", "tab", "ctrl+y"),
 		key.WithHelp("enter", "open"),
@@ -130,19 +145,30 @@ func NewSessionsLoading(com *common.Common) *Session {
 }
 
 // Load shows sessions, with the cursor on the selected one, and keeps any
-// filter typed while they loaded. It marks the sessions in needsYou.
-func (s *Session) Load(sessions []session.Session, selectedSessionID string, needsYou []string) {
+// filter typed while they loaded. Those that need the user go first.
+// Later marks leave the order alone, so that no row moves while the
+// user picks one.
+func (s *Session) Load(sessions []session.Session, selectedSessionID string, marks SessionMarks) tea.Cmd {
 	s.loading = false
+	waits, rest := []session.Session{}, []session.Session{}
+	for _, sess := range sessions {
+		if slices.Contains(marks.NeedsYou, sess.ID) {
+			waits = append(waits, sess)
+		} else {
+			rest = append(rest, sess)
+		}
+	}
+	sessions = append(waits, rest...)
 	s.sessions = sessions
-	s.needsYou = needsYou
 	s.setItems(s.sessionsMode)
+	start := s.SetMarks(marks)
 	// Draw scrolls the selected session into view from the top.
 	s.list.ScrollToTop()
 	s.scrolledToSelection = false
 	if query := s.input.Value(); query != "" {
 		s.list.SetFilter(query)
 		s.list.SetSelected(0)
-		return
+		return start
 	}
 	selected := 0
 	for i, sess := range sessions {
@@ -152,16 +178,71 @@ func (s *Session) Load(sessions []session.Session, selectedSessionID string, nee
 		}
 	}
 	s.list.SetSelected(selected)
+	return start
 }
 
 // setItems lists the sessions as they look in mode.
 func (s *Session) setItems(mode sessionsMode) {
 	items := sessionItems(s.com.Styles, mode, s.sessions...)
-	for _, item := range items {
-		item := item.(*SessionItem)
-		item.needsYou = slices.Contains(s.needsYou, item.Session.ID)
-	}
 	s.list.SetItems(items...)
+	s.markItems()
+}
+
+// SetMarks says what the listed sessions are doing now. It returns the
+// command that starts the spinner, unless that runs already.
+func (s *Session) SetMarks(marks SessionMarks) tea.Cmd {
+	for _, id := range s.marks.Running {
+		if !slices.Contains(marks.Running, id) {
+			s.touch(id)
+		}
+	}
+	s.marks = marks
+	s.markItems()
+	// A dialog on top takes the ticks, so this starts the spinner again.
+	stopped := !s.ticked
+	s.ticked = false
+	if len(marks.Running) > 0 && stopped {
+		return s.spinner.Tick
+	}
+	return nil
+}
+
+// touch dates a session whose run just ended, as it was listed before that.
+func (s *Session) touch(id string) {
+	now := time.Now().Unix()
+	for i := range s.sessions {
+		if s.sessions[i].ID == id {
+			s.sessions[i].UpdatedAt = now
+		}
+	}
+	for _, item := range s.list.Items() {
+		if item, ok := item.(*SessionItem); ok && item.Session.ID == id {
+			item.UpdatedAt = now
+		}
+	}
+}
+
+func (s *Session) markItems() {
+	frame := s.spinner.View()
+	for _, item := range s.list.Items() {
+		item, ok := item.(*SessionItem)
+		if !ok {
+			continue
+		}
+		var mark sessionMark
+		switch id := item.Session.ID; {
+		case slices.Contains(s.marks.NeedsYou, id):
+			mark = sessionMark{kind: sessionNeedsYou, glyph: styles.ToolPending}
+		case slices.Contains(s.marks.Running, id):
+			mark = sessionMark{kind: sessionRunning, glyph: frame}
+		case slices.Contains(s.marks.Finished, id):
+			mark = sessionMark{kind: sessionFinished, glyph: styles.ToolPending}
+		}
+		if item.mark != mark {
+			item.mark = mark
+			item.invalidate()
+		}
+	}
 }
 
 // ID implements Dialog.
@@ -172,6 +253,17 @@ func (s *Session) ID() string {
 // HandleMsg implements Dialog.
 func (s *Session) HandleMsg(msg tea.Msg) Action {
 	switch msg := msg.(type) {
+	case spinner.TickMsg:
+		if len(s.marks.Running) == 0 {
+			return nil
+		}
+		var cmd tea.Cmd
+		if s.spinner, cmd = s.spinner.Update(msg); cmd == nil {
+			return nil // another spinner's tick, or a stale one
+		}
+		s.ticked = true
+		s.markItems()
+		return ActionCmd{Cmd: cmd}
 	case tea.KeyPressMsg:
 		switch s.sessionsMode {
 		case sessionsModeDeleting:

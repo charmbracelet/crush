@@ -2112,3 +2112,32 @@ func TestClientWorkspace_PendingQuestions(t *testing.T) {
 	_, err = ws.PendingQuestions(t.Context())
 	require.Error(t, err)
 }
+
+func TestClientWorkspace_ListSessionActivity(t *testing.T) {
+	t.Parallel()
+	status, requests := http.StatusOK, 0
+	srv := clienttest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/v1/workspaces/ws-1/sessions", r.URL.Path)
+		requests++
+		w.WriteHeader(status)
+		_ = json.NewEncoder(w).Encode([]proto.Session{{ID: "s1"}, {ID: "s2", IsBusy: true}, {ID: "s3", IsBusy: true, NeedsUser: true}, {ID: "s4", IsBusy: true, NeedsUser: true}})
+	}))
+	defer srv.Close()
+	u, err := url.Parse(srv.URL)
+	require.NoError(t, err)
+	c, err := client.NewClient(t.TempDir(), "tcp", u.Host)
+	require.NoError(t, err)
+	ws := NewClientWorkspace(c, proto.Workspace{ID: "ws-1"})
+	t.Cleanup(ws.Shutdown)
+
+	list, err := ws.ListSessionActivity(t.Context())
+	require.NoError(t, err)
+	require.Len(t, list.Sessions, 4)
+	require.Equal(t, []string{"s2", "s3", "s4"}, list.Running)
+	require.Equal(t, []string{"s3", "s4"}, list.NeedUser)
+	require.Equal(t, 1, requests)
+
+	status = http.StatusInternalServerError
+	_, err = ws.ListSessionActivity(t.Context())
+	require.Error(t, err)
+}

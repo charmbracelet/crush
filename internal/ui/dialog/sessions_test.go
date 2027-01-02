@@ -117,7 +117,7 @@ func TestSessionsDeleteWhileLoadingSparesBusySession(t *testing.T) {
 	com.Workspace = ws
 	d := NewSessionsLoading(com)
 	d.HandleMsg(ctrlX)
-	d.Load(testSessions(3), "s01", nil)
+	d.Load(testSessions(3), "s01", SessionMarks{})
 	if action, ok := d.HandleMsg(keyMsg('y')).(ActionCmd); ok && action.Cmd != nil {
 		action.Cmd()
 	}

@@ -17,6 +17,7 @@ import (
 	"github.com/charmbracelet/crush/internal/compaction"
 	"github.com/charmbracelet/crush/internal/message"
 	"github.com/charmbracelet/crush/internal/proto"
+	"github.com/charmbracelet/crush/internal/question"
 	"github.com/charmbracelet/crush/internal/session"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
@@ -148,6 +149,50 @@ func TestSessionListIncludesIsBusy(t *testing.T) {
 	require.Len(t, got, 1)
 	require.Equal(t, sid, got[0].ID)
 	require.True(t, got[0].IsBusy, "expected IsBusy=true for the busy session")
+}
+
+func TestSessionListIncludesNeedsUser(t *testing.T) {
+	t.Parallel()
+	const sid = "s-asking"
+	c, wsID := buildBusyWorkspace(t, sid, true)
+	ws, err := c.backend.GetWorkspace(wsID)
+	require.NoError(t, err)
+	questions := question.NewService()
+	ws.Questions = questions
+	list := func() proto.Session {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/workspaces/"+wsID+"/sessions", nil)
+		req.SetPathValue("id", wsID)
+		rec := httptest.NewRecorder()
+		c.handleGetWorkspaceSessions(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code)
+		var got []proto.Session
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
+		require.Len(t, got, 1)
+		return got[0]
+	}
+	require.False(t, list().NeedsUser)
+
+	asked, done := questions.Subscribe(t.Context()), make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = questions.Ask(t.Context(), question.Request{
+			ID: "b", SessionID: sid,
+			Questions: []question.Question{{ID: "q", Type: question.TypeYesNo, Text: "Go?"}},
+		})
+	}()
+	<-asked
+	require.True(t, list().NeedsUser)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/v1/workspaces/"+wsID+"/sessions/"+sid, nil)
+	req.SetPathValue("id", wsID)
+	req.SetPathValue("sid", sid)
+	rec := httptest.NewRecorder()
+	c.handleGetWorkspaceSession(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+	var got proto.Session
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
+	require.True(t, got.NeedsUser)
+	require.True(t, questions.Cancel("b"))
+	<-done
 }
 
 func TestSessionListIdleSessionIsNotBusy(t *testing.T) {

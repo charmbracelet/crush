@@ -450,6 +450,15 @@ func isSessionBusy(ws *backend.Workspace, sessionID string) bool {
 	return coord != nil && coord.IsSessionBusy(sessionID)
 }
 
+// sessionsNeedingUser returns the sessions of ws that wait for an answer,
+// none for a nil workspace.
+func sessionsNeedingUser(ctx context.Context, ws *backend.Workspace) []string {
+	if ws == nil || ws.App == nil {
+		return nil
+	}
+	return ws.SessionsNeedingUser(ctx)
+}
+
 // attachedClients returns the number of clients currently viewing
 // sessionID in ws. Hold-only clients (streams == 0) do not contribute.
 // A nil workspace is treated as zero so handlers can pass GetWorkspace's

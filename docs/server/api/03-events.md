@@ -21,8 +21,10 @@ inner `type` says what happened to it: `created`, `updated`, or `deleted`. The
 inner `payload` is the thing itself, in the same shape the matching endpoint
 returns. A `session` event, for example, carries the same object as
 `GET /v1/workspaces/{id}/sessions/{sid}`. The one difference is that in a
-`session` event, `is_busy` is always `false` and `attached_clients` is always
-`0`. Fetch the session to get the real values.
+`session` event, `is_busy` is always `false`, `attached_clients` is always `0`,
+and `needs_user` is left out. Fetch the session to get the real values:
+`needs_user` is `true` while a permission request or question in the session, or
+in one of its subagents, waits for an answer.
 
 ### Event types
 

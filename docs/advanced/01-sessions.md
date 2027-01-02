@@ -16,10 +16,19 @@ attaches it to the existing workspace. Each new invocation, however, starts
 in its own fresh session by default. To pick up the conversation another
 client already has open, use the session manager (the session picker) and
 select it. Press <kbd>ctrl+s</kbd> any time to open the session manager and
-pick up any conversation where you left off. Sessions surface two signals
-there:
+pick up any conversation where you left off. A mark before the title says what
+a session is doing:
+
+- An orange dot and "needs you": it waits for your answer or approval. These go
+  first.
+- A spinner: it's running.
+- A plain dot: it finished while you were elsewhere. Opening it clears the dot.
+
+Through the API, sessions also surface these signals:
 
 - `IsBusy` is set while an agent turn is in flight for that session.
+- `NeedsUser` is set while it waits for an answer to a question or permission
+  request.
 - `AttachedClients` reports how many clients are currently viewing it.
 
 A non-zero `AttachedClients` (often combined with `IsBusy`) is the cue that a

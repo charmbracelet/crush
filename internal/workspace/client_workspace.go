@@ -294,15 +294,27 @@ func (w *ClientWorkspace) GetSession(ctx context.Context, sessionID string) (ses
 }
 
 func (w *ClientWorkspace) ListSessions(ctx context.Context) ([]session.Session, error) {
+	list, err := w.ListSessionActivity(ctx)
+	return list.Sessions, err
+}
+
+// ListSessionActivity answers from a single request.
+func (w *ClientWorkspace) ListSessionActivity(ctx context.Context) (SessionList, error) {
 	protoSessions, err := w.client.ListSessions(ctx, w.workspaceID())
 	if err != nil {
-		return nil, err
+		return SessionList{}, err
 	}
-	sessions := make([]session.Session, len(protoSessions))
+	list := SessionList{Sessions: make([]session.Session, len(protoSessions))}
 	for i, s := range protoSessions {
-		sessions[i] = protoToSession(s)
+		list.Sessions[i] = protoToSession(s)
+		if s.IsBusy {
+			list.Running = append(list.Running, s.ID)
+		}
+		if s.NeedsUser {
+			list.NeedUser = append(list.NeedUser, s.ID)
+		}
 	}
-	return sessions, nil
+	return list, nil
 }
 
 func (w *ClientWorkspace) RenameSession(ctx context.Context, sessionID, title string) (session.Session, error) {

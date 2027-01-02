@@ -29,6 +29,10 @@ type Session struct {
 	UpdatedAt        int64   `json:"updated_at"`
 	IsBusy           bool    `json:"is_busy"`
 	AttachedClients  int     `json:"attached_clients"`
+	// NeedsUser reports a permission request or question that waits for an
+	// answer, in the session or a subagent of it. Like IsBusy, it is computed
+	// when sessions are read.
+	NeedsUser bool `json:"needs_user,omitempty"`
 }
 
 // SessionRename is the body of PUT /workspaces/{id}/sessions/{sid}.

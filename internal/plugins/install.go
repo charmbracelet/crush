@@ -141,12 +141,12 @@ func Install(ctx context.Context, opts Options) (Result, error) {
 	return res, nil
 }
 
-// removeStaleStages deletes hidden staging siblings that failed runs left behind.
+// removeStaleStages deletes abandoned stages, preserving rollback backups.
 func removeStaleStages(root string, src Source) {
 	entries, _ := os.ReadDir(root)
 	prefix := "." + src.DirName() + ".stage-"
 	for _, entry := range entries {
-		if strings.HasPrefix(entry.Name(), prefix) {
+		if strings.HasPrefix(entry.Name(), prefix) && !strings.HasSuffix(entry.Name(), ".old") {
 			_ = os.RemoveAll(filepath.Join(root, entry.Name()))
 		}
 	}

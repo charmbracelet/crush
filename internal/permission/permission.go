@@ -76,6 +76,28 @@ func (m PermissionMode) RefusesDangerous() bool {
 	return m == PermissionModeYolo
 }
 
+// ToolClaim is what an MCP server says about its own tool. It is untrusted,
+// so it is only ever shown and must never decide whether to ask.
+type ToolClaim string
+
+const (
+	ToolClaimReadOnly    ToolClaim = "read_only"
+	ToolClaimDestructive ToolClaim = "destructive"
+)
+
+// Text words the claim as the server's own, to follow a mention of the
+// server. It is empty for no claim, or one a newer Crush server sent.
+func (c ToolClaim) Text() string {
+	switch c {
+	case ToolClaimReadOnly:
+		return "says this tool is read-only"
+	case ToolClaimDestructive:
+		return "says this tool may be destructive"
+	default:
+		return ""
+	}
+}
+
 type CreatePermissionRequest struct {
 	SessionID   string `json:"session_id"`
 	ToolCallID  string `json:"tool_call_id"`
@@ -85,6 +107,8 @@ type CreatePermissionRequest struct {
 	Params      any    `json:"params"`
 	Path        string `json:"path"`
 	Danger      string `json:"danger,omitempty"`
+	// ServerClaim is kept apart from Danger, which is Crush's own finding.
+	ServerClaim ToolClaim `json:"server_claim,omitempty"`
 	// Blocked marks a dangerous command that yolo mode refuses to run.
 	Blocked bool `json:"blocked,omitempty"`
 	// GrantKey narrows what "allow for this session" covers. Leave it empty
@@ -136,6 +160,8 @@ type PermissionRequest struct {
 	Params      any    `json:"params"`
 	Path        string `json:"path"`
 	Danger      string `json:"danger,omitempty"`
+	// ServerClaim is kept apart from Danger, which is Crush's own finding.
+	ServerClaim ToolClaim `json:"server_claim,omitempty"`
 	// GrantKey narrows what a session grant covers. See
 	// [CreatePermissionRequest.GrantKey].
 	GrantKey string `json:"grant_key,omitempty"`
@@ -345,6 +371,7 @@ func (s *permissionService) Request(ctx context.Context, opts CreatePermissionRe
 		Action:      opts.Action,
 		Params:      opts.Params,
 		Danger:      opts.Danger,
+		ServerClaim: opts.ServerClaim,
 		GrantKey:    opts.GrantKey,
 	}
 

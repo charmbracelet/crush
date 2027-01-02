@@ -70,6 +70,8 @@ type PermissionRequest struct {
 	Params      any    `json:"params"`
 	Path        string `json:"path"`
 	Danger      string `json:"danger,omitempty"`
+	// ServerClaim is what an MCP server says about its own tool.
+	ServerClaim permission.ToolClaim `json:"server_claim,omitempty"`
 }
 
 // UnmarshalJSON implements the json.Unmarshaler interface. This is needed

@@ -156,9 +156,17 @@ func (a *agent) askPermission(w *workspace, req permission.PermissionRequest) {
 	// sources can arrive out of order.
 	s.ensureCallLocked(req.ToolCallID, req.ToolName, string(params))
 	s.mu.Unlock()
+	var content []acp.ToolCallContent
 	if diff := permissionDiff(s.w.p.Path(), req.ToolName, params); diff != nil {
-		content, _ := update.Content.Value()
-		update.Content = acp.PatchSet(append(content, *diff))
+		content = append(content, *diff)
+	}
+
+	// Shown as text, not as the tool kind: some clients approve reads unasked.
+	if claim := req.ServerClaim.Text(); claim != "" {
+		content = append(content, acp.ToolContent(acp.TextBlock("The MCP server "+claim+".")))
+	}
+	if len(content) > 0 {
+		update.Content = acp.PatchSet(content)
 	}
 
 	resp, err := a.conn.RequestPermission(ctx, acp.RequestPermissionRequest{

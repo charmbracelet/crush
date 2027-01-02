@@ -1941,6 +1941,7 @@ func (w *ClientWorkspace) translateEvent(ev any) tea.Msg {
 				Path:        e.Payload.Path,
 				Params:      e.Payload.Params,
 				Danger:      e.Payload.Danger,
+				ServerClaim: e.Payload.ServerClaim,
 			},
 		}
 	case pubsub.Event[proto.PermissionNotification]:

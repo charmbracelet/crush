@@ -845,9 +845,15 @@ func addMCP(t *testing.T, cwd, name string, m map[string]any) {
 // mcpProbe serves an MCP server over HTTP whose only tool is echo.
 func mcpProbe(t *testing.T) *httptest.Server {
 	t.Helper()
+	return mcpProbeWith(t, nil)
+}
+
+// mcpProbeWith is [mcpProbe] with hints on its tool.
+func mcpProbeWith(t *testing.T, hints *mcp.ToolAnnotations) *httptest.Server {
+	t.Helper()
 	srv := httptest.NewServer(mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server {
 		s := mcp.NewServer(&mcp.Implementation{Name: "probe"}, nil)
-		mcp.AddTool(s, &mcp.Tool{Name: "echo", Description: "Echo"}, func(context.Context, *mcp.CallToolRequest, struct{}) (*mcp.CallToolResult, any, error) {
+		mcp.AddTool(s, &mcp.Tool{Name: "echo", Description: "Echo", Annotations: hints}, func(context.Context, *mcp.CallToolRequest, struct{}) (*mcp.CallToolResult, any, error) {
 			return &mcp.CallToolResult{}, nil, nil
 		})
 		return s

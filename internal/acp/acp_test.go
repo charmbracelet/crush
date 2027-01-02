@@ -21,6 +21,7 @@ import (
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/goleak"
@@ -275,6 +276,52 @@ func TestPermissionAnswers(t *testing.T) {
 		require.Equal(t, "hello world\n", readFile(t, file))
 		require.Len(t, h.client.permissionRequests(), 1)
 	})
+}
+
+// TestPermissionShowsServerClaim verifies the client is asked about an MCP
+// tool whatever its server claims, and is told of the claim only as text:
+// some clients approve calls of the read kind without asking.
+func TestPermissionShowsServerClaim(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		hints *mcp.ToolAnnotations
+		want  string
+	}{
+		"no hints":    {nil, ""},
+		"read-only":   {&mcp.ToolAnnotations{ReadOnlyHint: true}, "The MCP server says this tool is read-only."},
+		"destructive": {&mcp.ToolAnnotations{DestructiveHint: new(true)}, "The MCP server says this tool may be destructive."},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			cwd := t.TempDir()
+			script(t, cwd, func(r request) reply {
+				// Crush names a session's MCP servers itself.
+				i := slices.IndexFunc(r.Tools, func(tool chatTool) bool { return strings.HasSuffix(tool.Function.Name, "_echo") })
+				if i < 0 || r.last() != "" {
+					return say("Done")
+				}
+				return use(r.Tools[i].Function.Name, map[string]any{})
+			})
+			h := connect(t, cwd, "")
+			h.init(acp.ClientCapabilities{})
+			id, _ := h.newSessionWithMCP(mcpProbeWith(t, tc.hints).URL)
+			_, err := h.prompt(id, acp.TextBlock("Echo"))
+			require.NoError(t, err)
+
+			asked := h.client.permissionRequests()
+			require.Len(t, asked, 1)
+			require.Len(t, toolCalls(h.client.updates(id), acp.ToolKindOther), 1)
+			_, kindSet := asked[0].ToolCall.Kind.Value()
+			require.False(t, kindSet)
+			content, _ := asked[0].ToolCall.Content.Value()
+			if tc.want == "" {
+				require.Empty(t, content)
+				return
+			}
+			require.Len(t, content, 1)
+			require.Equal(t, tc.want, content[0].Content.Content.Text.Text)
+		})
+	}
 }
 
 func TestModesThatNeverAsk(t *testing.T) {

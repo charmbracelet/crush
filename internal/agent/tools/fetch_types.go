@@ -33,6 +33,10 @@ type WebFetchParams struct {
 type WebSearchParams struct {
 	Query      string `json:"query" description:"The search query to find information on the web"`
 	MaxResults int    `json:"max_results,omitempty" description:"Maximum number of results to return (default: 10, max: 20)"`
+	Tag        string         `json:"tag,omitempty" description:"Optional AnySearch vertical capability tag, discovered with the AnySearch domains API"`
+	Zone       string         `json:"zone,omitempty" description:"Optional AnySearch search zone, such as cn or intl"`
+	Language   string         `json:"language,omitempty" description:"Optional AnySearch language, such as zh-CN or en"`
+	Params     map[string]any `json:"params,omitempty" description:"Optional parameters required by the selected AnySearch vertical capability"`
 }
 
 // FetchParams defines the parameters for the simple fetch tool.

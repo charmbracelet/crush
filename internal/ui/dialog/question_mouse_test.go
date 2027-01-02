@@ -3,6 +3,7 @@ package dialog
 import (
 	"image"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/crush/internal/question"
@@ -126,4 +127,42 @@ func TestQuestionTabSnapshotsActiveNote(t *testing.T) {
 		require.True(t, done, tabs)
 		require.Equal(t, "Keep this draft", answers[0].Notes[question.QuestionNoteKey], tabs)
 	}
+}
+
+// A click or a paste meant for what the form covers as it appears does not
+// answer it.
+func TestQuestionFormAbsorbsPointerAndPasteWhileAppearing(t *testing.T) {
+	t.Parallel()
+	sty := styles.CharmtonePantera()
+	area := image.Rect(5, 3, 65, 18)
+	now := time.Unix(1000, 0)
+	newForm := func(kind question.Type) (*QuestionForm, *[]question.Answer) {
+		f := NewQuestionForm(&sty, question.Request{Questions: []question.Question{{ID: "q", Type: kind, Text: "Go?"}}})
+		f.SetFocused(true)
+		f.SetClock(func() time.Time { return now })
+		f.StartGrace()
+		answers := new([]question.Answer)
+		f.OnAnswer = func(value []question.Answer) { *answers = value }
+		return f, answers
+	}
+
+	f, answers := newForm(question.TypeYesNo)
+	done, handled := clickQuestionText(t, f, area, "Yes")
+	require.False(t, done)
+	require.True(t, handled)
+	require.Empty(t, *answers)
+	_, handled = f.HandleMouseClick(area.Min.X, area.Min.Y-1)
+	require.False(t, handled, "a click outside the form goes where it was meant")
+	f.SetClock(func() time.Time { return now.Add(graceMaxDelay) })
+	done, _ = clickQuestionText(t, f, area, "Yes")
+	require.True(t, done)
+	require.Len(t, *answers, 1)
+
+	f, answers = newForm(question.TypeFreeText)
+	f.HandlePaste(tea.PasteMsg{Content: "draft"})
+	f.SetClock(func() time.Time { return now.Add(graceMaxDelay) })
+	f.HandlePaste(tea.PasteMsg{Content: "answer"})
+	f.HandleKey(enterKey)
+	require.Len(t, *answers, 1)
+	require.Equal(t, "answer", (*answers)[0].FillInText)
 }

@@ -46,6 +46,7 @@ type SessionItem struct {
 	sessionsMode     sessionsMode
 	updateTitleInput textinput.Model
 	hideInfo         bool
+	needsYou         bool // a run in the session waits for the user
 }
 
 var _ ListItem = &SessionItem{}
@@ -80,6 +81,9 @@ func (s *SessionItem) Cursor() *tea.Cursor {
 
 // InfoText returns the secondary text shown on the right of the item.
 func (s *SessionItem) InfoText() string {
+	if s.needsYou {
+		return "needs you"
+	}
 	return humanize.Time(time.Unix(s.UpdatedAt, 0))
 }
 
@@ -96,7 +100,7 @@ func (s *SessionItem) SetHideInfo(v bool) {
 // Render returns the string representation of the session item.
 func (s *SessionItem) Render(width int) string {
 	info := s.InfoText()
-	if s.hideInfo {
+	if s.hideInfo && !s.needsYou {
 		info = ""
 	}
 	styles := ListItemStyles{

@@ -797,6 +797,13 @@ func (w *ClientWorkspace) QuestionCancel(batchID string) bool {
 	return cancelled
 }
 
+// PendingQuestions asks the server, which does not tell a client how the
+// questions of a session it left were resolved.
+func (w *ClientWorkspace) PendingQuestions(ctx context.Context) ([]string, error) {
+	pending, err := w.client.PendingPrompts(ctx, w.workspaceID())
+	return pending.Questions, err
+}
+
 // -- Pinentry --
 
 // PinentryRespond submits the secret for a pending integrated pinentry

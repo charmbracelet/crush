@@ -163,6 +163,8 @@ type (
 	terminalSessionMsg struct {
 		Session     *shell.InteractiveSession
 		UserCommand string
+		// ChatSessionID is the chat it was asked for in, "" for none yet.
+		ChatSessionID string
 	}
 
 	// terminalSpawnErrorMsg reports a failure to start an interactive
@@ -410,9 +412,9 @@ type UI struct {
 	// under the dialogs. Nil when no session is open.
 	activeTerminal *activeTerminalSession
 
-	// detachedTerminal holds a terminal whose panel was hidden because the
-	// user switched to another chat session. The process keeps running; the
-	// panel comes back when that session is opened again.
+	// detachedTerminal holds a terminal whose chat session is not on screen:
+	// the user switched to another, or it opened while they were there. The
+	// process keeps running; the panel shows when that session is opened.
 	detachedTerminal *activeTerminalSession
 
 	// lastTerminalBell is the last child bell the status bar surfaced.
@@ -443,6 +445,9 @@ type UI struct {
 
 	// Active inline editor replaces the textarea when non-nil.
 	activeInline dialog.InlineEditor
+	// heldQuestions are the question forms that are not on screen, in the
+	// order they will be shown. Their runs wait for an answer.
+	heldQuestions []*dialog.QuestionForm
 	// inlineCursor stores the cursor from the last inline editor
 	// Draw call, used by the cursor positioning logic below.
 	inlineCursor *tea.Cursor
@@ -918,7 +923,7 @@ func (m *UI) loadInitialSession() tea.Cmd {
 			if err != nil || len(sessions) == 0 {
 				return nil
 			}
-			return m.sessionLoadCmd(ctx, seq, sessions[0].ID)()
+			return lastSessionMsg{seq: seq, sessionID: sessions[0].ID}
 		}
 	default:
 		return nil
@@ -1178,6 +1183,11 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case pubsub.Event[notify.RunComplete]:
 		cmds = append(cmds, m.endPendingTurn(msg.Payload.SessionID))
+		if slices.ContainsFunc(m.heldQuestions, func(form *dialog.QuestionForm) bool {
+			return form.SessionID == msg.Payload.SessionID
+		}) {
+			cmds = append(cmds, m.checkQuestions())
+		}
 		if cmd := m.handlePlanHandoff(msg.Payload); cmd != nil {
 			cmds = append(cmds, cmd)
 		}
@@ -1224,13 +1234,25 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case interruptedMsg:
 		m.applyInterrupted(msg)
+	case lastSessionMsg:
+		if msg.seq == m.sessionLoad.seq {
+			cmds = append(cmds, m.loadSession(msg.sessionID))
+		}
 	case sessionLoadFailedMsg:
 		if msg.seq != m.sessionLoad.seq {
 			// A newer load (or leaving the session) superseded this one.
 			break
 		}
 		m.finishSessionLoad()
-		cmds = append(cmds, util.ReportError(msg.err))
+		// The session the user meant to leave is still on screen. The load
+		// told the server otherwise, which would withhold its prompts.
+		cmds = append(
+			cmds,
+			m.showHeldPrompts(),
+			m.reportCurrentSession(m.currentSessionID()),
+			m.checkQuestions(),
+			util.ReportError(msg.err),
+		)
 	case loadSessionMsg:
 		if msg.seq != m.sessionLoad.seq {
 			// A newer load (or leaving the session) superseded this one;
@@ -1264,9 +1286,8 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if cmd := m.detachTerminal(); cmd != nil {
 				cmds = append(cmds, cmd)
 			}
-		} else if cmd := m.restoreDetachedTerminal(msg.session.ID); cmd != nil {
-			cmds = append(cmds, cmd)
 		}
+		cmds = append(cmds, m.showHeldPrompts(), m.checkQuestions())
 		// Session switch: the memoized busy state and queued prompts
 		// belong to the previous session. Drop them and re-fetch
 		// off-thread so the queue pill and esc behavior track the new
@@ -1392,7 +1413,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			cmds = append(cmds, util.ReportError(msg.err))
 			break
 		}
-		msg.picker.Load(msg.sessions, m.currentSessionID())
+		msg.picker.Load(msg.sessions, m.currentSessionID(), m.sessionsNeedingYou())
 	case pubsub.Event[session.Session]:
 		if msg.Type == pubsub.DeletedEvent {
 			if m.session != nil && m.session.ID == msg.Payload.ID {
@@ -1400,6 +1421,9 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					cmds = append(cmds, cmd)
 				}
 			}
+			m.dropQuestions(func(form *dialog.QuestionForm) bool {
+				return form.SessionID == msg.Payload.ID
+			})
 			break
 		}
 		if m.session != nil && msg.Payload.ID == m.session.ID {
@@ -1534,9 +1558,13 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			break
 		}
 		if !m.openBatchFormDialog(msg.Payload) {
-			break // a replay of the batch the form already shows
+			break // a replay of a batch this UI already has
 		}
-		m.chat.ScrollToBottom()
+		if m.onScreen(msg.Payload.SessionID) {
+			m.chat.ScrollToBottom()
+		} else {
+			cmds = append(cmds, m.tellNeedsYou(msg.Payload.SessionID, "Another session has a question for you. ctrl+s to open it."))
+		}
 		if cmd := m.sendNotification(notification.Notification{
 			Title:   "Crush is waiting...",
 			Message: fmt.Sprintf("%d questions need your input", len(msg.Payload.Questions)),
@@ -1545,6 +1573,8 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case pubsub.Event[question.Notification]:
 		m.handleQuestionNotification(msg.Payload)
+	case pendingQuestionsMsg:
+		m.applyPendingQuestions(msg)
 	case pubsub.Event[sshaskpass.PromptRequest]:
 		cmds = append(cmds, m.handleSSHPrompt(msg.Payload)...)
 	case pubsub.Event[sshaskpass.Notification]:
@@ -1554,6 +1584,13 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// keyboard between the agent and the user.
 		if cmd, ok := m.updateTerminalControl(msg.Payload); ok {
 			cmds = append(cmds, cmd)
+			break
+		}
+		if !m.onScreen(msg.Payload.SessionID) {
+			m.holdTerminal(msg.Payload.Session, msg.Payload.Command, msg.Payload.AgentDriven, msg.Payload.SessionID)
+			if !msg.Payload.AgentDriven {
+				cmds = append(cmds, m.tellTerminalNeedsYou("The agent opened a terminal for you to act in"))
+			}
 			break
 		}
 		if m.activeTerminal != nil {
@@ -1577,11 +1614,12 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.activeTerminal != nil {
 			break
 		}
-		chatSessionID := ""
-		if m.session != nil {
-			chatSessionID = m.session.ID
+		if !m.views(msg.ChatSessionID) {
+			// The user left the chat they asked for it in.
+			m.holdTerminal(msg.Session, msg.UserCommand, false, msg.ChatSessionID)
+			break
 		}
-		cmds = append(cmds, m.attachTerminalPanel(msg.Session, msg.UserCommand, false, chatSessionID))
+		cmds = append(cmds, m.attachTerminalPanel(msg.Session, msg.UserCommand, false, msg.ChatSessionID))
 	case terminalSpawnErrorMsg:
 		err := fmt.Errorf("interactive terminal: %w", msg.Err)
 		if errors.Is(msg.Err, shell.ErrInteractiveActive) {
@@ -1691,9 +1729,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					}
 					if done {
 						prev := m.activeInline
-						m.activeInline = nil
-						m.textarea.Focus()
-						m.updateLayoutAndSize()
+						m.closeInline()
 						if cod, ok := prev.(dialog.CmdOnDone); ok {
 							if c := cod.PendingCmd(); c != nil {
 								cmds = append(cmds, c)
@@ -2366,6 +2402,8 @@ func (m *UI) handleConnectionEvent(msg workspace.ConnectionEvent) []tea.Cmd {
 		}
 		if m.session != nil {
 			cmds = append(cmds, m.loadSession(m.session.ID))
+		} else {
+			cmds = append(cmds, m.checkQuestions())
 		}
 	}
 	return cmds
@@ -3852,13 +3890,21 @@ func (m *UI) handleKeyPressMsg(msg tea.KeyPressMsg) tea.Cmd {
 		return tea.Batch(cmds...)
 	}
 
+	// A question can wait while the user goes to another session.
+	if m.questionShown() != nil {
+		switch {
+		case key.Matches(msg, m.keyMap.Sessions):
+			return m.openSessionsDialog()
+		case key.Matches(msg, m.keyMap.Chat.NewSession) && m.hasSession():
+			return m.leaveForNewSession()
+		}
+	}
+
 	// Route keys to active inline editor if one is showing.
 	if m.activeInline != nil && m.focus == uiFocusEditor {
 		if done, cmd := m.activeInline.HandleKey(msg); done {
 			prev := m.activeInline
-			m.activeInline = nil
-			m.textarea.Focus()
-			m.updateLayoutAndSize()
+			m.closeInline()
 			if cmd != nil {
 				cmds = append(cmds, cmd)
 			} else if cod, ok := prev.(dialog.CmdOnDone); ok {
@@ -6071,6 +6117,9 @@ func (m *UI) refreshStyles() {
 	if r, ok := m.activeInline.(dialog.StyleRefresher); ok {
 		r.RefreshStyles()
 	}
+	for _, form := range m.heldQuestions {
+		form.RefreshStyles()
+	}
 }
 
 // attachSkill reads a skill's content by ID and returns it as a markdown
@@ -6168,8 +6217,7 @@ func (m *UI) sendMessageInternal(content string, hidden bool, attachments ...mes
 	m.setPlanReadyPending("")
 	m.pendingPreview = nil
 	if _, ok := m.activeInline.(*dialog.CheckpointHandoffInline); ok {
-		m.activeInline = nil
-		m.textarea.Focus()
+		m.closeInline()
 	}
 	m.turnOutcome = ""
 
@@ -6618,20 +6666,15 @@ func (m *UI) openPermissionsDialog(perm permission.PermissionRequest) tea.Cmd {
 	return nil
 }
 
-// openBatchFormDialog activates a tabbed multi-question form in
-// the editor area. Single questions render without tabs or confirm.
-// It reports whether it opened a form, which it doesn't for a batch
-// the open form already shows.
+// openBatchFormDialog shows a tabbed multi-question form in the editor area,
+// or holds it until the session that asks is on screen. Single questions
+// render without tabs or confirm. It reports whether the batch is new: the
+// server re-sends a pending batch whenever a client reports its session, and
+// the form that has it stays, with the answers typed so far.
 func (m *UI) openBatchFormDialog(batch question.Request) bool {
-	// Close any existing question form first to prevent stacking.
-	if qf, ok := m.activeInline.(*dialog.QuestionForm); ok && qf != nil {
-		// The server re-sends a pending batch whenever a client reports
-		// its session; keep the form already showing it so the answers
-		// typed so far survive.
-		if qf.BatchID == batch.ID {
-			return false
-		}
-		m.activeInline = nil
+	known := func(form *dialog.QuestionForm) bool { return form.BatchID == batch.ID }
+	if form := m.questionShown(); form != nil && known(form) || slices.ContainsFunc(m.heldQuestions, known) {
+		return false
 	}
 
 	form := dialog.NewQuestionForm(m.com.Styles, batch)
@@ -6641,26 +6684,12 @@ func (m *UI) openBatchFormDialog(batch question.Request) bool {
 	form.OnCancel = func() {
 		m.com.Workspace.QuestionCancel(batch.ID)
 	}
-	m.activeInline = form
-	if batch.SessionID == m.currentSessionID() {
-		m.focusActiveInline(uiFocusEditor)
+	if m.onScreen(batch.SessionID) {
+		m.showQuestion(form)
 	} else {
-		// Keys typed for the session on screen must not answer it.
-		m.focusActiveInline(uiFocusMain)
+		m.heldQuestions = append(m.heldQuestions, form)
 	}
 	return true
-}
-
-// handleQuestionNotification dismisses the open question form when the
-// batch it shows was resolved: answered or cancelled by any client, or
-// abandoned by the run that asked it. Another batch resolving, as when a
-// run in another session is cancelled, leaves the form alone.
-func (m *UI) handleQuestionNotification(n question.Notification) {
-	if qf, ok := m.activeInline.(*dialog.QuestionForm); ok && (n.BatchID == "" || qf.BatchID == n.BatchID) {
-		m.activeInline = nil
-		m.textarea.Focus()
-		m.updateLayoutAndSize()
-	}
 }
 
 // openInteractiveShell starts an interactive terminal the user asked for
@@ -6673,6 +6702,7 @@ func (m *UI) openInteractiveShell(command string, private bool) tea.Cmd {
 
 	workingDir := m.com.Workspace.WorkingDir()
 	cols, rows := m.terminalPanelSize()
+	chatSessionID := m.currentSessionID()
 	return func() tea.Msg {
 		session, err := shell.NewInteractiveSession(shell.InteractiveSessionOptions{
 			Command:    command,
@@ -6693,7 +6723,7 @@ func (m *UI) openInteractiveShell(command string, private bool) tea.Cmd {
 			return terminalSpawnErrorMsg{Err: err}
 		}
 
-		return terminalSessionMsg{Session: session, UserCommand: command}
+		return terminalSessionMsg{Session: session, UserCommand: command, ChatSessionID: chatSessionID}
 	}
 }
 
@@ -7080,6 +7110,9 @@ func (m *UI) updateTerminalControl(req terminal.Request) (tea.Cmd, bool) {
 
 	// The agent needs the user: tell them, even when they look elsewhere.
 	note := cmp.Or(req.Description, "The agent handed you the terminal")
+	if m.detachedTerminal != nil && m.detachedTerminal.session == req.Session {
+		return m.tellTerminalNeedsYou(note), true
+	}
 	return tea.Batch(
 		cmd,
 		util.ReportInfo(fmt.Sprintf("Terminal handed to you: %s (%s gives it back)", note, dialog.TerminalHandKey)),
@@ -7329,6 +7362,7 @@ func (m *UI) openPlanHandoff() {
 	inline.OnRequestChanges = func(feedback string) tea.Cmd {
 		return m.sendMessage(feedback)
 	}
+	m.holdShownQuestion()
 	m.activeInline = inline
 	m.textarea.Blur()
 	m.focus = uiFocusEditor
@@ -7506,6 +7540,7 @@ func (m *UI) newSession() tea.Cmd {
 	// The terminal belongs to the session it was opened in: hide it while
 	// its process keeps running in the background.
 	detachCmd := m.detachTerminal()
+	m.parkQuestion()
 	planCmd := m.resetPlanModeState()
 	m.turnOutcome = ""
 	// A load still in flight must not bring the session back.
@@ -7542,12 +7577,7 @@ func (m *UI) newSession() tea.Cmd {
 // leaveForNewSession is newSession for a user who asked for one. It tells
 // them where a session that is still working went.
 func (m *UI) leaveForNewSession() tea.Cmd {
-	// The form would take the keys meant for the new session's prompt, and
-	// its run waits for the answer, so it cannot be dropped either.
-	if m.hasPendingQuestion() {
-		return util.ReportWarn("Answer or cancel the question before starting a new session")
-	}
-	working := m.sessionWorking() || m.subAgentsRunning > 0
+	working := m.sessionWorking() || m.subAgentsRunning > 0 || m.questionShown() != nil
 	cmd := m.newSession()
 	if cmd == nil || !working {
 		return cmd

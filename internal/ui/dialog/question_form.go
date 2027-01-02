@@ -5,6 +5,7 @@ import (
 	"image"
 	"slices"
 	"strings"
+	"time"
 
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
@@ -46,6 +47,7 @@ type questionResponder interface {
 type QuestionForm struct {
 	Styles       *styles.Styles
 	BatchID      string
+	SessionID    string              // the session that asks
 	questions    []questionResponder // includes ConfirmComponent as last item for batches
 	labels       []string            // includes "Confirm" for batches
 	requestIDs   []string
@@ -67,6 +69,10 @@ type QuestionForm struct {
 
 	// Hover position for highlighting interactive elements.
 	hoverX, hoverY int
+
+	grace inputGrace
+	now   func() time.Time
+	area  uv.Rectangle // where the form was last drawn
 
 	// OnAnswer is called when the form is submitted. The UI sets
 	// this to wire up workspace submission.
@@ -141,6 +147,8 @@ func NewQuestionForm(sty *styles.Styles, batch question.Request) *QuestionForm {
 	f := &QuestionForm{
 		Styles:       sty,
 		BatchID:      batch.ID,
+		SessionID:    batch.SessionID,
+		now:          time.Now,
 		questions:    comps,
 		labels:       allLabels,
 		requestIDs:   ids,
@@ -225,9 +233,24 @@ func (f *QuestionForm) firstUnanswered() int {
 	return -1
 }
 
+// StartGrace absorbs keys, clicks and pastes for a moment, for a form that
+// appears while the user may be typing something else.
+func (f *QuestionForm) StartGrace() {
+	f.grace.start(f.now())
+}
+
+// SetClock replaces the clock the input grace period reads, so tests can
+// move past the grace period without sleeping through it.
+func (f *QuestionForm) SetClock(now func() time.Time) {
+	f.now = now
+}
+
 // HandleKey routes keys to the active tab. Returns true when the
 // entire batch is submitted.
 func (f *QuestionForm) HandleKey(msg tea.KeyPressMsg) (bool, tea.Cmd) {
+	if f.grace.absorb(f.now()) {
+		return false, nil
+	}
 	// Tab navigation works on all tabs including confirm, but is
 	// suspended while a text input is being edited so its
 	// characters reach the input.
@@ -419,6 +442,7 @@ func (f *QuestionForm) CollapsedHelp() string { return "answer questions" }
 // batches it shows the active question text and answered count;
 // for single questions it shows just the question text.
 func (f *QuestionForm) DrawCollapsed(scr uv.Screen, area uv.Rectangle) {
+	f.area = area
 	icon := f.Styles.Editor.PromptQuestionIconBlurred.Render()
 	iconWidth := lipgloss.Width(icon)
 	textStyle := f.Styles.Messages.AssistantInfoModel
@@ -487,6 +511,7 @@ func (f *QuestionForm) getQuestionText(idx int) string {
 // showTabs is false (single question), renders content directly
 // without tab chrome.
 func (f *QuestionForm) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
+	f.area = area
 	contentY := area.Min.Y
 
 	chrome := f.tabChrome(area.Dy())
@@ -858,7 +883,7 @@ func (f *QuestionForm) SetHover(x, y int) {
 // HandlePaste implements PasteableEditor. Forwards paste events
 // to the active question component if it supports pasting.
 func (f *QuestionForm) HandlePaste(msg tea.PasteMsg) tea.Cmd {
-	if f.isConfirmTab() {
+	if f.grace.absorb(f.now()) || f.isConfirmTab() {
 		return nil
 	}
 	if f.activeIdx < f.numQuestions {
@@ -873,6 +898,10 @@ func (f *QuestionForm) HandlePaste(msg tea.PasteMsg) tea.Cmd {
 // the click landed on a tab and switches to it, or delegates to
 // the active component for content-area clicks.
 func (f *QuestionForm) HandleMouseClick(x, y int) (bool, bool) {
+	if f.grace.absorb(f.now()) {
+		// A click elsewhere, such as on the chat, is not the form's.
+		return false, image.Pt(x, y).In(f.area)
+	}
 	// Check tabs first.
 	if f.showTabs && f.compositor != nil {
 		hit := f.compositor.Hit(x, y)

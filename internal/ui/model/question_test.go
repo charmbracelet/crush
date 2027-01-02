@@ -1,6 +1,7 @@
 package model
 
 import (
+	"context"
 	"strconv"
 	"testing"
 
@@ -17,7 +18,20 @@ import (
 // question form submits.
 type questionWorkspace struct {
 	*countingWorkspace
-	answers [][]question.Answer
+	answers   [][]question.Answer
+	cancelled []string
+	// pending is what PendingQuestions answers, unless pendingErr is set.
+	pending    []string
+	pendingErr error
+}
+
+func (w *questionWorkspace) QuestionCancel(batchID string) bool {
+	w.cancelled = append(w.cancelled, batchID)
+	return true
+}
+
+func (w *questionWorkspace) PendingQuestions(context.Context) ([]string, error) {
+	return w.pending, w.pendingErr
 }
 
 func (w *questionWorkspace) QuestionAnswer(_ string, responses []question.Answer) bool {
@@ -131,6 +145,7 @@ func TestQuestionReplayKeepsForm(t *testing.T) {
 
 	_, _ = u.Update(questionEvent("b1"))
 	form := u.activeInline
+	endFormGrace(u)
 	_, _ = u.Update(tea.KeyPressMsg{Code: 'x', Text: "x"})
 	u.chat.ScrollToTop()
 

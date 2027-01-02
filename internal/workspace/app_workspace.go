@@ -369,6 +369,14 @@ func (w *AppWorkspace) QuestionCancel(batchID string) bool {
 	return w.app.Questions.Cancel(batchID)
 }
 
+func (w *AppWorkspace) PendingQuestions(context.Context) ([]string, error) {
+	var ids []string
+	for _, req := range w.app.Questions.Pending() {
+		ids = append(ids, req.ID)
+	}
+	return ids, nil
+}
+
 // -- Pinentry --
 
 func (w *AppWorkspace) PinentryRespond(id, secret string) bool {

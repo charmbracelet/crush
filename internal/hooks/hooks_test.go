@@ -640,6 +640,18 @@ func TestAggregationUpdatedInput(t *testing.T) {
 		)
 	})
 
+	t.Run("dotted and special keys are overwritten, not nested", func(t *testing.T) {
+		t.Parallel()
+		agg := aggregate([]HookResult{
+			{Decision: DecisionAllow, UpdatedInput: `{"a.b":"patched","c*d":"star"}`},
+		}, `{"a.b":"orig","c*d":"orig","command":"ls"}`)
+		require.JSONEq(
+			t,
+			`{"a.b":"patched","c*d":"star","command":"ls"}`,
+			agg.UpdatedInput,
+		)
+	})
+
 	t.Run("shallow: nested objects are replaced wholesale", func(t *testing.T) {
 		t.Parallel()
 		agg := aggregate([]HookResult{

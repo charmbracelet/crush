@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"strings"
 
+	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 )
 
@@ -189,7 +190,9 @@ func shallowMerge(base, patch string) (string, error) {
 	}
 	out := base
 	for k, v := range patchMap {
-		next, err := sjson.SetRawBytes([]byte(out), k, v)
+		// Escape the key so sjson treats it as a literal top-level key
+		// rather than a path (a dot would otherwise create a nested object).
+		next, err := sjson.SetRawBytes([]byte(out), gjson.Escape(k), v)
 		if err != nil {
 			return "", err
 		}

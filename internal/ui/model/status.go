@@ -209,10 +209,17 @@ func (s *Status) Draw(scr uv.Screen, area uv.Rectangle) {
 		uv.NewStyledString(helpView).Draw(scr, area)
 	}
 
-	// Render notifications
+	s.DrawMessage(scr, area)
+}
+
+// DrawMessage draws the current notification, if any, over the status area.
+// It is drawn again after the dialogs so a dialog that reaches the status
+// row, like the onboarding ones, does not hide it.
+func (s *Status) DrawMessage(scr uv.Screen, area uv.Rectangle) {
 	if s.msg.IsEmpty() {
 		return
 	}
+	badgeX := area.Min.X + badgeLeftInset
 
 	t := s.com.Styles
 	var indStyle, msgStyle lipgloss.Style

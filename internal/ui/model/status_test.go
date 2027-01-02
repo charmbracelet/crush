@@ -4,9 +4,13 @@ import (
 	"strings"
 	"testing"
 
+	"charm.land/catwalk/v3/pkg/catwalk"
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/permission"
 	"github.com/charmbracelet/crush/internal/ui/attachments"
+	"github.com/charmbracelet/crush/internal/ui/dialog"
+	"github.com/charmbracelet/crush/internal/ui/util"
 	uv "github.com/charmbracelet/ultraviolet"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/stretchr/testify/require"
@@ -93,4 +97,22 @@ func TestStatusNarrowHints(t *testing.T) {
 		}
 		st.ToggleHelp()
 	}
+}
+
+// TestStatusMessageDrawsOverOnboardingDialog verifies a status message stays
+// readable while an onboarding dialog, which sits at the bottom left and
+// reaches the status row, is open.
+func TestStatusMessageDrawsOverOnboardingDialog(t *testing.T) {
+	t.Parallel()
+
+	u := newFrameTestUI(t)
+	u.state = uiOnboarding
+	u.header = newHeader(u.com)
+	d, _ := dialog.NewAPIKeyInput(u.com, true, catwalk.Provider{Name: "Test"}, config.SelectedModel{}, config.SelectedModelTypeLarge)
+	u.dialog.OpenDialog(d)
+	u.status.Show(util.NewInfoMsg("Copied the code to the clipboard"))
+
+	lines := strings.Split(ansi.Strip(u.View().Content), "\n")
+	require.Contains(t, lines[u.layout.status.Min.Y], "Copied the code to the clipboard")
+	require.Contains(t, strings.Join(lines, "\n"), "esc exit", "the rest of the dialog stays visible")
 }

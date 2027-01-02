@@ -5,10 +5,11 @@ description: Locate Crush project logs and use crush logs with --tail and --foll
 tags: Logging, crush logs, debug, debug-lsp
 ---
 
-Sometimes you need to look at logs. Luckily, Crush logs all sorts of
-stuff. Logs are stored in `./.crush/logs/crush.log` relative to the project.
-
-The CLI also contains some helper commands to make perusing recent logs easier:
+`crush logs` reads the project log at `./.crush/logs/crush.log` by default.
+In client/server mode, or when you pass `--host`, it also reads the client
+startup log (`client.log`) and the server log (`crush.log`) from the
+[local cache for that server address](/server/configuration#files).
+It merges recent entries from those files by timestamp.
 
 ```bash
 # Print the last 1000 lines

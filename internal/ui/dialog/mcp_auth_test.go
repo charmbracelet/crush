@@ -198,3 +198,57 @@ func TestMCPAuthOpensBrowserInCommand(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "https://example.com/authorize", string(url))
 }
+
+// TestMCPAuthReportsDeclinedServers verifies that passing over a server says
+// so, since a tool call may be waiting for it.
+func TestMCPAuthReportsDeclinedServers(t *testing.T) {
+	t.Parallel()
+
+	esc, skip := tea.KeyPressMsg{Code: tea.KeyEscape}, tea.KeyPressMsg{Code: 's', Text: "s"}
+	m := newTestMCPAuth("linear", "notion")
+	require.Equal(t, ActionMCPAuthDeclined{Names: []string{"linear"}}, m.HandleMsg(skip))
+	require.Equal(t, ActionMCPAuthDeclined{Names: []string{"notion"}, Close: true}, m.HandleMsg(skip))
+
+	require.Equal(t, ActionMCPAuthDeclined{Names: []string{"linear", "notion"}, Close: true}, newTestMCPAuth("linear", "notion").HandleMsg(esc))
+
+	m = newTestMCPAuth("linear", "notion")
+	m.state = MCPAuthStateAuthenticating
+	require.Equal(t, ActionMCPAuthDeclined{Names: []string{"notion"}, Close: true}, m.HandleMsg(esc))
+}
+
+func TestMCPAuthAddQueuesOnce(t *testing.T) {
+	t.Parallel()
+
+	linear := []mcptools.PendingAuthServer{{Name: "linear"}}
+	m := newTestMCPAuth("linear")
+	m.Add(linear)
+	require.Len(t, m.pending, 1)
+	m.state = MCPAuthStateSuccess
+	m.Add(linear)
+	require.Len(t, m.pending, 2, "it asks for more after it was signed in to")
+}
+
+func TestMCPAuthSaysWhy(t *testing.T) {
+	t.Parallel()
+
+	m := newTestMCPAuth("tracker")
+	// The text wraps, so compare it without the frame and line breaks.
+	text := func() string {
+		out := strings.ReplaceAll(strings.Join(drawFits(t, m, 100, 30), " "), "│", " ")
+		return strings.Join(strings.Fields(out), " ")
+	}
+	ask := func(scopes, callers []string) string {
+		m.Add([]mcptools.PendingAuthServer{{Name: "tracker", Scopes: scopes, Callers: callers}})
+		return text()
+	}
+	require.Contains(t, text(), "Sign in to let Crush use this server.")
+
+	const wants = " would like to reauthorize with these added scopes: "
+	arrow := " " + styles.ArrowRightIcon + " "
+	require.Contains(t, ask([]string{"issues:write"}, []string{"create_issue"}), "Tracker"+arrow+"Create Issue"+wants+"issues:write")
+	require.Contains(t, ask([]string{"a", "b"}, []string{"create_issue", "add_label"}), "Create Issue and 1 more"+wants+"a, b")
+	require.Contains(t, ask([]string{"read"}, []string{"docs://how_to"}), "Tracker"+arrow+"docs://how_to"+wants)
+
+	// The way out stays on a short screen.
+	require.Contains(t, strings.Join(drawFits(t, m, 40, 8), "\n"), "esc cancel")
+}

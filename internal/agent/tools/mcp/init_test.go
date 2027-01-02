@@ -435,7 +435,7 @@ func TestCreateTransport_HeadersResolution(t *testing.T) {
 
 // TestCreateSession_ResolutionFailureUpdatesState pins the user-visible
 // half of the regression fix: when any of command/args/env/headers/url
-// fails to resolve, createSession must publish StateError to the state
+// fails to resolve, connecting must publish StateError to the state
 // map so crush_info and the TUI's MCP status card can render a real
 // error instead of the MCP silently sitting in "starting" or being
 // spawned with an empty credential.
@@ -444,8 +444,11 @@ func TestCreateTransport_HeadersResolution(t *testing.T) {
 // written by the call under test, so they use unique MCP names to keep
 // them independent regardless of ordering.
 func TestCreateSession_ResolutionFailureUpdatesState(t *testing.T) {
-	mgr := NewManager(nil)
+	mgr := NewManager(config.NewTestStore(&config.Config{}))
 	r := shellResolverWithPath(t, nil)
+	mgr.newSession = func(ctx context.Context, name string, m config.MCPConfig, _ config.VariableResolver, optIn bool) (*ClientSession, error) {
+		return mgr.createSession(ctx, name, m, r, optIn)
+	}
 
 	tests := []struct {
 		name            string
@@ -545,9 +548,8 @@ func TestCreateSession_ResolutionFailureUpdatesState(t *testing.T) {
 			mgr.states.Del(tc.mcpName)
 			t.Cleanup(func() { mgr.states.Del(tc.mcpName) })
 
-			sess, err := mgr.createSession(t.Context(), tc.mcpName, tc.cfg, r, false)
+			err := mgr.initClient(t.Context(), tc.mcpName, tc.cfg, mgr.currentGen(tc.mcpName))
 			require.Error(t, err)
-			require.Nil(t, sess)
 			require.Contains(t, err.Error(), tc.wantErrContains)
 
 			info, ok := mgr.GetState(tc.mcpName)
@@ -683,7 +685,7 @@ func TestReconcile(t *testing.T) {
 					PendingConfig: s.pending,
 				}
 			}
-			got := reconcile(tc.current, running)
+			got := reconcile(tc.current, running, nil)
 			require.Equal(t, tc.want, got)
 		})
 	}

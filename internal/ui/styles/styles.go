@@ -642,6 +642,7 @@ type Styles struct {
 			Success      lipgloss.Style // Positive status text (e.g. "Authentication successful!")
 			Link         lipgloss.Style // Underlined verification URL
 			Enter        lipgloss.Style // "enter" keyword highlight in instructions
+			Scope        lipgloss.Style // Access an MCP server asks for
 			ErrorText    lipgloss.Style // Error message when authentication fails
 			StatusText   lipgloss.Style // Narrative status text ("Initializing...", "Verifying...", etc.)
 			UserCodeBg   color.Color    // Background color of the centered user-code box

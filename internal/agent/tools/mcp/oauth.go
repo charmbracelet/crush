@@ -61,6 +61,12 @@ func (s configTokenStore) Save(tok *oauth.Token) {
 	slog.Info("Persisted MCP OAuth token", "name", s.name)
 }
 
+func (s configTokenStore) SaveRefreshed(old, refreshed *oauth.Token) {
+	if err := s.cfg.SaveRefreshedMCPToken(s.name, old, refreshed); err != nil {
+		slog.Warn("Failed to persist refreshed MCP OAuth token", "name", s.name, "error", err)
+	}
+}
+
 func (s configTokenStore) Remove(rejected *oauth.Token, reason error) *oauth.Token {
 	newer, err := s.cfg.RemoveRejectedMCPToken(s.name, rejected)
 	switch {

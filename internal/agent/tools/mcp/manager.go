@@ -7,6 +7,8 @@ import (
 	"io"
 	"log/slog"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/csync"
@@ -36,7 +38,8 @@ type Manager struct {
 	renewals *csync.Map[string, *semaphore.Weighted]
 	// stale holds how to refresh the lists that failed, for when their server
 	// answers again.
-	stale *csync.Map[staleList, func()]
+	stale     *csync.Map[staleList, func()]
+	canSignIn atomic.Pointer[func() bool]
 	// suppressMus allows one browser-suppressed OAuth flow per server.
 	suppressMus keyedMutex
 	reinit      coalescer
@@ -45,9 +48,13 @@ type Manager struct {
 	commitMu sync.Mutex
 	// gens is bumped by teardown so in-flight attempts fail to commit; guarded by commitMu.
 	gens map[string]uint64
+	// signIns are the servers that want more scopes, one each; guarded by commitMu.
+	signIns map[string]*pendingSignIn
 	// closed is set by Close; guarded by commitMu.
 	closed bool
 
+	// signInWait is how long a call waits for a sign-in to start; a seam for tests.
+	signInWait time.Duration
 	// newSession creates a client session; a seam so tests can skip real transports.
 	newSession func(ctx context.Context, name string, m config.MCPConfig, resolver config.VariableResolver, channelOptIn bool) (*ClientSession, error)
 }
@@ -64,10 +71,13 @@ func NewManager(cfg *config.ConfigStore) *Manager {
 		resources: csync.NewMap[string, []*Resource](),
 		renewals:  csync.NewMap[string, *semaphore.Weighted](),
 		stale:     csync.NewMap[staleList, func()](),
-		broker:    pubsub.NewBroker[Event](),
-		init:      newInitGate(),
-		gens:      map[string]uint64{},
+
+		broker:  pubsub.NewBroker[Event](),
+		init:    newInitGate(),
+		gens:    map[string]uint64{},
+		signIns: map[string]*pendingSignIn{},
 	}
+	mgr.signInWait = signInWait
 	mgr.newSession = mgr.createSession
 	return mgr
 }
@@ -132,9 +142,7 @@ func (mgr *Manager) Close(ctx context.Context) error {
 	mgr.closed = true
 	open := map[string]*ClientSession{}
 	for name := range mgr.sessions.Copy() {
-		if session, ok := mgr.sessions.Take(name); ok {
-			open[name] = session
-		}
+		open[name] = mgr.drop(name, ErrClientNotFound)
 	}
 	mgr.commitMu.Unlock()
 
@@ -159,13 +167,28 @@ func (mgr *Manager) Close(ctx context.Context) error {
 	}
 	wg.Wait()
 	for name := range mgr.authURLs.Copy() {
-		mgr.clearMCPData(name)
+		mgr.teardown(name)
 	}
 	for name := range mgr.states.Copy() {
-		mgr.clearMCPData(name)
+		mgr.teardown(name)
 		mgr.states.Del(name)
 	}
 	return nil
+}
+
+// drop takes a server's session, which the caller closes, along with what it
+// offers and the sign-in its calls wait for. The caller holds commitMu.
+func (mgr *Manager) drop(name string, err error) *ClientSession {
+	session, _ := mgr.sessions.Take(name)
+	mgr.tools.Del(name)
+	mgr.prompts.Del(name)
+	mgr.resources.Del(name)
+	mgr.clearStale(name)
+	mgr.endSignIn(name, err)
+	if h, ok := mgr.authURLs.Take(name); ok {
+		h.Close()
+	}
+	return session
 }
 
 // commit registers s as name's session and runs publish, atomically with
@@ -181,6 +204,7 @@ func (mgr *Manager) commit(name string, gen uint64, s *ClientSession, publish fu
 		go closeSession(name, old)
 	}
 	mgr.clearStale(name)
+	mgr.endSignIn(name, nil)
 	publish()
 	return true
 }
@@ -233,16 +257,27 @@ func (mgr *Manager) refreshOnce(ctx context.Context, name, kind string, count fu
 		// server that is only busy, and keep the next call from asking the
 		// user to sign in again.
 		current, _ := mgr.sessions.Get(name)
-		if current == session && !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled) && !isOAuthInitErr(err) {
+		if current == session && !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, context.Canceled) && !isOAuthInitErr(err) && !mcpoauth.IsRefusal(err) {
 			mgr.updateState(name, StateError, err, session, Counts{})
 		}
 		return fmt.Errorf("refresh %s for MCP %s: %w", kind, name, err)
 	}
 	mgr.stale.Del(staleList{name, kind})
-	prev, _ := mgr.states.Get(name)
-	*count(&prev.Counts) = n
-	mgr.updateState(name, StateConnected, nil, session, prev.Counts)
+	mgr.updateCount(name, session, count, n)
 	return nil
+}
+
+// updateCount records how long one of a session's lists is, unless the session
+// was replaced since.
+func (mgr *Manager) updateCount(name string, session *ClientSession, count func(*Counts) *int, n int) {
+	mgr.commitMu.Lock()
+	defer mgr.commitMu.Unlock()
+	if current, ok := mgr.sessions.Get(name); !ok || current != session {
+		return
+	}
+	info, _ := mgr.states.Get(name)
+	*count(&info.Counts) = n
+	mgr.setState(name, info.State, nil, session, info.Counts)
 }
 
 // clearStale forgets the lists of a server that were to be refreshed.
@@ -264,21 +299,7 @@ func (mgr *Manager) currentGen(name string) uint64 {
 func (mgr *Manager) teardown(name string) {
 	mgr.commitMu.Lock()
 	mgr.gens[name]++
-	session, ok := mgr.sessions.Take(name)
+	session := mgr.drop(name, ErrClientNotFound)
 	mgr.commitMu.Unlock()
-	if ok {
-		closeSession(name, session)
-	}
-	mgr.clearMCPData(name)
-}
-
-// clearMCPData removes a server's tools, prompts, resources and auth handler.
-func (mgr *Manager) clearMCPData(name string) {
-	mgr.tools.Del(name)
-	mgr.prompts.Del(name)
-	mgr.resources.Del(name)
-	mgr.clearStale(name)
-	if h, ok := mgr.authURLs.Take(name); ok {
-		h.Close()
-	}
+	closeSession(name, session)
 }

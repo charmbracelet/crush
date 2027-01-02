@@ -50,6 +50,9 @@ type ClientSession struct {
 	// channelCapable reports whether the server declared the claude/channel
 	// capability, whether or not it was opted in.
 	channelCapable bool
+	// wanted is what a login the session could not be replaced with still
+	// lacked; guarded by commitMu.
+	wanted *mcpoauth.InsufficientScopeError
 }
 
 // Close cancels the session context and then closes the underlying session.
@@ -247,8 +250,7 @@ func (mgr *Manager) initClient(ctx context.Context, name string, m config.MCPCon
 	// silent refresh. Only defer to the UI if no token is available at
 	// all or the token is structurally invalid (empty access token).
 	if m.OAuth && m.Type == config.MCPHttp && !hasUsableToken(m.OAuthToken) {
-		mgr.updateState(name, StateNeedsAuth, nil, nil, Counts{}, withChannelOptIn(mgr.channelOptIn(name, m)))
-		mgr.clearMCPData(name)
+		mgr.connectFailed(name, m, gen, mcpoauth.ErrInteractiveAuthRequired, true)
 		slog.Info("MCP server requires OAuth authentication", "name", name)
 		return nil
 	}
@@ -260,19 +262,41 @@ func (mgr *Manager) initClient(ctx context.Context, name string, m config.MCPCon
 		// valid (e.g. refresh token expired or revoked) or no token
 		// could be obtained, prompt the user to re-authenticate instead
 		// of leaving the server stuck in StateError.
-		if m.OAuth && m.Type == config.MCPHttp && isOAuthInitErr(err) {
-			mgr.updateState(name, StateNeedsAuth, nil, nil, Counts{})
-			slog.Info("MCP OAuth token is no longer valid, re-authentication required", "name", name, "error", err)
-			return nil
+		login := m.OAuth && m.Type == config.MCPHttp && isOAuthInitErr(err)
+		mgr.connectFailed(name, m, gen, err, login)
+		if !login {
+			return err
 		}
-		return err
+		slog.Info("MCP OAuth token is no longer valid, re-authentication required", "name", name, "error", err)
 	}
 	return nil
 }
 
+// connectFailed records why an attempt to connect failed, unless name was torn
+// down since gen. login reports that only signing in helps.
+func (mgr *Manager) connectFailed(name string, m config.MCPConfig, gen uint64, err error, login bool) {
+	optIn := withChannelOptIn(mgr.channelOptIn(name, m))
+	mgr.commitMu.Lock()
+	if mgr.closed || mgr.gens[name] != gen {
+		mgr.commitMu.Unlock()
+		return
+	}
+	var dead *ClientSession
+	if login {
+		// Clear first: a client may start the sign-in as soon as it hears of it,
+		// and clearing would end that.
+		dead = mgr.drop(name, err)
+		mgr.setState(name, StateNeedsAuth, nil, nil, Counts{}, optIn)
+	} else {
+		dead = mgr.setState(name, StateError, maybeTimeoutErr(err, mcpTimeout(m)), nil, Counts{})
+	}
+	mgr.commitMu.Unlock()
+	closeSession(name, dead)
+}
+
 // connectAndRegister creates a session, lists its tools, prompts and
 // resources, and commits them with StateConnected unless name was torn down
-// since gen.
+// since gen. The caller records a failure.
 func (mgr *Manager) connectAndRegister(ctx context.Context, name string, m config.MCPConfig, gen uint64) (*ClientSession, error) {
 	session, err := mgr.openSession(ctx, name, m)
 	if err != nil {
@@ -294,7 +318,6 @@ func (mgr *Manager) register(ctx context.Context, name string, m config.MCPConfi
 	tools, err := getTools(ctx, session)
 	if err != nil {
 		slog.Error("Error listing tools", "error", err)
-		mgr.updateState(name, StateError, err, nil, Counts{})
 		closeSession(name, session)
 		return nil, err
 	}
@@ -302,7 +325,6 @@ func (mgr *Manager) register(ctx context.Context, name string, m config.MCPConfi
 	prompts, err := getPrompts(ctx, session)
 	if err != nil {
 		slog.Error("Error listing prompts", "error", err)
-		mgr.updateState(name, StateError, err, nil, Counts{})
 		closeSession(name, session)
 		return nil, err
 	}
@@ -320,7 +342,7 @@ func (mgr *Manager) register(ctx context.Context, name string, m config.MCPConfi
 			Prompts:   mgr.updatePrompts(name, prompts),
 			Resources: mgr.updateResources(name, resources),
 		}
-		mgr.updateState(name, StateConnected, nil, session, counts, withConfig(m))
+		mgr.setState(name, StateConnected, nil, session, counts, withConfig(m))
 	}) {
 		slog.Debug("Discarding stale MCP session", "name", name)
 		closeSession(name, session)
@@ -459,19 +481,22 @@ func (mgr *Manager) getOrRenewClient(ctx context.Context, name string) (*ClientS
 	// Capture the generation so a reconcile teardown that lands mid-renewal
 	// invalidates this rebuild instead of letting it clobber the newer one.
 	gen := mgr.currentGen(name)
+	// If an OAuth MCP fails to reconnect, prompt the user to
+	// re-authenticate instead of leaving it in an error state.
+	login := m.OAuth && m.Type == config.MCPHttp
 	newSess, err := mgr.openSession(ctx, name, m)
+	if err == nil {
+		newSess, err = mgr.register(ctx, name, m, gen, newSess)
+		login = login && err != nil && isOAuthInitErr(err)
+	}
 	if err != nil {
-		mgr.clearMCPData(name)
-		// If an OAuth MCP fails to reconnect, prompt the user to
-		// re-authenticate instead of leaving it in an error state.
-		if m.OAuth && m.Type == config.MCPHttp {
-			mgr.updateState(name, StateNeedsAuth, nil, nil, Counts{})
+		mgr.connectFailed(name, m, gen, err, login)
+		if login {
 			slog.Info("MCP OAuth session expired, re-authentication required", "name", name, "error", err)
 		}
 		return nil, err
 	}
-
-	return mgr.register(ctx, name, m, gen, newSess)
+	return newSess, nil
 }
 
 // maxPingTimeout leaves a caller that gives up after 30 seconds, as prompts
@@ -498,10 +523,13 @@ func pingSession(ctx context.Context, s *ClientSession, timeout time.Duration) e
 	return err
 }
 
-// closeSession closes an MCP session, logging only unexpected errors. EOF,
+// closeSession closes an MCP session, if any, logging only unexpected errors. EOF,
 // context cancellation, and a killed child are the ordinary result of tearing
 // a session down and are not worth surfacing.
 func closeSession(name string, s *ClientSession) {
+	if s == nil {
+		return
+	}
 	if err := s.Close(); err != nil &&
 		!errors.Is(err, io.EOF) &&
 		!errors.Is(err, context.Canceled) &&
@@ -550,6 +578,15 @@ func withChannelOptIn(optIn bool) stateOpt {
 //     StateDisabled clears both so a later re-enable with an unchanged config
 //     is seen as new rather than skipped as already initialized.
 func (mgr *Manager) updateState(name string, state State, err error, client *ClientSession, counts Counts, opts ...stateOpt) {
+	mgr.commitMu.Lock()
+	dead := mgr.setState(name, state, err, client, counts, opts...)
+	mgr.commitMu.Unlock()
+	closeSession(name, dead)
+}
+
+// setState is updateState for callers that hold commitMu. They close the
+// session it returns once they let go of that, since closing may take a while.
+func (mgr *Manager) setState(name string, state State, err error, client *ClientSession, counts Counts, opts ...stateOpt) (dead *ClientSession) {
 	prev, _ := mgr.states.Get(name)
 	info := prev
 	info.Name = name
@@ -577,31 +614,12 @@ func (mgr *Manager) updateState(name string, state State, err error, client *Cli
 		// A session that has errored is dead to us: close it so the child
 		// process and its stdio pipes are released, and clear its registry
 		// entries so the agent stops advertising capabilities it can no
-		// longer call (without that, crush_info / the `/mcp` menu and the
-		// tool list handed to the LLM diverge). Crucially, close exactly the
-		// session that errored (the client argument): if the registry
-		// already holds a DIFFERENT session — a newer, healthy one another
-		// path installed — leave it and its registrations alone. Closing
-		// "whatever is in the map" here let a stale error transition (e.g. a
-		// refresh that raced a renewal) tear down the healthy replacement.
-		switch {
-		case client != nil:
-			if cur, ok := mgr.sessions.Get(name); ok && cur == client {
-				mgr.sessions.Del(name)
-				mgr.tools.Del(name)
-				mgr.prompts.Del(name)
-				mgr.resources.Del(name)
-			}
-			closeSession(name, client)
-		default:
-			// No specific session errored (e.g. connect itself failed);
-			// anything still registered under this name is unusable.
-			if old, ok := mgr.sessions.Take(name); ok {
-				closeSession(name, old)
-			}
-			mgr.tools.Del(name)
-			mgr.prompts.Del(name)
-			mgr.resources.Del(name)
+		// longer call. Only the session that errored: a newer one that
+		// another path installed meanwhile stays. Without a specific one,
+		// connecting failed, and whatever is registered is unusable.
+		dead = client
+		if current, _ := mgr.sessions.Get(name); client == nil || client == current {
+			dead = mgr.drop(name, err)
 		}
 		// Never publish a dead session on the state.
 		info.Client = nil
@@ -616,6 +634,7 @@ func (mgr *Manager) updateState(name string, state State, err error, client *Cli
 		Error:  err,
 		Counts: counts,
 	})
+	return dead
 }
 
 func (mgr *Manager) createSession(ctx context.Context, name string, m config.MCPConfig, resolver config.VariableResolver, channelOptIn bool) (*ClientSession, error) {
@@ -631,7 +650,6 @@ func (mgr *Manager) createSession(ctx context.Context, name string, m config.MCP
 
 	transport, oauthHandler, err := createTransport(mcpCtx, mgr.cfg, name, m, resolver)
 	if err != nil {
-		mgr.updateState(name, StateError, err, nil, Counts{})
 		slog.Error("Error creating MCP client", "error", err, "name", name)
 		cancel()
 		cancelTimer.Stop()
@@ -713,7 +731,6 @@ func (mgr *Manager) createSession(ctx context.Context, name string, m config.MCP
 	session, err := client.Connect(mcpCtx, transport, nil)
 	if err != nil {
 		err = maybeStdioErr(err, transport)
-		mgr.updateState(name, StateError, maybeTimeoutErr(err, timeout), nil, Counts{})
 		slog.Error("MCP client failed to initialize", "error", err, "name", name)
 		cancel()
 		cancelTimer.Stop()

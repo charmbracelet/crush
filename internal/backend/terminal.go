@@ -66,9 +66,20 @@ func (b *Backend) addTerminalStreams(workspaceID, clientID string, delta int) {
 		return
 	}
 	ws.clientsMu.Lock()
-	defer ws.clientsMu.Unlock()
 	if cs, ok := ws.clients[clientID]; ok {
 		cs.terminalStreams = max(cs.terminalStreams+delta, 0)
+	}
+	ws.clientsMu.Unlock()
+	if delta < 0 {
+		ws.recheckSignIns()
+	}
+}
+
+// recheckSignIns ends the calls that wait for a sign-in nobody is left to ask
+// for. It must not be called with clientsMu held.
+func (ws *Workspace) recheckSignIns() {
+	if ws.App != nil && ws.MCPManager != nil {
+		ws.MCPManager.RecheckSignIns()
 	}
 }
 

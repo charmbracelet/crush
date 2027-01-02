@@ -16,15 +16,14 @@ func (mgr *Manager) Prompts() iter.Seq2[string, []*Prompt] {
 
 // GetPromptMessages retrieves the content of an MCP prompt with the given arguments.
 func (mgr *Manager) GetPromptMessages(ctx context.Context, clientName, promptName string, args map[string]string) ([]string, error) {
-	c, err := mgr.getOrRenewClient(ctx, clientName)
-	if err != nil {
-		return nil, err
-	}
-	result, err := c.GetPrompt(ctx, &mcp.GetPromptParams{
-		Name:      promptName,
-		Arguments: args,
-	})
-	if err != nil {
+	var result *mcp.GetPromptResult
+	if err := mgr.call(ctx, clientName, promptName, func(c *ClientSession) (err error) {
+		result, err = c.GetPrompt(ctx, &mcp.GetPromptParams{
+			Name:      promptName,
+			Arguments: args,
+		})
+		return err
+	}); err != nil {
 		return nil, err
 	}
 

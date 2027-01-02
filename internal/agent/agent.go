@@ -970,7 +970,8 @@ func (a *sessionAgent) runTurn(ctx, genCtx context.Context, call SessionAgentCal
 	}
 	serverInstructions := make(map[string]string)
 	for name, server := range a.mcp.GetStates() {
-		if server.State != mcp.StateConnected || foreignMCP[name] {
+		// A server that asks for more access still has a session.
+		if server.Client == nil || foreignMCP[name] {
 			continue
 		}
 		serverInstructions[name] = server.Client.InitializeResult().Instructions

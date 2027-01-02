@@ -199,6 +199,10 @@ type SkillSetDisabledRequest struct {
 type MCPPendingAuthServer struct {
 	Name string `json:"name"`
 	URL  string `json:"url"`
+	// Scopes are what a server the user is signed in to wants on top, and
+	// Callers the tools, prompts and resources that need them.
+	Scopes  []string `json:"scopes,omitempty"`
+	Callers []string `json:"callers,omitempty"`
 }
 
 // MCPAuthResponse describes the result of an MCP authentication request.

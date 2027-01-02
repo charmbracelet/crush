@@ -3,10 +3,13 @@ package dialog
 import (
 	"context"
 	"fmt"
+	"slices"
+	"strings"
 
 	"charm.land/bubbles/v2/key"
 	"charm.land/bubbles/v2/spinner"
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	mcptools "github.com/charmbracelet/crush/internal/agent/tools/mcp"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	uv "github.com/charmbracelet/ultraviolet"
@@ -123,13 +126,18 @@ func (m *MCPAuth) HandleMsg(msg tea.Msg) Action {
 			}
 		case key.Matches(msg, m.keyMap.Skip):
 			switch {
-			case m.state == MCPAuthStatePrompt,
-				m.state == MCPAuthStateError && m.hasNext():
+			case m.state == MCPAuthStatePrompt:
+				declined := m.currentServer().Name
+				if m.advance() != nil {
+					return ActionMCPAuthDeclined{Names: []string{declined}, Close: true}
+				}
+				return ActionMCPAuthDeclined{Names: []string{declined}}
+			case m.state == MCPAuthStateError && m.hasNext():
 				return m.advance()
 			}
 		case key.Matches(msg, CloseKey):
 			m.CancelAuth()
-			return ActionClose{}
+			return ActionMCPAuthDeclined{Names: m.unanswered(), Close: true}
 		}
 
 	case ActionMCPAuthComplete:
@@ -144,6 +152,36 @@ func (m *MCPAuth) HandleMsg(msg tea.Msg) Action {
 		return nil
 	}
 	return nil
+}
+
+// unanswered names the servers the user has not started to sign in to.
+func (m *MCPAuth) unanswered() []string {
+	first := m.current
+	if m.state != MCPAuthStatePrompt {
+		first++ // Its sign-in reports how it ended itself.
+	}
+	var names []string
+	for _, server := range m.pending[min(first, len(m.pending)):] {
+		names = append(names, server.Name)
+	}
+	return names
+}
+
+// Add queues the servers that are not waiting for the user already.
+func (m *MCPAuth) Add(servers []mcptools.PendingAuthServer) {
+	first := m.current
+	if m.state == MCPAuthStateSuccess || m.state == MCPAuthStateError {
+		first++ // Done with, so it may ask again.
+	}
+	waiting := m.pending[min(first, len(m.pending)):]
+	for _, server := range servers {
+		i := slices.IndexFunc(waiting, func(s mcptools.PendingAuthServer) bool { return s.Name == server.Name })
+		if i >= 0 {
+			waiting[i] = server // It may ask for more by now.
+			continue
+		}
+		m.pending = append(m.pending, server)
+	}
 }
 
 func (m *MCPAuth) startAuth() Action {
@@ -245,7 +283,7 @@ func (m *MCPAuth) body(innerWidth int) []authPart {
 
 	switch m.state {
 	case MCPAuthStatePrompt:
-		return []authPart{gap, urlText(server.URL), gap}
+		return append(m.reason(innerWidth), gap, urlText(server.URL), gap)
 
 	case MCPAuthStateAuthenticating:
 		waiting := authSpinnerLine(t, m.spinner, innerWidth, "Waiting for authorization...")
@@ -263,6 +301,39 @@ func (m *MCPAuth) body(innerWidth int) []authPart {
 
 	default:
 		return nil
+	}
+}
+
+// reason says why the user is asked to sign in.
+func (m *MCPAuth) reason(innerWidth int) []authPart {
+	t := m.com.Styles
+	text := t.Dialog.PromptMessage.UnsetPadding()
+	server := m.currentServer()
+	block := lipgloss.NewStyle().Width(innerWidth).Padding(0, 1)
+	if len(server.Scopes) == 0 {
+		return []authPart{authGapPart(), authTextPart(block.Render(text.Render("Sign in to let Crush use this server.")))}
+	}
+	// Named like the tool call that waits for this.
+	who := t.Tool.MCPName.Render(prettyName(server.Name))
+	if n := len(server.Callers); n > 0 {
+		caller := server.Callers[0]
+		if !strings.Contains(caller, "://") { // Not the URI of a resource.
+			caller = prettyName(caller)
+		}
+		who += " " + t.Tool.MCPArrow.String() + " " + t.Tool.MCPToolName.Render(caller)
+		if n > 1 {
+			who += text.Render(fmt.Sprintf(" and %d more", n-1))
+		}
+	}
+	scopes := make([]string, len(server.Scopes))
+	for i, scope := range server.Scopes {
+		scopes[i] = t.Dialog.OAuth.Scope.Render(scope)
+	}
+	return []authPart{
+		authGapPart(),
+		authTextPart(block.Render(who + text.Render(" would like to reauthorize with these added scopes:"))),
+		authGapPart(),
+		authClipPart(block.Render(strings.Join(scopes, t.Dialog.OAuth.StatusText.Render(", ")))),
 	}
 }
 

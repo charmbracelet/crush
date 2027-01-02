@@ -99,6 +99,9 @@ type Handler struct {
 
 	mu          sync.Mutex
 	cachedToken *oauth2.Token
+	login       *oauth.Token // The last one handed to the store.
+	scopes      []string     // What the current login was granted.
+	wanted      []string     // What the next one has to add.
 	authURL     string
 	serverURL   string
 
@@ -119,8 +122,11 @@ var _ auth.OAuthHandler = (*Handler)(nil)
 
 // TokenStore persists an MCP server's OAuth token across restarts.
 type TokenStore interface {
-	// Save records a newly obtained or refreshed token.
+	// Save records the token of a new login.
 	Save(*oauth.Token)
+	// SaveRefreshed records a token refreshed from old, unless another login
+	// was saved since.
+	SaveRefreshed(old, refreshed *oauth.Token)
 	// Remove forgets a token the server rejected for good. If another process
 	// has already saved a different one, it is kept and returned.
 	Remove(rejected *oauth.Token, reason error) *oauth.Token
@@ -188,6 +194,9 @@ func NewHandler(
 		interactive: interactive,
 		store:       store,
 	}
+	if savedToken != nil {
+		h.scopes = savedToken.Scopes
+	}
 	receiver.handler = h
 
 	// newTokenSource is the SDK hook invoked once after a successful code
@@ -197,16 +206,25 @@ func NewHandler(
 	// discovered endpoints, which we persist alongside the token so a
 	// later start can refresh without rediscovery.
 	newTokenSource := func(ctx context.Context, cfg *oauth2.Config, tok *oauth2.Token) (oauth2.TokenSource, error) {
-		h.persist(cfg, tok)
+		h.mu.Lock()
+		h.scopes = cfg.Scopes
+		h.mu.Unlock()
+		h.store.Save(h.record(cfg, tok))
 		base := cfg.TokenSource(ctx, tok)
-		return newSavingTokenSource(base, cfg, tok, h.persist, h.invalidate), nil
+		return newSavingTokenSource(base, cfg, tok, h.persistRefreshed, h.invalidate), nil
 	}
 
 	cfg := &auth.AuthorizationCodeHandlerConfig{
 		RedirectURL:              redirectURL,
 		AuthorizationCodeFetcher: receiver.fetchAuthorizationCode,
 		RequestRefreshToken:      true,
-		NewTokenSource:           newTokenSource,
+		// The SDK only remembers what it was granted since the last start.
+		ScopeFilter: func(asked []string) []string {
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			return unionScopes(unionScopes(h.scopes, h.wanted), asked)
+		},
+		NewTokenSource: newTokenSource,
 		// Some servers (e.g. Sentry) send the RFC 9207 iss parameter
 		// without advertising it in their metadata. Accept a matching
 		// unadvertised iss instead of failing the flow.
@@ -269,7 +287,7 @@ func NewHandler(
 		}
 		refreshCtx := context.WithValue(context.Background(), oauth2.HTTPClient, cfg.Client)
 		base := oc.TokenSource(refreshCtx, restored)
-		cfg.InitialTokenSource = newSavingTokenSource(base, oc, restored, h.persist, h.invalidate)
+		cfg.InitialTokenSource = newSavingTokenSource(base, oc, restored, h.persistRefreshed, h.invalidate)
 		h.cachedToken = restored
 	}
 
@@ -387,6 +405,11 @@ func (h *Handler) Authorize(ctx context.Context, req *http.Request, resp *http.R
 	// Never open a browser for a background connection (e.g. startup). The
 	// caller surfaces a needs-auth state and the user triggers the
 	// interactive flow via a handler created with interactive=true.
+	if !IsInteractive(ctx) {
+		if err := h.refusal(req, resp); err != nil {
+			return err
+		}
+	}
 	if !h.MaySignIn(ctx) {
 		return ErrInteractiveAuthRequired
 	}
@@ -435,15 +458,20 @@ func (h *Handler) someoneAnswers(ctx context.Context) bool {
 	return !h.suppressBrowser
 }
 
-// persist records the latest token in memory and hands a serialisable
-// copy (including the client registration and endpoints from cfg) to the
-// store.
-func (h *Handler) persist(cfg *oauth2.Config, tok *oauth2.Token) {
+// record keeps the latest token in memory and returns a serialisable copy,
+// including the client registration and endpoints from cfg.
+func (h *Handler) record(cfg *oauth2.Config, tok *oauth2.Token) *oauth.Token {
 	h.mu.Lock()
 	h.cachedToken = tok
+	// A server only has to name the scopes if they changed.
+	if granted, _ := tok.Extra("scope").(string); granted != "" {
+		h.scopes = strings.Fields(granted)
+	}
+	scopes := h.scopes
 	h.mu.Unlock()
 
 	out := &oauth.Token{
+		Scopes:       scopes,
 		AccessToken:  tok.AccessToken,
 		RefreshToken: tok.RefreshToken,
 		NoExpiry:     tok.Expiry.IsZero(),
@@ -461,7 +489,15 @@ func (h *Handler) persist(cfg *oauth2.Config, tok *oauth2.Token) {
 			AuthStyle:    int(cfg.Endpoint.AuthStyle),
 		}
 	}
-	h.store.Save(out)
+	h.mu.Lock()
+	h.login = out
+	h.mu.Unlock()
+	return out
+}
+
+// persistRefreshed saves a token that was refreshed from old.
+func (h *Handler) persistRefreshed(cfg *oauth2.Config, old, tok *oauth2.Token) {
+	h.store.SaveRefreshed(&oauth.Token{AccessToken: old.AccessToken, RefreshToken: old.RefreshToken}, h.record(cfg, tok))
 }
 
 // invalidate drops the rejected token from memory and from the store.
@@ -721,6 +757,12 @@ func (r *callbackReceiver) fetchAuthorizationCode(ctx context.Context, args *aut
 	suppress := r.handler.suppressBrowser
 	onSignIn := r.handler.onSignIn
 	r.handler.mu.Unlock()
+	defer func() {
+		// The link is of no use once the sign-in is over.
+		r.handler.mu.Lock()
+		r.handler.authURL = ""
+		r.handler.mu.Unlock()
+	}()
 
 	ctx, cancel := context.WithTimeout(ctx, signInTimeout)
 	defer cancel()

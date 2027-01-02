@@ -492,6 +492,12 @@ func (c *Config) configureProviders(ctx context.Context, store *ConfigStore, env
 		prepared.BaseURL = p.APIEndpoint
 		prepared.APIKey = p.APIKey
 		prepared.Type = p.Type
+		if config.Type != "" {
+			// An explicit user type wins over the catalog's. Normalize legacy
+			// names (e.g. "anthropic") so they reach the wire layer in the v3
+			// form the provider builders expect.
+			prepared.Type = NormalizeProviderType(config.Type)
+		}
 		prepared.Models = p.Models
 		prepared.ExtraHeaders = headers
 		affinityHeader, err := resolveSessionAffinityHeader(string(p.ID), config.SessionAffinityHeader, p.SessionAffinityHeader)

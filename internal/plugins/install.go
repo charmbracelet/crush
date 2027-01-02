@@ -47,6 +47,16 @@ type Result struct {
 // every file came from. Installing a repository that is already installed
 // refreshes it, so the operation is idempotent.
 func Install(ctx context.Context, opts Options) (Result, error) {
+	release, err := lockPlugin(ctx, opts.Root, opts.Source)
+	if err != nil {
+		return Result{}, err
+	}
+	defer release()
+	return installLocked(ctx, opts)
+}
+
+// installLocked runs with the mutation lock held by Install or Update.
+func installLocked(ctx context.Context, opts Options) (Result, error) {
 	if !opts.Source.Valid() {
 		return Result{}, fmt.Errorf("invalid repository %q", opts.Source)
 	}

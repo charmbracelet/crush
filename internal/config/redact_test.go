@@ -32,6 +32,8 @@ var redactTestSecrets = []string{
 	"${HEADER_KEY}",
 	"$MCP_TOKEN",
 	"${STARTUP_REF}",
+	"search-api-key",
+	"search-header-secret",
 }
 
 // redactTestConfig returns a Config that holds a secret, or a variable reference, in every field Redacted covers.
@@ -82,6 +84,13 @@ func redactTestConfig(expiresAt int64) *Config {
 		},
 		Env:     map[string]string{"STARTUP": "startup-env-secret", "PASS": "${STARTUP_REF}"},
 		Options: &Options{DataDirectory: ".crush"},
+		Tools: Tools{WebSearch: ToolWebSearch{
+			Provider: "kagi",
+			Providers: map[string]WebSearchProvider{
+				"kagi":    {APIKey: "search-api-key"},
+				"searxng": {URL: "https://searx.example.com", Headers: map[string]string{"X-Token": "search-header-secret"}},
+			},
+		}},
 	}
 }
 
@@ -200,6 +209,10 @@ var safeFields = map[string]bool{
 	"config.TUIOptions.ExitBanner":                true,
 	"config.TUIOptions.Scrollbar":                 true,
 	"config.TUIOptions.Timestamps":                true,
+	"config.ToolWebSearch.Provider":               true,
+	"config.WebSearchProvider.Body":               true,
+	"config.WebSearchProvider.Results":            true,
+	"config.WebSearchProvider.URL":                true,
 	"hooks.HookConfig.Command":                    true,
 	"hooks.HookConfig.Matcher":                    true,
 	"hooks.HookConfig.Name":                       true,

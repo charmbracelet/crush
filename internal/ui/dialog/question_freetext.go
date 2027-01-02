@@ -67,10 +67,11 @@ func NewFreeText(sty *styles.Styles, req question.Question) *FreeText {
 // an answer; handled reports the key was used.
 //
 // The editor has two states. While editing, keys go to the textarea
-// and esc returns to selection, keeping the typed text. While not
-// editing, enter activates the editor, esc is left unused so it
-// cancels the batch, and form-level keys such as [ and ] stay
-// available.
+// and esc returns to selection, keeping the typed text. When the
+// answer is still empty, esc is left unused so it cancels the batch
+// right away instead of requiring a second esc. While not editing,
+// enter activates the editor, esc is left unused so it cancels the
+// batch, and form-level keys such as [ and ] stay available.
 func (d *FreeText) HandleKey(msg tea.KeyPressMsg) (done, handled bool, cmd tea.Cmd) {
 	d.wheelActive = false
 	if !d.editor.Focused() {
@@ -81,6 +82,10 @@ func (d *FreeText) HandleKey(msg tea.KeyPressMsg) (done, handled bool, cmd tea.C
 	}
 	switch {
 	case key.Matches(msg, d.keyClose):
+		if strings.TrimSpace(d.editor.Value()) == "" {
+			d.editor.Blur()
+			return false, false, nil
+		}
 		d.editor.Blur()
 		return false, true, nil
 	case key.Matches(msg, d.keyEnter):
@@ -127,6 +132,9 @@ func (d *FreeText) GetRequest() question.Question { return d.Request }
 func (d *FreeText) ShortHelp() []key.Binding {
 	if !d.editor.Focused() {
 		return []key.Binding{d.keyEdit}
+	}
+	if strings.TrimSpace(d.editor.Value()) == "" {
+		return []key.Binding{d.keyEnter, d.keyNewline}
 	}
 	return []key.Binding{d.keyEnter, d.keyNewline, backKey}
 }

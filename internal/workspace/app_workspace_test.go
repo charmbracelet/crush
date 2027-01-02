@@ -11,6 +11,7 @@ import (
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/lsp"
 	"github.com/charmbracelet/crush/internal/lsp/lsptest"
+	"github.com/charmbracelet/crush/internal/question"
 	"github.com/stretchr/testify/require"
 )
 
@@ -53,4 +54,31 @@ func TestAppWorkspace_LSPGetDiagnosticCountsAfterStop(t *testing.T) {
 			require.Zero(t, w.LSPGetDiagnosticCounts("fake"))
 		})
 	}
+}
+
+func TestAppWorkspace_PendingQuestions(t *testing.T) {
+	t.Parallel()
+
+	questions := question.NewService()
+	w := NewAppWorkspace(&app.App{Questions: questions}, nil)
+	asked := questions.Subscribe(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = questions.Ask(t.Context(), question.Request{
+			ID: "b1", SessionID: "s1",
+			Questions: []question.Question{{ID: "q", Type: question.TypeYesNo, Text: "Proceed?"}},
+		})
+	}()
+	<-asked
+
+	ids, err := w.PendingQuestions(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, []string{"b1"}, ids)
+
+	require.True(t, w.QuestionCancel("b1"))
+	<-done
+	ids, err = w.PendingQuestions(t.Context())
+	require.NoError(t, err)
+	require.Empty(t, ids)
 }

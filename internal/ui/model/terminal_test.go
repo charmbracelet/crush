@@ -233,7 +233,7 @@ func TestUserInteractiveShellPersistsOnExit(t *testing.T) {
 	u.session = &session.Session{ID: "user-session"}
 
 	session := newAgentSession(t, "printf 'user-shell\\n'")
-	_, cmd := u.Update(terminalSessionMsg{Session: session, UserCommand: "printf 'user-shell\\n'"})
+	_, cmd := u.Update(terminalSessionMsg{Session: session, UserCommand: "printf 'user-shell\\n'", ChatSessionID: "user-session"})
 	_ = runCmdSync(cmd)
 	require.NotNil(t, u.activeTerminal)
 
@@ -264,7 +264,7 @@ func TestUserInteractiveShellShowsOnceOnExit(t *testing.T) {
 			u.session = &session.Session{ID: "user-session"}
 
 			session := newAgentSession(t, "printf 'user-shell\\n'")
-			_, cmd := u.Update(terminalSessionMsg{Session: session, UserCommand: "printf 'user-shell\\n'"})
+			_, cmd := u.Update(terminalSessionMsg{Session: session, UserCommand: "printf 'user-shell\\n'", ChatSessionID: "user-session"})
 			_ = runCmdSync(cmd)
 			select {
 			case <-session.Done():
@@ -316,8 +316,9 @@ func TestPrivateShellIsNotPersisted(t *testing.T) {
 	require.NoError(t, shell.GetInteractiveSessionManager().Register(session))
 	t.Cleanup(func() { stopInteractiveSession(session) })
 
-	_, cmd := u.Update(terminalSessionMsg{Session: session, UserCommand: "printf 'secret\\n'"})
+	_, cmd := u.Update(terminalSessionMsg{Session: session, UserCommand: "printf 'secret\\n'", ChatSessionID: "user-session"})
 	_ = runCmdSync(cmd)
+	require.NotNil(t, u.activeTerminal)
 	select {
 	case <-session.Done():
 	case <-time.After(15 * time.Second):
@@ -438,6 +439,8 @@ func newTerminalUIOfKind(t *testing.T, agentDriven bool, chatSessionID string) (
 	t.Helper()
 
 	u, _ := newTerminalTestUI(t)
+	u.header = newHeader(u.com)
+	u.session = &session.Session{ID: chatSessionID}
 	session := newAgentSession(t, "sh -c 'printf attached; sleep 30'")
 	// The session watcher the attach returns is not run: it blocks until the
 	// child draws or exits, and on a slow Windows runner that can be the end
@@ -891,6 +894,8 @@ func TestAgentTakesTheUsersTerminal(t *testing.T) {
 // TestHandoverReachesHiddenTerminal checks that a handover for a terminal
 // hidden with its chat session sticks until the panel comes back.
 func TestHandoverReachesHiddenTerminal(t *testing.T) {
+	needsPOSIXShell(t)
+
 	u, session := newAgentDrivenTerminalUI(t)
 	session.HandToAgent("sess-A")
 	_ = u.detachTerminal()
@@ -898,7 +903,9 @@ func TestHandoverReachesHiddenTerminal(t *testing.T) {
 
 	session.HandToUser()
 	_, cmd := u.Update(pubsubEventTerminalRequest(terminal.Request{SessionID: "sess-A", Session: session}))
-	_ = runCmdSync(cmd)
+	told := notices(cmd)
+	require.Len(t, told, 1)
+	require.Contains(t, told[0].Msg, "ctrl+s", "the user learns how to get there")
 	require.Nil(t, u.activeTerminal, "a hidden terminal stays hidden")
 	require.False(t, u.detachedTerminal.agentDriven)
 
@@ -1001,6 +1008,8 @@ func newEchoTerminalUI(t *testing.T) (*UI, *shell.InteractiveSession) {
 
 	const command = `sh -c 'printf "\033[?1003h\033[?1006hready"; cat'`
 	u, _ := newTerminalTestUI(t)
+	u.header = newHeader(u.com)
+	u.session = &session.Session{ID: "sess-A"}
 	session := newAgentSession(t, command)
 	_, _ = u.Update(pubsubEventTerminalRequest(terminal.Request{
 		ID: "req-echo", SessionID: "sess-A", Command: command, Session: session,

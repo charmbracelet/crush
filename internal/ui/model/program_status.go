@@ -37,9 +37,10 @@ func (m *UI) programStatus() *tea.ProgramStatus {
 	return ps
 }
 
+// hasPendingQuestion reports whether a run waits for an answer, in the
+// session on screen or another.
 func (m *UI) hasPendingQuestion() bool {
-	_, ok := m.activeInline.(*dialog.QuestionForm)
-	return ok
+	return m.questionShown() != nil || len(m.heldQuestions) > 0
 }
 
 // trackTurnOutcome records how the open session's last run ended until the

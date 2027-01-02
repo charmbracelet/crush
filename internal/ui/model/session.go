@@ -33,6 +33,12 @@ type sessionLoadFailedMsg struct {
 	err error
 }
 
+// lastSessionMsg names the session to continue, found for the load seq.
+type lastSessionMsg struct {
+	seq       uint64
+	sessionID string
+}
+
 // loadSessionMsg is a message indicating that a session and its files have
 // been loaded.
 type loadSessionMsg struct {
@@ -81,9 +87,11 @@ type sessionLoad struct {
 	// event between the read and the apply would be lost.
 	childEvents []pubsub.Event[message.Message]
 	// applied is set once the latest load puts its session on screen. A
-	// failed load leaves it unset: starting that load hid the open session's
-	// terminal and cancelled its nested reads, which only a reload restores.
+	// failed load leaves it unset: starting that load cancelled the nested
+	// reads of the open session, which only a reload restores.
 	applied bool
+	// target is the session being loaded, if known when the load started.
+	target string
 }
 
 // nestedLoadConcurrency bounds the nested transcript reads of a session
@@ -142,8 +150,14 @@ func (m *UI) loadSession(sessionID string) tea.Cmd {
 			cmds = append(cmds, cmd)
 		}
 	}
+	// The same goes for its question, which would take as an answer what
+	// the user types for the next session.
+	if m.currentSessionID() != sessionID {
+		cmds = append(cmds, m.parkQuestion())
+	}
 
 	ctx, seq := m.beginSessionLoad()
+	m.sessionLoad.target = sessionID
 	return tea.Batch(append(cmds, m.sessionLoadCmd(ctx, seq, sessionID))...)
 }
 

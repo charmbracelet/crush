@@ -12,8 +12,6 @@ import (
 	"github.com/charmbracelet/crush/internal/agent/notify"
 	"github.com/charmbracelet/crush/internal/history"
 	"github.com/charmbracelet/crush/internal/message"
-	"github.com/charmbracelet/crush/internal/question"
-	"github.com/charmbracelet/crush/internal/session"
 	"github.com/charmbracelet/crush/internal/ui/dialog"
 	"github.com/charmbracelet/crush/internal/ui/util"
 )
@@ -294,83 +292,44 @@ type paletteDialog struct{ actionDialog }
 func (*paletteDialog) ID() string { return dialog.CommandsID }
 
 // An open question stays with its session: left on screen it would take what
-// the user types for the new one as its answer, and its run waits for it.
-func TestNewSessionWaitsForAnOpenQuestion(t *testing.T) {
+// the user types for the new one as its answer.
+func TestNewSessionParksAnOpenQuestion(t *testing.T) {
 	for _, entry := range []struct {
 		name  string
 		focus uiFocusState
 		ask   func(*UI) tea.Cmd
-		warns bool
 	}{
-		// The form has the keyboard here, and has no use for ctrl+n.
-		{"editor", uiFocusEditor, func(m *UI) tea.Cmd { return m.handleKeyPressMsg(ctrlN) }, false},
-		{"chat", uiFocusMain, func(m *UI) tea.Cmd { return m.handleKeyPressMsg(ctrlN) }, true},
+		{"editor", uiFocusEditor, func(m *UI) tea.Cmd { return m.handleKeyPressMsg(ctrlN) }},
+		{"chat", uiFocusMain, func(m *UI) tea.Cmd { return m.handleKeyPressMsg(ctrlN) }},
 		{"command palette", uiFocusMain, func(m *UI) tea.Cmd {
 			m.dialog.OpenDialog(&paletteDialog{actionDialog{action: dialog.ActionNewSession{}}})
 			return m.handleDialogMsg(struct{}{})
-		}, true},
+		}},
 	} {
 		t.Run(entry.name, func(t *testing.T) {
 			m, ws, _ := newQuestionUI(t, "")
-			ask := questionEvent("b1")
-			ask.Payload.Questions[0].Type = question.TypeYesNo
-			m.Update(ask)
+			m.Update(yesNoEvent("b1", "s1"))
 			if entry.focus == uiFocusMain {
 				m.handleKeyPressMsg(tea.KeyPressMsg{Code: tea.KeyTab})
 			}
 			require.Equal(t, entry.focus, m.focus)
-			form := m.activeInline
+			form := m.questionShown()
 
 			cmd := entry.ask(m)
-			if entry.focus == uiFocusMain {
-				// The start of a prompt, if this were a new session.
-				m.handleKeyPressMsg(tea.KeyPressMsg{Code: 'y', Text: "y"})
-			}
-			require.Empty(t, ws.answers)
-			require.Equal(t, "s1", m.currentSessionID())
-			require.Equal(t, uiChat, m.state)
-			require.Equal(t, entry.focus, m.focus)
-			require.Same(t, form, m.activeInline)
-			require.False(t, m.dialog.HasDialogs())
+			require.Nil(t, m.session)
+			require.Equal(t, uiLanding, m.state)
+			require.Equal(t, uiFocusEditor, m.focus)
+			require.Nil(t, m.activeInline)
+			require.Equal(t, []*dialog.QuestionForm{form}, m.heldQuestions)
 
-			if !entry.warns {
-				return
-			}
-			msgs := runCmd(cmd)
-			require.Len(t, msgs, 1)
-			info := msgs[0].(util.InfoMsg)
-			require.Equal(t, util.InfoTypeWarn, info.Type)
-			requireFitsStatus(t, m, info)
-		})
-	}
-}
-
-// A question from a session left running can arrive while the user types. It
-// must not take the next key as its answer, nor the draft.
-func TestBackgroundQuestionLeavesTheKeyboardAlone(t *testing.T) {
-	for name, leave := range map[string]func(*UI){
-		"new session":   func(m *UI) { m.newSession() },
-		"other session": func(m *UI) { m.session = &session.Session{ID: "s2"} },
-	} {
-		t.Run(name, func(t *testing.T) {
-			m, ws, _ := newQuestionUI(t, "")
-			leave(m)
-			m.focus = uiFocusEditor
-			m.textarea.Focus()
-			m.textarea.SetValue("wh")
-
-			ask := questionEvent("b1")
-			ask.Payload.Questions[0].Type = question.TypeYesNo
-			m.Update(ask)
-			require.True(t, m.hasPendingQuestion())
+			// The start of a prompt for the new session.
 			m.handleKeyPressMsg(tea.KeyPressMsg{Code: 'y', Text: "y"})
-			m.handleKeyPressMsg(tea.KeyPressMsg{Code: tea.KeyEnter})
+			require.Equal(t, "y", m.textarea.Value())
 			require.Empty(t, ws.answers)
-			require.Equal(t, "wh", m.textarea.Value())
 
-			m.handleKeyPressMsg(tea.KeyPressMsg{Code: tea.KeyTab})
-			m.handleKeyPressMsg(tea.KeyPressMsg{Code: 'y', Text: "y"})
-			require.Len(t, ws.answers, 1, "tab goes to the question")
+			told := notices(cmd)
+			require.Len(t, told, 1, "the user is told how to go back")
+			requireFitsStatus(t, m, told[0])
 		})
 	}
 }

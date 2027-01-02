@@ -39,7 +39,7 @@ type Result struct {
 	Removed  []string
 	Changed  []string
 	// UpToDate means the tracked ref still points at the installed commit, so
-	// nothing was written.
+	// the plugin scripts were not rewritten.
 	UpToDate bool
 }
 
@@ -88,6 +88,14 @@ func Install(ctx context.Context, opts Options) (Result, error) {
 		return Result{}, err
 	}
 	if previous.Commit != "" && previous.Commit == commit.SHA && localDiff.Empty() {
+		// A new ref can resolve to the same commit but must still be recorded
+		// so subsequent updates follow it.
+		if ref != previous.Ref {
+			previous.Ref = ref
+			if err := previous.Save(dir); err != nil {
+				return Result{}, err
+			}
+		}
 		return Result{Dir: dir, Manifest: previous, Previous: previous.Commit, UpToDate: true}, nil
 	}
 

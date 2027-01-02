@@ -57,3 +57,7 @@ func runProcessGroup(ctx context.Context, cmd *exec.Cmd, killTimeout time.Durati
 	stop()
 	return err
 }
+
+// DetachProcess does nothing on Windows: killing a process leaves those it
+// started running, and one on another console could not write to this one.
+func DetachProcess(*exec.Cmd) {}

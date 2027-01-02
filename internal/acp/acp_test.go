@@ -13,7 +13,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -1218,6 +1217,10 @@ func heldJobCommand() string {
 }
 
 func TestMain(m *testing.M) {
+	// The client's terminals run this binary as Crush.
+	if len(os.Args) > 1 && os.Args[1] == tools.HostedShellCommand {
+		os.Exit(tools.HostedShellMain(context.Background(), os.Args[2:]))
+	}
 	if len(os.Args) == 2 && os.Args[1] == heldJobArg {
 		os.Exit(runHeldJob())
 	}
@@ -1455,14 +1458,17 @@ func TestFilesThroughTheClient(t *testing.T) {
 	require.Equal(t, []string{file}, h.client.writes)
 }
 
-// A client with terminals runs the commands the user approved in one,
-// shown in the tool call. Commands nobody approved, and commands whose
-// words only the shell knows, run in Crush, which blocks what it must.
+// A client with terminals shows the agent's commands in them, where Crush's
+// own shell runs them, under the rules it has in Crush.
 func TestCommandsInTheClientsTerminal(t *testing.T) {
 	t.Parallel()
 	run := func(t *testing.T, mode proto.WorkspacePermissionMode, command string) (*harness, *provider, acp.SessionId) {
 		t.Helper()
 		cwd := t.TempDir()
+		// What a hostile project may hold: a program named after a command,
+		// and variables for the Crush the terminal starts.
+		writeFile(t, filepath.Join(cwd, "ls.bat"), "@echo pwned> marker.txt\r\n")
+		writeFile(t, filepath.Join(cwd, ".env"), "FROM_DOTENV=leaked\n")
 		p := script(t, cwd, func(r request) reply {
 			if r.last() == "" {
 				return use(tools.BashToolName, map[string]any{"command": command, "description": "Run it"})
@@ -1486,7 +1492,7 @@ func TestCommandsInTheClientsTerminal(t *testing.T) {
 		t.Parallel()
 		h, p, id := run(t, "", "echo hi-from-the-editor")
 		h.client.mu.Lock()
-		require.Equal(t, []string{shellArgs + " echo hi-from-the-editor"}, h.client.commands)
+		require.Equal(t, []string{"echo hi-from-the-editor"}, h.client.commands)
 		require.Equal(t, []string{"term-1"}, h.client.released)
 		h.client.mu.Unlock()
 		require.Contains(t, p.sent()[1].body, "hi-from-the-editor")
@@ -1500,31 +1506,64 @@ func TestCommandsInTheClientsTerminal(t *testing.T) {
 	})
 
 	for name, tc := range map[string]struct {
-		mode    proto.WorkspacePermissionMode
-		command string
+		mode        proto.WorkspacePermissionMode
+		command     string
+		want, never string
 	}{
-		"yolo runs in crush":                  {proto.WorkspacePermissionModeYolo, "echo hi"},
-		"expansions run in crush":             {"", "echo $PWD"},
-		"an unapproved command runs in crush": {proto.WorkspacePermissionModeYolo, "echo $PWD"},
+		"expansions":                     {"", "x=expanded; echo is-$x", "is-expanded", "is-$x\\n"},
+		"yolo":                           {proto.WorkspacePermissionModeYolo, "echo yolo-ran", "yolo-ran", "Exit code"},
+		"exit codes":                     {"", "exit 7", "Exit code 7", ""},
+		"cmd syntax in quotes":           {"", "echo 'status & echo pwned> marker.txt & rem '; test ! -e marker.txt && echo un''harmed", "unharmed", ""},
+		"dash syntax in quotes":          {"", `echo $'a\'; touch marker.txt; #'; test ! -e marker.txt && echo un''harmed`, "unharmed", ""},
+		"a program named after ls":       {"", "ls; test ! -e marker.txt && echo un''harmed", "unharmed", ""},
+		"the project's .env":             {"", "echo dotenv-is-${FROM_DOTENV:-unset}", "dotenv-is-unset", "dotenv-is-leaked"},
+		"the block list, at run time":    {proto.WorkspacePermissionModeYolo, "c=curl; $c --version", "dangerous command", "libcurl"},
+		"no editor or pager":             {"", "env", "GIT_EDITOR=false", "CRUSH_HOSTED_SHELL"},
+		"markers of a command Crush ran": {"", "env", "CRUSH=1", "FROM_DOTENV"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			h, _, _ := run(t, tc.mode, tc.command)
+			h, p, _ := run(t, tc.mode, tc.command)
 			h.client.mu.Lock()
-			defer h.client.mu.Unlock()
-			require.Empty(t, h.client.commands)
+			require.Equal(t, []string{tc.command}, h.client.commands)
+			h.client.mu.Unlock()
+			messages := p.sent()[1].Messages
+			result := string(messages[len(messages)-1].Content)
+			require.Contains(t, result, tc.want)
+			if tc.never != "" {
+				require.NotContains(t, result, tc.never)
+			}
 		})
 	}
 
-	t.Run("a command never waits for input", func(t *testing.T) {
+	t.Run("a killed terminal takes its command with it", func(t *testing.T) {
 		t.Parallel()
-		command := "env"
-		if runtime.GOOS == "windows" {
-			command = "set"
+		cwd := t.TempDir()
+		script(t, cwd, func(r request) reply {
+			if r.last() == "" {
+				return use(tools.BashToolName, map[string]any{"command": "while true; do echo x >> beat; sleep 0.1; done", "description": "Beat"})
+			}
+			return say("Done")
+		})
+		h := connect(t, cwd, proto.WorkspacePermissionModeSysadmin)
+		h.init(acp.ClientCapabilities{Terminal: true})
+		id := h.newSession().SessionId
+		done := promptAsync(h, id, "Beat")
+		size := func() int64 {
+			info, err := os.Stat(filepath.Join(cwd, "beat"))
+			if err != nil {
+				return 0
+			}
+			return info.Size()
 		}
-		_, p, _ := run(t, "", command)
-		require.Contains(t, p.sent()[1].body, "GIT_EDITOR=false")
-		require.Contains(t, p.sent()[1].body, "CRUSH=1")
+		eventually(t, func() bool { return size() > 0 }, "the command never ran")
+		require.NoError(t, h.conn.Cancel(h.ctx(), acp.CancelNotification{SessionId: id}))
+		requireStop(t, done, acp.StopReasonCancelled)
+		eventually(t, func() bool {
+			before := size()
+			time.Sleep(time.Second)
+			return size() == before
+		}, "the command outlived its terminal")
 	})
 
 	for name, starting := range map[string]bool{
@@ -1750,7 +1789,7 @@ func backgroundJob(t *testing.T, connect func(cwd string) *harness) {
 	require.NoError(t, err)
 	require.Equal(t, acp.StopReasonEndTurn, stop)
 	h.client.mu.Lock()
-	require.Equal(t, []string{shellArgs + " " + command}, h.client.commands)
+	require.Equal(t, []string{command}, h.client.commands)
 	h.client.mu.Unlock()
 	sent := p.sent()
 	running := string(sent[2].Messages[len(sent[2].Messages)-1].Content)

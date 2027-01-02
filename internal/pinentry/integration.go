@@ -136,6 +136,18 @@ func DefaultRunner() *Runner {
 	return integrationRuns
 }
 
+// UseHost makes the process-wide gpg runner ask the Crush host that spawned
+// this process, when one did.
+func UseHost() {
+	runner := WrapperRunner()
+	if runner == nil {
+		return
+	}
+	integrationMu.Lock()
+	defer integrationMu.Unlock()
+	integrationRuns = runner
+}
+
 // GitWrapperEnv returns environment variables that redirect git's gpg
 // program to the Crush wrapper for Crush-spawned processes without
 // changing any configuration files, after any config entries base already

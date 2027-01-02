@@ -83,7 +83,7 @@ func (h *hostProxy) WriteTextFile(ctx context.Context, path, content string) err
 }
 
 func (h *hostProxy) RunCommand(ctx context.Context, req tools.CommandRequest) (tools.CommandResult, error) {
-	res, err := h.callStreaming(ctx, proto.HostCall{Op: string(tools.HostRun), Command: &req, Stream: req.Output != nil}, req.Output)
+	res, err := h.callStreaming(ctx, proto.HostCall{Op: string(tools.HostShell), Command: &req, Stream: req.Output != nil}, req.Output)
 	if err != nil || res.Command == nil {
 		return tools.CommandResult{}, cmpErr(err, errors.New("the editor returned no command result"))
 	}

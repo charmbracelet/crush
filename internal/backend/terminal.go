@@ -181,7 +181,7 @@ func (ws *Workspace) terminalClient(sessionID, preferred string) (string, error)
 // own terminals.
 func runsInEditor(sessionID string) bool {
 	host := tools.HostOf(sessionID)
-	return host != nil && host.Can(tools.HostRun)
+	return host != nil && host.Can(tools.HostShell)
 }
 
 // runsTerminals reports whether a client runs the agent's terminals on its

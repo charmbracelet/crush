@@ -233,7 +233,7 @@ depends on who's connected. The first of these that fits decides:
 1. The TUI that ran the session's last terminal, or else a TUI that's looking at
    the session, runs it on its own machine.
 2. If an editor runs the session's commands in its own terminals, which it does
-   after sending `run` to `PUT {id}/sessions/{sid}/host`, there's no terminal.
+   after sending `shell` to `PUT {id}/sessions/{sid}/host`, there's no terminal.
 3. If a client that shows terminals but can't run them is connected, the server
    runs it.
 4. Otherwise, there's no terminal.

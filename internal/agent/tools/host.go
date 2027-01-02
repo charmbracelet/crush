@@ -28,10 +28,13 @@ type HostOp string
 const (
 	HostRead  HostOp = "read"
 	HostWrite HostOp = "write"
-	HostRun   HostOp = "run"
+	// HostShell runs [HostedShellCommand] in a terminal. It was "run", for
+	// which hosts ran the command in the system's shell, unlike the check.
+	HostShell HostOp = "shell"
 )
 
-// CommandRequest asks a [Host] to run a command in one of its terminals.
+// CommandRequest asks a [Host] to run [HostedShellCommand] in one of its
+// terminals. Env carries the command to it; Command is only for showing.
 type CommandRequest struct {
 	SessionID  string `json:"session_id"`
 	ToolCallID string `json:"tool_call_id"`

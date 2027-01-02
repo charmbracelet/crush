@@ -88,7 +88,7 @@ func TestTerminalClientRoutingWithEditor(t *testing.T) {
 	}
 	t.Cleanup(func() { tools.SetHost(thread, nil) })
 
-	host("read", "write", "run")
+	host("read", "write", "shell")
 	_, err := ws.terminalClient(thread, "")
 	require.ErrorIs(t, err, terminal.ErrUnavailable, "the thread's commands belong in the editor")
 	got, err := ws.terminalClient("chat", "")
@@ -100,7 +100,7 @@ func TestTerminalClientRoutingWithEditor(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, terminal.Here, got, "an editor that runs no commands has no terminal to keep")
 
-	host("run")
+	host("shell")
 	ws.clients["tui"] = &clientState{streams: 1, terminalStreams: 1, currentSessionID: thread}
 	got, err = ws.terminalClient(thread, "")
 	require.NoError(t, err)

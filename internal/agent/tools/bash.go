@@ -360,15 +360,6 @@ func NewBashTool(permissions permission.Service, workingDir, spillDir string, at
 			if mode != permission.PermissionModeSysadmin {
 				blocksToUse = shell.Approve(blockFuncs(blocked), check)
 			}
-			// An editor runs the command in a terminal of its own, where the
-			// user watches it, when its shell enforces nothing Crush would:
-			// the user is asked, or blocks nothing, and the command runs
-			// exactly what the check saw.
-			host := hostFor(ctx, HostRun)
-			sure := mode == permission.PermissionModeSysadmin || mode == permission.PermissionModeNormal && shell.IsStatic(params.Command)
-			if !sure {
-				host = nil
-			}
 			scope, err := jobs.Scope(ctx)
 			if err != nil {
 				return fantasy.NewTextErrorResponse(err.Error()), nil
@@ -382,15 +373,29 @@ func NewBashTool(permissions permission.Service, workingDir, spillDir string, at
 				// Nobody approved this command, so git runs hardened.
 				HardenGit: auto,
 			}
-			if host != nil {
-				shellOpts.Run = hostJob(host, CommandRequest{
-					SessionID:   sessionID,
-					ToolCallID:  call.ID,
-					Command:     params.Command,
-					WorkingDir:  execWorkingDir,
-					Env:         shell.CommandEnv(ctx, hostEnv(), auto),
-					OutputLimit: hostOutputLimit,
-				})
+			// An editor shows the command in a terminal of its own, where Crush's
+			// shell runs it, so it runs just as the check read it.
+			if host := hostFor(ctx, HostShell); host != nil {
+				hosted := HostedShell{
+					Command:          params.Command,
+					WorkingDir:       execWorkingDir,
+					Coreutils:        coreutils,
+					HardenGit:        auto,
+					Unrestricted:     mode == permission.PermissionModeSysadmin,
+					Blocked:          blocked,
+					ApprovedNames:    check.Names,
+					ApprovedWrappers: check.Wrappers,
+				}
+				if entry, ok := hosted.Encode(); ok {
+					shellOpts.Run = hostJob(host, CommandRequest{
+						SessionID:   sessionID,
+						ToolCallID:  call.ID,
+						Command:     params.Command,
+						WorkingDir:  execWorkingDir,
+						Env:         append(shell.CommandEnv(ctx, hostEnv(), false), entry),
+						OutputLimit: hostOutputLimit,
+					})
+				}
 			}
 			return executeBashCommand(ctx, params, shellOpts, spillDir, maxBackgroundJobs, jobs, scope, reporter)
 		},

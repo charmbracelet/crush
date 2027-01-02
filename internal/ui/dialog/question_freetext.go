@@ -20,6 +20,10 @@ type FreeText struct {
 	Styles  *styles.Styles
 	Request question.Question
 	focused bool
+	// typing is cleared by esc and set by enter. It is kept apart from
+	// focused because the form is refocused on every frame, which must
+	// not undo esc.
+	typing bool
 
 	editor       textarea.Model
 	scrollOffset int  // lines scrolled past the top of the textarea viewport
@@ -53,6 +57,7 @@ func NewFreeText(sty *styles.Styles, req question.Question) *FreeText {
 	return &FreeText{
 		Styles:   sty,
 		Request:  req,
+		typing:   true,
 		editor:   ta,
 		keyEnter: key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "submit")),
 		// Hint ctrl+j like the main editor and plan feedback: it works
@@ -67,21 +72,22 @@ func NewFreeText(sty *styles.Styles, req question.Question) *FreeText {
 // an answer; handled reports the key was used.
 //
 // The editor has two states. While editing, keys go to the textarea
-// and esc returns to selection, keeping the typed text. While not
-// editing, enter activates the editor, esc is left unused so it
-// cancels the batch, and form-level keys such as [ and ] stay
-// available.
+// and esc leaves typing mode, keeping the typed text. While not
+// editing, enter resumes typing, esc is left unused so it cancels
+// the batch, and form-level keys such as [ and ] stay available.
 func (d *FreeText) HandleKey(msg tea.KeyPressMsg) (done, handled bool, cmd tea.Cmd) {
 	d.wheelActive = false
 	if !d.editor.Focused() {
 		if key.Matches(msg, d.keyEnter) {
-			return false, true, d.editor.Focus()
+			d.typing = true
+			return false, true, d.syncEditorFocus()
 		}
 		return false, false, nil
 	}
 	switch {
 	case key.Matches(msg, d.keyClose):
-		d.editor.Blur()
+		d.typing = false
+		d.syncEditorFocus()
 		return false, true, nil
 	case key.Matches(msg, d.keyEnter):
 		val := strings.TrimSpace(d.editor.Value())
@@ -280,11 +286,16 @@ func (d *FreeText) HeightChanged() bool { return false }
 // SetFocused updates focus state.
 func (d *FreeText) SetFocused(focused bool) {
 	d.focused = focused
-	if focused {
-		d.editor.Focus()
-	} else {
-		d.editor.Blur()
+	d.syncEditorFocus()
+}
+
+// syncEditorFocus is the only place that focuses or blurs the editor.
+func (d *FreeText) syncEditorFocus() tea.Cmd {
+	if d.focused && d.typing {
+		return d.editor.Focus()
 	}
+	d.editor.Blur()
+	return nil
 }
 
 // SetHover is a no-op for free text questions.
@@ -301,7 +312,8 @@ func (d *FreeText) HandleWheel(deltaX, deltaY float64) {
 	}
 }
 
-// HandlePaste forwards paste events to the editor textarea.
+// HandlePaste forwards paste events to the editor textarea, which
+// ignores them while blurred.
 func (d *FreeText) HandlePaste(msg tea.PasteMsg) tea.Cmd {
 	var cmd tea.Cmd
 	d.editor, cmd = d.editor.Update(msg)

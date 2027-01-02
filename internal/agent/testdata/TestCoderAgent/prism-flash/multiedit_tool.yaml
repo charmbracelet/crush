@@ -208,7 +208,7 @@ interactions:
       only when the reasoning needs it.\\n4. Commit with attribution using a HEREDOC:\\n
       \  git commit -m \\\"$(cat \\u003c\\u003c'EOF'\\nCommit message here.\\n\\n\\n\U0001F498
       Generated with Crush\\n\\nCo-Authored-By: Crush \\u003ccrush@charm.land\\u003e\\nEOF\\n)\\\"\\n5.
-      If a pre-commit hook fails, fix and retry once. If the hook changed files, amend.\\n\\u003c/git_commits\\u003e\\n\\n\\u003cpull_requests\\u003e\\nOnly
+      If a pre-commit hook fails, no commit was made: fix the problem, stage the fixes, and create a new commit. Never amend, because that rewrites the previous commit.\\n\\u003c/git_commits\\u003e\\n\\n\\u003cpull_requests\\u003e\\nOnly
       open or update a PR when the user asks.\\n1. Check `git status`, whether the
       branch tracks its remote, and `git log` plus `git diff main...HEAD` for every
       commit since main.\\n2. Branch, commit, and push with `-u` as needed.\\n3. Write
@@ -462,7 +462,7 @@ interactions:
       only when the reasoning needs it.\\n4. Commit with attribution using a HEREDOC:\\n
       \  git commit -m \\\"$(cat \\u003c\\u003c'EOF'\\nCommit message here.\\n\\n\\n\U0001F498
       Generated with Crush\\n\\nCo-Authored-By: Crush \\u003ccrush@charm.land\\u003e\\nEOF\\n)\\\"\\n5.
-      If a pre-commit hook fails, fix and retry once. If the hook changed files, amend.\\n\\u003c/git_commits\\u003e\\n\\n\\u003cpull_requests\\u003e\\nOnly
+      If a pre-commit hook fails, no commit was made: fix the problem, stage the fixes, and create a new commit. Never amend, because that rewrites the previous commit.\\n\\u003c/git_commits\\u003e\\n\\n\\u003cpull_requests\\u003e\\nOnly
       open or update a PR when the user asks.\\n1. Check `git status`, whether the
       branch tracks its remote, and `git log` plus `git diff main...HEAD` for every
       commit since main.\\n2. Branch, commit, and push with `-u` as needed.\\n3. Write
@@ -702,7 +702,7 @@ interactions:
       only when the reasoning needs it.\\n4. Commit with attribution using a HEREDOC:\\n
       \  git commit -m \\\"$(cat \\u003c\\u003c'EOF'\\nCommit message here.\\n\\n\\n\U0001F498
       Generated with Crush\\n\\nCo-Authored-By: Crush \\u003ccrush@charm.land\\u003e\\nEOF\\n)\\\"\\n5.
-      If a pre-commit hook fails, fix and retry once. If the hook changed files, amend.\\n\\u003c/git_commits\\u003e\\n\\n\\u003cpull_requests\\u003e\\nOnly
+      If a pre-commit hook fails, no commit was made: fix the problem, stage the fixes, and create a new commit. Never amend, because that rewrites the previous commit.\\n\\u003c/git_commits\\u003e\\n\\n\\u003cpull_requests\\u003e\\nOnly
       open or update a PR when the user asks.\\n1. Check `git status`, whether the
       branch tracks its remote, and `git log` plus `git diff main...HEAD` for every
       commit since main.\\n2. Branch, commit, and push with `-u` as needed.\\n3. Write
@@ -953,7 +953,7 @@ interactions:
       only when the reasoning needs it.\\n4. Commit with attribution using a HEREDOC:\\n
       \  git commit -m \\\"$(cat \\u003c\\u003c'EOF'\\nCommit message here.\\n\\n\\n\U0001F498
       Generated with Crush\\n\\nCo-Authored-By: Crush \\u003ccrush@charm.land\\u003e\\nEOF\\n)\\\"\\n5.
-      If a pre-commit hook fails, fix and retry once. If the hook changed files, amend.\\n\\u003c/git_commits\\u003e\\n\\n\\u003cpull_requests\\u003e\\nOnly
+      If a pre-commit hook fails, no commit was made: fix the problem, stage the fixes, and create a new commit. Never amend, because that rewrites the previous commit.\\n\\u003c/git_commits\\u003e\\n\\n\\u003cpull_requests\\u003e\\nOnly
       open or update a PR when the user asks.\\n1. Check `git status`, whether the
       branch tracks its remote, and `git log` plus `git diff main...HEAD` for every
       commit since main.\\n2. Branch, commit, and push with `-u` as needed.\\n3. Write

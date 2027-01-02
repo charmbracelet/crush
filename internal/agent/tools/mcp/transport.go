@@ -64,7 +64,12 @@ func maybeStdioErr(err error, transport mcp.Transport) error {
 	return err
 }
 
-func maybeTimeoutErr(err error, timeout time.Duration) error {
+// maybeTimeoutErr says in words why an attempt was cut short: whoever started
+// it with ctx gave up, or the server took longer than timeout.
+func maybeTimeoutErr(ctx context.Context, err error, timeout time.Duration) error {
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return errors.New("cancelled")
+	}
 	if errors.Is(err, context.Canceled) {
 		return fmt.Errorf("timed out after %s", timeout)
 	}

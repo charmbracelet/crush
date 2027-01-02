@@ -11,10 +11,9 @@ import (
 	"charm.land/bubbles/v2/viewport"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
-	"golang.org/x/text/cases"
-	"golang.org/x/text/language"
 
 	"github.com/charmbracelet/crush/internal/commands"
+	"github.com/charmbracelet/crush/internal/stringext"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/util"
 	uv "github.com/charmbracelet/ultraviolet"
@@ -290,8 +289,6 @@ func (a *Arguments) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	// bottom padding to keep a single blank row above the help.
 	dialogContentStyle := s.Dialog.Arguments.Content.PaddingBottom(0)
 	possibleWidth := area.Dx() - s.Dialog.View.GetHorizontalFrameSize() - dialogContentStyle.GetHorizontalFrameSize()
-	// Build fields with label and input.
-	caser := cases.Title(language.English)
 
 	// The input line is the prompt, the text and the cursor cell, and the
 	// scrollbar sits beside the fields.
@@ -305,14 +302,7 @@ func (a *Arguments) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	for i, arg := range a.arguments {
 		isFocused := i == a.focused
 
-		// Try to pretty up the title for the label.
-		title := strings.ReplaceAll(arg.Title, "_", " ")
-		title = strings.ReplaceAll(title, "-", " ")
-		titleParts := strings.Fields(title)
-		for i, part := range titleParts {
-			titleParts[i] = caser.String(strings.ToLower(part))
-		}
-		labelText := strings.Join(titleParts, " ")
+		labelText := strings.Join(strings.Fields(stringext.PrettyName(arg.Title)), " ")
 
 		markRequiredStyle := s.Dialog.Arguments.InputRequiredMarkBlurred
 

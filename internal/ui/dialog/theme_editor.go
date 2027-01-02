@@ -125,7 +125,7 @@ func (ed *ThemeEditor) Cursor() *tea.Cursor {
 
 func (ed *ThemeEditor) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	t := ed.com.Styles
-	width := max(0, min(themeEditorDialogMaxWidth, area.Dx()))
+	width := max(0, min(themeEditorDialogMaxWidth, area.Dx()-t.Dialog.View.GetHorizontalBorderSize()))
 	height := max(0, min(themeEditorDialogMaxHeight, area.Dy()))
 	innerWidth := width - t.Dialog.View.GetHorizontalFrameSize()
 	rc := NewRenderContext(t, width)
@@ -338,7 +338,7 @@ func (ed *ThemeEditor) renderSlots(width, height, nameWidth int) string {
 		label := themeEditorLabel(slot.name, nameWidth, swatch)
 		if selected {
 			// Render input inline at the value position.
-			label += ed.input.View()
+			label += common.TextInputView(ed.input)
 		} else {
 			label += slot.get(ed.palette)
 		}

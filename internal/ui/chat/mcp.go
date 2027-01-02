@@ -6,6 +6,7 @@ import (
 
 	"github.com/charmbracelet/crush/internal/mcpname"
 	"github.com/charmbracelet/crush/internal/message"
+	"github.com/charmbracelet/crush/internal/stringext"
 	"github.com/charmbracelet/crush/internal/ui/styles"
 )
 
@@ -29,9 +30,9 @@ func NewMCPToolMessageItem(
 // mcpHeaderName names an MCP tool in a header, as in "Prickly → Find".
 func mcpHeaderName(sty *styles.Styles, parts mcpname.Parts) string {
 	return fmt.Sprintf("%s %s %s",
-		sty.Tool.MCPName.Render(humanizedToolName(parts.Server)),
+		sty.Tool.MCPName.Render(stringext.PrettyName(parts.Server)),
 		sty.Tool.MCPArrow.String(),
-		sty.Tool.MCPToolName.Render(humanizedToolName(parts.Tool)))
+		sty.Tool.MCPToolName.Render(stringext.PrettyName(parts.Tool)))
 }
 
 // MCPToolRenderContext renders bash tool messages.

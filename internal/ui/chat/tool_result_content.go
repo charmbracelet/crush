@@ -5,19 +5,12 @@ import (
 	"strings"
 
 	"github.com/charmbracelet/crush/internal/diffdetect"
-	"github.com/charmbracelet/crush/internal/stringext"
 	"github.com/charmbracelet/crush/internal/ui/styles"
 )
 
 type toolResultContentWidths struct {
 	Body int
 	Diff int
-}
-
-func humanizedToolName(name string) string {
-	name = strings.ReplaceAll(name, "_", " ")
-	name = strings.ReplaceAll(name, "-", " ")
-	return stringext.Capitalize(name)
 }
 
 func looksLikeMarkdown(content string) bool {

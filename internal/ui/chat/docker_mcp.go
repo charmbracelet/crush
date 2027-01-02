@@ -247,9 +247,7 @@ func (d *DockerMCPToolRenderContext) formatToolName(sty *styles.Styles, tool str
 	case "code-mode":
 		action = "Code Mode"
 	default:
-		action = strings.ReplaceAll(tool, "-", " ")
-		action = strings.ReplaceAll(action, "_", " ")
-		action = stringext.Capitalize(action)
+		action = stringext.PrettyName(tool)
 	}
 
 	toolNameStyled := sty.Tool.MCPName.Render(mainTool)

@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"charm.land/catwalk/v3/pkg/catwalk"
+	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/ui/common"
 	"github.com/charmbracelet/crush/internal/ui/styles"
@@ -49,6 +50,16 @@ func TestAPIKeyInputLongValueStaysOnOneLine(t *testing.T) {
 			}
 		}
 	}
+}
+
+// The error color comes from the theme.
+func TestAPIKeyInputErrorFollowsTheme(t *testing.T) {
+	t.Parallel()
+	m := newTestAPIKeyInput()
+	m.com.Styles.Dialog.TitleError = m.com.Styles.Dialog.TitleError.Foreground(lipgloss.Color("#123456"))
+	m.state = APIKeyInputStateError
+	m.applyInputState()
+	require.Equal(t, lipgloss.Color("#123456"), m.input.Styles().Focused.Prompt.GetForeground())
 }
 
 // TestAPIKeyInputConfigPathWraps verifies the config path note wraps

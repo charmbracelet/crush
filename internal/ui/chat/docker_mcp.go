@@ -219,7 +219,7 @@ func (d *DockerMCPToolRenderContext) makeHeader(sty *styles.Styles, tool string,
 		return d.makeCompactHeader(sty, tool, width, params...)
 	}
 
-	icon := toolIcon(sty, opts.Status)
+	icon := toolDot(sty, opts.Status, opts)
 	if opts.IsStreamingInput() {
 		icon = sty.Tool.IconPending.Render()
 	}

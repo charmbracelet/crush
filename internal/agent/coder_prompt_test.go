@@ -165,6 +165,8 @@ func TestCoderPromptCompact(t *testing.T) {
 	cfg.Config().Options.CompactPrompt = new(false)
 	full := build(t, 200000)
 	requireCompact(t, full, false)
+	require.Contains(t, full, "- Read the relevant context of a file before editing it")
+	require.NotContains(t, full, "Read entire file before editing it")
 	require.Less(t, len(big), len(full)*2/3)
 	// Turning compact off also keeps every tool for small models.
 	fullSmall := build(t, 32768)

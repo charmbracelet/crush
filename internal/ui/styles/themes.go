@@ -865,6 +865,107 @@ func cyberpunkOverrides(s Styles) Styles {
 	return s
 }
 
+// tvaOpts returns the quickStyleOpts for the TVA theme, inspired by the
+// amber-on-black CRT terminals of the Time Variance Authority: warm phosphor
+// orange and cream text on a near-black screen, with brass trim and the muted
+// teal of the TVA office lighting. Plan mode uses teal, YOLO uses gold, and
+// Sysadmin uses pruning red so each mode stays distinct at a glance.
+func tvaOpts() quickStyleOpts {
+	return quickStyleOpts{
+		primary:   lipgloss.Color("#ff8c1a"), // phosphor orange
+		secondary: lipgloss.Color("#c9a227"), // brass
+		accent:    lipgloss.Color("#ffc857"), // amber gold
+		keyword:   lipgloss.Color("#ff6f1a"), // reset-charge orange
+
+		fgBase:       lipgloss.Color("#f2d3a2"), // cream phosphor
+		fgSubtle:     lipgloss.Color("#c49a63"), // dim amber
+		fgMoreSubtle: lipgloss.Color("#8f6c42"), // faded amber
+		fgMostSubtle: lipgloss.Color("#5e4529"), // burnt umber
+
+		onPrimary: lipgloss.Color("#1a0d00"), // near-black ink on bright chips
+
+		bgBase:         lipgloss.Color("#120c06"), // CRT black
+		bgLeastVisible: lipgloss.Color("#1e140a"), // dark walnut surface
+		bgLessVisible:  lipgloss.Color("#2e1f10"), // elevated walnut surface
+		bgMostVisible:  lipgloss.Color("#4a3219"), // brightest walnut surface
+
+		separator: lipgloss.Color("#5a3c1c"), // brass rule
+
+		destructive:       lipgloss.Color("#f0603f"), // pruning red
+		destructiveSubtle: lipgloss.Color("#5c1f12"), // deep pruning red banner
+		error:             lipgloss.Color("#f06a4a"), // alarm coral
+		warningSubtle:     lipgloss.Color("#c9952e"), // dark gold
+		warning:           lipgloss.Color("#ffc857"), // amber gold
+		attention:         lipgloss.Color("#ff8c1a"), // phosphor orange
+		busy:              lipgloss.Color("#ffb347"), // warm amber
+		info:              lipgloss.Color("#7fb8a8"), // TVA teal
+		infoMoreSubtle:    lipgloss.Color("#5a8a7d"), // mid teal
+		infoMostSubtle:    lipgloss.Color("#2f4a43"), // deep teal
+		success:           lipgloss.Color("#a8c256"), // olive green
+		successMoreSubtle: lipgloss.Color("#94ad48"), // light olive
+		successMostSubtle: lipgloss.Color("#7d933c"), // mid olive
+
+		yolo:           lipgloss.Color("#ffc857"), // amber gold
+		plan:           lipgloss.Color("#7fb8a8"), // TVA teal
+		planMoreSubtle: lipgloss.Color("#24453e"), // deep teal
+
+		diffInsertFg:       lipgloss.Color("#b8d266"), // bright olive
+		diffInsertCodeBg:   lipgloss.Color("#1c220c"), // deep olive
+		diffInsertGutterBg: lipgloss.Color("#283112"), // dark olive
+		diffDeleteFg:       lipgloss.Color("#ff7f5f"), // bright coral
+		diffDeleteCodeBg:   lipgloss.Color("#2e1209"), // deep rust
+		diffDeleteGutterBg: lipgloss.Color("#43190c"), // dark rust
+
+		button:         lipgloss.Color("#ff8c1a"), // phosphor orange
+		buttonSubtle:   lipgloss.Color("#2e1f10"), // elevated walnut surface
+		buttonInactive: lipgloss.Color("#5e4529"), // burnt umber
+		buttonHovered:  lipgloss.Color("#ffc857"), // amber gold
+
+		// ANSI 16-color palette for remapping raw terminal output
+		// (e.g. bang-mode shell commands) onto legible TVA colors.
+		ansiBlack:   lipgloss.Color("#120c06"),
+		ansiRed:     lipgloss.Color("#c8472d"),
+		ansiGreen:   lipgloss.Color("#7d933c"),
+		ansiYellow:  lipgloss.Color("#c9952e"),
+		ansiBlue:    lipgloss.Color("#5a8a7d"),
+		ansiMagenta: lipgloss.Color("#b5652a"),
+		ansiCyan:    lipgloss.Color("#6fa395"),
+		ansiWhite:   lipgloss.Color("#c49a63"),
+
+		ansiBrightBlack:   lipgloss.Color("#5e4529"),
+		ansiBrightRed:     lipgloss.Color("#f06a4a"),
+		ansiBrightGreen:   lipgloss.Color("#a8c256"),
+		ansiBrightYellow:  lipgloss.Color("#ffc857"),
+		ansiBrightBlue:    lipgloss.Color("#7fb8a8"),
+		ansiBrightMagenta: lipgloss.Color("#ff8c1a"),
+		ansiBrightCyan:    lipgloss.Color("#9fd4c4"),
+		ansiBrightWhite:   lipgloss.Color("#f2d3a2"),
+	}
+}
+
+// tvaOverrides applies TVA tweaks that don't fit the token model.
+func tvaOverrides(s Styles) Styles {
+	opts := tvaOpts()
+
+	// Phosphor orange primary is bright, so light text and the gold H1 ink
+	// would wash out on primary-filled badges. Switch them to the near-black
+	// onPrimary ink.
+	s = legibleBadges(s, opts)
+
+	// Give Plan mode its own teal fill so Plan (teal), YOLO (gold), and
+	// Sysadmin (red) each stay distinct and match the Plan banner.
+	// Re-copy the banner badge since quickStyle copies it before overrides.
+	ink := opts.onPrimary
+	planTeal := opts.plan
+	s.Editor.PromptPlanIconFocused = s.Editor.PromptPlanIconFocused.Foreground(ink).Background(planTeal)
+	s.Editor.PromptPlanDotsFocused = s.Editor.PromptPlanDotsFocused.Foreground(planTeal)
+	s.Status.ModeBadgePlan = s.Status.ModeBadgePlan.Foreground(ink).Background(planTeal)
+	s.Status.ModeBannerPlanBadge = s.Status.ModeBadgePlan
+	s.Dialog.ModeMenu.PlanAccent = planTeal
+
+	return s
+}
+
 // builtinThemes maps theme names to their quickStyleOpts palette definitions.
 var builtinThemes = map[string]func() quickStyleOpts{
 	"charmtone-panther": charmtoneOpts,
@@ -875,6 +976,7 @@ var builtinThemes = map[string]func() quickStyleOpts{
 	"rose-pine-dawn":    rosePineDawnOpts,
 	"kitt":              kittOpts,
 	"cyberpunk":         cyberpunkOpts,
+	"tva":               tvaOpts,
 }
 
 // builtinThemeOverrides maps theme names to functions that apply
@@ -887,6 +989,7 @@ var builtinThemeOverrides = map[string]func(Styles) Styles{
 	"rose-pine-dawn":    rosePineDawnOverrides,
 	"kitt":              kittOverrides,
 	"cyberpunk":         cyberpunkOverrides,
+	"tva":               tvaOverrides,
 }
 
 // deprecatedThemeNames maps legacy built-in theme names to their current

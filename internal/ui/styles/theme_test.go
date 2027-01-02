@@ -51,6 +51,10 @@ func TestLoadTheme_CaseInsensitive(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadTheme: %v", err)
 	}
+	_, err = LoadTheme("TVA")
+	if err != nil {
+		t.Fatalf("LoadTheme: %v", err)
+	}
 }
 
 func TestLoadTheme_Empty(t *testing.T) {
@@ -517,6 +521,127 @@ func TestCyberpunk_ModeColorsAreDistinct(t *testing.T) {
 		bg := *hex(style.GetBackground())
 		if ratio := contrastRatio(fg, bg); ratio < minAA {
 			t.Errorf("cyberpunk %s mode banner contrast %.2f is below WCAG AA (%.1f)", mode, ratio, minAA)
+		}
+	}
+}
+
+func TestTva_BadgeContrast(t *testing.T) {
+	// TVA uses phosphor orange primary and gold / teal / red mode chips.
+	// Every badge, selection row, and H1 must clear WCAG AA. The banner
+	// badges are copied inside quickStyle before overrides run, so check
+	// both.
+	setTestThemeDirs(t, []string{t.TempDir()})
+	const minAA = 4.5
+	s, err := LoadTheme("tva")
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	badges := map[string]lipgloss.Style{
+		"PromptQuestionIconFocused": s.Editor.PromptQuestionIconFocused,
+		"FilePickerSelected":        s.FilePicker.Selected,
+		"ModeBadgePlan":             s.Status.ModeBadgePlan,
+		"ModeBannerPlanBadge":       s.Status.ModeBannerPlanBadge,
+		"ModeBadgeYolo":             s.Status.ModeBadgeYolo,
+		"ModeBannerYoloBadge":       s.Status.ModeBannerYoloBadge,
+		"ModeBadgeSysadmin":         s.Status.ModeBadgeSysadmin,
+		"ModeBannerSysadminBadge":   s.Status.ModeBannerSysadminBadge,
+		"CompletionsFocused":        s.Completions.Focused,
+		"DialogSelectedItem":        s.Dialog.SelectedItem,
+	}
+	for name, style := range badges {
+		fg := *hex(style.GetForeground())
+		bg := *hex(style.GetBackground())
+		if ratio := contrastRatio(fg, bg); ratio < minAA {
+			t.Errorf("tva %s contrast %.2f is below WCAG AA (%.1f)", name, ratio, minAA)
+		}
+	}
+
+	for name, h1 := range map[string]*string{
+		"Markdown.H1":     s.Markdown.H1.Color,
+		"PlanMarkdown.H1": s.PlanMarkdown.H1.Color,
+	} {
+		if h1 == nil || s.Markdown.H1.BackgroundColor == nil {
+			t.Fatalf("%s style is missing fg/bg colors", name)
+		}
+		if ratio := contrastRatio(*h1, *s.Markdown.H1.BackgroundColor); ratio < minAA {
+			t.Errorf("tva %s contrast %.2f is below WCAG AA (%.1f)", name, ratio, minAA)
+		}
+	}
+}
+
+func TestTva_TextContrast(t *testing.T) {
+	// Body text and inline code must stay legible on the CRT-black
+	// background and elevated walnut surface.
+	setTestThemeDirs(t, []string{t.TempDir()})
+	const minAA = 4.5
+	s, err := LoadTheme("tva")
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	fg := *hex(s.Messages.NoContent.GetForeground())
+	bg := *hex(s.Background)
+	if ratio := contrastRatio(fg, bg); ratio < minAA {
+		t.Errorf("tva body text contrast %.2f is below WCAG AA (%.1f)", ratio, minAA)
+	}
+
+	code := s.Markdown.Code
+	if code.Color == nil || code.BackgroundColor == nil {
+		t.Fatal("inline code style is missing fg/bg colors")
+	}
+	if ratio := contrastRatio(*code.Color, *code.BackgroundColor); ratio < minAA {
+		t.Errorf("tva inline code contrast %.2f is below WCAG AA (%.1f)", ratio, minAA)
+	}
+}
+
+func TestTva_ModeColorsAreDistinct(t *testing.T) {
+	// Plan, YOLO and Sysadmin each get their own fill so the active mode
+	// is obvious at a glance: teal, gold and red respectively.
+	setTestThemeDirs(t, []string{t.TempDir()})
+	const minAA = 4.5
+	s, err := LoadTheme("tva")
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	modeBadges := map[string]lipgloss.Style{
+		"plan":     s.Status.ModeBadgePlan,
+		"yolo":     s.Status.ModeBadgeYolo,
+		"sysadmin": s.Status.ModeBadgeSysadmin,
+	}
+	promptIcons := map[string]lipgloss.Style{
+		"plan":     s.Editor.PromptPlanIconFocused,
+		"yolo":     s.Editor.PromptYoloIconFocused,
+		"sysadmin": s.Editor.PromptSysadminIconFocused,
+	}
+	for _, group := range []map[string]lipgloss.Style{modeBadges, promptIcons} {
+		seenFills := map[string]string{}
+		for mode, style := range group {
+			fill := *hex(style.GetBackground())
+			if other, ok := seenFills[fill]; ok {
+				t.Errorf("tva %s and %s modes share the fill %s", mode, other, fill)
+			}
+			seenFills[fill] = mode
+
+			fg := *hex(style.GetForeground())
+			if ratio := contrastRatio(fg, fill); ratio < minAA {
+				t.Errorf("tva %s mode contrast %.2f is below WCAG AA (%.1f)", mode, ratio, minAA)
+			}
+		}
+	}
+
+	banners := map[string]lipgloss.Style{
+		"plan":     s.Status.ModeBannerPlan,
+		"yolo":     s.Status.ModeBannerYolo,
+		"sysadmin": s.Status.ModeBannerSysadmin,
+	}
+	for mode, style := range banners {
+		if _, ok := style.GetBackground().(lipgloss.NoColor); ok {
+			t.Errorf("tva %s mode banner has no fill", mode)
+			continue
+		}
+		fg := *hex(style.GetForeground())
+		bg := *hex(style.GetBackground())
+		if ratio := contrastRatio(fg, bg); ratio < minAA {
+			t.Errorf("tva %s mode banner contrast %.2f is below WCAG AA (%.1f)", mode, ratio, minAA)
 		}
 	}
 }

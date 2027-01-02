@@ -39,6 +39,12 @@ type TerminalScreen struct {
 	Cols    int            `json:"cols"`
 	Rows    int            `json:"rows"`
 	Cursor  TerminalCursor `json:"cursor"`
+	// Mouse is how much of the mouse the program wants to hear of: "wheel"
+	// for the wheel alone, "click" for clicks and releases as well, "drag"
+	// for movement with a button held too, or "motion" for all movement. It
+	// is empty when the program wants none of it, so a client can scroll and
+	// select itself.
+	Mouse string `json:"mouse,omitempty"`
 	// Lines holds one entry per row, each the row's text cut into runs of
 	// one style. Trailing blanks are left out.
 	Lines [][]TerminalSpan `json:"lines"`
@@ -81,11 +87,30 @@ type TerminalOpen struct {
 
 // TerminalInput is what the user types into a terminal they hold the
 // keyboard of: text as typed, then named keys such as "enter", "up" or
-// "ctrl+c". Paste sends the text as a paste instead.
+// "ctrl+c", then what they do with the mouse. Paste sends the text as a paste
+// instead.
 type TerminalInput struct {
-	Text  string   `json:"text,omitempty"`
-	Keys  []string `json:"keys,omitempty"`
-	Paste bool     `json:"paste,omitempty"`
+	Text  string          `json:"text,omitempty"`
+	Keys  []string        `json:"keys,omitempty"`
+	Paste bool            `json:"paste,omitempty"`
+	Mouse []TerminalMouse `json:"mouse,omitempty"`
+}
+
+// TerminalMouse is one mouse event for the program in a terminal.
+type TerminalMouse struct {
+	// Action is "click", "release", "motion" or "wheel".
+	Action string `json:"action"`
+	// Button is "left", "middle" or "right", or for one step of the wheel
+	// "wheelup", "wheeldown", "wheelleft" or "wheelright". It is empty for
+	// movement with no button held.
+	Button string `json:"button,omitempty"`
+	// X and Y are the cell, 0-based like the cursor's. One outside of the
+	// screen counts as the nearest cell.
+	X     int  `json:"x"`
+	Y     int  `json:"y"`
+	Shift bool `json:"shift,omitempty"`
+	Alt   bool `json:"alt,omitempty"`
+	Ctrl  bool `json:"ctrl,omitempty"`
 }
 
 // TerminalResize sizes a terminal to the client that shows it.

@@ -39,6 +39,11 @@ const hostedTerminalLinger = 5 * time.Minute
 // maxTerminalWait bounds how long a screen request waits for a change.
 const maxTerminalWait = 30 * time.Second
 
+// mouseGap separates a mouse event from a later one at another cell. Neovim
+// takes all that reach it at once to be at the cell of the last one, so a drag
+// sent in one request would select nothing.
+const mouseGap = 10 * time.Millisecond
+
 // Terminal sizes a viewer may ask for.
 const (
 	minTerminalCols, maxTerminalCols = 20, 500
@@ -365,6 +370,7 @@ func (b *Backend) TerminalScreen(ctx context.Context, workspaceID, terminalID st
 		Version:  version,
 		Rows:     len(rows),
 		Cursor:   proto.TerminalCursor{X: x, Y: y, Hidden: hidden},
+		Mouse:    t.session.Mouse(),
 		Lines:    make([][]proto.TerminalSpan, len(rows)),
 	}
 	if len(rows) > 0 {
@@ -470,6 +476,21 @@ func (b *Backend) TerminalInput(workspaceID, terminalID string, input proto.Term
 		}
 		keys = append(keys, key)
 	}
+	cols, rows := session.Size()
+	mouse := make([]uv.MouseEvent, 0, len(input.Mouse))
+	for _, m := range input.Mouse {
+		cell := uv.Mouse{X: min(max(m.X, 0), cols-1), Y: min(max(m.Y, 0), rows-1)}
+		for mod, held := range map[uv.KeyMod]bool{uv.ModShift: m.Shift, uv.ModAlt: m.Alt, uv.ModCtrl: m.Ctrl} {
+			if held {
+				cell.Mod |= mod
+			}
+		}
+		event, err := shell.ParseMouse(m.Action, m.Button, cell)
+		if err != nil {
+			return fmt.Errorf("%w: %v", ErrInvalidTerminal, err)
+		}
+		mouse = append(mouse, event)
+	}
 	if input.Text != "" {
 		if input.Paste {
 			err = session.Paste(input.Text)
@@ -482,6 +503,18 @@ func (b *Backend) TerminalInput(workspaceID, terminalID string, input proto.Term
 	}
 	for _, key := range keys {
 		if err := session.SendKey(key); err != nil {
+			return err
+		}
+	}
+	for i, event := range mouse {
+		if i > 0 {
+			last, next := mouse[i-1].Mouse(), event.Mouse()
+			// Of movements in a row, only where the last one ends matters.
+			if _, moving := mouse[i-1].(uv.MouseMotionEvent); !moving && (last.X != next.X || last.Y != next.Y) {
+				time.Sleep(mouseGap)
+			}
+		}
+		if err := session.SendMouse(event); err != nil {
 			return err
 		}
 	}

@@ -23,7 +23,9 @@ type normMatch struct{ startLine, endLine int }
 // line.
 func findNormalizedMatches(content, old string) []normMatch {
 	contentLines := strings.Split(content, "\n")
-	oldLines := strings.Split(old, "\n")
+	// A trailing newline would add a synthetic empty line that only matches at
+	// EOF, hiding matches earlier in the file from the ambiguity check.
+	oldLines := strings.Split(strings.TrimSuffix(old, "\n"), "\n")
 
 	normOld := joinNormalized(oldLines)
 	if strings.TrimSpace(normOld) == "" {
@@ -73,6 +75,12 @@ func normalizedReplace(content, old, new string, replaceAll bool) (string, bool)
 	matches := findNormalizedMatches(content, old)
 	if len(matches) == 0 {
 		return "", false
+	}
+	// Matches are whole lines without the trailing newline, so drop it from
+	// both strings to avoid inserting an extra blank line.
+	if strings.HasSuffix(old, "\n") {
+		old = strings.TrimSuffix(old, "\n")
+		new = strings.TrimSuffix(new, "\n")
 	}
 	if !replaceAll && len(matches) > 1 {
 		return "", false // Ambiguous; let the model disambiguate.

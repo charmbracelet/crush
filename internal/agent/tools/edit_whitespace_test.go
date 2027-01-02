@@ -689,3 +689,26 @@ func TestEditKeepsNestedIndentation(t *testing.T) {
 		require.Equal(t, lines("def f():\n\twhile a:\n\t\tb()\n\t\tif x:\n\t\t\tc()\n"), string(got))
 	}
 }
+
+func TestNormalizedReplaceTrailingNewlineAmbiguity(t *testing.T) {
+	t.Parallel()
+
+	content := "def outer():\n    val = 10\n    return val\n    if True:\n        val = 10\n        return val\n"
+
+	got, ok := normalizedReplace(
+		content,
+		"      val = 10\n      return val\n",
+		"      val = 99\n      return val\n",
+		false,
+	)
+	require.False(t, ok, "expected ambiguous match to be rejected, got:\n%s", got)
+
+	got, ok = normalizedReplace(
+		"a\n  b\n  c\nd\n",
+		" b\n c\n",
+		" x\n y\n",
+		false,
+	)
+	require.True(t, ok)
+	require.Equal(t, "a\n  x\n  y\nd\n", got)
+}

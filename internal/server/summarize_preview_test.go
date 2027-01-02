@@ -29,6 +29,10 @@ func (p *previewCoordinator) SummarizePreview(_ context.Context, _, instructions
 	return p.preview, p.err
 }
 
+func (p *previewCoordinator) SuggestCompactInstructions(_ context.Context, sessionID string) (string, error) {
+	return "focus on " + sessionID, p.err
+}
+
 func (p *previewCoordinator) ConfirmSummarize(_ context.Context, _ string, preview compaction.Preview) error {
 	p.confirmed = preview
 	return nil
@@ -94,6 +98,21 @@ func TestSummarizePreviewRoundTrip(t *testing.T) {
 	rec = httptest.NewRecorder()
 	c.handlePostWorkspaceAgentSessionSummarizePreviewAccept(rec, request(http.MethodPost, base+"/accept", proto.SummarizePreview{}))
 	require.Equal(t, http.StatusBadRequest, rec.Code)
+}
+
+// TestSummarizeSuggestion verifies a remote client can ask what a compaction
+// should emphasize.
+func TestSummarizeSuggestion(t *testing.T) {
+	t.Parallel()
+
+	coord := &previewCoordinator{runCoordinator: newRunCoordinator(func(context.Context) error { return nil })}
+	c, wsID := buildAgentWorkspace(t, coord)
+	c.server.installHandler()
+	rec := request(t, c, http.MethodPost, "/v1/workspaces/"+wsID+"/agent/sessions/s-1/summarize/suggestion", "")
+	require.Equal(t, http.StatusOK, rec.Code)
+	var got proto.SummarizeSuggestion
+	require.NoError(t, json.NewDecoder(rec.Body).Decode(&got))
+	require.Equal(t, "focus on s-1", got.Instructions)
 }
 
 // TestSummarizePreviewWithoutCheckpoint verifies that a client can tell why it

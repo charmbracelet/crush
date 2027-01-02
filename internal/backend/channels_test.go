@@ -191,6 +191,10 @@ func (c *recordingCoordinator) GenerateTitle(context.Context, string, string) {}
 func (c *recordingCoordinator) SetHostContext(proto.HostContext)              {}
 func (c *recordingCoordinator) HostContext() proto.HostContext                { return proto.HostContext{} }
 
+func (c *recordingCoordinator) SuggestCompactInstructions(context.Context, string) (string, error) {
+	return "", nil
+}
+
 func (c *recordingCoordinator) SummarizePreview(context.Context, string, string) (compaction.Preview, error) {
 	return compaction.Preview{}, nil
 }

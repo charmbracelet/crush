@@ -163,6 +163,9 @@ type Coordinator interface {
 	Summarize(context.Context, string, string) error
 	RestoreSummarize(context.Context, string) error
 	SummarizePreview(context.Context, string, string) (compaction.Preview, error)
+	// SuggestCompactInstructions proposes what a compaction should
+	// emphasize, or "" when there is nothing to propose.
+	SuggestCompactInstructions(ctx context.Context, sessionID string) (string, error)
 	ConfirmSummarize(context.Context, string, compaction.Preview) error
 	DiscardSummarize(context.Context, string, string) error
 	Model() Model
@@ -2141,6 +2144,18 @@ func (c *coordinator) SummarizePreview(ctx context.Context, sessionID, instructi
 	preview, err := agent.SummarizePreview(ctx, sessionID, model, instructions, opts, c.makeAuthRefreshCallback(providerCfg))
 	c.askToSignInAgain(err, model)
 	return preview, err
+}
+
+// SuggestCompactInstructions implements Coordinator, with the session's small
+// model.
+func (c *coordinator) SuggestCompactInstructions(ctx context.Context, sessionID string) (string, error) {
+	small := c.pinnedModels(sessionID, false).Small
+	if providerCfg, ok := c.cfg.Config().Providers.Get(small.ModelCfg.Provider); ok {
+		if err := c.refreshTokenIfExpired(ctx, providerCfg); err != nil {
+			slog.Warn("Failed to refresh OAuth2 token before suggesting compact instructions. Proceeding with existing token.", "error", err)
+		}
+	}
+	return c.currentAgent().SuggestCompactInstructions(ctx, sessionID)
 }
 
 // ConfirmSummarize adopts a previewed checkpoint.

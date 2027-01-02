@@ -85,6 +85,10 @@ func (c *blockingCoordinator) SetSessionSmallModel(context.Context, string, conf
 	return nil
 }
 
+func (c *blockingCoordinator) SuggestCompactInstructions(context.Context, string) (string, error) {
+	return "", nil
+}
+
 func (c *blockingCoordinator) SummarizePreview(context.Context, string, string) (compaction.Preview, error) {
 	return compaction.Preview{}, nil
 }

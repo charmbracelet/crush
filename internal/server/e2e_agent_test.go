@@ -245,6 +245,10 @@ func (c *scriptedCoordinator) GenerateTitle(context.Context, string, string) {}
 func (c *scriptedCoordinator) SetHostContext(proto.HostContext)              {}
 func (c *scriptedCoordinator) HostContext() proto.HostContext                { return proto.HostContext{} }
 
+func (c *scriptedCoordinator) SuggestCompactInstructions(context.Context, string) (string, error) {
+	return "", nil
+}
+
 func (c *scriptedCoordinator) SummarizePreview(context.Context, string, string) (compaction.Preview, error) {
 	return compaction.Preview{}, nil
 }

@@ -782,6 +782,24 @@ func (c *Client) AgentSummarizeSession(ctx context.Context, id string, sessionID
 	return nil
 }
 
+// AgentSuggestCompactInstructions proposes what a compaction of the session
+// should emphasize.
+func (c *Client) AgentSuggestCompactInstructions(ctx context.Context, id, sessionID string) (string, error) {
+	rsp, err := c.post(ctx, fmt.Sprintf("/workspaces/%s/agent/sessions/%s/summarize/suggestion", id, sessionID), nil, nil, nil)
+	if err != nil {
+		return "", fmt.Errorf("failed to suggest compact instructions: %w", err)
+	}
+	defer rsp.Body.Close()
+	if err := checkStatus(rsp); err != nil {
+		return "", fmt.Errorf("failed to suggest compact instructions: %w", err)
+	}
+	var suggestion proto.SummarizeSuggestion
+	if err := json.NewDecoder(rsp.Body).Decode(&suggestion); err != nil {
+		return "", fmt.Errorf("failed to decode compact instructions: %w", err)
+	}
+	return suggestion.Instructions, nil
+}
+
 // AgentSummarizePreviewSession writes a checkpoint for a session without
 // adopting it.
 func (c *Client) AgentSummarizePreviewSession(ctx context.Context, id, sessionID, instructions string) (proto.SummarizePreview, error) {

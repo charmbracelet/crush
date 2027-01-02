@@ -36,6 +36,9 @@ const (
 	// argumentsMinWidth is the narrowest the dialog content gets when
 	// the screen allows it, wide enough for the whole help line.
 	argumentsMinWidth = 50
+	// compactDialogWidth fits a suggestion of the length the model is asked
+	// for, so the dialog keeps its size when one arrives.
+	compactDialogWidth = 66
 )
 
 // Arguments represents a dialog for collecting command arguments.
@@ -51,11 +54,22 @@ type Arguments struct {
 	description  string
 	resultAction Action
 
+	// hideLabels leaves out the labels, for a dialog whose description
+	// already says what its only field is for.
+	hideLabels bool
+	// suggestion is a proposed value, shown as the placeholder.
+	suggestion string
+	// suggesting is set while a suggestion is on its way. The field works
+	// meanwhile.
+	suggesting bool
+
 	help   help.Model
 	keyMap struct {
 		Confirm,
 		Next,
 		Previous,
+		Accept,
+		Preview,
 		ScrollUp,
 		ScrollDown,
 		Close key.Binding
@@ -91,6 +105,15 @@ func NewArguments(com *common.Common, title, description string, arguments []com
 		key.WithKeys("up", "shift+tab"),
 		key.WithHelp("↑/shift+tab", "previous"),
 	)
+	a.keyMap.Accept = key.NewBinding(
+		key.WithKeys("tab"),
+		key.WithHelp("tab", "use suggestion"),
+	)
+	a.keyMap.Preview = key.NewBinding(
+		key.WithKeys("ctrl+r"),
+		key.WithHelp("ctrl+r", "preview"),
+		key.WithDisabled(),
+	)
 	a.keyMap.Close = CloseKey
 
 	// Create input fields for each argument.
@@ -120,6 +143,67 @@ func NewArguments(com *common.Common, title, description string, arguments []com
 	return a
 }
 
+// NewCompactArguments creates the dialog that asks what a compaction should
+// emphasize before compacting. With canPreview, it also offers to write the
+// checkpoint for reading first.
+func NewCompactArguments(com *common.Common, action ActionSummarize, canPreview bool) *Arguments {
+	description := com.Styles.Dialog.PromptMessage.UnsetPadding().Render("Optional: tell the checkpoint what to emphasize.")
+	a := NewArguments(com, "Compact Session", description, compactArguments(), action)
+	a.hideLabels = true
+	a.keyMap.Confirm.SetHelp("enter", "compact")
+	a.keyMap.Preview.SetEnabled(canPreview)
+	return a
+}
+
+// awaitingSuggestion is the placeholder until a suggestion arrives.
+const awaitingSuggestion = "Thinking of a suggestion…"
+
+// AwaitSuggestion shows that a suggestion is on its way, until SetSuggestion.
+func (a *Arguments) AwaitSuggestion() tea.Cmd {
+	a.suggesting = true
+	return a.spinner.Tick
+}
+
+// SetSuggestion offers a value for the first field, in place of its
+// placeholder. An empty suggestion brings the placeholder back.
+func (a *Arguments) SetSuggestion(suggestion string) {
+	a.suggesting = false
+	if suggestion == "" || len(a.inputs) == 0 {
+		return
+	}
+	a.suggestion = suggestion
+	a.inputs[0].Placeholder = suggestion
+}
+
+// inputView renders an input. While a suggestion is on its way, the empty first
+// field spins in place of its prompt.
+func (a *Arguments) inputView(i int) string {
+	input := a.inputs[i]
+	if i == 0 && a.suggesting && input.Value() == "" {
+		input.Prompt = a.spinner.View()
+		input.Placeholder = awaitingSuggestion
+	}
+	return common.TextInputView(input)
+}
+
+// canAccept reports whether the suggestion is on screen to be accepted.
+func (a *Arguments) canAccept() bool {
+	return a.suggestion != "" && a.focused == 0 && a.inputs[0].Value() == ""
+}
+
+// labelRows is the number of rows above each input.
+func (a *Arguments) labelRows() int {
+	if a.hideLabels {
+		return 0
+	}
+	return 1
+}
+
+// fieldHeight is the number of rows each field takes.
+func (a *Arguments) fieldHeight() int {
+	return argumentsFieldHeight - 1 + a.labelRows()
+}
+
 // ID implements Dialog.
 func (a *Arguments) ID() string {
 	return ArgumentsID
@@ -141,8 +225,8 @@ func (a *Arguments) focusInput(newIndex int) {
 
 // isFieldVisible checks if a field at the given index is visible in the viewport.
 func (a *Arguments) isFieldVisible(fieldIndex int) bool {
-	fieldStart := fieldIndex * argumentsFieldHeight
-	fieldEnd := fieldStart + argumentsFieldHeight - 1
+	fieldStart := fieldIndex * a.fieldHeight()
+	fieldEnd := fieldStart + a.fieldHeight() - 1
 	viewportTop := a.viewport.YOffset()
 	viewportBottom := viewportTop + a.viewport.Height() - 1
 
@@ -155,8 +239,8 @@ func (a *Arguments) ensureFieldVisible(fieldIndex int) {
 		return
 	}
 
-	fieldStart := fieldIndex * argumentsFieldHeight
-	fieldEnd := fieldStart + argumentsFieldHeight - 1
+	fieldStart := fieldIndex * a.fieldHeight()
+	fieldEnd := fieldStart + a.fieldHeight() - 1
 	viewportTop := a.viewport.YOffset()
 	viewportHeight := a.viewport.Height()
 
@@ -178,7 +262,7 @@ func (a *Arguments) keepInputVisible(height int) {
 	if height <= 0 {
 		return
 	}
-	row := a.focused*argumentsFieldHeight + 1
+	row := a.focused*a.fieldHeight() + a.labelRows()
 	switch top := a.viewport.YOffset(); {
 	case row < top:
 		a.viewport.SetYOffset(row)
@@ -194,7 +278,7 @@ func (a *Arguments) findVisibleFieldByOffset(fromTop bool) int {
 		offset += a.viewport.Height() - 1
 	}
 
-	fieldIndex := offset / argumentsFieldHeight
+	fieldIndex := offset / a.fieldHeight()
 	if fieldIndex >= len(a.inputs) {
 		return len(a.inputs) - 1
 	}
@@ -205,7 +289,7 @@ func (a *Arguments) findVisibleFieldByOffset(fromTop bool) int {
 func (a *Arguments) HandleMsg(msg tea.Msg) Action {
 	switch msg := msg.(type) {
 	case spinner.TickMsg:
-		if a.loading {
+		if a.loading || a.suggesting {
 			var cmd tea.Cmd
 			a.spinner, cmd = a.spinner.Update(msg)
 			return ActionCmd{Cmd: cmd}
@@ -241,13 +325,16 @@ func (a *Arguments) HandleMsg(msg tea.Msg) Action {
 					action.Args = args
 					action.Instructions = args[CompactInstructionsArg]
 					return action
-				case ActionPreviewSummarize:
-					action.Args = args
-					action.Instructions = args[CompactInstructionsArg]
-					return action
 				}
 			}
 			a.focusInput(a.focused + 1)
+		case key.Matches(msg, a.keyMap.Preview):
+			if action, ok := a.resultAction.(ActionSummarize); ok {
+				return ActionPreviewSummarize{SessionID: action.SessionID, Instructions: a.inputs[0].Value()}
+			}
+		case a.canAccept() && key.Matches(msg, a.keyMap.Accept):
+			a.inputs[0].SetValue(a.suggestion)
+			a.inputs[0].CursorEnd()
 		case key.Matches(msg, a.keyMap.Next):
 			a.focusInput(a.focused + 1)
 		case key.Matches(msg, a.keyMap.Previous):
@@ -278,7 +365,7 @@ func (a *Arguments) Cursor(descriptionHeight int) *tea.Cursor {
 	if cursor == nil {
 		return nil
 	}
-	cursor.Y += descriptionHeight + a.focused*argumentsFieldHeight - a.viewport.YOffset() + 1
+	cursor.Y += descriptionHeight + a.focused*a.fieldHeight() - a.viewport.YOffset() + a.labelRows()
 	return cursor
 }
 
@@ -300,7 +387,11 @@ func (a *Arguments) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	// Anchor width to the longest field, capped at maxInputWidth, but keep
 	// enough room for the help line so its hints are not cut off. Every
 	// input then fills that width, so typing uses the whole dialog.
-	width := min(argumentsMinWidth, possibleWidth-scrollbarWidth)
+	minWidth := argumentsMinWidth
+	if a.hideLabels {
+		minWidth = compactDialogWidth
+	}
+	width := min(minWidth, possibleWidth-scrollbarWidth)
 	labels := make([]string, len(a.arguments))
 	for i, arg := range a.arguments {
 		isFocused := i == a.focused
@@ -333,6 +424,11 @@ func (a *Arguments) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		promptWidth := lipgloss.Width(a.inputs[i].Prompt)
 		roomWidth := possibleWidth - scrollbarWidth - promptWidth - cursorWidth
 		inputWidth := max(lipgloss.Width(a.inputs[i].Placeholder), lipgloss.Width(labels[i]), minInputWidth)
+		if a.hideLabels {
+			// A suggestion replaces the placeholder while the dialog is
+			// open, so the width must not follow it.
+			inputWidth = minInputWidth
+		}
 		inputWidth = max(1, min(inputWidth, roomWidth, maxInputWidth))
 		width = max(width, lipgloss.Width(labels[i]), promptWidth+inputWidth+cursorWidth)
 	}
@@ -344,7 +440,11 @@ func (a *Arguments) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 			a.inputs[i].SetWidth(inputWidth)
 			a.inputs[i].SetCursor(a.inputs[i].Position())
 		}
-		fields[i] = lipgloss.JoinVertical(lipgloss.Left, labels[i], common.TextInputView(a.inputs[i]), "")
+		rows := []string{a.inputView(i), ""}
+		if !a.hideLabels {
+			rows = append([]string{labels[i]}, rows...)
+		}
+		fields[i] = lipgloss.JoinVertical(lipgloss.Left, rows...)
 	}
 
 	renderedFields := lipgloss.JoinVertical(lipgloss.Left, fields...)
@@ -373,12 +473,12 @@ func (a *Arguments) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 	// in an ellipsis so the cut is visible.
 	// The focused field's label and input come first: once they would
 	// not fit beside it, the description is left out.
-	const fieldRows = argumentsFieldHeight - 1
+	fieldRows := a.fieldHeight() - 1
 	var description string
 	if a.description != "" {
 		descStyle := s.Dialog.Arguments.Description
 		if room-fieldRows-descStyle.GetVerticalFrameSize() >= 1 {
-			maxLines := room - argumentsFieldHeight - descStyle.GetVerticalFrameSize()
+			maxLines := room - a.fieldHeight() - descStyle.GetVerticalFrameSize()
 			description = descStyle.Render(clampDialogLines(ansi.Wrap(a.description, width, ""), max(1, maxLines)))
 		}
 	}
@@ -423,7 +523,7 @@ func (a *Arguments) Draw(scr uv.Screen, area uv.Rectangle) *tea.Cursor {
 		descriptionHeight = lipgloss.Height(description)
 	}
 	cur := a.Cursor(descriptionHeight)
-	if row := a.focused*argumentsFieldHeight + 1 - a.viewport.YOffset(); row < 0 || row >= viewportHeight {
+	if row := a.focused*a.fieldHeight() + a.labelRows() - a.viewport.YOffset(); row < 0 || row >= viewportHeight {
 		// The input row is scrolled out of the viewport.
 		cur = nil
 	}
@@ -448,6 +548,13 @@ func (a *Arguments) StopLoading() {
 
 // ShortHelp implements help.KeyMap.
 func (a *Arguments) ShortHelp() []key.Binding {
+	if a.hideLabels {
+		help := dialogHelp(a.keyMap.Confirm, a.keyMap.Close, a.keyMap.Preview)
+		if a.canAccept() {
+			help = append(help, a.keyMap.Accept)
+		}
+		return help
+	}
 	return dialogHelp(a.keyMap.Confirm, a.keyMap.Close, a.keyMap.Next)
 }
 

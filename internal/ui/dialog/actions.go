@@ -121,8 +121,6 @@ type (
 	// answer may not arrive until later: the preview stays staged until then.
 	ActionPreviewSummarize struct {
 		SessionID    string
-		Arguments    []commands.Argument
-		Args         map[string]string
 		Instructions string
 	}
 

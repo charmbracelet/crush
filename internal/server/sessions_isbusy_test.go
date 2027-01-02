@@ -57,6 +57,10 @@ func (s *stubCoordinator) QueuedPrompts(string) int                        { ret
 func (s *stubCoordinator) QueuedPromptsList(string) []message.QueuedPrompt { return nil }
 func (s *stubCoordinator) ClearQueue(string)                               {}
 func (s *stubCoordinator) AddNote(string, string)                          {}
+func (s *stubCoordinator) SuggestCompactInstructions(context.Context, string) (string, error) {
+	return "", nil
+}
+
 func (s *stubCoordinator) SummarizePreview(context.Context, string, string) (compaction.Preview, error) {
 	return compaction.Preview{}, nil
 }

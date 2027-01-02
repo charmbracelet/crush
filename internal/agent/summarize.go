@@ -422,13 +422,13 @@ func (a *sessionAgent) runSummarize(ctx context.Context, largeModel Model, sessi
 	}
 	if cut.Found {
 		preview.CutID = cut.MessageID
-		// The next request sends this checkpoint plus the turns the cut kept,
-		// so count both. Zeroing the prompt counter used to advertise an empty
-		// context, which let a session be compacted again before it had done
-		// any work.
-		preview.PromptTokens = compaction.Tokens(summaryMessage.Content().Text) +
-			cut.KeptTokens + overhead
 	}
+	// The next request sends this checkpoint plus the turns the cut kept, if
+	// any, so count both. Zeroing the prompt counter used to advertise an
+	// empty context, which let a session be compacted again before it had done
+	// any work.
+	preview.PromptTokens = compaction.Tokens(summaryMessage.Content().Text) +
+		cut.KeptTokens + overhead
 
 	// A preview stops here. The row is staged for display and tracked so it
 	// is removed if the user abandons the preview; hooks, memory decay, and

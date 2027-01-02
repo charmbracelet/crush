@@ -714,6 +714,16 @@ func (c *controllerV1) endpoints() []apigen.Endpoint {
 			Fails(400, 404, 409, 500).
 			Handle(c.handlePostWorkspaceAgentSessionSummarize),
 
+		apigen.Post("/v1/workspaces/{id}/agent/sessions/{sid}/summarize/suggestion").
+			Summary("Suggest compaction instructions").
+			Tags("agent").
+			PathParam("id", "Workspace ID").
+			PathParam("sid", "Session ID").
+			Description("Asks the small model what a compaction of the session should emphasize. The session is not compacted. The instructions are empty when there is nothing to suggest.").
+			Responds(proto.SummarizeSuggestion{}).
+			Fails(400, 404, 500).
+			Handle(c.handlePostWorkspaceAgentSessionSummarizeSuggestion),
+
 		apigen.Post("/v1/workspaces/{id}/agent/sessions/{sid}/summarize/preview").
 			Summary("Preview a session compaction").
 			Tags("agent").

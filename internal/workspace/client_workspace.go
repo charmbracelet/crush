@@ -596,6 +596,10 @@ func (w *ClientWorkspace) AgentSetMain(agentID string) error {
 	return nil
 }
 
+func (w *ClientWorkspace) AgentSuggestCompactInstructions(ctx context.Context, sessionID string) (string, error) {
+	return w.client.AgentSuggestCompactInstructions(ctx, w.workspaceID(), sessionID)
+}
+
 func (w *ClientWorkspace) AgentSummarizePreview(ctx context.Context, sessionID, instructions string) (compaction.Preview, error) {
 	preview, err := w.client.AgentSummarizePreviewSession(ctx, w.workspaceID(), sessionID, instructions)
 	if err != nil {

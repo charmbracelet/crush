@@ -135,6 +135,10 @@ func (m *mockSessionAgent) QueuedPromptsList(sessionID string) []message.QueuedP
 func (m *mockSessionAgent) ClearQueue(sessionID string)                               {}
 func (m *mockSessionAgent) AddNote(sessionID, text string)                            {}
 func (m *mockSessionAgent) RestoreSummarize(context.Context, string) error            { return nil }
+func (m *mockSessionAgent) SuggestCompactInstructions(context.Context, string) (string, error) {
+	return "", nil
+}
+
 func (m *mockSessionAgent) SummarizePreview(context.Context, string, Model, string, fantasy.ProviderOptions, func(context.Context, *fantasy.ProviderError) error) (compaction.Preview, error) {
 	return compaction.Preview{}, nil
 }

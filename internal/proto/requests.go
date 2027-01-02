@@ -130,6 +130,12 @@ type SessionSummarizeRequest struct {
 	Instructions string `json:"instructions,omitempty"`
 }
 
+// SummarizeSuggestion proposes the instructions of a compaction. It is empty
+// when there is nothing to propose.
+type SummarizeSuggestion struct {
+	Instructions string `json:"instructions"`
+}
+
 // SummarizePreview is a staged checkpoint the user has not yet accepted or
 // discarded. The server returns it from a preview request, and the client
 // sends it back unchanged to accept it.

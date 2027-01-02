@@ -625,6 +625,24 @@ func (m *Chat) ScrollToIndex(index int) {
 	m.showScrollbar()
 }
 
+// ScrollToContent scrolls to where the content of the message with the given ID
+// starts, below its thinking, or to the bottom when the rest fits in view.
+func (m *Chat) ScrollToContent(id string) {
+	idx, ok := m.idInxMap[id]
+	if !ok {
+		return
+	}
+	m.ScrollToIndex(idx)
+	if m.AtBottom() {
+		m.ScrollToBottom()
+		return
+	}
+	// Checking for the bottom rendered the item, so its thinking is measured.
+	if item, ok := m.MessageItem(id).(*chat.AssistantMessageItem); ok {
+		m.ScrollBy(item.ContentLine())
+	}
+}
+
 // showScrollbar reveals the scrollbar and restarts its auto-hide timeout.
 // The tick itself is scheduled by EnsureScrollbarHide.
 func (m *Chat) showScrollbar() {

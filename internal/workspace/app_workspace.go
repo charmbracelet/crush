@@ -259,6 +259,13 @@ func (w *AppWorkspace) AgentSetMain(agentID string) error {
 	return w.app.Agent().SetMainAgent(agentID)
 }
 
+func (w *AppWorkspace) AgentSuggestCompactInstructions(ctx context.Context, sessionID string) (string, error) {
+	if w.app.Agent() == nil {
+		return "", errors.New("agent coordinator not initialized")
+	}
+	return w.app.Agent().SuggestCompactInstructions(ctx, sessionID)
+}
+
 func (w *AppWorkspace) AgentSummarizePreview(ctx context.Context, sessionID, instructions string) (compaction.Preview, error) {
 	if w.app.Agent() == nil {
 		return compaction.Preview{}, errors.New("agent coordinator not initialized")

@@ -26,6 +26,11 @@ metadata:
     - "kujtimiihoxha <kujtim@charm.sh>"
     - "caarlos0 <carlos@charm.sh>" # for aur
 
+# The Go SDK is tagged sdk/vX.Y.Z on the same commits as Crush releases.
+git:
+  ignore_tag_prefixes:
+    - sdk/
+
 nightly:
   publish_release: true
   keep_single_release: true

@@ -1,0 +1,7 @@
+{
+  "version": "v1.0.0",
+  "commit": "abc",
+  "build_id": "",
+  "go_version": "go1.27",
+  "platform": "linux/amd64"
+}

@@ -1,0 +1,9 @@
+{
+  "theme": {
+    "name": "Joy",
+    "source": "joy",
+    "palette": {
+      "primary": "#ff00ff"
+    }
+  }
+}

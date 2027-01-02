@@ -1,0 +1,10 @@
+{
+  "type": "client_session",
+  "payload": {
+    "type": "updated",
+    "payload": {
+      "client_id": "client-1",
+      "session_id": "session-1"
+    }
+  }
+}

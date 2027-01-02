@@ -1,0 +1,100 @@
+name: sdk
+on:
+  push:
+    branches: [main]
+    paths:
+      - "sdk/**"
+      - "internal/server/**"
+      - "internal/proto/**"
+      - "internal/backend/**"
+      - ".github/workflows/sdk.yml"
+  pull_request:
+    paths:
+      - "sdk/**"
+      - "internal/server/**"
+      - "internal/proto/**"
+      - "internal/backend/**"
+      - ".github/workflows/sdk.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sdk-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  # Tests the SDK against a crush binary built from the same commit, and
+  # checks that the server still sends and accepts what the SDK expects.
+  test:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            sdk/go.sum
+      - name: Check go.mod is tidy
+        working-directory: sdk
+        run: |
+          go mod tidy
+          git diff --exit-code
+      - name: Server wire format
+        run: go test -race ./internal/server -run TestSDKWire
+      - name: Build crush
+        run: go build -o "$RUNNER_TEMP/crush$(go env GOEXE)" .
+      - name: Test
+        working-directory: sdk
+        env:
+          CRUSH_BINARY: ${{ runner.temp }}/crush${{ runner.os == 'Windows' && '.exe' || '' }}
+        run: go test -race -failfast ./...
+
+  # Applications may build the SDK with an older Go than Crush itself.
+  minimum-go:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: sdk/go.mod
+          cache-dependency-path: sdk/go.sum
+      - working-directory: sdk
+        run: |
+          go vet ./...
+          go test -race ./...
+
+  lint:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      # Keep LF line endings on Windows so formatters do not flag every line.
+      - run: git config --global core.autocrlf input
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: sdk/go.sum
+      - name: golangci-lint
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        with:
+          working-directory: sdk
+          args: --config=../.golangci.yml --timeout=10m ./...
+          version: v2.15.0
+          install-mode: goinstall

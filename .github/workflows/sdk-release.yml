@@ -1,0 +1,83 @@
+# yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
+
+# Releases the Go SDK (charm.land/crush/sdk) with every Crush release:
+# Crush vX.Y.Z gets sdk/vX.Y.Z on the same commit, so an application can
+# use the SDK version that matches the crush it talks to.
+name: sdk-release
+
+on:
+  push:
+    tags:
+      - v*.*.*
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sdk-release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  test:
+    if: ${{ !contains(github.repository, '-internal') }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            sdk/go.sum
+      - run: go build -o "$RUNNER_TEMP/crush" .
+      - working-directory: sdk
+        env:
+          CRUSH_BINARY: ${{ runner.temp }}/crush
+        run: go test -race ./...
+
+  tag:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      SDK_TAG: sdk/${{ github.ref_name }}
+      SHA: ${{ github.sha }}
+    steps:
+      - name: Tag the SDK
+        run: |
+          existing=$(gh api "repos/$GH_REPO/git/ref/tags/$SDK_TAG" --jq .object.sha 2>/dev/null || true)
+          if [ -n "$existing" ]; then
+            if [ "$existing" != "$SHA" ]; then
+              echo "::error::$SDK_TAG already points at $existing, not $SHA"
+              exit 1
+            fi
+            echo "$SDK_TAG already exists"
+            exit 0
+          fi
+          gh api "repos/$GH_REPO/git/refs" -f "ref=refs/tags/$SDK_TAG" -f "sha=$SHA"
+          echo "Tagged $SHA as $SDK_TAG"
+
+  # Have the Go module proxy fetch the release now, so it shows up on
+  # pkg.go.dev without waiting for the first user to ask for it.
+  publish:
+    needs: tag
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+          cache: false
+      - env:
+          GOPROXY: https://proxy.golang.org
+          VERSION: ${{ github.ref_name }}
+        run: go list -m "charm.land/crush/sdk@$VERSION"

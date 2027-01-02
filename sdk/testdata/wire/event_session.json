@@ -1,0 +1,20 @@
+{
+  "type": "session",
+  "payload": {
+    "type": "created",
+    "payload": {
+      "id": "session-1",
+      "parent_session_id": "",
+      "title": "Title",
+      "message_count": 2,
+      "prompt_tokens": 10,
+      "completion_tokens": 20,
+      "summary_message_id": "",
+      "cost": 0.5,
+      "created_at": 1700000000,
+      "updated_at": 1700000001,
+      "is_busy": false,
+      "attached_clients": 0
+    }
+  }
+}

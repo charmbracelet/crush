@@ -1,0 +1,20 @@
+{
+  "type": "host_theme",
+  "payload": {
+    "type": "updated",
+    "payload": {
+      "workspace_id": "ws-1",
+      "theme": {
+        "name": "Joy",
+        "source": "joy",
+        "base": "charmtone-panther",
+        "palette": {
+          "primary": "#ff00ff"
+        },
+        "syntax": {
+          "keyword": "#00ff00"
+        }
+      }
+    }
+  }
+}

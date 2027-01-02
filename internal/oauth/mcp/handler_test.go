@@ -46,6 +46,8 @@ type fakeASOpts struct {
 	issuerSuffix string
 	// noResourceMetadata leaves out the protected resource metadata.
 	noResourceMetadata bool
+	// clientMetadata advertises Client ID Metadata Documents.
+	clientMetadata bool
 	// tokenRequests, if set, sees every request to /token.
 	tokenRequests func(*http.Request)
 }
@@ -87,6 +89,9 @@ func newFakeAS(t *testing.T, opts fakeASOpts) (base, mcpURL string) {
 			"code_challenge_methods_supported": []string{"S256"},
 			"scopes_supported":                 []string{"offline_access"},
 		}
+		if opts.clientMetadata {
+			meta["client_id_metadata_document_supported"] = true
+		}
 		if opts.issSupported {
 			meta["authorization_response_iss_parameter_supported"] = true
 		}
@@ -113,6 +118,10 @@ func newFakeAS(t *testing.T, opts fakeASOpts) (base, mcpURL string) {
 		_ = r.ParseForm()
 		if opts.tokenRequests != nil {
 			opts.tokenRequests(r)
+		}
+		if _, _, ok := r.BasicAuth(); ok && opts.clientMetadata {
+			http.Error(w, `{"error":"invalid_client"}`, http.StatusUnauthorized)
+			return
 		}
 		access := opts.accessToken
 		if r.Form.Get("grant_type") == "refresh_token" && opts.refreshedToken != "" {

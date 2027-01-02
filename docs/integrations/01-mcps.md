@@ -111,10 +111,12 @@ credentials directly. All values support shell expansion:
 }
 ```
 
-When `oauth_client_id` is set, Crush skips dynamic client registration
-and authenticates as the specified client. When omitted, Crush attempts
-dynamic registration automatically (works with Linear, Notion, and other
-servers that support RFC 7591).
+When `oauth_client_id` is set, Crush signs in as the specified client. When
+omitted, Crush identifies itself with the document at
+`https://crush.charm.land/oauth/client.json`. Servers that don't support that
+get a dynamic registration instead (RFC 7591). The same goes if
+`oauth_callback_port` is not one of the ports 40704 to 40713, which the
+document lists.
 
 Crush only uses a client with the authorization server it first signed in
 to. If the MCP server moves to another one, Crush registers again, or, when

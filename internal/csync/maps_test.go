@@ -117,6 +117,69 @@ func TestMap_GetOrSet(t *testing.T) {
 	require.Equal(t, 1, m.Len())
 }
 
+func TestMap_GetOrSet_LoadsOncePerKey(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		t.Helper()
+
+		m := NewMap[string, int]()
+		var loads atomic.Int32
+		loader := func() int {
+			id := loads.Add(1)
+			// Stay in flight until every caller has arrived.
+			time.Sleep(time.Second)
+			return int(id)
+		}
+
+		const callers = 8
+		results := make([]int, callers)
+		var wg sync.WaitGroup
+		for i := range callers {
+			wg.Go(func() { results[i] = m.GetOrSet("key1", loader) })
+		}
+		wg.Wait()
+
+		require.Equal(t, int32(1), loads.Load(), "callers that arrive during a load share its result")
+		stored, _ := m.Get("key1")
+		for i, result := range results {
+			require.Equal(t, stored, result, "caller %d got a value the map no longer holds", i)
+		}
+	})
+}
+
+func TestMap_GetOrSet_LoaderCanLoadOtherKeys(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		t.Helper()
+
+		// A loader reads other keys of the same map, the way a directory's
+		// gitignore matcher is built from the patterns of its ancestors.
+		m := NewMap[string, int]()
+		child := m.GetOrSet("child", func() int {
+			return m.GetOrSet("parent", func() int { return 1 }) + 1
+		})
+
+		require.Equal(t, 2, child)
+		parent, ok := m.Get("parent")
+		require.True(t, ok)
+		require.Equal(t, 1, parent)
+	})
+}
+
+func TestMap_GetOrSet_LoaderPanicLeavesKeyLoadable(t *testing.T) {
+	t.Parallel()
+
+	m := NewMap[string, int]()
+	require.Panics(t, func() {
+		m.GetOrSet("key1", func() int { panic("boom") })
+	})
+	require.Zero(t, m.Len(), "a loader that panicked stores nothing")
+
+	require.Equal(t, 7, m.GetOrSet("key1", func() int { return 7 }), "the key loads afterwards")
+}
+
 func TestMap_Get(t *testing.T) {
 	t.Parallel()
 

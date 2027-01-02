@@ -11,6 +11,9 @@ import (
 type Map[K comparable, V any] struct {
 	inner map[K]V
 	mu    sync.RWMutex
+	// loads holds, by key, a WaitGroup that is done once the key's
+	// GetOrSet loader has finished. It is made on first use.
+	loads map[K]*sync.WaitGroup
 }
 
 // NewMap creates a new thread-safe map with the specified key and value types.
@@ -116,15 +119,55 @@ func (m *Map[K, V]) Len() int {
 	return len(m.inner)
 }
 
-// GetOrSet gets and returns the key if it exists, otherwise, it executes the
-// given function, set its return value for the given key, and returns it.
+// GetOrSet returns the value stored for key. When the key is missing it
+// runs fn, stores what fn returns, and returns that. A key loads once:
+// callers that arrive while its loader is running wait for that result
+// instead of running fn again.
+//
+// fn runs unlocked, so it may use the map, but loading the same key from
+// its own loader waits forever. If fn panics, the panic reaches the
+// caller that ran it and the key stays unloaded.
 func (m *Map[K, V]) GetOrSet(key K, fn func() V) V {
-	got, ok := m.Get(key)
-	if ok {
+	if got, ok := m.Get(key); ok {
 		return got
 	}
+	for {
+		m.mu.Lock()
+		if got, ok := m.inner[key]; ok {
+			m.mu.Unlock()
+			return got
+		}
+		if pending, ok := m.loads[key]; ok {
+			m.mu.Unlock()
+			pending.Wait()
+			continue
+		}
+		if m.loads == nil {
+			m.loads = make(map[K]*sync.WaitGroup)
+		}
+		pending := &sync.WaitGroup{}
+		pending.Add(1)
+		m.loads[key] = pending
+		m.mu.Unlock()
+
+		return m.load(key, pending, fn)
+	}
+}
+
+// load runs fn for a key GetOrSet found missing, then stores the result
+// and releases the callers waiting on pending.
+func (m *Map[K, V]) load(key K, pending *sync.WaitGroup, fn func() V) V {
+	defer func() {
+		m.mu.Lock()
+		delete(m.loads, key)
+		m.mu.Unlock()
+		pending.Done()
+	}()
+
 	value := fn()
-	m.Set(key, value)
+	m.mu.Lock()
+	m.inner[key] = value
+	m.mu.Unlock()
 	return value
 }
 

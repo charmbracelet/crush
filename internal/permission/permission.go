@@ -2,6 +2,7 @@ package permission
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -76,6 +77,10 @@ func (m PermissionMode) RefusesDangerous() bool {
 	return m == PermissionModeYolo
 }
 
+// ErrDangerousAutoApproval means a blocked command was requested in a session
+// that is approved automatically, where nobody can be asked about it.
+var ErrDangerousAutoApproval = errors.New("cannot auto-approve a dangerous command")
+
 type CreatePermissionRequest struct {
 	SessionID   string `json:"session_id"`
 	ToolCallID  string `json:"tool_call_id"`
@@ -85,7 +90,8 @@ type CreatePermissionRequest struct {
 	Params      any    `json:"params"`
 	Path        string `json:"path"`
 	Danger      string `json:"danger,omitempty"`
-	// Blocked marks a dangerous command that yolo mode refuses to run.
+	// Blocked marks a dangerous command that yolo mode and automatically
+	// approved sessions refuse to run.
 	Blocked bool `json:"blocked,omitempty"`
 	// GrantKey narrows what "allow for this session" covers. Leave it empty
 	// when Path already says what is being acted on; set it when it does
@@ -166,6 +172,9 @@ type Service interface {
 	// the same scope instead of every earlier request. A nil scope
 	// restores the default of one scope for the whole service.
 	SetSessionScope(scope SessionScope)
+	// AutoApproveSession answers the session's requests without asking. It
+	// still refuses blocked commands, as yolo mode does, unless the service
+	// is in sysadmin mode.
 	AutoApproveSession(sessionID string)
 	// InheritAutoApproval approves the child session automatically when its
 	// parent session already is. A child of any other session keeps
@@ -173,6 +182,10 @@ type Service interface {
 	InheritAutoApproval(parentSessionID, childSessionID string)
 	SetPermissionMode(mode PermissionMode)
 	PermissionMode() PermissionMode
+	// SessionMode returns the mode that applies to a session, and whether
+	// the session is approved automatically. Nobody can be asked in such a
+	// session, so normal mode counts as yolo there.
+	SessionMode(sessionID string) (mode PermissionMode, autoApproved bool)
 	SubscribeNotifications(ctx context.Context) <-chan pubsub.Event[PermissionNotification]
 	SubscribeModeChanges(ctx context.Context) <-chan pubsub.Event[ModeChangedEvent]
 }
@@ -309,6 +322,9 @@ func (s *permissionService) Deny(permission PermissionRequest) bool {
 }
 
 func (s *permissionService) Request(ctx context.Context, opts CreatePermissionRequest) (bool, error) {
+	if s.cannotAsk(opts) {
+		return false, ErrDangerousAutoApproval
+	}
 	if s.modeApproves(opts) {
 		return true, nil
 	}
@@ -349,7 +365,7 @@ func (s *permissionService) Request(ctx context.Context, opts CreatePermissionRe
 	}
 
 	// What is already approved does not wait behind another prompt.
-	if s.isApproved(permission) {
+	if s.isApproved(permission, opts.Blocked) {
 		s.notifyGranted(opts.SessionID, opts.ToolCallID)
 		return true, nil
 	}
@@ -358,9 +374,12 @@ func (s *permissionService) Request(ctx context.Context, opts CreatePermissionRe
 		return false, err
 	}
 	defer endTurn()
+	if s.cannotAsk(opts) {
+		return false, ErrDangerousAutoApproval
+	}
 	// The prompt this waited for may have approved this one as well, and the
 	// mode may have changed.
-	if s.isApproved(permission) || s.modeApproves(opts) {
+	if s.isApproved(permission, opts.Blocked) || s.modeApproves(opts) {
 		promptGranted(ctx)
 		s.notifyGranted(opts.SessionID, opts.ToolCallID)
 		return true, nil
@@ -416,12 +435,20 @@ func (s *permissionService) modeApproves(opts CreatePermissionRequest) bool {
 	return mode.SkipsPrompts() && (!opts.Blocked || !mode.RefusesDangerous())
 }
 
+// cannotAsk reports whether a request is for a blocked command in a session
+// that is approved automatically, so it can be neither granted nor asked about.
+func (s *permissionService) cannotAsk(opts CreatePermissionRequest) bool {
+	mode, autoApproved := s.SessionMode(opts.SessionID)
+	return opts.Blocked && autoApproved && mode.RefusesDangerous()
+}
+
 // isApproved reports whether req needs no prompt, because its session is
-// approved automatically or already granted it.
-func (s *permissionService) isApproved(req PermissionRequest) bool {
+// approved automatically or already granted it. Automatic approval never covers
+// a blocked command.
+func (s *permissionService) isApproved(req PermissionRequest, blocked bool) bool {
 	s.autoApproveSessionsMu.RLock()
 	defer s.autoApproveSessionsMu.RUnlock()
-	if s.autoApproveSessions[req.SessionID] {
+	if s.autoApproveSessions[req.SessionID] && !blocked {
 		return true
 	}
 	_, granted := s.sessionPermissions.Get(permissionKeyFor(req))
@@ -531,6 +558,18 @@ func (s *permissionService) PermissionMode() PermissionMode {
 	s.modeMu.RLock()
 	defer s.modeMu.RUnlock()
 	return s.mode
+}
+
+func (s *permissionService) SessionMode(sessionID string) (PermissionMode, bool) {
+	s.autoApproveSessionsMu.RLock()
+	autoApproved := s.autoApproveSessions[sessionID]
+	s.autoApproveSessionsMu.RUnlock()
+
+	mode := s.PermissionMode()
+	if autoApproved {
+		mode = max(mode, PermissionModeYolo)
+	}
+	return mode, autoApproved
 }
 
 func NewPermissionService(workingDir string, allowedTools []string, observer PromptObserver) Service {

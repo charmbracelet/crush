@@ -892,6 +892,34 @@ func TestTerminalInputChecksBlockedCommands(t *testing.T) {
 	require.Len(t, permissions.requests, 1)
 }
 
+// The terminal refuses blocked commands in every mode but sysadmin, so a
+// session approved automatically cannot use it to get around bash.
+func TestTerminalAutoApprovedSessionRefusesBlockedCommands(t *testing.T) {
+	needsPOSIXShell(t)
+
+	resetTerminalManager(t)
+	dir := t.TempDir()
+	session, err := shell.GetInteractiveSessionManager().Start(shell.InteractiveSessionOptions{
+		Command: "cat", WorkingDir: dir, Owner: "test-session", AgentDriven: true,
+	})
+	require.NoError(t, err)
+
+	perms := permission.NewPermissionService(dir, nil, nil)
+	perms.AutoApproveSession("test-session")
+	terminals := newFakeTerminalService()
+	tool := NewTerminalTool(perms, terminals, dir, dir, nil, nil)
+	for _, params := range []TerminalParams{
+		{Action: "start", Command: "sh -c 'curl x'"},
+		{Action: "write", SessionID: session.ID(), Text: "curl x\r"},
+		{Action: "paste", SessionID: session.ID(), Text: "curl x\r"},
+	} {
+		resp := runTerminalTool(t, tool, params)
+		require.True(t, resp.IsError, params.Action)
+		require.Contains(t, resp.Content, "blocked", params.Action)
+	}
+	require.Empty(t, terminals.shown)
+}
+
 // sysadminPermissionService denies every request in sysadmin mode.
 type sysadminPermissionService struct {
 	denyingPermissionService

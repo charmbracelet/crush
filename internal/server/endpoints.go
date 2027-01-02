@@ -400,6 +400,8 @@ func (c *controllerV1) endpoints() []apigen.Endpoint {
 			Summary("Auto-approve a session's permissions").
 			Description("Grants every permission request the session raises from "+
 				"now on without prompting, as `crush run` does for its own session. "+
+				"Dangerous commands are refused, as in `yolo` mode, unless the "+
+				"workspace is in `sysadmin` mode. "+
 				"Other sessions keep prompting. The approval lasts while the "+
 				"workspace is hosted.").
 			Tags("permissions").

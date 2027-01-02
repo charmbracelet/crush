@@ -451,8 +451,8 @@ func (app *App) RunNonInteractive(ctx context.Context, output io.Writer, prompt,
 		}
 	}
 
-	// Automatically approve all permission requests for this non-interactive
-	// session.
+	// Nobody can answer a prompt in this non-interactive session, so approve
+	// its requests. Blocked commands are refused, as in yolo mode.
 	app.Permissions.AutoApproveSession(sess.ID)
 
 	// Report session identity to herdr.
@@ -462,6 +462,13 @@ func (app *App) RunNonInteractive(ctx context.Context, output io.Writer, prompt,
 	if err != nil {
 		return err
 	}
+
+	refusals, err := NewRefusals(ctx, sess.ID, continueSessionID != "" || useLast, app.Messages.List)
+	if err != nil {
+		return err
+	}
+	// Deferred before the newline that ends the answer, so it prints after.
+	defer refusals.Print(ctx, os.Stderr)
 
 	// Subscribe before the agent starts, so no update is published before
 	// anyone listens.

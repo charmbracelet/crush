@@ -1130,8 +1130,8 @@ func (c *controllerV1) handlePostWorkspacePermissionsGrant(w http.ResponseWriter
 	jsonEncode(w, proto.PermissionGrantResponse{Resolved: resolved})
 }
 
-// handlePostWorkspaceSessionAutoApprove auto-approves every permission
-// request a session raises.
+// handlePostWorkspaceSessionAutoApprove approves a session's permission
+// requests without prompting, except for blocked commands.
 func (c *controllerV1) handlePostWorkspaceSessionAutoApprove(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	sid := r.PathValue("sid")

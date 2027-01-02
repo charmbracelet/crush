@@ -41,7 +41,8 @@ func (b *Backend) GrantPermission(workspaceID string, req proto.PermissionGrant)
 	}
 }
 
-// AutoApproveSession grants every future permission request of an existing session.
+// AutoApproveSession grants the future permission requests of an existing
+// session. See [permission.Service] for the ones it refuses.
 func (b *Backend) AutoApproveSession(ctx context.Context, workspaceID, sessionID string) error {
 	ws, err := b.GetWorkspace(workspaceID)
 	if err != nil {

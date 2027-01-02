@@ -26,6 +26,17 @@ Run Crush in the current directory. Useful flags:
 For how commands behave when client/server mode is enabled, see
 [Commands](/reference/cli).
 
+## `crush run`
+
+Run a single prompt without the TUI and exit. Tool calls run without asking, and
+dangerous commands are refused. See
+[Non-interactive runs](/configuration/permissions#non-interactive-runs) for how
+to allow them.
+
+```bash
+crush run "Explain this project"
+```
+
 ## `crush server`
 
 Run Crush as a shared backend that multiple clients can attach to. See

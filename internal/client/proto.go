@@ -1033,7 +1033,8 @@ func (c *Client) GrantPermission(ctx context.Context, id string, req proto.Permi
 }
 
 // AutoApproveSession asks the server to grant every permission request
-// the session raises without prompting. An error matching [ErrNotFound]
+// the session raises without prompting, except for dangerous commands, which
+// it refuses outside sysadmin mode. An error matching [ErrNotFound]
 // means the server does not know the workspace or predates the endpoint.
 func (c *Client) AutoApproveSession(ctx context.Context, id string, sessionID string) error {
 	rsp, err := c.post(ctx, fmt.Sprintf("/workspaces/%s/sessions/%s/auto-approve", id, sessionID), nil, nil, nil)

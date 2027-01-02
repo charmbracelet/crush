@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"charm.land/log/v2"
+	"github.com/charmbracelet/crush/internal/app"
 	"github.com/charmbracelet/crush/internal/client"
 	"github.com/charmbracelet/crush/internal/config"
 	"github.com/charmbracelet/crush/internal/event"
@@ -34,7 +35,12 @@ var runCmd = &cobra.Command{
 	Use:     "run [prompt...]",
 	Short:   "Run a single non-interactive prompt",
 	Long: `Run a single prompt in non-interactive mode and exit.
-The prompt can be provided as arguments or piped from stdin.`,
+The prompt can be provided as arguments or piped from stdin.
+
+Tool calls run without asking for permission, since nobody is there to answer.
+Dangerous commands, such as curl and sudo, are refused. To allow one, add
+"permissions unblock <command>" to your crushrc. To allow all of them, use -yy.
+Refused commands are listed on stderr and do not change the exit code.`,
 	Example: `
 # Run a simple prompt
 crush run "Guess my 5 favorite Pokémon"
@@ -58,6 +64,9 @@ crush run --verbose "Generate a README for this project"
 # Levels depend on the model, unsupported values are rejected
 # with the accepted values listed
 crush run --reasoning-effort high "What is the meaning of life?"
+
+# Allow dangerous commands too
+crush run -yy "Download the latest release with curl"
 
 # Continue a previous session
 crush run --session {session-id} "Follow up on your last response"
@@ -308,11 +317,12 @@ func runNonInteractive(
 		}
 	}
 
-	// Automatically approve all permission requests for this
-	// non-interactive session, as local mode does: nothing here answers a
-	// prompt, so the run would wait on the first one forever. A server
-	// that predates the endpoint answers 404; carry on regardless, since
-	// runs that need no permission still work there.
+	// Automatically approve this non-interactive session's requests, as
+	// local mode does: nothing here answers a prompt, so the run would wait
+	// on the first one forever. The server still refuses blocked commands,
+	// unless the workspace is in sysadmin mode. A server that predates the
+	// endpoint answers 404; carry on regardless, since runs that need no
+	// permission still work there.
 	if err := c.AutoApproveSession(ctx, ws.ID, sess.ID); err != nil {
 		if !errors.Is(err, client.ErrNotFound) {
 			return err
@@ -331,6 +341,16 @@ func runNonInteractive(
 	// stream above to be attached. Older servers only read it from here.
 	if err := c.SetCurrentSession(ctx, ws.ID, sess.ID); err != nil {
 		slog.Warn("Failed to report current session", "session_id", sess.ID, "error", err)
+	}
+
+	refusals, err := app.NewRefusals(ctx, sess.ID, continueSessionID != "" || useLast, workspace.NewClientWorkspace(c, *ws).ListMessages)
+	if err != nil {
+		// The report is not worth losing the run for.
+		slog.Warn("Refused commands will not be reported", "session_id", sess.ID, "error", err)
+	} else {
+		// Deferred before the newline that ends the answer and the cancel of
+		// an interrupted run, so it comes after both.
+		defer refusals.Print(ctx, os.Stderr)
 	}
 
 	// The server runs the prompt for the workspace, not for this request,

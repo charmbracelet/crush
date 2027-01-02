@@ -131,7 +131,8 @@ bypasses the permission prompt entirely. Silence (no `decision`, or
 `decision: null`) means "no opinion" — the tool still goes through the
 normal permission flow. Use `"allow"` when you want to auto-approve; omit it
 when you only want to inject context or rewrite input without also vouching
-for the call.
+for the call. It doesn't lift the block on dangerous commands in `yolo` mode or
+`crush run`.
 
 `updated_input` is a shallow-merge patch. Keys you include overwrite matching
 keys in `tool_input`; keys you don't include are preserved. If the model called

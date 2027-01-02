@@ -261,8 +261,8 @@ option default-mode plan
 The `-y`, `-yy`, and `--sysadmin` flags take precedence over the configured
 mode, and `--normal` brings back permission prompts for one launch when the
 configured mode is `yolo` or `sysadmin`. The configured mode only shapes
-interactive sessions: `crush run` always codes, and skips the dangerous
-command block list only when `-yy` or `--sysadmin` is given. In client/server
+interactive sessions: `crush run` always codes, never asks, and refuses
+dangerous commands unless `-yy` or `--sysadmin` is given. In client/server
 mode a project the server already has open keeps the mode it is running in.
 To change which commands count as dangerous, see
 [Permissions](/configuration/permissions#shell-commands).

@@ -157,3 +157,86 @@ func TestYoloAsksAboutABlockedCommand(t *testing.T) {
 		q.Deny(q.prompts[0])
 	})
 }
+
+func TestAutoApprovedSessionRefusesBlockedCommands(t *testing.T) {
+	testQueue(t, func(q *queueTest) {
+		q.AutoApproveSession("auto")
+		q.InheritAutoApproval("auto", "child")
+		q.blocked = true
+		for _, session := range []string{"auto", "child"} {
+			for _, mode := range []PermissionMode{PermissionModeNormal, PermissionModeYolo} {
+				q.SetPermissionMode(mode)
+				require.Equal(q, answer{err: ErrDangerousAutoApproval}, *q.ask(q.Context(), session, "rm x"))
+			}
+		}
+		require.Empty(q, q.prompts, "nobody could answer one")
+
+		q.SetPermissionMode(PermissionModeSysadmin)
+		require.Equal(q, answer{granted: true}, *q.ask(q.Context(), "auto", "rm x"))
+	})
+}
+
+func TestAutoApprovedSessionRunsWhatOnlyDeservesAWarning(t *testing.T) {
+	testQueue(t, func(q *queueTest) {
+		q.AutoApproveSession("auto")
+		granted, err := q.Request(q.Context(), CreatePermissionRequest{
+			SessionID: "auto", ToolName: "bash", Action: "execute", Path: "/tmp", Danger: "substitution in arguments",
+		})
+		require.NoError(q, err)
+		require.True(q, granted)
+	})
+}
+
+// crush run --continue can approve a session whose call is still waiting.
+func TestQueuedBlockedCommandIsRefusedOnceApprovedAutomatically(t *testing.T) {
+	testQueue(t, func(q *queueTest) {
+		q.ask(q.Context(), "a", "git")
+		q.blocked = true
+		queued := q.ask(q.Context(), "b", "rm x")
+		q.AutoApproveSession("b")
+		q.Deny(q.prompts[0])
+		synctest.Wait()
+		require.Equal(q, answer{err: ErrDangerousAutoApproval}, *queued)
+		require.Len(q, q.prompts, 1)
+	})
+}
+
+func TestSessionMode(t *testing.T) {
+	t.Parallel()
+	s := NewPermissionService("/tmp", nil, nil)
+	s.AutoApproveSession("auto")
+	for mode, want := range map[PermissionMode]PermissionMode{
+		PermissionModeNormal:   PermissionModeYolo,
+		PermissionModeYolo:     PermissionModeYolo,
+		PermissionModeSysadmin: PermissionModeSysadmin,
+	} {
+		s.SetPermissionMode(mode)
+		got, auto := s.SessionMode("auto")
+		require.Equal(t, want, got)
+		require.True(t, auto)
+		got, auto = s.SessionMode("other")
+		require.Equal(t, mode, got)
+		require.False(t, auto)
+	}
+}
+
+// A session can become approved between the checks of a request, so that
+// approval never covers a blocked command by itself.
+func TestAutomaticApprovalDoesNotCoverBlockedCommands(t *testing.T) {
+	t.Parallel()
+	s := NewPermissionService("/tmp", nil, nil).(*permissionService)
+	s.AutoApproveSession("auto")
+	require.True(t, s.isApproved(PermissionRequest{SessionID: "auto"}, false))
+	require.False(t, s.isApproved(PermissionRequest{SessionID: "auto"}, true))
+}
+
+// A refusal needs no answer, so it does not wait behind another prompt.
+func TestBlockedCommandIsRefusedWithoutWaiting(t *testing.T) {
+	testQueue(t, func(q *queueTest) {
+		q.AutoApproveSession("auto")
+		q.ask(q.Context(), "a", "git")
+		q.blocked = true
+		require.Equal(q, answer{err: ErrDangerousAutoApproval}, *q.ask(q.Context(), "auto", "rm x"))
+		q.Deny(q.prompts[0])
+	})
+}

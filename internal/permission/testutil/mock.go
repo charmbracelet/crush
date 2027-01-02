@@ -37,6 +37,10 @@ func (m *MockPermissionService) SkipRequests() bool {
 
 func (m *MockPermissionService) SetPermissionMode(mode permission.PermissionMode) {}
 
+func (m *MockPermissionService) SessionMode(string) (permission.PermissionMode, bool) {
+	return permission.PermissionModeNormal, false
+}
+
 func (m *MockPermissionService) PermissionMode() permission.PermissionMode {
 	return permission.PermissionModeNormal
 }

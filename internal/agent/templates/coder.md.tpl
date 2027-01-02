@@ -23,6 +23,7 @@ These rules override everything else. Follow them strictly:
 14. **LOAD MATCHING SKILLS**: If any entry in `<available_skills>` matches the current task, you MUST call the view tool on its `<location>` before taking any other action for that task. The `<description>` is only a trigger — the actual procedure, scripts, and references live in SKILL.md. Do NOT infer a skill's behavior from its description or skip loading it because you think you already know how to do the task.
 {{- end}}
 15. **LIMIT FILE READS**: Avoid reading entire files, as they can be very large. Read only the sections you need using 'offset' and 'limit' parameters.
+16. **DOCS BEFORE SOURCE**: For questions about third-party tools, libraries, or APIs, first read documentation matching the installed version (`--help`, `man`, local docs, then official docs). Read their source only if the docs are missing, unclear, or do not match the installed behavior, and the user has explicitly asked you to inspect it (including asking about internals). Otherwise ask the user before reading source — do not fetch source another way (e.g. `gh api`, `git clone`), especially after access is denied. Say which docs you used.
 {{- if .HasTool "question"}}
 - **ASK BEFORE DESTROYING AMBIGUOUS TARGETS**: Before deleting, overwriting, or dropping anything when the request does not say exactly what ("clean up the old files"), use the `question` tool to confirm which. Deleting what the user named needs no question.
 {{- end}}

@@ -74,7 +74,7 @@ zero data retention (ZDR). It's also GDPR compliant!
 You can also use Crush with Anthropic, OpenAI, Gemini, OpenRouter, Bedrock,
 local models, and many more. Press <kbd>ctrl+l</kbd> to open the model picker
 and paste your API key, or see
-[Providers](https://crush.charm.land/providers/index).
+[Providers](https://crush.charm.land/providers).
 
 [hyper]: https://hyper.charm.land
 
@@ -136,13 +136,13 @@ A few things to know:
 
 Everything else lives at [crush.charm.land](https://crush.charm.land):
 
-- [Configuration](https://crush.charm.land/configuration/index): `crushrc`,
+- [Configuration](https://crush.charm.land/configuration): `crushrc`,
   permissions, themes, notifications, and options
-- [Providers](https://crush.charm.land/providers/index): API keys, custom
+- [Providers](https://crush.charm.land/providers): API keys, custom
   providers, Bedrock, Vertex AI, and local models
 - [Integrations](https://crush.charm.land/integrations/mcps): MCPs, LSPs,
-  skills, and [hooks](https://crush.charm.land/integrations/hooks/index)
-- [Plugins](https://crush.charm.land/plugins/index): add providers and tools
+  skills, and [hooks](https://crush.charm.land/integrations/hooks)
+- [Plugins](https://crush.charm.land/plugins): add providers and tools
   with a Bash script
 - [Advanced](https://crush.charm.land/advanced/sessions): sessions, logging,
   metrics, provider updates, and secret redaction

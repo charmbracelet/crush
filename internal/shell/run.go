@@ -303,6 +303,7 @@ func forcedEnv(ctx context.Context, base []string, hardenGit bool) []string {
 	if hardenGit {
 		environ = withGitHardening(environ)
 	}
+	environ = normalizeHomeForPOSIXShell(environ)
 	return environ
 }
 

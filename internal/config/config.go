@@ -230,6 +230,8 @@ func (c ProviderConfig) redacted() ProviderConfig {
 	c.APIKey = oauth.RedactSecret(c.APIKey)
 	c.OAuthToken = c.OAuthToken.Redacted()
 	c.ExtraHeaders = redactMap(c.ExtraHeaders)
+	c.ExtraBody = redactMapAny(c.ExtraBody)
+	c.ProviderOptions = redactMapAny(c.ProviderOptions)
 	if c.Catalog != nil {
 		catalog := *c.Catalog
 		catalog.Headers = redactMap(catalog.Headers)

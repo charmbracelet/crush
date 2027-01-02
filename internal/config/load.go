@@ -375,8 +375,7 @@ func Load(ctx context.Context, workingDir, dataDir string, debug bool) (*ConfigS
 	if err != nil {
 		return nil, fmt.Errorf("failed to configure selected models: %w", err)
 	}
-	cfg.Models[SelectedModelTypeLarge] = resolved.Large
-	cfg.Models[SelectedModelTypeSmall] = resolved.Small
+	applyResolvedModels(cfg, resolved)
 
 	if cfg.HasUsableSelection() {
 		store.SetupAgents()
@@ -1145,8 +1144,21 @@ func (c *Config) defaultModelSelection(knownProviders []catwalk.Provider) (large
 // resolvedModels holds the result of resolving user-configured model
 // selections against the provider catalog.
 type resolvedModels struct {
-	Large SelectedModel
-	Small SelectedModel
+	Large           SelectedModel
+	Small           SelectedModel
+	LargeConfigured SelectedModel
+	LargeFallback   bool // true if Large was corrected to a default
+}
+
+// applyResolvedModels copies resolution results onto cfg. It does not persist.
+func applyResolvedModels(cfg *Config, resolved resolvedModels) {
+	if cfg.Models == nil {
+		cfg.Models = make(map[SelectedModelType]SelectedModel)
+	}
+	cfg.Models[SelectedModelTypeLarge] = resolved.Large
+	cfg.Models[SelectedModelTypeSmall] = resolved.Small
+	cfg.LargeFallback = resolved.LargeFallback
+	cfg.LargeConfigured = resolved.LargeConfigured
 }
 
 // resolveSelectedModels validates the user's configured model selections
@@ -1165,11 +1177,12 @@ func resolveSelectedModels(cfg *Config, knownProviders []catwalk.Provider) (reso
 
 	largeModelSelected, largeModelConfigured := cfg.Models[SelectedModelTypeLarge]
 	if largeModelConfigured {
-		large = applySelection(cfg, defaultLarge, largeModelSelected)
+		result.LargeConfigured = largeModelSelected
+		large, result.LargeFallback = applySelection(cfg, defaultLarge, largeModelSelected)
 	}
 	_, smallModelConfigured := cfg.Models[SelectedModelTypeSmall]
 	if smallModelConfigured {
-		small = applySelection(cfg, defaultSmall, cfg.Models[SelectedModelTypeSmall])
+		small, _ = applySelection(cfg, defaultSmall, cfg.Models[SelectedModelTypeSmall])
 	}
 
 	// When small isn't explicitly configured and the provider isn't a
@@ -1195,9 +1208,9 @@ func resolveSelectedModels(cfg *Config, knownProviders []catwalk.Provider) (reso
 	return result, nil
 }
 
-// applySelection overlays a configured selection onto def. It returns def
-// unchanged when the selection names no known model.
-func applySelection(cfg *Config, def, sel SelectedModel) SelectedModel {
+// applySelection overlays a configured selection onto def. It reports a
+// fallback, returning def unchanged, when the selection names no known model.
+func applySelection(cfg *Config, def, sel SelectedModel) (SelectedModel, bool) {
 	out := def
 	out.Model = cmp.Or(sel.Model, def.Model)
 	out.Provider = cmp.Or(sel.Provider, def.Provider)
@@ -1206,7 +1219,7 @@ func applySelection(cfg *Config, def, sel SelectedModel) SelectedModel {
 		slog.Warn("Selected model is not available, using another one",
 			"provider", out.Provider, "model", out.Model,
 			"used_provider", def.Provider, "used_model", def.Model)
-		return def
+		return def, true
 	}
 
 	out.MaxTokens = model.DefaultMaxTokens
@@ -1237,7 +1250,7 @@ func applySelection(cfg *Config, def, sel SelectedModel) SelectedModel {
 	if sel.ProviderOptions != nil {
 		out.ProviderOptions = maps.Clone(sel.ProviderOptions)
 	}
-	return out
+	return out, false
 }
 
 // lookupConfigs searches config files starting at cwd and walking up

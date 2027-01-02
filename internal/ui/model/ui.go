@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"image"
 	"log/slog"
+	"maps"
 	"math/rand"
 	"net/http"
 	"os"
@@ -209,11 +210,20 @@ type (
 	mcpPromptsLoadedMsg struct {
 		Prompts []commands.MCPPrompt
 	}
+	// sessionActivityMsg carries what the sessions in picker are doing now.
+	sessionActivityMsg struct {
+		picker *dialog.Session
+		list   workspace.SessionList
+		err    error
+	}
+
 	// sessionsLoadedMsg carries the sessions listed for picker.
 	sessionsLoadedMsg struct {
-		picker   *dialog.Session
-		sessions []session.Session
-		err      error
+		picker *dialog.Session
+		list   workspace.SessionList
+		err    error
+		// finished holds the finished sessions known before listing.
+		finished []string
 	}
 	// mcpStateChangedMsg is sent when there is a change in MCP client states.
 	mcpStateChangedMsg struct {
@@ -448,6 +458,9 @@ type UI struct {
 	// heldQuestions are the question forms that are not on screen, in the
 	// order they will be shown. Their runs wait for an answer.
 	heldQuestions []*dialog.QuestionForm
+	// finishedSessions holds the sessions whose run ended off screen, until
+	// the user opens them.
+	finishedSessions map[string]bool
 	// inlineCursor stores the cursor from the last inline editor
 	// Draw call, used by the cursor positioning logic below.
 	inlineCursor *tea.Cursor
@@ -1183,6 +1196,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case pubsub.Event[notify.RunComplete]:
 		cmds = append(cmds, m.endPendingTurn(msg.Payload.SessionID))
+		m.noteFinished(msg.Payload.SessionID, msg.Payload.Cancelled)
 		if slices.ContainsFunc(m.heldQuestions, func(form *dialog.QuestionForm) bool {
 			return form.SessionID == msg.Payload.SessionID
 		}) {
@@ -1275,6 +1289,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.setState(uiChat, m.focus)
 		m.session = msg.session
+		delete(m.finishedSessions, msg.session.ID)
 		m.sessionLoad.applied = true
 		m.sidebarOffset = 0
 		m.sessionFiles = msg.files
@@ -1413,7 +1428,20 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			cmds = append(cmds, util.ReportError(msg.err))
 			break
 		}
-		msg.picker.Load(msg.sessions, m.currentSessionID(), m.sessionsNeedingYou())
+		m.forgetFinished(msg.finished, msg.list.Sessions)
+		cmds = append(
+			cmds,
+			msg.picker.Load(msg.list.Sessions, m.currentSessionID(), m.sessionMarks(msg.list)),
+			m.watchSessionActivity(msg.picker),
+		)
+	case sessionActivityMsg:
+		if open, ok := m.dialog.Dialog(dialog.SessionsID).(*dialog.Session); !ok || open != msg.picker {
+			break
+		}
+		if msg.err == nil {
+			cmds = append(cmds, msg.picker.SetMarks(m.sessionMarks(msg.list)))
+		}
+		cmds = append(cmds, m.watchSessionActivity(msg.picker))
 	case pubsub.Event[session.Session]:
 		if msg.Type == pubsub.DeletedEvent {
 			if m.session != nil && m.session.ID == msg.Payload.ID {
@@ -1424,6 +1452,7 @@ func (m *UI) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.dropQuestions(func(form *dialog.QuestionForm) bool {
 				return form.SessionID == msg.Payload.ID
 			})
+			delete(m.finishedSessions, msg.Payload.ID)
 			break
 		}
 		if m.session != nil && msg.Payload.ID == m.session.ID {
@@ -6618,11 +6647,12 @@ func (m *UI) openSessionsDialog() tea.Cmd {
 // that never answers from leaving the picker loading.
 func (m *UI) listSessionsCmd(picker *dialog.Session) tea.Cmd {
 	ws := m.com.Workspace
+	finished := slices.Collect(maps.Keys(m.finishedSessions))
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		sessions, err := ws.ListSessions(ctx)
-		return sessionsLoadedMsg{picker: picker, sessions: sessions, err: err}
+		list, err := ws.ListSessionActivity(ctx)
+		return sessionsLoadedMsg{picker: picker, list: list, err: err, finished: finished}
 	}
 }
 

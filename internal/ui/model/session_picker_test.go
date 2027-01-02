@@ -18,16 +18,16 @@ import (
 
 // pickerWorkspace records the session calls the Sessions picker makes.
 type pickerWorkspace struct {
-	workspace.Workspace
+	idleWorkspace
 
 	sessions  []session.Session
 	err       error
 	listCalls int
 }
 
-func (w *pickerWorkspace) ListSessions(context.Context) ([]session.Session, error) {
+func (w *pickerWorkspace) ListSessionActivity(context.Context) (workspace.SessionList, error) {
 	w.listCalls++
-	return w.sessions, w.err
+	return workspace.SessionList{Sessions: w.sessions}, w.err
 }
 
 func (w *pickerWorkspace) AgentIsReady() bool { return false }

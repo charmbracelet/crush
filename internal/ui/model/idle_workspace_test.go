@@ -33,4 +33,8 @@ func (idleWorkspace) ListAllUserMessages(context.Context) ([]message.Message, er
 	return nil, nil
 }
 
+func (idleWorkspace) ListSessionActivity(context.Context) (workspace.SessionList, error) {
+	return workspace.SessionList{}, nil
+}
+
 func (idleWorkspace) SetCurrentSession(context.Context, string) error { return nil }

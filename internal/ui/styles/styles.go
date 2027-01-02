@@ -671,6 +671,7 @@ type Styles struct {
 
 			InfoBlurred lipgloss.Style // Timestamp text on unfocused session items
 			InfoFocused lipgloss.Style // Timestamp text on the focused session item
+			NeedsYou    lipgloss.Style // Mark of a session that waits for the user
 		}
 	}
 

@@ -63,6 +63,20 @@ func (w *AppWorkspace) ListSessions(ctx context.Context) ([]session.Session, err
 	return w.app.Sessions.List(ctx)
 }
 
+func (w *AppWorkspace) ListSessionActivity(ctx context.Context) (SessionList, error) {
+	sessions, err := w.ListSessions(ctx)
+	if err != nil {
+		return SessionList{}, err
+	}
+	list := SessionList{Sessions: sessions, NeedUser: w.app.SessionsNeedingUser(ctx)}
+	for _, s := range sessions {
+		if w.AgentIsSessionBusy(s.ID) {
+			list.Running = append(list.Running, s.ID)
+		}
+	}
+	return list, nil
+}
+
 func (w *AppWorkspace) RenameSession(ctx context.Context, sessionID, title string) (session.Session, error) {
 	return w.app.Sessions.Rename(ctx, sessionID, title)
 }

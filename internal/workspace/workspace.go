@@ -133,6 +133,14 @@ type AgentModel struct {
 	ModelCfg   config.SelectedModel
 }
 
+// SessionList is the sessions of a workspace and what they are doing.
+type SessionList struct {
+	Sessions []session.Session
+	// Running and NeedUser hold session IDs. A session that waits for an
+	// answer is in both.
+	Running, NeedUser []string
+}
+
 // Workspace is the main abstraction consumed by the TUI and CLI. It
 // groups every operation a frontend needs to perform against a running
 // workspace, regardless of whether the workspace is in-process or
@@ -142,6 +150,8 @@ type Workspace interface {
 	CreateSession(ctx context.Context, title string) (session.Session, error)
 	GetSession(ctx context.Context, sessionID string) (session.Session, error)
 	ListSessions(ctx context.Context) ([]session.Session, error)
+	// ListSessionActivity is ListSessions with what the sessions are doing.
+	ListSessionActivity(ctx context.Context) (SessionList, error)
 	RenameSession(ctx context.Context, sessionID, title string) (session.Session, error)
 	DeleteSession(ctx context.Context, sessionID string) error
 	CreateAgentToolSessionID(messageID, toolCallID string) string

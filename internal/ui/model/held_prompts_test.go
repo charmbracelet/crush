@@ -365,11 +365,11 @@ func TestSessionsDialogMarksWaitingSessions(t *testing.T) {
 	m.Update(yesNoEvent("b2", "s2"))
 	picker := dialog.NewSessionsLoading(m.com)
 	m.dialog.OpenDialog(picker)
-	m.Update(sessionsLoadedMsg{picker: picker, sessions: []session.Session{
+	m.Update(sessionsLoadedMsg{picker: picker, list: workspace.SessionList{Sessions: []session.Session{
 		{ID: "s1", Title: "Open"}, {ID: "s2", Title: "Asking"},
-	}})
+	}}})
 	screen := drawDialogs(m)
-	require.Regexp(t, `Asking\s+needs you`, screen)
+	require.Regexp(t, `● Asking\s+needs you`, screen)
 	require.NotRegexp(t, `Open\s+needs you`, screen)
 }
 

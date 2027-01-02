@@ -61,6 +61,17 @@ func (b *bangRunner) busyIn(sessionID string) bool {
 	})
 }
 
+// busySessions returns the sessions with a command that busy counts.
+func (b *bangRunner) busySessions() []string {
+	var ids []string
+	for _, run := range b.running {
+		if !run.canceled {
+			ids = append(ids, run.sessionID)
+		}
+	}
+	return ids
+}
+
 // shellResultMsg ends run, whether it finished, failed or was cancelled.
 type shellResultMsg struct {
 	run      *bangRun
@@ -196,6 +207,7 @@ func (m *UI) appendShellOutput(msg shellStreamMsg) tea.Cmd {
 func (m *UI) finishBangRun(msg shellResultMsg) tea.Cmd {
 	msg.run.cancel()
 	m.bang.running = slices.DeleteFunc(m.bang.running, func(run *bangRun) bool { return run == msg.run })
+	m.noteFinished(msg.run.sessionID, msg.run.canceled)
 
 	var report tea.Cmd
 	if msg.err != nil {

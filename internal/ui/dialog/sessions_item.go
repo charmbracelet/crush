@@ -1,6 +1,7 @@
 package dialog
 
 import (
+	"cmp"
 	"slices"
 	"time"
 
@@ -38,6 +39,25 @@ type ListItem interface {
 	ID() string
 }
 
+// sessionGutter is the width of the column left of the titles, where a mark
+// shows what a session is doing.
+const sessionGutter = 2
+
+// sessionMark is what the gutter shows for a session. The zero value is one
+// with nothing new.
+type sessionMark struct {
+	kind  sessionMarkKind
+	glyph string
+}
+
+type sessionMarkKind uint8
+
+const (
+	sessionNeedsYou sessionMarkKind = iota + 1
+	sessionRunning
+	sessionFinished
+)
+
 // SessionItem wraps a [session.Session] to implement the [ListItem] interface.
 type SessionItem struct {
 	pickerRow
@@ -46,7 +66,7 @@ type SessionItem struct {
 	sessionsMode     sessionsMode
 	updateTitleInput textinput.Model
 	hideInfo         bool
-	needsYou         bool // a run in the session waits for the user
+	mark             sessionMark
 }
 
 var _ ListItem = &SessionItem{}
@@ -76,13 +96,20 @@ func (s *SessionItem) HandleInput(msg tea.Msg) tea.Cmd {
 
 // Cursor returns the cursor of the update title input
 func (s *SessionItem) Cursor() *tea.Cursor {
-	return s.updateTitleInput.Cursor()
+	cur := s.updateTitleInput.Cursor()
+	if cur != nil {
+		cur.X += sessionGutter
+	}
+	return cur
 }
 
 // InfoText returns the secondary text shown on the right of the item.
 func (s *SessionItem) InfoText() string {
-	if s.needsYou {
+	switch s.mark.kind {
+	case sessionNeedsYou:
 		return "needs you"
+	case sessionRunning:
+		return "now"
 	}
 	return humanize.Time(time.Unix(s.UpdatedAt, 0))
 }
@@ -100,7 +127,8 @@ func (s *SessionItem) SetHideInfo(v bool) {
 // Render returns the string representation of the session item.
 func (s *SessionItem) Render(width int) string {
 	info := s.InfoText()
-	if s.hideInfo && !s.needsYou {
+	if s.hideInfo && s.mark.kind != sessionNeedsYou {
+		// Its words tell a dot that needs the user from one that does not.
 		info = ""
 	}
 	styles := ListItemStyles{
@@ -108,6 +136,10 @@ func (s *SessionItem) Render(width int) string {
 		ItemFocused:     s.t.Dialog.SelectedItem,
 		InfoTextBlurred: s.t.Dialog.Sessions.InfoBlurred,
 		InfoTextFocused: s.t.Dialog.Sessions.InfoFocused,
+	}
+	if s.mark.kind == sessionNeedsYou && s.sessionsMode == sessionsModeNormal {
+		// The selected row keeps its own color, which reads better on it.
+		styles.InfoTextBlurred = s.t.Dialog.Sessions.NeedsYou
 	}
 
 	switch s.sessionsMode {
@@ -119,14 +151,34 @@ func (s *SessionItem) Render(width int) string {
 		styles.ItemFocused = s.t.Dialog.Sessions.RenamingingItemFocused
 		if s.focused {
 			const cursorPadding = 1
-			inputWidth := max(0, width-styles.ItemFocused.GetHorizontalFrameSize()-cursorPadding)
+			inputWidth := max(0, width-sessionGutter-styles.ItemFocused.GetHorizontalFrameSize()-cursorPadding)
 			s.updateTitleInput.SetWidth(inputWidth)
 			s.updateTitleInput.Placeholder = s.Title
-			return styles.ItemFocused.Render(common.TextInputView(s.updateTitleInput))
+			return s.gutter(styles) + styles.ItemFocused.Render(common.TextInputView(s.updateTitleInput))
 		}
 	}
 
-	return s.render(styles, s.Title, info, width)
+	return s.gutter(styles) + s.render(styles, s.Title, info, max(0, width-sessionGutter))
+}
+
+// gutter renders the mark of the session, on the background of its row.
+func (s *SessionItem) gutter(row ListItemStyles) string {
+	rowStyle := row.ItemBlurred
+	if s.focused {
+		rowStyle = row.ItemFocused
+	}
+	style := rowStyle.Padding(0)
+	// The colors are made for the plain background. On the selected row, and
+	// while deleting or renaming, the mark goes with the title.
+	if !s.focused && s.sessionsMode == sessionsModeNormal {
+		switch s.mark.kind {
+		case sessionNeedsYou:
+			style = s.t.Dialog.Sessions.NeedsYou
+		case sessionRunning:
+			style = s.t.Dialog.Spinner
+		}
+	}
+	return style.Background(rowStyle.GetBackground()).Render(" " + cmp.Or(s.mark.glyph, " "))
 }
 
 // sessionItems takes a slice of [session.Session]s and convert them to a slice

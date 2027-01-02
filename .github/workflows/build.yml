@@ -13,10 +13,14 @@ concurrency:
 
 jobs:
   build:
+    name: build (${{ matrix.target }})
     strategy:
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+        include:
+          - { target: linux, runner: blacksmith-8vcpu-ubuntu-2604 }
+          - { target: windows, runner: blacksmith-8vcpu-windows-2025 }
+          - { target: darwin, runner: blacksmith-4vcpu-ubuntu-2604, cross: true }
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -38,22 +42,32 @@ jobs:
           path: |
             ${{ steps.go-env.outputs.cache }}
             ${{ steps.go-env.outputs.modcache }}
-          key: go-${{ runner.os }}-${{ github.sha }}
-          restore-keys: go-${{ runner.os }}-
+          key: go-${{ matrix.target }}-${{ github.sha }}
+          restore-keys: go-${{ matrix.target }}-
       - name: Check go.mod is tidy
-        if: runner.os == 'Linux'
+        if: matrix.target == 'linux'
         run: |
           go mod tidy
           git diff --exit-code
-      - run: go build -race ./...
-      - run: go test -race -failfast ./...
+      - if: matrix.cross
+        env:
+          GOOS: ${{ matrix.target }}
+          CGO_ENABLED: 0
+        run: |
+          go build ./...
+          go test -exec=true -run='^$' ./...
+      - if: ${{ !matrix.cross }}
+        run: go build -race ./...
+      - if: ${{ !matrix.cross }}
+        run: go test -race -failfast ./...
       # The tools' differential tests skip their large cases under the
       # race detector, which makes them several times slower.
-      - run: go test -failfast ./internal/agent/tools/
+      - if: ${{ !matrix.cross }}
+        run: go test -failfast ./internal/agent/tools/
       - if: github.event_name == 'push'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ${{ steps.go-env.outputs.cache }}
             ${{ steps.go-env.outputs.modcache }}
-          key: go-${{ runner.os }}-${{ github.sha }}
+          key: go-${{ matrix.target }}-${{ github.sha }}

@@ -9,27 +9,49 @@ permissions:
   pull-requests: read
   checks: write
 
+concurrency:
+  group: lint-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   lint:
     strategy:
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+        goos: [linux, darwin, windows]
+    runs-on: blacksmith-4vcpu-ubuntu-2604
+    env:
+      CGO_ENABLED: 0
     steps:
-      # By default, the GitHub Action on Windows uses `core.autocrlf=true`.
-      # LF is converted to CRLF, this produces reports from formatters (gofmt/gofumpt/etc.).
-      - run: "git config --global core.autocrlf input"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+          cache: false
+      - id: go-env
+        run: |
+          echo "cache=$(go env GOCACHE)" >>"$GITHUB_OUTPUT"
+          echo "modcache=$(go env GOMODCACHE)" >>"$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ steps.go-env.outputs.cache }}
+            ${{ steps.go-env.outputs.modcache }}
+          key: lint-${{ matrix.goos }}-${{ github.sha }}
+          restore-keys: lint-${{ matrix.goos }}-
+      - run: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0
       - name: golangci-lint
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        env:
+          GOOS: ${{ matrix.goos }}
         with:
           args: --config=.golangci.yml --timeout=10m ./...
-          version: v2.15.0
-          # Build from source so the linter matches the Go version in go.mod.
-          # Prebuilt binaries made with an older toolchain refuse to lint a
-          # module that targets a newer Go. v2.14.0 or later is required to
-          # read the export data Go 1.27.3 writes.
-          install-mode: goinstall
+          install-mode: none
+      - if: github.event_name == 'push'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ steps.go-env.outputs.cache }}
+            ${{ steps.go-env.outputs.modcache }}
+          key: lint-${{ matrix.goos }}-${{ github.sha }}

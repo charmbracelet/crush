@@ -39,6 +39,68 @@ func TestDiscoverModels(t *testing.T) {
 	require.Equal(t, "model-b", models[1].ID)
 }
 
+func TestDiscoverModels_ContextWindow(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"data": [
+				{"id": "plain", "object": "model"},
+				{"id": "swap", "object": "model", "context_length": 262144},
+				{"id": "llamacpp", "object": "model", "meta": {"n_ctx": 32768, "n_ctx_train": 131072}},
+				{"id": "train-only", "object": "model", "meta": {"n_ctx_train": 8192}},
+				{"id": "prefer-rt", "object": "model", "context_length": 999, "meta": {"n_ctx": 4096}}
+			]
+		}`))
+	}))
+	defer server.Close()
+
+	cfg := Config{
+		ID:      "test",
+		BaseURL: server.URL + "/v1",
+		APIKey:  "test-key",
+	}
+
+	models, err := DiscoverModels(context.Background(), cfg, &mockResolver{})
+	require.NoError(t, err)
+	require.Len(t, models, 5)
+
+	byID := make(map[string]catwalk.Model, len(models))
+	for _, m := range models {
+		byID[m.ID] = m
+	}
+
+	require.Equal(t, int64(0), byID["plain"].ContextWindow)
+	require.Equal(t, int64(262144), byID["swap"].ContextWindow)
+	require.Equal(t, int64(32768), byID["llamacpp"].ContextWindow)
+	require.Equal(t, int64(8192), byID["train-only"].ContextWindow)
+	require.Equal(t, int64(4096), byID["prefer-rt"].ContextWindow)
+}
+
+func TestDiscoverModels_ExistingModelKeepsConfiguredContextWindow(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"data": [
+				{"id": "model-a", "object": "model", "context_length": 262144}
+			]
+		}`))
+	}))
+	defer server.Close()
+
+	cfg := Config{
+		ID:      "test",
+		BaseURL: server.URL + "/v1",
+		ExistingModels: []catwalk.Model{
+			{ID: "model-a", Name: "Mine", ContextWindow: 131072},
+		},
+	}
+
+	models, err := DiscoverModels(context.Background(), cfg, &mockResolver{})
+	require.NoError(t, err)
+	require.Len(t, models, 1)
+	require.Equal(t, int64(131072), models[0].ContextWindow)
+}
+
 func TestDiscoverModels_ExistingModelsWin(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
